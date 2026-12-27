@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
+import { musicFile } from "./music.mjs"
 import { sources, watchSources } from "./sources.mjs"
 import { refusal } from "../../platform/web/pixel-preview.mjs"
 
@@ -82,6 +83,11 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
       for (const file of [project.sounds.table, ...Object.values(project.sounds.recordings)]) sounds.update(readFileSync(join(root, file)))
       project.sounds.revision = sounds.digest("hex").slice(0, 12)
     }
+    if (project.music) {
+      const music = createHash("sha256")
+      for (const { file } of project.music.tracks) music.update(readFileSync(join(root, file)))
+      project.music.revision = music.digest("hex").slice(0, 12)
+    }
     const hash = createHash("sha256")
     for (const part of [JSON.stringify(project), wasm, archive ? readFileSync(archive) : "", art]) {
       hash.update(createHash("sha256").update(part).digest())
@@ -146,6 +152,10 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     }
     if (pathname === "/pixel-preview.mjs") return send("text/javascript", readFileSync(hook))
     const { project, revision, wasm, art } = current
+    if (project.music && pathname.startsWith("/music/")) {
+      const bytes = musicFile(tools.out(project), pathname.slice(1))
+      if (bytes) return send("audio/flac", bytes)
+    }
     if (pathname === "/preview") {
       const command = operator?.command(searchParams.get("tab"))
       return send("application/json", JSON.stringify({ project, revision, command }))

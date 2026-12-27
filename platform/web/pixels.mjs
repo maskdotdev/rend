@@ -47,7 +47,7 @@ let demo = !@PLAYTEST@ && !!project.demo && (option("demo") !== null || "@DEMO@"
 const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording;
 let watch, capture, played = 0;
 let exhausted = false;
-const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ ? ["KeyM"] : []), ...(@TYPED@ ? ["Escape"] : [])]);
+const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"] : []), ...(@TYPED@ ? ["Escape"] : [])]);
 
 // Memory
 
@@ -126,6 +126,7 @@ function save() {
 
 // Sound
 
+let music;
 let audio = null, volume, sounds = [], voices = 0;
 
 function readSound(index) {
@@ -185,6 +186,7 @@ function release(leaving = false) {
 }
 
 function interrupt() {
+  if (@MUSIC@) music.pause();
   down.clear();
   release(!demo && !watch && flags & CANCEL);
   if (@TYPED@ && !demo && !watch && !BLUR) rest();
@@ -193,6 +195,7 @@ function interrupt() {
 
 // A typed world has no pause of its own. Its session waits for the next press.
 function rest() {
+  if (@MUSIC@) music.pause();
   ask("rend_rest", outAt, OUTPUTS);
   accept();
 }
@@ -393,6 +396,9 @@ function step(delay, input) {
     call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
     ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
   }
+  if (@MUSIC@ && flags & RECORD && !watch && !demo && !(@PREVIEW@ && input)) {
+    music.want(game.rend_music(runAt, SPAN) >>> 0);
+  }
   if (watch && played === watch.length) {
     if (worldHash(run) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
     takeOver();
@@ -458,6 +464,7 @@ const frame = guard((now) => {
     overlay.tell(!@TYPED@ ? null : watch ? "replay" : flags & WAIT ? waits : null);
   }
   if (@SOUNDS@) ear.follow(run, !(flags & WAIT));
+  if (@MUSIC@) music.follow(!!(flags & WAIT), focused);
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);
 });
@@ -474,6 +481,7 @@ function control({ op, input, count, tape, hash }) {
   if (op === "step" && !paused) throw Error("Pause before stepping.");
   if (op !== "status") {
     paused = op !== "resume";
+    if (@MUSIC@ && paused) music.pause();
     last = -1;
     down.clear();
     release();
@@ -537,6 +545,7 @@ function install({ game: next, at, size }) {
 const listeners = new AbortController();
 
 function fail(cause) {
+  if (@MUSIC@) music?.pause();
   cancelAnimationFrame(raf);
   listeners.abort();
   console.error(cause);
@@ -590,6 +599,7 @@ function attach() {
     if (repeat || down.has(code)) return;
     if (code === "KeyF" && !key) return toggleFullscreen();
     if (code === "KeyV") return download();
+    if (@MUSIC@ && code === "KeyM" && !key) { music.mute(); if (!@SOUNDS@) return; }
     if (@SOUNDS@ && code === "KeyM" && !key) return ear.mute();
     if (@TYPED@ && code === "Escape" && !key) return idle ? takeOver(true) : rest();
     if (@TYPED@ && idle) takeOver();
@@ -599,6 +609,9 @@ function attach() {
     }
     down.add(code);
     pace[TAPS] |= key;
+  });
+  if (@MUSIC@) listen(window, "pointerup keydown", event => {
+    if (event.isTrusted && !watch && !demo) music.unlock();
   });
   listen(window, "keyup", (event) => {
     if (event.key === "Meta") down.clear(); // a Mac drops the other releases while Command is held
@@ -661,6 +674,7 @@ async function start() {
     if (!testing) sharpen();
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
+  if (@MUSIC@) music = createMusic(project, @SOUNDS@ ? effects : null);
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
   if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: picture.slice(0, 40 + 8 * (picture[32] + picture[33])), pixels: presenter.read() });
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),

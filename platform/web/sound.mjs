@@ -18,6 +18,15 @@ export const recordings = (cues) => [
   ),
 ]
 
+// A page with music gives the player a separate level for effects, after the compressor.
+export const effects = {
+  level: 1,
+  set(value) {
+    this.level = value
+    if (this.output) this.output.gain.setTargetAtTime(value, this.output.context.currentTime, 0.01)
+  },
+}
+
 /** `load(name)` returns the bytes of a recording. */
 export function createSound({ cues, voice, load }) {
   const samples = {}
@@ -30,7 +39,11 @@ export function createSound({ cues, voice, load }) {
     await context.resume()
     // Several loud events in one tick must not clip.
     output = context.createDynamicsCompressor()
-    output.connect(context.destination)
+    if (typeof REND_MUSIC !== "undefined" && REND_MUSIC) {
+      effects.output = context.createGain()
+      effects.output.gain.value = effects.level
+      output.connect(effects.output).connect(context.destination)
+    } else output.connect(context.destination)
     hiss = context.createBuffer(1, context.sampleRate, context.sampleRate)
     const wave = hiss.getChannelData(0)
     for (let i = 0; i < wave.length; i++) wave[i] = Math.random() * 2 - 1
