@@ -3,6 +3,40 @@
 #include "../../platform/export/session.c"
 #include <assert.h>
 
+#ifdef TAPE_FINGERS
+static void send_finger(Player *p, SDL_EventType type, SDL_FingerID id, float x) {
+    SDL_Event event = { .tfinger = { .type = type, .touchID = 1, .fingerID = id, .x = x, .y = .5f } };
+    assert(SDL_AppEvent(p, &event) == SDL_APP_CONTINUE);
+}
+
+static void gestures(Player *p) {
+    p->window = SDL_CreateWindow("Pinch", WIDTH, HEIGHT, SDL_WINDOW_HIDDEN);
+    assert(p->window && restart(p));
+    send_finger(p, SDL_EVENT_FINGER_DOWN, 42, .25f);
+    send_finger(p, SDL_EVENT_FINGER_DOWN, 64, .75f);
+    send_finger(p, SDL_EVENT_FINGER_DOWN, 90, .5f);
+    assert(step(p) && p->capture.used == 6);
+    assert(vm_view(p->game, p->run)[11] == 320);
+    send_finger(p, SDL_EVENT_FINGER_MOTION, 42, .125f);
+    send_finger(p, SDL_EVENT_FINGER_UP, 64, .75f);
+    assert(step(p) && vm_view(p->game, p->run)[12] == 80);
+    send_finger(p, SDL_EVENT_FINGER_MOTION, 90, .375f);
+    assert(step(p) && p->capture.used == 12);
+    send_finger(p, SDL_EVENT_FINGER_CANCELED, 42, .125f);
+    assert(step(p) && vm_view(p->game, p->run)[10] == 1);
+    send_finger(p, SDL_EVENT_FINGER_DOWN, 99, .5f);
+    send_finger(p, SDL_EVENT_FINGER_UP, 99, .5f);
+    assert(step(p) && vm_view(p->game, p->run)[9] == 1);
+    assert(step(p) && vm_view(p->game, p->run)[9] == 2);
+    send_finger(p, SDL_EVENT_FINGER_DOWN, 100, .25f);
+    assert(step(p));
+    leave(p);
+    assert(step(p) && vm_view(p->game, p->run)[10] == 1);
+    tap(p, 1);
+    assert(step(p) && vm_view(p->game, p->run)[10] == 2);
+}
+#endif
+
 #undef main
 int main(void) {
     unsigned char file[4096];
@@ -23,6 +57,9 @@ int main(void) {
     assert(restart(p) && p->width == WIDTH && p->height == HEIGHT);
     tap(p, 1);
     assert(step(p) && p->capture.length == 1 && p->capture.used == 0);
+#ifdef TAPE_FINGERS
+    gestures(p);
+#endif
     SDL_AppQuit(p, SDL_APP_SUCCESS);
     SDL_Quit();
     return 0;

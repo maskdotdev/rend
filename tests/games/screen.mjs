@@ -6,11 +6,8 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
-import { inflateSync } from "node:zlib"
-import { tools } from "../../tools/lib/tools.mjs"
 import { root } from "../../tools/pixels/build.mjs"
-import { sessionHeader } from "../../tools/export/portable.mjs"
-import { tapeHeader } from "../../tools/pixels/tape.mjs"
+import { portable } from "./portable-replay.mjs"
 import { block } from "../pixels/moth.mjs"
 import { createMessages } from "../../platform/web/messages.mjs"
 
@@ -132,7 +129,7 @@ async function check() {
     await browser(world, build.web, game, bare, replay, standard)
     if (!process.argv.includes("--portable")) return
   }
-  if (process.argv.includes("--portable")) await portable(build, game, bytes)
+  if (process.argv.includes("--portable")) await portable(dir, build, game, bytes)
   writeFileSync(join(dir, "run"), bytes)
   const sheet = cli("replay", "compass", "run", "--sheet", "sheet.png")
   assert.equal(sheet.hash, hash)
@@ -292,24 +289,6 @@ async function browser(world, web, game, bare, replay, standard) {
     } finally { await live.close() }
     console.log("Chromium taps, safe area, held pointer, rotation, resize, reader, replay, takeover and preview passed")
   } finally { await chrome.close() }
-}
-
-async function portable({ sized, library, artwork, wasm }, game, bytes) {
-  const project = await sized(game), lib = await library(project)
-  writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(project))
-  writeFileSync(join(dir, "cartridge.h"), sessionHeader(project))
-  mkdirSync(join(dir, "game"))
-  cpSync(await wasm(project, false, true), join(dir, "game/game.wasm"))
-  writeFileSync(join(dir, "game/game.bin"), inflateSync(readFileSync(await artwork(project)).subarray(4)))
-  const sdl = execFileSync("pkg-config", ["--libs", "--cflags", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
-  const gl = process.platform === "darwin" ? ["-framework", "OpenGL"] : ["-lGL"]
-  const exe = join(dir, "Player")
-  execFileSync(tools("native")[0], ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-DREND_PLAYER", "-DREND_SESSION",
-    "-DREND_QUADS", "-DREND_PACKED", "-Iplatform/desktop", "-I", dir, "-I", lib, "tests/games/screen.c", "platform/desktop/quads.c",
-    "platform/portable/native.c", join(lib, "game.a"), ...sdl, ...gl, "-lm", "-lpthread", "-ldl", "-o", exe])
-  const env = { ...process.env, SDL_VIDEO_DRIVER: "dummy" }
-  assert.deepEqual(execFileSync(exe, [], { env, input: bytes }), Buffer.from(bytes))
-  console.log("Portable player replayed the turn and wrote the same recording")
 }
 
 // Compare identical sources, project names and compilers. The reference needs no installed dependencies or checkout.

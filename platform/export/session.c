@@ -34,12 +34,25 @@ typedef struct {
     uint32_t keys;
 } Finger;
 
+#ifdef TAPE_FINGERS
+// A short tap can still be waiting for two ticks after the device has let go.
+typedef struct {
+    SDL_TouchID device;
+    SDL_FingerID id;
+    uint32_t first, now, sent;
+} Contact;
+enum { DOWN = 1 << 28, LEFT = 2 << 28, CANCELED = 3 << 28 };
+#endif
+
 typedef struct {
     Game *game;
     Slice run, history, previous, output, wall, frame, art, pace;
     uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
     bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done;
     Finger fingers[10];
+#ifdef TAPE_FINGERS
+    Contact contacts[TAPE_FINGERS];
+#endif
     PixelTape capture, watch;
 #ifdef TAPE_MESSAGE_WORDS
 #ifdef TAPE_SCREEN
@@ -197,6 +210,9 @@ static void recording(Player *p) {
 }
 
 static bool restart(Player *p) {
+#ifdef TAPE_FINGERS
+    memset(p->contacts, 0, sizeof p->contacts);
+#endif
     const uint32_t profile = p->source == RECORDING ? p->watch.profile : p->saved;
     const uint32_t version = p->source == RECORDING ? p->watch.version : SESSION_TAPE_VERSION;
 #ifdef TAPE_SCREEN
@@ -222,6 +238,65 @@ static bool restart(Player *p) {
     return true;
 }
 
+#ifdef TAPE_FINGERS
+static void interrupt_contacts(Player *p) {
+    for (unsigned i = 0; i < TAPE_FINGERS; i++) {
+        Contact *c = &p->contacts[i];
+        if (!c->sent) *c = (Contact){0};
+        else if (c->now < LEFT) c->now |= CANCELED;
+    }
+}
+
+static void contact(Player *p, const SDL_TouchFingerEvent *event, bool inside, int x, int y) {
+    if (p->suspended || p->source != PLAYER || event->touchID == SDL_MOUSE_TOUCHID) return;
+    uint32_t place = (uint32_t)x | (uint32_t)y << 12;
+    for (unsigned i = 0; i < TAPE_FINGERS; i++) {
+        Contact *c = &p->contacts[i];
+        if (event->type == SDL_EVENT_FINGER_DOWN) {
+            if (!inside || c->now) continue;
+            *c = (Contact){ .device = event->touchID, .id = event->fingerID, .first = place, .now = place | DOWN };
+            return;
+        }
+        if (!c->now || c->now >= LEFT || c->device != event->touchID || c->id != event->fingerID) continue;
+        if (event->type == SDL_EVENT_FINGER_CANCELED) c->now |= CANCELED;
+        else c->now = place | (event->type == SDL_EVENT_FINGER_UP ? LEFT : DOWN);
+        return;
+    }
+}
+
+static uint32_t queue_contacts(Player *p, uint32_t *data) {
+    bool changed = false;
+    uint32_t n = 0;
+    for (unsigned i = 0; i < TAPE_FINGERS; i++) {
+        Contact *c = &p->contacts[i];
+        if (!c->now) continue;
+        uint32_t word = c->sent ? c->now : c->first;
+        if (!c->sent || word != c->sent) changed = true;
+        data[2 + n++] = word | i << 24;
+    }
+    if (!changed) return 0;
+    data[0] = 2;
+    data[1] = n;
+    return n + 2;
+}
+
+// A replay has no live fingers. If the player takes over, cancel any that were still down.
+static void consumed_contacts(Player *p, const uint32_t *data, uint32_t n) {
+    for (uint32_t at = 0; at < n; at += 2 + data[at + 1]) {
+        if (data[at] != 2) continue;
+        for (uint32_t j = 0; j < data[at + 1]; j++) {
+            uint32_t word = data[at + 2 + j];
+            Contact *c = &p->contacts[(word >> 24) & 15];
+            if (word >= LEFT) *c = (Contact){0};
+            else {
+                c->sent = (word & 0xffffff) | DOWN;
+                if (p->source == RECORDING) c->now = c->sent | CANCELED;
+            }
+        }
+    }
+}
+#endif
+
 static void release(Player *p, bool leaving) {
     p->mouse = false;
     p->locked = 0xfff;
@@ -236,6 +311,9 @@ static void tap(Player *p, uint32_t keys) {
 
 // A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
 static void leave(Player *p) {
+#ifdef TAPE_FINGERS
+    interrupt_contacts(p);
+#endif
     release(p, true);
     if (p->source == PLAYER && !SESSION_BLUR && !SESSION_CONTINUOUS) {
         CALL(VM_REST, PART(p->output));
@@ -307,6 +385,9 @@ static bool step(Player *p) {
     uint32_t n = p->source == PLAYER ? p->used : 0;
     if (p->source == RECORDING) n = tape_messages(&p->watch, p->played, h + INBOX);
     else if (n) memcpy(h + INBOX, p->pending, n * sizeof *h);
+#ifdef TAPE_FINGERS
+    if (p->source == PLAYER) n += queue_contacts(p, h + INBOX + n);
+#endif
     h[NOTES] = n;
 #endif
     if (CALL(VM_ADVANCE, keys, x, y, p->source, STATE) != 1) return problem(p, "rend_advance refused the input");
@@ -324,6 +405,9 @@ static bool step(Player *p) {
     if (flags & RECORD) {
         h = vm_view(p->game, p->history);
         tape_record(&p->capture, p->out[KEYS], x, y, h + INBOX, n);
+#ifdef TAPE_FINGERS
+        consumed_contacts(p, h + INBOX, n);
+#endif
         if (p->source == PLAYER) {
             p->used = p->count = 0;
             report_rest(p);
@@ -335,6 +419,9 @@ static bool step(Player *p) {
     }
 #else
     if (flags & RECORD) tape_append(&p->capture, p->out[KEYS], x, y);
+#endif
+#ifdef TAPE_FINGERS
+    if (!(flags & RECORD)) interrupt_contacts(p);
 #endif
     if (flags & SAVE) save_profile(p);
     play_sound(p);
@@ -442,6 +529,9 @@ static void pointer(Player *p, int x, int y, bool press) {
 static void touch(Player *p, const SDL_TouchFingerEvent *event) {
     int x = 0, y = 0;
     bool inside = locate(p, event->x, event->y, true, &x, &y);
+#ifdef TAPE_FINGERS
+    contact(p, event, inside, x, y);
+#endif
     for (size_t i = 0; i < REND_COUNT(p->fingers); ++i) {
         Finger *f = &p->fingers[i];
         if (event->type == SDL_EVENT_FINGER_DOWN) {

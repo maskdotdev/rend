@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { portable } from "./portable-replay.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 
 process.chdir(root)
@@ -90,7 +91,9 @@ async function check() {
   assert.equal(cli("replay", "pinch", "run").hash, result.hash)
   assert.equal(openTape(readFileSync(join(dir, "run"))).at(1)[3], undefined)
   console.log("Finger settings, pinch, swipe, tap, fixed pixels, screen, adapter, refusals, script and replay passed")
-  if (process.argv.includes("--browser")) await browser((await load("tools/pixels/build.mjs")).web, game, world, replay)
+  const build = await load("tools/pixels/build.mjs")
+  if (process.argv.includes("--browser")) await browser(build.web, game, world, replay)
+  if (process.argv.includes("--portable")) await portable(dir, build, game, bytes)
 }
 try { await check() } finally { rmSync(dir, { recursive: true, force: true }) }
 
