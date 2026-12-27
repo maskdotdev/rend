@@ -2,7 +2,8 @@
 // The adapter sees neither the world's memory nor the queue. It may answer during onSend.
 export function createMessages({ words, queue }, connect, fail) {
   const pending = new Uint32Array(queue * (words + 2)), request = new Uint32Array(words);
-  let count = 0, used = 0, send, history, input, output;
+  let count = 0, used = 0, length = 0, send, history, input, output;
+  let resting = false, notify;
 
   function refuse(reason) {
     const error = Error(reason);
@@ -26,31 +27,42 @@ export function createMessages({ words, queue }, connect, fail) {
     send = handler;
   }
 
-  function start() {
-    if (!connect) return;
-    connect({ deliver, onSend });
-    connect = null;
+  function onRest(handler) {
+    if (notify || typeof handler !== "function") refuse("Pass one function to onRest.");
+    notify = handler;
+    notify(resting);
   }
 
   return {
-    start,
+    lost: false,
+    rest(value) {
+      if (value === resting) return;
+      resting = value;
+      notify?.(value);
+    },
+    start() {
+      if (!connect) return;
+      connect({ deliver, onSend, onRest });
+      connect = null;
+    },
     bind(buffer, at) {
       history = new Uint32Array(buffer, at + 32 * 4, 2 + words + pending.length);
       output = history.subarray(2, 2 + words);
       input = history.subarray(2 + words);
     },
     before(live, batch) {
-      const data = live ? pending : batch, n = live ? used : batch?.length ?? 0;
-      history[0] = n;
-      for (let i = 0; i < n; i++) input[i] = data[i];
+      const data = live ? pending : batch;
+      length = live ? used : batch?.length ?? 0;
+      history[0] = length;
+      for (let i = 0; i < length; i++) input[i] = data[i];
     },
-    record(tape, keys, x, y, live, batch) {
-      if (!tape.append(keys, x, y, live ? pending : batch, live ? used : batch?.length ?? 0)) {
-        throw Error("The recording is full. Start a new run.");
-      }
-      if (!live) return;
+    append(tape, keys, x, y) {
+      return tape.append(keys, x, y, input, length);
+    },
+    consumed() {
       count = used = 0;
-      start(); // the first player tick after a replay or demo
+    },
+    dispatch() {
       const n = history[1];
       if (!n) return;
       if (!send) throw Error("The game sent a request. Register onSend in messages.adapter.");
