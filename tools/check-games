@@ -24,7 +24,9 @@ if "$live"; then node tests/games/typing.mjs --browser --webkit
 else node tests/games/typing.mjs
 fi
 node tests/games/loading.mjs
+node tests/games/online.mjs
 if "$live"; then node tests/games/loading.mjs --browser; fi
+if "$live"; then node tests/games/online.mjs --browser; fi
 if "$full"; then node tests/games/switch.mjs "$@"; fi
 if "$live"; then
     node tests/games/background.mjs
