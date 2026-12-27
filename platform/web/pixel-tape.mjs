@@ -201,6 +201,8 @@ export function messageTape(base, format) {
   const limit = format.messageLimit, size = format.messageWords, queue = format.queue;
   const length = format.lengthWord, check = format.checksumWord, header = format.headerWords;
   const flag = 0x80000000;
+  // The tail grows by whole blocks. Copying megabytes of it to a larger array would cost a picture.
+  const room = 1 << 16;
 
   function validate(data, start, end) {
     let count = 0;
@@ -214,7 +216,7 @@ export function messageTape(base, format) {
   }
 
   class Tape extends base.Tape {
-    #data = new Uint32Array(0);
+    #blocks = [];
     #used = 0;
 
     fits(n) {
@@ -225,19 +227,19 @@ export function messageTape(base, format) {
       if (n) {
         if (!(data instanceof Uint32Array) || !Number.isInteger(n) || n < 0 || n > data.length) throw Error("Invalid message batch.");
         validate(data, 0, n);
-        const end = this.#used + n + 2;
         if (!this.fits(n)) return false;
-        if (end > this.#data.length) {
-          const next = new Uint32Array(Math.min(limit, Math.max(128, end, this.#data.length * 2)));
-          next.set(this.#data);
-          this.#data = next;
-        }
       }
       if (!super.append(keys, x, y)) return false;
       if (n) {
-        this.#data[this.#used++] = this.length - 1;
-        this.#data[this.#used++] = n;
-        for (let i = 0; i < n; i++) this.#data[this.#used++] = data[i];
+        let block = this.#blocks.at(-1);
+        if (!block || block.used + n + 2 > block.data.length) {
+          block = { data: new Uint32Array(Math.max(room, n + 2)), used: 0 };
+          this.#blocks.push(block);
+        }
+        block.data[block.used++] = this.length - 1;
+        block.data[block.used++] = n;
+        for (let i = 0; i < n; i++) block.data[block.used++] = data[i];
+        this.#used += n + 2;
       }
       return true;
     }
@@ -248,7 +250,11 @@ export function messageTape(base, format) {
       const words = new Uint32Array(raw.length / 4 + this.#used + 1);
       words.set(new Uint32Array(raw.buffer));
       words[length] |= flag;
-      words.set(this.#data.subarray(0, this.#used), raw.length / 4);
+      let at = raw.length / 4;
+      for (const { data, used } of this.#blocks) {
+        words.set(data.subarray(0, used), at);
+        at += used;
+      }
       words[words.length - 1] = this.#used;
       words[check] = 0;
       words[check] = worldHash(words);

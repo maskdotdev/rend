@@ -58,6 +58,12 @@ async function check() {
   earlier.append(0, 0, 0)
   assert.deepEqual(empty.encode(world.s), earlier.encode(world.s))
   replay(world, openTape(earlier.encode(world.s)))
+  // A long recording is kept in blocks. Every word has to come back from the ends of them too.
+  const long = tapeCodec({ ...world.project, messages: { words: 1000, queue: 64 } }), kept = new long.Tape(7, 0)
+  const wide = tick => new Uint32Array(1002).fill(tick).with(0, 16).with(1, 1000)
+  for (let tick = 0; tick < 200; tick++) kept.append(0, 0, 0, wide(tick))
+  const back = long.openTape(kept.encode(world.s))
+  for (let tick = 0; tick < 200; tick++) assert.deepEqual(back.at(tick)[3], wide(tick))
   const record = batches => {
     const tape = new Tape(7, 0)
     for (const data of batches) tape.append(0, 0, 0, data ?? undefined)
@@ -189,7 +195,8 @@ async function browser(game, online, bytes, world, web) {
       }
       return [allocations - before, server.reused, server.sent, server.last, rendTest.stats().recorded, performance.now() - start]
     })
-    assert(stats[0] > 0 && stats[0] <= 8, `Expected only tape doublings, got ${stats[0]} allocations`)
+    assert(await page.evaluate(() => allocations > 0), "The counter missed the arrays of the start")
+    assert(stats[0] <= 1, `Expected at most one new block of the recording, got ${stats[0]} allocations`)
     assert.deepEqual(stats.slice(1, 5), [true, 5005, 5005, 5005])
     assert.equal(await page.evaluate(() => {
       const before = allocations
@@ -338,7 +345,7 @@ async function steady(chrome, game) {
     queue.start()
     function measure() {
       const before = performance.memory.usedJSHeapSize
-      for (let i = 0; i < 20000; i++) {
+      for (let i = 0; i < 5000; i++) {
         queue.before(true)
         historyWords[32] = 0
         historyWords[33] = 2
@@ -349,11 +356,11 @@ async function steady(chrome, game) {
       }
       return performance.memory.usedJSHeapSize - before
     }` })
-  // Allow the JIT to warm up. Exclude samples with a collection or another compilation.
-  const samples = await page.evaluate(() => Array.from({ length: 10 }, () => measure()))
+  // Allow the JIT to warm up. Exclude samples with a collection, another compilation or a new block of the recording.
+  const samples = await page.evaluate(() => Array.from({ length: 40 }, () => measure()))
   assert(samples.some(bytes => bytes !== 0), "Chromium did not measure the heap")
-  assert(samples.filter(bytes => bytes >= 0 && bytes < 1024).length >= 2, `Heap growth per 20,000 ticks in bytes: ${samples}`)
-  console.log("Heap change in bytes per 20,000 message ticks", samples.join(", "))
+  assert(samples.filter(bytes => bytes >= 0 && bytes < 1024).length >= 10, `Heap growth per 5,000 ticks in bytes: ${samples}`)
+  console.log("Heap change in bytes per 5,000 message ticks", samples.join(", "))
   await page.close()
 }
 
