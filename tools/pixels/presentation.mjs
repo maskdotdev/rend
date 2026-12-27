@@ -6,7 +6,10 @@ import { join } from "node:path"
 export const packetWords = 40 + 1024 * 12
 // What a stage without a background is shaded with.
 const plain = ["@engine/shaders/draw.frag", "@engine/shaders/plain.frag"]
-export const renderers = ["pixels", "sprites", "stage"]
+export const renderers = ["pixels", "quads", "sprites", "stage"]
+// The list of rend.Canvas, a header and then the quads. A game that draws a crowd asks for more of them.
+export const listWords = quads => 40 + 8 * quads
+const usualQuads = 1024, mostQuads = 1 << 20
 
 /** A path in export.json starts at the game's folder, or with @ at the repository. Returns it from the repository. */
 export const source = (home, file) => file.startsWith("@") ? file.slice(1) : join(home, file)
@@ -17,14 +20,16 @@ export const isFile = (file, ...kinds) => typeof file === "string" && new RegExp
 
 export function presentation({ renderer, presentation = {} }, config, folder) {
   const fail = message => { throw Error(`${config} ${message}`) }
-  if (!renderers.includes(renderer)) fail("needs a renderer (pixels, sprites or stage)")
+  if (!renderers.includes(renderer)) fail("needs a renderer (quads, pixels, sprites or stage)")
   if (!presentation || typeof presentation !== "object" || Array.isArray(presentation)) fail("needs presentation settings")
-  const packets = renderer !== "pixels", stage = renderer === "stage"
-  const allowed = stage ? ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] : packets ? ["atlas"] : []
+  const packets = renderer !== "pixels", stage = renderer === "stage", quads = renderer === "quads"
+  const allowed = quads ? ["atlas", "background", "quads"] : stage ? ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] : packets ? ["atlas"] : []
   for (const name of Object.keys(presentation)) {
     if (!allowed.includes(name)) fail(`has an unsupported presentation setting '${name}'`)
   }
   if (!packets) return {}
+  const { quads: most = usualQuads } = presentation
+  if (!Number.isInteger(most) || most < 16 || most > mostQuads) fail(`needs quads from 16 to ${mostQuads}, the most that one picture may hold`)
   // A game without pictures draws with shapes alone.
   const usual = file => existsSync(join(folder, file)) ? file : undefined
   const { atlas = usual("assets/atlas.png"), background = usual("assets/lake.png"), vertex, largeAtlas = false } = presentation
@@ -47,5 +52,6 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
       fail(`needs a project-relative ${name} file`)
     }
   }
+  if (quads) return { frameWords: listWords(most), frameSpan: 1, presentation: { atlas, background, quads: most } }
   return { frameWords: packetWords, presentation: { atlas, ...(stage && { background, vertex, fragment, material, largeAtlas }) } }
 }

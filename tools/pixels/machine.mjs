@@ -97,7 +97,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
   function frame(alpha) {
     if (!visual) throw Error("This machine has no display.")
     check("rend_draw", ...run, ...session.slice(0, 2), ...before,
-      ...sprites, ...wall, alpha, ...screen, ...output)
+      ...sprites, ...wall, alpha, screen[0], project.frameSpan ?? pixels, ...output)
     return view(screen)
   }
 

@@ -94,7 +94,7 @@ test "a full frame makes no allocation" {
     for _ in 0..MAX_PACKETS { c.solid(DOT, 0xffffffff) }
     let count = c.write(mut out)
     let made = std.perf.heap_allocs() - before
-    assert c.packets.len() == MAX_PACKETS
+    assert c.quads.len() == MAX_PACKETS
     assert count == 1024 && made == 0
 }
 
@@ -135,7 +135,7 @@ test "transparent packets are dropped" {
     let c = Canvas.open()
     c.solid(DOT, 0xffffff00)
     c.solid(DOT, fade(0xffffffff, 0))
-    assert c.count == 0 && c.valid
+    assert c.count == 0 && c.refused == 0
     assert fade(0x102030c8, 500) == 0x10203064
     assert fade(0x102030c8, 4000) == 0x102030c8
 }
@@ -174,4 +174,161 @@ test "generated draw streams keep order, skip invisible shapes and commit whole"
     } else {
         assert written == 0 && out == blank(room + 2)
     }
+}
+
+// ---- What packets cannot say ----
+
+priv const FOX: Rect = Rect { x: 8, y: 16, w: 32, h: 20 }
+
+priv fn staged() -> Canvas {
+    let c = Canvas.open()
+    c.begin(320, 180, 7)
+    c
+}
+
+test "the header holds what a host needs before it draws" {
+    // The list starts at word 40, and a quad has eight words.
+    assert std.mem.size_of<Quad>() == 32 && std.mem.size_of<Canvas>() == 40 * 4 + 1024 * 32
+    let c = staged()
+    assert !c.done()
+    c.solid(DOT, 0xffffffff)
+    assert c.done() && c.schema == 5 && c.clock == 7 && c.count == 1 && c.width == 320 && c.height == 180 && c.capacity == 1024
+    c.begin(100, 50, 8)
+    assert !c.done() && c.clock == 8 && c.width == 100
+}
+
+test "a thing in the middle of the view is in the middle of the stage" {
+    let c = staged()
+    c.look(Camera { x: 5000, y: -900, unit: 16 })
+    c.put(FOX, Put { x: 5000, y: -900 })
+    c.put(FOX, Put { x: 5001, y: -900 + 32, scale: 512, turn: 0x14000, mirror: true, add: true, sharp: true, flash: 250, color: 0x11223344 })
+    assert c.count == 2
+    assert c.quads[0] == Quad { x: 160 * 256, y: 90 * 256, size: 32 * 8 | (20 * 8) << 16, from: 8 | 16 << 16, part: 32 | 20 << 16, color: 0xffffffff, kind: SPRITE | FINE }
+    assert c.quads[1] == Quad { x: 160 * 256 + 16, y: 92 * 256, size: 64 * 8 | (40 * 8) << 16, from: 8 | 16 << 16, part: 32 | 20 << 16, color: 0x11223344,
+        effect: 250, kind: SPRITE | ADD | MIRROR | 0x4000 << 16 }
+}
+
+test "zoom grows places, sizes and shapes alike" {
+    let c = staged()
+    c.look(Camera { x: 0, y: 0, unit: 16, zoom: 512 })
+    c.put(FOX, Put { x: 160, y: 0 })
+    c.solid(area(0, 0, 16, 32), 0xff)
+    c.disc(-160, 0, 80, 0xff)
+    assert c.quads[0].x == (160 + 20) * 256 && c.quads[0].size == 64 * 8 | (40 * 8) << 16
+    assert c.quads[1].x == 161 * 256 && c.quads[1].y == 92 * 256 && c.quads[1].size == 2 * 8 | (4 * 8) << 16
+    assert c.quads[2].x == 140 * 256 && c.quads[2].size == 20 * 8 | (20 * 8) << 16 && c.quads[2].kind == ELLIPSE | FINE
+}
+
+test "a turned camera turns places and pictures" {
+    let c = staged()
+    // A quarter of a circle. What was to the right is now below.
+    c.look(Camera { x: 0, y: 0, turn: 0x4000 })
+    c.put(FOX, Put { x: 40, y: 0, turn: 0xf000 })
+    assert c.quads[0].x == 160 * 256 && c.quads[0].y == 130 * 256 && c.quads[0].kind >> 16 == 0x3000
+}
+
+test "a stage in smaller units starts in its corner" {
+    let c = staged()
+    c.stage(16)
+    c.put(FOX, Put { x: 8, y: 24 })
+    assert c.quads[0].x == 128 && c.quads[0].y == 384
+    c.stage()
+    c.solid(area(3, 4, 1, 1), 0xff)
+    assert c.quads[1].x == 896 && c.quads[1].y == 1152 && c.quads[1].size == 8 | 8 << 16
+}
+
+test "a line has its middle, its length and its angle" {
+    let c = staged()
+    c.line(10, 20, 40, 60, 3, 0xff)
+    let q = c.quads[0]
+    assert q.x == 25 * 256 && q.y == 40 * 256 && q.size == 50 * 8 | 24 << 16 && q.kind >> 16 == bearing(3, 4) && q.kind & 0xffff == SOLID | FINE
+}
+
+test "what the camera cannot see takes no room" {
+    let c = staged()
+    c.look(Camera { x: 0, y: 0, unit: 16 })
+    let edge = (160 + 16 + 10) * 16
+    c.put(FOX, Put { x: edge + 160, y: 0 })
+    c.put(FOX, Put { x: -edge - 160, y: 0 })
+    c.put(FOX, Put { x: 0, y: 0x7fffffff })
+    c.put(FOX, Put { x: 0, y: 0, scale: 0 })
+    c.light(-0x7fffffff, 0, 100, 0xffffffff)
+    assert c.count == 0 && c.lights == 0 && c.refused == 0
+    c.put(FOX, Put { x: edge - 160, y: 0 })
+    assert c.count == 1
+}
+
+test "no place of a world is too far for the camera" {
+    for zoom in [1u32, 256, 8192] {
+        for turn in [0u32, 0x2000] {
+            let c = staged()
+            for x in [-0x7fffffffi32, 0x7fffffff] {
+                for y in [-0x7fffffffi32, 0, 0x7fffffff] {
+                    c.look(Camera { x: 0 - x, y, zoom, turn })
+                    c.put(FOX, Put { x, y })
+                    c.solid(area(x, y, 1, 1), 0xff)
+                    c.solid(area(-0x7fffffff, y, 0x7fffffff, 1), 0xff)
+                    c.line(x, y, 0 - x, 0 - y, 1, 0xff)
+                    c.light(x, y, 0xffffffff, 0xffffffff)
+                }
+            }
+        }
+    }
+}
+
+test "a camera that shows nothing useful refuses the picture" {
+    for by in [Camera { x: 0, y: 0, unit: 0 }, Camera { x: 0, y: 0, zoom: 0 }, Camera { x: 0, y: 0, zoom: 8193 }, Camera { x: 0, y: 0, unit: 0xffffffff, zoom: 1 }] {
+        let c = staged()
+        c.solid(DOT, 0xff)
+        c.look(by)
+        assert !c.done()
+    }
+}
+
+test "dusk covers what is drawn before it and lights fill the list from its end" {
+    let c = staged()
+    c.solid(DOT, 0xff)
+    c.light(10, 20, 30, 0xffcc88ff)
+    c.dusk(0x20304000)
+    c.light(40, 20, 30, 0xffcc88ff)
+    c.solid(DOT, 0xff)
+    assert c.count == 2 && c.lit == 1 && c.dusk == 0x203040ff && c.lights == 2
+    assert c.quads[1023] == Quad { x: 2560, y: 5120, size: 480 | 480 << 16, color: 0xffcc88ff, kind: GLOW | ADD }
+    assert c.quads[1022].x == 10240
+    let out = blank(PACKET_WORDS * 2)
+    assert c.write(mut out) == 0
+}
+
+test "quads and lights share the room and one too many refuses the picture" {
+    let c = staged()
+    for _ in 0..1000 { c.solid(DOT, 0xff) }
+    for _ in 0..24 { c.light(10, 10, 10, 0xff) }
+    assert c.done()
+    let more = staged()
+    for _ in 0..1000 { more.solid(DOT, 0xff) }
+    for _ in 0..25 { more.light(10, 10, 10, 0xff) }
+    assert !more.done() && more.refused == TOO_MANY
+    c.solid(DOT, 0xff)
+    assert !c.done()
+}
+
+test "a list with more than packets can say is not written" {
+    for made in 0..5u32 {
+        let c = staged()
+        match made {
+            0 => c.solid(DOT, 0xff),
+            1 => c.disc(5, 5, 2, 0xff),
+            2 => c.glow(DOT, 0xff, true),
+            3 => c.put(FOX, Put { x: 9, y: 9, turn: 1 }),
+            _ => c.put(FOX, Put { x: 9, y: 9 }),
+        }
+        assert c.count == 1
+        let out = blank(PACKET_WORDS)
+        assert (c.write(mut out) == 1) == (made == 0)
+    }
+}
+
+test "a value between two ticks" {
+    assert between(10, 20, 0) == 10 && between(10, 20, 256) == 20 && between(-10, 10, 128) == 0
+    assert between(-0x7fffffff, 0x7fffffff, 256) == 0x7fffffff && between(0x7fffffff, -0x7fffffff, 256) == -0x7fffffff
 }

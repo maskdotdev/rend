@@ -147,6 +147,9 @@ pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>
   const values = {
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
+    PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",
+    DRAW: project.presentation?.quads ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o)`
+      : `${call}draw<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }`
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
     TAIL: events + (developer ? inspection(project, defines) : ""),
@@ -225,7 +228,7 @@ export async function compile(project, dir, target, developer = false, room = jo
         checkPadding(project, text)
         writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text)) + "\n")
         // Players hold every world as words, so they see one interface whatever its type.
-        writeFileSync(header, text.replace(/^extern \w+ rend_.*$/gm, line => line.replaceAll(name + "_World *", "uint32_t *")))
+        writeFileSync(header, text.replace(/^extern \w+ rend_.*$/gm, line => line.replaceAll(/\w+_(World|Canvas) \*/g, "uint32_t *")))
       }
     }
   } finally {

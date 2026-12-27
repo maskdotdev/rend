@@ -1,0 +1,152 @@
+namespace swarm
+
+// A hundred thousand birds that follow a lead. Each one has its own place and speed in the world and its own quad
+// in the picture. Places are in 64ths of a pixel, and so are speeds per tick.
+
+const BIRDS: u64 = 100000
+const UNIT: i32 = 64
+const WIDTH: i32 = 960 * 64
+const HEIGHT: i32 = 540 * 64
+const LEFT: u32 = 1
+const RIGHT: u32 = 2
+const UP: u32 = 4
+const DOWN: u32 = 8
+const LONG: u32 = 3600
+const REACH: i32 = 70 * 64 // how near the lead must come to a ring
+
+/// `x` and `y`, then the speeds, each as two signed halves of a word.
+@derive(Copy, Eq) @repr(C)
+pub struct Bird { place: u32 = 0, speed: u32 = 0 }
+
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, seed: u32 = 0, outcome: u32 = 0, rings: u32 = 0,
+    x: i32 = 0, y: i32 = 0, vx: i32 = 0, vy: i32 = 0,
+    ring_x: i32 = 0, ring_y: i32 = 0,
+    birds: [Bird; 100000]
+}
+
+@inline(always)
+fn low(word: u32) -> i32 { ((word & 0xffff) ^ 0x8000).to_i32() - 0x8000 }
+@inline(always)
+fn high(word: u32) -> i32 { ((word >> 16) ^ 0x8000).to_i32() - 0x8000 }
+@inline(always)
+@overflow(wrap)
+fn both(x: i32, y: i32) -> u32 { (x.to_i64() & 0xffff).to_u32() | (y.to_i64() & 0xffff).to_u32() << 16 }
+
+/// Something of 0 to 255 that a bird keeps for life.
+@inline(always)
+@overflow(wrap)
+fn own_mind(i: u64) -> u32 { (i.to_u32() * 0x9e3779b1) >> 24 }
+
+fn World.hang(mut w: World) {
+    w.ring_x = (80 + rend.below(w.seed, 2 * w.rings, 800).to_i32()) * UNIT
+    w.ring_y = (70 + rend.below(w.seed, 2 * w.rings + 1, 400).to_i32()) * UNIT
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) {
+        w.tick = 0
+        w.seed = seed
+        w.outcome = 0
+        w.rings = 0
+        w.x = WIDTH / 2
+        w.y = HEIGHT / 2
+        w.vx = 0
+        w.vy = 0
+        w.hang()
+        for i in 0..BIRDS {
+            let roll = rend.roll(seed ^ 0xb12d, i.to_u32())
+            // Halves of a pixel's 64ths fit a signed half word, because the stage is 61,440 wide.
+            let x = (roll & 0xffff).to_i32() * 960 / 2048 - 15360
+            let y = (roll >> 16).to_i32() * 540 / 2048 - 8640
+            w.birds[i] = Bird { place: both(x, y), speed: both((roll >> 3 & 127).to_i32() - 64, (roll >> 11 & 127).to_i32() - 64) }
+        }
+    }
+
+    @overflow(wrap)
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.outcome != 0 { return }
+        w.tick += 1
+        let k = input.keys
+        w.vx = w.vx * 15 / 16 + if k & LEFT != 0 { -28 } else if k & RIGHT != 0 { 28 } else { 0 }
+        w.vy = w.vy * 15 / 16 + if k & UP != 0 { -28 } else if k & DOWN != 0 { 28 } else { 0 }
+        w.x = std.num.clamp(w.x + w.vx, 0, WIDTH - 1)
+        w.y = std.num.clamp(w.y + w.vy, 0, HEIGHT - 1)
+        if away(w.x, w.ring_x) < REACH && away(w.y, w.ring_y) < REACH {
+            w.rings += 1
+            w.hang()
+        }
+        // Everyone is pulled to the lead and pushed around it. Each bird has its own idea of how much.
+        let lead_x = (w.x - WIDTH / 2) / 4
+        let lead_y = (w.y - HEIGHT / 2) / 4
+        let sway = rend.sin(w.tick * 251)
+        for i in 0..BIRDS {
+            let b = w.birds[i]
+            let own = own_mind(i)
+            let vx = low(b.speed)
+            let vy = high(b.speed)
+            let x = low(b.place)
+            let y = high(b.place)
+            let dx = lead_x + (own.to_i32() - 128) * 40 - x
+            let dy = lead_y + ((own * 7 & 255).to_i32() - 128) * 24 + (sway >> 5) - y
+            let pull = 9 + (own & 3).to_i32()
+            vx += ((dx - dy / 2) >> pull) - (vx >> 5)
+            vy += ((dy + dx / 2) >> pull) - (vy >> 5)
+            w.birds[i] = Bird { place: both(std.num.clamp(x + (vx >> 2), -30000, 30000), std.num.clamp(y + (vy >> 2), -30000, 30000)), speed: both(vx, vy) }
+        }
+        if w.tick == LONG { w.outcome = if w.rings >= 10 { 1 } else { 2 } }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 960, 540), 0x16203aff)
+        c.glow(rend.area(-200, 250, 1360, 600), 0xc8644cff)
+        c.stage(64)
+        let x = rend.between(before.x, w.x, blend)
+        let y = rend.between(before.y, w.y, blend)
+        c.disc(w.ring_x, w.ring_y, 46 * 64, 0xffd98a50, true)
+        c.look(rend.Camera { x: 0, y: 0, unit: 16 })
+        for i in 0..BIRDS {
+            let b = w.birds[i]
+            let was = before.birds[i].place
+            let bx = rend.between(low(was), low(b.place), blend)
+            let by = rend.between(high(was), high(b.place), blend)
+            let own = own_mind(i)
+            let wing = (w.tick / 3 + own) & 3
+            let shade = 0x60 + (own & 0x7f)
+            c.put(rend.Rect { x: 8 + wing * 48, y: 8, w: 32, h: 32 }, rend.Put {
+                x: bx, y: by, scale: 48 + (own & 31), turn: rend.bearing(low(b.speed), high(b.speed)),
+                color: shade << 24 | (shade * 7 / 8) << 16 | (shade + 0x20) << 8 | 0xff
+            })
+        }
+        c.stage(64)
+        c.light(x, y, 260 * 64, 0xffe0a0ff)
+        c.light(w.ring_x, w.ring_y, 120 * 64, 0xffb060ff)
+        c.dusk(0x506090ff)
+        c.disc(x, y, 5 * 64, 0xfff4d0ff)
+        for n in 0..std.num.min(w.rings, 40) { c.disc((20 + 14 * n.to_i32()) * 64, 20 * 64, 5 * 64, 0xffd98aff) }
+    }
+
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn outcome(w: Self) -> u32 { w.outcome }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if policy == 1 { return 0 }
+        (if w.ring_x < w.x - 400 { LEFT } else if w.ring_x > w.x + 400 { RIGHT } else { 0 }) |
+            (if w.ring_y < w.y - 400 { UP } else if w.ring_y > w.y + 400 { DOWN } else { 0 })
+    }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.rings
+        fields[1] = w.tick
+        2
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        let over = w.outcome != 0
+        .Some(rend.pixels.Scene { id: if over { 1 } else { 0 }, clock: w.tick, action: !over, home: over })
+    }
+}
+
+fn away(a: i32, b: i32) -> i32 { if a < b { b - a } else { a - b } }

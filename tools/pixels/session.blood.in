@@ -29,8 +29,8 @@ pub fn rend_prepare(mut art: [u32], mut wall: [u32]) -> u32 { @CALL@prepare<@OWN
 
 @export("rend_draw")
 pub fn rend_draw(r: [@WORLD@], h: [u32], p: [@WORLD@], art: [u32], mut wall: [u32], alpha: u32,
-                 mut pixels: [u32], mut o: [u32]) -> u32 {
-    @CALL@draw<@OWNER@>(@RULES@r, h, p, art, mut wall, alpha, mut pixels, mut o)
+                 mut pixels: [@PICTURE@], mut o: [u32]) -> u32 {
+    @DRAW@
 }
 
 @export("rend_route")

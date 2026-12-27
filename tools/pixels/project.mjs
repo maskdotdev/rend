@@ -136,7 +136,9 @@ export function gameProject(project, config, folder) {
   const game = { typed, title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
     audio, save, server, sounds, buttons, policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
   tapeFormat(game)
-  return { ...game, ...presentation(project, config, folder) }
+  const shown = presentation(project, config, folder)
+  if (shown.presentation?.quads && !typed) fail("needs a typed world for the quads renderer. See docs/worlds.md")
+  return { ...game, ...shown }
 }
 
 /** The table of sounds and the recordings it plays. Two games may share a file. */

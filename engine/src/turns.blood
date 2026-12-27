@@ -1,0 +1,72 @@
+namespace rend
+
+// Angles for games whose rules use whole numbers. A turn is in 65536ths of a circle. 0 points right and it grows
+// clockwise, because y goes down. Every device gets the same numbers.
+
+/// The sine of a turn, times 65536.
+@overflow(wrap)
+pub fn sin(turn: u32) -> i32 {
+    // Fold the circle onto its first quarter, where t runs from 0 to 16384.
+    let part = (turn & 0x7fff).to_i64()
+    let t = if part > 0x4000 { 0x8000 - part } else { part }
+    // The Taylor series of sin(t * pi / 32768). Everything is scaled by 2^30.
+    let x = t << 16
+    let square = (x * x) >> 30
+    let sum: i64 = 172272
+    sum = 5026995 - ((sum * square) >> 30)
+    sum = 85569306 - ((sum * square) >> 30)
+    sum = 693598668 - ((sum * square) >> 30)
+    sum = 1686629713 - ((sum * square) >> 30)
+    let value = ((((sum * x) >> 30) + 8192) >> 14).to_i32()
+    if turn & 0x8000 != 0 { 0 - value } else { value }
+}
+
+/// The cosine of a turn, times 65536.
+@overflow(wrap)
+pub fn cos(turn: u32) -> i32 { sin((turn & 0xffff) + 0x4000) }
+
+/// The way from (0, 0) to (x, y) as a turn, to about one 65536th. (0, 0) itself gives 0.
+@overflow(wrap)
+pub fn bearing(x: i32, y: i32) -> u32 {
+    let across = if x < 0 { 0 - x.to_i64() } else { x.to_i64() }
+    let down = if y < 0 { 0 - y.to_i64() } else { y.to_i64() }
+    let steep = down > across
+    let long = if steep { down } else { across }
+    if long == 0 { return 0 }
+    // The arc tangent of a slope up to 1, as five terms of a polynomial (Abramowitz and Stegun 4.4.47).
+    let slope = ((if steep { across } else { down }) << 24) / long
+    let square = (slope * slope) >> 24
+    let sum: i64 = 14242151
+    sum = ((sum * square) >> 24) - 58193963
+    sum = ((sum * square) >> 24) + 123138132
+    sum = ((sum * square) >> 24) - 225781269
+    sum = ((sum * square) >> 24) + 683473678
+    let part = (sum * slope) >> 24
+    let half = if steep { 0x40000000 - part } else { part }
+    let turn = if x < 0 { 0x80000000 - half } else { half }
+    ((((if y < 0 { 0 - turn } else { turn }) + 0x8000) >> 16) & 0xffff).to_u32()
+}
+
+/// How far (x, y) is from (0, 0), rounded down.
+@overflow(wrap)
+pub fn distance(x: i32, y: i32) -> u32 {
+    root((x.to_i64() * x.to_i64()).to_u64() + (y.to_i64() * y.to_i64()).to_u64())
+}
+
+/// The whole square root.
+pub fn root(n: u64) -> u32 {
+    let rest = n
+    let found: u64 = 0
+    let bit: u64 = 0x4000000000000000
+    while bit > rest { bit = bit >> 2 }
+    while bit != 0 {
+        if rest >= found + bit {
+            rest -= found + bit
+            found = (found >> 1) + bit
+        } else {
+            found = found >> 1
+        }
+        bit = bit >> 2
+    }
+    found.to_u32()
+}

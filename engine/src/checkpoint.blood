@@ -58,7 +58,7 @@ pub fn draw<G: Cartridge>(s: [u32], mut out: [u32]) -> u32 {
 pub fn resources(art: [u32]) -> u64 {
     if art.len() < 11 { return 0 }
     let footer = art[art.len() - 11..]
-    if footer[0] != 0x31415052 || footer[1] % 4 != 0 || footer[2] > 2 { return 0 }
+    if footer[0] != 0x31415052 || footer[1] % 4 != 0 || footer[2] > 3 { return 0 }
     let bytes = footer[1].to_u64()
     for size in footer[3..7] { bytes += size.to_u64() }
     if (bytes + 3) / 4 + 11 != art.len() { return 0 }

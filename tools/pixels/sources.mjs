@@ -111,7 +111,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
 /** The game, the packages it needs, and every file of theirs that a build reads. With `tests`, the game
  *  keeps its test files and its own manifest, which declares what they may use. `edits` holds text to build in place
  *  of some files, by path. */
-export function sources({ name, home, edits }, tests = false) {
+export function sources({ name, home, edits, presentation }, tests = false) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
   const packages = new Map([[name, open(name, home, true)]])
   for (const { home, deps } of packages.values()) {
@@ -128,6 +128,9 @@ export function sources({ name, home, edits }, tests = false) {
       ? ', ffi: Ffi { symbols: ["rend_frame", "rend_step"] }' : ""))
     for (const [path, text] of bloodFiles(found.home, own)) files.set(path, edits?.get(path) ?? text)
   }
+  // The list that a game draws into has as much room as it asks for.
+  const list = "engine/src/canvas.blood"
+  if (presentation?.quads && files.has(list)) files.set(list, files.get(list).replaceAll("1_024", String(presentation.quads)))
   // A small standalone cartridge can keep its session adapter beside its manifest.
   // It stays out of the cartridge binary and is compiled by every session command.
   const adapter = join(home, "session.blood"), staged = join(home, "src/session.blood")

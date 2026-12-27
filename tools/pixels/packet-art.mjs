@@ -13,12 +13,12 @@ const read = file => readFileSync(join(root, file))
 const limit = 16 << 20
 
 export function packetFiles({ home, renderer, presentation: p }, prepared) {
-  const stage = renderer === "stage", shader = "engine/shaders/" + renderer
+  const stage = renderer !== "sprites", shader = "engine/shaders/" + renderer
   const files = {
     vertex: p.vertex ? source(home, p.vertex) : shader + ".vert",
     fragment: p.fragment?.map(file => source(home, file)) ?? [shader + ".frag"],
     atlas: prepared ?? (p.atlas && source(home, p.atlas)),
-    ...(stage && { lake: p.background && source(home, p.background), ...(!p.material && { material: join(home, "assets/material.json") }) }),
+    ...(stage && { lake: p.background && source(home, p.background), ...(!p.material && !p.quads && { material: join(home, "assets/material.json") }) }),
   }
   const inputs = Object.values(files).flat().filter(Boolean)
   for (const file of inputs) {
@@ -51,18 +51,19 @@ function texture(file, background) {
 export async function packPackets(project, prefix, prepared) {
   const files = packetFiles(project, prepared), { presentation: p } = project
   const { water, glow, exposure, hue } = files.material ? JSON.parse(read(files.material)) : {}
-  const sprites = project.renderer === "sprites"
-  const material = p.material ?? (sprites ? [0, 0, 0, 0] : [water, glow, exposure, hue])
+  const sprites = project.renderer === "sprites", { quads } = p
+  const material = p.material ?? (sprites || quads ? [0, 0, 0, 0] : [water, glow, exposure, hue])
   if (material.some(n => !Number.isFinite(n) || !Number.isFinite(Math.fround(n)))) throw Error("Invalid stage material")
-  const atlas = files.atlas ? texture(files.atlas, false) : empty(...(sprites ? [512, 256] : [1024, 512]))
+  const atlas = files.atlas ? texture(files.atlas, false) : empty(...(quads ? [8, 8] : sprites ? [512, 256] : [1024, 512]))
   const lake = files.lake ? texture(files.lake, true) : sprites ? Buffer.alloc(0) : empty(1, 1)
   const width = atlas.readUInt32BE(16), height = atlas.readUInt32BE(20)
-  const valid = sprites ? width === 512 && height === 256 : p.largeAtlas
+  // Its copies of a half, a quarter and an eighth of the size need whole texels.
+  const valid = quads ? width % 8 === 0 && height % 8 === 0 : sprites ? width === 512 && height === 256 : p.largeAtlas
     ? width >= 1024 && height >= 512 && width <= 2048 && height <= 2048 : width === 1024 && height === 512
-  if (!valid || atlas.length > 4 << 20) throw Error(`Invalid ${width}x${height} atlas at ${files.atlas}`)
+  if (!valid || atlas.length > (quads ? 12 : 4) << 20) throw Error(`Invalid ${width}x${height} atlas at ${files.atlas}${quads ? ". Both sides need a multiple of 8" : ""}`)
   // Keep the original filtering and projection at the reference size. Other
   // dimensions use the session's logical stage, just like the sprite shader.
-  const sized = !sprites && !p.vertex && (project.width !== 960 || project.height !== 540)
+  const sized = !sprites && !quads && !p.vertex && (project.width !== 960 || project.height !== 540)
   const vertex = lean(files.vertex)
   const parts = [sized ? Buffer.concat([Buffer.from("#define REND_SIZED_STAGE 1\n"), vertex]) : vertex,
     joined(files.fragment), atlas, lake]
@@ -75,7 +76,7 @@ export async function packPackets(project, prefix, prepared) {
   const footer = Buffer.alloc(44)
   footer.write("RPA1")
   footer.writeUInt32LE(own.length, 4)
-  footer.writeUInt32LE(sprites ? 1 : p.largeAtlas ? 2 : 0, 8)
+  footer.writeUInt32LE(quads ? 3 : sprites ? 1 : p.largeAtlas ? 2 : 0, 8)
   parts.forEach((part, i) => footer.writeUInt32LE(part.length, 12 + 4 * i))
   material.forEach((n, i) => footer.writeFloatLE(n, 28 + 4 * i))
   const bytes = Buffer.concat([own, ...parts])

@@ -72,9 +72,17 @@ pub trait Game {
 /// Ends the round. The next tap starts another.
 pub fn Arcade.finish<G>(mut a: Arcade<G>) { a.enter(Phase.Over) }
 
+/// One draw command in wire order. `x` and `y` carry a bias of 4096. Colors are 0xRRGGBBAA.
+@derive(Copy, Eq)
+pub struct Packet {
+    kind: u32, x: u32, y: u32, w: u32, h: u32,
+    source_x: u32 = 0, source_y: u32 = 0, source_w: u32 = 0, source_h: u32 = 0,
+    color: u32, effect: u32 = 0, extra: u32 = 0
+}
+
 /// One frame's sprites, at most 64. One bad sprite, or one too many, refuses the whole frame.
 /// It is far smaller than a `Canvas`, which an interpreter would have to clear every frame.
-pub struct Screen { priv sprites: [rend.Packet; 64], priv count: u64 = 0, priv valid: bool = true }
+pub struct Screen { priv sprites: [Packet; 64], priv count: u64 = 0, priv valid: bool = true }
 
 /// Draws atlas pixels `x`, `y`, `w`, `h` with their top left at `dx`, `dy` on the 320 by 180 stage.
 pub fn Screen.sprite(mut s: Screen, x: u32, y: u32, w: u32, h: u32, dx: i32, dy: i32) {
@@ -85,7 +93,7 @@ pub fn Screen.sprite(mut s: Screen, x: u32, y: u32, w: u32, h: u32, dx: i32, dy:
         return
     }
     let scale = ARCADE_SCALE.to_i32()
-    s.sprites[s.count] = rend.Packet {
+    s.sprites[s.count] = Packet {
         kind: SPRITE, x: (dx * scale + BIAS).to_u32(), y: (dy * scale + BIAS).to_u32(),
         w: w * ARCADE_SCALE, h: h * ARCADE_SCALE,
         source_x: x, source_y: y, source_w: w, source_h: h, color: 0xffffffff
@@ -118,7 +126,7 @@ priv fn show_arcade<G: Game>(input: [u32], mut output: [u32]) fails { Refusal } 
     if output.len() != ARCADE_OUTPUT_WORDS { fail .Buffer }
     let a = restore_arcade<G>(input)?
     let pressed = a.play(input)
-    let to = Screen { sprites: [rend.Packet { kind: 0, x: 0, y: 0, w: 0, h: 0, color: 0 }; 64] }
+    let to = Screen { sprites: [Packet { kind: 0, x: 0, y: 0, w: 0, h: 0, color: 0 }; 64] }
     G.draw(a, mut to)
     if !to.valid || to.count == 0 { fail .Buffer }
     to.write(mut output[ARCADE_HEADER_WORDS..])

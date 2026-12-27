@@ -1,0 +1,55 @@
+namespace rend
+
+priv fn near(a: i64, b: i64, by: i64) -> bool { a - b <= by && b - a <= by }
+
+test "sine and cosine match the true values" {
+    // Rounded from 64-bit floating point.
+    for (turn, value) in [(0u32, 0i32), (1u32, 6i32), (100u32, 628i32), (4096u32, 25080i32), (8192u32, 46341i32), (10923u32, 56757i32), (16383u32, 65536i32), (16384u32, 65536i32), (20000u32, 61637i32), (32767u32, 6i32), (32768u32, 0i32), (40000u32, -41886i32), (49152u32, -65536i32), (65535u32, -6i32), (73728u32, 46341i32)] {
+        assert near(sin(turn).to_i64(), value.to_i64(), 1)
+        assert near(cos(turn + 0xc000).to_i64(), value.to_i64(), 1)
+    }
+    assert sin(0) == 0 && sin(0x4000) == 65536 && sin(0xc000) == -65536 && cos(0) == 65536 && cos(0x8000) == -65536
+    assert sin(0xffffffff) == sin(0xffff)
+}
+
+test "every turn has a sine and cosine on the circle" {
+    for turn in 0..65536u32 {
+        let x = cos(turn).to_i64()
+        let y = sin(turn).to_i64()
+        assert near(x * x + y * y, 0x100000000, 200000)
+        assert sin(turn) == 0 - sin(turn + 0x8000)
+    }
+}
+
+test "a way has its angle and its length" {
+    for (x, y, turn, long) in [(1i32, 0i32, 0i64, 1i64),
+        (0i32, 1i32, 16384i64, 1i64),
+        (-1i32, 0i32, 32768i64, 1i64),
+        (0i32, -1i32, 49152i64, 1i64),
+        (3i32, 4i32, 9672i64, 5i64),
+        (-300i32, 400i32, 23096i64, 500i64),
+        (1000000i32, -1i32, 0i64, 1000000i64),
+        (-2000000000i32, -2000000000i32, 40960i64, 2828427125i64),
+        (7i32, -1200i32, 49213i64, 1200i64),
+        (-5i32, -3i32, 38405i64, 6i64)] {
+        let found = bearing(x, y).to_i64()
+        assert near(found, turn, 1) || near(found, turn - 65536, 1)
+        assert near(distance(x, y).to_i64(), long, 1)
+    }
+    assert bearing(0, 0) == 0 && distance(0, 0) == 0 && distance(-0x7fffffff - 1, -0x7fffffff - 1) == 3037000499
+}
+
+test "an angle leads back to itself" {
+    for step in 0..512u32 {
+        let turn = step * 128 + 5
+        assert near(bearing(cos(turn), sin(turn)).to_i64(), turn.to_i64(), 1) && near(distance(cos(turn), sin(turn)).to_i64(), 65536, 2)
+    }
+}
+
+test "roots round down" {
+    for n in 0..70000u64 {
+        let r = root(n).to_u64()
+        assert r * r <= n && (r + 1) * (r + 1) > n
+    }
+    assert root(0xffffffffffffffff) == 0xffffffff && root(0xfffffffe00000001) == 0xffffffff && root(0xfffffffe00000000) == 0xfffffffe
+}

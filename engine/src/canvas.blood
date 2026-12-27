@@ -1,5 +1,10 @@
 namespace rend
 
+// One picture as a flat list of quads, back to front. A game fills it in the memory of its host, and the host
+// draws it with one call at the size of the screen. docs/drawing.md says what every quad looks like.
+//
+// Older players take packets instead. `Canvas.write` turns a plain list into those.
+
 pub const PACKET_WORDS: u64 = 12
 pub const MAX_PACKETS: u64 = 1024
 
@@ -15,7 +20,19 @@ const GLOW: u32 = 3
 const RING: u32 = 4
 const ELLIPSE: u32 = 5
 
-/// Logical pixels. The origin may be off stage.
+const ADD: u32 = 0x100 // adds its light to what is under it
+const FINE: u32 = 0x200 // smooth between texels, with soft edges on a shape
+const MIRROR: u32 = 0x400 // left and right swapped
+
+const LIST_SCHEMA: u32 = 5
+const TOO_MANY: u32 = 1
+const MALFORMED: u32 = 2
+
+const WHOLE_REACH: u32 = 0x1000000 // one unit is one pixel
+const MOST_REACH: u32 = 0x20000000 // 32 pixels. Any place of a world still fits in 64 bits
+const AWAY: i64 = 0x20000000 // two million pixels, which is off every stage
+
+/// Logical pixels, or units of the camera that looks. The origin may be off stage.
 @derive(Copy, Eq)
 pub struct Area { x: i32, y: i32, w: i32, h: i32 }
 
@@ -23,23 +40,100 @@ pub fn area(x: i32, y: i32, w: i32, h: i32) -> Area { Area { x, y, w, h } }
 /// The square around a circle with this center and radius.
 pub fn around(x: i32, y: i32, r: i32) -> Area { area(x - r, y - r, 2 * r, 2 * r) }
 
-/// One draw command in wire order. `x` and `y` carry a bias of 4096. Colors are 0xRRGGBBAA.
+/// Where a game looks from. Places and sizes are then in the units of its world. The point (x, y) appears in the
+/// middle of the stage. `unit` is how many of the world's units make one pixel, `zoom` is in 256ths and `turn` in
+/// 65536ths of a circle, clockwise.
 @derive(Copy, Eq)
-pub struct Packet {
-    kind: u32, x: u32, y: u32, w: u32, h: u32,
-    source_x: u32 = 0, source_y: u32 = 0, source_w: u32 = 0, source_h: u32 = 0,
-    color: u32, effect: u32 = 0, extra: u32 = 0
+pub struct Camera { x: i32, y: i32, unit: u32 = 1, zoom: u32 = 256, turn: u32 = 0 }
+
+/// How `Canvas.put` shows a piece of the atlas. (x, y) is its middle, in units of the camera. With `scale` 256 a
+/// texel is as large as a pixel. `turn` is clockwise in 65536ths of a circle. `sharp` keeps the edges of pixel art.
+@derive(Copy, Eq)
+pub struct Put {
+    x: i32, y: i32, scale: u32 = 256, turn: u32 = 0, color: u32 = 0xffffffff, flash: u32 = 0,
+    mirror: bool = false, add: bool = false, sharp: bool = false
 }
 
-/// Collects one frame, back to front. A frame with a malformed packet or one too many is
-/// refused whole, so it cannot reach the screen half drawn.
-/// Keep one per draw pass and pass it by mutable borrow. The 48 KiB packet buffer lives
-/// inline. Canvas deliberately has no Copy derive.
-pub struct Canvas { priv packets: [Packet; 1024], priv count: u64 = 0, priv valid: bool = true }
+/// One thing to draw, in the words that a graphics card reads. (x, y) is its middle in 256ths of a pixel. `size`
+/// has the width in its low half and the height above it, in 8ths of a pixel. `from` and `part` are its place and
+/// size in the atlas in the same way, in texels. `effect` holds two values of 0 to 1000. `kind` has the kind in its
+/// lowest byte, then flags, and the turn in its upper half.
+@derive(Copy, Eq) @repr(C)
+pub struct Quad { x: i32 = 0, y: i32 = 0, size: u32 = 0, from: u32 = 0, part: u32 = 0, color: u32 = 0, effect: u32 = 0, kind: u32 = 0 }
 
-// Blood 0.0.19 requires a literal length. The capacity test ties it to MAX_PACKETS.
-pub fn Canvas.open() -> Canvas {
-    Canvas { packets: [Packet { kind: 0, x: 0, y: 0, w: 0, h: 0, color: 0 }; 1024] }
+/// Collects one picture. A picture with a malformed quad or one too many is refused whole, so it cannot reach the
+/// screen half drawn. The host owns the memory, so pass it on by mutable borrow. Canvas deliberately has no Copy.
+///
+/// Hosts read the first 40 words. The list starts right after them, and lights fill it from its end.
+@repr(C)
+pub struct Canvas {
+    priv schema: u32 = LIST_SCHEMA, priv clock: u32 = 0, priv refused: u32 = 0,
+    // The camera. `reach` is how many 256ths of a pixel one unit covers, in 65536ths.
+    // What it looks at appears at `mid`, in 256ths of a pixel. Packets need the plain stage.
+    priv plain: u32 = 1, priv eye_x: i32 = 0, priv eye_y: i32 = 0, priv mid_x: i32 = 0, priv mid_y: i32 = 0,
+    priv reach: u32 = WHOLE_REACH, priv zoom: u32 = 256, priv turn: u32 = 0, priv cos: i32 = 65536, priv sin: i32 = 0,
+    priv spare: [u32; 19] = [0; 19],
+    priv count: u32 = 0, priv lights: u32 = 0,
+    // The quads before this one lie in the dark. `dusk` is the color of that dark and 0 without any.
+    priv lit: u32 = 0, priv dusk: u32 = 0,
+    priv width: u32 = 0, priv height: u32 = 0, priv capacity: u32 = 1_024, priv last: u32 = 0,
+    // Blood 0.0.19 requires a literal length. tools/pixels/sources.mjs replaces every 1_024 in this file with
+    // what the project asks for.
+    priv quads: [Quad; 1_024]
+}
+
+/// An empty list of its own, for a test or an older player. It knows no stage, so nothing is left out of it.
+pub fn Canvas.open() -> Canvas { Canvas { quads: [Quad {}; 1_024] } }
+
+/// Empties the list for a picture of this size. The old quads stay in memory behind the new count.
+pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
+    c.schema = LIST_SCHEMA
+    c.clock = clock
+    c.refused = 0
+    c.count = 0
+    c.lights = 0
+    c.lit = 0
+    c.dusk = 0
+    c.width = width
+    c.height = height
+    c.capacity = c.quads.len().to_u32()
+    c.last = 0
+    c.stage()
+}
+
+/// Whether the picture is complete and shows anything.
+pub fn Canvas.done(c: Canvas) -> bool { c.refused == 0 && c.count > 0 }
+
+/// How many quads the picture has so far.
+pub fn Canvas.drawn(c: Canvas) -> u32 { c.count }
+
+/// Everything after this is seen by the camera, until the next `look` or `stage`. A unit may cover at most 32
+/// pixels, zoom included.
+pub fn Canvas.look(mut c: Canvas, by: Camera) {
+    let reach = if by.unit == 0 { 0 } else { by.zoom.to_u64() * 65536 / by.unit.to_u64() }
+    if reach == 0 || reach > MOST_REACH.to_u64() {
+        c.refuse(MALFORMED)
+        return
+    }
+    c.plain = 0
+    c.eye_x = by.x
+    c.eye_y = by.y
+    c.mid_x = (c.width << 7).to_i32()
+    c.mid_y = (c.height << 7).to_i32()
+    c.reach = reach.to_u32()
+    c.zoom = by.zoom
+    c.turn = by.turn & 0xffff
+    c.cos = cos(by.turn)
+    c.sin = sin(by.turn)
+}
+
+/// Back to the stage, with (0, 0) in its top left corner. Every picture starts this way. With a `unit` of 16,
+/// places and sizes are in 16ths of a pixel.
+pub fn Canvas.stage(mut c: Canvas, unit: u32 = 1) {
+    c.look(Camera { x: 0, y: 0, unit })
+    c.mid_x = 0
+    c.mid_y = 0
+    c.plain = if unit == 1 { 1 } else { 0 }
 }
 
 pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) { c.shape(SOLID, to, color, 0) }
@@ -47,10 +141,13 @@ pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) { c.shape(SOLID, to, co
 /// The scene's background image, stretched over `to`. A game with its own backdrop material can
 /// pass it `effect` and `extra`, 0 to 1000 each. The shader reads them as 0 to 1 in `vEffect`.
 pub fn Canvas.backdrop(mut c: Canvas, to: Area, color: u32, effect: u32 = 0, extra: u32 = 0) {
-    c.push(to, Packet { kind: BACKDROP, x: 0, y: 0, w: 0, h: 0, color, effect, extra })
+    c.area(to, Quad { kind: BACKDROP, color }, effect, extra)
 }
 
-pub fn Canvas.glow(mut c: Canvas, to: Area, color: u32) { c.shape(GLOW, to, color, 0) }
+/// With `add` the glow brightens what is under it, as light does.
+pub fn Canvas.glow(mut c: Canvas, to: Area, color: u32, add: bool = false) {
+    c.shape(if add { GLOW | ADD } else { GLOW }, to, color, 0)
+}
 
 pub fn Canvas.ellipse(mut c: Canvas, to: Area, color: u32) { c.shape(ELLIPSE, to, color, 0) }
 
@@ -60,34 +157,109 @@ pub fn Canvas.ring(mut c: Canvas, to: Area, color: u32, thickness: u32) { c.shap
 /// Draws `from`, in atlas pixels, over `to`. `flash` and `outline` range from 0 to 1000.
 /// An empty `from` refuses the frame.
 pub fn Canvas.sprite(mut c: Canvas, to: Area, from: Rect, color: u32, flash: u32 = 0, outline: u32 = 0) {
-    c.push(to, Packet {
-        kind: SPRITE, x: 0, y: 0, w: 0, h: 0,
-        source_x: from.x, source_y: from.y, source_w: from.w, source_h: from.h,
-        color, effect: flash, extra: outline
-    })
+    if color & 255 == 0 { return }
+    if !in_atlas(from) {
+        c.refuse(MALFORMED)
+        return
+    }
+    c.area(to, Quad { kind: SPRITE, from: from.x | from.y << 16, part: from.w | from.h << 16, color }, flash, outline)
 }
 
-/// Writes the packets from the start of `words` and returns how many there are.
-/// Returns 0 and writes nothing when the frame was refused or does not fit.
+/// Draws a piece of the atlas around a point. This is the call for moving things. It can turn them, and the
+/// picture moves smoothly between the pixels of the stage. What the camera cannot see takes no room in the list.
+@inline
+pub fn Canvas.put(mut c: Canvas, from: Rect, at: Put) {
+    if at.color & 255 == 0 { return }
+    if !in_atlas(from) || at.flash > MAX_EFFECT {
+        c.refuse(MALFORMED)
+        return
+    }
+    // Eighths of a pixel. A texel is `scale` 256ths of a pixel at zoom 256.
+    let grow = at.scale.to_u64() * c.zoom.to_u64()
+    let w = (from.w.to_u64() * grow + 4096) >> 13
+    let h = (from.h.to_u64() * grow + 4096) >> 13
+    let flags = if at.sharp { SPRITE } else { SPRITE | FINE }
+    if at.add { flags |= ADD }
+    if at.mirror { flags |= MIRROR }
+    let shown = c.seen(at.x.to_i64() - c.eye_x.to_i64(), at.y.to_i64() - c.eye_y.to_i64(), 16, w, h, Quad {
+        from: from.x | from.y << 16, part: from.w | from.h << 16, color: at.color, effect: at.flash,
+        kind: flags | (((at.turn & 0xffff) + c.turn) & 0xffff) << 16
+    })
+    if shown is .Some(q) { c.push(q) }
+}
+
+/// A rectangle around a point with soft edges, turned clockwise.
+pub fn Canvas.bar(mut c: Canvas, x: i32, y: i32, w: u32, h: u32, turn: u32, color: u32, add: bool = false) {
+    c.fine(if add { SOLID | ADD } else { SOLID }, x, y, w, h, turn, color)
+}
+
+/// A straight line with soft edges.
+pub fn Canvas.line(mut c: Canvas, x: i32, y: i32, x2: i32, y2: i32, thickness: u32, color: u32, add: bool = false) {
+    // Halves always fit, however far apart the ends are.
+    let dx = (x2.to_i64() - x.to_i64())
+    let dy = (y2.to_i64() - y.to_i64())
+    let far = dx > 0x7fffffff || dx < -0x7fffffff || dy > 0x7fffffff || dy < -0x7fffffff
+    let across = (if far { dx / 2 } else { dx }).to_i32()
+    let down = (if far { dy / 2 } else { dy }).to_i32()
+    let long = distance(across, down)
+    let mid_x = ((x.to_i64() + x2.to_i64()) >> 1).to_i32()
+    let mid_y = ((y.to_i64() + y2.to_i64()) >> 1).to_i32()
+    c.bar(mid_x, mid_y, if far { 0xffffffff } else { long }, thickness, bearing(across, down), color, add)
+}
+
+/// A filled circle around a point with a soft edge.
+pub fn Canvas.disc(mut c: Canvas, x: i32, y: i32, radius: u32, color: u32, add: bool = false) {
+    let side = std.num.min(radius, 0x7fffffff) * 2
+    c.fine(if add { ELLIPSE | ADD } else { ELLIPSE }, x, y, side, side, 0, color)
+}
+
+/// Darkens everything drawn so far to `color`. 0x80 in a channel changes nothing, 0 is black and 0xff doubles it.
+/// What follows stays as it is, such as words and buttons. Lights brighten the dark, whenever they are drawn.
+pub fn Canvas.dusk(mut c: Canvas, color: u32) {
+    c.lit = c.count
+    c.dusk = color | 255
+}
+
+/// A round light in the dark of `dusk`. It adds `color` in the middle and fades to nothing at `radius`.
+pub fn Canvas.light(mut c: Canvas, x: i32, y: i32, radius: u32, color: u32) {
+    if color & 255 == 0 { return }
+    let side = (radius.to_u64() * c.reach.to_u64() + 0x80000) >> 20
+    let shown = c.seen(x.to_i64() - c.eye_x.to_i64(), y.to_i64() - c.eye_y.to_i64(), 16, side, side, Quad { color, kind: GLOW | ADD })
+    let .Some(q) = shown else { return }
+    if c.count.to_u64() + c.lights.to_u64() >= c.quads.len() {
+        c.refuse(TOO_MANY)
+        return
+    }
+    c.lights += 1
+    c.quads[c.quads.len() - c.lights.to_u64()] = q
+}
+
+/// Writes the list as packets from the start of `words` and returns how many there are. Returns 0 and writes
+/// nothing when the picture was refused, does not fit or needs more than a packet can say.
 pub fn Canvas.write(c: Canvas, mut words: [u32]) -> u32 {
-    if !c.valid || c.count * PACKET_WORDS > words.len() { return 0 }
+    let count = c.count.to_u64()
+    if c.refused != 0 || count > MAX_PACKETS || count * PACKET_WORDS > words.len() || c.dusk != 0 { return 0 }
+    for q in c.quads[..count] { if q.kind > 0xff { return 0 } }
     let at: u64 = 0
-    for p in c.packets[..c.count] {
-        words[at] = p.kind
-        words[at + 1] = p.x
-        words[at + 2] = p.y
-        words[at + 3] = p.w
-        words[at + 4] = p.h
-        words[at + 5] = p.source_x
-        words[at + 6] = p.source_y
-        words[at + 7] = p.source_w
-        words[at + 8] = p.source_h
-        words[at + 9] = p.color
-        words[at + 10] = p.effect
-        words[at + 11] = p.extra
+    for q in c.quads[..count] {
+        let w = (q.size & 0xffff) >> 3
+        let h = q.size >> 19
+        words[at] = q.kind
+        // The middle of an odd size lies on half a pixel, so both sums are whole again.
+        words[at + 1] = (((q.x >> 7) - w.to_i32()) / 2 + BIAS).to_u32()
+        words[at + 2] = (((q.y >> 7) - h.to_i32()) / 2 + BIAS).to_u32()
+        words[at + 3] = w
+        words[at + 4] = h
+        words[at + 5] = q.from & 0xffff
+        words[at + 6] = q.from >> 16
+        words[at + 7] = q.part & 0xffff
+        words[at + 8] = q.part >> 16
+        words[at + 9] = q.color
+        words[at + 10] = q.effect & 0xffff
+        words[at + 11] = q.effect >> 16
         at += PACKET_WORDS
     }
-    c.count.to_u32()
+    c.count
 }
 
 /// Scales the color's opacity by `level` thousandths.
@@ -95,21 +267,88 @@ pub fn fade(color: u32, level: u32) -> u32 {
     (color & 0xffffff00) | ((color & 255) * std.num.min(level, 1000) / 1000)
 }
 
-priv fn Canvas.shape(mut c: Canvas, kind: u32, to: Area, color: u32, effect: u32) {
-    c.push(to, Packet { kind, x: 0, y: 0, w: 0, h: 0, color, effect })
+/// A value between two ticks, for drawing. `blend` runs from 0 for `before` to 256 for `now`.
+pub fn between(before: i32, now: i32, blend: u32) -> i32 {
+    (before.to_i64() + (((now.to_i64() - before.to_i64()) * blend.to_i64()) >> 8)).to_i32()
 }
 
-/// Transparent packets are dropped here, so callers can fade things out without checking.
-priv fn Canvas.push(mut c: Canvas, to: Area, p: Packet) {
-    if p.color & 255 == 0 { return }
-    let no_source = p.kind == SPRITE && (p.source_w == 0 || p.source_h == 0)
-    if c.count >= MAX_PACKETS || no_source || !fits(to) || p.effect > MAX_EFFECT || p.extra > MAX_EFFECT {
-        c.valid = false
+priv fn in_atlas(from: Rect) -> bool {
+    from.w != 0 && from.h != 0 && from.x <= 0xffff && from.y <= 0xffff && from.w <= 0xffff && from.h <= 0xffff
+}
+
+@cold
+priv fn Canvas.refuse(mut c: Canvas, why: u32) { if c.refused == 0 { c.refused = why } }
+
+priv fn Canvas.shape(mut c: Canvas, kind: u32, to: Area, color: u32, effect: u32) {
+    c.area(to, Quad { kind, color }, effect, 0)
+}
+
+/// (x, y), `w` and `h` are in units of the camera.
+priv fn Canvas.fine(mut c: Canvas, kind: u32, x: i32, y: i32, w: u32, h: u32, turn: u32, color: u32) {
+    if color & 255 == 0 { return }
+    let shown = c.seen(x.to_i64() - c.eye_x.to_i64(), y.to_i64() - c.eye_y.to_i64(), 16, c.eighths(w), c.eighths(h), Quad {
+        color, kind: kind | FINE | (((turn & 0xffff) + c.turn) & 0xffff) << 16
+    })
+    if shown is .Some(q) { c.push(q) }
+}
+
+/// Transparent quads are dropped here, so callers can fade things out without checking.
+priv fn Canvas.area(mut c: Canvas, to: Area, q: Quad, effect: u32, extra: u32) {
+    if q.color & 255 == 0 { return }
+    if effect > MAX_EFFECT || extra > MAX_EFFECT || to.w < 1 || to.h < 1 || c.plain != 0 && !fits(to) {
+        c.refuse(MALFORMED)
         return
     }
-    c.packets[c.count] = Packet {
-        x: (to.x + BIAS).to_u32(), y: (to.y + BIAS).to_u32(), w: to.w.to_u32(), h: to.h.to_u32(), ..p
+    let drawn = Quad { effect: effect | extra << 16, kind: q.kind | c.turn << 16, ..q }
+    // Twice the middle is whole, so an odd size loses nothing.
+    if c.plain != 0 {
+        c.push(Quad {
+            x: (2 * to.x + to.w) * 128, y: (2 * to.y + to.h) * 128, size: (to.w * 8).to_u32() | (to.h * 8).to_u32() << 16, ..drawn
+        })
+        return
     }
+    let dx = 2 * (to.x.to_i64() - c.eye_x.to_i64()) + to.w.to_i64()
+    let dy = 2 * (to.y.to_i64() - c.eye_y.to_i64()) + to.h.to_i64()
+    if c.seen(dx, dy, 17, c.eighths(to.w.to_u32()), c.eighths(to.h.to_u32()), drawn) is .Some(q) { c.push(q) }
+}
+
+/// A length of the camera's units in 8ths of a pixel.
+@inline
+priv fn Canvas.eighths(c: Canvas, length: u32) -> u64 { (length.to_u64() * c.reach.to_u64() + 0x100000) >> 21 }
+
+/// The quad where the camera sees it, or nothing when it is outside the stage or too small to show. (dx, dy) starts
+/// at the eye, and dividing by 2^down after the reach gives 256ths of a pixel.
+@inline
+priv fn Canvas.seen(mut c: Canvas, dx: i64, dy: i64, down: i64, w: u64, h: u64, q: Quad) -> Option<Quad> {
+    if w == 0 || h == 0 { return .None }
+    if w > 0xffff || h > 0xffff {
+        c.refuse(MALFORMED)
+        return .None
+    }
+    let x = (dx * c.reach.to_i64()) >> down
+    let y = (dy * c.reach.to_i64()) >> down
+    if x < 0 - AWAY || x > AWAY || y < 0 - AWAY || y > AWAY { return .None }
+    if c.turn != 0 {
+        let across = (x * c.cos.to_i64() - y * c.sin.to_i64()) >> 16
+        y = (x * c.sin.to_i64() + y * c.cos.to_i64()) >> 16
+        x = across
+    }
+    x += c.mid_x.to_i64()
+    y += c.mid_y.to_i64()
+    // Half the width and height together reach past every corner, however the quad is turned.
+    let far = (w + h).to_i64() << 4
+    if c.width != 0 && (x + far < 0 || y + far < 0 || x - far > c.width.to_i64() << 8 || y - far > c.height.to_i64() << 8) { return .None }
+    .Some(Quad { x: x.to_i32(), y: y.to_i32(), size: w.to_u32() | h.to_u32() << 16, ..q })
+}
+
+@inline
+priv fn Canvas.push(mut c: Canvas, q: Quad) {
+    let at = c.count.to_u64()
+    if at + c.lights.to_u64() >= c.quads.len() {
+        c.refuse(TOO_MANY)
+        return
+    }
+    c.quads[at] = q
     c.count += 1
 }
 

@@ -164,11 +164,11 @@ export async function checkWorld(project, bytes, header) {
   }
 
   if (project.art) return // its own art is not made yet
-  const { width, height, frameWords = width * height } = project, frame = game.blood_alloc(frameWords * 4, 16) >>> 0
+  const { width, height, frameWords = width * height, frameSpan = frameWords } = project, frame = game.blood_alloc(frameWords * 4, 16) >>> 0
   if (!frame) fail("the picture does not fit in memory")
   view(frame, frameWords * 4).fill(1)
   call(side, "Opening a run", "rend_open", 7, 0, 1, 0, ...session(side))
-  const drawn = call(side, "Drawing", "rend_draw", side.run, ONE, side.notes, NOTES, side.run, 0, frame, 0, frame, 0, 256, frame, frameWords, side.output, OUTPUT_WORDS)
-  if (project.presentation) { if (drawn !== 1) fail(`World.draw drew nothing. The ${project.renderer} renderer needs 1 to 1,024 packets in every picture.`) }
+  const drawn = call(side, "Drawing", "rend_draw", side.run, ONE, side.notes, NOTES, side.run, 0, frame, 0, frame, 0, 256, frame, frameSpan, side.output, OUTPUT_WORDS)
+  if (project.presentation) { if (drawn !== 1) fail(`World.draw drew nothing. The ${project.renderer} renderer needs 1 to ${(project.presentation.quads ?? 1024).toLocaleString("en")} ${project.renderer === "quads" ? "quads" : "packets"} in every picture.`) }
   else if (view(frame, frameWords * 4).every(byte => byte === 1)) fail("World.paint must fill the picture for the pixels renderer.")
 }

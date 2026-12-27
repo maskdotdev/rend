@@ -405,10 +405,11 @@ function step(delay, input) {
 
 function draw(alpha) {
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
-    alpha, pixelsAt, @FRAME@, outAt, OUTPUTS);
+    alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
-  if (@PACKETS@) presenter.draw(picture, context);
+  if (@QUADS@) presenter.draw(picture);
+  else if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
   shownAlpha = alpha;
   dirty = false;
@@ -498,7 +499,7 @@ function control({ op, input, count, tape, hash }) {
     const shown = [canvas.width, canvas.height];
     [canvas.width, canvas.height] = [WIDTH, HEIGHT];
     draw(256);
-    result.image = context.getImageData(0, 0, WIDTH, HEIGHT).data;
+    result.image = @QUADS@ ? presenter.read() : context.getImageData(0, 0, WIDTH, HEIGHT).data;
     [canvas.width, canvas.height] = shown;
     draw(256);
   }
@@ -615,7 +616,7 @@ function sharpen() {
   new ResizeObserver(() => {
     const { clientWidth: w, clientHeight: h } = canvas;
     if (!w || !h) return;
-    const scale = Math.min(window.devicePixelRatio || 1, SHARPEST / Math.max(w, h));
+    const scale = Math.min(window.devicePixelRatio || 1, @QUADS@ ? Infinity : SHARPEST / Math.max(w, h));
     const size = [Math.round(w * scale), Math.round(h * scale)];
     if (size[0] === canvas.width && size[1] === canvas.height) return;
     [canvas.width, canvas.height] = size;
@@ -625,8 +626,10 @@ function sharpen() {
 
 async function start() {
   // Pixel games send frames from the CPU. A test and a preview read the picture back.
-  context = canvas.getContext("2d", { alpha: false, willReadFrequently: !@PACKETS@ || testing || @PREVIEW@ });
-  if (!context) throw new Error("This browser cannot draw to the canvas.");
+  if (!@QUADS@) {
+    context = canvas.getContext("2d", { alpha: false, willReadFrequently: !@PACKETS@ || testing || @PREVIEW@ });
+    if (!context) throw new Error("This browser cannot draw to the canvas.");
+  }
   if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old to unpack the game.");
   const el = document.getElementById("bundle");
   const data = unpack(el.textContent, packedLength);
@@ -641,8 +644,8 @@ async function start() {
   else artAt = allocate(1);
   look();
   if (@PACKETS@) {
-    presenter = packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, { display: project.display ?? title,
-      lost: guard(interrupt), restored: () => { dirty = true; }, fail });
+    const hooks = { display: project.display ?? title, lost: guard(interrupt), restored: () => { dirty = true; }, fail };
+    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (!testing) sharpen();
   }
@@ -671,7 +674,7 @@ async function start() {
     // A valid project name can also be a browser property, such as history.
     window.rendTest = Object.freeze({
       ...(@TYPED@ ? { waiting: () => !!(flags & WAIT) } : {}),
-      ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + picture[32] * 12) } : {}),
+      ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + picture[32] * (@QUADS@ ? 8 : 12)) } : {}),
       snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
         practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),
