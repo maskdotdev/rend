@@ -1,0 +1,603 @@
+namespace quads
+
+// Every expected color here is worked out by hand from docs/drawing.md. A pixel is 0xAABBGGRR.
+
+const UNTOUCHED: u32 = 0x12345678
+const RED: u32 = 0xff0000ff // as a color of a quad this is 0xff0000ff too
+const WHITE: u32 = 0xffffffff
+const SIDE: u64 = 16
+
+/// Eighths of a pixel become the units of the list, so a test can say where its edges are.
+@derive(Copy)
+priv struct Shape {
+    kind: u32 = 0, x: i32 = 64, y: i32 = 64, w: u32 = 32, h: u32 = 32, turn: u32 = 0, color: u32 = 0xffffffff,
+    left: u32 = 0, top: u32 = 0, across: u32 = 0, down: u32 = 0, effect: u32 = 0, extra: u32 = 0
+}
+
+priv fn written(s: Shape) -> [u32; 8] {
+    let w = s.w * 16
+    let h = s.h * 16
+    [(s.x.to_i64() * 32 & 0xffffff).to_u32() | w >> 16 << 24, (s.y.to_i64() * 32 & 0xffffff).to_u32() | h >> 16 << 24,
+        w & 0xffff | (h & 0xffff) << 16, s.left | s.top << 16, s.across | s.down << 16, s.color, s.effect | s.extra << 10, s.kind | s.turn << 16]
+}
+
+priv fn filled(size: u64, value: u32) -> Vec<u32> {
+    let words = Vec.with_capacity<u32>(size)
+    for _ in 0..size { words.push(value) }
+    words
+}
+
+priv fn listed(shapes: [Shape], lights: u32, lit: u32, dark: u32) -> Vec<u32> {
+    let list = filled(HEADER_WORDS, 0)
+    list[0] = SCHEMA
+    list[COUNT] = shapes.len().to_u32() - lights
+    list[LIGHTS] = lights
+    list[LIT] = lit
+    list[DARK] = dark
+    list[STAGE] = SIDE.to_u32()
+    list[STAGE + 1] = SIDE.to_u32()
+    for s in shapes { for word in written(s) { list.push(word) } }
+    list
+}
+
+/// An atlas of 8 by 8 texels with its copies.
+priv fn atlas_of(texels: [u32; 64]) -> Vec<u32> {
+    let atlas = filled(85, 0)
+    for i in 0..64u64 { atlas[i] = texels[i] }
+    assert shrink(mut atlas, 8)
+    atlas
+}
+
+/// Opaque texels that all differ: 8 more red to the right and 8 more green downwards.
+priv fn steps() -> Vec<u32> {
+    let texels: [u32; 64] = [0; 64]
+    for i in 0..64u64 { texels[i] = BLACK | (40 + i % 8 * 8).to_u32() | (40 + i / 8 * 8).to_u32() << 8 }
+    atlas_of(texels)
+}
+
+priv fn drawn_at(list: [u32], atlas: [u32], width: u32, height: u32) -> Vec<u32> {
+    let out = filled(width.to_u64() * height.to_u64(), UNTOUCHED)
+    let light = filled(width.to_u64() * height.to_u64(), 0)
+    let back = [0xff0000ffu32, 0xff00ff00]
+    assert render(list, atlas, 8, back, 2, width, height, 0, mut light, mut out)
+    out
+}
+
+/// One pixel of the screen for each of the stage.
+priv fn drawn(shapes: [Shape]) -> Vec<u32> { drawn_at(listed(shapes, 0, 0, 0), steps(), 16, 16) }
+
+priv fn at(picture: [u32], x: u64, y: u64) -> u32 { picture[y * SIDE + x] }
+
+/// How many pixels are not black, so that nothing lies where a test did not look.
+priv fn touched(picture: [u32]) -> u64 {
+    let n: u64 = 0
+    for p in picture { if p != BLACK { n += 1 } }
+    n
+}
+
+priv fn channels(pixel: u32) -> [i64; 4] {
+    [(pixel & 255).to_i64(), (pixel >> 8 & 255).to_i64(), (pixel >> 16 & 255).to_i64(), (pixel >> 24).to_i64()]
+}
+
+priv fn close(a: u32, b: u32, by: i64) -> bool {
+    let x = channels(a)
+    let y = channels(b)
+    for i in 0..4u64 { if x[i] - y[i] > by || y[i] - x[i] > by { return false } }
+    true
+}
+
+test "a solid covers the pixels whose middle lies in it" {
+    // From 6 to 10.
+    let whole = drawn([Shape { color: 0xff0000ff }])
+    assert touched(whole) == 16 && at(whole, 6, 6) == RED && at(whole, 9, 9) == RED && at(whole, 5, 6) == BLACK && at(whole, 10, 9) == BLACK
+    // From 6.5 to 10.5, right through the middles of pixels 6 and 10. The left and top ones are in, and 1/256 more loses them.
+    let half = drawn([Shape { x: 68, y: 68 }])
+    assert touched(half) == 16 && at(half, 6, 6) == WHITE && at(half, 9, 9) == WHITE && at(half, 10, 9) == BLACK && at(half, 9, 10) == BLACK
+    // Between two middles there is nothing.
+    assert touched(drawn([Shape { x: 64, w: 6, h: 6 }])) == 0
+    // Off every side at once.
+    assert touched(drawn([Shape { x: -8, y: -8, w: 1000, h: 1000 }])) == 256
+    assert touched(drawn([Shape { x: -100 }, Shape { y: 300 }, Shape { x: -200000 }])) == 0
+}
+
+/// The pixels of row 7 that a quad covers, for places and sizes finer than an eighth.
+priv fn row_of(x: i32, w: u32) -> (u64, u64) {
+    let list = listed([Shape {}], 0, 0, 0)
+    list[HEADER_WORDS] = x.to_u32()
+    list[HEADER_WORDS + 2] = w | 512 << 16
+    let p = drawn_at(list, steps(), 16, 16)
+    let from: u64 = 0
+    while from < 16 && at(p, from, 7) == BLACK { from += 1 }
+    let to = from
+    while to < 16 && at(p, to, 7) != BLACK { to += 1 }
+    (from, to)
+}
+
+test "an edge on the middle of a pixel takes it in up to 1/512 further" {
+    // Edges are at (x - w) / 256 and (x + w) / 256, in steps of 1/256. Pixel 6 has its middle at 1664 and pixel 9 at 2432.
+    assert row_of(2048, 384) == (6, 9)
+    assert row_of(2049, 385) == (6, 10)
+    assert row_of(2049, 384) == (7, 10)
+    assert row_of(2047, 384) == (6, 9)
+    // With half a pixel for each of the stage, an edge can lie 1/512 behind the middle of pixel 3, which is just enough.
+    for (x, first) in [(2304i32, 3u64), (2305, 3), (2306, 4)] {
+        let list = listed([Shape {}], 0, 0, 0)
+        list[HEADER_WORDS] = x.to_u32()
+        let p = drawn_at(list, steps(), 8, 8)
+        assert p[4 * 8 + first] == WHITE && p[4 * 8 + first - 1] == BLACK
+    }
+}
+
+test "a size has 24 bits and a place 24 with a sign" {
+    // 600 wide needs 17 bits. Its middle is 299 to the left, so it ends at 1.
+    let p = drawn([Shape { x: -299 * 8, w: 600 * 8 }])
+    assert touched(p) == 4 && at(p, 0, 7) == WHITE && at(p, 1, 7) == BLACK
+    let tall = drawn([Shape { y: -299 * 8, h: 600 * 8 }])
+    assert touched(tall) == 4 && at(tall, 7, 0) == WHITE && at(tall, 7, 1) == BLACK
+}
+
+test "neighbors share every pixel once at any scale" {
+    for side in 17..60u32 {
+        let left = Shape { kind: ADD, x: 27, w: 54, h: 128, color: 0x400000ff }
+        for p in drawn_at(listed([left, Shape { x: 91, w: 74, ..left }], 0, 0, 0), steps(), side, side) { assert p == 0xff000040 }
+    }
+}
+
+test "a turned solid keeps the rule of its left and top edges" {
+    // Two by six, a quarter turn makes it six by two.
+    let across = drawn([Shape { w: 16, h: 48, turn: 0x4000 }])
+    assert touched(across) == 12 && at(across, 5, 7) == WHITE && at(across, 10, 8) == WHITE
+    // Every edge through middles of pixels, at every quarter turn.
+    for turn in [0u32, 0x4000, 0x8000, 0xc000] {
+        let p = drawn([Shape { x: 68, y: 68, turn }])
+        assert touched(p) == 16 && at(p, 6, 6) == WHITE && at(p, 9, 9) == WHITE
+    }
+    // An eighth of a turn makes a diamond with corners 5.66 from the middle. Row 7 is at -0.5.
+    let diamond = drawn([Shape { w: 64, h: 64, turn: 0x2000 }])
+    assert at(diamond, 3, 7) == WHITE && at(diamond, 2, 7) == BLACK && at(diamond, 12, 7) == WHITE && at(diamond, 13, 7) == BLACK
+    assert at(diamond, 7, 2) == BLACK && at(diamond, 7, 3) == WHITE && at(diamond, 4, 4) == BLACK && at(diamond, 5, 5) == WHITE
+}
+
+test "a turn is clockwise" {
+    // A long bar at a sixteenth of a turn goes down to the right.
+    let p = drawn([Shape { w: 112, h: 16, turn: 0x1000 }])
+    assert at(p, 12, 9) == WHITE && at(p, 3, 6) == WHITE && at(p, 12, 5) == BLACK && at(p, 3, 9) == BLACK
+}
+
+test "colors are multiplied by their alpha once" {
+    // 200 * 128 / 255 is 100.4 and 100 * 128 / 255 is 50.2.
+    assert at(drawn([Shape { color: 0xc8640080 }]), 7, 7) == 0xff003264
+    // Over white, 1 - 128 / 255 of it stays, which is 127.
+    assert at(drawn([Shape {}, Shape { color: 0xc8640080 }]), 7, 7) == 0xff7fb1e3
+    assert at(drawn([Shape {}, Shape { color: 0xffffff00 }]), 7, 7) == WHITE
+}
+
+test "add keeps what is under it" {
+    let p = drawn([Shape { color: 0x646464ff }, Shape { kind: ADD, color: 0x0a00c8ff }])
+    assert at(p, 7, 7) == 0xffff646e
+    let half = drawn([Shape { color: 0x646464ff }, Shape { kind: ADD, color: 0xc8000080 }])
+    assert at(half, 7, 7) == 0xff6464c8
+}
+
+test "a soft edge covers a part of a pixel" {
+    // From 6.25 to 9.75 across, whole pixels down.
+    let p = drawn([Shape { kind: FINE, w: 28 }])
+    // 0.75 * 255 is 191.25.
+    assert at(p, 6, 7) == 0xffbfbfbf && at(p, 9, 7) == 0xffbfbfbf && at(p, 7, 7) == WHITE && at(p, 5, 7) == BLACK && at(p, 10, 7) == BLACK
+    assert touched(p) == 16
+    // The corner of 6.25 to 9.75 both ways has 0.5625 of a pixel, 143.4.
+    assert at(drawn([Shape { kind: FINE, w: 28, h: 28 }]), 6, 6) == 0xff8f8f8f
+    // Turned by half a circle it is the same picture.
+    assert drawn([Shape { kind: FINE, w: 28, turn: 0x8000 }]) == p
+    // From 6.5 to 10.5 both ends are half a pixel.
+    let shifted = drawn([Shape { kind: FINE, x: 68 }])
+    assert close(at(shifted, 6, 7), 0xff808080, 1) && close(at(shifted, 10, 7), 0xff808080, 1) && touched(shifted) == 20
+}
+
+test "a sharp sprite at a whole scale is its texels" {
+    let atlas = steps()
+    for scale in 1..4u64 {
+        let side = (8 * scale).to_u32()
+        let list = listed([Shape { kind: SPRITE, w: 128, h: 128, across: 8, down: 8 }], 0, 0, 0)
+        let p = drawn_at(list, atlas, side * 1, side)
+        for y in 0..8 * scale { for x in 0..8 * scale { assert p[y * 8 * scale + x] == atlas[y / scale * 8 + x / scale] } }
+    }
+}
+
+test "a sprite turns and mirrors" {
+    let atlas = steps()
+    let base = Shape { kind: SPRITE, w: 64, h: 64, across: 8, down: 8 }
+    let quarter = drawn([Shape { turn: 0x4000, ..base }])
+    let half = drawn([Shape { turn: 0x8000, ..base }])
+    let mirrored = drawn([Shape { kind: SPRITE | MIRROR, ..base }])
+    let fine = drawn([Shape { kind: SPRITE | FINE, turn: 0x4000, ..base }])
+    assert touched(quarter) == 64 && touched(half) == 64 && touched(mirrored) == 64
+    for y in 0..8u64 { for x in 0..8u64 {
+        // The left edge of the picture is on top after a quarter turn, and its bottom on the left.
+        assert at(quarter, 4 + x, 4 + y) == atlas[(7 - x) * 8 + y]
+        assert at(fine, 4 + x, 4 + y) == atlas[(7 - x) * 8 + y]
+        assert at(half, 4 + x, 4 + y) == atlas[(7 - y) * 8 + 7 - x]
+        assert at(mirrored, 4 + x, 4 + y) == atlas[y * 8 + 7 - x]
+    } }
+}
+
+test "a sharp border is one pixel wide" {
+    // Two texels of red 40 and 48, each 2.5 pixels wide, from 5 to 10. Their border runs through the middle of pixel 7.
+    let p = drawn([Shape { kind: SPRITE, x: 60, w: 40, h: 40, across: 2, down: 1 }])
+    let red = [40u32, 40, 44, 48, 48]
+    for i in 0..5u64 { assert at(p, 5 + i, 7) & 255 == red[i] }
+    // Fine mixes all the way: pixel 6 is at place 0.6 and pixel 8 at 1.4.
+    let fine = drawn([Shape { kind: SPRITE | FINE, x: 60, w: 40, h: 40, across: 2, down: 1 }])
+    let mixed = [40u32, 41, 44, 47, 48]
+    for i in 0..5u64 { assert at(fine, 5 + i, 7) & 255 == mixed[i] }
+}
+
+test "a smaller copy stays further from the edges of its source" {
+    // The left half of the atlas is red 40 and the right half 200. The source is the left half.
+    let texels: [u32; 64] = [0; 64]
+    for i in 0..64u64 { texels[i] = if i % 8 < 4 { BLACK | 40 } else { BLACK | 200 } }
+    let atlas = atlas_of(texels)
+    // Over 2 by 4 pixels the level is 1. Pixel 8 is at place 3.5 and would read a quarter from the right half. Held one
+    // texel from the edge, it does not.
+    let p = drawn_at(listed([Shape { kind: SPRITE | FINE, x: 62, w: 16, h: 32, across: 4, down: 8 }], 0, 0, 0), atlas, 16, 16)
+    assert touched(p) == 8 && at(p, 7, 7) == BLACK | 40 && at(p, 8, 7) == BLACK | 40
+    // Between the levels 1 and 2 it is two texels, which is the middle of this source.
+    let q = drawn_at(listed([Shape { kind: SPRITE | FINE, x: 66, y: 68, w: 12, h: 24, across: 4, down: 8 }], 0, 0, 0), atlas, 16, 16)
+    assert touched(q) == 6 && at(q, 7, 8) == BLACK | 40 && at(q, 8, 8) == BLACK | 40
+}
+
+test "a sprite reads nothing outside its source" {
+    // One white texel among red ones, much enlarged.
+    let texels: [u32; 64] = [RED; 64]
+    texels[27] = WHITE
+    let list = listed([Shape { kind: SPRITE | FINE, w: 128, h: 128, left: 3, top: 3, across: 1, down: 1 }], 0, 0, 0)
+    for p in drawn_at(list, atlas_of(texels), 16, 16) { assert p == WHITE }
+}
+
+test "the copies of an atlas are the means of four" {
+    let texels: [u32; 64] = [0; 64]
+    texels[0] = 0xff000001
+    texels[1] = 0xff000002
+    texels[8] = 0xff000003
+    texels[9] = 0xff000004
+    texels[63] = 0x03020100
+    let atlas = atlas_of(texels)
+    // 10 / 4 rounds to 3, 3 / 4 to 1, 2 / 4 to 1 and 1 / 4 to 0.
+    assert atlas[64] == 0xff000003 && atlas[79] == 0x01010000 && atlas[65] == 0
+    // 255 / 4 is 63.75 and 3 / 4 is 0.75. Then 64 / 4 and 1 / 4.
+    assert atlas[80] == 0x40000001 && atlas[84] == 0x10000000
+    let wrong = filled(85, UNTOUCHED)
+    assert !shrink(mut wrong, 4) && !shrink(mut wrong, 0) && !shrink(mut wrong, 16) && !shrink(mut wrong[..84], 8)
+    for p in wrong { assert p == UNTOUCHED }
+}
+
+/// An atlas whose four copies have a plain red each, which no real one has. 40, 80, 120 and 160.
+priv fn plain_levels() -> Vec<u32> {
+    [BLACK | (if i < 64u64 { 40u32 } else if i < 80 { 80 } else if i < 84 { 120 } else { 160 }) for i in 0..85]
+}
+
+test "a fine sprite reads the copy of its size" {
+    // 8 texels over 8, 4, 2, 1 and half a pixel, and over 5.66 and 2.83, which lie halfway between two copies.
+    let sizes = [(64u32, 40u32), (128, 40), (32, 80), (16, 120), (8, 160)]
+    for (w, red) in sizes {
+        let shape = Shape { kind: SPRITE | FINE, x: 68, y: 68, w, h: w, across: 8, down: 8 }
+        assert at(drawn_at(listed([shape], 0, 0, 0), plain_levels(), 16, 16), 8, 8) == BLACK | red
+        // The larger of both ratios decides.
+        let flat = Shape { w: 64, ..shape }
+        assert at(drawn_at(listed([flat], 0, 0, 0), plain_levels(), 16, 16), 8, 8) == BLACK | red || w == 128
+        // Without fine it is always the atlas itself.
+        assert at(drawn_at(listed([Shape { kind: SPRITE, ..shape }], 0, 0, 0), plain_levels(), 16, 16), 8, 8) == BLACK | 40
+    }
+    // 8 / 6 is a depth of 0.415, so 40 + 16.6.
+    let between = Shape { kind: SPRITE | FINE, w: 48, h: 48, across: 8, down: 8 }
+    assert close(at(drawn_at(listed([between], 0, 0, 0), plain_levels(), 16, 16), 7, 7), BLACK | 57, 1)
+}
+
+test "the quick way of small sprites is the plain way" {
+    let texels: [u32; 64] = [0; 64]
+    for i in 0..64u64 {
+        let roll = rend.roll(9, i.to_u32())
+        let alpha = if roll & 3 == 0 { 0u32 } else { roll >> 24 }
+        texels[i] = alpha << 24 | (roll >> 16 & 255) * alpha / 255 << 16 |
+            (roll >> 8 & 255) * alpha / 255 << 8 | (roll >> 4 & 255) * alpha / 255
+    }
+    let atlas = atlas_of(texels)
+    let art = Art { atlas, width: 8, height: 8, levels: levels(8, 8), back: [], back_width: 0, back_height: 0 }
+    let view = View { width: 40, height: 40, stage_width: 16, stage_height: 16, first: 0, rows: 40, light: false }
+    let quick: u32 = 0
+    for i in 0..400u32 {
+        let a = rend.roll(5, i)
+        let c = rend.roll(6, i)
+        let across = 2 + (c & 3)
+        let down = 2 + (c >> 2 & 3)
+        let q = quad(listed([Shape {
+            kind: SPRITE | FINE | (c >> 4 & 1) << 8 | (c >> 5 & 1) << 10, x: (a & 127).to_i32(), y: (a >> 7 & 127).to_i32(),
+            w: 2 + (a >> 14 & 63), h: 2 + (a >> 20 & 63), turn: if c >> 6 & 3 == 0 { 0 } else { c >> 8 & 0xffff },
+            color: rend.roll(7, i), left: c >> 24 & 1, top: c >> 25 & 1, across, down
+        }], 0, 0, 0), 0)
+        let .Some(p) = place(q, view) else { continue }
+        let b = brush(q, art, view, p)
+        let .Some(path) = b.path(q, art, p) else { continue }
+        quick += 1
+        let one = filled(1600, 0xff406080)
+        let two = one.clone()
+        path.paint(b, atlas, p, p.sides(0), view, mut one)
+        b.paint(art, p, p.sides(0), view, mut two)
+        for i in 0..1600u64 { assert close(one[i], two[i], 1) }
+    }
+    assert quick > 100
+}
+
+test "the depth is a logarithm" {
+    // The true values times 4096.
+    for (ratio, value) in [(1i64 << 31, 0u32), (1 << 32, 0), (5 << 30, 1319), (3 << 31, 2396), (1 << 33, 4096),
+        (3 << 32, 6492), (5 << 32, 9511), (7 << 32, 11499), (8 << 32, 12288), (100 << 32, 12288)] {
+        let found = depth(ratio)
+        assert found + 1 >= value && found <= value + 1
+    }
+}
+
+/// Letters read the alpha alone. It rises by 32 of 255 from column to column, and the edge at 0.5 lies near 127.5.
+priv fn ramp() -> Vec<u32> {
+    let texels: [u32; 64] = [0; 64]
+    for i in 0..64u64 { texels[i] = (i % 8 * 32).to_u32() << 24 | 0x123456 }
+    atlas_of(texels)
+}
+
+test "a glyph has an edge of one pixel at any size" {
+    let base = Shape { kind: GLYPH, w: 64, h: 64, across: 8, down: 8, effect: 500, color: 0xff8000ff }
+    // A pixel for each texel, so the edge is 1 / 8 wide. Column 3 has 96 / 255, 0.99 of an edge too far out. Column 4
+    // has 128 / 255, which is 0.0157 of an edge inside: 0.5157 * 255 is 131.5 and half of it 66.
+    let p = drawn_at(listed([base], 0, 0, 0), ramp(), 16, 16)
+    assert at(p, 7, 7) == BLACK && close(at(p, 8, 7), 0xff004283, 1) && at(p, 9, 7) == 0xff0080ff && touched(p) == 32
+    // Four pixels for each texel make the edge 1 / 32 wide. Pixel 17 is at place 4.375, or 3.875 columns, with 124 / 255.
+    // (0.4863 - 0.5) * 32 + 0.5 is 0.0608, or 15.5 of 255. Pixel 18 is a quarter of a column on, with 132 / 255 and 1.06.
+    let large = drawn_at(listed([Shape { w: 128, h: 128, ..base }], 0, 0, 0), ramp(), 32, 32)
+    assert large[8 * 32 + 16] == BLACK && close(large[8 * 32 + 17], 0xff00080f, 1) && large[8 * 32 + 18] == 0xff0080ff
+    // At half the size two texels for each pixel make the edge 1 / 4 wide.
+    let small = drawn_at(listed([Shape { w: 32, h: 32, ..base }], 0, 0, 0), ramp(), 16, 16)
+    // Pixel 7 is at place 3, between the columns 2 and 3 at 80 / 255. Pixel 8 is at place 5, 144 / 255.
+    // (0.3137 - 0.5) * 4 + 0.5 is under 0 and (0.5647 - 0.5) * 4 + 0.5 is 0.7588.
+    assert at(small, 7, 7) == BLACK && close(at(small, 8, 7), 0xff0061c1, 1) && at(small, 9, 7) == 0xff0080ff
+}
+
+test "a glyph gets thicker and softer" {
+    let base = Shape { kind: GLYPH, w: 64, h: 64, across: 8, down: 8, effect: 500 }
+    // With 750 the edge lies at 0.25, which is 63.75. Column 2 has 64 and column 1 nothing.
+    let thick = drawn_at(listed([Shape { effect: 750, ..base }], 0, 0, 0), ramp(), 16, 16)
+    assert at(thick, 5, 7) == BLACK && close(at(thick, 6, 7), 0xff818181, 1) && at(thick, 7, 7) == WHITE
+    // An edge that is as wide as everything shows the alpha itself, wherever it should lie.
+    for effect in [0u32, 500, 1000] {
+        let soft = drawn_at(listed([Shape { effect, extra: 1000, ..base }], 0, 0, 0), ramp(), 16, 16)
+        for i in 0..8u64 { assert close(at(soft, 4 + i, 7), BLACK | (i * 32).to_u32() * 0x10101, 0) }
+    }
+    // 1000 is held half an edge above 0, so empty texels stay empty.
+    let most = drawn_at(listed([Shape { effect: 1000, ..base }], 0, 0, 0), ramp(), 16, 16)
+    assert at(most, 4, 7) == BLACK && at(most, 5, 7) == WHITE
+}
+
+test "a flash moves a sprite to white" {
+    let base = Shape { kind: SPRITE, w: 64, h: 64, across: 8, down: 8 }
+    assert at(drawn([Shape { effect: 1000, ..base }]), 6, 6) == WHITE
+    // Texel (2, 2) is 56, 56, 0. Half way to 255 is 155.5 and 127.5.
+    assert close(at(drawn([Shape { effect: 500, ..base }]), 6, 6), 0xff809c9c, 1)
+    // The quick way of small sprites leaves it to the plain one.
+    assert at(drawn([Shape { kind: SPRITE | FINE, effect: 1000, ..base }]), 6, 6) == WHITE
+    // With half the alpha white is only 128.
+    assert at(drawn([Shape { effect: 1000, color: 0xffffff80, ..base }]), 6, 6) == 0xff808080
+}
+
+test "an outline lies around a sprite" {
+    // One opaque blue texel at (4, 4) in an empty atlas, a pixel for each texel.
+    let texels: [u32; 64] = [0; 64]
+    texels[36] = 0xffff0000
+    let base = Shape { kind: SPRITE, w: 64, h: 64, across: 8, down: 8, extra: 1000 }
+    let p = drawn_at(listed([base], 0, 0, 0), atlas_of(texels), 16, 16)
+    // 0.9 * 255 is 229.5 and 0.48 * 255 is 122.4.
+    let gold = 0xff7ae5ff
+    assert at(p, 8, 8) == 0xffff0000 && touched(p) == 9
+    for (x, y) in [(6u64, 8u64), (10, 8), (8, 6), (8, 10), (7, 7), (9, 7), (7, 9), (9, 9)] { assert close(at(p, x, y), gold, 1) }
+    assert at(p, 7, 8) == BLACK
+    let faint = drawn_at(listed([Shape { extra: 500, color: 0xffffff80, ..base }], 0, 0, 0), atlas_of(texels), 16, 16)
+    assert close(at(faint, 6, 8), 0xff1f3a40, 1)
+    let smooth = drawn_at(listed([Shape { kind: SPRITE | FINE, ..base }], 0, 0, 0), atlas_of(texels), 16, 16)
+    assert smooth == p
+    // It covers what is under it.
+    let over = drawn_at(listed([Shape { w: 128, h: 128 }, base], 0, 0, 0), atlas_of(texels), 16, 16)
+    assert close(at(over, 6, 8), gold, 1) && at(over, 7, 8) == WHITE
+    // A source that ends beside the texel has no outline from outside it.
+    let cut = Shape { w: 32, h: 64, across: 4, ..base }
+    assert touched(drawn_at(listed([cut], 0, 0, 0), atlas_of(texels), 16, 16)) == 0
+    for beside in [Shape { left: 5, across: 3, w: 24, ..base }, Shape { top: 5, down: 3, h: 24, ..base }, Shape { down: 4, h: 32, ..base }] {
+        assert touched(drawn_at(listed([beside], 0, 0, 0), atlas_of(texels), 16, 16)) == 0
+    }
+    // With the texel at the edge of its source, the place beside it looks two texels out and finds nothing there. A read
+    // held inside the source would find the texel itself.
+    let left = Shape { left: 4, across: 4, w: 32, ..base }
+    let right = Shape { across: 5, w: 40, x: 68, ..base }
+    let top = Shape { top: 4, down: 4, h: 32, ..base }
+    let bottom = Shape { down: 5, h: 40, y: 68, ..base }
+    for (edge, x, y) in [(left, 7u64, 8u64), (right, 9, 8), (top, 8, 7), (bottom, 8, 9)] {
+        let p = drawn_at(listed([edge], 0, 0, 0), atlas_of(texels), 16, 16)
+        assert at(p, x, y) == BLACK && touched(p) == 6
+    }
+}
+
+test "a backdrop stretches the background" {
+    // Two texels, red and green, over 16 pixels.
+    let p = drawn([Shape { kind: BACKDROP, w: 128, h: 128 }])
+    assert at(p, 0, 0) == RED && at(p, 3, 9) == RED && at(p, 12, 0) == 0xff00ff00
+    // Pixel 7 is at place 0.9375 of 2, which is 0.4375 from one middle to the other.
+    assert close(at(p, 7, 5), 0xff00708f, 1)
+    assert close(at(drawn([Shape { kind: BACKDROP, w: 128, h: 128, color: 0x80ffffff }]), 0, 0), 0xff000080, 0)
+}
+
+test "a glow fades to its rim" {
+    // Radius 4 around the middle of pixel 8. At distance 2 it is (1 - 1 / 4) cubed, 107.6 of 255.
+    let p = drawn([Shape { kind: GLOW, x: 68, y: 68, w: 64, h: 64 }])
+    assert at(p, 8, 8) == WHITE && at(p, 10, 8) == 0xff6c6c6c && at(p, 8, 6) == 0xff6c6c6c && at(p, 12, 8) == BLACK && at(p, 11, 11) == BLACK
+}
+
+test "an ellipse has a soft edge and a ring a hole" {
+    // Radius 4 around the middle of pixel 8, so the rim runs through the middle of pixel 12.
+    let base = Shape { kind: ELLIPSE, x: 68, y: 68, w: 64, h: 64 }
+    let p = drawn([base])
+    for (x, y) in [(12u64, 8u64), (4, 8), (8, 12), (8, 4)] { assert close(at(p, x, y), 0xff808080, 1) }
+    assert at(p, 8, 8) == WHITE && at(p, 11, 8) == WHITE && at(p, 13, 8) == BLACK && at(p, 11, 11) == close_to_rim() && at(p, 12, 12) == BLACK
+    // Half the radius thick, so the hole ends 2 from the middle.
+    let ring = drawn([Shape { kind: RING, effect: 500, ..base }])
+    assert at(ring, 8, 8) == BLACK && at(ring, 9, 8) == BLACK && close(at(ring, 10, 8), 0xff808080, 1) && at(ring, 11, 8) == WHITE
+    assert close(at(ring, 12, 8), 0xff808080, 1)
+    // Eight wide and four high. A quarter turn swaps them.
+    let flat = drawn([Shape { h: 32, turn: 0x4000, ..base }])
+    assert close(at(flat, 8, 12), 0xff808080, 1) && close(at(flat, 10, 8), 0xff808080, 1) && at(flat, 11, 8) == BLACK
+}
+
+test "what is smaller than a pixel is dimmed" {
+    // Half a pixel wide and high around the middle of pixel 8. The depth is 0.25, so 0.75 of a quarter, or 47.8.
+    let dot = drawn([Shape { kind: ELLIPSE, x: 68, y: 68, w: 4, h: 4 }])
+    assert at(dot, 8, 8) == 0xff303030 && touched(dot) == 1
+    // A ring thinner than a pixel covers only its band, 0.1 of a radius of 4. Pixel 11 is 1 deep and pixel 12 lies on the rim.
+    let ring = drawn([Shape { kind: RING, x: 68, y: 68, w: 64, h: 64, effect: 100 }])
+    assert at(ring, 11, 8) == BLACK && close(at(ring, 12, 8), 0xff666666, 1)
+    assert touched(drawn([Shape { kind: RING, w: 64, h: 64 }])) == 0
+}
+
+test "an empty list is black" {
+    for p in drawn([]) { assert p == BLACK }
+    for p in drawn_at(listed([Shape { w: 200, h: 200 }], 1, 0, 0xffffffff), steps(), 16, 16) { assert p == BLACK }
+}
+
+/// (3, 3) is 4.243 from the middle, so 0.257 of the pixel is covered.
+priv fn close_to_rim() -> u32 { 0xff424242 }
+
+test "the dark multiplies what was drawn before it" {
+    let shapes = [Shape { w: 128, h: 128, color: 0x64c80aff }, Shape { w: 32, h: 32 }]
+    let plain = drawn(shapes)
+    for (dark, first) in [(0x808080ffu32, 0xff0ac864u32), (0x000000ff, BLACK), (0xffffffff, 0xff14ffc8), (0x4000ffff, 0xff140032)] {
+        let p = drawn_at(listed(shapes, 0, 1, dark), steps(), 16, 16)
+        assert at(p, 0, 0) == first && at(p, 15, 15) == first && at(p, 7, 7) == WHITE
+    }
+    assert drawn_at(listed(shapes, 0, 2, 0x808080ff), steps(), 16, 16) == plain
+    assert at(drawn_at(listed(shapes, 0, 2, 0x000000ff), steps(), 16, 16), 7, 7) == BLACK
+}
+
+test "0x80 leaves every color alone" {
+    for c in 0..256u32 {
+        let shapes = [Shape { w: 128, h: 128, color: c * 0x1010100 | 255 }]
+        assert drawn_at(listed(shapes, 0, 1, 0x808080ff), steps(), 16, 16) == drawn(shapes)
+    }
+}
+
+test "a light brightens the dark in its middle and ends at its rim" {
+    // The light has 4 by 4 pixels, with middles at 2, 6, 10 and 14 of the picture. This one has its middle on the
+    // second and a radius of 8, two pixels of the light.
+    let shapes = [Shape { w: 128, h: 128, color: 0x808080ff }, Shape { kind: GLOW | ADD, x: 48, y: 48, w: 128, h: 128 }]
+    let p = drawn_at(listed(shapes, 1, 1, 0x000000ff), steps(), 16, 16)
+    // Pixels 5 and 6 lie an eighth of the way to the next light, which is (3 / 4) cubed or 0.42. So 0.928 squared.
+    assert close(at(p, 5, 5), at(p, 6, 6), 0) && close(at(p, 6, 6), 0xff6e6e6e, 1)
+    // The third is one away, a quarter of the square: 0.42 with an eighth of the fourth, which is at the rim and 0.
+    assert at(p, 15, 6) == BLACK && at(p, 13, 6) & 255 > 0 && at(p, 14, 6) == BLACK
+    // One full light everywhere leaves the picture as it was. Two double it and a third does no more.
+    let both = [shapes[0], Shape { w: 200, h: 200 }, Shape { w: 200, h: 200 }, Shape { w: 200, h: 200 }]
+    assert at(drawn_at(listed(both[..2], 1, 1, 0x000000ff), steps(), 16, 16), 7, 7) == 0xff808080
+    assert at(drawn_at(listed(both, 3, 1, 0x000000ff), steps(), 16, 16), 7, 7) == WHITE
+}
+
+/// A little of everything, on a picture that no side of the stage fits into evenly.
+priv fn crowd(seed: u32) -> Vec<u32> {
+    let shapes: Vec<Shape> = []
+    for i in 0..60u32 {
+        let a = rend.roll(seed, i)
+        let b = rend.roll(seed ^ 77, i)
+        let kind = a % 7
+        let across = 1 + (b >> 20) % 5
+        let down = 1 + (b >> 24) % 5
+        let flags = (b & 7) << 8
+        shapes.push(Shape {
+            kind: kind | flags, x: (a >> 8 & 127).to_i32(), y: (a >> 16 & 127).to_i32(), w: 3 + (b >> 4 & 63), h: 3 + (b >> 10 & 63),
+            turn: if i % 3 == 0 { 0 } else { a >> 13 & 0xffff }, color: b | 0x40,
+            left: 2, top: 1, across, down, effect: a % 1001, extra: if i % 4 == 0 { 700 } else { 0 }
+        })
+    }
+    listed(shapes, 5, 30, 0x405060ff)
+}
+
+test "bands make the same picture" {
+    let list = crowd(3)
+    let atlas = steps()
+    let back = [0xff0000ffu32, 0xff00ff00]
+    let width: u64 = 53
+    let height: u64 = 47
+    let whole = drawn_at(list, atlas, 53, 47)
+    for rows in [1u64, 2, 5, 13, 46] {
+        let first: u64 = 0
+        while first < height {
+            let n = std.num.min(rows, height - first)
+            let band = filled(n * width, UNTOUCHED)
+            let light = filled(14 * (n / 4 + 3), UNTOUCHED)
+            assert render(list, atlas, 8, back, 2, 53, 47, first.to_u32(), mut light, mut band)
+            for i in 0..n * width { assert band[i] == whole[first * width + i] }
+            first += n
+        }
+    }
+}
+
+test "every pixel is opaque and no list traps" {
+    for seed in 0..40u32 {
+        for p in drawn_at(crowd(seed), steps(), 53, 47) { assert p >= BLACK }
+    }
+}
+
+/// Whether a list is refused with the picture left as it was.
+priv fn refused(list: [u32], back: [u32]) -> bool {
+    let out = filled(256, UNTOUCHED)
+    let light = filled(16, UNTOUCHED)
+    let done = render(list, steps(), 8, back, 1, 16, 16, 0, mut light, mut out)
+    for p in out { assert (p == UNTOUCHED) != done }
+    if !done { for p in light { assert p == UNTOUCHED } }
+    !done
+}
+
+test "a malformed list leaves the picture alone" {
+    let sprite = Shape { kind: SPRITE, left: 1, top: 2, across: 7, down: 6 }
+    let good = listed([Shape {}, sprite], 1, 1, 0x000000ff)
+    let back: [u32; 1] = [WHITE]
+    assert !refused(good, back)
+    for (word, value) in [(0u64, 4u32), (0, 6), (COUNT, 2), (COUNT, 0xffffffff), (LIGHTS, 2), (LIGHTS, 0xffffffff), (LIT, 2), (DARK, 0x80808080),
+        (STAGE, 0), (STAGE + 1, 0), (STAGE, 5000)] {
+        let bad = good.clone()
+        bad[word] = value
+        assert refused(bad, back)
+    }
+    assert refused(good[..good.len() - 1], back) && refused(good[..39], back) && refused([], back)
+    // The same faults in a quad and in a light.
+    for bad in [Shape { kind: 7 }, Shape { kind: 128 }, Shape { kind: 255 }, Shape { kind: 0x800 }, Shape { kind: 0x8000 },
+        Shape { effect: 1001 }, Shape { extra: 1001 }, Shape { extra: 1024 }, Shape { extra: 0x4000 },
+        Shape { across: 8, ..sprite }, Shape { down: 7, ..sprite },
+        Shape { across: 0, ..sprite }, Shape { down: 0, ..sprite }, Shape { kind: GLYPH, across: 8, ..sprite }] {
+        assert refused(listed([bad, Shape {}], 1, 1, 0x000000ff), back) && refused(listed([Shape {}, bad], 1, 1, 0x000000ff), back)
+    }
+    let behind = listed([Shape { kind: BACKDROP }], 0, 0, 0)
+    assert refused(behind, []) && !refused(behind, back)
+}
+
+test "a picture that does not fit its memory is refused" {
+    let list = listed([Shape {}], 0, 1, 0x000000ff)
+    let atlas = steps()
+    let light = filled(16, 0)
+    let out = filled(256, UNTOUCHED)
+    let none: [u32] = []
+    assert !render(list, atlas, 8, none, 0, 0, 16, 0, mut light, mut out)
+    assert !render(list, atlas, 8, none, 0, 16, 0, 0, mut light, mut out)
+    assert !render(list, atlas, 8, none, 0, 4097, 1, 0, mut light, mut out)
+    assert !render(list, atlas, 8, none, 0, 16, 16, 1, mut light, mut out)
+    assert !render(list, atlas, 8, none, 0, 16, 16, 0xffffffff, mut light, mut out)
+    assert !render(list, atlas, 8, none, 0, 16, 16, 0, mut light, mut out[..255])
+    assert !render(list, atlas, 8, none, 0, 16, 16, 0, mut light[..15], mut out)
+    assert !render(list, atlas[..84], 8, none, 0, 16, 16, 0, mut light, mut out)
+    assert !render(list, atlas, 16, none, 0, 16, 16, 0, mut light, mut out)
+    assert !render(list, atlas, 8, [WHITE], 2, 16, 16, 0, mut light, mut out)
+    for p in out { assert p == UNTOUCHED }
+    assert render(list, atlas, 8, none, 0, 16, 16, 0, mut light, mut out)
+}

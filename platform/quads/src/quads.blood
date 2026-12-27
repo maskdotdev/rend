@@ -1,0 +1,849 @@
+namespace quads
+
+// The CPU renderer of the quad list. docs/drawing.md says what every pixel looks like, and every other renderer is
+// compared with this one. It decides everything in whole numbers, so all devices give the same bytes. `quads.h` is
+// the C side.
+//
+// Places on the picture have 16 bits behind the point. Distances along a quad's own sides and places in the atlas
+// have 32, and they step from pixel to pixel along a row. Colors are premultiplied. While one is worked out, 1 is
+// ONE, which leaves 8 bits below a step of the picture.
+
+const SCHEMA: u32 = 5
+const COUNT: u64 = 32
+const LIGHTS: u64 = 33
+const LIT: u64 = 34
+const DARK: u64 = 35
+const STAGE: u64 = 36
+const HEADER_WORDS: u64 = 40
+const QUAD_WORDS: u64 = 8
+
+const SPRITE: u32 = 1
+const BACKDROP: u32 = 2
+const GLOW: u32 = 3
+const RING: u32 = 4
+const ELLIPSE: u32 = 5
+const GLYPH: u32 = 6
+const ADD: u32 = 0x100
+const FINE: u32 = 0x200
+const MIRROR: u32 = 0x400
+
+const MAX_SIDE: u64 = 4096 // of a picture and of a stage
+const MIN_STAGE: u32 = 16
+const MAX_ATLAS: u64 = 8192
+const MAX_EFFECT: u32 = 1000
+
+const ONE: u32 = 65280 // 255 * 256
+const FULL: u32 = 65536 // a factor of 1
+const HALF: i64 = 0x80000000 // half a pixel or texel
+const BLACK: u32 = 0xff000000
+
+/// Writes the three smaller copies of an atlas behind it. `atlas` holds premultiplied RGBA8 rows of `width` in its
+/// first 64 of 85 parts. Returns 1, or 0 with nothing written when a side is no multiple of 8.
+@export("rq_prepare")
+pub fn prepare(mut atlas: [u32], width: u32) -> u32 { if shrink(mut atlas, width.to_u64()) { 1 } else { 0 } }
+
+/// Draws the rows from `first_row` that fill `dst`. Returns 1, or 0 with `dst` untouched.
+@export("rq_draw")
+pub fn draw(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
+    first_row: u32, mut light: [u32], mut dst: [u32]) -> u32 {
+    if render(list, atlas, atlas_width, back, back_width, width, height, first_row, mut light, mut dst) { 1 } else { 0 }
+}
+
+/// Blood cannot call an export, so the tests start here and at `render`.
+fn shrink(mut atlas: [u32], width: u64) -> bool {
+    let height = atlas_height(atlas.len(), width)
+    if height == 0 { return false }
+    let all = levels(width, height)
+    for n in 1..4u64 {
+        let from = all[n - 1]
+        let to = all[n]
+        for y in 0..to.height {
+            for x in 0..to.width {
+                let at = from.at + 2 * y * from.width + 2 * x
+                let below = at + from.width
+                let sum = ink(atlas[at]) + ink(atlas[at + 1]) + ink(atlas[below]) + ink(atlas[below + 1])
+                atlas[to.at + y * to.width + x] = pixel((sum + same(2)) >> same(2))
+            }
+        }
+    }
+    true
+}
+
+/// The height of an atlas with its copies, or 0 for a size that cannot be one.
+fn atlas_height(words: u64, width: u64) -> u64 {
+    if width == 0 || width % 8 != 0 || width > MAX_ATLAS || words % 85 != 0 { return 0 }
+    let texels = words / 85 * 64
+    let height = texels / width
+    if texels % width != 0 || height % 8 != 0 || height > MAX_ATLAS { 0 } else { height }
+}
+
+/// One of the pictures that a sprite reads. Its first texel is at `at`.
+@derive(Copy)
+struct Level { at: u64, width: u64, height: u64 }
+
+fn levels(width: u64, height: u64) -> [Level; 4] {
+    let area = width * height
+    [Level { at: 0, width, height }, Level { at: area, width: width / 2, height: height / 2 },
+        Level { at: area / 4 * 5, width: width / 4, height: height / 4 },
+        Level { at: area / 16 * 21, width: width / 8, height: height / 8 }]
+}
+
+/// The picture or the light on it. `rows` has whole rows from `first`.
+@derive(Copy)
+struct View { width: u64, height: u64, stage_width: u64, stage_height: u64, first: u64, rows: u64, light: bool }
+
+/// What sprites and backdrops read.
+struct Art { atlas: [u32], width: u64, height: u64, levels: [Level; 4], back: [u32], back_width: u64, back_height: u64 }
+
+fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
+    first_row: u32, mut light: [u32], mut dst: [u32]) -> bool {
+    let wide = width.to_u64()
+    let high = height.to_u64()
+    if wide == 0 || wide > MAX_SIDE || high == 0 || high > MAX_SIDE || dst.len() == 0 || dst.len() % wide != 0 { return false }
+    let first = first_row.to_u64()
+    let rows = dst.len() / wide
+    if rows > high || first > high - rows { return false }
+    let tall = atlas_height(atlas.len(), atlas_width.to_u64())
+    if atlas.len() != 0 && tall == 0 { return false }
+    let across = back_width.to_u64()
+    let down = if across == 0 { 0 } else { back.len() / across }
+    if across > MAX_ATLAS || down > MAX_ATLAS || across * down != back.len() { return false }
+    let broad = atlas_width.to_u64()
+    let art = Art { atlas, width: broad, height: tall, levels: levels(broad, tall), back, back_width: across, back_height: down }
+    if !valid(list, art) { return false }
+
+    let view = View { width: wide, height: high, stage_width: list[STAGE].to_u64(), stage_height: list[STAGE + 1].to_u64(),
+        first, rows, light: false }
+    let dim = dimmed(view)
+    let dark = list[DARK]
+    if dark != 0 && light.len() < dim.width * dim.rows { return false }
+
+    for pixel in mut dst { pixel = BLACK }
+    let count = list[COUNT].to_u64()
+    let lit = if dark == 0 { 0 } else { list[LIT].to_u64() }
+    for i in 0..lit { paint(quad(list, i), art, view, mut dst) }
+    if dark != 0 {
+        for i in 0..dim.width * dim.rows { light[i] = shade(dark) }
+        for i in count..count + list[LIGHTS].to_u64() { paint(quad(list, i), art, dim, mut light[..dim.width * dim.rows]) }
+        darken(light, dim, view, mut dst)
+    }
+    for i in lit..count { paint(quad(list, i), art, view, mut dst) }
+    true
+}
+
+fn valid(list: [u32], art: Art) -> bool {
+    if list.len() < HEADER_WORDS || list[0] != SCHEMA { return false }
+    let quads = list[COUNT].to_u64() + list[LIGHTS].to_u64()
+    if list.len() < HEADER_WORDS + quads * QUAD_WORDS || list[LIT] > list[COUNT] { return false }
+    if list[DARK] != 0 && list[DARK] & 255 != 255 { return false }
+    for side in [list[STAGE], list[STAGE + 1]] { if side < MIN_STAGE || side.to_u64() > MAX_SIDE { return false } }
+    for i in 0..quads { if !quad(list, i).known(art) { return false } }
+    true
+}
+
+/// A quad of the list. Places are in 256ths of a stage pixel and sizes in 128ths, so `w` is also half of it in 256ths.
+struct Quad {
+    kind: u32, flags: u32, turn: u32, x: i64, y: i64, w: i64, h: i64,
+    left: u64, top: u64, across: u64, down: u64, color: u32, effect: u32, extra: u32 // with the bits above it, which are 0
+}
+
+/// The only place that knows the words of a quad.
+@inline
+@overflow(wrap)
+fn quad(list: [u32], i: u64) -> Quad {
+    let q = list[HEADER_WORDS + i * QUAD_WORDS..HEADER_WORDS + (i + 1) * QUAD_WORDS]
+    Quad {
+        kind: q[7] & 255, flags: q[7] & 0xff00, turn: q[7] >> 16, x: signed(q[0]), y: signed(q[1]),
+        w: (q[2] & 0xffff | (q[0] >> 24) << 16).to_i64(), h: (q[2] >> 16 | (q[1] >> 24) << 16).to_i64(),
+        left: (q[3] & 0xffff).to_u64(), top: (q[3] >> 16).to_u64(), across: (q[4] & 0xffff).to_u64(), down: (q[4] >> 16).to_u64(),
+        color: q[5], effect: q[6] & 1023, extra: q[6] >> 10
+    }
+}
+
+fn Quad.known(q: Quad, art: Art) -> bool {
+    if q.kind > GLYPH || q.flags & 0xf800 != 0 || q.effect > MAX_EFFECT || q.extra > MAX_EFFECT { return false }
+    if q.kind == BACKDROP { return art.back.len() != 0 }
+    if q.kind != SPRITE && q.kind != GLYPH { return true }
+    q.across != 0 && q.down != 0 && q.left + q.across <= art.width && q.top + q.down <= art.height
+}
+
+/// Whether it reaches half a pixel further, which leaves room for a soft edge.
+@inline
+fn Quad.soft(q: Quad) -> bool { q.kind == RING || q.kind == ELLIPSE || q.kind == 0 && q.flags & FINE != 0 }
+
+/// Where a quad lies on the picture.
+struct Place {
+    // The pixels it may touch. An upright quad covers all of them.
+    left: i64, right: i64, top: i64, bottom: i64, upright: bool,
+    // The middle, its direction and half its sides. The sides have 32 bits behind the point.
+    x: i64, y: i64, cos: i64, sin: i64, half_width: i64, half_height: i64
+}
+
+/// `.None` when it touches no pixel of the view.
+@overflow(wrap)
+fn place(q: Quad, view: View) -> Option<Place> {
+    let wide = view.width.to_i64()
+    let high = view.height.to_i64()
+    let stage_width = view.stage_width.to_i64()
+    let stage_height = view.stage_height.to_i64()
+    let first = view.first.to_i64()
+    let last = first + view.rows.to_i64()
+    if q.w == 0 || q.h == 0 { return .None }
+    // Most quads miss the rows of one thread among many, so nothing is divided yet. Half the width and height together
+    // reach past every corner.
+    let unit = 256 * stage_width * stage_height
+    let y = q.y * high * stage_width
+    let far = q.w * wide * stage_height + q.h * high * stage_width + 2 * unit
+    if y + far < first * unit || y - far > last * unit { return .None }
+    let grow: i64 = if q.soft() { 1 } else { 0 }
+    let p = Place {
+        left: 0, right: 0, top: 0, bottom: 0, upright: q.turn == 0,
+        x: q.x * wide * 256 / stage_width, y: q.y * high * 256 / stage_height, cos: 65536, sin: 0,
+        half_width: ((q.w * wide) << 24) / stage_width, half_height: ((q.h * high) << 24) / stage_height
+    }
+    if p.upright {
+        // Whole fractions keep neighbors that share an edge from sharing or missing a pixel at any scale.
+        p.left = std.num.max(edge(q.x - q.w, wide, stage_width, 0 - grow), 0)
+        p.right = std.num.min(edge(q.x + q.w, wide, stage_width, grow), wide)
+        p.top = std.num.max(edge(q.y - q.h, high, stage_height, 0 - grow), first)
+        p.bottom = std.num.min(edge(q.y + q.h, high, stage_height, grow), last)
+    } else {
+        p.cos = rend.cos(q.turn).to_i64()
+        p.sin = rend.sin(q.turn).to_i64()
+        let across = (p.half_width >> 16) + 1 + grow * 32768
+        let down = (p.half_height >> 16) + 1 + grow * 32768
+        let far_x = ((across * size(p.cos) + down * size(p.sin)) >> 16) + 1
+        let far_y = ((across * size(p.sin) + down * size(p.cos)) >> 16) + 1
+        p.left = std.num.max((p.x - far_x) >> 16, 0)
+        p.right = std.num.min(((p.x + far_x) >> 16) + 1, wide)
+        p.top = std.num.max((p.y - far_y) >> 16, first)
+        p.bottom = std.num.min(((p.y + far_y) >> 16) + 1, last)
+    }
+    if p.left >= p.right || p.top >= p.bottom { .None } else { .Some(p) }
+}
+
+/// The first pixel of an edge at `at` 256ths of the stage, which is ceil(edge - 0.5 - 1/512). A soft edge lies half a
+/// pixel further out, at `halves`.
+@overflow(wrap)
+fn edge(at: i64, pixels: i64, stage: i64, halves: i64) -> i64 {
+    let unit = 512 * stage
+    let sum = 2 * at * pixels + (halves * 256 - 257) * stage + unit - 1
+    if sum >= 0 { sum / unit } else { 0 - (unit - 1 - sum) / unit }
+}
+
+@inline(always)
+@overflow(wrap)
+fn signed(word: u32) -> i64 { ((word & 0xffffff) ^ 0x800000).to_i64() - 0x800000 }
+
+@inline(always)
+@overflow(wrap)
+fn size(a: i64) -> i64 { if a < 0 { 0 - a } else { a } }
+
+/// The two directions of a turned quad, to find the pixels of a row that lie in it. `by` is 2^45 / step, rounded up.
+@derive(Copy)
+struct Sides { cos: i64, sin: i64, by_cos: i64, by_sin: i64, half_width: i64, half_height: i64 }
+
+@overflow(wrap)
+fn Place.sides(p: Place, grow: i64) -> Sides {
+    Sides { cos: p.cos, sin: p.sin,
+        by_cos: (1 << 45) / std.num.max(size(p.cos), 1) + 1, by_sin: (1 << 45) / std.num.max(size(p.sin), 1) + 1,
+        half_width: p.half_width + grow, half_height: p.half_height + grow }
+}
+
+/// The first pixel of a row and the one after the last, with y seen from the middle of the quad.
+@inline(always)
+@overflow(wrap)
+fn Place.span(p: Place, s: Sides, dy: i64) -> (i64, i64) {
+    let dx = 32768 - p.x
+    let (left, right) = within(s.cos * dx + s.sin * dy, s.half_width, s.cos, s.sin, s.by_cos, p.right)
+    let (first, last) = within(s.cos * dy - s.sin * dx, s.half_height, 0 - s.sin, s.cos, s.by_sin, p.right)
+    (std.num.max(p.left, std.num.max(left, first)), std.num.min(p.right, std.num.min(right, last)))
+}
+
+/// The pixels up to `most` that lie between two opposite sides, `half` away from the middle. The first pixel lies at
+/// `at`. That changes by `step` from pixel to pixel, times 2^16, and by `down` from row to row. A pixel right on a side
+/// belongs to the quad when that side is to its left on the screen or straight above it.
+@inline(always)
+@overflow(wrap)
+fn within(at: i64, half: i64, step: i64, down: i64, by: i64, most: i64) -> (i64, i64) {
+    let forward = step > 0 || step == 0 && down > 0
+    let way = if forward { at } else { 0 - at }
+    if step == 0 { return if half + way < 0 || half - way <= 0 { (0, 0) } else { (0, most) } }
+    let long = size(step)
+    (steps_over(0 - half - way, long, by, most), steps_over(half - way, long, by, most))
+}
+
+/// How many steps cover a distance, from 0 to `most`. Both cuts leave a quotient that 45 bits get right.
+@inline(always)
+@overflow(wrap)
+fn steps_over(far: i64, step: i64, by: i64, most: i64) -> i64 {
+    let whole = std.num.min(std.num.max((far + 65535) >> 16, 0), step * most)
+    ((whole + step - 1) * by) >> 45
+}
+
+// Red, green, blue and alpha in one lane each.
+
+@inline(always)
+fn same(n: u32) -> simd<u32, 4> { std.simd.u32x4.splat(n) }
+
+@inline(always)
+fn ink(pixel: u32) -> simd<u32, 4> { (same(pixel) >> std.simd.u32x4.from_array([0, 8, 16, 24])) & same(255) }
+
+/// Blood casts between lanes through bytes, which costs nothing once it is inlined.
+@inline(always)
+fn bytes(v: simd<u32, 4>) -> simd<u8, 16> {
+    let data: [u8; 16] = [0; 16]
+    v.store(mut data, 0)
+    std.simd.u8x16.load(data, 0)
+}
+
+@inline(always)
+fn words(v: simd<u8, 16>) -> simd<u32, 4> {
+    let data: [u8; 16] = [0; 16]
+    v.store(mut data, 0)
+    std.simd.u32x4.load(data, 0)
+}
+
+@inline(always)
+fn unsigned(v: simd<i32, 4>) -> simd<u32, 4> {
+    let data: [u8; 16] = [0; 16]
+    v.store(mut data, 0)
+    std.simd.u32x4.load(data, 0)
+}
+
+@inline(always)
+fn pixel(ink: simd<u32, 4>) -> u32 { lanes(ink, [0, 4, 8, 12, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255]).lane(0) }
+
+/// Times a factor of 0 to FULL.
+@inline(always)
+@overflow(wrap)
+fn times(ink: simd<u32, 4>, by: u32) -> simd<u32, 4> { (ink * same(by)) >> same(16) }
+
+/// How a quad colors its pixels. A place on it is (u, v) and moves by (across_u, across_v) to the next pixel. For a
+/// picture that is a place in level 0 of what it reads. For a glow, a ring and an ellipse it runs from -1 to 1 and
+/// for a solid it is in pixels.
+struct Brush {
+    kind: u32, light: bool, add: bool, fine: bool,
+    u: i64, v: i64, across_u: i64, across_v: i64, down_u: i64, down_v: i64,
+    color: simd<u32, 4>, flash: u32, extra: u32, // factors
+    // Half the sides of the quad in pixels, with 16 bits behind the point.
+    half_width: i64, half_height: i64,
+    // The part of the picture that it reads, and the two copies with the share of the second in 4096ths.
+    left: i64, top: i64, right: i64, bottom: i64, near: Level, far: Level, depth: u32, share: u32,
+    // How far from its edges a place must stay.
+    hold: i64,
+    // How many pixels a texel is wide and high, for `sharpen`.
+    stretch_x: i64, stretch_y: i64,
+    // How wide the edge of a glyph is and where it lies, from 0 to 2^32.
+    soft: i64, middle: i64
+}
+
+fn paint(q: Quad, art: Art, view: View, mut dst: [u32]) {
+    let .Some(p) = place(q, view) else { return }
+    let b = brush(q, art, view, p)
+    let sides = p.sides(if q.soft() { HALF } else { 0 })
+    if b.path(q, art, p) is .Some(path) {
+        path.paint(b, art.atlas, p, sides, view, mut dst)
+        return
+    }
+    b.paint(art, p, sides, view, mut dst)
+}
+
+fn Brush.paint(b: Brush, art: Art, p: Place, sides: Sides, view: View, mut dst: [u32]) {
+    for y in p.top..p.bottom {
+        let (from, to) = p.across(sides, y)
+        if from >= to { continue }
+        let row = (y.to_u64() - view.first) * view.width
+        let (u, v) = b.start(p, from, y)
+        b.row(art, u, v, mut dst[row + from.to_u64()..row + to.to_u64()])
+    }
+}
+
+/// The first pixel of a row and the one after the last.
+@inline(always)
+@overflow(wrap)
+fn Place.across(p: Place, s: Sides, y: i64) -> (i64, i64) {
+    if p.upright { (p.left, p.right) } else { p.span(s, (y << 16) + 32768 - p.y) }
+}
+
+@overflow(wrap)
+fn brush(q: Quad, art: Art, view: View, p: Place) -> Brush {
+    let kind = q.kind
+    let c = q.color
+    let a = c & 255
+    let b = Brush {
+        kind, light: view.light, add: q.flags & ADD != 0, fine: q.flags & FINE != 0,
+        u: 0, v: 0, across_u: p.cos << 16, across_v: 0 - (p.sin << 16), down_u: p.sin << 16, down_v: p.cos << 16,
+        color: std.simd.u32x4.from_array([factor((c >> 24) * a, 65025), factor((c >> 16 & 255) * a, 65025),
+            factor((c >> 8 & 255) * a, 65025), factor(a, 255)]),
+        flash: factor(q.effect, 1000), extra: factor(q.extra, 1000),
+        half_width: p.half_width >> 16, half_height: p.half_height >> 16,
+        left: 0, top: 0, right: 0, bottom: 0, near: Level { at: 0, width: 0, height: 0 }, far: Level { at: 0, width: 0, height: 0 },
+        depth: 0, share: 0, hold: HALF, stretch_x: 0, stretch_y: 0, soft: 0, middle: 0
+    }
+    if kind == 0 { return b }
+    // Whole sides. A quad thinner than a thousandth of a pixel is read as if it were that wide.
+    let wide = std.num.max(b.half_width * 2, 64)
+    let high = std.num.max(b.half_height * 2, 64)
+    let w: i64 = 2
+    let h: i64 = 2
+    if kind == SPRITE || kind == BACKDROP || kind == GLYPH {
+        let x: i64 = 0
+        let y: i64 = 0
+        if kind != BACKDROP {
+            x = q.left.to_i64()
+            y = q.top.to_i64()
+            w = q.across.to_i64()
+            h = q.down.to_i64()
+            b.near = art.levels[0]
+            let shrunk = std.num.max((w << 48) / wide, (h << 48) / high)
+            if kind == GLYPH {
+                // The edge is a pixel wide or `extra`, and it stays inside the 8 texels that the atlas holds.
+                b.soft = std.num.min(std.num.max(shrunk >> 3, (q.extra.to_i64() << 32) / 1000), 1 << 32)
+                b.middle = std.num.clamp(((1000 - q.effect.to_i64()) << 32) / 1000, b.soft >> 1, (1 << 32) - (b.soft >> 1))
+            } else if b.fine {
+                let far = depth(shrunk)
+                b.depth = far >> 12
+                b.share = far & 4095
+                b.near = art.levels[b.depth.to_u64()]
+                b.hold = HALF << b.depth.to_i64()
+                if b.share != 0 {
+                    b.far = art.levels[b.depth.to_u64() + 1]
+                    b.hold *= 2
+                }
+            } else {
+                // Past 4096 pixels to a texel the soft border is thinner than a place is exact.
+                b.stretch_x = std.num.clamp(wide / w, 65536, 65536 * 4096)
+                b.stretch_y = std.num.clamp(high / h, 65536, 65536 * 4096)
+            }
+        } else {
+            w = art.back_width.to_i64()
+            h = art.back_height.to_i64()
+            b.near = Level { at: 0, width: art.back_width, height: art.back_height }
+        }
+        b.left = x << 32
+        b.top = y << 32
+        b.right = (x + w) << 32
+        b.bottom = (y + h) << 32
+        b.u = (2 * x + w) << 31
+        b.v = (2 * y + h) << 31
+    }
+    let flip: i64 = if kind == SPRITE && q.flags & MIRROR != 0 { -1 } else { 1 }
+    b.across_u = flip * ((p.cos * w) << 32) / wide
+    b.down_u = flip * ((p.sin * w) << 32) / wide
+    b.across_v = (0 - ((p.sin * h) << 32)) / high
+    b.down_v = ((p.cos * h) << 32) / high
+    b
+}
+
+/// a / of as a factor, to the nearest.
+@inline(always)
+fn factor(a: u32, of: u32) -> u32 { ((a.to_u64() * 65536 + (of / 2).to_u64()) / of.to_u64()).to_u32() }
+
+/// The base 2 logarithm of a ratio with 32 bits behind the point, held between 0 and 3, in 4096ths.
+@overflow(wrap)
+fn depth(ratio: i64) -> u32 {
+    if ratio <= 1 << 32 { return 0 }
+    if ratio >= 8 << 32 { return 3 << 12 }
+    let whole: u32 = if ratio >= 4 << 32 { 2 } else if ratio >= 2 << 32 { 1 } else { 0 }
+    // For x from 0 to 1, log2(1 + x) is x + x (1 - x) times a cubic, to within a tenth of a 4096th.
+    let x = (ratio >> (12 + whole.to_i64())) - 0x100000
+    let sum: i64 = 154160 - ((46393 * x) >> 20)
+    sum = ((sum * x) >> 20) - 279484
+    sum = ((sum * x) >> 20) + 463298
+    let part = x + ((((x * (0x100000 - x)) >> 20) * sum) >> 20)
+    (whole << 12) + ((part + 128) >> 8).to_u32()
+}
+
+/// Where the middle of a pixel lies on the quad.
+@inline(always)
+@overflow(wrap)
+fn Brush.start(b: Brush, p: Place, x: i64, y: i64) -> (i64, i64) {
+    let dx = (x << 16) + 32768 - p.x
+    let dy = (y << 16) + 32768 - p.y
+    (b.u + ((b.across_u * dx + b.down_u * dy) >> 16), b.v + ((b.across_v * dx + b.down_v * dy) >> 16))
+}
+
+@overflow(wrap)
+fn Brush.row(b: Brush, art: Art, from_u: i64, from_v: i64, mut dst: [u32]) {
+    if b.kind == 0 && !b.fine {
+        // One color for all of them.
+        for under in mut dst { b.put(mut under, b.tint(same(ONE))) }
+        return
+    }
+    let u = from_u
+    let v = from_v
+    for under in mut dst {
+        if b.kind == SPRITE {
+            if b.sprite(art.atlas, u, v) is .Some(found) { b.put(mut under, found) }
+        } else if b.kind == BACKDROP {
+            b.put(mut under, b.tint(b.read(art.back, held(u, b.left, b.right, b.hold), held(v, b.top, b.bottom, b.hold))))
+        } else {
+            b.put(mut under, times(b.tint(same(ONE)), if b.kind == GLYPH { b.glyph(art, u, v) } else { b.cover(u, v) }))
+        }
+        u += b.across_u
+        v += b.across_v
+    }
+}
+
+/// The quick way for what a crowd is made of, small smooth sprites without a flash or an outline. A place has 20 bits
+/// behind the point here and the lanes hold x and y in the near copy and then in the far one, from the corner of the
+/// source and half a texel earlier, so that whole numbers are the middles of texels. A step is up to 2^-21 off, which
+/// adds up to 1/16384 of a texel over the widest one.
+struct Path {
+    least: simd<i32, 4>, most: simd<i32, 4>, step: simd<i32, 4>, near: u64, near_width: u64, far: u64, far_width: u64,
+    near_down: i64, far_down: i64, left: i64, top: i64, far_left: i64, far_top: i64
+}
+
+const SMALL: i64 = 128
+
+/// `.None` for all others. They include a source at the very end of the atlas, because a read takes four texels, and
+/// one so narrow that a place in it has no two texels to lie between.
+@overflow(wrap)
+fn Brush.path(b: Brush, q: Quad, art: Art, p: Place) -> Option<Path> {
+    if b.kind != SPRITE || !b.fine || b.flash != 0 || b.extra != 0 || b.light || p.right - p.left > SMALL { return .None }
+    let wide = b.right - b.left
+    let high = b.bottom - b.top
+    if wide <= 2 * b.hold || high <= 2 * b.hold || wide > 1024 << 32 || high > 1024 << 32 { return .None }
+    // With nothing to mix, the far copy is the near one.
+    let far = if b.share == 0 { b.near } else { b.far }
+    let n = b.depth.to_i64()
+    let m = if b.share == 0 { n } else { n + 1 }
+    let end = far.at + (((b.bottom >> m) + (1 << 32) - 1) >> 32).to_u64() * far.width + 2
+    if end > art.atlas.len() { return .None }
+    let left = b.left >> (n + 32)
+    let top = b.top >> (n + 32)
+    let far_left = b.left >> (m + 32)
+    let far_top = b.top >> (m + 32)
+    .Some(Path {
+        least: four(finer(b.left + b.hold, n, left), finer(b.top + b.hold, n, top),
+            finer(b.left + b.hold, m, far_left), finer(b.top + b.hold, m, far_top)),
+        // One step less keeps the texel to the right and the one below inside.
+        most: four(finer(b.right - b.hold, n, left) - 1, finer(b.bottom - b.hold, n, top) - 1,
+            finer(b.right - b.hold, m, far_left) - 1, finer(b.bottom - b.hold, m, far_top) - 1),
+        step: four(nearest(b.across_u, n), nearest(b.across_v, n), nearest(b.across_u, m), nearest(b.across_v, m)),
+        near: b.near.at + top.to_u64() * b.near.width + left.to_u64(), near_width: b.near.width,
+        far: far.at + far_top.to_u64() * far.width + far_left.to_u64(), far_width: far.width,
+        near_down: n, far_down: m, left, top, far_left, far_top
+    })
+}
+
+@inline(always)
+fn four(a: i64, b: i64, c: i64, d: i64) -> simd<i32, 4> {
+    std.simd.i32x4.from_array([a.to_i32(), b.to_i32(), c.to_i32(), d.to_i32()])
+}
+
+@inline(always)
+@overflow(wrap)
+fn nearest(a: i64, n: i64) -> i64 { (a + (1 << (11 + n))) >> (12 + n) }
+
+/// A place of level 0 in the copy `n`, from the middle of the texel `origin`.
+@inline(always)
+@overflow(wrap)
+fn finer(place: i64, n: i64, origin: i64) -> i64 { nearest(place, n) - (origin << 20) - 0x80000 }
+
+@overflow(wrap)
+fn Path.paint(path: Path, b: Brush, atlas: [u32], p: Place, sides: Sides, view: View, mut dst: [u32]) {
+    let least = path.least
+    let most = path.most
+    let step = path.step
+    let add = b.add
+    let near_width = path.near_width
+    let far_width = path.far_width
+    let widths = std.simd.u32x4.from_array([1, near_width.to_u32(), 1, far_width.to_u32()])
+    let share = same(b.share)
+    for y in p.top..p.bottom {
+        let (from, to) = p.across(sides, y)
+        if from >= to { continue }
+        let (u, v) = b.start(p, from, y)
+        let place = four(finer(u, path.near_down, path.left), finer(v, path.near_down, path.top),
+            finer(u, path.far_down, path.far_left), finer(v, path.far_down, path.far_top))
+        let row = (y.to_u64() - view.first) * view.width
+        for i in row + from.to_u64()..row + to.to_u64() {
+            let at = unsigned(std.simd.i32x4.max(least, std.simd.i32x4.min(place, most)))
+            place = place + step
+            let whole = (at >> same(20)) * widths
+            whole = whole + lanes(whole, [4, 5, 6, 7, 4, 5, 6, 7, 12, 13, 14, 15, 12, 13, 14, 15])
+            let near = path.near + whole.lane(0).to_u64()
+            let far = path.far + whole.lane(2).to_u64()
+            let a = std.simd.u32x4.load_slice(atlas, near)
+            let c = std.simd.u32x4.load_slice(atlas, near + near_width)
+            let d = std.simd.u32x4.load_slice(atlas, far)
+            let e = std.simd.u32x4.load_slice(atlas, far + far_width)
+            if !std.simd.boolx4.any((a | c | d | e) != same(0)) { continue }
+            // 0 to 4096, both included.
+            let part = ((at & same(0xfffff)) + same(128)) >> same(8)
+            let one = woven(a, c, lanes(part, FIRST), lanes(part, SECOND))
+            let two = woven(d, e, lanes(part, THIRD), lanes(part, FOURTH))
+            lay(mut dst[i], b.tint(mix(one >> same(12), two >> same(12), share) >> same(16)), add)
+        }
+    }
+}
+
+/// Times the color.
+@inline(always)
+@overflow(wrap)
+fn Brush.tint(b: Brush, ink: simd<u32, 4>) -> simd<u32, 4> { (ink * b.color) >> same(16) }
+
+@inline(always)
+fn Brush.put(b: Brush, mut under: u32, ink: simd<u32, 4>) {
+    if b.light { shine(mut under, ink) } else { lay(mut under, ink, b.add) }
+}
+
+/// How much of a pixel a shape covers, as a factor.
+@overflow(wrap)
+fn Brush.cover(b: Brush, u: i64, v: i64) -> u32 {
+    if b.kind == 0 { return ((part(u >> 16, b.half_width) * part(v >> 16, b.half_height)) >> 16).to_u32() }
+    if b.kind == GLOW {
+        let x = u >> 12
+        let y = v >> 12
+        let left = std.num.max((1 << 40) - x * x - y * y, 0).to_u64() >> 20
+        return ((((left * left) >> 20) * left) >> 24).to_u32()
+    }
+    // Both roots have 24 bits behind the point. The second is the slope of the first, times the smaller half side.
+    let least = std.num.max(std.num.min(b.half_width, b.half_height), 1)
+    let x = std.num.clamp(u >> 8, -0x7f000000, 0x7f000000)
+    let y = std.num.clamp(v >> 8, -0x7f000000, 0x7f000000)
+    let along = (x * shortened(least, b.half_width)) >> 24
+    let aside = (y * shortened(least, b.half_height)) >> 24
+    let far = rend.root((x * x + y * y).to_u64()).to_i64()
+    let slope = std.num.max(rend.root((along * along + aside * aside).to_u64()).to_i64(), 1)
+    let inside = if far < 16777 { least } else { (((((least >> 4) * (0x1000000 - far)) >> 20) * ((far << 20) / slope))) >> 20 }
+    // What is smaller than a pixel fills only that much of it.
+    let filled = (std.num.min(2 * b.half_width, 65536) * std.num.min(2 * b.half_height, 65536)) >> 16
+    let outer = if b.kind == RING { std.num.min(inside + 32768, (least * b.flash.to_i64()) >> 16) } else { inside + 32768 }
+    ((std.num.clamp(outer - std.num.max(inside - 32768, 0), 0, 65536) * filled) >> 16).to_u32()
+}
+
+/// How much of a pixel lies inside a letter, as a factor. A large letter stretches a small part of the way from 0 to 1
+/// over a pixel, so everything has 32 bits here.
+@overflow(wrap)
+fn Brush.glyph(b: Brush, art: Art, u: i64, v: i64) -> u32 {
+    let x = held(u, b.left, b.right, b.hold) - HALF
+    let y = held(v, b.top, b.bottom, b.hold) - HALF
+    let at = (y >> 32).to_u64() * art.width + (x >> 32).to_u64()
+    let over = (x >> 16) & 0xffff
+    let down = (y >> 16) & 0xffff
+    let next: u64 = if over == 0 { 0 } else { 1 }
+    let under = if down == 0 { 0 } else { art.width }
+    let above = (art.atlas[at] >> 24).to_i64() * (65536 - over) + (art.atlas[at + next] >> 24).to_i64() * over
+    let below = (art.atlas[at + under] >> 24).to_i64() * (65536 - over) + (art.atlas[at + under + next] >> 24).to_i64() * over
+    let inside = (above * (65536 - down) + below * down) / 255
+    std.num.clamp(((inside - b.middle) << 16) / b.soft + 32768, 0, 65536).to_u32()
+}
+
+/// A side as a part of another, with 24 bits behind the point.
+@inline(always)
+@overflow(wrap)
+fn shortened(least: i64, side: i64) -> i64 { ((least.to_u64() << 24) / std.num.max(side, 1).to_u64()).to_i64() }
+
+/// The part of a pixel at `x` that lies within `half` of the middle.
+@inline(always)
+fn part(x: i64, half: i64) -> u64 {
+    std.num.clamp(std.num.min(x + 32768, half) - std.num.max(x - 32768, 0 - half), 0, 65536).to_u64()
+}
+
+/// `.None` where the atlas is empty.
+@inline(always)
+@overflow(wrap)
+fn Brush.sprite(b: Brush, atlas: [u32], u: i64, v: i64) -> Option<simd<u32, 4>> {
+    let x = u
+    let y = v
+    if !b.fine {
+        x = sharpen(u, b.stretch_x)
+        y = sharpen(v, b.stretch_y)
+    }
+    x = held(x, b.left, b.right, b.hold)
+    y = held(y, b.top, b.bottom, b.hold)
+    let near = b.near.spot(atlas, b.depth.to_i64(), x, y)
+    let far = if b.share == 0 { near } else { b.far.spot(atlas, b.depth.to_i64() + 1, x, y) }
+    if near.empty && far.empty && b.extra == 0 { return .None }
+    let found = b.tint(near.mixed(far, b.share))
+    if b.flash != 0 { found = times(found, FULL - b.flash) + times(same(found.lane(3)), b.flash) }
+    if b.extra != 0 { found = b.outlined(atlas, x, y, found) }
+    .Some(found)
+}
+
+/// Adds the outline around a place of a sprite.
+@inline(never)
+@overflow(wrap)
+fn Brush.outlined(b: Brush, atlas: [u32], x: i64, y: i64, found: simd<u32, 4>) -> simd<u32, 4> {
+    let whole = Level { at: 0, width: b.near.width << b.depth.to_u64(), height: b.near.height << b.depth.to_u64() }
+    let one: i64 = 1 << 32
+    let most: u32 = 0
+    for (dx, dy) in [(2i64, 0i64), (-2, 0), (0, 2), (0, -2), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+        let near_x = x + dx * one
+        let near_y = y + dy * one
+        if near_x < b.left || near_x >= b.right || near_y < b.top || near_y >= b.bottom { continue }
+        let beside = whole.spot(atlas, 0, held(near_x, b.left, b.right, HALF), held(near_y, b.top, b.bottom, HALF))
+        most = std.num.max(most, beside.mixed(beside, 0).lane(3))
+    }
+    // (1, 0.9, 0.48) and its alpha, as factors.
+    let strength = ((((most * b.extra) >> 16) * b.color.lane(3)) >> 16) * (ONE - found.lane(3)) / ONE
+    found + ((same(strength) * std.simd.u32x4.from_array([65536, 58982, 31457, 65536])) >> same(16))
+}
+
+/// Keeps a place `by` away from both edges, or in the middle of what is narrower than that.
+@inline(always)
+@overflow(wrap)
+fn held(place: i64, from: i64, to: i64, by: i64) -> i64 {
+    if to - from < 2 * by { (from + to) >> 1 } else { std.num.max(from + by, std.num.min(place, to - by)) }
+}
+
+/// Moves a place towards the middle of its texel, so that the border between two texels is one pixel wide.
+@inline(always)
+@overflow(wrap)
+fn sharpen(place: i64, stretch: i64) -> i64 {
+    let border = (place + HALF) >> 32 << 32
+    border + std.num.clamp(((place - border) * stretch) >> 16, 0 - HALF, HALF)
+}
+
+@inline(always)
+fn Brush.read(b: Brush, texels: [u32], u: i64, v: i64) -> simd<u32, 4> {
+    let spot = b.near.spot(texels, 0, u, v)
+    spot.mixed(spot, 0)
+}
+
+/// The four texels around a place, two above and two below, and the way from the first to the last in 4096ths.
+@derive(Copy)
+struct Spot { texels: simd<u32, 4>, empty: bool, over: u32, down: u32 }
+
+/// Finds a place of level 0 in the copy `n`.
+@inline(always)
+@overflow(wrap)
+fn Level.spot(from: Level, texels: [u32], n: i64, u: i64, v: i64) -> Spot {
+    // The middle of a texel becomes a whole number.
+    let column = ((u >> n) - HALF + 0x80000) >> 20
+    let row = ((v >> n) - HALF + 0x80000) >> 20
+    let left = std.num.max(column >> 12, 0).to_u64()
+    let right = std.num.min((column >> 12) + 1, from.width.to_i64() - 1).to_u64()
+    let above = from.at + std.num.max(row >> 12, 0).to_u64() * from.width
+    let below = from.at + std.num.min((row >> 12) + 1, from.height.to_i64() - 1).to_u64() * from.width
+    let a = texels[above + left]
+    let b = texels[above + right]
+    let c = texels[below + left]
+    let d = texels[below + right]
+    Spot {
+        texels: std.simd.u32x4.from_array([a, b, c, d]), empty: a | b | c | d == 0,
+        over: (column & 4095).to_u32(), down: (row & 4095).to_u32()
+    }
+}
+
+@inline(always)
+fn Spot.ink(s: Spot) -> simd<u32, 4> {
+    let t = s.texels
+    woven(t, std.simd.u32x4.from_array([t.lane(2), t.lane(3), 0, 0]), same(s.over), same(s.down))
+}
+
+const FIRST: [u8; 16] = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+const SECOND: [u8; 16] = [4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7]
+const THIRD: [u8; 16] = [8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11]
+const FOURTH: [u8; 16] = [12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15]
+const LEFT: [u8; 16] = [0, 255, 255, 255, 1, 255, 255, 255, 2, 255, 255, 255, 3, 255, 255, 255]
+const RIGHT: [u8; 16] = [4, 255, 255, 255, 5, 255, 255, 255, 6, 255, 255, 255, 7, 255, 255, 255]
+
+/// The bytes of an ink in another order, where 255 stands for an empty one.
+@inline(always)
+fn lanes(v: simd<u32, 4>, order: [u8; 16]) -> simd<u32, 4> {
+    words(std.simd.u8x16.swizzle(bytes(v), std.simd.u8x16.from_array(order)))
+}
+
+/// `by` 4096ths of the way from `a` to `b`, with 12 bits more than they have.
+@inline(always)
+@overflow(wrap)
+fn mix(a: simd<u32, 4>, b: simd<u32, 4>, by: simd<u32, 4>) -> simd<u32, 4> { (a << same(12)) + (b - a) * by }
+
+/// Linear filtering between the first two texels of both rows, with 24 bits below a step of the atlas. Nothing is lost.
+@inline(always)
+fn woven(above: simd<u32, 4>, below: simd<u32, 4>, over: simd<u32, 4>, down: simd<u32, 4>) -> simd<u32, 4> {
+    mix(mix(lanes(above, LEFT), lanes(above, RIGHT), over), mix(lanes(below, LEFT), lanes(below, RIGHT), over), down)
+}
+
+/// The color between two copies, `share` 4096ths towards `far`.
+@inline(always)
+fn Spot.mixed(near: Spot, far: Spot, share: u32) -> simd<u32, 4> {
+    if share == 0 { return near.ink() >> same(16) }
+    mix(near.ink() >> same(12), far.ink() >> same(12), same(share)) >> same(16)
+}
+
+/// Puts an ink on an opaque pixel.
+@inline(always)
+@overflow(wrap)
+fn lay(mut under: u32, found: simd<u32, 4>, add: bool) {
+    // 1 - alpha, out of FULL.
+    let alpha = if add { same(0) } else { lanes(found, FOURTH) }
+    let left = same(FULL) - alpha - ((alpha * same(257) + same(32768)) >> same(16))
+    let sum = (ink(under) * left + (found << same(8)) + same(32768)) >> same(16)
+    under = pixel(std.simd.u32x4.min(sum, same(255))) | BLACK
+}
+
+// The light has 10 bits for each color in one word, red lowest, like GL_RGB10_A2. 1023 doubles what it falls on.
+
+fn dimmed(view: View) -> View {
+    let height = (view.height + 3) / 4
+    let (top, _) = between(view.first, height, view.height)
+    let (bottom, _) = between(view.first + view.rows - 1, height, view.height)
+    let first = std.num.max(top, 0).to_u64()
+    let last = std.num.min(bottom + 1, height.to_i64() - 1).to_u64()
+    View { width: (view.width + 3) / 4, height, first, rows: last + 1 - first, light: true, ..view }
+}
+
+/// The light to the left of or above a pixel, and how far the pixel is towards the next one in 2048ths.
+@inline(always)
+@overflow(wrap)
+fn between(at: u64, lights: u64, pixels: u64) -> (i64, u32) {
+    let place = (((2 * at + 1) * lights) << 20) / pixels
+    let from = ((place.to_i64() - 0x100000) + 512) >> 10
+    (from >> 11, (from & 2047).to_u32())
+}
+
+/// Half of what each channel of the dark stands for.
+fn shade(dark: u32) -> u32 {
+    let all: u32 = 0
+    for i in 0..3u32 {
+        let c = (dark >> (24 - 8 * i)) & 255
+        all |= (if c <= 128 { (c * 1023 + 128) / 256 } else { ((c - 1) * 1023 + 127) / 254 }) << (10 * i)
+    }
+    all
+}
+
+/// Adds half of an ink to a light.
+@inline(always)
+@overflow(wrap)
+fn shine(mut light: u32, ink: simd<u32, 4>) {
+    let add = (ink * same(1023) + same(ONE)) / same(2 * ONE)
+    let sum = std.simd.u32x4.min(lamp(light) + add, same(1023))
+    light = sum.lane(0) | sum.lane(1) << 10 | sum.lane(2) << 20
+}
+
+/// A light with a lane for each color.
+@inline(always)
+fn lamp(light: u32) -> simd<u32, 4> { (same(light) >> std.simd.u32x4.from_array([0, 10, 20, 30])) & same(1023) }
+
+/// Lays the light over the picture.
+@overflow(wrap)
+fn darken(light: [u32], dim: View, view: View, mut dst: [u32]) {
+    for row in 0..view.rows {
+        let (top, down) = between(view.first + row, dim.height, view.height)
+        let above = (std.num.max(top, 0).to_u64() - dim.first) * dim.width
+        let below = (std.num.min(top + 1, dim.height.to_i64() - 1).to_u64() - dim.first) * dim.width
+        // The two columns of the light around a pixel, already between their rows. The next pixels share them.
+        let column: i64 = -2
+        let near = same(0)
+        let next = near
+        for x in 0..view.width {
+            let (left, over) = between(x, dim.width, view.width)
+            if left != column {
+                column = left
+                let from = std.num.max(left, 0).to_u64()
+                let to = std.num.min(left + 1, dim.width.to_i64() - 1).to_u64()
+                near = lamp(light[above + from]) * same(2048 - down) + lamp(light[below + from]) * same(down)
+                next = lamp(light[above + to]) * same(2048 - down) + lamp(light[below + to]) * same(down)
+            }
+            // 1023 * 1024 stands for 2, and 1025 / 8192 turns that into 2 * FULL.
+            let by = (((near * same(2048 - over) + next * same(over)) >> same(12)) * same(1025) + same(4096)) >> same(13)
+            let at = row * view.width + x
+            dst[at] = pixel(std.simd.u32x4.min((ink(dst[at]) * by + same(0x8000)) >> same(16), same(255))) | BLACK
+        }
+    }
+}

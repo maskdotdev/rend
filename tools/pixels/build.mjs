@@ -121,6 +121,16 @@ export async function wasm(project, developer = false, portable = false) {
   return file
 }
 
+/** The CPU renderer of the quad list as a Wasm module. No game goes into it, so all of them share one. */
+export async function quadModule() {
+  const files = ["rend", "tools/build-wasm", "tools/pixels/build.mjs", ...["engine", "platform/quads"].flatMap(home =>
+    [`${home}/package.blood`, ...list(`${home}/src`, /(?<!_tests)\.blood$/)])]
+  const key = () => digest(files, toolchain("./rend blood --version", linker() + " --version"))
+  const dir = await cached({ name: "quads", title: "The quad renderer" }, "web", key, async dir =>
+    run("./tools/build-wasm", ["quads.draw", join(dir, "quads.wasm")]))
+  return join(dir, "quads.wasm")
+}
+
 /** The art and icon that another folder's art.mjs makes for this game, or null. They are made once for each
  *  version of the module, the environment variables it names and the files it read. */
 export async function prepared(project, recipe) {
