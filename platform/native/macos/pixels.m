@@ -7,10 +7,12 @@
 #import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CADisplayLink.h>
+#include <fcntl.h>
 #include <stdalign.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <zlib.h>
 #include "project.h" // Generated from the game's export.json.
@@ -23,7 +25,6 @@ static uint32_t *packets; // The list on screen, in memory that the graphics car
 static alignas(16) uint32_t packets[REND_FRAME_WORDS];
 #endif
 #ifdef REND_PREVIEW
-#include <fcntl.h>
 #include "pixel_preview.h"
 #endif
 #include "pixel_devices.h"
@@ -34,7 +35,7 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the archive and pixel
 enum {
     WIDTH = REND_WIDTH, HEIGHT = REND_HEIGHT, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
     WORDS = REND_WORDS, WORLD = REND_WORLD_SPAN, // A struct counts as one element, a world of words as all of them.
-    HISTORY = REND_HISTORY, WALL = REND_BACKDROP ? PIXELS : 0, OUTPUTS = 16,
+    HISTORY = REND_HISTORY, LARGE = 1024 * 1024, WALL = REND_BACKDROP ? PIXELS : 0, OUTPUTS = 16,
     SURFACES = 3, QUIET_SURFACES = 2, HARDWARE_KEYS = 128, ART_LIMIT = 64 * 1024 * 1024, // Bytes.
     TICK_RATE = 60, WHOLE = 256,
     QUIET_TICKS = TICK_RATE, // Without action, before the pool shrinks.
@@ -87,7 +88,8 @@ static unsigned surface_count, surface_limit = SURFACES, busy;
 static bool saw_second_in_use; // Has the compositor acquired surfaces[1] since its last submission?
 #endif
 
-static alignas(16) uint32_t run[WORDS], previous[WORDS], history[HISTORY ?: 1], wall[WALL ?: 1], out[OUTPUTS];
+static alignas(16) uint32_t run[WORDS], previous[WORDS], wall[WALL ?: 1], out[OUTPUTS];
+static alignas(16) uint32_t recent[HISTORY > LARGE ? 1 : HISTORY ?: 1], *history = recent; // To rewind.
 static uint32_t flags; // Those of the last tick. Drawing has its own.
 static uint32_t route; // Names the screen the player is looking at, for hit testing.
 static uint32_t no_art, *art = &no_art, art_words; // Kept until exit, because audio reads it too.
@@ -746,6 +748,20 @@ static void open_window(void) {
     [display_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
+// A large history goes into a file, so that the system can take back the memory of what nobody rewinds to. The file has no
+// name and its space is reserved, so it leaves nothing behind and a disk that fills up later changes nothing.
+static void open_history(void) {
+    if (HISTORY <= LARGE) return;
+    const size_t size = HISTORY * sizeof *history;
+    FILE *file = tmpfile();
+    fstore_t space = {.fst_flags = F_ALLOCATEALL, .fst_posmode = F_PEOFPOSMODE, .fst_length = (off_t)size};
+    const bool room = file && !fcntl(fileno(file), F_PREALLOCATE, &space) && !ftruncate(fileno(file), (off_t)size);
+    history = room ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fileno(file), 0) : MAP_FAILED;
+    if (file) fclose(file);
+    if (history == MAP_FAILED) history = calloc(HISTORY, sizeof *history);
+    if (!history) die(@"not enough memory for the game");
+}
+
 static void load_art(void) {
 #if REND_ART
     NSString *path = [NSBundle.mainBundle pathForResource:@"game" ofType:@"rpk"];
@@ -798,6 +814,7 @@ static void show_test_window(void) {
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
+    open_history();
     @autoreleasepool { load_art(); }
 #ifdef REND_QA
     qa_start();
