@@ -237,7 +237,21 @@ c.material(1, area, lantern, 0, 0, .Some(rend.Rect { x: 0, y: 0, w: 1024, h: 102
 vec4 seen = atlas(vAt.zw, vSize.z); // the piece as a sprite would show it, at its own size
 ```
 
-In a browser the materials have a program of their own, so sprites and letters do not pay for a long one. Each change between the two in the list costs a draw call. Draw materials that do not overlap one after the other. Natively every quad runs through one program, so keep a costly material short when the picture also has a crowd.
+In a browser the materials have a program of their own, so sprites and letters do not pay for a long one. Each change between the two in the list costs a draw call. Draw materials that do not overlap one after the other.
+
+A phone's graphics card reserves room for the longest way through a program, for every pixel that the program draws. So when one short material covers the whole screen and others are long, part them. Give the short ones the higher numbers and name the first of them. The browser then builds two programs, and everything else keeps one with all of it.
+
+```glsl
+#define REND_SPLIT 100
+#ifndef REND_ABOVE
+// what only the materials below 100 need
+#endif
+#ifndef REND_BELOW
+// what only those from 100 on need
+#endif
+```
+
+`material` needs the same around its own branches. Natively every quad runs through one program, so keep a costly material short when the picture also has a crowd.
 
 ## Sparks, smoke and trails
 
