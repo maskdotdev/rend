@@ -63,6 +63,17 @@ test "measuring adds steps and kerning" {
     assert face.width("aaaaaaaaaa", 13) == 65
 }
 
+test "space between letters counts after each of them" {
+    let face = sample_font()
+    let c = stage_of(960, 540)
+    let line = Words { x: 50, y: 60, size: 40, apart: 100 }
+    // An A and a V are 36 wide together.
+    assert c.words(face, "AV", line) == 44
+    assert c.words(face, "AV", Words { side: .Right, ..line }) == 44
+    assert c.finish() && c.middle(0).0 == 60 * 256 && c.middle(1).0 == (50 + 20 + 4 - 4 + 10) * 256
+    assert c.middle(2).0 == c.middle(0).0 - 44 * 256 && c.middle(3).0 == c.middle(1).0 - 44 * 256
+}
+
 test "characters of several bytes are one letter" {
     let face = sample_font()
     assert face.width("é", 100) == 50 && face.width("€", 100) == 70

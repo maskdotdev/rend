@@ -467,6 +467,18 @@ test "a window cuts down to its parent and the stage and closes in reverse order
     assert c.finish() && c.rest[BOXES] == 0 && c.drawn() == 1 && c.quads[0].effect == 0 && c.write(mut out) == 1
 }
 
+test "a material reads a piece of the current page" {
+    let c = staged()
+    c.page(3)
+    c.material(5, area(60, 70, 60, 60), 33, 1, 2, .Some(FOX))
+    c.material(5, area(60, 70, 60, 60), 33)
+    assert c.finish() && c.quads[0].effect == (3 << 20 | 2 << 10 | 1) && c.quads[0].kind == (133 | 512)
+    assert c.quads[0].from == (FOX.x | FOX.y << 16) && c.quads[0].part == (FOX.w | FOX.h << 16)
+    assert c.quads[1].effect == 0 && c.quads[1].kind == 133
+    c.material(5, area(60, 70, 60, 60), 33, 0, 0, .Some(Rect { x: 0, y: 0, w: 0, h: 8 }))
+    assert !c.finish()
+}
+
 test "a window stays put when the camera moves and a turned camera cannot open one" {
     let c = staged()
     c.look(Camera { x: 300, y: 100, unit: 16, zoom: 128 })

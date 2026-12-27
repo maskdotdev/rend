@@ -595,8 +595,9 @@ const frame = guard((now) => {
   const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
   last = now;
   // A one-off decode counts towards simulation time. Leave it out of the
-  // display cadence estimate so interpolation survives a room change.
-  if (!loadedWall && elapsed > 0 && elapsed < 100) interval += (elapsed - interval) / 10;
+  // display cadence estimate so interpolation survives a room change. A display is as fast as its quick pictures, so a few
+  // late ones hardly count.
+  if (!loadedWall && elapsed > 0 && elapsed < 100) interval += (elapsed - interval) / (elapsed > interval ? 60 : 10);
   loadedWall = false;
   const pad = @PAD@ ? readPads() : 0;
   pace[TAPS] |= pad & ~padKeys;

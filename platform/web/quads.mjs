@@ -7,6 +7,10 @@ const FRAMES = 3 // the card may still read the list of an earlier picture, so e
 const LEVELS = 3 // smaller copies of the atlas
 const COARSE = 4 // the light has a pixel for this many of the screen, along each side
 
+// A game's own materials get a program of their own. A card reserves room for the largest way through a program, so in one with
+// everything each letter and sprite would pay for them.
+const OWN = "#define REND_MATERIAL 1\n", ONLY = OWN + "#define REND_ONLY_MATERIAL 1\n", KIND = 7, MATERIALS = 128
+
 const HEAD = "#version 300 es\nprecision highp float; precision highp int;\nprecision highp sampler2D;\n"
 // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
 const COVER = `${HEAD}out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }`
@@ -39,7 +43,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
     preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
   if (!gl) return null
-  let program, cover, lists, textures, light, turn = 0
+  let program, own, cover, lists, textures, light, turn = 0
 
   function link(vertex, fragment, inputs) {
     const made = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].map(([type, text]) => {
@@ -83,21 +87,22 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
 
   /** Takes the game's shaders and decoded pictures. All pictures need premultiplied colors. */
   function load({ vertex, fragment, atlas, back }) {
-    const next = link(HEAD + vertex, HEAD + fragment, ["aPlace", "aStyle"])
+    const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment
+    const next = [link(HEAD + vertex, HEAD + rest, ["aPlace", "aStyle"]), ...(painted ? [link(HEAD + vertex, HEAD + ONLY + rest, ["aPlace", "aStyle"])] : [])]
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
-    if (program) gl.deleteProgram(program.program)
-    program = next
+    for (const old of [program, own]) if (old) gl.deleteProgram(old.program)
+    ;[program, own] = next
     program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
     cover ??= link(COVER, LAY, [])
     textures = { back: texture(1, back, 0) }
-    gl.useProgram(program.program)
-    for (let i = 0; i < atlas.length; i++) {
-      const unit = i ? i + 2 : 0 // 1 is the background and 2 the light
-      textures[i] = texture(unit, atlas[i], LEVELS)
-      gl.uniform1i(i ? program["uPage" + i] : program.uAtlas, unit)
+    for (let i = 0; i < atlas.length; i++) textures[i] = texture(i ? i + 2 : 0, atlas[i], LEVELS) // 1 is the background and 2 the light
+    for (const each of next) {
+      gl.useProgram(each.program)
+      for (let i = 0; i < atlas.length; i++) gl.uniform1i((i ? each["uPage" + i] : each.uAtlas) ?? null, i ? i + 2 : 0)
+      pictures?.sample(gl, each)
+      gl.uniform1i(each.uBack ?? null, 1)
     }
-    pictures?.attach(gl, program, texture)
-    if (program.uBack) gl.uniform1i(program.uBack, 1)
+    pictures?.attach(gl, texture)
     gl.useProgram(cover.program)
     gl.uniform1i(cover.uLight, 2)
     gl.disable(gl.DITHER)
@@ -126,6 +131,19 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     gl.vertexAttribIPointer(0, 4, gl.UNSIGNED_INT, BYTES, from * BYTES)
     gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_INT, BYTES, from * BYTES + 16)
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
+  }
+
+  /** Draws a part of the list in order, each run of quads with the program that knows them. */
+  function scene(words, from, to) {
+    if (!own) return quads(from, to - from)
+    const painted = at => (words[FIRST + at * WORDS + KIND] & 255) >= MATERIALS
+    for (let at = from; at < to;) {
+      const which = painted(at), first = at
+      while (++at < to && painted(at) === which);
+      gl.useProgram((which ? own : program).program)
+      quads(first, at - first)
+    }
+    gl.useProgram(program.program)
   }
 
   // The dark is drawn first, into a small picture of its own.
@@ -174,9 +192,14 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       if (boxes) gl.bufferSubData(gl.UNIFORM_BUFFER, 0, words, end, boxes * 4)
     }
 
+    if (own) {
+      gl.useProgram(own.program)
+      gl.uniform2f(own.uStage, width, height)
+      gl.uniform2f(own.uScreen, w, h)
+      if (own.uTime) gl.uniform1f(own.uTime, words[CLOCK] / 60)
+    }
     gl.useProgram(program.program)
     gl.uniform2f(program.uStage, width, height)
-    if (program.uTime) gl.uniform1f(program.uTime, words[CLOCK] / 60)
     const dusk = words[DUSK], lit = dusk ? Math.min(words[LIT], count) : 0
     if (lit) shine(count, lights, dusk, w, h)
     gl.uniform2f(program.uScreen, w, h)
@@ -184,7 +207,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     gl.clearColor(0, 0, 0, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    quads(0, lit)
+    scene(words, 0, lit)
     if (lit) {
       gl.useProgram(cover.program)
       gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR) // twice the color times the light
@@ -192,11 +215,11 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       gl.useProgram(program.program)
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
-    quads(lit, count - lit)
+    scene(words, lit, count)
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { pictures?.lost(); program = cover = lists = textures = light = undefined }
+  function forget() { pictures?.lost(); program = own = cover = lists = textures = light = undefined }
 
   return { gl, load, draw, forget }
 }
