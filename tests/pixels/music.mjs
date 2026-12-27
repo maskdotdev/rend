@@ -128,6 +128,17 @@ const moduleURL = name => "data:text/javascript;base64," + readFileSync("platfor
 // cannot distinguish one period from another, so also sweep the frequency across the join.
 async function joins(browser, files) {
   const page = await browser.newPage()
+  // Adding an introduction to a start time can put the gain a fraction of a sample after the source.
+  const peak = await page.evaluate(async ({ url, rate }) => {
+    const { schedule } = await import(url)
+    const context = new OfflineAudioContext(1, rate / 2, rate), buffer = context.createBuffer(1, rate, rate)
+    buffer.getChannelData(0).fill(0.25)
+    const piece = { buffer, frames: rate / 5 }
+    schedule(context, context.destination, piece, 0.01, true, 0.1)
+    schedule(context, context.destination, piece, 0.01 + 0.2, false, 0.1)
+    return Math.max(...(await context.startRendering()).getChannelData(0))
+  }, { url: moduleURL("music"), rate })
+  assert.ok(Math.abs(peak - 0.25) < 0.0001, `the join doubled a sample to ${peak}`)
   for (const { sweep, parts } of files) {
     const result = await page.evaluate(async ({ url, sweep, parts, rate, pulse }) => {
       const { musicOffset, schedule } = await import(url)

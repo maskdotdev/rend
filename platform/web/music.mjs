@@ -16,6 +16,8 @@ export function schedule(context, output, { buffer, frames }, when, first, offse
   node.buffer = buffer
   node.connect(seam).connect(output)
   if (!first) {
+    // The source can round its first sample down while the gain rounds up.
+    seam.gain.value = 0
     seam.gain.setValueAtTime(0, when)
     seam.gain.linearRampToValueAtTime(1, when + overlap)
   }
