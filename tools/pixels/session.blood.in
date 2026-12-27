@@ -12,7 +12,7 @@ pub fn rend_size() -> u32 { @CALL@size<@OWNER@>(@ONLY@) }
 @export("rend_open")
 pub fn rend_open(seed: u32, profile: u32, version: u32, access: u32,
                  mut r: [@WORLD@], mut h: [u32], mut p: [@WORLD@], mut o: [u32]) -> u32 {
-    @CALL@open<@OWNER@>(@RULES@seed, profile, version, access, mut r, mut h, mut p, mut o@MESSAGES@@CONTINUOUS@)
+    @CALL@open<@OWNER@>(@RULES@seed, profile, version, access, mut r, mut h, mut p, mut o@MESSAGES@)
 }
 
 @export("rend_advance")

@@ -70,6 +70,15 @@ static CAMetalLayer *picture; // Covers the stage, bars included.
 #else
 static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.
 #endif
+#ifdef TAPE_SCREEN
+static uint32_t stage_width = WIDTH, stage_height = HEIGHT;
+#define ROUTE_X(x) ((x) | stage_width << 16)
+#define ROUTE_Y(y) ((y) | stage_height << 16)
+#else
+enum { stage_width = WIDTH, stage_height = HEIGHT };
+#define ROUTE_X(x) (x)
+#define ROUTE_Y(y) (y)
+#endif
 static NSRect viewport; // Where the game is on the stage.
 static CADisplayLink *display_link;
 __attribute__((unused)) static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first. Quads need none.
@@ -153,6 +162,13 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
         if (*error) die(@(error));
         return false;
     }
+#ifdef TAPE_SCREEN
+    if (list[36] != stage_width || list[37] != stage_height) {
+        stage_width = list[36];
+        stage_height = list[37];
+        [stage fit];
+    }
+#endif
     shown_alpha = alpha;
     route = out[ROUTE];
     dirty = false;
@@ -317,6 +333,10 @@ static void release_inputs(bool leaving) {
 static void reset_game(void) {
     const uint32_t version = watching ? replay.version : REND_TAPE_VERSION;
     const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
+#ifdef TAPE_SCREEN
+    history[32] = watching ? tape_first(&replay, TAPE_SCREEN, history + 34) : 0;
+    pointer_x = pointer_y = 0;
+#endif
     must("rend_open", rend_open(seed, profile, version, access, SESSION));
     tape_start(&recording, seed, rend_profile(run, WORLD));
     recording.version = version;
@@ -377,7 +397,7 @@ static uint32_t pad_keys(void) {
     const uint32_t down = pixel_pad(), fresh = down & ~pad_down;
     uint32_t keys = 0;
     for (unsigned i = 0; i < PAD_BUTTONS; i++) {
-        if (fresh >> i & 1) pad_masks[i] = rend_route(route, PAD_ROUTE, i, MAC_HID);
+        if (fresh >> i & 1) pad_masks[i] = rend_route(route, PAD_ROUTE, ROUTE_X(i), ROUTE_Y(MAC_HID));
         if (down >> i & 1) keys |= pad_masks[i];
     }
     for (unsigned i = 0; i < 4; i++) {
@@ -422,6 +442,9 @@ static void tick(void) {
 #ifdef REND_QA
     qa_input(&keys, &px, &py);
 #endif
+#ifdef TAPE_SCREEN
+    uint32_t n = history[32] = watching ? tape_messages(&replay, played, history + 34) : 0;
+#endif
     must("rend_advance", rend_advance(keys, px, py, source, SESSION));
     flags = out[FLAGS];
     if (flags & RESTART) {
@@ -434,7 +457,11 @@ static void tick(void) {
 #ifdef REND_QA
     qa_ticked(out[KEYS], px, py);
 #endif
+#ifdef TAPE_SCREEN
+    if (flags & RECORD) tape_record(&recording, out[KEYS], px, py, history + 34, n);
+#else
     if (flags & RECORD) tape_append(&recording, out[KEYS], px, py);
+#endif
     if (watching && ++played == replay.length) {
         if (tape_hash(run, WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
         take_over(false);
@@ -554,7 +581,7 @@ static void set_visible(bool visible) {
 #ifdef REND_QUADS
     const uint32_t across = (uint32_t)MAX(1, size.width), down = (uint32_t)MAX(1, size.height);
     uint32_t place[4];
-    quads_fit(across, down, WIDTH, HEIGHT, place);
+    quads_fit(across, down, stage_width, stage_height, place);
     viewport = [self convertRectFromBacking:NSMakeRect(place[0], down - place[1] - place[3], place[2], place[3])];
     picture.frame = self.bounds;
     picture.drawableSize = CGSizeMake(across, down);
@@ -573,13 +600,13 @@ static void set_visible(bool visible) {
 // Follows the pointer. Returns false in the bars, where only a held button keeps aiming, at the edge.
 - (bool)point:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    double x = floor((p.x - NSMinX(viewport)) * WIDTH / NSWidth(viewport));
-    double y = floor((NSMaxY(viewport) - p.y) * HEIGHT / NSHeight(viewport)); // AppKit starts at the bottom.
-    bool inside = x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
+    double x = floor((p.x - NSMinX(viewport)) * stage_width / NSWidth(viewport));
+    double y = floor((NSMaxY(viewport) - p.y) * stage_height / NSHeight(viewport)); // AppKit starts at the bottom.
+    bool inside = x >= 0 && x < stage_width && y >= 0 && y < stage_height;
     const bool moved = x != pointer_x || y != pointer_y;
     if (inside || mouse_held) {
-        pointer_x = (uint32_t)MIN(MAX(x, 0.0), WIDTH - 1.0);
-        pointer_y = (uint32_t)MIN(MAX(y, 0.0), HEIGHT - 1.0);
+        pointer_x = (uint32_t)MIN(MAX(x, 0.0), stage_width - 1.0);
+        pointer_y = (uint32_t)MIN(MAX(y, 0.0), stage_height - 1.0);
     }
     if (inside && (moved || event.type == NSEventTypeLeftMouseDown)) pace[TAPS] |= REND_POINT;
     return inside;
@@ -592,7 +619,7 @@ static void set_visible(bool visible) {
         return;
     }
     const bool inside = [self point:event];
-    const uint32_t hit = inside ? rend_route(route, MOUSE_ROUTE, pointer_x, pointer_y) : 0;
+    const uint32_t hit = inside ? rend_route(route, MOUSE_ROUTE, ROUTE_X(pointer_x), ROUTE_Y(pointer_y)) : 0;
     if (hit == TOGGLE_FULLSCREEN) {
         toggle_fullscreen();
     } else if (!inside || hit == MOVE_WINDOW || (event.modifierFlags & NSEventModifierFlagShift)) {

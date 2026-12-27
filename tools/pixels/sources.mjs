@@ -112,7 +112,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
 /** The game, the packages it needs, and every file of theirs that a build reads. With `tests`, the game
  *  keeps its test files and its own manifest, which declares what they may use. `edits` holds text to build in place
  *  of some files, by path. */
-export function sources({ name, home, edits, presentation, reader }, tests = false) {
+export function sources({ name, home, edits, presentation, reader, screen }, tests = false) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
   const packages = new Map([[name, open(name, home, true)]])
   for (const { home, deps } of packages.values()) {
@@ -129,6 +129,8 @@ export function sources({ name, home, edits, presentation, reader }, tests = fal
       ? ', ffi: Ffi { symbols: ["rend_frame", "rend_step"] }' : ""))
     for (const [path, text] of bloodFiles(found.home, own)) files.set(path, edits?.get(path) ?? text)
   }
+  const play = "engine/src/play.blood"
+  if (screen && files.has(play)) files.set(play, files.get(play).replace("SCREEN: u32 = 0", "SCREEN: u32 = " + screen.kind))
   // The list that a game draws into has as much room as it asks for.
   const list = "engine/src/canvas.blood"
   if (files.has(list)) {

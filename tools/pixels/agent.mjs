@@ -16,8 +16,8 @@ const observe = world => ({
 })
 
 // `next` returns [keys, x, y] with an optional fourth field of packed messages, or nothing to stop.
-function record(world, { seed, profile, version }, next) {
-  world.reset(seed, profile, version)
+function record(world, { seed, profile, version, first }, next) {
+  world.reset(seed, profile, version, first)
   const tape = new world.codec.Tape(seed, profile, version)
   for (let input; (input = next(tape.length));) {
     world.tick(...input)
@@ -65,7 +65,7 @@ export function replay(world, tape, at, see) {
 // Live clients verify against the exact module that was built for their
 // revision. The ordinary player module does not need agent or metric exports.
 export function verifyTape(world, tape, at, before) {
-  world.reset(tape.seed, tape.profile, tape.version)
+  world.reset(tape.seed, tape.profile, tape.version, tape.first)
   for (let tick = 0; tick < tape.length; tick++) {
     const input = tape.at(tick)
     if (tick === at) before(tick, input)

@@ -77,7 +77,7 @@ export function rounds(world, tape) {
   const ends = []
   const point = world.project?.controls?.point ?? 0 // a pointer that only moves starts nothing
   let before = "running", stopped, idle, start
-  world.reset(tape.seed, tape.profile, tape.version)
+  world.reset(tape.seed, tape.profile, tape.version, tape.first)
   for (let tick = 0; tick < tape.length; tick++) {
     const input = tape.at(tick), pressed = input[0] & ~point
     if (pressed) {

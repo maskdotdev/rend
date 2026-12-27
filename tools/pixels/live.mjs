@@ -143,7 +143,7 @@ export function controls({ name, home, web, current, nativeOpen, idle }) {
       for (const [player, result] of results) {
         const { seed, inputs, hash, tape } = result
         if (inputs === 0) {
-          world.reset(seed)
+          world.reset(seed, 0, undefined, result.first && Uint32Array.from(result.first))
           need(world.codec.worldHash(world.s) === hash, "The starting state has changed")
         } else {
           const run = world.codec.openTape(Buffer.from(tape, "base64"))
@@ -162,7 +162,7 @@ export function controls({ name, home, web, current, nativeOpen, idle }) {
       // Keep every original until *all* clients confirm return. Even when a
       // player disappears during restore, the other can still recover its run.
       if (command === "branch") for (const [player, result] of results) state.get(player).original = result
-      results = await all("restore", player => ({ tape: restore(player).tape ?? "", hash: restore(player).hash }))
+      results = await all("restore", player => ({ tape: restore(player).tape ?? "", first: restore(player).first, hash: restore(player).hash }))
       for (const [player, result] of results) {
         const saved = restore(player)
         need(result.hash === saved.hash && result.inputs === saved.inputs && result.seed === saved.seed,

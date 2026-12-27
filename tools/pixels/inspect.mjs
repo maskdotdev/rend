@@ -68,7 +68,7 @@ const ending = ({ world, old }) => ({
 /** Steps through a recording one moment at a time. A trap ends the run early. */
 function play(game, tape) {
   const { world } = game, run = { tick: 0, trapped: false, step, finish }
-  world.reset(tape.seed, tape.profile, tape.version)
+  world.reset(tape.seed, tape.profile, tape.version, tape.first)
   function step() {
     if (run.trapped || run.tick === tape.length) return false
     try { world.tick(...tape.at(run.tick)) }
@@ -285,11 +285,12 @@ export function against(a, b, pattern) {
  */
 export function why(game, tape, policy, seconds = 5) {
   const { world, project } = game, size = world.s.length, begun = performance.now(), stop = begun + seconds * 1000
-  const every = Math.ceil((tape.length + 1) * size * 4 / KEEP), kept = [], view = viewOf(world.s)
+  const snapshot = () => [world.s.slice(), project.screen && world.output.slice()]
+  const every = Math.ceil((tape.length + 1) * (size + (project.screen ? world.output.length : 0)) * 4 / KEEP), kept = [], view = viewOf(world.s)
   const last = world.s.slice()
   let over, final
   const end = walk(game, tape, tick => {
-    if (tick % every === 0) kept.push(world.s.slice())
+    if (tick % every === 0) kept.push(snapshot())
     if (over === undefined && world.outcome() !== "running") {
       over = tick
       final = { ...changes(game.fields, viewOf(last), view, CHANGES), events: world.events() }
@@ -302,7 +303,7 @@ export function why(game, tape, policy, seconds = 5) {
 
   let tries = 0, ticks = 0, late = false
   function go(at) {
-    world.restore(kept[Math.floor(at / every)])
+    world.restore(...kept[Math.floor(at / every)])
     for (let tick = at - at % every; tick < at; tick++) world.tick(...tape.at(tick))
   }
   // Exactly what a fork does after its new input: the notes are empty and the limit is the same.
@@ -348,7 +349,7 @@ export function why(game, tape, policy, seconds = 5) {
     const masks = [...new Set(all ?? [0, ...bits, ...bits.map(bit => keys ^ bit)])].filter(mask => mask !== keys)
       .sort((a, b) => weight(a ^ keys) - weight(b ^ keys) || a - b)
     go(at)
-    const from = world.s.slice(), seen = []
+    const from = snapshot(), seen = []
     // An input that leads to a world already tried cannot end differently.
     const fresh = () => {
       const now = Buffer.from(world.s.slice().buffer)
@@ -358,7 +359,7 @@ export function why(game, tape, policy, seconds = 5) {
     fresh()
     for (const mask of masks) {
       if (late) return false
-      world.restore(from)
+      world.restore(...from)
       world.tick(mask, x, y, messages)
       const won = fresh() && wins(at + 1, at)
       if (won) return { mask, inputs: won.inputs }

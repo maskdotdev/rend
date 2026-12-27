@@ -5,8 +5,8 @@ const HEADER = 3, ENTRY = 7
 const TOGGLE = 1, TAB = 2, ITEM = 3, HEADING = 4, TEXT = 5, POLITE = 6, URGENT = 7
 const PRESSED = 8, SELECTED = 16, DISABLED = 32, FOCUS = 64
 
-export function createReader(project, canvas, activate, guard) {
-  const { width, height, reader: { entries, bytes } } = project
+export function createReader(project, stage, canvas, activate, guard) {
+  const { reader: { entries, bytes } } = project
   const words = HEADER + ENTRY * entries, size = words + Math.ceil(bytes / 4)
   const decoder = new TextDecoder("utf-8", { fatal: true })
   const root = document.createElement("div")
@@ -23,6 +23,7 @@ export function createReader(project, canvas, activate, guard) {
   const polite = region("polite"), urgent = region("assertive")
   const controls = new Map()
   let address, list, names, screen, generation = 0
+  let across, down
   let pending = false, opened = false, focus = false, due = 0
 
   // A second press can wait a tick for the first to let go. Check the latest list even between pictures.
@@ -34,7 +35,7 @@ export function createReader(project, canvas, activate, guard) {
       if (dx < 0 || dy < 0 || dx >= w || dy >= h) continue
       // The last entry over this point wins, even if disabled.
       if (list[i] !== point.id || role !== point.role || state & DISABLED || dx !== (w >> 1) || dy !== (h >> 1)) return false
-      const box = canvas.getBoundingClientRect()
+      const box = root.getBoundingClientRect(), { width, height } = stage
       return document.elementFromPoint(box.left + (point.x + .5) * box.width / width,
         box.top + (point.y + .5) * box.height / height) === canvas
     }
@@ -106,10 +107,11 @@ export function createReader(project, canvas, activate, guard) {
     if (loud) urgent.replaceChildren(loud)
   }
 
-  function move(control, i) {
+  function move(control, i, resized) {
+    const { width, height } = stage
     const x = list[i + 2], y = list[i + 3], w = list[i + 4], h = list[i + 5]
     if (!w || !h || x + w > width || y + h > height) throw Error(`Place ${control.node.id} entirely on the stage.`)
-    if (x === control.x && y === control.y && w === control.w && h === control.h) return
+    if (!resized && x === control.x && y === control.y && w === control.w && h === control.h) return
     control.node.style.cssText = `left:${100 * x / width}%;top:${100 * y / height}%;width:${100 * w / width}%;height:${100 * h / height}%`
     control.x = x
     control.y = y
@@ -125,16 +127,20 @@ export function createReader(project, canvas, activate, guard) {
 
   // Pictures pass their timestamp. A focus change or activation needs the current controls immediately.
   function show(now) {
-    if (!pending) return
+    const { width, height } = stage
+    const resized = width !== across || height !== down
+    if (!pending && !resized) return
     const active = document.activeElement, inside = root.contains(active)
     if (now !== undefined) {
       const time = Math.round(now)
-      if (!opened && time < due) {
+      if (!resized && !opened && time < due) {
         if (inside) follow(active)
         return
       }
       due = time + INTERVAL
     }
+    across = width
+    down = height
     pending = false
     let next = root.firstElementChild, group, child, preferred, label = project.display
     generation++
@@ -170,7 +176,7 @@ export function createReader(project, canvas, activate, guard) {
         if (role < HEADING) node.disabled = !!(state & DISABLED)
         control.state = state
       }
-      move(control, i)
+      move(control, i, resized)
       if (state & FOCUS) {
         if (preferred || node.disabled || role >= HEADING) throw Error("Choose one enabled reader control for focus.")
         preferred = node

@@ -250,6 +250,54 @@ While `./rend dev` runs, saved rules, shaders and pictures reach the open run. T
 
 A replay page plays the recording and stops at the end if the final world differs. Press any control to take over. The [evidence command](games.md#play-inspect-and-change-one-input) compares the world, the draw commands and the picture with a headless run at eight points and keeps a screenshot of each. Add `--browser chromium` to use one browser.
 
+## Follow the screen
+
+By default the stage always has the project's `width` and `height`. A game that draws [quads](drawing.md) can let the web player choose a size at the start and again when the window changes. Keep the default size for play without a screen and add this to `export.json`.
+
+```json
+"width": 640, "height": 360,
+"screen": { "min": [300, 300], "max": [1920, 1440], "pixel": 1 }
+```
+
+Give the smallest and largest width and height in stage pixels, from 16 to 4096. The default must fit between them. `pixel` asks how many CSS pixels wide a stage pixel should be, from 0.25 to 16, by default 1. At 1 a button 48 pixels across takes the space of a 48 CSS pixel button on either phone. The player changes scale only to stay within the limits. It rounds the sides to whole numbers and fits the stage with black around it if the shapes differ. The canvas still uses every real pixel of the display.
+
+The session calls `resize` once just after `reset`, before the first picture or bot decision. It calls it again when the size or safe area changes, before `receive` and `step`. A fixed stage gets the first call too. The default does nothing.
+
+Keep the size in your world so that drawing and the rules agree. For example, add a field to `World`.
+
+```blood
+    screen: rend.play.Screen = rend.play.Screen {},
+```
+
+Then add this to `impl rend.play.Game for World`. Here you can also move the camera to keep the player in view.
+
+```blood
+    fn resize(mut w: Self, screen: rend.play.Screen) { w.screen = screen }
+```
+
+All six fields are `i32`. Draw right to the edges of `width` and `height`, but keep controls clear of the browser's unsafe edges. Each distance is rounded up after allowing for any black bar. For example, use the same place for a button in `draw`, `step` and `read`.
+
+```blood
+fn button(s: rend.play.Screen) -> rend.Area {
+    rend.area(s.width - s.right - 64, s.height - s.bottom - 64, 48, 48)
+}
+```
+
+Use `w.screen` in `describe` too. The `screen` argument of `touch` is still the scene ID. Its `rules.width` and `rules.height` now describe the picture under the finger. For the full screen button implement `pointer_on(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32` if you need both sides. It calls `pointer` by default. A point, including `input.x` and `input.y`, counts from the top left of that stage.
+
+The page waits for 150 ms of quiet after a change to the visible window, browser bars, keyboard or safe area. It waits for fingers and mouse buttons to lift and the last tap to reach the game. While waiting to start, it can replace the opening picture. During a pause it holds the recorded size until play continues. Touch buttons sit over the bottom of a stage that fills the screen.
+
+No server, adapter or `messages` setting is needed. The web player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL and native Mac players start live play at the default size with clear edges. The Mac player still cannot run a game with its own `messages`. Device courses cannot carry messages yet.
+
+A bot also gets the default size and clear edges. Choose another size in stage pixels to try both layouts. A saved recording needs no further options.
+
+```sh
+./rend playtest GAME --screen 390x844 --save phone
+./rend playtest GAME --screen 1440x900 --trials 100
+./rend check GAME --screen 390x844
+./rend replay GAME phone --sheet phone.png
+```
+
 ## Hear from a server
 
 When a fact comes from outside the game, put it in a message. The player records the fact with the input that used it. Anyone can play the run again with the server gone.
@@ -420,6 +468,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 
 `reset`, `step`, `keep` and one of `draw` and `paint` are required. `keep` is always `{ to = from }`, since only your game knows that its world can be copied. A `step` after the end of a run should change nothing.
 
+- **`resize`** gives the [stage size and safe area](#follow-the-screen) after reset and on each change.
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
 - **`receive`** and **`send`** take [messages](#hear-from-a-server) before a tick and report a request after it.
@@ -450,7 +499,7 @@ The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batc
 
 In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. The portable player runs no JavaScript adapter.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. The first 32 still belong to the bot.
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, taking W and Q as zero if the game asks only for the screen. The first 32 still belong to the bot.
 
 | Word | Contents |
 | --- | --- |
@@ -460,5 +509,11 @@ For a host calling Blood directly, let W be `messages.words` and Q be `messages.
 | 34 + W | Room for the packed incoming batch |
 
 Write the batch and its length before `rend_advance`. A waiting tick leaves it alone. On `RECORD`, remove the batch from your queue and append it to the recording if there is room. Blood clears word 32 on consumption. Dispatch a nonempty request once for each live tick with `RECORD`, even after the recording fills up. Clear the queue before dispatch so a reply can wait there.
+
+For `screen`, send `[1, 6, width, height, top, right, bottom, left]` at most once per tick, anywhere in the batch. The session checks the whole batch and the point before calling the game. The size must fit the limits and leave at least one safe pixel. Only `resize` hears about this kind.
+
+Before `rend_open`, put the first screen message alone in the inbox, or set the length to zero for the default. Record the same message with the first input. The session calls `resize` only once for that size. On the headless machine pass `tape.first` as the fourth argument to `reset` when replaying a recording.
+
+For `rend_route` put the width and height of the last list in the high 16 bits of x and y respectively. The recording reserves bits for coordinates up to the project's maximum size.
 
 With no messages the file stays unchanged. Otherwise bit 31 of the tick count marks a tail after the usual input runs. Each entry holds a zero-based tick, the batch length in words and the packed batch. List only occupied ticks, once each in increasing order. The last word counts all words of the tail except itself, at most 2,097,152 (8 MiB). All words are little endian. The file checksum covers the tail too. The final world hash still checks the result of playing it.

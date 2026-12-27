@@ -7,13 +7,14 @@ import { isFile, presentation, source } from "./presentation.mjs"
 import { soundLayout } from "../art/pack.mjs"
 import { keyCode } from "./host.mjs"
 import { tapeFormat } from "./tape.mjs"
+import { screenSettings } from "./screen.mjs"
 import { NOTES } from "./world.mjs"
 
 const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "buttons", "reader", "odds", "waits", "messages", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "buttons", "reader", "odds", "waits", "messages", "screen", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
@@ -185,11 +186,16 @@ export function gameProject(project, config, folder) {
     const { entries, bytes } = record(project.reader, "reader setting", ["entries", "bytes"])
     game.reader = { entries: whole(entries, "reader.entries", 1, 4096), bytes: whole(bytes, "reader.bytes", 1, 1 << 20) }
   }
-  if (messages) {
-    game.messages = messages
-    game.history += 2 + messages.words + messages.queue * (2 + messages.words)
+  if (project.screen !== undefined) {
+    game.screen = screenSettings(project, game, record, whole, fail)
+    messages ??= { words: 0, queue: 0 }
   }
-  tapeFormat(game)
+  if (messages) game.messages = messages
+  const { engineWords } = tapeFormat(game)
+  if (messages) {
+    game.history += 2 + messages.words + messages.queue * (2 + messages.words) + engineWords
+    if (engineWords) messages.engineWords = engineWords
+  }
   const shown = presentation(project, config, folder)
   if (shown.presentation?.quads && !typed) fail("needs a typed world for the quads renderer. See docs/worlds.md")
   return { ...game, ...shown }

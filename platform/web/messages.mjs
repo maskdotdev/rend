@@ -46,8 +46,8 @@ export function createMessages({ words, queue }, connect, fail) {
       connect({ deliver, onSend, onRest });
       connect = null;
     },
-    bind(buffer, at) {
-      history = new Uint32Array(buffer, at + 32 * 4, 2 + words + pending.length);
+    bind(buffer, at, room = 2 + words + pending.length) {
+      history = new Uint32Array(buffer, at + 32 * 4, room);
       output = history.subarray(2, 2 + words);
       input = history.subarray(2 + words);
     },

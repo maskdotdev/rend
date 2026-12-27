@@ -42,6 +42,9 @@ typedef struct {
     Finger fingers[10];
     PixelTape capture, watch;
 #ifdef TAPE_MESSAGE_WORDS
+#ifdef TAPE_SCREEN
+    int width, height;
+#endif
     uint32_t pending[TAPE_BATCH], used, count;
     RendSend send;
     RendRest rest;
@@ -196,6 +199,15 @@ static void recording(Player *p) {
 static bool restart(Player *p) {
     const uint32_t profile = p->source == RECORDING ? p->watch.profile : p->saved;
     const uint32_t version = p->source == RECORDING ? p->watch.version : SESSION_TAPE_VERSION;
+#ifdef TAPE_SCREEN
+    uint32_t *h = vm_view(p->game, p->history);
+    h[NOTES] = p->source == RECORDING ? tape_first(&p->watch, TAPE_SCREEN, h + INBOX) : 0;
+    p->width = h[NOTES] ? (int)h[INBOX + 2] : WIDTH;
+    p->height = h[NOTES] ? (int)h[INBOX + 3] : HEIGHT;
+    p->x = p->y = 0;
+#elif defined(TAPE_MESSAGE_WORDS)
+    vm_view(p->game, p->history)[NOTES] = 0;
+#endif
     if (CALL(VM_OPEN, p->seed, profile, version, p->access, STATE) != 1) return problem(p, "rend_open refused the profile");
     memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
     uint32_t start = CALL(VM_PROFILE, WORLD(p->run));
@@ -353,6 +365,18 @@ static uint32_t heading(float x, float y, float dead) {
            (y < -along ? SESSION_UP : y > along ? SESSION_DOWN : 0);
 }
 
+#ifdef TAPE_SCREEN
+#define STAGE_WIDTH p->width
+#define STAGE_HEIGHT p->height
+#define ROUTE_X(x) ((uint32_t)(x) | (uint32_t)p->width << 16)
+#define ROUTE_Y(y) ((uint32_t)(y) | (uint32_t)p->height << 16)
+#else
+#define STAGE_WIDTH WIDTH
+#define STAGE_HEIGHT HEIGHT
+#define ROUTE_X(x) (x)
+#define ROUTE_Y(y) (y)
+#endif
+
 static void pads(Player *p) {
     SDL_Gamepad *pad = p->controller;
     if (!pad || p->source != PLAYER) return;
@@ -374,7 +398,7 @@ static void pads(Player *p) {
     uint32_t keys = heading(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX),
                             SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY), 14745);
     for (uint32_t i = 0; i < 16; ++i)
-        if (pressed & (1u << i)) keys |= CALL(VM_ROUTE, p->route, 2, i, 0);
+        if (pressed & (1u << i)) keys |= CALL(VM_ROUTE, p->route, 2, ROUTE_X(i), ROUTE_Y(0));
     tap(p, keys & ~p->pad);
     p->pad = keys;
 }
@@ -384,11 +408,11 @@ static bool locate(Player *p, float x, float y, bool finger, int *gx, int *gy) {
     int w, h, dw, dh;
     if (!SDL_GetWindowSize(p->window, &w, &h) || !SDL_GetWindowSizeInPixels(p->window, &dw, &dh) ||
         w < 1 || h < 1 || dw < 1 || dh < 1) return false;
-    StageRect r = stage_viewport((StagePoint){WIDTH, HEIGHT}, dw, dh);
+    StageRect r = stage_viewport((StagePoint){STAGE_WIDTH, STAGE_HEIGHT}, dw, dh);
     x = x * dw / (finger ? 1 : w) - r.x;
     y = y * dh / (finger ? 1 : h) - r.y;
-    *gx = SDL_clamp((int)(x * WIDTH / r.w), 0, WIDTH - 1);
-    *gy = SDL_clamp((int)(y * HEIGHT / r.h), 0, HEIGHT - 1);
+    *gx = SDL_clamp((int)(x * STAGE_WIDTH / r.w), 0, STAGE_WIDTH - 1);
+    *gy = SDL_clamp((int)(y * STAGE_HEIGHT / r.h), 0, STAGE_HEIGHT - 1);
     return x >= 0 && y >= 0 && x < r.w && y < r.h;
 }
 
@@ -406,7 +430,7 @@ static void pointer(Player *p, int x, int y, bool press) {
     p->x = (uint32_t)x;
     p->y = (uint32_t)y;
     if (press) {
-        if (CALL(VM_ROUTE, p->route, 0, p->x, p->y) == 1) {
+        if (CALL(VM_ROUTE, p->route, 0, ROUTE_X(p->x), ROUTE_Y(p->y)) == 1) {
             SDL_SetWindowFullscreen(p->window, !(SDL_GetWindowFlags(p->window) & SDL_WINDOW_FULLSCREEN));
             return;
         }
@@ -423,7 +447,13 @@ static void touch(Player *p, const SDL_TouchFingerEvent *event) {
         if (event->type == SDL_EVENT_FINGER_DOWN) {
             if (!inside || takeover(p)) return;
             if (f->active) continue;
-            uint32_t action = SESSION_TOUCH ? CALL(VM_ROUTE, p->route, 1, (uint32_t)x, (uint32_t)y) : 0;
+            uint32_t action = SESSION_TOUCH ? CALL(VM_ROUTE, p->route, 1, ROUTE_X(x), ROUTE_Y(y)) : 0;
+#ifdef TAPE_SCREEN
+            if (action) {
+                p->x = (uint32_t)x;
+                p->y = (uint32_t)y;
+            }
+#endif
             *f = (Finger){ .id = event->fingerID, .active = true, .stick = action == UINT32_MAX, .x = x, .y = y };
             if (!action && !p->mouse) {
                 pointer(p, x, y, true);
@@ -439,8 +469,8 @@ static void touch(Player *p, const SDL_TouchFingerEvent *event) {
         if (event->type == SDL_EVENT_FINGER_MOTION) {
             if (f->stick) {
                 float dx = (float)(x - f->x), dy = (float)(y - f->y);
-                f->keys = heading(dx, dy, WIDTH / 80.0f);
-                float distance = SDL_sqrtf(dx * dx + dy * dy), reach = WIDTH * (7.0f / 120.0f);
+                f->keys = heading(dx, dy, STAGE_WIDTH / 80.0f);
+                float distance = SDL_sqrtf(dx * dx + dy * dy), reach = STAGE_WIDTH * (7.0f / 120.0f);
                 if (distance > reach) {
                     f->x = x - (int)(dx * reach / distance);
                     f->y = y - (int)(dy * reach / distance);
@@ -541,6 +571,10 @@ static bool present(Player *p, uint32_t alpha) {
         !SDL_SetRenderDrawColor(p->renderer, 0, 0, 0, 255) || !SDL_RenderClear(p->renderer) ||
         !SDL_RenderTexture(p->renderer, p->texture, NULL, &dst) ||
         !SDL_RenderPresent(p->renderer)) return problem(p, SDL_GetError());
+#endif
+#ifdef TAPE_SCREEN
+    p->width = (int)pixels[36];
+    p->height = (int)pixels[37];
 #endif
     p->route = vm_view(p->game, p->output)[ROUTE];
     p->dirty = false;
