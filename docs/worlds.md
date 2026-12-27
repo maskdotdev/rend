@@ -250,6 +250,42 @@ While `./rend dev` runs, saved rules, shaders and pictures reach the open run. T
 
 A replay page plays the recording and stops at the end if the final world differs. Press any control to take over. The [evidence command](games.md#play-inspect-and-change-one-input) compares the world, the draw commands and the picture with a headless run at eight points and keeps a screenshot of each. Add `--browser chromium` to use one browser.
 
+## Let someone read the screen
+
+The web player can put real controls over a canvas. Tab reaches them, a keyboard shows a focus ring and a finger still reaches the picture. The Mac and SDL players have no screen reader support.
+
+Give the page room in `export.json`.
+
+```json
+"reader": { "entries": 100, "bytes": 4096 }
+```
+
+In your implementation of `rend.play.Game`, describe the current screen in reading order. Use the same `rend.Area` in stage pixels and the same UTF-8 `str` as in `draw`. Here the world remembers whether sound is on, whether that changed in the last tick and how many lives are left.
+
+```blood
+fn read(w: Self, mut page: rend.Reader) {
+    page.add(rend.Control { id: 1, role: .Heading, area: rend.area(20, 10, 200, 24) }, "Café")
+    page.add(rend.Control { id: 2, role: .Button, area: rend.area(20, 44, 96, 40), focus: true }, "Play")
+    page.add(rend.Control { id: 3, role: .Toggle, area: rend.area(20, 92, 96, 40), pressed: w.sound_on }, "Sound")
+    if w.changed { page.say(if w.sound_on { "Sound on" } else { "Sound off" }) }
+    if w.lost_life && w.lives == 1 { page.urgent("Last life") }
+}
+```
+
+- Keep a positive `id` for the same control, even when its name or place changes. Give a different control a new id. Put each area fully on the stage. Leave out what a dialog hides. If a later entry covers the middle of a control, that control cannot be pressed.
+- Use `.Heading` for a section and `.Text` for words to read. Neither takes a Tab stop. Use `.Button` for an action and `.Toggle` with `pressed` for a setting. Keep the toggle's name the same in both states. Set `disabled` on an unavailable control.
+- Consecutive `.Tab` entries form a tab list. Consecutive `.Item` entries form a list of choices. A preceding heading names the list. Set `selected` on the current choice. Tab enters the set once. Arrows, Home and End move within it. Space or Enter makes the choice.
+- Set `focus` on one enabled control to focus it when the screen opens. Change the `id` in `describe` for a new screen. Updating a name or a state keeps the reader's place.
+- Escape from a control returns to the canvas. There, Escape and bound keys work as usual. Tab and Shift+Tab always move focus. A press on a control takes the same route as a tap in its middle, including `touch` and the fallback to `primary` and `point`. Make that tap work in `step` first. A recording keeps only the ordinary input.
+
+Use `say` for a short message and `urgent` only when it needs to interrupt. Report an event only on the tick it happens. The page reads each tick once even when several run between pictures. Replays, demos and scripts make no game announcements.
+
+Each control and each announcement uses one entry. Allow 1 to 4,096 entries and 1 to 1,048,576 bytes for all their names and messages together. The list takes 20 bytes plus 28 per entry and the text, rounded up to whole words. Running out stops the page and names the limit to raise. Leave out `reader` to ship without the list or the web code. The default `read` says nothing.
+
+The page leaves unchanged controls alone. To skip writing a large list too, start `read` with `if page.same(w.revision) { return }`. Choose a number that changes whenever anything to read changes, including each new announcement. The first call always goes through. Leave this line out if there is no such number.
+
+**Try it on a phone.** Use [VoiceOver in Safari](https://support.apple.com/guide/iphone/use-voiceover-gestures-iph3e2e2281/ios) and [TalkBack in Chrome](https://support.google.com/accessibility/android/answer/6006598?hl=en). Swipe through the screen in both directions. Explore by touch with one finger, then rotate and try again. Check names, order, selected and disabled states, and the focus ring over each control. Double-tap away from the control and check it acts exactly once. Open a new screen, change a label and dismiss a dialog. Check where reading resumes. Listen for one polite message, an interruption for an urgent message and silence on replay. Finally turn the reader off and tap the same places. The controls let touches through with `pointer-events: none`, which [some versions of VoiceOver have had trouble activating](https://webkit.org/blog/18661/webkit-features-for-safari-27-3/). The [Chromium test](../tests/pixels/reader.mjs) can check the accessibility tree and clicks, but only the phone can confirm speech and gestures.
+
 ## Add art and sound
 
 A stage without pictures draws with shapes, as the Moth does. Paths start at the game's folder, or with `@examples/NAME/` at a neighbor's, so two games can share a file.
@@ -283,6 +319,7 @@ Sounds from events, buttons and words over the picture exist in the web player o
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
+- **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
 - **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time.
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
 - **`profile`** returns the word to save, for a project with `save`. The two games keep the best score in its low 20 bits and their setting above it.
