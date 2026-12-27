@@ -17,25 +17,8 @@ priv struct Entry { id: u32, state: u32, x: i32, y: i32, w: i32, h: i32, end: u3
 /// The host owns one list, initially zero. The sizes are set by tools/pixels/sources.mjs as for Canvas.
 @repr(C)
 pub struct Reader {
-    priv count: u32, priv used: u32, priv status: u32, priv revision: u32, priv known: u32,
+    priv count: u32, priv used: u32, priv status: u32,
     priv entries: [Entry; 1_024], priv text: [u8; 16_384]
-}
-
-// The previous revision is valid for one call. Keep it only if that call also uses same.
-priv const KNOWN: u32 = 1
-priv const NEW_PAGE: u32 = 2
-priv const REUSE: u32 = 3
-
-/// Optional first call of Game.read. Return immediately if this revision has already been read.
-pub fn Reader.same(mut r: Reader, revision: u32) -> bool {
-    if r.count != 0 || r.known > KNOWN { r.status |= 16; return false }
-    if r.known == KNOWN && r.revision == revision {
-        r.known = REUSE
-        return true
-    }
-    r.known = NEW_PAGE
-    r.revision = revision
-    false
 }
 
 pub fn Reader.add(mut r: Reader, control: Control, name: str) {
@@ -53,7 +36,6 @@ pub fn Reader.say(mut r: Reader, message: str) { r.append(0, 6, area(0, 0, 0, 0)
 pub fn Reader.urgent(mut r: Reader, message: str) { r.append(0, 7, area(0, 0, 0, 0), message) }
 
 priv fn Reader.append(mut r: Reader, id: u32, state: u32, bounds: Area, name: str) {
-    if r.known == REUSE { r.status |= 16; return }
     let index = r.count.to_u64()
     let from = r.used.to_u64()
     if index >= r.entries.len() { r.status |= 4; return }
@@ -83,8 +65,6 @@ pub fn reading<W: rend.play.Game>(w: W, mut r: Reader) -> u32 {
     r.used = 0
     r.status = 0
     W.read(w, mut r)
-    if r.known == REUSE { r.count = count }
-    r.known = if r.known >= NEW_PAGE { KNOWN } else { 0 }
     if count != r.count { r.status |= 1 }
     r.status
 }

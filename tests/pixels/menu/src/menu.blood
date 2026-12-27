@@ -47,15 +47,15 @@ impl rend.play.Game for World {
     }
     fn read(w: Self, mut page: rend.Reader) {
         if w.seed >= 10 {
-            // Two measurement runs and two deliberately full lists.
-            let revision = if w.seed == 11 { w.tick } else { 0 }
-            if page.same(revision) { return }
+            // Still, changing everything, two deliberate overflows and a moving camera.
+            let shift = if w.seed == 11 || w.seed == 14 { (w.tick % 11).to_i32() } else { 0 }
+            let night = w.seed == 11 && w.tick % 2 != 0
             for i in 0..(if w.seed == 12 { 101u32 } else { 100u32 }) {
-                let x = i.to_i32() % 10 * 32 + (revision % 2).to_i32()
+                let x = i.to_i32() % 10 * 32 + shift
                 let y = i.to_i32() / 10 * 16
-                let title = if w.seed == 13 { "A very long label" } else if revision % 2 == 0 { "Day" } else { "Night" }
-                page.add(rend.Control { id: i + 1, role: .Button, area: rend.area(x, y, 31, 16),
-                    disabled: revision % 2 != 0 }, title)
+                let title = if w.seed == 13 { "A very long label" } else if night { "Night" } else { "Day" }
+                page.add(rend.Control { id: i + 1, role: .Button, area: rend.area(x, y, 20, 16),
+                    disabled: night }, title)
             }
             return
         }

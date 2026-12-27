@@ -1,5 +1,5 @@
 // The words of rend.Reader. Buttons stay transparent even in high contrast, with a visible keyboard focus ring.
-const HEADER = 5, ENTRY = 7
+const HEADER = 3, ENTRY = 7
 const TOGGLE = 1, TAB = 2, ITEM = 3, HEADING = 4, TEXT = 5, POLITE = 6
 const PRESSED = 8, SELECTED = 16, DISABLED = 32, FOCUS = 64
 
@@ -186,7 +186,6 @@ export function createReader(project, canvas, activate) {
       if (!status && screen === token) return false
       if (status & 4) throw Error("Increase reader.entries in export.json to fit all controls and announcements.")
       if (status & 8) throw Error("Increase reader.bytes in export.json to fit the UTF-8 text.")
-      if (status & 16) throw Error("Call Reader.same once at the start of read and return when it says true.")
       const buffer = game.memory.buffer
       if (list?.buffer !== buffer || list.byteOffset !== address) {
         list = new Uint32Array(buffer, address, words)

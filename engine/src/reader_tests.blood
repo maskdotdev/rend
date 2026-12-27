@@ -1,14 +1,13 @@
 namespace rend
 
 @derive(Copy)
-priv struct Menu { version: u32, cached: bool = false }
+priv struct Menu { version: u32 }
 
 impl rend.play.Game for Menu {
     fn reset(mut w: Self, seed: u32, profile: u32) { w = Menu { version: seed } }
     fn step(mut w: Self, input: rend.play.Input) { w.version = input.keys }
     fn keep(from: Self, mut to: Self) { to = from }
     fn read(w: Self, mut page: Reader) {
-        if w.cached && page.same(w.version) { return }
         if w.version == 4 { return }
         page.add(Control { id: 7, role: .Toggle, area: area(1, 2, 3, 4), pressed: w.version == 2 },
             if w.version == 1 { "Zoé" } else { "Noël" })
@@ -18,7 +17,7 @@ impl rend.play.Game for Menu {
 
 priv fn empty_reader() -> Reader {
     let zero = Entry { id: 0, state: 0, x: 0, y: 0, w: 0, h: 0, end: 0 }
-    Reader { count: 0, used: 0, status: 0, revision: 0, known: 0, entries: [zero; 1024], text: [0; 16384] }
+    Reader { count: 0, used: 0, status: 0, entries: [zero; 1024], text: [0; 16384] }
 }
 
 test "the reader notices names, state, repeated announcements and the last control leaving" {
@@ -34,14 +33,4 @@ test "the reader notices names, state, repeated announcements and the last contr
     assert reading(Menu { version: 3 }, mut r) == 2
     assert r.entries[2].end == 13 && r.entries[2].state == 7
     assert reading(Menu { version: 4 }, mut r) == 1 && r.count == 0
-}
-
-test "revision zero is read once and an unchanged page can keep its controls" {
-    let r = empty_reader()
-    let w = Menu { version: 0, cached: true }
-    assert reading(w, mut r) == 1
-    assert reading(w, mut r) == 0 && r.count == 1
-    assert reading(Menu { version: 3, cached: true }, mut r) == 3
-    assert reading(Menu { version: 3, cached: true }, mut r) == 0
-    assert reading(w, mut r) == 1
 }
