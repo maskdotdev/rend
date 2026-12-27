@@ -46,6 +46,7 @@ export async function packetPainter(project, spots) {
 const quadCameras = new Map()
 /** The CPU's camera for a game that draws quads. It gives the RGBA of a list at any size, borrowed until the next call. */
 export function quadCamera(project) {
+  if (project.presentation.fragment) return Promise.reject(new Refused("The CPU does not know the game's own material"))
   if (!quadCameras.has(project)) quadCameras.set(project, (async () => {
     const block = inflateSync(readFileSync(await artwork(project)).subarray(4)), info = block.subarray(-44)
     let at = info.readUInt32LE(4)
@@ -56,16 +57,20 @@ export function quadCamera(project) {
   return quadCameras.get(project)
 }
 
+/** What turns the drawing commands of a game into pixels here, or a Refused. See painter.mjs for `spots`, which only make
+ *  packets quicker. */
+export async function developer(project, spots) {
+  if (!project.presentation.quads) return packetPainter(project, spots)
+  const draw = await quadCamera(project)
+  return list => draw(list, project.width, project.height)
+}
+
 const wordsOf = frame => new Uint32Array(frame.buffer, frame.byteOffset, frame.length / 4)
 
 /** Returns a function that gives the RGBA pixels of the world in this machine as it is. */
 export async function camera(project, world, spots) {
   if (!project.presentation) return () => world.draw()
-  if (project.presentation.quads) {
-    const draw = await quadCamera(project)
-    return () => draw(world.frame(256), project.width, project.height)
-  }
-  const draw = await packetPainter(project, spots)
+  const draw = await developer(project, spots)
   return () => draw(wordsOf(world.draw()))
 }
 
@@ -74,12 +79,8 @@ export async function camera(project, world, spots) {
  */
 export async function develop(project, frames) {
   if (!project.presentation) return { pictures: frames }
-  if (project.presentation.quads) {
-    const draw = await quadCamera(project)
-    return { pictures: frames.map(frame => Buffer.from(draw(wordsOf(frame), project.width, project.height))) }
-  }
   let draw
-  try { draw = await packetPainter(project) } catch (error) {
+  try { draw = await developer(project) } catch (error) {
     if (!(error instanceof Refused)) throw error
     const { pictures } = await import("./pictures.mjs")
     try {

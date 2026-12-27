@@ -261,12 +261,10 @@ test "recipes in front of others cover every burst" {
     for i in 0..3 { b.begin(Burst { looks: 3, x: i.to_i32() * 512 }) }
     let c = sheet()
     b.draw(KINDS, 1024, mut c)
-    let glows = false
-    let i = c.count.to_u64()
-    while i > 0 {
-        i -= 1
-        if c.quads[i].part == 0 { glows = true } else { assert !glows }
-    }
+    // All glows, then all pieces. Per burst it would change five times.
+    let changes: u32 = 0
+    for i in 1..c.count.to_u64() { if (c.quads[i].part == 0) != (c.quads[i - 1].part == 0) { changes += 1 } }
+    assert changes == 1 && c.quads[0].part == 0
 }
 
 test "colors run from birth to death" {
@@ -293,6 +291,7 @@ test "no place, time or seed traps" {
                         c.look(Camera { x: 0 - (x / 2), y: x, unit: 1, zoom, turn: seed })
                         b.draw(KINDS, time, mut c)
                         t.draw(KINDS[1..3], seed, time, mut c)
+                        assert c.sound()
                     }
                 }
             }
@@ -313,6 +312,7 @@ test "no recipe traps" {
                     Burst { looks: 7, x: 0x7fffffff, y: -0x7fffffff, turn: b }.draw(recipes, time, mut c)
                     let near = sheet()
                     Burst { looks: 7, turn: b }.draw(recipes, time, mut near)
+                    assert c.sound() && near.sound()
                 }
             }
         }

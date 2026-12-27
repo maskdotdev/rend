@@ -190,6 +190,18 @@ priv fn staged() -> Canvas {
 priv fn middle(q: Quad) -> (i32, i32) { (signed(q.x), signed(q.y)) }
 priv fn size(q: Quad) -> (u32, u32) { (q.size & 0xffff | (q.x >> 24) << 16, q.size >> 16 | (q.y >> 24) << 16) }
 
+/// Whether every quad has a size and comes near the stage, whatever a test did to the camera.
+fn Canvas.sound(c: Canvas) -> bool {
+    for q in c.quads[..c.count.to_u64()] {
+        let (x, y) = middle(q)
+        let (w, h) = size(q)
+        let far = (w + h).to_i64() + 256
+        if w == 0 || h == 0 || x.to_i64() + far < 0 || y.to_i64() + far < 0 { return false }
+        if x.to_i64() - far > c.width.to_i64() * 256 || y.to_i64() - far > c.height.to_i64() * 256 { return false }
+    }
+    c.count.to_u64() + c.lights.to_u64() <= c.quads.len()
+}
+
 test "the header holds what a host needs before it draws" {
     // The list starts at word 40, and a quad has eight words.
     assert std.mem.size_of<Quad>() == 32 && std.mem.size_of<Canvas>() == 40 * 4 + 1024 * 32
@@ -311,6 +323,7 @@ test "no place of a world is too far for the camera" {
                         c.light(x, y, 0xffffffff, 0xffffffff)
                     }
                 }
+                assert c.sound()
             }
         }
     }

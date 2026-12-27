@@ -218,9 +218,12 @@ async function media() {
   assert.match(frag.toString(), /#line 4\n/)
   assert.ok(!vert.includes("REND_SIZED_STAGE 1") && !frag.includes("//"), "comments only make a page larger")
   // A game without pictures gets empty ones of the size that every presenter expects.
-  const [, sized, , blank, dot] = await parts(moth())
+  const [, sized, , blank, dot] = await parts(moth(undefined, { renderer: "stage" })), size = png => [png.readUInt32BE(16), png.readUInt32BE(20)]
   assert.match(sized.toString(), /^#define REND_SIZED_STAGE 1\n/)
-  assert.deepEqual([blank, dot].map(png => [png.readUInt32BE(16), png.readUInt32BE(20)]), [[1024, 512], [1, 1]])
+  assert.deepEqual([blank, dot].map(size), [[1024, 512], [1, 1]])
+  const [, , quads, small, none] = await parts(moth())
+  assert.ok(!quads.includes("REND_MATERIAL 1") && !quads.includes("//"))
+  assert.deepEqual([small, none].map(size), [[8, 8], [1, 1]])
   // Every sound that a table names is in the package.
   for (const name of ["driftline", "foxfire"]) {
     const { sounds } = readGame(name), { cues } = await import(join(root, sounds.table))

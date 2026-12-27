@@ -65,7 +65,7 @@ const parts = {
     const [typed, pixels] = await Promise.all([expect(moth()), expect(lamp())])
     const status = ({ checks }) => Object.fromEntries(checks.map(({ id, status }) => [id, status]))
     for (const report of [typed, pixels]) assert.ok(Object.values(status(report)).every(status => status === "clear"))
-    assert.match(typed.checks.find(({ id }) => id === "flash").tried.join(" "), /frames drawn.* Its shaders ran without a browser on the 20,736 pixels of 320 x 180/)
+    assert.match(typed.checks.find(({ id }) => id === "flash").tried.join(" "), /frames drawn.* Its quads were drawn on the CPU/)
   },
   async bare() {
     // Without policies nobody knows who won, but a run can still be repeated, drawn and mashed.
@@ -119,18 +119,23 @@ const parts = {
     await expect(moth(blink(12)))
   },
   async material() {
-    const own = text => {
-      const project = moth(undefined, { presentation: { fragment: ["@engine/shaders/draw.frag", "own.frag"] } })
+    const own = (text, settings = { renderer: "stage", presentation: { fragment: ["@engine/shaders/draw.frag", "own.frag"] } }) => {
+      const project = moth(undefined, settings)
       writeFileSync(join(root, project.home, "own.frag"), text)
       return project
     }
     const pulse = rate => `void main() {\n    oColor = vec4(vec3(step(0.5, fract(uTime * ${rate}))), 1.0);\n}\n`
     await expect(own(pulse("5.0")), "flash", /more than three flashes in a second/)
-    await expect(own(pulse("2.5")))
+    const calm = await expect(own(pulse("2.5")))
+    assert.match(calm.checks.find(({ id }) => id === "flash").tried.join(" "), /Its shaders ran without a browser on the 20,736 pixels of 320 x 180/)
     // What cannot be drawn is not called clear, and the rest is still checked.
     const refused = await expect(own("void main() {\n    switch (vKind) { default: oColor = vColor; }\n}\n"))
     assert.deepEqual(refused.checks.filter(({ status }) => status !== "clear").map(({ id }) => id), ["flash"])
     assert.match(refused.checks.find(({ id }) => id === "flash").unchecked.join(" "), /own\.frag:2: Rend cannot draw switch/)
+    // A game with quads can bring a material too, and only a graphics card runs that.
+    const water = await expect(own("vec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(1.0); }\n", { presentation: { fragment: ["own.frag"] } }))
+    assert.deepEqual(water.checks.filter(({ status }) => status !== "clear").map(({ id }) => id), ["flash"])
+    assert.match(water.checks.find(({ id }) => id === "flash").unchecked.join(" "), /does not know the game's own material/)
   },
   async traps() {
     await expect(moth(change(["        w.tick += 1\n", "        w.tick += 1\n        if input.x == 319 && input.y == 179 { w.passed = w.passed - 100000 }\n"])), "trap", /trapped at seed/, { stops: true })

@@ -168,12 +168,15 @@ test "nothing traps the camera" {
                         e.follow(how, speed, x, speed, x, much)
                         let c = Canvas.open()
                         c.begin(960, 540, 0)
-                        c.look(e.camera(before, 100, how))
+                        let seen = e.camera(before, 100, how)
+                        c.look(seen)
+                        // Only a unit of 0 is refused, and that is the game's own.
+                        assert seen.unit == unit && (c.refused == 0) == (unit != 0)
                     }
                     let old = Eye { clock: most, ..e }
                     let next = old
                     next.follow(how, x, x)
-                    next.camera(old, 3, how)
+                    assert next.camera(old, 3, how).zoom <= MOST_ZOOM
                 }
             }
         }
