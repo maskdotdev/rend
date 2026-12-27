@@ -86,16 +86,16 @@ export function gameProject(project, config, folder) {
   let messages
   if (project.messages !== undefined) {
     if (!typed) fail("needs a typed world for messages")
-    const { words, queue, immediate = false, adapter } = record(project.messages, "messages setting", ["words", "queue", "immediate", "adapter"])
+    const { words, queue, continuous = false, adapter } = record(project.messages, "messages setting", ["words", "queue", "continuous", "adapter"])
     whole(words, "messages.words", 1, 1024)
     whole(queue, "messages.queue", 1, 64)
-    if (typeof immediate !== "boolean") fail("needs true or false for messages.immediate")
+    if (typeof continuous !== "boolean") fail("needs true or false for messages.continuous")
     if (adapter !== undefined && (!isFile(adapter, "mjs") || adapter.startsWith("@") ||
         !existsSync(join(folder, adapter)) || !lstatSync(join(folder, adapter)).isFile() ||
         realpathSync(join(folder, adapter)) !== join(realpathSync(folder), adapter))) {
       fail("needs messages.adapter to name a local .mjs file without links")
     }
-    messages = { words, queue, immediate, adapter: adapter && relative(root, join(folder, adapter)) }
+    messages = { words, queue, continuous, adapter: adapter && relative(root, join(folder, adapter)) }
   }
   const { save, server } = project
   if (server !== undefined) {

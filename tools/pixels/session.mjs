@@ -138,7 +138,6 @@ function connect(project, defines, developer) {
   const { name, typed, controls, messages } = project
   const rules = typed && [`width: ${project.width}, height: ${project.height}, keys: ${project.keys}, policies: ${project.policies.length}`,
     `blurs: ${controls.blur !== 0}, quiet: ${controls.point | controls.blur}, packets: ${Boolean(project.presentation)}`,
-    ...messages ? [`message_words: ${messages.words}, queue: ${messages.queue}, immediate: ${messages.immediate}`] : [],
     `art: ${project.art}, demos: ${project.demo}, saves: ${Boolean(project.save)}, controls: ${masks(project)}`].join(", ")
   const call = typed ? "rend.play." : "rend.pixels.", owner = typed ? "World" : "RendSession", world = typed ? "World" : "u32"
   const events = project.sounds || typed && developer ? `
@@ -146,6 +145,8 @@ function connect(project, defines, developer) {
 pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>(${typed ? "REND_RULES, " : ""}r, mut e) }
 ` : ""
   const values = {
+    MESSAGES: messages ? `, ${messages.words}, ${messages.queue}` : "",
+    CONTINUOUS: messages?.continuous ? ", true" : "",
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
     PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",
