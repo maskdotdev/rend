@@ -612,3 +612,24 @@ test "a picture that does not fit its memory is refused" {
     for p in out { assert p == UNTOUCHED }
     assert render(list, atlas, 8, none, 0, 16, 16, 0, mut light, mut out)
 }
+
+test "a sprite must fit its own page and each page must fit in memory" {
+    let list = listed([Shape { kind: SPRITE, left: 8, across: 8, down: 8 }], 0, 0, 0)
+    let art = filled(5 + 85 + 170, RED)
+    art[0] = 2
+    art[1] = 8
+    art[2] = 85
+    art[3] = 16
+    art[4] = 170
+    let out = filled(256, UNTOUCHED)
+    let light = filled(16, 0)
+    for page in [0u32, 2, 16] {
+        list[HEADER_WORDS + 6] = page << 20
+        assert !render(list, art, 0, [], 0, 16, 16, 0, mut light, mut out)
+    }
+    list[HEADER_WORDS + 6] = 1 << 20
+    assert !render(list, art[..259], 0, [], 0, 16, 16, 0, mut light, mut out)
+    for p in out { assert p == UNTOUCHED }
+    assert render(list, art, 0, [], 0, 16, 16, 0, mut light, mut out)
+    assert at(out, 8, 8) == RED
+}
