@@ -408,7 +408,7 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
     }
     if c.plain == 0 { c.free = 1 }
     c.quads[at] = Quad.fill(x, y, w, h, q)
-    if CLIPS != 0 { c.quads[at].effect |= clip << 24 }
+    if clip != 0 { c.quads[at].effect |= clip << 24 }
     if ATLAS_PAGES > 1 && (q.kind & 255 == SPRITE || q.kind & 255 == GLYPH) { c.quads[at].effect |= c.sheet }
     c.count += 1
 }
@@ -420,7 +420,6 @@ fn in_atlas(from: Rect) -> bool {
 @cold
 fn Canvas.refuse(mut c: Canvas, why: u32) { if c.refused == 0 { c.refused = why } }
 
-@inline(never)
 priv fn Canvas.shape(mut c: Canvas, kind: u32, to: Area, color: u32, effect: u32) {
     c.area(to, Quad { kind, color }, effect, 0)
 }
