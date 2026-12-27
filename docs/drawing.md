@@ -152,6 +152,62 @@ let high = c.paragraph(FACE, "What someone says, in as many lines as it needs.",
 
 The font needs `"renderer": "quads"`. Older renderers refuse the picture. They have the painted capitals of [letters.blood](../engine/src/letters.blood), which `text`, `centered` and `number` draw as well.
 
+### Japanese, Korean and Chinese
+
+For a web game, keep the Latin font in the atlas and [load pictures](#load-pictures-during-play) of square letters as you need them. From the game's folder, after installing the art tools, run
+
+```sh
+node ../../tools/art/squares.mjs art '{"language":"jp","namespace":"game","letters":"新しい冒険を始める"}' > src/jp.blood
+```
+
+Use your package name for `namespace`. The command writes numbered PNGs, prints their paths on standard error and writes the constant `JP` into the Blood file. Put the paths in `export.json` in that order.
+
+```json
+"presentation": { "squares": true },
+"pictures": { "places": 2, "files": ["art/jp-1.png"] }
+```
+
+- Choose `jp`, `kr`, `sc` or `tc` for Noto Sans Japanese, Korean, simplified Chinese or traditional Chinese. The default `weight` is 500. `name` changes the constant's name.
+- List just the square characters in `letters`, including punctuation. The tool names any it cannot paint. For chat, replace `letters` with `"set":"all"` for all the square letters in that font, or `"set":"hangul"` for the 11,172 Korean syllables. Use precomposed letters.
+- `first` gives the number of the first picture, by default 1. For a second language, start after the last file already in the list. Keep the same numbers when updating a game. Changing which picture holds a letter can end old recordings.
+- `em` is the size in texels, by default 40. Six more texels on each side leave room for the distance to the edge. The tool fits whole cells within `side`, by default 1024. It trims unused rows and rounds each side up to a multiple of eight.
+
+Keep `pages: rend.Pictures = rend.Pictures {}` in `World` and add [the two picture callbacks](worlds.md#choose-which-files-to-keep). Count every visible line in `step`, including the bytes you kept from [typed](worlds.md#let-someone-type).
+
+```blood
+let need = rend.Needs {}
+need.text(JP, "新しい冒険を始める")
+need.text(JP, w.line[..w.used.to_u64()])
+w.pages.choose(need, w.tick)
+```
+
+In `draw`, choose the atlas page for the Latin letters. Drawing a square leaves that choice alone.
+
+```blood
+let face = rend.Font { squares: JP, ..FACE }
+c.centered(face, "A1  新しい冒険を始める", 256, 40, 20, 0xffffffff)
+let _ = c.words(face, w.line[..w.used.to_u64()], rend.Words { x: 20, y: 80, size: 20 })
+```
+
+For several languages, use the same choice in both calls. The same character can look different in Japan and China.
+
+```blood
+let face = rend.Font { squares: match w.language { 2 => KR, 4 => SC, 8 => TC, _ => JP }, ..FACE }
+```
+
+Each square takes one full step on the same baseline as the Latin letters. A square still on its way leaves a gap. A character missing from both fonts shows a box. `width`, `height` and `fit` give the same answers before and after a download. `words`, `paragraph`, `height` and `fit` also accept a slice of UTF-8 bytes.
+
+`paragraph` and `fit` can break between ideographs and kana. They keep an opening bracket with what follows, and closing marks and small kana with what precedes, even if that group is wider than the line. Korean and Latin break at spaces. A word longer than the line is cut. This draws horizontal text without shaping or ruby.
+
+**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. With the defaults, a full 992 × 992 picture holds 361 letters and takes 4.99 MiB on the card with its smaller copies. Here are PNG bytes for the first 200 and 600 different letters in a set of 600, using kana and ideographs for Japanese and ideographs for Chinese.
+
+| Language | Menu, one file | Chat, both files |
+| --- | ---: | ---: |
+| Japanese | 414,197 | 708,988 |
+| Simplified Chinese | 440,596 | 735,570 |
+
+The two pictures take 8.40 MiB on the card. A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tests/games/squares.mjs).
+
 ## Light and dark
 
 `dusk` darkens everything drawn before it. A channel of `0x80` leaves a color alone, 0 is black and `0xff` doubles it. `light` brightens that dark around a point, wherever in the list it stands, and light and dark together never do more than double a color. What is drawn after `dusk` keeps its own colors, so words and buttons belong there. A second `dusk` takes the place of the first.
