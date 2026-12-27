@@ -62,6 +62,7 @@ pub struct Quad { x: u32 = 0, y: u32 = 0, size: u32 = 0, from: u32 = 0, part: u3
 
 /// (x, y) is the middle in 256ths of a pixel, and `w` and `h` are in 128ths.
 @inline(always)
+@overflow(wrap)
 fn Quad.fill(x: i64, y: i64, w: i64, h: i64, q: Quad) -> Quad {
     Quad {
         x: (x & 0xffffff | (w >> 16) << 24).to_u32(), y: (y & 0xffffff | (h >> 16) << 24).to_u32(),
@@ -203,6 +204,7 @@ pub fn Canvas.material(mut c: Canvas, which: u32, to: Area, data: u32, effect: u
 /// Draws a piece of the atlas around a point. This is the call for moving things. It can turn them, and the
 /// picture moves smoothly between the pixels of the stage. What the camera cannot see takes no room in the list.
 @inline
+@overflow(wrap)
 pub fn Canvas.put(mut c: Canvas, from: Rect, at: Put) {
     if at.color & 255 == 0 { return }
     if !in_atlas(from) || at.flash > MAX_EFFECT || at.scale > MOST_SCALE {
@@ -301,6 +303,7 @@ pub fn fade(color: u32, level: u32) -> u32 {
 }
 
 /// A value between two ticks, for drawing. `blend` runs from 0 for `before` to 256 for `now`.
+@overflow(wrap)
 pub fn between(before: i32, now: i32, blend: u32) -> i32 {
     (before.to_i64() + (((now.to_i64() - before.to_i64()) * blend.to_i64()) >> 8)).to_i32()
 }
@@ -331,8 +334,12 @@ priv fn Canvas.area(mut c: Canvas, to: Area, q: Quad, effect: u32, extra: u32) {
     c.push(x + x2, y + y2, x2 - x, y2 - y, Quad { effect: effect | extra << 10, kind: q.kind | c.turn << 16, ..q })
 }
 
+// The places below are held to `far` first, so no product passes 63 bits and checking them again is not worth a third of
+// the time that a crowd takes.
+
 /// A quad around a point of the camera, where `w` and `h` are in 128ths of a pixel already.
 @inline
+@overflow(wrap)
 fn Canvas.quad(mut c: Canvas, x: i32, y: i32, w: i64, h: i64, turn: u32, q: Quad) {
     if q.color & 255 == 0 { return }
     let dx = std.num.clamp(x.to_i64() - c.eye_x.to_i64(), 0 - c.far, c.far)
@@ -342,6 +349,7 @@ fn Canvas.quad(mut c: Canvas, x: i32, y: i32, w: i64, h: i64, turn: u32, q: Quad
 
 /// Where a way from the eye ends, in 128ths of a pixel.
 @inline
+@overflow(wrap)
 priv fn Canvas.edge(c: Canvas, way: i64) -> i64 { (std.num.clamp(way, 0 - c.far, c.far) * c.reach + 0x100000000) >> 33 }
 
 /// A length of the camera's units in 128ths of a pixel.
@@ -351,6 +359,7 @@ fn Canvas.length(c: Canvas, long: u32) -> i64 { c.edge(long.to_i64()) }
 /// Adds a quad whose middle is (x, y) 256ths of a pixel from the eye, unless it is outside the stage or too small
 /// to show.
 @inline
+@overflow(wrap)
 priv fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad) {
     if w <= 0 || h <= 0 { return }
     let x = from_x
