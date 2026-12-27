@@ -49,15 +49,12 @@ export function shaderParts(text, files) {
 }
 
 // GLSL ES 3 needs a literal sampler at each read. Expand the marked lines of the two shared shaders
-// for just the pages in this game. On a card with only 16 units the last one shares with the background.
+// for just the pages in this game.
 export function quadShader(text, pages) {
   return text.replace(/^( *)\/\/ @(PAGES?)@ (.*)\n/gm, (_, indent, which, line) => {
     if (pages <= 1) return ""
     if (which === "PAGES") return indent + line + "\n"
-    return Array.from({ length: pages - 1 }, (_, i) => {
-      const code = indent + line.replaceAll("@N@", String(i + 1)) + "\n"
-      return i === 14 && line.startsWith("uniform") ? "#ifdef REND_SHARED\n#define uPage15 uBack\n#else\n" + code + "#endif\n" : code
-    }).join("")
+    return Array.from({ length: pages - 1 }, (_, i) => indent + line.replaceAll("@N@", String(i + 1)) + "\n").join("")
   })
 }
 
@@ -87,7 +84,7 @@ function texture(file, background) {
 
 // One PNG as before, or a count and one byte length per PNG, all little-endian, then the PNGs.
 export function packAtlas(pages) {
-  if (pages.length < 1 || pages.length > 16) throw Error("Supply 1 to 16 pages for the atlas.")
+  if (pages.length < 1 || pages.length > 14) throw Error("Supply 1 to 14 pages for the atlas.")
   if (pages.length === 1) return pages[0]
   const table = Buffer.alloc((pages.length + 1) * 4)
   table.writeUInt32LE(pages.length)

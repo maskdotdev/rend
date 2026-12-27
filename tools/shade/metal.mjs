@@ -229,11 +229,10 @@ function shader(name, { main, globals, functions }) {
 /**
  * Translates both shaders, each a list of { file, text }. The host supplies `attributes` and `uniforms`, each a map
  * from names to types, and `samplers`, a list of names. Attributes and textures count from 0 in that order, and the
- * optional `filters` gives the sampler slot of each texture when several use the same filter. The
  * uniforms are the struct in buffer 0 of both functions, rend_vertex and rend_fragment. With `height` that struct ends
  * with the height of the target as a float, and the fragment shader may use gl_FragCoord.
  */
-export function metalShaders({ vertex, fragment, attributes, uniforms, samplers, filters = samplers.map((_, i) => i), height = false }) {
+export function metalShaders({ vertex, fragment, attributes, uniforms, samplers, height = false }) {
   const pictures = Object.fromEntries(samplers.map(name => [name, "sampler2D"])), levels = true
   const vert = readShader(vertex, { gl_VertexID: "int", gl_Position: "vec4", ...attributes, ...uniforms, ...pictures }, { levels, open: true })
   const outputs = vert.globals.map(({ of }) => of).filter(({ out }) => out), varyings = Object.fromEntries(outputs.map(({ name, type }) => [name, type]))
@@ -251,13 +250,8 @@ export function metalShaders({ vertex, fragment, attributes, uniforms, samplers,
   const known = map => Object.entries(map).map(([name, text]) => [name, typeNamed(text)])
   // Fills the members that the host supplies.
   const fill = ({ globals }, { nameOf }, from) => globals.filter(({ s, of }) => s === "host" && from(of.name)).map(({ of }) => `    run.${nameOf(of)} = ${from(of.name)};\n`).join("")
-  const shared = name => {
-    if (Object.hasOwn(uniforms, name)) return `host.host_${name}`
-    const i = samplers.indexOf(name)
-    return i < 0 ? null : `{texture${i}, sampler${filters[i]}}`
-  }
-  const parameters = samplers.map((_, i) => `, texture2d<float> texture${i} [[texture(${i})]]` +
-    (filters.includes(i) ? `, sampler sampler${i} [[sampler(${i})]]` : "")).join("")
+  const shared = name => Object.hasOwn(uniforms, name) ? `host.host_${name}` : samplers.includes(name) ? `{texture${samplers.indexOf(name)}, sampler${samplers.indexOf(name)}}` : null
+  const parameters = samplers.map((_, i) => `, texture2d<float> texture${i} [[texture(${i})]], sampler sampler${i} [[sampler(${i})]]`).join("")
   const position = vert.globals.find(({ of }) => of.name === "gl_Position").of
 
   return `${PRELUDE}

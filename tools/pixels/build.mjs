@@ -262,9 +262,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
   const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
   // Only what a game asks for enters its page. The bundler finds these by their full paths.
-  const adapter = "platform/web/packet-presenter.mjs", quads = "platform/web/quads.mjs"
-  const cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
-  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, quads], [overlay, `{ createOverlay }`, cover + ".mjs"],
+  const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
+  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...(overlay ? [cover + ".css"] : []), ...Object.values(sounds?.recordings ?? {})]
   const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
@@ -274,14 +273,10 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
     const payload = Buffer.concat([code, images, ...(sounds ? [recorded(project)] : [])])
     const settings = { ...client(project), ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
-    // An offline game with one page can receive only its own lists. Leave all the other pages out.
-    const pages = !!presentation?.quads && (Array.isArray(presentation.atlas) || preview)
-    const single = presentation?.quads && !pages && join(dir, "quads.mjs")
-    if (single) writeFileSync(single, read(quads).toString().replace(/^ *\/\/ @PAGES@[^]*?\/\/ @END@\n/gm, ""))
-    const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(here(single && file === quads ? single : file))}\n`).join("") +
+    const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(here(file))}\n`).join("") +
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
-      QUADS: String(!!presentation?.quads), PAGES: String(pages), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
+      QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
       TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
@@ -295,18 +290,17 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       STYLE: overlay ? "\n  " + read(cover + ".css").toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim() : "",
       COVER: overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : "",
     }))
-    if (single) rmSync(single)
   })
   return join(dir, name)
 }
 
 /** The shaders for quads of an opened block of artwork, in Metal's language. `files` names them for errors. */
-export async function metal({ vertex, fragment, atlas }, files) {
+export async function metal({ vertex, fragment, atlas = [] }, files) {
   const { metalShaders } = await load("tools/shade/metal.mjs"), { shaderParts } = await load("tools/pixels/packet-art.mjs")
-  const pages = Array.isArray(atlas) ? atlas.slice(1).map((_, i) => "uPage" + (i + 1)) : []
+  const pages = atlas.slice(1).map((_, i) => "uPage" + (i + 1))
   return metalShaders({ vertex: shaderParts(vertex.toString(), [files.vertex]), fragment: shaderParts(fragment.toString(), files.fragment),
     attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" },
-    samplers: ["uAtlas", "uBack", ...pages], filters: [0, 1, ...pages.map(() => 0)] })
+    samplers: ["uAtlas", "uBack", ...pages] })
 }
 
 export async function native(project, { qa = false, version = 1, qaHeader, preview = false, updates = false } = {}) {

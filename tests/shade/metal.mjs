@@ -37,13 +37,13 @@ test("every shader compiles for Metal", { skip: process.platform !== "darwin" &&
   for (const [name, fragment] of Object.entries(programs)) await t.test(name, () => compile(metalShaders({ ...PACKETS, vertex: stage, fragment })))
 })
 
-test("sixteen atlas pages use the same Metal sampler and leave one for the background", async () => {
+test("fourteen atlas pages leave room for the background in Metal", async () => {
   const vertex = "engine/shaders/quads.vert"
-  const text = await metal({ atlas: Array(16).fill(null), vertex: quadShader(read(vertex), 16), fragment: quadShader(read(names[0]), 16) },
+  const text = await metal({ atlas: Array(14).fill(null), vertex: quadShader(read(vertex), 14), fragment: quadShader(read(names[0]), 14) },
     { vertex, fragment: names })
-  assert.match(text, /texture16, sampler0/)
+  assert.match(text, /texture14, sampler14/)
   assert.match(text, /texture1, sampler1/)
-  assert.doesNotMatch(text, /sampler2\b/)
+  assert.doesNotMatch(text, /sampler15\b/)
   if (process.platform === "darwin") compile(text)
 })
 
