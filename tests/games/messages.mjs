@@ -7,7 +7,8 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { sessionHeader } from "../../tools/export/portable.mjs"
-import { tapeCodec, tapeHeader } from "../../tools/pixels/tape.mjs"
+import { createMessages } from "../../platform/web/messages.mjs"
+import { tapeCodec, tapeHeader, tapeScript } from "../../tools/pixels/tape.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { tools } from "../../tools/lib/tools.mjs"
 
@@ -122,7 +123,7 @@ async function check() {
 async function browser(game, bytes, world, web) {
   const require = createRequire(import.meta.url)
   const { chromium } = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
-  const chrome = await chromium.launch()
+  const chrome = await chromium.launch({ args: ["--enable-precise-memory-info"] })
   async function open(address) {
     const page = await chrome.newPage()
     await page.addInitScript(() => {
@@ -155,6 +156,7 @@ async function browser(game, bytes, world, web) {
   const link = file => pathToFileURL(file).href + "?test&seed=7"
   const sent = page => page.evaluate(() => window.server?.sent ?? 0)
   try {
+    await steady(chrome, world.project)
     const file = await web(game), page = await open(link(file))
     await page.evaluate(() => { server.deliver(17, new Uint32Array([5])); advance(10) })
     assert.equal(await sent(page), 0)
@@ -241,6 +243,35 @@ async function browser(game, bytes, world, web) {
     for (let i = 0; i < tape.length; i++) world.tick(...tape.at(i))
     assert.equal(world.codec.worldHash(world.s), tape.finalHash)
   }
+}
+
+// Measure just the new page code. A frame also does unrelated work in the browser and the presenter.
+// Alternate keys so that every tick needs a new run as well as a request, a reply and a recording.
+async function steady(chrome, game) {
+  const page = await chrome.newPage()
+  await page.addScriptTag({ content: tapeScript(game) + String(createMessages) +
+    readFileSync(join(dir, game.messages.adapter), "utf8").replace("export ", "") + `
+    const queue = createMessages(${JSON.stringify(game.messages)}, connect, error => { throw error })
+    const historyWords = new Uint32Array(${game.history}), tape = new Tape(7, 0)
+    queue.bind(historyWords.buffer, 0)
+    queue.start()
+    function measure() {
+      const before = performance.memory.usedJSHeapSize
+      for (let i = 0; i < 20000; i++) {
+        queue.before(true)
+        historyWords[32] = 0
+        historyWords[33] = 2
+        historyWords[34]++
+        queue.record(tape, i % 2, 0, 0, true)
+      }
+      return performance.memory.usedJSHeapSize - before
+    }` })
+  // Allow the JIT to warm up. Exclude samples with a collection or another compilation.
+  const samples = await page.evaluate(() => Array.from({ length: 10 }, () => measure()))
+  assert(samples.some(bytes => bytes !== 0), "Chromium did not measure the heap")
+  assert(samples.filter(bytes => bytes >= 0 && bytes < 1024).length >= 2, `Heap growth per 20,000 ticks in bytes: ${samples}`)
+  console.log("Heap change in bytes per 20,000 message ticks", samples.join(", "))
+  await page.close()
 }
 
 // Build the same named Moth twice with this machine's tools. A fixed digest would test the linker and Bun too.
