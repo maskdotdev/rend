@@ -21,7 +21,7 @@ const linker = join(root, ".rend/llvm/bin/wasm-ld")
 const generated = "rend_session.blood"
 
 // A game defines these to opt in. The compiler reports which ones exist.
-const optional = ["search_action", "tick_version", "describe", "events", "pointer", "touch", "pad", "prepare_quads"]
+const optional = ["search_action", "tick_version", "describe", "events", "pointer", "touch", "pad", "window", "prepare_quads"]
 
 function run(command, args, { cwd, env, capture = false }) {
   return new Promise((done, failed) => {
@@ -158,6 +158,24 @@ pub fn rend_read(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<Worl
 @export("rend_fields")
 pub fn rend_fields(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World>(r[0], mut form[0]) }
 ` : ""
+  // Only the Mac player manages its window. A game of words may draw its own buttons over the finished picture.
+  const own = defines.has("window")
+  const frame = target === "native" ? `
+@export("rend_buttons_at")
+pub fn rend_buttons_at(flags: u32, x: u32, y: u32, width: u32, height: u32) -> u32 {
+    rend.pixels.buttons_at(${own}, flags, x, y, width, height)
+}
+
+@export("rend_buttons_draw")
+pub fn rend_buttons_draw(lit: u32, held: u32, full: u32, scale: u32, mut pixels: [u32]) -> u32 {
+    rend.pixels.buttons_draw(lit, held != 0, full != 0, scale, mut pixels)
+}
+
+@export("rend_window_draw")
+pub fn rend_window_draw(token: u32, hover: u32, full: u32, mut pixels: [u32]) -> u32 {
+    ${own ? `if pixels.len() != ${project.width * project.height} { 0 } else { window(token >> 1, hover, full != 0, mut pixels) }` : "1"}
+}
+` : ""
   const { min, max } = project.screen ?? {}
   const inbox = messages && [`words: ${messages.words}, queue: ${messages.queue}, continuous: ${!!messages.continuous}`,
     `engine: ${messages.engineWords ?? 0}`,
@@ -172,7 +190,7 @@ pub fn rend_fields(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
-    TAIL: events + music + reader + form + (developer ? inspection(project, defines) : ""),
+    TAIL: events + music + reader + form + frame + (developer ? inspection(project, defines) : ""),
   }
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }

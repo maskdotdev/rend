@@ -38,7 +38,8 @@ enum {
     SURFACES = 3, QUIET_SURFACES = 2, HARDWARE_KEYS = 128, ART_LIMIT = 64 * 1024 * 1024, // Bytes.
     TICK_RATE = 60, WHOLE = 256,
     QUIET_TICKS = TICK_RATE, // Without action, before the pool shrinks.
-    FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // Busy refreshes in a row.
+    FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16, // Busy refreshes in a row.
+    BUTTONS_LINGER = 2 // Seconds with the pointer at rest beside the window's buttons.
 };
 // What the game reports after every tick. The rest of its output is private.
 enum { FLAGS, KEYS, PROFILE, CUES, VISIBLE, ROUTE, HELD };
@@ -50,7 +51,9 @@ enum {
 enum { SEEDED, LIVE, DEMO, REPLAY };        // What a session may do, fixed when it opens.
 enum { PLAYER, SPECTATOR, RECORDING };      // Where the inputs of a tick come from.
 enum { MOUSE_ROUTE = 0, PAD_ROUTE = 2, MAC_HID = 1 };
-enum { TOGGLE_FULLSCREEN = 1, MOVE_WINDOW = 2 };
+// See engine/src/window.blood for these. The size is in points.
+enum { TOGGLE_FULLSCREEN = 1, MOVE_WINDOW, SHOW_SETTINGS, MINIMIZE_WINDOW, CLOSE_WINDOW, NEAR_BUTTONS };
+enum { BUTTONS_WIDTH = 120, BUTTONS_HEIGHT = 54 };
 
 @interface PixelWindow : NSWindow
 @end
@@ -80,6 +83,8 @@ enum { stage_width = WIDTH, stage_height = HEIGHT };
 #define ROUTE_Y(y) (y)
 #endif
 static NSRect viewport; // Where the game is on the stage.
+static CALayer *buttons; // The window's own, in the top left corner and clear until the pointer comes near.
+static uint32_t buttons_shown; // The state their picture was drawn for.
 static CADisplayLink *display_link;
 __attribute__((unused)) static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first. Quads need none.
 static unsigned surface_count, surface_limit = SURFACES, busy;
@@ -102,6 +107,13 @@ static const uint32_t key_masks[HARDWARE_KEYS] = REND_KEYS; // By position, so c
 static uint32_t key_held[HARDWARE_KEYS]; // The game input each physical key is holding.
 static uint32_t pointer_x, pointer_y;
 static bool mouse_held;
+// Where the last event was, for the window's buttons. A click that takes over a replay moves only these.
+static uint32_t cursor_x, cursor_y, view_x, view_y; // In the picture and in points from the view's top left.
+static bool in_picture, in_view;
+static CFTimeInterval stirred; // When the pointer last did something.
+static CFTimeInterval fought;  // When the last fight ended.
+static bool guarded;           // The window's buttons are off since then.
+static uint32_t hovered, armed; // The game's own button in the last picture, and any button a press began on.
 static uint32_t pad_down, pad_masks[PAD_BUTTONS];
 
 static CFTimeInterval last; // The refresh the game has reached, or 0 while its clock is stopped.
@@ -143,6 +155,59 @@ static void must(const char *entry, uint32_t status) {
 
 #define SESSION run, WORLD, history, HISTORY, previous, WORLD, out, OUTPUTS
 
+// The window's buttons
+
+// Blood draws the window's buttons and says which one is under the pointer. A game may draw its own instead.
+static uint32_t over_buttons(void) {
+    const NSSize size = stage.bounds.size;
+    const uint32_t over =
+        in_view ? rend_buttons_at(flags, view_x, view_y, (uint32_t)size.width, (uint32_t)size.height) : 0;
+    // A player still clicking as a fight ends must not close the window. The buttons come back once half a
+    // second has passed without a press and the pointer is seen off them.
+    if (guarded && in_view && (!over || over == NEAR_BUTTONS) && CACurrentMediaTime() - fought > 0.5) guarded = false;
+    return guarded ? 0 : over;
+}
+
+// There are no settings here, so that press belongs to the game, like any answer this player does not know.
+static uint32_t over_picture(void) {
+    const uint32_t own = in_picture ? rend_route(route, MOUSE_ROUTE, ROUTE_X(cursor_x), ROUTE_Y(cursor_y)) : 0;
+    return own == SHOW_SETTINGS || own > CLOSE_WINDOW ? 0 : own;
+}
+
+static uint32_t under_pointer(void) {
+    const uint32_t button = over_buttons();
+    return button && button != NEAR_BUTTONS ? button : over_picture();
+}
+
+// Runs on every refresh, because a fight can start under a pointer at rest. Core Animation does the fading.
+static void show_buttons(void) {
+    const uint32_t over = mouse_held && !buttons.opacity ? 0 : over_buttons(); // A press may stray here.
+    const bool shown = over == NEAR_BUTTONS ? CACurrentMediaTime() - stirred < BUTTONS_LINGER : over != 0;
+    if (buttons.opacity != shown) buttons.opacity = shown;
+    if (!shown) return;
+    const uint32_t button = mouse_held || over == NEAR_BUTTONS || over == MOVE_WINDOW ? 0 : over;
+    const uint32_t lit = armed && armed != button ? 0 : button; // A press lights only the button it began on.
+    const bool held = lit && armed;
+    const uint32_t scale = window.backingScaleFactor > 1 ? 2 : 1;
+    const uint32_t state = scale | (uint32_t)held << 2 | (uint32_t)fullscreen << 3 | lit << 4;
+    if (state == buttons_shown) return;
+
+    const size_t width = BUTTONS_WIDTH * scale, height = BUTTONS_HEIGHT * scale;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef canvas = CGBitmapContextCreate(NULL, width, height, 8, width * 4, space,
+        (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(space);
+    if (!canvas) return; // Without the picture, the menu still has every command.
+    must("rend_buttons_draw", rend_buttons_draw(lit, held, fullscreen, scale,
+                                                CGBitmapContextGetData(canvas), width * height));
+    CGImageRef image = CGBitmapContextCreateImage(canvas);
+    CGContextRelease(canvas);
+    buttons.contentsScale = scale;
+    buttons.contents = (__bridge id)image;
+    CGImageRelease(image);
+    buttons_shown = state;
+}
+
 // Screen
 
 #ifdef REND_QUADS
@@ -174,6 +239,7 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
 #endif
     shown_alpha = alpha;
     route = out[ROUTE];
+    hovered = over_picture();
     dirty = false;
     return true;
 }
@@ -271,6 +337,9 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
     char error[512];
     if (!packet_present(frame, pixels, error)) die(@(error));
 #endif
+    route = out[ROUTE];
+    hovered = over_picture();
+    must("rend_window_draw", rend_window_draw(route, hovered, fullscreen, pixels, PIXELS));
     if (IOSurfaceUnlock(surface, 0, NULL)) die(@"could not unlock a surface");
 
     // It may have been acquired during the draw or the wait above.
@@ -281,7 +350,6 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
     picture.contents = (__bridge id)surface;
     commit_picture();
     shown_alpha = alpha;
-    route = out[ROUTE];
     dirty = false;
     return true;
 }
@@ -310,6 +378,12 @@ static void set_pace(void) {
     display_link.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
 }
 
+// The window moved or the pointer did. The next event finds it again.
+static void pointer_left(void) {
+    in_picture = in_view = false;
+    if (hovered) dirty = true;
+}
+
 // A plain borderless cover. It keeps the window in its own space and leaves Escape to the game.
 static void toggle_fullscreen(void) {
     static NSRect windowed;
@@ -322,9 +396,29 @@ static void toggle_fullscreen(void) {
         : NSApplicationPresentationDefault;
     window.hasShadow = !fullscreen;
     [window setFrame:fullscreen ? screen.frame : windowed display:YES];
+    pointer_left();
+}
+
+static void press_window_button(uint32_t button) {
+    if (button == TOGGLE_FULLSCREEN) toggle_fullscreen();
+    else if (button == CLOSE_WINDOW) [window close];
+    else if (!fullscreen) {
+        [window miniaturize:nil];
+        pointer_left();
+    }
 }
 
 // Game
+
+static bool fighting(void) { return (flags & (FAST | HOME)) == FAST; } // As in engine/src/window.blood.
+
+static void read_flags(void) {
+    const bool was = fighting();
+    flags = out[FLAGS];
+    if (!was || fighting()) return;
+    guarded = true;
+    fought = CACurrentMediaTime();
+}
 
 static void release_inputs(bool leaving) {
     memset(key_held, 0, sizeof key_held);
@@ -343,7 +437,7 @@ static void reset_game(void) {
     must("rend_open", rend_open(seed, profile, version, access, SESSION));
     tape_start(&recording, seed, rend_profile(run, WORLD));
     recording.version = version;
-    flags = out[FLAGS];
+    read_flags();
     release_inputs(false);
     set_pace();
     dirty = true;
@@ -449,7 +543,7 @@ static void tick(void) {
     uint32_t n = history[32] = watching ? tape_messages(&replay, played, history + 34) : 0;
 #endif
     must("rend_advance", rend_advance(keys, px, py, source, SESSION));
-    flags = out[FLAGS];
+    read_flags();
     if (flags & RESTART) {
         // Only a typed world restarts at a press. It gets a new course, and the press begins it.
         if (source == PLAYER && !fixed_seed) seed = arc4random();
@@ -492,6 +586,7 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     // to wait with. Free pictures would then count as missed and bring the third one for nothing.
     leave = CACurrentMediaTime() + 0.8 * (target - now);
 #endif
+    show_buttons();
 #ifdef REND_PREVIEW
     if (preview_paused) {
         if (dirty) present(WHOLE, target);
@@ -557,6 +652,7 @@ static void reload(void) {
         pixel_audio_start(art, art_words);
         recording.failed = true; // It would mix two sets of rules.
         dirty = true;
+        buttons_shown = 0;
         last = 0; // Loading does not count as play.
     } else if (preview_asked()) {
         static uint32_t pixels[PIXELS];
@@ -599,6 +695,8 @@ static void set_visible(bool visible) {
     qa_hidden();
 #endif
     lose_focus();
+    pointer_left();
+    show_buttons(); // No refresh will come to hide them.
     trim_surfaces(1);
     busy = 0;
 }
@@ -646,16 +744,42 @@ static void restored(void) {
     viewport = [self convertRectFromBacking:NSMakeRect(floor((size.width - w) / 2), floor((size.height - h) / 2), w, h)];
     picture.frame = viewport;
 #endif
+    buttons.frame = NSMakeRect(0, NSMaxY(self.bounds) - BUTTONS_HEIGHT, BUTTONS_WIDTH, BUTTONS_HEIGHT);
 }
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self fit]; }
 - (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self fit]; }
 
-// Follows the pointer. Returns false in the bars, where only a held button keeps aiming, at the edge.
+// The game pixel under an event. In the bars it lies outside the picture.
+- (NSPoint)spot:(NSEvent *)event {
+    const NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    return NSMakePoint(floor((p.x - NSMinX(viewport)) * stage_width / NSWidth(viewport)),
+                       floor((NSMaxY(viewport) - p.y) * stage_height / NSHeight(viewport))); // AppKit starts at the bottom.
+}
+
+// Follows the real pointer over the window's buttons and leaves the game's alone. Returns false in the bars.
+- (bool)hover:(NSEvent *)event {
+    const NSPoint at = [self spot:event], p = [self convertPoint:event.locationInWindow fromView:nil];
+    in_picture = at.x >= 0 && at.x < stage_width && at.y >= 0 && at.y < stage_height;
+    if (in_picture) {
+        cursor_x = (uint32_t)at.x;
+        cursor_y = (uint32_t)at.y;
+    }
+    stirred = CACurrentMediaTime();
+    in_view = NSMouseInRect(p, self.bounds, self.flipped);
+    if (in_view) {
+        view_x = (uint32_t)p.x;
+        view_y = (uint32_t)(NSMaxY(self.bounds) - p.y);
+    }
+    if (over_picture() != hovered) dirty = true;
+    (void)over_buttons(); // A quick visit elsewhere counts, even between two refreshes.
+    return in_picture;
+}
+
+// Moves the game's pointer too. In the bars only a held button keeps aiming, at the edge.
 - (bool)point:(NSEvent *)event {
-    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    double x = floor((p.x - NSMinX(viewport)) * stage_width / NSWidth(viewport));
-    double y = floor((NSMaxY(viewport) - p.y) * stage_height / NSHeight(viewport)); // AppKit starts at the bottom.
-    bool inside = x >= 0 && x < stage_width && y >= 0 && y < stage_height;
+    const bool inside = [self hover:event];
+    const NSPoint at = [self spot:event];
+    const double x = at.x, y = at.y;
     const bool moved = x != pointer_x || y != pointer_y;
     if (inside || mouse_held) {
         pointer_x = (uint32_t)MIN(MAX(x, 0.0), stage_width - 1.0);
@@ -667,14 +791,14 @@ static void restored(void) {
 
 // The click that activates the window never gets here, so it cannot act in the game.
 - (void)mouseDown:(NSEvent *)event {
-    if (demo || watching) {
+    const bool spectating = demo || watching;
+    const bool inside = spectating ? [self hover:event] : [self point:event];
+    const uint32_t hit = under_pointer();
+    if (guarded) fought = CACurrentMediaTime(); // Still clicking.
+    armed = hit == MOVE_WINDOW ? 0 : hit;
+    if (armed) return; // It acts on release, if the pointer is still there.
+    if (spectating && hit != MOVE_WINDOW) {
         take_over(false);
-        return;
-    }
-    const bool inside = [self point:event];
-    const uint32_t hit = inside ? rend_route(route, MOUSE_ROUTE, ROUTE_X(pointer_x), ROUTE_Y(pointer_y)) : 0;
-    if (hit == TOGGLE_FULLSCREEN) {
-        toggle_fullscreen();
     } else if (!inside || hit == MOVE_WINDOW || (event.modifierFlags & NSEventModifierFlagShift)) {
         // The bars, a strip the game leaves free and Shift move the window.
         if (!fullscreen) [window performWindowDragWithEvent:event];
@@ -683,7 +807,15 @@ static void restored(void) {
         pace[TAPS] |= REND_PRIMARY;
     }
 }
-- (void)mouseUp:(NSEvent *)event { (void)event; mouse_held = false; }
+- (void)mouseUp:(NSEvent *)event {
+    const uint32_t button = armed;
+    mouse_held = false;
+    armed = 0;
+    if (!button) return;
+    [self hover:event];
+    if (under_pointer() == button) press_window_button(button);
+}
+- (void)mouseExited:(NSEvent *)event { (void)event; pointer_left(); }
 - (void)rightMouseDown:(NSEvent *)event { if ([self point:event]) pace[TAPS] |= REND_SECONDARY; }
 - (void)mouseMoved:(NSEvent *)event {
 #ifdef REND_PREVIEW
@@ -779,12 +911,17 @@ static void open_window(void) {
     picture.opaque = YES;
     picture.actions = @{@"contents": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null}; // No fades.
     [bars addSublayer:picture];
+    buttons = [CALayer layer];
+    buttons.opacity = 0;
+    buttons.actions = @{@"contents": NSNull.null, @"contentsScale": NSNull.null, @"bounds": NSNull.null,
+                        @"position": NSNull.null}; // Only the opacity fades.
+    [bars addSublayer:buttons];
     stage = [[Stage alloc] initWithFrame:content];
     // Set in this order, the view hosts our layer and AppKit makes no bitmap for it.
     stage.layer = bars;
     stage.wantsLayer = YES;
     const NSTrackingAreaOptions tracking =
-        NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
+        NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
     [stage addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:tracking owner:stage userInfo:nil]];
     window.contentView = stage;
     [stage fit]; // The view has no display scale until it joins the window.
@@ -923,7 +1060,7 @@ static void show_test_window(void) {
     set_pace();
 }
 
-- (void)windowDidResignKey:(NSNotification *)note { (void)note; lose_focus(); }
+- (void)windowDidResignKey:(NSNotification *)note { (void)note; lose_focus(); pointer_left(); }
 - (void)windowDidChangeScreen:(NSNotification *)note { (void)note; set_pace(); }
 - (void)applicationDidHide:(NSNotification *)note { (void)note; update_visibility(); }
 - (void)applicationDidUnhide:(NSNotification *)note { (void)note; restored(); }

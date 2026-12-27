@@ -1,0 +1,164 @@
+namespace rend.pixels
+
+// The window's own buttons, for a host that runs the game in a window. The standard ones are a small
+// picture that the host shows above the game, at the display's resolution. A game can draw others over its
+// finished frame instead. Neither reaches a browser, a recording, a replay or a headless frame.
+
+/// What a press asks of the host. `pointer` returns one of these over a control the game drew. A browser has
+/// the first and SETTINGS, the Mac all but SETTINGS. Any other press belongs to the game.
+pub const FULLSCREEN: u32 = 1
+pub const MOVE: u32 = 2
+pub const SETTINGS: u32 = 3
+pub const MINIMIZE: u32 = 4
+pub const CLOSE: u32 = 5
+/// `buttons_at` returns this where the standard buttons show but a press still belongs to the game.
+pub const NEAR: u32 = 6
+
+/// The standard buttons' picture in points. It sits in the top left corner of the window.
+pub const BUTTONS_WIDTH: u32 = 120
+pub const BUTTONS_HEIGHT: u32 = 54
+
+// A dark glass pill around three round targets, in points.
+priv const LEFT: i32 = 10
+priv const TOP: i32 = 10
+priv const HIGH: i32 = 32
+priv const WIDE: i32 = 100
+priv const FIRST: i32 = 28 // center of the first button
+priv const STEP: i32 = 32
+priv const MIDDLE: i32 = 26
+priv const ORDER: [u32; 3] = [CLOSE, MINIMIZE, FULLSCREEN]
+// A window too small to spare the corner.
+priv const LEAST_WIDTH: u32 = 240
+priv const LEAST_HEIGHT: u32 = 120
+
+priv const GLASS: u32 = 0x10131d
+priv const WHITE: u32 = 0xffffff
+priv const RED: u32 = 0xe5484d
+priv const DARK_RED: u32 = 0xb93338
+priv const POINT: i32 = 256 // drawing units
+
+/// The standard button at a point of the window, counted from its top left corner. They stay away while a
+/// stray click could end a fight, and for good from a game with its `own`.
+pub fn buttons_at(own: bool, flags: u32, x: u32, y: u32, width: u32, height: u32) -> u32 {
+    let fighting = (flags & FAST) != 0 && (flags & HOME) == 0
+    if own || fighting || width < LEAST_WIDTH || height < LEAST_HEIGHT { return 0 }
+    if x >= width || y >= BUTTONS_HEIGHT { return 0 }
+    let px = x.to_i32()
+    let py = y.to_i32()
+    if px < LEFT || px >= LEFT + WIDE || py < TOP || py >= TOP + HIGH { return NEAR }
+    let from = px - (FIRST - STEP / 2)
+    // The round ends of the pill move the window.
+    if from < 0 || from >= 3 * STEP { return MOVE }
+    ORDER[(from / STEP).to_u64()]
+}
+
+/// Draws the standard buttons on a clear picture of BUTTONS_WIDTH by BUTTONS_HEIGHT points, `scale` pixels to
+/// a point. The pixels are premultiplied. `lit` is the button to light up, or 0, and `held` presses it in.
+pub fn buttons_draw(lit: u32, held: bool, full: bool, scale: u32, mut pixels: [u32]) -> u32 {
+    if scale == 0 || scale > 4 { return 0 }
+    let pitch = BUTTONS_WIDTH * scale
+    if pixels.len() != pitch.to_u64() * (BUTTONS_HEIGHT * scale).to_u64() { return 0 }
+    for pixel in mut pixels { pixel = 0 }
+
+    let reach = HIGH / 2
+    let from = (LEFT + reach) * POINT
+    let to = (LEFT + WIDE - reach) * POINT
+    let y = MIDDLE * POINT
+    let shadow = Brush { rgb: 0, alpha: 105, radius: reach * POINT, soft: 9 * POINT }
+    stroke(mut pixels, scale, shadow, from, y + 2 * POINT, to, y + 2 * POINT)
+    stroke(mut pixels, scale, Brush { rgb: GLASS, alpha: 214, radius: reach * POINT }, from, y, to, y)
+    stroke(mut pixels, scale, Brush { rgb: WHITE, alpha: 38, radius: reach * POINT, hollow: (reach - 1) * POINT }, from, y, to, y)
+    for i in 0..3u64 {
+        let button = ORDER[i]
+        let x = (FIRST + i.to_i32() * STEP) * POINT
+        // Full screen has no Dock to minimize to.
+        let idle = full && button == MINIMIZE
+        let bright = button == lit && !idle
+        if bright {
+            let red = button == CLOSE
+            let rgb = if !red { WHITE } else if held { DARK_RED } else { RED }
+            let alpha: u32 = if red { 255 } else if held { 74 } else { 42 }
+            stroke(mut pixels, scale, Brush { rgb: rgb, alpha: alpha, radius: 12 * POINT }, x, y, x, y)
+        }
+        let ink = Brush { rgb: WHITE, alpha: if idle { 72 } else if bright { 255 } else { 205 }, radius: POINT * 3 / 4 }
+        symbol(mut pixels, scale, ink, button, full, x, y)
+    }
+    1
+}
+
+priv fn symbol(mut p: [u32], scale: u32, ink: Brush, button: u32, full: bool, x: i32, y: i32) {
+    if button == CLOSE {
+        let r = POINT * 39 / 10
+        join(mut p, scale, ink, [(x - r, y - r, x + r, y + r), (x + r, y - r, x - r, y + r)])
+    } else if button == MINIMIZE {
+        let r = POINT * 45 / 10
+        join(mut p, scale, ink, [(x - r, y, x + r, y)])
+    } else {
+        // Two arrows on a diagonal. They point out to fill the screen and in to come back.
+        let far = POINT * 41 / 10
+        let near = POINT * 7 / 10
+        let barb = POINT * 35 / 10
+        let tip = if full { near } else { far }
+        let back = if full { barb } else { 0 - barb }
+        join(mut p, scale, ink, [(x + near, y - near, x + far, y - far),
+            (x + tip, y - tip, x + tip + back, y - tip), (x + tip, y - tip, x + tip, y - tip - back),
+            (x - near, y + near, x - far, y + far),
+            (x - tip, y + tip, x - tip - back, y + tip), (x - tip, y + tip, x - tip, y + tip + back)])
+    }
+}
+
+/// Lengths are in drawing units. `hollow` leaves out everything closer to the line, and `soft` blurs the edge.
+@derive(Copy)
+priv struct Brush { rgb: u32, alpha: u32, radius: i32, hollow: i32 = 0, soft: i32 = 0 }
+
+/// One round line.
+priv fn stroke(mut p: [u32], scale: u32, brush: Brush, ax: i32, ay: i32, bx: i32, by: i32) {
+    join(mut p, scale, brush, [(ax, ay, bx, by)])
+}
+
+/// Round lines painted as a single shape, so a faded one stays even where they meet.
+priv fn join(mut p: [u32], scale: u32, brush: Brush, lines: [(i32, i32, i32, i32)]) {
+    let s = scale.to_i32()
+    let ink = color(brush.rgb)
+    let wide = BUTTONS_WIDTH.to_i32() * s
+    let high = BUTTONS_HEIGHT.to_i32() * s
+    // Everything below is in 1/256 pixel.
+    let edge = std.num.max(brush.soft * s, 256)
+    let margin = brush.radius * s + edge
+    let left = wide
+    let right: i32 = 0
+    let top = high
+    let bottom: i32 = 0
+    for l in lines {
+        left = std.num.min(left, (std.num.min(l.0, l.2) * s - margin) / 256)
+        right = std.num.max(right, (std.num.max(l.0, l.2) * s + margin) / 256 + 1)
+        top = std.num.min(top, (std.num.min(l.1, l.3) * s - margin) / 256)
+        bottom = std.num.max(bottom, (std.num.max(l.1, l.3) * s + margin) / 256 + 1)
+    }
+    for y in std.num.max(top, 0)..std.num.min(bottom, high) {
+        for x in std.num.max(left, 0)..std.num.min(right, wide) {
+            let nearest: u64 = 0xffffffffffffffff
+            for l in lines { nearest = std.num.min(nearest, apart(x * 256 + 128, y * 256 + 128, l.0 * s, l.1 * s, l.2 * s, l.3 * s)) }
+            let away = rend.ink_root(nearest).to_i32()
+            let cover = covered(brush.radius * s - away, edge)
+            if brush.hollow > 0 { cover -= covered(brush.hollow * s - away, edge) }
+            if cover > 0 { rend.dot(mut p, wide.to_u32(), x, y, ink, (brush.alpha * cover.to_u32() + 128) / 256) }
+        }
+    }
+}
+
+/// How much of a pixel lies inside an edge that passes `depth` away from its center, up to 256.
+priv fn covered(depth: i32, edge: i32) -> i32 { std.num.max(0, std.num.min(256, depth * 256 / edge + 128)) }
+
+/// The squared distance from a point to a line between two others.
+priv fn apart(x: i32, y: i32, ax: i32, ay: i32, bx: i32, by: i32) -> u64 {
+    let dx = (bx - ax).to_i64()
+    let dy = (by - ay).to_i64()
+    let px = (x - ax).to_i64()
+    let py = (y - ay).to_i64()
+    let whole = dx * dx + dy * dy
+    let along = if whole == 0 { 0 } else { std.num.max(0, std.num.min(whole, px * dx + py * dy)) }
+    let ex = px - if whole == 0 { 0 } else { dx * (along * 1024 / whole) / 1024 }
+    let ey = py - if whole == 0 { 0 } else { dy * (along * 1024 / whole) / 1024 }
+    (ex * ex + ey * ey).to_u64()
+}

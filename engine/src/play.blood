@@ -95,7 +95,8 @@ pub trait Game {
     /// The screen that is showing. `clock` also drives the time in the shader.
     fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
 
-    /// 1 where the picture shows a button for the full screen. `screen` is the id from `describe`.
+    /// rend.pixels.FULLSCREEN, SETTINGS, MINIMIZE, CLOSE or MOVE where the picture shows such a control, which
+    /// window.blood explains. `screen` is the id from `describe`.
     fn pointer(screen: u32, x: u32, y: u32) -> u32 { 0 }
     /// As pointer, with the size of the stage that was drawn.
     fn pointer_on(rules: Rules, screen: u32, x: u32, y: u32) -> u32 { Self.pointer(screen, x, y) }

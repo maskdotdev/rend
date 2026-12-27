@@ -187,7 +187,7 @@ Pick a unique four-character recording header in `tape.magic` so the player can 
 
 Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/pixels/host.mjs) lists the codes both players understand. Rend reserves `KeyV` for saving a recording.
 
-`KeyF` toggles full screen unless the game binds it. A bound F reaches `tick` like any other key. Full screen then stays on Control-Command-F on the Mac. To offer it with the mouse in both players, define `pub fn pointer(screen: u32, x: u32, y: u32) -> u32` and return 1 over your own button. In a typed world 3 opens the [settings](worlds.md#show-the-settings-from-your-own-button).
+`KeyF` toggles full screen unless the game binds it. A bound F reaches `tick` like any other key. Full screen then stays on Control-Command-F on the Mac. To offer it with the mouse in both players, define `pub fn pointer(screen: u32, x: u32, y: u32) -> u32` and return `rend.pixels.FULLSCREEN` over your own button. The Mac also has [window buttons](#window-buttons). In a typed world `rend.pixels.SETTINGS` opens the [settings](worlds.md#show-the-settings-from-your-own-button).
 
 In `src/game.blood`, supply three functions. They return 1 on success and 0 on refusal. Rend generates the player bindings under `.rend/`.
 
@@ -231,6 +231,31 @@ rend.hoop(mut pixels, 320, 160, 72, 16, 16, gold, 180)
 ```
 
 The first number is the surface width. Coordinates start at the top left and grow right and down. A rectangle takes its top left corner, width and height. A halo takes its center and radius. A disc or hoop takes its center and two radii. All four clip to the frame.
+
+## Window buttons
+
+The Mac window has no title bar. Move the pointer toward the top left of the window and close, minimize and full screen fade in there. The engine draws them at the display's resolution on a layer of their own, so they are the same size in every game and never reach its picture, a browser, a recording or a replay. They stay away while a screen's `describe` reports `action`, unless it is also `home`. Once the action ends, they wait for half a second without a click and for the pointer to move off them, so a player who is still clicking cannot close the game. A game without `describe` always offers them. A window under 240 × 120 points has none. This works for every renderer and for typed worlds.
+
+`pointer` can offer the same actions over anything the game drew. Return `rend.pixels.CLOSE`, `MINIMIZE`, `FULLSCREEN` or `MOVE`. To replace the standard buttons, a game of words also defines `window`. It runs after every `paint` on the Mac and draws over the finished picture.
+
+```blood
+pub fn pointer(screen: u32, x: u32, y: u32) -> u32 {
+    if y >= 12 { return 0 }
+    if x < 12 { rend.pixels.CLOSE } else if x < 24 { rend.pixels.MINIMIZE }
+    else if x >= 308 { rend.pixels.FULLSCREEN } else { rend.pixels.MOVE }
+}
+
+pub fn window(screen: u32, hover: u32, full: bool, mut pixels: [u32]) -> u32 {
+    if hover == 0 { return 1 }
+    let bright = rend.pixels.color(0xfff3d6)
+    rend.disc(mut pixels, 320, 6, 6, 4, 4, bright, if hover == rend.pixels.CLOSE { 255 } else { 120 })
+    rend.disc(mut pixels, 320, 18, 6, 4, 4, bright, if hover == rend.pixels.MINIMIZE { 255 } else { 120 })
+    rend.disc(mut pixels, 320, 313, 6, 4, 4, bright, if hover == rend.pixels.FULLSCREEN { 255 } else { 120 })
+    1
+}
+```
+
+`hover` is the answer under the pointer, or 0 when it is elsewhere. `full` is true in full screen, where minimize and move do nothing. A button acts when the press is released over it, and the press never reaches `tick`. With your own `window` you also decide which screens offer the buttons, so return 0 from `pointer` where a stray click could end a fight. In a browser only `FULLSCREEN` has an effect. Every other press there goes to the game.
 
 ## Choose extra features
 
@@ -305,6 +330,8 @@ The [generated session](../tools/pixels/session.blood.in) is the only part of th
 | `rend_route` | Map a device event using the token from the last presented frame. |
 | `rend_advance` | Consume one tick and return the effects for that tick. |
 | `rend_draw` | Render the current view into a caller-owned surface. |
+| `rend_buttons_at` and `rend_buttons_draw` | Name the standard window button under the pointer and draw all three on a clear picture. Native builds only. |
+| `rend_window_draw` | Let a game draw its own window buttons over a finished surface. Native builds only. |
 | `rend_profile` and `rend_agent` | Read the save value or request a policy's next input. The agent also gets the history, where a typed game keeps notes. |
 | `rend_rest` | Hold a [typed run](worlds.md#how-a-host-calls-it) until the next press. Other games ignore it. |
 | `rend_size` | Return the bytes of one world. |
