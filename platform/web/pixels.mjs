@@ -52,6 +52,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"
 
 let context, game, presenter, overlay, ear, music, vibration, settings, witness, stopwatch;
 let reader, readerAt, deferred;
+const fingers = @FINGERS@ ? trackFingers(project) : null;
 const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
@@ -69,8 +70,9 @@ function allocate(words) {
 function look() {
   if (game.memory.buffer === buffer) return;
   buffer = game.memory.buffer;
-  if (@SCREEN@) {
-    stage.bind(buffer, historyAt);
+  if (@SCREEN@) stage.bind(buffer, historyAt);
+  if (@FINGERS@) fingers.bind(buffer, historyAt);
+  if (@SCREEN@ || @FINGERS@) {
     messages.bind(buffer, historyAt, HISTORY - 32);
   } else if (@MESSAGES@) messages.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
@@ -202,6 +204,7 @@ function release(leaving = false) {
 }
 
 function interrupt() {
+  if (@FINGERS@) fingers.interrupt();
   if (@VIBRATION@) vibration?.stop();
   if (@MUSIC@) music.pause();
   down.clear();
@@ -212,6 +215,7 @@ function interrupt() {
 
 // A typed world has no pause of its own. Its session waits for the next press.
 function rest() {
+  if (@FINGERS@) fingers.interrupt();
   if (@VIBRATION@) vibration?.stop();
   if (@MUSIC@) music.pause();
   ask("rend_rest", outAt, OUTPUTS);
@@ -299,11 +303,10 @@ function click(point) {
 }
 
 // While one button is held, the others arrive as moves with a button number.
-function mouse(event) {
+function mouse(event, point) {
   const fresh = event.button < 0 ? 0 : event.buttons & ~buttons;
   buttons = event.buttons;
   if (!(buttons & 1)) pressing = false;
-  const point = stage.locate(event);
   if (!point.inside && !pressing) return;
   if (demo || watch) { if (fresh) takeOver(); return; }
   if (point.x !== px || point.y !== py) {
@@ -318,8 +321,8 @@ function mouse(event) {
 // Without touch controls a finger is a mouse. In a typed world a mouse is a finger, unless the game follows the pointer.
 const isTouch = (event) => project.touch && (event.pointerType === "touch" || (@TYPED@ && !POINT));
 
-function touch(event) {
-  const point = @READER@ && event.stagePoint || stage.locate(event), { x, y } = point;
+function touch(event, point) {
+  const { x, y } = point;
   if (event.type === "pointermove") {
     const contact = contacts.get(event.pointerId);
     if (!contact?.stick) return;
@@ -350,7 +353,7 @@ function activate(stagePoint) {
   if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held)) return;
   const before = pace[TAPS];
   iconPressed = false;
-  if (@TOUCH@) touch({ stagePoint });
+  if (@TOUCH@) touch({ stagePoint }, stagePoint);
   else if (demo || watch) return takeOver();
   else click(stagePoint);
   if (iconPressed) { toggleFullscreen(); iconPressed = false; }
@@ -373,6 +376,7 @@ function accept() {
 }
 
 function restart(profile, first) {
+  if (@FINGERS@) fingers.reset();
   if (@SCREEN@) {
     stage.open(watch ? watch.first ?? null : first);
     px = py = 0;
@@ -436,6 +440,7 @@ function step(delay, input) {
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
+    if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@PLAYTEST@ && !exhausted && !capture.fits(messages.length)) witness.seal();
   }
   if (@PLAYTEST@) trying = [keys, x, y];
@@ -453,6 +458,10 @@ function step(delay, input) {
     exhausted = !(@MESSAGES@ ? messages.append(capture, out[KEYS], x, y) : capture.append(out[KEYS], x, y));
   }
   if (@SCREEN@ && flags & RECORD) stage.consumed(messages.length);
+  if (@FINGERS@) {
+    if (flags & RECORD) fingers.consumed(messages.length, watch || input);
+    else fingers.interrupt();
+  }
   if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
     messages.consumed();
     reportRest();
@@ -557,7 +566,8 @@ const frame = guard((now) => {
   padKeys = pad;
 
   const count = ask("rend_take", elapsed / 1000, false, paceAt, PACE);
-  if (@SCREEN@ && count && !pace[TAPS] && !deferred && stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
+  if (@SCREEN@ && count && !pace[TAPS] && !deferred && !(@FINGERS@ && fingers.busy) &&
+      stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
     if (!capture.length) restart(saved);
     px = py = 0;
     dirty = true;
@@ -593,6 +603,7 @@ function control({ op, input, count, tape, hash, first }) {
   if (op !== "status") {
     if (@VIBRATION@) vibration.stop();
     paused = op !== "resume";
+    if (@FINGERS@ && paused) fingers.interrupt();
     if (@MUSIC@ && paused) music.pause();
     if (@MESSAGES@) reportRest();
     last = -1;
@@ -709,11 +720,16 @@ function attach() {
       iconPressed = false;
       try { canvas.setPointerCapture(event.pointerId); } catch { /* the pointer is already gone */ }
     }
-    if (@TOUCH@ && isTouch(event)) touch(event);
-    else mouse(event);
+    const point = stage.locate(event);
+    if (@TOUCH@ && isTouch(event)) touch(event, point);
+    else mouse(event, point);
+    if (@FINGERS@ && event.pointerType === "touch" && !paused && !held && !document.hidden && !messages.lost && !watch && !demo) {
+      fingers.point(event, point, reader);
+    }
   });
   listen(canvas, "pointercancel lostpointercapture", (event) => {
     contacts.delete(event.pointerId);
+    if (@FINGERS@) fingers.point(event);
     if (!isTouch(event)) { buttons = 0; pressing = false; }
   });
   listen(canvas, "click", (event) => { // fullscreen needs a completed click on touch screens
