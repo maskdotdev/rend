@@ -15,10 +15,13 @@ enum {
     PREVIEW_POLL = 16,   // Refreshes between checks for a revision.
     PREVIEW_TRIAL = 60,  // Ticks a revision must survive on a copy of the session.
     PREVIEW_OUTPUT = 16, PREVIEW_SHARED = 8, // Output words, of which the first are public.
+    PREVIEW_ROUTE = 5, PREVIEW_BUTTONS = 6, // The word that names a screen, and the answers a button can have.
+    PREVIEW_PANEL = 120 * 54, // Pixels of the standard buttons at 1x.
     PREVIEW_RESTART = 128, PREVIEW_WHOLE = 256
 };
 
-#define PREVIEW_ENTRIES(X) X(open) X(advance) X(prepare) X(draw) X(agent) X(route) X(profile)
+#define PREVIEW_ENTRIES(X) X(open) X(advance) X(prepare) X(draw) X(agent) X(route) X(profile) \
+    X(buttons_at) X(buttons_draw) X(window_draw)
 
 typedef struct {
 #define X(name) __typeof__(&rend_##name) name;
@@ -41,6 +44,9 @@ static PreviewGame preview_game = {
 #define rend_agent preview_game.agent
 #define rend_route preview_game.route
 #define rend_profile preview_game.profile
+#define rend_buttons_at preview_game.buttons_at
+#define rend_buttons_draw preview_game.buttons_draw
+#define rend_window_draw preview_game.window_draw
 
 // The host's own buffers. A reload replaces the art, the wall and the output in place.
 typedef struct {
@@ -88,6 +94,19 @@ static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t 
         if ((!tick || last) && g->draw(run, s->world, history, s->history_words, previous, s->world, art, art_words,
                 scratch, s->wall_words, PREVIEW_WHOLE, pixels, REND_FRAME_SPAN, o, PREVIEW_OUTPUT) != 1)
             return preview_refuse(g, "draw");
+        if (!tick || last) { // Every button under the pointer, in a window and in full screen.
+            uint32_t *picture = calloc(s->pixels, word);
+            bool drawn = picture != NULL;
+            for (uint32_t i = 0; drawn && i < 2 * PREVIEW_BUTTONS; i++)
+                drawn = g->window_draw(o[PREVIEW_ROUTE], i / 2, i % 2, picture, s->pixels) == 1;
+            free(picture);
+            if (!drawn) return preview_refuse(g, "window_draw");
+        }
+        static uint32_t panel[PREVIEW_PANEL];
+        for (uint32_t i = 0; !tick && i < 4 * PREVIEW_BUTTONS; i++) { // Pressed in or not as well.
+            if (g->buttons_draw(i / 4, i % 2, i / 2 % 2, 1, panel, PREVIEW_PANEL) != 1)
+                return preview_refuse(g, "buttons_draw");
+        }
         if (last) return true;
         if (g->advance(0, 0, 0, source, run, s->world, history, s->history_words, previous, s->world,
                        o, PREVIEW_OUTPUT) != 1) return preview_refuse(g, "advance");

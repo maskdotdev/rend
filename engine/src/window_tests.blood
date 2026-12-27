@@ -1,0 +1,75 @@
+namespace rend.window_verification
+
+const QUIET: u32 = rend.pixels.HOME
+const FIGHT: u32 = rend.pixels.FAST
+const CLOSE: u32 = rend.pixels.CLOSE
+const MINIMIZE: u32 = rend.pixels.MINIMIZE
+const FULLSCREEN: u32 = rend.pixels.FULLSCREEN
+const MOVE: u32 = rend.pixels.MOVE
+const NEAR: u32 = rend.pixels.NEAR
+
+priv fn at(flags: u32, x: u32, y: u32) -> u32 { rend.pixels.buttons_at(false, flags, x, y, 960, 540) }
+
+priv fn drawn(lit: u32, held: bool, full: bool, scale: u32) -> Vec<u32> {
+    let pixels = [7u32 for _ in 0..(rend.pixels.BUTTONS_WIDTH * rend.pixels.BUTTONS_HEIGHT * scale * scale).to_u64()]
+    assert rend.pixels.buttons_draw(lit, held, full, scale, mut pixels) == 1
+    pixels
+}
+
+/// The pixel at a point of the drawn buttons.
+priv fn spot(pixels: [u32], scale: u32, x: u32, y: u32) -> u32 {
+    pixels[((y * scale) * rend.pixels.BUTTONS_WIDTH * scale + x * scale).to_u64()]
+}
+
+test "the pill holds close, minimize and full screen between ends that move the window" {
+    for c in [(28u32, 26u32, CLOSE), (12, 10, CLOSE), (43, 41, CLOSE), (44, 26, MINIMIZE), (75, 26, MINIMIZE),
+              (76, 26, FULLSCREEN), (107, 26, FULLSCREEN), (10, 26, MOVE), (109, 26, MOVE),
+              (0, 0, NEAR), (110, 26, NEAR), (28, 9, NEAR), (28, 42, NEAR), (959, 53, NEAR), (28, 54, 0), (960, 26, 0)] {
+        assert at(QUIET, c.0, c.1) == c.2
+    }
+}
+
+test "a fight, a tiny window and a game with its own buttons do without" {
+    assert at(FIGHT, 28, 26) == 0
+    // A pause is quiet. So is a game that never describes a screen.
+    assert at(0, 28, 26) == CLOSE && at(FIGHT | QUIET, 28, 26) == CLOSE
+    assert rend.pixels.buttons_at(false, QUIET, 28, 26, 239, 540) == 0
+    assert rend.pixels.buttons_at(false, QUIET, 28, 26, 960, 119) == 0
+    assert rend.pixels.buttons_at(true, QUIET, 28, 26, 960, 540) == 0
+}
+
+test "the buttons are a clear picture with a solid middle at every scale" {
+    for scale in 1..5u32 {
+        let pixels = drawn(0, false, false, scale)
+        for pixel in pixels {
+            // Premultiplied, or the host would show a bright fringe.
+            let alpha = pixel >> 24
+            assert (pixel & 255) <= alpha && ((pixel >> 8) & 255) <= alpha && ((pixel >> 16) & 255) <= alpha
+        }
+        // The far edges stay clear, so the shadow is never cut off.
+        for x in 0..rend.pixels.BUTTONS_WIDTH {
+            assert spot(pixels, scale, x, 0) == 0 && spot(pixels, scale, x, rend.pixels.BUTTONS_HEIGHT - 1) == 0
+        }
+        for y in 0..rend.pixels.BUTTONS_HEIGHT {
+            assert spot(pixels, scale, 0, y) == 0 && spot(pixels, scale, rend.pixels.BUTTONS_WIDTH - 1, y) == 0
+        }
+        assert (spot(pixels, scale, 44, 26) >> 24) > 200
+    }
+}
+
+test "each state of the buttons looks different" {
+    let seen = [drawn(0, false, false, 2), drawn(CLOSE, false, false, 2), drawn(MINIMIZE, false, false, 2),
+                drawn(FULLSCREEN, false, false, 2), drawn(CLOSE, true, false, 2), drawn(FULLSCREEN, true, false, 2),
+                drawn(0, false, true, 2)]
+    for i in 0..seen.len() { for j in 0..i { assert seen[i] != seen[j] } }
+    // Minimize does nothing in full screen, so it does not light up either.
+    assert drawn(MINIMIZE, false, true, 2) == seen[6] && drawn(MOVE, false, false, 2) == seen[0]
+}
+
+test "a wrong size is refused" {
+    let pixels = drawn(0, false, false, 1)
+    assert rend.pixels.buttons_draw(0, false, false, 0, mut pixels) == 0
+    assert rend.pixels.buttons_draw(0, false, false, 2, mut pixels) == 0
+    assert rend.pixels.buttons_draw(0, false, false, 1, mut pixels[1..]) == 0
+    assert rend.pixels.buttons_draw(0, false, false, 5, mut pixels) == 0
+}

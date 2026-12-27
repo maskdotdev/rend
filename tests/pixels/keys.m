@@ -5,7 +5,23 @@
 #undef main
 #import <objc/runtime.h>
 
-static unsigned saves;
+static unsigned saves, closes, minimizes, drags;
+
+// Counts what the player asks of its window.
+@interface FakeWindow : NSObject
+@property NSRect frame;
+@property BOOL hasShadow;
+@end
+@implementation FakeWindow
+- (BOOL)isMiniaturized { return NO; }
+- (BOOL)isKeyWindow { return NO; }
+- (CGFloat)backingScaleFactor { return 2; }
+- (NSScreen *)screen { return nil; }
+- (void)setFrame:(NSRect)frame display:(BOOL)display { (void)display; self.frame = frame; }
+- (void)close { closes++; }
+- (void)miniaturize:(id)sender { (void)sender; minimizes++; }
+- (void)performWindowDragWithEvent:(NSEvent *)event { (void)event; drags++; }
+@end
 
 // No dialog may open. Saving counts, and a failure ends the test.
 static void replace_dialogs(void) {
@@ -37,7 +53,11 @@ static void mouse(NSEventType type, int x, int y) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         replace_dialogs();
+        window = (PixelWindow *)(id)[FakeWindow new];
+        host = [Host new];
         picture = [CALayer layer];
+        buttons = [CALayer layer];
+        buttons.opacity = 0;
         stage = [[Stage alloc] initWithFrame:NSMakeRect(0, 0, WIDTH, HEIGHT)];
         [stage fit];
         demo = atoi(argv[1]);
@@ -51,15 +71,22 @@ int main(int argc, char **argv) {
             if (!strcmp(argv[i], ".")) {
                 const uint32_t x = pointer_x, y = pointer_y;
                 tick();
+                show_buttons(); // As every refresh does.
                 printf("%s[%u,%u,%u]", ticks++ ? "," : "", out[KEYS], x, y);
             } else if (sscanf(argv[i], "@%d,%d", &a, &b) == 2) mouse(NSEventTypeMouseMoved, a, b);
             else if (sscanf(argv[i], "!%d,%d", &a, &b) == 2) mouse(NSEventTypeLeftMouseDown, a, b);
             else if (sscanf(argv[i], "^%d,%d", &a, &b) == 2) mouse(NSEventTypeLeftMouseUp, a, b);
+            else if (!strcmp(argv[i], "~")) [host windowDidResignKey:[NSNotification notificationWithName:@"" object:nil]];
+            else if (!strcmp(argv[i], "&")) fought -= 1;
             else if (sscanf(argv[i], "%d%c", &a, &action) == 2) key((unsigned short)a, action);
             else return 2;
             toggles += fullscreen != before;
         }
-        printf("],\"toggles\":%u,\"saves\":%u}\n", toggles, saves);
+        show_buttons();
+        const CGImageRef drawn = (__bridge CGImageRef)buttons.contents;
+        if (buttons.opacity > 0 && CGImageGetWidth(drawn) != 2 * BUTTONS_WIDTH) return 2;
+        printf("],\"toggles\":%u,\"saves\":%u,\"window\":[%u,%u,%u,%u,%u]}\n", toggles, saves, closes, minimizes, drags,
+            under_pointer(), buttons.opacity > 0);
     }
     return 0;
 }

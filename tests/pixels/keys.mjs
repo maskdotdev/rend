@@ -25,8 +25,28 @@ pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 { 1 }
 pub fn spectator(s: [u32]) -> u32 { 0 }
 `)
 
-const game = bindings => ({ name: "keys", home, renderer: "pixels", ...gameProject({ renderer: "pixels", id: "org.example.keys",
-  title: "Keys", display: "Keys", description: "Press keys.", width: SIZE, height: SIZE, words: 1, keys: 31, demo: true,
+// Holding Space is a fight. In row 100 the game answers for its own buttons, each at the column of its number.
+const brawl = ".rend/qa/brawl"
+mkdirSync(join(brawl, "src"), { recursive: true })
+writeFileSync(join(brawl, "package.blood"), `Package { name: "brawl", caps: [], deps: [Dep { name: "rend" }] }\n`)
+writeFileSync(join(brawl, "src/brawl.blood"), `namespace brawl
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    s[0] = 0
+    1
+}
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    s[0] = keys & ${SPACE}
+    1
+}
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 { 1 }
+pub fn describe(s: [u32]) -> rend.pixels.Scene { rend.pixels.Scene { action: s[0] != 0 } }
+pub fn pointer(screen: u32, x: u32, y: u32) -> u32 { if y == 100 { x } else { 0 } }
+pub fn spectator(s: [u32]) -> u32 { 0 }
+`)
+
+const game = (bindings, width = SIZE, height = SIZE, name = "keys", home = ".rend/qa/keys") => ({ name, home, renderer: "pixels", ...gameProject({ renderer: "pixels", id: "org.example.keys",
+  title: "Keys", display: "Keys", description: "Press keys.", width, height, words: 1, keys: 31, demo: true,
   bindings: { Space: SPACE, Digit1: DIGIT, ...bindings }, controls: { primary: PRIMARY, point: POINT, confirm: SPACE } }, "export.json", home) })
 
 // An event is a key code with + for down, - for up or * for a repeat, a pointer position after @ to move, ! to
@@ -39,7 +59,7 @@ async function playWeb(project, page, demo, events) {
   const full = element => { document.fullscreenElement = element; toggled.push(element) }
   const failure = { hidden: true }, canvas = target({
     getContext: () => ({ putImageData() {} }), setPointerCapture() {},
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: SIZE, height: SIZE }),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: project.width, height: project.height }),
   })
   const app = { requestFullscreen: async () => full(app) }
   const elements = { game: canvas, failure, app, bundle: { textContent: html.match(/id="bundle">([^<]*)</)[1], remove() {} } }
@@ -100,6 +120,57 @@ const cases = {
     ["F leaves a demo running", "KeyF+ . KeyF- .", [0, 0].map(still), 0, true],
   ],
 }
+
+// The standard buttons need a larger window. On the Mac each case ends with the window's closes, minimizes and
+// drags, the button under the pointer and whether the buttons show. A ~ switches to another application. A
+// browser has no such buttons, so there the same press belongs to the game.
+const FULL = 1, MOVE = 2, MINIMIZE = 4, CLOSE = 5
+const buttons = [
+  ["close acts on release and stays out of the game", "@28,26 !28,26 . ^28,26 . .",
+    [[POINT, 28, 26], [0, 28, 26], [0, 28, 26]], 0, [1, 0, 0, CLOSE, 1]],
+  ["minimize", "@60,26 . !60,26 ^60,26 .", [[POINT, 60, 26], [POINT, 60, 26]], 0, [0, 1, 0, 0, 0]],
+  ["full screen and back", "@92,26 . !92,26 ^92,26 @92,26 !92,26 ^92,26 .", [[POINT, 92, 26], [POINT, 92, 26]], 2, [0, 0, 0, 0, 0]],
+  ["full screen has nothing to minimize to, and the buttons stay", "KeyF+ KeyF- @60,26 !60,26 ^60,26 .", [[POINT, 60, 26]], 1,
+    [0, 0, 0, MINIMIZE, 1]],
+  ["full screen from the keyboard forgets where the pointer was", "@92,26 . KeyF+ KeyF- .", [[POINT, 92, 26], [0, 92, 26]], 1,
+    [0, 0, 0, 0, 0]],
+  ["resting on full screen", "@92,26 .", [[POINT, 92, 26]], 0, [0, 0, 0, FULL, 1]],
+  ["the end of the pill moves the window", "@11,26 !11,26 ^11,26 .", [[POINT, 11, 26]], 0, [0, 0, 1, MOVE, 1]],
+  ["a press beside the buttons plays the game", "@200,20 . !200,20 . ^200,20 .",
+    [[POINT, 200, 20], [PRIMARY | POINT, 200, 20], [0, 200, 20]], 0, [0, 0, 0, 0, 1]],
+  ["the buttons hide from a press that strays from the game", "@90,90 . !90,90 @28,26 .",
+    [[POINT, 90, 90], [PRIMARY | POINT, 28, 26]], 0, [0, 0, 0, CLOSE, 0]],
+  ["letting go elsewhere cancels", "@28,26 . !28,26 @90,90 ^90,90 .", [[POINT, 28, 26], [POINT, 90, 90]], 0, [0, 0, 0, 0, 0]],
+  ["a press that began in the game never closes it", "@90,90 . !90,90 . @28,26 ^28,26 .",
+    [[POINT, 90, 90], [PRIMARY | POINT, 90, 90], [POINT, 28, 26]], 0, [0, 0, 0, CLOSE, 1]],
+  ["a demo can be closed without taking over", "@28,26 . !28,26 ^28,26 .", [[0, 28, 26], [0, 28, 26]], 0, [1, 0, 0, CLOSE, 1], true],
+  ["a demo can be moved without taking over", "@11,26 . !11,26 ^11,26 .", [[0, 11, 26], [0, 11, 26]], 0, [0, 0, 1, MOVE, 1], true],
+  ["a demo the player just came back to can be closed", "@28,26 . ~ !28,26 ^28,26 .", [[0, 28, 26], [0, 28, 26]], 0,
+    [1, 0, 0, CLOSE, 1], true],
+]
+// The same for a game with fights. After an & half a second has gone by.
+const fights = [
+  ["a fight has no buttons", "Space+ . @28,26 . !28,26 ^28,26 .",
+    [[SPACE, 0, 0], [SPACE | POINT, 28, 26], [SPACE | PRIMARY | POINT, 28, 26]], 0, [0, 0, 0, 0, 0]],
+  ["clicking on as it ends stays in the game", "Space+ . @28,26 . Space- . !28,26 ^28,26 .",
+    [[SPACE, 0, 0], [SPACE | POINT, 28, 26], [0, 28, 26], [PRIMARY | POINT, 28, 26]], 0, [0, 0, 0, 0, 0]],
+  ["and so does clicking for longer", "Space+ . @28,26 . Space- . & !28,26 ^28,26 .",
+    [[SPACE, 0, 0], [SPACE | POINT, 28, 26], [0, 28, 26], [PRIMARY | POINT, 28, 26]], 0, [0, 0, 0, 0, 0]],
+  ["a quick trip there and back is too soon", "Space+ . @28,26 . Space- . @90,90 @28,26 !28,26 ^28,26 .",
+    [[SPACE, 0, 0], [SPACE | POINT, 28, 26], [0, 28, 26], [PRIMARY | POINT, 28, 26]], 0, [0, 0, 0, 0, 0]],
+  ["the buttons come back for a pointer that left them", "Space+ . @28,26 . Space- . & @90,90 @28,26 !28,26 ^28,26 .",
+    [[SPACE, 0, 0], [SPACE | POINT, 28, 26], [0, 28, 26], [POINT, 28, 26]], 0, [1, 0, 0, CLOSE, 1]],
+  ["a slip off the edge between clicks stays in the game",
+    "Space+ . @28,12 . Space- . & !28,12 ^28,12 . @28,8 @28,12 !28,12 ^28,12 . .",
+    [[SPACE, 0, 0], [SPACE | POINT, 28, 12], [0, 28, 12], [PRIMARY | POINT, 28, 12], [POINT, 28, 12], [PRIMARY, 28, 12]], 0, [0, 0, 0, 0, 0]],
+  ["switching applications is no trip away from the buttons", "Space+ . @28,26 . ~ . & . !28,26 ^28,26 .",
+    [[SPACE, 0, 0], [SPACE | POINT, 28, 26], [0, 28, 26], [0, 28, 26], [PRIMARY | POINT, 28, 26]], 0, [0, 0, 0, 0, 0]],
+  ["the game's own close button", "@5,100 . !5,100 ^5,100 .", [[POINT, 5, 100], [POINT, 5, 100]], 0, [1, 0, 0, CLOSE, 0]],
+  ["the game's own minimize button", "@4,100 . !4,100 ^4,100 .", [[POINT, 4, 100], [POINT, 4, 100]], 0, [0, 1, 0, 0, 0]],
+  ["the settings belong to the page, so here the game gets the press", "@3,100 . !3,100 ^3,100 .",
+    [[POINT, 3, 100], [PRIMARY | POINT, 3, 100]], 0, [0, 0, 0, 0, 0]],
+  ["so does an answer nobody knows", "@6,100 . !6,100 ^6,100 .", [[POINT, 6, 100], [PRIMARY | POINT, 6, 100]], 0, [0, 0, 0, 0, 0]],
+]
 const silicon = process.platform === "darwin" && process.arch === "arm64"
 for (const [name, list] of Object.entries(cases)) {
   const project = game(name === "bound" ? { KeyF: F } : {}), page = await web(project)
@@ -107,7 +178,19 @@ for (const [name, list] of Object.entries(cases)) {
   for (const [title, text, ticks, toggles, demo = false] of list) {
     const events = [...text.split(" "), "KeyV+"], expected = { ticks, toggles, saves: 1 }
     assert.deepEqual(await playWeb(project, page, demo, events), expected, `web: ${title}`)
-    if (exe) assert.deepEqual(playMac(exe, demo, events), expected, `Mac: ${title}`)
+    if (exe) assert.deepEqual(playMac(exe, demo, events), { ...expected, window: [0, 0, 0, 0, 0] }, `Mac: ${title}`)
+  }
+}
+const wide = game({}, 320, 180)
+assert.deepEqual(await playWeb(wide, await web(wide), false, "@28,26 . !28,26 . ^28,26 . KeyV+".split(" ")),
+  { ticks: [[POINT, 28, 26], [PRIMARY | POINT, 28, 26], [0, 28, 26]], toggles: 0, saves: 1 }, "web: the corner belongs to the game")
+if (silicon) {
+  for (const [name, project, list] of [["window", wide, buttons], ["fight", game({}, 320, 180, "brawl", brawl), fights]]) {
+    const exe = await buildMac(project, name)
+    for (const [title, text, ticks, toggles, window, demo = false] of list) {
+      const { saves, ...played } = playMac(exe, demo, text.split(" "))
+      assert.deepEqual(played, { ticks, toggles, window }, `Mac: ${title}`)
+    }
   }
 }
 console.log(`Pixel keys passed on the web${silicon ? " and Mac" : ""}`)
