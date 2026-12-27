@@ -81,8 +81,11 @@ export function connect(project, codec, game, { art, visual = false, interactive
   }
   function check(name, ...args) {
     if (ask(name, ...args) === 1) return
-    if (name === "rend_draw" && project.frameSpan && view(screen)[2] === 3) {
-      throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.")
+    if (name === "rend_draw" && project.frameSpan) {
+      const why = view(screen)[2]
+      if (why === 3) throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.")
+      if (why === 4) throw Error("Use positive clip boxes at zero camera turn and close only open boxes.")
+      if (why === 5) throw Error("Use at most 255 different clip boxes and open at most 255 at once.")
     }
     throw Error("Wasm refused " + name)
   }
@@ -105,7 +108,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     check("rend_draw", ...run, ...session.slice(0, 2), ...before,
       ...sprites, ...wall, alpha, screen[0], project.frameSpan ?? pixels, ...output)
     const shown = view(screen)
-    return project.frameSpan ? shown.subarray(0, 40 + 8 * (shown[32] + shown[33])) : shown // a list may be shorter than its memory
+    return project.frameSpan ? shown.subarray(0, 40 + 8 * (shown[32] + shown[33]) + 4 * shown[38]) : shown // a list may be shorter than its memory
   }
 
   let swapped

@@ -294,7 +294,7 @@ __attribute__((constructor)) static void play(int argc, char **argv) {
             if (seed == 1) {
                 if (rend_draw(WORLD(r), P(h), WORLD(p), P(a), P(wall), 256, pixels.at, list ? list : pixels.size, P(o)) != 1) fail("rend_draw refused a state");
                 if (packets) {
-                    const size_t used = 40 + (list ? 8 * (size_t)(pixels.at[32] + pixels.at[33]) : 12 * (size_t)pixels.at[32]);
+                    const size_t used = 40 + (list ? 8 * (size_t)(pixels.at[32] + pixels.at[33]) + 4 * (size_t)pixels.at[38] : 12 * (size_t)pixels.at[32]);
                     if (!pixels.at[32] || used > packets) fail("invalid packet count");
                     for (size_t i = 0; i < used; i++) hash = fold(hash, pixels.at[i]);
                 } else {

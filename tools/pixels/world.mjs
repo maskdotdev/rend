@@ -169,8 +169,11 @@ export async function checkWorld(project, bytes, header) {
   view(frame, frameWords * 4).fill(1)
   call(side, "Opening a run", "rend_open", 7, 0, 1, 0, ...session(side))
   const drawn = call(side, "Drawing", "rend_draw", side.run, ONE, side.notes, history, side.run, 0, frame, 0, frame, 0, 256, frame, frameSpan, side.output, OUTPUT_WORDS)
-  if (drawn !== 1 && project.frameSpan && view(frame + 2 * 4, 1)[0] === 3) {
-    fail("World.draw chose a missing page. Check Canvas.page against presentation.atlas.")
+  if (drawn !== 1 && project.frameSpan) {
+    const why = view(frame + 2 * 4, 1)[0]
+    if (why === 3) fail("World.draw chose a missing page. Check Canvas.page against presentation.atlas.")
+    if (why === 4) fail("Use positive clip boxes at zero camera turn and close only open boxes.")
+    if (why === 5) fail("Use at most 255 different clip boxes and open at most 255 at once.")
   }
   if (project.presentation) { if (drawn !== 1 || !view(frame + 32 * 4, 4).some(byte => byte)) fail(`World.draw drew nothing. The ${project.renderer} renderer needs 1 to ${(project.presentation.quads ?? 1024).toLocaleString("en")} ${project.renderer === "quads" ? "quads" : "packets"} in every picture.`) }
   else if (view(frame, frameWords * 4).every(byte => byte === 1)) fail("World.paint must fill the picture for the pixels renderer.")

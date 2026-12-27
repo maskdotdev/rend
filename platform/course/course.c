@@ -134,7 +134,7 @@ int course(FILE *to, const char *module, const char *path, const char *art_path,
                     drawing += now() - start;
                     frames++;
                     const uint32_t *shown = vm_view(game, frame); // behind a list lies what earlier ones left
-                    pictures = picture_digest(pictures, shown, COURSE_LIST ? 40 + 8 * (size_t)(shown[32] + shown[33]) : COURSE_FRAME);
+                    pictures = picture_digest(pictures, shown, COURSE_LIST ? 40 + 8 * (size_t)(shown[32] + shown[33]) + 4 * (size_t)shown[38] : COURSE_FRAME);
                 }
                 if (tick % report == 0 || tick == total) {
                     fprintf(out, "%s[%u,\"%08x\",\"%08x\",\"%08x\"]", tick <= report ? "" : ",", tick, worlds, pictures, screens);

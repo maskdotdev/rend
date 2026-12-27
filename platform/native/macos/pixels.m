@@ -144,8 +144,11 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
     if (!display_link.paused && quads_waiting()) return false;
     uint32_t *list = quads_list(MAX(0, MIN(target + 0.001 - CACurrentMediaTime(), 0.0045)));
     if (!list) return false;
-    must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
-                                alpha, list, REND_FRAME_SPAN, out, OUTPUTS));
+    const uint32_t status = rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
+                                      alpha, list, REND_FRAME_SPAN, out, OUTPUTS);
+    if (status != 1 && list[2] == 4) die(@"Use positive clip boxes at zero camera turn and close only open boxes.");
+    if (status != 1 && list[2] == 5) die(@"Use at most 255 different clip boxes and open at most 255 at once.");
+    must("rend_draw", status);
     packets = list;
     // A hidden window gives no pictures back, so asking for one would wait. A capture still gets this list.
     char error[512];

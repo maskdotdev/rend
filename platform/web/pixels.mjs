@@ -86,8 +86,11 @@ function ask(name, ...values) {
 
 function call(name, ...values) {
   const status = ask(name, ...values);
-  if (@QUADS@ && status !== 1 && name === "rend_draw" && picture[2] === 3) {
-    throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.");
+  if (@QUADS@ && status !== 1 && name === "rend_draw") {
+    const why = picture[2];
+    if (why === 3) throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.");
+    if (why === 4) throw Error("Use positive clip boxes at zero camera turn and close only open boxes.");
+    if (why === 5) throw Error("Use at most 255 different clip boxes and open at most 255 at once.");
   }
   if (status !== 1) throw new Error(`${name} returned ${status}`);
 }
@@ -798,7 +801,7 @@ async function start() {
   }
   if (@VIBRATION@) vibration = createVibration(project.vibration, settings);
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
-  if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: picture.slice(0, 40 + 8 * (picture[32] + picture[33])), pixels: presenter.read() });
+  if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: picture.slice(0, 40 + 8 * (picture[32] + picture[33]) + 4 * picture[38]), pixels: presenter.read() });
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
@@ -825,7 +828,7 @@ async function start() {
     window.rendTest = Object.freeze({
       ...(@TYPED@ ? { waiting: () => !!(flags & WAIT) } : {}),
       ...(@QUADS@ ? { pixels: () => presenter.read() } : {}),
-      ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + (@QUADS@ ? 8 * (picture[32] + picture[33]) : 12 * picture[32])) } : {}),
+      ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + (@QUADS@ ? 8 * (picture[32] + picture[33]) + 4 * picture[38] : 12 * picture[32])) } : {}),
       snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
         practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),
