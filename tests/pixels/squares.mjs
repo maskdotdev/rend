@@ -2,7 +2,14 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { squareLetters, squares } from "../../tools/art/squares.mjs"
-import { decodePng } from "../../tools/lib/png.mjs"
+import { loadCanvas } from "../../tools/art/pack.mjs"
+
+const { createCanvas, loadImage } = loadCanvas()
+async function decode(bytes) {
+  const image = await loadImage(bytes), pen = createCanvas(image.width, image.height).getContext("2d")
+  pen.drawImage(image, 0, 0)
+  return pen.getImageData(0, 0, image.width, image.height)
+}
 
 const number = text => [...text].reduce((n, c) => n * 64 + c.charCodeAt(0) - (c > "\\" ? 41 : 40), 0)
 const read = source => source.match(/cells: "([^"]*)"/)[1].match(/.{6}/g)
@@ -37,7 +44,7 @@ for (const [language, letters] of Object.entries({ jp: "山あ𠮷", kr: "한글
     const { source, pictures } = await squares({ language, letters })
     const cells = read(source), ink = new Set()
     assert.deepEqual(cells.map(([c]) => c), [...letters].sort())
-    const { width, data } = decodePng(pictures[0])
+    const { width, data } = await decode(pictures[0])
     for (const [, i] of cells) {
       const alpha = []
       for (let y = 0; y < 52; y++) for (let x = 0; x < 52; x++) {

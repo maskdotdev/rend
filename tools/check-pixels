@@ -25,9 +25,14 @@ node tests/pixels/worlds.mjs
 node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
-node --test tests/pixels/pace.mjs tests/pixels/font.mjs tests/pixels/squares.mjs
-if [ "${1:-}" = --live ]; then node tests/games/squares.mjs --browser
-else node tests/games/squares.mjs
+node --test tests/pixels/pace.mjs tests/pixels/font.mjs
+if [ ! -d tools/art/noto/node_modules ]; then
+    echo 'Skipped Japanese, Korean and Chinese letters. Their fonts need npm --prefix tools/art/noto ci.'
+else
+    node --test tests/pixels/squares.mjs
+    if [ "${1:-}" = --live ]; then node tests/games/squares.mjs --browser
+    else node tests/games/squares.mjs
+    fi
 fi
 node tests/pixels/quads.mjs cpu
 node tests/pixels/check.mjs

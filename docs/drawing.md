@@ -154,17 +154,18 @@ The font needs `"renderer": "quads"`. Older renderers refuse the picture. They h
 
 ### Japanese, Korean and Chinese
 
-For a web game, keep the Latin font in the atlas and [load pictures](#load-pictures-during-play) of square letters as you need them. From the game's folder, after installing the art tools, run
+For a web game, keep the Latin font in the atlas and [load pictures](#load-pictures-during-play) of square letters as you need them. The fonts take 290 MB on disk, so they come apart from the other art tools. From the game's folder run
 
 ```sh
+npm --prefix ../../tools/art/noto ci
 node ../../tools/art/squares.mjs art '{"language":"jp","namespace":"game","letters":"新しい冒険を始める"}' > src/jp.blood
 ```
 
-Use your package name for `namespace`. The command writes numbered PNGs, prints their paths on standard error and writes the constant `JP` into the Blood file. Put the paths in `export.json` in that order.
+Use your package name for `namespace`. The second command writes numbered WebP files, prints their paths on standard error and writes the constant `JP` into the Blood file. Put the paths in `export.json` in that order.
 
 ```json
 "presentation": { "squares": true },
-"pictures": { "places": 2, "files": ["art/jp-1.png"] }
+"pictures": { "places": 2, "files": ["art/jp-1.webp"] }
 ```
 
 - Choose `jp`, `kr`, `sc` or `tc` for Noto Sans Japanese, Korean, simplified Chinese or traditional Chinese. The default `weight` is 500. `name` changes the constant's name.
@@ -199,14 +200,14 @@ Each square takes one full step on the same baseline as the Latin letters. A squ
 
 `paragraph` and `fit` can break between ideographs and kana. They keep an opening bracket with what follows, and closing marks and small kana with what precedes, even if that group is wider than the line. Korean and Latin break at spaces. A word longer than the line is cut. This draws horizontal text without shaping or ruby.
 
-**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. With the defaults, a full 992 × 992 picture holds 361 letters and takes 4.99 MiB on the card with its smaller copies. Here are PNG bytes for the first 200 and 600 different letters in a set of 600, using kana and ideographs for Japanese and ideographs for Chinese.
+**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. With the defaults, a full 992 × 992 picture holds 361 letters and takes 4.99 MiB on the card with its smaller copies. Here are the downloads for the most common kana and ideographs.
 
-| Language | Menu, one file | Chat, both files |
+| Language | First 361 letters | Next 361 |
 | --- | ---: | ---: |
-| Japanese | 414,197 | 708,988 |
-| Simplified Chinese | 440,596 | 735,570 |
+| Japanese | 188,848 bytes | 216,096 |
+| Simplified Chinese | 189,530 bytes | 215,288 |
 
-The two pictures take 8.40 MiB on the card. A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tests/games/squares.mjs).
+A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tests/games/squares.mjs).
 
 ## Light and dark
 

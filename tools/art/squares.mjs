@@ -1,14 +1,16 @@
 // Write a game's square letters as pictures numbered from first, and print their Blood table.
+// Install the fonts first with npm --prefix tools/art/noto ci. They are too large to come with the other art tools.
 // node tools/art/squares.mjs art '{"language":"jp","letters":"山と海","namespace":"game"}' > src/jp.blood
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { basename, dirname, join } from "node:path"
 import { setImmediate } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
-import { encodePng } from "../lib/png.mjs"
 import { characters, digits, distances } from "./font.mjs"
+import { loadCanvas } from "./pack.mjs"
 
-const require = createRequire(import.meta.url)
+const fonts = createRequire(new URL("./noto/package.json", import.meta.url))
+const STEP = 5 // of a distance. It moves an edge by a twelfth of a texel at most and saves a third of the download
 const square = /[\p{Unified_Ideograph}\u3001-\u301f\u3041-\u3096\u309d-\u30ff\u3105-\u312f\u3131-\u318e\u31f0-\u31ff\uac00-\ud7a3\uf900-\ufaff\uff01-\uff60\u{2f800}-\u{2fa1f}]/u
 
 // The last numbered files hold the most common letters. Use the actual maps, since the
@@ -20,7 +22,9 @@ export function squareLetters({ language, letters, set, weight = 500 }) {
     throw Error('Give letters or a set of "all" or "hangul".')
   const wanted = set ? null : new Set(Array.from(letters, c => c.codePointAt(0)))
   const family = "noto-sans-" + language
-  const folder = join(dirname(require.resolve(`@fontsource/${family}/package.json`)), "files")
+  let folder
+  try { folder = join(dirname(fonts.resolve(`@fontsource/${family}/package.json`)), "files") }
+  catch { throw Error("Install the fonts for square letters with npm --prefix tools/art/noto ci") }
   const parts = readdirSync(folder).filter(file => file.endsWith(`-${weight}-normal.woff2`))
     .map(file => Number(file.split("-")[3])).filter(Number.isInteger).sort((a, b) => b - a)
   if (!parts.length) throw Error(`No ${family} of weight ${weight}. Choose 100 to 900 in hundreds.`)
@@ -51,13 +55,13 @@ export async function squares(options) {
   if (!Number.isInteger(first) || first < 1 || first + Math.ceil(codes.size / per) > 0x40000000)
     throw Error("Give the first picture a file number starting at 1.")
 
-  const { createCanvas, GlobalFonts } = require("@napi-rs/canvas")
+  const { createCanvas, GlobalFonts } = loadCanvas()
   const order = [...codes.keys()], pictures = []
   for (let start = 0; start < order.length; start += per) {
     const page = order.slice(start, start + per)
     const width = 8 * Math.ceil(Math.min(columns, page.length) * cell / 8)
     const height = 8 * Math.ceil(Math.ceil(page.length / columns) * cell / 8)
-    const data = Buffer.alloc(width * height * 4)
+    const canvas = createCanvas(width, height), pen = canvas.getContext("2d"), image = pen.createImageData(width, height)
     for (const [i, code] of page.entries()) {
       // Let the canvas release native pixel buffers between batches of outlines.
       if (i % 16 === 0) await setImmediate()
@@ -72,10 +76,12 @@ export async function squares(options) {
       }, [x - half, y - half, x + half, y + half], 8)
       const left = i % columns * cell, top = Math.floor(i / columns) * cell
       for (let p = 0; p < alpha.length; p++) {
-        data[4 * ((top + Math.floor(p / cell)) * width + left + p % cell) + 3] = alpha[p]
+        image.data[4 * ((top + Math.floor(p / cell)) * width + left + p % cell) + 3] = STEP * Math.round(alpha[p] / STEP)
       }
     }
-    pictures.push(encodePng({ width, height, data }))
+    // Only alpha holds anything, and WebP keeps that exactly at any quality.
+    pen.putImageData(image, 0, 0)
+    pictures.push(await canvas.encode("webp", 1))
   }
 
   const cells = order.map((code, i) => [code, i]).sort(([a], [b]) => a - b)
@@ -95,7 +101,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const settings = JSON.parse(options), { source, pictures } = await squares(settings)
   mkdirSync(folder, { recursive: true })
   const files = pictures.map((bytes, i) => {
-    const file = join(folder, `${settings.language}-${(settings.first ?? 1) + i}.png`)
+    const file = join(folder, `${settings.language}-${(settings.first ?? 1) + i}.webp`)
     writeFileSync(file, bytes)
     return file
   })
