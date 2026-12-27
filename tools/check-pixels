@@ -25,7 +25,8 @@ node tests/pixels/worlds.mjs
 node --test tests/shade/painter.mjs tests/pixels/sheets.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
-node --test tests/pixels/pace.mjs
+node --test tests/pixels/pace.mjs tests/pixels/font.mjs
+node tests/pixels/quads.mjs cpu
 node tests/pixels/check.mjs
 node tests/pixels/tune.mjs
 node tests/pixels/inspect.mjs

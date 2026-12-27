@@ -1,7 +1,8 @@
-// node tests/pixels/quads.mjs [chromium|firefox|webkit|chrome|edge ...]
+// node tests/pixels/quads.mjs [cpu|chromium|firefox|webkit|chrome|edge ...]
 // Draws lists of rend.Canvas in browsers. First a few whose pixels follow from docs/drawing.md, then crowded ones that
 // have to match the CPU reference of platform/quads within the limits given there. Then it plants faults and expects
-// the comparison to find each. chrome and edge use this computer's graphics card, the others usually none.
+// the comparison to find each. The CPU always takes part, and cpu alone needs no browser. chrome and edge use this
+// computer's graphics card, the others usually none.
 import assert from "node:assert/strict"
 import { once } from "node:events"
 import { readFileSync } from "node:fs"
@@ -269,4 +270,4 @@ async function main(browsers) {
   if (failed) process.exitCode = 1
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv.length > 2 ? process.argv.slice(2) : ["chromium"])
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv.length > 2 ? process.argv.slice(2).filter(name => name !== "cpu") : ["chromium"])
