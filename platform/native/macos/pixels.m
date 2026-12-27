@@ -148,18 +148,20 @@ static void must(const char *entry, uint32_t status) {
 #ifdef REND_QUADS
 static void trim_surfaces(unsigned keep) { (void)keep; } // The layer has its own.
 
+static CFTimeInterval leave; // When a refresh stops waiting for the display. Other work of the main thread needs the rest.
+
 // Returns false while the card or the display is behind. The last picture stays up, so try again next refresh.
 static bool present(uint32_t alpha, CFTimeInterval target) {
-    const CFTimeInterval until = MIN(target + 0.001, CACurrentMediaTime() + 0.0045);
-    if (!display_link.paused && quads_waiting(stage.inLiveResize ? 0 : until)) return false;
-    uint32_t *list = quads_list(MAX(0, until - CACurrentMediaTime()));
+    // Hidden, a window gives no pictures back, so do not ask for one. A capture still gets the list.
+    const bool shown = !display_link.paused;
+    if (shown) quads_ask(picture);
+    uint32_t *list = quads_list(MAX(0, MIN(target + 0.001 - CACurrentMediaTime(), 0.0045)));
     if (!list) return false;
     must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
                                 alpha, list, REND_FRAME_SPAN, out, OUTPUTS));
     packets = list;
-    // A hidden window gives no pictures back, so asking for one would wait. A capture still gets this list.
-    char error[512];
-    if (!display_link.paused && !quads_show(picture, error)) {
+    char error[512]; // Waiting comes after the list, so the time is not lost.
+    if (shown && !quads_show(picture, MAX(0, leave - CACurrentMediaTime()), error)) {
         if (*error) die(@(error));
         return false;
     }
@@ -485,6 +487,11 @@ static void tick(void) {
 
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
+#ifdef REND_QUADS
+    // Counted from here and not from now: while a game starts, its refreshes come so late that nothing would be left
+    // to wait with. Free pictures would then count as missed and bring the third one for nothing.
+    leave = CACurrentMediaTime() + 0.8 * (target - now);
+#endif
 #ifdef REND_PREVIEW
     if (preview_paused) {
         if (dirty) present(WHOLE, target);
@@ -628,7 +635,7 @@ static void restored(void) {
     uint32_t place[4];
     quads_fit(across, down, stage_width, stage_height, place);
     viewport = [self convertRectFromBacking:NSMakeRect(place[0], down - place[1] - place[3], place[2], place[3])];
-    // The black parent already draws the bars. Keep them out of all three Metal surfaces.
+    // The black parent already draws the bars. Keep them out of the Metal surfaces.
     picture.frame = viewport;
     picture.drawableSize = CGSizeMake(place[2], place[3]);
     dirty = true;
@@ -762,6 +769,7 @@ static void open_window(void) {
     picture = [CAMetalLayer layer];
     picture.device = quads_card();
     picture.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    picture.maximumDrawableCount = 2; // At the size of a display each has about 24 MiB.
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     picture.colorspace = space; // A wide display would oversaturate untagged colors.
     CGColorSpaceRelease(space);
