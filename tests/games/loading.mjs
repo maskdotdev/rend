@@ -376,6 +376,11 @@ async function browser(engine, game, world) {
     replay(world, tape)
     assert.deepEqual(world.s, state)
     await compare(page)
+    if (engine.name() === "chromium") { // what --evidence and a shader that tools/shade refuses ask for
+      const { pictures } = await load("pixels/pictures"), { buffer, byteOffset, byteLength } = world.frame(256).slice()
+      const shown = await pictures(game, present => present(Buffer.from(buffer, byteOffset, byteLength)))
+      assert.ok(difference(await camera(world.frame(256), 128, 64), shown, 128).same)
+    }
     const first = Array.from({ length: tape.length }, (_, i) => tape.at(i)[3]).findIndex(Boolean)
     assert(first >= 5)
     // Stop the server at the first arrival. Both download order and wall time may differ from play.

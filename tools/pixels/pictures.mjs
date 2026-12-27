@@ -48,10 +48,11 @@ export async function pictures(project, use) {
       // An isolated draw may come from anywhere in a run. Decode the named files directly,
       // independently of the streaming player's worker and uploads.
       const pages = []
-      const pictures = places && { attach(gl, program, texture) {
+      const pictures = places && { sample(gl, program) {
+        for (let i = first; i < first + places; i++) gl.uniform1i(program["uPage" + i] ?? null, i + 2)
+      }, attach(gl, texture) {
         for (let i = first; i < first + places; i++) {
           const unit = i + 2
-          gl.uniform1i(program["uPage" + i], unit)
           pages.push(async list => {
             const id = list[18 + i]
             if (!id) return
