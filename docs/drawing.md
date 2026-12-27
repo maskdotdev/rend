@@ -188,6 +188,20 @@ An explosion looks good when its parts differ. Let a large flash last a few tick
 
 `Follow` holds the camera inside `level`, whatever the target, the zoom and the shake do. After a jump to another place, begin again with `Eye.over`. A shake makes some people sick, so let them turn it off. That changes the picture only, never the rules.
 
+## What pages cost
+
+Count the pixels of each page at its own size. With the three smaller copies, every 64 pixels take 340 bytes on the card. This counts the RGBA8 texels alone. A texture array would have to make every page as wide as the widest and as tall as the tallest.
+
+| Pages | Copies of Swarm’s 192 × 48 page | One 4096 × 4096 page and the rest 512 × 512 | The same in a texture array |
+| ---: | ---: | ---: | ---: |
+| 1 | 48,960 bytes | 89,128,960 bytes | 89,128,960 bytes |
+| 4 | 195,840 bytes | 93,306,880 bytes | 356,515,840 bytes |
+| 16 | 783,360 bytes | 110,018,560 bytes | 1,426,063,360 bytes |
+
+The player binds the pages side by side. On cards with only 16 fragment texture units, page 15 shares one with the background. Only a switch between those two needs another draw. A game's own material counts as a background here. The light runs separately.
+
+To compare the choices, we drew [Swarm](../benchmarks/swarm) at tick 200 with each of 100,000 birds on a random page. At 1920 × 1080 in Chromium on an RTX 4060 Ti, separate samplers took 4.65 ms with four pages and 4.53 ms with sixteen. A texture array took 4.58 and 4.60 ms. Starting a draw at every change of page took 211 and 250 ms. These are median times per picture, including upload and a one-pixel readback every six pictures, or every picture for the slowest method.
+
 ## The list
 
 A list is a header of 40 words, then the quads and then the lights, 8 words each and all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
