@@ -152,15 +152,19 @@ pub fn rend_music(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } els
 @export("rend_read")
 pub fn rend_read(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<World>(r[0], mut page[0]) }
 ` : ""
+  const { min, max } = project.screen ?? {}
+  const inbox = messages && [`words: ${messages.words}, queue: ${messages.queue}, continuous: ${!!messages.continuous}`,
+    `engine: ${messages.engineWords ?? 0}`,
+    ...min ? [`min_w: ${min[0]}, min_h: ${min[1]}, max_w: ${max[0]}, max_h: ${max[1]}`] : []].join(", ")
   const values = {
-    MESSAGES: messages ? `, ${messages.words}, ${messages.queue}` : "",
-    CONTINUOUS: messages?.continuous ? ", true" : "",
+    MESSAGES: messages ? ", REND_INBOX" : "",
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
     PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",
     DRAW: project.presentation?.quads ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o)`
       : `${call}draw<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
-    HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }`
+    HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
+      (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
     TAIL: events + music + reader + (developer ? inspection(project, defines) : ""),
   }
