@@ -13,11 +13,11 @@ import { swarm } from "../../benchmarks/swarm/project.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { artwork, metal, root, sized } from "../../tools/pixels/build.mjs"
 import { header, shaders } from "../../tools/pixels/host.mjs"
-import { opened } from "../../tools/pixels/packet-art.mjs"
+import { opened, packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { water } from "../shade/scenes.mjs"
-import { crowd, drawIn, facts, faults, flock, list, paint, quad, say, spoil } from "./quads.mjs"
+import { crowd, drawIn, facts, faults, flock, list, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 const project = await sized(swarm()), art = await artwork(project), macos = join(root, "platform/native/macos")
 const parts = ["lists", "materials", "swarm", "faults"], asked = process.argv.slice(2), named = asked.filter(word => !parts.includes(word)), others = named.length ? named : ["cpu", "webkit"]
@@ -30,7 +30,7 @@ const watery = { vertex, fragment: Buffer.concat([Buffer.from("#define REND_MATE
 
 /** The artwork that a player gets: both shaders, both pictures and the footer of packet-art.mjs. */
 function block({ vertex, fragment }, atlas, back) {
-  const parts = [vertex, fragment, atlas, back], footer = Buffer.alloc(44), bytes = Buffer.concat(parts)
+  const parts = [vertex, fragment, packAtlas([atlas].flat()), back], footer = Buffer.alloc(44), bytes = Buffer.concat(parts)
   footer.write("RPA1")
   footer.writeUInt32LE(3, 8)
   parts.forEach((part, i) => footer.writeUInt32LE(part.length, 12 + 4 * i))
@@ -66,7 +66,8 @@ async function player(code, edit) {
   }
 }
 
-const packed = pictures => [pictures.atlas, pictures.back].map(({ width, height, data }) => encodePng({ width, height, data: Buffer.from(data) }))
+const png = ({ width, height, data }) => encodePng({ width, height, data: Buffer.from(data) })
+const packed = ({ atlas, back }) => [Array.isArray(atlas) ? atlas.map(png) : png(atlas), png(back)]
 const painted = paint(), small = packed(painted)
 const waves = list({ width: 320, height: 180, clock: 217 }, [quad({ kind: 128, x: 80, y: 90, w: 150, h: 160, color: 0x40ff8000, effect: 300 }),
   quad({ kind: 129, x: 240, y: 90, w: 140, h: 150, turn: 3000, color: 0xff408000, effect: 700, extra: 400 }), quad({ kind: 5, x: 160, y: 90, w: 60, h: 60, color: 0xffc04080 })])
@@ -98,6 +99,9 @@ const found = (name, right, picture, w) => { const result = difference(right, pi
 
 if (wanted("lists")) {
   const known = Object.entries(facts).map(([name, { words, size: [w, h] = [64, 32] }]) => ({ name, words, w, h })), { ours } = await both(plain, "", painted, [...known, ...crowds])
+  const sheets = paged(), shader = part => Buffer.from(quadShader(readFileSync(join(root, "engine/shaders/quads." + part), "utf8"), sheets.atlas.length))
+  await both({ vertex: shader("vert"), fragment: shader("frag"), atlas: sheets.atlas }, "", sheets,
+    crowds.map(job => ({ ...job, name: "a crowd on 16 pages", words: mixed(job.words) })))
   for (const [i, [what, { size = [64, 32], check }]] of Object.entries(facts).entries()) {
     try { check(ours[i], size[0]) } catch (error) { tell(false, `${what}. ${error.message}`) }
   }

@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { installedBrowser, playwrightBrowser, Skip } from "../../tools/lib/browsers.mjs"
 import { swarm } from "../../benchmarks/swarm/project.mjs"
 import { decodePng } from "../../tools/lib/png.mjs"
+import { quadShader } from "../../tools/pixels/packet-art.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
@@ -20,10 +21,10 @@ const root = fileURLToPath(new URL("../../", import.meta.url)), read = file => r
 export const SOLID = 0, SPRITE = 1, BACKDROP = 2, GLOW = 3, RING = 4, ELLIPSE = 5, GLYPH = 6, ADD = 1, FINE = 2, MIRROR = 4
 
 /** One quad in stage pixels around its middle, as the 8 words that docs/drawing.md describes. */
-export function quad({ kind = SOLID, flags = 0, x, y, w, h, turn = 0, color = 0xffffffff, effect = 0, extra = 0, from = [0, 0], part = [0, 0] }) {
+export function quad({ kind = SOLID, flags = 0, x, y, w, h, turn = 0, color = 0xffffffff, effect = 0, extra = 0, page = 0, from = [0, 0], part = [0, 0] }) {
   const [wide, high] = [w, h].map(side => Math.round(side * 128)), [left, top] = [x, y].map(at => Math.round(at * 256) & 0xffffff)
   return [left | wide >>> 16 << 24, top | high >>> 16 << 24, wide & 0xffff | (high & 0xffff) << 16, from[0] | from[1] << 16, part[0] | part[1] << 16,
-    color, effect | extra << 10, kind | flags << 8 | turn << 16].map(word => word >>> 0)
+    color, effect | extra << 10 | page << 20, kind | flags << 8 | turn << 16].map(word => word >>> 0)
 }
 export function list({ width, height, clock = 0, dusk = 0, lit = 0 }, quads, lights = []) {
   const head = new Uint32Array(40)
@@ -68,6 +69,32 @@ export function crowd(size, count, seed) {
   return list({ ...size, dusk: 0x4060a0ff, lit: count - 40 }, quads, lights)
 }
 
+/** Sixteen sheets with different pitches. The tile color, noise and stroke of the letter vary from page to page. */
+export function paged() {
+  const { atlas, back } = paint()
+  const pages = Array.from({ length: 16 }, (_, i) => {
+    const width = 64 + 8 * (i % 4), height = 64 + 8 * (i >> 2), data = new Uint8Array(width * height * 4)
+    for (let y = 0; y < 64; y++) data.set(atlas.data.subarray(y * 256, y * 256 + 256), y * width * 4)
+    for (let y = 8; y < 24; y++) for (let x = 8; x < 24; x++) data.set([17 * i, 255 - 17 * i, 0, 255], 4 * (y * width + x))
+    for (let y = 9; y < 31; y++) for (let x = 33; x < 55; x++) data[4 * (y * width + x)] ^= i * 17
+    for (let y = 38; y < 58; y++) for (let x = 36; x < 56; x++) {
+      const alpha = 4 * (y * width + x) + 3
+      data[alpha] = Math.max(0, data[alpha] - 4 * i)
+    }
+    return { width, height, data }
+  })
+  return { atlas: pages, back }
+}
+
+export function mixed(words) {
+  const copy = words.slice()
+  for (let i = 46; i < copy.length; i += 8) {
+    const kind = copy[i + 1] & 255
+    if (kind === SPRITE || kind === GLYPH) copy[i] |= (copy[i - 5] & 15) << 20
+  }
+  return copy
+}
+
 const page = `<!doctype html><meta charset="utf-8"><canvas></canvas><script type="module">
 import { createQuads } from "./quads.mjs"
 const get = async path => { const reply = await fetch(path); if (!reply.ok) throw Error(await reply.text()); return reply }
@@ -75,14 +102,31 @@ const say = (path, body) => fetch(path, { method: "POST", body })
 try {
   const canvas = document.querySelector("canvas"), quads = createQuads(canvas), gl = quads?.gl
   if (!gl) throw Error("this browser has no WebGL 2 here")
-  const { vertex, fragment, pictures, jobs } = await (await get("job")).json()
+  const { vertex, fragment, pictures, jobs, limited } = await (await get("job")).json()
   // The same way that a game's PNG takes, so the browser multiplies the colors by their alpha.
-  const [atlas, back] = await Promise.all(pictures.map(({ width, height, data }) => createImageBitmap(new ImageData(Uint8ClampedArray.from(data), width, height), { premultiplyAlpha: "premultiply" })))
-  quads.load({ vertex, fragment, atlas, back })
-  for (const [i, { w, h }] of jobs.entries()) {
+  const images = await Promise.all(pictures.map(({ width, height, data }) => createImageBitmap(new ImageData(Uint8ClampedArray.from(data), width, height), { premultiplyAlpha: "premultiply" })))
+  const back = images.pop()
+  const parameter = gl.getParameter.bind(gl), submit = gl.drawArraysInstanced.bind(gl)
+  if (limited) gl.getParameter = key => key === gl.MAX_TEXTURE_IMAGE_UNITS ? 16 : parameter(key)
+  let calls = 0
+  gl.drawArraysInstanced = (...args) => { calls++; submit(...args) }
+  quads.load({ vertex, fragment, atlas: images, back })
+  if (images.length < 16) {
+    const bad = new Uint32Array(48)
+    bad[0] = 5; bad[32] = 1; bad[36] = bad[37] = 32; bad[46] = images.length << 20; bad[47] = 1
+    let caught = false
+    try { quads.draw(bad) } catch (error) { caught = /atlas page/.test(error.message) }
+    if (!caught) throw Error("The host accepted a missing atlas page")
+  }
+  for (const [i, { w, h, draws }] of jobs.entries()) {
     const words = new Uint32Array(await (await get("list/" + i)).arrayBuffer())
     ;[canvas.width, canvas.height] = [w, h]
+    calls = 0
     quads.draw(words)
+    if (draws) {
+      const expected = draws[Number(gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) === 16)]
+      if (calls !== expected) throw Error("Expected " + expected + " draw calls, got " + calls)
+    }
     const found = new Uint8Array(4 * w * h), turned = new Uint8Array(4 * w * h)
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, found)
     for (let y = 0; y < h; y++) turned.set(found.subarray(4 * w * y, 4 * w * (y + 1)), 4 * w * (h - 1 - y))
@@ -99,8 +143,9 @@ try {
 const mesa = process.platform === "linux" ? ["--use-gl=angle", "--use-angle=gl-egl", "--ignore-gpu-blocklist"] : []
 
 /** Draws every job, { words, w, h }, in one visit of a browser and returns the RGBA of each and the name of the card. */
-export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", fragment = "", flags = browser === "chromium" ? mesa : [] } = {}) {
-  const shader = (part, own) => read(`engine/shaders/quads.${part}`).toString() + own
+export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", fragment = "", limited = false, flags = browser === "chromium" ? mesa : [] } = {}) {
+  const pages = [pictures.atlas].flat()
+  const shader = (part, own) => quadShader(read(`engine/shaders/quads.${part}`).toString(), pages.length) + own
   const drawn = [], answer = {}
   answer.promise = new Promise((resolve, reject) => Object.assign(answer, { resolve, reject }))
   answer.promise.catch(() => {}) // it may fail before anyone waits for it
@@ -111,7 +156,7 @@ export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", f
     if (!what) return send("text/html", page)
     if (what === "quads.mjs") return send("text/javascript", read("platform/web/quads.mjs"))
     if (what === "job") return send("application/json", JSON.stringify({ vertex: shader("vert", vertex), fragment: (fragment ? "#define REND_MATERIAL 1\n" : "") + shader("frag", fragment),
-      pictures: [pictures.atlas, pictures.back].map(({ width, height, data }) => ({ width, height, data: [...data] })), jobs: jobs.map(({ w, h }) => ({ w, h })) }))
+      pictures: [...pages, pictures.back].map(({ width, height, data }) => ({ width, height, data: [...data] })), limited, jobs: jobs.map(({ w, h, draws }) => ({ w, h, draws })) }))
     if (what === "list") return send("application/octet-stream", Buffer.from(jobs[i].words.buffer))
     if (what === "picture") drawn[i] = body
     else if (what === "done") answer.resolve(body.toString())
@@ -243,6 +288,23 @@ async function main(browsers) {
   const draw = (painter, { words, w, h }) => Buffer.from(painter.draw(words, w, h))
   const known = Object.entries(facts).map(([what, { words, size: [w, h] = [64, 32], check }]) => ({ what, words, w, h, check }))
   const crowds = [[320, 180], [777, 437], [1280, 720], [500, 500]].map(([w, h], i) => ({ what: `a crowd at ${w} x ${h}`, w, h, words: crowd({ width: 320, height: 180 }, 900, i + 1) }))
+  const sheets = paged(), book = await quadPainter(sheets)
+  const tiles = list(STAGE, Array.from({ length: 16 }, (_, page) =>
+    quad({ ...TILE, kind: SPRITE, flags: FINE, page, x: 2 + page * 4, y: 16, w: 4, h: 4 })))
+  const checkTiles = picture => {
+    for (let y = 14; y < 18; y++) for (let x = 0; x < 64; x++) {
+      const red = (x >> 2) * 17
+      near(pixel(picture, 64, x, y), [red, 255 - red, 0], 1, `page ${x >> 2}`)
+    }
+  }
+  const edge = x => quad({ ...TILE, kind: SPRITE, x, y: 16, w: 16, h: 16, page: 15 })
+  const alternating = list(STAGE, [edge(8), quad({ kind: BACKDROP, x: 32, y: 16, w: 64, h: 32, color: 0xffffff80 }), edge(56)])
+  const many = [{ what: "every page at a quarter of its size", words: tiles, w: 64, h: 32, draws: [1, 1] },
+    { what: "page 15 behind and before the background", words: alternating, w: 64, h: 32, draws: [1, 3] },
+    ...crowds.map(job => ({ ...job, what: job.what + " on 16 pages", words: mixed(job.words) }))]
+  const right = many.map(job => draw(book, job))
+  checkTiles(right[0])
+  assert.throws(() => draw(hand, many[0]), /refused/)
   let failed = false
   const fail = message => { failed = true; console.log(message) }
   const facing = (who, drawn) => {
@@ -257,6 +319,17 @@ async function main(browsers) {
   for (const [what, fault] of Object.entries(faults.crowd)) seen(what, expected[2], draw(hand, { ...crowds[2], words: spoil(crowds[2].words, fault) }), crowds[2].w)
   for (const [what, fault] of Object.entries(faults.flock)) seen(what, expectedBirds, draw(wild, { ...birds, words: spoil(birds.words, fault) }), birds.w)
 
+  seen("a wrong page", right[0], draw(book, { ...many[0], words: spoil(tiles, words => { words[46] |= 15 << 20 }) }), 64)
+  const swapped = paged()
+  ;[swapped.atlas[0], swapped.atlas[15]] = [swapped.atlas[15], swapped.atlas[0]]
+  seen("two swapped pages", right[0], draw(await quadPainter(swapped), many[0]), 64)
+  const bleed = paged()
+  for (let y = 8; y < 24; y++) {
+    const neighbor = 4 * (y * bleed.atlas[15].width + 8)
+    bleed.atlas[0].data.set(bleed.atlas[15].data.subarray(neighbor, neighbor + 16), 4 * (y * 64 + 20))
+  }
+  seen("the next page bleeding into the right edge", right[0], draw(await quadPainter(bleed), many[0]), 64)
+
   await Promise.all(browsers.map(async browser => {
     try {
       const [near, far] = [await drawIn(browser, [...known, ...crowds], { pictures }), await drawIn(browser, [birds], { pictures: birds.pictures })]
@@ -264,6 +337,13 @@ async function main(browsers) {
       facing(browser, near.drawn)
       const compare = (what, right, found, w) => { const result = difference(right, found, w); (result.same ? console.log : fail)(`${browser}: ${result.same ? "same" : "OTHER"}, ${what}. ${say(result)}`) }
       crowds.forEach(({ what, w }, i) => compare(what, expected[i], near.drawn[known.length + i], w))
+      const mixed = await drawIn(browser, many, { pictures: sheets })
+      checkTiles(mixed.drawn[0])
+      many.forEach(({ what, w }, i) => compare(what, right[i], mixed.drawn[i], w))
+      if (browser === "chromium") {
+        const limited = await drawIn(browser, many.slice(0, 2), { pictures: sheets, limited: true })
+        limited.drawn.forEach((picture, i) => compare(many[i].what + " with 16 texture units", right[i], picture, many[i].w))
+      }
       compare("a hundred thousand birds", expectedBirds, far.drawn[0], birds.w)
     } catch (error) { (error instanceof Skip ? console.log : fail)(`${browser}: ${error instanceof Skip ? "skipped" : "FAILED"}, ${error.message}`) }
   }))
