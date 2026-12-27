@@ -279,18 +279,19 @@ async function musicFor(project, served) {
 export async function web(project, { demo = false, tape = null, rematch = false, preview = false, playtest = false, pace = false } = {}) {
   if (demo && !project.demo) throw Error(`${project.title} has no demo`)
   find("bun")
-  const module = await wasm(project), art = await artwork(project), { typed, sounds, music, vibration, buttons, presentation } = project
+  const module = await wasm(project), art = await artwork(project), { typed, sounds, music, vibration, buttons, presentation, reader } = project
   project = await sized(project)
   const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
   const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
   // Only what a game asks for enters its page. The bundler finds these by their full paths.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
   const settingsPanel = !!(music || vibration)
-  const styles = [...(overlay ? [cover + ".css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : [])]
+  const stage = reader ? ", #reader" : ""
+  const styles = [...(overlay ? [cover + ".css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : [])]
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
-    [vibration, `{ createVibration }`, "platform/web/vibration.mjs"]].filter(([asked]) => asked)
+    [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   if (music) {
     parts.push("tools/pixels/music.mjs")
@@ -314,7 +315,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
-      TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), IMAGES: String(images.length),
+      TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
@@ -324,7 +325,11 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
       HOST: bootstrap(minify(dir, script)), GAME: embed(payload),
-      STYLE: styles.map(file => "\n  " + read(file).toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()).join(""),
+      STAGE: stage,
+      STYLE: styles.map(file => {
+        const css = fill(file, file === cover + ".css" ? { STAGE: stage } : {})
+        return "\n  " + css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()
+      }).join(""),
       MUSIC: score?.html ?? "",
       COVER: overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : "",
     }))

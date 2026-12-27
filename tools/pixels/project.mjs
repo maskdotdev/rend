@@ -13,7 +13,7 @@ const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "buttons", "odds", "waits", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "buttons", "reader", "odds", "waits", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
@@ -165,6 +165,11 @@ export function gameProject(project, config, folder) {
       }
       return { file: source(relative(root, folder), file), volume, loopStart, loopEnd }
     }) }
+  }
+  if (project.reader !== undefined) {
+    if (!typed) fail("needs a typed world for reader")
+    const { entries, bytes } = record(project.reader, "reader setting", ["entries", "bytes"])
+    game.reader = { entries: whole(entries, "reader.entries", 1, 4096), bytes: whole(bytes, "reader.bytes", 1, 1 << 20) }
   }
   tapeFormat(game)
   const shown = presentation(project, config, folder)

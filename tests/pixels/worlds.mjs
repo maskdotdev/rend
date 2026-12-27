@@ -142,6 +142,11 @@ function names() {
 function projects() {
   const settings = JSON.parse(block("export.json"))
   const refused = (extra, message) => assert.throws(() => gameProject({ ...settings, ...extra }, "export.json", root), message)
+  refused({ reader: null }, /needs an object for reader/)
+  refused({ reader: { entries: 0, bytes: 1 } }, /reader.entries from 1 to 4096/)
+  refused({ reader: { entries: 1, bytes: 1.5 } }, /reader.bytes from 1 to 1048576/)
+  refused({ reader: { limit: 1 } }, /unsupported reader setting 'limit'/)
+  refused({ renderer: "pixels", words: 1, reader: { entries: 1, bytes: 1 } }, /typed world for reader/)
   refused({ history: 9 }, /has history, which needs a world of words/)
   refused({ backdrop: true }, /has backdrop, which needs a world of words/)
   refused({ audio: { rate: 8000 } }, /needs art to hold its audio/)

@@ -134,7 +134,7 @@ function hooks(project, defines) {
 }
 
 /** The generated file for either kind of game. The players call the same functions with the same arguments. */
-function connect(project, defines, developer) {
+function connect(project, defines, developer, target) {
   const { name, typed, controls } = project
   const rules = typed && [`width: ${project.width}, height: ${project.height}, keys: ${project.keys}, policies: ${project.policies.length}`,
     `blurs: ${controls.blur !== 0}, quiet: ${controls.point | controls.blur}, packets: ${Boolean(project.presentation)}`,
@@ -148,6 +148,10 @@ pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>
 @export("rend_music")
 pub fn rend_music(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } else { 0 } }
 ` : ""
+  const reader = project.reader && target === "web" ? `
+@export("rend_read")
+pub fn rend_read(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<World>(r[0], mut page[0]) }
+` : ""
   const values = {
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
@@ -156,7 +160,7 @@ pub fn rend_music(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } els
       : `${call}draw<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }`
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
-    TAIL: events + music + (developer ? inspection(project, defines) : ""),
+    TAIL: events + music + reader + (developer ? inspection(project, defines) : ""),
   }
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }
@@ -211,7 +215,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}` +
       (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
 
-    writeFileSync(join(stage, home, "src", generated), connect(project, defines, developer))
+    writeFileSync(join(stage, home, "src", generated), connect(project, defines, developer, target))
 
     mkdirSync(out, { recursive: true })
     if (module) {

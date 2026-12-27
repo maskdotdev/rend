@@ -65,6 +65,8 @@ pub trait Game {
     fn events(w: Self) -> rend.Events { rend.Events {} }
     /// The track that fits this world, numbered from 1. Zero asks for silence.
     fn music(w: Self) -> u32 { 0 }
+    /// The controls in reading order and announcements of the last tick, for a project with reader.
+    fn read(w: Self, mut page: rend.Reader) {}
     /// The screen that is showing. `clock` also drives the time in the shader.
     fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
 

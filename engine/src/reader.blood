@@ -1,0 +1,70 @@
+namespace rend
+
+/// A run of tabs forms one tab list, and a run of items one list of choices.
+@derive(Copy, Eq)
+pub enum Role { Button, Toggle, Tab, Item, Heading, Text }
+
+@derive(Copy)
+pub struct Control {
+    id: u32, role: Role, area: Area,
+    pressed: bool = false, selected: bool = false, disabled: bool = false, focus: bool = false
+}
+
+// Seven words. The name starts where the previous name ended, in bytes of UTF-8.
+@derive(Copy, Eq) @repr(C)
+priv struct Entry { id: u32, state: u32, x: i32, y: i32, w: i32, h: i32, end: u32 }
+
+/// The host owns one list, initially zero. The sizes are set by tools/pixels/sources.mjs as for Canvas.
+@repr(C)
+pub struct Reader {
+    priv count: u32, priv used: u32, priv status: u32,
+    priv entries: [Entry; 1_024], priv text: [u8; 16_384]
+}
+
+pub fn Reader.add(mut r: Reader, control: Control, name: str) {
+    let state: u32 = match control.role {
+        .Button => 0, .Toggle => 1, .Tab => 2, .Item => 3, .Heading => 4, .Text => 5,
+    }
+    if control.pressed { state |= 8 }
+    if control.selected { state |= 16 }
+    if control.disabled { state |= 32 }
+    if control.focus { state |= 64 }
+    r.append(control.id, state, control.area, name)
+}
+
+pub fn Reader.say(mut r: Reader, message: str) { r.append(0, 6, area(0, 0, 0, 0), message) }
+pub fn Reader.urgent(mut r: Reader, message: str) { r.append(0, 7, area(0, 0, 0, 0), message) }
+
+priv fn Reader.append(mut r: Reader, id: u32, state: u32, bounds: Area, name: str) {
+    let index = r.count.to_u64()
+    let from = r.used.to_u64()
+    if index >= r.entries.len() { r.status |= 4; return }
+    if name.len() > r.text.len() - from { r.status |= 8; return }
+    r.used += name.len().to_u32()
+    r.count += 1
+    let entry = Entry { id, state, x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h, end: r.used }
+    if entry != r.entries[index] {
+        r.status |= 1
+        r.entries[index] = entry
+    }
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if r.text[from + i] != byte {
+            r.status |= 1
+            r.text[from + i] = byte
+        }
+    }
+    // Two identical messages on successive ticks are still two events.
+    if state == 6 || state == 7 { r.status |= 2 }
+}
+
+/// Only the web player asks. No tick, drawing or recording depends on the answer.
+pub fn reading<W: rend.play.Game>(w: W, mut r: Reader) -> u32 {
+    let count = r.count
+    r.count = 0
+    r.used = 0
+    r.status = 0
+    W.read(w, mut r)
+    if count != r.count { r.status |= 1 }
+    r.status
+}
