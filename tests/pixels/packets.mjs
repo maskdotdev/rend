@@ -630,7 +630,7 @@ async function reload(browser) {
   }
 }
 
-/** Both pages have to survive losing the card. Saving just the second PNG must reach the running game. */
+/** The capture ends with the box, and an extra unclip in play tells the author what to fix. */
 async function clips(browser) {
   const game = moth(text => text.replace("        c.solid(", `        c.clip(rend.area(20, 30, 40, 50))
         if w.tick > 0 { c.unclip(); c.unclip() }
@@ -646,6 +646,7 @@ async function clips(browser) {
   } finally { await player.close() }
 }
 
+/** Both pages have to survive losing the card. Saving just the second PNG must reach the running game. */
 async function pages(browser) {
   const { game, repaint } = tiles()
   const tools = { ...await import("../../tools/pixels/build.mjs"), readGame: () => game }
