@@ -6,6 +6,7 @@ import { once } from "node:events"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { dirname, extname, join } from "node:path"
+import { pathToFileURL } from "node:url"
 import { root } from "../../tools/pixels/build.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 
@@ -67,6 +68,11 @@ try {
   assert.equal(opening(html).length, 2) // the code and the art. The recorded sounds come after the first picture
   assert.deepEqual(Object.values(site.opening).slice(1), opening(html).map(path => files.find(({ name }) => name === path).bytes))
   assert.doesNotMatch(html, /id="(picture|music)\d+"/)
+  // It waits for the first key. A game that does not has a longer first visit, and the export says so.
+  assert.deepEqual(site.firstPictures, { count: 0, bytes: 0 })
+  const load = file => import(pathToFileURL(join(dir, "tools", file))), { firstPictures } = await load("pixels/export.mjs"), { readGame } = await load("export/project.mjs")
+  const early = { ...readGame("walk"), edits: new Map([["examples/walk/src/walk.blood", readFileSync(rules, "utf8").replace("rooms: u32 = 0", "rooms: u32 = 1")]]) }
+  assert.deepEqual(await firstPictures(early), { count: 2, bytes: ["one.png", "two.webp"].reduce((sum, name) => sum + readFileSync(join(home, name)).length, 0) })
   const all = check()
   assert.deepEqual(all.results.map(r => r.target), ["online", "web"])
   rmSync(join(dir, ".rend/pixels/walk"), { recursive: true })

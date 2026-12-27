@@ -2,16 +2,16 @@
 // the game. It plays the module inside the page, and the code inside the signed Mac app before its
 // window can open, and requires the same states and pixels from both.
 import { createHash } from "node:crypto"
-import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
-import { artwork, native, wasm, web } from "./build.mjs"
+import { artwork, native, root, wasm, web } from "./build.mjs"
 import { alike, encoder, lighter } from "./lossless.mjs"
 import { checkPictureFile } from "./packet-art.mjs"
-import { pictureMessage, usedWords } from "./machine.mjs"
+import { machine, pictureMessage, usedWords } from "./machine.mjs"
 import { called } from "../export/project.mjs"
 import { downloadName, packageKey, siteFiles } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
@@ -35,6 +35,17 @@ export function accept(project, { targets, player }) {
   }
 }
 
+/** The pictures that a game asks for in its first second, before anyone has pressed or said anything. A visit fetches them at once. */
+export async function firstPictures(project) {
+  const world = await machine(project), asked = new Set()
+  world.reset(1)
+  for (let tick = 0; tick < 60; tick++) {
+    world.tick(0, 0, 0, world.arrivals())
+    for (const place of world.places) if (place & 0x3fffffff) asked.add(place & 0x3fffffff)
+  }
+  return { count: asked.size, bytes: [...asked].reduce((sum, id) => sum + statSync(join(root, project.pictures.files[id - 1])).size, 0) }
+}
+
 /** Writes one package to `temp` and returns its measurements. */
 export async function make(project, target, version, temp, run, nativeBundle) {
   const { name, arch } = target
@@ -55,9 +66,10 @@ export async function make(project, target, version, temp, run, nativeBundle) {
       { cwd: dirname(app), env: { ZIPOPT: "", COPYFILE_DISABLE: "1" } })
     files = [file(project.title, readFileSync(join(app, "Contents/MacOS", project.title))), ...packed]
   }
+  const first = name === "online" && project.pictures && { firstPictures: await firstPictures(project) }
   return inspect(project, { target: name, arch, version, artifact: temp }, run, ({ sizes }) => {
     need(isDeepStrictEqual(sizes.files, files), `${name} changed the game files during packaging`)
-    return sizes
+    return { ...sizes, ...first }
   })
 }
 
