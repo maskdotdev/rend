@@ -15,11 +15,13 @@ import { native, root, web } from "./build.mjs"
 import { quadCamera } from "./camera.mjs"
 import { number } from "./input.mjs"
 import { difference } from "./pictures.mjs"
-import { usedWords } from "./machine.mjs"
+import { machine, usedWords } from "./machine.mjs"
 
-const usage = `Usage: ./rend pace GAME [--on BROWSER,...] [--seconds N] [--host ADDRESS] [--port N] [--json]
+const usage = `Usage: ./rend pace GAME [--replay FILE] [--on BROWSER,...] [--seconds N] [--host ADDRESS] [--port N] [--json]
 
 Let a device play GAME by itself at the full resolution of its screen and say how many pictures came late.
+
+  --replay FILE   play this recording instead of the game's own bot, so that every device and every version draws the same run
 
   --on NAMES      chromium, firefox, webkit   with Playwright in .rend/qa, which usually draws without a graphics card
                   chrome, edge  the browsers installed on this computer, with its graphics card (default chrome)
@@ -61,13 +63,13 @@ export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
 
 /** Serves the page of one game and gives every answer to `take`, whose text the page shows. `see` gets the list and the
  *  pixels of one picture in the same way. */
-export async function serve(project, take, see, { host = "127.0.0.1", port = 0, seconds = 20 } = {}) {
-  const html = readFileSync(await web(project, { demo: true, pace: true }))
+export async function serve(project, take, see, { host = "127.0.0.1", port = 0, seconds = 20, tape = null } = {}) {
+  const html = readFileSync(await web(project, { demo: !tape, tape, pace: true })), start = tape ? `/?seconds=${seconds}` : `/?seed=1&demo&seconds=${seconds}`
   const server = createServer(async (req, res) => {
     const send = (type, body, status = 200) => res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }).end(body)
     const { pathname, searchParams } = new URL(req.url, "http://any")
     try {
-      if (pathname === "/" && !searchParams.has("seed")) return res.writeHead(302, { Location: `/?seed=1&demo&seconds=${seconds}` }).end()
+      if (pathname === "/" && !searchParams.has("seconds")) return res.writeHead(302, { Location: start }).end()
       if (pathname === "/") return send("text/html; charset=utf-8", html)
       if (pathname === "/picture" && req.method === "POST") {
         const parts = []
@@ -113,13 +115,21 @@ async function mac(project, seconds) {
 
 async function main(args) {
   const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    on: { type: "string", default: "chrome" }, seconds: { type: "string", default: "20" }, host: { type: "string" }, port: { type: "string", default: "0" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
+    replay: { type: "string" }, on: { type: "string", default: "chrome" }, seconds: { type: "string", default: "20" }, host: { type: "string" }, port: { type: "string", default: "0" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (o.help) return console.log(usage.trimEnd())
   if (positionals.length !== 1) throw Error("Name one game")
-  const game = gameArgument(positionals[0])
+  const game = gameArgument(positionals[0]), tape = o.replay === undefined ? null : readFileSync(o.replay)
   process.chdir(root)
-  const project = readGame(game), on = o.on.split(","), seconds = number(o.seconds, "seconds", 1, 600), port = number(o.port, "port", 0, 65535)
+  const project = readGame(game), on = o.on.split(","), port = number(o.port, "port", 0, 65535)
+  let seconds = number(o.seconds, "seconds", 1, 600)
+  if (tape) {
+    if (on.includes("mac")) throw Error("The Mac player measures the game's own bot. Leave out --replay or name a browser")
+    // The page warms up for 3 seconds, and the last one belongs to nobody.
+    const { length } = (await machine(project)).codec.openTape(tape), room = Math.floor(length / 60) - 4
+    if (room < 1) throw Error(`${o.replay} is ${(length / 60).toFixed(1)} seconds long, and measuring takes at least 5`)
+    if (seconds > room) console.error(`The recording is short, so this measures ${seconds = room} seconds.`)
+  } else if (!project.demo) throw Error(`${project.title} has no bot that plays it. Pass a recording with --replay`)
   for (const name of on) if (!["page", "mac"].includes(name) && !browsers.includes(name)) throw Error(`--on takes ${[...browsers, "mac", "page"].join(", ")}`)
   const own = Object.values(networkInterfaces()).flat().filter(({ family }) => family === "IPv4").map(({ address }) => address)
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)
@@ -149,7 +159,7 @@ async function main(args) {
       if (!o.json) console.log("  " + said)
       return said + " You can close this page."
     } finally { answered?.resolve() }
-  }, { host: o.host, port, seconds })
+  }, { host: o.host, port, seconds, tape })
   // One after another, because two browsers at once would measure each other.
   for (const name of on.filter(name => browsers.includes(name))) {
     let close

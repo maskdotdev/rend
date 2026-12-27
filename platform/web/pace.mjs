@@ -4,13 +4,15 @@
 // computer that served the page. No other page contains this.
 const { warm, seconds } = Object.fromEntries(new URLSearchParams(location.search)), WARM = Number(warm ?? 3) * 1000, LONG = Number(seconds ?? 20) * 1000
 
-/** `look()` gives the list and the pixels of the picture that was just drawn, or nothing. */
-export function createPace(canvas, look) {
+/** `stage` has the width and height of the game's own picture. `look()` gives the list and the pixels of the picture that was just drawn, or nothing. */
+export function createPace(canvas, stage, look) {
   const names = ["tick", "draw", "show"], rows = [], spent = { tick: 0, draw: 0, show: 0 }, note = document.createElement("output")
   let first = -1, last = 0, from = 0, hidden = false, done = false, shown
   document.getElementById("app").append(note)
   note.style.cssText = "top:0;left:0;padding:.5em;background:#0009"
-  // A phone shows the whole picture only sideways and without the bars of its browser, which takes a finger to ask for.
+  // A phone shows a wide picture whole only sideways, a tall one only upright, and either without the bars of its browser, which
+  // takes a finger to ask for.
+  const shape = (w, h) => w > 1.2 * h ? 1 : h > 1.2 * w ? -1 : 0, wide = () => shape(stage.width, stage.height)
   let asked = !matchMedia("(pointer: coarse)").matches
   const say = text => { if (note.textContent !== text) note.textContent = text }
   if (!asked) {
@@ -20,7 +22,7 @@ export function createPace(canvas, look) {
     button.onclick = async () => {
       button.remove()
       asked = true
-      try { await document.documentElement.requestFullscreen(); await screen.orientation.lock("landscape") } catch { /* not every browser can */ }
+      try { await document.documentElement.requestFullscreen(); await screen.orientation.lock(wide() < 0 ? "portrait" : "landscape") } catch { /* not every browser can */ }
     }
     document.getElementById("app").append(button)
   }
@@ -60,7 +62,8 @@ export function createPace(canvas, look) {
         if (shown === undefined) { shown = null; finish() } // the last picture was the same as the one before, so nothing was drawn
         return
       }
-      if (first < 0 && !(asked && innerWidth > innerHeight)) return say(asked ? "Please hold the phone sideways." : "This takes about half a minute.")
+      const turn = shape(innerWidth, innerHeight) * wide() < 0
+      if (first < 0 && (turn || !asked)) return say(!asked ? "This takes about half a minute." : wide() > 0 ? "Please hold the phone sideways." : "Please hold the phone upright.")
       if (first < 0) say("Measuring. Please keep this page open.")
       if (query) { gl.endQuery(timer.TIME_ELAPSED_EXT); gl.deleteQuery(query); query = undefined } // nothing was shown
       if (timer) read()
