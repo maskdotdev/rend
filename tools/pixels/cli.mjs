@@ -1,4 +1,5 @@
 // ./rend games, run, playtest, replay, inspect, fork, check, tune and runs for every game.
+import { wheelMessage } from "./wheel.mjs"
 import { fingerSteps } from "./fingers.mjs"
 import { typedMessage } from "./typing.mjs"
 import { change, number } from "./input.mjs"
@@ -202,7 +203,7 @@ function script(project, file) {
   const fingers = fingerSteps(project)
   return steps.flatMap((step, index) => {
     if (!step || typeof step !== "object" || Array.isArray(step) ||
-        Object.keys(step).some(key => !["keys", "point", "ticks", "fingers", "typed"].includes(key)) ||
+        Object.keys(step).some(key => !["keys", "point", "ticks", "fingers", "wheel", "typed"].includes(key)) ||
         !(typeof step.keys === "string" || Number.isInteger(step.keys)) ||
         (step.point !== undefined && typeof step.point !== "string")) throw Error(`Invalid input step ${index}`)
     const { ticks = 1, point } = step
@@ -212,7 +213,10 @@ function script(project, file) {
     const input = change(project, [0, ...xy], { keys: String(step.keys), point })
     xy = input.slice(1)
     // What happens once belongs to the first tick of the step.
-    const batch = [...step.fingers === undefined ? [] : fingers(step.fingers, index), ...step.typed === undefined ? [] : typedMessage(project, step.typed)]
+    const batch = []
+    if (step.fingers !== undefined) batch.push(...fingers(step.fingers, index))
+    if (step.wheel !== undefined) batch.push(...wheelMessage(project, step.wheel))
+    if (step.typed !== undefined) batch.push(...typedMessage(project, step.typed))
     if (batch.length) {
       const first = { input: [...input, new Uint32Array(batch)], ticks: 1 }
       return ticks === 1 ? first : [first, { input, ticks: ticks - 1 }]

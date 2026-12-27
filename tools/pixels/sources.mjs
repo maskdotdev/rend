@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { WHEEL } from "./wheel.mjs"
 import { clipSlots } from "./presentation.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -112,7 +113,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
 /** The game, the packages it needs, and every file of theirs that a build reads. With `tests`, the game
  *  keeps its test files and its own manifest, which declares what they may use. `edits` holds text to build in place
  *  of some files, by path. */
-export function sources({ name, home, edits, presentation, reader, screen, fingers, typing, pictures }, tests = false) {
+export function sources({ name, home, edits, presentation, reader, screen, fingers, wheel, typing, pictures }, tests = false) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
   const packages = new Map([[name, open(name, home, true)]])
   for (const { home, deps } of packages.values()) {
@@ -131,6 +132,7 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
   }
   const play = "engine/src/play.blood"
   if (screen && files.has(play)) files.set(play, files.get(play).replace("SCREEN: u32 = 0", "SCREEN: u32 = " + screen.kind))
+  if (wheel && files.has(play)) files.set(play, files.get(play).replace("WHEEL: u32 = 0", "WHEEL: u32 = " + WHEEL))
   const points = "engine/src/fingers.blood"
   if (fingers && files.has(points)) files.set(points, files.get(points).replace("FINGERS: u32 = 0", "FINGERS: u32 = " + fingers))
   if (typing && files.has(play)) {

@@ -1,0 +1,33 @@
+namespace rend.play
+
+/// Where the mouse was and how far to scroll, in stage pixels. Ctrl with the wheel counts as a pinch.
+@derive(Copy, Eq)
+pub struct Wheel {
+    x: i32 = 0, y: i32 = 0, across: i32 = 0, down: i32 = 0, pinch: bool = false
+}
+
+// Two words per turn. When both arrive, scrolling comes first.
+fn valid_wheel(data: [u32], size: Screen) -> bool {
+    if data.len() != 2 && data.len() != 4 { return false }
+    if data.len() == 4 && (data[0] >> 24 != 0 || data[2] >> 24 != 1) { return false }
+    for i in 0..data.len() / 2 {
+        let place = data[2 * i]
+        if place >> 24 > 1 || (place & 4095) >= size.width.to_u32() ||
+            ((place >> 12) & 4095) >= size.height.to_u32() { return false }
+        // Each signed half is between -32767 and 32767. At least one must move.
+        let delta = data[2 * i + 1]
+        if delta == 0 || (delta & 65535) == 32768 || delta >> 16 == 32768 { return false }
+    }
+    true
+}
+
+fn wheel<W: Game>(mut w: W, data: [u32]) {
+    for i in 0..data.len() / 2 {
+        let place = data[2 * i]
+        let delta = data[2 * i + 1]
+        W.wheel(mut w, Wheel {
+            x: (place & 4095).to_i32(), y: ((place >> 12) & 4095).to_i32(), pinch: place >> 24 != 0,
+            across: ((delta & 65535) ^ 32768).to_i32() - 32768, down: ((delta >> 16) ^ 32768).to_i32() - 32768
+        })
+    }
+}
