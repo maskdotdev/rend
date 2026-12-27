@@ -16,11 +16,11 @@ export function trackWheel() {
       const point = stage.locate(event)
       if (!point.inside) return
       event.preventDefault()
-      const mode = event.deltaMode, unit = mode === 1 ? 16 : 1
+      const pages = event.deltaMode === 2, unit = (event.deltaMode === 1 ? 16 : 1) / point.scale
       const turn = turns[event.ctrlKey ? 1 : 0]
       turn.place = point.x | point.y << 12 | event.ctrlKey << 24
-      turn.across += event.deltaX * (mode === 2 ? stage.width : unit / point.scaleX)
-      turn.down += event.deltaY * (mode === 2 ? stage.height : unit / point.scaleY)
+      turn.across += event.deltaX * (pages ? stage.width : unit)
+      turn.down += event.deltaY * (pages ? stage.height : unit)
       this.busy = true
     },
     queue(messages) {

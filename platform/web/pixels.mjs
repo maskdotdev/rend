@@ -281,13 +281,12 @@ function locate(event) {
   const scale = Math.min(box.width / width, box.height / height);
   const x = Math.floor((event.clientX - box.left - (box.width - width * scale) / 2) / scale);
   const y = Math.floor((event.clientY - box.top - (box.height - height * scale) / 2) / scale);
-  const point = {
+  return {
     x: Math.min(Math.max(x, 0), width - 1),
     y: Math.min(Math.max(y, 0), height - 1),
     inside: x >= 0 && x < width && y >= 0 && y < height,
+    scale,
   };
-  if (@WHEEL@) point.scaleX = point.scaleY = scale;
-  return point;
 }
 
 // The buttons in the picture that belong to the page and not to the game.
