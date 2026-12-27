@@ -47,7 +47,9 @@ export function createReader(project, canvas, activate, guard) {
     if (!control || control.node !== target || control.role >= HEADING) return
     const { x, y, w, h, id, role } = control
     const point = { x: x + (w >> 1), y: y + (h >> 1), inside: true, id, role }
-    if (available(point)) activate(point)
+    if (!available(point)) return
+    activate(point)
+    due = 0 // what the press changes is heard at once
   }))
 
   // The browser handles Space and Enter on a real button. Arrows move within a set without selecting.
@@ -104,13 +106,33 @@ export function createReader(project, canvas, activate, guard) {
     if (loud) urgent.replaceChildren(loud)
   }
 
+  function move(control, i) {
+    const x = list[i + 2], y = list[i + 3], w = list[i + 4], h = list[i + 5]
+    if (!w || !h || x + w > width || y + h > height) throw Error(`Place ${control.node.id} entirely on the stage.`)
+    if (x === control.x && y === control.y && w === control.w && h === control.h) return
+    control.node.style.cssText = `left:${100 * x / width}%;top:${100 * y / height}%;width:${100 * w / width}%;height:${100 * h / height}%`
+    control.x = x
+    control.y = y
+    control.w = w
+    control.h = h
+  }
+
+  // The focus ring stays on its control in every picture. The others can wait for the next update.
+  function follow(node) {
+    const control = controls.get(node.id)
+    for (let i = HEADER; control && i < HEADER + list[0] * ENTRY; i += ENTRY) if (list[i] === control.id) return move(control, i)
+  }
+
   // Pictures pass their timestamp. A focus change or activation needs the current controls immediately.
   function show(now) {
     if (!pending) return
     const active = document.activeElement, inside = root.contains(active)
     if (now !== undefined) {
       const time = Math.round(now)
-      if (!opened && !inside && time < due) return
+      if (!opened && time < due) {
+        if (inside) follow(active)
+        return
+      }
       due = time + INTERVAL
     }
     pending = false
@@ -120,8 +142,6 @@ export function createReader(project, canvas, activate, guard) {
       const state = list[i + 1], role = state & 7
       if (role >= POLITE) continue
       const id = "control-" + list[i], name = text(i)
-      const x = list[i + 2], y = list[i + 3], w = list[i + 4], h = list[i + 5]
-      if (!w || !h || x + w > width || y + h > height) throw Error(`Place ${id} entirely on the stage.`)
       let control = controls.get(id)
       if (!list[i] || control?.generation === generation) throw Error("Give every reader control a different positive id.")
       if (state & PRESSED && role !== TOGGLE || state & SELECTED && role !== TAB && role !== ITEM ||
@@ -150,13 +170,7 @@ export function createReader(project, canvas, activate, guard) {
         if (role < HEADING) node.disabled = !!(state & DISABLED)
         control.state = state
       }
-      if (x !== control.x || y !== control.y || w !== control.w || h !== control.h) {
-        node.style.cssText = `left:${100 * x / width}%;top:${100 * y / height}%;width:${100 * w / width}%;height:${100 * h / height}%`
-        control.x = x
-        control.y = y
-        control.w = w
-        control.h = h
-      }
+      move(control, i)
       if (state & FOCUS) {
         if (preferred || node.disabled || role >= HEADING) throw Error("Choose one enabled reader control for focus.")
         preferred = node

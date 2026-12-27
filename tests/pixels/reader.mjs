@@ -238,6 +238,17 @@ async function measure(file, seed) {
     return observer.takeRecords().length
   })
   assert.equal(changes, seed === 10 ? 0 : seed === 14 ? 400 : 1200)
+  if (seed === 14) {
+    await page.evaluate(() => document.querySelector("#reader button").focus())
+    const changes = await page.evaluate(() => {
+      const observer = new MutationObserver(() => {})
+      observer.observe(document.getElementById("reader"), { attributes: true, childList: true, subtree: true })
+      advance(60)
+      return observer.takeRecords().length
+    })
+    // Four updates of a hundred, and in the pictures between them only the control with the focus ring.
+    assert.equal(changes, 456)
+  }
   const what = seed === 10 ? "still" : seed === 14 ? "moving" : "moving, renamed and disabled"
   console.log("100 controls,", what, changes, "DOM mutations in one second")
   for (const rate of [1, 4]) {
