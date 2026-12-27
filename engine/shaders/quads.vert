@@ -5,6 +5,9 @@
 uniform vec2 uStage;  // what the game calls its width and height
 uniform vec2 uScreen; // how many pixels of the screen that covers
 
+// @CLIPS@ layout(std140) uniform Clips { uvec4 uBoxes[255]; };
+// @CLIPS@ out vec4 vEdges;
+
 in uvec4 aPlace; // x and y, each with the upper bits of a size, then the lower bits of both sizes, then from
 in uvec4 aStyle; // part, color, effects, kind
 
@@ -47,6 +50,17 @@ void main() {
     vec2 shrink = part / (2.0 * extent);
     vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
 
+    // Signed distances from four whole screen edges. Split the product at the stage pixel so a large screen
+    // cannot overflow. Adding just under 255/512 before flooring gives ceil(edge - 257/512) exactly.
+    // @CLIPS@ uint box = aStyle.z >> 24u;
+    // @CLIPS@ vEdges = vec4(1.0);
+    // @CLIPS@ if (box != 0u) {
+    // @CLIPS@     uvec4 edges = uBoxes[box - 1u], stage = uvec4(uStage.xyxy), screen = uvec4(uScreen.xyxy);
+    // @CLIPS@     uvec4 whole = (edges >> 8u) * screen;
+    // @CLIPS@     uvec4 rest = (whole % stage) * 256u + (edges & 255u) * screen + (255u * stage - 1u) / 2u;
+    // @CLIPS@     vec4 bounds = vec4(whole / stage + rest / (stage * 256u));
+    // @CLIPS@     vEdges = vec4(middle + shown - bounds.xy, bounds.zw - (middle + shown));
+    // @CLIPS@ }
     vec2 place = (middle + shown) / uScreen;
     gl_Position = vec4(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0);
 }

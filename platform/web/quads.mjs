@@ -1,7 +1,7 @@
 // Draws the list of rend.Canvas with WebGL 2, at the size of its canvas. docs/drawing.md describes the list and the
 // rules for every pixel. engine/shaders/quads.vert and quads.frag come with the game's artwork.
 
-const SCHEMA = 5, CLOCK = 1, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37
+const SCHEMA = 5, CLOCK = 1, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37, BOXES = 38
 const FIRST = 40, WORDS = 8, BYTES = WORDS * 4
 const FRAMES = 3 // the card may still read the list of an earlier picture, so every picture in a row has its own
 const LEVELS = 3 // smaller copies of the atlas
@@ -87,6 +87,7 @@ export function createQuads(canvas, { preserve = false } = {}) {
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
     if (program) gl.deleteProgram(program.program)
     program = next
+    program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
     cover ??= link(COVER, LAY, [])
     textures = { back: texture(1, back, 0) }
     gl.useProgram(program.program)
@@ -110,6 +111,13 @@ export function createQuads(canvas, { preserve = false } = {}) {
       }
       return { vao, buffer, room: 0 }
     })
+    // WebGL needs the whole block bound even for a picture without clips. Its default binding is zero.
+    if (program.clips) for (const list of lists) {
+      if (list.clips) continue
+      list.clips = gl.createBuffer()
+      gl.bindBuffer(gl.UNIFORM_BUFFER, list.clips)
+      gl.bufferData(gl.UNIFORM_BUFFER, 255 * 16, gl.DYNAMIC_DRAW)
+    }
   }
 
   function quads(from, count) {
@@ -149,6 +157,8 @@ export function createQuads(canvas, { preserve = false } = {}) {
     if (gl.isContextLost()) return
     const count = words[COUNT], lights = words[LIGHTS], all = count + lights, width = words[WIDTH], height = words[HEIGHT]
     if (words[0] !== SCHEMA || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
+    const boxes = words[BOXES], end = FIRST + all * WORDS
+    if (boxes > 255 || end + 4 * boxes > words.length || boxes && !program.clips) throw Error("Check the clip boxes and enable presentation.clips.")
     const across = gl.drawingBufferWidth, down = gl.drawingBufferHeight, [left, top, w, h] = fit(across, down, width, height)
     const list = lists[turn = (turn + 1) % FRAMES]
     gl.bindVertexArray(list.vao)
@@ -157,7 +167,11 @@ export function createQuads(canvas, { preserve = false } = {}) {
       list.room = Math.max(256, all + (all >> 1)) // a crowd that grows does not ask for more memory every time
       gl.bufferData(gl.ARRAY_BUFFER, list.room * BYTES, gl.DYNAMIC_DRAW)
     }
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
+    if (all) gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
+    if (program.clips) {
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, list.clips)
+      if (boxes) gl.bufferSubData(gl.UNIFORM_BUFFER, 0, words, end, boxes * 4)
+    }
 
     gl.useProgram(program.program)
     gl.uniform2f(program.uStage, width, height)
