@@ -84,13 +84,14 @@ impl rend.play.Game for World {
         let sway = rend.sin(w.tick * 251)
         for i in 0..BIRDS {
             let b = w.birds[i]
-            let own = own_mind(i)
+            // Its own place in the flock. With only a few of them the birds would end up in heaps.
+            let own = rend.roll(0x5eed, i.to_u32())
             let vx = low(b.speed)
             let vy = high(b.speed)
             let x = low(b.place)
             let y = high(b.place)
-            let dx = lead_x + (own.to_i32() - 128) * 40 - x
-            let dy = lead_y + ((own * 7 & 255).to_i32() - 128) * 24 + (sway >> 5) - y
+            let dx = lead_x + ((own & 0xffff).to_i32() - 32768) * 5 / 32 - x
+            let dy = lead_y + ((own >> 16).to_i32() - 32768) * 3 / 32 + (sway >> 5) - y
             let pull = 9 + (own & 3).to_i32()
             vx += ((dx - dy / 2) >> pull) - (vx >> 5)
             vy += ((dy + dx / 2) >> pull) - (vy >> 5)

@@ -35,6 +35,7 @@ export function createQuads(canvas, { preserve = false } = {}) {
     inputs.forEach((name, at) => gl.bindAttribLocation(made, at, name))
     gl.linkProgram(made)
     if (!gl.getProgramParameter(made, gl.LINK_STATUS)) {
+      if (gl.isContextLost()) throw Error("The browser took the graphics card away while the game was loading")
       const logs = [...shaders.map(shader => gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(made)].map(log => (log ?? "").replace(/\0/g, "").trim())
       throw Error("A shader does not compile. " + logs.filter(Boolean).join("\n").replace(/\b0:(\d+)/g, (_, line) => `line ${line - 3}`))
     }
@@ -180,7 +181,11 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail 
     const parts = [12, 16, 20, 24].map(size => bytes.slice(at, at += info.getUint32(size, true)))
     const text = part => new TextDecoder().decode(part), images = await Promise.all(parts.slice(2).map(picture))
     const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas: images[0], back: images[1] }
-    return { abort() {}, commit() { quads.load(next); shown = next; ready = true } }
+    return { abort() {}, commit() {
+      shown = next
+      // Without a card everything waits for `webglcontextrestored` below.
+      try { quads.load(next); ready = true } catch (error) { if (!quads.gl.isContextLost()) throw error }
+    } }
   }
   // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
   canvas.addEventListener("webglcontextlost", event => { event.preventDefault(); ready = false; quads.forget(); lost?.() })
