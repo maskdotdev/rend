@@ -22,6 +22,7 @@ async function play({ policy, seed, profile, limit, draw }) {
   const save = () => tape.encode(world.s)
   let frames = 0, flash
   const step = input => {
+    if (world.places) input = [...input, world.arrivals()]
     // Recorded first, so a trap is in the recording that shows it.
     tape.append(...input)
     world.tick(...input)

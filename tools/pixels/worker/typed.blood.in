@@ -1,6 +1,10 @@
 namespace worker_entry
 
-struct Entry { world: @GAME@.World = @GAME@.World {}, notes: [u32; 32] = [0; 32], seed: u32 = 0, tick: u32 = 0 }
+struct Entry { world: @GAME@.World = @GAME@.World {}, notes: [u32; 32] = [0; 32], seed: u32 = 0, tick: u32 = 0@PLACES@ }
+
+fn Entry.play(mut g: Entry, input: rend.play.Input) -> bool {
+    @PLAY@
+}
 
 // Reads a world as words. The room is a guess that the builder raises when a world outgrows it.
 @repr(C, union) @derive(Copy)
@@ -13,7 +17,7 @@ impl trials.Game for Entry {
     fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool {
         g.notes = [0; 32]
         g.seed = seed
-        g.tick = 0
+        g.tick = 0@CLEAR@
         @GAME@.World.reset(mut g.world, seed, profile ?? 0)
         @GAME@.World.resize(mut g.world, rend.play.Screen { width: @WIDTH@, height: @HEIGHT@ })
         true
@@ -22,13 +26,11 @@ impl trials.Game for Entry {
         let press = trials.press(policy, g.seed, g.tick, @KEYS@, @WIDTH@, @HEIGHT@)
         g.tick += 1
         if press is .Some(p) {
-            @GAME@.World.step(mut g.world, rend.play.Input { keys: p.keys, x: p.x, y: p.y })
-            return true
+            return g.play(rend.play.Input { keys: p.keys, x: p.x, y: p.y })
         }
         let keys = @GAME@.World.agent(g.world, trials.own(policy) ?? 0, mut g.notes)
         if (keys | @KEYS@) != @KEYS@ { return false }
-        @GAME@.World.step(mut g.world, rend.play.Input { keys })
-        true
+        g.play(rend.play.Input { keys })
     }
     fn outcome(g: Self) -> u32 { @GAME@.World.outcome(g.world) }
     fn observe(g: Self, version: u32, mut fields: [u32]) -> u32 { @GAME@.World.observe(g.world, mut fields) }

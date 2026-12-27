@@ -25,6 +25,7 @@ export const usedWords = frame => 40 + (frame[0] === 5 ? 8 * (frame[32] + frame[
 export const drawErrors = {
   3: "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
   4: "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
+  6: "World.draw chose an empty picture place. Wait for World.loaded before choosing that page.",
   5: "Use at most 255 different clip boxes and open at most 255 at once.",
 }
 
@@ -77,7 +78,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
   const view = ([at, count]) => new Uint32Array(memory, at, count)
   const s = view(room), past = view(journal), previous = view(earlier), o = view(output), metrics = view(measured)
   // A typed history starts with 32 bot notes, then the two lengths and the request and input buffers.
-  const inbox = project.messages && past.subarray(34 + project.messages.words)
+  const places = project.pictures && past.subarray(-project.pictures.places)
+  const inbox = project.messages && past.subarray(34 + project.messages.words, history - (places?.length ?? 0))
   function deliver(batch) {
     if (batch !== undefined) {
       if (!inbox || !(batch instanceof Uint32Array) || batch.length > inbox.length) throw Error("Invalid message batch for this game.")
@@ -138,6 +140,21 @@ export function connect(project, codec, game, { art, visual = false, interactive
   }
 
   return {
+    places,
+    // Only a new headless input gets synthetic arrivals. A recording supplies its own batch.
+    arrivals() {
+      if (!places) return
+      let n = 2
+      for (let i = 0; i < places.length; i++) {
+        if (places[i] >>> 30 !== 2) continue
+        inbox[n++] = i
+        inbox[n++] = places[i] & 0x3fffffff
+      }
+      if (n === 2) return
+      inbox[0] = project.pictures.kind
+      inbox[1] = n - 2
+      return inbox.subarray(0, n)
+    },
     project, codec, s, output: o, notes: past, bytes: memory.byteLength, // the notes of a typed game's bot take the place of a history
     get visible() { return visible },
     get offersRematch() { return (flags & REMATCH) !== 0 },
@@ -194,7 +211,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     },
     // The game's own measurements of the genuine run, by name.
     action: (index, a = 0, b = 0, c = 0) => ask("rend_action", index, a, b, c),
-    restore(state, output) {
+    restore(state, output, pictures) {
       if (interactive || !(state instanceof Uint32Array) || state.length !== words) {
         throw Error("Only a simulation can restore its own complete world.")
       }
@@ -202,6 +219,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
       if (output) o.set(output)
       if (visual) previous.set(state)
       if (typed) past.fill(0) // the notes belong to the world that was here
+      if (pictures) places.set(pictures)
       revision++
     },
     observe(state = s) {
