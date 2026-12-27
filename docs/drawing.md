@@ -235,6 +235,8 @@ A game's `rend_draw` takes the memory for the list as one element, although it h
 
 Every renderer follows these rules. [quads.vert](../engine/shaders/quads.vert) and [quads.frag](../engine/shaders/quads.frag) are the version for WebGL 2 and OpenGL.
 
+**Stage.** Read the width and height from words 36 and 37 of *this list*. They are lengths in stage pixels. For a [stage that follows the screen](worlds.md#follow-the-screen) they can change between pictures, even in a replay. The session gives the game this size through `resize`. The display chooses the resolution to draw at. A safe area only guides the game. Never crop the list to it or apply the insets again.
+
 **Place.** The stage is shown as large as it fits, `w` by `h` whole pixels of the screen, rounded down, with black around it. What is left over goes to both sides, and an odd pixel to the right or below. One stage pixel is then `w / width` by `h / height` pixels. Everything below is in pixels of the screen. A quad is a rectangle around its middle. A turn moves its corners clockwise about the middle after that scaling.
 
 **Edges.** Kinds 4 and 5, and kind 0 when it is fine, are soft. Their rectangle is larger by half a pixel on each side, which leaves room for the edge, and the formulas below say what a pixel gets. All others are hard, and draw a pixel completely or not at all.
