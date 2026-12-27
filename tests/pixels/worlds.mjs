@@ -150,6 +150,12 @@ function projects() {
   refused({ presentation: { sky: "sky.png" } }, /unsupported presentation setting 'sky'/)
   refused({ presentation: { atlas: "../../elsewhere/atlas.png" } }, /project-relative atlas file/)
   refused({ sounds: { table: "sound.mjs", recordings: { hit: "hit.wav" } } }, /recording for hit that ends in \.mp3/)
+  for (const vibration of [null, [], {}, { 0: [10] }, { 32: [10] }, { "01": [10] }, { tap: [10] },
+    { 1: 25 }, { 1: [] }, { 1: [0] }, { 1: [1.5] }, { 1: [20, 20] }, { 1: [20, -1, 20] },
+    { 1: [1, 2, 3, 4, 5, 6, 7] }, { 1: [121] }, { 1: [120, 120, 120] }]) refused({ vibration }, /needs .*vibration/)
+  const vibration = { 1: [20], 31: [50, 40, 50] }
+  assert.deepEqual(gameProject({ ...settings, vibration }, "export.json", root).vibration, vibration)
+  assert.match(refusal({}, { vibration }), /changed vibration.*Refresh/)
   refused({ buttons: { primary: "Jump" } }, /button for primary, which has no mask in controls/)
   assert.deepEqual(gameProject(settings, "export.json", join(root, "examples/moth")).buttons, { left: "←", right: "→" })
   // Fingers, controllers and the bot work without a word about them. Any world can ask for buttons.

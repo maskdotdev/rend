@@ -13,7 +13,7 @@ const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "buttons", "odds", "waits", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "vibration", "buttons", "odds", "waits", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
@@ -78,6 +78,21 @@ export function gameProject(project, config, folder) {
   }
   const sounds = project.sounds && listen(project.sounds, { fail, record, folder })
 
+  const { vibration } = project
+  if (vibration !== undefined) {
+    const patterns = Object.entries(record(vibration, "vibration"))
+    if (!patterns.length) fail("needs at least one vibration pattern")
+    for (const [id, pattern] of patterns) {
+      if (!/^[1-9]\d?$/.test(id) || Number(id) > 31) fail("needs vibration event ids from 1 to 31")
+      if (!Array.isArray(pattern) || ![1, 3, 5].includes(pattern.length)) {
+        fail(`needs vibration ${id} as one to three pulses in ms with gaps between them, such as [20, 40, 20]`)
+      }
+      let total = 0
+      for (const ms of pattern) total += whole(ms, `whole ms in vibration ${id}`, 1, 120)
+      if (total > 300) fail(`needs vibration ${id} to last at most 300 ms including gaps`)
+    }
+  }
+
   const flags = Object.fromEntries(switches.map(name => {
     const value = project[name] ?? (name === "demo" ? Array.isArray(policies) && policies.length > 0 : typed && ["pad", "touch"].includes(name))
     if (typeof value !== "boolean") fail(`needs true or false for ${name}`)
@@ -134,7 +149,7 @@ export function gameProject(project, config, folder) {
   const downloadLimit = whole(project.downloadLimit ?? 1_000_000, "download limit in bytes", 1, 32 << 20)
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)
   const game = { typed, title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
-    audio, save, server, sounds, buttons, policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
+    audio, save, server, sounds, vibration, buttons, policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
   tapeFormat(game)
   const shown = presentation(project, config, folder)
   if (shown.presentation?.quads && !typed) fail("needs a typed world for the quads renderer. See docs/worlds.md")
