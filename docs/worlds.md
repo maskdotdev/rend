@@ -242,7 +242,7 @@ A picture says more than fields. `./rend replay moth lost.moth --sheet lost.png`
 
 ## Play in a browser
 
-A run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes a game with `sounds` and **F** toggles full screen, unless the game binds them. The Mac and SDL players wait in the same way but show no words, so a still picture there needs a press.
+A run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes a game with `sounds` or `music` and **F** toggles full screen, unless the game binds them. The Mac and SDL players wait in the same way but show no words, so a still picture there needs a press.
 
 On a touch screen, every control with a `buttons` label gets a button. Directions sit under the left thumb and actions under the right, below the picture on a phone held upright and beside it otherwise. Without `buttons`, the page labels the masks in `controls` itself. A finger or a mouse on the picture works too. The two sides steer when a game only goes left and right. Without any direction, the left third is `secondary` and the rest `primary`. A game can answer for itself with `touch`, `pad` and `pointer`. A standard controller has `primary` on its lowest face button, `secondary` on the right one and the directions on the pad and the left stick.
 
@@ -266,6 +266,39 @@ A stage without pictures draws with shapes, as the Moth does. Paths start at the
 - **`buttons`** labels the masks in `controls` on a touch screen.
 
 Sounds from events, buttons and words over the picture exist in the web player only. `sounds` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.
+
+### Let the music follow the game
+
+In a typed world, add `music` beside `sounds` in `export.json`. Either can stand alone.
+
+```json
+"music": {
+  "fade": 0.75,
+  "tracks": [
+    { "file": "assets/dusk.flac", "volume": 0.6, "loopStart": 4, "loopEnd": 36 },
+    { "file": "assets/chase.wav" }
+  ]
+}
+```
+
+Return a track number from the same `impl rend.play.Game for World` as `step`. For example, change the music halfway through the Moth's run.
+
+```blood
+fn music(w: Self) -> u32 {
+    if w.outcome != 0 { return 0 }
+    if w.tick < LONG / 2 { 1 } else { 2 }
+}
+```
+
+Tracks count from 1. Zero asks for silence and is the default. The web player reads `rend_music` after each tick of live play. The world never hears whether anything played. Recordings contain no music choices. Replays, scripts, workers and `./rend check` play none. The Mac and SDL players have no music. The older `audio` clips work as before.
+
+- Times are in seconds. The first track plays from the beginning to 36, then repeats from 4 to 36. Without loop points the whole track repeats. Cut the ends where the waves meet so the join sounds smooth.
+- `volume` goes from 0 to 1 and defaults to 1. `fade` takes 0.01 to 60 seconds and defaults to 1. Going back during a fade brings the old track up again where it is.
+- Press a key or tap to allow sound. A pause or a hidden page stops the music clock. Open **Volume** before the run or while paused to set the levels for music and event sounds. The browser remembers them for this game when storage is available.
+
+Install FFmpeg on the computer that builds the page. Rend cuts WAV or FLAC into complete stereo FLAC files of at most two seconds at 48 kHz. [Web Audio decodes whole files](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData), so the player can decode one piece ahead and [schedule the join on its clock](https://developer.mozilla.org/en-US/docs/Web/API/AudioBufferSourceNode/start). A [loop on a media element](https://html.spec.whatwg.org/multipage/media.html#attr-media-loop) seeks back and can leave a gap.
+
+The offline page carries every piece. All of them count toward `downloadLimit`. FLAC keeps the samples intact and can make a large download. Pages from `./rend dev` and `./rend share` fetch pieces as needed. Give the next piece time to arrive. A slow connection can interrupt playback. A missing or unreadable track gives a warning in the browser console and the game keeps going. Refresh after editing music.
 
 ## Keep the world honest
 
