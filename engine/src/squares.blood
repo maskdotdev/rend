@@ -1,0 +1,68 @@
+namespace rend
+
+// The build gives us the first temporary page. Zero leaves the search and breaks out.
+const SQUARE_PAGE: u32 = 1
+const NO_SQUARES: u32 = 7
+
+/// tools/art/squares.mjs writes pairs of three six-bit digits, ordered by character.
+/// The first number is the code, the second the cell in reading order over all files.
+pub struct Squares { cells: str = "", first: u32 = 0, columns: u32 = 0, em: u32 = 0 }
+
+priv fn triple(s: str, at: u64) -> u32 {
+    (digit(s, at) << 12 | digit(s, at + 1) << 6 | digit(s, at + 2)).to_u32()
+}
+
+fn Squares.find(s: Squares, code: u32) -> Option<u32> {
+    if SQUARE_PAGE == 0 || code < 0x3000 { return .None }
+    let low: u64 = 0
+    let high = s.cells.len() / 6
+    while low < high {
+        let middle = (low + high) / 2
+        let found = triple(s.cells, middle * 6)
+        if found == code { return .Some(triple(s.cells, middle * 6 + 3)) }
+        if found < code { low = middle + 1 } else { high = middle }
+    }
+    .None
+}
+
+fn Squares.file(s: Squares, cell: u32) -> u32 { s.first + cell / (s.columns * s.columns) }
+
+/// Count just the letters that need pictures. Pass a string or the bytes saved by typed.
+pub fn Needs.text(mut n: Needs, s: Squares, value: [u8]) {
+    let at: u64 = 0
+    while at < value.len() {
+        let letter = decoded(value, at)
+        if s.find(letter.c) is .Some(cell) { n.add(s.file(cell)) }
+        at += letter.len
+    }
+}
+
+// Only the current list knows which files have arrived. An empty glyph still
+// advances one whole step and never selects an empty page.
+fn Canvas.square(mut c: Canvas, s: Squares, cell: u32) -> Glyph {
+    let file = s.file(cell)
+    for page in SQUARE_PAGE..ATLAS_PAGES {
+        if c.files[page.to_u64()] != file { continue }
+        c.page(page)
+        let side = s.em + 12
+        let x = cell % s.columns * side
+        let y = cell / s.columns % s.columns * side
+        return Glyph { source: x | y << 16, w: side.to_i64(), h: side.to_i64(), em: s.em.to_i64(), right: 500, below: -380 }
+    }
+    Glyph {}
+}
+
+@derive(Copy, Eq)
+enum Boundary { Word, Loose, Open, Close }
+
+fn boundary(code: u32) -> Boundary {
+    if code >= 0x3400 && code <= 0x9fff || code >= 0xf900 && code <= 0xfaff ||
+        code >= 0x20000 && code <= 0x323af { return .Loose }
+    if code >= 0xac00 && code <= 0xd7a3 || code >= 'A' && code <= 'Z' || code >= 'a' && code <= 'z' { return .Word }
+    for ch in "（〔［｛〈《「『【〖〘〚‘“([{".chars() { if code == ch { return .Open } }
+    for ch in "、。，．？！：；・ー々ヽヾゝゞ…）〕］｝〉》」』】〗〙〛’”)]},.!?:;".chars() { if code == ch { return .Close } }
+    for ch in "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ".chars() { if code == ch { return .Close } }
+    if code >= 0x31f0 && code <= 0x31ff { return .Close }
+    if code >= 0x3040 && code <= 0x30ff { return .Loose }
+    .Word
+}

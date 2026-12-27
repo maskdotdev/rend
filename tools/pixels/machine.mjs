@@ -27,6 +27,7 @@ export const drawErrors = {
   4: "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
   5: "Use at most 255 different clip boxes and open at most 255 at once.",
   6: "World.draw chose an empty picture place. Wait for World.loaded before choosing that page.",
+  7: "Enable presentation.squares and pictures to draw square letters.",
 }
 
 // The first tick marks a request as new. Only a file still pending on the next tick can arrive.

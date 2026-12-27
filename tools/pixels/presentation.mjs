@@ -19,17 +19,20 @@ const shared = String.raw`(?:@(?:examples\/[a-z0-9_]+|engine\/shaders|site\/publ
 /** Whether this is such a path to a file of one of these kinds. */
 export const isFile = (file, ...kinds) => typeof file === "string" && new RegExp(`^${shared}(?:${kinds.join("|")})$`).test(file)
 
-export function presentation({ renderer, presentation = {} }, config, folder) {
+export function presentation({ renderer, presentation = {}, pictures }, config, folder) {
   const fail = message => { throw Error(`${config} ${message}`) }
   if (!renderers.includes(renderer)) fail("needs a renderer (quads, pixels, sprites or stage)")
   if (!presentation || typeof presentation !== "object" || Array.isArray(presentation)) fail("needs presentation settings")
   const packets = renderer !== "pixels", stage = renderer === "stage", quads = renderer === "quads"
-  const allowed = quads ? ["atlas", "background", "fragment", "quads", "clips"] : stage ? ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] : packets ? ["atlas"] : []
+  const allowed = quads ? ["atlas", "background", "fragment", "quads", "clips", "squares"]
+    : stage ? ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] : packets ? ["atlas"] : []
   for (const name of Object.keys(presentation)) {
     if (!allowed.includes(name)) fail(`has an unsupported presentation setting '${name}'`)
   }
   if (!packets) return {}
-  const { quads: most = usualQuads, clips = false } = presentation
+  const { quads: most = usualQuads, clips = false, squares = false } = presentation
+  if (typeof squares !== "boolean") fail("needs true or false for presentation.squares")
+  if (squares && !pictures) fail("needs pictures for presentation.squares")
   if (typeof clips !== "boolean") fail("needs true or false for clips")
   if (!Number.isInteger(most) || most < 16 || most > mostQuads) fail(`needs quads from 16 to ${mostQuads}, the most that one picture may hold`)
   // A game without pictures draws with shapes alone.
@@ -57,6 +60,12 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
       fail(`needs a project-relative ${name} file`)
     }
   }
-  if (quads) return { frameWords: listWords(most, clips), frameSpan: 1, presentation: { atlas: Array.isArray(atlas) && atlas.length === 1 ? atlas[0] : atlas, background, fragment, quads: most, ...(clips && { clips }) } }
+  if (quads) return {
+    frameWords: listWords(most, clips), frameSpan: 1,
+    presentation: {
+      atlas: Array.isArray(atlas) && atlas.length === 1 ? atlas[0] : atlas, background, fragment,
+      quads: most, ...(clips && { clips }), ...(squares && { squares }),
+    },
+  }
   return { frameWords: packetWords, presentation: { atlas, ...(stage && { background, vertex, fragment, material, largeAtlas }) } }
 }
