@@ -134,7 +134,7 @@ export function sources({ name, home, edits, presentation }, tests = false) {
     const pages = Array.isArray(presentation?.atlas) ? presentation.atlas.length : 1
     const setting = "engine/src/pages.blood"
     // Blood includes the package in its trap locations. Omit even the declarations when unused.
-    if (pages === 1 && ![...files].some(([path, text]) => path !== setting && /\bpage\b/.test(text))) files.delete(setting)
+    if (pages === 1 && ![...files].some(([path, text]) => path !== setting && /\.\s*page\b/.test(text))) files.delete(setting)
     else files.set(setting, files.get(setting).replace("ATLAS_PAGES: u32 = 16", "ATLAS_PAGES: u32 = " + pages))
     if (pages === 1) files.set(list, files.get(list).replace(/^.*\/\/ @PAGES@\n/gm, ""))
   }

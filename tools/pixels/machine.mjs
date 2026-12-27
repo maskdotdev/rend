@@ -42,6 +42,7 @@ export async function fromModule(project, bytes, options) {
 
 export function connect(project, codec, game, { art, visual = false, interactive = false } = {}) {
   const { words, history = 0, typed } = project, span = typed ? 1 : words // the site serves this function alone, so it imports nothing
+  const atlas = project.presentation?.atlas, pages = Array.isArray(atlas) ? atlas.length : 1
   const pixels = visual ? project.frameWords ?? project.width * project.height : 0
   const metricNames = Object.keys(project.metrics ?? {})
   const rules = project.tape.magic.length
@@ -103,15 +104,13 @@ export function connect(project, codec, game, { art, visual = false, interactive
     check("rend_draw", ...run, ...session.slice(0, 2), ...before,
       ...sprites, ...wall, alpha, screen[0], project.frameSpan ?? pixels, ...output)
     const shown = view(screen)
-    if (project.frameSpan) {
-      const atlas = project.presentation?.atlas, pages = Array.isArray(atlas) ? atlas.length : 1
-      const end = 40 + 8 * (shown[32] + shown[33])
-      if (end > shown.length) throw Error("The list of quads is too long.")
-      for (let i = 46; i < end; i += 8) {
-        if ((shown[i] >>> 20 & 15) >= pages) throw Error("A quad names a missing page. Check presentation.atlas.")
-      }
+    if (!project.frameSpan) return shown
+    const end = 40 + 8 * (shown[32] + shown[33])
+    if (end > shown.length) throw Error("The list of quads is too long.")
+    for (let i = 46; i < end; i += 8) {
+      if ((shown[i] >>> 20 & 15) >= pages) throw Error("A quad names a missing page. Check presentation.atlas.")
     }
-    return project.frameSpan ? shown.subarray(0, 40 + 8 * (shown[32] + shown[33])) : shown // a list may be shorter than its memory
+    return shown.subarray(0, end) // a list may be shorter than its memory
   }
 
   let swapped
