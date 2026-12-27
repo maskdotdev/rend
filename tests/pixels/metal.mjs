@@ -1,9 +1,10 @@
 // node tests/pixels/metal.mjs [lists|materials|swarm|faults|pacing ...] [cpu|webkit|chrome|chromium|firefox|edge ...]
 // Draws lists with the Mac player's Metal renderer and compares every pixel with the CPU reference and with the web
 // renderer in a browser, within the limits of docs/drawing.md. The swarm and the faults also plant mistakes and
-// expect the comparison to find each. Pacing plants a slow display and checks how the player waits for it. Every part can run on its own and at the same time as the others. It needs no window. WebKit
-// from Playwright is the usual browser here, because it uses this computer's graphics card while Chromium without a
-// window draws on the processor. The reference has no materials, so those need a browser.
+// expect the comparison to find each. Pacing plants a slow display and checks how the player waits for it. Every part
+// can run on its own and at the same time as the others. It needs no window. WebKit from Playwright is the usual browser
+// here, because it uses this computer's graphics card while Chromium without a window draws on the processor. The
+// reference has no materials, so those need a browser.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
