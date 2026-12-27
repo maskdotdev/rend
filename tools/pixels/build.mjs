@@ -263,7 +263,9 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
   // Only what a game asks for enters its page. The bundler finds these by their full paths.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
-  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
+  const { messages } = project
+  const imports = [[messages, "{ createMessages }", "platform/web/messages.mjs"], [messages?.adapter, "{ connect as connectMessages }", messages?.adapter],
+    [presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...(overlay ? [cover + ".css"] : []), ...Object.values(sounds?.recordings ?? {})]
   const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
@@ -277,6 +279,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
+      MESSAGES: String(!!messages), ADAPTER: messages?.adapter ? "connectMessages" : "null",
       TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
@@ -302,6 +305,7 @@ export async function metal({ vertex, fragment }, files) {
 }
 
 export async function native(project, { qa = false, version = 1, qaHeader, preview = false, updates = false } = {}) {
+  if (project.messages) throw Error("The native Mac player cannot run games with messages yet. Use the web or portable player.")
   if (!silicon) throw Error(`${project.title} for Mac requires macOS 15 on Apple silicon. Build the web player here.`)
   if (qa !== Boolean(qaHeader)) throw Error("A QA build needs both qa and qaHeader")
   if ([qa, preview, updates].filter(Boolean).length > 1) throw Error("Choose only one of QA, preview and updates")

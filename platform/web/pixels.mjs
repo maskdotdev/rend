@@ -52,6 +52,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ ? ["KeyM"] : []), ..
 // Memory
 
 let context, game, presenter, overlay, ear, witness, stopwatch;
+const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let buffer, run, out, pace, picture; // the game's memory and our views of it
@@ -68,6 +69,7 @@ function allocate(words) {
 function look() {
   if (game.memory.buffer === buffer) return;
   buffer = game.memory.buffer;
+  if (@MESSAGES@) messages.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
@@ -365,7 +367,8 @@ function download() {
 
 function step(delay, input) {
   let keys = 0, x = 0, y = 0;
-  if (@PREVIEW@ && input) {
+  if (@MESSAGES@ && watch) input = watch.at(played++);
+  if ((@PREVIEW@ || @MESSAGES@) && input) {
     [keys, x, y] = input;
   } else if (watch) {
     [keys, x, y] = watch.at(played++);
@@ -374,6 +377,7 @@ function step(delay, input) {
     x = px;
     y = py;
   }
+  if (@MESSAGES@) messages.before(!demo && !input, input?.[3]);
   if (@PLAYTEST@) trying = [keys, x, y];
   call("rend_advance", keys, x, y, watch || (@PREVIEW@ && input) ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
   if (@PLAYTEST@) trying = null;
@@ -385,7 +389,9 @@ function step(delay, input) {
     return;
   }
   // Practice is disposable, so the game never asks to record or save it.
-  if (flags & RECORD && !exhausted) exhausted = !capture.append(out[KEYS], x, y);
+  if (@MESSAGES@) {
+    if (flags & RECORD) messages.record(capture, out[KEYS], x, y, !demo && !input, input?.[3]);
+  } else if (flags & RECORD && !exhausted) exhausted = !capture.append(out[KEYS], x, y);
   if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
   if (@SAVES@ && flags & SAVE) save();
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
@@ -675,6 +681,7 @@ async function start() {
     demo = false;
   }
   restart(watch ? watch.profile : saved);
+  if (@MESSAGES@ && !watch && !demo) messages.start();
   if ("@REMATCH@" === "1") {
     // Play the whole recording, so the game has its history before the first frame.
     while (watch) step(0);
