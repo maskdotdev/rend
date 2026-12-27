@@ -62,6 +62,9 @@ JSON
 
 The first run acknowledges A. The branch disconnects while the request is pending. Check `metrics.pending` and `metrics.acknowledged`. A step has `keys` and optionally `point` (for example `"42,42"`) and `ticks` (default 1). A key can be a numeric mask, `none`, or physical keys and named controls joined with `+`. Scripts carry the last point forward. The limit is 216,000 ticks per recording.
 
+For a game with [text fields](worlds.md#let-someone-type), use a single tick such as `{"keys":"none","typed":{"field":7,"text":"Zoé","state":"finished"}}`.
+Send the whole line. Choose `editing` (default), `finished` or `left`.
+
 ### See it without a window
 
 ```sh
@@ -88,7 +91,7 @@ For cross-player evidence, run `./rend replay GAME FILE --target both --evidence
 ./rend runs driftline                     # what happened, and which moments to look at
 ```
 
-Open the address on a phone and play. **Every run comes back as an ordinary recording**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key.
+Open the address on a phone and play. **Runs come back as ordinary recordings**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key.
 
 `runs` replays each recording under the rules that made it. It lists how long the run lasted, how it ended, whether another one followed and what the player said. A recording of a game with its own title screen can hold several rounds. Below that, it suggests up to five sheets: first the marked moments, then runs that someone left halfway, the last end before they stopped and the quickest loss. It has no score. `--json` gives an agent the same facts.
 
@@ -99,7 +102,7 @@ Open the address on a phone and play. **Every run comes back as an ordinary reco
 - **Edit while they play.** A page has the latest rules when it opens. After an edit, open it again. A broken edit leaves the last page that worked. `--rules` replays a run from before the edit for as long as that build is in `.rend/pixels`.
 - **A crash keeps its cause.** When the rules stop a game, the recording ends with the input that did it, so a replay stops there too. If the drawing failed or it happened in practice, only the message is kept.
 - **Little gets lost.** A page sends a copy every 15 seconds, when a run ends and when the player leaves. Without a network it tries again until the page closes. A run counts from its first key and ends with the hour that a recording can hold.
-- **What is kept.** The recording, the marks, the size of the screen, whether it has touch and a random number that tells two browsers apart. A browser that blocks storage counts as a new one each time. It all stays in `.rend/share`. There are no names, and nothing is sent anywhere else.
+- **What is kept.** Recording stops before the first text entered in a game field. The server keeps the recording, the marks, the size of the screen, whether it has touch and a random number that tells two browsers apart. A browser that blocks storage counts as a new one each time. It all stays in `.rend/share`. There are no names, and nothing is sent anywhere else.
 - **Choose the network.** Anyone who can reach the address can play and add runs, without a limit, but nobody can change the runs of another page. The connection is plain HTTP. The default is this computer alone.
 
 A page from `./rend export` contains none of this. Saves work as in ordinary play and belong to the address, so another port starts with an empty one.
