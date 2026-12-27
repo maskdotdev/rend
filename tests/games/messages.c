@@ -3,13 +3,21 @@
 #include "../../platform/export/session.c"
 #include <assert.h>
 
-static uint32_t sent;
+static uint32_t sent, reports;
+static bool resting, answer = true;
+
+static void pause_server(void *state, bool stopped) {
+    assert(state && (!reports || stopped != resting));
+    resting = stopped;
+    reports++;
+}
 
 static void reply(void *state, const uint32_t *words, uint32_t count) {
     Player *p = state;
-    assert(count == 2 && words[0] == p->capture.length && words[1] == vm_view(p->game, p->run)[1]);
+    const uint32_t *world = vm_view(p->game, p->run);
+    assert(count == 2 && words[0] == world[0] && words[1] == world[1] && !resting);
     sent++;
-    assert(rend_deliver(state, 16, words, 1));
+    if (answer) assert(rend_deliver(state, 16, words, 1));
 }
 
 #undef main
@@ -28,6 +36,8 @@ int main(void) {
     p->source = RECORDING;
     p->seed = p->watch.seed;
     assert(load_game(p) && restart(p));
+    rend_on_rest(p, pause_server);
+    assert(reports == 1 && resting);
     rend_on_send(p, reply);
     while (p->source == RECORDING) assert(step(p));
     const uint32_t *data = tape_bytes(&p->capture, vm_view(p->game, p->run), &bytes);
@@ -37,12 +47,43 @@ int main(void) {
     assert(step(p) && !sent && p->count == 1);
     tap(p, 1);
     assert(step(p) && sent == 1 && p->count == 1 && p->pending[0] == 16);
+    assert(reports == 2 && !resting);
+    p->down[SDL_SCANCODE_SPACE] = true;
     leave(p);
-    assert(step(p) && sent == 1 && p->count == 1);
+    assert(!p->down[SDL_SCANCODE_SPACE] && resting == !SESSION_CONTINUOUS);
+    assert(step(p) && sent == 1 + SESSION_CONTINUOUS && p->count == 1);
     tap(p, 1);
-    assert(step(p) && sent == 2);
+    assert(step(p) && !resting);
+    assert(step(p)); // release the key before asking for another press
+    SDL_Event event = { .type = SDL_EVENT_WINDOW_MINIMIZED };
+    assert(SDL_AppEvent(p, &event) == SDL_APP_CONTINUE && resting);
+    assert(rend_deliver(p, 17, NULL, 0));
+    event.type = SDL_EVENT_WINDOW_RESTORED;
+    assert(SDL_AppEvent(p, &event) == SDL_APP_CONTINUE && resting == !SESSION_CONTINUOUS);
+    tap(p, 1);
+    assert(step(p) && !resting && p->count == 1);
+
+    // With one queued reply at the restart, a steady stream fills the tail first.
+    // Turn replies off to hit the tick limit instead. Both runs must go on sending.
+    p->access = SEEDED;
+    for (unsigned pass = 0; pass < 2; pass++) {
+        answer = pass == 0;
+        uint32_t limit = answer ? TAPE_MESSAGE_LIMIT / 5 : TAPE_MAX_TICKS;
+        assert(restart(p) && p->count == 1 && resting == !SESSION_CONTINUOUS);
+        tap(p, 1);
+        uint32_t before = sent;
+        for (unsigned i = 0; i < limit; i++) assert(step(p) && !p->capture.failed);
+        assert(p->capture.length == limit);
+        for (unsigned i = 0; i < 10; i++) {
+            if (!answer) assert(rend_deliver(p, 16, NULL, 0));
+            assert(step(p) && p->capture.failed && p->capture.length == limit && p->count == answer);
+        }
+        assert(sent == before + limit + 10 && !p->error[0]);
+        assert(!tape_bytes(&p->capture, vm_view(p->game, p->run), &bytes));
+    }
+    assert(rend_deliver(p, 18, NULL, 0));
     for (unsigned i = 1; i < TAPE_QUEUE; ++i) assert(rend_deliver(p, 18, NULL, 0));
-    assert(!rend_deliver(p, 18, NULL, 0) && strstr(p->error, "queue is full"));
+    assert(!rend_deliver(p, 18, NULL, 0) && strstr(p->error, "queue is full") && resting);
     SDL_AppQuit(p, SDL_APP_SUCCESS);
     SDL_Quit();
     return 0;

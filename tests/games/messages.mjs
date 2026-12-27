@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { sessionHeader } from "../../tools/export/portable.mjs"
 import { createMessages } from "../../platform/web/messages.mjs"
-import { tapeCodec, tapeHeader, tapeScript } from "../../tools/pixels/tape.mjs"
+import { tapeCodec, tapeScript } from "../../tools/pixels/tape.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { tools } from "../../tools/lib/tools.mjs"
 
@@ -30,12 +30,18 @@ async function check() {
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine"] }\n')
   cpSync("tests/games/relay", join(dir, "examples/relay"), { recursive: true })
   const config = join(dir, "examples/relay/export.json"), raw = JSON.parse(readFileSync(config))
+  // Exercise both recording limits on real hosts without an hour of pictures.
+  const format = join(dir, "tools/pixels/tape.mjs")
+  writeFileSync(format, readFileSync(format, "utf8")
+    .replace("const ticks = 60 * 60 * 60", "const ticks = 8192")
+    .replace("const messageLimit = 2 << 20", "const messageLimit = 30000"))
+  const { tapeHeader } = await load("tools/pixels/tape.mjs")
   const { readGame } = await load("tools/export/project.mjs")
   const { machine } = await load("tools/pixels/machine.mjs")
   const { library, native, sized, wasm, web } = await load("tools/pixels/build.mjs")
   const { replay } = await load("tools/pixels/agent.mjs")
   const game = readGame("relay")
-  for (const change of [{ words: 0 }, { words: 1025 }, { queue: 65 }, { queue: 1.1 }, { immediate: 1 }, { adapter: "../server.mjs" }]) {
+  for (const change of [{ words: 0 }, { words: 1025 }, { queue: 65 }, { queue: 1.1 }, { continuous: 1 }, { adapter: "../server.mjs" }]) {
     writeFileSync(config, JSON.stringify({ ...raw, messages: { ...raw.messages, ...change } }))
     assert.throws(() => readGame("relay"), /messages/)
   }
@@ -96,11 +102,12 @@ async function check() {
   assert.notEqual(replay(world, child).hash, hash)
   for (let i = 0; i < rows.length; i++) assert.deepEqual(child.at(i)[3], tape.at(i)[3])
   console.log("Wasm, replay, inspect, fork and damaged messages passed, hash", hash)
-  if (process.argv.includes("--portable")) {
-    const project = await sized(game), lib = await library(project), module = await wasm(project, false, true)
+  const continuous = { ...game, bindings: { ...game.bindings, Escape: 1 }, messages: { ...game.messages, continuous: true } }
+  if (process.argv.includes("--portable")) for (const settings of [game, continuous]) {
+    const project = await sized(settings), lib = await library(project), module = await wasm(project, false, true)
     writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(project))
     writeFileSync(join(dir, "cartridge.h"), sessionHeader(project))
-    mkdirSync(join(dir, "game"))
+    mkdirSync(join(dir, "game"), { recursive: true })
     cpSync(module, join(dir, "game/game.wasm"))
     const sdl = execFileSync("pkg-config", ["--libs", "--cflags", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
     const [source, runtime] = execFileSync("sh", ["-c", '. ./tools/lib/portable.sh; s=$(rend_wamr_source); echo "$s"; rend_wamr_library "$s"'],
@@ -114,13 +121,13 @@ async function check() {
       const env = { ...process.env, SDL_VIDEO_DRIVER: "dummy" }
       assert.deepEqual(execFileSync(exe, [], { env, input: bytes }), Buffer.from(bytes))
       for (const input of invalid) assert.equal(spawnSync(exe, [], { env, input }).status, 2)
-      console.log(mode, "read and wrote the same bytes, hash", hash)
+      console.log(mode, settings.messages.continuous ? "continuous" : "waiting", "read and wrote the same bytes, hash", hash)
     }
   }
-  if (process.argv.includes("--browser")) await browser(game, bytes, world, web)
+  if (process.argv.includes("--browser")) await browser(game, continuous, bytes, world, web)
 }
 
-async function browser(game, bytes, world, web) {
+async function browser(game, online, bytes, world, web) {
   const require = createRequire(import.meta.url)
   const { chromium } = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const chrome = await chromium.launch({ args: ["--enable-precise-memory-info"] })
@@ -167,6 +174,7 @@ async function browser(game, bytes, world, web) {
     assert.equal(await sent(page), 3)
     await page.keyboard.press("Space")
     await page.evaluate(() => advance(2))
+    assert.deepEqual(await page.evaluate(() => server.rests), [true, false, true, false])
     const tape = await saved(page)
     assert.equal(tape.length, 5)
     assert.deepEqual(tape.at(0)[3], batch(16, 1, 0, 17, 1, 5))
@@ -181,7 +189,18 @@ async function browser(game, bytes, world, web) {
       }
       return [allocations - before, server.reused, server.sent, server.last, rendTest.stats().recorded, performance.now() - start]
     })
-    assert.deepEqual(stats.slice(0, 5), [0, true, 5005, 5005, 5005])
+    assert(stats[0] > 0 && stats[0] <= 8, `Expected only tape doublings, got ${stats[0]} allocations`)
+    assert.deepEqual(stats.slice(1, 5), [true, 5005, 5005, 5005])
+    assert.equal(await page.evaluate(() => {
+      const before = allocations
+      advance(500)
+      return allocations - before
+    }), 0)
+    // Each reply adds five words. The two extra deliveries above cost another five.
+    assert.deepEqual(await page.evaluate(() => {
+      advance(600)
+      return [server.sent, server.last, rendTest.stats().recorded, failure.hidden]
+    }), [6105, 6105, 5999, true])
     console.log("5000 frames with a reply, ms", stats[5])
     await page.close()
 
@@ -203,15 +222,49 @@ async function browser(game, bytes, world, web) {
     }
 
     const overflow = await open(link(file))
+    await overflow.keyboard.press("Space")
+    await overflow.evaluate(() => advance(1))
     await assert.rejects(overflow.evaluate(() => {
       for (let i = 0; i < 4; i++) server.deliver(17, new Uint32Array())
     }), /queue is full/)
     assert.match(await overflow.locator("#failure").textContent(), /queue is full/)
+    assert.deepEqual(await overflow.evaluate(() => server.rests), [true, false, true])
     await overflow.close()
-    const immediate = await open(link(await web({ ...game, messages: { ...game.messages, immediate: true } })))
-    await immediate.evaluate(() => advance(3))
-    assert.equal(await sent(immediate), 3)
-    await immediate.close()
+    const continuous = await open(link(await web(online)))
+    await continuous.keyboard.down("Escape")
+    await continuous.evaluate(() => {
+      advance(1)
+      window.dispatchEvent(new Event("blur"))
+      advance(3)
+    })
+    await continuous.keyboard.up("Escape")
+    assert.equal(await sent(continuous), 3)
+    const keys = await saved(continuous)
+    assert.deepEqual([keys.at(0)[0], keys.at(1)[0], keys.at(2)[0]], [1, 0, 0])
+    assert.deepEqual(await continuous.evaluate(() => {
+      function hide(value) {
+        Object.defineProperty(document, "hidden", { configurable: true, value })
+        document.dispatchEvent(new Event("visibilitychange"))
+      }
+      hide(true)
+      server.deliver(17, new Uint32Array())
+      advance(5)
+      game.dispatchEvent(new Event("contextlost"))
+      hide(false)
+      advance(5)
+      game.dispatchEvent(new Event("contextrestored"))
+      advance(2)
+      return [server.rests, server.sent]
+    }), [[false, true, false], 4])
+    assert.deepEqual((await saved(continuous)).at(3)[3], batch(16, 1, 3, 17, 0))
+    assert.deepEqual(await continuous.evaluate(() => {
+      server.answer = false
+      advance(8200)
+      server.answer = true
+      advance(10)
+      return [server.sent, server.last, rendTest.stats().recorded, failure.hidden]
+    }), [8214, 8214, 8192, true])
+    await continuous.close()
 
     const { preview } = await load("tools/pixels/preview.mjs")
     const receipt = Promise.withResolvers()
@@ -233,9 +286,13 @@ async function browser(game, bytes, world, web) {
       assert.equal(await sent(live), 3)
       const reply = ((value % 100000000 * 31 + 16) % 100000000 * 31 + 2) % 100000000
       assert.equal(await live.evaluate(() => server.first[1]), reply * 8)
+      assert.deepEqual(await live.evaluate(() => {
+        advance(10)
+        return [server.sent, server.last, rendTest.stats().recorded, failure.hidden]
+      }), [13, 13, 2, true])
       await live.close()
     } finally { await session.close() }
-    console.log("Waiting, pause, replay, takeover, overflow, immediate start and reload passed")
+    console.log("Waiting, pause, replay, takeover, overflow, continuous start, recording limits and reload passed")
   } finally { await chrome.close() }
 
   function replaySaved(tape) {
@@ -262,7 +319,9 @@ async function steady(chrome, game) {
         historyWords[32] = 0
         historyWords[33] = 2
         historyWords[34]++
-        queue.record(tape, i % 2, 0, 0, true)
+        queue.append(tape, i % 2, 0, 0)
+        queue.consumed()
+        queue.dispatch()
       }
       return performance.memory.usedJSHeapSize - before
     }` })
