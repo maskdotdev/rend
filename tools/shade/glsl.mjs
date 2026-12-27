@@ -95,7 +95,7 @@ function scan(parts) {
  * is resolved and every expression has a type. With `levels` the pictures have smaller copies that textureLod may read,
  * and with `open` the shader may have outputs that the host does not know.
  */
-export function readShader(parts, host, { levels = false, open = false } = {}) {
+export function readShader(parts, host, { levels = false, open = false, block: uniformBlock } = {}) {
   const tokens = scan(parts), functions = new Map(), globals = []
   const end = { at: tokens.at(-1)?.at ?? parts[0].file, kind: "end", text: "the end" }
   let next = 0, scopes = [new Map()], inside = null, loops = 0
@@ -511,6 +511,16 @@ export function readShader(parts, host, { levels = false, open = false } = {}) {
     if (accept(";")) continue
     if (accept("precision")) { next++; type(true); expect(";"); continue }
     if (is("const")) { globals.push(...declaration().map(one => { one.of.global = true; return one })); continue }
+    // A vertex buffer of four-word records. This layout has the same stride in std140 and Metal.
+    if (uniformBlock && accept("layout")) {
+      expect("("); expect("std140"); expect(")"); expect("uniform"); expect(uniformBlock.name); expect("{")
+      expect("uvec4"); expect(uniformBlock.member); expect("[")
+      if (constant(expression()) !== uniformBlock.count) refuse(at, `${uniformBlock.member} needs ${uniformBlock.count} entries`)
+      expect("]"); expect(";"); expect("}"); expect(";")
+      const of = declare(uniformBlock.member, typeOf("uint", 4, uniformBlock.count), { fixed: true, global: true, host: true, buffer: true }, at)
+      globals.push({ s: "host", of })
+      continue
+    }
     const flat = accept("flat") || accept("smooth")
     if (is("uniform") || is("in") || is("out")) {
       const way = take().text, of = type(true)

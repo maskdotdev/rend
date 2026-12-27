@@ -42,7 +42,13 @@ export function quadCamera(project) {
   if (project.presentation.fragment) return Promise.reject(new Refused("The CPU does not know the game's own material"))
   if (!quadCameras.has(project)) quadCameras.set(project, (async () => {
     const { atlas, lake: back } = opened(readFileSync(await artwork(project)))
-    const painter = await quadPainter({ atlas: await decode(atlas, "The atlas"), back: await decode(back, project.presentation.background ?? "The background") })
+    const pages = await Promise.all(atlas.map((page, i) => decode(page, "Atlas page " + i)))
+    const pictures = project.pictures && { places: project.pictures.places, load(id) {
+      const file = project.pictures.files[id - 1]
+      if (!file) throw Error("Unknown picture " + id + ". Check pictures.files.")
+      return decode(readFileSync(join(root, file)), file)
+    } }
+    const painter = await quadPainter({ atlas: pages, pictures, back: await decode(back, project.presentation.background ?? "The background") })
     return (list, width, height) => painter.draw(list, width, height)
   })())
   return quadCameras.get(project)
@@ -82,5 +88,7 @@ export async function develop(project, frames) {
       }) }
     } catch (cause) { throw Error(`${error.message}. Chromium could not draw it either. ${cause.message}`, { cause }) }
   }
-  return { pictures: frames.map(frame => Buffer.from(draw(wordsOf(frame)))) }
+  const pictures = []
+  for (const frame of frames) pictures.push(Buffer.from(await draw(wordsOf(frame))))
+  return { pictures }
 }

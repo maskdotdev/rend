@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { clipSlots } from "./presentation.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const realRoot = realpathSync(root)
@@ -111,7 +112,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
 /** The game, the packages it needs, and every file of theirs that a build reads. With `tests`, the game
  *  keeps its test files and its own manifest, which declares what they may use. `edits` holds text to build in place
  *  of some files, by path. */
-export function sources({ name, home, edits, presentation }, tests = false) {
+export function sources({ name, home, edits, presentation, reader, screen, fingers, typing, pictures }, tests = false) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
   const packages = new Map([[name, open(name, home, true)]])
   for (const { home, deps } of packages.values()) {
@@ -128,12 +129,49 @@ export function sources({ name, home, edits, presentation }, tests = false) {
       ? ', ffi: Ffi { symbols: ["rend_frame", "rend_step"] }' : ""))
     for (const [path, text] of bloodFiles(found.home, own)) files.set(path, edits?.get(path) ?? text)
   }
+  const play = "engine/src/play.blood"
+  if (screen && files.has(play)) files.set(play, files.get(play).replace("SCREEN: u32 = 0", "SCREEN: u32 = " + screen.kind))
+  const points = "engine/src/fingers.blood"
+  if (fingers && files.has(points)) files.set(points, files.get(points).replace("FINGERS: u32 = 0", "FINGERS: u32 = " + fingers))
+  if (typing && files.has(play)) {
+    const { fields, bytes, kind } = typing
+    const form = "engine/src/form.blood", line = "engine/src/typing.blood"
+    files.set(play, files.get(play).replace("TYPING: u32 = 0", "TYPING: u32 = " + kind))
+    files.set(form, files.get(form).replace("BYTES: u64 = 200", "BYTES: u64 = " + bytes)
+      .replace("[Line; 4]", `[Line; ${fields}]`).replace("1_824", fields * (bytes + 256)))
+    files.set(line, files.get(line).replaceAll("; 200]", `; ${bytes}]`))
+  }
+  const squares = "engine/src/squares.blood"
+  if (files.has(squares)) {
+    const first = presentation?.squares ? pictures.first : 0
+    files.set(squares, files.get(squares).replace("SQUARE_PAGE: u32 = 1", "SQUARE_PAGE: u32 = " + first))
+  }
+  if (pictures && files.has(play)) {
+    const cache = "engine/src/cache.blood"
+    files.set(cache, files.get(cache).replaceAll("; 13]", "; " + pictures.places + "]")
+      .replace("count: u32 = 13", "count: u32 = " + pictures.places)
+      .replaceAll("; 64]", "; " + pictures.files.length + "]"))
+    const path = "engine/src/pictures.blood"
+    files.set(play, files.get(play).replace("PICTURES: u32 = 0", "PICTURES: u32 = " + pictures.kind))
+    files.set(path, files.get(path).replace("PLACES: u64 = 0", "PLACES: u64 = " + pictures.places)
+      .replace("FILES: u32 = 0", "FILES: u32 = " + pictures.files.length))
+  }
   // The list that a game draws into has as much room as it asks for.
   const list = "engine/src/canvas.blood"
-  if (presentation?.quads && files.has(list)) {
-    const parts = files.get(list).split("1_024")
-    if (parts.length !== 3) throw Error(`${list} must name its room for quads twice as 1_024`)
-    files.set(list, parts.join(String(presentation.quads)))
+  if (files.has(list)) {
+    const pages = pictures ? pictures.first + pictures.places : Array.isArray(presentation?.atlas) ? presentation.atlas.length : 1
+    const slots = presentation?.clips ? clipSlots : 0
+    const canvas = files.get(list).replace("ATLAS_PAGES: u32 = 14", "ATLAS_PAGES: u32 = " + pages)
+      .replace("CLIPS: u64 = 255", "CLIPS: u64 = " + slots)
+    const parts = canvas.split("1_279")
+    if (parts.length !== 3) throw Error(`${list} must name its room for quads twice as 1_279`)
+    files.set(list, parts.join(String((presentation?.quads ?? 1024) + slots)))
+  }
+  const page = "engine/src/reader.blood"
+  if (reader && files.has(page)) {
+    const source = files.get(page)
+    if (!source.includes("[Entry; 1_024]") || !source.includes("[u8; 16_384]")) throw Error(`${page} needs the two reader limits`)
+    files.set(page, source.replace("1_024", reader.entries).replace("16_384", reader.bytes))
   }
   // A small standalone cartridge can keep its session adapter beside its manifest.
   // It stays out of the cartridge binary and is compiled by every session command.
@@ -147,11 +185,11 @@ export function sources({ name, home, edits, presentation }, tests = false) {
 }
 
 // The folders with the shaders and pictures of a presenter, which no package names.
-function presenting({ presentation }) {
+function presenting({ presentation, pictures }) {
   if (!presentation) return []
   const { atlas, background, vertex, fragment = [] } = presentation
-  return ["engine/shaders", ...(atlas?.from ? [join("examples", atlas.from)] : []),
-    ...[atlas, background, vertex, ...fragment].filter(file => typeof file === "string" && file.startsWith("@")).map(file => dirname(file.slice(1)))]
+  return ["engine/shaders", ...pictures ? pictures.files.map(file => dirname(file)) : [], ...(atlas?.from ? [join("examples", atlas.from)] : []),
+    ...[atlas, background, vertex, ...fragment].flat().filter(file => typeof file === "string" && file.startsWith("@")).map(file => dirname(file.slice(1)))]
 }
 
 /** Calls `changed` after a save in any folder a game is built from. Follow the project again before every

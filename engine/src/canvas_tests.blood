@@ -94,7 +94,7 @@ test "a full frame makes no allocation" {
     for _ in 0..MAX_PACKETS { c.solid(DOT, 0xffffffff) }
     let count = c.write(mut out)
     let made = std.perf.heap_allocs() - before
-    assert c.quads.len() == MAX_PACKETS
+    assert c.quads.len() == MAX_PACKETS + CLIPS
     assert count == 1024 && made == 0
 }
 
@@ -204,7 +204,7 @@ fn Canvas.sound(c: Canvas) -> bool {
 
 test "the header holds what a host needs before it draws" {
     // The list starts at word 40, and a quad has eight words.
-    assert std.mem.size_of<Quad>() == 32 && std.mem.size_of<Canvas>() == 40 * 4 + 1024 * 32
+    assert std.mem.size_of<Quad>() == 32 && std.mem.size_of<Canvas>() == 40 * 4 + (1024 + CLIPS) * 32
     let c = staged()
     c.solid(DOT, 0xffffffff)
     assert c.finish() && c.schema == 5 && c.clock == 7 && c.count == 1 && c.width == 320 && c.height == 180
@@ -416,4 +416,125 @@ test "a mirrored sprite is a packet with an extra of 1000" {
 test "a value between two ticks" {
     assert between(10, 20, 0) == 10 && between(10, 20, 256) == 20 && between(-10, 10, 128) == 0
     assert between(-0x7fffffff, 0x7fffffff, 256) == 0x7fffffff && between(0x7fffffff, -0x7fffffff, 256) == -0x7fffffff
+}
+
+test "an atlas page follows sprites and puts through camera changes and refuses packets" {
+    let c = Canvas.open()
+    let tile = Rect { x: 0, y: 0, w: 8, h: 8 }
+    c.page(13)
+    c.sprite(DOT, tile, 255, 333, 1000)
+    let out = blank(PACKET_WORDS)
+    assert c.write(mut out) == 0 && out[0] == UNTOUCHED
+    c.stage(2)
+    c.solid(DOT, 255)
+    c.put(tile, Put { x: 8, y: 8, flash: 100 })
+    assert c.finish() && c.drawn() == 3
+    assert c.quads[0].effect == (13 << 20 | 1000 << 10 | 333)
+    assert c.quads[1].effect == 0 && c.quads[2].effect == (13 << 20 | 100)
+    c.begin(64, 32, 0)
+    c.sprite(DOT, tile, 255)
+    assert c.finish() && c.write(mut out) == 1
+    for index in [14u32, 15, 16] {
+        c.begin(64, 32, 0)
+        c.page(index)
+        assert !c.finish()
+    }
+}
+
+test "a window cuts down to its parent and the stage and closes in reverse order" {
+    let c = staged()
+    c.clip(area(-20, 10, 100, 80))
+    c.solid(area(0, 10, 80, 80), 255)
+    c.clip(area(40, 20, 100, 100))
+    c.clip(area(80, 0, 100, 100))
+    c.solid(area(0, 0, 320, 180), 255)
+    c.light(200, 100, 10, 255)
+    c.unclip()
+    c.solid(area(80, 20, 40, 30), 255)
+    c.page(13)
+    c.sprite(area(20, 30, 30, 40), FOX, 255, 20, 300)
+    c.unclip()
+    c.material(5, area(60, 70, 60, 60), 33)
+    let out = blank(3 * PACKET_WORDS)
+    assert c.write(mut out) == 0
+    assert c.finish() && c.drawn() == 3 && c.lights == 1 && c.rest[BOXES] == 2
+    assert c.quads[0].effect == 0 && c.quads[1].effect == (2 << 24 | 13 << 20 | 300 << 10 | 20)
+    assert c.quads[2].effect == 1 << 24 && c.quads[2].color == 33 && c.quads[3].effect == 0
+    assert c.quads[4] == Quad { y: 10 * 256, size: 80 * 256, from: 90 * 256,
+        part: 40 * 256, color: 20 * 256, effect: 80 * 256, kind: 90 * 256 }
+    c.begin(320, 180, 8)
+    c.solid(area(80, 20, 40, 30), 255)
+    assert c.finish() && c.rest[BOXES] == 0 && c.drawn() == 1 && c.quads[0].effect == 0 && c.write(mut out) == 1
+}
+
+test "a window stays put when the camera moves and a turned camera cannot open one" {
+    let c = staged()
+    c.look(Camera { x: 300, y: 100, unit: 16, zoom: 128 })
+    c.clip(area(268, 132, 96, 192))
+    c.stage()
+    c.solid(area(159, 91, 3, 6), 255)
+    c.solid(area(162, 90, 3, 6), 255)
+    c.bar(161, 94, 40, 4, 16384, 255)
+    assert c.finish() && c.drawn() == 2 && c.quads[0].effect == 0 && c.quads[1].effect == 1 << 24
+    assert c.quads[2] == Quad { x: 159 * 256, y: 91 * 256, size: 162 * 256, from: 97 * 256 }
+    c.begin(320, 180, 1)
+    c.look(Camera { x: 0, y: 0, turn: 1 })
+    c.clip(DOT)
+    assert !c.finish()
+    c.begin(320, 180, 2)
+    c.unclip()
+    assert !c.finish()
+}
+
+test "255 different windows fit beside a full list, a repeat costs nothing and one more refuses it" {
+    let c = staged()
+    let made = std.perf.heap_allocs()
+    for i in 0..255 {
+        c.clip(area(i.to_i32(), 1, 300, 150))
+        c.solid(area(0, 0, 320, 180), 255)
+    }
+    for _ in 0..255 { c.unclip() }
+    c.clip(area(0, 1, 300, 150))
+    for _ in 255..1024 { c.solid(area(0, 0, 320, 180), 255) }
+    assert c.finish() && c.rest[BOXES] == 255 && c.drawn() == 1024
+    assert c.quads[254].effect == 0xff000000 && c.quads[1023].effect == 1 << 24
+    assert c.quads[1151].x == 254 * 256 && std.perf.heap_allocs() == made
+    c.begin(320, 180, 8)
+    for i in 0..256 {
+        c.clip(area(i.to_i32(), 0, 1, 180))
+        c.unclip()
+    }
+    assert !c.finish() && c.refused == FULL_CLIPS
+}
+
+test "only the twelve rows in a window take room and packets refuse a clipped solid" {
+    let c = staged()
+    c.clip(area(20, 20, 100, 120))
+    c.stage(2)
+    for i in 0..10000 { c.solid(area(40, i.to_i32() * 20, 200, 20), 255) }
+    assert c.finish() && c.drawn() == 12
+    for q in c.quads[..12] { assert q.effect == 0 }
+    c.begin(320, 180, 8)
+    c.clip(area(20, 20, 100, 120))
+    c.solid(area(0, 0, 320, 180), 255)
+    c.unclip()
+    let out = blank(PACKET_WORDS)
+    assert c.finish() && c.drawn() == 1 && c.write(mut out) == 0
+}
+
+test "a turned bar can miss a corner even when it reaches both sides" {
+    let c = staged()
+    c.clip(area(100, 100, 20, 20))
+    c.bar(90, 90, 40, 2, 0xe000, 255)
+    c.bar(90, 90, 40, 2, 0x2000, 255)
+    assert c.finish() && c.drawn() == 1 && c.quads[0].kind >> 16 == 0x2000
+}
+
+test "a window needs a positive area and a place on the stack" {
+    let c = staged()
+    c.clip(area(1, 1, 0, 10))
+    assert !c.finish() && c.refused == BAD_CLIP
+    c.begin(320, 180, 1)
+    for _ in 0..256 { c.clip(DOT) }
+    assert !c.finish() && c.refused == FULL_CLIPS
 }

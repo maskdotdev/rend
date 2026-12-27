@@ -16,7 +16,8 @@ import { readGame } from "../../tools/export/project.mjs"
 import { playtest } from "../../tools/pixels/agent.mjs"
 import { web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { moth, tidy } from "./moth.mjs"
+import { preview } from "../../tools/pixels/preview.mjs"
+import { moth, tidy, tiles } from "./moth.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
 process.chdir(root)
@@ -41,6 +42,7 @@ async function open(browser, file, { size = { width: 960, height: 540 }, touch =
       if (!next) throw Error(document.getElementById("failure").textContent)
       next(now += ms)
     }
+    window.frame = frame
     window.advance = ticks => { for (; ticks > 0; ticks--) frame(1000 / 60) }
     window.look = () => { looking = true; document.getElementById("game").dispatchEvent(new Event("contextrestored")); frame(0); looking = false }
     const { prototype } = WebGL2RenderingContext, paint = prototype.drawArraysInstanced
@@ -171,6 +173,156 @@ async function run(browser, name, how, options = {}) {
     assert.equal(await note(), "")
     return `${tick} ticks, ${outcome}`
   } finally { await player.close() }
+}
+
+/** A light tap, a hit and a crowd of hits. Nothing waits for a motor. */
+async function vibration(browser) {
+  const project = moth(text => text.replace("if w.outcome == 2 { e.emit(HIT) }", `
+        e.emit(HIT, if w.tick == 1 { 0 } else { 6 })
+        if w.tick >= 3 { e.emit(2, 7); e.emit(3); e.emit(4); e.emit(31, 7) }`),
+    { vibration: { 1: [80], 31: [20, 50, 30] } })
+  const file = await web(project)
+  const prepare = () => {
+    window.calls = []
+    window.now = 0
+    performance.now = () => now
+    navigator.vibrate = pattern => { calls.push([now, pattern]); return true }
+    const motor = {
+      playEffect(kind, options) {
+        calls.push([now, kind, options.duration, options.strongMagnitude, options.weakMagnitude])
+        return new Promise(() => {})
+      },
+      reset() { calls.push([now, "reset"]); return Promise.reject(Error("unplugged")) },
+    }
+    window.pad = { connected: true, index: 1, mapping: "standard", axes: [0, 0], buttons: [], vibrationActuator: motor }
+    navigator.getGamepads = () => [null, pad]
+  }
+  const player = await open(browser, file, { prepare, touch: true, size: PHONE }), { page, advance } = player
+  const calls = player => player.page.evaluate(() => window.calls)
+  // A display at 30 Hz and a single missed refresh at 60 Hz both put two ticks in a picture.
+  const slow = await open(browser, file, { prepare })
+  await slow.page.keyboard.press("ArrowLeft")
+  await slow.page.evaluate(() => { for (let i = 0; i < 30; i++) { now = i * 1000 / 30; frame(1000 / 30) } })
+  assert.equal((await slow.stats()).recorded, 60)
+  const steady = await calls(slow)
+  await slow.close()
+  const slip = await open(browser, file, { prepare })
+  const settings = page => page.locator("#settings")
+  assert.ok(await settings(slip.page).isHidden(), "desktop Chrome exposes vibrate even without a motor")
+  await slip.page.keyboard.press("ArrowLeft")
+  await slip.page.evaluate(() => { advance(1); now = 300; frame(1000 / 30); now = 317; advance(1) })
+  const missed = await calls(slip)
+  await slip.page.keyboard.press("Escape")
+  await slip.page.evaluate(() => { pad.axes[0] = 1; frame(0) })
+  assert.ok(await settings(slip.page).isVisible(), "the controller in use has a motor")
+  await slip.close()
+  assert.deepEqual({ steady, missed }, {
+    steady: [[0, [75]], ...[7, 15, 23].map(i => [i * 1000 / 30, [20, 50, 30]])],
+    missed: [[0, [45]], [300, [20, 50, 30]]],
+  })
+
+  assert.ok(await settings(page).isVisible(), "a coarse pointer offers the switch")
+  await player.shoot("vibration")
+  await page.keyboard.press("ArrowLeft")
+  const hits = () => page.evaluate(() => { advance(1); now = 300; advance(1); now = 600; advance(1) })
+  await hits()
+  assert.deepEqual(await calls(player), [[0, [45]], [300, [75]], [600, [20, 50, 30]]])
+  await page.evaluate(() => { for (let i = 1; i <= 45; i++) { now = 600 + i * 17; advance(1) } })
+  assert.deepEqual((await calls(player)).slice(3), [855, 1110, 1365].map(at => [at, [20, 50, 30]]))
+  await page.keyboard.press("Escape")
+  await page.evaluate(() => { now = 2000; advance(20) })
+  assert.deepEqual((await calls(player)).slice(6), [[1365, 0]])
+  await page.keyboard.press("ArrowRight")
+  await page.evaluate(() => window.frame(250))
+  assert.equal((await calls(player)).length, 7, "no catching up")
+  await advance(1)
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")))
+  assert.deepEqual((await calls(player)).slice(7), [[2000, [20, 50, 30]], [2000, 0]])
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"))
+    Object.defineProperty(document, "hidden", { value: true })
+    now = 3000
+  })
+  await page.keyboard.press("ArrowLeft")
+  await advance(3)
+  assert.equal((await calls(player)).length, 9, "a hidden page is quiet")
+  await page.keyboard.press("KeyH")
+  await page.reload()
+  await page.waitForFunction(() => window.rendTest, undefined, { polling: 30 })
+  await advance(1)
+  await settings(page).locator("summary").click()
+  const choice = page.getByRole("checkbox", { name: "Vibration" })
+  assert.ok(!await choice.isChecked(), "the key and the choice outlive the page")
+  await choice.check()
+  await page.evaluate(() => { pad.axes[0] = 1 })
+  await hits()
+  await page.keyboard.press("Escape")
+  await sleep(100)
+  assert.deepEqual(await calls(player), [[0, "dual-rumble", 80, .125, .125], [300, "dual-rumble", 80, .875, .875],
+    [600, "dual-rumble", 20, 1, 1], [600, "reset"]])
+  await page.evaluate(() => {
+    pad.vibrationActuator = null
+    pad.hapticActuators = [{ pulse: async (level, ms) => calls.push([now, level, ms]) }]
+    pad.axes[0] = -1
+    now = 1000
+    advance(1)
+    now = 1070
+  })
+  await page.waitForFunction(() => calls.length === 6, undefined, { polling: 30 })
+  assert.deepEqual((await calls(player)).slice(4), [[1000, 1, 20], [1070, 1, 30]])
+  await player.close()
+
+  const { bytes } = playtest(await machine(project), { seed: 5, policy: 0, limit: 15 })
+  for (const options of [{ tape: bytes }, { demo: true }]) {
+    const watch = await open(browser, await web(project, options), { prepare })
+    await watch.page.keyboard.press("Shift") // give even a replay permission to vibrate
+    await watch.advance(15)
+    assert.equal((await watch.stats()).recorded, 15)
+    assert.deepEqual(await calls(watch), [])
+    await watch.close()
+  }
+
+  // The same event in the second word should still sound with vibration switched off.
+  const table = join(project.home, "sound.mjs")
+  writeFileSync(table, "export const cues = { 31: { tone: [220] } }")
+  const quiet = await open(browser, await web({ ...project, sounds: { table, recordings: {} } }), { prepare })
+  await quiet.page.emulateMedia({ reducedMotion: "reduce" })
+  await quiet.page.reload()
+  await quiet.page.waitForFunction(() => window.rendTest, undefined, { polling: 30 })
+  await quiet.page.evaluate(() => {
+    const { start } = OscillatorNode.prototype
+    OscillatorNode.prototype.start = function (...args) { window.heard = true; return start.apply(this, args) }
+  })
+  // A frame can report no coarse pointer even on a touch screen.
+  await quiet.page.evaluate(() => window.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch" })))
+  await quiet.advance(1)
+  assert.ok(!await quiet.page.locator("#settings input").isChecked(), "less motion starts without it")
+  await quiet.page.keyboard.press("ArrowLeft")
+  await quiet.page.waitForFunction(() => { advance(1); return window.heard }, undefined, { polling: 30 })
+  assert.deepEqual(await calls(quiet), [])
+  assert.ok(await quiet.page.locator("#failure").isHidden())
+  await quiet.close()
+
+  const none = await open(browser, file, { touch: true, prepare: () => { navigator.vibrate = undefined } })
+  assert.ok(await settings(none.page).isHidden())
+  await none.page.keyboard.press("ArrowRight")
+  await none.advance(20)
+  assert.equal((await none.stats()).recorded, 20)
+  await none.close()
+
+  // Preview commands must never leave an event for the next real frame.
+  const preview = await web(project, { preview: true })
+  const test = await open(browser, file, { prepare })
+  await test.page.route("http://localhost/**", route => route.fulfill(route.request().url().endsWith(".mjs")
+    ? { contentType: "text/javascript", body: "export function connect({control}) { window.control = control }" }
+    : { path: preview }))
+  await test.page.goto("http://localhost/?seed=5&test&paused=1")
+  await test.page.waitForFunction(() => window.control, undefined, { polling: 30 })
+  await test.page.keyboard.press("Shift")
+  assert.equal(await test.page.evaluate(() => control({ op: "step", count: 3, input: [1, 0, 0] }).inputs), 3)
+  await test.advance(10)
+  assert.deepEqual(await calls(test), [])
+  await test.close()
 }
 
 /** Leaving a game stops it, and the keys that were down do not come back. */
@@ -478,6 +630,55 @@ async function reload(browser) {
   }
 }
 
+/** The capture ends with the box, and an extra unclip in play tells the author what to fix. */
+async function clips(browser) {
+  const game = moth(text => text.replace("        c.solid(", `        c.clip(rend.area(20, 30, 40, 50))
+        if w.tick > 0 { c.unclip(); c.unclip() }
+        c.solid(`), { presentation: { clips: true } })
+  const player = await open(browser, await web(game))
+  try {
+    const list = await player.page.evaluate(() => Array.from(window.rendTest.packets()))
+    assert.equal(list[38], 1)
+    assert.deepEqual(list.slice(-4), [20, 30, 60, 80].map(n => n * 256))
+    await player.page.keyboard.down("ArrowLeft")
+    await player.advance(1)
+    assert.match(await player.page.locator("#failure").textContent(), /close only open boxes/)
+  } finally { await player.close() }
+}
+
+/** Both pages have to survive losing the card. Saving just the second PNG must reach the running game. */
+async function pages(browser) {
+  const { game, repaint } = tiles()
+  const tools = { ...await import("../../tools/pixels/build.mjs"), readGame: () => game }
+  const dev = await preview(game.name, { tools, target: "web", seed: 5, open: false })
+  const page = await browser.newPage({ viewport: { width: 640, height: 360 } })
+  try {
+    const expect = async color => page.waitForFunction(color => {
+      const test = window.rendTest
+      if (!test) return false
+      const pixels = test.pixels(), at = 4 * (40 * document.querySelector("#game").width + 120)
+      return pixels[0] === 255 && pixels[1] === 0 && pixels[at] === 0 && pixels[at + color] === 255
+    }, color)
+    await page.goto(dev.url + "&test")
+    await expect(1)
+    await page.evaluate(() => {
+      const gl = document.getElementById("game").getContext("webgl2")
+      const lost = gl.getExtension("WEBGL_lose_context")
+      gl.canvas.addEventListener("webglcontextlost", () => setTimeout(() => lost.restoreContext(), 100), { once: true })
+      return new Promise(resolve => {
+        gl.canvas.addEventListener("webglcontextrestored", () => resolve(true), { once: true })
+        lost.loseContext()
+      })
+    })
+    await expect(1)
+    repaint([0, 0, 255])
+    await expect(2)
+  } finally {
+    await page.close()
+    await dev.close()
+  }
+}
+
 const checks = {
   ...Object.fromEntries(Object.keys(games).flatMap(name => [
     [name + "-keyboard", browser => run(browser, name, "keyboard")],
@@ -485,7 +686,7 @@ const checks = {
     [name + "-sideways", browser => run(browser, name, "touch", { size: SIDEWAYS, touch: true, label: "-sideways" })],
     [name + "-controller", browser => run(browser, name, "controller")],
   ])),
-  pauses, replays, missing, display, live, reload,
+  vibration, pauses, replays, missing, display, live, reload, pages, clips,
   "driftline-realtime": browser => realtime(browser, "driftline"),
   "foxfire-realtime": browser => realtime(browser, "foxfire"),
 }

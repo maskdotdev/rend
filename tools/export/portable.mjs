@@ -24,11 +24,12 @@ function key(code) {
   return "SDL_SCANCODE_" + (special[code] ?? code.replace(/^(Key|Digit|Arrow)/, "").replace(/^Numpad/, "KP_").toUpperCase())
 }
 
-function settings(project) {
+export function sessionHeader(project) {
   const bindings = Object.entries(project.bindings).map(([code, mask]) => `[${key(code)}] = ${mask}u`)
   // The SDL preview ABI also defines REND_WORDS, so keep the session constants separate.
   return header(project).replaceAll("#define REND_", "#define SESSION_")
     .replace(/^#define SESSION_KEYS .+$/m, `#define SESSION_KEYS {${bindings.join(", ") || "0"}}`) +
+    `#define SESSION_CONTINUOUS ${Number(!!project.messages?.continuous)}\n` +
     `#define SESSION_TOUCH ${Number(project.touch)}\n#define SESSION_ID "${project.id}"\n`
 }
 
@@ -122,6 +123,7 @@ function identity(code) {
 }
 
 export async function portable(project, platform, version, temp, run, native) {
+  if (project.typing) throw Error("The SDL player has no text fields yet. Use --target web.")
   const bundle = join(dirname(temp), "session"), game = join(bundle, "game")
   mkdirSync(game, { recursive: true })
   const source = project, built = await wasm(source, false, true), code = readFileSync(built)
@@ -134,7 +136,7 @@ export async function portable(project, platform, version, temp, run, native) {
   const target = platform.interpret ? undefined : compiledFor(platform), compiled = target && await library(project, target)
   // An edit between the two builds would pair a module with other rules.
   if (built !== await wasm(source, false, true)) throw Error(`${project.title} changed during the export. Run it again.`)
-  writeFileSync(join(bundle, "cartridge.h"), settings(project) + identity(code))
+  writeFileSync(join(bundle, "cartridge.h"), sessionHeader(project) + identity(code))
   writeFileSync(join(bundle, "pixel_tape_format.h"), tapeHeader(project))
   writeFileSync(join(bundle, "session.cmake"), [
     "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,

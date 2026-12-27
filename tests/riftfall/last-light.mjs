@@ -17,7 +17,7 @@ export async function checkLastLight() {
     const tape = openTape(fixture(name))
     play(reference, { replay: tape })
     world.reset(tape.seed, tape.profile, tape.version)
-    for (let i = 0; i < tape.length; ++i) assert.equal(world.tick(...tape.at(i), allow), 1)
+    for (let i = 0; i < tape.length; ++i) assert.equal(world.tick(...tape.at(i), undefined, allow), 1)
     assert.deepEqual(s, reference.s)
     assert.equal(worldHash(s), tape.finalHash)
     return tape

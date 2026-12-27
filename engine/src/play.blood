@@ -9,8 +9,8 @@ namespace rend.play
 // Everything that decides how a run continues is in the world. Whether a bot plays, whether the host
 // is paused and any setting the rules never read belong to the host.
 //
-// A run waits for the player. Nothing moves before the first press, after rend_rest and once it is over. WAIT is
-// set for as long. The first press goes on and also reaches the game. Ticks spent waiting are not part of the run,
+// By default a run waits for the player. A continuous game begins at once. After rend_rest and at the end, WAIT is
+// set. The first press goes on and also reaches the game. Ticks spent waiting are not part of the run,
 // so no host records them. Scripts, recordings and demos never wait.
 
 pub const OUTPUT: u64 = rend.pixels.OUTPUT
@@ -22,6 +22,12 @@ const HEADER: u64 = 40
 const SCHEMA: u32 = 4
 
 // Private to the session. A typed game has no practice, so the word for its jumps is free.
+const PICTURES: u32 = 0
+const SCREEN: u32 = 0 // the project's message kind, zero for a fixed stage
+const TYPING: u32 = 0 // the project's message kind, zero without text fields
+const STAGE: u64 = rend.pixels.RECALL // width and height of the last accepted size
+const SIDES: u64 = rend.pixels.VERSION
+const ENDS: u64 = rend.pixels.LOADED
 const SETTLED: u64 = rend.pixels.STAMP // ticks since the run ended
 
 /// The last press of a run must not also start the next one.
@@ -38,6 +44,10 @@ pub struct Input { keys: u32 = 0, x: u32 = 0, y: u32 = 0 }
 pub trait Game {
     /// `w` may hold an earlier run or bytes nobody wrote, so assign all of it.
     fn reset(mut w: Self, seed: u32, profile: u32)
+    /// Once after reset, then before receive and step whenever the stage or its safe area changes.
+    fn resize(mut w: Self, screen: Screen) {}
+    /// Every finger on the picture and those just lifted, once before step whenever the list changes.
+    fn fingers(mut w: Self, list: [Finger]) {}
     fn step(mut w: Self, input: Input)
     /// The picture for the quads, sprites and stage renderers. `blend` runs from 0 for `before` to 256 for `w`.
     /// Drawing cannot change either.
@@ -63,11 +73,29 @@ pub trait Game {
     fn sound(w: Self) -> u32 { 0 }
     /// What happened in the last tick.
     fn events(w: Self) -> rend.Events { rend.Events {} }
+    /// The file wanted in this place after the tick. Zero gives the place up.
+    fn picture(w: Self, place: u32) -> u32 { 0 }
+    /// This place now holds the file requested earlier.
+    fn loaded(mut w: Self, place: u32, file: u32) {}
+    /// The track that fits this world, numbered from 1. Zero asks for silence.
+    fn music(w: Self) -> u32 { 0 }
+    /// The controls in reading order and announcements of the last tick, for a project with reader.
+    fn read(w: Self, mut page: rend.Reader) {}
+    /// Single-line editors in reading order. Only a live page asks for them.
+    fn fields(w: Self, mut form: rend.Form) {}
+    /// A complete UTF-8 line. Copy what you need into the world before returning.
+    fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {}
+    /// Messages arrive in order just before step. Check their contents before using them.
+    fn receive(mut w: Self, kind: u32, words: [u32]) {}
+    /// One request after step. Return the number of words written, or zero for none.
+    fn send(w: Self, mut words: [u32]) -> u32 { 0 }
     /// The screen that is showing. `clock` also drives the time in the shader.
     fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
 
     /// 1 where the picture shows a button for the full screen. `screen` is the id from `describe`.
     fn pointer(screen: u32, x: u32, y: u32) -> u32 { 0 }
+    /// As pointer, with the size of the stage that was drawn.
+    fn pointer_on(rules: Rules, screen: u32, x: u32, y: u32) -> u32 { Self.pointer(screen, x, y) }
     /// The keys a finger holds at this place, or rend.pixels.STICK where it steers.
     fn touch(rules: Rules, screen: u32, x: u32, y: u32) -> u32 {
         touch_sides(rules.controls, rules.width, x)
@@ -87,19 +115,27 @@ pub struct Rules {
     controls: rend.pixels.Controls = rend.pixels.Controls {}
 }
 
-/// Without `p` only `source` 3, a script, can advance the run. `h` may then be empty too.
+/// Without `p` only `source` 3, a script, can advance the run. Without messages it may leave out `h` too.
 pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access: u32,
-                     mut r: [W], mut h: [u32], mut p: [W], mut o: [u32]) -> u32 {
+                     mut r: [W], mut h: [u32], mut p: [W], mut o: [u32],
+                     box: Inbox = Inbox {}) -> u32 {
     if o.len() != OUTPUT { return 0 }
     o[rend.pixels.FORM] = 0
     if version != 1 || access > rend.pixels.ACCESS_REPLAY { return 0 }
     if access == rend.pixels.ACCESS_DEMO && !rules.demos { return 0 }
     let bare = p.len() == 0
-    if r.len() != 1 || p.len() > 1 || !(h.len() == NOTES || (bare && h.len() == 0)) { return 0 }
+    if r.len() != 1 || p.len() > 1 { return 0 }
+    let size = Screen { width: rules.width.to_i32(), height: rules.height.to_i32() }
+    if box.queue != 0 || box.engine != 0 {
+        if h.len() != history(box) { return 0 }
+        if h[NOTES] != 0 && (box.engine == 0 || !batch(box, h, mut size, o, true)) { return 0 }
+    } else if !(h.len() == NOTES || (bare && h.len() == 0)) { return 0 }
     W.reset(mut r[0], seed, profile)
+    W.resize(mut r[0], size)
     for note in mut h { note = 0 }
 
     for i in 0..OUTPUT { o[i] = 0 }
+    if SCREEN != 0 { remember(size, mut o) }
     o[rend.pixels.ACCESS] = access
     o[rend.pixels.OPENED] = profile
     o[rend.pixels.PROFILE] = W.profile(r[0])
@@ -107,7 +143,7 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
     if !bare {
         W.keep(r[0], mut p[0])
         show<W>(r[0], p[0], true, 0, 0, mut o)
-        if access <= rend.pixels.ACCESS_LIVE { rest<W>(rules, mut o) }
+        if access <= rend.pixels.ACCESS_LIVE && !box.continuous { rest<W>(rules, mut o) }
     }
     1
 }
@@ -138,21 +174,125 @@ priv fn wake(quiet: u32, keys: u32, over: bool, mut o: [u32]) -> bool {
     false
 }
 
+// After the notes come two lengths, the space for a request and the messages for one tick.
+// Only the host keeps messages between ticks. A waiting tick consumes nothing.
+priv fn history(box: Inbox) -> u64 {
+    if box.queue == 0 && box.engine == 0 { return NOTES }
+    NOTES + 2 + box.words.to_u64() + box.queue.to_u64() * (2 + box.words.to_u64()) + box.engine + PLACES
+}
+
+// A recording repeats the opening size with its first input. Only a change should move the camera.
+priv fn remember(s: Screen, mut o: [u32]) {
+    o[STAGE] = s.width.to_u32() | s.height.to_u32() << 16
+    o[SIDES] = s.left.to_u32() | s.right.to_u32() << 16
+    o[ENDS] = s.top.to_u32() | s.bottom.to_u32() << 16
+}
+
+priv fn current(o: [u32]) -> Screen {
+    Screen { width: (o[STAGE] & 65535).to_i32(), height: (o[STAGE] >> 16).to_i32(),
+             left: (o[SIDES] & 65535).to_i32(), right: (o[SIDES] >> 16).to_i32(),
+             top: (o[ENDS] & 65535).to_i32(), bottom: (o[ENDS] >> 16).to_i32() }
+}
+
+// Check the whole batch before touching either world. The new size applies even to earlier messages.
+priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = false) -> bool {
+    let at = NOTES + 2 + box.words.to_u64()
+    let end = at + h[NOTES].to_u64()
+    if end > h.len() - PLACES { return false }
+    let count: u32 = 0
+    let kinds: u32 = 0
+    let points: u64 = 0
+    while at < end {
+        if end - at < 2 { return false }
+        let kind = h[at]
+        let n = h[at + 1].to_u64()
+        if n > end - at - 2 { return false }
+        if kind >= 16 {
+            if opening || count >= box.queue || n > box.words.to_u64() { return false }
+            count += 1
+        } else {
+            if kind == 0 || kinds & (1 << kind) != 0 { return false }
+            kinds |= 1 << kind
+            if kind == SCREEN {
+                let .Some(next) = box.size(h[at + 2..at + 2 + n]) else { return false }
+                if FINGERS != 0 && !opening && o[CONTACTS] != 0 && size != next { return false }
+                size = next
+            } else if FINGERS != 0 && kind == TOUCHES && !opening {
+                points = at + 2
+            } else if kind == TYPING {
+                if opening || !valid_line(h[at + 2..at + 2 + n]) { return false }
+            } else if kind == PICTURES {
+                if opening || !arrivals(h[h.len() - PLACES..], h[at + 2..at + 2 + n]) { return false }
+            } else { return false }
+        }
+        at += 2 + n
+    }
+    if FINGERS != 0 && points != 0 {
+        return valid_fingers(h[points..points + h[points - 1].to_u64()], size, o[CONTACTS])
+    }
+    true
+}
+
+priv fn receive<W: Game>(box: Inbox, size: Screen, mut w: W, mut h: [u32], mut o: [u32]) {
+    if SCREEN != 0 && size != current(o) {
+        remember(size, mut o)
+        W.resize(mut w, size)
+        o[rend.pixels.FLAGS] |= rend.pixels.DIRTY
+    }
+    let at = NOTES + 2 + box.words.to_u64()
+    let end = at + h[NOTES].to_u64()
+    while at < end {
+        let next = at + 2 + h[at + 1].to_u64()
+        if h[at] >= 16 { W.receive(mut w, h[at], h[at + 2..next]) }
+        else if FINGERS != 0 && h[at] == TOUCHES { fingers<W>(mut w, h[at + 2..next], mut o) }
+        else if TYPING != 0 && h[at] == TYPING { type_line<W>(mut w, h[at + 2..next]) }
+        else if PICTURES != 0 && h[at] == PICTURES {
+            let start = h.len() - PLACES
+            for i in 0..(next - at - 2) / 2 {
+                let place = h[at + 2 + 2 * i]
+                let file = h[at + 3 + 2 * i]
+                load_picture<W>(mut w, mut h[start..], place, file)
+            }
+            o[rend.pixels.FLAGS] |= rend.pixels.DIRTY
+        }
+        at = next
+    }
+    h[NOTES] = 0
+}
+
+priv fn send<W: Game>(words: u32, w: W, mut h: [u32]) -> bool {
+    let end = NOTES + 2 + words.to_u64()
+    for i in NOTES + 2..end { h[i] = 0 }
+    h[NOTES + 1] = W.send(w, mut h[NOTES + 2..end])
+    h[NOTES + 1].to_u64() <= words.to_u64()
+}
+
 pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
-                        mut r: [W], mut h: [u32], mut p: [W], mut o: [u32]) -> u32 {
+                        mut r: [W], mut h: [u32], mut p: [W], mut o: [u32],
+                        box: Inbox = Inbox {}) -> u32 {
     if o.len() != OUTPUT || r.len() != 1 || p.len() > 1 || o[rend.pixels.FORM] == 0 { return 0 }
     if source > rend.pixels.SOURCE_SCRIPT || (keys | rules.keys) != rules.keys { return 0 }
-    if x >= rules.width || y >= rules.height { return 0 }
+    let messages = box.queue != 0 || box.engine != 0
+    let size = if SCREEN != 0 { current(o) } else { Screen { width: rules.width.to_i32(), height: rules.height.to_i32() } }
+    if (messages || p.len() != 0) && h.len() != history(box) { return 0 }
+    if messages && !batch(box, h, mut size, o) { return 0 }
+    let start = h.len() - PLACES
+    if SCREEN != 0 {
+        if x >= size.width.to_u32() || y >= size.height.to_u32() { return 0 }
+    } else if x >= rules.width || y >= rules.height { return 0 }
 
     if p.len() == 0 {
         if source != rend.pixels.SOURCE_SCRIPT { return 0 }
+        if messages { receive<W>(box, size, mut r[0], mut h, mut o) }
         W.step(mut r[0], Input { keys, x, y })
+        if PLACES != 0 && !pictures<W>(r[0], mut h[start..]) { return 0 }
+        if box.queue != 0 && !send<W>(box.words, r[0], mut h) { return 0 }
         o[rend.pixels.FLAGS] = rend.pixels.RECORD | rend.pixels.DIRTY
         o[rend.pixels.KEYS] = keys
         o[rend.pixels.HELD] = keys
         return 1
     }
-    if o[rend.pixels.FORM] != rend.pixels.FORM_FULL || h.len() != NOTES { return 0 }
+    if o[rend.pixels.FORM] != rend.pixels.FORM_FULL { return 0 }
 
     let was = o[rend.pixels.FLAGS]
     let input = Input { keys, x, y }
@@ -164,17 +304,21 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
             o[rend.pixels.CUES] = 0
             return 1
         }
-        input = Input { keys: W.agent(r[0], 0, mut h) }
+        let press = if messages { W.agent(r[0], 0, mut h[..NOTES]) } else { W.agent(r[0], 0, mut h) }
+        input = Input { keys: press }
         if (input.keys | rules.keys) != rules.keys { return 0 }
     }
     let player = source == rend.pixels.SOURCE_PLAYER
     if player && was & (rend.pixels.WAIT | OVER) != 0 && !wake(rules.quiet, keys, was & OVER != 0, mut o) { return 1 }
 
     W.keep(r[0], mut p[0])
+    if messages { receive<W>(box, size, mut r[0], mut h, mut o) }
     W.step(mut r[0], input)
+    if PLACES != 0 && !pictures<W>(r[0], mut h[start..]) { return 0 }
+    if box.queue != 0 && !send<W>(box.words, r[0], mut h) { return 0 }
     o[rend.pixels.KEYS] = input.keys
     o[rend.pixels.HELD] = input.keys
-    let flags = was & rend.pixels.DIRTY | rend.pixels.RECORD
+    let flags = o[rend.pixels.FLAGS] & rend.pixels.DIRTY | rend.pixels.RECORD
     match W.outcome(r[0]) {
         0 => {},
         1 => { flags |= rend.pixels.WON },
@@ -197,7 +341,12 @@ priv fn show<W: Game>(w: W, before: W, jumped: bool, keys: u32, flags: u32, mut 
     o[rend.pixels.CUES] = sound & (rend.pixels.SILENT - 1)
 }
 
-pub fn agent<W: Game>(rules: Rules, r: [W], policy: u32, mut h: [u32]) -> u32 {
+pub fn agent<W: Game>(rules: Rules, r: [W], policy: u32, mut h: [u32],
+                      box: Inbox = Inbox {}) -> u32 {
+    if box.queue != 0 || box.engine != 0 {
+        if r.len() != 1 || h.len() != history(box) || policy >= rules.policies { return 0 }
+        return W.agent(r[0], policy, mut h[..NOTES])
+    }
     if r.len() != 1 || h.len() != NOTES || policy >= rules.policies { return 0 }
     W.agent(r[0], policy, mut h)
 }
@@ -252,12 +401,18 @@ pub fn draw<W: Game>(rules: Rules, r: [W], h: [u32], p: [W], art: [u32], mut wal
 }
 
 /// Fills the host's own list with one picture. Without `p` it shows the current world, and without a list it does nothing.
-pub fn list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists: [rend.Canvas], mut o: [u32]) -> u32 {
+pub fn list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists: [rend.Canvas], mut o: [u32],
+                     h: [u32]) -> u32 {
     if o.len() != OUTPUT || o[rend.pixels.FORM] == 0 || r.len() != 1 || p.len() > 1 || alpha > WHOLE { return 0 }
     if lists.len() == 0 { return 1 }
     if lists.len() != 1 { return 0 }
     let clock = if W.describe(r[0]) is .Some(scene) { scene.clock } else { 0 }
-    lists[0].begin(rules.width, rules.height, clock)
+    if SCREEN != 0 { lists[0].begin(o[STAGE] & 65535, o[STAGE] >> 16, clock) }
+    else { lists[0].begin(rules.width, rules.height, clock) }
+    if PLACES != 0 {
+        if h.len() < PLACES { return 0 }
+        rend.picture_pages(mut lists, h[h.len() - PLACES..])
+    }
     if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut lists[0]) } else { W.draw(r[0], p[0], alpha, mut lists[0]) }
     if !lists[0].finish() { return 0 }
     o[rend.pixels.FLAGS] = o[rend.pixels.FLAGS] & (0xffffffff ^ rend.pixels.DIRTY)
@@ -274,14 +429,18 @@ pub fn touch_sides(c: rend.pixels.Controls, width: u32, x: u32) -> u32 {
 
 /// Answers for the picture the player was looking at, whose token the host kept. See rend.pixels.route.
 pub fn route<W: Game>(rules: Rules, token: u32, kind: u32, x: u32, y: u32) -> u32 {
+    // The host kept the size it actually drew in the high halves of x and y.
+    let stage = if SCREEN != 0 { Rules { width: x >> 16, height: y >> 16, ..rules } } else { rules }
+    let a = if SCREEN != 0 { x & 65535 } else { x }
+    let b = if SCREEN != 0 { y & 65535 } else { y }
     let screen = token >> 1
     if kind == 2 {
-        return if x < 16 && y <= 1 { W.pad(rules, screen, x, if y == 1 { .MacHid } else { .Standard }) } else { 0 }
+        return if a < 16 && b <= 1 { W.pad(stage, screen, a, if b == 1 { .MacHid } else { .Standard }) } else { 0 }
     }
-    if x >= rules.width || y >= rules.height { return 0 }
+    if a >= stage.width || b >= stage.height { return 0 }
     match kind {
-        0 => W.pointer(screen, x, y),
-        1 => W.touch(rules, screen, x, y),
+        0 => W.pointer_on(stage, screen, a, b),
+        1 => W.touch(stage, screen, a, b),
         _ => 0,
     }
 }

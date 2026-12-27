@@ -17,7 +17,10 @@ import { artwork, sized, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
 import { playTrials } from "../../tools/pixels/worker.mjs"
-import { block, forget, moth, tidy } from "./moth.mjs"
+import { quadCamera } from "../../tools/pixels/camera.mjs"
+import { opened, packAtlas } from "../../tools/pixels/packet-art.mjs"
+import { atlasPages } from "../../platform/web/quads.mjs"
+import { block, forget, moth, tidy, tiles } from "./moth.mjs"
 import { layouts, locate, NOTES } from "../../tools/pixels/world.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
@@ -142,20 +145,47 @@ function names() {
 function projects() {
   const settings = JSON.parse(block("export.json"))
   const refused = (extra, message) => assert.throws(() => gameProject({ ...settings, ...extra }, "export.json", root), message)
+  refused({ reader: null }, /needs an object for reader/)
+  refused({ reader: { entries: 0, bytes: 1 } }, /reader.entries from 1 to 4096/)
+  refused({ reader: { entries: 1, bytes: 1.5 } }, /reader.bytes from 1 to 1048576/)
+  refused({ reader: { limit: 1 } }, /unsupported reader setting 'limit'/)
+  refused({ renderer: "pixels", words: 1, reader: { entries: 1, bytes: 1 } }, /typed world for reader/)
   refused({ history: 9 }, /has history, which needs a world of words/)
   refused({ backdrop: true }, /has backdrop, which needs a world of words/)
   refused({ audio: { rate: 8000 } }, /needs art to hold its audio/)
   refused({ renderer: "draw" }, /needs a renderer \(quads, pixels, sprites or stage\)/)
   refused({ presentation: { atlas: "atlas.jpg" } }, /project-relative atlas file/)
+  for (const atlas of [[], Array(15).fill("tile.png")]) refused({ presentation: { atlas } }, /1 to 14 PNG/)
+  for (const file of ["tile.webp", "../tile.png", null, { from: "tiles", art: "a.png" }]) {
+    refused({ presentation: { atlas: ["a.png", file] } }, /project-relative atlas file/)
+  }
+  refused({ renderer: "stage", presentation: { atlas: ["tile.png"] } }, /needs an atlas file/)
   refused({ presentation: { sky: "sky.png" } }, /unsupported presentation setting 'sky'/)
   refused({ presentation: { atlas: "../../elsewhere/atlas.png" } }, /project-relative atlas file/)
   refused({ sounds: { table: "sound.mjs", recordings: { hit: "hit.wav" } } }, /recording for hit that ends in \.mp3/)
+  for (const vibration of [null, [], {}, { 0: [10] }, { 32: [10] }, { "01": [10] }, { tap: [10] },
+    { 1: 25 }, { 1: [] }, { 1: [0] }, { 1: [1.5] }, { 1: [20, 20] }, { 1: [20, -1, 20] },
+    { 1: [1, 2, 3, 4, 5, 6, 7] }, { 1: [121] }, { 1: [120, 120, 120] }]) refused({ vibration }, /needs .*vibration/)
+  const vibration = { 1: [20], 31: [50, 40, 50] }
+  assert.deepEqual(gameProject({ ...settings, vibration }, "export.json", root).vibration, vibration)
+  assert.match(refusal({}, { vibration }), /changed vibration.*Refresh/)
+  const track = { file: "wind.wav" }
+  refused({ music: null }, /object for music/)
+  refused({ music: { tracks: [] } }, /list of music tracks/)
+  refused({ music: { tracks: [track], fade: 0 } }, /music fade/)
+  refused({ music: { tracks: [{ file: "../wind.wav" }] } }, /file for music track 1/)
+  refused({ music: { tracks: [{ ...track, volume: 2 }] } }, /volume from 0 to 1/)
+  refused({ music: { tracks: [{ ...track, loopStart: 2, loopEnd: 2 }] } }, /loopEnd after/)
+  refused({ music: { tracks: [{ ...track, delay: 4 }] } }, /unsupported music track/)
+  refused({ music: { tracks: [track] }, words: 8 }, /typed world for music/)
   refused({ buttons: { primary: "Jump" } }, /button for primary, which has no mask in controls/)
   assert.deepEqual(gameProject(settings, "export.json", join(root, "examples/moth")).buttons, { left: "←", right: "→" })
   // Fingers, controllers and the bot work without a word about them. Any world can ask for buttons.
   const { typed, words, history, demo, pad, touch, presentation } = gameProject(settings, "export.json", join(root, "examples/moth"))
   assert.deepEqual([typed, words, history, demo, pad, touch], [true, undefined, NOTES, true, true, true])
   assert.deepEqual([presentation.atlas, presentation.background, presentation.quads], [undefined, undefined, 1024])
+  refused({ presentation: { clips: 1 } }, /true or false for clips/)
+  refused({ renderer: "stage", presentation: { clips: true } }, /unsupported presentation setting 'clips'/)
   refused({ presentation: { quads: 15 } }, /quads from 16 to 1048576/)
   refused({ presentation: { material: [0, 1, 1, 0] } }, /unsupported presentation setting 'material'/)
   refused({ words: 9, backdrop: true }, /has backdrop, which only the pixels renderer unpacks/)
@@ -203,6 +233,36 @@ async function refusals() {
     fails(/--browser goes with --evidence/, "replay", "driftline", tape, "--target", "web", "--browser", "chromium")])
 }
 
+/** Several pages travel in one block of artwork and arrive in order. */
+async function pages() {
+  const missing = moth(change("        // Between two ticks", "        c.page(1) //"))
+  await assert.rejects(wasm(missing, true), /World.draw chose a missing page.*Canvas.page/)
+  const { game, repaint } = tiles(), world = await machine(game, true)
+  world.reset(1)
+  const list = world.frame(256), draw = await quadCamera(game)
+  const colors = draw(list, game.width, game.height)
+  assert.deepEqual([...colors.slice(0, 4)], [255, 0, 0, 255])
+  assert.deepEqual([...colors.slice(400, 404)], [0, 255, 0, 255])
+  world.tick(0)
+  assert.throws(() => world.frame(256), /missing page.*Canvas.page/)
+  const path = await artwork(game), { atlas } = opened(readFileSync(path))
+  assert.deepEqual(atlas, ["a.png", "b.png"].map(file => readFileSync(join(game.home, file))))
+  const parts = packAtlas(atlas)
+  assert.throws(() => atlasPages(parts.subarray(0, -1)), /Missing atlas page 1/)
+  assert.throws(() => packAtlas([Buffer.alloc(8 << 20), Buffer.alloc(8 << 20)]), /16 MiB/)
+  repaint([0, 0, 255])
+  assert.notEqual(await artwork(game), path)
+  repaint([0, 0, 255], 15)
+  await assert.rejects(artwork(game), /b.png.*multiple of 8/)
+
+  // The file and the one-element list are the very same recipe and export.
+  const single = moth(undefined, { presentation: { atlas: "@examples/sunskip/assets/atlas.png" } })
+  const settings = JSON.parse(block("export.json"))
+  const one = { ...single, ...gameProject({ ...settings, presentation: { atlas: [single.presentation.atlas] } }, "export.json", join(root, single.home)) }
+  assert.deepEqual(one, single)
+  assert.equal(await web(one), await web(single))
+}
+
 /** What a page carries, taken apart as its presenter does it. */
 async function media() {
   const parts = async project => {
@@ -229,6 +289,41 @@ async function media() {
     const { sounds } = readGame(name), { cues } = await import(join(root, sounds.table))
     assert.deepEqual(recordings(cues).sort(), Object.keys(sounds.recordings).sort(), name)
   }
+}
+
+/** The same picture with the feature off, on but unused, and with a window left open for one tick. */
+async function clips() {
+  const missing = moth(change("        c.solid(", "        c.clip(rend.area(0, 0, 10, 10))\n        c.solid("))
+  await assert.rejects(wasm(missing, true), /Enable presentation\.clips/)
+  const plain = moth(), game = moth(change("        c.solid(", `        if w.tick == 1 { c.clip(rend.area(12, 16, 120, 90)) }
+        if w.tick == 2 {
+            for i in 0..256 {
+                c.clip(rend.area(i.to_i32(), 0, 1, 10))
+                c.unclip()
+            }
+        }
+        c.solid(`), { presentation: { clips: true, quads: 16 } })
+  const a = await machine(plain, true), b = await machine(game, true)
+  await agrees(game, "dodger", 2)
+  const shaders = async project => opened(readFileSync(await artwork(project)))
+  const base = await shaders(plain), made = await shaders(game)
+  assert.ok(!base.vertex.includes("uBoxes") && !base.fragment.includes("vEdges"))
+  assert.ok(made.vertex.includes("uBoxes") && made.fragment.includes("vEdges"))
+  a.reset(5)
+  b.reset(5)
+  const first = a.frame(256).slice()
+  assert.deepEqual(b.frame(256), first)
+  b.tick(0)
+  const frame = b.frame(256)
+  assert.equal(frame[38], 1)
+  assert.deepEqual([...frame.slice(-4)], [12, 16, 132, 106].map(n => n * 256))
+  const pixels = (await quadCamera(game))(frame, 320, 180)
+  assert.equal(pixels[0], 0)
+  assert.equal(pixels[4 * (16 * 320 + 12)], 0x14)
+  b.tick(0)
+  assert.throws(() => b.frame(256), /at most 255 different clip boxes/)
+  b.reset(5)
+  assert.deepEqual(b.frame(256), first)
 }
 
 /** One typed world under every renderer. Its rules, recording and bot must not notice. */
@@ -307,6 +402,7 @@ async function adoption() {
 async function page() {
   const project = moth(), html = readFileSync(await web(project), "utf8")
   const script = inflateSync(Buffer.from(html.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+  assert.doesNotMatch(script, /vibrate|playEffect|hapticActuators|Vibration/)
   const element = (fields = {}) => Object.assign(new EventTarget(), { hidden: true, children: [], append(...list) { this.children.push(...list) },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 180 }), setPointerCapture() {} }, fields)
   let next, drawn = 0, now = 0
@@ -401,7 +497,7 @@ async function packages() {
 }
 
 const checks = {
-  names, projects, media, renderers, demos, adoption, page, packages, example, broken, large, refusals,
+  names, projects, media, pages, clips, renderers, demos, adoption, page, packages, example, broken, large, refusals,
   notes: async () => { await notes(moth(), 0); await notes(readGame("foxfire"), 0); await notes(readGame("driftline"), 4) },
   driftline: async () => { for (const policy of readGame("driftline").policies) await agrees(readGame("driftline"), policy, 12) },
   foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["pilot", 6]]) await agrees(readGame("foxfire"), policy, count) },

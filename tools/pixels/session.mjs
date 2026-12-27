@@ -55,7 +55,7 @@ function required(project) {
     ...(project.demo && !project.policies?.length ? ["spectator"] : []),
     ...(project.save ? ["profile"] : []),
     ...(project.audio ? ["sound"] : []),
-    ...(project.sounds ? ["events"] : []),
+    ...(project.sounds || project.vibration ? ["events"] : []),
     ...(project.art ? ["prepare"] : []),
     ...(project.backdrop ? ["backdrop", "load_backdrop"] : []),
     ...(project.history ? ["open_history", "live", "practice"] : [])]
@@ -135,26 +135,44 @@ function hooks(project, defines) {
 }
 
 /** The generated file for either kind of game. The players call the same functions with the same arguments. */
-function connect(project, defines, developer) {
-  const { name, typed, controls } = project
+function connect(project, defines, developer, target) {
+  const { name, typed, controls, messages } = project
   const rules = typed && [`width: ${project.width}, height: ${project.height}, keys: ${project.keys}, policies: ${project.policies.length}`,
     `blurs: ${controls.blur !== 0}, quiet: ${controls.point | controls.blur}, packets: ${Boolean(project.presentation)}`,
     `art: ${project.art}, demos: ${project.demo}, saves: ${Boolean(project.save)}, controls: ${masks(project)}`].join(", ")
   const call = typed ? "rend.play." : "rend.pixels.", owner = typed ? "World" : "RendSession", world = typed ? "World" : "u32"
-  const events = project.sounds || typed && developer ? `
+  const events = project.sounds || project.vibration || typed && developer ? `
 @export("rend_events")
 pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>(${typed ? "REND_RULES, " : ""}r, mut e) }
 ` : ""
+  const music = project.music ? `
+@export("rend_music")
+pub fn rend_music(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } else { 0 } }
+` : ""
+  const reader = project.reader && target === "web" ? `
+@export("rend_read")
+pub fn rend_read(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<World>(r[0], mut page[0]) }
+` : ""
+  const form = project.typing && target === "web" ? `
+@export("rend_fields")
+pub fn rend_fields(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World>(r[0], mut form[0]) }
+` : ""
+  const { min, max } = project.screen ?? {}
+  const inbox = messages && [`words: ${messages.words}, queue: ${messages.queue}, continuous: ${!!messages.continuous}`,
+    `engine: ${messages.engineWords ?? 0}`,
+    ...min ? [`min_w: ${min[0]}, min_h: ${min[1]}, max_w: ${max[0]}, max_h: ${max[1]}`] : []].join(", ")
   const values = {
+    MESSAGES: messages ? ", REND_INBOX" : "",
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
     PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",
-    DRAW: project.presentation?.quads ? typed ? "rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o)"
+    DRAW: project.presentation?.quads ? typed ? "rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h)"
       : `rend.pixels.list<${owner}>(r, h, p, art, alpha, mut pixels, mut o)`
       : `${call}draw<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
-    HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }`
+    HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
+      (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
-    TAIL: events + (developer ? inspection(project, defines) : ""),
+    TAIL: events + music + reader + form + (developer ? inspection(project, defines) : ""),
   }
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }
@@ -209,7 +227,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}` +
       (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
 
-    writeFileSync(join(stage, home, "src", generated), connect(project, defines, developer))
+    writeFileSync(join(stage, home, "src", generated), connect(project, defines, developer, target))
 
     mkdirSync(out, { recursive: true })
     if (module) {

@@ -17,6 +17,8 @@ uint32_t rq_prepare(uint32_t *atlas, size_t texels, uint32_t width);
 // The stage fills the picture. A caller with a screen of another shape puts the black around it.
 //
 // atlas:  as rq_prepare left it, or empty when the list has no sprites
+//         For several pages pass atlas_width 0. Put the page count and a pair of words (width, texels including
+//         copies) per page before the prepared pages in atlas. Include the table in texels.
 // back:   rows of `back_width`, or empty when the list has no backdrop
 // dst:    pixels / width whole rows from `first_row`. Threads can share a picture by its rows
 // light:  this call's own room for the light on those rows. ((width + 3) / 4) * (rows / 4 + 3) is always enough,

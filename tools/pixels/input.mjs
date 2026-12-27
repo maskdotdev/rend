@@ -23,7 +23,9 @@ function readKeys({ keys: max, bindings = {}, controls = {} }, text) {
   }, 0)
 }
 
-function readPoint({ width, height }, text) {
+function readPoint({ width, height, screen }, text) {
+  // A recording can be wider than the default stage. Blood checks the point against that tick.
+  if (screen) [width, height] = screen.max
   const [x, y, extra] = text.split(",")
   if (y === undefined || extra !== undefined) throw Error("--point needs X,Y in game pixels")
   return [number(x, "point X", 0, width - 1), number(y, "point Y", 0, height - 1)]

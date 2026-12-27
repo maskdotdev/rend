@@ -1,0 +1,8 @@
+{
+  "id": "games.test.walk", "title": "Walk", "display": "Walk", "description": "Walk through six rooms.",
+  "renderer": "quads", "width": 128, "height": 64,
+  "pictures": { "places": 2, "files": ["one.png", "two.webp", "three.png", "four.webp", "five.webp", "six.png"] },
+  "keys": 3, "bindings": { "Space": 1, "Backspace": 2 }, "controls": { "primary": 1 },
+  "policies": ["walk"], "metrics": { "rooms": "last", "arrivals": "sum" },
+  "tape": { "magic": ["WLK1"], "extension": "walk" }
+}

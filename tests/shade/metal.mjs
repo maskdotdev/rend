@@ -8,9 +8,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { shaderParts } from "../../tools/pixels/packet-art.mjs"
+import { metal } from "../../tools/pixels/build.mjs"
+import { quadShader, shaderParts } from "../../tools/pixels/packet-art.mjs"
 import { metalShaders } from "../../tools/shade/metal.mjs"
-import { pairs, programs, stage, water } from "./scenes.mjs"
+import { clipBlock, pairs, programs, stage, water } from "./scenes.mjs"
 
 const read = file => readFileSync(fileURLToPath(new URL("../../" + file, import.meta.url)), "utf8")
 const dir = mkdtempSync(join(tmpdir(), "rend-shade-"))
@@ -34,6 +35,29 @@ test("every shader compiles for Metal", { skip: process.platform !== "darwin" &&
   await t.test("quads with a material", () => compile(quads(water)))
   for (const [name, pair] of Object.entries(pairs())) await t.test(name, () => compile(metalShaders({ ...PACKETS, ...pair })))
   for (const [name, fragment] of Object.entries(programs)) await t.test(name, () => compile(metalShaders({ ...PACKETS, vertex: stage, fragment })))
+})
+
+test("fourteen atlas pages leave room for the background in Metal", async () => {
+  const vertex = "engine/shaders/quads.vert"
+  const text = await metal({ atlas: Array(14).fill(null), vertex: quadShader(read(vertex), 14), fragment: quadShader(read(names[0]), 14) },
+    { vertex, fragment: names })
+  assert.match(text, /texture14, sampler14/)
+  assert.match(text, /texture1, sampler1/)
+  assert.doesNotMatch(text, /sampler15\b/)
+  if (process.platform === "darwin") compile(text)
+})
+
+test("a clip table stays in its vertex buffer, including the last of 255 boxes", async () => {
+  const vertex = "engine/shaders/quads.vert", files = { vertex, fragment: names }
+  const pair = { vertex: quadShader(read(vertex), 1, true), fragment: quadShader(read(names[0]), 1, true) }
+  assert.ok(pair.vertex.includes(clipBlock))
+  const text = await metal(pair, files)
+  assert.match(text, /device const uint4 \*records \[\[buffer\(2\)\]\]/)
+  assert.match(text, /uBoxes_\d+ = records;/)
+  assert.match(text, /uBoxes_\d+\[clamp\(.*0, 254\)\]/)
+  assert.match(text, /discard_fragment\(\)/)
+  await assert.rejects(metal({ ...pair, vertex: pair.vertex.replace("[255]", "[256]") }, files), /quads.vert:\d+: uBoxes needs 255 entries/)
+  if (process.platform === "darwin") compile(text)
 })
 
 test("what cannot be translated is refused with its file and line", () => {

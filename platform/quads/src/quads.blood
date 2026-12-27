@@ -14,6 +14,7 @@ const LIGHTS: u64 = 33
 const LIT: u64 = 34
 const DARK: u64 = 35
 const STAGE: u64 = 36
+const BOXES: u64 = 38
 const HEADER_WORDS: u64 = 40
 const QUAD_WORDS: u64 = 8
 
@@ -93,6 +94,7 @@ fn levels(width: u64, height: u64) -> [Level; 4] {
 struct View { width: u64, height: u64, stage_width: u64, stage_height: u64, first: u64, rows: u64, light: bool }
 
 /// What sprites and backdrops read.
+@derive(Copy)
 struct Art { atlas: [u32], width: u64, height: u64, levels: [Level; 4], back: [u32], back_width: u64, back_height: u64 }
 
 fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
@@ -103,14 +105,27 @@ fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: 
     let first = first_row.to_u64()
     let rows = dst.len() / wide
     if rows > high || first > high - rows { return false }
-    let tall = atlas_height(atlas.len(), atlas_width.to_u64())
-    if atlas.len() != 0 && tall == 0 { return false }
     let across = back_width.to_u64()
     let down = if across == 0 { 0 } else { back.len() / across }
     if across > MAX_ATLAS || down > MAX_ATLAS || across * down != back.len() { return false }
-    let broad = atlas_width.to_u64()
-    let art = Art { atlas, width: broad, height: tall, levels: levels(broad, tall), back, back_width: across, back_height: down }
-    if !valid(list, art) { return false }
+    // A single page has its width in the argument. Several have a table of widths and lengths before the texels.
+    let table = atlas_width == 0 && atlas.len() != 0
+    let pages = if table { atlas[0].to_u64() } else { 1 }
+    let at = if table { 1 + 2 * pages } else { 0 }
+    if pages == 0 || pages > 14 || at > atlas.len() { return false }
+    let art = [Art { atlas, width: 0, height: 0, levels: levels(0, 0), back, back_width: across, back_height: down }; 14]
+    for i in 0..pages {
+        let broad = if table { atlas[1 + 2 * i] } else { atlas_width }
+        let size = if table { atlas[2 + 2 * i].to_u64() } else { atlas.len() }
+        // An empty place has no texels. Quad.known refuses every source on it.
+        if i != 0 && broad == 0 && size == 0 { continue }
+        let tall = atlas_height(size, broad.to_u64())
+        if (table || size != 0) && tall == 0 || at + size > atlas.len() { return false }
+        art[i] = Art { atlas: atlas[at..at + size], width: broad.to_u64(), height: tall, levels: levels(broad.to_u64(), tall),
+            back, back_width: across, back_height: down }
+        at += size
+    }
+    if at != atlas.len() || !valid(list, art[..pages]) { return false }
 
     let view = View { width: wide, height: high, stage_width: list[STAGE].to_u64(), stage_height: list[STAGE + 1].to_u64(),
         first, rows, light: false }
@@ -120,31 +135,43 @@ fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: 
 
     for pixel in mut dst { pixel = BLACK }
     let count = list[COUNT].to_u64()
+    let boxes = list[HEADER_WORDS + QUAD_WORDS * (count + list[LIGHTS].to_u64())..]
     let lit = if dark == 0 { 0 } else { list[LIT].to_u64() }
-    for i in 0..lit { paint(quad(list, i), art, view, mut dst) }
+    for i in 0..lit { paint(quad(list, i), boxes, art, view, mut dst) }
     if dark != 0 {
         for i in 0..dim.width * dim.rows { light[i] = shade(dark) }
-        for i in count..count + list[LIGHTS].to_u64() { paint(quad(list, i), art, dim, mut light[..dim.width * dim.rows]) }
+        for i in count..count + list[LIGHTS].to_u64() { paint(quad(list, i), boxes, art, dim, mut light[..dim.width * dim.rows]) }
         darken(light, dim, view, mut dst)
     }
-    for i in lit..count { paint(quad(list, i), art, view, mut dst) }
+    for i in lit..count { paint(quad(list, i), boxes, art, view, mut dst) }
     true
 }
 
-fn valid(list: [u32], art: Art) -> bool {
+fn valid(list: [u32], art: [Art]) -> bool {
     if list.len() < HEADER_WORDS || list[0] != SCHEMA { return false }
     let quads = list[COUNT].to_u64() + list[LIGHTS].to_u64()
-    if list.len() < HEADER_WORDS + quads * QUAD_WORDS || list[LIT] > list[COUNT] { return false }
+    let end = HEADER_WORDS + quads * QUAD_WORDS
+    let boxes = list[BOXES].to_u64()
+    if boxes > 255 || list.len() < end + 4 * boxes || list[LIT] > list[COUNT] { return false }
     if list[DARK] != 0 && list[DARK] & 255 != 255 { return false }
     for side in [list[STAGE], list[STAGE + 1]] { if side < MIN_STAGE || side.to_u64() > MAX_SIDE { return false } }
-    for i in 0..quads { if !quad(list, i).known(art) { return false } }
+    for i in 0..boxes {
+        let at = end + 4 * i
+        if list[at] >= list[at + 2] || list[at + 1] >= list[at + 3] ||
+            list[at + 2] > list[STAGE] * 256 || list[at + 3] > list[STAGE + 1] * 256 { return false }
+    }
+    for i in 0..quads {
+        let q = quad(list, i)
+        if q.clip > list[BOXES] || q.clip != 0 && i >= list[COUNT].to_u64() { return false }
+        if q.page >= art.len() || !q.known(art[q.page]) { return false }
+    }
     true
 }
 
 /// A quad of the list. Places are in 256ths of a stage pixel and sizes in 128ths, so `w` is also half of it in 256ths.
 struct Quad {
     kind: u32, flags: u32, turn: u32, x: i64, y: i64, w: i64, h: i64,
-    left: u64, top: u64, across: u64, down: u64, color: u32, effect: u32, extra: u32 // with the bits above it, which are 0
+    left: u64, top: u64, across: u64, down: u64, color: u32, effect: u32, extra: u32, page: u64, clip: u32
 }
 
 /// The only place that knows the words of a quad.
@@ -156,12 +183,13 @@ fn quad(list: [u32], i: u64) -> Quad {
         kind: q[7] & 255, flags: q[7] & 0xff00, turn: q[7] >> 16, x: signed(q[0]), y: signed(q[1]),
         w: (q[2] & 0xffff | (q[0] >> 24) << 16).to_i64(), h: (q[2] >> 16 | (q[1] >> 24) << 16).to_i64(),
         left: (q[3] & 0xffff).to_u64(), top: (q[3] >> 16).to_u64(), across: (q[4] & 0xffff).to_u64(), down: (q[4] >> 16).to_u64(),
-        color: q[5], effect: q[6] & 1023, extra: q[6] >> 10
+        color: q[5], effect: q[6] & 1023, extra: q[6] >> 10 & 1023, page: (q[6] >> 20 & 15).to_u64(), clip: q[6] >> 24
     }
 }
 
 fn Quad.known(q: Quad, art: Art) -> bool {
     if q.kind > GLYPH || q.flags & 0xf800 != 0 || q.effect > MAX_EFFECT || q.extra > MAX_EFFECT { return false }
+    if q.page != 0 && q.kind != SPRITE && q.kind != GLYPH { return false }
     if q.kind == BACKDROP { return art.back.len() != 0 }
     if q.kind != SPRITE && q.kind != GLYPH { return true }
     q.across != 0 && q.down != 0 && q.left + q.across <= art.width && q.top + q.down <= art.height
@@ -353,15 +381,26 @@ struct Brush {
     soft: i64, middle: i64
 }
 
-fn paint(q: Quad, art: Art, view: View, mut dst: [u32]) {
+fn paint(q: Quad, boxes: [u32], pages: [Art], view: View, mut dst: [u32]) {
     let .Some(p) = place(q, view) else { return }
-    let b = brush(q, art, view, p)
+    // Cut the rows and columns before painting. The middle and sides still belong to the whole quad.
+    if q.clip != 0 {
+        let at = 4 * (q.clip.to_u64() - 1)
+        let w = view.width.to_i64()
+        let h = view.height.to_i64()
+        p.left = std.num.max(p.left, edge(boxes[at].to_i64(), w, view.stage_width.to_i64(), 0))
+        p.top = std.num.max(p.top, edge(boxes[at + 1].to_i64(), h, view.stage_height.to_i64(), 0))
+        p.right = std.num.min(p.right, edge(boxes[at + 2].to_i64(), w, view.stage_width.to_i64(), 0))
+        p.bottom = std.num.min(p.bottom, edge(boxes[at + 3].to_i64(), h, view.stage_height.to_i64(), 0))
+        if p.left >= p.right || p.top >= p.bottom { return }
+    }
+    let b = brush(q, pages[q.page], view, p)
     let sides = p.sides(if q.soft() { HALF } else { 0 })
-    if b.path(q, art, p) is .Some(path) {
-        path.paint(b, art.atlas, p, sides, view, mut dst)
+    if b.path(q, pages[q.page], p) is .Some(path) {
+        path.paint(b, pages[q.page].atlas, p, sides, view, mut dst)
         return
     }
-    b.paint(art, p, sides, view, mut dst)
+    b.paint(pages[q.page], p, sides, view, mut dst)
 }
 
 fn Brush.paint(b: Brush, art: Art, p: Place, sides: Sides, view: View, mut dst: [u32]) {

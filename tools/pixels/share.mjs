@@ -10,9 +10,11 @@ import { basename, dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { readGame } from "../export/project.mjs"
-import { root, wasm, web } from "./build.mjs"
+import { musicFile } from "./music.mjs"
+import { out, root, servePicture, wasm, web } from "./build.mjs"
 import { catalog } from "./catalog.mjs"
 import { number } from "./input.mjs"
+import { tapeText } from "./tape.mjs"
 import { folder, keep, visitName } from "./runs.mjs"
 
 const usage = `Usage: ./rend share [GAME...] [--host ADDRESS] [--port N]
@@ -25,7 +27,7 @@ Open the page again after an edit to play the new rules. Ctrl-C stops. Read what
 
 Anyone who can reach the address can play and add recordings, so choose one on a network you trust.
 `
-const LIMIT = 6 << 20 // characters in one message. An hour that changes input on every tick is shorter
+const NOTES = 2 << 20 // room for marks, notes and other fields alongside the recording
 const POLICY = ["default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'", "style-src 'unsafe-inline'", "img-src data: blob:",
   "connect-src 'self' blob:", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; ")
 
@@ -47,7 +49,7 @@ const list = games => `<!doctype html>
   b { font-size: 1.1em }
 </style>
 <h1>Play anything</h1>
-<p>Your runs are kept as recordings. Tap ⚑ in a game if a moment is fun, dull, unfair or confusing.</p>
+<p>Your runs are kept as recordings. Recording stops before you type in a game field. Tap ⚑ in a game if a moment is fun, dull, unfair or confusing.</p>
 ${games.map(({ name, display, description }) => `<a href="/${name}/"><b>${escape(display)}</b><p>${escape(description)}</p></a>`).join("\n")}
 </html>
 `
@@ -102,24 +104,37 @@ export async function share(names, { host = "127.0.0.1", port = 0, build = pageO
     if (pathname === "/" && req.method === "GET") {
       return send("text/html; charset=utf-8", list(names.filter(name => pages.has(name)).map(name => pages.get(name).project)))
     }
-    const [, name, rest] = pathname.match(/^\/([a-z][a-z0-9_]*)\/(run)?$/) ?? []
+    const [, name, rest] = pathname.match(/^\/([a-z][a-z0-9_]*)\/(run|music\/.*|pictures\/.*)?$/) ?? []
     if (!names.includes(name)) return send("text/plain", "Not found.", 404)
+    if (rest?.startsWith("pictures/")) {
+      if (req.method === "GET" && servePicture(pages.get(name)?.project, rest, res)) return
+      return send("text/plain", "Not found.", 404)
+    }
+    if (rest?.startsWith("music/")) {
+      const project = pages.get(name)?.project
+      const bytes = req.method === "GET" && project?.music && musicFile(out(project), rest)
+      return bytes ? send("audio/mpeg", bytes) : send("text/plain", "Not found.", 404)
+    }
     if (!rest) {
       if (req.method !== "GET") return send("text/plain", "Not allowed.", 405)
       const page = await refresh(name)
       if (!page) return send("text/plain", `${name} could not be built. The terminal says why.`, 503)
+      if (page.project.pictures) res.setHeader("Content-Security-Policy", POLICY + "; worker-src blob:")
       const visit = visitName(new Date(), randomBytes(4).toString("hex"))
       const data = JSON.stringify({ game: name, rules: page.rules, visit, pass: passFor(name, visit) })
       return send("text/html; charset=utf-8", `${page.html}<script type="application/json" id="playtest">${data}</script>\n`)
     }
     if (req.method !== "POST") return send("text/plain", "Not allowed.", 405)
     if (req.headers["content-type"] !== "application/json" || req.headers.origin !== url) return send("text/plain", "Refused.", 403)
+    const project = pages.get(name)?.project ?? readGame(name)
+    const limit = tapeText(project) + NOTES
     let body = "", note
     req.setEncoding("utf8")
     try {
-      for await (const chunk of req) if ((body += chunk).length > LIMIT) return send("text/plain", "Too large.", 413)
+      // Drain a long upload without keeping it or resetting the connection on the next request.
+      for await (const chunk of req) if (body.length <= limit) body += chunk
+      if (body.length > limit) return send("text/plain", "Too large.", 413)
     } catch { return } // the browser hung up and sends the run again
-    const project = pages.get(name)?.project ?? readGame(name)
     try {
       const sent = JSON.parse(body)
       if (!sent || !fits(name, sent)) throw Error("The page was opened for another visit")

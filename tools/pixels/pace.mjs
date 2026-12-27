@@ -15,7 +15,7 @@ import { native, root, web } from "./build.mjs"
 import { quadCamera } from "./camera.mjs"
 import { number } from "./input.mjs"
 import { difference } from "./pictures.mjs"
-import { usedWords } from "./presentation.mjs"
+import { usedWords } from "./machine.mjs"
 
 const usage = `Usage: ./rend pace GAME [--on BROWSER,...] [--seconds N] [--host ADDRESS] [--port N] [--json]
 

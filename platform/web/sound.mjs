@@ -22,7 +22,7 @@ export const recordings = (cues) => [
 export function createSound({ cues, voice, load }) {
   const samples = {}
   const voices = new Map()
-  let context, output, hiss
+  let context, output, hiss, gain, level = 1
   let on = false
 
   async function open() {
@@ -30,7 +30,9 @@ export function createSound({ cues, voice, load }) {
     await context.resume()
     // Several loud events in one tick must not clip.
     output = context.createDynamicsCompressor()
-    output.connect(context.destination)
+    gain = context.createGain()
+    gain.gain.value = level
+    output.connect(gain).connect(context.destination)
     hiss = context.createBuffer(1, context.sampleRate, context.sampleRate)
     const wave = hiss.getChannelData(0)
     for (let i = 0; i < wave.length; i++) wave[i] = Math.random() * 2 - 1
@@ -82,6 +84,10 @@ export function createSound({ cues, voice, load }) {
     node.stop(end + 0.02)
   }
   return {
+    level(value) {
+      level = value
+      if (gain) gain.gain.setTargetAtTime(value, context.currentTime, 0.01)
+    },
     get on() {
       return on
     },
@@ -94,7 +100,7 @@ export function createSound({ cues, voice, load }) {
         on = !on
       } catch (error) {
         await context?.close().catch(() => {})
-        context = null
+        context = gain = null
         voices.clear()
         on = false
         throw error

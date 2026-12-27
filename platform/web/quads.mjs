@@ -1,7 +1,7 @@
 // Draws the list of rend.Canvas with WebGL 2, at the size of its canvas. docs/drawing.md describes the list and the
 // rules for every pixel. engine/shaders/quads.vert and quads.frag come with the game's artwork.
 
-const SCHEMA = 5, CLOCK = 1, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37
+const SCHEMA = 5, CLOCK = 1, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37, BOXES = 38
 const FIRST = 40, WORDS = 8, BYTES = WORDS * 4
 const FRAMES = 3 // the card may still read the list of an earlier picture, so every picture in a row has its own
 const LEVELS = 3 // smaller copies of the atlas
@@ -18,7 +18,24 @@ export function fit(across, down, width, height) {
   return [(across - w) >> 1, (down - h) >> 1, w, h]
 }
 
-export function createQuads(canvas, { preserve = false } = {}) {
+/** A single PNG starts with 137. Several start with their count and the byte length of each. */
+export function atlasPages(bytes) {
+  if (bytes[0] === 137) return [bytes]
+  const table = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  const count = bytes.length >= 4 && table.getUint32(0, true)
+  let at = 4 + count * 4
+  if (count < 2 || count > 14 || at > bytes.length) throw Error("Invalid atlas page count. Rebuild the artwork.")
+  const pages = []
+  for (let i = 0; i < count; i++) {
+    const size = table.getUint32(4 + i * 4, true)
+    if (!size || at + size > bytes.length) throw Error("Missing atlas page " + i + ". Rebuild the artwork.")
+    pages.push(bytes.subarray(at, at += size))
+  }
+  if (at !== bytes.length) throw Error("Unexpected bytes after the atlas pages. Rebuild the artwork.")
+  return pages
+}
+
+export function createQuads(canvas, { preserve = false, pictures } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
     preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
   if (!gl) return null
@@ -64,16 +81,22 @@ export function createQuads(canvas, { preserve = false } = {}) {
     return made
   }
 
-  /** Takes the game's shaders and decoded pictures. Both pictures need premultiplied colors. */
+  /** Takes the game's shaders and decoded pictures. All pictures need premultiplied colors. */
   function load({ vertex, fragment, atlas, back }) {
     const next = link(HEAD + vertex, HEAD + fragment, ["aPlace", "aStyle"])
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
     if (program) gl.deleteProgram(program.program)
     program = next
+    program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
     cover ??= link(COVER, LAY, [])
-    textures = { atlas: texture(0, atlas, LEVELS), back: texture(1, back, 0) }
+    textures = { back: texture(1, back, 0) }
     gl.useProgram(program.program)
-    if (program.uAtlas) gl.uniform1i(program.uAtlas, 0)
+    for (let i = 0; i < atlas.length; i++) {
+      const unit = i ? i + 2 : 0 // 1 is the background and 2 the light
+      textures[i] = texture(unit, atlas[i], LEVELS)
+      gl.uniform1i(i ? program["uPage" + i] : program.uAtlas, unit)
+    }
+    pictures?.attach(gl, program, texture)
     if (program.uBack) gl.uniform1i(program.uBack, 1)
     gl.useProgram(cover.program)
     gl.uniform1i(cover.uLight, 2)
@@ -89,6 +112,13 @@ export function createQuads(canvas, { preserve = false } = {}) {
       }
       return { vao, buffer, room: 0 }
     })
+    // WebGL needs the whole block bound even for a picture without clips. Its default binding is zero.
+    if (program.clips) for (const list of lists) {
+      if (list.clips) continue
+      list.clips = gl.createBuffer()
+      gl.bindBuffer(gl.UNIFORM_BUFFER, list.clips)
+      gl.bufferData(gl.UNIFORM_BUFFER, 255 * 16, gl.DYNAMIC_DRAW)
+    }
   }
 
   function quads(from, count) {
@@ -128,6 +158,8 @@ export function createQuads(canvas, { preserve = false } = {}) {
     if (gl.isContextLost()) return
     const count = words[COUNT], lights = words[LIGHTS], all = count + lights, width = words[WIDTH], height = words[HEIGHT]
     if (words[0] !== SCHEMA || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
+    const boxes = words[BOXES], end = FIRST + all * WORDS
+    if (boxes > 255 || end + 4 * boxes > words.length || boxes && !program.clips) throw Error("Check the clip boxes and enable presentation.clips.")
     const across = gl.drawingBufferWidth, down = gl.drawingBufferHeight, [left, top, w, h] = fit(across, down, width, height)
     const list = lists[turn = (turn + 1) % FRAMES]
     gl.bindVertexArray(list.vao)
@@ -136,7 +168,11 @@ export function createQuads(canvas, { preserve = false } = {}) {
       list.room = Math.max(256, all + (all >> 1)) // a crowd that grows does not ask for more memory every time
       gl.bufferData(gl.ARRAY_BUFFER, list.room * BYTES, gl.DYNAMIC_DRAW)
     }
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
+    if (all) gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
+    if (program.clips) {
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, list.clips)
+      if (boxes) gl.bufferSubData(gl.UNIFORM_BUFFER, 0, words, end, boxes * 4)
+    }
 
     gl.useProgram(program.program)
     gl.uniform2f(program.uStage, width, height)
@@ -160,15 +196,15 @@ export function createQuads(canvas, { preserve = false } = {}) {
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { program = cover = lists = textures = light = undefined }
+  function forget() { pictures?.lost(); program = cover = lists = textures = light = undefined }
 
   return { gl, load, draw, forget }
 }
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
  *  hears that the picture is gone for now and `restored()` that it can be drawn again. */
-export function quadPresenter(canvas, { display, preserve, lost, restored, fail } = {}) {
-  const quads = createQuads(canvas, { preserve })
+export function quadPresenter(canvas, { display, preserve, lost, restored, fail, pictures } = {}) {
+  const quads = createQuads(canvas, { preserve, pictures })
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
   let shown, ready = false
@@ -179,8 +215,10 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail 
     if (bytes.length < 44 || info.getUint32(0) !== 0x52504131 || info.getUint32(8, true) !== 3) throw Error("Invalid artwork for quads")
     let at = info.getUint32(4, true)
     const parts = [12, 16, 20, 24].map(size => bytes.slice(at, at += info.getUint32(size, true)))
-    const text = part => new TextDecoder().decode(part), images = await Promise.all(parts.slice(2).map(picture))
-    const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas: images[0], back: images[1] }
+    if (at > bytes.length - 44) throw Error("Truncated artwork. Rebuild the atlas pages.")
+    const text = part => new TextDecoder().decode(part)
+    const [back, ...atlas] = await Promise.all([parts[3], ...atlasPages(parts[2])].map(picture))
+    const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas, back }
     return { abort() {}, commit() {
       shown = next
       // Without a card everything waits for `webglcontextrestored` below.

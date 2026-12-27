@@ -1,0 +1,36 @@
+namespace rend
+
+@derive(Copy)
+priv struct Menu { version: u32 }
+
+impl rend.play.Game for Menu {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = Menu { version: seed } }
+    fn step(mut w: Self, input: rend.play.Input) { w.version = input.keys }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn read(w: Self, mut page: Reader) {
+        if w.version == 4 { return }
+        page.add(Control { id: 7, role: .Toggle, area: area(1, 2, 3, 4), pressed: w.version == 2 },
+            if w.version == 1 { "Zoé" } else { "Noël" })
+        if w.version == 3 { page.say("Été"); page.urgent("火") }
+    }
+}
+
+priv fn empty_reader() -> Reader {
+    let zero = Entry { id: 0, state: 0, x: 0, y: 0, w: 0, h: 0, end: 0 }
+    Reader { count: 0, used: 0, status: 0, entries: [zero; 1024], text: [0; 16384] }
+}
+
+test "the reader notices names, state, repeated announcements and the last control leaving" {
+    let r = empty_reader()
+    assert reading(Menu { version: 0 }, mut r) == 1
+    assert reading(Menu { version: 0 }, mut r) == 0
+    assert reading(Menu { version: 1 }, mut r) == 1
+    assert r.entries[0].end == 4 && r.text[..4] == [90, 111, 195, 169]
+    assert reading(Menu { version: 0 }, mut r) == 1
+    assert reading(Menu { version: 2 }, mut r) == 1
+    assert r.entries[0].state == 9
+    assert reading(Menu { version: 3 }, mut r) == 3
+    assert reading(Menu { version: 3 }, mut r) == 2
+    assert r.entries[2].end == 13 && r.entries[2].state == 7
+    assert reading(Menu { version: 4 }, mut r) == 1 && r.count == 0
+}

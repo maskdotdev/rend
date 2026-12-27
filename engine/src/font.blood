@@ -19,7 +19,10 @@ const LARGEST: i64 = 0x100000000 // 65,536 pixels, in as many parts
 /// characters for its code, then 2 each for x, y, width and height in the atlas, for its step, for the middle of its
 /// quad right of and below the start of the baseline, and for its row and column in `kerns`. That has a character for
 /// every pair of a letter and the next, in hundredths of the size.
-pub struct Font { em: u32, rise: u32, line: u32, kinds: u32, marks: str, kerns: str }
+pub struct Font {
+    em: u32, rise: u32, line: u32, kinds: u32, marks: str, kerns: str,
+    squares: Squares = Squares {}
+}
 
 /// Which part of the line stands at its x.
 @derive(Copy, Eq)
@@ -52,17 +55,16 @@ impl Face for Font {
 }
 
 /// Draws one line and returns how wide it is.
-pub fn Canvas.words(mut c: Canvas, face: Font, value: str, at: Words) -> i32 { scaled(c.run(face, value, at, 0), at.size) }
+pub fn Canvas.words(mut c: Canvas, face: Font, value: [u8], at: Words) -> i32 { scaled(c.run(face, value, at, 0), at.size) }
 
-/// Draws text in lines of at most `width` and returns how high they are together. A line ends at a newline or between
-/// two words. A word that is too long for a line is cut.
-pub fn Canvas.paragraph(mut c: Canvas, face: Font, value: str, width: i32, at: Words) -> i32 {
+/// Draws lines of the given width and returns their total height. A long word is cut.
+/// Even on a very narrow line, a bracket or a small kana stays with its letter.
+pub fn Canvas.paragraph(mut c: Canvas, face: Font, value: [u8], width: i32, at: Words) -> i32 {
     let from: u64 = 0
     let down: i64 = 0
     while from < value.len() {
         let found = face.fit(value, from, width, at.size)
-        let line: view str = value[from..found.to]
-        let _ = c.run(face, line, at, down)
+        let _ = c.run(face, value[from..found.to], at, down)
         from = found.next
         down += face.line.to_i64()
     }
@@ -70,7 +72,7 @@ pub fn Canvas.paragraph(mut c: Canvas, face: Font, value: str, width: i32, at: W
 }
 
 /// How high `Canvas.paragraph` will be.
-pub fn Font.height(face: Font, value: str, width: i32, size: i32) -> i32 {
+pub fn Font.height(face: Font, value: [u8], width: i32, size: i32) -> i32 {
     let from: u64 = 0
     let down: i64 = 0
     while from < value.len() {
@@ -81,33 +83,53 @@ pub fn Font.height(face: Font, value: str, width: i32, size: i32) -> i32 {
 }
 
 /// How much of `value` from byte `from` fits into one line. The spaces at its end belong to no line.
-pub fn Font.fit(face: Font, value: str, from: u64, width: i32, size: i32) -> Break {
+pub fn Font.fit(face: Font, value: [u8], from: u64, width: i32, size: i32) -> Break {
     let most = width.to_i64() * WHOLE / std.num.max(size, 1).to_i64()
     let found = Break { to: from, next: from } // the last gap between two words
-    let spaced = false
+    let spaces = from
+    let previous = Boundary.Word
+    let cut = from
     let pen: i64 = 0
     let before = NO_MARK
     let at = from
     while at < value.len() {
-        let letter = std.text.decode_char(value, at)
+        let letter = decoded(value, at)
         let code = letter.c
-        if code == '\n' { return Break { to: if spaced { found.to } else { at }, next: at + 1 } }
-        let mark = face.mark(code)
-        pen += face.kern(before, mark) + face.field(mark, 11)
-        if code == ' ' {
-            found = Break { to: if spaced { found.to } else { at }, next: at + 1 }
-        } else if pen > most && at > from {
-            return if found.to > from { found } else { Break { to: at, next: at } }
+        if code == '\n' { return Break { to: spaces, next: at + 1 } }
+        pen += face.advance(code, mut before)
+        if code == ' ' { at += 1; continue }
+        // Delay a break at spaces until we know what follows them.
+        let current = if SQUARE_PAGE != 0 && face.squares.first != 0 { boundary(code) } else { Boundary.Word }
+        if previous != .Open && current != .Close {
+            cut = at
+            if spaces < at || previous == .Loose || current == .Loose || current == .Open || previous == .Close {
+                found = Break { to: spaces, next: at }
+            }
         }
-        spaced = code == ' '
-        before = mark
+        if pen > most && at > from {
+            if found.to > from { return found }
+            if cut > from { return Break { to: cut, next: cut } }
+        }
+        previous = current
         at += letter.len
+        spaces = at
     }
-    Break { to: if spaced { found.to } else { at }, next: at }
+    Break { to: spaces, next: at }
+}
+
+fn decoded(value: [u8], at: u64) -> std.text.Decoded {
+    std.bytes.decode_utf8_at(value, at) ?? std.text.Decoded { c: std.text.Char(0xfffd), len: 1 }
+}
+
+@derive(Copy)
+struct Glyph {
+    source: u32 = 0, w: i64 = 0, h: i64 = 0, em: i64 = 0,
+    right: i64 = 0, below: i64 = 0, step: i64 = WHOLE
 }
 
 /// Draws a line `down` thousandths of the size below its place and returns its width in thousandths.
-priv fn Canvas.run(mut c: Canvas, face: Font, value: str, at: Words, down: i64) -> i64 {
+priv fn Canvas.run(mut c: Canvas, face: Font, value: [u8], at: Words, down: i64) -> i64 {
+    if SQUARE_PAGE == 0 && face.squares.first != 0 { c.refuse(NO_SQUARES); return 0 }
     if at.weight > MAX_EFFECT || at.soft > MAX_EFFECT {
         c.refuse(MALFORMED)
         return 0
@@ -123,42 +145,77 @@ priv fn Canvas.run(mut c: Canvas, face: Font, value: str, at: Words, down: i64) 
     let y = (std.num.clamp(at.y.to_i64() - c.eye_y.to_i64(), 0 - c.far, c.far) * c.reach) >> 32
     let across = cos(at.turn).to_i64()
     let along = sin(at.turn).to_i64()
-    let em = face.em.to_i64()
+    let sheet = c.sheet
     let pen = start
     let before = NO_MARK
-    for letter in value.chars() {
-        let mark = face.mark(letter)
-        pen += face.kern(before, mark)
-        let w = face.field(mark, 7)
-        let h = face.field(mark, 9)
+    let i: u64 = 0
+    while i < value.len() {
+        let letter = decoded(value, i)
+        i += letter.len
+        let glyph = if face.squares.find(letter.c) is .Some(cell) {
+            before = NO_MARK
+            c.square(face.squares, cell)
+        } else {
+            c.sheet = sheet
+            let mark = face.mark(letter.c)
+            pen += face.kern(before, mark)
+            before = mark
+            Glyph {
+                source: (face.field(mark, 3) | face.field(mark, 5) << 16).to_u32(),
+                w: face.field(mark, 7), h: face.field(mark, 9), em: face.em.to_i64(),
+                right: face.field(mark, 13) - 2048, below: face.field(mark, 15) - 2048, step: face.field(mark, 11)
+            }
+        }
+        let w = glyph.w
+        let h = glyph.h
         if w != 0 && size != 0 {
             // 256ths of a pixel from the place of the line, along it and then turned with it.
-            let dx = (pen + face.field(mark, 13) - 2048) * size / 256000
-            let dy = (down + face.rise.to_i64() + face.field(mark, 15) - 2048) * size / 256000
+            let dx = (pen + glyph.right) * size / 256000
+            let dy = (down + face.rise.to_i64() + glyph.below) * size / 256000
             c.free = 1 // no packet can say this
             let to_x = x + ((dx * across - dy * along) >> 16)
             let to_y = y + ((dx * along + dy * across) >> 16)
-            c.push(to_x, to_y, (w * size / em + 256) >> 9, (h * size / em + 256) >> 9, Quad {
-                from: (face.field(mark, 3) | face.field(mark, 5) << 16).to_u32(), part: (w | h << 16).to_u32(), color: at.color,
+            c.push(to_x, to_y, (w * size / glyph.em + 256) >> 9, (h * size / glyph.em + 256) >> 9, Quad {
+                from: glyph.source, part: (w | h << 16).to_u32(), color: at.color,
                 effect: at.weight | at.soft << 10, kind: GLYPH | (((at.turn & 0xffff) + c.turn) & 0xffff) << 16
             })
         }
-        pen += face.field(mark, 11)
-        before = mark
+        pen += glyph.step
     }
+    c.sheet = sheet
     pen - start
 }
 
 /// How far a line moves the pen, in thousandths of the size.
-priv fn Font.long(face: Font, value: str) -> i64 {
+priv fn Font.long(face: Font, value: [u8]) -> i64 {
     let pen: i64 = 0
     let before = NO_MARK
-    for letter in value.chars() {
-        let mark = face.mark(letter)
-        pen += face.kern(before, mark) + face.field(mark, 11)
-        before = mark
+    let i: u64 = 0
+    while i < value.len() {
+        let b = value[i].to_u32()
+        if b < 128 {
+            let mark = face.mark(b)
+            pen += face.kern(before, mark) + face.field(mark, 11)
+            before = mark
+            i += 1
+            continue
+        }
+        let letter = decoded(value, i)
+        pen += face.advance(letter.c, mut before)
+        i += letter.len
     }
     pen
+}
+
+priv fn Font.advance(face: Font, code: u32, mut before: u64) -> i64 {
+    if face.squares.find(code).is_some() {
+        before = NO_MARK
+        return WHOLE
+    }
+    let mark = face.mark(code)
+    let step = face.kern(before, mark) + face.field(mark, 11)
+    before = mark
+    step
 }
 
 /// The line of `marks` for a character, or the one of the box.

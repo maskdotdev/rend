@@ -12,6 +12,8 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
+import { musicFile } from "./music.mjs"
+import { tapeText } from "./tape.mjs"
 import { sources, watchSources } from "./sources.mjs"
 import { refusal } from "../../platform/web/pixel-preview.mjs"
 
@@ -82,6 +84,15 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
       for (const file of [project.sounds.table, ...Object.values(project.sounds.recordings)]) sounds.update(readFileSync(join(root, file)))
       project.sounds.revision = sounds.digest("hex").slice(0, 12)
     }
+    if (project.music) {
+      const music = createHash("sha256")
+      for (const { file } of project.music.tracks) music.update(readFileSync(join(root, file)))
+      project.music.revision = music.digest("hex").slice(0, 12)
+    }
+    if (project.messages?.adapter) {
+      project.messages.revision = createHash("sha256").update(readFileSync(join(root, project.messages.adapter))).digest("hex").slice(0, 12)
+    }
+    if (project.pictures) project.picturePaths = await tools.picturePaths(project)
     const hash = createHash("sha256")
     for (const part of [JSON.stringify(project), wasm, archive ? readFileSync(archive) : "", art]) {
       hash.update(createHash("sha256").update(part).digest())
@@ -110,7 +121,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
   async function route(req, res) {
     const send = (type, body, status = 200) => res.writeHead(status, { "Content-Type": type }).end(body)
     res.setHeader("Cache-Control", "no-store")
-    res.setHeader("Content-Security-Policy", POLICY)
+    res.setHeader("Content-Security-Policy", current.project.pictures ? POLICY + "; worker-src blob:" : POLICY)
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin")
     res.setHeader("X-Content-Type-Options", "nosniff")
     res.setHeader("Referrer-Policy", "no-referrer")
@@ -121,7 +132,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     const { pathname, searchParams } = new URL(req.url, url)
     if (operator && req.method === "POST" && pathname === "/answer") {
       if (req.headers["content-type"] !== "application/json" || req.headers.origin !== url) return send("text/plain", "Refused.", 403)
-      const limit = current.project.width * current.project.height * 6 + (3 << 20)
+      const limit = current.project.width * current.project.height * 6 + tapeText(current.project) + (1 << 20)
       let body = ""
       for await (const chunk of req) if ((body += chunk).length > limit) return send("text/plain", "Too large.", 413)
       return send("text/plain", "", operator.accept(searchParams.get("tab"), JSON.parse(body)) ? 200 : 409)
@@ -146,6 +157,11 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     }
     if (pathname === "/pixel-preview.mjs") return send("text/javascript", readFileSync(hook))
     const { project, revision, wasm, art } = current
+    if (project.pictures && tools.servePicture(project, pathname.slice(1), res)) return
+    if (project.music && pathname.startsWith("/music/")) {
+      const bytes = musicFile(tools.out(project), pathname.slice(1))
+      if (bytes) return send("audio/mpeg", bytes)
+    }
     if (pathname === "/preview") {
       const command = operator?.command(searchParams.get("tab"))
       return send("application/json", JSON.stringify({ project, revision, command }))

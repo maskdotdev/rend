@@ -15,9 +15,10 @@ function premultiplied(data) {
 }
 
 /** `atlas` and `back` are { width, height, data } with straight RGBA, as decodePng returns them. Either may be missing.
+ *  `atlas` may also be a list of such pictures in page order.
  *  `draw` returns the RGBA bytes of a picture, borrowed until the next one. In another shape than that of the stage it
  *  has black around it. */
-export async function quadPainter({ atlas, back } = {}) {
+export async function quadPainter({ atlas, back, pictures } = {}) {
   const { instance: { exports: renderer } } = await WebAssembly.instantiate(readFileSync(await quadModule()), {})
   renderer.__wasm_call_ctors?.()
   const room = words => {
@@ -25,16 +26,11 @@ export async function quadPainter({ atlas, back } = {}) {
     if (!at) throw Error("The renderer has no memory left.")
     return [at, words]
   }
-  const load = (picture, words) => {
-    const place = room(words)
-    if (words) new Uint8Array(renderer.memory.buffer, place[0]).set(premultiplied(picture.data))
-    return place
-  }
-  const texels = atlas ? atlas.width * atlas.height / 64 * 85 : 0
-  if (texels % 1) throw Error("The sides of an atlas must be multiples of 8.")
-  const sprites = load(atlas, texels), wall = load(back, back ? back.width * back.height : 0)
-  if (atlas && renderer.rq_prepare(...sprites, atlas.width) !== 1) throw Error("The sides of an atlas must be multiples of 8 up to 8192.")
-
+  const pages = atlas ? [atlas].flat() : []
+  const first = pages.length, count = first + (pictures?.places ?? 0)
+  if (count > 14) throw Error("Use at most 14 pages in the atlas.")
+  const wall = room(back ? back.width * back.height : 0)
+  if (back) new Uint8Array(renderer.memory.buffer, wall[0]).set(premultiplied(back.data))
   // Memory for the largest list and picture so far.
   const rooms = {}
   const reuse = (name, words) => {
@@ -44,24 +40,69 @@ export async function quadPainter({ atlas, back } = {}) {
     }
     return [rooms[name][0], words]
   }
-  return {
-    draw(list, width, height) {
-      // The stage as large as it fits, in whole pixels and in the middle.
-      const [stageWidth, stageHeight] = list.subarray(36, 38), flat = width * stageHeight > height * stageWidth
-      const w = flat ? Math.floor(height * stageWidth / stageHeight) : width
-      const h = flat ? height : Math.floor(width * stageHeight / stageWidth)
-      const words = reuse("list", list.length), stage = reuse("stage", w * h)
-      const light = reuse("light", Math.ceil(w / 4) * Math.ceil(h / 4))
-      new Uint32Array(renderer.memory.buffer, ...words).set(list)
-      if (renderer.rq_draw(...words, ...sprites, atlas?.width ?? 0, ...wall, back?.width ?? 0, w, h, 0, ...light, ...stage) !== 1) {
-        throw Error("The renderer refused the list.")
-      }
-      const drawn = new Uint8Array(renderer.memory.buffer, stage[0], w * h * 4)
-      if (w === width && h === height) return drawn
-      const picture = new Uint8Array(width * height * 4), left = width - w >> 1, top = height - h >> 1
-      for (let i = 3; i < picture.length; i += 4) picture[i] = 255
-      for (let y = 0; y < h; y++) picture.set(drawn.subarray(y * w * 4, (y + 1) * w * 4), ((top + y) * width + left) * 4)
-      return picture
-    },
+  // A table entry with zero width and length is an empty place. Reuse this allocation until
+  // a different set of pages needs more room.
+  const files = new Uint32Array(count)
+  let sprites
+  async function load(list) {
+    let changed = !sprites
+    for (let i = first; i < count; i++) {
+      const file = list[18 + i]
+      if (files[i] === file) continue
+      pages[i] = file ? await pictures.load(file) : null
+      files[i] = file
+      changed = true
+    }
+    if (changed) prepare()
   }
+  function prepare() {
+    const table = count > 1 ? 1 + 2 * count : 0
+    let words = table
+    for (const page of pages) {
+      if (!page) continue
+      const { width, height } = page
+      if (!width || !height || width % 8 || height % 8 || width > 8192 || height > 8192) {
+        throw Error("The sides of an atlas must be multiples of 8 up to 8192.")
+      }
+      words += width * height / 64 * 85
+    }
+    sprites = reuse("sprites", words)
+    const info = new Uint32Array(renderer.memory.buffer, sprites[0], table)
+    if (table) info[0] = count
+    let at = sprites[0] + 4 * table
+    for (let i = 0; i < count; i++) {
+      const page = pages[i], size = page ? page.width * page.height / 64 * 85 : 0
+      if (table) info.set([page?.width ?? 0, size], 1 + 2 * i)
+      if (!page) continue
+      new Uint8Array(renderer.memory.buffer, at, page.data.length).set(premultiplied(page.data))
+      if (renderer.rq_prepare(at, size, page.width) !== 1) throw Error("Cannot make the smaller copies of atlas page " + i)
+      at += size * 4
+    }
+  }
+  function draw(list, width, height) {
+    // The stage as large as it fits, in whole pixels and in the middle.
+    const [stageWidth, stageHeight] = list.subarray(36, 38), flat = width * stageHeight > height * stageWidth
+    const w = flat ? Math.floor(height * stageWidth / stageHeight) : width
+    const h = flat ? height : Math.floor(width * stageHeight / stageWidth)
+    const words = reuse("list", list.length), stage = reuse("stage", w * h)
+    const light = reuse("light", Math.ceil(w / 4) * Math.ceil(h / 4))
+    new Uint32Array(renderer.memory.buffer, ...words).set(list)
+    if (renderer.rq_draw(...words, ...sprites, count === 1 ? pages[0].width : 0, ...wall, back?.width ?? 0, w, h, 0, ...light, ...stage) !== 1) {
+      throw Error("The renderer refused the list. Check the quad kinds, pages and source rectangles.")
+    }
+    const drawn = new Uint8Array(renderer.memory.buffer, stage[0], w * h * 4)
+    if (w === width && h === height) return drawn
+    const picture = new Uint8Array(width * height * 4), left = width - w >> 1, top = height - h >> 1
+    for (let i = 3; i < picture.length; i += 4) picture[i] = 255
+    for (let y = 0; y < h; y++) picture.set(drawn.subarray(y * w * 4, (y + 1) * w * 4), ((top + y) * width + left) * 4)
+    return picture
+  }
+  if (!pictures) {
+    prepare()
+    return { draw }
+  }
+  return { async draw(list, width, height) {
+    await load(list)
+    return draw(list, width, height)
+  } }
 }

@@ -75,7 +75,7 @@ export async function makeCourse(project, ticks) {
     for (let tick = 0, over = 0; tick < limit && over < AFTER; tick++) {
       if (over || world.outcome() !== "running") over++
       const input = press(policy, seed, tick, project) ?? [world.agent(own), 0, 0], last = runs.at(-1)
-      world.tick(...input, false)
+      world.tick(...input, undefined, false)
       if (last && input.every((value, i) => value === last[i])) last[3]++
       else runs.push([...input, 1])
       left--
@@ -99,7 +99,9 @@ function whole(dir, write) {
 
 /** Everything a device needs besides its own code, in one folder. */
 async function prepare(name, ticks, readProject) {
-  const game = readProject(name), module = await wasm(game), project = await sized(game), packed = await artwork(game)
+  const game = readProject(name)
+  if (game.messages) throw Error("Device courses cannot carry messages yet. Use replay to check a recording.")
+  const module = await wasm(game), project = await sized(game), packed = await artwork(game)
   const art = packed ? inflateSync(readFileSync(packed).subarray(4)) : Buffer.alloc(0)
   const bytes = encodeCourse(await makeCourse(project, ticks), { every: EVERY, report: REPORT, words: project.words })
   const { width, height, history } = project

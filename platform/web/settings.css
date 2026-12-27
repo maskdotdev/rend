@@ -1,0 +1,12 @@
+#settings { position: fixed; top: max(.5em, env(safe-area-inset-top)); right: max(.5em, env(safe-area-inset-right));
+  z-index: 3; background: #050912e6; padding: .6em; border-radius: .5em }
+#settings summary { cursor: pointer }
+#settings label { display: flex; align-items: center; justify-content: space-between; margin-top: .5em; min-height: 2.6em }
+#settings label[hidden] { display: none }
+#settings input { margin-left: .8em; accent-color: #ffcd75 }
+#settings input[type=range] { height: 2.6em }
+#settings input[type=checkbox] { width: 1.25em; height: 1.25em }
+@media (orientation: landscape) and (max-height: 480px) {
+  #settings { font-size: 14px }
+  #settings input[type=range] { width: 8em }
+}

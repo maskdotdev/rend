@@ -2,7 +2,7 @@ namespace rend
 
 // Letters of 20 by 30 texels in a font of 40. Each moves the pen by half the size, a space by a quarter and the box by
 // 0.6. After an A, a V stands a tenth of the size closer.
-priv fn sample_font() -> Font {
+fn sample_font() -> Font {
     let marks = ""
     for code in 32..127 { push_mark(mut marks, code.to_u32(), if code == 32 { 0 } else { 20 }, if code == 32 { 250 } else { 500 }) }
     push_mark(mut marks, 127, 24, 600)
@@ -19,7 +19,7 @@ priv fn push_mark(mut marks: str, code: u32, wide: u32, step: u32) {
     for n in numbers { push_six(mut marks, n, 2) }
 }
 
-priv fn push_six(mut marks: str, value: u32, count: u32) {
+fn push_six(mut marks: str, value: u32, count: u32) {
     for i in 0..count {
         let six = (value >> 6 * (count - 1 - i)) & 63
         let letter: [u8; 1] = [(40 + six + (if six >= 52 { 1 } else { 0 })).to_u8()]
@@ -27,13 +27,13 @@ priv fn push_six(mut marks: str, value: u32, count: u32) {
     }
 }
 
-priv fn stage_of(width: u32, height: u32) -> Canvas {
+fn stage_of(width: u32, height: u32) -> Canvas {
     let c = Canvas.open()
     c.begin(width, height, 0)
     c
 }
 
-priv fn Canvas.middle(c: Canvas, at: u64) -> (u32, u32) { (c.quads[at].x & 0xffffff, c.quads[at].y & 0xffffff) }
+fn Canvas.middle(c: Canvas, at: u64) -> (u32, u32) { (c.quads[at].x & 0xffffff, c.quads[at].y & 0xffffff) }
 
 test "a letter is one quad with its place in the atlas" {
     let c = stage_of(960, 540)
@@ -195,4 +195,19 @@ test "text allocates nothing" {
     let c = stage_of(960, 540)
     draw_page(mut c, sample_font(), "A line that is longer than any short text and breaks into several, with é and € in it.")
     assert c.finish()
+}
+
+test "all glyphs of a paragraph use the chosen page without changing their weight" {
+    let c = Canvas.open()
+    c.page(7)
+    let _ = c.paragraph(sample_font(), "A V", 80, Words { x: 4, y: 5, size: 30, weight: 650, soft: 100 })
+    assert c.finish() && c.drawn() == 2
+    for q in c.quads[..2] { assert q.effect == (7 << 20 | 100 << 10 | 650) }
+}
+
+test "a window hides a letter and cuts the next without moving the pen" {
+    let c = stage_of(960, 540)
+    c.clip(area(130, 0, 100, 540))
+    assert c.text(sample_font(), "a b", 50, 60, 80, 0xff8800ff) == 150
+    assert c.finish() && c.drawn() == 1 && c.quads[0].effect == 1 << 24 | 500
 }

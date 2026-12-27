@@ -36,7 +36,7 @@ export function spread(length, count) {
  *  picture of the world as it is. */
 export function capture(world, tape, moments, see) {
   const wanted = new Set(moments), shots = [], observe = () => ({ outcome: world.outcome(), metrics: world.observe() })
-  world.reset(tape.seed, tape.profile, tape.version)
+  world.reset(tape.seed, tape.profile, tape.version, tape.first)
   for (let tick = 0; ; tick++) {
     const input = tick < tape.length ? tape.at(tick) : undefined
     if (wanted.has(tick)) shots.push({ tick, ...(input && { input }), ...observe(), pixels: Buffer.from(see()) })

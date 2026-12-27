@@ -1,0 +1,7 @@
+/* Only the focused editor paints. Its solid paper covers the same line on the canvas. */
+#fields { position: relative; z-index: 2; pointer-events: none; container-type: inline-size }
+#fields input {
+  position: absolute; pointer-events: auto; opacity: 0; margin: 0; padding: 0; border: none; border-radius: 0;
+  appearance: none; font-family: system-ui; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default;
+}
+#fields input:focus { opacity: 1; outline: 2px solid currentColor }

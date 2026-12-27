@@ -1,0 +1,14 @@
+namespace rend.play
+
+test "a line has one byte count, no hidden suffix and complete UTF-8" {
+    assert valid_line([7, 0, 0])
+    assert valid_line([7, 1, 2, 0xa9c3])
+    assert valid_line([7, 2, 4, 0x80989ff0])
+    assert !valid_line([7, 0, 3, 0x989ff0])
+    assert !valid_line([7, 0, 1, 0x6141])
+    assert !valid_line([7, 0, 1, 13])
+    assert !valid_line([7, 0, 1, 10])
+    assert !valid_line([7, 0, 0xffffffff])
+    assert !valid_line([7, 3, 0])
+    assert !valid_line([0, 0, 0])
+}

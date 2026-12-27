@@ -1,0 +1,26 @@
+namespace rend.play
+
+/// The stage and the distances to its safe part from each edge, all in stage pixels.
+@derive(Copy, Eq) @repr(C)
+pub struct Screen {
+    width: i32 = 0, height: i32 = 0,
+    top: i32 = 0, right: i32 = 0, bottom: i32 = 0, left: i32 = 0
+}
+
+/// The limits of the project's inbox. Each engine kind has its own room beside the adapter's queue.
+@derive(Copy)
+pub struct Inbox {
+    words: u32 = 0, queue: u32 = 0, engine: u64 = 0, continuous: bool = false,
+    min_w: u32 = 0, min_h: u32 = 0, max_w: u32 = 0, max_h: u32 = 0
+}
+
+/// Check the length before reading a word, and the sides before subtracting or converting to i32.
+fn Inbox.size(box: Inbox, data: [u32]) -> Option<Screen> {
+    if data.len() != std.mem.size_of<Screen>() / 4 { return .None }
+    let w = data[0]
+    let h = data[1]
+    if w < box.min_w || w > box.max_w || h < box.min_h || h > box.max_h { return .None }
+    if data[2] >= h || data[4] >= h - data[2] || data[3] >= w || data[5] >= w - data[3] { return .None }
+    .Some(Screen { width: w.to_i32(), height: h.to_i32(), top: data[2].to_i32(), right: data[3].to_i32(),
+                   bottom: data[4].to_i32(), left: data[5].to_i32() })
+}

@@ -18,6 +18,32 @@ const VISIBLE = 4, RECALL = 7, OUTPUT_WORDS = 16
 const OUTCOMES = ["running", "win", "loss"]
 const ART_LIMIT = 16 << 20
 
+/** How many words of a drawn frame count, whether it holds a list or packets. */
+export const usedWords = frame => 40 + (frame[0] === 5 ? 8 * (frame[32] + frame[33]) + 4 * frame[38] : 12 * frame[32])
+
+// Word 2 of a refused list tells the author what to change.
+export const drawErrors = {
+  3: "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
+  4: "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
+  5: "Use at most 255 different clip boxes and open at most 255 at once.",
+  6: "World.draw chose an empty picture place. Wait for World.loaded before choosing that page.",
+  7: "Enable presentation.squares and pictures to draw square letters.",
+}
+
+// The first tick marks a request as new. Only a file still pending on the next tick can arrive.
+export function pictureMessage(kind, places, inbox) {
+  let n = 2
+  for (let i = 0; i < places.length; i++) {
+    if (places[i] >>> 30 !== 2) continue
+    inbox[n++] = i
+    inbox[n++] = places[i] & 0x3fffffff
+  }
+  if (n === 2) return
+  inbox[0] = kind
+  inbox[1] = n - 2
+  return inbox.subarray(0, n)
+}
+
 /** `dir` names the folder of an earlier build whose rules should play. */
 export async function machine(project, visual = false, interactive = false, dir) {
   const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : wasm(project, true), visual && project.art && artwork(project)])
@@ -66,6 +92,16 @@ export function connect(project, codec, game, { art, visual = false, interactive
   const memory = game.memory.buffer
   const view = ([at, count]) => new Uint32Array(memory, at, count)
   const s = view(room), past = view(journal), previous = view(earlier), o = view(output), metrics = view(measured)
+  // A typed history starts with 32 bot notes, then the two lengths and the request and input buffers.
+  const places = project.pictures && past.subarray(-project.pictures.places)
+  const inbox = project.messages && past.subarray(34 + project.messages.words, history - (places?.length ?? 0))
+  function deliver(batch) {
+    if (batch !== undefined) {
+      if (!inbox || !(batch instanceof Uint32Array) || batch.length > inbox.length) throw Error("Invalid message batch for this game.")
+      inbox.set(batch)
+    }
+    if (inbox) past[32] = batch?.length ?? 0
+  }
   // Blood refuses a world whose memory holds, say, a bool of 7, even to reset it. Later runs reuse a real one.
   s.fill(0)
   previous.fill(0)
@@ -78,7 +114,12 @@ export function connect(project, codec, game, { art, visual = false, interactive
     return result
   }
   function check(name, ...args) {
-    if (ask(name, ...args) !== 1) throw Error("Wasm refused " + name)
+    if (ask(name, ...args) === 1) return
+    if (name === "rend_draw" && project.frameSpan) {
+      const why = drawErrors[view(screen)[2]]
+      if (why) throw Error(why)
+    }
+    throw Error("Wasm refused " + name)
   }
   if (visual) check("rend_prepare", ...sprites, ...wall)
 
@@ -99,7 +140,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     check("rend_draw", ...run, ...session.slice(0, 2), ...before,
       ...sprites, ...wall, alpha, screen[0], project.frameSpan ?? pixels, ...output)
     const shown = view(screen)
-    return project.frameSpan ? shown.subarray(0, 40 + 8 * (shown[32] + shown[33])) : shown // a list may be shorter than its memory
+    return project.frameSpan ? shown.subarray(0, usedWords(shown)) : shown // a list may be shorter than its memory
   }
 
   let swapped
@@ -114,12 +155,15 @@ export function connect(project, codec, game, { art, visual = false, interactive
   }
 
   return {
+    places,
+    // Only a new headless input gets synthetic arrivals. A recording supplies its own batch.
+    arrivals() { if (places) return pictureMessage(project.pictures.kind, places, inbox) },
     project, codec, s, output: o, notes: past, bytes: memory.byteLength, // the notes of a typed game's bot take the place of a history
     get visible() { return visible },
     get offersRematch() { return (flags & REMATCH) !== 0 },
     get practicing() { return visible !== s },
     get waiting() { return visible !== s && (flags & WAIT) !== 0 },
-    get recallTicks() { return interactive ? o[RECALL] : 0 },
+    get recallTicks() { return interactive && !typed ? o[RECALL] : 0 },
     // A search can try many actions at one moment of a live rematch. A
     // bookmark belongs to that loss alone and never comes from a file.
     bookmark() {
@@ -131,7 +175,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
         present()
       }
     },
-    reset(seed, profile = 0, version = rules) {
+    reset(seed, profile = 0, version = rules, initial = project.initial) {
+      deliver(initial)
       check("rend_open", seed, profile, version, SEEDED, ...run, ...session, ...output)
       if (visual && !interactive) previous.set(s)
       visible = s
@@ -139,7 +184,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
       revision++
     },
     // Returns 1 when the run advanced, 2 while practice is on screen and 3 back at the untouched run.
-    tick(keys, x = 0, y = 0, allow = true) {
+    tick(keys, x = 0, y = 0, batch, allow = true) {
+      deliver(batch)
       if (visual && !interactive) previous.set(s)
       const source = !interactive ? SCRIPTED : allow ? INTERACTIVE : REPLAY
       check("rend_advance", keys, x, y, source, ...run, ...session, ...output)
@@ -148,6 +194,11 @@ export function connect(project, codec, game, { art, visual = false, interactive
       if (visible !== s) return 2
       revision++
       return flags & RECORD ? 1 : 3
+    },
+    // A borrowed view of the last request. A simulation never sends it.
+    request() {
+      if (!inbox) throw Error("This game has no messages.")
+      return past.subarray(34, 34 + past[33])
     },
     agent: policy => ask("rend_agent", ...run, policy, ...journal),
     profile: () => ask("rend_profile", ...run),
@@ -163,13 +214,15 @@ export function connect(project, codec, game, { art, visual = false, interactive
     },
     // The game's own measurements of the genuine run, by name.
     action: (index, a = 0, b = 0, c = 0) => ask("rend_action", index, a, b, c),
-    restore(state) {
+    restore(state, output, pictures) {
       if (interactive || !(state instanceof Uint32Array) || state.length !== words) {
         throw Error("Only a simulation can restore its own complete world.")
       }
       s.set(state)
+      if (output) o.set(output)
       if (visual) previous.set(state)
       if (typed) past.fill(0) // the notes belong to the world that was here
+      if (pictures) places.set(pictures)
       revision++
     },
     observe(state = s) {

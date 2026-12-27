@@ -5,11 +5,15 @@
 uniform vec2 uStage;  // what the game calls its width and height
 uniform vec2 uScreen; // how many pixels of the screen that covers
 
+// @CLIPS@ layout(std140) uniform Clips { uvec4 uBoxes[255]; };
+// @CLIPS@ out vec4 vEdges; // how far inside the box, from its left, top, right and bottom
+
 in uvec4 aPlace; // x and y, each with the upper bits of a size, then the lower bits of both sizes, then from
 in uvec4 aStyle; // part, color, effects, kind
 
 out vec4 vAt;         // from the middle of the quad along its own sides, then the place in the atlas in texels
 flat out uvec4 vQuad; // from, part, color, effects with the kind and its flags in the upper bits
+// @PAGES@ flat out uint vPage;
 flat out vec3 vSize;  // half the size, then how often the atlas is halved
 
 const float LEVELS = 3.0; // the smallest copy of the atlas has an eighth of its width
@@ -24,6 +28,7 @@ void main() {
     uint kind = aStyle.w & 255u, turn = aStyle.w >> 16u;
     bool fine = (aStyle.w & 512u) != 0u, mirror = (aStyle.w & 1024u) != 0u;
     bool soft = kind == 4u || kind == 5u || kind == 0u && fine;
+    // @PAGES@ vPage = aStyle.z >> 20u & 15u;
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
 
     // The way along the quad's own upper side. Quarter turns have straight edges, so theirs has to be exact.
@@ -39,6 +44,24 @@ void main() {
         shown = ceil(middle + shown - 0.501953125) - middle;
         at = vec2(shown.x * side.x + shown.y * side.y, shown.y * side.x - shown.x * side.y);
     }
+
+    // The four edges of the box as whole pixels of the screen. Split the product at the stage pixel so a large
+    // screen cannot overflow. Adding just under 255/512 before flooring gives ceil(edge - 257/512) exactly.
+    // @CLIPS@ uint box = aStyle.z >> 24u;
+    // @CLIPS@ vEdges = vec4(1.0);
+    // @CLIPS@ if (box != 0u) {
+    // @CLIPS@     uvec4 edges = uBoxes[box - 1u], stage = uvec4(uStage.xyxy), screen = uvec4(uScreen.xyxy);
+    // @CLIPS@     uvec4 whole = (edges >> 8u) * screen;
+    // @CLIPS@     uvec4 rest = (whole % stage) * 256u + (edges & 255u) * screen + (255u * stage - 1u) / 2u;
+    // @CLIPS@     vec4 bounds = vec4(whole / stage + rest / (stage * 256u));
+    // @CLIPS@     if (straight) {
+    // @CLIPS@         // Its sides run along the box, so it can end there and no card has to paint what is cut away.
+    // @CLIPS@         shown = clamp(middle + shown, bounds.xy, bounds.zw) - middle;
+    // @CLIPS@         at = vec2(shown.x * side.x + shown.y * side.y, shown.y * side.x - shown.x * side.y);
+    // @CLIPS@     } else {
+    // @CLIPS@         vEdges = vec4(middle + shown - bounds.xy, bounds.zw - (middle + shown));
+    // @CLIPS@     }
+    // @CLIPS@ }
     vec2 part = halves(aStyle.x), way = at / extent;
     vAt = vec4(at, halves(aPlace.w) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way)));
 

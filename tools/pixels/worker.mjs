@@ -75,9 +75,12 @@ function room(name) {
   catch (error) { if (error.code === "ENOENT") return 1024; throw error }
 }
 
-function entry({ name, typed, words, keys, width, height, policies, fields, observations, maxTicks, text }) {
+function entry({ name, typed, words, keys, width, height, policies, fields, observations, maxTicks, text }, places) {
   const read = file => readFileSync(join(root, library, file + ".blood.in"), "utf8"), space = typed && room(name)
   return (read(typed ? "typed" : "entry") + read("main")).replace(/@([A-Z]+)@/g, (_, key) => ({
+    PLACES: places ? `, places: [u32; ${places}] = [0; ${places}]` : "",
+    CLEAR: places ? `\n        g.places = [0; ${places}]` : "",
+    PLAY: places ? `rend.play.delayed<${name}.World>(mut g.world, mut g.places, input)` : `${name}.World.step(mut g.world, input)\n    true`,
     OBSERVE: fields.length ? name + ".observe(version, g.world, mut fields)" : "0",
     ROOM: space, KEYS: keys, WIDTH: width, HEIGHT: height, GUARD: typed ? `if SIZE / 4 > ${space} {
         std.sys.Stdio.eprintln("\${SIZE / 4}")
@@ -92,14 +95,14 @@ function entry({ name, typed, words, keys, width, height, policies, fields, obse
 
 /** Every file of the private workspace that builds this worker, by relative path. */
 export function workerFiles(project, { tests = false } = {}) {
-  const worker = readWorker(project), { packages, files } = sources(worker)
+  const worker = readWorker(project), { packages, files } = sources(project)
   const settings = join(library, "package.blood")
   files.set(settings, readFileSync(join(root, settings), "utf8"))
   for (const [path, text] of bloodFiles(library, tests)) files.set(path, text)
   files.set("workspace.blood", workspace([library, ...packages.map(({ home }) => home), "worker_entry"]))
   files.set("worker_entry/package.blood", `Package { name: "worker_entry", entry: "worker_entry.main", ffi: Ffi {}, ` +
     `deps: [Dep { name: "trials" }, Dep { name: "${worker.name}" }${worker.typed ? `, Dep { name: "rend" }` : ""}] }\n`)
-  files.set("worker_entry/src/main.blood", entry(worker))
+  files.set("worker_entry/src/main.blood", entry(worker, project.pictures?.places))
   return files
 }
 

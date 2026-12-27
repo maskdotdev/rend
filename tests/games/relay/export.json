@@ -1,0 +1,14 @@
+{
+  "renderer": "pixels",
+  "id": "games.test.relay",
+  "title": "Relay",
+  "display": "Relay",
+  "description": "Each tick asks for a reply.",
+  "width": 32,
+  "height": 32,
+  "keys": 1,
+  "bindings": { "Space": 1 },
+  "controls": { "primary": 1 },
+  "tape": { "magic": ["RLY1"], "extension": "rly" },
+  "messages": { "words": 3, "queue": 4, "adapter": "server.mjs" }
+}

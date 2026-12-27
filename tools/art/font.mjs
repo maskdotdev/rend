@@ -17,14 +17,13 @@ import { decodePng, encodePng } from "../lib/png.mjs"
 
 const require = createRequire(new URL("./package.json", import.meta.url))
 const REACH = 4 // texels on either side of an edge. engine/shaders/quads.frag knows it as well
-const FINE = 16 // the outline is measured on a grid this much finer than the texels
 const UNIT = 1000 // metrics are in thousandths of the size
 const BOX = 127 // stands for every character that the font lacks
 
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
 
 /** The characters that a WOFF2 file has a glyph for. A canvas would draw others in some font of this computer. */
-function characters(file) {
+export function characters(file) {
   const bytes = readFileSync(file)
   let at = 48, start = 0, found
   const length = () => { let n = 0, byte; do { byte = bytes[at++]; n = n * 128 + (byte & 127) } while (byte & 128); return n }
@@ -80,12 +79,12 @@ function nearest(field, width, height) {
 }
 
 /** One glyph as distances. `paint(g)` draws it around its origin, `box` holds its left, top, right and bottom in texels. */
-function distances(createCanvas, paint, [left, top, right, bottom]) {
+export function distances(createCanvas, paint, [left, top, right, bottom], fine = 16) {
   // The outermost texels lie past the reach of the edge, so nothing of the letter is ever cut off.
   const rim = REACH + 0.5, w = Math.ceil(right - left + 2 * rim), h = Math.ceil(bottom - top + 2 * rim)
-  const x = (left + right - w) / 2, y = (top + bottom - h) / 2, across = w * FINE, down = h * FINE
+  const x = (left + right - w) / 2, y = (top + bottom - h) / 2, across = w * fine, down = h * fine
   const g = createCanvas(across, down).getContext("2d")
-  g.setTransform(FINE, 0, 0, FINE, -x * FINE, -y * FINE)
+  g.setTransform(fine, 0, 0, fine, -x * fine, -y * fine)
   paint(g)
   const { data } = g.getImageData(0, 0, across, down), inside = i => data[4 * i + 3] >= 128
   const out = new Float64Array(across * down), within = new Float64Array(across * down)
@@ -97,10 +96,10 @@ function distances(createCanvas, paint, [left, top, right, bottom]) {
     // The middle of a texel is the corner of four fine cells. The edge runs between two of their middles.
     let sum = 0
     for (const i of [0, 1, across, across + 1]) {
-      const cell = ((row + 0.5) * FINE - 1) * across + (column + 0.5) * FINE - 1 + i
+      const cell = ((row + 0.5) * fine - 1) * across + (column + 0.5) * fine - 1 + i
       sum += inside(cell) ? Math.sqrt(within[cell]) - 0.5 : 0.5 - Math.sqrt(out[cell])
     }
-    alpha[row * w + column] = Math.round(Math.min(Math.max(0.5 + sum / 4 / FINE / (2 * REACH), 0), 1) * 255)
+    alpha[row * w + column] = Math.round(Math.min(Math.max(0.5 + sum / 4 / fine / (2 * REACH), 0), 1) * 255)
   }
   return { w, h, alpha, x: x + w / 2, y: y + h / 2 }
 }
@@ -125,7 +124,7 @@ function pack(glyphs, width) {
 }
 
 // Six bits in a character that needs no escape in Blood, from ( on and without the backslash.
-const digits = (value, count) => {
+export const digits = (value, count) => {
   if (!(value >= 0 && value < 64 ** count)) throw Error("A letter is too large for the table. Try a smaller em.")
   return range(1, count).map(i => {
     const six = Math.floor(value / 64 ** (count - i)) % 64

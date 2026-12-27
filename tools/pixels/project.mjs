@@ -7,13 +7,15 @@ import { isFile, presentation, source } from "./presentation.mjs"
 import { soundLayout } from "../art/pack.mjs"
 import { keyCode } from "./host.mjs"
 import { tapeFormat } from "./tape.mjs"
+import { screenSettings } from "./screen.mjs"
+import { typingSettings } from "./typing.mjs"
 import { NOTES } from "./world.mjs"
 
 const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "buttons", "odds", "waits", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "settings", "buttons", "reader", "odds", "waits", "messages", "screen", "fingers", "typing", "pictures", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
@@ -78,11 +80,40 @@ export function gameProject(project, config, folder) {
   }
   const sounds = project.sounds && listen(project.sounds, { fail, record, folder })
 
+  const { vibration } = project
+  if (vibration !== undefined) {
+    const patterns = Object.entries(record(vibration, "vibration"))
+    if (!patterns.length) fail("needs at least one vibration pattern")
+    for (const [id, pattern] of patterns) {
+      if (!/^[1-9]\d?$/.test(id) || Number(id) > 31) fail("needs vibration event ids from 1 to 31")
+      if (!Array.isArray(pattern) || ![1, 3, 5].includes(pattern.length)) {
+        fail(`needs vibration ${id} as one to three pulses in ms with gaps between them, such as [20, 40, 20]`)
+      }
+      let total = 0
+      for (const ms of pattern) total += whole(ms, `whole ms in vibration ${id}`, 1, 120)
+      if (total > 300) fail(`needs vibration ${id} to last at most 300 ms including gaps`)
+    }
+  }
+
   const flags = Object.fromEntries(switches.map(name => {
     const value = project[name] ?? (name === "demo" ? Array.isArray(policies) && policies.length > 0 : typed && ["pad", "touch"].includes(name))
     if (typeof value !== "boolean") fail(`needs true or false for ${name}`)
     return [name, value]
   }))
+  let messages
+  if (project.messages !== undefined) {
+    if (!typed) fail("needs a typed world for messages")
+    const { words, queue, continuous = false, adapter } = record(project.messages, "messages setting", ["words", "queue", "continuous", "adapter"])
+    whole(words, "messages.words", 1, 1024)
+    whole(queue, "messages.queue", 1, 64)
+    if (typeof continuous !== "boolean") fail("needs true or false for messages.continuous")
+    if (adapter !== undefined && (!isFile(adapter, "mjs") || adapter.startsWith("@") ||
+        !existsSync(join(folder, adapter)) || !lstatSync(join(folder, adapter)).isFile() ||
+        realpathSync(join(folder, adapter)) !== join(realpathSync(folder), adapter))) {
+      fail("needs messages.adapter to name a local .mjs file without links")
+    }
+    messages = { words, queue, continuous, adapter: adapter && relative(root, join(folder, adapter)) }
+  }
   const { save, server } = project
   if (server !== undefined) {
     const adapter = join(folder, "server/preview.mjs")
@@ -134,8 +165,65 @@ export function gameProject(project, config, folder) {
   const downloadLimit = whole(project.downloadLimit ?? 1_000_000, "download limit in bytes", 1, 32 << 20)
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)
   const game = { typed, title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
-    audio, save, server, sounds, buttons, policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
-  tapeFormat(game)
+    audio, save, server, sounds, vibration, buttons, policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
+  if (project.music !== undefined) {
+    if (!typed) fail("needs a typed world for music. See docs/worlds.md")
+    const { tracks, fade = 1 } = record(project.music, "music setting", ["tracks", "fade"])
+    if (!Number.isFinite(fade) || fade < 0.01 || fade > 60) fail("needs a music fade from 0.01 to 60 seconds")
+    if (!Array.isArray(tracks) || !tracks.length) fail("needs a list of music tracks numbered from 1")
+    game.music = { fade, tracks: tracks.map((track, i) => {
+      const name = `music track ${i + 1}`
+      const { file, volume = 1, loopStart = 0, loopEnd } = record(track, name, ["file", "volume", "loopStart", "loopEnd"])
+      if (!isFile(file, "wav", "flac", "mp3")) fail(`needs a .wav, .flac or .mp3 file for ${name} in the game's folder or @examples/NAME`)
+      if (!Number.isFinite(volume) || volume < 0 || volume > 1) fail(`needs a volume from 0 to 1 for ${name}`)
+      if (!Number.isFinite(loopStart) || loopStart < 0 || loopEnd !== undefined && (!Number.isFinite(loopEnd) || loopEnd <= loopStart)) {
+        fail(`needs loopStart at or above zero and loopEnd after it in seconds for ${name}`)
+      }
+      return { file: source(relative(root, folder), file), volume, loopStart, loopEnd }
+    }) }
+  }
+  if (project.settings !== undefined) {
+    if (project.settings !== "game") fail('takes only "game" for settings')
+    if (!typed || !game.music && !vibration) fail("needs a typed world with music or vibration for settings")
+    game.settings = project.settings
+  }
+  if (project.reader !== undefined) {
+    if (!typed) fail("needs a typed world for reader")
+    const { entries, bytes } = record(project.reader, "reader setting", ["entries", "bytes"])
+    game.reader = { entries: whole(entries, "reader.entries", 1, 4096), bytes: whole(bytes, "reader.bytes", 1, 1 << 20) }
+  }
+  if (project.screen !== undefined) {
+    game.screen = screenSettings(project, game, record, whole, fail)
+    messages ??= { words: 0, queue: 0 }
+  }
+  if (project.fingers !== undefined) {
+    if (!typed) fail("needs a typed world for fingers")
+    game.fingers = whole(project.fingers, "fingers", 1, 10)
+    messages ??= { words: 0, queue: 0 }
+  }
+  if (project.typing !== undefined) {
+    game.typing = typingSettings(project, game, record, whole, fail)
+    messages ??= { words: 0, queue: 0 }
+  }
+  if (project.pictures !== undefined) {
+    if (!typed || project.renderer !== "quads") fail("needs a typed world and the quads renderer for pictures")
+    const { places, files } = record(project.pictures, "pictures setting", ["places", "files"])
+    const atlas = project.presentation?.atlas, first = Array.isArray(atlas) ? atlas.length : 1
+    whole(places, "pictures.places", 1, 13)
+    if (places + first > 14) fail("needs at most 14 atlas pages and picture places together")
+    if (!Array.isArray(files) || !files.length || files.length > 0x3fffffff || !files.every(file => isFile(file, "png", "webp"))) {
+      fail("needs pictures.files to list PNG or WebP files numbered from 1")
+    }
+    game.pictures = { places, first, kind: 4, files: files.map(file => source(relative(root, folder), file)) }
+    game.history += places
+    messages ??= { words: 0, queue: 0 }
+  }
+  if (messages) game.messages = messages
+  const { engineWords } = tapeFormat(game)
+  if (messages) {
+    game.history += 2 + messages.words + messages.queue * (2 + messages.words) + engineWords
+    if (engineWords) messages.engineWords = engineWords
+  }
   const shown = presentation(project, config, folder)
   if (shown.presentation?.quads && game.backdrop) fail("has backdrop, which only the pixels renderer unpacks. Name a background in presentation")
   return { ...game, ...shown }

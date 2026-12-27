@@ -96,6 +96,7 @@ async function cached(project, kind, key, write) {
 const described = ({ typed }) => typed ? ["world.json"] : []
 
 async function blood(project, target, files, tools, developer = false, outside = {}) {
+  if (project.pictures && target !== "web") throw Error("SDL and Mac players cannot load pictures during play yet. Use --target web.")
   const session = "tools/pixels/session.mjs", { compile, sources } = await load(session)
   const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
   const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session)],
@@ -191,7 +192,7 @@ export async function artwork(project) {
   const { pack, artInputs } = await load("tools/art/pack.mjs")
   const source = project.art && (await prepared(project))?.art
   const packets = project.presentation && await load("tools/pixels/packet-art.mjs")
-  const atlas = typeof project.presentation?.atlas === "object"
+  const atlas = project.presentation?.atlas?.from
     ? relative(root, (await prepared(project, project.presentation.atlas)).art) : undefined
   const key = () => digest([...(project.art ? artInputs(project, source) : []),
     ...(packets ? [...modules("tools/pixels/packet-art.mjs"), ...packets.packetFiles(project, atlas).inputs] : [])], JSON.stringify(project) + toolchain())
@@ -254,30 +255,112 @@ document.body.append(child)
 }catch(e){const o=document.getElementById("failure");o.hidden=false;o.textContent=String(e)}`
 }
 
+// A served page gets paths. An offline page has one non-executable element per piece, read only when needed.
+async function musicFor(project, served) {
+  const recipe = "tools/pixels/music.mjs", { cut, pulse } = await load(recipe)
+  const tracks = [], inline = []
+  for (const track of project.music.tracks) {
+    const { file, volume, loopStart, loopEnd } = track
+    const key = () => digest([recipe, file], JSON.stringify([loopStart, loopEnd]))
+    const folder = await cached(project, "music", key, async dir => {
+      writeFileSync(join(dir, "track.json"), JSON.stringify(cut({ ...track, file: here(file) }, dir)))
+    })
+    const { repeat, lengths } = JSON.parse(read(join(folder, "track.json")))
+    tracks.push({ volume, repeat, parts: lengths.map((frames, i) => {
+      const path = join(folder, i + ".mp3")
+      if (served) return [relative(out(project), path).replaceAll("\\", "/"), frames]
+      const id = inline.length
+      inline.push(`<script type="audio/mpeg" id="music${id}">${read(path).toString("base64")}</script>\n`)
+      return [id, frames]
+    }) })
+  }
+  return { settings: { fade: project.music.fade, tracks, pulse: pulse() }, html: inline.join("") }
+}
+
+// Keep old names working for pages that are already open. Only the files in this game's cache are served.
+export async function picturePaths(project) {
+  const folder = out(project), { pictureBytes } = await load("tools/pixels/packet-art.mjs")
+  mkdirSync(join(folder, "pictures"), { recursive: true })
+  return project.pictures.files.map(file => {
+    const bytes = pictureBytes(file)
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 24)
+    const path = "pictures/" + hash + (file.endsWith(".webp") ? ".webp" : ".png")
+    if (!existsSync(join(folder, path))) writeFileSync(join(folder, path), bytes)
+    return path
+  })
+}
+
+export function servePicture(project, path, res) {
+  if (!project?.pictures || !/^pictures\/[a-f0-9]{24}\.(png|webp)$/.test(path)) return false
+  const file = join(out(project), path)
+  if (!existsSync(file) || !lstatSync(file).isFile()) return false
+  const type = path.endsWith(".webp") ? "image/webp" : "image/png"
+  res.writeHead(200, { "Content-Type": type, "Cache-Control": "public, max-age=31536000, immutable" }).end(read(file))
+  return true
+}
+
 export async function web(project, { demo = false, tape = null, rematch = false, preview = false, playtest = false, pace = false } = {}) {
   if (demo && !project.demo) throw Error(`${project.title} has no demo`)
   find("bun")
-  const module = await wasm(project), art = await artwork(project), { typed, sounds, buttons, presentation } = project
+  const module = await wasm(project), art = await artwork(project), { typed, sounds, music, vibration, buttons, presentation, reader } = project
   project = await sized(project)
   const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
   const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
   // Only what a game asks for enters its page. The bundler finds these by their full paths.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
+  const { messages, screen, fingers, typing, pictures } = project
+  const settingsPanel = !!(music || vibration)
+  const stage = (reader ? ", #reader" : "") + (typing ? ", #fields" : "")
+  const styles = [...(overlay ? [cover + ".css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
+    ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : [])]
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
-    [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table]].filter(([asked]) => asked)
-  const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...(overlay ? [cover + ".css"] : []), ...Object.values(sounds?.recordings ?? {})]
+    [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table],
+    [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
+    [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],
+    [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
+    [typing, `{ createForm }`, "platform/web/typing.mjs"],
+    [pictures, `{ createPictures }`, "platform/web/pictures.mjs"],
+    [screen, `{ followScreen }`, "platform/web/screen.mjs"],
+    [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
+  const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
+  if (presentation?.quads) parts.push("tools/pixels/machine.mjs")
+  if (pictures) parts.push(...pictures.files)
+  if (music) {
+    parts.push("tools/pixels/music.mjs")
+    for (const { file } of music.tracks) {
+      if (!existsSync(here(file)) || !lstatSync(here(file)).isFile() || realpathSync(here(file)) !== here(file)) {
+        throw Error(`Supply a music file at ${file} without links.`)
+      }
+      parts.push(file)
+    }
+  }
   const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
     JSON.stringify([project, demo, rematch, tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : [])]) + toolchain("bun --version"))
   const name = project.title + ".html"
   const dir = await cached(project, "page", key, async dir => {
     const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
     const payload = Buffer.concat([code, images, ...(sounds ? [recorded(project)] : [])])
-    const settings = { ...client(project), ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
+    const settings = { ...client(project), vibration, settings: project.settings, ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
+    if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
+    let inline = ""
+    if (pictures) {
+      const { files, ...options } = pictures
+      if (preview || playtest) options.paths = await picturePaths(project)
+      else {
+        const { pictureBytes } = await load("tools/pixels/packet-art.mjs")
+        inline = files.map((file, i) => `<script type="application/octet-stream" id="picture${i + 1}">${pictureBytes(file).toString("base64")}</script>\n`).join("")
+      }
+      settings.pictures = options
+    }
+    const score = music && await musicFor(project, preview || playtest)
+    if (score) settings.music = score.settings
     const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(here(file))}\n`).join("") +
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
-      TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), IMAGES: String(images.length),
+      FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
+      SCREEN: String(!!screen), MESSAGES: String(!!messages), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.adapter ? "connectMessages" : "null",
+      TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
@@ -287,21 +370,31 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
       HOST: bootstrap(minify(dir, script)), GAME: embed(payload),
-      STYLE: overlay ? "\n  " + read(cover + ".css").toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim() : "",
-      COVER: overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : "",
+      STAGE: stage,
+      STYLE: styles.map(file => {
+        const css = fill(file, file === cover + ".css" ? { STAGE: stage } : {})
+        return "\n  " + css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()
+      }).join(""),
+      MUSIC: (score?.html ?? "") + inline,
+      COVER: (screen ? `<div id="safe"></div>` : "") + (overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : ""),
     }))
   })
   return join(dir, name)
 }
 
 /** The shaders for quads of an opened block of artwork, in Metal's language. `files` names them for errors. */
-export async function metal({ vertex, fragment }, files) {
+export async function metal({ vertex, fragment, atlas = [] }, files) {
   const { metalShaders } = await load("tools/shade/metal.mjs"), { shaderParts } = await load("tools/pixels/packet-art.mjs")
+  const pages = atlas.slice(1).map((_, i) => "uPage" + (i + 1))
   return metalShaders({ vertex: shaderParts(vertex.toString(), [files.vertex]), fragment: shaderParts(fragment.toString(), files.fragment),
-    attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" }, samplers: ["uAtlas", "uBack"] })
+    attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" },
+    block: { name: "Clips", member: "uBoxes", count: 255 }, samplers: ["uAtlas", "uBack", ...pages] })
 }
 
 export async function native(project, { qa = false, version = 1, qaHeader, preview = false, updates = false } = {}) {
+  if (project.typing) throw Error("The Mac player has no text fields yet. Use --target web.")
+  if (project.pictures) throw Error("The Mac player cannot load pictures during play yet. Use --target web.")
+  if (project.messages?.queue) throw Error("The native Mac player cannot run games with messages yet. Use the web or portable player.")
   if (!silicon) throw Error(`${project.title} for Mac requires macOS 15 on Apple silicon. Build the web player here.`)
   if (qa !== Boolean(qaHeader)) throw Error("A QA build needs both qa and qaHeader")
   if ([qa, preview, updates].filter(Boolean).length > 1) throw Error("Choose only one of QA, preview and updates")
@@ -312,7 +405,7 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
   const inputs = recipe ? [recipe] : []
   const quads = !!project.presentation?.quads, translator = "tools/shade/metal.mjs", opener = "tools/pixels/packet-art.mjs"
   const graphics = quads ? [macos + "/pixel_quads.m", macos + "/image.c"] : project.presentation ? ["platform/desktop/draw.c", "platform/desktop/packet_resources.c", macos + "/pixel_packets.c", macos + "/image.c"] : []
-  if (quads) inputs.push(macos + "/image.c", macos + "/image.h", ...modules(translator), ...modules(opener))
+  if (quads) inputs.push("platform/desktop/quad_art.h", macos + "/image.c", macos + "/image.h", ...modules(translator), ...modules(opener))
   else if (graphics.length) inputs.push(...graphics, "platform/desktop/stage.h", macos + "/image.h", "platform/desktop/packet_resources.h")
   const key = () => digest([...list(macos, /^pixel.*\.(m|plist|h)$/), "tools/pixels/host.mjs", "tools/pixels/tape.mjs", "tools/pixels/build.mjs", ...inputs,
     ...(qa ? [qaHeader] : []), join(lib, "game.a"), join(lib, "game.h"), ...(art ? [art] : [])],
@@ -344,6 +437,7 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
     // Export the session so that a finished app can be replayed without opening its window.
     run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
       "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []), ...(preview ? ["-DREND_PREVIEW"] : updates ? ["-DREND_TRIAL"] : []),
+      ...(project.presentation?.clips ? ["-DREND_CLIPS"] : []),
       ...(quads ? ["-DREND_PACKED", "-DREND_QUADS", "-I", macos, ...graphics] : graphics.length ? ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION",
         ...(project.renderer === "sprites" ? ["-DREND_SPRITES"] : []),
         ...(project.presentation.largeAtlas ? ["-DREND_LARGE_ATLAS"] : []), ...graphics] : []),

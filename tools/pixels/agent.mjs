@@ -15,11 +15,15 @@ const observe = world => ({
   outcome: world.outcome(), metrics: world.observe(), hash: world.codec.worldHash(world.s),
 })
 
-// `next` receives the tick index and returns [keys, x, y], or nothing to stop.
-function record(world, { seed, profile, version }, next) {
-  world.reset(seed, profile, version)
+// `next` returns [keys, x, y] with an optional fourth field of packed messages, or nothing to stop.
+function record(world, { seed, profile, version, first }, next, recorded = 0) {
+  world.reset(seed, profile, version, first)
   const tape = new world.codec.Tape(seed, profile, version)
   for (let input; (input = next(tape.length));) {
+    if (world.places && tape.length >= recorded) {
+      const ready = world.arrivals()
+      if (ready) input = [...input.slice(0, 3), input[3] ? Uint32Array.of(...input[3], ...ready) : ready]
+    }
     world.tick(...input)
     if (!tape.append(...input)) throw Error("The run exceeds the one-hour recording limit.")
   }
@@ -65,11 +69,11 @@ export function replay(world, tape, at, see) {
 // Live clients verify against the exact module that was built for their
 // revision. The ordinary player module does not need agent or metric exports.
 export function verifyTape(world, tape, at, before) {
-  world.reset(tape.seed, tape.profile, tape.version)
+  world.reset(tape.seed, tape.profile, tape.version, tape.first)
   for (let tick = 0; tick < tape.length; tick++) {
     const input = tape.at(tick)
     if (tick === at) before(tick, input)
-    world.tick(...input, false)
+    world.tick(input[0], input[1], input[2], input[3], false)
   }
   const hash = world.codec.worldHash(world.s)
   if (hash !== tape.finalHash) throw Error("Replay diverged from the recorded state.")
@@ -82,6 +86,8 @@ export function fork(world, parent, { at, input, policy = 0, recorded = false,
   limit = recorded ? parent.length : Math.min(at + defaultTicks, maxTicks) }) {
   const original = replay(world, parent, at)
   whole("The tick limit", limit, at + 1, recorded ? parent.length : maxTicks)
+  // The messages at this tick arrived before the key we are replacing.
+  if (original.at.input[3]) input = [...input.slice(0, 3), original.at.input[3]]
   const branch = record(world, parent, tick => {
     if (tick < at) return parent.at(tick)
     // Opening the branch cleared the bot's notes and a recorded input never touches them.
@@ -89,7 +95,7 @@ export function fork(world, parent, { at, input, policy = 0, recorded = false,
     if (tick > at) return tick < limit && world.outcome() === "running" && [world.agent(policy), 0, 0]
     if (world.codec.worldHash(world.s) !== original.at.hash) throw Error("The recorded prefix changed.")
     return input
-  })
+  }, recorded ? limit : at + 1)
   return { ...branch, parent: original.hash, at: { ...original.at, replacement: input } }
 }
 

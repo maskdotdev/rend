@@ -13,6 +13,51 @@ Choose it in `export.json`. A [typed world](worlds.md) implements `draw`. A game
 
 `quads` is the most that one picture may hold, lights included. Without it there is room for 1,024. One more than fits refuses the picture, so nothing goes missing silently. `atlas` names a PNG whose sides are multiples of 8 and at most 4096, by default `assets/atlas.png`. `background` names a PNG or WebP, by default `assets/lake.png`.
 
+For more room, list up to 14 PNGs. The first is page 0. Each page can have its own size. Each PNG may take up to 12 MiB, and all the artwork together, including shaders and the background, must fit in 16 MiB before packing.
+
+```json
+"presentation": { "atlas": ["assets/tiles.png", "assets/people.png", "assets/letters.png"] }
+```
+
+```blood
+c.sprite(floor, TILE, 0xffffffff)
+c.page(1)
+c.put(HERO, rend.Put { x, y })
+c.page(2)
+c.centered(FACE, "Night falls", 480, 200, 64, 0xffffffff)
+c.page(0)
+```
+
+Every picture starts on page 0. `page` chooses the page for all sprites and letters that follow, including particles and turned poses. Changing the camera leaves it alone. A page outside the list refuses the picture. Older packet players can draw only from page 0.
+
+Mix pages freely in one draw call. Each page takes four bytes per pixel on the graphics card, plus about a third for its smaller copies. A small page costs only its own size.
+
+| Pages | Each 512 × 512 | First 4096 × 4096, rest 512 × 512 |
+| ---: | ---: | ---: |
+| 1 | 1.33 MiB | 85 MiB |
+| 4 | 5.31 MiB | 89 MiB |
+| 14 | 18.59 MiB | 102 MiB |
+
+## Load pictures during play
+
+For a typed game on the web, reserve places after the permanent atlas pages.
+Put `pictures` beside `presentation` in `export.json`.
+
+```json
+"presentation": { "atlas": ["art/tiles.png", "art/people.png"] },
+"pictures": { "places": 2, "files": ["art/wood.png", "art/bay.webp", "art/hill.png"] }
+```
+
+Here places 0 and 1 are pages 2 and 3. Count the default atlas as one page even
+when the game has no atlas file. Use at most 14 pages in all. Each file stays
+outside the 16 MiB block. Use a still PNG or WebP up to 12 MiB, with each side
+a multiple of 8 up to 4096. WebP can be lossy or lossless. Both can have alpha.
+
+Ask for a file by [number in the world](worlds.md#ask-for-a-picture). A place starts
+empty and becomes empty again the tick its request changes. Until the world
+hears that the file has arrived, choosing that page refuses the picture. Keep
+drawing the old room from one place while asking for the next room in another.
+
 ## Draw from the world
 
 ```blood
@@ -53,6 +98,31 @@ Nothing outside a source is ever read, so neighbors in the atlas cannot bleed in
 
 Use `sprite` and `solid` for tiles and floors. Areas that share an edge in the world share it on the screen, whatever the camera does. `put`, `bar` and `line` have soft edges, and two of those side by side let a little of the ground through.
 
+## Clip to a box
+
+Set `"clips": true` beside `quads` in `presentation`. Leave it out to keep both the drawing loop and the shaders free of clip tests.
+
+```blood
+// A window onto 10,000 rows. scroll is the number of pixels already past the top.
+c.clip(rend.area(20, 40, 280, 240))
+let first = scroll / 20
+let end = std.num.min((scroll + 240 + 19) / 20, 10000)
+for i in first..end {
+    let _ = c.number(FACE, i.to_u32(), 28, 40 + i * 20 - scroll, 18, 0xffffffff)
+}
+c.unclip()
+```
+
+A clip cuts everything drawn after it to the box, including particles, letters, outlines and a game's own material. Only the part inside every open box shows. `unclip` closes the last box. Each picture starts without any open. An extra `unclip` refuses the picture.
+
+Give the box in stage pixels or in the units of the current camera. Use a positive width and height. Open it with no camera turn. To see a turned world through a window, open the window first, then turn the camera. The box stays where it was on the stage.
+
+The list checks each quad against the box in stage pixels, allowing half a pixel for a soft edge. It leaves out a quad outside the box and gives one inside no clip number. Ask only for rows near the window so the game spends no time laying out the rest.
+
+A picture can have 255 different boxes and as many open at once. Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
+
+`light` and `dusk` still light the whole scene. Their small picture is smoothed over the stage, so it cannot give a hard edge. For a light that stops at the window use `glow` with `add` after dusk.
+
 ## Text
 
 Letters are sharp at every size and turn, and come from the atlas like any sprite. Put a font into free space there once:
@@ -81,6 +151,63 @@ let high = c.paragraph(FACE, "What someone says, in as many lines as it needs.",
 `"$value"` writes a number, also as part of a line, and needs no memory of its own up to 23 bytes.
 
 The font needs `"renderer": "quads"`. Older renderers refuse the picture. They have the painted capitals of [letters.blood](../engine/src/letters.blood), which `text`, `centered` and `number` draw as well.
+
+### Japanese, Korean and Chinese
+
+For a web game, keep the Latin font in the atlas and [load pictures](#load-pictures-during-play) of square letters as you need them. The fonts take 290 MB on disk, so they come apart from the other art tools. From the game's folder run
+
+```sh
+npm --prefix ../../tools/art/noto ci
+node ../../tools/art/squares.mjs art '{"language":"jp","namespace":"game","letters":"新しい冒険を始める"}' > src/jp.blood
+```
+
+Use your package name for `namespace`. The second command writes numbered WebP files, prints their paths on standard error and writes the constant `JP` into the Blood file. Put the paths in `export.json` in that order.
+
+```json
+"presentation": { "squares": true },
+"pictures": { "places": 2, "files": ["art/jp-1.webp"] }
+```
+
+- Choose `jp`, `kr`, `sc` or `tc` for Noto Sans Japanese, Korean, simplified Chinese or traditional Chinese. The default `weight` is 500. `name` changes the constant's name.
+- List just the square characters in `letters`, including punctuation. The tool names any it cannot paint. For chat, replace `letters` with `"set":"all"` for all the square letters in that font, or `"set":"hangul"` for the 11,172 Korean syllables. Use precomposed letters.
+- `first` gives the number of the first picture, by default 1. For a second language, start after the last file already in the list. Keep the same numbers when updating a game. Changing which picture holds a letter can end old recordings.
+- `em` is the size in texels, by default 40. Six more texels on each side leave room for the distance to the edge. The tool fits whole cells within `side`, by default 1024. It trims unused rows and rounds each side up to a multiple of eight.
+
+Keep `pages: rend.Pictures = rend.Pictures {}` in `World` and add [the two picture callbacks](worlds.md#choose-which-files-to-keep). Count every visible line in `step`, including the bytes you kept from [typed](worlds.md#let-someone-type).
+
+```blood
+let need = rend.Needs {}
+need.text(JP, "新しい冒険を始める")
+need.text(JP, w.line[..w.used.to_u64()])
+w.pages.choose(need, w.tick)
+```
+
+In `draw`, choose the atlas page for the Latin letters. Drawing a square leaves that choice alone.
+
+```blood
+let face = rend.Font { squares: JP, ..FACE }
+c.centered(face, "A1  新しい冒険を始める", 256, 40, 20, 0xffffffff)
+let _ = c.words(face, w.line[..w.used.to_u64()], rend.Words { x: 20, y: 80, size: 20 })
+```
+
+For several languages, use the same choice in both calls. The same character can look different in Japan and China.
+
+```blood
+let face = rend.Font { squares: match w.language { 2 => KR, 4 => SC, 8 => TC, _ => JP }, ..FACE }
+```
+
+Each square takes one full step on the same baseline as the Latin letters. A square still on its way leaves a gap. A character missing from both fonts shows a box. `width`, `height` and `fit` give the same answers before and after a download. `words`, `paragraph`, `height` and `fit` also accept a slice of UTF-8 bytes.
+
+`paragraph` and `fit` can break between ideographs and kana. They keep an opening bracket with what follows, and closing marks and small kana with what precedes, even if that group is wider than the line. Korean and Latin break at spaces. A word longer than the line is cut. This draws horizontal text without shaping or ruby.
+
+**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. With the defaults, a full 992 × 992 picture holds 361 letters and takes 4.99 MiB on the card with its smaller copies. Here are the downloads for the most common kana and ideographs.
+
+| Language | First 361 letters | Next 361 |
+| --- | ---: | ---: |
+| Japanese | 188,848 bytes | 216,096 |
+| Simplified Chinese | 189,530 bytes | 215,288 |
+
+A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tests/games/squares.mjs).
 
 ## Light and dark
 
@@ -173,17 +300,19 @@ An explosion looks good when its parts differ. Let a large flash last a few tick
 
 ## The list
 
-A list is a header of 40 words, then the quads and then the lights, 8 words each and all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
+A list is a header of 40 words, then the quads and lights of 8 words each, then the clip boxes of 4 words each, all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
 
 | Word | Header |
 | ---: | --- |
 | 0 | Schema, 5 |
 | 1 | The clock of the scene, one more for each tick that moves something |
+| 18 to 31 | For a game with `pictures`, word 18 + page gives the file number in that place, or 0 while empty. Ignore for permanent pages |
 | 32 | How many quads there are, from the start |
 | 33 | How many lights there are. They follow the quads |
 | 34 | How many quads lie in the dark |
 | 35 | The color of the dark as `0xRRGGBBff`, or 0 without any |
 | 36, 37 | Width and height of the stage |
+| 38 | How many clip boxes follow the lights, 0 to 255 |
 
 The other words belong to the engine. A host must ignore them. A list without any quads is valid and shows black.
 
@@ -196,18 +325,25 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
-| | 20 to 31 | 0. Kept for a page of the atlas (4 bits) and a clip (8 bits) |
+| | 20 to 23 | Page of the atlas, 0 to 13, for sprites and glyphs. 0 for everything else |
+| | 24 to 31 | Clip number from 1 to word 38, or 0 for none. Always 0 for a light |
 | 7 | 0 to 7 | The kind |
 | | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
 Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
 
-A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words. It must start at a multiple of 16 bytes.
+A box holds its left, top, right and bottom edges in 256ths of a stage pixel, unsigned and held inside the stage. The first box is number 1.
+
+WebGL 2, OpenGL ES 3 and OpenGL 3.3 read the boxes in the vertex shader from one uniform block. All 255 take 4,080 bytes of the 16 KiB that even the smallest block must hold. Ordinary vertex uniforms could run out on a phone. Another texture would compete with the atlas pages. Metal reads the same words directly from the list. A change of box costs no draw call.
+
+A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words and, with `clips`, 255 more slots of 8 words for the boxes and the stack. It must start at a multiple of 16 bytes.
 
 ## What every pixel looks like
 
 Every renderer follows these rules. [quads.vert](../engine/shaders/quads.vert) and [quads.frag](../engine/shaders/quads.frag) are the version for WebGL 2 and OpenGL.
+
+**Stage.** Read the width and height from words 36 and 37 of *this list*. They are lengths in stage pixels. For a [stage that follows the screen](worlds.md#follow-the-screen) they can change between pictures, even in a replay. The session gives the game this size through `resize`. The display chooses the resolution to draw at. A safe area only guides the game. Never crop the list to it or apply the insets again.
 
 **Place.** The stage is shown as large as it fits, `w` by `h` whole pixels of the screen, rounded down, with black around it. What is left over goes to both sides, and an odd pixel to the right or below. One stage pixel is then `w / width` by `h / height` pixels. Everything below is in pixels of the screen. A quad is a rectangle around its middle. A turn moves its corners clockwise about the middle after that scaling.
 
@@ -216,9 +352,13 @@ Every renderer follows these rules. [quads.vert](../engine/shaders/quads.vert) a
 - A hard quad whose turn is 0 or a quarter, a half or three quarters of a circle has straight edges. It starts at column `ceil(left - 0.5 - 1/512)` and ends before column `ceil(right - 0.5 - 1/512)`. The same goes for its rows. So it has the pixels whose middle lies between its edges, and the last term settles an edge that lies right on a middle, where rounding would otherwise decide.
 - Any other turned quad draws the pixels whose middle lies in it. A graphics card may place its corners up to 1/16 of a pixel away.
 
+**Clip.** Scale the four edges of the box just like the stage, without turning them. Keep only columns and rows from the first edge up to but excluding the second, using the straight hard rule above on each edge. This cuts even a soft edge. Everything inside has exactly the color and texture it would have without the clip.
+
 Below, `(x, y)` is the middle of the pixel seen from the middle of the quad, along the quad's own sides. `(hw, hh)` is half its size, without the extra half pixel. `color` is premultiplied, so its red, green and blue are already multiplied by its alpha. Colors are used as they are stored, without any conversion to linear light.
 
 **Kind 0, solid.** `color`. When it is fine, multiply by the part of the pixel that is covered, taken along each side alone: `clamp(min(x + 0.5, hw) - max(x - 0.5, -hw), 0, 1)` and the same for `y`.
+
+**Pages.** A source counts from the top left of its own page. Each page has its own smaller copies. No read, including the outline of a sprite or the edge of a glyph, can reach another page. Pages may alternate at every quad. The order stays the same. The engine and the CPU reference refuse a list that names a missing page.
 
 **Kind 1, sprite.** The place in the atlas runs linearly over the quad from the source's left and top edge to its right and bottom edge, or from right to left with mirror.
 

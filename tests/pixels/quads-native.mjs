@@ -13,8 +13,9 @@ import { inflateSync } from "node:zlib"
 import { swarm } from "../../benchmarks/swarm/project.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { artwork } from "../../tools/pixels/build.mjs"
+import { packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
-import { crowd, drawIn, facts, faults, flock, list, paint, quad, say, spoil } from "./quads.mjs"
+import { crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
 const options = { program: { type: "string" }, times: { type: "string" } }
@@ -30,9 +31,10 @@ function build() {
 
 /** The block of artwork that a package would hold for these pictures and a material of the game. */
 function pack({ atlas, back }, material = "") {
-  const fragment = (material && "#define REND_MATERIAL 1\n") + readFileSync("engine/shaders/quads.frag") + material
-  const pngs = [atlas, back].map(picture => encodePng({ ...picture, channels: 4 }))
-  const parts = [readFileSync("engine/shaders/quads.vert"), Buffer.from(fragment), ...pngs]
+  const pages = [atlas].flat(), png = picture => encodePng({ ...picture, channels: 4 })
+  const shader = part => quadShader(readFileSync("engine/shaders/quads." + part, "utf8"), pages.length, true)
+  const fragment = (material && "#define REND_MATERIAL 1\n") + shader("frag") + material
+  const parts = [Buffer.from(shader("vert")), Buffer.from(fragment), packAtlas(pages.map(png)), png(back)]
   const size = parts.reduce((sum, part) => sum + part.length, 0), footer = Buffer.alloc(44)
   footer.write("RPA1")
   ;[0, 3, ...parts.map(part => part.length)].forEach((word, i) => footer.writeUInt32LE(word, 4 + 4 * i))
@@ -59,13 +61,14 @@ try {
   const pool = { w: 320, h: 180, words: list({ width: 320, height: 180, clock: 100 }, [quad({ kind: 128, x: 160, y: 90, w: 300, h: 150 })]) }
 
   const known = Object.entries(facts).map(([what, { words, size: [w, h] = [64, 32], check }]) => ({ what, words, w, h, check }))
-  const crowds = [[320, 180], [777, 437], [1920, 1080], [500, 500]].map(([w, h], i) =>
-    ({ what: `a crowd at ${w} x ${h}`, w, h, words: crowd({ width: 320, height: 180 }, 900, i + 1) }))
+  const crowds = crowded([1920, 1080])
   const small = [...known, ...crowds]
   const wanted = await drawIn("chromium", small, { pictures }), found = await native(hand, small)
   const wantedBirds = await drawIn("chromium", [birds], { pictures: birds.pictures }), foundBirds = await native(art, [birds], times)
   const wantedPool = await drawIn("chromium", [pool], { pictures, fragment: water })
   const foundPool = await native(pack(pictures, water), [pool])
+  const clipped = await native(pack(pictures, material), materials)
+  materials.forEach(({ check }, i) => check(clipped.drawn[i]))
   console.log(`Web on ${wanted.card}\nNative on ${found.card}`)
   let failed = false
   known.forEach(({ what, w, check }, i) => {
@@ -79,6 +82,9 @@ try {
   }
   compare({ what: "a material that moves", ...pool }, wantedPool.drawn[0], foundPool.drawn[0])
   small.forEach((job, i) => compare(job, wanted.drawn[i], found.drawn[i]))
+  const sheets = paged(), many = crowds.map(job => ({ ...job, what: job.what + " on 14 pages", words: mixed(job.words) }))
+  const web = await drawIn("chromium", many, { pictures: sheets }), desktop = await native(pack(sheets), many)
+  many.forEach((job, i) => compare(job, web.drawn[i], desktop.drawn[i]))
   compare({ what: "a hundred thousand birds", ...birds }, wantedBirds.drawn[0], foundBirds.drawn[0])
   if (foundBirds.spent) console.log("        " + foundBirds.spent)
 
@@ -86,10 +92,10 @@ try {
   const smaller = Buffer.from(art), level = smaller.indexOf("LEVELS = 3.0")
   assert(level > 0, "The vertex shader no longer names its levels")
   smaller.write("LEVELS = 0.0", level)
-  const crowded = crowds[2], right = wanted.drawn[small.indexOf(crowded)]
-  const spoiled = async (block, job, kinds) => (await native(block, Object.values(kinds).map(fault => ({ ...job, words: spoil(job.words, fault) })))).drawn
-  const first = await spoiled(hand, crowded, faults.crowd), second = await spoiled(art, birds, faults.flock), third = await native(smaller, [birds])
-  for (const [what, a, b, w] of [...Object.keys(faults.crowd).map((what, i) => [what, right, first[i], crowded.w]), ...Object.keys(faults.flock).map((what, i) => [what, wantedBirds.drawn[0], second[i], birds.w]),
+  const scene = crowds[2], right = wanted.drawn[small.indexOf(scene)]
+  const spoiled = async (block, job, kinds) => (await native(block, Object.values(kinds).map(fault => ({ ...job, words: spoil(job.words, fault, job.w) })))).drawn
+  const first = await spoiled(hand, scene, faults.crowd), second = await spoiled(art, birds, faults.flock), third = await native(smaller, [birds])
+  for (const [what, a, b, w] of [...Object.keys(faults.crowd).map((what, i) => [what, right, first[i], scene.w]), ...Object.keys(faults.flock).map((what, i) => [what, wantedBirds.drawn[0], second[i], birds.w]),
     ["the smaller copies of the atlas are not read", wantedBirds.drawn[0], third.drawn[0], birds.w]]) {
     const result = difference(a, b, w)
     failed ||= result.same

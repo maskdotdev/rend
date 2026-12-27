@@ -25,11 +25,10 @@ const DISPOSABLE = 512, WAIT = 1024, CANCEL = 2048, BACKGROUND = 8192, WON = 163
 const SEEDED = 0, LIVE = 1, DEMO = 2, REPLAY = 3; // what a session may do, fixed when it opens
 const PLAYER = 0, SPECTATOR = 1, RECORDING = 2; // where the inputs of a tick come from
 const MOUSE = 0, TOUCH = 1, PAD = 2; // rend_route
-const FULLSCREEN = 1, STICK = 0xffffffff; // its answers
+const FULLSCREEN = 1, PANEL = 3, STICK = 0xffffffff; // its answers
 
 const TAPS = 1, PACE = 2, HEARD = 2; // rend.pacing keeps the clock and the presses no tick has seen, then come events
 const SMOOTH_BELOW = 15; // ms between frames, slower displays show whole ticks
-const STICK_DEAD = WIDTH / 80, STICK_REACH = WIDTH * 7 / 120; // game pixels
 const SHARPEST = 1920; // pixels on the longer side of a picture that a GPU draws
 const PAD_DEAD = 0.45, PAD_BUTTONS = 0xfff; // every button except the directional pad
 
@@ -47,14 +46,18 @@ let demo = !@PLAYTEST@ && !!project.demo && (option("demo") !== null || "@DEMO@"
 const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording;
 let watch, capture, played = 0;
 let exhausted = false;
-const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ ? ["KeyM"] : []), ...(@TYPED@ ? ["Escape"] : [])]);
+const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"] : []), ...(@TYPED@ && !@CONTINUOUS@ ? ["Escape"] : [])]);
 
 // Memory
 
-let context, game, presenter, overlay, ear, witness, stopwatch;
+let context, game, presenter, overlay, ear, music, vibration, settings, witness, stopwatch;
+let reader, readerAt, deferred, pictures;
+let form, formAt;
+const fingers = @FINGERS@ ? trackFingers(project) : null;
+const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
-let buffer, run, out, pace, picture; // the game's memory and our views of it
+let buffer, run, out, pace, events, picture; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
 let screen = 0; // names what the player is looking at, for hit testing
 
@@ -68,10 +71,20 @@ function allocate(words) {
 function look() {
   if (game.memory.buffer === buffer) return;
   buffer = game.memory.buffer;
+  if (@SCREEN@) stage.bind(buffer, historyAt);
+  if (@FINGERS@) fingers.bind(buffer, historyAt);
+  if (@PICTURES@) pictures.bind(buffer, historyAt);
+  if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
+  if (@SOUNDS@ || @VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
+}
+
+// A capture keeps just this picture, leaving out the tail of any earlier one.
+function packets() {
+  return picture.slice(0, 40 + (@QUADS@ ? 8 * (picture[32] + picture[33]) + 4 * picture[38] : 12 * picture[32]));
 }
 
 function ask(name, ...values) {
@@ -82,10 +95,15 @@ function ask(name, ...values) {
 
 function call(name, ...values) {
   const status = ask(name, ...values);
+  if (@QUADS@ && status !== 1 && name === "rend_draw") {
+    const why = project.drawErrors[picture[2]];
+    if (why) throw Error(why);
+  }
   if (status !== 1) throw new Error(`${name} returned ${status}`);
 }
 
 const route = (kind, x, y = 0) => ask("rend_route", screen, kind, x, y);
+const stage = { width: WIDTH, height: HEIGHT, route, locate };
 
 function decode(text) {
   const binary = atob(text), bytes = new Uint8Array(binary.length);
@@ -172,29 +190,37 @@ function play(cues, delay) {
 const down = new Set(); // held key codes
 const contacts = new Map(); // fingers on the stick or a button, by pointer id
 let px = 0, py = 0, buttons = 0, pressing = false;
-let iconPressed = false, focused = true;
+let iconPressed = 0, focused = true;
 let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until released
 
 // Forgets presses made for another screen, so that a menu click never becomes an action.
 function release(leaving = false) {
   contacts.clear();
-  if (@OVERLAY@) { overlay.release(); padded = 0; }
+  if (@READER@) deferred = null;
+  if (@OVERLAY@) { overlay?.release(); padded = 0; }
   pressing = false;
   ask("rend_cancel", BLUR, leaving, paceAt, PACE);
   padLock = PAD_BUTTONS;
 }
 
 function interrupt() {
+  if (@FINGERS@) fingers.interrupt();
+  if (@VIBRATION@) vibration?.stop();
+  if (@MUSIC@) music?.pause();
   down.clear();
   release(!demo && !watch && flags & CANCEL);
-  if (@TYPED@ && !demo && !watch && !BLUR) rest();
+  if (@TYPED@ && !@CONTINUOUS@ && !demo && !watch && !BLUR) rest();
   last = -1;
 }
 
 // A typed world has no pause of its own. Its session waits for the next press.
 function rest() {
+  if (@FINGERS@) fingers.interrupt();
+  if (@VIBRATION@) vibration?.stop();
+  if (@MUSIC@) music?.pause();
   ask("rend_rest", outAt, OUTPUTS);
   accept();
+  if (@MESSAGES@) reportRest();
 }
 
 // The buttons over the picture, after every change.
@@ -220,12 +246,17 @@ function readPads() {
   if (!pads) return 0;
   for (const pad of pads) {
     if (!pad?.connected || pad.mapping !== "standard") continue;
-    for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) pressed |= 1 << i;
-    keys |= heading(pad.axes[0], pad.axes[1], PAD_DEAD);
+    for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) {
+      pressed |= 1 << i;
+      if (@VIBRATION@ && !(padLock & (1 << i))) vibration.device(pad);
+    }
+    const steer = heading(pad.axes[0], pad.axes[1], PAD_DEAD);
+    if (@VIBRATION@ && steer) vibration.device(pad);
+    keys |= steer;
   }
   padLock &= pressed;
   pressed &= ~padLock;
-  for (let i = 0; pressed >> i; i++) if (pressed >> i & 1) keys |= route(PAD, i);
+  for (let i = 0; pressed >> i; i++) if (pressed >> i & 1) keys |= stage.route(PAD, i);
   if (@TYPED@ && (demo || watch)) {
     if (keys) takeOver();
     return 0;
@@ -242,18 +273,29 @@ function nextKeys() {
 }
 
 function locate(event) {
+  const { width, height } = stage;
   const box = canvas.getBoundingClientRect();
-  const scale = Math.min(box.width / WIDTH, box.height / HEIGHT);
-  const x = Math.floor((event.clientX - box.left - (box.width - WIDTH * scale) / 2) / scale);
-  const y = Math.floor((event.clientY - box.top - (box.height - HEIGHT * scale) / 2) / scale);
+  const scale = Math.min(box.width / width, box.height / height);
+  const x = Math.floor((event.clientX - box.left - (box.width - width * scale) / 2) / scale);
+  const y = Math.floor((event.clientY - box.top - (box.height - height * scale) / 2) / scale);
   return {
-    x: Math.min(Math.max(x, 0), WIDTH - 1),
-    y: Math.min(Math.max(y, 0), HEIGHT - 1),
-    inside: x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT,
+    x: Math.min(Math.max(x, 0), width - 1),
+    y: Math.min(Math.max(y, 0), height - 1),
+    inside: x >= 0 && x < width && y >= 0 && y < height,
   };
 }
 
-const onFullscreenIcon = ({ x, y }) => route(MOUSE, x, y) === FULLSCREEN;
+// The buttons in the picture that belong to the page and not to the game.
+function iconAt({ x, y }) {
+  const icon = stage.route(MOUSE, x, y);
+  return icon === FULLSCREEN || @SETTINGS@ && icon === PANEL ? icon : 0;
+}
+
+function pressIcon() {
+  if (@SETTINGS@ && iconPressed === PANEL) settings.open();
+  else if (iconPressed) toggleFullscreen();
+  iconPressed = 0;
+}
 
 function toggleFullscreen() {
   const change = document.fullscreenElement ? document.exitFullscreen() : app.requestFullscreen?.();
@@ -262,7 +304,7 @@ function toggleFullscreen() {
 
 // Returns whether the press belongs to the game.
 function click(point) {
-  iconPressed = onFullscreenIcon(point);
+  iconPressed = iconAt(point);
   if (iconPressed) return false;
   px = point.x;
   py = point.y;
@@ -271,11 +313,10 @@ function click(point) {
 }
 
 // While one button is held, the others arrive as moves with a button number.
-function mouse(event) {
+function mouse(event, point) {
   const fresh = event.button < 0 ? 0 : event.buttons & ~buttons;
   buttons = event.buttons;
   if (!(buttons & 1)) pressing = false;
-  const point = locate(event);
   if (!point.inside && !pressing) return;
   if (demo || watch) { if (fresh) takeOver(); return; }
   if (point.x !== px || point.y !== py) {
@@ -290,28 +331,45 @@ function mouse(event) {
 // Without touch controls a finger is a mouse. In a typed world a mouse is a finger, unless the game follows the pointer.
 const isTouch = (event) => project.touch && (event.pointerType === "touch" || (@TYPED@ && !POINT));
 
-function touch(event) {
-  const point = locate(event), { x, y } = point;
+function touch(event, point) {
+  const { x, y } = point;
   if (event.type === "pointermove") {
     const contact = contacts.get(event.pointerId);
     if (!contact?.stick) return;
     const dx = x - contact.x, dy = y - contact.y, length = Math.hypot(dx, dy);
-    contact.keys = heading(dx, dy, STICK_DEAD);
-    if (length > STICK_REACH) { // the center follows, so turning back is immediate
-      contact.x = x - dx * STICK_REACH / length;
-      contact.y = y - dy * STICK_REACH / length;
+    const reach = stage.width * 7 / 120;
+    contact.keys = heading(dx, dy, stage.width / 80);
+    if (length > reach) { // the center follows, so turning back is immediate
+      contact.x = x - dx * reach / length;
+      contact.y = y - dy * reach / length;
     }
   } else if (event.type === "pointerup") {
     contacts.delete(event.pointerId);
   } else if (point.inside) {
     if (@TYPED@ && event.button > 0) return;
     if (demo || watch) { takeOver(); if (!@TYPED@) return; }
-    const action = route(TOUCH, x, y), stick = action === STICK;
+    const action = stage.route(TOUCH, x, y), stick = action === STICK;
     if (!action) return click(point);
+    if (@SCREEN@) { px = x; py = y; }
     const keys = stick ? 0 : action;
     pace[TAPS] |= keys;
+    if (@READER@ && event.stagePoint) return;
     contacts.set(event.pointerId, { x, y, stick, keys });
   }
+}
+
+// A complete tap, released before the next tick. It goes through the ordinary route and pacing.
+function activate(stagePoint) {
+  if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held)) return;
+  const before = pace[TAPS];
+  iconPressed = 0;
+  if (@TOUCH@) touch({ stagePoint }, stagePoint);
+  else if (demo || watch) return takeOver();
+  else click(stagePoint);
+  pressIcon();
+  // A second tap on a held key waits one tick for its release. The menu can change in that tick.
+  const again = pace[TAPS] & ~before & out[HELD] & ~POINT;
+  if (again) deferred = { stagePoint, again };
 }
 
 // Clock
@@ -327,15 +385,30 @@ function accept() {
   if (volume && (flags ^ before) & MUTED) volume.gain.value = flags & MUTED ? 0 : 0.6;
 }
 
-function restart(profile) {
+function restart(profile, first, resizing = false) {
+  if (@FINGERS@) fingers.reset();
+  if (@SCREEN@) {
+    stage.open(watch ? watch.first ?? null : first);
+    px = py = 0;
+  } else if (@MESSAGES@) messages.before(false);
   const version = watch?.version ?? project.tape.version;
   const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
   call("rend_open", seed, profile, version, access, ...session);
+  if (@PICTURES@) pictures.follow();
   accept();
+  if (@READER@) {
+    reader.reset(readerAt, buffer);
+    reader.read(game, runAt, out[ROUTE], !watch && !demo, false);
+  }
+  if (@TYPING@ && !watch && !demo) {
+    if (!resizing) form.reset(formAt, buffer);
+    form.read(game, runAt, out[ROUTE]);
+  }
   if (@PREVIEW@) opened = { seed, profile, version };
   played = 0;
   exhausted = false;
   capture = new Tape(seed, ask("rend_profile", runAt, SPAN), version);
+  if (@MESSAGES@) reportRest();
   if (@PLAYTEST@) witness.begin();
   dirty = true;
 }
@@ -343,7 +416,13 @@ function restart(profile) {
 function takeOver(home = false) {
   demo = false;
   watch = null;
+  if (@SCREEN@) stage.resume();
   if (home) restart(saved);
+  else if (@TYPING@) {
+    form.reset(formAt, buffer);
+    form.read(game, runAt, out[ROUTE]);
+    dirty = true;
+  }
   down.clear();
   release();
 }
@@ -363,16 +442,32 @@ function download() {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
 
-function step(delay, input) {
+function step(delay, input, restoring) {
   let keys = 0, x = 0, y = 0;
   if (@PREVIEW@ && input) {
     [keys, x, y] = input;
   } else if (watch) {
-    [keys, x, y] = watch.at(played++);
+    if (@MESSAGES@) {
+      let batch;
+      [keys, x, y, batch] = watch.at(played);
+      if (@PICTURES@ && pictures.waiting(batch)) return false;
+      played++;
+      messages.before(false, batch);
+    } else [keys, x, y] = watch.at(played++);
   } else if (!demo) {
     keys = nextKeys();
     x = px;
     y = py;
+  }
+  if (@MESSAGES@ && !watch) {
+    messages.before(!demo && !input, input?.[3]);
+    if (@SCREEN@ && !input?.[3]) stage.queue(messages);
+    if (@FINGERS@ && !demo && !input) fingers.queue(messages);
+    if (@TYPING@ && !demo && !input && form.queue(messages)) {
+      if (@PLAYTEST@) witness.private();
+    }
+    if (@PICTURES@ && !restoring) pictures.queue(messages);
+    if (@PLAYTEST@ && !exhausted && !capture.fits(messages.length)) witness.seal();
   }
   if (@PLAYTEST@) trying = [keys, x, y];
   call("rend_advance", keys, x, y, watch || (@PREVIEW@ && input) ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
@@ -385,14 +480,41 @@ function step(delay, input) {
     return;
   }
   // Practice is disposable, so the game never asks to record or save it.
-  if (flags & RECORD && !exhausted) exhausted = !capture.append(out[KEYS], x, y);
+  if (flags & RECORD && !exhausted) {
+    exhausted = !(@MESSAGES@ ? messages.append(capture, out[KEYS], x, y) : capture.append(out[KEYS], x, y));
+  }
+  if (@PICTURES@ && flags & RECORD) pictures.follow();
+  if (@SCREEN@ && flags & RECORD) stage.consumed(messages.length);
+  if (@FINGERS@) {
+    if (flags & RECORD) fingers.consumed(messages.length, watch || input);
+    else fingers.interrupt();
+  }
+  if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
+    messages.consumed();
+    if (@TYPING@) form.consumed();
+    reportRest();
+    messages.start(); // the first live tick after a replay or demo
+    messages.dispatch();
+  }
   if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
   if (@SAVES@ && flags & SAVE) save();
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
-  if (@SOUNDS@ && flags & RECORD && !(@PREVIEW@ && input)) {
+  if ((@SOUNDS@ || @VIBRATION@ && !watch && !demo) && flags & RECORD && !(@PREVIEW@ && input)) {
     call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
-    ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
+    if (@SOUNDS@) ear.hear(events);
+    if (@VIBRATION@ && !watch && !demo) vibration.read(events);
   }
+  if (@MUSIC@ && flags & RECORD && !watch && !demo && !(@PREVIEW@ && input)) {
+    music.want(game.rend_music(runAt, SPAN) >>> 0);
+  }
+  if (@READER@) {
+    if (flags & RECORD && reader.read(game, runAt, out[ROUTE], !watch && !demo && !input)) dirty = true;
+    if (deferred) {
+      if (!reader.available(deferred.stagePoint)) pace[TAPS] &= ~deferred.again;
+      deferred = null;
+    }
+  }
+  if (@TYPING@ && flags & RECORD && !watch && !demo && form.read(game, runAt, out[ROUTE])) dirty = true;
   if (watch && played === watch.length) {
     if (worldHash(run) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
     takeOver();
@@ -410,6 +532,8 @@ function draw(alpha) {
   if (@PACE@) stopwatch.mark("draw");
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
+  if (@SCREEN@) stage.show(picture);
+  if (@TYPING@ && !watch && !demo) form.show();
   if (@QUADS@) presenter.draw(picture);
   else if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
@@ -421,18 +545,42 @@ function draw(alpha) {
 
 let paused = @PREVIEW@ && option("paused") === "1";
 let held = false, trying = null; // while a player marks a moment, and the input that a tick is working on
+const reportRest = @MESSAGES@ && (() => {
+  messages.rest(!failure.hidden || document.hidden || messages.lost || paused || held || !!(flags & (WAIT | WON | LOST)));
+});
+
+const lostPicture = @MESSAGES@ && (() => {
+  messages.lost = true;
+  interrupt();
+  reportRest();
+});
+
+const restoredPicture = @MESSAGES@ && (() => {
+  dirty = true;
+  messages.lost = false;
+  reportRest();
+});
+
 function hold(on) {
   held = on;
   if (on) {
     interrupt();
     if (@SOUNDS@) ear.follow(run, false);
   }
+  if (@MESSAGES@) reportRest();
   last = -1;
 }
 
 const frame = guard((now) => {
+  if (@MESSAGES@ && (document.hidden || messages.lost)) {
+    last = -1;
+    raf = requestAnimationFrame(frame);
+    return;
+  }
+  if (@PICTURES@) pictures.upload();
   if (@PREVIEW@ && paused || @PLAYTEST@ && held) {
     if (dirty) draw(256);
+    if (@READER@) reader.show(now);
     raf = requestAnimationFrame(frame);
     return;
   }
@@ -449,15 +597,29 @@ const frame = guard((now) => {
   padKeys = pad;
 
   const count = ask("rend_take", elapsed / 1000, false, paceAt, PACE);
-  for (let i = 0; i < count; i++) step(i / 60);
+  if (@SCREEN@ && count && !pace[TAPS] && !deferred && !(@FINGERS@ && fingers.busy) &&
+      stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
+    if (!capture.length) restart(saved, undefined, true);
+    px = py = 0;
+    dirty = true;
+  }
+  for (let i = 0; i < count; i++) {
+    const ran = step(i / 60);
+    if (@PICTURES@ && ran === false) break;
+  }
 
   const alpha = ask("rend_blend", count, shownAlpha, flags & SMOOTH && interval < SMOOTH_BELOW, paceAt, PACE);
   if (dirty || alpha !== shownAlpha) draw(alpha);
+  if (@READER@) reader.show(now);
   if (@OVERLAY@) {
     const waits = flags & WON ? "won" : flags & LOST ? "lost" : capture.length ? "rest" : "start";
     overlay.tell(!@TYPED@ ? null : watch ? "replay" : flags & WAIT ? waits : null);
   }
+  // Only at the five-tick limit can rend_take drop time. Two ticks are normal at 30 Hz.
+  if (@VIBRATION@) vibration.show(count < 5 && focused);
   if (@SOUNDS@) ear.follow(run, !(flags & WAIT));
+  if (@SETTINGS@) settings.show(!@TYPED@ || @CONTINUOUS@ || !!(flags & WAIT)); // some games never wait
+  if (@MUSIC@) music.follow(!!(flags & WAIT), focused);
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);
 });
@@ -469,39 +631,58 @@ let mixed; // the recording that a reload cut short
 
 // Only the local preview imports this callback. Playback and single steps enter
 // the same tick as an ordinary recording. Never read or write the player's save.
-function control({ op, input, count, tape, hash }) {
+function control({ op, input, count, tape, hash, first }) {
   if (persistent || demo || watch || !failure.hidden) throw Error("Start a seeded preview first.");
   if (op === "step" && !paused) throw Error("Pause before stepping.");
   if (op !== "status") {
+    if (@VIBRATION@) vibration.stop();
     paused = op !== "resume";
+    if (@FINGERS@ && paused) fingers.interrupt();
+    if (@MUSIC@ && paused) music.pause();
+    if (@MESSAGES@) reportRest();
     last = -1;
     down.clear();
     release();
     if (op === "reset" || op === "restore") {
       const source = tape && openTape(Uint8Array.from(atob(tape), c => c.charCodeAt(0)));
       if (source && (source.seed !== seed || source.version !== project.tape.version)) throw Error("Different starting world.");
-      restart(source?.profile || 0);
-      if (source) for (let i = 0; i < source.length; i++) step(0, source.at(i));
-      if (op === "restore" && worldHash(run) !== hash) throw Error("Restore diverged.");
+      restart(source?.profile || 0, source ? source.first ?? null : first);
+      return replay(0);
+
+      function replay(i) {
+        if (source) for (; i < source.length; i++) {
+          const input = source.at(i);
+          if (@PICTURES@ && pictures.waiting(input[3])) return new Promise(requestAnimationFrame).then(() => replay(i));
+          step(0, input, true);
+        }
+        if (op === "restore" && worldHash(run) !== hash) throw Error("Restore diverged.");
+        draw(256);
+        return status(op);
+      }
     } else if (op === "step") {
       if (flags & DISPOSABLE) throw Error("Leave practice before stepping a recording.");
       for (let i = 0; i < count; i++) step(0, input);
     }
     if (paused) draw(256);
   }
+  return status(op);
+}
+
+function status(op) {
   if (@OVERLAY@) overlay.tell(null);
   const result = { paused, suspended: document.hidden, seed, practice: !!(flags & DISPOSABLE),
     inputs: capture.length, hash: worldHash(run) };
   if (op === "record" || op === "verify") {
     if (exhausted || mixed === capture || flags & DISPOSABLE) throw Error("Reset before recording after a reload, full tape or practice.");
     if (capture.length) result.tape = capture.encode(run);
+    else if (@SCREEN@) result.first = stage.first();
   }
   if (op === "verify" || op === "capture") {
-    result.width = WIDTH;
-    result.height = HEIGHT;
+    result.width = stage.width;
+    result.height = stage.height;
     // The page may show it larger than the game draws it.
     const shown = [canvas.width, canvas.height];
-    [canvas.width, canvas.height] = [WIDTH, HEIGHT];
+    [canvas.width, canvas.height] = [result.width, result.height];
     draw(256);
     result.image = @QUADS@ ? presenter.read() : context.getImageData(0, 0, WIDTH, HEIGHT).data;
     [canvas.width, canvas.height] = shown;
@@ -517,15 +698,33 @@ function read() {
     previous: new Uint32Array(buffer, previousAt, WORDS) };
 }
 
-function install({ game: next, at, size }) {
+function install({ game: next, at, size }, paths) {
   const clock = next.blood_alloc((PACE + HEARD) * 4, 16) >>> 0;
   if (!clock) throw Error("could not allocate the clock");
   new Uint32Array(next.memory.buffer, clock, PACE).set(pace);
+  if (@READER@) {
+    const page = next.blood_alloc(reader.size * 4, 16) >>> 0;
+    if (!page) throw Error("Could not allocate the screen reader list.");
+    readerAt = page;
+  }
+  if (@TYPING@) {
+    formAt = next.blood_alloc(form.size * 4, 16) >>> 0;
+    if (!formAt) throw Error("Could not allocate the text fields.");
+  }
   game = next;
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords] =
     [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   look();
+  if (@PICTURES@) pictures.reload(paths);
+  if (@READER@) {
+    reader.reset(readerAt, buffer);
+    guard(() => reader.read(game, runAt, out[ROUTE], false))();
+  }
+  if (@TYPING@) {
+    form.reset(formAt, buffer);
+    guard(() => form.read(game, runAt, out[ROUTE]))();
+  }
   mixed = capture;
   exhausted = dirty = true;
   last = -1; // loading does not count as play
@@ -537,59 +736,82 @@ function install({ game: next, at, size }) {
 const listeners = new AbortController();
 
 function fail(cause) {
+  if (@MUSIC@) music?.pause();
   cancelAnimationFrame(raf);
   listeners.abort();
+  if (@VIBRATION@) vibration?.stop();
   console.error(cause);
   if (@PLAYTEST@) {
     try {
       // The input that stopped the game, so that a replay stops there too. Practice is on no recording.
-      if (trying && !(flags & DISPOSABLE)) capture.append(...trying);
+      if (trying && !exhausted && !(flags & DISPOSABLE)) {
+        if (@MESSAGES@) messages.append(capture, ...trying);
+        else capture.append(...trying);
+      }
       witness.stopped(cause);
     } catch { /* the message below matters more */ }
   }
   failure.textContent = cause?.plain ? cause.message : `${title} had to stop. ${cause?.message ?? cause}`;
   failure.hidden = false;
+  if (@MESSAGES@) messages.rest(true);
 }
 
 function guard(work) {
   return (argument) => { try { work(argument); } catch (cause) { fail(cause); } };
 }
 
+function listen(target, types, work) {
+  for (const type of types.split(" ")) target.addEventListener(type, guard(work), { signal: listeners.signal });
+}
+
 function attach() {
-  const listen = (target, types, work) => {
-    for (const type of types.split(" ")) target.addEventListener(type, guard(work), { signal: listeners.signal });
-  };
+  if (@VIBRATION@) {
+    navigatorKeys.add("KeyH");
+    listen(window, "pointerdown", event => vibration.device(null, event.pointerType));
+    listen(window, "gamepaddisconnected", () => vibration.device(null));
+  }
   if (@AUDIO@) listen(window, "pointerdown pointerup keydown", unlock);
   if (@SOUNDS@) listen(window, "pointerup keydown", () => ear.unlock());
   listen(canvas, "pointerdown pointermove pointerup", (event) => {
+    if (@FINGERS@ && event.pointerType === "touch" && (paused || held || document.hidden || messages.lost)) return;
     if (event.type === "pointerdown") {
-      iconPressed = false;
+      iconPressed = 0;
       try { canvas.setPointerCapture(event.pointerId); } catch { /* the pointer is already gone */ }
     }
-    if (@TOUCH@ && isTouch(event)) touch(event);
-    else mouse(event);
+    const point = stage.locate(event);
+    if (@TOUCH@ && isTouch(event)) touch(event, point);
+    else mouse(event, point);
+    if (@FINGERS@ && event.pointerType === "touch" && !watch && !demo) {
+      fingers.point(event, point, reader);
+    }
   });
   listen(canvas, "pointercancel lostpointercapture", (event) => {
     contacts.delete(event.pointerId);
+    if (@FINGERS@) fingers.point(event);
     if (!isTouch(event)) { buttons = 0; pressing = false; }
   });
   listen(canvas, "click", (event) => { // fullscreen needs a completed click on touch screens
-    if (iconPressed && onFullscreenIcon(locate(event))) toggleFullscreen();
-    iconPressed = false;
+    if (iconAt(stage.locate(event)) === iconPressed) pressIcon();
+    iconPressed = 0;
   });
   listen(canvas, "contextmenu", (event) => event.preventDefault());
-  listen(canvas, "contextrestored", () => { dirty = true; });
+  if (@MESSAGES@) listen(canvas, "contextlost", lostPicture);
+  listen(canvas, "contextrestored", @MESSAGES@ ? restoredPicture : () => { dirty = true; });
 
   listen(window, "keydown", (event) => {
     if (@PLAYTEST@ && held) return;
     const { code, repeat } = event, key = bindings[code], idle = demo || watch;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (@READER@ && reader.key(event)) return;
     if (!key && !navigatorKeys.has(code) && !(idle && code === "Escape")) return;
-    if (code === "Escape" && document.fullscreenElement) return; // leaving fullscreen already pauses
+    if (!@CONTINUOUS@ && code === "Escape" && document.fullscreenElement) return; // leaving fullscreen already pauses
     event.preventDefault();
     if (repeat || down.has(code)) return;
     if (code === "KeyF" && !key) return toggleFullscreen();
     if (code === "KeyV") return download();
+    if (@VIBRATION@ && code === "KeyH" && !key) return vibration.toggle();
+    if (@VIBRATION@ && key) vibration.device(null);
+    if (@MUSIC@ && code === "KeyM" && !key) { music.mute(); if (!@SOUNDS@) return; }
     if (@SOUNDS@ && code === "KeyM" && !key) return ear.mute();
     if (@TYPED@ && code === "Escape" && !key) return idle ? takeOver(true) : rest();
     if (@TYPED@ && idle) takeOver();
@@ -599,6 +821,9 @@ function attach() {
     }
     down.add(code);
     pace[TAPS] |= key;
+  });
+  if (@MUSIC@) listen(window, "pointerup keydown", () => {
+    if (!watch && !demo) music.unlock();
   });
   listen(window, "keyup", (event) => {
     if (event.key === "Meta") down.clear(); // a Mac drops the other releases while Command is held
@@ -610,6 +835,7 @@ function attach() {
   listen(document, "fullscreenchange", () => { if (!document.fullscreenElement) interrupt(); });
   listen(document, "visibilitychange", () => {
     if (document.hidden) interrupt();
+    if (@MESSAGES@) reportRest();
     last = -1; // hidden time does not count
     if (@AUDIO@) (document.hidden ? audio?.suspend() : audio?.resume())?.catch(() => {});
   });
@@ -651,18 +877,36 @@ async function start() {
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
+  if (@READER@) {
+    reader = createReader(project, stage, canvas, activate, guard);
+    readerAt = allocate(reader.size);
+  }
+  if (@TYPING@) {
+    form = createForm(project, stage, canvas, listen, () => { down.clear(); release(); });
+    formAt = allocate(form.size);
+  }
+  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; });
+  if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, listen, route));
   if (project.art) await unpackArt(data.subarray(codeLength, codeLength + imagesLength));
   else artAt = allocate(1);
   look();
   if (@PACKETS@) {
-    const hooks = { display: project.display ?? title, lost: guard(interrupt), restored: () => { dirty = true; }, fail };
-    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
+    const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
+      restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
+    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
-    if (!testing) sharpen();
+    if (@SCREEN@ || !testing) sharpen();
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
+  if (@SETTINGS@) settings = createSettings(project.name, project.settings);
+  if (@MUSIC@) {
+    music = createMusic(project.music, decode);
+    settings.slider("Music", music.level);
+    if (@SOUNDS@) settings.slider("Sounds", ear.level);
+  }
+  if (@VIBRATION@) vibration = createVibration(project.vibration, settings);
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
-  if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: picture.slice(0, 40 + 8 * (picture[32] + picture[33])), pixels: presenter.read() });
+  if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: packets(), pixels: presenter.read() });
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
@@ -675,19 +919,21 @@ async function start() {
     demo = false;
   }
   restart(watch ? watch.profile : saved);
+  if (@MESSAGES@ && !watch && !demo) messages.start();
   if ("@REMATCH@" === "1") {
     // Play the whole recording, so the game has its history before the first frame.
     while (watch) step(0);
     if (!(flags & REMATCH)) throw Error("The game offers no practice at the end of this replay.");
   }
   draw(256);
+  if (@READER@) reader.show(0);
   attach();
   if (testing) {
     // A valid project name can also be a browser property, such as history.
     window.rendTest = Object.freeze({
       ...(@TYPED@ ? { waiting: () => !!(flags & WAIT) } : {}),
       ...(@QUADS@ ? { pixels: () => presenter.read() } : {}),
-      ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + (@QUADS@ ? 8 * (picture[32] + picture[33]) : 12 * picture[32])) } : {}),
+      ...(@PACKETS@ ? { packets } : {}),
       snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
         practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),

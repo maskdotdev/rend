@@ -1,0 +1,66 @@
+namespace compass
+
+@derive(Copy) @repr(C)
+pub struct World {
+    stage: rend.play.Screen = rend.play.Screen {},
+    tick: u32 = 0, hits: u32 = 0, replies: u32 = 0, taps: u32 = 0, sizes: u32 = 0, seen: i32 = 0
+}
+
+fn beacon(s: rend.play.Screen) -> rend.Area {
+    rend.area(s.width - s.right - 88, (s.top + s.height - s.bottom) / 2 - 32, 64, 64)
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn resize(mut w: Self, screen: rend.play.Screen) { w.stage = screen; w.sizes += 1 }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn receive(mut w: Self, kind: u32, words: [u32]) { w.replies += 1; w.seen = w.stage.width }
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.tick >= 600 { return }
+        w.tick += 1
+        if input.keys & 4 != 0 { w.taps += 1 }
+        let b = beacon(w.stage)
+        let x = input.x.to_i32() - b.x
+        let y = input.y.to_i32() - b.y
+        if input.keys & 1 != 0 && x >= 0 && x < b.w && y >= 0 && y < b.h { w.hits += 1 }
+    }
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 {
+        if x < rules.width / 2 { 4 } else { 0 }
+    }
+    fn pointer_on(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 {
+        if x + 24 >= rules.width && y < 24 { 1 } else { 0 }
+    }
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.stage.width > w.stage.height { 4 } else { 1 }
+    }
+    fn outcome(w: Self) -> u32 {
+        if w.tick < 600 { 0 } else if w.hits != 0 || w.taps != 0 { 1 } else { 2 }
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.hits
+        fields[1] = w.stage.width.to_u32()
+        2
+    }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.stage.height > w.stage.width { 1 } else { 2 }, clock: w.tick })
+    }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        let s = w.stage
+        c.solid(rend.area(0, 0, s.width, s.height), 0x182439ff)
+        c.solid(rend.area(s.left + 8, s.top + 8, s.width - s.left - s.right - 16, s.height - s.top - s.bottom - 16), 0x24425bff)
+        let b = beacon(s)
+        let x = (s.left + b.x) / 2
+        let y = b.y + 32
+        for i in 1..4 {
+            let r = i.to_i32() * 24
+            c.ring(rend.area(x - r, y - r, r * 2, r * 2), 0x6baabaff, 30)
+        }
+        c.ellipse(rend.area(x - 8, y - 8, 16, 16), 0x9ae8e5ff)
+        c.solid(rend.area(x + 20, y - 1, b.x - x - 28, 2), 0x9ae8e5ff)
+        c.ellipse(b, if w.hits == 0 { 0xffbf62ff } else { 0x82e7bcff })
+        c.ellipse(rend.area(b.x + 22, b.y + 22, 20, 20), 0x24425bff)
+    }
+    fn read(w: Self, mut page: rend.Reader) {
+        page.add(rend.Control { id: 1, role: .Button, area: beacon(w.stage) }, "Beacon")
+    }
+}

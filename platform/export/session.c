@@ -5,6 +5,11 @@
 #include "cartridge.h"
 #include "../portable/session.h"
 #include "../native/macos/pixel_tape.h"
+#ifdef TAPE_MESSAGE_WORDS
+#include "messages.h"
+enum { NOTES = 32, REQUEST = NOTES + 2, INBOX = REQUEST + TAPE_MESSAGE_WORDS };
+_Static_assert(SESSION_HISTORY == INBOX + TAPE_BATCH, "wrong message buffers");
+#endif
 #if defined(REND_QUADS)
 #include "quads.h"
 #elif defined(REND_PACKED)
@@ -29,13 +34,35 @@ typedef struct {
     uint32_t keys;
 } Finger;
 
+#ifdef TAPE_FINGERS
+// A short tap can still be waiting for two ticks after the device has let go.
+typedef struct {
+    SDL_TouchID device;
+    SDL_FingerID id;
+    uint32_t first, now, sent;
+} Contact;
+enum { TOUCHES = 2, DOWN = 1 << 28, LEFT = 2 << 28, CANCELED = 3 << 28 };
+#endif
+
 typedef struct {
     Game *game;
     Slice run, history, previous, output, wall, frame, art, pace;
     uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
     bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done;
     Finger fingers[10];
+#ifdef TAPE_FINGERS
+    Contact contacts[TAPE_FINGERS];
+#endif
     PixelTape capture, watch;
+#ifdef TAPE_MESSAGE_WORDS
+#ifdef TAPE_SCREEN
+    int width, height;
+#endif
+    uint32_t pending[TAPE_BATCH], used, count;
+    RendSend send;
+    RendRest rest;
+    bool resting;
+#endif
     uint32_t played, saved;
     char error[REND_ERROR], folder[REND_PATH];
     SDL_Window *window;
@@ -57,8 +84,32 @@ typedef struct {
 #endif
 } Player;
 
+#ifdef TAPE_MESSAGE_WORDS
+static bool is_resting(Player *p) {
+    enum { WAIT = 1024, WON = 16384, LOST = 32768 };
+    return p->suspended || p->error[0] || p->source != PLAYER || (p->out[FLAGS] & (WAIT | WON | LOST));
+}
+
+static void report_rest(Player *p) {
+    bool resting = is_resting(p);
+    if (resting == p->resting) return;
+    p->resting = resting;
+    if (p->rest) p->rest(p, resting);
+}
+
+void rend_on_rest(void *state, RendRest rest) {
+    Player *p = state;
+    p->resting = is_resting(p);
+    p->rest = rest;
+    if (rest) rest(p, p->resting);
+}
+#endif
+
 static bool problem(Player *p, const char *why) {
     if (!p->error[0]) SDL_snprintf(p->error, sizeof p->error, "%s", why);
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
     return false;
 }
 
@@ -159,18 +210,92 @@ static void recording(Player *p) {
 }
 
 static bool restart(Player *p) {
+#ifdef TAPE_FINGERS
+    memset(p->contacts, 0, sizeof p->contacts);
+#endif
     const uint32_t profile = p->source == RECORDING ? p->watch.profile : p->saved;
     const uint32_t version = p->source == RECORDING ? p->watch.version : SESSION_TAPE_VERSION;
+#ifdef TAPE_SCREEN
+    uint32_t *h = vm_view(p->game, p->history);
+    h[NOTES] = p->source == RECORDING ? tape_first(&p->watch, TAPE_SCREEN, h + INBOX) : 0;
+    p->width = h[NOTES] ? (int)h[INBOX + 2] : WIDTH;
+    p->height = h[NOTES] ? (int)h[INBOX + 3] : HEIGHT;
+    p->x = p->y = 0;
+#elif defined(TAPE_MESSAGE_WORDS)
+    vm_view(p->game, p->history)[NOTES] = 0;
+#endif
     if (CALL(VM_OPEN, p->seed, profile, version, p->access, STATE) != 1) return problem(p, "rend_open refused the profile");
     memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
     uint32_t start = CALL(VM_PROFILE, WORLD(p->run));
     if (p->error[0]) return false;
     tape_start(&p->capture, p->seed, start);
     p->capture.version = version;
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
     p->played = 0;
     p->dirty = true;
     return true;
 }
+
+#ifdef TAPE_FINGERS
+static void interrupt_contacts(Player *p) {
+    for (unsigned i = 0; i < TAPE_FINGERS; i++) {
+        Contact *c = &p->contacts[i];
+        if (!c->sent) *c = (Contact){0};
+        else if (c->now < LEFT) c->now |= CANCELED;
+    }
+}
+
+static void contact(Player *p, const SDL_TouchFingerEvent *event, bool inside, int x, int y) {
+    if (p->source != PLAYER) return;
+    uint32_t place = (uint32_t)x | (uint32_t)y << 12;
+    for (unsigned i = 0; i < TAPE_FINGERS; i++) {
+        Contact *c = &p->contacts[i];
+        if (event->type == SDL_EVENT_FINGER_DOWN) {
+            if (!inside || c->now) continue;
+            *c = (Contact){ .device = event->touchID, .id = event->fingerID, .first = place, .now = place | DOWN };
+            return;
+        }
+        if (!c->now || c->now >= LEFT || c->device != event->touchID || c->id != event->fingerID) continue;
+        if (event->type == SDL_EVENT_FINGER_CANCELED) c->now |= CANCELED;
+        else c->now = place | (event->type == SDL_EVENT_FINGER_UP ? LEFT : DOWN);
+        return;
+    }
+}
+
+static uint32_t queue_contacts(Player *p, uint32_t *data) {
+    bool changed = false;
+    uint32_t n = 0;
+    for (unsigned i = 0; i < TAPE_FINGERS; i++) {
+        Contact *c = &p->contacts[i];
+        if (!c->now) continue;
+        uint32_t word = c->sent ? c->now : c->first;
+        if (!c->sent || word != c->sent) changed = true;
+        data[2 + n++] = word | i << 24;
+    }
+    if (!changed) return 0;
+    data[0] = TOUCHES;
+    data[1] = n;
+    return n + 2;
+}
+
+// A replay has no live fingers. If the player takes over, cancel any that were still down.
+static void consumed_contacts(Player *p, const uint32_t *data, uint32_t n) {
+    for (uint32_t at = 0; at < n; at += 2 + data[at + 1]) {
+        if (data[at] != TOUCHES) continue;
+        for (uint32_t j = 0; j < data[at + 1]; j++) {
+            uint32_t word = data[at + 2 + j];
+            Contact *c = &p->contacts[(word >> 24) & 15];
+            if (word >= LEFT) *c = (Contact){0};
+            else {
+                c->sent = (word & 0xffffff) | DOWN;
+                if (p->source == RECORDING) c->now = c->sent | CANCELED;
+            }
+        }
+    }
+}
+#endif
 
 static void release(Player *p, bool leaving) {
     p->mouse = false;
@@ -186,8 +311,19 @@ static void tap(Player *p, uint32_t keys) {
 
 // A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
 static void leave(Player *p) {
+#ifdef TAPE_FINGERS
+    interrupt_contacts(p);
+#endif
     release(p, true);
-    if (p->source == PLAYER && !SESSION_BLUR) CALL(VM_REST, PART(p->output));
+    if (p->source == PLAYER && !SESSION_BLUR && !SESSION_CONTINUOUS) {
+        CALL(VM_REST, PART(p->output));
+#ifdef TAPE_MESSAGE_WORDS
+        p->out[FLAGS] = vm_view(p->game, p->output)[FLAGS];
+#endif
+    }
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
 }
 
 static void play_sound(Player *p) {
@@ -214,6 +350,26 @@ static void play_sound(Player *p) {
 #endif
 }
 
+#ifdef TAPE_MESSAGE_WORDS
+void rend_on_send(void *state, RendSend send) {
+    Player *p = state;
+    p->send = send;
+}
+
+bool rend_deliver(void *state, uint32_t kind, const uint32_t *words, uint32_t count) {
+    Player *p = state;
+    if (kind < 16) return problem(p, "Use a message kind of 16 or more.");
+    if (count > TAPE_MESSAGE_WORDS || (count && !words)) return problem(p, "Check the message length against messages.words.");
+    if (p->count == TAPE_QUEUE) return problem(p, "The message queue is full. Slow the sender or increase messages.queue.");
+    p->pending[p->used++] = kind;
+    p->pending[p->used++] = count;
+    if (count) memcpy(p->pending + p->used, words, count * sizeof *words);
+    p->used += count;
+    p->count++;
+    return true;
+}
+#endif
+
 static bool step(Player *p) {
     uint32_t x = p->x, y = p->y, keys = 0;
     if (p->source == RECORDING) {
@@ -224,6 +380,16 @@ static bool step(Player *p) {
         for (size_t i = 0; i < REND_COUNT(p->fingers); i++) held |= p->fingers[i].keys;
         keys = CALL(VM_KEYS, held, p->out[HELD], SESSION_POINT, PART(p->pace));
     }
+#ifdef TAPE_MESSAGE_WORDS
+    uint32_t *h = vm_view(p->game, p->history);
+    uint32_t n = p->source == PLAYER ? p->used : 0;
+    if (p->source == RECORDING) n = tape_messages(&p->watch, p->played, h + INBOX);
+    else if (n) memcpy(h + INBOX, p->pending, n * sizeof *h);
+#ifdef TAPE_FINGERS
+    if (p->source == PLAYER) n += queue_contacts(p, h + INBOX + n);
+#endif
+    h[NOTES] = n;
+#endif
     if (CALL(VM_ADVANCE, keys, x, y, p->source, STATE) != 1) return problem(p, "rend_advance refused the input");
     memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
     uint32_t flags = p->out[FLAGS];
@@ -235,7 +401,28 @@ static bool step(Player *p) {
         if (again) tap(p, keys);
         return true;
     }
+#ifdef TAPE_MESSAGE_WORDS
+    if (flags & RECORD) {
+        h = vm_view(p->game, p->history);
+        tape_record(&p->capture, p->out[KEYS], x, y, h + INBOX, n);
+#ifdef TAPE_FINGERS
+        consumed_contacts(p, h + INBOX, n);
+#endif
+        if (p->source == PLAYER) {
+            p->used = p->count = 0;
+            report_rest(p);
+            if (h[NOTES + 1]) {
+                if (!p->send) return problem(p, "Register rend_on_send to handle the game's requests.");
+                p->send(p, h + REQUEST, h[NOTES + 1]);
+            }
+        }
+    }
+#else
     if (flags & RECORD) tape_append(&p->capture, p->out[KEYS], x, y);
+#endif
+#ifdef TAPE_FINGERS
+    if (!(flags & RECORD)) interrupt_contacts(p);
+#endif
     if (flags & SAVE) save_profile(p);
     play_sound(p);
     if (p->source == RECORDING && ++p->played == p->watch.length) {
@@ -245,6 +432,12 @@ static bool step(Player *p) {
                 game_compiled(p->game) ? "machine code" : "the interpreter");
         p->source = PLAYER;
         p->done = p->until_end;
+#ifdef TAPE_MESSAGE_WORDS
+        // The end of a recording alone must never start sending requests.
+        CALL(VM_REST, PART(p->output));
+        p->out[FLAGS] = vm_view(p->game, p->output)[FLAGS];
+        report_rest(p);
+#endif
         release(p, false);
     }
     if (flags & RELEASE) release(p, false);
@@ -258,6 +451,18 @@ static uint32_t heading(float x, float y, float dead) {
     return (x < -across ? SESSION_LEFT : x > across ? SESSION_RIGHT : 0) |
            (y < -along ? SESSION_UP : y > along ? SESSION_DOWN : 0);
 }
+
+#ifdef TAPE_SCREEN
+#define STAGE_WIDTH p->width
+#define STAGE_HEIGHT p->height
+#define ROUTE_X(x) ((uint32_t)(x) | (uint32_t)p->width << 16)
+#define ROUTE_Y(y) ((uint32_t)(y) | (uint32_t)p->height << 16)
+#else
+#define STAGE_WIDTH WIDTH
+#define STAGE_HEIGHT HEIGHT
+#define ROUTE_X(x) (x)
+#define ROUTE_Y(y) (y)
+#endif
 
 static void pads(Player *p) {
     SDL_Gamepad *pad = p->controller;
@@ -280,7 +485,7 @@ static void pads(Player *p) {
     uint32_t keys = heading(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX),
                             SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY), 14745);
     for (uint32_t i = 0; i < 16; ++i)
-        if (pressed & (1u << i)) keys |= CALL(VM_ROUTE, p->route, 2, i, 0);
+        if (pressed & (1u << i)) keys |= CALL(VM_ROUTE, p->route, 2, ROUTE_X(i), ROUTE_Y(0));
     tap(p, keys & ~p->pad);
     p->pad = keys;
 }
@@ -290,11 +495,11 @@ static bool locate(Player *p, float x, float y, bool finger, int *gx, int *gy) {
     int w, h, dw, dh;
     if (!SDL_GetWindowSize(p->window, &w, &h) || !SDL_GetWindowSizeInPixels(p->window, &dw, &dh) ||
         w < 1 || h < 1 || dw < 1 || dh < 1) return false;
-    StageRect r = stage_viewport((StagePoint){WIDTH, HEIGHT}, dw, dh);
+    StageRect r = stage_viewport((StagePoint){STAGE_WIDTH, STAGE_HEIGHT}, dw, dh);
     x = x * dw / (finger ? 1 : w) - r.x;
     y = y * dh / (finger ? 1 : h) - r.y;
-    *gx = SDL_clamp((int)(x * WIDTH / r.w), 0, WIDTH - 1);
-    *gy = SDL_clamp((int)(y * HEIGHT / r.h), 0, HEIGHT - 1);
+    *gx = SDL_clamp((int)(x * STAGE_WIDTH / r.w), 0, STAGE_WIDTH - 1);
+    *gy = SDL_clamp((int)(y * STAGE_HEIGHT / r.h), 0, STAGE_HEIGHT - 1);
     return x >= 0 && y >= 0 && x < r.w && y < r.h;
 }
 
@@ -312,7 +517,7 @@ static void pointer(Player *p, int x, int y, bool press) {
     p->x = (uint32_t)x;
     p->y = (uint32_t)y;
     if (press) {
-        if (CALL(VM_ROUTE, p->route, 0, p->x, p->y) == 1) {
+        if (CALL(VM_ROUTE, p->route, 0, ROUTE_X(p->x), ROUTE_Y(p->y)) == 1) {
             SDL_SetWindowFullscreen(p->window, !(SDL_GetWindowFlags(p->window) & SDL_WINDOW_FULLSCREEN));
             return;
         }
@@ -322,14 +527,26 @@ static void pointer(Player *p, int x, int y, bool press) {
 }
 
 static void touch(Player *p, const SDL_TouchFingerEvent *event) {
+#ifdef TAPE_FINGERS
+    if (p->suspended || event->touchID == SDL_MOUSE_TOUCHID) return;
+#endif
     int x = 0, y = 0;
     bool inside = locate(p, event->x, event->y, true, &x, &y);
+#ifdef TAPE_FINGERS
+    contact(p, event, inside, x, y);
+#endif
     for (size_t i = 0; i < REND_COUNT(p->fingers); ++i) {
         Finger *f = &p->fingers[i];
         if (event->type == SDL_EVENT_FINGER_DOWN) {
             if (!inside || takeover(p)) return;
             if (f->active) continue;
-            uint32_t action = SESSION_TOUCH ? CALL(VM_ROUTE, p->route, 1, (uint32_t)x, (uint32_t)y) : 0;
+            uint32_t action = SESSION_TOUCH ? CALL(VM_ROUTE, p->route, 1, ROUTE_X(x), ROUTE_Y(y)) : 0;
+#ifdef TAPE_SCREEN
+            if (action) {
+                p->x = (uint32_t)x;
+                p->y = (uint32_t)y;
+            }
+#endif
             *f = (Finger){ .id = event->fingerID, .active = true, .stick = action == UINT32_MAX, .x = x, .y = y };
             if (!action && !p->mouse) {
                 pointer(p, x, y, true);
@@ -345,8 +562,8 @@ static void touch(Player *p, const SDL_TouchFingerEvent *event) {
         if (event->type == SDL_EVENT_FINGER_MOTION) {
             if (f->stick) {
                 float dx = (float)(x - f->x), dy = (float)(y - f->y);
-                f->keys = heading(dx, dy, WIDTH / 80.0f);
-                float distance = SDL_sqrtf(dx * dx + dy * dy), reach = WIDTH * (7.0f / 120.0f);
+                f->keys = heading(dx, dy, STAGE_WIDTH / 80.0f);
+                float distance = SDL_sqrtf(dx * dx + dy * dy), reach = STAGE_WIDTH * (7.0f / 120.0f);
                 if (distance > reach) {
                     f->x = x - (int)(dx * reach / distance);
                     f->y = y - (int)(dy * reach / distance);
@@ -448,6 +665,10 @@ static bool present(Player *p, uint32_t alpha) {
         !SDL_RenderTexture(p->renderer, p->texture, NULL, &dst) ||
         !SDL_RenderPresent(p->renderer)) return problem(p, SDL_GetError());
 #endif
+#ifdef TAPE_SCREEN
+    p->width = (int)pixels[36];
+    p->height = (int)pixels[37];
+#endif
     p->route = vm_view(p->game, p->output)[ROUTE];
     p->dirty = false;
     p->shown = alpha;
@@ -455,6 +676,9 @@ static bool present(Player *p, uint32_t alpha) {
 }
 
 static SDL_AppResult failure(Player *p) {
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
     SDL_Log("%s: %s", SESSION_DISPLAY, p->error);
     if (!p->until_end) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, SESSION_DISPLAY, p->error, p->window);
     return SDL_APP_FAILURE;
@@ -490,7 +714,11 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
             SDL_IOStream *in = SDL_IOFromFile(argv[++i], "rb");
             Sint64 length = in ? SDL_GetIOSize(in) : -1;
             size_t bytes = 0;
-            void *file = length > 0 && length <= 2 * 1024 * 1024 ? SDL_LoadFile_IO(in, &bytes, false) : NULL;
+            Sint64 limit = 2 * 1024 * 1024;
+#ifdef TAPE_MESSAGE_WORDS
+            limit += 4 * TAPE_MESSAGE_LIMIT;
+#endif
+            void *file = length > 0 && length <= limit ? SDL_LoadFile_IO(in, &bytes, false) : NULL;
             if (in) SDL_CloseIO(in);
             bool ok = file && (size_t)length == bytes && tape_open(&p->watch, file, bytes) && p->watch.length;
             SDL_free(file);
@@ -512,7 +740,7 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
 
 SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
     Player *p = state;
-    if (p->error[0]) return SDL_APP_FAILURE;
+    if (p->error[0]) return failure(p);
     switch (event->type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -521,9 +749,16 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: p->dirty = true; break;
         case SDL_EVENT_WINDOW_FOCUS_LOST: leave(p); break;
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
-        case SDL_EVENT_WINDOW_MINIMIZED: leave(p); p->suspended = true; break;
+        case SDL_EVENT_WINDOW_MINIMIZED: p->suspended = true; leave(p); break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
-        case SDL_EVENT_WINDOW_RESTORED: p->suspended = false; p->last = 0; p->dirty = true; break;
+        case SDL_EVENT_WINDOW_RESTORED:
+            p->suspended = false;
+            p->last = 0;
+            p->dirty = true;
+#ifdef TAPE_MESSAGE_WORDS
+            report_rest(p);
+#endif
+            break;
         case SDL_EVENT_RENDER_DEVICE_RESET:
 #if defined(REND_QUADS)
             quads_forget(p->renderer);
@@ -589,6 +824,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
 
 SDL_AppResult SDL_AppIterate(void *state) {
     Player *p = state;
+    if (p->error[0]) return failure(p);
     if (p->suspended) { SDL_Delay(20); return SDL_APP_CONTINUE; }
     uint64_t now = SDL_GetTicksNS();
     double elapsed = p->last ? (double)(now - p->last) / 1e9 : 0;

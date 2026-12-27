@@ -1,4 +1,6 @@
 // ./rend games, run, playtest, replay, inspect, fork, check, tune and runs for every game.
+import { fingerSteps } from "./fingers.mjs"
+import { typedMessage } from "./typing.mjs"
 import { change, number } from "./input.mjs"
 import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
@@ -18,6 +20,7 @@ import { machine } from "./machine.mjs"
 import { describe as describeRuns, describeAll, overview, readRuns } from "./runs.mjs"
 import { capture, layout, MOST, spread, story } from "./sheet.mjs"
 import { explain as describeTune, readPlan, tune } from "./tune.mjs"
+import { tapeBytes } from "./tape.mjs"
 import { playTrials } from "./worker.mjs"
 
 const usage = `Usage
@@ -54,6 +57,7 @@ the game's named metrics and a world hash. Inspect prints text unless you add --
   --demo          watch the game play itself, in games that offer a demo
   --rematch       open a recorded loss at its end, in games that offer practice
   --policy NAME   an agent listed by the game, optional when there is only one
+  --screen WxH    choose a stage in game pixels for playtest or check, e.g. 390x844
   --inputs FILE   JSON array of steps, e.g. [{"keys":"Space","ticks":2},{"keys":"none"}]
                   Each step sets keys, optional point "X,Y" and duration in ticks (default 1)
   --recorded      follow the original inputs after the replacement, even without a bot
@@ -111,11 +115,11 @@ Every recording is verified from its first input before it is shown or forked.`
 
 const allowed = {
   run: ["seed", "demo", "target", "patch"],
-  playtest: ["inputs", "policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json", "patch"],
+  playtest: ["screen", "inputs", "policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json", "patch"],
   replay: ["at", "frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser", "rules", "patch"],
   inspect: ["at", "fields", "when", "track", "against", "why", "rules", "policy", "seconds", "json", "patch"],
   fork: ["recorded", "at", "keys", "point", "policy", "ticks", "save", "patch"],
-  check: ["seed", "full", "json", "patch"],
+  check: ["screen", "seed", "full", "json", "patch"],
   tune: ["goal", "knob", "plan", "seed", "seconds", "json"],
   runs: ["last", "json"],
 }
@@ -134,14 +138,14 @@ function choosePolicy({ name, policies = [] }, choice) {
   return index
 }
 
-function read(file) {
-  const item = statSync(file)
-  if (!item.isFile() || item.size > maxFile) throw Error("The recording must be a file of at most 2 MiB")
+function read(file, project) {
+  const item = statSync(file), limit = tapeBytes(project)
+  if (!item.isFile() || item.size > limit) throw Error(`The recording must be a file of at most ${limit >> 20} MiB`)
   return readFileSync(file)
 }
 
 function open(world, file) {
-  const bytes = read(file)
+  const bytes = read(file, world.project)
   return { bytes, tape: world.codec.openTape(bytes) }
 }
 
@@ -164,11 +168,23 @@ async function checked(project) {
   if (project.typed) await wasm(project, true)
 }
 
+function readStage(game, screen) {
+  const own = readGame(game)
+  if (screen === undefined) return own
+  if (!own.screen) throw Error("--screen needs a game with screen in export.json")
+  const [, w, h] = screen.match(/^(\d+)x(\d+)$/) ?? []
+  const { min, max, kind, words } = own.screen
+  const width = number(w, "screen width", min[0], max[0])
+  const height = number(h, "screen height", min[1], max[1])
+  return { ...own, width, height, initial: new Uint32Array([kind, words, width, height, 0, 0, 0, 0]) }
+}
+
 // Prints as it goes, so it returns nothing to report.
-async function watchTrials(name, settings, json) {
-  const stop = new AbortController(), again = `./rend playtest ${name} --policy ${settings.policy}`
+async function watchTrials(name, settings, { json, screen }) {
+  const stop = new AbortController()
+  const again = `./rend playtest ${name} --policy ${settings.policy}` + (screen ? ` --screen ${screen}` : "")
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => stop.abort())
-  const read = () => readGame(name)
+  const read = () => readStage(name, screen)
   await checked(read()).catch(error => console.error("rend: " + error.message))
   for await (const result of follow(read, settings, stop.signal)) {
     if (!json) { console.log(describe(result, again)); continue }
@@ -183,9 +199,10 @@ function script(project, file) {
   const steps = JSON.parse(readFileSync(file, "utf8"))
   if (!Array.isArray(steps) || !steps.length) throw Error("--inputs needs a nonempty array of input steps")
   let total = 0, xy = [0, 0]
-  return steps.map((step, index) => {
+  const fingers = fingerSteps(project)
+  return steps.flatMap((step, index) => {
     if (!step || typeof step !== "object" || Array.isArray(step) ||
-        Object.keys(step).some(key => !["keys", "point", "ticks"].includes(key)) ||
+        Object.keys(step).some(key => !["keys", "point", "ticks", "fingers", "typed"].includes(key)) ||
         !(typeof step.keys === "string" || Number.isInteger(step.keys)) ||
         (step.point !== undefined && typeof step.point !== "string")) throw Error(`Invalid input step ${index}`)
     const { ticks = 1, point } = step
@@ -194,6 +211,12 @@ function script(project, file) {
     }
     const input = change(project, [0, ...xy], { keys: String(step.keys), point })
     xy = input.slice(1)
+    // What happens once belongs to the first tick of the step.
+    const batch = [...step.fingers === undefined ? [] : fingers(step.fingers, index), ...step.typed === undefined ? [] : typedMessage(project, step.typed)]
+    if (batch.length) {
+      const first = { input: [...input, new Uint32Array(batch)], ticks: 1 }
+      return ticks === 1 ? first : [first, { input, ticks: ticks - 1 }]
+    }
     return { input, ticks }
   })
 }
@@ -223,7 +246,7 @@ async function runPlaytest(project, o) {
   if (seed + count - 1 > 0xffffffff) throw Error("The last seed must fit in 32 bits")
   const settings = { seed, count, jobs, policy: labels.policy, ticks: limit }
   if (o.against !== undefined && o.watch) throw Error("Choose --against or --watch")
-  if (o.watch) return watchTrials(project.name, settings, o.json)
+  if (o.watch) return watchTrials(project.name, settings, o)
   await checked(project)
   if (o.against === undefined) return { ...labels, ...await batch(project, { seed, count, jobs, policy, limit }) }
   const before = await playTrials(project, { ...settings, rows: true, rules: o.against })
@@ -294,7 +317,7 @@ async function runSheet(project, file, o) {
 async function runInspect(project, file, o, typed) {
   const policy = o.why ? choosePolicy(project, o.policy) : o.policy
   const seconds = o.seconds === undefined ? undefined : number(o.seconds, "seconds", 1, 3600)
-  const report = await inspect(project, read(file), { ...o, policy, seconds, other: o.other && read(o.other) })
+  const report = await inspect(project, read(file, project), { ...o, policy, seconds, other: o.other && read(o.other, project) })
   return o.json ? report : explain(report, typed)
 }
 
@@ -373,7 +396,7 @@ async function main() {
   const typed = { file: files[0], other: o.against }
   if (command === "inspect" && o.against && existsSync(o.against)) o.other = resolve(o.against)
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
-  const own = readGame(game)
+  const own = readStage(game, o.screen)
   const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
     : command === "check" ? await runCheck(project, o) : command === "tune" ? await runTune(project, o) : command === "runs" ? await runRuns(project, o)

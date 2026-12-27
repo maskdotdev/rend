@@ -1,0 +1,11 @@
+{
+  "name": "rend-art-noto",
+  "private": true,
+  "description": "Noto Sans for tools/art/squares.mjs, 290 MB on disk",
+  "devDependencies": {
+    "@fontsource/noto-sans-jp": "5.3.1",
+    "@fontsource/noto-sans-kr": "5.3.1",
+    "@fontsource/noto-sans-sc": "5.3.1",
+    "@fontsource/noto-sans-tc": "5.3.1"
+  }
+}
