@@ -338,7 +338,12 @@ async function browser(engine, game, world) {
     if (lost) {
       await offline.waitForFunction(() => window.lost, undefined, { polling: 10 })
       await offline.evaluate(() => extension.restoreContext())
-      await offline.waitForFunction(() => { advance(); return rendTest.pixels()[0] === 66 }, undefined, { polling: 20 })
+      // Both pictures return, one after the other where the card is slow.
+      const whole = await camera(world.frame(256), 128, 64)
+      for (let i = 0; i < 100 && !difference(whole, await pixels(offline), 128).same; i++) {
+        await offline.waitForTimeout(20)
+        await offline.evaluate(() => advance())
+      }
       await compare(offline)
       assert.deepEqual(await offline.evaluate(() => rendTest.snapshot()), state)
     } else console.log(engine.name(), "has no WEBGL_lose_context")
