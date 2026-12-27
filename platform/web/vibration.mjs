@@ -3,6 +3,7 @@
 export function createVibration(app, project) {
   const key = "rend:vibration:" + project.name
   const reduce = matchMedia("(prefers-reduced-motion: reduce)")
+  let touch = matchMedia("(any-pointer: coarse)").matches
   let choice, on, pad, best
   let motor, timer, end = -Infinity, pattern, index, due
   const effect = { duration: 0, strongMagnitude: 0, weakMagnitude: 0 }
@@ -66,7 +67,8 @@ export function createVibration(app, project) {
   const rumble = pad => pad?.vibrationActuator ?? pad?.hapticActuators?.[0]
   return {
     toggle, stop,
-    device(next) {
+    device(next, pointerType) {
+      if (pointerType === "touch") touch = true
       if (pad?.index !== next?.index) stop()
       pad = next
     },
@@ -80,7 +82,7 @@ export function createVibration(app, project) {
     show(live, waiting) {
       const hit = best
       best = null
-      const hide = !waiting || !(navigator.vibrate || rumble(pad))
+      const hide = !waiting || !(touch && navigator.vibrate || rumble(pad))
       if (button.hidden !== hide) button.hidden = hide
       if (!live || !hit || !on || document.hidden) return
       const now = performance.now()

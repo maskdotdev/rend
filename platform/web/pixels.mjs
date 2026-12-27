@@ -573,7 +573,7 @@ function attach() {
   };
   if (@VIBRATION@) {
     navigatorKeys.add("KeyH");
-    listen(window, "pointerdown", () => vibration.device(null));
+    listen(window, "pointerdown", event => vibration.device(null, event.pointerType));
     listen(window, "gamepaddisconnected", () => vibration.device(null));
   }
   if (@AUDIO@) listen(window, "pointerdown pointerup keydown", unlock);
