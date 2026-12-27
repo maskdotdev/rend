@@ -18,7 +18,7 @@ function premultiplied(data) {
  *  `atlas` may also be a list of such pictures in page order.
  *  `draw` returns the RGBA bytes of a picture, borrowed until the next one. In another shape than that of the stage it
  *  has black around it. */
-export async function quadPainter({ atlas, back } = {}) {
+export async function quadPainter({ atlas, back, pictures } = {}) {
   const { instance: { exports: renderer } } = await WebAssembly.instantiate(readFileSync(await quadModule()), {})
   renderer.__wasm_call_ctors?.()
   const room = words => {
@@ -27,25 +27,10 @@ export async function quadPainter({ atlas, back } = {}) {
     return [at, words]
   }
   const pages = atlas ? [atlas].flat() : []
-  if (pages.length > 14) throw Error("Use at most 14 pages in the atlas.")
-  const sizes = pages.map(({ width, height }) => {
-    if (!width || !height || width % 8 || height % 8 || width > 8192 || height > 8192) throw Error("The sides of an atlas must be multiples of 8 up to 8192.")
-    return width * height / 64 * 85
-  })
+  const first = pages.length, count = first + (pictures?.places ?? 0)
+  if (count > 14) throw Error("Use at most 14 pages in the atlas.")
   const wall = room(back ? back.width * back.height : 0)
   if (back) new Uint8Array(renderer.memory.buffer, wall[0]).set(premultiplied(back.data))
-  const table = pages.length > 1 ? 1 + 2 * pages.length : 0
-  const sprites = room(sizes.reduce((sum, size) => sum + size, table))
-  const info = new Uint32Array(renderer.memory.buffer, sprites[0], table)
-  if (table) info[0] = pages.length
-  let at = sprites[0] + 4 * table
-  for (const [i, { width, data }] of pages.entries()) {
-    if (table) info.set([width, sizes[i]], 1 + 2 * i)
-    new Uint8Array(renderer.memory.buffer, at, data.length).set(premultiplied(data))
-    if (renderer.rq_prepare(at, sizes[i], width) !== 1) throw Error("Cannot make the smaller copies of atlas page " + i)
-    at += sizes[i] * 4
-  }
-
   // Memory for the largest list and picture so far.
   const rooms = {}
   const reuse = (name, words) => {
@@ -55,8 +40,47 @@ export async function quadPainter({ atlas, back } = {}) {
     }
     return [rooms[name][0], words]
   }
+  // A table entry with zero width and length is an empty place. Reuse this allocation until
+  // a different set of pages needs more room.
+  const files = new Uint32Array(count)
+  let sprites
+  function prepare(list) {
+    let changed = !sprites
+    for (let i = first; i < count; i++) {
+      const file = list[18 + i]
+      if (files[i] === file) continue
+      pages[i] = file ? pictures.load(file) : null
+      files[i] = file
+      changed = true
+    }
+    if (!changed) return
+    const table = count > 1 ? 1 + 2 * count : 0
+    let words = table
+    for (const page of pages) {
+      if (!page) continue
+      const { width, height } = page
+      if (!width || !height || width % 8 || height % 8 || width > 8192 || height > 8192) {
+        throw Error("The sides of an atlas must be multiples of 8 up to 8192.")
+      }
+      words += width * height / 64 * 85
+    }
+    sprites = reuse("sprites", words)
+    const info = new Uint32Array(renderer.memory.buffer, sprites[0], table)
+    if (table) info[0] = count
+    let at = sprites[0] + 4 * table
+    for (let i = 0; i < count; i++) {
+      const page = pages[i], size = page ? page.width * page.height / 64 * 85 : 0
+      if (table) info.set([page?.width ?? 0, size], 1 + 2 * i)
+      if (!page) continue
+      new Uint8Array(renderer.memory.buffer, at, page.data.length).set(premultiplied(page.data))
+      if (renderer.rq_prepare(at, size, page.width) !== 1) throw Error("Cannot make the smaller copies of atlas page " + i)
+      at += size * 4
+    }
+  }
+  if (!pictures) prepare()
   return {
     draw(list, width, height) {
+      if (pictures) prepare(list)
       // The stage as large as it fits, in whole pixels and in the middle.
       const [stageWidth, stageHeight] = list.subarray(36, 38), flat = width * stageHeight > height * stageWidth
       const w = flat ? Math.floor(height * stageWidth / stageHeight) : width
@@ -64,7 +88,7 @@ export async function quadPainter({ atlas, back } = {}) {
       const words = reuse("list", list.length), stage = reuse("stage", w * h)
       const light = reuse("light", Math.ceil(w / 4) * Math.ceil(h / 4))
       new Uint32Array(renderer.memory.buffer, ...words).set(list)
-      if (renderer.rq_draw(...words, ...sprites, pages.length === 1 ? pages[0].width : 0, ...wall, back?.width ?? 0, w, h, 0, ...light, ...stage) !== 1) {
+      if (renderer.rq_draw(...words, ...sprites, count === 1 ? pages[0].width : 0, ...wall, back?.width ?? 0, w, h, 0, ...light, ...stage) !== 1) {
         throw Error("The renderer refused the list. Check the quad kinds, pages and source rectangles.")
       }
       const drawn = new Uint8Array(renderer.memory.buffer, stage[0], w * h * 4)

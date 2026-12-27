@@ -43,7 +43,12 @@ export function quadCamera(project) {
   if (!quadCameras.has(project)) quadCameras.set(project, (async () => {
     const { atlas, lake: back } = opened(readFileSync(await artwork(project)))
     const pages = await Promise.all(atlas.map((page, i) => decode(page, "Atlas page " + i)))
-    const painter = await quadPainter({ atlas: pages, back: await decode(back, project.presentation.background ?? "The background") })
+    const pictures = project.pictures && { places: project.pictures.places, load(id) {
+      const file = project.pictures.files[id - 1]
+      if (!file) throw Error("Unknown picture " + id + ". Check pictures.files.")
+      return decodePng(readFileSync(join(root, file)), file)
+    } }
+    const painter = await quadPainter({ atlas: pages, pictures, back: await decode(back, project.presentation.background ?? "The background") })
     return (list, width, height) => painter.draw(list, width, height)
   })())
   return quadCameras.get(project)
