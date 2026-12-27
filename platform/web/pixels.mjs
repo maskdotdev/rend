@@ -621,7 +621,7 @@ let mixed; // the recording that a reload cut short
 
 // Only the local preview imports this callback. Playback and single steps enter
 // the same tick as an ordinary recording. Never read or write the player's save.
-async function control({ op, input, count, tape, hash, first }) {
+function control({ op, input, count, tape, hash, first }) {
   if (persistent || demo || watch || !failure.hidden) throw Error("Start a seeded preview first.");
   if (op === "step" && !paused) throw Error("Pause before stepping.");
   if (op !== "status") {
@@ -637,18 +637,28 @@ async function control({ op, input, count, tape, hash, first }) {
       const source = tape && openTape(Uint8Array.from(atob(tape), c => c.charCodeAt(0)));
       if (source && (source.seed !== seed || source.version !== project.tape.version)) throw Error("Different starting world.");
       restart(source?.profile || 0, source ? source.first ?? null : first);
-      if (source) for (let i = 0; i < source.length; i++) {
-        const input = source.at(i);
-        if (@PICTURES@) while (pictures.waiting(input[3])) await new Promise(requestAnimationFrame);
-        step(0, input, true);
+      return replay(0);
+
+      function replay(i) {
+        if (source) for (; i < source.length; i++) {
+          const input = source.at(i);
+          if (@PICTURES@ && pictures.waiting(input[3])) return new Promise(requestAnimationFrame).then(() => replay(i));
+          step(0, input, true);
+        }
+        if (op === "restore" && worldHash(run) !== hash) throw Error("Restore diverged.");
+        draw(256);
+        return status(op);
       }
-      if (op === "restore" && worldHash(run) !== hash) throw Error("Restore diverged.");
     } else if (op === "step") {
       if (flags & DISPOSABLE) throw Error("Leave practice before stepping a recording.");
       for (let i = 0; i < count; i++) step(0, input);
     }
     if (paused) draw(256);
   }
+  return status(op);
+}
+
+function status(op) {
   if (@OVERLAY@) overlay.tell(null);
   const result = { paused, suspended: document.hidden, seed, practice: !!(flags & DISPOSABLE),
     inputs: capture.length, hash: worldHash(run) };

@@ -20,7 +20,10 @@ function record(world, { seed, profile, version, first }, next, recorded = 0) {
   world.reset(seed, profile, version, first)
   const tape = new world.codec.Tape(seed, profile, version)
   for (let input; (input = next(tape.length));) {
-    if (world.places && tape.length >= recorded) input = [...input, world.arrivals()]
+    if (world.places && tape.length >= recorded) {
+      const ready = world.arrivals()
+      if (ready) input = [...input.slice(0, 3), input[3] ? Uint32Array.of(...input[3], ...ready) : ready]
+    }
     world.tick(...input)
     if (!tape.append(...input)) throw Error("The run exceeds the one-hour recording limit.")
   }
