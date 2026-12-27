@@ -38,6 +38,25 @@ Mix pages freely in one draw call. Each page takes four bytes per pixel on the g
 | 4 | 5.31 MiB | 89 MiB |
 | 14 | 18.59 MiB | 102 MiB |
 
+## Load pictures during play
+
+For a typed game on the web, reserve places after the permanent atlas pages.
+Put `pictures` beside `presentation` in `export.json`.
+
+```json
+"presentation": { "atlas": ["art/tiles.png", "art/people.png"] },
+"pictures": { "places": 2, "files": ["art/wood.png", "art/bay.png", "art/hill.png"] }
+```
+
+Here places 0 and 1 are pages 2 and 3. Count the default atlas as one page even
+when the game has no atlas file. Use at most 14 pages in all. Each file follows
+the same PNG rules as an atlas page and stays outside the 16 MiB block.
+
+Ask for a file by [number in the world](worlds.md#ask-for-a-picture). A place starts
+empty and becomes empty again the tick its request changes. Until the world
+hears that the file has arrived, choosing that page refuses the picture. Keep
+drawing the old room from one place while asking for the next room in another.
+
 ## Draw from the world
 
 ```blood
@@ -229,6 +248,7 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 | ---: | --- |
 | 0 | Schema, 5 |
 | 1 | The clock of the scene, one more for each tick that moves something |
+| 18 to 31 | For a game with `pictures`, word 18 + page gives the file number in that place, or 0 while empty. Ignore for permanent pages |
 | 32 | How many quads there are, from the start |
 | 33 | How many lights there are. They follow the quads |
 | 34 | How many quads lie in the dark |

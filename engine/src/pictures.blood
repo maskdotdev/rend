@@ -1,0 +1,49 @@
+namespace rend.play
+
+// The session keeps one word per place at the end of history. While the file is on its way
+// the high bit is set. A second bit distinguishes the first tick for a headless player.
+pub const PLACES: u64 = 0
+const FILES: u32 = 0
+const NEW: u32 = 0x40000000
+const PENDING: u32 = 0x80000000
+const NUMBER: u32 = 0x3fffffff
+
+pub fn pictures<W: Game>(w: W, mut places: [u32]) -> bool {
+    for i in 0..PLACES {
+        let file = W.picture(w, i.to_u32())
+        if file > FILES { return false }
+        if file == 0 { places[i] = 0 }
+        else if file != places[i] & NUMBER { places[i] = file | PENDING | NEW }
+        else { places[i] &= ~NEW }
+    }
+    true
+}
+
+// One message holds pairs of place and file. Refuse even the first pair if the last one is wrong.
+fn arrivals(places: [u32], data: [u32]) -> bool {
+    if data.len() == 0 || data.len() % 2 != 0 || data.len() > 2 * PLACES { return false }
+    let seen: u32 = 0
+    for i in 0..data.len() / 2 {
+        let place = data[2 * i]
+        let file = data[2 * i + 1]
+        if place.to_u64() >= PLACES || seen & (1 << place) != 0 || file == 0 || file > FILES { return false }
+        if places[place.to_u64()] & ~NEW != (file | PENDING) { return false }
+        seen |= 1 << place
+    }
+    true
+}
+
+fn load_picture<W: Game>(mut w: W, mut places: [u32], place: u32, file: u32) {
+    places[place.to_u64()] = file
+    W.loaded(mut w, place, file)
+}
+
+// Campaign workers have no host. Repeat the pairs of the headless player's message before step.
+pub fn delayed<W: Game>(mut w: W, mut places: [u32], input: Input) -> bool {
+    for i in 0..PLACES {
+        let file = places[i]
+        if file & ~NUMBER == PENDING { load_picture<W>(mut w, mut places, i.to_u32(), file & NUMBER) }
+    }
+    W.step(mut w, input)
+    pictures<W>(w, mut places)
+}

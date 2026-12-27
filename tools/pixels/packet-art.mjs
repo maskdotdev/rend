@@ -124,7 +124,8 @@ export async function packPackets(project, prefix, prepared) {
   // Keep the original filtering and projection at the reference size. Other
   // dimensions use the session's logical stage, just like the sprite shader.
   const sized = !sprites && !quads && !p.vertex && (project.width !== 960 || project.height !== 540)
-  const count = quads && pages.length, vertex = lean(files.vertex, count, p.clips), fragment = joined(files.fragment, count, p.clips)
+  const count = quads && pages.length + (project.pictures?.places ?? 0)
+  const vertex = lean(files.vertex, count, p.clips), fragment = joined(files.fragment, count, p.clips)
   const parts = [sized ? Buffer.concat([Buffer.from(SIZED), vertex]) : vertex,
     quads && p.fragment ? Buffer.concat([Buffer.from(MATERIAL + NEXT), fragment]) : fragment, atlas, lake]
   for (const code of parts.slice(0, 2)) {

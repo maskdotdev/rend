@@ -165,7 +165,7 @@ pub fn rend_fields(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
     PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",
-    DRAW: project.presentation?.quads ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o)`
+    DRAW: project.presentation?.quads ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h)`
       : `${call}draw<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")

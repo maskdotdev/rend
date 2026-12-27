@@ -15,7 +15,7 @@ const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "buttons", "reader", "odds", "waits", "messages", "screen", "fingers", "typing", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "buttons", "reader", "odds", "waits", "messages", "screen", "fingers", "typing", "pictures", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
@@ -198,6 +198,19 @@ export function gameProject(project, config, folder) {
   }
   if (project.typing !== undefined) {
     game.typing = typingSettings(project, game, record, whole, fail)
+    messages ??= { words: 0, queue: 0 }
+  }
+  if (project.pictures !== undefined) {
+    if (!typed || project.renderer !== "quads") fail("needs a typed world and the quads renderer for pictures")
+    const { places, files } = record(project.pictures, "pictures setting", ["places", "files"])
+    const atlas = project.presentation?.atlas, first = Array.isArray(atlas) ? atlas.length : 1
+    whole(places, "pictures.places", 1, 13)
+    if (places + first > 14) fail("needs at most 14 atlas pages and picture places together")
+    if (!Array.isArray(files) || !files.length || files.length > 0x3fffffff || !files.every(file => isFile(file, "png"))) {
+      fail("needs pictures.files to list PNG files numbered from 1")
+    }
+    game.pictures = { places, first, kind: 4, files: files.map(file => source(relative(root, folder), file)) }
+    game.history += places
     messages ??= { words: 0, queue: 0 }
   }
   if (messages) game.messages = messages

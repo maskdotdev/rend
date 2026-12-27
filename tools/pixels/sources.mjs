@@ -112,7 +112,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
 /** The game, the packages it needs, and every file of theirs that a build reads. With `tests`, the game
  *  keeps its test files and its own manifest, which declares what they may use. `edits` holds text to build in place
  *  of some files, by path. */
-export function sources({ name, home, edits, presentation, reader, screen, fingers, typing }, tests = false) {
+export function sources({ name, home, edits, presentation, reader, screen, fingers, typing, pictures }, tests = false) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
   const packages = new Map([[name, open(name, home, true)]])
   for (const { home, deps } of packages.values()) {
@@ -141,10 +141,16 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
       .replace("[Line; 4]", `[Line; ${fields}]`).replace("1_824", fields * (bytes + 256)))
     files.set(line, files.get(line).replaceAll("; 200]", `; ${bytes}]`))
   }
+  if (pictures && files.has(play)) {
+    const path = "engine/src/pictures.blood"
+    files.set(play, files.get(play).replace("PICTURES: u32 = 0", "PICTURES: u32 = " + pictures.kind))
+    files.set(path, files.get(path).replace("PLACES: u64 = 0", "PLACES: u64 = " + pictures.places)
+      .replace("FILES: u32 = 0", "FILES: u32 = " + pictures.files.length))
+  }
   // The list that a game draws into has as much room as it asks for.
   const list = "engine/src/canvas.blood"
   if (files.has(list)) {
-    const pages = Array.isArray(presentation?.atlas) ? presentation.atlas.length : 1
+    const pages = pictures ? pictures.first + pictures.places : Array.isArray(presentation?.atlas) ? presentation.atlas.length : 1
     const slots = presentation?.clips ? clipSlots : 0
     const canvas = files.get(list).replace("ATLAS_PAGES: u32 = 14", "ATLAS_PAGES: u32 = " + pages)
       .replace("CLIPS: u64 = 255", "CLIPS: u64 = " + slots)
@@ -170,10 +176,10 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
 }
 
 // The folders with the shaders and pictures of a presenter, which no package names.
-function presenting({ presentation }) {
+function presenting({ presentation, pictures }) {
   if (!presentation) return []
   const { atlas, background, vertex, fragment = [] } = presentation
-  return ["engine/shaders", ...(atlas?.from ? [join("examples", atlas.from)] : []),
+  return ["engine/shaders", ...pictures ? pictures.files.map(file => dirname(file)) : [], ...(atlas?.from ? [join("examples", atlas.from)] : []),
     ...[atlas, background, vertex, ...fragment].flat().filter(file => typeof file === "string" && file.startsWith("@")).map(file => dirname(file.slice(1)))]
 }
 
