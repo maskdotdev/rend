@@ -285,7 +285,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
   // Only what a game asks for enters its page. The bundler finds these by their full paths.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
-  const { messages, screen } = project
+  const { messages, screen, fingers } = project
   const settingsPanel = !!(music || vibration)
   const stage = reader ? ", #reader" : ""
   const styles = [...(overlay ? [cover + ".css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
@@ -294,6 +294,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
     [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],
+    [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
@@ -321,7 +322,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
-      SCREEN: String(!!screen), MESSAGES: String(!!messages), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.adapter ? "connectMessages" : "null",
+      FINGERS: String(!!fingers), SCREEN: String(!!screen), MESSAGES: String(!!messages), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.adapter ? "connectMessages" : "null",
       TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",

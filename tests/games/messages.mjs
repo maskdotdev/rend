@@ -341,7 +341,7 @@ async function steady(chrome, game) {
     readFileSync(join(dir, game.messages.adapter), "utf8").replace("export ", "") + `
     const queue = createMessages(${JSON.stringify(game.messages)}, connect, error => { throw error })
     const historyWords = new Uint32Array(${game.history}), tape = new Tape(7, 0)
-    queue.bind(historyWords.buffer, 0)
+    queue.bind(historyWords.buffer, 0, historyWords.length - 32)
     queue.start()
     function measure() {
       const before = performance.memory.usedJSHeapSize

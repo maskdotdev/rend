@@ -15,7 +15,7 @@ for option do
     esac
 done
 node tests/games/contract.mjs "$@"
-for test in messages screen; do
+for test in messages screen fingers; do
     if "$live"; then node "tests/games/$test.mjs" --browser --portable
     else node "tests/games/$test.mjs"
     fi

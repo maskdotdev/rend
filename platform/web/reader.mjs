@@ -33,6 +33,8 @@ export function createReader(project, stage, canvas, activate, guard) {
       if (role >= POLITE) continue
       const dx = point.x - list[i + 2], dy = point.y - list[i + 3], w = list[i + 4], h = list[i + 5]
       if (dx < 0 || dy < 0 || dx >= w || dy >= h) continue
+      // A physical touch on a control belongs to it, even though its DOM node lets events through.
+      if (point.id === undefined) return role < HEADING
       // The last entry over this point wins, even if disabled.
       if (list[i] !== point.id || role !== point.role || state & DISABLED || dx !== (w >> 1) || dy !== (h >> 1)) return false
       const box = root.getBoundingClientRect(), { width, height } = stage

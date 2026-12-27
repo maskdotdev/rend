@@ -442,7 +442,7 @@ static void tick(void) {
 #ifdef REND_QA
     qa_input(&keys, &px, &py);
 #endif
-#ifdef TAPE_SCREEN
+#ifdef TAPE_MESSAGE_WORDS
     uint32_t n = history[32] = watching ? tape_messages(&replay, played, history + 34) : 0;
 #endif
     must("rend_advance", rend_advance(keys, px, py, source, SESSION));
@@ -457,7 +457,7 @@ static void tick(void) {
 #ifdef REND_QA
     qa_ticked(out[KEYS], px, py);
 #endif
-#ifdef TAPE_SCREEN
+#ifdef TAPE_MESSAGE_WORDS
     if (flags & RECORD) tape_record(&recording, out[KEYS], px, py, history + 34, n);
 #else
     if (flags & RECORD) tape_append(&recording, out[KEYS], px, py);

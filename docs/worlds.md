@@ -298,6 +298,32 @@ A bot also gets the default size and clear edges. Choose another size in stage p
 ./rend replay GAME phone --sheet phone.png
 ```
 
+## Follow several fingers
+
+Add `"fingers": 5` to `export.json`. Choose 1 to 10 for a typed world with any renderer. The web and SDL players follow real touches. Mouse and wheel events never count. The native Mac player replays recorded touches but sends none.
+
+Add this to `impl rend.play.Game for World`. Here `w.span` is a `u32` that measures a pinch.
+
+```blood
+fn fingers(mut w: Self, list: [rend.play.Finger]) {
+    if list.len() != 2 { return }
+    let a = list[0]
+    let b = list[1]
+    if a.phase == .Left || a.phase == .Canceled || b.phase == .Left || b.phase == .Canceled { return }
+    w.span = rend.distance(a.x - b.x, a.y - b.y)
+}
+```
+
+The session calls `fingers` once before `step` when a finger lands, moves or leaves. The list includes fingers that stayed still. Keep what you need in the world. There is no call while nothing changes.
+
+- `id` is a `u32` from zero up to one less than your limit. Follow that number through a drag. Its place in the list can change. A finger beyond the limit stays out until it lifts.
+- `x` and `y` are `i32` stage pixels from the top left of the picture the player saw. A drag outside stops at the edge. A [change of size](#follow-the-screen) waits for the last release.
+- `phase` is a `rend.play.Phase`. Remember the start at `.Landed`, follow `.Down`, and check the distance at `.Left` to tell a tap from a swipe. At `.Canceled` forget the drag without acting on it. Even a tap between ticks lands on one tick and leaves on the next.
+
+Touch buttons over the picture and [reader controls](#let-someone-read-the-screen) keep touches that start on them. Elsewhere the usual `touch` and pointer routes still work. To avoid a second action, return a key of your own from `touch` there or ignore the pointer key in `step`. Returning zero from `touch` falls back to a click.
+
+A key press still starts or resumes play. A touch that makes that press counts too. A tick that keeps waiting forgets new touches. After a pause or loss of focus, the first tick of play cancels fingers the game saw. A finger held through the pause has to lift and land again. A hidden page or paused preview gathers no new gestures.
+
 ## Hear from a server
 
 When a fact comes from outside the game, put it in a message. The player records the fact with the input that used it. Anyone can play the run again with the server gone.
@@ -468,6 +494,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 
 `reset`, `step`, `keep` and one of `draw` and `paint` are required. `keep` is always `{ to = from }`, since only your game knows that its world can be copied. A `step` after the end of a run should change nothing.
 
+- **`fingers`** gives the [current touches](#follow-several-fingers) and releases before a tick.
 - **`resize`** gives the [stage size and safe area](#follow-the-screen) after reset and on each change.
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
@@ -499,7 +526,7 @@ The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batc
 
 In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. The portable player runs no JavaScript adapter.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, taking W and Q as zero if the game asks only for the screen. The first 32 still belong to the bot.
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen` and `2 + fingers` for a finger list. Take W and Q as zero without an adapter queue. The first 32 still belong to the bot.
 
 | Word | Contents |
 | --- | --- |
@@ -515,5 +542,7 @@ For `screen`, send `[1, 6, width, height, top, right, bottom, left]` at most onc
 Before `rend_open`, put the first screen message alone in the inbox, or set the length to zero for the default. Record the same message with the first input. The session calls `resize` only once for that size. On the headless machine pass `tape.first` as the fourth argument to `reset` when replaying a recording.
 
 For `rend_route` put the width and height of the last list in the high 16 bits of x and y respectively. The recording reserves bits for coordinates up to the project's maximum size.
+
+For `fingers`, send `[2, count, ...points]` once on each change. Each point packs x in bits 0 to 11, y in 12 to 23, id in 24 to 27 and phase in 28 to 29 (0 landed, 1 down, 2 left, 3 canceled). Leave the top two bits clear. Include every previously down id exactly once and land any new id. A release frees its number for the next tick. Two fingers moving every tick cost 24 bytes a tick in the tail, about 4.94 MiB an hour.
 
 With no messages the file stays unchanged. Otherwise bit 31 of the tick count marks a tail after the usual input runs. Each entry holds a zero-based tick, the batch length in words and the packed batch. List only occupied ticks, once each in increasing order. The last word counts all words of the tail except itself, at most 2,097,152 (8 MiB). All words are little endian. The file checksum covers the tail too. The final world hash still checks the result of playing it.
