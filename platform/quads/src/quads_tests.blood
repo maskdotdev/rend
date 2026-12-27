@@ -633,3 +633,22 @@ test "a sprite must fit its own page and each page must fit in memory" {
     assert render(list, art, 0, [], 0, 16, 16, 0, mut light, mut out)
     assert at(out, 8, 8) == RED
 }
+
+test "a clip keeps its half-open edges even when one worker draws only two rows" {
+    let list = listed([Shape { w: 128, h: 128, effect: 1 << 24 }], 0, 0, 0)
+    list[38] = 1
+    let out = filled(32, UNTOUCHED)
+    let light = filled(16, UNTOUCHED)
+    let atlas = steps()
+    let back = [WHITE]
+    for edge in [4u32, 6, 10] { list.push(edge * 256 + 128) }
+    assert !render(list, atlas, 8, back, 1, 16, 16, 5, mut light, mut out)
+    assert out[0] == UNTOUCHED
+    list.push(10 * 256 + 128)
+    assert render(list, atlas, 8, back, 1, 16, 16, 5, mut light, mut out)
+    assert touched(out) == 6 && out[20] == WHITE && out[25] == WHITE
+    for bad in [0u32, 4 * 256 + 128, 16 * 256 + 1] {
+        list[50] = bad
+        assert !render(list, atlas, 8, back, 1, 16, 16, 5, mut light, mut out)
+    }
+}
