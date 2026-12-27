@@ -77,6 +77,18 @@ At revision `eb62ba6`, 10 of 12 catalog games use numbered words. Driftline and 
 | Choose pictures, sounds and device interaction | Presenters and host adapters | Renderer choices changing rules, saves, workers or tape identity |
 | Define game semantics | The game package | A shared player knowing what a dungeon, spell or charge means |
 
+### What belongs in JavaScript
+
+Keep game rules, bot decisions, fixed steps and the state needed to replay a run in Blood. The [engine](../engine/src/) has one implementation of those shared rules for native and WebAssembly players. A new game should be playable and testable without writing a JavaScript simulation.
+
+| Where the code runs | What belongs there | How to check the cost |
+| --- | --- | --- |
+| Developer machine | Node.js modules build packages, drive tools, launch tests and compare recordings. Benchmarks and the site have their own entry points. | Time a cold build, a warm edit and a headless campaign separately. Inspect the actual download for developer-only code. |
+| Browser | The [web player](../platform/web/pixels.mjs) connects the compiled game to the canvas, input, storage, sound and other browser APIs. A game can supply presentation data such as [Lantern's sound cues](../templates/lantern/sound.mjs). | Compare the finished pages of two equivalent games with and without each optional feature. Check the minified script, markup, styles, embedded game bytes and compressed download. Replay the same inputs in both. |
+| Native device | The [portable player](../platform/export/session.c) calls the session through native code or the interpreter. Platform adapters own system calls. | Check the extracted package and play it on the target. Account for libraries, art and the executable separately. |
+
+When a tool and a player need the same decision, expose it through the session or resolved project. Keep independent reference checks for rendering and recordings. Before porting a tool to Blood, measure how much of the wait is JavaScript work, compilation, file access or launching another process. Use [the baseline](baseline.md) for worker time and package bytes. It excludes process startup.
+
 ### Consolidation sequence
 
 1. Publish a single resolved project description from existing validation. Let the CLI, exporters, agents and later Studio read the same defaults, target requirements, budgets and diagnostics. Exercise missing and unsupported features before a build starts.
