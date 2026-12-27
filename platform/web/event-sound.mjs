@@ -14,8 +14,9 @@ export function createEventSound({ cues, voice, reads = {}, recordings }) {
   return {
     unlock() { opening ??= sound.toggle().catch(() => {}) },
     mute() { if (opening) opening = opening.then(() => sound.toggle()).catch(() => {}) },
-    /** Plays the events of one tick, as engine/src/events.blood packs them. */
+    /** With vibration the player unpacks events once for both and passes (id, level). */
     hear(low, high) {
+      if (import.meta.rendVibration) return sound.play(low, high)
       for (const word of [low, high]) for (let bits = word; bits; bits >>>= 8) sound.play((bits & 255) >> 3, bits & 7)
     },
     /** Moves the sounds that never stop, or fades them out. `run` holds the words of the world. */
