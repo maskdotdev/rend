@@ -62,6 +62,8 @@ JSON
 
 The first run acknowledges A. The branch disconnects while the request is pending. Check `metrics.pending` and `metrics.acknowledged`. A step has `keys` and optionally `point` (for example `"42,42"`) and `ticks` (default 1). A key can be a numeric mask, `none`, or physical keys and named controls joined with `+`. Scripts carry the last point forward. The limit is 216,000 ticks per recording.
 
+With [fingers](worlds.md#follow-several-fingers), add `"fingers": [[0,100,80],[1,200,80]]` to a step for two touches, each `[id,x,y]`. Move them apart in the next step, omit the field to hold them or use `[]` to lift both.
+
 ### See it without a window
 
 ```sh
