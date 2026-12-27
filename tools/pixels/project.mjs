@@ -137,7 +137,7 @@ export function gameProject(project, config, folder) {
     audio, save, server, sounds, buttons, policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
   tapeFormat(game)
   const shown = presentation(project, config, folder)
-  if (shown.presentation?.quads && !typed) fail("needs a typed world for the quads renderer. See docs/worlds.md")
+  if (shown.presentation?.quads && game.backdrop) fail("has backdrop, which only the pixels renderer unpacks. Name a background in presentation")
   return { ...game, ...shown }
 }
 

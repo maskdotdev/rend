@@ -27,7 +27,7 @@ function lamp(edit = text => text, settings = {}) {
   mkdirSync(join(home, "src"))
   writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
   writeFileSync(join(home, "src/lamp.blood"), edit(readFileSync(join(root, "tests/pixels/lamp/lamp.blood"), "utf8")).replace("namespace lamp", "namespace " + name))
-  return { name, home: relative(root, home), renderer: "pixels", ...gameProject({ renderer: "pixels", id: "org.example.lamp", title: "Lamp", display: "Lamp",
+  return { name, home: relative(root, home), renderer: settings.renderer ?? "pixels", ...gameProject({ renderer: "pixels", id: "org.example.lamp", title: "Lamp", display: "Lamp",
     description: "Catch the light in the middle with Space.", width: 160, height: 90, words: 6, keys: 8, bindings: { Space: 8 },
     policies: ["steady", "hasty"], metrics: { caught: "sum" }, ...settings }, "export.json", home) }
 }
@@ -113,6 +113,15 @@ const parts = {
   },
   async packets() {
     // The same for a game whose packets need a picture first.
+    // Numbered words can be drawn as quads as well.
+    const drawn = text => text.slice(0, text.indexOf("pub fn paint(")) + `pub fn draw(s: [u32], prev: [u32], alpha: u32, mut c: rend.Canvas) -> u32 {
+    c.solid(rend.area(0, 0, 160, 90), if s[CAUGHT] % 2 == 0 { 0x101830ff } else { 0x182040ff })
+    c.disc(rend.between(off(prev).to_i32(), off(s).to_i32(), alpha), 45, 6, 0xffe0a0ff)
+    1
+}
+` + text.slice(text.indexOf("pub fn paint(")).replace(/^[^]*?\n}\n/, "")
+    const listed = await expect(lamp(drawn, { renderer: "quads" }))
+    assert.match(listed.checks.find(({ id }) => id === "flash").tried.join(" "), /Its quads were drawn on the CPU/)
     const blink = rate => change(["h: 180 }, 0x141832ff)", `h: 180 }, if w.tick / ${rate} % 2 == 0 { 0x141832ff } else { 0xd0d0d0ff })`])
     const report = await expect(moth(blink(6)), "flash", /more than three flashes in a second/)
     assert.match(report.checks.find(({ id }) => id === "flash").findings[0].commands[0], /--at \d+(,\d+){11} --sheet FILE\.png$/)

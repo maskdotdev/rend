@@ -158,10 +158,10 @@ function projects() {
   assert.deepEqual([presentation.atlas, presentation.background, presentation.quads], [undefined, undefined, 1024])
   refused({ presentation: { quads: 15 } }, /quads from 16 to 1048576/)
   refused({ presentation: { material: [0, 1, 1, 0] } }, /unsupported presentation setting 'material'/)
-  refused({ words: 9 }, /needs a typed world for the quads renderer/)
+  refused({ words: 9, backdrop: true }, /has backdrop, which only the pixels renderer unpacks/)
   const stage = gameProject({ ...settings, renderer: "stage" }, "export.json", join(root, "examples/moth")).presentation
   assert.deepEqual([stage.atlas, stage.background, stage.material], [undefined, undefined, [0, 1, 1, 0]])
-  const counted = gameProject({ ...settings, renderer: "stage", words: 9, buttons: { left: "L" } }, "export.json", root)
+  const counted = gameProject({ ...settings, words: 9, buttons: { left: "L" } }, "export.json", root)
   assert.deepEqual([counted.typed, counted.words, counted.history, counted.buttons], [false, 9, 0, { left: "L" }])
   // Two games may share a file, and every path becomes one from the repository.
   assert.equal(readGame("driftline").sounds.recordings.impact, "examples/foxfire/assets/impact.mp3")

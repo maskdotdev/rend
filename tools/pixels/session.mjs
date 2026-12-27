@@ -50,7 +50,7 @@ function integer(project, key, fallback, max) {
 
 // What the project asks for, as the functions it must define.
 function required(project) {
-  return ["reset", "tick", "paint",
+  return ["reset", "tick", project.presentation?.quads ? "draw" : "paint",
     ...(project.policies?.length ? ["agent"] : []),
     ...(project.demo && !project.policies?.length ? ["spectator"] : []),
     ...(project.save ? ["profile"] : []),
@@ -105,8 +105,9 @@ function hooks(project, defines) {
     "fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { reset(seed, profile, mut s) }",
     `fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { ${defines.has("tick_version")
       ? "tick_version(version, keys, x, y, mut s)" : "tick(keys, x, y, mut s)"} }`,
-    "fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { " +
-      `${prefix}${draw} }`,
+    project.presentation?.quads
+      ? `fn draw(s: [u32], prev: [u32], alpha: u32, art: [u32], h: [u32], mut c: rend.Canvas) -> u32 { ${prefix}draw(${args("s, prev, alpha", art && gameArt, history && "h", "mut c")}) }`
+      : `fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { ${prefix}${draw} }`,
   ]
   const add = (when, line) => { if (when) lines.push(line) }
   add(project.policies?.length, "fn agent(s: [u32], policy: u32) -> u32 { agent(s, policy) }")
@@ -148,7 +149,8 @@ pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
     PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",
-    DRAW: project.presentation?.quads ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o)`
+    DRAW: project.presentation?.quads ? typed ? "rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o)"
+      : `rend.pixels.list<${owner}>(r, h, p, art, alpha, mut pixels, mut o)`
       : `${call}draw<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }`
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,

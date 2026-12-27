@@ -112,7 +112,9 @@ pub trait Game {
 
     fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32
     fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32
-    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32
+    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { 0 }
+    /// The same picture as quads, for a project with that renderer.
+    fn draw(s: [u32], prev: [u32], alpha: u32, art: [u32], h: [u32], mut c: rend.Canvas) -> u32 { 0 }
 
     fn agent(s: [u32], policy: u32) -> u32 { 0 }
     fn spectator(s: [u32]) -> u32 { 0 }
@@ -325,16 +327,9 @@ pub fn prepare<G: Game>(mut art: [u32], mut wall: [u32]) -> u32 { G.prepare(mut 
 /// Without `pixels` this only loads the backdrop, which a host can do while it waits for a surface.
 pub fn draw<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], alpha: u32,
                      mut pixels: [u32], mut o: [u32]) -> u32 {
-    if o.len() != OUTPUT || o[FORM] == 0 || r.len() != G.words() || alpha > WHOLE { return 0 }
-    if h.len() != 0 && h.len() != G.history() { return 0 }
-    if p.len() != 0 && p.len() != G.words() { return 0 }
     let size = if G.frame_words() == 0 { frame<G>() } else { G.frame_words() }
-    if pixels.len() != 0 && pixels.len() != size { return 0 }
-    let practicing = (o[FLAGS] & DISPOSABLE) != 0
-    if practicing && h.len() == 0 { return 0 }
-    let at = o[VISIBLE].to_u64()
-    if practicing && at + G.words() > h.len() { return 0 }
-    let s = if practicing { h[at..at + G.words()] } else { r }
+    if !drawable<G>(r, h, p, alpha, o) || pixels.len() != 0 && pixels.len() != size { return 0 }
+    let s = seen<G>(r, h, o[FLAGS], o[VISIBLE])
 
     let replaced = false
     if G.backdrop(s) is .Some(index) {
@@ -353,6 +348,33 @@ pub fn draw<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], 
     if G.paint(s, if alone { s } else { p }, if alone { WHOLE } else { alpha }, art, wall, h, mut pixels) != 1 { return 0 }
     o[FLAGS] = o[FLAGS] & (0xffffffff ^ DIRTY)
     1
+}
+
+/// Fills the host's own list with one picture. Without a list it does nothing.
+pub fn list<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], alpha: u32, mut lists: [rend.Canvas], mut o: [u32]) -> u32 {
+    if !drawable<G>(r, h, p, alpha, o) || lists.len() > 1 { return 0 }
+    if lists.len() == 0 { return 1 }
+    let s = seen<G>(r, h, o[FLAGS], o[VISIBLE])
+    let clock = if G.describe(s) is .Some(scene) { scene.clock } else { 0 }
+    lists[0].begin(G.width(), G.height(), clock)
+    let alone = p.len() == 0
+    if G.draw(s, if alone { s } else { p }, if alone { WHOLE } else { alpha }, art, h, mut lists[0]) != 1 || !lists[0].finish() { return 0 }
+    o[FLAGS] = o[FLAGS] & (0xffffffff ^ DIRTY)
+    1
+}
+
+/// Whether everything that a picture needs has its size.
+priv fn drawable<G: Game>(r: [u32], h: [u32], p: [u32], alpha: u32, o: [u32]) -> bool {
+    if o.len() != OUTPUT || o[FORM] == 0 || r.len() != G.words() || alpha > WHOLE { return false }
+    if h.len() != 0 && h.len() != G.history() { return false }
+    if p.len() != 0 && p.len() != G.words() { return false }
+    (o[FLAGS] & DISPOSABLE) == 0 || h.len() != 0 && o[VISIBLE].to_u64() + G.words() <= h.len()
+}
+
+/// The world on screen, which is the one of the practice while that lasts.
+priv fn seen<G: Game>(r: [u32], h: [u32], flags: u32, visible: u32) -> [u32] {
+    let at = visible.to_u64()
+    if (flags & DISPOSABLE) != 0 { h[at..at + G.words()] } else { r }
 }
 
 @inline

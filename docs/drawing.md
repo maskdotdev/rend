@@ -4,7 +4,7 @@
 
 A game draws by filling a list. Every entry is a quad of 32 bytes, back to front, and the host hands the whole list to the graphics card in one call. There is no scene to keep in step with the rules, so any moment of any recording can be drawn on its own. The list says where things are to 1/256 of a pixel, and the host draws it at the full resolution of the screen.
 
-Choose it in `export.json`. It needs a [typed world](worlds.md).
+Choose it in `export.json`. A [typed world](worlds.md) implements `draw`. A game that keeps its world in numbered words defines `pub fn draw(s: [u32], prev: [u32], alpha: u32, mut c: rend.Canvas) -> u32` in place of `paint`, with `art` and `h` before the canvas when it has them, and returns 1.
 
 ```json
 "renderer": "quads",
