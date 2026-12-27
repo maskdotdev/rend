@@ -99,7 +99,9 @@ function whole(dir, write) {
 
 /** Everything a device needs besides its own code, in one folder. */
 async function prepare(name, ticks, readProject) {
-  const game = readProject(name), module = await wasm(game), project = await sized(game), packed = await artwork(game)
+  const game = readProject(name)
+  if (game.messages) throw Error("Device courses cannot carry messages yet. Use replay to check a recording.")
+  const module = await wasm(game), project = await sized(game), packed = await artwork(game)
   const art = packed ? inflateSync(readFileSync(packed).subarray(4)) : Buffer.alloc(0)
   const bytes = encodeCourse(await makeCourse(project, ticks), { every: EVERY, report: REPORT, words: project.words })
   const { width, height, history } = project

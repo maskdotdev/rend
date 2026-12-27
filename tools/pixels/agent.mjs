@@ -15,7 +15,7 @@ const observe = world => ({
   outcome: world.outcome(), metrics: world.observe(), hash: world.codec.worldHash(world.s),
 })
 
-// `next` receives the tick index and returns [keys, x, y], or nothing to stop.
+// `next` returns [keys, x, y] with an optional fourth field of packed messages, or nothing to stop.
 function record(world, { seed, profile, version }, next) {
   world.reset(seed, profile, version)
   const tape = new world.codec.Tape(seed, profile, version)
@@ -82,6 +82,8 @@ export function fork(world, parent, { at, input, policy = 0, recorded = false,
   limit = recorded ? parent.length : Math.min(at + defaultTicks, maxTicks) }) {
   const original = replay(world, parent, at)
   whole("The tick limit", limit, at + 1, recorded ? parent.length : maxTicks)
+  // The messages at this tick arrived before the key we are replacing.
+  if (original.at.input[3]) input = [...input.slice(0, 3), original.at.input[3]]
   const branch = record(world, parent, tick => {
     if (tick < at) return parent.at(tick)
     // Opening the branch cleared the bot's notes and a recorded input never touches them.
