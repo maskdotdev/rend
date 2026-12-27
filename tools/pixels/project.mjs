@@ -13,7 +13,7 @@ const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "buttons", "odds", "waits", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "buttons", "odds", "waits", "messages", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
@@ -83,6 +83,20 @@ export function gameProject(project, config, folder) {
     if (typeof value !== "boolean") fail(`needs true or false for ${name}`)
     return [name, value]
   }))
+  let messages
+  if (project.messages !== undefined) {
+    if (!typed) fail("needs a typed world for messages")
+    const { words, queue, immediate = false, adapter } = record(project.messages, "messages setting", ["words", "queue", "immediate", "adapter"])
+    whole(words, "messages.words", 1, 1024)
+    whole(queue, "messages.queue", 1, 64)
+    if (typeof immediate !== "boolean") fail("needs true or false for messages.immediate")
+    if (adapter !== undefined && (!isFile(adapter, "mjs") || adapter.startsWith("@") ||
+        !existsSync(join(folder, adapter)) || !lstatSync(join(folder, adapter)).isFile() ||
+        realpathSync(join(folder, adapter)) !== join(realpathSync(folder), adapter))) {
+      fail("needs messages.adapter to name a local .mjs file without links")
+    }
+    messages = { words, queue, immediate, adapter: adapter && relative(root, join(folder, adapter)) }
+  }
   const { save, server } = project
   if (server !== undefined) {
     const adapter = join(folder, "server/preview.mjs")
@@ -135,6 +149,10 @@ export function gameProject(project, config, folder) {
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)
   const game = { typed, title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
     audio, save, server, sounds, buttons, policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
+  if (messages) {
+    game.messages = messages
+    game.history += 2 + messages.words + messages.queue * (2 + messages.words)
+  }
   tapeFormat(game)
   const shown = presentation(project, config, folder)
   if (shown.presentation?.quads && !typed) fail("needs a typed world for the quads renderer. See docs/worlds.md")

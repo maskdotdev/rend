@@ -98,14 +98,14 @@ function dirty(bytes, type, at = 0) {
  * after each tick. Throws a sentence that names the field. `header` is the one written with the module.
  */
 export async function checkWorld(project, bytes, header) {
-  const { name, keys, policies } = project, type = layouts(header).get(name + "_World")
+  const { name, keys, policies, history } = project, type = layouts(header).get(name + "_World")
   const fail = message => { throw Error(`${project.home}: ${message}`) }
   checkPadding(project, header)
   const { instance: { exports: game } } = await WebAssembly.instantiate(bytes, {})
   game.__wasm_call_ctors()
   const size = game.rend_size() >>> 0
   const sides = ["zeros", "ones"].map(fill => {
-    const [run, output, notes] = [size, OUTPUT_WORDS * 4, NOTES * 4].map(count => game.blood_alloc(count, 16) >>> 0)
+    const [run, output, notes] = [size, OUTPUT_WORDS * 4, history * 4].map(count => game.blood_alloc(count, 16) >>> 0)
     if (!run || !output || !notes) fail("the world does not fit in memory")
     return { fill, run, output, notes }
   })
@@ -118,7 +118,7 @@ export async function checkWorld(project, bytes, header) {
     }
   }
   // Without an earlier world, as in every scripted run, but with the notes that a bot needs.
-  const session = ({ run, output, notes }) => [run, ONE, notes, NOTES, run, 0, output, OUTPUT_WORDS]
+  const session = ({ run, output, notes }) => [run, ONE, notes, history, run, 0, output, OUTPUT_WORDS]
   function same(when, hint) {
     const [zeros, ones] = sides.map(({ run }) => view(run, size))
     const byte = zeros.findIndex((value, i) => value !== ones[i])
@@ -133,7 +133,7 @@ export async function checkWorld(project, bytes, header) {
     for (const side of sides) {
       if (side.fill === "ones") dirty(view(side.run, size), type)
       else view(side.run, size).fill(0)
-      view(side.notes, NOTES * 4).fill(0)
+      view(side.notes, history * 4).fill(0)
       if (call(side, "Opening a run", "rend_open", 7, 0, 1, 0, ...session(side)) !== 1) fail("the world refused to open")
     }
     same("before the run", "reset must assign every field. The surest way is w = World { seed }.")
@@ -141,7 +141,7 @@ export async function checkWorld(project, bytes, header) {
       // Without a policy, hold each random set of keys for a few ticks.
       const held = policy < 0 ? (tick % 6 ? random >>> 8 & keys : mash()) : undefined
       for (const side of sides) {
-        const input = held ?? call(side, `Policy ${policies[policy]} at tick ${tick}`, "rend_agent", side.run, ONE, policy, side.notes, NOTES)
+        const input = held ?? call(side, `Policy ${policies[policy]} at tick ${tick}`, "rend_agent", side.run, ONE, policy, side.notes, history)
         if (call(side, `Tick ${tick}`, "rend_advance", input, 0, 0, SCRIPTED, ...session(side)) !== 1) {
           fail(`tick ${tick} refused ${policy < 0 ? "keys" : "policy " + policies[policy]} ${input}`)
         }
@@ -168,7 +168,7 @@ export async function checkWorld(project, bytes, header) {
   if (!frame) fail("the picture does not fit in memory")
   view(frame, frameWords * 4).fill(1)
   call(side, "Opening a run", "rend_open", 7, 0, 1, 0, ...session(side))
-  const drawn = call(side, "Drawing", "rend_draw", side.run, ONE, side.notes, NOTES, side.run, 0, frame, 0, frame, 0, 256, frame, frameSpan, side.output, OUTPUT_WORDS)
+  const drawn = call(side, "Drawing", "rend_draw", side.run, ONE, side.notes, history, side.run, 0, frame, 0, frame, 0, 256, frame, frameSpan, side.output, OUTPUT_WORDS)
   if (project.presentation) { if (drawn !== 1 || !view(frame + 32 * 4, 4).some(byte => byte)) fail(`World.draw drew nothing. The ${project.renderer} renderer needs 1 to ${(project.presentation.quads ?? 1024).toLocaleString("en")} ${project.renderer === "quads" ? "quads" : "packets"} in every picture.`) }
   else if (view(frame, frameWords * 4).every(byte => byte === 1)) fail("World.paint must fill the picture for the pixels renderer.")
 }

@@ -135,9 +135,10 @@ function hooks(project, defines) {
 
 /** The generated file for either kind of game. The players call the same functions with the same arguments. */
 function connect(project, defines, developer) {
-  const { name, typed, controls } = project
+  const { name, typed, controls, messages } = project
   const rules = typed && [`width: ${project.width}, height: ${project.height}, keys: ${project.keys}, policies: ${project.policies.length}`,
     `blurs: ${controls.blur !== 0}, quiet: ${controls.point | controls.blur}, packets: ${Boolean(project.presentation)}`,
+    ...messages ? [`message_words: ${messages.words}, queue: ${messages.queue}, immediate: ${messages.immediate}`] : [],
     `art: ${project.art}, demos: ${project.demo}, saves: ${Boolean(project.save)}, controls: ${masks(project)}`].join(", ")
   const call = typed ? "rend.play." : "rend.pixels.", owner = typed ? "World" : "RendSession", world = typed ? "World" : "u32"
   const events = project.sounds || typed && developer ? `

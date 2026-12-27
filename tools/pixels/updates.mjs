@@ -35,7 +35,7 @@ const WEEK = 7 * 24 * 60 * 60 * 1000
 const MAX_FILES = 64
 const CONTRACT = ['abi', 'id', 'title', 'width', 'height', 'save', 'keys', 'bindings', 'controls', 'capabilities']
 const CONTROLS = ['primary', 'secondary', 'point', 'blur', 'confirm', 'left', 'right', 'up', 'down']
-const FEATURES = ['art', 'audio', 'backdrop', 'demo', 'history', 'pad', 'save', 'touch']
+const FEATURES = ['art', 'audio', 'backdrop', 'demo', 'history', 'messages', 'pad', 'save', 'touch']
 const NAME = /^[a-z][a-z0-9_]{0,47}$/
 const SEGMENT = /^[A-Za-z0-9_][A-Za-z0-9_ .+-]*$/ // no hidden files and no way out of the folder
 
