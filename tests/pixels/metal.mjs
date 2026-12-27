@@ -1,7 +1,7 @@
-// node tests/pixels/metal.mjs [lists|materials|swarm|faults ...] [cpu|webkit|chrome|chromium|firefox|edge ...]
+// node tests/pixels/metal.mjs [lists|materials|swarm|faults|pacing ...] [cpu|webkit|chrome|chromium|firefox|edge ...]
 // Draws lists with the Mac player's Metal renderer and compares every pixel with the CPU reference and with the web
-// renderer in a browser, within the limits of docs/drawing.md. The last two parts also plant faults and expect the
-// comparison to find each. Every part can run on its own and at the same time as the others. It needs no window. WebKit
+// renderer in a browser, within the limits of docs/drawing.md. The swarm and the faults also plant mistakes and
+// expect the comparison to find each. Pacing plants a slow display and checks how the player waits for it. Every part can run on its own and at the same time as the others. It needs no window. WebKit
 // from Playwright is the usual browser here, because it uses this computer's graphics card while Chromium without a
 // window draws on the processor. The reference has no materials, so those need a browser.
 import assert from "node:assert/strict"
@@ -20,7 +20,7 @@ import { water } from "../shade/scenes.mjs"
 import { crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 const project = await sized(swarm()), art = await artwork(project), macos = join(root, "platform/native/macos")
-const parts = ["lists", "materials", "swarm", "faults"], asked = process.argv.slice(2), named = asked.filter(word => !parts.includes(word)), others = named.length ? named : ["cpu", "webkit"]
+const parts = ["lists", "materials", "swarm", "faults", "pacing"], asked = process.argv.slice(2), named = asked.filter(word => !parts.includes(word)), others = named.length ? named : ["cpu", "webkit"]
 const wanted = part => asked.includes(part) || !asked.some(word => parts.includes(word))
 const dir = mkdtempSync(join(tmpdir(), "rend-metal-")), kept = join(root, ".rend/qa/metal")
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }))
@@ -39,17 +39,23 @@ function block({ vertex, fragment }, atlas, back) {
 }
 
 let builds = 0
-/** Returns a function that draws jobs, { words, w, h }, with Metal. `edit` may change the translated shaders. */
-async function player(code, edit) {
-  const folder = join(dir, String(builds++)), exe = join(folder, "metal")
+/** Builds a program of this folder with the player's renderer. `edit` may change the translated shaders. */
+async function program(name, code, edit) {
+  const folder = join(dir, String(builds++)), exe = join(folder, name)
   mkdirSync(folder)
   const found = await metal(code, { vertex: "engine/shaders/quads.vert", fragment: ["engine/shaders/quads.frag", "water.frag"] }), text = edit ? edit(found) : found
   if (edit) assert.notEqual(text, found, "the fault changes nothing")
   writeFileSync(join(folder, "project.h"), header(project))
   writeFileSync(join(folder, "quads_metal.h"), shaders({ ...code, metal: text }))
   execFileSync("xcrun", ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
-    ...(code.vertex.includes("uBoxes") ? ["-DREND_CLIPS"] : []), "-I", folder, "-I", macos, join(root, "tests/pixels/metal.m"), join(macos, "pixel_quads.m"), join(macos, "image.c"),
+    ...(code.vertex.includes("uBoxes") ? ["-DREND_CLIPS"] : []), "-I", folder, "-I", macos, join(root, `tests/pixels/${name}.m`), join(macos, "pixel_quads.m"), join(macos, "image.c"),
     ...["Foundation", "Metal", "QuartzCore", "ImageIO", "CoreGraphics"].flatMap(name => ["-framework", name]), "-lz", "-o", exe], { stdio: "inherit" })
+  return { folder, exe }
+}
+
+/** Returns a function that draws jobs, { words, w, h }, with Metal. */
+async function player(code, edit) {
+  const { folder, exe } = await program("metal", code, edit)
   return (pictures, jobs) => {
     const file = name => join(folder, name)
     writeFileSync(file("art"), block(code, ...pictures))
@@ -125,6 +131,12 @@ if (wanted("faults")) {
   const edits = { "everything is upside down": text => text.replace(/\(1\.0f - (\(place_\d+\.y \* 2\.0f\))\)/, "($1 - 1.0f)"),
     "sprites are read half a texel away": text => text.replace(/clamp\(place_\d+,/, "0.5f + $&") }
   await Promise.all(Object.entries(edits).map(async ([name, edit]) => found(name, right, (await player(plain, edit))(small, [job])[0], job.w)))
+}
+if (wanted("pacing")) {
+  const { folder, exe } = await program("pacing", plain), { words } = Object.values(facts)[0], files = ["art", "list"].map(name => join(folder, name))
+  writeFileSync(files[0], block(plain, ...small))
+  writeFileSync(files[1], Buffer.from(words.buffer, words.byteOffset, words.byteLength))
+  execFileSync(exe, files, { env: { ...process.env, MTL_DEBUG_LAYER: "1" }, stdio: "inherit" })
 }
 if (wrong) console.log(`The pictures that differ are in ${kept}`)
 process.exitCode = wrong ? 1 : 0
