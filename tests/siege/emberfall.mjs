@@ -31,7 +31,7 @@ function player(world, { seed, profile, version }) {
   world.reset(seed, profile, version)
   const now = () => facts(world.observe())
   const input = (keys, live = true) => {
-    assert.equal(world.tick(keys, x, y, live), 1)
+    assert.equal(world.tick(keys, x, y, undefined, live), 1)
     assert.ok(tape.append(keys, x, y))
   }
   const wait = inputs => { for (; inputs > 0; inputs--) input(0) }

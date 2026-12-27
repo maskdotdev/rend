@@ -80,7 +80,7 @@ export async function verifyNative(dir, seed = 1, profile = 0, record = true, re
       const input = [0, 4, 8].map(k => inputs.readUInt32LE(pos + k))
       const watching = replay && next <= replay.length
       if (watching) assert.deepEqual(input, replay.at(next - 1))
-      if (world.tick(...input, !watching) === 1) assert.ok(tape.append(...input))
+      if (world.tick(...input, undefined, !watching) === 1) assert.ok(tape.append(...input))
     }
     const s = world.visible
     f.waiting = world.waiting
