@@ -1,0 +1,22 @@
+namespace rend
+
+// tools/pixels/sources.mjs sets the count and leaves the marked lines out of games with one page.
+const ATLAS_PAGES: u32 = 16
+const NO_PAGE: u32 = 3
+
+/// Chooses the atlas page for sprites and letters until the next choice or picture.
+pub fn Canvas.page(mut c: Canvas, index: u32) {
+    if index >= ATLAS_PAGES {
+        c.refuse(NO_PAGE)
+        return
+    }
+    c.spare[0] = index << 20
+}
+
+@inline
+fn Canvas.on_page(mut c: Canvas, at: u64) {
+    if c.spare[0] != 0 {
+        c.free = 1 // packets have no page
+        c.quads[at].effect |= c.spare[0]
+    }
+}

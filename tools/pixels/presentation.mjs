@@ -45,7 +45,10 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
   const files = [...(background === undefined ? [] : [["background", background]]), ...(fragment ?? []).map(path => ["fragment", path])]
   if (vertex !== undefined) files.push(["vertex", vertex])
   if (typeof atlas === "string") files.push(["atlas", atlas])
-  else if (atlas !== undefined && (!atlas || typeof atlas !== "object" || Object.keys(atlas).length !== 2 ||
+  else if (quads && Array.isArray(atlas)) {
+    if (!atlas.length || atlas.length > 16) fail("needs 1 to 16 PNG files for the atlas")
+    for (const page of atlas) files.push(["atlas", page])
+  } else if (atlas !== undefined && (!atlas || typeof atlas !== "object" || Object.keys(atlas).length !== 2 ||
            !/^[a-z][a-z0-9_]{0,47}$/.test(atlas.from ?? "") || !/^[A-Za-z0-9_-]+\.png$/.test(atlas.art ?? ""))) {
     fail("needs an atlas file or a prepared atlas with from and art")
   }
@@ -54,6 +57,6 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
       fail(`needs a project-relative ${name} file`)
     }
   }
-  if (quads) return { frameWords: listWords(most), frameSpan: 1, presentation: { atlas, background, fragment, quads: most } }
+  if (quads) return { frameWords: listWords(most), frameSpan: 1, presentation: { atlas: Array.isArray(atlas) && atlas.length === 1 ? atlas[0] : atlas, background, fragment, quads: most } }
   return { frameWords: packetWords, presentation: { atlas, ...(stage && { background, vertex, fragment, material, largeAtlas }) } }
 }

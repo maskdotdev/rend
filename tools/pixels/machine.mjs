@@ -78,7 +78,11 @@ export function connect(project, codec, game, { art, visual = false, interactive
     return result
   }
   function check(name, ...args) {
-    if (ask(name, ...args) !== 1) throw Error("Wasm refused " + name)
+    if (ask(name, ...args) === 1) return
+    if (name === "rend_draw" && project.frameSpan && view(screen)[2] === 3) {
+      throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.")
+    }
+    throw Error("Wasm refused " + name)
   }
   if (visual) check("rend_prepare", ...sprites, ...wall)
 
@@ -99,6 +103,14 @@ export function connect(project, codec, game, { art, visual = false, interactive
     check("rend_draw", ...run, ...session.slice(0, 2), ...before,
       ...sprites, ...wall, alpha, screen[0], project.frameSpan ?? pixels, ...output)
     const shown = view(screen)
+    if (project.frameSpan) {
+      const atlas = project.presentation?.atlas, pages = Array.isArray(atlas) ? atlas.length : 1
+      const end = 40 + 8 * (shown[32] + shown[33])
+      if (end > shown.length) throw Error("The list of quads is too long.")
+      for (let i = 46; i < end; i += 8) {
+        if ((shown[i] >>> 20 & 15) >= pages) throw Error("A quad names a missing page. Check presentation.atlas.")
+      }
+    }
     return project.frameSpan ? shown.subarray(0, 40 + 8 * (shown[32] + shown[33])) : shown // a list may be shorter than its memory
   }
 

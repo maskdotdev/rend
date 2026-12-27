@@ -130,6 +130,14 @@ export function sources({ name, home, edits, presentation }, tests = false) {
   }
   // The list that a game draws into has as much room as it asks for.
   const list = "engine/src/canvas.blood"
+  if (files.has(list)) {
+    const pages = Array.isArray(presentation?.atlas) ? presentation.atlas.length : 1
+    const setting = "engine/src/pages.blood"
+    // Blood includes the package in its trap locations. Omit even the declarations when unused.
+    if (pages === 1 && ![...files].some(([path, text]) => path !== setting && /\bpage\b/.test(text))) files.delete(setting)
+    else files.set(setting, files.get(setting).replace("ATLAS_PAGES: u32 = 16", "ATLAS_PAGES: u32 = " + pages))
+    if (pages === 1) files.set(list, files.get(list).replace(/^.*\/\/ @PAGES@\n/gm, ""))
+  }
   if (presentation?.quads && files.has(list)) {
     const parts = files.get(list).split("1_024")
     if (parts.length !== 3) throw Error(`${list} must name its room for quads twice as 1_024`)
@@ -151,7 +159,7 @@ function presenting({ presentation }) {
   if (!presentation) return []
   const { atlas, background, vertex, fragment = [] } = presentation
   return ["engine/shaders", ...(atlas?.from ? [join("examples", atlas.from)] : []),
-    ...[atlas, background, vertex, ...fragment].filter(file => typeof file === "string" && file.startsWith("@")).map(file => dirname(file.slice(1)))]
+    ...[atlas, background, vertex, ...fragment].flat().filter(file => typeof file === "string" && file.startsWith("@")).map(file => dirname(file.slice(1)))]
 }
 
 /** Calls `changed` after a save in any folder a game is built from. Follow the project again before every

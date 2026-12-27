@@ -147,6 +147,11 @@ function projects() {
   refused({ audio: { rate: 8000 } }, /needs art to hold its audio/)
   refused({ renderer: "draw" }, /needs a renderer \(quads, pixels, sprites or stage\)/)
   refused({ presentation: { atlas: "atlas.jpg" } }, /project-relative atlas file/)
+  for (const atlas of [[], Array(17).fill("tile.png")]) refused({ presentation: { atlas } }, /1 to 16 PNG/)
+  for (const file of ["tile.webp", "../tile.png", null, { from: "tiles", art: "a.png" }]) {
+    refused({ presentation: { atlas: ["a.png", file] } }, /project-relative atlas file/)
+  }
+  refused({ renderer: "stage", presentation: { atlas: ["tile.png"] } }, /needs an atlas file/)
   refused({ presentation: { sky: "sky.png" } }, /unsupported presentation setting 'sky'/)
   refused({ presentation: { atlas: "../../elsewhere/atlas.png" } }, /project-relative atlas file/)
   refused({ sounds: { table: "sound.mjs", recordings: { hit: "hit.wav" } } }, /recording for hit that ends in \.mp3/)

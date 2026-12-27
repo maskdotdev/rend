@@ -111,6 +111,7 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.width = width
     c.height = height
     c.free = 0
+    c.spare[0] = 0 // @PAGES@
     c.stage()
 }
 
@@ -389,6 +390,7 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
     }
     if c.plain == 0 { c.free = 1 }
     c.quads[at] = Quad.fill(x, y, w, h, q)
+    if q.kind & 255 == SPRITE || q.kind & 255 == GLYPH { c.on_page(at) } // @PAGES@
     c.count += 1
 }
 
