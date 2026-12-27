@@ -296,7 +296,8 @@ async function vibration(browser) {
   // A frame can report no coarse pointer even on a touch screen.
   await quiet.page.evaluate(() => window.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch" })))
   await quiet.advance(1)
-  assert.ok(!await quiet.page.locator("#settings input").isChecked(), "less motion starts without it")
+  assert.ok(!await quiet.page.locator("#settings input[type=checkbox]").isChecked(), "less motion starts without it")
+  assert.equal(await quiet.page.locator("#settings input[type=range]").count(), 1, "a game with sounds and no music has their level")
   await quiet.page.keyboard.press("ArrowLeft")
   await quiet.page.waitForFunction(() => { advance(1); return window.heard }, undefined, { polling: 30 })
   assert.deepEqual(await calls(quiet), [])

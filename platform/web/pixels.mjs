@@ -914,8 +914,8 @@ async function start() {
   if (@MUSIC@) {
     music = createMusic(project.music, decode);
     settings.slider("Music", music.level);
-    if (@SOUNDS@) settings.slider("Sounds", ear.level);
   }
+  if (@SOUNDS@ && @SETTINGS@) settings.slider("Sounds", ear.level);
   if (@VIBRATION@) vibration = createVibration(project.vibration, settings);
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
   if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: packets(), pixels: presenter.read() });
