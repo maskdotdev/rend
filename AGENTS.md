@@ -2,7 +2,7 @@
 
 The engine and the sample game are Blood. Start with [the quickstart](README.md), [live preview](docs/preview.md) and [headless playtesting](docs/playtesting.md). Source files and commands are the authoring interface.
 
-Follow [Blood self-sufficiency](docs/engineering-plan.md#blood-self-sufficiency). Put portable behavior in Blood, keep platform calls at the edges and compare performance, memory, recordings and shipped bytes before replacing a working path.
+Follow [Blood self-sufficiency](docs/engineering-plan.md#blood-self-sufficiency). Put portable behavior in Blood, keep platform calls at the edges and compare performance, memory, recordings and shipped bytes before replacing a working path. Run `./tools/check-blood` for native CLI and launcher changes. It exercises the Targets fixture from a clean build without Node or Bun.
 
 ## Find the owner
 

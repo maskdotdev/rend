@@ -1,0 +1,45 @@
+#!/bin/sh
+# Build the native fixture CLI from source with no JavaScript files, runtime or cached CLI.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+
+BLOOD=$(./rend blood-path --prepare)
+compiler=$(./rend tools native)
+BLOOD_CC=$(command -v "$compiler")
+case $BLOOD_CC in /*) ;; *) BLOOD_CC=$PWD/$BLOOD_CC ;; esac
+export BLOOD BLOOD_CC
+mkdir -p .rend/qa
+dir=$(mktemp -d "$PWD/.rend/qa/blood-only.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Blood resolves the whole workspace even when building just driver.main.
+mkdir "$dir/src" "$dir/bin"
+find engine examples tools platform benchmarks \
+    \( -name node_modules -o -name .rend -o -name .blood \) -prune -o \
+    -type f \( -name '*.blood' -o -name '*.[chm]' \) -print0 > "$dir/files"
+tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
+tar -xf "$dir/src.tar" -C "$dir/src"
+
+# Linux may have node in /usr/bin alongside the linker. Include just the build tools.
+for tool in sh uname mkdir mktemp mv rm ls tail sort grep find sha256sum shasum lockf flock \
+            xcrun xcode-select clang ld as ar dsymutil; do
+    if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
+done
+(
+    cd "$dir/src"
+    PATH=$dir/bin
+    export PATH
+    ./rend build
+    ./rend test
+    ./rend explore --seed 42 --trials 10000 --rule working --json > trials
+    grep -qF '"completed":10000,' trials
+    ./rend record wrong-target sample.rendcase
+    ./rend replay sample.rendcase --json > replay
+    grep -qF '"first_failure":3,' replay
+    ./rend retry sample.rendcase --candidate working --repeat 100 --json > retry
+    grep -qF '"assertion_passed":true,' retry
+)
+cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
+echo "The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

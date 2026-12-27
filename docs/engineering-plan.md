@@ -87,10 +87,16 @@ Measure progress by the work a developer can finish with Blood and the dependenc
 
 | Milestone | First proof | Exit condition |
 | --- | --- | --- |
-| Share deterministic tools | Use the same Blood input generator in native campaigns, WebAssembly probes and device courses. | Pinned inputs, recordings and results match. A change to the generator invalidates developer builds. No test code enters a release. |
-| Author a complete game | Move the starter's remaining sound recipe to data or Blood. Keep browser audio and input calls in the host. | From a clean external folder, change the rules, art, sound and controls, then play, record, inspect and export without writing JavaScript. |
+| Share deterministic tools | Native campaigns, WebAssembly probes and device courses now use [one Blood input generator](../tools/pixels/worker/src/press.blood). | Pinned inputs, recordings and results match. A change to the generator invalidates only builds that use it. No test code enters a release. |
+| Author a complete game | The [starter](first-game.md) uses Blood for all game code and JSON for settings and sound cues. Browser audio and input calls stay in the host. | From a clean external folder, change the rules, art, sound and controls, then play, record, inspect and export without writing JavaScript. |
 | Run the core development loop without Node or Bun | Start with the existing [Blood CLI](../tools/cli/src/). Move project resolution, replay, inspection, forks and campaign scheduling one command at a time. | In a clean environment with the pinned Blood and native toolchains, hide Node and Bun from PATH. Build a native game, run a seeded campaign, replay a loss, inspect a field and save a winning branch. The public commands, exit status and machine-readable results must agree. |
 | Simplify players and delivery | Move portable save, update and asset decisions behind Blood interfaces. Reuse established signing libraries, platform storage, GPU APIs and browser services. | The same failure fixtures cover each host. Interrupted upgrades, rollback and offline play preserve progress. List every remaining external requirement by target. |
+
+**What works today**
+
+- Run `node tests/pixels/check.mjs players` and `node tests/worker/check.mjs` to compare the WebAssembly and native test players with the same pre-migration reference. Run `node tests/pixels/sources.mjs` to check build isolation.
+- Run `node tests/games/starter.mjs` to exercise [Lantern](../templates/lantern/) in a separate folder. The author writes no JavaScript. The development tools still use Node and the web build uses Bun.
+- Run [`./tools/check-blood`](../tools/check-blood) to build the native fixture CLI without JavaScript sources, Node or Bun on its build path. It plays 10,000 seeded trials, records a known bug, compares the case byte for byte, reproduces the failure and checks the corrected rule 100 times. This covers the Targets fixture. The next step is to resolve a real game by name or folder without Node, including the same diagnostics for invalid projects.
 
 **How a port earns its place**
 
@@ -261,6 +267,7 @@ Use the [repository checks](../AGENTS.md#before-handing-off) for the affected ar
 
 | Change | Minimum evidence to collect |
 | --- | --- |
+| Native CLI or its dependencies | `./tools/check-blood` from a fresh source copy with only the native toolchain on its path |
 | Shared session or inspection | A failing regression first, affected Blood tests, `./rend test`, `./tools/check`, `./tools/check-games --full`, `./tools/check-pixels` and the relevant `tests/pixels/inspect.mjs` cases |
 | Replay, input or portable interface | Add `./tools/check --full`, `./tools/check-wasm --all-cursors`, C and web cross-read tests, supported recording cases and `./rend devices` on every available device |
 | Saves and updates | Add `./tools/check-ota`, the [session update tests](../tests/pixels/updates.mjs), live interruption tests, delivered downloads and real recovery on every claimed target |
