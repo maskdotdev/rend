@@ -245,7 +245,9 @@ Keep the [existing Studio](../site/README.md) running. Focus engineering on the 
 
 ## Implementation queue
 
-These are small reviewable changes. Work that can start together shares a row number. Each row should produce usable evidence even if later work stops.
+Work that can start together shares a row number. Each row should produce usable evidence even if later work stops.
+
+The first implementation includes [baseline reports](baseline.md), [six-platform package evidence and hardware gaps](platform-baseline.md), [signed update tests](../tests/pixels/updates.mjs), [project diagnostics](games.md#read-what-a-game-resolves-to), [typed replay practice](worlds.md), [Lantern](first-game.md) and a [save migration prototype](save-trial.md). The remaining work includes in-player practice, loading migrated saves before the first frame and testing upgrades on physical hardware.
 
 | Order | Scope and starting point | Done when |
 | --- | --- | --- |
