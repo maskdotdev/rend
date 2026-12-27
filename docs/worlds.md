@@ -332,6 +332,7 @@ fn read(w: Self, mut page: rend.Reader) {
 ```
 
 - Keep a positive `id` for the same control, even when its name or place changes. Give a different control a new id. Put each area fully on the stage. Leave out what a dialog hides. If a later entry covers the middle of a control, that control cannot be pressed.
+- When a control scrolls partly out of a [clip box](drawing.md#clip-to-a-box), give the reader just the visible part in stage pixels. Keep its id and full name. Make a tap in the middle of that part work. Leave it out when none shows.
 - Use `.Heading` for a section and `.Text` for words to read. Neither takes a Tab stop. Use `.Button` for an action and `.Toggle` with `pressed` for a setting. Keep the toggle's name the same in both states. Set `disabled` on an unavailable control.
 - Consecutive `.Tab` entries form a tab list. Consecutive `.Item` entries form a list of choices. A preceding heading names the list. Set `selected` on the current choice. Tab enters the set once. Arrows, Home and End move within it. Space or Enter makes the choice.
 - Set `focus` on one enabled control to focus it when the screen opens. Change the `id` in `describe` for a new screen. Updating a name or a state keeps the reader's place.
