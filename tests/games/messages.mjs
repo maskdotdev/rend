@@ -266,6 +266,30 @@ async function browser(game, online, bytes, world, web) {
     }), [8214, 8214, 8192, true])
     await continuous.close()
 
+    // A shared page keeps the last replayable tick, even if the player leaves much later.
+    const shared = join(dir, "shared.html")
+    writeFileSync(shared, readFileSync(await web(online, { playtest: true }), "utf8") +
+      '<script type="application/json" id="playtest">{"game":"relay"}</script>')
+    const play = await open(link(shared))
+    await play.keyboard.press("Space")
+    const [rests, total, kept] = await play.evaluate(() => {
+      let tape
+      window.fetch = async (_, { body }) => { tape = JSON.parse(body).tape; return { ok: true } }
+      advance(2)
+      document.querySelector("#mark").click()
+      advance(5)
+      document.querySelector("#over button.back").click()
+      advance(6100)
+      window.dispatchEvent(new Event("pagehide"))
+      return [server.rests, server.sent, tape]
+    })
+    assert.deepEqual(rests, [false, true, false])
+    assert.equal(total, 6101)
+    const full = world.codec.openTape(Buffer.from(kept, "base64"))
+    assert.equal(full.length, 6000)
+    replaySaved(full)
+    await play.close()
+
     const { preview } = await load("tools/pixels/preview.mjs")
     const receipt = Promise.withResolvers()
     const session = await preview("relay", { target: "web", seed: 7, open: false, report(target, revision, error) {

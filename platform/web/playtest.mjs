@@ -135,6 +135,10 @@ export function createWitness({ length, encode, practicing, hold }) {
       over = true;
       send();
     },
+    /** Save the last matching world before a batch too large for the recording. */
+    seal() {
+      full ??= base64(encode());
+    },
     /** The game had to stop. Every later copy says so too. */
     stopped(cause) {
       error = String(cause?.message ?? cause).slice(0, 500);

@@ -2,7 +2,7 @@
 // The adapter sees neither the world's memory nor the queue. It may answer during onSend.
 export function createMessages({ words, queue }, connect, fail) {
   const pending = new Uint32Array(queue * (words + 2)), request = new Uint32Array(words);
-  let count = 0, used = 0, length = 0, send, history, input, output;
+  let count = 0, used = 0, send, history, input, output;
   let resting = false, notify;
 
   function refuse(reason) {
@@ -35,6 +35,7 @@ export function createMessages({ words, queue }, connect, fail) {
 
   return {
     lost: false,
+    length: 0,
     rest(value) {
       if (value === resting) return;
       resting = value;
@@ -52,12 +53,12 @@ export function createMessages({ words, queue }, connect, fail) {
     },
     before(live, batch) {
       const data = live ? pending : batch;
-      length = live ? used : batch?.length ?? 0;
-      history[0] = length;
+      const length = live ? used : batch?.length ?? 0;
+      this.length = history[0] = length;
       for (let i = 0; i < length; i++) input[i] = data[i];
     },
     append(tape, keys, x, y) {
-      return tape.append(keys, x, y, input, length);
+      return tape.append(keys, x, y, input, this.length);
     },
     consumed() {
       count = used = 0;

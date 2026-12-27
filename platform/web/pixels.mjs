@@ -382,7 +382,10 @@ function step(delay, input) {
     x = px;
     y = py;
   }
-  if (@MESSAGES@ && !watch) messages.before(!demo && !input, input?.[3]);
+  if (@MESSAGES@ && !watch) {
+    messages.before(!demo && !input, input?.[3]);
+    if (@PLAYTEST@ && !exhausted && !capture.fits(messages.length)) witness.seal();
+  }
   if (@PLAYTEST@) trying = [keys, x, y];
   call("rend_advance", keys, x, y, watch || (@PREVIEW@ && input) ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
   if (@PLAYTEST@) trying = null;
@@ -583,7 +586,10 @@ function fail(cause) {
   if (@PLAYTEST@) {
     try {
       // The input that stopped the game, so that a replay stops there too. Practice is on no recording.
-      if (trying && !(flags & DISPOSABLE)) capture.append(...trying);
+      if (trying && !exhausted && !(flags & DISPOSABLE)) {
+        if (@MESSAGES@) messages.append(capture, ...trying);
+        else capture.append(...trying);
+      }
       witness.stopped(cause);
     } catch { /* the message below matters more */ }
   }

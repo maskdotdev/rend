@@ -217,12 +217,16 @@ export function messageTape(base, format) {
     #data = new Uint32Array(0);
     #used = 0;
 
+    fits(n) {
+      return this.length < format.ticks && (!n || this.#used + n + 2 <= limit);
+    }
+
     append(keys, x, y, data, n = data?.length ?? 0) {
       if (n) {
         if (!(data instanceof Uint32Array) || !Number.isInteger(n) || n < 0 || n > data.length) throw Error("Invalid message batch.");
         validate(data, 0, n);
         const end = this.#used + n + 2;
-        if (end > limit) return false;
+        if (!this.fits(n)) return false;
         if (end > this.#data.length) {
           const next = new Uint32Array(Math.min(limit, Math.max(128, end, this.#data.length * 2)));
           next.set(this.#data);
