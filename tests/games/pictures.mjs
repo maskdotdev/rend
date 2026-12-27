@@ -10,13 +10,14 @@ import { artwork } from "../../tools/pixels/build.mjs"
 import { develop } from "../../tools/pixels/camera.mjs"
 import { catalog } from "../../tools/pixels/catalog.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { pictures } from "../../tools/pixels/pictures.mjs"
+import { difference, pictures } from "../../tools/pixels/pictures.mjs"
 import { capture, spread } from "../../tools/pixels/sheet.mjs"
 import { moth, tidy } from "../pixels/moth.mjs"
 import { differ } from "../shade/webgl.mjs"
 
 // Chromium without a GPU rounds like tools/shade. What is left is one level here and there and a few pixels where a step
-// such as floor falls to the other side.
+// such as floor falls to the other side. Quads have their own documented GPU comparison,
+// including a local error limit so a missing detail cannot disappear in a full-frame average.
 const MEAN = 0.01, OFF = 0.0005, MOVED = 0.005, MOMENTS = 12
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), chosen = process.argv.slice(2), light = moth()
@@ -27,7 +28,7 @@ mkdirSync(".rend/qa/runs", { recursive: true })
 const folder = mkdtempSync(join(root, ".rend/qa/runs/pictures-"))
 try {
   for (const game of games) {
-    const name = label(game), { width, height, policies } = game
+    const name = label(game), { width, height, policies } = game, quads = !!game.presentation.quads
     if (chosen.length && !chosen.includes(name)) continue
     try { await artwork(game) } catch (error) {
       console.log(`skip ${name.padEnd(10)} ${error.message.split("\n")[0]}`)
@@ -42,16 +43,19 @@ try {
       if (drawnBy) throw Error(`${name} was drawn by ${drawnBy}`)
       await pictures(game, async present => {
         for (const [i, frame] of frames.entries()) {
-          const theirs = await present(frame), by = differ(ours[i], theirs, width)
+          const theirs = await present(frame), by = (quads ? difference : differ)(ours[i], theirs, width)
           found.push(by)
-          if (by.mean <= MEAN && by.off <= OFF && by.moved <= MOVED) continue
+          if (quads ? by.same : by.mean <= MEAN && by.off <= OFF && by.moved <= MOVED) continue
           process.exitCode = 1
-          console.log(`FAIL ${name} with ${policies[policy]} at ${shots[i].tick}: average ${by.mean.toFixed(4)}, ${(100 * by.off).toFixed(3)}% off by more than 1, ${(100 * by.moved).toFixed(3)}% one pixel over`)
+          if (quads) console.log(`FAIL ${name} with ${policies[policy]} at ${shots[i].tick}: average ${by.mean.toFixed(4)}, ${(100 * by.off).toFixed(3)}% off by more than 8, worst square ${by.square.toFixed(4)}`)
+          else console.log(`FAIL ${name} with ${policies[policy]} at ${shots[i].tick}: average ${by.mean.toFixed(4)}, ${(100 * by.off).toFixed(3)}% off by more than 1, ${(100 * by.moved).toFixed(3)}% one pixel over`)
           for (const [side, data] of Object.entries({ terminal: ours[i], chromium: theirs })) writeFileSync(join(folder, `${name}-${shots[i].tick}-${side}.png`), encodePng({ width, height, data }))
         }
       })
     }
     const most = key => Math.max(...found.map(by => by[key]))
-    console.log(`${process.exitCode ? "    " : "ok  "} ${name.padEnd(10)} ${found.length} moments, largest ${most("most")}, average up to ${most("mean").toFixed(4)}, up to ${(100 * most("off")).toFixed(3)}% of pixels off by more than 1, up to ${(100 * most("moved")).toFixed(3)}% one pixel over`)
+    const summary = `${process.exitCode ? "    " : "ok  "} ${name.padEnd(10)} ${found.length} moments`
+    if (quads) console.log(`${summary}, largest ${most("worst")}, average up to ${most("mean").toFixed(4)}, up to ${(100 * most("off")).toFixed(3)}% of pixels off by more than 8, worst square ${most("square").toFixed(4)}`)
+    else console.log(`${summary}, largest ${most("most")}, average up to ${most("mean").toFixed(4)}, up to ${(100 * most("off")).toFixed(3)}% of pixels off by more than 1, up to ${(100 * most("moved")).toFixed(3)}% one pixel over`)
   }
 } finally { tidy() }

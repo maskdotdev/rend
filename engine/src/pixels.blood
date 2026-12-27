@@ -112,7 +112,8 @@ pub trait Game {
 
     fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32
     fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32
-    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32
+    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { 0 }
+    fn draw(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut lists: [rend.Canvas]) -> u32 { 0 }
 
     fn agent(s: [u32], policy: u32) -> u32 { 0 }
     fn spectator(s: [u32]) -> u32 { 0 }
@@ -325,6 +326,21 @@ pub fn prepare<G: Game>(mut art: [u32], mut wall: [u32]) -> u32 { G.prepare(mut 
 /// Without `pixels` this only loads the backdrop, which a host can do while it waits for a surface.
 pub fn draw<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], alpha: u32,
                      mut pixels: [u32], mut o: [u32]) -> u32 {
+    let none: [rend.Canvas; 0] = []
+    picture<G>(r, h, p, art, mut wall, alpha, mut pixels, mut none, mut o)
+}
+
+/// A picture in the host's own list. Like draw, this accepts an empty destination to prepare a backdrop.
+pub fn list<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], alpha: u32,
+                     mut lists: [rend.Canvas], mut o: [u32]) -> u32 {
+    if lists.len() > 1 { return 0 }
+    let none: [u32; 0] = []
+    picture<G>(r, h, p, art, mut wall, alpha, mut none, mut lists, mut o)
+}
+
+// Both paths must select exactly the same practice world, interpolation and cached backdrop.
+priv fn picture<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], alpha: u32,
+                         mut pixels: [u32], mut lists: [rend.Canvas], mut o: [u32]) -> u32 {
     if o.len() != OUTPUT || o[FORM] == 0 || r.len() != G.words() || alpha > WHOLE { return 0 }
     if h.len() != 0 && h.len() != G.history() { return 0 }
     if p.len() != 0 && p.len() != G.words() { return 0 }
@@ -348,9 +364,14 @@ pub fn draw<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], 
     }
     let kept = o[FLAGS] & (0xffffffff ^ BACKGROUND)
     o[FLAGS] = if replaced { kept | BACKGROUND } else { kept }
-    if pixels.len() == 0 { return 1 }
-    let alone = p.len() == 0
-    if G.paint(s, if alone { s } else { p }, if alone { WHOLE } else { alpha }, art, wall, h, mut pixels) != 1 { return 0 }
+    if pixels.len() == 0 && lists.len() == 0 { return 1 }
+    let prev = if p.len() == 0 { s } else { p }
+    let blend = if p.len() == 0 { WHOLE } else { alpha }
+    if lists.len() == 1 {
+        let clock = if G.describe(s) is .Some(scene) { scene.clock } else { 0 }
+        lists[0].begin(G.width(), G.height(), clock)
+        if G.draw(s, prev, blend, art, wall, h, mut lists) != 1 || !lists[0].finish() { return 0 }
+    } else if G.paint(s, prev, blend, art, wall, h, mut pixels) != 1 { return 0 }
     o[FLAGS] = o[FLAGS] & (0xffffffff ^ DIRTY)
     1
 }

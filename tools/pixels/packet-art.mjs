@@ -15,12 +15,13 @@ const limit = 16 << 20
 
 export function packetFiles({ home, renderer, presentation: p }, prepared) {
   const stage = renderer !== "sprites", shader = "engine/shaders/" + renderer
+  const lake = Array.isArray(p.background) ? p.background.map(path => source(home, path)) : p.background && source(home, p.background)
   const files = {
     vertex: p.vertex ? source(home, p.vertex) : shader + ".vert",
     // A game's own shader replaces the one for packets and adds a material to the one for quads.
     fragment: [...(p.quads || !p.fragment ? [shader + ".frag"] : []), ...(p.fragment ?? []).map(file => source(home, file))],
     atlas: Array.isArray(p.atlas) ? p.atlas.map(file => source(home, file)) : prepared ?? (p.atlas && source(home, p.atlas)),
-    ...(stage && { lake: p.background && source(home, p.background), ...(!p.material && !p.quads && { material: join(home, "assets/material.json") }) }),
+    ...(stage && { lake, ...(!p.material && !p.quads && { material: join(home, "assets/material.json") }) }),
   }
   const inputs = Object.values(files).flat().filter(Boolean)
   for (const file of inputs) {
@@ -143,6 +144,18 @@ export function packAtlas(pages) {
   return Buffer.concat([table, ...pages])
 }
 
+// Keep a single background in its original format. A list has a directory followed by
+// independent images so that changing scenes never requires decoding a whole sheet.
+export function backgroundBytes(images) {
+  if (!images.length || images.length > 64 || images.some(image => !image.length) ||
+      images.reduce((sum, image) => sum + image.length, 8 + images.length * 4) > limit) throw Error("Invalid background list")
+  const head = Buffer.alloc(8 + images.length * 4)
+  head.write("RBG1")
+  head.writeUInt32LE(images.length, 4)
+  images.forEach((image, i) => head.writeUInt32LE(image.length, 8 + i * 4))
+  return Buffer.concat([head, ...images])
+}
+
 export async function packPackets(project, prefix, prepared) {
   const files = packetFiles(project, prepared), { presentation: p } = project
   const { water, glow, exposure, hue } = files.material ? JSON.parse(read(files.material)) : {}
@@ -159,7 +172,8 @@ export async function packPackets(project, prefix, prepared) {
     if (page.length > (quads ? 12 : 4) << 20) throw Error(`Reduce ${file} to at most ${quads ? 12 : 4} MiB`)
     return page
   })
-  const lake = files.lake ? texture(files.lake, true) : sprites ? Buffer.alloc(0) : empty(1, 1)
+  const lake = Array.isArray(files.lake) ? backgroundBytes(files.lake.map(file => texture(file, true))) :
+    files.lake ? texture(files.lake, true) : sprites ? Buffer.alloc(0) : empty(1, 1)
   const atlas = packAtlas(pages)
   // Keep the original filtering and projection at the reference size. Other
   // dimensions use the session's logical stage, just like the sprite shader.
@@ -180,6 +194,7 @@ export async function packPackets(project, prefix, prepared) {
   footer.writeUInt32LE(quads ? 3 : sprites ? 1 : p.largeAtlas ? 2 : 0, 8)
   parts.forEach((part, i) => footer.writeUInt32LE(part.length, 12 + 4 * i))
   material.forEach((n, i) => footer.writeFloatLE(n, 28 + 4 * i))
+  if (quads && p.sharp) footer.writeUInt32LE(1, 28) // No custom material, only level zero.
   const bytes = Buffer.concat([own, ...parts])
   const raw = Buffer.concat([bytes, Buffer.alloc(-bytes.length & 3), footer])
   if (raw.length > limit) throw Error("Combined game and presentation assets exceed 16 MiB")

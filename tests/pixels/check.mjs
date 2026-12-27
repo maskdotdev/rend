@@ -102,6 +102,13 @@ const parts = {
     const { checks } = await expect(moth(easier, { tape, odds: { 3: "Each step makes the moth smaller." } }))
     const { profiles } = checks.find(({ id }) => id === "odds")
     assert.ok(profiles.some(({ value, wins: [before, after] }) => value === 3 && after > before))
+    // A full-width profile, like Riftfall's dungeon save, can use bit 31.
+    // Both a single set bit and its comparison profile must stay unsigned.
+    const top = text => change(["2 * w.ease.to_i32()", "6 * (w.ease >> 31).to_i32()"])(easier(text))
+    const wide = await expect(moth(top, {
+      tape: { ...tape, profile: 0xffffffff }, odds: { 2147483648: "The top bit shrinks the moth." },
+    }))
+    assert.ok(wide.checks.find(c => c.id === "odds").profiles.some(p => p.value === 0x80000000 && p.changed))
     // Half a description is not enough.
     await expect(moth(easier, { tape, odds: { 1: "A little smaller." } }), "odds", /Profile 2 changes the odds/)
     for (const odds of [{ 4: "Outside" }, { 0: "Nothing" }, { 1: "" }, ["x"]]) assert.throws(() => moth(undefined, { tape, odds }), /odds/)

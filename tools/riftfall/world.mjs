@@ -5,11 +5,13 @@ import { machine as create } from "../pixels/machine.mjs"
 export const { Tape, openTape, worldHash } = tapeCodec(project)
 export const policies = project.policies
 export const machine = (visual, interactive) => create(project, visual, interactive)
-export const names = ["home", "play", "draft", "pause", "loss", "win", "armory", "guide"]
+export const names = ["home", "play", "draft", "pause", "loss", "win", "armory", "guide", "map"]
 // Choices the game makes for offline searches. The order matches search.blood.
 export const choose = { profile: 0, card: 1, score: 2, watch: 3, leave: 4, rescueKeys: 5,
   rescueResult: 6, rescueTiming: 7, rescueButton: 8 }
-const challenges = ["campaign", "breach", "eclipse"]
+const challenges = ["campaign", "breach", "eclipse", "ancestral-pit", "under-city-works", "iron-monastery",
+  "fracture-point", "mother-tree", "hunters-blind", "drowned-altar", "dragon-lair", "anchor-crucible", "bloom-conservatory"]
+challenges.push(...challenges.slice(3).map(name => name + "-eclipse"))
 const boons = ["Tempered Iron", "Long Edge", "Quick Tempo", "Echo Strike", "Ember Trail",
   "Blink Step", "Deep Well", "Captive Sun", "Stout Heart", "Glass Crown", "Blood Feast", "Thorn Ward"]
 // Picks and cards are packed as one hex digit each, the id plus one.

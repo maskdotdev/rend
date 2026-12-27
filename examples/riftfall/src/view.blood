@@ -4,44 +4,62 @@ namespace riftfall
 // and 960 × 540 workspace from the first frame to the end of a run.
 const FRAME: u64 = 518400
 
-/// Six rooms, the sheets listed in assets/pack.json, five faces and the recorded effects.
+/// Cover plus eleven half-size plates, original cast, 24 creatures, 12 props and ten compact guardians.
 const ART: rend.Atlas = rend.Atlas {
-    width: 960, height: 540, backdrops: 6, sprites: 64, fonts: 5, cues: 12, bgra: rend.pixels.bgra()
+    width: 960, height: 540, backdrops: 1, sprites: 100, fonts: 5, cues: 12, bgra: rend.pixels.bgra()
 }
 
 fn backdrop(s: [u32]) -> u32 {
     let mode = s[MODE]
-    if mode == HOME || mode == ARMORY || mode == GUIDE { 0 } else { s[ARENA] }
+    if mode == HOME || mode == ARMORY || mode == GUIDE { return 0 }
+    if mode == MAP { return 86 + std.num.min(s[HIGHLIGHT], 9) }
+    if s[DUNGEON] > 0 && s[DUNGEON] <= 10 { return 6 + (s[DUNGEON] - 1) * 8 + s[ROOM] }
+    s[ARENA]
 }
 
 // The backdrop buffer is free until the first wall is decoded, so the art
 // unpacks through it.
 fn prepare(mut a: [u32], mut scratch: [u32]) -> u32 {
-    if ART.prepare(mut a, mut scratch) { 1 } else { 0 }
+    if ART.prepare(mut a, mut scratch) && prepare_portraits(mut a, mut scratch) { 1 } else { 0 }
 }
 
 fn load_backdrop(index: u32, a: [u32], mut bg: [u32]) -> u32 {
-    if ART.backdrop(a, index, mut bg) { 1 } else { 0 }
+    if index == 0 { return if ART.backdrop(a, 0, mut bg) { 1 } else { 0 } }
+    if index > 95 || bg.len() != FRAME { return 0 }
+    if !open_hall(stage_plate(index), a, mut bg) { return 0 }
+    if index >= 6 && index < 86 { room_light(index, a, mut bg) }
+    1
 }
 
 fn paint(s: [u32], prev: [u32], alpha: u32, a: [u32], bg: [u32], h: [u32], mut p: [u32]) -> u32 {
     if h.len() != 0 && h.len() != LOG_WORDS { return 0 }
     if s.len() != WORDS || prev.len() != WORDS || !ART.fits(a) || bg.len() != FRAME || p.len() != FRAME { return 0 }
-    if s[MODE] > GUIDE || s[LIMIT] > CAP || s[ARENA] > 5 || alpha > 256 { return 0 }
+    if !state_valid(s) || s[ARENA] > 5 || alpha > 256 { return 0 }
+    for i in 0..FRAME { p[i] = bg[i] }
+    scene(s, prev, alpha, a, h, mut p)
+    1
+}
+
+// This order is shared, including the places where a warning or the
+// knight's outline must stay readable over an actor.
+fn scene<P: Brush>(s: [u32], prev: [u32], alpha: u32, a: [u32], h: [u32], mut p: [P]) {
     let live = s[MODE] == PLAY
     let sub = if live && prev[MODE] == PLAY && s[ROOM] == prev[ROOM] { alpha } else { 256u32 }
     let index = backdrop(s)
-    let age = if index == 0 { s[AGE] } else { s[ROUND] }
-    for i in 0..FRAME { p[i] = bg[i] }
-    atmosphere(s, mut p, index, age % 1000000, sub)
-    if index != 0 {
+    let age = if index == 0 || s[MODE] == MAP { s[AGE] } else { s[ROUND] }
+    atmosphere(s, mut p, stage_plate(index), age % 1000000, sub)
+    if index != 0 && s[MODE] != MAP {
         let flow = if s[ROUND] == prev[ROUND] + 1 { sub } else { 256u32 }
+        if s[DUNGEON] != 0 { dungeon_floor(s, mut p) }
         omen_floor(s, mut p, flow)
         troupe(s, prev, a, mut p, sub)
         omen_burst(s, mut p, flow)
-        if live && s[ECLIPSE] != 0 && (h.len() == 0 || h[LIGHT_ORIGINAL] == 0) { eclipse_aim(s, mut p) }
+        if live && s[ECLIPSE] != 0 && (h.len() == 0 || h[LIGHT_VERSION] != 1) { eclipse_aim(s, mut p) }
     }
-    if live { hud(s, a, mut p) }
+    if live {
+        hud(s, a, mut p)
+        if s[DUNGEON] != 0 && (h.len() == 0 || h[LIGHT_MODE] == 0) { dungeon_hud(s, a, mut p) }
+    }
     if h.len() == LOG_WORDS && h[LIGHT_MODE] != 0 {
         light_view(s, h, a, mut p)
     } else if !live {
@@ -51,5 +69,4 @@ fn paint(s: [u32], prev: [u32], alpha: u32, a: [u32], bg: [u32], h: [u32], mut p
             label(a, mut p, "Last Light could not replay this fight.", 0, 480, 480, MENU_RUBY, 0)
         } else if recall { light_buttons(h, a, mut p) }
     }
-    1
 }

@@ -1,0 +1,191 @@
+namespace riftfall
+
+// Blood specializes each scene for the destination at build time. A pixel
+// brush borrows the host's RGBA/BGRA buffer. A quad brush borrows one Canvas.
+// Positions, draw order, timers and the choice of every pose stay in one place.
+trait Brush {
+    fn runner(a: [u32], mut p: [Self], goal: u32, fill: u32, tone: u32)
+    fn shaft(a: [u32], mut p: [Self], x: i32, slope: i32, rgb: u32)
+    fn ray(a: [u32], mut p: [Self], post: i32, side: i32, hue: u32)
+    fn edges(a: [u32], mut p: [Self])
+    fn diamond(mut p: [Self], x: i32, y: i32, r: i32, rgb: u32, alpha: u32)
+    fn filament(mut p: [Self], x: i32, y: i32, xx: i32, yy: i32, rgb: u32, light: i32, breadth: i32)
+    fn stone(mut p: [Self], dx: i32, top: i32, bit: i32, h: i32, rgb: u32, light: u32)
+    fn dot(mut p: [Self], x: i32, y: i32, rgb: u32, alpha: u32)
+    fn rect(mut p: [Self], x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32)
+    fn line(mut p: [Self], x: i32, y: i32, x2: i32, y2: i32, rgb: u32, alpha: u32)
+    fn halo(mut p: [Self], x: i32, y: i32, radius: i32, rgb: u32, alpha: u32)
+    fn disc(mut p: [Self], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32)
+    fn hoop(mut p: [Self], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32)
+    fn stamp(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, alpha: u32)
+    fn bright(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, rgb: u32, strength: u32)
+    fn lit_actor(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, shade: u32, charge: u32, red: u32)
+    fn cloak(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, kit: u32)
+    fn lantern_rim(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, kit: u32)
+    fn label(a: [u32], mut p: [Self], value: str, style: u32, x: i32, y: i32, rgb: u32, align: i32)
+    fn numeral(a: [u32], mut p: [Self], value: u32, style: u32, x: i32, y: i32, rgb: u32, align: i32)
+    fn brand(mut p: [Self], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent: bool)
+    fn trace_quad(mut p: [Self], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32)
+    fn eclipse_knight(a: [u32], mut p: [Self], pose: u32, x: i32, y: i32, flip: bool, alpha: u32)
+    fn large_landmark(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool)
+}
+
+impl Brush for u32 {
+    fn runner(_a: [u32], mut p: [Self], goal: u32, fill: u32, tone: u32) {
+        pixel_runner(mut p, goal, fill, tone)
+    }
+    fn shaft(_a: [u32], mut p: [Self], x: i32, slope: i32, rgb: u32) {
+        pixel_shaft(mut p, x, slope, rgb)
+    }
+    fn ray(_a: [u32], mut p: [Self], post: i32, side: i32, hue: u32) {
+        pixel_ray(mut p, post, side, hue)
+    }
+    fn edges(_a: [u32], mut p: [Self]) {
+        pixel_edges(mut p)
+    }
+    fn diamond(mut p: [Self], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+        pixel_diamond(mut p, x, y, r, rgb, alpha)
+    }
+    fn filament(mut p: [Self], x: i32, y: i32, xx: i32, yy: i32, rgb: u32, light: i32, breadth: i32) {
+        pixel_filament(mut p, x, y, xx, yy, rgb, light, breadth)
+    }
+    fn stone(mut p: [Self], dx: i32, top: i32, bit: i32, h: i32, rgb: u32, light: u32) {
+        pixel_stone(mut p, dx, top, bit, h, rgb, light)
+    }
+    fn dot(mut p: [Self], x: i32, y: i32, rgb: u32, alpha: u32) {
+        pixel_dot(mut p, x, y, rgb, alpha)
+    }
+    fn rect(mut p: [Self], x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
+        pixel_rect(mut p, x, y, w, h, rgb, alpha)
+    }
+    fn line(mut p: [Self], x: i32, y: i32, x2: i32, y2: i32, rgb: u32, alpha: u32) {
+        pixel_line(mut p, x, y, x2, y2, rgb, alpha)
+    }
+    fn halo(mut p: [Self], x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) {
+        pixel_halo(mut p, x, y, radius, rgb, alpha)
+    }
+    fn disc(mut p: [Self], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+        pixel_disc(mut p, x, y, rx, ry, rgb, alpha)
+    }
+    fn hoop(mut p: [Self], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+        pixel_hoop(mut p, x, y, rx, ry, rgb, alpha)
+    }
+    fn stamp(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, alpha: u32) {
+        pixel_stamp(a, mut p, id, x, y, flip, alpha)
+    }
+    fn bright(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, rgb: u32, strength: u32) {
+        pixel_bright(a, mut p, id, x, y, flip, rgb, strength)
+    }
+    fn lit_actor(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, shade: u32, charge: u32, red: u32) {
+        pixel_lit_actor(a, mut p, id, x, y, flip, shade, charge, red)
+    }
+    fn cloak(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+        pixel_cloak(a, mut p, id, x, y, flip, kit)
+    }
+    fn lantern_rim(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+        pixel_lantern_rim(a, mut p, id, x, y, flip, kit)
+    }
+    fn label(a: [u32], mut p: [Self], value: str, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+        pixel_label(a, mut p, value, style, x, y, rgb, align)
+    }
+    fn numeral(a: [u32], mut p: [Self], value: u32, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+        pixel_numeral(a, mut p, value, style, x, y, rgb, align)
+    }
+    fn brand(mut p: [Self], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent: bool) {
+        pixel_brand(mut p, cx, cy, radius, rgb, age, urgent)
+    }
+    fn trace_quad(mut p: [Self], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
+        pixel_trace_quad(mut p, ax, ay, bx, by, cx, cy, dx, dy, rgb, level)
+    }
+    fn eclipse_knight(a: [u32], mut p: [Self], pose: u32, x: i32, y: i32, flip: bool, alpha: u32) {
+        pixel_eclipse_knight(a, mut p, pose, x, y, flip, alpha)
+    }
+    fn large_landmark(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool) {
+        pixel_large_landmark(a, mut p, id, x, y, flip)
+    }
+}
+
+@inline
+fn dot<P: Brush>(mut p: [P], x: i32, y: i32, rgb: u32, alpha: u32) {
+    P.dot(mut p, x, y, rgb, alpha)
+}
+
+@inline
+fn rect<P: Brush>(mut p: [P], x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
+    P.rect(mut p, x, y, w, h, rgb, alpha)
+}
+
+@inline
+fn line<P: Brush>(mut p: [P], x: i32, y: i32, x2: i32, y2: i32, rgb: u32, alpha: u32) {
+    P.line(mut p, x, y, x2, y2, rgb, alpha)
+}
+
+@inline
+fn halo<P: Brush>(mut p: [P], x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) {
+    P.halo(mut p, x, y, radius, rgb, alpha)
+}
+
+@inline
+fn disc<P: Brush>(mut p: [P], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+    P.disc(mut p, x, y, rx, ry, rgb, alpha)
+}
+
+@inline
+fn hoop<P: Brush>(mut p: [P], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+    P.hoop(mut p, x, y, rx, ry, rgb, alpha)
+}
+
+@inline
+fn stamp<P: Brush>(a: [u32], mut p: [P], id: u32, x: i32, y: i32, flip: bool, alpha: u32) {
+    P.stamp(a, mut p, id, x, y, flip, alpha)
+}
+
+@inline
+fn bright<P: Brush>(a: [u32], mut p: [P], id: u32, x: i32, y: i32, flip: bool, rgb: u32, strength: u32) {
+    P.bright(a, mut p, id, x, y, flip, rgb, strength)
+}
+
+@inline
+fn lit_actor<P: Brush>(a: [u32], mut p: [P], id: u32, x: i32, y: i32, flip: bool, shade: u32, charge: u32, red: u32) {
+    P.lit_actor(a, mut p, id, x, y, flip, shade, charge, red)
+}
+
+@inline
+fn cloak<P: Brush>(a: [u32], mut p: [P], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+    P.cloak(a, mut p, id, x, y, flip, kit)
+}
+
+@inline
+fn lantern_rim<P: Brush>(a: [u32], mut p: [P], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+    P.lantern_rim(a, mut p, id, x, y, flip, kit)
+}
+
+@inline
+fn label<P: Brush>(a: [u32], mut p: [P], value: str, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+    P.label(a, mut p, value, style, x, y, rgb, align)
+}
+
+@inline
+fn numeral<P: Brush>(a: [u32], mut p: [P], value: u32, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+    P.numeral(a, mut p, value, style, x, y, rgb, align)
+}
+
+@inline
+fn brand<P: Brush>(mut p: [P], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent: bool) {
+    P.brand(mut p, cx, cy, radius, rgb, age, urgent)
+}
+
+@inline
+fn trace_quad<P: Brush>(mut p: [P], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
+    P.trace_quad(mut p, ax, ay, bx, by, cx, cy, dx, dy, rgb, level)
+}
+
+@inline
+fn eclipse_knight<P: Brush>(a: [u32], mut p: [P], pose: u32, x: i32, y: i32, flip: bool, alpha: u32) {
+    P.eclipse_knight(a, mut p, pose, x, y, flip, alpha)
+}
+
+@inline
+fn large_landmark<P: Brush>(a: [u32], mut p: [P], id: u32, x: i32, y: i32, flip: bool) {
+    P.large_landmark(a, mut p, id, x, y, flip)
+}

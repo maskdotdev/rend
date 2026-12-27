@@ -2,9 +2,10 @@ namespace riftfall
 
 // Living light over the painted scenes. Every accent is a closed form of the
 // clock, so nothing is stored. Time is in 1/256 ticks and life runs 0..4095.
-fn atmosphere(s: [u32], mut p: [u32], scene: u32, age: u32, sub: u32) {
+fn atmosphere<P: Brush>(s: [u32], mut p: [P], scene: u32, age: u32, sub: u32) {
     let t = age * 256 + sub
     let air: u32 = if s[MODE] == PLAY { 140 } else { 210 }
+    if scene >= 6 { dungeon_air(mut p, scene, t, air); return }
     if scene == 0 {
         air_title(mut p, t)
         return
@@ -41,7 +42,7 @@ fn atmosphere(s: [u32], mut p: [u32], scene: u32, age: u32, sub: u32) {
     }
 }
 
-priv fn air_title(mut p: [u32], t: u32) {
+priv fn air_title<P: Brush>(mut p: [P], t: u32) {
     air_stars(mut p, t, 16, 500, 440, 6, 240, 62, 0xcfe4ff, 120)
     air_stars(mut p, t, 9, 560, 805, 6, 145, 56, 0xcfe4ff, 110)
     halo(mut p, 745, 63, 46, 0xbcd8ff, 9 + air_breath(t, 420, 0) / 30)
@@ -59,7 +60,7 @@ priv fn air_title(mut p: [u32], t: u32) {
     air_drift(mut p, t, 28, 720, 180, 352, 800, 150, -150, -76, 0xffb457, 170)
 }
 
-priv fn air_lamp(mut p: [u32], t: u32, id: u32, x: i32, y: i32, glow: u32, spark: u32) {
+priv fn air_lamp<P: Brush>(mut p: [P], t: u32, id: u32, x: i32, y: i32, glow: u32, spark: u32) {
     let flame = air_breath(t, 41 + id * 3, id * 17) + air_breath(t, 67 + id * 5, id * 29)
     let (lean, lift) = orbit((t / (190 + id * 11) % 256).to_i32(), 2)
     halo(mut p, x, y, 23, glow, 18 + flame / 20)
@@ -75,7 +76,7 @@ priv fn air_lamp(mut p: [u32], t: u32, id: u32, x: i32, y: i32, glow: u32, spark
 }
 
 // A column of light: slow swells, flecks climbing it, sparks thrown aside.
-priv fn air_rift(mut p: [u32], t: u32, x: i32, top: i32, tall: i32, fling: i32, glow: u32, core: u32) {
+priv fn air_rift<P: Brush>(mut p: [P], t: u32, x: i32, top: i32, tall: i32, fling: i32, glow: u32, core: u32) {
     for i in 0..3u32 {
         let y = top + tall * (i.to_i32() * 2 + 1) / 6
         halo(mut p, x, y, 18 + tall / 14, glow, 10 + air_breath(t, 140 + i * 37, i * 23) / 13)
@@ -102,7 +103,7 @@ priv fn air_rift(mut p: [u32], t: u32, x: i32, top: i32, tall: i32, fling: i32, 
 }
 
 // Shared wind-borne motes. Each cycle picks a new starting place in the box.
-priv fn air_drift(mut p: [u32], t: u32, count: u32, salt: u32, x0: i32, y0: i32, w: u32, h: u32, dx: i32, dy: i32, rgb: u32, peak: u32) {
+priv fn air_drift<P: Brush>(mut p: [P], t: u32, count: u32, salt: u32, x0: i32, y0: i32, w: u32, h: u32, dx: i32, dy: i32, rgb: u32, peak: u32) {
     for i in 0..count {
         let base = air_hash(salt * 64 + i * 53)
         let (cycle, life) = air_life(t, base >> 20, 280 + base % 340)
@@ -120,7 +121,7 @@ priv fn air_drift(mut p: [u32], t: u32, count: u32, salt: u32, x0: i32, y0: i32,
     }
 }
 
-priv fn air_leaves(mut p: [u32], t: u32, peak: u32) {
+priv fn air_leaves<P: Brush>(mut p: [P], t: u32, peak: u32) {
     for i in 0..20u32 {
         let base = air_hash(9000 + i * 71)
         let (cycle, life) = air_life(t, base >> 20, 560 + base % 420)
@@ -138,7 +139,7 @@ priv fn air_leaves(mut p: [u32], t: u32, peak: u32) {
     }
 }
 
-priv fn air_falls(mut p: [u32], t: u32) {
+priv fn air_falls<P: Brush>(mut p: [P], t: u32) {
     for i in 0..16u32 {
         let base = air_hash(2100 + i * 37)
         let (cycle, life) = air_life(t, base >> 20, 52 + base % 34)
@@ -150,7 +151,7 @@ priv fn air_falls(mut p: [u32], t: u32) {
     }
 }
 
-priv fn air_sea(mut p: [u32], t: u32) {
+priv fn air_sea<P: Brush>(mut p: [P], t: u32) {
     for i in 0..9u32 {
         let (cycle, life) = air_life(t, i * 47, 70 + i * 9)
         let seed = air_hash(cycle * 11 + i + 3100)
@@ -159,7 +160,7 @@ priv fn air_sea(mut p: [u32], t: u32) {
     }
 }
 
-priv fn air_rain(mut p: [u32], t: u32, peak: u32) {
+priv fn air_rain<P: Brush>(mut p: [P], t: u32, peak: u32) {
     for i in 0..38u32 {
         let base = air_hash(4000 + i * 29)
         let (cycle, life) = air_life(t, base >> 20, 48 + base % 32)
@@ -179,7 +180,7 @@ priv fn air_rain(mut p: [u32], t: u32, peak: u32) {
 }
 
 // Rings stay in the arch, over the wall. Shards keep to the room's edges.
-priv fn air_void(mut p: [u32], t: u32, air: u32) {
+priv fn air_void<P: Brush>(mut p: [P], t: u32, air: u32) {
     air_stars(mut p, t, 22, 800, 24, 8, 912, 58, 0xd8c8ff, 105)
     air_rift(mut p, t, 480, 70, 67, 26, 0xd23cff, 0xffd2ff)
     for i in 0..3u32 {
@@ -201,7 +202,7 @@ priv fn air_void(mut p: [u32], t: u32, air: u32) {
     air_drift(mut p, t, 14, 860, 60, 200, 840, 280, 22, -70, 0xa58cf5, air / 2)
 }
 
-priv fn air_stars(mut p: [u32], t: u32, count: u32, salt: u32, x0: i32, y0: i32, w: u32, h: u32, rgb: u32, peak: u32) {
+priv fn air_stars<P: Brush>(mut p: [P], t: u32, count: u32, salt: u32, x0: i32, y0: i32, w: u32, h: u32, rgb: u32, peak: u32) {
     for i in 0..count {
         let seed = air_hash(salt * 64 + i * 83)
         let x = x0 + (seed % w).to_i32()
@@ -211,14 +212,14 @@ priv fn air_stars(mut p: [u32], t: u32, count: u32, salt: u32, x0: i32, y0: i32,
     }
 }
 
-priv fn air_flash(mut p: [u32], t: u32, offset: u32, period: u32, x: i32, y: i32, size: i32, rgb: u32) {
+priv fn air_flash<P: Brush>(mut p: [P], t: u32, offset: u32, period: u32, x: i32, y: i32, size: i32, rgb: u32) {
     let (cycle, life) = air_life(t, offset, period + 40)
     // Every third beat rests, which keeps the sparkle from feeling mechanical.
     if life >= 512 || cycle % 3 == 2 { return }
     air_glint(mut p, x, y, size, rgb, (if life < 256 { life } else { 512 - life }) * 210 / 256)
 }
 
-priv fn air_glint(mut p: [u32], x: i32, y: i32, size: i32, rgb: u32, alpha: u32) {
+priv fn air_glint<P: Brush>(mut p: [P], x: i32, y: i32, size: i32, rgb: u32, alpha: u32) {
     dot(mut p, x, y, rgb, alpha)
     for k in 1..size {
         let a = alpha * (size - k).to_u32() / (size.to_u32() * 2)

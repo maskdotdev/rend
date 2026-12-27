@@ -7,6 +7,7 @@ import { painter, Refused } from "../shade/painter.mjs"
 import { artwork, root } from "./build.mjs"
 import { opened, packetFiles, shaderParts } from "./packet-art.mjs"
 import { quadPainter } from "./quads.mjs"
+import { backgroundPages } from "../../platform/web/quads.mjs"
 
 async function decode(bytes, name) {
   if (!bytes.length) return undefined
@@ -48,18 +49,21 @@ export function quadCamera(project) {
       if (!file) throw Error("Unknown picture " + id + ". Check pictures.files.")
       return decode(readFileSync(join(root, file)), file)
     } }
-    const painter = await quadPainter({ atlas: pages, pictures, back: await decode(back, project.presentation.background ?? "The background") })
-    return (list, width, height) => painter.draw(list, width, height)
+    const walls = backgroundPages(back)
+    const names = [project.presentation.background].flat()
+    const painter = await quadPainter({ atlas: pages, pictures,
+      back: await Promise.all(walls.map((bytes, i) => decode(bytes, names[i] ?? "The background"))) })
+    return (list, width, height, spots) => painter.draw(list, width, height, spots)
   })())
   return quadCameras.get(project)
 }
 
-/** What turns the drawing commands of a game into pixels here, or a Refused. See painter.mjs for `spots`, which only make
- *  packets quicker. */
+/** Turn a game's commands into pixels here, or throw Refused. With the flash meter's spots, only the chosen
+ *  intersections have defined colors. Screenshots always request the complete picture. */
 export async function developer(project, spots) {
   if (!project.presentation.quads) return packetPainter(project, spots)
   const draw = await quadCamera(project)
-  return list => draw(list, project.width, project.height)
+  return list => draw(list, project.width, project.height, spots)
 }
 
 const wordsOf = frame => new Uint32Array(frame.buffer, frame.byteOffset, frame.length / 4)

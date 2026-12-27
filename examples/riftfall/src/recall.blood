@@ -218,8 +218,7 @@ priv fn replay_slot(slot: u32, page: u64, mut h: [u32]) -> bool {
     let keys = h[entry + ENTRY_KEYS]
     let px = h[entry + ENTRY_PX]
     let py = h[entry + ENTRY_PY]
-    let original = h[LIGHT_ORIGINAL] == 1
-    step_input(keys, px, py, original, mut h[page..page + WORDS]) > 0
+    step_input(keys, px, py, h[LIGHT_VERSION], mut h[page..page + WORDS]) > 0
 }
 
 /// Repeats what the skipped pause did to the state.
@@ -227,7 +226,7 @@ priv fn apply_resume(entry: u64, page: u64, mut h: [u32]) {
     for i in 0..CARRIED_COUNT {
         h[page + CARRIED[i]] = h[entry + ENTRY_CARRIED + i]
     }
-    if h[LIGHT_ORIGINAL] == 0 { cancel_actions(mut h[page..page + WORDS]) }
+    if h[LIGHT_VERSION] != 1 { cancel_actions(mut h[page..page + WORDS]) }
 }
 
 // ---- Layout helpers ----

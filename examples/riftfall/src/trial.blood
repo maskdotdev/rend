@@ -2,6 +2,10 @@ namespace riftfall
 
 /// Eclipse needs a previous victory. Simulations never use a player's profile.
 pub fn start_profile(policy: u32) -> u32 {
+    if policy >= SCOUT_PIT + 5 && policy < SCOUT_PIT + 10 {
+        // Only the paired route's first seal. No free upgrades or shards.
+        return PLACE[(policy - SCOUT_PIT - 5).to_u64()] << 24
+    }
     if policy == SCOUT_ECLIPSE { 1 << 22 } else { 0 }
 }
 

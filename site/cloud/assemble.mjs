@@ -92,6 +92,8 @@ for (const name of [
   "riftfall.wasm",
   "riftfall.html",
   "riftfall-player.mjs",
+  "riftfall-pixels.html",
+  "riftfall-pixels-player.mjs",
   "riftfall.rpk",
   "riftfall.json",
   "quiver.wasm",

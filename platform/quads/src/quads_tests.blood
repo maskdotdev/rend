@@ -332,9 +332,17 @@ test "the quick way of small sprites is the plain way" {
         quick += 1
         let one = filled(1600, 0xff406080)
         let two = one.clone()
-        path.paint(b, atlas, p, p.sides(0), view, mut one)
-        b.paint(art, p, p.sides(0), view, mut two)
-        for i in 0..1600u64 { assert close(one[i], two[i], 1) }
+        let sampled = one.clone()
+        let mask: [u32; 80] = [0; 80]
+        for j in 0..80u64 { mask[j] = rend.roll(i, j.to_u32()) & 1 }
+        path.paint(b, atlas, p, p.sides(0), view, [], mut one)
+        path.paint(b, atlas, p, p.sides(0), view, mask, mut sampled)
+        b.paint(art, p, p.sides(0), view, [], mut two)
+        for j in 0..1600u64 {
+            assert close(one[j], two[j], 1)
+            let selected = mask[j % 40] != 0 && mask[40 + j / 40] != 0
+            assert sampled[j] == if selected { one[j] } else { 0xff406080 }
+        }
     }
     assert quick > 100
 }

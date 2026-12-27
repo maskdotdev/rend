@@ -1,0 +1,136 @@
+namespace riftfall
+
+priv fn face_guardian(d: u32, mut s: [u32]) {
+    assert reset(90, ALL_SEALS << 24, mut s) == 1
+    s[DUNGEON] = d
+    begin_run(mut s, false, false)
+    s[ROOM] = last_room(s)
+    enter_room(mut s)
+}
+
+test "a perfect counter breaks a dungeon guardian but not the old Phase Lord" {
+    let s: [u32; 16384] = [0; 16384]
+    face_guardian(2, mut s)
+    let u = foe(0)
+    s[u + EX] = s[HX] + 50
+    s[u + EY] = s[HY]
+    s[RIPOSTE] = 90
+    s[u + WIND] = 15
+    assert tick(STRIKE, 0, 0, mut s) == 1
+    assert s[u + WIND] == 0 && s[u + CLOCK] >= 30
+    assert s[COUNTER] > 0
+}
+
+test "Krogar's ancestral fire can be turned against his own crowd" {
+    let s: [u32; 16384] = [0; 16384]
+    face_guardian(1, mut s)
+    deploy(mut s, SKITTERER, 600, 243)
+    let o = omen_slot(0)
+    s[o + OMEN_X] = 600
+    s[o + OMEN_Y] = 243
+    s[o + OMEN_FUSE] = 1
+    s[o + OMEN_SPAN] = 42
+    s[o + OMEN_SIZE] = 60
+    omens(mut s)
+    assert s[ALIVE] == 1 && s[HP] == s[MAX_HP]
+    assert s[KILLS] == 1
+}
+
+test "every special lights a bounded arena, holds its target and survives a phase change" {
+    let s: [u32; 16384] = [0; 16384]
+    for d in 1..11u32 {
+        face_guardian(d, mut s)
+        s[ROUND] = 200
+        let u = foe(0)
+        s[u + WIND] = 0
+        omens(mut s)
+        let span = s[CHANT]
+        assert span >= 40 && span <= 90
+        let marks: u32 = 0
+        for i in 0..OMEN_SLOTS {
+            let o = omen_slot(i)
+            if s[o + OMEN_FUSE] == 0 { continue }
+            assert s[o + OMEN_FUSE] >= 40 && s[o + OMEN_FUSE] <= span
+            assert s[o + OMEN_X] >= 76 && s[o + OMEN_X] <= 884
+            assert s[o + OMEN_Y] >= 24 && s[o + OMEN_Y] <= 462
+            marks += 1
+        }
+        assert marks >= 3 && marks <= 8
+        let x = s[omen_slot(0) + OMEN_X]
+        s[HX] += 15
+        s[u + LIFE] = s[BOSS_MAX] / 2
+        assert tick(0, 0, 0, mut s) == 1
+        assert s[BOSS_PHASE] == 1 && s[u + CLOCK] >= span
+        assert s[omen_slot(0) + OMEN_X] == x && s[CHANT] + 1 == span
+    }
+}
+
+test "a connecting riposte refills the lantern only in a dungeon" {
+    let s: [u32; 16384] = [0; 16384]
+    for d in [0u32, 1, 10] {
+        face_guardian(d, mut s)
+        let u = foe(0)
+        s[u + EX] = s[HX] + 40
+        s[u + EY] = s[HY]
+        s[RIPOSTE] = 70
+        s[FOCUS] = 0
+        s[u + WIND] = 15
+        assert tick(STRIKE, 0, 0, mut s) == 1
+        assert s[COUNTER] != 0
+        if d == 0 { assert s[GUARD_BREAK] == 0 && s[FOCUS] < 100 && s[u + WIND] == 14 }
+        else { assert s[GUARD_BREAK] >= 59 && s[FOCUS] == 100 && s[u + WIND] == 0 }
+    }
+}
+
+test "the smith, keystone and seneschal open with different ground attacks" {
+    let s: [u32; 16384] = [0; 16384]
+    for r in [3u32, 5, 6] {
+        let d: u32 = if r == 6 { BLOOM } else { CRUCIBLE }
+        visit(d, r, mut s)
+        assert chamber(s).goal == CHAMPION
+        s[ROUND] = 130
+        omens(mut s)
+        let count: u32 = 0
+        for i in 0..OMEN_SLOTS {
+            let wind = s[omen_slot(i) + OMEN_FUSE]
+            if wind != 0 { count += 1; assert wind >= 42 && wind <= s[CHANT] }
+        }
+        assert count == (if r == 3 { 7 } else if r == 5 { 4 } else { 6 })
+        assert s[CHANT] > 0 && s[foe(0) + CLOCK] >= s[CHANT]
+        let chant = s[CHANT]
+        chamber_tick(mut s)
+        assert s[CHANT] + 1 == chant
+    }
+}
+
+
+test "each hunt teaches its guardian's move once and rewards stopping the cast early" {
+    let s: [u32; 16384] = [0; 16384]
+    for d in 1..11u32 {
+        let hunts: u32 = 0
+        for r in 0..dungeon_length(d) {
+            if chamber_at(d, r).goal != HUNT { continue }
+            hunts += 1
+            visit(d, r, mut s)
+            s[ROUND] = 70
+            omens(mut s)
+            assert s[CHANT] >= 40 && s[OMEN_COUNT] == 1
+            let shot = omen_slot(0)
+            let first = s[shot + OMEN_FUSE]
+            assert first > 0
+            for _ in 0..400u32 {
+                omens(mut s)
+                chamber_tick(mut s)
+            }
+            assert s[OMEN_COUNT] == 1 && s[CHANT] == 0
+            visit(d, r, mut s)
+            s[ROUND] = 70
+            omens(mut s)
+            let life = s[foe(0) + LIFE]
+            wound(mut s, foe(0), life, 0)
+            settle_marks(mut s)
+            assert s[ALIVE] == 0 && !fire_soon(s, 90)
+        }
+        assert hunts == 1
+    }
+}

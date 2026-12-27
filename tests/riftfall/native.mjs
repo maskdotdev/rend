@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { native } from "../../tools/riftfall/build.mjs"
+import { native, project } from "../../tools/riftfall/build.mjs"
 import { openTape } from "../../tools/riftfall/world.mjs"
 import { verifyNative } from "./evidence.mjs"
 
@@ -98,6 +98,13 @@ export async function macSessions(base, { record, full, performance }) {
       assert.deepEqual([...new Set(r.shots.filter(f => f.mode === 2).map(f => f.room))], [1, 2, 3, 4])
     }
   }
+  const garden = join(base, "../agent/conservatory.rfr")
+  if (full && (record || existsSync(join(base, "garden")))) {
+    const bloom = await session("garden", { replay: garden, mode: "win", shots: 9 })
+    assert.deepEqual([bloom.challenge, bloom.room, bloom.boons.length], ["bloom-conservatory", 8, 7])
+    assert.deepEqual([...new Set(bloom.shots.filter(f => f.mode === 1).map(f => f.room))], [1, 2, 3, 4, 5, 6, 7, 8])
+    assert.ok(readFileSync(garden).equals(readFileSync(join(base, "garden/native.rfr"))))
+  }
   if (performance) {
     // Capture-free pass: no synchronous screenshots on a frame boundary.
     const pace = await session("pace", { demo: true, mode: "win", shots: 0 })
@@ -111,7 +118,13 @@ export async function macSessions(base, { record, full, performance }) {
     assert.ok(pace.combatSeconds < pace.ticks / 60 + 2, "Timing trace stalled")
   }
   for (const r of Object.values(sessions)) {
-    assert.ok(r.peakPhysicalBytes < 24 * MiB, "24 MiB Mac physical footprint budget")
+    if (project.renderer === "pixels") assert.ok(r.peakPhysicalBytes < 24 * MiB, "24 MiB Mac physical footprint budget")
+    else {
+      // Captures retain a second 960×540 render target and a CPU copy. The timing run has neither.
+      const budget = r.shots.length ? 140 : 136
+      assert.ok(r.peakPhysicalBytes < budget * MiB, budget + " MiB Metal process budget")
+      assert.ok(r.wasmBytes <= 3 * MiB, "3 MiB Quads Wasm linear memory budget")
+    }
     assert.ok(r.wasmBytes <= 7 * MiB, "7 MiB Wasm linear memory budget")
   }
   return sessions

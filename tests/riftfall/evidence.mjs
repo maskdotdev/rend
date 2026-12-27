@@ -1,9 +1,12 @@
-// Rebuild every world from its public inputs, then compare the *actual*
-// Mac pixel buffers, including the exact subframe, in WebAssembly.
+// Rebuild each world at the recorded subframe. Pixels exposes its IOSurface.
+// Metal exposes the submitted list plus a stage-sized render of that list.
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { project } from "../../tools/riftfall/build.mjs"
+import { quadCamera } from "../../tools/pixels/camera.mjs"
+import { difference } from "../../tools/pixels/pictures.mjs"
 import { machine, summary, Tape } from "../../tools/riftfall/world.mjs"
 
 const fixed = x => Math.round(x * 1000) / 1000
@@ -70,6 +73,7 @@ export async function verifyNative(dir, seed = 1, profile = 0, record = true, re
   const inputs = read("inputs.bin")
   assert.equal(inputs.length, 12 * frames.at(-1).input)
   const world = await machine(true, true)
+  const paint = project.renderer === "quads" && await quadCamera(project)
   const tape = new Tape(seed, profile, replay?.version)
   world.reset(seed, profile, replay?.version)
   const shots = [], rooms = new Set()
@@ -88,9 +92,18 @@ export async function verifyNative(dir, seed = 1, profile = 0, record = true, re
     if (s[0] === 1) rooms.add(s[39])
     if (!f.shot) continue
     const name = f.input + "-" + f.alpha + ".bgra"
-    const bgra = world.draw(f.alpha, true)
-    assert.ok(bgra.equals(read(name)), "Mismatch between Wasm and Mac in " + name)
-    shots.push({ name, room: s[5] + 1, mode: s[0], hash: createHash("sha256").update(bgra).digest("hex") })
+    const bgra = read(name)
+    const shot = { name, room: s[5] + 1, mode: s[0], hash: createHash("sha256").update(bgra).digest("hex") }
+    if (paint) {
+      const list = world.frame(f.alpha)
+      const packet = Buffer.from(list.buffer, list.byteOffset, list.byteLength)
+      assert.ok(packet.equals(read(f.input + "-" + f.alpha + ".list")), "Mismatch in the submitted quads for " + name)
+      const expected = paint(list, project.width, project.height)
+      for (let i = 0; i < bgra.length; i += 4) [bgra[i], bgra[i + 2]] = [bgra[i + 2], bgra[i]]
+      shot.difference = difference(expected, bgra, project.width)
+      assert.ok(shot.difference.same, name + " differs from the reference " + JSON.stringify(shot.difference))
+    } else assert.ok(world.draw(f.alpha, true).equals(bgra), "Mismatch between Wasm and Mac in " + name)
+    shots.push(shot)
   }
   const s = world.visible
   assert.ok(Buffer.from(s.buffer, s.byteOffset, s.byteLength).equals(read("final.bin")), "Final world differs")

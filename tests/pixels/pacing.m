@@ -60,6 +60,19 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 12; i++) { [display free]; shown += show(0.5); }
         expect(shown == 12, "every free picture is used");
 
+        // Hide while a request for a drawable is outstanding, even with the command queue already idle.
+        expect(!quads_trim(false, CACurrentMediaTime()), "a recently used queue stays warm");
+        for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+        expect(quads_trim(true, CACurrentMediaTime()), "an idle queue can be trimmed");
+        quads_ask(display);
+        expect(!quads_trim(true, CACurrentMediaTime()), "a pending request keeps the layer attached");
+        [display free];
+        for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+        expect(quads_trim(true, CACurrentMediaTime()), "the layer can detach when the request returns");
+        expect(!show(0.004), "a hidden picture is discarded before reopening");
+        [display free];
+        expect(show(0.5), "the next picture opens a fresh queue");
+
         const int taken_before = taken;
         [display free];
         quads_ask(display);

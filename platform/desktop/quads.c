@@ -78,7 +78,7 @@ struct Quads {
     GLint stage, screen, time, shown; // Three uniforms, then the framebuffer of the window, which is not 0 on iOS.
     int across, down; // The size of the light.
     struct { GLuint array, buffer, clips; uint64_t room; } lists[FRAMES];
-    unsigned turn;
+    unsigned turn, background;
 };
 
 static bool fail(char *error, const char *why, const char *more) {
@@ -112,7 +112,7 @@ static GLuint link_program(Part vertex, Part fragment, char *error) {
 }
 
 static GLuint new_texture(GLenum unit, GLint smaller) {
-    GLuint made;
+    GLuint made = 0;
     glGenTextures(1, &made);
     glActiveTexture(unit);
     glBindTexture(GL_TEXTURE_2D, made);
@@ -138,6 +138,11 @@ static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, image->pitch / 4);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image->w, image->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, image->pixels);
         if (levels) glGenerateMipmap(GL_TEXTURE_2D);
+        if (glGetError() != GL_NO_ERROR || !made) {
+            glDeleteTextures(1, &made);
+            made = 0;
+            fail(error, "The graphics card refused a picture", "");
+        }
     } else fail(error, "A picture does not decode. ", SDL_GetError());
     SDL_DestroySurface(image);
     return made;
@@ -152,18 +157,28 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) 
     QuadArt packed;
     if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
     const Part *parts = packed.parts;
+    GLint limit = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+    for (unsigned i = 1; i < packed.rooms; ++i) {
+        const Part image = packed.backgrounds[i];
+        SDL_Surface *page = SDL_LoadPNG_IO(SDL_IOFromConstMem(image.bytes, image.size), true);
+        if (!page) return fail(error, "Could not decode a background page. ", SDL_GetError());
+        const bool fits = page->w <= limit && page->h <= limit;
+        SDL_DestroySurface(page);
+        if (!fits) return fail(error, "A background page is too large for the graphics card", "");
+    }
     q->pages = packed.count;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &q->shown);
     if (!(q->program = link_program(parts[VERTEX], parts[FRAGMENT], error)) ||
         !(q->cover = link_program((Part){cover, sizeof cover - 1}, (Part){lay, sizeof lay - 1}, error)) ||
-        !(q->back = load_picture(GL_TEXTURE1, parts[BACK], 0, error))) return false;
+        !(q->back = load_picture(GL_TEXTURE1, packed.backgrounds[0], 0, error))) return false;
     q->stage = glGetUniformLocation(q->program, "uStage");
     q->screen = glGetUniformLocation(q->program, "uScreen");
     q->time = glGetUniformLocation(q->program, "uTime"); // -1 without a material of the game, and OpenGL ignores that.
     glUseProgram(q->program);
     for (unsigned i = 0; i < q->pages; i++) {
         const unsigned unit = i ? i + 2 : 0;
-        q->atlas[i] = load_picture(GL_TEXTURE0 + unit, packed.pages[i], LEVELS, error);
+        q->atlas[i] = load_picture(GL_TEXTURE0 + unit, packed.pages[i], packed.sharp ? 0 : LEVELS, error);
         if (!q->atlas[i]) return false;
         char name[24] = "uAtlas";
         if (i) snprintf(name, sizeof name, "uPage%u", i);
@@ -245,7 +260,8 @@ static void shine(Quads *q, uint32_t from, uint32_t count, uint32_t dusk, StageR
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)q->shown);
 }
 
-bool quads_draw(Quads *q, const uint32_t *list, uint32_t words, int width, int height, char *error) {
+bool quads_draw(Quads *q, const uint32_t *art, uint32_t art_words, const uint32_t *list, uint32_t words, int width, int height, char *error) {
+    if (words < FIRST) return fail(error, "The game drew no valid picture", "");
     const uint32_t count = list[COUNT], lights = list[LIGHTS], w = list[WIDTH], h = list[HEIGHT];
     const uint64_t all = (uint64_t)count + lights;
     if (list[0] != SCHEMA || FIRST + all * WORDS > words || !w || !h || w > STAGE_MAX || h > STAGE_MAX)
@@ -253,6 +269,21 @@ bool quads_draw(Quads *q, const uint32_t *list, uint32_t words, int width, int h
     const uint32_t boxes = list[BOXES];
     if (boxes > 255 || FIRST + all * WORDS + 4 * boxes > words || (boxes && !q->lists[0].clips))
         return fail(error, "Check the clip boxes and enable presentation.clips.", "");
+    const uint32_t background = list[17] & 0xffff;
+    if (background != q->background) {
+        QuadArt packed;
+        if (!quad_art(art, art_words, &packed) || background >= packed.rooms) return fail(error, "Missing background page", "");
+        GLuint next = load_picture(GL_TEXTURE1, packed.backgrounds[background], 0, error);
+        if (!next) {
+            // Uploading a new page also binds it. Keep the previous room usable after a failed upload.
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, q->back);
+            return false;
+        }
+        glDeleteTextures(1, &q->back);
+        q->back = next;
+        q->background = background;
+    }
     const StageRect view = stage_viewport((StagePoint){(int)w, (int)h}, width, height);
     q->turn = (q->turn + 1) % FRAMES;
     glBindVertexArray(q->lists[q->turn].array);

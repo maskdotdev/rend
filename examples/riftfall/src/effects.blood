@@ -8,7 +8,7 @@ const FX_VIOLET: u32 = 0xb46cff
 
 // Turns are 4096 to a circle, clockwise from east. Ages are 256 to a tick.
 // Levels are signed 0..256 brightness and become opacity only when drawn.
-fn strikes(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, sub: u32) {
+fn strikes<P: Brush>(s: [u32], a: [u32], mut p: [P], x: i32, y: i32, sub: u32) {
     let part = sub.to_i32()
     if s[DASH] > 0 { dash_ribbon(s, mut p, x, y, part) }
     if s[NOVA] > 0 { lantern_nova(s, mut p, part) }
@@ -30,7 +30,7 @@ fn blast_age(left: u32, total: u32, part: u32) -> i32 {
 
 // AX/AY is the impact centre for every pattern. Light falls off across the hit radius.
 @overflow(wrap)
-fn hazard(s: [u32], u: u64, mut p: [u32], sub: u32) {
+fn hazard<P: Brush>(s: [u32], u: u64, mut p: [P], sub: u32) {
     let size = danger(s, u).to_i32()
     if size < 2 { return }
     let cx = s[u + AX].to_i32()
@@ -44,7 +44,7 @@ fn hazard(s: [u32], u: u64, mut p: [u32], sub: u32) {
     hostile_spell(s, u, mut p, cx, cy, size, rgb, age)
 }
 
-fn shatter(s: [u32], u: u64, mut p: [u32], x: i32, y: i32, sub: u32) {
+fn shatter<P: Brush>(s: [u32], u: u64, mut p: [P], x: i32, y: i32, sub: u32) {
     let kind = if s[u + KIND] < 5 { s[u + KIND].to_u64() } else { 4u64 }
     let lift = [20i32, 24, 40, 74, 8][kind]
     let seed = (u % 4096).to_u32() * 37 + (s[u + LIFE] % 997) * 11
@@ -62,7 +62,7 @@ fn shatter(s: [u32], u: u64, mut p: [u32], x: i32, y: i32, sub: u32) {
 }
 
 @overflow(wrap)
-priv fn sword_arc(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
+priv fn sword_arc<P: Brush>(s: [u32], mut p: [P], x: i32, y: i32, part: i32) {
     let age = tick_age(s[SWORD], 12, part)
     let counter = s[COUNTER] > 0
     let round = counter || s[COMBO] == 3 || s[BLADE_DIR] >= 8
@@ -136,7 +136,7 @@ priv fn sword_arc(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
 // The lantern sheds strands of light at different speeds. Every tip
 // follows its own arc, leaving open space to see incoming enemy strikes.
 @overflow(wrap)
-priv fn lantern_nova(s: [u32], mut p: [u32], part: i32) {
+priv fn lantern_nova<P: Brush>(s: [u32], mut p: [P], part: i32) {
     let age = tick_age(s[NOVA], 24, part)
     let x = s[NX].to_i32()
     let y = floor_y(s[NY])
@@ -178,7 +178,7 @@ priv fn lantern_nova(s: [u32], mut p: [u32], part: i32) {
 }
 
 @overflow(wrap)
-priv fn dash_ribbon(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
+priv fn dash_ribbon<P: Brush>(s: [u32], mut p: [P], x: i32, y: i32, part: i32) {
     let ox = s[X0].to_i32()
     let oy = floor_y(s[Y0])
     let dx = x - ox
@@ -205,7 +205,7 @@ priv fn dash_ribbon(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
 }
 
 @overflow(wrap)
-priv fn hit_sparks(mut p: [u32], x: i32, y: i32, seed: u32, left: i32, crowded: bool) {
+priv fn hit_sparks<P: Brush>(mut p: [P], x: i32, y: i32, seed: u32, left: i32, crowded: bool) {
     let out = (2048 - left) / 64
     let level = left / 8
     let count: u32 = if crowded { 2 } else { 8 }
@@ -225,7 +225,7 @@ priv fn hit_sparks(mut p: [u32], x: i32, y: i32, seed: u32, left: i32, crowded: 
 }
 
 @overflow(wrap)
-priv fn death_shards(mut p: [u32], x: i32, y: i32, lift: i32, seed: u32, count: u32, left: i32, crowded: bool) {
+priv fn death_shards<P: Brush>(mut p: [P], x: i32, y: i32, lift: i32, seed: u32, count: u32, left: i32, crowded: bool) {
     let out = 5120 - left
     let level = left / 20
     let rise = out / 150
@@ -275,11 +275,11 @@ priv fn ground_spot(cx: i32, cy: i32, turn: i32, radius: i32) -> (i32, i32) {
     (cx + (ax * (16 - part) + bx * part) / 64, cy + (ay * (16 - part) + by * part) * 5 / 512)
 }
 
-priv fn gem_chip(mut p: [u32], x: i32, y: i32, size: i32, rgb: u32, level: i32) {
+priv fn gem_chip<P: Brush>(mut p: [P], x: i32, y: i32, size: i32, rgb: u32, level: i32) {
     trace_quad(mut p, x, y - size - 1, x + size, y, x, y + size + 1, x - size, y, rgb, level)
 }
 
 // Convex fill. Half-open spans let neighbours share an edge with no seam or double blend.
-priv fn trace_quad(mut p: [u32], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
+fn pixel_trace_quad(mut p: [u32], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
     rend.quad(mut p, 960, ax, ay, bx, by, cx, cy, dx, dy, display_rgb(rgb), fx_alpha(level))
 }

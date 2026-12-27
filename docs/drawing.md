@@ -4,14 +4,30 @@
 
 A game draws by filling a list. Every entry is a quad of 32 bytes, back to front, and the host hands the whole list to the graphics card in one call. There is no scene to keep in step with the rules, so any moment of any recording can be drawn on its own. The list says where things are to 1/256 of a pixel, and the host draws it at the full resolution of the screen.
 
-Choose it in `export.json`. It needs a [typed world](worlds.md).
+Choose it in `export.json`. Both [typed worlds](worlds.md) and [worlds of words](games.md) can fill the host's list.
 
 ```json
 "renderer": "quads",
 "presentation": { "quads": 20000 }
 ```
 
-`quads` is the most that one picture may hold, lights included. Without it there is room for 1,024. One more than fits refuses the picture, so nothing goes missing silently. `atlas` names a PNG whose sides are multiples of 8 and at most 4096, by default `assets/atlas.png`. `background` names a PNG or WebP, by default `assets/lake.png`.
+`quads` is the most that one picture may hold, lights included. Without it there is room for 1,024. One more than fits refuses the picture, so nothing goes missing silently. `atlas` names a PNG whose sides are multiples of 8 and at most 4096, by default `assets/atlas.png`. `background` names a PNG or WebP, by default `assets/lake.png`. For a game that changes rooms it may instead list 1 to 64 files. Select one for the whole picture with `c.background(page)` before the first quad or light. The first page is zero. `begin` returns to zero. The pages can have different sizes. Only the current one needs a GPU texture. A missing page refuses the picture.
+
+A game with multiple painters can replace `presentation` with `presentations`, keyed by renderer. Keep the default in `renderer`. All variants share the same state, controls, saves, rules and recording format. Only the drawing settings and, for a world of words, the cached `backdrop` flag can vary.
+
+```json
+"renderer": "quads",
+"presentations": {
+  "pixels": { "backdrop": true },
+  "quads": {
+    "quads": 12288, "sharp": true,
+    "atlas": "assets/cast.png",
+    "background": ["assets/title.webp", "assets/hall.webp"]
+  }
+}
+```
+
+Use `./rend run riftfall` for quads or `./rend --renderer pixels run riftfall` for Pixels. Put the same option before `dev`, `replay`, `pace` or `export`. In JavaScript, use `readGame("riftfall", { renderer: "quads" })`. A game that prepares its own art can use `packArt(out, { renderer })` to include only what the selected painter uses.
 
 For more room, list up to 14 PNGs. The first is page 0. Each page can have its own size. Each PNG may take up to 12 MiB, and all the artwork together, including shaders and the background, must fit in 16 MiB before packing.
 
@@ -60,6 +76,12 @@ drawing the old room from one place while asking for the next room in another.
 
 ## Draw from the world
 
+For a world of words, define `draw` with the arguments of `paint` and replace its final argument by `mut frames: [rend.Canvas]`. Draw into `frames[0]` and return 1 for a complete picture. The session begins and finishes this one borrowed list. It selects the visible practice world, history and backdrop just as for pixels. A refusal or overflow keeps the picture due.
+
+If the game's own resources need different handling for quads, define `prepare_quads` with the same arguments as `prepare` for the selected backdrop setting. Both get just the game's part of the archive. The player owns the textures and shaders. See [Riftfall's painter](../examples/riftfall/src/quads.blood).
+
+A typed world's callback takes the Canvas directly.
+
 ```blood
 fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
     c.backdrop(rend.area(0, 0, 960, 540), 0xffffffff)
@@ -83,7 +105,7 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 | Call | What it draws |
 | --- | --- |
 | `put` | A piece of the atlas around a point, with `scale`, `turn`, `wide` to squash or stretch it, `color`, `flash`, `mirror` and `add`. `sharp` keeps the edges of pixel art. |
-| `sprite` | A piece of the atlas over an area |
+| `sprite` | A piece of the atlas over an area, with optional `flash`, `outline` and horizontal `mirror` |
 | `solid`, `ellipse`, `ring`, `glow` | A shape over an area |
 | `bar`, `line`, `disc` | A shape around a point or between two, with soft edges |
 | `backdrop` | The background picture over an area |
@@ -94,7 +116,9 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 
 A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in the list. Colors are `0xRRGGBBAA`. Angles are in 65536ths of a circle, clockwise. `rend.sin`, `rend.cos`, `rend.bearing` and `rend.distance` use whole numbers and give the same result on every device, so rules may use them too.
 
-Nothing outside a source is ever read, so neighbors in the atlas cannot bleed in. A picture that turns or moves needs a soft edge of its own. Leave one empty texel around it, inside the source. If it is ever drawn smaller than its painting, its source should also start and end at a multiple of 8.
+For a pixel art atlas, `"sharp": true` in the quads presentation sets `sharp` on every `put`. The GPU then needs only the original atlas. Leave it off for smoothly filtered sprites or a custom fragment shader, which can sample smaller copies.
+
+Nothing outside a source is ever read, so neighbors in the atlas cannot bleed in. A picture that turns or moves needs a soft edge of its own. Leave one empty texel around it, inside the source. If it is ever drawn with fine filtering smaller than its painting, its source should also start and end at a multiple of 8.
 
 Use `sprite` and `solid` for tiles and floors. Areas that share an edge in the world share it on the screen, whatever the camera does. `put`, `bar` and `line` have soft edges, and two of those side by side let a little of the ground through.
 
@@ -333,6 +357,7 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 | ---: | --- |
 | 0 | Schema, 5 |
 | 1 | The clock of the scene, one more for each tick that moves something |
+| 17 | Low 16 bits select the background, zero for a single picture. Ignore the high bits |
 | 18 to 31 | For a game with `pictures`, word 18 + page gives the file number in that place, or 0 while empty. Ignore for permanent pages |
 | 32 | How many quads there are, from the start |
 | 33 | How many lights there are. They follow the quads |
@@ -340,6 +365,11 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 | 35 | The color of the dark as `0xRRGGBBff`, or 0 without any |
 | 36, 37 | Width and height of the stage |
 | 38 | How many clip boxes follow the lights, 0 to 255 |
+
+
+In the 44-byte RPA1 footer for quads only, the word at byte 28 equals 1 for an all-sharp atlas. Zero keeps the usual three smaller copies. The list already contains the chosen filtering for each sprite.
+
+A list of backgrounds occupies the background part of the same RPA1 artwork. It starts with `RBG1`, then the number of pictures and the byte length of each as little-endian 32-bit words, followed by the pictures in order with no gaps. One background file still travels as its original bytes. The page applies to `backdrop` and materials sampling `uBack`. Older packets cannot select a nonzero page.
 
 The other words belong to the engine. A host must ignore them. A list without any quads is valid and shows black.
 
@@ -372,12 +402,14 @@ Every renderer follows these rules. [quads.vert](../engine/shaders/quads.vert) a
 
 **Stage.** Read the width and height from words 36 and 37 of *this list*. They are lengths in stage pixels. For a [stage that follows the screen](worlds.md#follow-the-screen) they can change between pictures, even in a replay. The session gives the game this size through `resize`. The display chooses the resolution to draw at. A safe area only guides the game. Never crop the list to it or apply the insets again.
 
-**Place.** The stage is shown as large as it fits, `w` by `h` whole pixels of the screen, rounded down, with black around it. What is left over goes to both sides, and an odd pixel to the right or below. One stage pixel is then `w / width` by `h / height` pixels. Everything below is in pixels of the screen. A quad is a rectangle around its middle. A turn moves its corners clockwise about the middle after that scaling.
+**Place.** The stage is shown as large as it fits, `w` by `h` whole pixels of the screen, rounded down, with black around it. What is left over goes to both sides, and an odd pixel to the right or below. One stage pixel is then `w / width` by `h / height` pixels. Everything below is in pixels of the screen. A quad is a rectangle around its middle. A turn moves its corners clockwise about the middle after that scaling. A zero width or height covers no pixels at any angle.
 
 **Edges.** Kinds 4 and 5, and kind 0 when it is fine, are soft. Their rectangle is larger by half a pixel on each side, which leaves room for the edge, and the formulas below say what a pixel gets. All others are hard, and draw a pixel completely or not at all.
 
 - A hard quad whose turn is 0 or a quarter, a half or three quarters of a circle has straight edges. It starts at column `ceil(left - 0.5 - 1/512)` and ends before column `ceil(right - 0.5 - 1/512)`. The same goes for its rows. So it has the pixels whose middle lies between its edges, and the last term settles an edge that lies right on a middle, where rounding would otherwise decide.
 - Any other turned quad draws the pixels whose middle lies in it. A graphics card may place its corners up to 1/16 of a pixel away.
+
+On a WebGL 2 device reporting four bits of subpixel precision, a thin rotated sprite can sample a different texel after that rounding. The vertex shader puts the corners on the device grid and computes texture positions there. For soft edges and hard turns it leaves two grid steps for rounding, then uses the original shape to decide coverage at each pixel center. Straight hard edges and the higher precision paths keep their usual coverage.
 
 **Clip.** Scale the four edges of the box just like the stage, without turning them. Keep only columns and rows from the first edge up to but excluding the second, using the straight hard rule above on each edge. This cuts even a soft edge. Everything inside has exactly the color and texture it would have without the clip.
 
@@ -407,6 +439,10 @@ Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, 
 **Blend.** With add, alpha becomes 0. Then the pixel becomes `result + pixel * (1 - alpha)` for red, green and blue, held at 1 and rounded to 8 bits after every quad. The picture starts black.
 
 **Dark.** When word 35 is not 0, the first word 34 quads are drawn, then the dark is laid over them, then the rest. The light is a picture of `ceil(w / 4)` by `ceil(h / 4)` pixels with 10 bits for each color, and it covers the whole stage. It starts with half of what each channel `c` of the dark stands for, which is `c / 128` up to 128 and `1 + (c - 128) / 127` above. Each light is then drawn onto it as a quad on a picture of that size, and half of its red, green and blue is added, held at 1 and rounded to 10 bits each time. A light too faint for one step therefore adds nothing. Laying it over multiplies every pixel by twice the light, read with linear filtering and held at its edges.
+
+## Sampling the CPU picture
+
+The flash meter reads a grid of pixels. The CPU reference can draw just the pixels it needs with `rq_sample` in [quads.h](../platform/quads/quads.h). A word for each column followed by one for each row selects their intersections. A selected pixel must be byte for byte the same as in a complete picture, including texture, lighting, edge and compositing rules. The sampler leaves all other destination pixels untouched. The small light buffer still holds the whole light so selected pixels keep all their neighbors. The normal player and every screenshot use full pictures.
 
 ## How close is the same
 

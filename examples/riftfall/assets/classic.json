@@ -1,0 +1,34 @@
+{
+  "backdrops": ["cover.mrl", "threshold.mrl", "garden.mrl", "forge.mrl", "moon.mrl", "void.mrl"],
+  "sprites": [
+    { "file": "knight.webp", "width": 100, "height": 86, "smooth": true },
+    { "file": "skitter.webp", "width": 64, "height": 44, "smooth": true },
+    { "file": "moth.webp", "width": 50, "height": 44, "smooth": true },
+    { "file": "sentinel.webp", "width": 88, "height": 86, "smooth": true },
+    { "file": "lord.webp", "width": 176, "height": 154, "smooth": true },
+    { "file": "skitter.webp", "width": 64, "height": 44, "smooth": true, "scaled": [24, 16] },
+    { "file": "symbols.webp", "width": 56, "height": 56, "smooth": true, "diamond": { "frame": 12, "radius": 35 } },
+    { "file": "symbols.webp", "width": 56, "height": 56, "smooth": true, "scaled": [30, 30] }
+  ],
+  "fonts": [
+    { "family": "fira-sans", "size": 14 },
+    { "family": "fira-sans", "size": 16 },
+    { "family": "cinzel", "size": 19 },
+    { "family": "cinzel", "size": 30 },
+    { "family": "fira-sans", "size": 12 }
+  ],
+  "sounds": [
+    "audio/sword-swing-a.wav",
+    "audio/hit-a.wav",
+    "audio/dodge-b.wav",
+    "audio/judgement.wav",
+    "audio/hurt-a.wav",
+    "audio/wick-glint.wav",
+    "audio/ui-loot-pickup.wav",
+    "audio/fallen.wav",
+    "audio/reward-first-victory.wav",
+    "audio/room-door.wav",
+    "audio/contagion.wav",
+    "audio/ui-deny.wav"
+  ]
+}

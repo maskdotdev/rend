@@ -4,14 +4,34 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { VERTEX, FRAGMENT, ATLAS, BACK, PARTS, FOOTER = 11, MAX_PAGES = 14 };
+enum { VERTEX, FRAGMENT, ATLAS, BACK, PARTS, FOOTER = 11, MAX_PAGES = 14, MAX_BACKGROUNDS = 64 };
 typedef struct { const void *bytes; uint32_t size; } Part;
-typedef struct { Part parts[PARTS], pages[MAX_PAGES]; unsigned count; } QuadArt;
+typedef struct { Part parts[PARTS], pages[MAX_PAGES], backgrounds[MAX_BACKGROUNDS]; unsigned count, rooms; bool sharp; } QuadArt;
+
+// A directory starts on a byte boundary. Read and check it before lending out any images.
+static inline bool quad_pages(Part source, uint32_t offset, unsigned least, unsigned most, Part *pages, unsigned *length) {
+    const uint8_t *bytes = source.bytes;
+    if (source.size < offset + 4) return false;
+    uint32_t count;
+    memcpy(&count, bytes + offset, 4);
+    if (count < least || count > most || source.size < offset + 4 + count * 4) return false;
+    uint64_t at = offset + 4 + count * 4;
+    for (unsigned i = 0; i < count; i++) {
+        uint32_t size;
+        memcpy(&size, bytes + offset + 4 + i * 4, 4);
+        if (!size || at + size > source.size) return false;
+        pages[i] = (Part){bytes + at, size};
+        at += size;
+    }
+    *length = count;
+    return at == source.size;
+}
 
 static inline bool quad_art(const uint32_t *art, uint32_t words, QuadArt *out) {
     if (words < FOOTER) return false;
     const uint32_t *info = art + words - FOOTER;
-    if (info[0] != 0x31415052 || info[2] != 3) return false;
+    if (info[0] != 0x31415052 || info[2] != 3 || info[7] > 1) return false;
+    out->sharp = info[7] != 0;
     const uint64_t end = (uint64_t)(words - FOOTER) * 4;
     uint64_t at = info[1];
     for (unsigned i = 0; i < PARTS; i++) {
@@ -20,6 +40,13 @@ static inline bool quad_art(const uint32_t *art, uint32_t words, QuadArt *out) {
         out->parts[i] = (Part){(const uint8_t *)art + at, size};
         at += size;
     }
+    const Part back = out->parts[BACK];
+    if (back.size >= 4 && !memcmp(back.bytes, "RBG1", 4)) {
+        if (!quad_pages(back, 4, 1, MAX_BACKGROUNDS, out->backgrounds, &out->rooms)) return false;
+    } else {
+        out->rooms = 1;
+        out->backgrounds[0] = back;
+    }
     const Part atlas = out->parts[ATLAS];
     const uint8_t *bytes = atlas.bytes;
     if (bytes[0] == 137) { // One PNG.
@@ -27,19 +54,5 @@ static inline bool quad_art(const uint32_t *art, uint32_t words, QuadArt *out) {
         out->pages[0] = atlas;
         return true;
     }
-    // The page count and the size of each PNG in bytes, then the PNGs.
-    uint32_t count;
-    if (atlas.size < 4) return false;
-    memcpy(&count, bytes, 4);
-    if (count < 2 || count > MAX_PAGES || atlas.size < 4 + count * 4) return false;
-    out->count = count;
-    at = 4 + count * 4;
-    for (unsigned i = 0; i < count; i++) {
-        uint32_t size;
-        memcpy(&size, bytes + 4 + i * 4, 4);
-        if (!size || at + size > atlas.size) return false;
-        out->pages[i] = (Part){bytes + at, size};
-        at += size;
-    }
-    return at == atlas.size;
+    return quad_pages(atlas, 0, 2, MAX_PAGES, out->pages, &out->count);
 }

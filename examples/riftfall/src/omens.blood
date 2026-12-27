@@ -113,6 +113,13 @@ priv fn omen_tick(mut s: [u32]) -> u32 {
         s[o + OMEN_FUSE] -= 1
         if s[o + OMEN_FUSE] > 0 { continue }
         s[o + OMEN_BLAST] = OMEN_FLASH
+        if s[DUNGEON] == PIT && (s[BOSS_MAX] > 0 || chamber(s).goal == HUNT) {
+            // Krogar's marked graves explode under friend and foe alike.
+            for i in 1..s[LIMIT] {
+                let u = foe(i)
+                if s[u + LIFE] > 0 && omen_covers(s, o, s[u + EX], s[u + EY]) { wound(mut s, u, 90, 0) }
+            }
+        }
         s[CUES] = s[CUES] | BOOM
         if omen_covers(s, o, s[HX], s[HY]) {
             power = std.num.max(power, OMEN_POWERS[s[o + OMEN_STYLE].to_u64()])
@@ -123,6 +130,13 @@ priv fn omen_tick(mut s: [u32]) -> u32 {
 
 priv fn omen_volley(mut s: [u32]) {
     let style = (s[ARENA] - 2).to_u64()
+    if s[DUNGEON] != 0 {
+        let goal = chamber(s).goal
+        if goal == GUARDIAN || goal == CHAMPION || goal == HUNT {
+            if goal != HUNT || s[OMEN_COUNT] == 0 { guardian_volley(mut s, style, goal) }
+            return
+        }
+    }
     if s[OMEN_LEFT] == 0 {
         if s[OMEN_REST] > 0 {
             s[OMEN_REST] -= 1
@@ -182,12 +196,17 @@ priv fn omen_place(mut s: [u32], style: u64) {
     if x < 76 || x > 884 || y < 24 || y > 462 { return }
     let heart = style == OMEN_GARDEN && n == OMEN_HEART
     let span = if heart { OMEN_HEART_WINDUP } else { OMEN_WINDUPS[style] }
+    omen_mark(mut s, style, x, y, if heart { OMEN_HEART_RADIUS } else { OMEN_RADII[style] }, span)
+}
+
+fn omen_mark(mut s: [u32], style: u64, x: i32, y: i32, radius: u32, span: u32) {
+    if x < 76 || x > 884 || y < 24 || y > 462 { return }
     for k in 0..OMEN_SLOTS {
         let o = omen_slot(k)
         if s[o + OMEN_FUSE] > 0 || s[o + OMEN_BLAST] > 0 { continue }
         s[o + OMEN_X] = x.to_u32()
         s[o + OMEN_Y] = y.to_u32()
-        s[o + OMEN_SIZE] = if heart { OMEN_HEART_RADIUS } else { OMEN_RADII[style] }
+        s[o + OMEN_SIZE] = radius
         s[o + OMEN_FUSE] = span
         s[o + OMEN_SPAN] = span
         s[o + OMEN_STYLE] = style.to_u32()
@@ -263,12 +282,15 @@ priv fn omen_age(s: [u32], o: u64, flow: u32) -> i32 {
     else { blast_age(s[o + OMEN_BLAST], OMEN_FLASH, flow) }
 }
 
-priv fn omen_ink(style: u64) -> u32 {
+priv fn omen_ink(style: u64, dungeon: u32) -> u32 {
+    if dungeon == BLIND { return 0xff412f }
+    if dungeon == WORKS { return 0xabdb2e }
+    if dungeon == TREE { return 0xc3d53a }
     if style == OMEN_GARDEN { 0xff3465 } else if style == OMEN_FORGE { 0xff680e } else if style == OMEN_MOON { 0x388fff } else { 0x7640ff }
 }
 
 @overflow(wrap)
-fn omen_floor(s: [u32], mut p: [u32], flow: u32) {
+fn omen_floor<P: Brush>(s: [u32], mut p: [P], flow: u32) {
     for n in 0..OMEN_SLOTS {
         let o = omen_slot(n)
         if (s[o + OMEN_FUSE] | s[o + OMEN_BLAST]) == 0 { continue }
@@ -277,7 +299,7 @@ fn omen_floor(s: [u32], mut p: [u32], flow: u32) {
         let r = s[o + OMEN_SIZE].to_i32()
         let way = s[o + OMEN_WAY].to_i32()
         let style = s[o + OMEN_STYLE].to_u64()
-        let rgb = omen_ink(style)
+        let rgb = omen_ink(style, s[DUNGEON])
         let age = omen_age(s, o, flow)
         if age >= 512 { continue }
         let seed = way + n.to_i32() * 47
@@ -298,7 +320,7 @@ fn omen_floor(s: [u32], mut p: [u32], flow: u32) {
 
 // Only the impact crosses in front of the living.
 @overflow(wrap)
-fn omen_burst(s: [u32], mut p: [u32], flow: u32) {
+fn omen_burst<P: Brush>(s: [u32], mut p: [P], flow: u32) {
     for n in 0..OMEN_SLOTS {
         let o = omen_slot(n)
         if s[o + OMEN_BLAST] == 0 { continue }
@@ -308,7 +330,7 @@ fn omen_burst(s: [u32], mut p: [u32], flow: u32) {
         let y = floor_y(s[o + OMEN_Y])
         let r = s[o + OMEN_SIZE].to_i32()
         let style = s[o + OMEN_STYLE].to_u64()
-        let rgb = omen_ink(style)
+        let rgb = omen_ink(style, s[DUNGEON])
         let seed = s[o + OMEN_WAY].to_i32() + n.to_i32() * 47
         let left = 512 - age
         let fade = left.to_u32()
@@ -334,7 +356,7 @@ fn omen_burst(s: [u32], mut p: [u32], flow: u32) {
 
 // Five curling petals open from the root, lift and peel apart.
 @overflow(wrap)
-priv fn bloom(mut p: [u32], x: i32, y: i32, r: i32, way: i32, rgb: u32, age: i32) {
+priv fn bloom<P: Brush>(mut p: [P], x: i32, y: i32, r: i32, way: i32, rgb: u32, age: i32) {
     let t = std.num.min(age, 256)
     let burst = age - t
     let level = if burst > 0 { 256 - burst } else { 76 + t / 2 }
@@ -360,7 +382,7 @@ priv fn bloom(mut p: [u32], x: i32, y: i32, r: i32, way: i32, rgb: u32, age: i32
 }
 
 @overflow(wrap)
-priv fn moonfall(mut p: [u32], x: i32, y: i32, rgb: u32, age: i32) {
+priv fn moonfall<P: Brush>(mut p: [P], x: i32, y: i32, rgb: u32, age: i32) {
     let head = y - (65536 - age * age) / 700
     let bright = 72 + age * 5 / 8
     for i in 0..5i32 {

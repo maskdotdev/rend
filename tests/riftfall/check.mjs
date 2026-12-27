@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { artwork, native, web, wasm } from "../../tools/riftfall/build.mjs"
+import { artwork, native, project, web, wasm } from "../../tools/riftfall/build.mjs"
 import { machine, openTape, play, worldHash } from "../../tools/riftfall/world.mjs"
 import { browsers } from "./browser.mjs"
 import { contracts } from "./contracts.mjs"
@@ -14,11 +14,12 @@ import { macSessions } from "./native.mjs"
 import { uncapped } from "./uncapped.mjs"
 
 const usage = `./tools/check-riftfall [--live [--target both|web|native] [--full] [--performance]]
-                       [--trials N] [--uncapped] [--evidence DIR]
+                       [--renderer pixels|quads] [--trials N] [--uncapped] [--evidence DIR]
 ./tools/check-riftfall --verify RUN_DIR
 
 Default checks use the compiled Blood rules, Wasm and CLI without opening a window.
-Uncapped draws two offscreen frames per input and checks both against WebAssembly.
+Uncapped checks two offscreen Pixels frames per input against WebAssembly.
+Live checks both renderers unless selected with --renderer. Each has its own receipt.
 Live adds both offline browsers and, on Apple silicon, a series of signed Mac windows.
 Full plays the duelist to victory in real time and finishes Eclipse on Mac. Performance adds the
 uncapped check and a 120 Hz timing run without screenshots. Keep windows visible.`
@@ -100,6 +101,15 @@ async function portableProof(dir, report) {
       assert.equal(evidence.replay.inputs, sample.inputs)
       assert.equal(evidence.manual.hash, test(name + "/keyboard.rfr").hash)
       assert.equal(test(name + "/profile.rfr").bank, 60)
+      if (evidence.garden) {
+        assert.equal(evidence.garden.hash, test("agent/conservatory.rfr").hash)
+        assert.ok(evidence.garden.wasmBytes <= 7 << 20, "7 MiB Wasm dungeon budget")
+      }
+      if (evidence.profile.rematch) {
+        const garden = test(name + "/conservatory.rfr")
+        assert.equal(garden.challenge, "bloom-conservatory-eclipse")
+        assert.equal(garden.hash, evidence.profile.rematch)
+      }
       const fall = test(name + "/fall.rfr")
       assert.equal(fall.hash, evidence.practice.original)
       assert.equal(fall.inputs, evidence.practice.recorded)
@@ -144,12 +154,14 @@ async function portableProof(dir, report) {
 async function verify(dir) {
   const report = json(join(dir, "receipt.json"))
   assert.equal(report.version, 1)
+  assert.equal(report.renderer ?? "pixels", project.renderer, "Different renderer")
   assert.deepEqual(report.files, inventory(dir), "Evidence files changed")
   assert.deepEqual(report.build, await identity(report.live || report.uncapped), "Build changed since capture")
   await portableProof(dir, report)
   if (report.uncapped) {
     const path = join(dir, "agent", report.contracts.tape)
     assert.deepEqual(await uncapped(dir, path, false), report.uncapped)
+    if (report.garden) assert.deepEqual(await uncapped(join(dir, "garden"), join(dir, "agent/conservatory.rfr"), false, true), report.garden)
   }
   if (report.mac) {
     const sessions = await macSessions(join(dir, "mac"), { record: false, full: report.full, performance: report.performance })
@@ -173,9 +185,12 @@ async function main() {
       Number(count) > 100000 || (opts.trials && Number(count) === 0)) throw Error(usage)
   const dir = directory(opts.evidence || ".rend/qa/milestone-10")
   console.log("Evidence", dir)
-  const report = { version: 1, live, full, performance }
+  const report = { version: 1, renderer: project.renderer, live, full, performance }
   const run = (...args) => execFileSync("./rend", args.map(String), { encoding: "utf8" })
   execFileSync("./rend", ["blood", "test", "riftfall", "--format=compact"], { stdio: "inherit" })
+  if (project.renderer === "quads") {
+    execFileSync(process.execPath, ["tests/riftfall/renderers.mjs"], { stdio: "inherit" })
+  }
   await checkEmbedding()
   await checkLastLight()
   const agent = join(dir, "agent")
@@ -195,7 +210,11 @@ async function main() {
   }
   if (render) {
     report.uncapped = await uncapped(dir, join(agent, tape), true)
-    console.log("Offscreen", JSON.stringify(report.uncapped))
+    console.log("Offscreen Pixels", JSON.stringify(report.uncapped))
+    const garden = join(dir, "garden")
+    mkdirSync(garden)
+    report.garden = await uncapped(garden, join(agent, "conservatory.rfr"), true, true)
+    console.log("Offscreen Pixels · Bloom Conservatory", JSON.stringify(report.garden))
   }
   if (live) {
     report.bytes = await checkBudget(dir, target)

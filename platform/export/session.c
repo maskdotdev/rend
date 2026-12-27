@@ -690,7 +690,7 @@ static bool present(Player *p, uint32_t alpha) {
             alpha, p->frame.at, SESSION_FRAME_SPAN, PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
     const uint32_t *pixels = vm_view(p->game, p->frame);
 #if defined(REND_QUADS)
-    if (!quads_draw(p->renderer, pixels, p->frame.words, w, h, p->error) ||
+    if (!quads_draw(p->renderer, vm_view(p->game, p->art), p->art.words, pixels, p->frame.words, w, h, p->error) ||
         !SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
 #elif defined(REND_PACKED)
     if (!pixels[32] || pixels[32] > 1024) return problem(p, "Invalid draw count");

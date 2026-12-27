@@ -127,12 +127,14 @@ priv struct Pack {
 
 /// How many waves this room has.
 fn waves(s: [u32]) -> u32 {
+    if s[DUNGEON] != 0 { return chamber(s).waves }
     if s[BREACH] == 1 || s[ROOM] >= BOSS_ROOM { return 1 }
     ROOM_WAVES[s[ROOM].to_u64()]
 }
 
 /// Deploys the current wave behind the slots already in use.
 fn wave(mut s: [u32]) {
+    if s[DUNGEON] != 0 { chamber_wave(mut s); return }
     if s[BREACH] == 1 {
         deploy_swarm(mut s)
         return
@@ -314,6 +316,10 @@ priv fn survey_lists(s: [u32], first: u32, last: u32, mut bins: [u32]) -> u32 {
 /// Most windups at once. Only the Phase Lord ignores it.
 priv fn attack_budget(s: [u32]) -> u32 {
     if s[BREACH] == 1 { return 5 }
+    if s[DUNGEON] != 0 {
+        if s[ROOM] == last_room(s) { return 3 }
+        return 3 + std.num.min(s[ROOM] / 2 + s[DUNGEON] / 5, 3)
+    }
     if s[ROOM] >= BOSS_ROOM { return 2 }
     3 + s[ROOM]
 }
@@ -350,6 +356,7 @@ priv fn foe_act(mut s: [u32], mut pack: Pack, bins: [u32], n: u32, u: u64) {
         clock -= 1
         s[u + CLOCK] = clock
     }
+    if n == 0 && (s[CHANT] | s[GUARD_BREAK]) != 0 { return }
     let sight = foe_sight(s, u)
     // The shared budget is closed on most ticks, so it is asked before the reach.
     if clock == 0 && (kind == PHASE_LORD || (pack.open && pack.threats < pack.budget)) {
@@ -385,7 +392,7 @@ priv fn pick_pattern(s: [u32], u: u64, gap: i32) -> u32 {
     if kind == SENTINEL { return if gap < STOMP_REACH { SHOCK } else { CHARGE } }
     if kind != PHASE_LORD { return SWIPE }
     let turn = s[BOSS_PHASE] * BOSS_CYCLE + s[u + UNIQUE] % BOSS_CYCLE
-    let pattern = BOSS_SCRIPT[turn.to_u64()]
+    let pattern = if s[DUNGEON] == 0 { BOSS_SCRIPT[turn.to_u64()] } else { guardian_pattern(s, u, gap) }
     if pattern == BURST && gap < CLEAVE_REACH { SWIPE } else { pattern }
 }
 
@@ -421,6 +428,14 @@ priv fn foe_impact(mut s: [u32], u: u64) {
     let rest = if kind == PHASE_LORD { BOSS_REST[s[BOSS_PHASE].to_u64()] } else { FOE_REST[kind.to_u64()] + toss(mut s, 50) }
     s[u + EXPLODE] = IMPACT_TICKS
     s[u + CLOCK] = rest
+    if s[DUNGEON] != 0 && kind == PHASE_LORD {
+        if s[DUNGEON] == MONASTERY && s[u + UNIQUE] % 2 == 1 { s[u + CLOCK] = 8 }
+        if s[DUNGEON] == BLIND && pattern == CHARGE { s[u + CLOCK] = 11 }
+        if s[DUNGEON] == FRACTURE && pattern == BURST {
+            s[u + EX] = s[u + AX]
+            s[u + EY] = s[u + AY]
+        }
+    }
     if pattern != SWIPE { s[CUES] = s[CUES] | BOOM }
     if s[HP] > 0 && metric(s[HX], s[HY], s[u + AX], s[u + AY]) <= radius * radius {
         let power = if kind == PHASE_LORD { BOSS_POWER[pattern.to_u64()] } else { FOE_POWER[kind.to_u64()] }
@@ -440,8 +455,13 @@ priv fn boss_shift(mut s: [u32], u: u64) -> bool {
     s[BOSS_PHASE] = phase
     s[u + WIND] = 0
     s[u + UNIQUE] = 0
-    s[u + CLOCK] = BOSS_STAGGER
+    let recovery = std.num.max(s[CHANT] + 14, s[GUARD_BREAK] + 4)
+    s[u + CLOCK] = std.num.max(BOSS_STAGGER, recovery)
     s[CUES] = s[CUES] | WARN
+    if s[DUNGEON] > 0 {
+        call_guard(mut s, phase)
+        return true
+    }
     summon(mut s, SKITTERER, 2 + phase)
     summon(mut s, MOTH, phase)
     true
@@ -451,6 +471,10 @@ priv fn boss_shift(mut s: [u32], u: u64) -> bool {
 priv fn boss_rally(mut s: [u32], u: u64) {
     if s[u + LIFE] == 0 || s[BOSS_PHASE] == 0 { return }
     if s[u + UNIQUE] % BOSS_CYCLE != 0 || s[ALIVE] > LONELY { return }
+    if s[DUNGEON] > 0 {
+        if s[DUNGEON] == WORKS { summon(mut s, SKITTERER, 4) }
+        return
+    }
     summon(mut s, SKITTERER, 2)
 }
 
@@ -490,6 +514,9 @@ priv fn foe_intent(s: [u32], n: u32, kind: u32, clock: u32, gap: i32) -> Intent 
         return Intent { toward: if gap < 60 { 0 } else { 16 }, around: 0 }
     }
     let side = sway(s, n, 150)
+    if s[DUNGEON] != 0 && kind == PHASE_LORD {
+        return guardian_stride(s, gap, side)
+    }
     if gap < 70 { return Intent { toward: 0, around: 10 * side } }
     Intent { toward: 17 + s[BOSS_PHASE].to_i32() * 4, around: 6 * side }
 }

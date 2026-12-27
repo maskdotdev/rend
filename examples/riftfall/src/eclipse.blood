@@ -99,7 +99,7 @@ fn eclipse_turn(mut s: [u32]) {
 fn eclipse_turned(s: [u32]) -> bool { s[ECLIPSE] != 0 && s[ECLIPSE_TURNED] != 0 }
 
 /// Draws the marks, the trail and the echo. Everything here lies beneath the living.
-fn eclipse_paint(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
+fn eclipse_paint<P: Brush>(s: [u32], prev: [u32], a: [u32], mut p: [P], sub: u32) {
     if s[ALIVE] == 0 { return }
     // Hit stops and pauses do not advance ROUND, and then nothing glides.
     let stepped = s[ROOM] == prev[ROOM] && s[ROUND] == prev[ROUND] + 1
@@ -115,7 +115,7 @@ fn eclipse_paint(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
     let (x, y) = eclipse_spot(s, ECLIPSE_DELAY, flow)
     disc(mut p, x, y, 21, 8, 0x4a1d86, shown / 2)
     halo(mut p, x, y - 22, 50, 0x9a5cff, shown / 4)
-    eclipse_knight(a, mut p, word, x, y, shown)
+    echo_pose(a, mut p, word, x, y, shown)
 }
 
 // Simulation
@@ -163,7 +163,7 @@ fn eclipse_brackets(s: [u32]) -> u32 {
 /// a finisher, several enemies or an overlapping ground attack. The only
 /// offsets are the fixed blast radius and at most 20 screen pixels.
 @overflow(wrap)
-fn eclipse_aim(s: [u32], mut p: [u32]) {
+fn eclipse_aim<P: Brush>(s: [u32], mut p: [P]) {
     if s[ECLIPSE_WARN] == 0 { return }
     let x = s[ECLIPSE_X].to_i32()
     let y = floor_y(s[ECLIPSE_Y])
@@ -228,7 +228,7 @@ priv fn eclipse_spot(s: [u32], age: u32, flow: u32) -> (i32, i32) {
 }
 
 /// Faint pips where the echo will strike later, before the real warning opens.
-priv fn eclipse_blips(s: [u32], mut p: [u32]) {
+priv fn eclipse_blips<P: Brush>(s: [u32], mut p: [P]) {
     let quiet = ECLIPSE_DELAY - ECLIPSE_LEAD
     for age in 0..quiet {
         let word = eclipse_past(s, age)
@@ -242,7 +242,7 @@ priv fn eclipse_blips(s: [u32], mut p: [u32]) {
 
 /// The stone brightens for the dodge window. A successful turn reverses
 /// the trails and doubles their number even if the colors look alike.
-priv fn eclipse_warning(s: [u32], mut p: [u32], flow: u32) {
+priv fn eclipse_warning<P: Brush>(s: [u32], mut p: [P], flow: u32) {
     let x = s[ECLIPSE_X].to_i32()
     let y = floor_y(s[ECLIPSE_Y])
     let total = ECLIPSE_LEAD * 256
@@ -256,7 +256,7 @@ priv fn eclipse_warning(s: [u32], mut p: [u32], flow: u32) {
     cast_off(mut p, x, y, r, ink, age, 20, 4)
 }
 
-priv fn eclipse_burst(s: [u32], mut p: [u32], flow: u32) {
+priv fn eclipse_burst<P: Brush>(s: [u32], mut p: [P], flow: u32) {
     let x = s[ECLIPSE_X].to_i32()
     let y = floor_y(s[ECLIPSE_Y])
     let age = blast_age(s[ECLIPSE_BURST], ECLIPSE_BURST_LASTS, flow)
@@ -270,7 +270,7 @@ priv fn eclipse_burst(s: [u32], mut p: [u32], flow: u32) {
 }
 
 /// Streaks and thinning afterimages along the last half second of the echo's path.
-priv fn eclipse_trail(s: [u32], a: [u32], mut p: [u32], flow: u32, shown: u32) {
+priv fn eclipse_trail<P: Brush>(s: [u32], a: [u32], mut p: [P], flow: u32, shown: u32) {
     let (gx, gy) = eclipse_spot(s, ECLIPSE_DELAY, flow)
     let x: i32 = gx
     let y: i32 = gy
@@ -286,7 +286,7 @@ priv fn eclipse_trail(s: [u32], a: [u32], mut p: [u32], flow: u32, shown: u32) {
                 let lift = 10 + band * 13
                 line(mut p, x, y - lift, tx, ty - lift, 0xa974ff, fade)
             }
-            if i % 2 == 0 { eclipse_knight(a, mut p, word, tx, ty, fade / 2) }
+            if i % 2 == 0 { echo_pose(a, mut p, word, tx, ty, fade / 2) }
         }
         x = tx
         y = ty
@@ -294,15 +294,19 @@ priv fn eclipse_trail(s: [u32], a: [u32], mut p: [u32], flow: u32, shown: u32) {
 }
 
 /// The hero's sprite recast in translucent amethyst, with the feet at (`x`, `y`).
-priv fn eclipse_knight(a: [u32], mut p: [u32], word: u32, x: i32, y: i32, alpha: u32) {
+priv fn echo_pose<P: Brush>(a: [u32], mut p: [P], word: u32, x: i32, y: i32, alpha: u32) {
     let pose = (word >> 19) & 15
     let flip = (word & ECLIPSE_LEFTWARD) != 0
-    let art = ART.sprite(a, pose)
     // The painted body stands 5 pixels ahead of the middle of its tile, and a dash floats by 3.
     let lean: i32 = if flip { 5 } else { -5 }
     let lift: i32 = if pose == 2 { 42 } else { 39 }
-    let left = x + lean - art.w.to_i32() / 2
-    let top = y - lift - art.h.to_i32() / 2
+    eclipse_knight(a, mut p, pose, x + lean, y - lift, flip, alpha)
+}
+
+fn pixel_eclipse_knight(a: [u32], mut p: [u32], pose: u32, x: i32, y: i32, flip: bool, alpha: u32) {
+    let art = ART.sprite(a, pose)
+    let left = x - art.w.to_i32() / 2
+    let top = y - art.h.to_i32() / 2
     for j in 0..art.h {
         let row = ART.clip(a, art, j, left, top, flip)
         for i in 0..row.len {

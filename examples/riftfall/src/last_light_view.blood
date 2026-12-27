@@ -28,7 +28,7 @@ fn fall_cause(code: u32) -> str {
     }
 }
 
-fn light_buttons(h: [u32], a: [u32], mut p: [u32]) {
+fn light_buttons<P: Brush>(h: [u32], a: [u32], mut p: [P]) {
     let title = "Last Light"
     let note = "Practice only. Your result is safe."
     menu_plate(mut p, 172, 450, 616, 82, 9, false)
@@ -42,7 +42,7 @@ fn light_buttons(h: [u32], a: [u32], mut p: [u32]) {
     for i in 0..3u32 { light_view_button(a, mut p, i, h[LIGHT_HOVER] == i + 1) }
 }
 
-priv fn light_view_button(a: [u32], mut p: [u32], i: u32, lit: bool) {
+priv fn light_view_button<P: Brush>(a: [u32], mut p: [P], i: u32, lit: bool) {
     let keys = ["1", "2", "3"]
     let names = ["Replay my fall", "Rewind and play", "Last dodge"]
     let notes = ["Watch it unfold", "Up to 3 seconds", "Final 0.1 seconds"]
@@ -65,7 +65,7 @@ priv fn light_view_button(a: [u32], mut p: [u32], i: u32, lit: bool) {
 
 // Practice
 
-fn light_view(s: [u32], h: [u32], a: [u32], mut p: [u32]) {
+fn light_view<P: Brush>(s: [u32], h: [u32], a: [u32], mut p: [P]) {
     if s[MODE] == PLAY {
         // The corners beside the skill gems lie below the arena floor.
         light_view_status(h, a, mut p)
@@ -82,7 +82,7 @@ priv fn light_view_left(h: [u32]) -> u32 {
     h[RECALL_COUNT] - h[LIGHT_POS]
 }
 
-priv fn light_view_status(h: [u32], a: [u32], mut p: [u32]) {
+priv fn light_view_status<P: Brush>(h: [u32], a: [u32], mut p: [P]) {
     let mode = h[LIGHT_MODE]
     let left = light_view_left(h)
     let last = mode == LIGHT_WAIT && left <= RECALL_DODGE_LEAD
@@ -112,7 +112,7 @@ priv fn light_view_phase(mode: u32, left: u32) -> str {
 }
 
 // The ruby end of the bar is the final moment before the original fall.
-priv fn light_view_timeline(h: [u32], mut p: [u32], last: bool) {
+priv fn light_view_timeline<P: Brush>(h: [u32], mut p: [P], last: bool) {
     let count = h[RECALL_COUNT]
     let x = LIGHT_VIEW_BAR_X
     let y = LIGHT_VIEW_BAR_Y
@@ -138,7 +138,7 @@ priv fn light_view_span(ticks: u32, count: u32) -> i32 {
 }
 
 // Seconds with one decimal, rounded up so time left never reads as zero.
-priv fn light_view_countdown(a: [u32], mut p: [u32], left: u32, rgb: u32) {
+priv fn light_view_countdown<P: Brush>(a: [u32], mut p: [P], left: u32, rgb: u32) {
     let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
     let unit = "s to your fall"
     let tenths = (std.num.min(left, 180) * 10 + 59) / 60
@@ -154,7 +154,7 @@ priv fn light_view_countdown(a: [u32], mut p: [u32], left: u32, rgb: u32) {
     label(a, mut p, whole, 4, pen, 513, rgb, -1)
 }
 
-priv fn light_view_hints(h: [u32], a: [u32], mut p: [u32]) {
+priv fn light_view_hints<P: Brush>(h: [u32], a: [u32], mut p: [P]) {
     let mode = h[LIGHT_MODE]
     menu_plate(mut p, 664, 464, 276, 62, 9, false)
     menu_diamond(mut p, 802, 464, 4, MENU_TEAL, 255)
@@ -174,7 +174,7 @@ priv fn light_view_hints(h: [u32], a: [u32], mut p: [u32]) {
 
 // Result
 
-priv fn light_view_result(s: [u32], h: [u32], a: [u32], mut p: [u32]) {
+priv fn light_view_result<P: Brush>(s: [u32], h: [u32], a: [u32], mut p: [P]) {
     let watched = h[LIGHT_MODE] == LIGHT_REPLAY
     menu_dim(s, mut p, 165)
     menu_plate(mut p, 276, 164, 408, 230, 14, false)

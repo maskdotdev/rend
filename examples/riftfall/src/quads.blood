@@ -1,0 +1,271 @@
+namespace riftfall
+
+// Only the quads build links this painter. The sheet holds 100 frames, five
+// faces, ten bosses, three alternate sets of twelve hero poses and stage masks.
+priv const RUNNER: u32 = 621
+priv const MASK: u32 = RUNNER + 3 * 8 * 3
+priv const CAST_CELLS: u32 = MASK + 4
+priv const CAST_BOSS: u32 = 575
+priv const CAST_KIT: u32 = 585
+
+// The game keeps a small table and the ordinary Rend cue bank. Validate every
+// source rectangle before opening the session. No frame-sized wall is needed.
+fn prepare_quads(mut a: [u32]) -> u32 {
+    if !ART.fits(a) || a[20] != 0x32714652 || a[21] != CAST_CELLS || a[19] != 64 + 4 * CAST_BOSS { return 0 }
+    if a[22] != 1024 || a[23] == 0 || a[23] > 2048 || a[23] % 8 != 0 { return 0 }
+    if a[16] != 64 + 4 * CAST_CELLS || a[16].to_u64() > a.len() { return 0 }
+    for i in 0..CAST_CELLS.to_u64() {
+        let at = 64 + 4 * i
+        let w = a[at + 1]
+        let h = a[at + 2]
+        if w == 0 || w > 256 || h == 0 || h > 352 || a[at + 3] > 256 { return 0 }
+        if i >= RUNNER.to_u64() && i < MASK.to_u64() && (h != 44 || a[at + 3] + w > 196) { return 0 }
+        if (a[at] & 65535) + w > a[22] || (a[at] >> 16) + h > a[23] { return 0 }
+    }
+    let cues = rend.Atlas { width: 128, height: 64, cues: 12 }
+    let scratch: [u32; 8192] = [0; 8192]
+    if cues.prepare(mut a, mut scratch) { 1 } else { 0 }
+}
+
+// Zero is the full-size cover. The map and the chambers share the other eleven paintings.
+fn draw(s: [u32], prev: [u32], alpha: u32, a: [u32], h: [u32], mut p: [rend.Canvas]) -> u32 {
+    if p.len() != 1 || s.len() != WORDS || prev.len() != WORDS || alpha > 256 { return 0 }
+    if h.len() != 0 && h.len() != LOG_WORDS { return 0 }
+    if !ART.fits(a) || a[3] != 1 || a[20] != 0x32714652 || !state_valid(s) || s[ARENA] > 5 { return 0 }
+    let index = backdrop(s)
+    p[0].background(stage_plate(index))
+    p[0].stage(2)
+    p[0].backdrop(quad_area(0, 0, 960, 540), 0xffffffff)
+    if index >= 6 && index < 86 { room_light(index, a, mut p) }
+    scene(s, prev, alpha, a, h, mut p)
+    1
+}
+
+// Half pixels put an odd-width line through the centers of its end pixels.
+@inline
+priv fn quad_area(x: i32, y: i32, w: i32, h: i32) -> rend.Area { rend.area(x * 2, y * 2, w * 2, h * 2) }
+
+@inline
+priv fn tint(rgb: u32, alpha: u32) -> u32 { (rgb << 8) | std.num.min(alpha, 255) }
+
+@inline
+priv fn cast_rect(a: [u32], id: u32) -> rend.Rect {
+    let at = 64 + id.to_u64() * 4
+    rend.Rect { x: a[at] & 65535, y: a[at] >> 16, w: a[at + 1], h: a[at + 2] }
+}
+
+@inline
+priv fn actor_cell(id: u32) -> u32 { if id < ART.sprites { id } else { CAST_BOSS + id - ART.sprites } }
+
+priv fn costume_cell(id: u32, kit: u32) -> u32 { if kit == 0 { id } else { CAST_KIT + (kit - 1) * 12 + id } }
+
+priv fn sprite(a: [u32], mut c: rend.Canvas, id: u32, x: i32, y: i32, flip: bool, alpha: u32, flash: u32, rim: u32) {
+    if id >= CAST_CELLS { return }
+    let src = cast_rect(a, id)
+    let w = src.w.to_i32()
+    let h = src.h.to_i32()
+    c.sprite(quad_area(x - w / 2, y - h / 2, w, h), src, tint(0xffffff, alpha), flash, rim, flip)
+}
+
+priv fn glyph(a: [u32], mut c: rend.Canvas, style: u32, code: u32, x: i32, y: i32, rgb: u32, shadow: bool) -> i32 {
+    let letter = ART.glyph(a, style, code)
+    if code != 32 {
+        let xy = letter.at.to_u32()
+        let from = rend.Rect { x: xy & 65535, y: xy >> 16, w: letter.w, h: letter.h }
+        let top = y - letter.h.to_i32() / 2 + if shadow { 1 } else { 0 }
+        let color = if shadow { 165u32 } else { tint(rgb, 255) }
+        c.sprite(quad_area(x - 2, top, letter.w.to_i32(), letter.h.to_i32()), from, color)
+    }
+    letter.advance
+}
+
+// These three 160×100 masks begin the sheet. Their impact radius is 64
+// texels, so one game pixel of radius takes four 256ths of scale.
+priv fn heat(mut c: rend.Canvas, layer: u32, x: i32, y: i32, radius: i32, rgb: u32, power: i32, flip: bool) {
+    if radius < 1 || power <= 0 { return }
+    let from = rend.Rect { x: layer * 160, y: 0, w: 160, h: 100 }
+    c.put(from, rend.Put { x: x * 2 + 1, y: y * 2 + 1, color: tint(rgb, fx_alpha(power)),
+        scale: radius.to_u32() * 4, mirror: flip, add: true, sharp: true })
+}
+
+// Keep the edge fixed at the dodge boundary until impact. Only the broken
+// front moves. Both players use the same windup, flash and dissipation.
+priv fn quad_warning(mut c: rend.Canvas, x: i32, y: i32, r: i32, rgb: u32, age: i32, urgent: bool) {
+    if r < 2 || r > 192 || age >= 512 { return }
+    let t = std.num.clamp(age, 0, 256)
+    let fade = std.num.min(256, 512 - age)
+    let blast = age > 256
+    let flash = if urgent { 36 } else { 0 }
+    let edge = if blast { std.num.max(0, 256 - (age - 256) * 6) } else { 174 + t / 4 + flash }
+    let h = r * 5 / 8
+    let flip = (x + y) % 2 == 0
+    c.ellipse(quad_area(x - r, y - h, r * 2 + 1, h * 2 + 1), tint(0x100817, fx_alpha(fade / 4)))
+    heat(mut c, 0, x, y, r, rgb, (65 + t / 3 + flash + (if blast { fade / 3 } else { 0 })) * fade / 256, flip)
+    heat(mut c, 1, x, y, r, rgb, edge, flip)
+    heat(mut c, 1, x, y, r, 0xffe6bd, edge / 5, flip)
+    let reach = if blast { r * (300 - fade * fade / 245) / 256 } else { r * (28 + t * 4 / 5) / 256 }
+    heat(mut c, 2, x, y, reach, rgb, if blast { fade } else { 56 + t / 3 + flash }, flip)
+    if blast { heat(mut c, 2, x, y, reach, 0xffefd1, fade / 3, flip) }
+}
+
+impl Brush for rend.Canvas {
+    fn runner(a: [u32], mut p: [Self], goal: u32, fill: u32, tone: u32) {
+        // Each band has a separate left inset. Mirror the complete design about the hall.
+        let first = RUNNER + (if goal == GUARDIAN { 0 } else if goal == DUEL { 24 } else { 48 })
+        for side in [-1i32, 1] {
+            let center = 480 + (if goal == HUNT { side * 204 } else { 0 })
+            for band in 0..8u32 {
+                for layer in 0..3u32 {
+                    let id = first + band * 3 + layer
+                    let src = cast_rect(a, id)
+                    let offset = a[64 + id.to_u64() * 4 + 3].to_i32()
+                    let w = src.w.to_i32()
+                    let x = center + side * offset - (if side < 0 { w } else { 0 })
+                    let y = 140 + 44 * band.to_i32()
+                    let color = if layer == 0 { tint(fill, 107) } else if layer == 1 { 0x0906126b } else { 0xd2a5576b }
+                    p[0].sprite(quad_area(x, y, w, 44), src, color, 0, 0, side < 0)
+                    if layer == 2 {
+                        p[0].sprite(quad_area(x - 7 * side, y, w, 44), src, tint(tone, 54), 0, 0, side < 0)
+                    }
+                }
+            }
+        }
+    }
+    fn shaft(a: [u32], mut p: [Self], x: i32, slope: i32, rgb: u32) {
+        let left = if slope > 0 { x - 80 } else { x - 288 }
+        p[0].sprite(quad_area(left, 0, 368, 370), cast_rect(a, MASK), tint(rgb, 59), 0, 0, slope < 0)
+    }
+    fn ray(a: [u32], mut p: [Self], post: i32, side: i32, hue: u32) {
+        p[0].sprite(quad_area(post - 92, 53, 192, 190), cast_rect(a, MASK + 1), tint(hue, 28), 0, 0, side < 0)
+    }
+    fn edges(a: [u32], mut p: [Self]) {
+        let strip = cast_rect(a, MASK + 2)
+        p[0].sprite(quad_area(0, 0, 64, 540), strip, 0x04061080)
+        p[0].sprite(quad_area(896, 0, 64, 540), strip, 0x04061080, 0, 0, true)
+        p[0].sprite(quad_area(0, 476, 960, 64), cast_rect(a, MASK + 3), 0x04061080)
+    }
+    fn diamond(mut p: [Self], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+        if r < 0 { return }
+        let side = ((r * 2 + 1) * 362 + 128).to_u32() / 256
+        p[0].bar(2 * x + 1, 2 * y + 1, side, side, 8192, tint(rgb, alpha))
+    }
+    fn filament(mut p: [Self], x: i32, y: i32, xx: i32, yy: i32, rgb: u32, light: i32, breadth: i32) {
+        if light <= 0 { return }
+        let level = fx_alpha(light)
+        let w = std.num.max(2, breadth)
+        let color = tint(rgb, level)
+        let from_x = 2 * x + 1
+        let from_y = 2 * y + 1
+        let to_x = 2 * xx + 1
+        let to_y = 2 * yy + 1
+        if w >= 4 {
+            p[0].line(from_x, from_y, to_x, to_y, 6, tint(rgb, level / 2), true)
+        } else {
+            p[0].glow(quad_area(xx - w * 2, yy - w * 2, w * 4 + 1, w * 4 + 1), tint(rgb, level / 3), true)
+        }
+        p[0].line(from_x, from_y, to_x, to_y, 2, color)
+        if light > 80 { p[0].line(from_x, from_y, to_x, to_y, 2, tint(0xfff4d9, fx_alpha(light * 5 / 4 - 92))) }
+    }
+    fn stone(mut p: [Self], dx: i32, top: i32, bit: i32, h: i32, rgb: u32, light: u32) {
+        let tilt: u32 = if h % 2 == 0 { 6500 } else { 59036 }
+        let x = 2 * dx + 1
+        let y = 2 * top + 1
+        let span = bit.to_u32()
+        p[0].bar(x, y, span * 3 + 2, span * 4 + 2, tilt, tint(rgb, light))
+        p[0].bar(x, y + 1, span * 3, span * 4, tilt, tint(0x1e1525, light))
+        p[0].bar(x, y - bit, span * 3, span * 2, tilt, tint(0x604461, light))
+    }
+    fn dot(mut p: [Self], x: i32, y: i32, rgb: u32, alpha: u32) {
+        p[0].solid(quad_area(x, y, 1, 1), tint(rgb, alpha))
+    }
+    fn rect(mut p: [Self], x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
+        if w > 0 && h > 0 { p[0].solid(quad_area(x, y, w, h), tint(rgb, alpha)) }
+    }
+    fn line(mut p: [Self], x: i32, y: i32, x2: i32, y2: i32, rgb: u32, alpha: u32) {
+        let color = tint(rgb, alpha)
+        if x == x2 || y == y2 {
+            let left = std.num.min(x, x2)
+            let top = std.num.min(y, y2)
+            p[0].solid(quad_area(left, top, std.num.max(x, x2) - left + 1, std.num.max(y, y2) - top + 1), color)
+        } else {
+            p[0].line(2 * x + 1, 2 * y + 1, 2 * x2 + 1, 2 * y2 + 1, 2, color)
+        }
+    }
+    fn halo(mut p: [Self], x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) {
+        if radius < 1 { return }
+        let r = radius + radius / 6
+        p[0].glow(quad_area(x - r, y - r, r * 2 + 1, r * 2 + 1), tint(rgb, alpha), true)
+    }
+    fn disc(mut p: [Self], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+        if rx < 0 || ry < 0 { return }
+        p[0].ellipse(quad_area(x - rx, y - ry, 2 * rx + 1, 2 * ry + 1), tint(rgb, alpha))
+    }
+    fn hoop(mut p: [Self], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+        if rx < 0 || ry < 0 { return }
+        let thickness = std.num.min(1000i32, 1200 / std.num.max(1, std.num.min(rx, ry)))
+        p[0].ring(quad_area(x - rx, y - ry, 2 * rx + 1, 2 * ry + 1), tint(rgb, alpha), thickness.to_u32())
+    }
+    fn stamp(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, alpha: u32) {
+        if id < 110 { sprite(a, mut p[0], actor_cell(id), x, y, flip, alpha, 0, 0) }
+    }
+    fn bright(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, rgb: u32, strength: u32) {
+        let shade = if rgb == 0xff3b4f { 0xff7884 } else { 0xfff5dd }
+        p[0].put(cast_rect(a, id), rend.Put { x: x * 2, y: y * 2, mirror: flip, sharp: true, color: tint(shade, 255), flash: strength })
+    }
+    fn lit_actor(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, shade: u32, charge: u32, red: u32) {
+        let from = cast_rect(a, actor_cell(id))
+        let power = if red > 0 { 26 + std.num.min(red, 8) * 28 } else { charge * 5 / 7 }
+        let color = tint(if red > 0 { 0xff4124 } else { shade }, power)
+        p[0].put(from, rend.Put { x: x * 2, y: y * 2, mirror: flip, sharp: true })
+        p[0].put(from, rend.Put { x: x * 2, y: y * 2, mirror: flip, sharp: true, color, add: true })
+    }
+    fn cloak(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+        sprite(a, mut p[0], costume_cell(id, kit), x, y, flip, 255, 0, 0)
+    }
+    fn lantern_rim(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+        sprite(a, mut p[0], costume_cell(id, kit), x, y, flip, 190, 0, 780)
+    }
+    fn label(a: [u32], mut p: [Self], value: str, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+        let left = ink_left(x, measure(a, value, style), align)
+        for pass in 0..2u32 {
+            let pen = left
+            for i in 0..value.len() {
+                pen += glyph(a, mut p[0], style, value.byte(i).to_u32(), pen, y, rgb, pass == 0)
+            }
+        }
+    }
+    fn numeral(a: [u32], mut p: [Self], value: u32, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+        let first: u32 = 1
+        let width = ART.glyph(a, style, 48 + value % 10).advance
+        while value / first >= 10 {
+            first *= 10
+            width += ART.glyph(a, style, 48 + value / first % 10).advance
+        }
+        let left = ink_left(x, width, align)
+        for pass in 0..2u32 {
+            let pen = left
+            let unit = first
+            while unit > 0 {
+                pen += glyph(a, mut p[0], style, 48 + value / unit % 10, pen, y, rgb, pass == 0)
+                unit /= 10
+            }
+        }
+    }
+    fn brand(mut p: [Self], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent: bool) {
+        quad_warning(mut p[0], cx, cy, radius, rgb, age, urgent)
+    }
+    fn trace_quad(mut p: [Self], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
+        // The curved sword trail is a strip of short, tapered segments.
+        let x = ax + dx + 1
+        let y = ay + dy + 1
+        let w = (rend.distance(dx - ax, dy - ay) + rend.distance(cx - bx, cy - by))
+        p[0].line(x, y, bx + cx + 1, by + cy + 1, std.num.max(w, 2), tint(rgb, fx_alpha(level)))
+    }
+    fn eclipse_knight(a: [u32], mut p: [Self], pose: u32, x: i32, y: i32, flip: bool, alpha: u32) {
+        sprite(a, mut p[0], costume_cell(pose, 3), x, y, flip, alpha, 0, 0)
+    }
+    fn large_landmark(a: [u32], mut p: [Self], id: u32, x: i32, y: i32, flip: bool) {
+        let from = cast_rect(a, id)
+        p[0].put(from, rend.Put { x: x * 2, y: (y - from.h.to_i32()) * 2, scale: 512, mirror: flip, color: 0xffffffd7, sharp: true })
+    }
+}

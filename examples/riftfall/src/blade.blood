@@ -103,7 +103,9 @@ fn hurt(mut s: [u32], amount: u32) {
 /// Corpses stay in their slot until the enemy file is done with them.
 fn wound(mut s: [u32], u: u64, amount: u32, push: i32) {
     if amount == 0 || s[u + LIFE] == 0 { return }
-    s[u + LIFE] -= std.num.min(s[u + LIFE], amount)
+    let exposed = s[GUARD_BREAK] > 0 && u == foe(0)
+    let power = if exposed { amount + amount / 2 } else { amount }
+    s[u + LIFE] -= std.num.min(s[u + LIFE], power)
     s[u + RED] = 8
     s[TOTAL_HITS] += 1
     s[CUES] |= HIT
@@ -369,6 +371,9 @@ priv fn blade_sweep(mut s: [u32], arc: u32, range_out: i32, power: u32, push: i3
         let dy = s[u + EY].to_i32() - hy
         if !blade_within(dx, dy, range_out + blade_girth(s[u + KIND])) { continue }
         if !blade_in_arc(dx, dy, arc) { continue }
+        if i == 0 && s[DUNGEON] > 0 && s[RIPOSTE] > 0 && s[DASH] == 0 {
+            if s[BOSS_MAX] > 0 || chamber(s).goal == CHAMPION { break_guard(mut s, u) }
+        }
         wound(mut s, u, power, push)
         hits += 1
     }

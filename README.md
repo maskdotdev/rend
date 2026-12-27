@@ -49,6 +49,8 @@ While that tab is open, run `./rend live sunskip step 20 --keys Space` in a seco
 ./rend playtest riftfall --policy duelist --trials 1000
 ```
 
+Riftfall uses Quads by default. Run `./rend run riftfall` and press **C** on the title screen to open the dungeon map. To play the same game with Pixels, use `./rend --renderer pixels run riftfall`.
+
 To let people play, run `./rend share` and open its address. Every run they play [comes back as a recording](docs/games.md#let-people-play), and `./rend runs` shows where they stopped and what they said.
 
 In the demo, press **Enter** to take over. Move with **WASD**, hold **Z** to swing, dodge with **X** and press **C** for Lantern Nova. On a Mac, use `--target both` to open native and web players together.
@@ -112,7 +114,7 @@ The [Targets example](docs/playtesting.md) has two overlapping controls. A press
 | [Wispwake](docs/preview.md) | Run `./rend dev --targets web` and reload a shader while playing. Install a [signed game update](docs/milestone-5.md) and recover from a bad one. |
 | [Quiver](examples/quiver/src) | Hold Space to draw the bow and release to shoot. Try the [recording and fork test](tests/pixels/quiver.mjs). |
 | [Driftline and Foxfire](docs/worlds.md) | Race a coast road with `./rend run driftline` or edit it with `./rend dev driftline`. Their rules are ordinary Blood structs and the GPU draws them in every player. |
-| [Riftfall](docs/milestone-10.md) | Fight through five rooms, fork a card choice, replay a death and take over. |
+| [Riftfall](docs/milestone-10.md) | Explore 64 chambers in ten dungeons or play the five-room Quick Run. Replay a death and take over. |
 | [Emberfall](docs/milestone-9.md) | Run `./rend playtest emberfall --policy defend --seed 1234` or [compare orders from Python](docs/batch.md). The original game, [Legions](docs/legions.md) and [Grand Siege](docs/grand-siege.md) need local Fractara artwork for graphics. |
 | [Fractara encounter](docs/milestone-3.md) | Play [two clients in one world](docs/milestone-4.md) and restore an earlier checkpoint. Live play needs an authorized Fractara checkout and PostgreSQL 16. |
 

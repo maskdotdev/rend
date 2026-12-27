@@ -7,6 +7,7 @@
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
 #   ./rend run GAME        play a game on this computer
+#   ./rend --renderer quads run GAME   select a second presentation declared by the game
 #   ./rend playtest GAME   let a game's agent play, one seed or thousands
 #   ./rend replay GAME F   verify a recording, then watch it in a player
 #   ./rend inspect GAME F  look at any moment of a recording by field name, or ask why it was lost
@@ -137,6 +138,25 @@ if [ "${1:-}" = tools ]; then
         *) die 'Usage: ./rend tools native|check|wasm|wasm-ld|bun' ;;
     esac
     exit
+fi
+
+# Keep a presentation choice local to the named game, including child processes.
+# The compiler and catalog may also open other projects.
+if [ "${1:-}" = --renderer ]; then
+    [ "$#" -ge 4 ] || die 'Usage: ./rend --renderer RENDERER COMMAND GAME ...'
+    REND_RENDERER=$2
+    shift 2
+    case $1 in
+        export) if [ "$2" = check ]; then REND_RENDERER_GAME=${3:-}; else REND_RENDERER_GAME=$2; fi ;;
+        dev|run|live|playtest|replay|fork|check|pace|devices|inspect|test|share) REND_RENDERER_GAME=$2 ;;
+        riftfall) REND_RENDERER_GAME=riftfall ;;
+        *) die 'Choose a game command, such as ./rend --renderer quads run riftfall.' ;;
+    esac
+    case $REND_RENDERER_GAME in
+        */*|.|..) REND_RENDERER_GAME=$(CDPATH='' cd -- "$REND_RENDERER_GAME" && pwd -P) || die 'Choose an existing game folder.' ;;
+        ""|*[!a-z0-9_]*) die 'The renderer choice needs a game name or folder.' ;;
+    esac
+    export REND_RENDERER REND_RENDERER_GAME
 fi
 
 case ${1:-}/${2:-} in

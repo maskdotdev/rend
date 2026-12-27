@@ -21,6 +21,8 @@ const usage = `Fractara · Riftfall
   ./rend riftfall explore FILE [--draft 1] [--policy scout] [--save BEST.rfr]
   ./rend riftfall fork FILE --draft 1 --card 2 [--policy kite] [--save BRANCH.rfr]
 
+Press C on the title screen for the dungeons. Up and down choose a destination.
+Left and right jump between the two ends of a route. Enter descends.
 Use WASD or arrows, hold Z to swing, X to dash and C for Lantern Nova.
 Enter confirms, 1–3 pick cards, Escape pauses. M toggles sound, F toggles
 fullscreen and V saves a replay. A seeded launch leaves your profile alone.
@@ -28,7 +30,9 @@ Policies include idle, scout, rush, kite, duelist (counters), breach (1,000 enem
 (a disposable profile with the shadow challenge unlocked). A single playtest
 can save an input tape. Replay verifies every tape before opening a window.
 Use --rematch on a loss to open Last Light. 1 replays, 2 rewinds and 3 tries the last dodge.
-Explore plays every card path from a draft, up to 81 futures for a single run.`
+Dungeon policies visit each destination with a scout and the necessary seal.
+Choose pit, works, monastery, fracture, mother-tree, hunt, altar, lair, crucible or bloom.
+Explore plays every card path from a draft, up to 2,187 paths over seven decisions.`
 
 const flags = Object.fromEntries(["seed", "target", "out", "trials", "jobs", "policy", "ticks", "save",
   "draft", "card"].map(name => [name, { type: "string" }]))
@@ -145,7 +149,7 @@ async function main() {
   }
   const { bytes: original, ...verified } = play(world, { replay })
   if (command === "explore") {
-    const fork = number(o.draft ?? "1", "draft", 1, 4)
+    const fork = number(o.draft ?? "1", "draft", 1, 7)
     const begin = performance.now()
     const { bytes, ...result } = explore(world, replay, { fork, policy, limit: ticks })
     const searchMs = Math.round((performance.now() - begin) * 1000) / 1000
@@ -155,7 +159,7 @@ async function main() {
     return report({ ...result, parent: verified.hash, searchMs, saved: o.save && write(o.save, bytes) })
   }
   if (command === "fork") {
-    const fork = number(o.draft, "draft", 1, 4), card = number(o.card, "card", 1, 3)
+    const fork = number(o.draft, "draft", 1, 7), card = number(o.card, "card", 1, 3)
     const { bytes: branch, ...summary } = play(world, { replay, fork, card, policy, limit: ticks })
     const prefix = verified.drafts[fork - 1]
     if (!prefix || prefix.hash !== summary.drafts[fork - 1]?.hash) throw Error("The prefix changed.")

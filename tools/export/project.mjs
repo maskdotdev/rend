@@ -55,8 +55,10 @@ export function called({ name, home }) {
 }
 
 /** Takes what findGame does. */
-export function readProject(game) {
+export function readProject(game, { renderer: requested } = {}) {
   const { name, home } = findGame(game), elsewhere = home.startsWith("..")
+  const target = process.env.REND_RENDERER_GAME
+  if (requested === undefined && target && (target === name || target === resolve(root, home))) requested = process.env.REND_RENDERER
   const config = join(elsewhere ? resolve(root, home) : home, "export.json")
   let project
   try {
@@ -66,6 +68,9 @@ export function readProject(game) {
     throw Error(`No offline export at ${config}. Try sunskip or wispwake.`)
   }
   const { title, id, renderer, controls } = project
+  if (requested !== undefined && requested !== renderer && !Object.hasOwn(project.presentations ?? {}, requested)) {
+    throw Error(`${config} does not declare a '${requested}' presentation`)
+  }
   const legacy = typeof controls === "string"
   const fields = ["title", "id", "renderer", "controls"]
   const choices = `${config} needs a renderer (quads, pixels, sprites or stage) and controls (button or pair)`
@@ -85,7 +90,7 @@ export function readProject(game) {
     if (!["words", "controls", "bindings"].some(key => Object.hasOwn(project, key))) throw Error(choices)
     // A compact cartridge can still build in a checkout without session tools.
     const { gameProject } = createRequire(import.meta.url)("../pixels/project.mjs")
-    return { name, home, renderer, ...gameProject(project, config, join(root, home)) }
+    return { name, home, renderer: requested ?? renderer, ...gameProject(project, config, join(root, home), requested) }
   }
   if (!["button", "pair"].includes(controls)) throw Error(choices)
   return { name, home, title, id, renderer, controls, sprites: renderer === "sprites", arcade: controls === "button" }
@@ -93,8 +98,8 @@ export function readProject(game) {
 
 // Older cartridge exporters use their original four-field descriptor and receipt. Keep
 // those installations compatible. New projects put everything in export.json.
-export function readGame(game) {
-  const project = readProject(game)
+export function readGame(game, options) {
+  const project = readProject(game, options)
   if (typeof project.controls !== "string") return project
   const { name, title, id, renderer, home } = project
   const config = join(home, "session.json")

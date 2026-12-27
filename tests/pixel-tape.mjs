@@ -14,6 +14,9 @@ import * as reference from "./riftfall/reference-tape.mjs"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
 const riftfall = JSON.parse(readFileSync(join(root, "examples/riftfall/export.json"), "utf8"))
+// Exercise the frozen codec on its exact two original formats as well as
+// testing the current game's wider profile and new magic across both players.
+const legacy = { ...riftfall, tape: { magic: ["RFR1", "RFR2"], profile: 0xffffff } }
 const small = { words: 7, width: 320, height: 180, keys: 7, tape: { magic: ["TINY"], profile: 0 } }
 const largest = { words: 1, width: 1024, height: 1024, keys: 0xffffffff,
   tape: { magic: ["BIG1", "BIG2", "BIG3"], profile: 0xffffffff } }
@@ -275,7 +278,7 @@ async function checkProject(dir, name, project) {
   const native = await build(dir, name, project)
   native("limits")
   const codecs = [tapeCodec(project), bundled(project)]
-  if (project === riftfall) codecs.push(reference)
+  if (project === legacy) codecs.push(reference)
   const runs = makeRuns(project)
   const files = runs.map(run => expected(project, run))
   const inC = writeAll(native, runs)
@@ -298,7 +301,7 @@ async function checkProject(dir, name, project) {
     [keys, width - 1, height - 1], [keys, width - 1, height - 1], [0, 1, 0], [0, 0, 1], [1, 0, 0]] })
   const refusals = checkRefusals(project, codecs, native, base)
   checkDivergence(project, codecs, native)
-  if (project === riftfall) {
+  if (project === riftfall || project === legacy) {
     const cases = join(root, "tests/riftfall/cases")
     const history = readdirSync(cases).filter(file => file.endsWith(".rfr")).map(file => readFileSync(join(cases, file)))
     assert.equal(history.length, 10)
@@ -312,7 +315,7 @@ export async function checkTapes() {
   mkdirSync(join(root, ".rend"), { recursive: true })
   const dir = mkdtempSync(join(root, ".rend/pixel-tape-"))
   try {
-    const projects = Object.entries({ riftfall, small, largest })
+    const projects = Object.entries({ legacy, riftfall, small, largest })
     const results = await Promise.all(projects.map(([name, project]) => checkProject(dir, name, project)))
     console.log("Tapes", JSON.stringify(Object.fromEntries(projects.map(([name], i) => [name, results[i]]))))
   } finally {

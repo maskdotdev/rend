@@ -1,9 +1,22 @@
 {
   "title": "Riftfall",
   "id": "games.rend.riftfall",
-  "renderer": "pixels",
+  "renderer": "quads",
+  "presentations": {
+    "pixels": { "backdrop": true },
+    "quads": {
+      "quads": 12288,
+      "sharp": true,
+      "atlas": { "from": "riftfall", "art": "cast.png" },
+      "background": [
+        "assets/chambers/0.webp", "assets/chambers/1.webp", "assets/chambers/2.webp", "assets/chambers/3.webp",
+        "assets/chambers/4.webp", "assets/chambers/5.webp", "assets/chambers/6.webp", "assets/chambers/7.webp",
+        "assets/chambers/8.webp", "assets/chambers/9.webp", "assets/chambers/10.webp", "assets/chambers/11.webp"
+      ]
+    }
+  },
   "display": "Fractara Riftfall",
-  "description": "Fractara Riftfall. Navigate with arrows and Enter. Move with WASD, strike with Z, dodge with X and cast a lantern nova with C. Escape pauses.",
+  "description": "Fractara Riftfall. C opens Dungeons. Use arrows and Enter to choose a route. Move with WASD, strike with Z, dodge with X and cast a lantern nova with C. Escape pauses.",
   "width": 960,
   "height": 540,
   "words": 16384,
@@ -62,12 +75,12 @@
   "demo": true,
   "pad": true,
   "touch": true,
-  "backdrop": true,
   "waits": "The title screen waits for a choice.",
   "odds": {
     "1048575": "Shards banked over all runs. 60 open Glassfang and 160 open Hearthguard.",
     "3145728": "The chosen blade. Each has its own starting health.",
-    "4194304": "A past victory, which opens the Eclipse challenge."
+    "4194304": "A past victory, which opens the Eclipse challenge.",
+    "4278190080": "Five pairs of dungeon seals. Clearing a first dungeon opens its partner."
   },
   "policies": [
     "idle",
@@ -76,7 +89,17 @@
     "kite",
     "breach",
     "eclipse",
-    "duelist"
+    "duelist",
+    "pit",
+    "works",
+    "monastery",
+    "fracture",
+    "mother-tree",
+    "hunt",
+    "altar",
+    "lair",
+    "crucible",
+    "bloom"
   ],
   "metrics": {
     "mode": "last",
@@ -107,8 +130,9 @@
     "extension": "rfr",
     "magic": [
       "RFR1",
-      "RFR2"
+      "RFR2",
+      "RFR3"
     ],
-    "profile": 16777215
+    "profile": 4294967295
   }
 }

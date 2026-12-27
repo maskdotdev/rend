@@ -4,9 +4,18 @@ namespace riftfall
 fn option_at(mode: u32, x: u32, y: u32) -> u32 {
     if mode == PLAY && x >= 901 && y < 66 { return 10 }
     if mode == HOME {
+        if x >= 548 && x < 906 && y >= 401 && y < 504 { return PICK_MAP }
         if y < 60 && x >= 900 { return 11 }
         if y < 60 && x >= 849 && x < 898 { return 9 }
         if x >= 78 && x < 394 && y >= 270 && y < 505 { return (y - 270) / 47 }
+    }
+    if mode == MAP {
+        if x >= 38 && x < 356 && y >= 86 && y < 446 { return PICK_ROUTE + (y - 86) / 36 }
+        if x >= 38 && x < 356 && y >= 458 && y < 512 { return 8 }
+        if y >= 426 && y < 488 {
+            if x >= 503 && x < 833 { return PICK_DESCEND }
+            if x >= 846 && x < 921 { return PICK_SHADOW }
+        }
     }
     if (mode == ARMORY || mode == GUIDE) && y >= 438 && y < 502 && x >= 368 && x < 592 { return 8 }
     if mode == ARMORY || mode == DRAFT {

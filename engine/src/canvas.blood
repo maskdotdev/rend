@@ -15,6 +15,7 @@ const MAX_EFFECT: u32 = 1000
 
 const SOLID: u32 = 0
 const SPRITE: u32 = 1
+const SHARP_ATLAS: bool = false // Specialized with the list size for pixel art.
 const BACKDROP: u32 = 2
 const GLOW: u32 = 3
 const RING: u32 = 4
@@ -92,6 +93,7 @@ pub struct Canvas {
     priv turn: u32 = 0, priv cos: i32 = 65536, priv sin: i32 = 0,
     priv eye_x: i32 = 0, priv eye_y: i32 = 0, priv mid_x: i32 = 0, priv mid_y: i32 = 0,
     priv reach: i64 = 0x10000000000, priv far: i64 = 0x400000, priv zoom: u32 = 256,
+    // Word 17 keeps the background in the low half and the atlas page in effect bits 20 to 23.
     priv sheet: u32 = 0, priv files: [u32; 14] = [0; 14],
     priv count: u32 = 0, priv lights: u32 = 0,
     // The quads before this one lie in the dark. `dusk` is the color of that dark and 0 without any.
@@ -138,7 +140,7 @@ pub fn Canvas.page(mut c: Canvas, index: u32) {
         c.refuse(EMPTY_PAGE)
         return
     }
-    c.sheet = index << 20
+    c.sheet = c.sheet & 0xffff | index << 20
 }
 
 /// Ends the picture, once. Returns whether it is complete. It may show nothing.
@@ -183,6 +185,12 @@ pub fn Canvas.stage(mut c: Canvas, unit: u32 = 1) {
 
 pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) { c.shape(SOLID, to, color, 0) }
 
+/// Choose one image from the background list before drawing this picture.
+pub fn Canvas.background(mut c: Canvas, page: u32) {
+    if page >= 64 || c.count != 0 || c.lights != 0 { c.refuse(MALFORMED) }
+    else { c.sheet = c.sheet & 0xffff0000 | page }
+}
+
 /// The scene's background image, stretched over `to`. A game with its own backdrop material can
 /// pass it `effect` and `extra`, 0 to 1000 each. The shader reads them as 0 to 1 in `vEffect`.
 pub fn Canvas.backdrop(mut c: Canvas, to: Area, color: u32, effect: u32 = 0, extra: u32 = 0) {
@@ -201,8 +209,8 @@ pub fn Canvas.ring(mut c: Canvas, to: Area, color: u32, thickness: u32) { c.shap
 
 /// Draws `from`, in atlas pixels, over `to`. `flash` and `outline` range from 0 to 1000.
 /// An empty `from` refuses the frame.
-pub fn Canvas.sprite(mut c: Canvas, to: Area, from: Rect, color: u32, flash: u32 = 0, outline: u32 = 0) {
-    c.piece(to, from, color, flash, outline, false)
+pub fn Canvas.sprite(mut c: Canvas, to: Area, from: Rect, color: u32, flash: u32 = 0, outline: u32 = 0, mirror: bool = false) {
+    c.piece(to, from, color, flash, outline, mirror)
 }
 
 /// `sprite` with left and right swapped on request.
@@ -249,7 +257,7 @@ pub fn Canvas.put(mut c: Canvas, from: Rect, at: Put) {
     if at.wide != 256 { across = (across >> 8) * at.wide.to_i64() }
     let w = (across + 256) >> 9
     let h = (from.h.to_i64() * grow + 256) >> 9
-    let flags = if at.sharp { SPRITE } else { SPRITE | FINE }
+    let flags = if SHARP_ATLAS || at.sharp { SPRITE } else { SPRITE | FINE }
     if at.add { flags |= ADD }
     if at.mirror { flags |= MIRROR }
     c.quad(at.x, at.y, w, h, at.turn, Quad {
@@ -308,7 +316,7 @@ pub fn Canvas.light(mut c: Canvas, x: i32, y: i32, radius: u32, color: u32) {
 /// nothing when the picture is empty, was refused, does not fit or needs more than a packet can say.
 pub fn Canvas.write(c: Canvas, mut words: [u32]) -> u32 {
     let count = c.count.to_u64()
-    if c.refused != 0 || c.free != 0 || c.dusk != 0 || count > MAX_PACKETS || count * PACKET_WORDS > words.len() { return 0 }
+    if c.refused != 0 || c.free != 0 || c.sheet & 0xffff != 0 || c.dusk != 0 || count > MAX_PACKETS || count * PACKET_WORDS > words.len() { return 0 }
     for q in c.quads[..count] { if q.kind & ~MIRROR > 0xff || ATLAS_PAGES > 1 && q.effect & 0xf00000 != 0 { return 0 } }
     let at: u64 = 0
     for q in c.quads[..count] {
@@ -430,7 +438,7 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
     if c.plain == 0 { c.free = 1 }
     c.quads[at] = Quad.fill(x, y, w, h, q)
     if clip != 0 { c.quads[at].effect |= clip << 24 }
-    if ATLAS_PAGES > 1 && q.part != 0 { c.quads[at].effect |= c.sheet }
+    if ATLAS_PAGES > 1 && q.part != 0 { c.quads[at].effect |= c.sheet & 0xf00000 }
     c.count += 1
 }
 

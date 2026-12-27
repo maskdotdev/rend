@@ -188,7 +188,24 @@ function projects() {
   refused({ renderer: "stage", presentation: { clips: true } }, /unsupported presentation setting 'clips'/)
   refused({ presentation: { quads: 15 } }, /quads from 16 to 1048576/)
   refused({ presentation: { material: [0, 1, 1, 0] } }, /unsupported presentation setting 'material'/)
-  refused({ words: 9 }, /needs a typed world for the quads renderer/)
+  // A list is one Canvas in either world. A history and old recordings still belong to a world of words.
+  const list = gameProject({ ...settings, words: 9, history: 17, tape: { magic: ["ONE1", "TWO2"] } }, "export.json", root)
+  assert.deepEqual([list.typed, list.words, list.history, list.frameSpan, list.frameWords], [false, 9, 17, 1, 40 + 8 * 1024])
+  refused({ words: 9, presentation: { quads: 15 } }, /quads from 16 to 1048576/)
+  // Every choice is checked, including an inactive one. A presenter may
+  // select its own cache and pictures, never a different game or save.
+  const pair = { ...settings, words: 9, history: 17, renderer: "pixels",
+    presentations: { pixels: { backdrop: true }, quads: { quads: 4096 } } }
+  const first = gameProject(pair, "export.json", root)
+  const second = gameProject(pair, "export.json", root, "quads")
+  assert.deepEqual([first.backdrop, first.presentation, second.backdrop, second.presentation.quads], [true, undefined, false, 4096])
+  assert.deepEqual([first.words, first.history, first.tape], [second.words, second.history, second.tape])
+  assert.throws(() => gameProject(pair, "export.json", root, "sprites"), /does not declare/)
+  refused({ presentations: { pixels: {} } }, /default renderer/)
+  refused({ presentations: { quads: {}, pixels: { backdrop: true } } }, /world of words/)
+  refused({ ...pair, presentation: {} }, /cannot set both/)
+  refused({ ...pair, presentations: { pixels: {}, quads: { words: 10 } } }, /unsupported presentation setting 'words'/)
+  assert.throws(() => readGame("riftfall", { renderer: "stage" }), /does not declare/)
   const stage = gameProject({ ...settings, renderer: "stage" }, "export.json", join(root, "examples/moth")).presentation
   assert.deepEqual([stage.atlas, stage.background, stage.material], [undefined, undefined, [0, 1, 1, 0]])
   const counted = gameProject({ ...settings, renderer: "stage", words: 9, buttons: { left: "L" } }, "export.json", root)

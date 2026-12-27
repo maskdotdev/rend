@@ -28,4 +28,11 @@ uint32_t rq_prepare(uint32_t *atlas, size_t texels, uint32_t width);
 uint32_t rq_draw(const uint32_t *list, size_t words, const uint32_t *atlas, size_t texels, uint32_t atlas_width,
                  const uint32_t *back, size_t back_pixels, uint32_t back_width, uint32_t width, uint32_t height,
                  uint32_t first_row, uint32_t *light, size_t lights, uint32_t *dst, size_t pixels);
+
+// As rq_draw for a whole picture. The first width flags select columns, the next height flags select rows.
+// Writes only the intersections of nonzero flags. Other destination pixels keep their previous values.
+// The light buffer still spans the whole picture. The limits and failure behavior are the same.
+uint32_t rq_sample(const uint32_t *list, size_t words, const uint32_t *atlas, size_t texels, uint32_t atlas_width,
+                   const uint32_t *back, size_t back_pixels, uint32_t back_width, uint32_t width, uint32_t height,
+                   const uint32_t *mask, size_t flags, uint32_t *light, size_t lights, uint32_t *dst, size_t pixels);
 #endif
