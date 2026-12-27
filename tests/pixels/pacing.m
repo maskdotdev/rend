@@ -84,6 +84,10 @@ int main(int argc, char **argv) {
 
         for (int i = 0; i < 200; i++) { if (i % 20 == 0) show(0); [display free]; show(0.5); }
         expect(display.maximumDrawableCount == 2, "a few missed refreshes do not need a third picture");
+        for (int i = 0; i < 60; i++) show(0);
+        [display free];
+        show(0.5);
+        expect(display.maximumDrawableCount == 2, "neither does one long stall");
         for (int i = 0; i < 20; i++) { show(0); [display free]; show(0.5); }
         expect(display.maximumDrawableCount == 3, "a game that misses every other refresh gets one");
         return wrong != 0;

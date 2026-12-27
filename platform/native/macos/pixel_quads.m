@@ -50,7 +50,7 @@ static uint32_t away_width, away_height;
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
 static dispatch_semaphore_t answered; // Counts its answers. Until then `drawable` belongs to that thread.
 static id<CAMetalDrawable> drawable;
-static bool asked;
+static bool asked, fresh; // Whether a question is open, and whether this refresh asked it.
 #ifdef REND_QA
 void (^quads_timed)(double seconds);
 double quads_waited;
@@ -325,6 +325,7 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, char *error) {
 }
 
 void quads_ask(CAMetalLayer *layer) {
+    fresh = !asked;
     if (asked) return; // After a wait in vain the question stays open.
     asked = true;
     dispatch_async(asking, ^{
@@ -335,11 +336,11 @@ void quads_ask(CAMetalLayer *layer) {
 
 // Waits for the answer. Two pictures show a key sooner than three and take less memory. A game that draws for long needs
 // the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
-// picture for a while.
+// picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
 static bool answer(CAMetalLayer *layer, double seconds) {
     static int missed;
     if (WAITED(dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))))) {
-        missed += 8;
+        if (fresh) missed += 8;
         return false;
     }
     asked = false;
