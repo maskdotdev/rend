@@ -29,6 +29,7 @@ const LIST_SCHEMA: u32 = 5
 const TOO_MANY: u32 = 1
 const MALFORMED: u32 = 2
 const NO_PAGE: u32 = 3
+const EMPTY_PAGE: u32 = 6
 // tools/pixels/sources.mjs sets these from the project.
 const ATLAS_PAGES: u32 = 14
 const CLIPS: u64 = 255
@@ -90,7 +91,7 @@ pub struct Canvas {
     priv turn: u32 = 0, priv cos: i32 = 65536, priv sin: i32 = 0,
     priv eye_x: i32 = 0, priv eye_y: i32 = 0, priv mid_x: i32 = 0, priv mid_y: i32 = 0,
     priv reach: i64 = 0x10000000000, priv far: i64 = 0x400000, priv zoom: u32 = 256,
-    priv sheet: u32 = 0, priv spare: [u32; 14] = [0; 14],
+    priv sheet: u32 = 0, priv files: [u32; 14] = [0; 14],
     priv count: u32 = 0, priv lights: u32 = 0,
     // The quads before this one lie in the dark. `dusk` is the color of that dark and 0 without any.
     priv lit: u32 = 0, priv dusk: u32 = 0,
@@ -120,9 +121,22 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.stage()
 }
 
+/// Each list identifies its own pictures, even after the next tick changes them.
+// Pass the slice through. Taking another Canvas value here exceeds the stack for large lists.
+fn picture_pages(mut lists: [Canvas], places: [u32]) {
+    for i in 0..rend.play.PLACES {
+        let page = ATLAS_PAGES.to_u64() - rend.play.PLACES + i
+        lists[0].files[page] = if places[i] < 0x80000000 { places[i] } else { 0 }
+    }
+}
+
 /// Chooses the atlas page for sprites and letters until the next choice or picture.
 pub fn Canvas.page(mut c: Canvas, index: u32) {
     if index >= ATLAS_PAGES { c.refuse(NO_PAGE); return }
+    if rend.play.PLACES != 0 && index >= ATLAS_PAGES - rend.play.PLACES.to_u32() && c.files[index.to_u64()] == 0 {
+        c.refuse(EMPTY_PAGE)
+        return
+    }
     c.sheet = index << 20
 }
 

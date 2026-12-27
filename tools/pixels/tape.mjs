@@ -30,7 +30,7 @@ function mask(name, value, low) {
   return value
 }
 
-export function tapeFormat({ words, width, height, keys, tape, messages, screen, fingers, typing }) {
+export function tapeFormat({ words, width, height, keys, tape, messages, screen, fingers, typing, pictures }) {
   if (!tape || typeof tape !== "object") throw Error("Recordings need tape settings")
   for (const key of Object.keys(tape)) {
     if (!["magic", "profile", "extension", "retired"].includes(key)) throw Error(`Recordings have an unsupported setting '${key}'`)
@@ -50,6 +50,7 @@ export function tapeFormat({ words, width, height, keys, tape, messages, screen,
   const engine = screen ? { [screen.kind]: screen.words } : {}
   if (fingers) engine[FINGERS] = fingers
   if (typing) engine[typing.kind] = typing.words
+  if (pictures) engine[pictures.kind] = 2 * pictures.places
   const engineWords = Object.values(engine).reduce((sum, n) => sum + 2 + n, 0)
   if (screen) [width, height] = screen.max
   integer("width", width, 1, 4096)

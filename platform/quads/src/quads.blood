@@ -117,6 +117,8 @@ fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: 
     for i in 0..pages {
         let broad = if table { atlas[1 + 2 * i] } else { atlas_width }
         let size = if table { atlas[2 + 2 * i].to_u64() } else { atlas.len() }
+        // An empty place has no texels. Quad.known refuses every source on it.
+        if i != 0 && broad == 0 && size == 0 { continue }
         let tall = atlas_height(size, broad.to_u64())
         if (table || size != 0) && tall == 0 || at + size > atlas.len() { return false }
         art[i] = Art { atlas: atlas[at..at + size], width: broad.to_u64(), height: tall, levels: levels(broad.to_u64(), tall),

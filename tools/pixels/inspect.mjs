@@ -286,8 +286,8 @@ export function against(a, b, pattern) {
 export function why(game, tape, policy, seconds = 5) {
   const { world, project } = game, size = world.s.length, begun = performance.now(), stop = begun + seconds * 1000
   const session = project.screen || project.fingers
-  const snapshot = () => [world.s.slice(), session && world.output.slice()]
-  const every = Math.ceil((tape.length + 1) * (size + (session ? world.output.length : 0)) * 4 / KEEP), kept = [], view = viewOf(world.s)
+  const snapshot = () => [world.s.slice(), session && world.output.slice(), world.places?.slice()]
+  const every = Math.ceil((tape.length + 1) * (size + (world.places?.length ?? 0) + (session ? world.output.length : 0)) * 4 / KEEP), kept = [], view = viewOf(world.s)
   const last = world.s.slice()
   let over, final
   const end = walk(game, tape, tick => {
@@ -313,7 +313,7 @@ export function why(game, tape, policy, seconds = 5) {
     let tick = from
     tries++
     while (tick < limit && world.outcome() === "running") {
-      world.tick(world.agent(policy), 0, 0)
+      world.tick(world.agent(policy), 0, 0, world.arrivals())
       if ((++tick & 63) === 0 && performance.now() > stop) late = true
       if (late) break
     }

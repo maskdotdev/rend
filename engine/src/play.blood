@@ -22,6 +22,7 @@ const HEADER: u64 = 40
 const SCHEMA: u32 = 4
 
 // Private to the session. A typed game has no practice, so the word for its jumps is free.
+const PICTURES: u32 = 0
 const SCREEN: u32 = 0 // the project's message kind, zero for a fixed stage
 const TYPING: u32 = 0 // the project's message kind, zero without text fields
 const STAGE: u64 = rend.pixels.RECALL // width and height of the last accepted size
@@ -72,6 +73,10 @@ pub trait Game {
     fn sound(w: Self) -> u32 { 0 }
     /// What happened in the last tick.
     fn events(w: Self) -> rend.Events { rend.Events {} }
+    /// The file wanted in this place after the tick. Zero gives the place up.
+    fn picture(w: Self, place: u32) -> u32 { 0 }
+    /// This place now holds the file requested earlier.
+    fn loaded(mut w: Self, place: u32, file: u32) {}
     /// The track that fits this world, numbered from 1. Zero asks for silence.
     fn music(w: Self) -> u32 { 0 }
     /// The controls in reading order and announcements of the last tick, for a project with reader.
@@ -173,7 +178,7 @@ priv fn wake(quiet: u32, keys: u32, over: bool, mut o: [u32]) -> bool {
 // Only the host keeps messages between ticks. A waiting tick consumes nothing.
 priv fn history(box: Inbox) -> u64 {
     if box.queue == 0 && box.engine == 0 { return NOTES }
-    NOTES + 2 + box.words.to_u64() + box.queue.to_u64() * (2 + box.words.to_u64()) + box.engine
+    NOTES + 2 + box.words.to_u64() + box.queue.to_u64() * (2 + box.words.to_u64()) + box.engine + PLACES
 }
 
 // A recording repeats the opening size with its first input. Only a change should move the camera.
@@ -193,7 +198,7 @@ priv fn current(o: [u32]) -> Screen {
 priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = false) -> bool {
     let at = NOTES + 2 + box.words.to_u64()
     let end = at + h[NOTES].to_u64()
-    if end > h.len() { return false }
+    if end > h.len() - PLACES { return false }
     let count: u32 = 0
     let kinds: u32 = 0
     let points: u64 = 0
@@ -216,6 +221,8 @@ priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = 
                 points = at + 2
             } else if kind == TYPING {
                 if opening || !valid_line(h[at + 2..at + 2 + n]) { return false }
+            } else if kind == PICTURES {
+                if opening || !arrivals(h[h.len() - PLACES..], h[at + 2..at + 2 + n]) { return false }
             } else { return false }
         }
         at += 2 + n
@@ -239,6 +246,15 @@ priv fn receive<W: Game>(box: Inbox, size: Screen, mut w: W, mut h: [u32], mut o
         if h[at] >= 16 { W.receive(mut w, h[at], h[at + 2..next]) }
         else if FINGERS != 0 && h[at] == TOUCHES { fingers<W>(mut w, h[at + 2..next], mut o) }
         else if TYPING != 0 && h[at] == TYPING { type_line<W>(mut w, h[at + 2..next]) }
+        else if PICTURES != 0 && h[at] == PICTURES {
+            let start = h.len() - PLACES
+            for i in 0..(next - at - 2) / 2 {
+                let place = h[at + 2 + 2 * i]
+                let file = h[at + 3 + 2 * i]
+                load_picture<W>(mut w, mut h[start..], place, file)
+            }
+            o[rend.pixels.FLAGS] |= rend.pixels.DIRTY
+        }
         at = next
     }
     h[NOTES] = 0
@@ -260,6 +276,7 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
     let size = if SCREEN != 0 { current(o) } else { Screen { width: rules.width.to_i32(), height: rules.height.to_i32() } }
     if (messages || p.len() != 0) && h.len() != history(box) { return 0 }
     if messages && !batch(box, h, mut size, o) { return 0 }
+    let start = h.len() - PLACES
     if SCREEN != 0 {
         if x >= size.width.to_u32() || y >= size.height.to_u32() { return 0 }
     } else if x >= rules.width || y >= rules.height { return 0 }
@@ -268,6 +285,7 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
         if source != rend.pixels.SOURCE_SCRIPT { return 0 }
         if messages { receive<W>(box, size, mut r[0], mut h, mut o) }
         W.step(mut r[0], Input { keys, x, y })
+        if PLACES != 0 && !pictures<W>(r[0], mut h[start..]) { return 0 }
         if box.queue != 0 && !send<W>(box.words, r[0], mut h) { return 0 }
         o[rend.pixels.FLAGS] = rend.pixels.RECORD | rend.pixels.DIRTY
         o[rend.pixels.KEYS] = keys
@@ -296,6 +314,7 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
     W.keep(r[0], mut p[0])
     if messages { receive<W>(box, size, mut r[0], mut h, mut o) }
     W.step(mut r[0], input)
+    if PLACES != 0 && !pictures<W>(r[0], mut h[start..]) { return 0 }
     if box.queue != 0 && !send<W>(box.words, r[0], mut h) { return 0 }
     o[rend.pixels.KEYS] = input.keys
     o[rend.pixels.HELD] = input.keys
@@ -382,13 +401,18 @@ pub fn draw<W: Game>(rules: Rules, r: [W], h: [u32], p: [W], art: [u32], mut wal
 }
 
 /// Fills the host's own list with one picture. Without `p` it shows the current world, and without a list it does nothing.
-pub fn list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists: [rend.Canvas], mut o: [u32]) -> u32 {
+pub fn list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists: [rend.Canvas], mut o: [u32],
+                     h: [u32]) -> u32 {
     if o.len() != OUTPUT || o[rend.pixels.FORM] == 0 || r.len() != 1 || p.len() > 1 || alpha > WHOLE { return 0 }
     if lists.len() == 0 { return 1 }
     if lists.len() != 1 { return 0 }
     let clock = if W.describe(r[0]) is .Some(scene) { scene.clock } else { 0 }
     if SCREEN != 0 { lists[0].begin(o[STAGE] & 65535, o[STAGE] >> 16, clock) }
     else { lists[0].begin(rules.width, rules.height, clock) }
+    if PLACES != 0 {
+        if h.len() < PLACES { return 0 }
+        rend.picture_pages(mut lists, h[h.len() - PLACES..])
+    }
     if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut lists[0]) } else { W.draw(r[0], p[0], alpha, mut lists[0]) }
     if !lists[0].finish() { return 0 }
     o[rend.pixels.FLAGS] = o[rend.pixels.FLAGS] & (0xffffffff ^ rend.pixels.DIRTY)

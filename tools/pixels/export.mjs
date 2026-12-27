@@ -9,7 +9,8 @@ import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
-import { usedWords } from "./machine.mjs"
+import { checkPictureFile } from "./packet-art.mjs"
+import { pictureMessage, usedWords } from "./machine.mjs"
 import { packageKey } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
 
@@ -24,6 +25,7 @@ export function accept(project, { targets, player }) {
   need(!player || ["session", "portable", "sdl"].includes(player),
     `--player ${player} needs a legacy cartridge. Use --player session for ${project.title}`)
   for (const target of targets) {
+    if (project.pictures && target.name !== "web") throw Error("SDL and Mac players cannot load pictures during play yet. Use --target web.")
     if (target.name === "web" || (target.key === "macos-arm64" && player !== "portable" && player !== "sdl")) continue
     target.player = "portable"
     if (target.name === "macos" && target.arch === "arm64") target.key = packageKey(target.name, target.arch, target.player)
@@ -89,6 +91,16 @@ function inspectPage(project, version, data) {
   need(bundle.length - end < 6 && bundle.subarray(end).every(byte => byte === 0), "the bundle has data after the game")
   const compressedBytes = gzipSync(data, { level: 9 }).length
   let shell = page.replace(text, "")
+  if (project.pictures) {
+    let count = 0
+    shell = shell.replace(/<script type="application\/octet-stream" id="picture(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
+      const file = project.pictures.files[count++]
+      need(file && Number(id) === count, "the page has a missing or invalid picture")
+      checkPictureFile(file, Buffer.from(data, "base64"))
+      return ""
+    })
+    need(count === project.pictures.files.length, "the page is missing pictures")
+  }
   if (project.music) {
     let count = 0
     shell = shell.replace(/<script type="audio\/mpeg" id="music(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
@@ -193,6 +205,8 @@ function playModule(project, bytes, art, seeds) {
   }
   let seed = 1, policy = 0, tick = 0, version = project.tape.magic.length
   must("prepare", a, wall)
+  const places = project.pictures && view(h).subarray(-project.pictures.places)
+  const inbox = places && view(h).subarray(34 + project.messages.words)
   const lines = [`version ${version}`]
   for (policy = 0; policy <= policies.length; policy++) for (seed = 1; seed <= seeds; seed++) {
     tick = 0
@@ -206,6 +220,7 @@ function playModule(project, bytes, art, seeds) {
         x = random % width
         y = (random >>> 8) % height
       }
+      if (places) view(h)[32] = pictureMessage(project.pictures.kind, places, inbox)?.length ?? 0
       must("advance", keys, x, y, source, session, o)
       const answer = view(o)
       need((answer[1] & ~valid) === 0 && (!(answer[0] & 512) || answer[4] + words <= history),

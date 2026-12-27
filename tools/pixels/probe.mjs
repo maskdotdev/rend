@@ -22,12 +22,18 @@ async function play({ policy, seed, profile, limit, draw }) {
   const save = () => tape.encode(world.s)
   let frames = 0, flash
   const step = input => {
+    if (world.places) input = [...input, world.arrivals()]
     // Recorded first, so a trap is in the recording that shows it.
     tape.append(...input)
     world.tick(...input)
     if (!draw || tape.length <= draw.from || frames === draw.count) return
-    const found = look ? look(shown()) : world.draw() && undefined
     frames++
+    if (!look) { world.draw(); return }
+    if (world.places) return shown().then(measure)
+    measure(shown())
+  }
+  function measure(pixels) {
+    const found = look(pixels)
     if (found && !flash) flash = { ...found, from: found.from + draw.from, to: found.to + draw.from, bytes: save() }
   }
   // A game may refuse a profile that no run of it can save.
@@ -36,7 +42,10 @@ async function play({ policy, seed, profile, limit, draw }) {
     return { refused: true }
   }
   try {
-    while (tape.length < limit && world.outcome() === "running") step(press(number, seed, tape.length, project) ?? [world.agent(own), 0, 0])
+    while (tape.length < limit && world.outcome() === "running") {
+      const drawing = step(press(number, seed, tape.length, project) ?? [world.agent(own), 0, 0])
+      if (drawing) await drawing
+    }
     const outcome = world.outcome(), inputs = tape.length, bytes = inputs ? save() : undefined
     const result = { outcome: outcome === "running" ? "unfinished" : outcome, inputs, metrics: world.observe(), hash: world.codec.worldHash(world.s), bytes }
     if (!bytes) return result
@@ -48,11 +57,11 @@ async function play({ policy, seed, profile, limit, draw }) {
       const end = world.s.slice()
       for (let i = 0; i < AFTER; i++) {
         const input = i < AFTER / 3 ? [0, 0, 0] : press(policyNumber([], "+sweep"), seed, i, project)
-        step(input)
+        await step(input)
         const word = end.findIndex((value, at) => value !== world.s[at])
         if (word < 0) continue
         const bytes = save(), after = world.s.slice()
-        step(input)
+        await step(input)
         return { ...result, frames, flash, moved: { word, input, bytes, rests: after.every((value, at) => value === world.s[at]) } }
       }
     }

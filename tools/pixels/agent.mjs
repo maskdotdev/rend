@@ -16,10 +16,14 @@ const observe = world => ({
 })
 
 // `next` returns [keys, x, y] with an optional fourth field of packed messages, or nothing to stop.
-function record(world, { seed, profile, version, first }, next) {
+function record(world, { seed, profile, version, first }, next, recorded = 0) {
   world.reset(seed, profile, version, first)
   const tape = new world.codec.Tape(seed, profile, version)
   for (let input; (input = next(tape.length));) {
+    if (world.places && tape.length >= recorded) {
+      const ready = world.arrivals()
+      if (ready) input = [...input.slice(0, 3), input[3] ? Uint32Array.of(...input[3], ...ready) : ready]
+    }
     world.tick(...input)
     if (!tape.append(...input)) throw Error("The run exceeds the one-hour recording limit.")
   }
@@ -91,7 +95,7 @@ export function fork(world, parent, { at, input, policy = 0, recorded = false,
     if (tick > at) return tick < limit && world.outcome() === "running" && [world.agent(policy), 0, 0]
     if (world.codec.worldHash(world.s) !== original.at.hash) throw Error("The recorded prefix changed.")
     return input
-  })
+  }, recorded ? limit : at + 1)
   return { ...branch, parent: original.hash, at: { ...original.at, replacement: input } }
 }
 

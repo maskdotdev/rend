@@ -35,7 +35,7 @@ export function atlasPages(bytes) {
   return pages
 }
 
-export function createQuads(canvas, { preserve = false } = {}) {
+export function createQuads(canvas, { preserve = false, pictures } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
     preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
   if (!gl) return null
@@ -96,6 +96,7 @@ export function createQuads(canvas, { preserve = false } = {}) {
       textures[i] = texture(unit, atlas[i], LEVELS)
       gl.uniform1i(i ? program["uPage" + i] : program.uAtlas, unit)
     }
+    pictures?.attach(gl, program, texture)
     if (program.uBack) gl.uniform1i(program.uBack, 1)
     gl.useProgram(cover.program)
     gl.uniform1i(cover.uLight, 2)
@@ -195,15 +196,15 @@ export function createQuads(canvas, { preserve = false } = {}) {
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { program = cover = lists = textures = light = undefined }
+  function forget() { pictures?.lost(); program = cover = lists = textures = light = undefined }
 
   return { gl, load, draw, forget }
 }
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
  *  hears that the picture is gone for now and `restored()` that it can be drawn again. */
-export function quadPresenter(canvas, { display, preserve, lost, restored, fail } = {}) {
-  const quads = createQuads(canvas, { preserve })
+export function quadPresenter(canvas, { display, preserve, lost, restored, fail, pictures } = {}) {
+  const quads = createQuads(canvas, { preserve, pictures })
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
   let shown, ready = false
