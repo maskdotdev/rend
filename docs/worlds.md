@@ -478,10 +478,12 @@ Sounds from events, vibration, buttons and words over the picture exist in the w
 A typed game with [quads](drawing.md#load-pictures-during-play) can keep a few places for art it needs later. Use `--target web`. The SDL and Mac players cannot load these pictures yet.
 
 ```json
-"pictures": { "places": 2, "files": ["art/wood.png", "art/bay.png", "art/hill.png"] }
+"pictures": { "places": 2, "files": ["art/wood.png", "art/bay.webp", "art/hill.png"] }
 ```
 
 Keep two arrays in `World`, `want` and `ready`, each a `[u32; 2]` starting at zero. After every tick the player asks once per place. Places start at **0**. Files start at **1**. Keep returning the file as long as you need it. Zero gives the place up.
+
+A recording keeps each file’s number in the list. Add new files at the end. Taking a file out of the middle changes the numbers after it and ends old recordings.
 
 ```blood
 fn picture(w: Self, place: u32) -> u32 { w.want[place.to_u64()] }
@@ -502,9 +504,9 @@ if w.want[1] != 2 {
 
 Draw the bay only when `w.ready[1] == 2`. With one permanent atlas page, choose `c.page(2)` for place 1. Always read the current world for this, even when blending with the last one. Choosing an empty place refuses the draw. For more places, you can keep the tick each was last used and replace the oldest one you no longer draw. [Walk](../tests/games/walk/src/walk.blood) visits six rooms with two places.
 
-The browser fetches just the files you ask for. A worker unpacks them and makes three smaller copies. At most 256 KiB goes to the card per frame across all places, so ask early. A 2048 × 2048 picture takes at least 85 frames to upload by itself and holds 21.25 MiB on the card. A missing or damaged file leaves the place empty. The browser warns once per file and retries with growing pauses up to 30 seconds. Coming back to the page or going online retries at once. Keep a fallback in the atlas so the game can still play.
+The browser fetches just the files you ask for. A worker opens them and makes three smaller copies. If only the page can open a file, it hands the result to the worker. The player sends strips of up to 64 KiB to the card. It stops after 256 KiB or 1.5 ms per frame across all places, so ask early. A 2048 × 2048 picture takes at least 85 frames to upload by itself and holds 21.25 MiB on the card. A missing or damaged file leaves the place empty. The browser warns once per file and retries with growing pauses up to 30 seconds. Coming back to the page or going online retries at once. Keep a fallback in the atlas so the game can still play.
 
-`./rend dev` and `./rend share` serve each file under a name that changes with its contents. Editing a picture in `dev` replaces it in place. A web export carries all the files packed inside the page. They count toward `downloadLimit` even if the player never visits those places.
+`./rend dev` and `./rend share` serve each file under a name that changes with its contents. Editing a picture in `dev` replaces it in place. A web export carries all the files inside the page. Both keep the original PNG or WebP unchanged. They count toward `downloadLimit` even if the player never visits those places.
 
 Only the arrival goes in the recording. A replay waits at that input if the picture is still on its way. A new headless run, including a bot or `./rend check`, spends one whole tick waiting. A request made after tick 10 arrives before step 12 if step 11 still wanted it. That gives a test time to draw the empty place or cancel the request. To drive a headless machine by hand, pass its `arrivals()` as the fourth argument of `tick` for new inputs. Replay the recorded batch unchanged.
 

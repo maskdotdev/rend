@@ -45,12 +45,13 @@ Put `pictures` beside `presentation` in `export.json`.
 
 ```json
 "presentation": { "atlas": ["art/tiles.png", "art/people.png"] },
-"pictures": { "places": 2, "files": ["art/wood.png", "art/bay.png", "art/hill.png"] }
+"pictures": { "places": 2, "files": ["art/wood.png", "art/bay.webp", "art/hill.png"] }
 ```
 
 Here places 0 and 1 are pages 2 and 3. Count the default atlas as one page even
-when the game has no atlas file. Use at most 14 pages in all. Each file follows
-the same PNG rules as an atlas page and stays outside the 16 MiB block.
+when the game has no atlas file. Use at most 14 pages in all. Each file stays
+outside the 16 MiB block. Use a still PNG or WebP up to 12 MiB, with each side
+a multiple of 8 up to 4096. WebP can be lossy or lossless. Both can have alpha.
 
 Ask for a file by [number in the world](worlds.md#ask-for-a-picture). A place starts
 empty and becomes empty again the tick its request changes. Until the world
