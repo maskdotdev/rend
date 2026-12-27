@@ -1,0 +1,67 @@
+namespace library
+
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, arrivals: u32 = 0, language: u32 = 1, used: u32 = 0,
+    line: [u8; 64] = [0; 64], pages: rend.Pictures = rend.Pictures {}, change: u32 = 0
+}
+
+fn World.font(w: World) -> rend.Font {
+    rend.Font { squares: match w.language { 2 => KR, 4 => SC, 8 => TC, _ => JP }, ..FACE }
+}
+
+fn World.menu(w: World) -> str {
+    match w.language {
+        2 => "A1  새로운 여행 시작하기",
+        4 => "A1  开启新的冒险旅程吧",
+        8 => "A1  開啟新的冒險旅程吧",
+        _ => "A1  新しい冒険を始める",
+    }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn picture(w: Self, place: u32) -> u32 { w.pages.picture(place) }
+    fn loaded(mut w: Self, place: u32, file: u32) {
+        w.pages.loaded(place, file)
+        w.arrivals += 1
+    }
+
+    fn fields(w: Self, mut form: rend.Form) {
+        form.add(rend.Field { id: 1, area: rend.area(20, 148, 472, 40), size: 20, background: 0x243849ff },
+                 "Chat", w.line[..w.used.to_u64()])
+    }
+    fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
+        if field != 1 || text.len() > w.line.len() { return }
+        w.used = text.len().to_u32()
+        w.line = [0; 64]
+        for i in 0..text.len() { w.line[i] = text[i] }
+    }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        // Replacing the whole menu in quick succession can make the page flash.
+        let key = input.keys
+        if w.tick >= w.change && key != 0 && key & (key - 1) == 0 && key != w.language {
+            w.language = key
+            w.used = 0
+            w.change = w.tick + 30
+        }
+        let face = w.font()
+        let need = rend.Needs {}
+        need.text(face.squares, w.menu())
+        need.text(face.squares, w.line[..w.used.to_u64()])
+        w.pages.choose(need, w.tick)
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 512, 208), 0x102235ff)
+        let face = w.font()
+        c.centered(face, w.menu(), 256, 16, 14, 0xffffffff)
+        let _ = c.paragraph(face, w.menu(), 480, rend.Words { x: 256, y: 48, size: 20, side: .Middle })
+        c.centered(face, w.menu(), 256, 88, 40, 0xffd98aff)
+        c.solid(rend.area(20, 148, 472, 40), 0x243849ff)
+        let _ = c.words(face, w.line[..w.used.to_u64()], rend.Words { x: 28, y: 158, size: 20 })
+    }
+}
