@@ -169,7 +169,7 @@ A game with [quads](drawing.md) also sends the last list with the pixels that th
 
 `swarm` is no game to win. It is [a flock of 100,000 birds](../benchmarks/swarm), each with its own place, speed, turn and color, and it exists for this measurement. A browser without a window has no display to keep up with. Its milliseconds mean something and its lateness little.
 
-`mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility.
+`mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
 
 ## Control a live game
 
