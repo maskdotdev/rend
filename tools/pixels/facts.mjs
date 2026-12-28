@@ -22,7 +22,11 @@ export function serverSettings({ requests, facts }, words, record, whole, fail) 
   let heads = most && 1
   while (heads < most) heads *= 2
   const asks = (requests ?? 0) * (2 + words)
-  return { requests: requests ?? 0, asks, facts: list, all, most, heads,
+  // The order of the rows, two in a word. The whole is always a multiple of 8 bytes, so another fact never opens a gap in a world
+  // that has a wider field.
+  let places = Math.max(2, sum(list.map(({ rows }) => rows + rows % 2)))
+  if ((5 + Math.max(1, asks) + 3 * Math.max(1, list.length) + Math.max(1, all) + places / 2) % 2) places += 2
+  return { requests: requests ?? 0, asks, facts: list, all, places, most, heads,
     part: 2 + asks + list.length + all + 3 * most + heads, // the end of the history
     message: sum(list.map(({ rows, wide }) => rows ? 3 + rows * (1 + wide) + Math.ceil(rows / 2) : 1 + wide)) }
 }
@@ -31,10 +35,10 @@ const constant = name => name.replace(/[A-Z]/g, "_$&").toUpperCase()
 
 /** The two files of the engine for this project, by path. */
 export function serverFiles({ words, server }) {
-  const { requests, asks, facts, all, most, heads, part } = server, count = Math.max(1, facts.length)
+  const { requests, asks, facts, all, places, most, heads, part } = server, count = Math.max(1, facts.length)
   const each = pick => `[u32; ${count}] = [${facts.length ? facts.map(pick).join(", ") : 0}]`
   const before = size => (_, i) => sum(facts.slice(0, i).map(size))
-  const places = Math.max(2, sum(facts.map(({ rows }) => rows + rows % 2))), cells = Math.max(1, all), room = Math.max(1, asks)
+  const cells = Math.max(1, all), room = Math.max(1, asks)
   return [["engine/src/facts.blood", `namespace rend.facts\n\n${facts.map(({ name }, i) => `pub const ${constant(name)}: u32 = ${i}\n`).join("")}`],
     ["engine/src/room.blood", `namespace rend
 

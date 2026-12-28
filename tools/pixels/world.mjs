@@ -26,7 +26,7 @@ export function layouts(header) {
       at += found.size * counts.reduce((a, b) => a * b, 1)
     }
     // The compiler's own numbers decide whether this was read correctly.
-    if (known && most === align && Math.ceil(at / align) * align === size) types.set(name, { size, align, fields })
+    if (known && most === align && Math.ceil(at / align) * align === size) types.set(name, { name, size, align, fields })
   }
   return types
 }

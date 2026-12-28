@@ -204,7 +204,7 @@ The Moth is a page of 26,656 bytes, 22.0 KB with gzip. The picture is drawn at t
 ./rend inspect moth lost.moth --why --policy dodger
 ```
 
-A condition compares fields with numbers or each other, or says that a field `changed`. `and` binds before `or`, and there are no parentheses. Long arrays show 16 entries and the text says how to see the rest. The recording is played to its end first, and one that ends in another world gets no answer.
+A condition compares fields with numbers or each other, or says that a field `changed`. `and` binds before `or`, and there are no parentheses. Long arrays show 16 entries and the text says how to see the rest. What a [`rend.Server`](#know-what-the-server-knows) knows has the names of `export.json`. `server.goods[3][1]` is word 1 in the fourth row as the list stands, next to `server.goods.count` and `server.goods.total`. The recording is played to its end first, and one that ends in another world gets no answer.
 
 For example, Driftline's `daring` bot wins 199 of the first 200 seeds. Why does it lose seed 73?
 
@@ -448,6 +448,10 @@ The list is part of the world, and a world is copied once a tick. 10,000 rows of
 | 10,000 | 1 tick | 0.19 ms | 0.73 ms | 5,005 |
 
 A row that comes, goes or changes sends itself and a few words. Two changes far apart in one tick also send the order between them, one word for two rows. A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `node tests/games/facts.mjs --cost`.
+
+**Say when something ends, not how long is left.** What is left is another number in every tick, and a row that is told once more would begin its wait anew. Give the row the server's time instead. Tell the clock itself as a fact now and then, and let the world count on between.
+
+**Keep the places of a list that something points at.** If a target is the fourth creature, no creature may move up when the second one goes. Let such a list always have all its places, with zeros in an empty one, and use the place that was free the longest next. In any other list, look for a row by a key in its words.
 
 In your own Blood tests, `w.server.learn(rend.facts.GOODS, words)` tells the world a list, all rows behind each other, and `w.server.hear(mut words)` takes the oldest request that it asked. `learn` calls no `told`, so call it yourself where it matters.
 

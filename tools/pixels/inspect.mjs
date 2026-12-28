@@ -54,7 +54,7 @@ export async function openGame(project, rules) {
   const type = layouts(readFileSync(join(dir, "game.h"), "utf8")).get(project.name + "_World")
   if (!type) throw Error(`World of ${project.name} has a field whose type the C header does not describe, so its fields cannot be read`)
   const world = await fromModule(project, readFileSync(join(dir, "game.wasm")))
-  return { project, world, type, fields: readFields(type).fields, rules: basename(dir).slice(0, NAME), old: rules !== undefined }
+  return { project, world, type, fields: readFields(type, Infinity, project.messages?.server?.facts).fields, rules: basename(dir).slice(0, NAME), old: rules !== undefined }
 }
 
 // ---- Playing ----
@@ -105,7 +105,7 @@ const about = ({ project, rules }, tape, end) => ({ game: project.name, rules, s
 const held = ({ project }, [keys, x, y, messages]) => ({ keys, names: keyNames(project, keys),
   ...((x || y) && { x, y }), ...(messages && { messages: [...messages] }) })
 const value = ({ read, kind }, view) => plain(read(view), kind)
-const values = (fields, view) => Object.fromEntries(fields.map(field => [field.path, value(field, view)]))
+const values = (fields, view) => Object.fromEntries(fields.map(field => [field.path, value(field, view)]).filter(([, value]) => value !== null))
 
 /** The fields that differ between two worlds, as path to [before, after], and how many a limit left out. */
 function changes(fields, before, after, limit) {
@@ -119,7 +119,7 @@ function changes(fields, before, after, limit) {
 /** The world at one moment. Without a pattern a long array shows its first entries. */
 export function moment(game, tape, at = tape.length, pattern) {
   const { world } = game, view = viewOf(world.s)
-  const { fields, left } = pattern === undefined ? readFields(game.type, SHOWN) : { fields: select(game.fields, pattern), left: {} }
+  const { fields, left } = pattern === undefined ? readFields(game.type, SHOWN, game.project.messages?.server?.facts) : { fields: select(game.fields, pattern), left: {} }
   let before, found
   const end = walk(game, tape, tick => {
     if (tick === at - 1) before = viewOf(world.s.slice())

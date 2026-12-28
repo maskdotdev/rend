@@ -13,7 +13,9 @@ import { library, root, sized, wasm } from "../../tools/pixels/build.mjs"
 import { tapeHeader } from "../../tools/pixels/tape.mjs"
 import { sessionHeader } from "../../tools/export/portable.mjs"
 import { tools } from "../../tools/lib/tools.mjs"
-import { asked, factsBatch } from "../../tools/pixels/facts.mjs"
+import { asked, factsBatch, serverFiles, serverSettings } from "../../tools/pixels/facts.mjs"
+import { select, viewOf } from "../../tools/pixels/fields.mjs"
+import { moment, openGame } from "../../tools/pixels/inspect.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { typedMessage } from "../../tools/pixels/typing.mjs"
 import { playTrials } from "../../tools/pixels/worker.mjs"
@@ -42,7 +44,7 @@ const fleet = (n, salt = 0) => Array.from({ length: n }, (_, i) => [i + 1, i * 7
 
 /** Every row that the world holds of its first list, read from its memory as fields.mjs would. */
 function ships(world) {
-  const { all, facts } = world.project.messages.server, [first] = facts, s = world.s, places = facts.reduce((n, { rows }) => n + rows + rows % 2, 0)
+  const { all, places, facts: [first] } = world.project.messages.server, s = world.s
   const order = new Uint16Array(s.buffer, s.byteOffset + s.byteLength - 2 * places, first.rows), at = s.length - places / 2 - all
   return Array.from({ length: world.observe().ships }, (_, i) => [...s.subarray(at + order[i] * first.wide, at + (order[i] + 1) * first.wide)])
 }
@@ -219,6 +221,24 @@ async function facts(game, world) {
   console.log("10,000 rows sorted, searched, changed, cut off, thrown away and replayed. Words that travelled:", JSON.stringify(sizes))
 }
 
+/** What a world knows, by the names in export.json, and in the order in which the list stands. */
+async function names() {
+  const game = await openGame(make()), { world, fields } = game, read = name => select(fields, name).map(({ read }) => read(viewOf(world.s))), { Tape, openTape } = world.codec, tape = new Tape(7, 0)
+  world.reset(7)
+  for (const told of [{ ships: fleet(5), tide: [3, 4] }, { ships: fleet(5).reverse().slice(0, 3) }]) { const batch = factsBatch(world, told); world.tick(0, 0, 0, batch); tape.append(0, 0, 0, batch) }
+  assert.deepEqual([read("server.tide"), read("server.ships.count"), read("server.ships.total"), read("server.ships[1]"), read("server.ships[3][0]")], [[3, 4], [3], [3], fleet(5)[3], [undefined]])
+  const { world: shown, changed } = moment(game, openTape(tape.encode(world.s)), 2, "server.ships[0],server.ships[3]").at
+  assert.deepEqual([Object.values(shown), changed["server.ships[3][0]"]], [fleet(5)[4], [fleet(5)[3][0], null]])
+  // However many facts there are, they leave no gap in a world with a wider field.
+  const fail = why => { throw Error(why) }, whole = (n, what, least, most) => n >= least && n <= most ? n : fail(what)
+  for (let i = 1; i < 40; i++) {
+    const server = serverSettings({ requests: i % 3 + 1, facts: { a: { words: i % 5 + 1 }, ...(i % 2 && { b: { rows: i, words: i % 4 + 1 } }) } }, 7, value => value, whole, fail), [, [, text]] = serverFiles({ words: 7, server })
+    const bytes = [...text.split("struct Server {")[1].matchAll(/: (?:u32|\[u(\d+); (\d+)\]) = /g)].reduce((sum, [, bits = 32, many = 1]) => sum + bits / 8 * many, 0)
+    assert.equal(bytes % 8, 0, `${bytes} bytes`)
+  }
+  console.log("Every fact and row is found by its name, and no number of facts opens a gap")
+}
+
 /** The C player with this file as its input, once in machine code and once in the interpreter. */
 async function portable() {
   const project = await sized(make({ renderer: "pixels", typing: undefined })), world = await machine(project), { Tape, openTape, worldHash } = world.codec
@@ -389,7 +409,7 @@ async function kinds() {
 }
 
 const inBrowser = name => async () => (await import("./facts-page.mjs")).pages({ make, machine, source, dir }, name)
-const parts = { kinds, portable, browser: inBrowser("chromium"), webkit: inBrowser("webkit"), cost: async () => (await import("./facts-page.mjs")).cost({ make, dir }, "chromium"), settings: async () => settings(), requests: async () => { const game = make(); await requests(game, await machine(game)) }, facts: async () => { const game = make(); await facts(game, await machine(game)) } }
+const parts = { kinds, names, portable, browser: inBrowser("chromium"), webkit: inBrowser("webkit"), cost: async () => (await import("./facts-page.mjs")).cost({ make, dir }, "chromium"), settings: async () => settings(), requests: async () => { const game = make(); await requests(game, await machine(game)) }, facts: async () => { const game = make(); await facts(game, await machine(game)) } }
 const flags = process.argv.slice(2), optional = ["portable", "browser", "webkit", "cost"]
 const chosen = Object.keys(parts).filter(name => flags.includes(name) || flags.includes("--" + name) || !optional.includes(name) && !flags.some(flag => parts[flag]))
 try { for (const name of chosen) await parts[name]() }

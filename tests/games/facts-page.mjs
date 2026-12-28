@@ -16,7 +16,7 @@ const STEERS = "Space", ANEW = "KeyN"
 /** Opens a page whose clock only the test moves, and that counts what a quiet tick must not do. */
 async function open(browser, project, address) {
   const page = await browser.newPage({ hasTouch: true, viewport: { width: 640, height: 480 } })
-  const { all, facts, asks } = project.messages.server, [first] = facts, places = facts.reduce((n, { rows }) => n + rows + rows % 2, 0)
+  const { all, places, facts: [first], asks } = project.messages.server
   await page.addInitScript(({ all, rows, wide, places, counts }) => {
     let next, now = 0
     window.requestAnimationFrame = fn => { next = fn; return 1 }
