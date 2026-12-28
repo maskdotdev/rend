@@ -373,3 +373,37 @@ test("Blood emits the same cue widths and bytes as the independent PCM reference
   assert.throws(() => packCells(input.subarray(0, -1)), /Incomplete art data/)
   assert.throws(() => packCells(Buffer.concat([input, word(0)])), /Unexpected data/)
 })
+
+test("rend pack builds a PNG sheet and a WAV without a recipe host and observes edits", drawing, async () => {
+  const { encodePng } = await import("../tools/lib/png.mjs")
+  const sheet = { file: "sheet.png", width: 8, height: 8, diamond: { frame: 1, radius: 3 } }
+  const recipe = { sprites: [sheet], sounds: ["click.wav"] }
+  const project = game(recipe, { "click.wav": wav(tone(400)) }, audio(1))
+  const { home } = project
+  const name = "atlas_" + scratch.split("-").at(-1).toLowerCase()
+  const config = JSON.parse(readFileSync(join(root, "examples/quiver/export.json")))
+  writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, art: true, audio: { rate: 11025 } }))
+  writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [] }`)
+  mkdirSync(join(home, "src"))
+  writeFileSync(join(home, "src/main.blood"), `namespace ${name}\n`)
+  const draw = color => {
+    const data = Buffer.alloc(16 * 8 * 4)
+    for (let y = 1; y < 7; y++) for (let x = 1; x < 15; x++) data.writeUInt32BE(color, (y * 16 + x) * 4)
+    writeFileSync(join(home, "assets/sheet.png"), encodePng({width:16,height:8,data}))
+  }
+  const build = () => execFileSync("./rend", ["pack", home], { cwd: root, encoding: "utf8", stdio: "pipe" }).trim()
+  try {
+    draw(0x112233ff)
+    const file = build()
+    assert.deepEqual(readFileSync(file), (await pack(project)).bytes)
+    draw(0x445566ff)
+    const changed = build()
+    assert.notEqual(changed, file)
+    assert.deepEqual(readFileSync(changed), (await pack(project)).bytes)
+    draw(0x112233ff)
+    assert.equal(build(), file)
+    sheet.file = "../sheet.png"
+    writeFileSync(join(home, "assets/pack.json"), JSON.stringify(recipe))
+    assert.throws(build, /inside assets/)
+  } finally { rmSync(join(root, ".rend/pixels", name), { recursive: true, force: true }) }
+})

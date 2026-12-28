@@ -25,7 +25,7 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
         } else { fail packet_invalid("Unexpected ${args[index]} for this presentation. $usage") }
         index += 2
     }
-    if needs_art && art.is_empty() { fail packet_invalid("Provide the recipe output with --art FILE.rpk") }
+    if needs_art && art.is_empty() { art = recipe_pack(root, found.home, game)? }
     if needs_atlas && atlas == "" { fail packet_invalid("Provide the prepared page with --atlas FILE.png") }
     if core_empty(presentation) {
         if art.is_empty() { fail packet_invalid("This game has no artwork to pack") }

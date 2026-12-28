@@ -82,9 +82,8 @@ priv fn png_open(bytes: [u8], most: u64) -> Option<PngSaved> {
         at = end + 4
     }
     if at != bytes.len() { return .None }
-    let rows = try {
-        std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: most })?
-    } catch { _ => return .None }
+    // A damaged stream is a cache miss. The caller redraws the file.
+    let rows = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: most }) ?? return .None
     .Some(PngSaved { head, rows })
 }
 

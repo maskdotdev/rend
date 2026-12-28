@@ -83,7 +83,9 @@ Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used
 
 ## Pack and draw with Blood
 
-Run `./rend pack sunskip` to make a presentation without Node or Bun. The command prints the path of the finished `game.rpk` under `.rend/pixels/`. It reads the selected renderer, shader parts, material, atlas pages and backgrounds. The export host uses the same packer after running any required artwork recipe. For a recipe that already produced its files, pass `--art PATH.rpk` for the game block and `--atlas PATH.png` for a generated atlas when the presentation declares one. Blood validates the exact zlib stream, normalizes a word count to bytes and keeps the original compressed bytes for standalone blocks. Producing those files from a JavaScript recipe still needs its host.
+Run `./rend pack sunskip` to make a presentation without Node or Bun. The command prints the path of the finished `game.rpk` under `.rend/pixels/`. It reads the selected renderer, shader parts, material, atlas pages and backgrounds. For games with `"art": true`, Blood reads `assets/pack.json`. It accepts plain PNG sprite grids with optional `count` and `diamond`, MRL backdrops and mono PCM16 WAV cues. An empty recipe produces the version-six header. Fonts, scaled or smoothed sheets, and WebP sprite decoding still need the canvas host. Both paths use the same Blood sprite, backdrop and sound encoders.
+
+The export host uses the same packer after running any required artwork recipe. For a recipe that already produced its files, pass `--art PATH.rpk` for the game block and `--atlas PATH.png` for a generated atlas when the presentation declares one. Blood validates the exact zlib stream, normalizes a word count to bytes and keeps the original compressed bytes for standalone blocks. Producing those files from a JavaScript recipe still needs its host.
 
 For raw frame capture, pipe **one to 64 complete frames** from a sprite or stage session into `./rend render GAME`. This is a binary interface. A frame contains 12,328 little-endian 32-bit words, including unused packet slots, as in the [preview protocol](preview-protocol.md). Each output picture has width × height × 4 bytes in RGBA order, top row first. Provide a fresh output file. A recording contains inputs and needs replay before it can supply frames.
 
@@ -91,6 +93,8 @@ For raw frame capture, pipe **one to 64 complete frames** from a sprite or stage
 ./rend render sunskip < packets.bin > frames.rgba
 ./rend check sunskip --native
 ```
+
+Use `./rend render GAME --stream` for a long-running tool. Prefix each batch with a single unsigned byte holding the number of frames (1–64). Read exactly that many complete pictures in input order before sending another batch. There is no output header. Close stdin at a batch boundary to finish. The worker loads textures once, so restart it after an artwork or shader edit.
 
 The native renderer compiles the fragment program into the recorder. It recognizes the stock sprite and stage vertex projections and reads PNG textures. A change to the fragment program rebuilds the measured worker. A changed PNG is read on the next launch. Use the browser or the reference host for custom vertex projections, WebP and generated artwork. The replay sheet command still uses the reference host. The raw renderer refuses unsupported input and the native check reports missing coverage.
 

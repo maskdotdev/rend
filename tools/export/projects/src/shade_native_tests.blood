@@ -23,11 +23,11 @@ priv fn shade_run(name: str, parts: [(str, str)], checks: str) -> str needs { st
     }
 }
 
-/// Files of the repository with their text. One that is missing is empty and has no main, which is refused.
-priv fn shade_files(names: [str]) -> Vec<(str, str)> needs { std.sys.Fs } {
+/// Files of the repository with their text. Report a missing or malformed shader before running its fixture.
+priv fn shade_files(names: [str]) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let out: Vec<(str, str)> = []
     for name in names {
-        let text = try { std.sys.Fs.read_text(name)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        let text = std.sys.Fs.read_text(name)?
         out.push((name.clone(), text))
     }
     out
@@ -35,7 +35,7 @@ priv fn shade_files(names: [str]) -> Vec<(str, str)> needs { std.sys.Fs } {
 
 test "draw.frag and plain.frag give the pinned pixels" {
     provide { std.sys.Host } {
-        assert shade_run("pins", shade_files(["engine/shaders/draw.frag", "engine/shaders/plain.frag"]), SHADE_PINS) == "ok"
+        assert shade_run("pins", shade_files(["engine/shaders/draw.frag", "engine/shaders/plain.frag"])?, SHADE_PINS) == "ok"
     }
 }
 
@@ -49,7 +49,7 @@ test "what GLSL says of numbers, parts and calls holds" {
 
 test "the pulse of tests/pixels/check.mjs flashes" {
     provide { std.sys.Host } {
-        let parts = shade_files(["engine/shaders/draw.frag"])
+        let parts = shade_files(["engine/shaders/draw.frag"])?
         parts.push(("pulse.frag", "void main() {\n    oColor = vec4(vec3(step(0.5, fract(uTime * 5.0))), 1.0);\n}\n"))
         assert shade_run("pulse", parts, SHADE_PULSE) == "ok"
     }
@@ -75,23 +75,23 @@ test "a wrong pixel is noticed" {
 
 test "the Driftline shader runs" {
     provide { std.sys.Host } {
-        assert shade_run("road", shade_files(["engine/shaders/draw.frag", "examples/driftline/road.frag"]), SHADE_EVERYTHING) == "ok"
+        assert shade_run("road", shade_files(["engine/shaders/draw.frag", "examples/driftline/road.frag"])?, SHADE_EVERYTHING) == "ok"
     }
 }
 test "the Foxfire shader runs" {
     provide { std.sys.Host } {
-        assert shade_run("forest", shade_files(["engine/shaders/draw.frag", "examples/foxfire/forest.frag"]), SHADE_EVERYTHING) == "ok"
+        assert shade_run("forest", shade_files(["engine/shaders/draw.frag", "examples/foxfire/forest.frag"])?, SHADE_EVERYTHING) == "ok"
     }
 }
 test "the shader of the standalone stage runs" {
-    provide { std.sys.Host } { assert shade_run("stage", shade_files(["engine/shaders/stage.frag"]), SHADE_EVERYTHING) == "ok" }
+    provide { std.sys.Host } { assert shade_run("stage", shade_files(["engine/shaders/stage.frag"])?, SHADE_EVERYTHING) == "ok" }
 }
 test "the sprites shader runs" {
-    provide { std.sys.Host } { assert shade_run("sprites", shade_files(["engine/shaders/sprites.frag"]), SHADE_EVERYTHING) == "ok" }
+    provide { std.sys.Host } { assert shade_run("sprites", shade_files(["engine/shaders/sprites.frag"])?, SHADE_EVERYTHING) == "ok" }
 }
 test "the shader of the encounter runs" {
     provide { std.sys.Host } {
-        assert shade_run("fractara", shade_files(["examples/fractara/shaders/stage.frag"]), SHADE_EVERYTHING) == "ok"
+        assert shade_run("fractara", shade_files(["examples/fractara/shaders/stage.frag"])?, SHADE_EVERYTHING) == "ok"
     }
 }
 

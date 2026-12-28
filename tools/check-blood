@@ -38,6 +38,7 @@ cp examples/sunskip/*.json "$dir/catalog/examples/sunskip/"
 mkdir -p "$dir/catalog/examples/sunskip/assets"
 cp examples/sunskip/assets/*.png "$dir/catalog/examples/sunskip/assets/"
 mkdir "$dir/drawn"
+cp examples/riftfall/assets/audio/hit-a.wav "$dir/effect.wav"
 cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
 cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
@@ -206,6 +207,16 @@ done
         cmp by-name rebuilt
         mv original-help "$src/assessment_command.blood"
         [ "$(./rend projects-path)" = "$original_cli" ]
+        # Use only the generated PNG and an original local sound effect.
+        mkdir -p examples/quiver/assets
+        cp "$dir/drawn/favicon.png" examples/quiver/assets/cell.png
+        cp "$dir/effect.wav" examples/quiver/assets/effect.wav
+        sed '1s/^{/{ "art": true, "audio": { "rate": 22050 },/' examples/quiver/export.json > art-config
+        mv art-config examples/quiver/export.json
+        printf '%s\n' '{"sprites":[{"file":"cell.png","width":128,"height":128}],"sounds":["effect.wav"]}' > examples/quiver/assets/pack.json
+        artwork=$(./rend pack quiver)
+        test -s "$artwork"
+        test "$(./rend pack quiver)" = "$artwork"
         export BLOOD="$dir/no-compiler"
         (cd examples/lantern && ../../rend games . --json) > by-folder
         cmp by-name by-folder
