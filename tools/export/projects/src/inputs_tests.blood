@@ -41,3 +41,16 @@ test "refuse overfull inputs and settings the selected renderer cannot use" {
         assert configured(r#"{"renderer":"quads","presentation":{"atlas":["a.png","b.png"]},"pictures":{"places":13}}"#)? == "game needs at most 14 atlas pages and picture places together"
     }
 }
+
+test "prefetch compiles a bounded route without changing the history" {
+    provide { std.sys.MemFs } {
+        let a = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png","b.png","c.png"],"blocks":true,"bake":"smaller","mipFirst":true,"prefetch":[3,1,2]}}"#)?
+        let game = std.json.Value.parse(a)?
+        assert field(field(game,"pictures"),"forecast").encode() == "[3,2,0,1]"
+        assert field(game,"history").as_u64() == .Some(39)
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"mipFirst":true}}"#)? ==
+            "game needs pictures.bake for pictures.mipFirst"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png","b.png"],"blocks":true,"bake":true,"mipFirst":true,"prefetch":[1,1]}}"#)? ==
+            "game repeats a file in pictures.prefetch"
+    }
+}

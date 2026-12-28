@@ -123,3 +123,38 @@ test("small Mac artwork requests have a finite input even when the parent is wai
   `], input)
   assert.deepEqual(output, input)
 })
+
+for (const format of [1,3]) test("mip-first stream stores each GPU block once, coarsest first, format " + format, () => {
+  const out = gpuEncoder(format, 9)(png)
+  assert.equal(out.toString("ascii",0,4), "RMP1")
+  assert.equal(out.readUInt32LE(12), format)
+  const cut = 24 + out.readUInt32LE(16)
+  assert.equal(out.readUInt32LE(20), crc32(out.subarray(cut)))
+  const atlas = gpuEncoder(format, 0)(png)
+  let pos = 24, end = atlas.length - 4
+  for (let level = 3; level >= 0; level--) {
+    if (level === 2) {
+      assert.equal(pos, cut)
+      assert.equal(out.toString("ascii",pos,pos+4), "RPI2")
+      assert.equal(out.readUInt32LE(pos+12), 32+format)
+      pos += 16
+    }
+    const start = end - ((w*h) >> (level*2))
+    for (let offset = start; offset < end;) {
+      const n = out.readUInt32LE(pos), packet = out.subarray(pos+8,pos+8+n)
+      assert.equal(crc32(packet), out.readUInt32LE(pos+4))
+      const data = inflateSync(packet)
+      assert.ok(data.length <= 65536 && offset+data.length <= end)
+      assert.deepEqual(data,atlas.subarray(offset,offset+data.length))
+      offset += data.length
+      pos += 8+n
+    }
+    end = start
+  }
+  assert.equal(end, 24)
+  assert.equal(pos, out.length)
+  const ordinary = nativeEncoder(false)(png)
+  const compact = gpuEncoder(format,11)(png)
+  assert.deepEqual(compact.subarray(24+compact.readUInt32LE(16)), ordinary.length <= out.length-cut ? ordinary : out.subarray(cut))
+  assert.deepEqual(gpuEncoder(format,9)(readFileSync("tests/games/walk/one.png")), nativeEncoder(false)(readFileSync("tests/games/walk/one.png")))
+})

@@ -5,7 +5,7 @@ namespace projects
 // 32-row boundary, so no block in any level crosses a band boundary.
 // 0 and 2 are permanent filtered and sharp pages. 1 requests blocks
 // unconditionally. 3 and 4 compare native and browser payloads respectively.
-priv fn bake_gpu(input: [u8], format: u32, layout: u8) -> Vec<u8> fails { Invalid } {
+priv fn bake_gpu(input: [u8], format: u32, layout: u8, progressive: bool) -> Vec<u8> fails { Invalid } {
     let sharp = layout == 2
     let stream = layout == 1 || layout >= 3
     let chunks: Vec<Vec<u8>> = []
@@ -40,24 +40,21 @@ priv fn bake_gpu(input: [u8], format: u32, layout: u8) -> Vec<u8> fails { Invali
         }
         y += rows
     }
+    // The preview travels separately on HTTP and at the front of a native
+    // file. It is the actual last level, never an independently resized image.
+    let early = progressive && w*h >= 65536
     let out = std.bytes.Bytes.new()
     out.push_str(if stream { "RPI2" } else { "RGT1" })
     out.push_u32_le(w.to_u32())
     out.push_u32_le(h.to_u32())
-    out.push_u32_le(if stream { 16+format } else { format })
+    out.push_u32_le(if early { 32+format } else if stream { 16+format } else { format })
     if stream {
         // A single record can expand to 256 KiB of fallback RGBA.
         // Independent checksums let the reader stop at any strip.
-        for level in 0..4u64 {
-            let width = w>>level
-            let step_bytes = 65536/width/4*4*width
-            let page = pages[level].view_of()
-            let start = 0u64
-            while start < page.len() {
-                let end = std.num.min(start+step_bytes,page.len())
-                stream_record(stream_zlib(page[start..end]),mut out)
-                start = end
-            }
+        let count = if early { 3u64 } else { 4u64 }
+        for i in 0..count {
+            let level = if early { 2-i } else { i }
+            pack_mip(pages[level].view_of(),w>>level,mut out)
         }
     } else {
         out.push_u32_le(levels.to_u32())
@@ -68,15 +65,38 @@ priv fn bake_gpu(input: [u8], format: u32, layout: u8) -> Vec<u8> fails { Invali
     }
     // Compare complete records including their headers. Reuse the decoded
     // pixels and VP8 row boundaries. Keep the original on a tie.
+    let body = std.bytes.Bytes.into_vec(move out)
     if layout == 3 {
         let plain = stream_image(image,chunks,false)?
-        if plain.len() <= out.view_of().len() { return move plain }
+        if plain.len() <= body.len() { body = move plain }
     }
-    if layout == 4 && input.len() <= out.view_of().len() { return input.to_vec() }
-    std.bytes.Bytes.into_vec(move out)
+    if layout == 4 && input.len() <= body.len() { body = input.to_vec() }
+    if !early { return move body }
+    let coarse = std.bytes.Bytes.new()
+    pack_mip(pages[3].view_of(),w>>3,mut coarse)
+    let result = std.bytes.Bytes.with_capacity(24+coarse.view_of().len()+body.len())
+    result.push_str("RMP1")
+    result.push_u32_le(w.to_u32())
+    result.push_u32_le(h.to_u32())
+    result.push_u32_le(format)
+    result.push_u32_le(coarse.view_of().len().to_u32())
+    result.push_u32_le(std.hash.crc32(body))
+    result.push_bytes(coarse.view_of())
+    result.push_bytes(body)
+    std.bytes.Bytes.into_vec(move result)
+}
+
+priv fn pack_mip(page: [u8], width: u64, mut out: std.bytes.Bytes) {
+    let step = 65536/width/4*4*width
+    let start = 0u64
+    while start < page.len() {
+        let end = std.num.min(start+step,page.len())
+        stream_record(stream_zlib(page[start..end]),mut out)
+        start = end
+    }
 }
 
 priv fn bake_request(input: [u8]) -> Vec<u8> fails { Invalid } {
-    if input.len() < 3 || input[1] > 4 { fail packet_invalid("Missing GPU page") }
-    bake_gpu(input[2..],input[0].to_u32(),input[1])?
+    if input.len() < 3 || (input[1] > 4 && input[1] != 9 && input[1] != 11 && input[1] != 12) { fail packet_invalid("Missing GPU page") }
+    bake_gpu(input[2..],input[0].to_u32(),input[1]&7,input[1] >= 8)?
 }

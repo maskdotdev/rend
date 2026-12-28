@@ -90,7 +90,7 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
     }
     if raw.get_view("pictures") is .Some(p) {
         if !typed || renderer != "quads" { fail Invalid { message: "${config} needs a typed world and the quads renderer for pictures" } }
-        core_record(p, "pictures setting", ["places", "files", "fonts", "blocks", "bake"], config)?
+        core_record(p, "pictures setting", ["places", "files", "fonts", "blocks", "bake", "mipFirst", "prefetch"], config)?
         let places = core_whole(field(p, "places"), "pictures.places", 1, 13, config)?
         let atlas = field(field(raw, "presentation"), "atlas")
         let first = if atlas.is_array() { atlas.len() } else { 1u64 }
@@ -115,6 +115,29 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
                 if !blocks { fail Invalid { message: "${config} needs pictures.blocks for pictures.bake" } }
                 pictures.push("bake", mode.clone())
             }
+        }
+        let early = draw_switch(p,"mipFirst",config,"pictures.mipFirst")?
+        if early {
+            if !draw_truthy(field(p,"bake")) { fail Invalid { message: "${config} needs pictures.bake for pictures.mipFirst" } }
+            pictures.push("mipFirst", .Bool { value: true })
+        }
+        // Compile an authored route to a direct lookup. Zero is the startup
+        // prediction. A missed guess can never request a place in the world.
+        if p.get_view("prefetch") is .Some(route) {
+            if !early || !route.is_array() || route.len() == 0 || route.len() > items.len() {
+                fail Invalid { message: "${config} needs pictures.mipFirst and a nonempty route of unique file numbers for pictures.prefetch" }
+            }
+            let next = Vec.filled<u64>(items.len()+1,0)
+            let prev = 0u64
+            for i in 0..route.len() {
+                let file = core_whole(route.at(i) ?? .Null,"pictures.prefetch",1,items.len(),config)?
+                if file == prev || next[file] != 0 { fail Invalid { message: "${config} repeats a file in pictures.prefetch" } }
+                next[prev] = file
+                prev = file
+            }
+            let plan = std.buf.new<std.json.Value>()
+            for id in next { plan.push(std.json.Value.from_u64(id)) }
+            pictures.push("forecast", .List { items: move plan })
         }
         if blocks { pictures.push("blocks", .Bool { value: true }) }
         if draw_switch(p, "fonts", config, "pictures.fonts")? {
