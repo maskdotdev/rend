@@ -1,0 +1,48 @@
+namespace projects
+
+// These two vertex shaders leave packet geometry axis aligned. Reject a changed projection
+// until it has a corresponding rasterizer. The fragment program is generated from source.
+priv fn raster_program(root: str, project: std.json.Value) -> (str, bool, str) needs { std.sys.Fs } fails { Invalid } {
+    let files = packet_files(root, project, "")?
+    let sprites = explain_text(project, "renderer") == "sprites"
+    let expected = if sprites { "c140bdf404ec29e7f7eb1d2542ea2292c842ca19be52727dd8124a9222c55fbd" }
+        else { "d760f7c2a04cb85447a9107497669459d7395446f90b04e346ee759752972ab9" }
+    if build_hex(std.crypto.sha256(packet_read(root, files.vertex)?)) != expected[..24] {
+        fail Invalid { message: "${files.vertex}:1: native measurement needs the standard vertex projection" }
+    }
+    let parts: Vec<(str, str)> = []
+    let smooth = sprites || single_number(project, "width") != 960 || single_number(project, "height") != 540
+    for file in files.fragment {
+        let text = std.text.from_utf8_lossy(packet_code(root, file, 0, false)?)
+        if text.contains("uStage") { smooth = true }
+        parts.push((file.clone(), text))
+    }
+    let terms: Vec<str> = []
+    for value in packet_material(root, field(project, "presentation"), files.material, sprites)? {
+        terms.push("std.f32.from_bits(${value.to_bits()}u32)")
+    }
+    (shade_compile(parts)?, smooth, "[${std.text.join(terms, ",")}]")
+}
+
+priv fn raster_files(mut files: Map<str, str>, root: str, project: std.json.Value, values: Map<str, str>)
+    needs { std.sys.Fs } fails { Invalid } {
+    let (code, smooth, material) = raster_program(root, project)?
+    let sprites = explain_text(project, "renderer") == "sprites"
+    let names = Map.new<str, str>()
+    for key in ["PREFIX", "NEEDS"] { names.insert(key.clone(), values.lookup(key) ?? "") }
+    names.insert("LOAD", if single_textures(project) { "lens.load()?" } else { "" })
+    names.insert("BROKEN", if single_textures(project) { "ProbeBroken { message } => { std.sys.Stdio.eprintln(message); 1 }," } else { "" })
+    names.insert("MATERIAL", material)
+    names.insert("SMOOTH", "${smooth}")
+    names.insert("AW", if sprites { "512" } else { "1024" })
+    names.insert("AH", if sprites { "256" } else { "512" })
+    names.insert("LARGE", "${typed_flag(field(project, "presentation"), "largeAtlas")}")
+    names.insert("ATLAS", single_path(root, project, "atlas")?)
+    names.insert("BACKGROUND", single_path(root, project, "background")?)
+    files.insert("worker_entry/src/shade.blood", code)
+    files.insert("worker_entry/src/meter_frames.blood", stage_fill(single_template(root, "meter_frames")?, names)?)
+    files.insert("worker_entry/src/meter_packets.blood", stage_fill(single_template(root, "meter_packets")?, names)?)
+    if single_textures(project) {
+        files.insert("worker_entry/src/meter_images.blood", stage_fill(single_template(root, "meter_images")?, names)?)
+    }
+}

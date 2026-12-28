@@ -1,0 +1,30 @@
+namespace worker_entry
+
+// A batch of packet frames from an independent player. The pictures go straight
+// to the caller in RGBA, one at a time. No world or simulation runs in this path.
+fn meter_frames() -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    try {
+        let stride = meter_words() * 4
+        let input = std.sys.Stdio.read_all_bytes(64 * stride)?
+        if input.len() == 0 || input.len() % stride != 0 {
+            fail Refused { message: "Expected whole packet frames" }
+        }
+        let xs: Vec<u64> = [x for x in 0..METER_WIDTH]
+        let ys: Vec<u64> = [y for y in 0..METER_HEIGHT]
+        let lens = meter_lens(xs, ys)
+        @LOAD@
+        let frame = Vec.filled(meter_words(), 0u32)
+        let output = Vec.filled(METER_WIDTH * METER_HEIGHT * 4, 0u8)
+        for n in 0..(input.len() / stride) {
+            for i in 0..frame.len() { frame[i] = std.bytes.load_u32_le(input.view_of(), n * stride + i * 4) }
+            meter_draw(mut lens, frame)?
+            for i in 0..lens.shown.len() { output.put_u32_le(i * 4, lens.shown[i]) }
+            std.sys.Stdio.write_out(output)?
+        }
+        0
+    } catch {
+        Refused { message } => { std.sys.Stdio.eprintln(message); 1 },
+        @BROKEN@
+        std.sys.IoError { .. } => 2,
+    }
+}

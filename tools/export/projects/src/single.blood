@@ -27,6 +27,9 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
         if template == "probe" && measured && single_textures(project) {
             text = single_change(text, "    if g.profile > PROFILE", "    if order.count != 0 { g.meter.lens.load()? }\n    if g.profile > PROFILE")?
         }
+        if template == "single" && measured && single_packets(project) {
+            text = single_change(text, SINGLE_PROBE, "if args.len() == 1 && args[0] == \"paint-frames\" { return meter_frames() }\n    ${SINGLE_PROBE}")?
+        }
         if template == "single" && measured { text = single_change(text, SINGLE_PROBE, "${SINGLE_PAINT}${SINGLE_PROBE}")? }
         files.insert("worker_entry/src/${file}.blood", text)
     }
@@ -123,13 +126,18 @@ priv fn single_draws(project: std.json.Value) -> bool {
     for key in ["art", "backdrop", "pictures", "screen"] { if !core_empty(field(project, key)) { return false } }
     let shown = field(project, "presentation")
     if core_empty(shown) { return true }
-    if !typed_flag(project, "typed") || !single_quads(project) { return false }
-    if !core_empty(field(shown, "fragment")) { return false }
+    if single_quads(project) {
+        if !typed_flag(project, "typed") || !core_empty(field(shown, "fragment")) { return false }
+    } else if !single_packets(project) { return false }
     for key in ["atlas", "background"] {
         let value = field(shown, key)
         if !core_empty(value) && !(value.as_str() ?? "").ends_with(".png") { return false }
     }
     true
+}
+
+priv fn single_packets(project: std.json.Value) -> bool {
+    core_among(["sprites", "stage"], explain_text(project, "renderer")) && single_number(project, "frameWords") == 12328
 }
 
 priv fn single_quads(project: std.json.Value) -> bool { !core_empty(field(field(project, "presentation"), "quads")) }
@@ -139,15 +147,22 @@ priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Valu
     needs { std.sys.Fs } fails { Invalid } {
     let kind = if single_quads(project) { "meter_quads" } else { "meter_pixels" }
     for template in ["meter", kind] {
+        if template != "meter" && single_packets(project) { continue }
         files.insert("worker_entry/src/${template}.blood", stage_fill(single_template(root, template)?, values)?)
     }
     let flash = path_read("${root}/tools/export/projects/src/flash.blood")?
     files.insert("worker_entry/src/flash.blood", single_change(flash, "namespace projects\n", "namespace worker_entry\n")?)
-    if !single_quads(project) { return }
     if single_textures(project) {
         files.insert("worker_entry/src/meter_png.blood", single_template(root, "meter_png")?)
         let codec = path_read("${root}/tools/export/projects/src/texture.blood")?
         files.insert("worker_entry/src/texture.blood", single_change(codec, "namespace projects\n", "namespace worker_entry\n")?)
+    }
+    if single_packets(project) {
+        raster_files(mut files, root, project, values)?
+        return
+    }
+    if !single_quads(project) { return }
+    if single_textures(project) {
         let paths = Map.new<str, str>()
         paths.insert("ATLAS", single_path(root, project, "atlas")?)
         paths.insert("BACKGROUND", single_path(root, project, "background")?)
@@ -243,7 +258,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("METER", if measured { "" } else { SINGLE_NO_METER.replace("@PREFIX@", prefix) })
     let past = if core_empty(field(project, "history")) { "" } else { ", h" }
     out.insert("PAINT", if measured && !typed {
-        "\n    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { paint(s, prev, alpha${past}, mut pixels) }"
+        "\n    fn frame_words() -> u64 { ${single_number(project, "frameWords")} }\n    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { paint(s, prev, alpha${past}, mut pixels) }"
     } else { "" })
     out.insert("PICTURE", if measured && !typed { SINGLE_PICTURE.clone() } else { "" })
     out.insert("WIDTH", "${width}")

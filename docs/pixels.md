@@ -81,6 +81,19 @@ An agent can ask once instead. Each batch names its `rules`. After an edit, pass
 
 Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used. Single runs reuse native builds in `.rend/recorders`. The first build also checks a typed world for padding and reset errors. Removing these caches between runs forces a rebuild and discards the earlier rules available to `--against`. Saved recordings live at the paths you chose.
 
+## Pack and draw with Blood
+
+Run `./rend pack sunskip` to make a presentation without Node or Bun. The command prints the path of the finished `game.rpk` under `.rend/pixels/`. It reads the selected renderer, shader parts, material, atlas pages and backgrounds. The export host uses the same packer after running any required artwork recipe. Games with recipes still need that host.
+
+For raw frame capture, pipe **one to 64 complete frames** from a sprite or stage session into `./rend render GAME`. This is a binary interface. A frame contains 12,328 little-endian 32-bit words, including unused packet slots, as in the [preview protocol](preview-protocol.md). Each output picture has width × height × 4 bytes in RGBA order, top row first. Provide a fresh output file. A recording contains inputs and needs replay before it can supply frames.
+
+```sh
+./rend render sunskip < packets.bin > frames.rgba
+./rend check sunskip --native
+```
+
+The native renderer compiles the fragment program into the recorder. It recognizes the stock sprite and stage vertex projections and reads PNG textures. A change to the fragment program rebuilds the measured worker. A changed PNG is read on the next launch. Use the browser or the reference host for custom vertex projections, WebP and generated artwork. The replay sheet command still uses the reference host. The raw renderer refuses unsupported input and the native check reports missing coverage.
+
 ## Check that it is not broken
 
 ```sh
@@ -91,7 +104,7 @@ Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used
 
 The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for every game. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
 
-Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels and typed quad games with no external artwork, custom material or dynamic screen. When Node and the WebAssembly toolchain are available, the default command also plays the independent Wasm build. Its picture host supplies the other renderers, including artwork and supported shaders.
+Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels, typed quads with a single PNG atlas and background, and [sprite and stage shaders](#pack-and-draw-with-blood) with standard vertices. Dynamic screens, custom quad materials and artwork recipes still need host support. When Node and the WebAssembly toolchain are available, the default command also plays the independent Wasm build. Its picture host supplies the other renderers, including artwork and supported shaders.
 
 Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. When Node or the host source is absent, the command runs that native path automatically. Run the default command with the web tools installed before claiming cross-target agreement.
 

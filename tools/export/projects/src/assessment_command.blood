@@ -63,7 +63,18 @@ priv fn assessment_command(root: str, cwd: str, op: str, args: [str]) -> (str, u
     let game = play_project(own, given.lookup("screen"), patch)?
     let project = assess_with(game, "called", string_value(name))
     if given.contains("native") { project = assess_with(project, "nativeOnly", .Bool { value: true }) }
-    if single_draws(project) { project = assess_with(project, "measure", .Bool { value: true }) }
+    if check && single_draws(project) {
+        let ready = true
+        if single_packets(project) {
+            try { let _ = raster_program(root, project)? } catch {
+                Invalid { message } => {
+                    ready = false
+                    project = assess_with(project, "paintReason", string_value(message))
+                },
+            }
+        }
+        if ready { project = assess_with(project, "measure", .Bool { value: true }) }
+    }
     let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }
     let seed = play_number(given, "seed", 1, 0, if check { 0xffff0000 } else { 0xff000000 })?
     let json = given.contains("json")

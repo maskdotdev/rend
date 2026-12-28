@@ -52,6 +52,16 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let op = args[2].clone()
     if core_among(["fork", "replay", "inspect"], op) { return recording_command(root, cwd, op, args[3..])? }
     if op == "playtest" { return playtest(root, cwd, args[3..])? }
+    if op == "render" {
+        let usage = "Usage: ./rend render GAME < packets.bin > frames.rgba\nRead up to 64 whole sprite or stage frames, in little-endian words."
+        if args.len() != 4 { fail Invalid { message: usage } }
+        if args[3] == "--help" || args[3] == "-h" { return usage }
+        let found = find_game(root, cwd, args[3])?
+        let game = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+        if !single_packets(game) || !single_draws(game) { fail Invalid { message: "Native frame input needs a sprite or stage presentation with optional PNG textures" } }
+        let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend to select the compiler" }
+        return build_worker(root, assess_with(game, "measure", .Bool { value: true }), compiler, true)?
+    }
     if op == "pack" { return packet_command(root, cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }

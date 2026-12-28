@@ -1,0 +1,21 @@
+namespace worker_entry
+
+fn MeterLens.load(mut lens: MeterLens) needs { std.sys.Fs } fails { ProbeBroken } {
+    let page = @ATLAS@
+    if page != "" {
+        let atlas = meter_texture(page, true)?
+        let valid = if @LARGE@ { atlas.width >= 1024 && atlas.height >= 512 && atlas.width <= 2048 && atlas.height <= 2048 }
+            else { atlas.width == @AW@ && atlas.height == @AH@ }
+        if !valid { fail ProbeBroken { message: "Invalid atlas size at $page" } }
+        lens.aw = atlas.width.to_u32()
+        lens.ah = atlas.height.to_u32()
+        lens.atlas = move atlas.pixels
+    }
+    let lake = @BACKGROUND@
+    if lake != "" {
+        let back = meter_texture(lake, false)?
+        lens.bw = back.width.to_u32()
+        lens.bh = back.height.to_u32()
+        lens.back = move back.pixels
+    }
+}

@@ -4,6 +4,7 @@
 #   ./rend ARGS...         run the CLI
 #   ./rend build           print the path to the current release binary
 #   ./rend games           list projects and their recording formats
+#   ./rend render GAME     render packet frames on stdin to RGBA on stdout
 #   ./rend pack GAME       pack a file-based presentation and print its path
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
@@ -149,7 +150,7 @@ if [ "${1:-}" = --renderer ]; then
     shift 2
     case $1 in
         export) if [ "$2" = check ]; then REND_RENDERER_GAME=${3:-}; else REND_RENDERER_GAME=$2; fi ;;
-        dev|run|live|pack|playtest|replay|fork|check|pace|devices|inspect|test|share) REND_RENDERER_GAME=$2 ;;
+        dev|run|live|pack|render|playtest|replay|fork|check|pace|devices|inspect|test|share) REND_RENDERER_GAME=$2 ;;
         riftfall) REND_RENDERER_GAME=riftfall ;;
         *) die 'Choose a game command, such as ./rend --renderer quads run riftfall.' ;;
     esac
@@ -161,7 +162,7 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/games|help/pack|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/runs) shift; set -- "$1" --help ;;
+    help/games|help/pack|help/render|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/runs) shift; set -- "$1" --help ;;
 esac
 # Tells a game from a file or a command that older tools take in the same place.
 is_game() {
@@ -173,7 +174,7 @@ is_game() {
 recording_command=
 game_command=
 case ${1:-} in
-    inspect|fork|check|tune) recording_command=1 ;;
+    inspect|fork|check|tune|render) recording_command=1 ;;
     run|runs) game_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay)
@@ -473,6 +474,11 @@ case $project_command in
             case $(uname -m) in arm64|aarch64) REND_ARCH=arm64 ;; x86_64) REND_ARCH=x64 ;; *) REND_ARCH=$(uname -m) ;; esac
             REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
             export REND_BLOOD REND_OS REND_ARCH REND_PROCESSORS
+        fi
+        if [ "$1" = render ] && [ "${2:-}" != --help ] && [ "${2:-}" != -h ]; then
+            worker=$("$projects" "$root" "$(pwd -P)" "$@" </dev/null) || exit $?
+            cd "$root"
+            exec "$worker" paint-frames
         fi
         exec "$projects" "$root" "$(pwd -P)" "$@"
         ;;

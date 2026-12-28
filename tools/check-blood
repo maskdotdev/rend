@@ -33,6 +33,10 @@ cp -R engine/shaders "$dir/catalog/engine/"
 mkdir -p "$dir/catalog/platform"
 cp -R "$dir/src/platform/quads" "$dir/catalog/platform/"
 cp -R templates/lantern "$dir/catalog/examples/"
+cp -R "$dir/src/examples/sunskip" "$dir/catalog/examples/"
+cp examples/sunskip/*.json "$dir/catalog/examples/sunskip/"
+mkdir -p "$dir/catalog/examples/sunskip/assets"
+cp examples/sunskip/assets/atlas.png "$dir/catalog/examples/sunskip/assets/"
 cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
 cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
@@ -152,6 +156,9 @@ done
         grep -qF 'Its quads were drawn on the CPU' checked
         mv original-manifest examples/lantern/export.json
         rm examples/lantern/page.png
+        ./rend check sunskip --native --json > shaded
+        grep -qF 'Its shaders ran without a browser' shaded
+        grep -qF 'frames drawn by the native recorder' shaded
         printf '%s\n' '{"goals":{"snap wins":"38..55%"},"knobs":{"GOAL":"1..5"}}' > goal.json
         ./rend tune quiver --plan goal.json --seconds 1 --json > tuned
         grep -qF '"status":"found"' tuned

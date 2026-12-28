@@ -90,13 +90,13 @@ priv fn flash_frame(mut detector: FlashDetector, bytes: [u8]) -> Option<std.json
     flash_read(mut detector, bytes, [], false)
 }
 
-/// Native surfaces are full-sized. Read just the chosen texels directly from the
+/// Native surfaces may be dense or tightly packed in detector order. Read just the chosen texels directly from the
 /// renderer, without packing a second picture or converting its channel order.
 priv fn flash_read(mut detector: FlashDetector, bytes: [u8], surface: [u32], blue_first: bool) -> Option<std.json.Value> {
     let native = !surface.is_empty()
-    if native { assert surface.len() == detector.width * detector.height }
-    let whole = native || bytes.len() == detector.width * detector.height * 4
-    assert whole || bytes.len() == detector.xs.len() * detector.ys.len() * 4
+    if native { assert surface.len() == detector.width * detector.height || surface.len() == detector.xs.len() * detector.ys.len() }
+    let whole = surface.len() == detector.width * detector.height || bytes.len() == detector.width * detector.height * 4
+    assert native || whole || bytes.len() == detector.xs.len() * detector.ys.len() * 4
     detector.tick += 1
     let stride = if whole { detector.width } else { detector.xs.len() }
     for row in 0..detector.rows {

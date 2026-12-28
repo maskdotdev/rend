@@ -1,0 +1,1142 @@
+// Reads the part of GLSL ES 3.00 that a game's shaders may use and gives it types, as tools/shade/glsl.mjs does. The
+// rest is refused with its file and line. shade_write.blood turns the result into Blood.
+//
+// Expressions, statements, variables and functions live in lists and name each other by their place there.
+namespace projects
+
+priv const SHADE_NONE: u64 = 0xffffffffffffffff
+
+@derive(Copy, Eq)
+priv enum ShadeKind { Number, Name, Sampler, Pick, Item, One, Two, Choose, Make, Array, Diagonal, Sample, Call, Built }
+
+/// `a`, `b` and `c` are expressions, `var` a variable and `to` a function. `value` holds the bits of a number and
+/// `known` the index of an Item that is known while reading.
+priv struct ShadeExpr {
+    k: ShadeKind,
+    of: ShadeType,
+    at: ShadeAt,
+    op: str = "",
+    a: u64 = SHADE_NONE,
+    b: u64 = SHADE_NONE,
+    c: u64 = SHADE_NONE,
+    args: Vec<u64> = [],
+    picks: Vec<u64> = [],
+    value: u32 = 0,
+    var: u64 = SHADE_NONE,
+    to: u64 = SHADE_NONE,
+    known: Option<i32> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum ShadeStepKind { Let, Set, Call, If, Loop, Return, Break, Continue, Discard, Block }
+
+/// Let has `var` and `e`, Set `to` and `e`, If `e`, `a` and `b`, Loop `first`, `e`, `list` for what follows a turn and
+/// `a`. `jumps` says that pixels may leave from inside.
+priv struct ShadeStep {
+    s: ShadeStepKind,
+    at: ShadeAt,
+    e: u64 = SHADE_NONE,
+    to: u64 = SHADE_NONE,
+    var: u64 = SHADE_NONE,
+    a: u64 = SHADE_NONE,
+    b: u64 = SHADE_NONE,
+    first: Vec<u64> = [],
+    list: Vec<u64> = [],
+    jumps: bool = false,
+}
+
+/// `known` is the value of a constant whole number, `init` the expression of a constant and `uses` the constants in it.
+priv struct ShadeVar {
+    name: str,
+    of: ShadeType,
+    fixed: bool = false,
+    written: bool = false,
+    host: bool = false,
+    global: bool = false,
+    used: bool = false,
+    known: Option<i32> = .None,
+    init: u64 = SHADE_NONE,
+    uses: Vec<u64> = [],
+}
+
+/// A parameter that goes `into` the function, comes `out` of it, or both.
+@derive(Copy)
+priv struct ShadeParam { of: ShadeType, into: bool, out: bool, var: u64 }
+
+/// What a function does itself or through its calls: `writes` changes something of its caller, `touches` reads or
+/// writes an output, `slopes` compares neighboring pixels and `powers` calls pow.
+priv struct ShadeFunction {
+    name: str,
+    of: ShadeType,
+    params: Vec<ShadeParam>,
+    at: ShadeAt,
+    body: u64 = SHADE_NONE,
+    writes: bool = false,
+    touches: bool = false,
+    discards: bool = false,
+    loops: bool = false,
+    slopes: bool = false,
+    powers: bool = false,
+    settled: bool = false,
+    calls: Vec<(ShadeAt, u64)> = [],
+    uses: Vec<u64> = [],
+}
+
+priv struct ShadeScope { names: Map<str, u64> }
+
+/// `inside` is the function that is being read, `loops` counts the loops around this place, and `uses` collects the
+/// constants outside every function that were named since it was last emptied.
+priv struct ShadeReader {
+    files: Vec<str>,
+    tokens: Vec<ShadeToken>,
+    next: u64 = 0,
+    exprs: Vec<ShadeExpr> = [],
+    steps: Vec<ShadeStep> = [],
+    vars: Vec<ShadeVar> = [],
+    functions: Vec<ShadeFunction> = [],
+    scopes: Vec<ShadeScope> = [],
+    inside: u64 = SHADE_NONE,
+    loops: u64 = 0,
+    uses: Vec<u64> = [],
+    main: u64 = SHADE_NONE,
+}
+
+/// What the host supplies: the uniforms, then the inputs of stage.vert and sprites.vert, then the output.
+priv struct ShadeHost { name: str, way: str, kind: str, flat: bool }
+
+priv const SHADE_HOSTS: [ShadeHost; 13] = [
+    ShadeHost { name: "uTime", way: "uniform", kind: "float", flat: false },
+    ShadeHost { name: "uMaterial", way: "uniform", kind: "vec4", flat: false },
+    ShadeHost { name: "uStage", way: "uniform", kind: "vec2", flat: false },
+    ShadeHost { name: "uLake", way: "uniform", kind: "sampler2D", flat: false },
+    ShadeHost { name: "uAtlas", way: "uniform", kind: "sampler2D", flat: false },
+    ShadeHost { name: "vLocal", way: "in", kind: "vec2", flat: false },
+    ShadeHost { name: "vTexel", way: "in", kind: "vec2", flat: false },
+    ShadeHost { name: "vKind", way: "in", kind: "int", flat: true },
+    ShadeHost { name: "vRegion", way: "in", kind: "ivec4", flat: true },
+    ShadeHost { name: "vColor", way: "in", kind: "vec4", flat: true },
+    ShadeHost { name: "vRadius", way: "in", kind: "vec2", flat: true },
+    ShadeHost { name: "vEffect", way: "in", kind: "vec2", flat: true },
+    ShadeHost { name: "oColor", way: "out", kind: "vec4", flat: false },
+]
+
+/// Reads a whole shader. Every name in the result is resolved and every expression has a type.
+priv fn shade_read(parts: [(str, str)]) -> ShadeReader fails { Invalid } {
+    if parts.len() == 0 { fail Invalid { message: "A shader needs at least one file" } }
+    let scan = shade_scan(parts)?
+    let ShadeScan { files, tokens, .. } = move scan
+    let r = ShadeReader { files, tokens }
+    r.scopes.push(ShadeScope { names: Map.new<str, u64>() })
+    let place = shade_new_var(mut r, ShadeVar { name: "gl_FragCoord", of: shade_type(.Float, 4), fixed: true, host: true, global: true })
+    r.scopes[0].names.insert("gl_FragCoord", place)
+    while !shade_done(r) { shade_outside(mut r)? }
+    let end = shade_peek_at(r, 0)
+    for i in 0..r.functions.len() {
+        if r.functions[i].name == "main" && r.functions[i].body != SHADE_NONE && r.main == SHADE_NONE { r.main = i }
+    }
+    if r.main == SHADE_NONE || r.functions[r.main].params.len() > 0 || r.functions[r.main].of.base != .Void {
+        fail shade_wrong(r, end, "there is no void main()")
+    }
+    for i in 0..r.functions.len() { if r.functions[i].body != SHADE_NONE { shade_settle(mut r, i, [])? } }
+    if shade_find(r, "oColor") == SHADE_NONE { fail Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
+    r
+}
+
+/// Checks what the calls of a function lead to, and lets it inherit what they do.
+priv fn shade_settle(mut r: ShadeReader, own: u64, path: [u64]) fails { Invalid } {
+    if r.functions[own].settled { return }
+    let calls = r.functions[own].calls.clone()
+    for call in calls {
+        let to = call.1
+        let name = r.functions[to].name.clone()
+        if r.functions[to].body == SHADE_NONE { fail shade_wrong(r, call.0, "$name is announced and never written") }
+        let again = to == own || to == r.main
+        for one in path { again = again || one == to }
+        if again { fail shade_wrong(r, call.0, "$name calls itself") }
+        let longer: Vec<u64> = [one for one in path]
+        longer.push(own)
+        shade_settle(mut r, to, longer)?
+        r.functions[own].touches = r.functions[own].touches || r.functions[to].touches
+        r.functions[own].discards = r.functions[own].discards || r.functions[to].discards
+        r.functions[own].loops = r.functions[own].loops || r.functions[to].loops
+        r.functions[own].slopes = r.functions[own].slopes || r.functions[to].slopes
+        r.functions[own].powers = r.functions[own].powers || r.functions[to].powers
+    }
+    r.functions[own].settled = true
+}
+
+// ---- Tokens ----
+
+priv fn shade_wrong(r: ShadeReader, at: ShadeAt, message: str) -> Invalid {
+    Invalid { message: "${shade_place(r.files, at)}: $message" }
+}
+
+priv fn shade_done(r: ShadeReader) -> bool { r.next >= r.tokens.len() }
+
+priv fn shade_peek_text(r: ShadeReader, ahead: u64) -> str {
+    if r.next + ahead < r.tokens.len() { r.tokens[r.next + ahead].text.clone() } else { "the end" }
+}
+priv fn shade_peek_mark(r: ShadeReader, ahead: u64) -> ShadeMark {
+    if r.next + ahead < r.tokens.len() { r.tokens[r.next + ahead].mark } else { .End }
+}
+/// The place of a token. What comes after the last one is on its line.
+priv fn shade_peek_at(r: ShadeReader, ahead: u64) -> ShadeAt {
+    if r.tokens.len() == 0 { return ShadeAt { file: 0, line: 1 } }
+    r.tokens[if r.next + ahead < r.tokens.len() { r.next + ahead } else { r.tokens.len() - 1 }].at
+}
+
+priv fn shade_is(r: ShadeReader, text: str) -> bool {
+    r.next < r.tokens.len() && r.tokens[r.next].mark != .Number && r.tokens[r.next].text == text
+}
+priv fn shade_accept(mut r: ShadeReader, text: str) -> bool {
+    let found = shade_is(r, text)
+    if found { r.next = r.next + 1 }
+    found
+}
+priv fn shade_expect(mut r: ShadeReader, text: str) fails { Invalid } {
+    if !shade_accept(mut r, text) {
+        fail shade_wrong(r, shade_peek_at(r, 0), "expected '$text' and found '${shade_peek_text(r, 0)}'")
+    }
+}
+/// Takes the next token if it is a name.
+priv fn shade_take_name(mut r: ShadeReader) -> str fails { Invalid } {
+    let text = shade_peek_text(r, 0)
+    if shade_peek_mark(r, 0) != .Name { fail shade_wrong(r, shade_peek_at(r, 0), "expected a name and found '$text'") }
+    r.next = r.next + 1
+    text
+}
+
+// ---- Types and names ----
+
+priv fn shade_named_type(text: str) -> Option<ShadeType> {
+    let bases = [
+        ("float", "vec", ShadeBase.Float), ("int", "ivec", ShadeBase.Int), ("uint", "uvec", ShadeBase.Uint), ("bool", "bvec", ShadeBase.Bool),
+    ]
+    for base in bases {
+        if text == base.0 { return .Some(shade_type(base.2, 1)) }
+        for n in 2u64..5 { if text == "${base.1}$n" { return .Some(shade_type(base.2, n)) } }
+    }
+    for side in 2u64..5 { if text == "mat$side" { return .Some(ShadeType { base: .Float, n: side * side, side, count: 0 }) } }
+    match text {
+        "void" => .Some(shade_type(.Void, 1)),
+        "sampler2D" => .Some(shade_type(.Sampler, 1)),
+        _ => .None,
+    }
+}
+
+priv fn shade_type_name(of: ShadeType) -> str {
+    let one = if of.side > 0 { "mat${of.side}" } else {
+        let (alone, many) = match of.base {
+            .Void => ("void", "void"),
+            .Sampler => ("sampler2D", "sampler2D"),
+            .Float => ("float", "vec"),
+            .Int => ("int", "ivec"),
+            .Uint => ("uint", "uvec"),
+            .Bool => ("bool", "bvec"),
+        }
+        if of.n == 1 { alone.clone() } else { "$many${of.n}" }
+    }
+    if of.count > 0 { "$one[${of.count}]" } else { one }
+}
+
+/// Whether numbers make up this type, which a variable needs.
+priv fn shade_numbers(of: ShadeType) -> bool { of.base != .Void && of.base != .Sampler }
+priv fn shade_whole(of: ShadeType) -> bool { of.base == .Int || of.base == .Uint }
+priv fn shade_plain(of: ShadeType) -> bool { shade_numbers(of) && of.side == 0 }
+
+/// Words of the language that Rend does not read, with what an author could do instead.
+priv fn shade_refused(word: str) -> str {
+    match word {
+        "struct" => "structs",
+        "switch" => "switch. Use if",
+        "do" => "do loops. Use for",
+        "varying" => "varying. Use in",
+        "gl_FragColor" => "gl_FragColor. Write to oColor",
+        "layout" | "centroid" | "invariant" | "attribute" | "gl_FragDepth" | "gl_PointCoord" | "gl_FrontFacing" => word.clone(),
+        _ => "",
+    }
+}
+
+priv fn shade_new_var(mut r: ShadeReader, move v: ShadeVar) -> u64 {
+    r.vars.push(move v)
+    r.vars.len() - 1
+}
+
+priv fn shade_declare(mut r: ShadeReader, move v: ShadeVar, at: ShadeAt) -> u64 fails { Invalid } {
+    let name = v.name.clone()
+    let top = r.scopes.len() - 1
+    if r.scopes[top].names.contains(name) { fail shade_wrong(r, at, "$name is declared twice") }
+    if shade_named_type(name) is .Some(_) || shade_refused(name) != "" || name.starts_with("gl_") {
+        fail shade_wrong(r, at, "$name cannot be a name")
+    }
+    let id = shade_new_var(mut r, move v)
+    r.scopes[top].names.insert(name, id)
+    id
+}
+
+/// The variable that a name stands for here, or SHADE_NONE.
+priv fn shade_find(r: ShadeReader, name: str) -> u64 {
+    let level = r.scopes.len()
+    while level > 0 {
+        level = level - 1
+        if r.scopes[level].names.lookup(name) is .Some(id) { return id }
+    }
+    SHADE_NONE
+}
+
+priv fn shade_open(mut r: ShadeReader) { r.scopes.push(ShadeScope { names: Map.new<str, u64>() }) }
+priv fn shade_close(mut r: ShadeReader) { r.scopes.truncate(r.scopes.len() - 1) }
+
+/// Reads a type without a length, or nothing if the next word is no type.
+priv fn shade_type_here(mut r: ShadeReader) -> Option<ShadeType> fails { Invalid } {
+    while shade_is(r, "highp") || shade_is(r, "mediump") || shade_is(r, "lowp") { r.next = r.next + 1 }
+    let text = shade_peek_text(r, 0)
+    if shade_peek_mark(r, 0) != .Name { return .None }
+    let at = shade_peek_at(r, 0)
+    let instead = shade_refused(text)
+    if instead != "" { fail shade_wrong(r, at, "Rend cannot draw $instead outside a browser") }
+    if text.starts_with("mat2x") || text.starts_with("mat3x") || text.starts_with("mat4x") {
+        fail shade_wrong(r, at, "Rend cannot draw $text outside a browser. Use a square matrix")
+    }
+    let found = shade_named_type(text)
+    if found is .Some(_) { r.next = r.next + 1 }
+    found
+}
+priv fn shade_type_needed(mut r: ShadeReader) -> ShadeType fails { Invalid } {
+    let found = shade_type_here(mut r)?
+    found ?? fail shade_wrong(r, shade_peek_at(r, 0), "expected a type and found '${shade_peek_text(r, 0)}'")
+}
+
+/// The length of an array in brackets, 0 without brackets and SHADE_NONE for empty ones.
+priv fn shade_length(mut r: ShadeReader) -> u64 fails { Invalid } {
+    if !shade_accept(mut r, "[") { return 0 }
+    if shade_accept(mut r, "]") { return SHADE_NONE }
+    let at = shade_peek_at(r, 0)
+    let size = shade_expression(mut r)?
+    let count = shade_constant(r, size) ?? 0
+    shade_expect(mut r, "]")?
+    if count < 1 || count > 64 { fail shade_wrong(r, at, "an array needs a constant length from 1 to 64") }
+    count.to_u64()
+}
+
+/// The value of a whole number that is known while reading.
+@overflow(wrap)
+priv fn shade_constant(r: ShadeReader, e: u64) -> Option<i32> {
+    if !shade_whole(r.exprs[e].of) || r.exprs[e].of.n != 1 { return .None }
+    match r.exprs[e].k {
+        .Number => .Some(r.exprs[e].value.to_i32()),
+        .Name => r.vars[r.exprs[e].var].known,
+        .One => {
+            let a = shade_constant(r, r.exprs[e].a) ?? return .None
+            if r.exprs[e].op == "-" { .Some(0 - a) } else { .None }
+        },
+        .Two => {
+            let a = shade_constant(r, r.exprs[e].a) ?? return .None
+            let b = shade_constant(r, r.exprs[e].b) ?? return .None
+            if r.exprs[e].op == "+" { .Some(a + b) }
+            else if r.exprs[e].op == "-" { .Some(a - b) }
+            else if r.exprs[e].op == "*" { .Some(a * b) }
+            else { .None }
+        },
+        _ => .None,
+    }
+}
+
+// ---- Expressions ----
+
+priv fn shade_new(mut r: ShadeReader, move e: ShadeExpr) -> u64 {
+    r.exprs.push(move e)
+    r.exprs.len() - 1
+}
+
+/// The expressions right inside another one.
+priv fn shade_parts(r: ShadeReader, e: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for one in [r.exprs[e].a, r.exprs[e].b, r.exprs[e].c] { if one != SHADE_NONE { out.push(one) } }
+    for one in r.exprs[e].args { out.push(one) }
+    out
+}
+
+/// An expression that ends here. A function that changes something may only be called as the whole of it, since both
+/// sides of a choice are worked out.
+priv fn shade_value(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let e = shade_expression(mut r)?
+    shade_calm(r, e)?
+    e
+}
+priv fn shade_calm(r: ShadeReader, e: u64) fails { Invalid } {
+    for part in shade_parts(r, e) {
+        if r.exprs[part].k == .Call && r.functions[r.exprs[part].to].writes {
+            fail shade_wrong(r, r.exprs[part].at, "${r.functions[r.exprs[part].to].name} changes something, so call it on a line of its own")
+        }
+        shade_calm(r, part)?
+    }
+}
+
+priv fn shade_assigns(text: str) -> bool {
+    match text { "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true, _ => false }
+}
+
+priv fn shade_expression(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let c = shade_binary(mut r, 0)?
+    let sign = shade_peek_text(r, 0)
+    if shade_peek_mark(r, 0) == .Sign && (shade_assigns(sign) || sign == "++" || sign == "--") {
+        fail shade_wrong(r, shade_peek_at(r, 0), "an assignment inside an expression is not supported. Give it a line of its own")
+    }
+    if !shade_accept(mut r, "?") { return c }
+    let at = r.exprs[c].at
+    let bool = shade_type(.Bool, 1)
+    if r.exprs[c].of != bool { fail shade_wrong(r, at, "a condition must be a bool and this is ${shade_type_name(r.exprs[c].of)}") }
+    let a = shade_expression(mut r)?
+    shade_expect(mut r, ":")?
+    let b = shade_expression(mut r)?
+    let of = r.exprs[a].of
+    if of != r.exprs[b].of || of.count > 0 || !shade_numbers(of) {
+        let names = "${shade_type_name(of)} and ${shade_type_name(r.exprs[b].of)}"
+        fail shade_wrong(r, r.exprs[a].at, "both sides of ':' need one type and these are $names")
+    }
+    shade_new(mut r, ShadeExpr { k: .Choose, of, at, a, b, c })
+}
+
+/// How tightly a sign binds, from 0 to 10, or 11 if it stands between no two values.
+priv fn shade_level(sign: str) -> u64 {
+    match sign {
+        "||" => 0,
+        "^^" => 1,
+        "&&" => 2,
+        "|" => 3,
+        "^" => 4,
+        "&" => 5,
+        "==" | "!=" => 6,
+        "<" | ">" | "<=" | ">=" => 7,
+        "<<" | ">>" => 8,
+        "+" | "-" => 9,
+        "*" | "/" | "%" => 10,
+        _ => 11,
+    }
+}
+
+priv fn shade_binary(mut r: ShadeReader, level: u64) -> u64 fails { Invalid } {
+    if level == 11 { return shade_unary(mut r)? }
+    let a = shade_binary(mut r, level + 1)?
+    while shade_peek_mark(r, 0) == .Sign && shade_level(shade_peek_text(r, 0)) == level {
+        let op = shade_peek_text(r, 0)
+        r.next = r.next + 1
+        let b = shade_binary(mut r, level + 1)?
+        let at = r.exprs[a].at
+        a = shade_two(mut r, op, a, b, at)?
+    }
+    a
+}
+
+/// The type of `x op y`, or nothing if GLSL has no such operation.
+priv fn shade_two_type(op: str, x: ShadeType, y: ShadeType) -> Option<ShadeType> {
+    if x.count > 0 || y.count > 0 || !shade_numbers(x) || !shade_numbers(y) { return .None }
+    let float = shade_type(.Float, 1)
+    let bool = shade_type(.Bool, 1)
+    if x.side > 0 || y.side > 0 {
+        if x == y && (op == "+" || op == "-" || op == "*" || op == "/") { return .Some(x) }
+        if y == float && (op == "*" || op == "/") || x == float && op == "*" { return .Some(if x.side > 0 { x } else { y }) }
+        let vector = if x.side > 0 { y } else { x }
+        let side = if x.side > 0 { x.side } else { y.side }
+        return if op == "*" && vector.base == .Float && vector.side == 0 && vector.n == side { .Some(vector) } else { .None }
+    }
+    match op {
+        "&&" | "||" | "^^" => if x == bool && y == bool { .Some(bool) } else { .None },
+        "==" | "!=" => if x == y { .Some(bool) } else { .None },
+        "<" | ">" | "<=" | ">=" => if x == y && x.n == 1 && x != bool { .Some(bool) } else { .None },
+        "<<" | ">>" => if shade_whole(x) && shade_whole(y) && (y.n == 1 || y.n == x.n) { .Some(x) } else { .None },
+        _ => {
+            if (op == "%" || op == "&" || op == "|" || op == "^") && !shade_whole(x) { return .None }
+            if x.base != y.base || x.base == .Bool || x.n != y.n && x.n != 1 && y.n != 1 { return .None }
+            .Some(if x.n > 1 { x } else { y })
+        },
+    }
+}
+
+priv fn shade_two(mut r: ShadeReader, op: str, a: u64, b: u64, at: ShadeAt) -> u64 fails { Invalid } {
+    let x = r.exprs[a].of
+    let y = r.exprs[b].of
+    let of = shade_two_type(op, x, y) ?? {
+        let hint = if x.base != y.base { ". Convert one of them" } else { "" }
+        fail shade_wrong(r, at, "'$op' does not take ${shade_type_name(x)} and ${shade_type_name(y)}$hint")
+    }
+    shade_new(mut r, ShadeExpr { k: .Two, of, at, op: op.clone(), a, b })
+}
+
+priv fn shade_unary(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let op = shade_peek_text(r, 0)
+    let at = shade_peek_at(r, 0)
+    let sign = shade_peek_mark(r, 0) == .Sign
+    if sign && (op == "++" || op == "--") {
+        fail shade_wrong(r, at, "'$op' inside an expression is not supported. Give it a line of its own")
+    }
+    if !sign || op != "-" && op != "+" && op != "!" && op != "~" { return shade_postfix(mut r)? }
+    r.next = r.next + 1
+    let a = shade_unary(mut r)?
+    let of = r.exprs[a].of
+    let fits = of.count == 0 && match op {
+        "!" => of == shade_type(.Bool, 1),
+        "~" => shade_whole(of),
+        _ => shade_whole(of) || of.base == .Float,
+    }
+    if !fits { fail shade_wrong(r, at, "'$op' does not take ${shade_type_name(of)}") }
+    if op == "+" { return a }
+    shade_new(mut r, ShadeExpr { k: .One, of, at, op, a })
+}
+
+/// The places that letters such as .xyz stand for, or nothing if a value of `n` numbers has none of them.
+priv fn shade_picks(letters: str, n: u64) -> Option<Vec<u64>> {
+    for set in ["xyzw", "rgba", "stpq"] {
+        let picks: Vec<u64> = []
+        for i in 0..letters.len() {
+            for k in 0..n { if letters.byte(i) == set.byte(k) { picks.push(k) } }
+        }
+        if picks.len() == letters.len() && picks.len() > 0 && picks.len() <= 4 { return .Some(picks) }
+    }
+    .None
+}
+
+priv fn shade_postfix(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let e = shade_primary(mut r)?
+    loop {
+        let at = shade_peek_at(r, 0)
+        let of = r.exprs[e].of
+        if shade_accept(mut r, ".") {
+            let name = shade_peek_text(r, 0)
+            r.next = r.next + 1
+            if of.count > 0 {
+                if name != "length" { fail shade_wrong(r, at, "an array has no $name") }
+                shade_expect(mut r, "(")?
+                shade_expect(mut r, ")")?
+                e = shade_new(mut r, ShadeExpr { k: .Number, of: shade_type(.Int, 1), at, value: of.count.to_u32() })
+                continue
+            }
+            let picks: Option<Vec<u64>> = if shade_plain(of) && of.n > 1 { shade_picks(name, of.n) } else { .None }
+            let places = picks ?? fail shade_wrong(r, at, "${shade_type_name(of)} has no .$name")
+            let start = r.exprs[e].at
+            e = shade_new(mut r, ShadeExpr { k: .Pick, of: shade_type(of.base, places.len()), at: start, a: e, picks: places })
+        } else if shade_accept(mut r, "[") {
+            let index = shade_expression(mut r)?
+            shade_expect(mut r, "]")?
+            let by = r.exprs[index].of
+            let size = if of.count > 0 { of.count } else if of.side > 0 { of.side } else { of.n }
+            if !shade_whole(by) || by.n != 1 || by.count > 0 || size == 1 && of.count == 0 {
+                fail shade_wrong(r, at, "${shade_type_name(of)} cannot be read at ${shade_type_name(by)}")
+            }
+            let known = shade_constant(r, index)
+            if known is .Some(k) {
+                if k < 0 || k.to_u64() >= size {
+                    let shown = if by.base == .Uint { "${k.to_u32()}" } else { "$k" }
+                    fail shade_wrong(r, at, "$shown is outside ${shade_type_name(of)}")
+                }
+            }
+            let part = if of.count > 0 { shade_type(of.base, of.n) } else if of.side > 0 { shade_type(.Float, of.side) } else { shade_type(of.base, 1) }
+            let start = r.exprs[e].at
+            e = shade_new(mut r, ShadeExpr { k: .Item, of: part, at: start, a: e, b: index, known })
+        } else {
+            return e
+        }
+    }
+}
+
+/// The values up to a closing parenthesis.
+priv fn shade_list(mut r: ShadeReader) -> Vec<u64> fails { Invalid } {
+    let found: Vec<u64> = []
+    if shade_accept(mut r, ")") { return found }
+    found.push(shade_expression(mut r)?)
+    while shade_accept(mut r, ",") { found.push(shade_expression(mut r)?) }
+    shade_expect(mut r, ")")?
+    found
+}
+
+priv fn shade_primary(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let at = shade_peek_at(r, 0)
+    let text = shade_peek_text(r, 0)
+    if shade_peek_mark(r, 0) == .Number {
+        let of = r.tokens[r.next].of
+        let value = r.tokens[r.next].value
+        r.next = r.next + 1
+        return shade_new(mut r, ShadeExpr { k: .Number, of, at, value })
+    }
+    if shade_accept(mut r, "(") {
+        let e = shade_expression(mut r)?
+        shade_expect(mut r, ")")?
+        return e
+    }
+    if shade_peek_mark(r, 0) != .Name { fail shade_wrong(r, at, "expected a value and found '$text'") }
+    if text == "true" || text == "false" {
+        r.next = r.next + 1
+        return shade_new(mut r, ShadeExpr { k: .Number, of: shade_type(.Bool, 1), at, value: if text == "true" { 1 } else { 0 } })
+    }
+    if shade_type_here(mut r)? is .Some(made) {
+        let count = shade_length(mut r)?
+        shade_expect(mut r, "(")?
+        let args = shade_list(mut r)?
+        return shade_construct(mut r, made, count, args, at)?
+    }
+    r.next = r.next + 1
+    if shade_accept(mut r, "(") {
+        let args = shade_list(mut r)?
+        return shade_call(mut r, text, args, at)?
+    }
+    let var = shade_find(r, text)
+    if var == SHADE_NONE { fail shade_wrong(r, at, "nothing here is called $text") }
+    r.vars[var].used = true
+    let of = r.vars[var].of
+    if r.vars[var].global {
+        if r.inside == SHADE_NONE && r.vars[var].host { fail shade_unfixed(r, at, text) }
+        if !r.vars[var].host { r.uses.push(var) }
+        if r.vars[var].host && !r.vars[var].fixed && r.inside != SHADE_NONE { r.functions[r.inside].touches = true }
+    }
+    shade_new(mut r, ShadeExpr { k: if of.base == .Sampler { .Sampler } else { .Name }, of, at, var })
+}
+
+/// Only constants stand outside every function, and WebGL works them out once.
+priv fn shade_unfixed(r: ShadeReader, at: ShadeAt, name: str) -> Invalid {
+    shade_wrong(r, at, "$name is not constant, so nothing outside a function can depend on it")
+}
+
+priv fn shade_construct(mut r: ShadeReader, of: ShadeType, count: u64, args: [u64], at: ShadeAt) -> u64 fails { Invalid } {
+    let name = shade_type_name(of)
+    if !shade_numbers(of) || args.len() == 0 { fail shade_wrong(r, at, "cannot make $name from nothing") }
+    let list: Vec<u64> = [one for one in args]
+    if count > 0 {
+        let alike = count == SHADE_NONE || count == args.len()
+        for one in args { alike = alike && r.exprs[one].of == of }
+        let many = if count == SHADE_NONE { "only" } else { "$count" }
+        if !alike || of.side > 0 { fail shade_wrong(r, at, "$name[] needs $many values of $name") }
+        if args.len() > 64 { fail shade_wrong(r, at, "an array needs a constant length from 1 to 64") }
+        return shade_new(mut r, ShadeExpr { k: .Array, of: ShadeType { count: args.len(), ..of }, at, args: list })
+    }
+    if of.side > 0 && args.len() == 1 && r.exprs[args[0]].of == shade_type(.Float, 1) {
+        return shade_new(mut r, ShadeExpr { k: .Diagonal, of, at, args: list })
+    }
+    let total = 0u64
+    let last = 0u64
+    for one in args {
+        let part = r.exprs[one].of
+        // GLSL makes a matrix from a matrix in a way of its own, by place and not by order.
+        if !shade_numbers(part) || part.count > 0 || part.side > 0 && (of.side > 0 || args.len() > 1) {
+            fail shade_wrong(r, at, "cannot make $name from these")
+        }
+        total = total + part.n
+        last = part.n
+    }
+    if of.side > 0 && total != of.n { fail shade_wrong(r, at, "$name needs ${of.n} numbers and these are $total") }
+    if !(args.len() == 1 && (of.n == 1 || total == 1)) && (total < of.n || total - last >= of.n) {
+        fail shade_wrong(r, at, "$name cannot take $total numbers in ${args.len()} parts")
+    }
+    shade_new(mut r, ShadeExpr { k: .Make, of, at, args: list })
+}
+
+/// Arguments and results of the built-in functions, or "" for any other name. A capital stands for any size, the same
+/// for every capital, and a small letter for one number. F is float, I int, U uint and B bool.
+priv fn shade_builtin(name: str) -> str {
+    match name {
+        "radians" | "degrees" | "sin" | "cos" | "tan" | "asin" | "acos" | "exp" | "log" | "exp2" | "log2" | "sqrt" | "inversesqrt" | "floor"
+        | "ceil" | "trunc" | "round" | "roundEven" | "fract" | "normalize" | "dFdx" | "dFdy" | "fwidth" => "F:F",
+        "atan" => "F:F FF:F",
+        "pow" | "reflect" | "cross" => "FF:F",
+        "abs" | "sign" => "F:F I:I",
+        "mod" => "FF:F Ff:F",
+        "min" | "max" => "FF:F Ff:F II:I Ii:I UU:U Uu:U",
+        "clamp" => "FFF:F Fff:F III:I Iii:I UUU:U Uuu:U",
+        "mix" => "FFF:F FFf:F FFB:F",
+        "step" => "FF:F fF:F",
+        "smoothstep" => "FFF:F ffF:F",
+        "length" => "F:f",
+        "distance" | "dot" => "FF:f",
+        "any" | "all" => "B:b",
+        "not" => "B:B",
+        "lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual" => "FF:B II:B UU:B",
+        "equal" | "notEqual" => "FF:B II:B UU:B BB:B",
+        "floatBitsToInt" => "F:I",
+        "floatBitsToUint" => "F:U",
+        "intBitsToFloat" => "I:F",
+        "uintBitsToFloat" => "U:F",
+        _ => "",
+    }
+}
+/// Functions of GLSL that Rend does not have, apart from those with a capital inside their name.
+priv fn shade_absent(name: str) -> bool {
+    match name {
+        "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "modf" | "refract" | "transpose" | "inverse" | "determinant"
+        | "faceforward" | "isnan" | "isinf" => true,
+        _ => {
+            for i in 1..name.len() { if name.byte(i) >= 'A' && name.byte(i) <= 'Z' && name.byte(0) >= 'a' { return true } }
+            false
+        },
+    }
+}
+
+priv fn shade_letter(c: u8) -> ShadeBase {
+    if c == 'F' || c == 'f' { .Float } else if c == 'I' || c == 'i' { .Int } else if c == 'U' || c == 'u' { .Uint } else { .Bool }
+}
+
+/// The result of a built-in function for these arguments, or nothing if it does not take them.
+priv fn shade_built_type(name: str, given: [ShadeType]) -> Option<ShadeType> {
+    let only = match name {
+        "any" | "all" | "not" | "lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual" | "equal" | "notEqual" => true,
+        _ => false,
+    }
+    for form in shade_builtin(name).split(" ") {
+        let halves = form.split(":")
+        if halves.len() != 2 || halves[0].len() != given.len() { continue }
+        let n = 1u64
+        for i in 0..given.len() { if halves[0].byte(i) <= 'Z' && n == 1 { n = given[i].n } }
+        let fits = !(only && n == 1) && !(name == "cross" && n != 3)
+        for i in 0..given.len() {
+            let c = halves[0].byte(i)
+            fits = fits && shade_plain(given[i]) && given[i].count == 0 && given[i].base == shade_letter(c) && given[i].n == (if c <= 'Z' { n } else { 1 })
+        }
+        let c = halves[1].byte(0)
+        if fits { return .Some(shade_type(shade_letter(c), if c <= 'Z' { n } else { 1 })) }
+    }
+    .None
+}
+
+priv fn shade_call(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) -> u64 fails { Invalid } {
+    let given: Vec<ShadeType> = [r.exprs[one].of for one in args]
+    let names: Vec<str> = [shade_type_name(one) for one in given]
+    let shown = std.text.join(names, ", ")
+    let list: Vec<u64> = [one for one in args]
+    let own = false
+    let to = SHADE_NONE
+    for i in 0..r.functions.len() {
+        if r.functions[i].name != name { continue }
+        own = true
+        if shade_takes(r.functions[i].params, given) { to = i }
+    }
+    if own {
+        if to == SHADE_NONE { fail shade_wrong(r, at, "$name does not take ($shown)") }
+        if to == r.inside { fail shade_wrong(r, at, "$name calls itself") }
+        if r.inside == SHADE_NONE { fail shade_unfixed(r, at, name) }
+        for i in 0..args.len() { if r.functions[to].params[i].out { shade_writable(mut r, args[i])? } }
+        let of = r.functions[to].of
+        r.functions[r.inside].writes = r.functions[r.inside].writes || r.functions[to].writes
+        r.functions[r.inside].calls.push((at, to))
+        return shade_new(mut r, ShadeExpr { k: .Call, of, at, to, args: list })
+    }
+    if name.starts_with("texture") || name.starts_with("texel") { return shade_sample(mut r, name, list, at)? }
+    if shade_builtin(name) == "" {
+        if shade_absent(name) { fail shade_wrong(r, at, "Rend cannot draw $name outside a browser") }
+        fail shade_wrong(r, at, "no function here is called $name")
+    }
+    let of = shade_built_type(name, given) ?? fail shade_wrong(r, at, "$name does not take ($shown)")
+    let slopes = name == "dFdx" || name == "dFdy" || name == "fwidth"
+    if r.inside != SHADE_NONE {
+        if slopes { r.functions[r.inside].slopes = true }
+        if name == "pow" { r.functions[r.inside].powers = true }
+    } else if slopes {
+        fail shade_unfixed(r, at, name)
+    }
+    shade_new(mut r, ShadeExpr { k: .Built, of, at, op: name.clone(), args: list })
+}
+
+priv fn shade_takes(params: [ShadeParam], given: [ShadeType]) -> bool {
+    if params.len() != given.len() { return false }
+    for i in 0..given.len() { if params[i].of != given[i] { return false } }
+    true
+}
+
+/// Reads a picture. `a` of the result is the place and `var` the picture.
+priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) -> u64 fails { Invalid } {
+    let takes = match name {
+        "texture" => "vec2",
+        "textureLod" => "vec2, float",
+        "texelFetch" => "ivec2, int",
+        "textureSize" => "int",
+        _ => fail shade_wrong(r, at, "Rend cannot draw $name outside a browser"),
+    }
+    let names: Vec<str> = []
+    for i in 1..args.len() { names.push(shade_type_name(r.exprs[args[i]].of)) }
+    if args.len() < 2 || r.exprs[args[0]].k != .Sampler || std.text.join(names, ", ") != takes {
+        fail shade_wrong(r, at, "$name takes a sampler2D and ($takes)")
+    }
+    let last = args[args.len() - 1]
+    if name != "texture" && !(r.exprs[last].k == .Number && r.exprs[last].value == 0) {
+        fail shade_wrong(r, at, "the pictures have no level but 0")
+    }
+    let of = if name == "textureSize" { shade_type(.Int, 2) } else { shade_type(.Float, 4) }
+    let var = r.exprs[args[0]].var
+    let op = if name == "textureLod" { "texture" } else { name.clone() }
+    shade_new(mut r, ShadeExpr { k: .Sample, of, at, op, a: args[1], var })
+}
+
+// ---- Statements ----
+
+/// Checks that something can be assigned to and marks its variable.
+priv fn shade_writable(mut r: ShadeReader, e: u64) fails { Invalid } {
+    let at = r.exprs[e].at
+    let base = e
+    while r.exprs[base].k == .Pick || r.exprs[base].k == .Item {
+        if r.exprs[base].k == .Pick {
+            for i in 0..r.exprs[base].picks.len() {
+                for j in 0..i {
+                    if r.exprs[base].picks[i] == r.exprs[base].picks[j] { fail shade_wrong(r, at, "the same part is assigned twice") }
+                }
+            }
+        }
+        base = r.exprs[base].a
+    }
+    if r.exprs[base].k != .Name { fail shade_wrong(r, at, "this cannot be assigned to") }
+    let var = r.exprs[base].var
+    if r.vars[var].fixed { fail shade_wrong(r, at, "${r.vars[var].name} cannot be changed") }
+    r.vars[var].written = true
+    if r.vars[var].global && r.inside != SHADE_NONE { r.functions[r.inside].writes = true }
+}
+
+priv fn shade_step(mut r: ShadeReader, move s: ShadeStep) -> u64 {
+    r.steps.push(move s)
+    r.steps.len() - 1
+}
+
+/// Turns a++ and --a into an assignment.
+priv fn shade_count(mut r: ShadeReader, to: u64, sign: str, at: ShadeAt) -> u64 fails { Invalid } {
+    shade_writable(mut r, to)?
+    let of = r.exprs[to].of
+    if of.base != .Float && !shade_whole(of) || of.count > 0 { fail shade_wrong(r, at, "'$sign' does not take ${shade_type_name(of)}") }
+    let value = if of.base == .Float { 1.0f32.to_bits() } else { 1u32 }
+    let one = shade_new(mut r, ShadeExpr { k: .Number, of: shade_type(of.base, 1), at, value })
+    let e = shade_two(mut r, if sign == "++" { "+" } else { "-" }, to, one, at)?
+    shade_step(mut r, ShadeStep { s: .Set, at, to, e })
+}
+
+/// An assignment or a call, without what ends it.
+priv fn shade_simple(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let at = shade_peek_at(r, 0)
+    let text = shade_peek_text(r, 0)
+    if shade_accept(mut r, "++") || shade_accept(mut r, "--") {
+        let to = shade_postfix(mut r)?
+        return shade_count(mut r, to, text, at)?
+    }
+    let to = shade_binary(mut r, 0)?
+    let op = shade_peek_text(r, 0)
+    let place = shade_peek_at(r, 0)
+    if shade_accept(mut r, "++") || shade_accept(mut r, "--") { return shade_count(mut r, to, op, at)? }
+    if shade_peek_mark(r, 0) != .Sign || !shade_assigns(op) {
+        if r.exprs[to].k != .Call {
+            fail shade_wrong(r, at, if shade_is(r, "?") { "a choice on its own does nothing" } else { "this line does nothing" })
+        }
+        shade_calm(r, to)?
+        return shade_step(mut r, ShadeStep { s: .Call, at, e: to })
+    }
+    r.next = r.next + 1
+    shade_writable(mut r, to)?
+    shade_calm(r, to)?
+    let e = shade_value(mut r)?
+    if op != "=" {
+        // The function would change what the old value is taken from.
+        if r.exprs[e].k == .Call && r.functions[r.exprs[e].to].writes {
+            fail shade_wrong(r, r.exprs[e].at, "${r.functions[r.exprs[e].to].name} changes something, so call it on a line of its own")
+        }
+        e = shade_two(mut r, op[0..op.len() - 1], to, e, place)?
+    }
+    if r.exprs[e].of != r.exprs[to].of {
+        fail shade_wrong(r, place, "${shade_type_name(r.exprs[to].of)} cannot hold ${shade_type_name(r.exprs[e].of)}")
+    }
+    shade_step(mut r, ShadeStep { s: .Set, at, to, e })
+}
+
+/// The variables of one declaration, after its type.
+priv fn shade_variables(mut r: ShadeReader, of: ShadeType, fixed: bool) -> Vec<u64> fails { Invalid } {
+    let found: Vec<u64> = []
+    if !shade_numbers(of) { fail shade_wrong(r, shade_peek_at(r, 0), "a variable cannot be ${shade_type_name(of)}") }
+    let shared = shade_length(mut r)?
+    let global = r.inside == SHADE_NONE
+    loop {
+        let at = shade_peek_at(r, 0)
+        let name = shade_take_name(mut r)?
+        let own = shade_length(mut r)?
+        if own > 0 && shared > 0 { fail shade_wrong(r, at, "Rend cannot draw arrays of arrays outside a browser") }
+        let count = if shared > 0 { shared } else { own }
+        let e = SHADE_NONE
+        if global { r.uses = [] }
+        if shade_accept(mut r, "=") { e = shade_value(mut r)? }
+        if count == SHADE_NONE {
+            count = if e != SHADE_NONE { r.exprs[e].of.count } else { 0 }
+            if count == 0 { fail shade_wrong(r, at, "$name needs a length or a list of values") }
+        }
+        if of.side > 0 && count > 0 { fail shade_wrong(r, at, "Rend cannot draw arrays of matrices outside a browser") }
+        let whole = ShadeType { count, ..of }
+        if e != SHADE_NONE && r.exprs[e].of != whole {
+            fail shade_wrong(r, at, "$name is ${shade_type_name(whole)} and cannot hold ${shade_type_name(r.exprs[e].of)}")
+        }
+        if fixed && e == SHADE_NONE { fail shade_wrong(r, at, "$name is const and needs a value") }
+        let known: Option<i32> = if fixed { shade_constant(r, e) } else { .None }
+        let uses = if global { r.uses.clone() } else { [] }
+        let init = if fixed { e } else { SHADE_NONE }
+        let var = shade_declare(mut r, ShadeVar { name, of: whole, fixed, global, known, init, uses }, at)?
+        found.push(shade_step(mut r, ShadeStep { s: .Let, at, var, e }))
+        if !shade_accept(mut r, ",") { break }
+    }
+    shade_expect(mut r, ";")?
+    found
+}
+
+/// The variables that are declared here, or none if this is another statement.
+priv fn shade_declaration(mut r: ShadeReader) -> Vec<u64> fails { Invalid } {
+    if shade_accept(mut r, "const") {
+        let of = shade_type_needed(mut r)?
+        return shade_variables(mut r, of, true)?
+    }
+    let start = r.next
+    if shade_type_here(mut r)? is .Some(of) {
+        if shade_peek_mark(r, 0) == .Name || shade_is(r, "[") { return shade_variables(mut r, of, false)? }
+    }
+    r.next = start
+    []
+}
+
+priv fn shade_condition(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let e = shade_value(mut r)?
+    if r.exprs[e].of != shade_type(.Bool, 1) {
+        fail shade_wrong(r, r.exprs[e].at, "a condition must be a bool and this is ${shade_type_name(r.exprs[e].of)}")
+    }
+    e
+}
+
+/// Makes one statement of several.
+priv fn shade_group(mut r: ShadeReader, move list: Vec<u64>, at: ShadeAt) -> u64 {
+    let jumps = false
+    for one in list { jumps = jumps || r.steps[one].jumps }
+    shade_step(mut r, ShadeStep { s: .Block, at, list: move list, jumps })
+}
+
+/// One statement in a scope of its own.
+priv fn shade_scoped(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let at = shade_peek_at(r, 0)
+    shade_open(mut r)
+    let list = shade_statement(mut r)?
+    shade_close(mut r)
+    shade_group(mut r, move list, at)
+}
+
+/// Reads one statement, which may declare several variables.
+priv fn shade_statement(mut r: ShadeReader) -> Vec<u64> fails { Invalid } {
+    let at = shade_peek_at(r, 0)
+    if shade_accept(mut r, ";") { return [] }
+    if shade_is(r, "{") {
+        shade_open(mut r)
+        let body = shade_block(mut r)?
+        shade_close(mut r)
+        return [body]
+    }
+    if shade_accept(mut r, "if") {
+        shade_expect(mut r, "(")?
+        let e = shade_condition(mut r)?
+        shade_expect(mut r, ")")?
+        let a = shade_scoped(mut r)?
+        let b = SHADE_NONE
+        if shade_accept(mut r, "else") { b = shade_scoped(mut r)? }
+        let jumps = r.steps[a].jumps || b != SHADE_NONE && r.steps[b].jumps
+        return [shade_step(mut r, ShadeStep { s: .If, at, e, a, b, jumps })]
+    }
+    if shade_is(r, "for") || shade_is(r, "while") {
+        shade_open(mut r)
+        let turn = shade_loop(mut r)?
+        shade_close(mut r)
+        return [turn]
+    }
+    if shade_accept(mut r, "return") {
+        let e = SHADE_NONE
+        if !shade_is(r, ";") { e = shade_value(mut r)? }
+        shade_expect(mut r, ";")?
+        let of = if e == SHADE_NONE { shade_type(.Void, 1) } else { r.exprs[e].of }
+        let wanted = r.functions[r.inside].of
+        if of != wanted {
+            fail shade_wrong(r, at, "${r.functions[r.inside].name} returns ${shade_type_name(wanted)} and not ${shade_type_name(of)}")
+        }
+        return [shade_step(mut r, ShadeStep { s: .Return, at, e, jumps: true })]
+    }
+    for word in ["break", "continue"] {
+        if shade_accept(mut r, word) {
+            shade_expect(mut r, ";")?
+            if r.loops == 0 { fail shade_wrong(r, at, "$word outside a loop") }
+            return [shade_step(mut r, ShadeStep { s: if word == "break" { .Break } else { .Continue }, at, jumps: true })]
+        }
+    }
+    if shade_accept(mut r, "discard") {
+        shade_expect(mut r, ";")?
+        r.functions[r.inside].discards = true
+        return [shade_step(mut r, ShadeStep { s: .Discard, at, jumps: true })]
+    }
+    let declared = shade_declaration(mut r)?
+    if declared.len() > 0 { return declared }
+    let one = shade_simple(mut r)?
+    shade_expect(mut r, ";")?
+    [one]
+}
+
+priv fn shade_block(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let at = shade_peek_at(r, 0)
+    shade_expect(mut r, "{")?
+    let list: Vec<u64> = []
+    while !shade_is(r, "}") {
+        if shade_done(r) { fail shade_wrong(r, shade_peek_at(r, 0), "a '}' is missing") }
+        for one in shade_statement(mut r)? { list.push(one) }
+    }
+    r.next = r.next + 1
+    shade_group(mut r, move list, at)
+}
+
+priv fn shade_loop(mut r: ShadeReader) -> u64 fails { Invalid } {
+    let at = shade_peek_at(r, 0)
+    let counted = shade_is(r, "for")
+    r.next = r.next + 1
+    r.functions[r.inside].loops = true
+    let first: Vec<u64> = []
+    let after: Vec<u64> = []
+    let e = SHADE_NONE
+    shade_expect(mut r, "(")?
+    if counted {
+        if !shade_accept(mut r, ";") {
+            first = shade_declaration(mut r)?
+            if first.len() == 0 {
+                first.push(shade_simple(mut r)?)
+                while shade_accept(mut r, ",") { first.push(shade_simple(mut r)?) }
+                shade_expect(mut r, ";")?
+            }
+        }
+        if !shade_is(r, ";") { e = shade_condition(mut r)? }
+        shade_expect(mut r, ";")?
+        if !shade_is(r, ")") {
+            after.push(shade_simple(mut r)?)
+            while shade_accept(mut r, ",") { after.push(shade_simple(mut r)?) }
+        }
+    } else {
+        e = shade_condition(mut r)?
+    }
+    shade_expect(mut r, ")")?
+    r.loops = r.loops + 1
+    let a = shade_scoped(mut r)?
+    r.loops = r.loops - 1
+    let jumps = shade_leaves(r, a)
+    shade_step(mut r, ShadeStep { s: .Loop, at, first, e, list: after, a, jumps })
+}
+
+/// Whether a pixel may leave the function from inside a statement.
+priv fn shade_leaves(r: ShadeReader, s: u64) -> bool {
+    if s == SHADE_NONE { return false }
+    if r.steps[s].s == .Return || r.steps[s].s == .Discard { return true }
+    for one in r.steps[s].list { if shade_leaves(r, one) { return true } }
+    shade_leaves(r, r.steps[s].a) || shade_leaves(r, r.steps[s].b)
+}
+
+// ---- The file ----
+
+/// Reads one thing outside every function.
+priv fn shade_outside(mut r: ShadeReader) fails { Invalid } {
+    let at = shade_peek_at(r, 0)
+    if shade_accept(mut r, ";") { return }
+    if shade_accept(mut r, "precision") {
+        let _ = shade_type_needed(mut r)?
+        shade_expect(mut r, ";")?
+        return
+    }
+    if shade_is(r, "const") {
+        let _ = shade_declaration(mut r)?
+        return
+    }
+    let word = shade_peek_text(r, 0)
+    let flat = shade_accept(mut r, "flat")
+    let rated = flat || shade_accept(mut r, "smooth")
+    if shade_is(r, "uniform") || shade_is(r, "in") || shade_is(r, "out") { return shade_supplied(mut r, flat)? }
+    if rated { fail shade_wrong(r, at, "expected in or out after $word") }
+    let of = shade_type_needed(mut r)?
+    let place = shade_peek_at(r, 0)
+    let name = shade_take_name(mut r)?
+    if !shade_accept(mut r, "(") {
+        fail shade_wrong(r, place, "Rend cannot draw a variable outside every function, such as $name, outside a browser. Make it const or pass it on")
+    }
+    shade_define(mut r, of, name, place)?
+}
+
+/// Uniforms, inputs and outputs, each of which the host must know by name and type.
+priv fn shade_supplied(mut r: ShadeReader, flat: bool) fails { Invalid } {
+    let way = shade_peek_text(r, 0)
+    r.next = r.next + 1
+    let of = shade_type_needed(mut r)?
+    loop {
+        let at = shade_peek_at(r, 0)
+        let name = shade_take_name(mut r)?
+        let kind = ""
+        for host in SHADE_HOSTS {
+            if host.name != name || host.way != way { continue }
+            kind = host.kind.clone()
+            if kind != shade_type_name(of) || shade_is(r, "[") { fail shade_wrong(r, at, "$name must be $kind") }
+            if way == "in" && host.flat != flat {
+                fail shade_wrong(r, at, "$name must be ${if host.flat { "flat" } else { "smooth" }}, as in the vertex shader")
+            }
+        }
+        if kind == "" { fail shade_wrong(r, at, "the host has no ${if way == "uniform" { "uniform" } else { "value" }} called $name") }
+        let _ = shade_declare(mut r, ShadeVar { name, of, fixed: way != "out", host: true, global: true }, at)?
+        if !shade_accept(mut r, ",") { break }
+    }
+    shade_expect(mut r, ";")?
+}
+
+/// Reads a function after its name and opening parenthesis, or its announcement.
+priv fn shade_define(mut r: ShadeReader, of: ShadeType, name: str, at: ShadeAt) fails { Invalid } {
+    let params: Vec<ShadeParam> = []
+    let names: Vec<str> = []
+    let places: Vec<ShadeAt> = []
+    if shade_is(r, "void") && shade_peek_text(r, 1) == ")" { r.next = r.next + 1 }
+    if !shade_is(r, ")") {
+        loop {
+            let _ = shade_accept(mut r, "const")
+            let both = shade_accept(mut r, "inout")
+            let out = !both && shade_accept(mut r, "out")
+            if !both && !out { let _ = shade_accept(mut r, "in") }
+            let kind = shade_type_needed(mut r)?
+            let place = shade_peek_at(r, 0)
+            if kind.base == .Void { fail shade_wrong(r, place, "a parameter cannot be void") }
+            let nameless = shade_is(r, ",") || shade_is(r, ")")
+            let word = if nameless { "" } else { shade_take_name(mut r)? }
+            if shade_length(mut r)? > 0 { fail shade_wrong(r, place, "Rend cannot draw arrays as parameters outside a browser") }
+            if (both || out) && kind.base == .Sampler { fail shade_wrong(r, place, "a sampler2D can only go in") }
+            params.push(ShadeParam { of: kind, into: !out, out: both || out, var: SHADE_NONE })
+            names.push(word)
+            places.push(place)
+            if !shade_accept(mut r, ",") { break }
+        }
+    }
+    shade_expect(mut r, ")")?
+    let given: Vec<ShadeType> = [one.of for one in params]
+    let own = SHADE_NONE
+    for i in 0..r.functions.len() { if r.functions[i].name == name && shade_takes(r.functions[i].params, given) { own = i } }
+    let taken = own != SHADE_NONE && r.functions[own].body != SHADE_NONE
+    if taken || shade_builtin(name) != "" || shade_named_type(name) is .Some(_) { fail shade_wrong(r, at, "$name is defined twice") }
+    if name.starts_with("gl_") || shade_refused(name) != "" { fail shade_wrong(r, at, "$name cannot be a name") }
+    let writes = false
+    for one in params { writes = writes || one.out }
+    let announced = own != SHADE_NONE
+    if announced {
+        let same = r.functions[own].of == of
+        for i in 0..params.len() { same = same && params[i].out == r.functions[own].params[i].out && params[i].into == r.functions[own].params[i].into }
+        if !same { fail shade_wrong(r, at, "$name differs from its announcement at ${shade_place(r.files, r.functions[own].at)}") }
+    } else {
+        r.functions.push(ShadeFunction { name: name.clone(), of, params: params.clone(), at, writes })
+        own = r.functions.len() - 1
+    }
+    if shade_accept(mut r, ";") { return }
+    r.inside = own
+    r.uses = []
+    shade_open(mut r)
+    for i in 0..params.len() {
+        // A space keeps a parameter without a name apart from every name.
+        let word = if names[i] == "" { " $i" } else { names[i].clone() }
+        params[i].var = shade_declare(mut r, ShadeVar { name: word, of: params[i].of }, places[i])?
+    }
+    let body = shade_block(mut r)?
+    shade_close(mut r)
+    r.functions[own].params = params
+    r.functions[own].body = body
+    r.functions[own].uses = r.uses.clone()
+    // Calls that came before this were read without knowing it.
+    if announced && r.functions[own].writes != writes {
+        fail shade_wrong(r, at, "$name changes something outside itself, so it cannot be announced. Move the function up instead")
+    }
+    r.inside = SHADE_NONE
+}
