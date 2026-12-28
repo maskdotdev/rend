@@ -1,0 +1,91 @@
+namespace projects
+
+priv const RANS_SLOTS: u64 = 4096 // of each table
+priv const RANS_LOW: u64 = 65536 // the least state between two symbols
+
+/// Every symbol as table * 16 + symbol, and how often each of them came. The stream is written backwards at the end.
+priv struct ArtWriter { ops: Vec<u32>, counts: Vec<u64> }
+
+priv fn art_writer(count: u64) -> ArtWriter {
+    ArtWriter { ops: [], counts: Vec.filled<u64>(count * 16, 0) }
+}
+
+priv fn art_bits(mut w: ArtWriter, value: u64, bits: u64) {
+    w.ops.push((0x80000000u64 + bits * 4096 + value).to_u32())
+}
+
+priv fn art_put(mut w: ArtWriter, table: u64, symbol: u64) {
+    rans_put(mut w, table, symbol.to_u32())
+}
+
+
+priv fn rans_put(mut w: ArtWriter, table: u64, symbol: u32) {
+    let op = table * 16 + symbol.to_u64()
+    w.ops.push(op.to_u32())
+    w.counts[op] += 1
+}
+
+/// Shares the slots of each table among its 16 symbols. Every symbol has one, and each further slot goes to the
+/// symbol that saves the most bits with it, the first of equals. Returns where the slots of each symbol end.
+priv fn rans_limits(counts: [u64]) -> Vec<u64> {
+    let limits: Vec<u64> = []
+    for table in 0..counts.len() / 16 {
+        let base = table * 16
+        let freqs: [u64; 16] = [1; 16]
+        let gains: [f64; 16] = [0.0; 16]
+        for i in 0..16u64 { gains[i] = counts[base + i].to_f64() }
+        for _ in 0..RANS_SLOTS - 16 {
+            let best: u64 = 0
+            for i in 1..16u64 { if gains[i] > gains[best] { best = i } }
+            freqs[best] += 1
+            gains[best] = counts[base + best].to_f64() * std.f64.log2(1.0 + 1.0 / freqs[best].to_f64())
+        }
+        let sum: u64 = 0
+        for i in 0..16u64 {
+            sum += freqs[i]
+            limits.push(sum)
+        }
+    }
+    limits
+}
+
+/// The end of each symbol's slots, the state that a reader starts with, then the halfwords it takes in, padded to
+/// whole words. All are little-endian.
+priv fn rans_finish(w: ArtWriter) -> Vec<u8> {
+    let limits = rans_limits(w.counts)
+    // A reader takes these in from the last to the first.
+    let words: Vec<u32> = []
+    let state: u64 = RANS_LOW
+    let left = w.ops.len()
+    while left > 0 {
+        left -= 1
+        let op = w.ops[left].to_u64()
+        let raw = op >= 0x80000000
+        let scale = if raw { 1u64 << ((op >> 12) & 15) } else { RANS_SLOTS }
+        let lower: u64 = if raw { op & 4095 } else if op % 16 == 0 { 0 } else { limits[op - 1] }
+        let freq: u64 = if raw { 1 } else { limits[op] - lower }
+        // The state has to stay below 2 to the 32nd.
+        if state >= (0x100000000 / scale) * freq {
+            words.push((state & 65535).to_u32())
+            state = state / RANS_LOW
+        }
+        state = (state / freq) * scale + state % freq + lower
+    }
+
+    let out = Vec.with_capacity<u8>(limits.len() * 2 + 4 + (words.len() + 1) / 2 * 4)
+    for limit in limits { rans_half(mut out, limit) }
+    rans_half(mut out, state & 65535)
+    rans_half(mut out, state >> 16)
+    let at = words.len()
+    while at > 0 {
+        at -= 1
+        rans_half(mut out, words[at].to_u64())
+    }
+    if words.len() % 2 == 1 { rans_half(mut out, 0) }
+    out
+}
+
+priv fn rans_half(mut out: Vec<u8>, value: u64) {
+    out.push((value & 255).to_u8())
+    out.push(((value >> 8) & 255).to_u8())
+}

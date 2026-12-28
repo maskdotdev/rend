@@ -45,8 +45,12 @@ priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
     let base = header.len() / 4
     let body = std.bytes.Bytes.new()
     for i in 0..plates {
-        let data = r.blob()?
-        if data.len() % 4 != 0 { fail packet_invalid("Misaligned plate") }
+        let packed = r.blob()?
+        let max_size = 512 + ((w+15)/16) * ((h+15)/16) * 6 * 193 + 3
+        let raw = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: max_size }) ?? fail packet_invalid("Backdrop $i has invalid compressed data")
+        let data = try { packet_plate(raw, w, h)? } catch {
+            Invalid { message } => fail packet_invalid("Backdrop $i $message")
+        }
         header.put_u32_le(16+i*8, (base + body.len()/4).to_u32())
         header.put_u32_le(20+i*8, (data.len()/4).to_u32())
         cell_append(mut body, data, data.len())?
@@ -55,6 +59,7 @@ priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
     let origin = base + rooms/4
     let stored = 0u64
     let decoded = 0u64
+    let images: Vec<ArtTile> = []
     for i in 0..tiles {
         let width = r.word()?
         let height = r.word()?
@@ -63,9 +68,10 @@ priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
         if words < height || words > 65535 { fail packet_invalid("Invalid sprite row storage") }
         decoded += width * height
         stored += words
+        images.push(ArtTile { width, height, rgba: r.blob()?.to_vec() })
     }
     if decoded > w*h { fail packet_invalid("sprites have ${decoded} texels. The player's ${w} × ${h} scratch frame holds ${w*h}. Use fewer or smaller sprites.") }
-    let stream = r.blob()?
+    let stream = if tiles == 0 { [] } else { packet_tiles(images)? }
     if stream.len() % 4 != 0 { fail packet_invalid("Misaligned sprite stream") }
     header.put_u32_le(64, origin.to_u32())
     header.put_u32_le(68, (stream.len()/4).to_u32())

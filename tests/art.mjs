@@ -118,7 +118,7 @@ test("inputs list the recipe, every asset once and the packer", () => {
   assert.deepEqual(inputs.filter(path => path.startsWith(home)),
     ["pack.json", "a.png", "s.wav"].map(name => join(home, "assets", name)))
   const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-    "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "lib/plates.mjs", "lib/rans.mjs", "lib/tiles.mjs"]
+    "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"]
   assert.deepEqual(inputs.filter(path => !path.startsWith(home)).sort(), tools.map(name => join(root, "tools", name)).sort())
   // A path from the repository root names the same files.
   assert.deepEqual(artInputs({ home: home.slice(root.length), ...rest }), inputs)
@@ -347,7 +347,7 @@ test("Blood emits the same cue widths and bytes as the independent PCM reference
   const clips = [Buffer.alloc(2), Buffer.alloc(4), Buffer.alloc(400), wav(tone(400)).subarray(44),
     ...["fallen", "room-door", "sword-swing-a", "hit-a", "ui-deny"].map(name =>
       readFileSync(join(root, "examples/riftfall/assets/audio", name + ".wav")).subarray(44))]
-  const input = Buffer.concat([...[960, 540, 0, 0, 0, clips.length, 0].map(word),
+  const input = Buffer.concat([...[960, 540, 0, 0, 0, clips.length].map(word),
     ...clips.flatMap(pcm => [word(pcm.length), pcm])])
   const { words, raw } = open(packCells(input).subarray(32))
   clips.forEach((pcm, i) => {

@@ -40,15 +40,12 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { createRequire } from "node:module"
 import { extname, isAbsolute, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { inflateSync } from "node:zlib"
-import { packPlate } from "../lib/plates.mjs"
-import { packTiles } from "../lib/tiles.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const here = fileURLToPath(new URL("./", import.meta.url))
 const require = createRequire(new URL("./package.json", import.meta.url))
 const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-  "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "lib/plates.mjs", "lib/rans.mjs", "lib/tiles.mjs"].map(name => join(root, "tools", name))
+  "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"].map(name => join(root, "tools", name))
 
 const VERSION = 6
 const SOUNDS = 24
@@ -372,9 +369,8 @@ export async function pack(project, prepared, output) {
   }
   const blob = bytes => { words(bytes.length); parts.push(bytes) }
   words(width, height, backdrops.length, tiles.length, type.length, sounds.length)
-  for (const path of backdrops) blob(await reading(path, () => packPlate(inflateSync(readFileSync(path)), width, height)))
-  for (const tile of tiles) words(tile.width, tile.height, tile.stored)
-  blob(tiles.length ? packTiles(tiles) : Buffer.alloc(0))
+  for (const path of backdrops) blob(await reading(path, readFileSync))
+  for (const tile of tiles) { words(tile.width, tile.height, tile.stored); blob(tile.rgba) }
   for (const letter of type) {
     words(letter.width, letter.height, letter.advance)
     blob(letter.mask)
@@ -384,7 +380,7 @@ export async function pack(project, prepared, output) {
   try { packed = packCells(Buffer.concat(parts)) }
   catch (error) {
     const why = error.message.replace(/^Clip (\d+) /, (_, i) => sounds[i] + " ")
-    throw Error(`${recipe}: ${why}`, { cause: error })
+    throw Error(`${recipe}: ${why.replace(/^Backdrop (\d+) /, (_, i) => "Cannot read " + backdrops[i] + ": ")}`, { cause: error })
   }
   const report = {}
   for (const [i, name] of ["rooms", "fightersAndItems", "type", "effects"].entries()) {
