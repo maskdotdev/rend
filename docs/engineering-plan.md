@@ -228,6 +228,23 @@ Local 2048 × 2048 WebP on Apple silicon. Medians of five runs per mode, alterna
 
 The early SwiftShader run missed 50 ms. The first upload reached the driver quickly, but GPU startup overlapped the request. The nonblocking check kept the median duration of the final error query to 1.0 ms for the predicted case. Earlier synchronous runs blocked the main thread for over 100 ms. On WebKit the same early run crossed 50 ms at game arrival in individual trials. Do not promise 50 ms for each request. Recheck on physical hardware with real art, competing uploads, input and representative network latency.
 
+#### Adaptive texture residency
+
+[Enable the target](worlds.md#limit-streamed-texture-memory) with `pictures.residencyMiB`. The native decoder and the browser worker compile the same `platform/stream/src/residency.blood` policy. A presenter owns 512 bytes of planning state, including 16 bounded transition counters. It replans when demand, display size, format support or pressure changes. After two matching observations, a learned successor can replace the authored hint. Only the last changed nonempty place in a batch trains the predictor. A miss can cost one preview. No predictor writes to a world or posts an arrival.
+
+* Use the lesser of the configured limit and 16 bytes per viewport pixel with a 4 MiB floor on the viewport term. Quarter the result under pressure. SDL uses window pixels, low-memory events and foreground restoration. The browser uses device-scaled viewport dimensions, a debounced resize, a pressure event when supplied or an out-of-memory upload failure, and `pageshow` for recovery. This estimates demand. No driver free-memory counter is assumed.
+* Charge one byte per texel for supported 4×4 blocks, four for RGBA. Include every retained level. Keep unaligned pages, small pages and the coarsest requested levels even if these alone exceed the target. Allow the old and new allocations to coexist until the replacement preview is usable. The target excludes driver overhead, transient staging, framebuffers, permanent atlases and decoder memory.
+* Rebase the sampler coordinates and explicit LOD onto a physically smaller texture. The first complete mip replaces the old binding. Never expose an incomplete strip or record a quality change. On native prebuilt pages stop reading after the selected level. On the web skip the body for preview-only demand. Otherwise the browser fetches one complete body, then stops decoding baked records at the target. Compact sources still need source decode and filtering. Blood encodes only the requested refinements.
+
+| Finest retained mip on one 2048² page | GL width | Levels | Block payload | RGBA payload |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 2048 | 4 | 5,570,560 B | 22,282,240 B |
+| 1 | 1024 | 3 | 1,376,256 B | 5,505,024 B |
+| 2 | 512 | 2 | 327,680 B | 1,310,720 B |
+| 3 | 256 | 1 | 65,536 B | 262,144 B |
+
+Run `node --test tests/pixels/residency.mjs` for predictor behavior, mandatory oversubscription and exact BC3, ETC2 and ASTC refinement bytes. Use `node tests/pixels/gpu.mjs --adaptive --gl --browser` for physical GL storage, sample colors, replacement, forced RGBA, stalled HTTP detail and arrival counts. Repeat with `--compact` in place of `--adaptive` for compact sources. `node tests/pixels/residency-time.mjs` measures only BC3 compression of prefiltered bands, rotating the order over 15 measured passes. Measure first use and end-to-end latency separately.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.

@@ -596,11 +596,21 @@ Enable `mipFirst` on a game with baked color pages to display distant scenery wh
 }
 ```
 
-Blood compiles this order into a table of file numbers. The player predicts the harbor at startup. Asking for the harbor predicts the forest, and asking for the forest predicts the tower. List each file number at most once. Omit `prefetch` to load only on demand. Speculation keeps at most one extra preview and never claims a place, creates a GPU texture or calls `loaded`. An online player can fetch that preview even if the player never enters the room.
+Blood compiles this order into a table of file numbers. The player predicts the harbor at startup. Asking for the harbor predicts the forest, and asking for the forest predicts the tower. List each file number at most once. With the default residency policy, omit `prefetch` to load only on demand. Speculation keeps at most one extra preview and never claims a place, creates a GPU texture or calls `loaded`. An online player can fetch that preview even if the player never enters the room.
 
 Both sides must be multiples of 32 and the page must have at least 65,536 pixels. Smaller and unaligned pages load as before. The first complete mip is one eighth of each side. Use the original sprite coordinates throughout. The game receives its usual recorded arrival when this mip becomes usable. Further detail changes the picture without another message. A replay still waits for every recorded arrival and ignores unrequested predictions.
 
-With `bake: true`, the player can show four successive levels. With `"smaller"`, a compact source may win. In that case it goes straight from the preview to full quality. The prefix adds bytes when the original source wins. Check [the measurements](engineering-plan.md#first-usable-texture) before choosing a mode. Full texture storage is still allocated on demand. Keep fine labels and small, tightly packed sprites on pages that stay legible at the lowest level, or leave this option off. Live web preview keeps the ordinary loading path for hot replacement.
+With `bake: true`, the player can show four successive levels. With `"smaller"`, a compact source may win. In that case it goes straight from the preview to full quality. The prefix adds bytes when the original source wins. Check [the measurements](engineering-plan.md#first-usable-texture) before choosing a mode. By default the player allocates space for all four levels on demand. Keep fine labels and small, tightly packed sprites on pages that stay legible at the lowest level, or leave this option off. Live web preview keeps the ordinary loading path for hot replacement.
+
+#### Limit streamed texture memory
+
+Add `"residencyMiB": 8` to the `pictures` object above to give streamed pages an 8 MiB target. Set a whole number from 1 through 512. This requires `mipFirst`. Omit the setting for the original four-level allocation. The setting applies to packaged quad games. Live web preview keeps its existing hot replacement path.
+
+Blood starts each requested page at its coarsest usable mip, then adds detail across places in rounds. Earlier places get first choice within a round. Put critical pages first. The player can shrink the physical texture while keeping the original sprite coordinates. On a 2048 × 2048 BC3 page, retaining levels 1 through 3 costs 1.3125 MiB instead of 5.3125 MiB. A change of quality never calls `loaded` again.
+
+The budget adapts to the display and pressure signals. Treat it as a target for [resident streamed texture data](engineering-plan.md#adaptive-texture-residency). Small and unaligned pictures must fit whole. Leave headroom for temporary replacements, permanent atlases, framebuffers and the driver. A web export can still fetch an entire detail file even if the GPU keeps only part of it.
+
+With this setting, the loader also learns repeated file transitions. It can predict one preview even without a `prefetch` list. A route supplies a starting guess and a fallback. Pressure suppresses new predictions. The prediction history lives in the presenter and never enters a recording.
 
 #### Choose which files to keep
 
