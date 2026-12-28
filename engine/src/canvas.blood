@@ -88,7 +88,7 @@ pub struct Canvas {
     // Whether the plain stage is what a game draws on, and whether it ever drew on anything else. Packets need
     // whole pixels of the plain stage.
     priv plain: u16 = 1, priv free: u16 = 0,
-    // Index of a large opaque rectangle in front of other draws. Zero never has anything behind it.
+    // Index of the last large opaque rectangle. Zero never has anything behind it.
     priv cover: u32 = 0,
     // The camera. What it looks at appears at `mid`, in 256ths of a pixel. `reach` is how many of those one unit
     // covers, in 2^32ths. A place further than `far` units from the eye is off every stage.
@@ -174,65 +174,144 @@ priv fn Quad.down(q: Quad) -> i32 { (q.size >> 16 | (q.y >> 24) << 16).to_i32() 
 @inline
 priv fn Quad.surface(q: Quad) -> u64 { q.across().to_u64() * q.down().to_u64() }
 
-// The other axis fits inside the panel. Here the glow reaches past its near
-// edge. A cut larger than the panel would hide a second visible end. A cut
-// smaller than a quarter leaves little to gain over the ordinary octagon.
-priv fn glow_cut(delta: i32, half: i32, panel: i32, cut: i32) -> u32 {
-    if cut * 2 < half || cut > (panel - 16) * 2 { return 0 }
-    // A signed fraction of the entire side. Truncating the magnitude leaves
-    // the last sliver of overlap for the opaque quad to paint over.
-    let fraction = ((cut.to_u64() << 14) / half.to_u64()).to_u32()
-    if delta < 0 { 65536 - fraction } else { fraction }
+// Short lists rarely pay back a scan. All four edges use 256ths of a stage
+// pixel. Hold back 1/16 for rounding in the GPU's scaled centers and half sizes.
+priv const PANEL_PREFIX: u32 = 16
+priv const INSET: i32 = 16
+
+@derive(Copy)
+priv struct Panel { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+@inline
+@overflow(wrap)
+priv fn Quad.bounds(q: Quad, inset: i32) -> Panel {
+    let x = signed(q.x)
+    let y = signed(q.y)
+    let w = q.across() - inset
+    let h = q.down() - inset
+    Panel { left: x - w, top: y - h, right: x + w, bottom: y + h }
 }
 
-// One pass, no scratch buffer. Keep the order of every surviving draw on either side
-// of dusk. Lights live at the other end of the list until finish moves them into place.
+@inline
+@overflow(wrap)
+priv fn Panel.surface(p: Panel) -> u64 {
+    (p.right - p.left).to_u64() * (p.bottom - p.top).to_u64()
+}
+
+// Only combine two panels if the union is itself a rectangle even
+// after the insets. A gap, including one along a shared edge, stays open.
+@inline(never)
+@overflow(wrap)
+priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel) -> u64 {
+    let b = add
+    let n = used
+    let i: u64 = 0
+    let least: u64 = 0
+    let smallest = b.surface()
+    while i < n {
+        let p = panels[i]
+        let row = b.top == p.top && b.bottom == p.bottom && (p.right - b.left | b.right - p.left) >= 0
+        let column = b.left == p.left && b.right == p.right && (p.bottom - b.top | b.bottom - p.top) >= 0
+        if row || column {
+            b = Panel {
+                left: std.num.min(b.left, p.left), top: std.num.min(b.top, p.top),
+                right: std.num.max(b.right, p.right), bottom: std.num.max(b.bottom, p.bottom)
+            }
+            n -= 1
+            panels[i] = panels[n]
+            i = 0 // The wider panel may now join another. Each restart removes one.
+        } else {
+            if n == panels.len() && p.surface() < smallest {
+                smallest = p.surface()
+                least = i
+            }
+            i += 1
+        }
+    }
+    if n < panels.len() { panels[n] = b; return n + 1 }
+    // Even at capacity a stronger occluder can replace a smaller one.
+    if smallest < b.surface() { panels[least] = b }
+    n
+}
+
+// One edge lies inside the panel, the opposite one outside. A smaller cut
+// than a quarter rarely repays giving up the octagon. Truncate toward zero
+// to leave a sliver of overlap. The sign selects the edge in the shader.
+@inline
+@overflow(wrap)
+priv fn glow_cut(near: i32, far: i32, length: i32) -> u32 {
+    if near < 0 && far < 0 { return 0 }
+    let cut = length + std.num.min(near, far)
+    if cut * 4 < length { return 0 }
+    let fraction = ((cut.to_u64() << 15) / length.to_u64()).to_u32()
+    if near < 0 { 65536 - fraction } else { fraction }
+}
+
+// Walk backwards so only later draws can hide a shape. Pack survivors
+// against the end of the prefix, then slide the list down only if needed.
+// The lights stay at the far end until finish moves them into place.
+@inline(never)
+@overflow(wrap)
 priv fn Canvas.occlude(mut c: Canvas) {
-    let at = c.cover.to_u64()
-    let panel = c.quads[at]
-    let x = signed(panel.x)
-    let y = signed(panel.y)
-    let w = panel.across()
-    let h = panel.down()
-    let full = x <= w && y <= h && (x + w).to_i64() >= c.width.to_i64() * 256 && (y + h).to_i64() >= c.height.to_i64() * 256
+    // 128 bytes of scratch. A particle never has to search the whole list.
+    let panels = [Panel {}; 8]
+    let n: u64 = 0
+    let full = false
     let lit = c.lit.to_u64()
-    let keep: u64 = 0
-    for i in 0..at {
+    let i = c.cover.to_u64() + 1
+    let keep = i
+    while i > 0 {
+        i -= 1
         let q = c.quads[i]
         let kind = q.kind & 255
-        // Leave all texture and material validation to the renderer. A soft edge reaches
-        // past its box by a screen-dependent amount, so only a full cover can hide it here.
+        // Leave texture and material validation to the renderer. A soft edge can
+        // reach outside its bounds, so only a full stage cover can hide it.
         let hidden = full && (kind == SOLID || kind == GLOW || kind == ELLIPSE || kind == RING)
         let cut: u32 = 0
         if !full && (q.kind == SOLID || q.kind == GLOW || q.kind == (GLOW | ADD)) {
-            // Straight hard edges use the same snapping rule. Allow a sixteenth of a
-            // stage pixel for roundoff in the GPU's scaled centers and half sizes.
-            let dx = signed(q.x) - x
-            let dy = signed(q.y) - y
-            let wide = q.across()
-            let high = q.down()
-            let room_x = w - 16 - std.num.max(dx, -dx)
-            let room_y = h - 16 - std.num.max(dy, -dy)
-            hidden = room_x >= wide && room_y >= high
-            if !hidden && c.count >= 128 && kind == GLOW && q.effect == 0 {
-                if room_y >= high { cut = glow_cut(dx, wide, w, wide + room_x) }
-                else if room_x >= wide { cut = glow_cut(dy, high, h, high + room_y) << 16 }
+            let b = q.bounds(0)
+            let trim = kind == GLOW && c.count >= 128 && q.effect == 0
+            for j in 0..n {
+                let p = panels[j]
+                let left = b.left - p.left
+                let right = p.right - b.right
+                let top = b.top - p.top
+                let bottom = p.bottom - b.bottom
+                // Packed centers and half sizes have 24 bits each. These distances
+                // fit in 27. Either sign bit means the panel falls short on that axis.
+                let x = left | right
+                let y = top | bottom
+                if (x | y) >= 0 {
+                    // Successive particles often belong to the same burst.
+                    if j != 0 { panels[j] = panels[0]; panels[0] = p }
+                    hidden = true
+                    break
+                }
+                // Keep looking for full coverage after finding a safe edge.
+                if trim && cut == 0 {
+                    if y >= 0 { cut = glow_cut(left, right, b.right - b.left) }
+                    else if x >= 0 { cut = glow_cut(top, bottom, b.bottom - b.top) << 16 }
+                }
+            }
+            if q.kind == SOLID && !hidden && i >= PANEL_PREFIX.to_u64() && q.panel(c.width, c.height) {
+                full = b.left <= 0 && b.top <= 0 &&
+                    b.right.to_i64() >= c.width.to_i64() * 256 && b.bottom.to_i64() >= c.height.to_i64() * 256
+                if !full && q.across() > INSET && q.down() > INSET {
+                    n = remember_panel(mut panels, n, q.bounds(INSET))
+                }
             }
         }
         if hidden {
             if i < lit { c.lit -= 1 }
         } else {
+            keep -= 1
             if keep != i { c.quads[keep] = q }
             if cut != 0 { c.quads[keep].from = cut }
-            keep += 1
         }
     }
-    if keep == at { return }
-    for i in at..c.count.to_u64() {
-        c.quads[keep] = c.quads[i]
-        keep += 1
-    }
-    c.count = keep.to_u32()
+    if keep == 0 { return }
+    for j in keep..c.count.to_u64() { c.quads[j - keep] = c.quads[j] }
+    c.count -= keep.to_u32()
 }
 
 /// How many quads the picture has so far.
@@ -266,18 +345,20 @@ pub fn Canvas.stage(mut c: Canvas, unit: u32 = 1) {
     c.plain = if unit == 1 { 1 } else { 0 }
 }
 
+@inline
+priv fn Quad.panel(q: Quad, width: u32, height: u32) -> bool {
+    // Only straight opaque solids without a clip. Half sizes are in
+    // 256ths. Skip tiny decorations below 1/64 of the stage area.
+    q.kind == SOLID && q.effect == 0 && q.color & 255 == 255 &&
+        q.surface() >> 8 >= width.to_u64() * height.to_u64()
+}
+
 pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) {
     let at = c.count
     c.shape(SOLID, to, color, 0)
-    // Tiny decorations and short lists rarely repay a scan. A clip or a turn can expose
-    // what is behind the rectangle. Use the actual packed quad after camera and stage limits.
-    if at < 16 || at == c.count || color & 255 != 255 || c.width == 0 || c.turn != 0 { return }
-    let q = c.quads[at.to_u64()]
-    if q.effect != 0 { return }
-    // Widths are packed in 128ths. The threshold is 1/64 of the stage area.
-    let size = q.surface()
-    if size >> 8 >= c.width.to_u64() * c.height.to_u64() &&
-       (c.cover == 0 || size >= c.quads[c.cover.to_u64()].surface()) { c.cover = at }
+    if at >= PANEL_PREFIX && at != c.count && c.width != 0 && c.quads[at.to_u64()].panel(c.width, c.height) {
+        c.cover = at
+    }
 }
 
 /// Choose one image from the background list before drawing this picture.

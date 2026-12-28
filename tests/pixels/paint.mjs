@@ -33,15 +33,15 @@ test("a clip box cuts, and what is turned counts whole", () => {
 
 test("the particle benchmark culls behind an opaque gate and keeps every glow behind the veil", async () => {
   const game = readGame("particles"), world = await machine(game, true)
-  const sample = policy => {
-    world.reset(1)
-    for (let t = 0; t < 120; t++) world.tick(world.agent(policy))
-    const hash = world.codec.worldHash(world.s)
-    const words = world.frame(128).slice()
-    assert.equal(world.codec.worldHash(world.s), hash)
+  const sample = (player, policy) => {
+    player.reset(1)
+    for (let t = 0; t < 120; t++) player.tick(player.agent(policy))
+    const hash = player.codec.worldHash(player.s)
+    const words = player.frame(128).slice()
+    assert.equal(player.codec.worldHash(player.s), hash)
     return words
   }
-  const [covered, veil, open, tiny, overload, panels, joined] = [0, 1, 2, 3, 4, 5, 6].map(sample)
+  const [covered, veil, open, tiny, overload, panels, joined] = [0, 1, 2, 3, 4, 5, 6].map(policy => sample(world, policy))
   assert.ok(open[32] > 2000 && covered[32] < open[32] / 2)
   assert.equal(veil[32], open[32] + 2)
   const end = 40 + open[32] * 8
@@ -63,11 +63,36 @@ test("the particle benchmark culls behind an opaque gate and keeps every glow be
   assert.ok(glows(tiny) > 0 && glows(tiny) < 1 && glows(overload) > 30)
   // Six overlapping pieces make the same opaque gate. Four separated ones
   // leave gaps through which we must still see the stream.
+  assert.equal(joined[32], overload[32] + 5)
+  assert.equal(cuts(joined), cuts(overload))
+  assert.equal(glows(joined), glows(overload))
+  assert.ok(panels[32] > overload[32] && panels[32] < 3500)
+  assert.ok(cuts(panels) > 2000)
+  // Assemble an independent unculled reference. Draw a translucent gate so
+  // the world must submit every glow, then restore its opacity on the copy.
+  const file = "benchmarks/particles/src/particles.blood"
+  const source = readFileSync(join(root, file), "utf8").replaceAll("0x112330ff", "0x112330fe")
+  const loose = await machine({ ...game, edits: new Map([[file, source]]) }, true)
+  const unculled = (policy, walls) => {
+    const list = sample(loose, policy)
+    let restored = 0
+    for (let i = 40; i < 40 + list[32] * 8; i += 8) {
+      if (list[i + 7] === 0 && list[i + 5] === 0x112330fe) { list[i + 5] = 0x112330ff; restored++ }
+    }
+    assert.equal(restored, walls)
+    assert.equal(cuts(list), 0)
+    return list
+  }
+  const allPanels = unculled(5, 4), allJoined = unculled(6, 6)
+  assert.ok(allPanels[32] > panels[32] && allJoined[32] > joined[32])
   const draw = await quadCamera(game)
   for (const [w, h] of [[320, 180], [517, 291]]) {
     const original = Buffer.from(draw(overload, w, h))
     assert.ok(original.equals(draw(joined, w, h)))
-    assert.ok(!original.equals(draw(panels, w, h)))
+    assert.ok(original.equals(draw(allJoined, w, h)))
+    const staggered = Buffer.from(draw(panels, w, h))
+    assert.ok(!original.equals(staggered))
+    assert.ok(staggered.equals(draw(allPanels, w, h)))
   }
 })
 
