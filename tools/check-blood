@@ -217,6 +217,17 @@ done
         artwork=$(./rend pack quiver)
         test -s "$artwork"
         test "$(./rend pack quiver)" = "$artwork"
+        recipe=examples/quiver/assets/pack.json
+        cp "$recipe" valid-recipe
+        # Refuse invalid geometry before opening a decoder, even for missing files.
+        sed 's/cell.png/missing.webp/;s/"width":128/"scaled":[0,128],"width":128/' valid-recipe > "$recipe"
+        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        grep -qF 'Invalid scaled dimensions' reason
+        sed 's/"width":128/"smooth":true,"width":128/' valid-recipe > "$recipe"
+        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        grep -qF 'Smoothed sprites need the canvas host' reason
+        mv valid-recipe "$recipe"
+        test "$(./rend pack quiver)" = "$artwork"
         export BLOOD="$dir/no-compiler"
         (cd examples/lantern && ../../rend games . --json) > by-folder
         cmp by-name by-folder

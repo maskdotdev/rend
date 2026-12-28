@@ -121,16 +121,14 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
                 fail packet_invalid("Unsupported sprite field $key in $config")
             }
         }
-        if has(sheet,"smooth") && field(sheet,"smooth").as_bool() != .Some(false) { fail packet_invalid("Smoothed sprites need the canvas host") }
+        let smooth = if has(sheet,"smooth") {
+            field(sheet,"smooth").as_bool() ?? fail packet_invalid("smooth must be true or false")
+        } else { false }
+        // Canvas filters transparent borders even when the dimensions match.
+        if smooth { fail packet_invalid("Smoothed sprites need the canvas host") }
         let name = explain_text(sheet, "file")
-        let image = if name.ends_with(".webp") {
-            recipe_webp(root, name, recipe_file(root, home, name, ".webp")?)?
-        } else { texture_png(recipe_file(root, home, name, ".png")?, name)? }
         let w = recipe_whole(sheet, "width", 1, 4096)?
         let h = recipe_whole(sheet, "height", 1, 4096)?
-        if image.width % w != 0 || image.height % h != 0 { fail packet_invalid("Invalid sprite grid for $name") }
-        let total = image.width/w * (image.height/h)
-        let n = if has(sheet,"count") { recipe_whole(sheet,"count",1,std.num.min(total,65535))? } else { total }
         let grid = RecipeGrid { width: w, height: h, w, h, webp: name.ends_with(".webp") }
         if has(sheet,"scaled") {
             let sides = recipe_list(sheet,"scaled")?
@@ -139,6 +137,12 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
             grid.h = sides[1].as_u64() ?? 0
             if grid.w == 0 || grid.h == 0 || grid.w > 4096 || grid.h > 4096 { fail packet_invalid("Invalid scaled dimensions") }
         }
+        let image = if name.ends_with(".webp") {
+            recipe_webp(root, name, recipe_file(root, home, name, ".webp")?)?
+        } else { texture_png(recipe_file(root, home, name, ".png")?, name)? }
+        if image.width % w != 0 || image.height % h != 0 { fail packet_invalid("Invalid sprite grid for $name") }
+        let total = image.width/w * (image.height/h)
+        let n = if has(sheet,"count") { recipe_whole(sheet,"count",1,std.num.min(total,65535))? } else { total }
         let diamond = field(sheet,"diamond")
         if has(sheet,"diamond") { media_fields(diamond,"diamond",["frame","radius"],[])? }
         let frame = if has(sheet,"diamond") { recipe_whole(diamond,"frame",0,n-1)? } else { n }
