@@ -1,13 +1,14 @@
 // The practice checks of worlds.mjs. Run one with node tests/pixels/worlds.mjs practice, tries or arrivals.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { readGame } from "../../tools/export/project.mjs"
 import { fork } from "./reference-fork.mjs"
 import { playtest, replay } from "../../tools/pixels/agent.mjs"
+import { native, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { attempt, practice as open } from "./reference-practice.mjs"
 import { block, forget, moth } from "./moth.mjs"
@@ -39,6 +40,17 @@ function lost(world) {
     if (branch.outcome === "win") return { run, at, tape, branch }
   }
   throw Error("No seed of the Moth is lost by standing still and won by the bot")
+}
+
+// Both actual players face the same loss. Compare their visible worlds with an independent replay.
+export async function practiceFixture() {
+  const project = keeper(), world = await machine(project), { run, at, tape } = lost(world)
+  const before = tick => {
+    world.reset(tape.seed, tape.profile)
+    for (let i = 0; i < tick; i++) world.tick(...tape.at(i))
+    return world.s.slice()
+  }
+  return { project, bytes: run.bytes, at, length: tape.length, before, hash: world.codec.worldHash }
 }
 
 /** Rewind, win, lose, retry and cancel, next to a live run that must not notice. */
@@ -151,9 +163,30 @@ export async function tries() {
   await Promise.all([
     fails(/--practice needs a nonempty/, "--at", "5", "--practice", none),
     fails(/no --policy option without --practice/, "--policy", "dodger"),
-    fails(/offers no practice in a player yet/, "--rematch", "--target", "web"),
+    fails(/--at/, "--rematch", "--target", "web", "--at", String(run.inputs)),
   ])
   assert.ok(!existsSync(file("two.moth")))
+  await assert.rejects(rend(won, "--rematch", "--target", "web"), /ends in a loss/)
+  // Intercept the OS opener only. Build exactly what the public command would have launched.
+  const mac = process.platform === "darwin", silicon = mac && process.arch === "arm64"
+  const opener = file(mac ? "open" : "xdg-open", '#!/bin/sh\nprintf "%s\\n" "$@" >> "$OPEN_LOG"\n')
+  chmodSync(opener, 0o755)
+  const log = file("launch.log")
+  const { stdout } = await exec("./rend", ["replay", "./" + project.home, tape, "--at", String(at), "--rematch", "--target", silicon ? "both" : "web"],
+    { cwd: root, env: { ...process.env, PATH: dir + ":" + process.env.PATH, OPEN_LOG: log } })
+  const { opened, hash, verified } = JSON.parse(stdout)
+  assert.deepEqual([hash, verified], [run.hash, true])
+  const page = await web(project, { tape: run.bytes, rematch: true, at })
+  assert.equal(opened.web, pathToFileURL(page).href)
+  assert.notEqual(page, await web(project, { tape: run.bytes, rematch: true, at: 0 }))
+  if (silicon) assert.equal(opened.macos, await native(project, { rematch: true }))
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
+    ...silicon ? ["-n", opened.macos, "--args", "--rematch", tape, "--at", String(at)] : [], opened.web,
+  ])
+  const plainModule = new WebAssembly.Module(readFileSync(await wasm(project)))
+  assert.ok(!WebAssembly.Module.exports(plainModule).some(e => e.name.startsWith("rend_practice")))
+  assert.ok(!readFileSync(await web(project), "utf8").includes("rend_practice"))
+  assert.deepEqual(readFileSync(tape), Buffer.from(run.bytes))
 }
 
 /** Recorded messages: a stage that changes size, and pictures that arrive while somebody practices. */

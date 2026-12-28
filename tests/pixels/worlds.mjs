@@ -247,7 +247,7 @@ async function refusals() {
   bytes.write("DRF1")
   writeFileSync(old, bytes)
   const retired = /This is a DRF1 recording\. It comes from an earlier version of this game, whose world held other fields/
-  await Promise.all([fails(/offers no practice/, "replay", "driftline", tape, "--rematch", "--target", "web"),
+  await Promise.all([fails(retired, "replay", "driftline", old, "--rematch", "--target", "web"),
     fails(retired, "replay", "driftline", old), fails(retired, "inspect", "driftline", old), fails(retired, "fork", "driftline", old, "--recorded", "--at", "1", "--keys", "none"),
     fails(/--browser goes with --evidence/, "replay", "driftline", tape, "--target", "web", "--browser", "chromium")])
 }

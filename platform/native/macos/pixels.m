@@ -103,6 +103,27 @@ static bool persistent = sizeof REND_SAVE > 1; // A game without a key keeps not
 static PixelTape recording, replay;
 static uint32_t played;
 
+#ifdef REND_TYPED_PRACTICE
+// Practice from a recorded loss. The recording is verified to its end first and is never written again.
+enum { WAITING = 1 << 10, WON = 1 << 14, LOST = 1 << 15 }; // More of the game's flags.
+enum { PRACTICE_OPEN, PRACTICE_REWIND, PRACTICE_FORWARD };
+typedef struct {
+    alignas(16) uint32_t run[WORDS];
+    alignas(16) uint32_t previous[WORDS];
+    alignas(16) uint32_t history[HISTORY ?: 1];
+    alignas(16) uint32_t out[OUTPUTS];
+} Moment;
+static PixelTape checkpoint_input; // Borrows the replay with its cursor at the checkpoint.
+static size_t replay_bytes;
+static Moment checkpoint, loss;            // Just before input practice_at, and the verified end.
+static uint32_t practice_at = UINT32_MAX;  // UINT32_MAX lets the game choose.
+static uint32_t practice_length;           // Inputs before the run was over.
+static bool practice;                      // Set at launch and kept until exit.
+static bool at_loss;                       // The recorded end is on screen. Nothing moves there.
+static uint32_t stale_pad;                 // Controller input held since before this try.
+static CATextLayer *hint;
+#endif
+
 static const uint32_t key_masks[HARDWARE_KEYS] = REND_KEYS; // By position, so controls keep their shape on every layout.
 static uint32_t key_held[HARDWARE_KEYS]; // The game input each physical key is holding.
 static uint32_t pointer_x, pointer_y;
@@ -457,7 +478,12 @@ static void take_over(bool home) {
 // running during the panel, so snapshot this exact tape before showing it.
 static void save_replay(void) {
     size_t n;
+#ifdef REND_TYPED_PRACTICE
+    const uint32_t *bytes = practice ? replay.words : tape_bytes(&recording, run, &n);
+    if (practice) n = replay_bytes;
+#else
     const uint32_t *bytes = tape_bytes(&recording, run, &n);
+#endif
     if (!bytes) {
         NSAlert *alert = [NSAlert new];
         alert.messageText = @"No replay available";
@@ -469,7 +495,11 @@ static void save_replay(void) {
     }
     NSData *snapshot = [NSData dataWithBytes:bytes length:n];
     NSSavePanel *panel = NSSavePanel.savePanel;
-    panel.nameFieldStringValue = [NSString stringWithFormat:@REND_TITLE "-%u-%u." REND_TAPE_EXTENSION, seed, recording.length];
+    uint32_t length = recording.length;
+#ifdef REND_TYPED_PRACTICE
+    if (practice) length = replay.length;
+#endif
+    panel.nameFieldStringValue = [NSString stringWithFormat:@REND_TITLE "-%u-%u." REND_TAPE_EXTENSION, seed, length];
     panel.title = @"Save a " REND_TITLE " replay";
     if ([panel runModal] != NSModalResponseOK) return;
     NSError *error = nil;
@@ -491,7 +521,13 @@ static void save_profile(void) {
 // A held button keeps the meaning it was pressed with, even when that press changes the screen.
 static uint32_t pad_keys(void) {
     static const uint32_t stick[] = {REND_LEFT, REND_RIGHT, REND_UP, REND_DOWN};
+#ifdef REND_TYPED_PRACTICE
+    const uint32_t polled = pixel_pad();
+    stale_pad &= polled; // Until it is let go.
+    const uint32_t down = polled & ~stale_pad, fresh = down & ~pad_down;
+#else
     const uint32_t down = pixel_pad(), fresh = down & ~pad_down;
+#endif
     uint32_t keys = 0;
     for (unsigned i = 0; i < PAD_BUTTONS; i++) {
         if (fresh >> i & 1) pad_masks[i] = rend_route(route, PAD_ROUTE, ROUTE_X(i), ROUTE_Y(MAC_HID));
@@ -509,7 +545,127 @@ static bool preview_paused;
 static uint32_t preview_keys, preview_x, preview_y;
 #endif
 
+#ifdef REND_TYPED_PRACTICE
+static void keep_moment(Moment *to) {
+    memcpy(to->run, run, sizeof run);
+    memcpy(to->previous, previous, sizeof previous);
+    memcpy(to->history, history, sizeof history);
+    memcpy(to->out, out, sizeof out);
+}
+
+static void restore_moment(const Moment *from) {
+    memcpy(run, from->run, sizeof run);
+    memcpy(previous, from->previous, sizeof previous);
+    memcpy(history, from->history, sizeof history);
+    memcpy(out, from->out, sizeof out);
+}
+
+// The window has no title bar, so a line over the picture says the same while nothing moves.
+static void show_practice(void) {
+    NSString *text = at_loss
+        ? [NSString stringWithFormat:@"Recorded loss · R practice from input %u · [ ] earlier, later", practice_at]
+        : [NSString stringWithFormat:@"Practice from input %u of %u · R retry · [ ] earlier, later · Esc recorded loss",
+                                     practice_at, practice_length];
+    window.title = [NSString stringWithFormat:@"%@ · %@", @REND_DISPLAY, text];
+    hint.string = text;
+}
+
+static void forget_inputs(void) {
+    release_inputs(false);
+    pace[TAPS] = 0; // Also a pause that losing the focus asked for.
+    stale_pad = UINT32_MAX;
+    pixel_audio_play(0);
+}
+
+// Every try begins at the checkpoint and waits for a new press.
+static void practice_start(void) {
+    restore_moment(&checkpoint);
+    must("rend_practice", rend_practice(history, HISTORY, out, OUTPUTS));
+#ifdef TAPE_MESSAGE_WORDS
+    // A waiting tick leaves this batch ready for the first changed input.
+    PixelTape batch = checkpoint_input;
+    history[32] = tape_messages(&batch, practice_at, history + 34);
+#endif
+    PixelTape input = checkpoint_input;
+    uint32_t keys;
+    if (!tape_next(&input, &keys, &pointer_x, &pointer_y)) die(@"Missing practice input.");
+    at_loss = false;
+    forget_inputs();
+    read_flags();
+    set_pace();
+    show_practice();
+    dirty = true;
+}
+
+static void practice_cancel(void) {
+    restore_moment(&loss);
+    out[FLAGS] &= ~(uint32_t)(FAST | SMOOTH | CANCEL); // It stands still.
+    at_loss = true;
+    forget_inputs();
+    read_flags();
+    set_pace();
+    show_practice();
+    dirty = true;
+}
+
+// A forward seek reuses the checkpoint. Only a backward seek must replay from the start.
+static void practice_rebuild(uint32_t at) {
+    PixelTape source = checkpoint_input;
+    uint32_t begin = practice_at;
+    if (at > begin) restore_moment(&checkpoint);
+    else {
+        begin = 0;
+        source = replay;
+        source.play_run = source.play_tick = 0;
+#ifdef TAPE_MESSAGE_WORDS
+        source.cursor = 0;
+        history[32] = 0;
+#endif
+#ifdef TAPE_SCREEN
+        history[32] = tape_first(&source, TAPE_SCREEN, history + 34);
+#endif
+        must("rend_open", rend_open(source.seed, source.profile, source.version, REPLAY, SESSION));
+    }
+    for (uint32_t i = begin; i < at; i++) {
+        uint32_t keys, x, y;
+        if (!tape_next(&source, &keys, &x, &y)) die(@"Unexpected end of the replay.");
+#ifdef TAPE_MESSAGE_WORDS
+        history[32] = tape_messages(&source, i, history + 34);
+#endif
+        must("rend_advance", rend_advance(keys, x, y, RECORDING, SESSION));
+    }
+    practice_at = at;
+    checkpoint_input = source;
+    keep_moment(&checkpoint);
+    last = 0; // The wait does not count as play.
+}
+
+static void practice_seek(uint32_t action) {
+    const uint32_t at = rend_practice_at(practice_length, practice_at, action);
+    if (at >= practice_length) die(@"The game chose no input to practice from.");
+    if (at != practice_at) practice_rebuild(at);
+    practice_start();
+}
+
+#ifdef TAPE_SCREEN
+// The stage of this moment can be smaller than the one last drawn, where the pointer was.
+static void practice_aim(uint32_t *x, uint32_t *y) {
+    uint32_t width = out[7] & 65535, height = out[7] >> 16; // The last size the game accepted.
+    for (uint32_t i = 34; i < 34 + history[32]; i += 2 + history[i + 1]) {
+        if (history[i] != TAPE_SCREEN) continue;
+        width = history[i + 2];
+        height = history[i + 3];
+    }
+    if (width) *x = MIN(*x, width - 1);
+    if (height) *y = MIN(*y, height - 1);
+}
+#endif
+#endif
+
 static void tick(void) {
+#ifdef REND_TYPED_PRACTICE
+    if (at_loss) return;
+#endif
 #ifdef REND_QA
     if (qa_finished || calls >= stop_at) { dirty = true; return; }
     if (qa_controls) qa_events();
@@ -539,12 +695,21 @@ static void tick(void) {
 #ifdef REND_QA
     qa_input(&keys, &px, &py);
 #endif
-#ifdef TAPE_MESSAGE_WORDS
+#if defined REND_TYPED_PRACTICE && defined TAPE_SCREEN
+    if (practice && !watching) practice_aim(&px, &py);
+#endif
+#if defined REND_TYPED_PRACTICE && defined TAPE_MESSAGE_WORDS
+    uint32_t n = 0; // practice_start may have left messages for the first press.
+    if (!practice || watching) n = history[32] = watching ? tape_messages(&replay, played, history + 34) : 0;
+#elif defined TAPE_MESSAGE_WORDS
     uint32_t n = history[32] = watching ? tape_messages(&replay, played, history + 34) : 0;
 #endif
     must("rend_advance", rend_advance(keys, px, py, source, SESSION));
     read_flags();
     if (flags & RESTART) {
+#ifdef REND_TYPED_PRACTICE
+        if (practice) { practice_start(); return; }
+#endif
         // Only a typed world restarts at a press. It gets a new course, and the press begins it.
         if (source == PLAYER && !fixed_seed) seed = arc4random();
         reset_game();
@@ -554,6 +719,9 @@ static void tick(void) {
 #ifdef REND_QA
     qa_ticked(out[KEYS], px, py);
 #endif
+#ifdef REND_TYPED_PRACTICE
+    if (!practice) // Practice borrows the original file and never records a second tape.
+#endif
 #ifdef TAPE_MESSAGE_WORDS
     if (flags & RECORD) tape_record(&recording, out[KEYS], px, py, history + 34, n);
 #else
@@ -561,6 +729,10 @@ static void tick(void) {
 #endif
     if (watching && ++played == replay.length) {
         if (tape_hash(run, WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
+#ifdef REND_TYPED_PRACTICE
+        if (practice) watching = false; // Moving to another input needs the tape again.
+        else
+#endif
         take_over(false);
     }
 #ifdef REND_PREVIEW
@@ -579,6 +751,30 @@ static void tick(void) {
 #endif
 }
 
+#ifdef REND_TYPED_PRACTICE
+// Verifies the whole recording and keeps two moments on the way.
+static void practice_open(void) {
+    const bool chosen = practice_at != UINT32_MAX;
+    practice_length = replay.length;
+    practice_at = rend_practice_at(practice_length, practice_at, PRACTICE_OPEN);
+    while (watching) {
+        if (played < practice_length && (out[FLAGS] & (WON | LOST))) practice_length = played;
+        if (played == practice_at) {
+            checkpoint_input = replay;
+            keep_moment(&checkpoint);
+        }
+        tick();
+    }
+    if (!(out[FLAGS] & LOST)) die(@"Practice needs a recording that ends in a loss.");
+    keep_moment(&loss);
+    if (practice_at >= practice_length) { // A script can play on after the end.
+        if (chosen || !practice_length) die(@"The run was already over before this input. Practice from an earlier one.");
+        practice_rebuild(rend_practice_at(practice_length, UINT32_MAX, PRACTICE_OPEN));
+    }
+    practice_start();
+}
+#endif
+
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
 #ifdef REND_QUADS
@@ -587,6 +783,18 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     leave = CACurrentMediaTime() + 0.8 * (target - now);
 #endif
     show_buttons();
+#ifdef REND_TYPED_PRACTICE
+    const float hinting = practice && (at_loss || (flags & WAITING));
+    if (hint.opacity != hinting) hint.opacity = hinting;
+    if (at_loss) {
+        last = 0;
+#ifdef REND_QUADS
+        if (!dirty) quads_trim(false, now);
+#endif
+        if (dirty) present(WHOLE, target);
+        return;
+    }
+#endif
 #ifdef REND_PREVIEW
     if (preview_paused) {
         if (dirty) present(WHOLE, target);
@@ -745,6 +953,11 @@ static void restored(void) {
     picture.frame = viewport;
 #endif
     buttons.frame = NSMakeRect(0, NSMaxY(self.bounds) - BUTTONS_HEIGHT, BUTTONS_WIDTH, BUTTONS_HEIGHT);
+#ifdef REND_TYPED_PRACTICE
+    const CGFloat span = MIN(NSWidth(self.bounds), 480);
+    hint.frame = NSMakeRect(floor((NSWidth(self.bounds) - span) / 2), 8, span, 18);
+    hint.contentsScale = MAX(1, self.window.backingScaleFactor);
+#endif
 }
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self fit]; }
 - (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self fit]; }
@@ -803,6 +1016,9 @@ static void restored(void) {
         // The bars, a strip the game leaves free and Shift move the window.
         if (!fullscreen) [window performWindowDragWithEvent:event];
     } else {
+#ifdef REND_TYPED_PRACTICE
+        if (at_loss) return;
+#endif
         mouse_held = true;
         pace[TAPS] |= REND_PRIMARY;
     }
@@ -836,11 +1052,25 @@ static void restored(void) {
         if (code == kVK_Escape || (mask && mask == REND_CONFIRM)) take_over(code == kVK_Escape);
         return;
     }
+#ifdef REND_TYPED_PRACTICE
+    if (practice) { // By position, and before the game's own keys.
+        if (code == kVK_ANSI_R) { practice_start(); return; }
+        if (code == kVK_ANSI_LeftBracket) { practice_seek(PRACTICE_REWIND); return; }
+        if (code == kVK_ANSI_RightBracket) { practice_seek(PRACTICE_FORWARD); return; }
+        if (code == kVK_Escape) {
+            if (!at_loss) practice_cancel();
+            return;
+        }
+    }
+#endif
     // On the title screen, Escape has nothing to leave except full screen.
     if ((code == kVK_ANSI_F && !mask) || (code == kVK_Escape && fullscreen && (flags & HOME))) {
         toggle_fullscreen();
         return;
     }
+#ifdef REND_TYPED_PRACTICE
+    if (at_loss) return;
+#endif
     key_held[code] = mask;
     pace[TAPS] |= mask;
 }
@@ -916,6 +1146,19 @@ static void open_window(void) {
     buttons.actions = @{@"contents": NSNull.null, @"contentsScale": NSNull.null, @"bounds": NSNull.null,
                         @"position": NSNull.null}; // Only the opacity fades.
     [bars addSublayer:buttons];
+#ifdef REND_TYPED_PRACTICE
+    hint = [CATextLayer layer];
+    hint.opacity = 0;
+    hint.fontSize = 11;
+    hint.alignmentMode = kCAAlignmentCenter;
+    hint.truncationMode = kCATruncationEnd;
+    hint.cornerRadius = 4;
+    hint.foregroundColor = CGColorGetConstantColor(kCGColorWhite);
+    hint.backgroundColor = [NSColor colorWithWhite:0 alpha:0.6].CGColor;
+    hint.actions = @{@"contents": NSNull.null, @"contentsScale": NSNull.null, @"bounds": NSNull.null,
+                     @"position": NSNull.null};
+    [bars addSublayer:hint];
+#endif
     stage = [[Stage alloc] initWithFrame:content];
     // Set in this order, the view hosts our layer and AppKit makes no bitmap for it.
     stage.layer = bars;
@@ -1008,8 +1251,12 @@ static void show_test_window(void) {
 #endif
     reset_game();
     if (rematch) {
+#ifdef REND_TYPED_PRACTICE
+        practice_open();
+#else
         while (watching) tick();
         if (!(flags & REMATCH)) die(@"The game offers no practice at the end of this replay.");
+#endif
         rematch = false;
     }
     pixel_audio_start(art, art_words);
@@ -1080,10 +1327,22 @@ static bool read_launch(int argc, char **argv) {
                 NSString *path = [NSString stringWithUTF8String:argv[i]];
                 NSData *file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
                 if (!file || !tape_open(&replay, file.bytes, file.length)) return false;
+#ifdef REND_TYPED_PRACTICE
+                replay_bytes = file.length;
+#endif
             }
             seed = replay.seed;
             profile = replay.profile;
             watching = true;
+#ifdef REND_TYPED_PRACTICE
+            practice = rematch;
+        } else if (!strcmp(argv[i], "--at")) {
+            if (!practice || ++i >= argc || argv[i][0] < '0' || argv[i][0] > '9') return false;
+            char *end;
+            const unsigned long long value = strtoull(argv[i], &end, 10);
+            if (*end || value >= replay.length) return false;
+            practice_at = (uint32_t)value;
+#endif
         } else if (REND_DEMO && !strcmp(argv[i], "--demo")) {
             if (watching) return false;
             demo = true;

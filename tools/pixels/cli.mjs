@@ -50,7 +50,8 @@ the game's named metrics and a world hash. Inspect prints text unless you add --
                   web elsewhere. Replay stays headless unless you name a player or add --rematch
   --seed N        start from this seed. Run then leaves the player's save alone
   --demo          watch the game play itself, in games that offer a demo
-  --rematch       open a recorded loss at its end, in games that offer practice
+  --rematch       practice a verified loss. Typed games start before input N with --at N,
+                  or up to three seconds before the end. [ and ] seek, R retries, Escape cancels
   --practice FILE try the steps of a script, as for ./rend playtest --inputs, from the world just before input N of a typed game.
                   Repeat it to compare several tries from that moment. With --policy an agent plays on after
                   each script. Tries touch neither the recording nor a save. --save keeps a single one
@@ -158,16 +159,15 @@ async function runReplay(project, file, o) {
     if (o.evidence === undefined || target === "macos") throw Error("--browser goes with --evidence and --target web or both")
     if (!["chromium", "webkit"].includes(o.browser)) throw Error("--browser must be chromium or webkit")
   }
-  if (rematch && project.typed) throw Error(`${project.title} offers no practice in a player yet. Use --at N --practice SCRIPT.json`)
-  if (rematch && !project.history) throw Error(`${project.title} offers no practice`)
+  if (rematch && !project.typed && !project.history) throw Error(`${project.title} offers no practice`)
   if (o.rules !== undefined && target !== "headless") throw Error("Only this command knows earlier rules. Leave out --target, --rematch or --rules")
-  const world = await machine(project, o.frame !== undefined, !!rematch, o.rules && earlier(project, o.rules)), { bytes, tape } = open(world, file)
+  const world = await machine(project, o.frame !== undefined, !!rematch && !project.typed, o.rules && earlier(project, o.rules)), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
   let pixels
   const see = o.frame && (() => { pixels = Buffer.from(world.draw()) })
   const result = { game: project.name, ...(project.recordedReplies && { replies: "recorded" }), ...replay(world, tape, at, see), verified: true }
   if (rematch && result.outcome !== "loss") throw Error("--rematch needs a recording that ends in a loss")
-  if (rematch && !world.offersRematch) throw Error(`${project.title} offers no practice at the end of this recording`)
+  if (rematch && !project.typed && !world.offersRematch) throw Error(`${project.title} offers no practice at the end of this recording`)
   if (pixels) {
     if (lstatSync(o.frame, { throwIfNoEntry: false })) throw Error(`${o.frame} already exists`) // drawing can take a while
     const { encodePng } = await import("../lib/png.mjs")
@@ -182,7 +182,7 @@ async function runReplay(project, file, o) {
     return report
   }
   return target === "headless" ? result
-    : { ...result, opened: await launch(project, target, { replay: { file, bytes, rematch } }) }
+    : { ...result, opened: await launch(project, target, { replay: { file, bytes, rematch, at: rematch && project.typed ? at : undefined } }) }
 }
 
 async function runSheet(project, file, o) {
