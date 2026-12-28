@@ -561,9 +561,23 @@ For a typed quad game, set `blocks` inside `pictures` in `export.json` to reduce
 "pictures": { "places": 2, "files": ["bay.webp", "wood.png"], "blocks": true }
 ```
 
-Both sides of a picture must be multiples of 32 so even its smallest level fits whole 4 × 4 blocks. The desktop SDL player uses BC3 with S3TC support. The iPhone and Android players use ETC2 RGBA on OpenGL ES 3. WebGL 2 tries S3TC, then ETC2. Other sizes and unsupported devices use RGBA8. WebGL also retries a refused compressed upload in RGBA8 before reporting arrival. Font pages use R8 and cannot set `blocks` to true.
+Both sides must be multiples of 32 so even the smallest level fits whole 4 × 4 blocks. Other sizes keep their ordinary path. The worker can encode a page as it arrives. The desktop SDL player uses BC3 with S3TC support. iPhone and Android prefer ASTC 4 × 4 when the driver advertises it and otherwise use ETC2 RGBA. WebGL 2 tries S3TC, ASTC, then ETC2. Unsupported drivers use RGBA8. WebGL retries a refused compressed upload before reporting arrival. Font pages use R8 and cannot enable blocks.
 
-A 2048 × 2048 page takes 5.3125 MiB in blocks across four levels. Uploading it during play takes at least 22 frames. The worker spends extra CPU time compressing the pixels. The [measurements](engineering-plan.md#gpu-texture-budgets) show the tradeoff. This changes neither the source files nor the image downloads.
+To move work to export time, try the following settings in a typed quad game. You can enable either option independently.
+
+```json
+{
+  "presentation": { "atlas": "characters.png", "blocks": true },
+  "pictures": { "places": 2, "files": ["bay.webp", "wood.png"], "blocks": true, "bake": "smaller" }
+}
+```
+
+* **Permanent atlases.** With `presentation.blocks`, exports include compressed companions for aligned atlas pages. The original packet stays available for the CPU reference and fallback. This can increase download size. Sharp atlases have one level and filtered ones have four. The Mac export uses the portable SDL player. Live web preview keeps the original atlas so artwork can change during play.
+* **Streamed pictures.** With `pictures.bake` set to `"smaller"`, Blood compares complete payloads for each page and keeps the smaller one. A PNG can shrink while a lossy WebP often stays in its ordinary format. Set `bake` to `true` to pre-encode every aligned page even when it costs more bytes. Omit it to encode at runtime with the smaller queue. Both baking modes require `pictures.blocks`.
+* **Fallback.** Desktop and web exports bake BC3. iPhone and Android bake ASTC. Each baked stream ships once. If the driver lacks that format, Blood expands one record at a time to RGBA8. This retains the baked image's compression loss. On a mobile browser without S3TC, choose runtime blocks to use ASTC or ETC2 directly.
+* **Timing.** A 2048 × 2048 page uses 5.3125 MiB in blocks across four levels. A runtime-only player needs at least 22 passes during play at 256 KiB per pass. With baking enabled, compressed uploads can use up to 1 MiB per pass in calls of at most 64 KiB. Allow time for decoding, frame pacing and other uploads. Request the next room while the current one is still visible.
+
+Inspect edges and small text on the target hardware. Check the [measured costs](engineering-plan.md#gpu-texture-budgets) and compare actual exports. Selecting a smaller picture alone cannot guarantee a smaller package. Only the existing recorded arrival messages change the world.
 
 #### Choose which files to keep
 

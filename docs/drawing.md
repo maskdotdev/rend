@@ -77,8 +77,10 @@ drawing the old room from one place while asking for the next room in another.
 [Optional GPU compression](worlds.md#compress-streamed-textures) is lossy. Blood
 builds the levels from premultiplied pixels before compressing each level.
 Inspect alpha edges, fine text and sharp color changes on each target before
-enabling it. The headless reference uses the original colors. Permanent
-atlases and backdrops keep their existing formats.
+enabling it. The headless reference uses the original colors. Quad games
+can opt into build-time compression for permanent atlas pages with
+`presentation.blocks`. Backdrops and single-channel font masks keep their
+existing formats.
 
 ## Draw from the world
 

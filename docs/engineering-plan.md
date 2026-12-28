@@ -157,7 +157,7 @@ When measuring a player that interprets game code, check how it decodes pictures
 
 #### GPU texture budgets
 
-[Opt in per game](worlds.md#compress-streamed-textures) for streamed color pages. The [Blood kernel](../tools/export/projects/src/blocks.blood) writes 16 bytes per 4 × 4 block in place. Native decoders reserve 18 KiB for partial blocks between bands. The browser worker aligns bands to 32 rows so it needs no carry. Native GPU-compressed pages can queue up to eight smaller strips. The producer stops once at least 256 KiB is queued. The last strip can take the total to at most 512 KiB. The browser still keeps at most two strips per picture. A 2048 × 2048 page falls from 22,282,240 to 5,570,560 bytes over four levels, or from 85 to at least 22 upload passes at 256 KiB per pass. These are texture payloads. A driver can add padding, retain copies or emulate a format. Measure process and device memory separately.
+[Opt in per game](worlds.md#compress-streamed-textures) for streamed color pages. The [Blood kernel](../tools/export/projects/src/blocks.blood) writes 16 bytes per 4 × 4 block in place. Native decoders reserve 18 KiB for partial blocks between bands. The browser worker aligns bands to 32 rows so it needs no carry. With runtime-only encoding, native GPU-compressed pages can queue up to eight smaller strips. The producer stops once at least 256 KiB is queued. The last strip can take the total to at most 512 KiB. The runtime browser encoder keeps at most two strips per picture. A 2048 × 2048 page falls from 22,282,240 to 5,570,560 bytes over four levels, or from 85 to at least 22 upload passes at 256 KiB per pass. These are texture payloads. A driver can add padding, retain copies or emulate a format. Measure process and device memory separately.
 
 Five alternating pairs per input on an Apple silicon Mac used the same RPI2 files and a hidden desktop GL context. Median elapsed time includes file reads, checks, decoding, encoding, uploads and a final GL finish. The probe sleeps 0.1 ms between polls without display pacing. Submission time sums CPU time in the upload calls. The last column is the median of each run's slowest poll.
 
@@ -173,6 +173,27 @@ An independent block reader found all 2,232,463 fully transparent pixels in the 
 The six Walk RPI2 files were byte-identical. The ARM64 Mac ZIP grew from 3,499,919 to 3,505,791 bytes and the offline web page from 4,406,179 to 4,412,255 bytes. Games without the option omit the block encoder.
 
 Run `node --test tests/pixels/blocks.mjs` for independent block decoding and band boundaries. Run `node tests/pixels/gpu.mjs --gl` with SDL3 and desktop GL to query all four levels, compare BC3 readback with a whole-page Wasm encode on supported drivers and check texture deletion. Run `node tests/pixels/gpu.mjs --browser` with Chromium and WebKit for upload sizes, fallback and release. Also compare recorded arrivals and final world hashes. Pixel colors can vary between formats.
+
+#### Build-time GPU encoding
+
+[Choose a mode](worlds.md#compress-streamed-textures) for the game. [Blood](../tools/export/projects/src/bake.blood) decodes source files, premultiplies pixels, filters the levels and encodes the same blocks as the runtime. RGT1 binds a permanent GPU page to the source atlas by CRC and includes a checksum over the complete GPU page. RPI2 codecs 17 and 19 store BC3 or ASTC in independently checked deflate records, up to 64 KiB of blocks each. Unsupported drivers can use the [Blood reader](../platform/stream/src/unbake.blood) to expand the specific blocks Rend emits. It is not a general ASTC file decoder. The original game packet, simulation and recording formats stay unchanged.
+
+The native baked player queues at most 16 strips and 1 MiB of payload. Web workers use at most 16 credits per baked compressed page or two for software expansion. Permanent web atlases inflate one at a time. Web and SDL stop submitting during play after the 1.5 ms time allowance or the byte allowance. One driver call can overrun the time allowance. Keep the ordinary RGBA path at 256 KiB per pass during play.
+
+Five alternating pairs on Apple silicon using the offscreen GL probe and a pair of 2048 × 2048 pages gave these medians. Each row measures a single page. The paced probe sleeps after each poll, including the last. It includes time spent waiting for frames. The other measurement polls without a frame interval.
+
+| Source | Runtime BC3, unpaced | Baked BC3, unpaced | Runtime, 60 Hz polls | Baked, 60 Hz polls |
+| --- | ---: | ---: | ---: | ---: |
+| PNG with alpha | 52.9 ms | 13.3 ms | 404.7 ms | 123.0 ms |
+| Lossy WebP | 87.0 ms | 20.9 ms | 405.2 ms | 123.6 ms |
+
+Holding the baked path at 256 KiB still took 23 polls for both files. The 1 MiB allowance reduced that to seven. The sum of the upload calls per baked page was about 0.9 ms at the paced cadence. A 512 × 512 filtered permanent atlas fell from 1,392,640 to 348,160 bytes of texture payload. Driver memory, display latency, browser arrival time and physical phone performance need separate measurements.
+
+On the same six-file Walk fixture, the Mac arm64 ZIP was 3,924,736 bytes with runtime blocks, 5,050,904 bytes with every eligible page baked and 3,077,595 bytes with `"smaller"` and a permanent GPU companion. The PNG's native record fell from 2,348,516 to 1,431,198 bytes. The WebP would have grown from 402,869 to 2,391,450 bytes, so the compact build retained its VP8 rows. The compact browser stress page was 2,630,002 bytes, above the 1 MB offline export limit. Keep that limit and use smaller content for the export check.
+
+The [ASTC profile](https://github.com/ARM-software/astc-encoder/blob/main/Docs/FormatOverview.md) uses one partition and direct RGBA endpoints. An independent ASTC decoder read all four levels. Premultiplied base RGB measured 44.35 dB on the PNG and 39.64 dB on the WebP. Every fully transparent PNG pixel remained transparent black across all levels.
+
+Run `./tools/check-blood`, `node --test tests/pixels/blocks.mjs tests/pixels/baked.mjs`, `node tests/pixels/gpu.mjs --gl` and `node tests/pixels/gpu.mjs --browser --baked`. The last test also exercises context restoration in Chromium. Compare packages with `./rend export check` and replay archived inputs on each available player. A package check alone provides no device rendering result.
 
 #### Artwork measurements
 
