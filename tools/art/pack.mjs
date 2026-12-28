@@ -45,7 +45,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url))
 const here = fileURLToPath(new URL("./", import.meta.url))
 const require = createRequire(new URL("./package.json", import.meta.url))
 const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-  "export/projects/src/packet_fonts.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
+  "export/projects/src/packet_webp.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
   "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"].map(name => join(root, "tools", name))
 
 const VERSION = 6
@@ -169,11 +169,10 @@ function load({ home, width, height, audio } = {}) {
     }
     return { where, path: file(entry.file, where + ".file", ".webp", ".png"), width, height, count, scaled, smooth, diamond }
   })
-  const installed = JSON.parse(readFileSync(join(here, "package.json"), "utf8")).devDependencies
   list("fonts", Infinity, (entry, where) => {
     object(entry, where, ["family", "size"])
     const { family, size } = entry
-    check(typeof family === "string" && Object.hasOwn(installed, "@fontsource/" + family), where + ".family",
+    check(typeof family === "string" && ["cinzel", "fira-sans"].includes(family), where + ".family",
       `is not a font in tools/art/package.json: ${family}`)
     whole(size, where + ".size", 4, 128)
     return { where, family, size }
@@ -347,10 +346,7 @@ export async function pictureCells(project) {
   const { path } = load(project)
   if (existsSync(path)) {
     const { readPictureCells } = await import("../export/resolver.mjs")
-    try { return readPictureCells(project) }
-    catch (error) {
-      if (!error.message.endsWith(" needs dwebp from libwebp")) throw error
-    }
+    return readPictureCells(project)
   }
   return canvasCells(project)
 }
@@ -378,15 +374,12 @@ export async function pack(project, prepared, output) {
   }
   if (existsSync(recipe)) {
     const { packRecipe } = await import("../export/resolver.mjs")
-    try { return unpackReport(packRecipe(project)) }
-    catch (error) {
-      if (!error.message.endsWith(" needs dwebp from libwebp")) throw error
-    }
+    return unpackReport(packRecipe(project))
   }
   return packCanvas(project)
 }
 
-// Independent rasterization reference and optional decoder fallback.
+// Independent canvas reference for parity tests.
 export async function packCanvas(project) {
   const { path: recipe, width, height, rate, backdrops, sprites, fonts, sounds } = load(project)
   const { tiles, type } = await cells(sprites, fonts)

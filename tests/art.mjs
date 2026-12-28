@@ -138,7 +138,7 @@ test("inputs list the recipe, every asset once and the packer", () => {
   assert.deepEqual(inputs.filter(path => path.startsWith(home)),
     ["pack.json", "a.png", "s.wav"].map(name => join(home, "assets", name)))
   const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-    "export/projects/src/packet_fonts.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
+    "export/projects/src/packet_webp.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
     "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"]
   assert.deepEqual(inputs.filter(path => !path.startsWith(home)).sort(), tools.map(name => join(root, "tools", name)).sort())
   // A path from the repository root names the same files.
@@ -486,7 +486,7 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
     writeFileSync(join(home, "assets/sheet.png"), encodePng({width:256,height:256,data}))
     saveRecipe()
     assert.ok(readFileSync(build()).equals((await packCanvas(project)).bytes), "all 65,536 color and alpha pairs")
-    if (["cwebp", "dwebp"].every(tool => spawnSync(tool, ["-version"]).status === 0)) {
+    if (spawnSync("cwebp", ["-version"]).status === 0) {
       const path = join(home, "assets/sheet.png"), webp = join(home, "assets/sheet.webp")
       execFileSync("cwebp", ["-quiet", "-lossless", "-exact", path, "-o", webp])
       sheet.file = "sheet.webp"

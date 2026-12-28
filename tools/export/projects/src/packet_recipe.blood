@@ -99,7 +99,7 @@ priv fn recipe_visible(x: u64, y: u64, w: u64, h: u64, radius: u64) -> bool {
     dx+dy <= 2*radius
 }
 
-priv fn recipe_pack(root: str, home: str, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn recipe_pack(root: str, home: str, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let config = path_join(home, "assets/pack.json")
     path_inside(root, config, home)?
     let recipe = read_settings(root, config)?
@@ -142,7 +142,7 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value, pictures_only: b
             if grid.w == 0 || grid.h == 0 || grid.w > 4096 || grid.h > 4096 { fail packet_invalid("Invalid scaled dimensions") }
         }
         let image = if name.ends_with(".webp") {
-            recipe_webp(root, name, recipe_file(root, home, name, ".webp")?)?
+            recipe_webp(name, recipe_file(root, home, name, ".webp")?)?
         } else {
             let bytes = recipe_file(root, home, name, ".png")?
             try { texture_png(bytes, name)? } catch {
@@ -213,46 +213,4 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value, pictures_only: b
             fail packet_invalid("$config: $message")
         }
     }
-}
-
-// libwebp owns the codec. The host sees only a private copy of these input
-// bytes, never a live source path or an output under the game directory.
-priv fn recipe_webp(root: str, name: str, bytes: [u8]) -> Texture
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    if bytes.len() < 20 || !packet_has(bytes,0,"RIFF") || !packet_has(bytes,8,"WEBP") {
-        fail packet_invalid("$name is not a WebP image")
-    }
-    // A sheet can appear at multiple scales and in several games. Bind
-    // cached decoder output to its source, independently of the recipe.
-    let source = std.crypto.sha256(bytes)
-    let folder = "${root}/.rend/webp-v1"
-    let cache = "$folder/${build_hex(source)}"
-    if path_exists(cache) {
-        let saved = std.sys.Fs.read(cache) ?? []
-        if saved.len() > 64 && saved[0..32] == source {
-            let png = saved.view_of()[64..]
-            if saved[32..64] == std.crypto.sha256(png) {
-                return texture_png(png,name)?
-            }
-        }
-    }
-    let dir = "${root}/.rend/.webp-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", dir)
-    }
-    defer { build_clear(dir) ?? () }
-    packet_publish("${dir}/source.webp", bytes)?
-    let decoded = build_run("dwebp", ["-quiet", "source.webp", "-o", "decoded.png"], dir) ?? fail packet_invalid("Reading $name needs dwebp from libwebp")
-    if decoded.status != 0 { fail packet_invalid("Cannot decode $name: ${decoded.err}") }
-    let png = packet_read(dir, "decoded.png")?
-    let image = texture_png(png, name)?
-    if png.len() <= 4 << 20 {
-        let saved = std.bytes.Bytes.new()
-        saved.push_bytes(source)
-        saved.push_bytes(std.crypto.sha256(png))
-        saved.push_bytes(png)
-        build_make(folder) ?? ()
-        packet_publish(cache, saved.view_of()) ?? ()
-    }
-    image
 }

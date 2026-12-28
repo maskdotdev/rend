@@ -49,7 +49,7 @@ cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
-for tool in dwebp sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
+for tool in sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
             xcrun xcode-select clang ld as ar dsymutil; do
     if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
 done
@@ -240,19 +240,16 @@ done
         grep -qF 'Invalid bitmap font header' reason
         mv original-font tools/art/strikes/cinzel.rfs
         test "$(./rend pack quiver)" = "$lettered"
-        if command -v dwebp >/dev/null; then
-            cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
-            printf '%s\n' '{"sprites":[{"file":"cell.webp","width":64,"height":44,"smooth":true,"scaled":[24,16]}],"sounds":["effect.wav"]}' > "$recipe"
-            decoded=$(./rend pack quiver)
-            test -s "$decoded"
-            mv "$dir/bin/dwebp" "$dir/decoder"
-            test "$(./rend pack quiver)" = "$decoded"
-            for item in .rend/webp-v1/*; do printf 'broken' >> "$item"; done
-            if ./rend pack quiver > invalid 2> reason; then exit 1; fi
-            grep -qF 'needs dwebp' reason
-            mv "$dir/decoder" "$dir/bin/dwebp"
-            test "$(./rend pack quiver)" = "$decoded"
-        fi
+        # Decode from source with neither a WebP tool nor prebuilt cache.
+        cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
+        printf '%s\n' '{"sprites":[{"file":"cell.webp","width":64,"height":44,"smooth":true,"scaled":[24,16]}],"sounds":["effect.wav"]}' > "$recipe"
+        decoded=$(./rend pack quiver)
+        test -s "$decoded"
+        printf 'broken' >> examples/quiver/assets/cell.webp
+        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        grep -qF 'not a WebP image' reason
+        cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
+        test "$(./rend pack quiver)" = "$decoded"
         mv valid-recipe "$recipe"
         test "$(./rend pack quiver)" = "$artwork"
         export BLOOD="$dir/no-compiler"
