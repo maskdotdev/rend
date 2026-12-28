@@ -78,3 +78,49 @@ The same two builds ran in the visible Mac player at 3024 × 1701 and 120 Hz. Ea
 | Eight staggered walls | 117.97 → 119.49 | 1 → 1 | 98 → 25 | 25 → 33.33 |
 
 Every accepted run stayed visible and matched its replay. We discarded an interrupted series and repeated two hidden attempts at the same slot. The pause split one four-wall pair. The median of the four per-run draw medians rose from 195.5 to 269 µs in this scene, even though three of the four pairs drew faster. Other builds were running on the Mac. The eight-wall player missed fewer intervals but had a longer worst gap. These results measure submission timing, with no measurement of physical scanout.
+
+## Frame pacing under load
+
+On 28 December 2026 we compared `f8ae264` with `5296872` on a shared M5 Pro Mac, on AC power with Low Power Mode off. The Metal timing baseline used `4ea5e06` to add the same measurement hooks to the original scheduler. The two builds used the same recordings, artwork and shaders.
+
+### Full-screen playback
+
+The signed players reported a **1920 × 1080** drawing surface at 120 Hz. Each scene ran four pairs, alternating order, with three seconds of warm-up and 5.5 seconds of measurement. We repeated one hidden six-wall launch and kept every visible run. The earlier 3024 × 1701 series above measured a different change at a different resolution.
+
+| Scene | Metal presentations/s | Missed at 60 Hz | Missed at 120 Hz | Mean submission to presentation (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Four staggered walls | 118.49 → 108.45 | 12 → 32 | 33 → 253 | 19.99 → 18.35 |
+| Six joined walls | 117.40 → 118.95 | 13 → 2 | 57 → 23 | 18.66 → 17.14 |
+| Eight staggered walls | 108.48 → 116.94 | 41 → 22 | 252 → 67 | 22.66 → 18.12 |
+
+Metal confirmed 7,554 → 7,560 presentations. It reported zero drops on both builds. Another 31 → 27 callbacks were still pending and break the interval count. The combined rate was 114.79 → 114.78/s. Two first-round runs contributed 233 misses on the original eight-wall build and 221 on the new four-wall build at 120 Hz. The eight-wall worst gap rose from 41.67 to 50 ms.
+
+Mean submission-to-presentation time fell from 20.37 to 17.86 ms and improved in 10 of 12 pairs. The longest single main-thread resource wait fell from 7.51 to 1.64 ms. Total wait per second rose in eight pairs, even though the original player's slowest run brought the pooled average to 78.97 → 63.22 ms/s. These are Metal timestamps and CPU waits. They exclude physical input and panel response.
+
+### Controlled stalls
+
+Two offscreen series used byte-identical Mac players. Each condition had ten pairs in all, with one second of warm-up and four measured seconds. At 960 × 540 the harness delayed either the next display surface or the GPU queue for 4.35 periods twice a second. Wait is median main-thread time inside resource checks per second. Missed intervals count extra periods between GPU completions, rounded to the nearest period. They include time when the CPU did not submit.
+
+| Condition | Wait (ms/s) | Submitted frames | Missed GPU intervals |
+| --- | ---: | ---: | ---: |
+| 30 Hz, surface delayed | 276.92 → 6.51 | 881 → 880 | 349 → 324 |
+| 60 Hz, surface delayed | 148.73 → 7.00 | 2,049 → 2,070 | 431 → 380 |
+| 60 Hz, GPU delayed | 37.70 → 0.40 | 2,158 → 2,214 | 415 → 405 |
+| 120 Hz, GPU delayed | 387.39 → 22.57 | 4,323 → 4,185 | 690 → 885 |
+
+Across all 21 conditions, waits fell in 208 of 210 pairs. Unused draw lists fell from 2,797 to zero. Gaps over 1.5 periods became more frequent (8,263 → 8,930), while total missed intervals fell (14,023 → 13,674). When every eighth callback arrived 85% of a period late at 120 Hz, misses rose in all ten pairs (742 → 1,110).
+
+In five portable pairs at 960 × 540 with a driver refusing vertical sync and a 60 Hz target, median CPU time fell from 582.5 to 63.5 ms/s. Median submissions fell from 1,075.6 to 58.1/s. This used real SDL callbacks and offscreen OpenGL on the Mac. Physical older devices and energy use remain unmeasured.
+
+### Repeat the checks
+
+Use the [recordings above](#replay-the-same-work) and [pace receipts](../../docs/games.md#measure-how-smoothly-it-runs) for a visible comparison. For the resource, clock and replay checks run these commands on a Mac with the browser and portable player dependencies installed.
+
+```sh
+node tests/pixels/metal.mjs pacing
+node --test tests/pixels/pace.mjs
+node tests/pixels/pace-replay.mjs --browser
+node tests/games/screen.mjs --portable
+```
+
+The same 50,400 recorded ticks matched across both layouts. All 800 fixed Metal picture pairs matched byte for byte and all 200 fixed OpenGL picture pairs matched by digest. A timing change can select a different blend at a given wall-clock instant. Compare images at equal state and blend.
