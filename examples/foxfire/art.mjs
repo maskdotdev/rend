@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url"
 import { stampLetters } from "../../tools/art/letters.mjs"
 
 const require = createRequire(new URL("../../tools/art/package.json", import.meta.url))
-const { createCanvas, loadImage, GlobalFonts } = require("@napi-rs/canvas")
+const { createCanvas, loadImage } = require("@napi-rs/canvas")
 const path = fileURLToPath(new URL("assets/atlas.png", import.meta.url))
 const image = await loadImage(readFileSync(path))
 const canvas = createCanvas(1024, 512)
@@ -108,5 +108,5 @@ for (const [i, lift] of [-38, -6, 34].entries()) {
   g.restore()
 }
 
-console.log(stampLetters(g, GlobalFonts, { x: 664, y: 0, w: 20, h: 27, columns: 18 }))
+console.log(stampLetters(g, { x: 664, y: 0, w: 20, h: 27, columns: 18 }))
 writeFileSync(path, canvas.toBuffer("image/png"))

@@ -104,9 +104,18 @@ priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
     if src.len() < 12 { fail wf_bad() }
     let mode = packet_u32(src,0)
     let em = packet_u32(src,4)
-    if mode > 1 || em < 4 || em > 128 { fail wf_bad() }
+    if mode > 2 || em < 4 || em > 128 { fail wf_bad() }
     let out = std.bytes.Bytes.new()
     let at = 8u64
+    let w = 0u64
+    let h = 0u64
+    if mode == 2 {
+        if src.len() < 20 { fail wf_bad() }
+        w = packet_u32(src,8)
+        h = packet_u32(src,12)
+        if w < 4 || h < 4 || w > 256 || h > 256 || w*9 <= h { fail wf_bad() }
+        at += 8
+    }
     while at < src.len() {
         let codes = wf_section(src,mut at)?
         let head = wf_section(src,mut at)?
@@ -146,7 +155,8 @@ priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
             out.push_u32_le(advance.to_u32())
             let shape = TTShape { points:[],ends:[] }
             tt_glyph(outlines.loc,outlines.glyf,true,id,0,mut shape)?
-            glyph_record(mut shape,em,units,mode == 1,mut out)?
+            if mode == 2 { letter_draw(mut shape,em.to_f64()/units.to_f64(),advance,w,h,mut out)? }
+            else { glyph_record(mut shape,em,units,mode == 1,mut out)? }
             if out.len() > 24<<20 { fail wf_bad() }
         }
         if mode == 0 { wf_pairs(kern,substitutions,ids,units,mut out)? }

@@ -8,51 +8,41 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
+import { decodePng, encodePng } from "../lib/png.mjs"
+import { paintGroups, subset } from "./woff.mjs"
 
 const require = createRequire(new URL("./package.json", import.meta.url))
 const FIRST = 32
 const COUNT = 59
 
-export function stampLetters(g, GlobalFonts, area) {
+export function stampLetters(surface, area) {
   const { x, y, w, h, columns, family = "cinzel", weight = 900, size = Math.round(h * 0.78) } = area
-  const name = family + weight
-  if (!GlobalFonts.has(name)) {
-    const path = require.resolve(`@fontsource/${family}/files/${family}-latin-${weight}-normal.woff2`)
-    if (!GlobalFonts.registerFromPath(path, name)) throw Error("Cannot load " + path)
-  }
+  if (![x, y, w, h, columns].every(Number.isInteger) || x < 0 || y < 0 || w < 4 || h < 4 || columns < 1)
+    throw Error("Expected a letter grid with whole coordinates and positive dimensions.")
   const rows = Math.ceil(COUNT / columns)
-  if (x + columns * w > g.canvas.width || y + rows * h > g.canvas.height)
-    throw Error("The letters do not fit in the atlas.")
-  g.clearRect(x, y, columns * w, rows * h)
-  g.save()
-  g.font = `${size}px ${name}`
-  g.textBaseline = "alphabetic"
-  g.lineJoin = "round"
-  const edge = Math.max(2, h / 9)
+  const target = surface.canvas ?? surface
+  const width = columns * w, height = rows * h
+  if (x + width > target.width || y + height > target.height) throw Error("The letters do not fit in the atlas.")
+  const file = require.resolve(`@fontsource/${family}/files/${family}-latin-${weight}-normal.woff2`)
+  const codes = Array.from({ length: COUNT }, (_, i) => FIRST + i)
+  const glyphs = paintGroups([{ tables: subset(file), codes }], size, 2, [w, h])
+  const patch = surface.canvas ? surface.createImageData(width, height) : null
   const widths = []
-  for (let i = 0; i < COUNT; i++) {
-    const letter = String.fromCharCode(FIRST + i)
-    const advance = g.measureText(letter).width
-    // Squeeze the few letters that are wider than a cell, such as W.
-    const fit = Math.min(1, (w - edge) / advance)
-    widths.push(Math.max(1, Math.round(advance * fit + edge * 0.35)))
-    if (letter === " ") continue
-    const left = x + (i % columns) * w
-    const top = y + Math.floor(i / columns) * h
-    g.save()
-    g.beginPath()
-    g.rect(left, top, w, h)
-    g.clip()
-    g.translate(left + edge / 2, top + h * 0.79)
-    g.scale(fit, 1)
-    g.lineWidth = edge
-    g.strokeStyle = "#1a0b16"
-    g.strokeText(letter, 0, 0)
-    g.fillStyle = "#fff"
-    g.fillText(letter, 0, 0)
-    g.restore()
+  const image = patch ?? surface
+  const offset = patch ? 0 : y * image.width + x
+  for (let row = 0; !patch && row < height; row++) {
+    const at = 4 * (offset + row * image.width)
+    image.data.fill(0, at, at + width * 4)
   }
-  g.restore()
+  for (const [i, code] of codes.entries()) {
+    const glyph = glyphs.get(code)
+    widths.push(glyph.x)
+    const left = offset + i % columns * w + Math.floor(i / columns) * h * image.width
+    for (let row = 0; row < h; row++) {
+      image.data.set(glyph.alpha.subarray(4 * row * w, 4 * (row + 1) * w), 4 * (left + row * image.width))
+    }
+  }
+  if (patch) surface.putImageData(patch, x, y)
   const table = widths.map((n, i) => (i % 20 === 0 ? "\n        " : " ") + n).join(",")
   return `rend.Letters { x: ${x}, y: ${y}, w: ${w}, h: ${h}, columns: ${columns}, widths: [${table},\n    ] }`
 }
@@ -60,11 +50,7 @@ export function stampLetters(g, GlobalFonts, area) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [path, area] = process.argv.slice(2)
   if (!path || !area) throw Error("Usage: node tools/art/letters.mjs ATLAS.png '{\"x\":0,\"y\":0,\"w\":20,\"h\":27,\"columns\":18}'")
-  const { createCanvas, loadImage, GlobalFonts } = require("@napi-rs/canvas")
-  const image = await loadImage(readFileSync(path))
-  const canvas = createCanvas(image.width, image.height)
-  const g = canvas.getContext("2d")
-  g.drawImage(image, 0, 0)
-  console.log(stampLetters(g, GlobalFonts, JSON.parse(area)))
-  writeFileSync(path, canvas.toBuffer("image/png"))
+  const image = decodePng(readFileSync(path), path)
+  console.log(stampLetters(image, JSON.parse(area)))
+  writeFileSync(path, encodePng(image))
 }
