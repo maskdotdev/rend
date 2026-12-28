@@ -1,9 +1,10 @@
 namespace rend
 
-/// A single line in stage pixels. The opaque background covers the game's lettering while editing.
+/// A single line in stage pixels. The opaque background covers the game's lettering while editing. `middle` centers the line,
+/// `bold` is for heavy letters, and `framed` leaves out the page's outline when the game shows by itself who types.
 pub struct Field {
     id: u32, area: Area, size: u32, color: u32 = 0xffffffff, background: u32 = 0x000000ff,
-    kind: str = "text", bytes: u32 = 0
+    kind: str = "text", bytes: u32 = 0, middle: bool = false, bold: bool = false, framed: bool = false
 }
 
 @derive(Copy, Eq)
@@ -32,6 +33,9 @@ pub fn Form.add(mut f: Form, field: Field, label: str, value: [u8]) {
         "password" => { f.status |= 4; return },
         _ => { f.status |= 8; return },
     }
+    if field.middle { kind |= 256 }
+    if field.bold { kind |= 512 }
+    if field.framed { kind |= 1024 }
     let bytes = if field.bytes == 0 { BYTES.to_u32() } else { field.bytes }
     if label.len() > 256 || bytes.to_u64() > BYTES || value.len() > bytes.to_u64() ||
         !std.bytes.is_valid_utf8(value) { f.status |= 16; return }

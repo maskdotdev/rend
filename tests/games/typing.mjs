@@ -123,8 +123,16 @@ async function play(browser, name, game, screen, web, world, replay) {
     await advance(page, 1)
     return page
   }
+  // A field in the middle, in heavy letters and with a frame that the game draws.
+  const path = "examples/guestbook/src/guestbook.blood", plain = readFileSync(join(dir, path), "utf8")
+  const shaped = await open(pathToFileURL(await web({ ...game, edits: new Map([[path, plain.replace("bytes: 12 }", "bytes: 12, middle: true, bold: true, framed: true }")]]) })).href)
+  await shaped.touchscreen.tap(120, 116)
+  assert.deepEqual(await shaped.getByRole("textbox", { name: "Player name" }).evaluate(input => { const css = getComputedStyle(input); return [css.textAlign, css.fontWeight, css.outlineStyle, input.inputMode] }), ["center", "700", "none", "text"])
+  await shaped.touchscreen.tap(120, 244)
+  assert.deepEqual(await shaped.getByRole("textbox", { name: "Chat" }).evaluate(input => { const css = getComputedStyle(input); return [css.fontWeight, css.outlineStyle, input.inputMode] }), ["400", "solid", "search"])
+  await shaped.close()
   if (name === "chromium") {
-    const path = "examples/guestbook/src/guestbook.blood", source = readFileSync(join(dir, path), "utf8")
+    const source = plain
     for (const [from, to, why] of [
       ['"search"', '"password"', /A password never belongs in a field. Sign in on the page before the game/],
       ['"search"', '"bad"', /Choose text/], ["id: 8", "id: 7", /positive id/], ['"Chat"', '""', /label/],
@@ -148,7 +156,9 @@ async function play(browser, name, game, screen, web, world, replay) {
     const css = getComputedStyle(input)
     return [css.opacity, css.fontSize, css.backgroundColor]
   }), ["1", "36px", "rgb(36, 56, 73)"])
-  assert.equal((await advance(page))[1], 0, "Focus releases held game keys")
+  const met = await advance(page)
+  assert.equal(met[1], 0, "Focus releases held game keys")
+  assert.deepEqual([met[2], line(met, 6)], [1, "Ada"], "the game hears of the focus before the first letter")
   await page.keyboard.up("a")
   await page.keyboard.press("ControlOrMeta+a")
   // A second edit can start before the tick that accepts the first one.

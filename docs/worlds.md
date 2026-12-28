@@ -374,6 +374,8 @@ Before `step`, the session checks the whole batch and calls `receive` once per m
 
 After `step`, `send` writes one request and returns its length, or returns zero for none. Put everything it needs in the world. The live player passes that request to your adapter once, even when several ticks share a picture. A redraw sends nothing. A replay computes the same request and sends nothing.
 
+**One request leaves with each tick, and more than one thing can happen in it.** A finger lifts from a button while a field hands over its line, or an attack falls into the same tick. Keep each of them in its own field of the world until `send` has written it, one per tick. `typed` and `receive` run before `step`, so a `step` that clears what the last `send` wrote must leave alone what came after it.
+
 Here is a `server.mjs` that answers on the same page. The reply reaches the next tick at the earliest.
 
 ```js
@@ -395,6 +397,8 @@ Register one `onSend` handler. Read only its first `count` words during the call
 **Try an adapter at the address that a phone opens.** A page from another computer without https is no secure context. `crypto.randomUUID`, the clipboard, service workers and the wake lock are then missing, while everything works at `localhost`. `crypto.getRandomValues` and `WebSocket` are there in both.
 
 `connect` also gets `room`. `room()` says how many more messages fit before the next tick takes them. A full queue stops the game, so a busy sender asks first and keeps the rest for later. On a fast display several pictures pass between two ticks.
+
+An adapter with many facts, such as the rows of a bag, sends only those that changed since it last sent them. Then no other message may erase one in the world. Let a count say how many rows are in use and leave the rest where they are, or rows that come back stay empty. Send the count after the rows.
 
 **`onTick` calls its handler right before each tick of live play takes its messages.** A tick that ends a rest takes what waited and does not ask. Hand over there what arrived in the meantime, such as only the newest of several positions, and look at a clock. A loop of your own with `requestAnimationFrame` runs after the player's, so whatever it delivers waits for one more tick, and it goes on when the game rests.
 
@@ -455,8 +459,9 @@ fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
 - List the visible fields after each tick. Keep a different positive id for each one. Give it a label of up to 256 UTF-8 bytes and its current value. Both can be string literals. A new scene id in `describe` or removing the field closes the editor.
 - Use `"text"` (the default), `"number"`, `"search"` or `"email"` to suggest a keyboard. Search asks for a Search key. The others ask for Done. Check the contents yourself. A player can paste anything.
 - Draw the whole line inside its rectangle every time, even while the player types. The page puts a transparent input over it. On focus the input paints its own opaque background, text and caret over the game. On blur it becomes transparent again. Use the same background and letter size in stage pixels in both places.
+- The page's line starts at the left of its rectangle, in the letters of the device. Set `middle` to center it and `bold` for heavy letters. A focused field has an outline in its text color. Set `framed` when the game draws its own.
 - Tapping the input opens the phone keyboard. Selection, paste and composition belong to the browser. Held game keys release on focus. Tab visits fields in order, then the [reader controls](#let-someone-read-the-screen). Play keeps its usual clock. While waiting for a press, the game gets the text when play resumes.
-- Before `step`, `typed` gets the whole line as borrowed UTF-8 bytes. Copy what you need. The state is `.Editing` for changes, `.Finished` for Enter or `.Left` for Escape, Tab or a tap away. Composition waits for commitment. Edits to one line before a tick travel together as its latest value. Finishing or leaving ends that group. Up to 64 groups can wait, one delivered per tick.
+- Before `step`, `typed` gets the whole line as borrowed UTF-8 bytes. Copy what you need. The state is `.Editing` for changes and once on focus with the line as it stands, so the game can make room. It is `.Finished` for Enter or `.Left` for Escape, Tab or a tap away. Composition waits for commitment. Edits to one line before a tick travel together as its latest value. Finishing or leaving ends that group. Up to 64 groups can wait, one delivered per tick.
 - An unfocused input follows the world. During editing, an unchanged world leaves the player alone. A change after delivery replaces the line, unless a newer edit or composition is waiting. After Enter or leaving, the world has the last word. For example, clear a chat line in `.Finished`. See [Guestbook](../tests/games/guestbook/src/guestbook.blood).
 - The page cuts at a whole Unicode character before it exceeds `typing.bytes`. A field can ask for a smaller limit with `bytes`. Blood checks the project limit and UTF-8 before changing the world. Check the field id and any smaller limit in `typed` too. Scripts and recordings never need to ask for the form.
 

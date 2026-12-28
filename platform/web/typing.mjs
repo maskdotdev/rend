@@ -1,5 +1,5 @@
 // The layout of rend.Form. Only this page owns focus, selection and uncommitted text.
-const HEADER = 3, LINE = 12, EDITING = 0, FINISHED = 1, LEFT = 2
+const HEADER = 3, LINE = 12, EDITING = 0, FINISHED = 1, LEFT = 2, MIDDLE = 256, BOLD = 512, FRAMED = 1024
 const keyboards = ["text", "numeric", "search", "email"]
 const color = word => "#" + word.toString(16).padStart(8, "0")
 
@@ -56,6 +56,8 @@ export function createForm(project, stage, canvas, listen, release) {
       release()
       active = line
       line.committed = node.value
+      // The game may make room before the first letter. What it still has to answer comes first.
+      if (!line.pending) submit(line, EDITING)
       reveal()
     })
     listen(node, "compositionstart", () => { line.composing = true })
@@ -158,7 +160,7 @@ export function createForm(project, stage, canvas, listen, release) {
         const value = decoder.decode(text.subarray(list[i + 10], list[i + 11]))
         start = list[i + 11]
         if (!label.trim() || /[\r\n]/.test(value)) throw Error("Give each field a label and one line of text.")
-        const keyboard = keyboards[list[i + 8]]
+        const look = list[i + 8], keyboard = keyboards[look & 255]
         line.bytes = list[i + 9]
         if (node.inputMode !== keyboard) {
           node.inputMode = keyboard
@@ -166,7 +168,8 @@ export function createForm(project, stage, canvas, listen, release) {
         }
         if (node.ariaLabel !== label) node.ariaLabel = label
         const css = `left:${100 * x / width}%;top:${100 * y / height}%;width:${100 * w / width}%;height:${100 * h / height}%;` +
-          `font-size:${100 * size / width}cqw;color:${color(list[i + 6])};background:${color(list[i + 7])}`
+          `font-size:${100 * size / width}cqw;color:${color(list[i + 6])};background:${color(list[i + 7])}` +
+          (look & MIDDLE ? ";text-align:center" : "") + (look & BOLD ? ";font-weight:700" : "") + (look & FRAMED ? ";outline:none" : "")
         if (css !== line.css) {
           node.style.cssText = line.css = css
           if (line === active) moved = true
