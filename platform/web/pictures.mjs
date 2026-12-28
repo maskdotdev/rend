@@ -80,17 +80,25 @@ function masks() {
 
 function colors(options, baked) {
   let onPage = false, boot, mip, at, capacity = 0
+  async function compile() {
+    const code = Uint8Array.from(atob(options.strips), c => c.charCodeAt(0))
+    const stream = new Response(code).body.pipeThrough(new DecompressionStream("deflate"))
+    return WebAssembly.compile(await new Response(stream).arrayBuffer())
+  }
+  // Overlap worker startup with play for opted-in games. Leave linear
+  // memory and scratch unallocated until a real request or prediction.
+  const prepared = options.early && compile()
+  if (prepared) prepared.catch(() => {})
+  async function start() {
+    const module = await WebAssembly.instantiate(await (prepared || compile()))
+    const api = module.exports
+    // A prediction can arrive while the decoder is awaiting a bitmap copy.
+    // Reserve its scratch before handing any views of memory to the browser.
+    if (options.early) mip = api.blood_alloc(70000 + 262144,16)
+    return api
+  }
   return async ({ place, ticket, bytes, bitmap, format }) => {
-    const kernel = await (boot ??= (async () => {
-      const code = Uint8Array.from(atob(options.strips), c => c.charCodeAt(0))
-      const stream = new Response(code).body.pipeThrough(new DecompressionStream("deflate"))
-      const module = await WebAssembly.instantiate(await new Response(stream).arrayBuffer())
-      const api = module.instance.exports
-      // A prediction can arrive while the decoder is awaiting a bitmap copy.
-      // Reserve its scratch before handing any views of memory to the browser.
-      if (options.early) mip = api.blood_alloc(70000 + 262144,16)
-      return api
-    })())
+    const kernel = await (boot ??= start())
     if (place === -1) return baked(kernel,mip,place,ticket,bytes,format)
     if (baked && bytes && new DataView(bytes).getUint32(0,true) === 0x32495052) {
       const needed = 70000 + 262144
@@ -354,6 +362,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
   const warned = new Set()
   const batch = new Uint32Array(2 + 2 * places)
   batch[0] = kind
+  let idleUpload
   let opened = false // whether everything the game first asked for has been there
   let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
   const options = { early: !!predict, strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
@@ -462,6 +471,12 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
         slot.upload = { early:true, width, height, format:data.format, queue:[
           { width, height, format:data.format, baked:true, coarse:true, level:3, row:0, more:true, levels:[,,,preview] }
         ] }
+        // Spend an unused upload pass as soon as the preview is ready.
+        // Never add a second allowance to a frame already moving bytes.
+        if (idleUpload && !document.hidden && !gl.isContextLost()) {
+          idleUpload.upload()
+          if (slot.ticket !== ticket) return
+        }
         redraw()
       }
       if (paths) {
@@ -524,6 +539,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
       this.follow()
     },
     lost() {
+      idleUpload = null
       mips?.clear()
       blank = null
       for (const slot of slots) {
@@ -582,6 +598,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
     // One budget for all places together. Keep a partial texture out of the shader. Four times as much may go while the
     // game opens, when a picture that is late looks worse than a frame that is.
     upload() {
+      if (mips) idleUpload = this
       opened ||= slots.every(slot => slot.page || !slot.file) && slots.some(slot => slot.page)
       let budget = (opened ? 256 : 1024) * 1024, until = 0
       // Finish requested previews before spending this frame on detail.
@@ -590,6 +607,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
         if (mips && !!job?.queue[0]?.coarse !== (pass === 0)) continue
         if (!job?.queue.length) continue
         if (!until) {
+          idleUpload = null
           until = performance.now() + (opened ? 1.5 : 4)
           if (baked && job.queue[0].format) budget = 1024 * 1024
         }

@@ -95,14 +95,19 @@ done
         # Use the Blood-generated page, never a game's source asset.
         packer=$(./rend projects-path)
         for mode in 1 3; do
-            for layout in 0 1 3; do
+            # printf reads octal. 11, 13 and 14 are mip-first layouts 9, 11 and 12.
+            for layout in 0 1 3 11 13 14; do
                 { printf '%b' "\\00$mode\\00$layout"; cat "$dir/drawn/atlas.png"; } |
                     "$packer" "$PWD" "$PWD" bake-gpu > "$dir/gpu"
-                if [ "$layout" = 0 ]; then printf RGT1; else printf RPI2; fi > "$dir/magic"
+                case "$layout" in
+                    0) printf RGT1 ;;
+                    1|3) printf RPI2 ;;
+                    *) printf RMP1 ;;
+                esac > "$dir/magic"
                 dd if="$dir/gpu" bs=4 count=1 2>/dev/null | cmp - "$dir/magic"
             done
         done
-        echo 'Blood-only BC3, ASTC and compact stream selection passed'
+        echo 'Blood-only BC3, ASTC, mip-first and compact stream selection passed'
         # No JS runtime, player module or cached worker. Concurrent recorders must agree,
         # and an existing recording must survive another attempt to use its name.
         ./rend playtest lantern --policy pilot --seed 27 --save one > single &
