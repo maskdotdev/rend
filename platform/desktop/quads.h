@@ -12,3 +12,10 @@ Quads *quads_open(const uint32_t *art, uint32_t words, char *error);
 bool quads_draw(Quads *quads, const uint32_t *art, uint32_t art_words, const uint32_t *list, uint32_t words, int width, int height, char *error);
 void quads_close(Quads *quads);
 void quads_forget(Quads *quads); // For a lost context only. Makes no GL calls.
+
+#ifdef REND_STREAM
+bool quads_places(Quads *q, unsigned first, unsigned count, char *error);
+void quads_drop(Quads *q, unsigned page);
+bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, unsigned height,
+                 unsigned level, unsigned y, unsigned rows, const void *pixels, bool last, char *error);
+#endif

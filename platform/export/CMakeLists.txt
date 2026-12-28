@@ -44,6 +44,9 @@ if(REND_SESSION)
     set(sources session.c ../portable/interpreter.c)
     if(REND_QUADS)
         list(APPEND sources ../desktop/quads.c)
+        if(REND_STREAM)
+            list(APPEND sources pictures.c)
+        endif()
     elseif(REND_PACKED)
         list(APPEND sources ../desktop/draw.c ../desktop/packet_resources.c)
     endif()
@@ -89,7 +92,7 @@ if(APPLE)
 endif()
 
 if(REND_SESSION)
-    target_compile_definitions(${app} PRIVATE REND_SESSION=1 $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
+    target_compile_definitions(${app} PRIVATE REND_SESSION=1 $<$<BOOL:${REND_STREAM}>:REND_STREAM=1> $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
         $<$<BOOL:${REND_QUADS}>:REND_QUADS=1> $<$<BOOL:${REND_LARGE_ATLAS}>:REND_LARGE_ATLAS=1>)
 endif()
 target_compile_features(${app} PRIVATE c_std_11)

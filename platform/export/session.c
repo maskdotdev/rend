@@ -7,8 +7,13 @@
 #include "../native/macos/pixel_tape.h"
 #ifdef TAPE_MESSAGE_WORDS
 #include "messages.h"
+#ifdef REND_STREAM
+#include "pictures.h"
+#else
+#define SESSION_PLACES 0
+#endif
 enum { NOTES = 32, REQUEST = NOTES + 2, INBOX = REQUEST + TAPE_MESSAGE_WORDS };
-_Static_assert(SESSION_HISTORY == INBOX + TAPE_BATCH, "wrong message buffers");
+_Static_assert(SESSION_HISTORY == INBOX + TAPE_BATCH + SESSION_PLACES, "wrong message buffers");
 #endif
 #if defined(REND_QUADS)
 #include "quads.h"
@@ -82,6 +87,9 @@ typedef struct {
     SDL_GLContext gl;
 #ifdef REND_QUADS
     Quads *renderer;
+#ifdef REND_STREAM
+    Pictures *pictures;
+#endif
 #else
     Renderer *renderer;
 #endif
@@ -219,6 +227,24 @@ static void recording(Player *p) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Recording saved", file, p->window);
 }
 
+#ifdef REND_STREAM
+static uint32_t *wanted(Player *p) {
+    return vm_view(p->game, p->history) + SESSION_HISTORY - SESSION_PLACES;
+}
+
+// Peek at the validated tape without consuming a run, message or input edge.
+static int ready(Player *p) {
+    PixelTape *t = &p->watch;
+    const uint32_t *batch = NULL;
+    uint32_t count = 0;
+    if (p->source == RECORDING && t->cursor < t->used && t->messages[t->cursor] == p->played) {
+        batch = t->messages + t->cursor + 2;
+        count = batch[-1];
+    }
+    return pictures_ready(p->pictures, wanted(p), batch, count);
+}
+#endif
+
 static bool restart(Player *p) {
 #ifdef TAPE_WHEEL
     memset(p->turns, 0, sizeof p->turns);
@@ -245,6 +271,9 @@ static bool restart(Player *p) {
     p->capture.version = version;
 #ifdef TAPE_MESSAGE_WORDS
     report_rest(p);
+#endif
+#ifdef REND_STREAM
+    if (p->pictures) pictures_follow(p->pictures, wanted(p));
 #endif
     p->played = 0;
     p->dirty = true;
@@ -427,6 +456,9 @@ static bool step(Player *p) {
 #ifdef TAPE_WHEEL
     if (p->source == PLAYER) n += queue_wheel(p, h + INBOX + n);
 #endif
+#ifdef REND_STREAM
+    if (p->source != RECORDING) n += pictures_arrivals(p->pictures, wanted(p), h + INBOX + n);
+#endif
     h[NOTES] = n;
 #endif
     if (CALL(VM_ADVANCE, keys, x, y, p->source, STATE) != 1) return problem(p, "rend_advance refused the input");
@@ -444,6 +476,9 @@ static bool step(Player *p) {
     if (flags & RECORD) {
         h = vm_view(p->game, p->history);
         tape_record(&p->capture, p->out[KEYS], x, y, h + INBOX, n);
+#ifdef REND_STREAM
+        pictures_follow(p->pictures, wanted(p));
+#endif
 #ifdef TAPE_FINGERS
         consumed_contacts(p, h + INBOX, n);
 #endif
@@ -620,6 +655,13 @@ static bool display(Player *p) {
 #if defined(REND_QUADS)
     p->renderer = quads_open(vm_view(p->game, p->art), p->art.words, p->error);
     if (!p->renderer) return false;
+#ifdef REND_STREAM
+    char folder[REND_PATH];
+    if (!path(folder, "")) return problem(p, "Cannot locate pictures");
+    p->pictures = pictures_open(folder, p->renderer, p->error);
+    if (!p->pictures) return false;
+    pictures_follow(p->pictures, wanted(p));
+#endif
 #elif defined(REND_PACKED)
     p->renderer = renderer_create(p->error);
     if (!p->renderer || !packet_assets(p->renderer, vm_view(p->game, p->art), p->art.words, p->error)) return false;
@@ -800,6 +842,10 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             break;
         case SDL_EVENT_RENDER_DEVICE_RESET:
 #if defined(REND_QUADS)
+#ifdef REND_STREAM
+            pictures_close(p->pictures);
+            p->pictures = NULL;
+#endif
             quads_forget(p->renderer);
             p->renderer = NULL;
 #elif defined(REND_PACKED)
@@ -889,7 +935,20 @@ SDL_AppResult SDL_AppIterate(void *state) {
     pads(p);
     uint32_t count = CALL(VM_TAKE, seconds[0], seconds[1], 0, PART(p->pace));
     if (p->error[0] || count > 5) return failure(p);
-    for (uint32_t i = 0; i < count && !p->done; ++i) if (!step(p)) return failure(p);
+#ifdef REND_STREAM
+    if (!pictures_upload(p->pictures, p->error)) return failure(p);
+#endif
+    for (uint32_t i = 0; i < count && !p->done; ++i) {
+#ifdef REND_STREAM
+        int status = ready(p);
+        if (status < 0) {
+            problem(p, "Replay names a picture that was not requested");
+            return failure(p);
+        }
+        if (!status) { count = i; break; }
+#endif
+        if (!step(p)) return failure(p);
+    }
     bool smooth = (p->out[FLAGS] & SMOOTH) && elapsed < 0.015 && !p->done;
     uint32_t alpha = CALL(VM_BLEND, count, p->shown, smooth, PART(p->pace));
     if (p->error[0]) return failure(p);
@@ -911,6 +970,9 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
 #endif
 #ifdef REND_PACKED
 #ifdef REND_QUADS
+#ifdef REND_STREAM
+    pictures_close(p->pictures);
+#endif
     quads_close(p->renderer);
 #else
     if (p->renderer) renderer_destroy(p->renderer);

@@ -220,7 +220,11 @@ async function headless(readGame, machine, game, world) {
   writeFileSync(path, JSON.stringify(raw))
   const build = await load("pixels/build")
   await assert.rejects(build.native(game), /--target web/)
-  await assert.rejects(build.wasm(game, false, true), /--target web/)
+  assert((await build.wasm(game, false, true)).endsWith("game.wasm"))
+  const { players } = await load("export/targets")
+  for (const row of players(game)) {
+    assert.equal(row.player, ["web", "online"].includes(row.target) ? "session" : "portable")
+  }
   const { inspect, make } = await load("pixels/export")
   const artifact = join(dir, "download.html"), target = { name: "web", arch: "wasm32" }
   const { downloadBytes } = await make(game, target, 1, artifact)

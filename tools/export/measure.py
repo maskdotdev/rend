@@ -34,6 +34,7 @@ import json
 import pathlib
 import re
 import stat
+import struct
 import sys
 import zipfile
 import zlib
@@ -148,6 +149,33 @@ def check_entry(entry, seen):
             f"{name!r} uses compression method {entry.compress_type}, expected stored or deflate")
 
 
+def measure_picture(file, source):
+    # Bound inspection to one strip even when a package carries many rooms.
+    digest = hashlib.sha256()
+    def take(n):
+        chunk = source.read(n)
+        require(len(chunk) == n, f"truncated picture {file}")
+        digest.update(chunk)
+        return chunk
+
+    magic, width, height, channels = struct.unpack("<4sIII", take(16))
+    require(magic == b"RPI1" and channels in (1, 4) and 0 < width <= 4096 and 0 < height <= 4096
+            and not (width % 8 or height % 8), f"invalid picture {file}")
+    for level in range(channels):
+        stride, rows = (width >> level) * channels, height >> level
+        while rows:
+            count = min(rows, 4096, 262144 // stride)
+            length, crc = struct.unpack("<II", take(8))
+            require(57 <= length <= 280000, f"invalid strip length in {file}")
+            data = take(length)
+            require(data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR" and
+                    struct.unpack(">II", data[16:24]) == (stride // 4, count) and data[24:29] == bytes((8, 6, 0, 0, 0))
+                    and zlib.crc32(data) == crc, f"damaged picture strip in {file}")
+            rows -= count
+    require(not source.read(1), f"trailing data in {file}")
+    return {"name": file, "bytes": source.tell(), "sha256": digest.hexdigest(), "channels": channels}
+
+
 def measure_archive(target, data, payload_out=None, player=None):
     android = target == "android"
     light = bool(player) and len(player) == 3 and player[2] == "light"
@@ -157,6 +185,7 @@ def measure_archive(target, data, payload_out=None, player=None):
     if session:
         required, names = ("game.wasm",), ("game.wasm", "game.bin")
     seen, folders, contents = set(), set(), {}
+    pictures = []
     expanded = content = 0
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for entry in archive.infolist():
@@ -173,6 +202,12 @@ def measure_archive(target, data, payload_out=None, player=None):
                 continue
             folders.add(inside[1])
             file = name[inside.end():]
+            if session and re.fullmatch(r"p[1-9][0-9]{0,9}\.rpi", file):
+                with archive.open(entry) as source:
+                    pictures.append(measure_picture(file, source))
+                expanded += pictures[-1]["bytes"]
+                content += entry.compress_size
+                continue
             require(file in ("", NOTICES, *names), f"unexpected {name!r} in the game folder")
             if light:
                 check_light_size(file, entry.file_size)
@@ -198,6 +233,7 @@ def measure_archive(target, data, payload_out=None, player=None):
     folder = folders.pop()
     require(re.fullmatch(LAYOUTS[target], folder), f"the {target} player does not read its game from {folder!r}")
     files = identify(contents, required, names)
+    files.extend(sorted(pictures, key=lambda f: int(f["name"][1:-4])))
     if payload_out is not None:
         payload_out.update(contents)
 

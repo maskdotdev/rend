@@ -75,6 +75,9 @@ enum {
 struct Quads {
     GLuint program, cover, atlas[MAX_PAGES], back, light, target;
     unsigned pages;
+#ifdef REND_STREAM
+    GLuint blank;
+#endif
     GLint stage, screen, time, shown; // Three uniforms, then the framebuffer of the window, which is not 0 on iOS.
     int across, down; // The size of the light.
     struct { GLuint array, buffer, clips; uint64_t room; } lists[FRAMES];
@@ -224,6 +227,52 @@ Quads *quads_open(const uint32_t *art, uint32_t words, char *error) {
     return q;
 }
 
+#ifdef REND_STREAM
+bool quads_places(Quads *q, unsigned first, unsigned count, char *error) {
+    if (first != q->pages || count > MAX_PAGES - first) return fail(error, "Wrong number of picture places", "");
+    glUseProgram(q->program);
+    const uint32_t clear = 0;
+    q->blank = new_texture(GL_TEXTURE0 + first + 2, GL_LINEAR);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &clear);
+    for (unsigned i = first; i < first + count; i++) {
+        char name[24];
+        snprintf(name, sizeof name, "uPage%u", i);
+        glUniform1i(glGetUniformLocation(q->program, name), (GLint)i + 2);
+        quads_drop(q, i);
+    }
+    return (q->blank && glGetError() == GL_NO_ERROR) || fail(error, "Cannot bind picture places", "");
+}
+
+void quads_drop(Quads *q, unsigned page) {
+    glActiveTexture(GL_TEXTURE0 + page + 2);
+    glBindTexture(GL_TEXTURE_2D, q->blank);
+    glDeleteTextures(1, &q->atlas[page]);
+    q->atlas[page] = 0;
+}
+
+bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, unsigned height,
+                 unsigned level, unsigned y, unsigned rows, const void *pixels, bool last, char *error) {
+    const GLenum unit = GL_TEXTURE0 + page + 2;
+    GLenum format = channels == 1 ? GL_RED : GL_RGBA;
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (!level && !y) {
+        q->atlas[page] = new_texture(unit, channels == 1 ? GL_LINEAR : GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)channels - 1);
+        for (unsigned i = 0; i < channels; ++i) {
+            glTexImage2D(GL_TEXTURE_2D, (GLint)i, channels == 1 ? GL_R8 : GL_RGBA8,
+                         width >> i, height >> i, 0, format, GL_UNSIGNED_BYTE, NULL);
+        }
+    } else {
+        glActiveTexture(unit);
+        glBindTexture(GL_TEXTURE_2D, q->atlas[page]);
+    }
+    glTexSubImage2D(GL_TEXTURE_2D, level, 0, y, width >> level, rows, format, GL_UNSIGNED_BYTE, pixels);
+    if (!last) glBindTexture(GL_TEXTURE_2D, q->blank);
+    return (q->atlas[page] && glGetError() == GL_NO_ERROR) || fail(error, "The graphics card refused a picture strip", "");
+}
+#endif
+
 static void draw_quads(uint32_t from, uint32_t count) {
     if (!count) return;
     const uintptr_t at = (uintptr_t)from * BYTES;
@@ -327,7 +376,12 @@ void quads_close(Quads *q) {
         glDeleteBuffers(1, &q->lists[i].buffer);
         glDeleteBuffers(1, &q->lists[i].clips);
     }
+#ifdef REND_STREAM
+    glDeleteTextures(1, &q->blank);
+    glDeleteTextures(MAX_PAGES, q->atlas);
+#else
     glDeleteTextures((GLsizei)q->pages, q->atlas);
+#endif
     glDeleteTextures(2, (GLuint[]){q->back, q->light});
     glDeleteFramebuffers(1, &q->target);
     if (q->program) glDeleteProgram(q->program);

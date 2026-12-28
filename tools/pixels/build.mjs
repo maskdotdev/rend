@@ -109,7 +109,6 @@ export async function artGenerator(name) {
 const described = ({ typed }) => typed ? ["world.json"] : []
 
 async function blood(project, target, files, tools, developer = false, outside = {}) {
-  if (project.pictures && target !== "web") throw Error("SDL and Mac players cannot load pictures during play yet. Use --target web.")
   const session = "tools/pixels/session.mjs", { compile, sources, players } = await load(session)
   const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
   const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session), ...(developer === "press" ? [players] : [])],

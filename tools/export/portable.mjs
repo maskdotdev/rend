@@ -4,7 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { dirname, join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { backgroundPages } from "../../platform/web/quads.mjs"
-import { backgroundBytes } from "../pixels/packet-art.mjs"
+import { nativeEncoder } from "../pixels/lossless.mjs"
+import { backgroundBytes, pictureBytes } from "../pixels/packet-art.mjs"
 import { decodeWebP, iconRgb } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
@@ -26,10 +27,14 @@ function key(code) {
 }
 
 export function sessionHeader(project) {
+  const pictures = project.pictures
   const bindings = Object.entries(project.bindings).map(([code, mask]) => `[${key(code)}] = ${mask}u`)
   // The SDL preview ABI also defines REND_WORDS, so keep the session constants separate.
   return header(project).replaceAll("#define REND_", "#define SESSION_")
     .replace(/^#define SESSION_KEYS .+$/m, `#define SESSION_KEYS {${bindings.join(", ") || "0"}}`) +
+    (pictures ? `#define SESSION_PLACES ${pictures.places}u\n#define SESSION_FIRST ${pictures.first}u\n` +
+      `#define SESSION_PICTURES ${pictures.files.length}u\n#define SESSION_CHANNELS ${pictures.fonts ? 1 : 4}u\n` +
+      `#define SESSION_ARRIVAL ${pictures.kind}u\n` : "") +
     `#define SESSION_CONTINUOUS ${Number(!!project.messages?.continuous)}\n` +
     `#define SESSION_TOUCH ${Number(project.touch)}\n#define SESSION_ID "${project.id}"\n`
 }
@@ -125,6 +130,15 @@ export async function portable(project, platform, version, temp, run, native) {
   const art = packed && await portableArt(project, inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: limit }))
   writeFileSync(join(game, "game.wasm"), code)
   if (art) writeFileSync(join(game, "game.bin"), art)
+  const pages = []
+  if (project.pictures) {
+    const encode = nativeEncoder(project.pictures.fonts)
+    for (const source of project.pictures.files) {
+      const page = encode(pictureBytes(source))
+      writeFileSync(join(game, `p${pages.length + 1}.rpi`), page)
+      pages.push(sha256(page))
+    }
+  }
   // The module goes along with its machine code, for `./rend export check` and for the day an update replaces it.
   const target = platform.interpret ? undefined : compiledFor(platform), compiled = target && await library(project, target)
   // An edit between the two builds would pair a module with other rules.
@@ -134,6 +148,7 @@ export async function portable(project, platform, version, temp, run, native) {
   writeFileSync(join(bundle, "session.cmake"), [
     "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,
     `set(REND_QUADS ${project.presentation?.quads ? "ON" : "OFF"})`,
+    `set(REND_STREAM ${project.pictures ? "ON" : "OFF"})`,
     `set(REND_AUDIO ${project.audio ? "ON" : "OFF"})`,
     ...compiled ? [`set(REND_COMPILED "${compiled}")`, `set(REND_COMPILED_FILE ${natives[target]?.file ?? "game.a"})`] : [],
     `set(REND_LARGE_ATLAS ${project.presentation?.largeAtlas ? "ON" : "OFF"})`, "",
@@ -141,6 +156,7 @@ export async function portable(project, platform, version, temp, run, native) {
   if (platform.name !== "windows" && platform.name !== "linux") await icon(project, join(bundle, "icon.png"))
   native({ ...project, bundle, sprites: project.renderer === "sprites" }, { ...platform, player: "sdl" }, version, dirname(temp), temp)
   const { sizes, module, art: delivered } = inspectPortable(project, { ...platform, target: platform.name, artifact: temp, compiled: !!compiled }, run)
+  if (pages.some((hash, i) => hash !== sizes.files[i + 2]?.sha256)) throw Error("The package changed a streamed picture")
   if (!module.equals(code) || (art ? !delivered?.equals(art) : delivered)) throw Error("The package changed the game files")
   return { ...sizes, compiled: !!compiled }
 }
@@ -154,5 +170,10 @@ export function inspectPortable(project, { target, arch, artifact, compiled, sha
   const module = Buffer.from(wasm, "base64"), raw = art && Buffer.from(art, "base64")
   if (!!raw !== !!(project.art || project.presentation) || sizes.files[0].sha256 !== sha256(module) ||
       (raw && (raw.length % 4 || sizes.files[1].sha256 !== sha256(raw)))) throw Error("Invalid session content")
+  const pages = sizes.files.filter(f => f.name.endsWith(".rpi"))
+  if (pages.length !== (project.pictures?.files.length ?? 0) ||
+      pages.some((f, i) => f.name !== `p${i + 1}.rpi` || f.channels !== (project.pictures.fonts ? 1 : 4))) {
+    throw Error("Missing or mismatched native pictures")
+  }
   return { sizes, module, art: raw }
 }
