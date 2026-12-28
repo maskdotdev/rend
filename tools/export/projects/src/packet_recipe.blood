@@ -11,7 +11,7 @@ priv fn recipe_list(recipe: std.json.Value, name: str) -> Vec<std.json.Value> fa
 priv fn recipe_file(root: str, home: str, file: str, suffix: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let folder = path_join(home, "assets")
     let path = path_join(folder, file)
-    if !file.ends_with(suffix) || file.starts_with("/") || file.contains("\\") || path_parts(file).contains("..") ||
+    if !file.ends_with(suffix) || file.starts_with("/") || file.contains("\\") || file.split("/").contains("..") ||
         !path.starts_with("${folder}/") { fail packet_invalid("Expected a $suffix file inside assets: $file") }
     path_inside(root, path, home)?
     packet_read(root, path)?
@@ -35,14 +35,33 @@ priv fn recipe_sound(mut data: std.bytes.Bytes, wav: [u8], rate: u64, name: str)
     data.push_bytes(wav[44..])
 }
 
-priv fn recipe_tile(mut out: std.bytes.Bytes, image: Texture, index: u64, w: u64, h: u64, radius: u64) fails { Invalid } {
-    let ox = index * w % image.width
-    let oy = index * w / image.width * h
+// The canvas first stores premultiplied bytes and reads them through normalized
+// single-precision channels. Keep the rounding boundaries before quantizing to four bits.
+priv fn recipe_channel(channel: u32, alpha: u32) -> u8 {
+    if alpha < 9 { return 0 }
+    if alpha == 255 { return ((channel+8)/17).to_u8() }
+    let stored = (channel*alpha + 127)/255
+    let scale = 1.0f32 / 255.0
+    let inverse = 1.0f32 / (alpha.to_f32()*scale)
+    let straight = (stored.to_f32()*scale*inverse*255.0).round_ties_even().to_u32()
+    ((straight+8)/17).to_u8()
+}
+
+priv struct RecipeGrid { width: u64, height: u64, w: u64, h: u64 }
+
+// Nearest sampling selects the lower source coordinate at a center exactly on a boundary.
+priv fn recipe_tile(mut out: std.bytes.Bytes, image: Texture, index: u64, grid: RecipeGrid, radius: u64) fails { Invalid } {
+    let w = grid.w
+    let h = grid.h
+    let ox = index * grid.width % image.width
+    let oy = index * grid.width / image.width * grid.height
+    let xs = [ox + ((2*x+1)*grid.width-1)/(2*w) for x in 0..w]
+    let ys = [(oy + ((2*y+1)*grid.height-1)/(2*h))*image.width for y in 0..h]
     let left = w
     let top = h
     for y in 0..h {
         for x in 0..w {
-            let a = image.pixels[(oy+y)*image.width+ox+x] >> 24
+            let a = image.pixels[ys[y]+xs[x]] >> 24
             if a < 9 || !recipe_visible(x,y,w,h,radius) { continue }
             left = std.num.min(left, std.num.min(x, w-1-x))
             top = std.num.min(top, std.num.min(y, h-1-y))
@@ -58,10 +77,10 @@ priv fn recipe_tile(mut out: std.bytes.Bytes, image: Texture, index: u64, w: u64
         let first = w
         let end = 0u64
         for x in left..w-left {
-            let p = image.pixels[(oy+y)*image.width+ox+x]
+            let p = image.pixels[ys[y]+xs[x]]
             let a = if recipe_visible(x,y,w,h,radius) { ((p >> 24)+8)/17 } else { 0u32 }
             if a != 0 { first = std.num.min(first, x); end = x+1 }
-            for shift in [0u32, 8, 16] { pixels.push_byte(((((p >> shift) & 255)+8)/17).to_u8()) }
+            for shift in [0u32, 8, 16] { pixels.push_byte(recipe_channel((p >> shift) & 255, p >> 24)) }
             pixels.push_byte(a.to_u8())
         }
         if end > first { stored += end-first }
@@ -97,7 +116,7 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
     let count = 0u64
     for sheet in recipe_list(recipe, "sprites")? {
         for key in core_keys(sheet) {
-            if !core_among(["file","width","height","count","diamond","smooth"], key) {
+            if !core_among(["file","width","height","count","diamond","smooth","scaled"], key) {
                 fail packet_invalid("Unsupported sprite field $key in $config")
             }
         }
@@ -109,11 +128,20 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
         if image.width % w != 0 || image.height % h != 0 { fail packet_invalid("Invalid sprite grid for $name") }
         let total = image.width/w * (image.height/h)
         let n = if has(sheet,"count") { recipe_whole(sheet,"count",1,std.num.min(total,65535))? } else { total }
+        let grid = RecipeGrid { width: w, height: h, w, h }
+        if has(sheet,"scaled") {
+            let sides = recipe_list(sheet,"scaled")?
+            if sides.len() != 2 { fail packet_invalid("Expected two scaled dimensions") }
+            grid.w = sides[0].as_u64() ?? 0
+            grid.h = sides[1].as_u64() ?? 0
+            if grid.w == 0 || grid.h == 0 || grid.w > 4096 || grid.h > 4096 { fail packet_invalid("Invalid scaled dimensions") }
+        }
         let diamond = field(sheet,"diamond")
+        if has(sheet,"diamond") { media_fields(diamond,"diamond",["frame","radius"],[])? }
         let frame = if has(sheet,"diamond") { recipe_whole(diamond,"frame",0,n-1)? } else { n }
         let radius = if frame < n { recipe_whole(diamond,"radius",1,8192)? } else { 0u64 }
         for i in 0..n {
-            recipe_tile(mut tiles, image, i, w, h, if i == frame { radius } else { 0u64 })?
+            recipe_tile(mut tiles, image, i, grid, if i == frame { radius } else { 0u64 })?
             if tiles.len() > 32 << 20 { fail packet_invalid("Too many sprite pixels") }
         }
         count += n

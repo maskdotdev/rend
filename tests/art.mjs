@@ -402,6 +402,22 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
     assert.deepEqual(readFileSync(changed), (await pack(project)).bytes)
     draw(0x112233ff)
     assert.equal(build(), file)
+    sheet.scaled = [4, 5]
+    const saveRecipe = () => writeFileSync(join(home, "assets/pack.json"), JSON.stringify(recipe))
+    saveRecipe()
+    assert.deepEqual(readFileSync(build()), (await pack(project)).bytes)
+    // Two cells together exercise every combination of a channel and alpha.
+    delete sheet.scaled
+    delete sheet.diamond
+    sheet.width = 256
+    sheet.height = 128
+    project.height = 256
+    writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, height: 256, art: true, audio: { rate: 11025 } }))
+    const data = Buffer.alloc(256 * 256 * 4)
+    for (let i = 0; i < 65536; i++) data.writeUInt32BE((i % 256) * 0x1010100 + (i >> 8), 4 * i)
+    writeFileSync(join(home, "assets/sheet.png"), encodePng({width:256,height:256,data}))
+    saveRecipe()
+    assert.ok(readFileSync(build()).equals((await pack(project)).bytes), "all 65,536 color and alpha pairs")
     sheet.file = "../sheet.png"
     writeFileSync(join(home, "assets/pack.json"), JSON.stringify(recipe))
     assert.throws(build, /inside assets/)
