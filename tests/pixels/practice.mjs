@@ -72,7 +72,14 @@ export async function practiceFixture(screen = false) {
     if (press) world.tick(1, 0, 0, tape.at(tick)[3])
     return world.s.slice()
   }
-  return { project, bytes: run.bytes, at, length: tape.length, before, hash: world.codec.worldHash }
+  // A script can keep pressing after losing. The game stays over for the whole tail.
+  function extended() {
+    const copy = new world.codec.Tape(tape.seed, tape.profile)
+    for (let i = 0; i < tape.length; i++) copy.append(...tape.at(i))
+    for (let i = 0; i < 240; i++) copy.append(0, 0, 0)
+    return copy.encode(before(tape.length))
+  }
+  return { project, bytes: run.bytes, at, length: tape.length, before, hash: world.codec.worldHash, extended }
 }
 
 /** Rewind, win, lose, retry and cancel, next to a live run that must not notice. */

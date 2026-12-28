@@ -167,6 +167,7 @@ async function runReplay(project, file, o) {
   const see = o.frame && (() => { pixels = Buffer.from(world.draw()) })
   const result = { game: project.name, ...(project.recordedReplies && { replies: "recorded" }), ...replay(world, tape, at, see), verified: true }
   if (rematch && result.outcome !== "loss") throw Error("--rematch needs a recording that ends in a loss")
+  if (rematch && project.typed && result.at && result.at.outcome !== "running") throw Error("The run was already over before this input. Choose an earlier --at N")
   if (rematch && !project.typed && !world.offersRematch) throw Error(`${project.title} offers no practice at the end of this recording`)
   if (pixels) {
     if (lstatSync(o.frame, { throwIfNoEntry: false })) throw Error(`${o.frame} already exists`) // drawing can take a while

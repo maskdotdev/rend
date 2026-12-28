@@ -730,20 +730,30 @@ function showLoss() {
   settle();
 }
 
+// Yield between chunks on long recordings. During launch there is no frame loop to upload a picture.
+async function playPrefix(until, checkpoint) {
+  let start, length = until, since = performance.now();
+  while (played < until) {
+    // A script may keep sending inputs after the game ends. Verify that tail, but never practice it.
+    if (played < length && flags & (WON | LOST)) length = played;
+    if (played === checkpoint) start ??= remember();
+    if (step(0) === false || (!(played & 255) && performance.now() - since > 8)) {
+      if (@PICTURES@) pictures.upload();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      since = performance.now();
+    }
+  }
+  return { start, length };
+}
+
 async function seek(action) {
-  const { tape, start } = practice, at = ask("rend_practice_at", tape.length, start.at, action);
+  const { tape, start, length } = practice, at = ask("rend_practice_at", length, action ? start.at : 0xffffffff, action);
   if (at !== start.at) {
     practice.seeking = true;
     watch = tape;
     if (at > start.at) recall(start);
     else restart(tape.profile);
-    let since = performance.now();
-    while (played < at) {
-      if (step(0) === false || (!(played & 255) && performance.now() - since > 8)) {
-        await new Promise(requestAnimationFrame);
-        since = performance.now();
-      }
-    }
+    await playPrefix(at);
     practice.start = remember();
     watch = null;
     practice.seeking = false;
@@ -798,30 +808,25 @@ function practiceBar() {
 }
 
 function tellPractice() {
-  const { label, start, tape, loss, seeking } = practice;
+  const { label, start, length, loss, seeking } = practice;
   const state = seeking ? "Finding the moment" : loss ? "The recorded loss" : flags & WON ? "You made it" :
     flags & LOST ? "Lost again" : flags & WAIT ? "Press a control to play" : "Practice";
   if (practice.told === state && practice.toldAt === start.at) return;
   practice.told = state;
   practice.toldAt = start.at;
-  label.textContent = `${state} · from ${start.at} of ${tape.length}`;
+  label.textContent = `${state} · from ${start.at} of ${length}`;
 }
 
 async function openPractice(bytes) {
   const tape = watch, at = ask("rend_practice_at", tape.length, @PRACTICEAT@, 0);
   if (at >= tape.length) throw Error(`Choose an input from 0 to ${tape.length - 1}.`);
-  let start;
-  while (watch) {
-    if (played === at) start ??= remember();
-    if (step(0) === false) { // a recorded picture is still on its way, and no frame runs yet to upload it
-      if (@PICTURES@) pictures.upload();
-      await new Promise(requestAnimationFrame);
-    }
-  }
+  const { start, length } = await playPrefix(tape.length, at);
   if (!(flags & LOST)) throw Error("Practice needs a recording that ends in a loss.");
-  practice = { tape, bytes, start, end: remember(), first: null, loss: false, seeking: false, label: practiceBar() };
+  if (!length || (at >= length && @PRACTICEAT@ !== 0xffffffff)) throw Error("The run was already over before this input.");
+  practice = { tape, bytes, start, length, end: remember(), first: null, loss: false, seeking: false, label: practiceBar() };
   for (const code in practiceKeys) navigatorKeys.add(code);
-  retry();
+  if (at >= length) await seek(0);
+  else retry();
   tellPractice();
 }
 

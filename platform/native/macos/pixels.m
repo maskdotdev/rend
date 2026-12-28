@@ -566,6 +566,8 @@ static void show_practice(void) {
         ? [NSString stringWithFormat:@"Recorded loss · R practice from input %u · [ ] earlier, later", practice_at]
         : [NSString stringWithFormat:@"Practice from input %u of %u · R retry · [ ] earlier, later · Esc recorded loss",
                                      practice_at, practice_length];
+    if (key_masks[kVK_ANSI_R] || key_masks[kVK_ANSI_LeftBracket] || key_masks[kVK_ANSI_RightBracket] || key_masks[kVK_Escape])
+        text = [@"Hold ⌥ · " stringByAppendingString:text];
     window.title = [NSString stringWithFormat:@"%@ · %@", @REND_DISPLAY, text];
     hint.string = text;
 }
@@ -1053,7 +1055,7 @@ static void restored(void) {
         return;
     }
 #ifdef REND_TYPED_PRACTICE
-    if (practice) { // By position, and before the game's own keys.
+    if (practice && (!mask || (event.modifierFlags & NSEventModifierFlagOption))) {
         if (code == kVK_ANSI_R) { practice_start(); return; }
         if (code == kVK_ANSI_LeftBracket) { practice_seek(PRACTICE_REWIND); return; }
         if (code == kVK_ANSI_RightBracket) { practice_seek(PRACTICE_FORWARD); return; }

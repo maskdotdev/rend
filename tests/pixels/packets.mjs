@@ -359,7 +359,7 @@ async function pauses(browser) {
 
 /** A replay page shows the recording, gives way to a player and ends in the same world as the terminal. */
 async function rematch(browser) {
-  const { project, bytes, at, length, before } = await practiceFixture()
+  const { project, bytes, at, length, before, extended } = await practiceFixture()
   const page = await web(project, { tape: bytes, rematch: true, at })
   const player = await open(browser, page, { query: "?test", touch: true, size: PHONE,
     prepare: () => localStorage.setItem("moth.best", "7") })
@@ -403,6 +403,13 @@ async function rematch(browser) {
   assert.deepEqual(await other.world(), before(Math.max(0, length - 180)))
   await other.shoot("practice")
   await other.close()
+  const tail = await open(browser, await web(project, { tape: extended(), rematch: true }), { query: "?test" })
+  assert.deepEqual(await tail.world(), before(length - 180))
+  for (let i = 0; i < 4; i++) await tail.page.keyboard.press("]")
+  assert.deepEqual(await tail.world(), before(length - 1))
+  await tail.page.keyboard.press("Escape")
+  assert.deepEqual(await tail.world(), before(length))
+  await tail.close()
 
   // A resize at the branch point must wait for the first changed input on every retry.
   const resize = await practiceFixture(true)
