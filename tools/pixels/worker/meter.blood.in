@@ -1,0 +1,67 @@
+namespace worker_entry
+
+// Draws part of a probed run and measures it with the detector of flash.blood, which the builder puts beside this
+// file. One of meter_pixels.blood.in and meter_quads.blood.in knows how this game draws. Only a project with `measure`
+// has any of them.
+
+const METER_WIDTH: u64 = @WIDTH@
+const METER_HEIGHT: u64 = @HEIGHT@
+
+// What flash.blood takes from the project tool.
+priv fn string_value(text: str) -> std.json.Value { .Str { value: text.clone() } }
+
+priv fn media_number(number: f64) -> std.json.Value {
+    if number.trunc() == number { std.json.Value.from_i64(number.to_i64()) } else { std.json.Value.from_f64(number) }
+}
+
+/// `before` is the world one tick earlier, which a game may draw from. `flash` is the first finding as JSON.
+struct ProbeMeter {
+    frames: u32 = 0, flash: str = "", from: u32, count: u32, seed: u32, save: str,
+    detector: FlashDetector, xs: Vec<u64>, ys: Vec<u64>, bytes: Vec<u8>, before: Vec<u32>, frame: Vec<u32>, lens: MeterLens
+}
+
+fn probe_meter(order: ProbeOrder) -> ProbeMeter {
+    let detector = flash_new(METER_WIDTH, METER_HEIGHT)
+    let xs = flash_xs(detector)
+    let ys = flash_ys(detector)
+    let bytes = Vec.filled(xs.len() * ys.len() * 4, 0u8)
+    let lens = meter_lens(xs, ys)
+    ProbeMeter {
+        from: order.from, count: order.count, seed: order.seed, save: "${order.save}.flash",
+        detector, xs, ys, bytes, before: [], frame: Vec.filled(meter_words(), 0u32), lens
+    }
+}
+
+/// Whether the picture after input number `length` is one to draw.
+fn ProbeMeter.wants(m: ProbeMeter, length: u32) -> bool { length > m.from && m.frames < m.count }
+
+fn ProbeMeter.keep(mut m: ProbeMeter, world: [u32]) {
+    if m.before.len() != world.len() { m.before = Vec.filled(world.len(), 0u32) }
+    let _ = std.slice.copy_from(mut m.before, world)
+}
+
+/// Puts one pixel that the detector reads into its picture, as 0xBBGGRR.
+@inline(always)
+fn ProbeMeter.put(mut m: ProbeMeter, at: u64, color: u32) {
+    m.bytes[at] = (color & 255).to_u8()
+    m.bytes[at + 1] = (color >> 8 & 255).to_u8()
+    m.bytes[at + 2] = (color >> 16 & 255).to_u8()
+}
+
+/// Draws the world as it is. The first flashing is saved with everything that was played up to here.
+fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) needs { std.sys.Fs, std.sys.Stdio@SERVICE@ } fails { Refused, ProbeBroken } {
+    g.meter.frames += 1
+    g.meter.expose(mut run)?
+    if g.meter.flash != "" { return }
+    let .Some(found) = flash_frame(mut g.meter.detector, g.meter.bytes) else { return }
+    probe_save(g.meter.save, g.tape.encode(g.meter.seed, g.profile, run.hash()))?
+    let parts: Vec<str> = []
+    for key in ["kind", "from", "to", "share", "x", "y"] {
+        let value = found.get(key) ?? .Null
+        // The detector counts from the first picture it saw.
+        if key == "from" || key == "to" { value = std.json.Value.from_u64((value.as_u64() ?? 0) + g.meter.from.to_u64()) }
+        parts.push("\"${key}\":${value.encode()}")
+    }
+    g.meter.flash = "{${std.text.join(parts, ",")},\"bytes\":${std.json.encode<str>(g.meter.save)}}"
+    if g.traced { probe_tell(g.meter.flash) }
+}

@@ -173,7 +173,7 @@ priv fn tune_answer_values(knobs: [TuneKnob], values: [i64]) -> std.json.Value {
 /// `rows` starts with the seeds of `before`, or the other way around. Both have to play them alike.
 priv fn tune_answer_same(name: str, before: [std.json.Value], rows: [std.json.Value]) fails { Invalid } {
     let count = std.num.min(before.len(), rows.len())
-    if count == 0 || !tune_search_same(before[..count], rows[..count], ["outcome", "inputs", "hash"]) {
+    if count == 0 || !tune_search_same(before[..count], rows[..count], ["outcome", "inputs", "hash", "metrics"]) {
         fail Invalid { message: "$name plays differently with its knobs in a table. This is a fault in rend tune, so it gives no answer" }
     }
 }
@@ -380,11 +380,13 @@ priv fn tune_answer_one(task: TuneTask, spot: TuneSpot, number: u64, now: Map<st
     let file = "${task.root}/$patch"
     assess_write(file, tune_patch(task.root, task.project, task.knobs, spot.values, false)?)?
     let changed = assess_patch(task.project, file)
+    let recording = tune_answer_record(task, spot, number, changed)?
     let exe = build_worker(task.root, changed, task.compiler, false)?
     let rules: std.json.Value = .Null
     let moved = std.json.object()
     for policy in task.everyone {
-        let played = tune_answer_batch(exe, changed, policy, task.fresh, TUNE_ANSWER_OTHERS)?
+        let count = if core_among(task.players, policy) { TUNE_ANSWER_FRESH } else { TUNE_ANSWER_OTHERS }
+        let played = tune_answer_batch(exe, changed, policy, task.fresh, count)?
         rules = field(played.totals, "rules")
         let before = now.lookup(policy) ?? []
         if core_among(task.players, policy) {
@@ -393,7 +395,7 @@ priv fn tune_answer_one(task: TuneTask, spot: TuneSpot, number: u64, now: Map<st
             moved.push(policy, tune_moved(task.project, before, measured))
         } else { moved.push(policy, tune_moved(task.project, before, played.rows)) }
     }
-    let recording = tune_answer_record(task, spot, number, changed)?
+    if !recording.is_null() { changed = assess_with(changed, "proofTape", field(recording, "file")) }
     let checked = check_game(task.root, changed, task.compiler, "${task.folder}/check-$number", 1, false)?
     let out = std.json.object()
     out.push("values", tune_answer_values(task.knobs, spot.values))
@@ -422,20 +424,18 @@ priv fn tune_answer_record(task: TuneTask, spot: TuneSpot, number: u64, changed:
     let seed = field(seen, "seed").as_u64() ?? 0
     let extension = field(field(task.project, "tape"), "extension").as_str() ?? "tape"
     let file = "${task.folder}/$number-$outcome.$extension"
-    let save = "${task.root}/$file"
-    // An earlier run of the same command left one, and a recording never replaces a file.
-    if play_taken(save) {
-        try { std.sys.Fs.remove(save)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "unlink", save) }
-    }
+    let save = "${task.root}/$file.${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    defer { std.sys.Fs.remove(save) ?? () }
     let exe = build_worker(task.root, changed, task.compiler, true)?
     let options = PlayOptions {
         project: changed.clone(), seed, policy: index, ticks: TUNE_SEARCH_TICKS, count: 0, jobs: 1,
-        inputs: "", save, against: "", watch: false, json: false,
+        inputs: "", save: save.clone(), against: "", watch: false, json: false,
     }
     let played = record_game(task.root, exe, options, [])?
-    if !tune_search_same([seen.clone()], [played], ["outcome", "inputs", "hash"]) {
+    if !tune_search_same([seen.clone()], [played], ["outcome", "inputs", "hash", "metrics"]) {
         fail Invalid { message: "Seed $seed ends in another world when it is recorded. Run ./rend check ${assess_called(task.project)}" }
     }
+    if !build_rename(save, "${task.root}/$file")? { fail Invalid { message: "Missing answer recording for seed $seed" } }
     let out = std.json.object()
     out.push("file", string_value(file))
     out.push("policy", string_value(policy))

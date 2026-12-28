@@ -54,21 +54,31 @@ priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, samples: [Sam
     for sample in samples {
         let result = sample.result
         let file = if has(result, "error") || typed_flag(result, "differs") { "" } else { explain_text(result, "bytes") }
-        jobs.push("{\"file\":${std.json.encode<str>(file)},\"from\":${sample.from},\"count\":${sample.count},\"after\":${sample.after},\"output\":${std.json.encode<str>("$file.web")}}")
+        let player = assess_number(s.project, sample.job.policy) ?? fail Invalid { message: "Unknown sample policy" }
+        jobs.push("{\"player\":$player,\"file\":${std.json.encode<str>(file)},\"from\":${sample.from},\"count\":${sample.count},\"after\":${sample.after},\"output\":${std.json.encode<str>("$file.web")}}")
     }
+    let proof = explain_text(s.project, "proofTape")
+    if proof != "" { jobs.push("{\"file\":${std.json.encode<str>(proof)}}") }
     let request = "{\"project\":${s.project.encode()},\"xs\":${std.json.encode<Vec<u64>>(meter.xs)},\"ys\":${std.json.encode<Vec<u64>>(meter.ys)},\"jobs\":[${std.text.join(jobs, ",")}]}"
     stream.child.write_all(request) ?? fail Invalid { message: "Cannot send the sample list to the WebAssembly host" }
     stream.child.close_stdin()
     let size = std.bytes.load_u32_le(stream.take(4)?, 0).to_u64()
     let ready = stream.json(size)?
-    s.visual = typed_flag(ready, "visual")
+    s.visual = s.paint || typed_flag(ready, "visual")
     let reason = explain_text(ready, "reason")
-    s.judged = s.visual && reason == ""
+    s.judged = s.paint || (s.visual && reason == "")
     if !s.judged { s.parts[CHECK_FLASH].unchecked.push(reason) }
 
     for sample in samples {
-        let result = sample_read(mut stream, sample, width, height, s.judged)?
+        let result = sample_read(mut stream, sample, width, height, s.judged && !s.paint)?
         check_repeat(mut s, sample.job, sample.row, result)?
+    }
+    if proof != "" {
+        let n = std.bytes.load_u32_le(stream.take(4)?, 0).to_u64()
+        let replay = stream.json(n)?
+        if !has(replay, "hash") || field(replay, "hash") != field(replay, "expected") {
+            fail Invalid { message: "The WebAssembly player could not verify $proof. ${explain_text(replay, "error")}" }
+        }
     }
 }
 
@@ -85,10 +95,15 @@ priv fn sample_read(mut stream: SampleStream, sample: Sample, width: u64, height
         if n != 0 {
             let web = stream.json(n)?
             if judged && typed_whole(web, "frames") != frames { fail Invalid { message: "Incomplete sample frames" } }
-            for key in ["outcome", "hash", "metrics", "inputs", "frames", "error", "tick"] {
+            if has(web, "error") { result = assess_with(result, "wasmError", .Bool { value: true }) }
+            if has(web, "second") && field(web, "second") != field(web, "hash") { result = assess_with(result, "differs", .Bool { value: true }) }
+            if has(web, "frames") && !has(result, "flash") && typed_whole(result, "frames") == 0 {
+                result = assess_with(result, "frames", field(web, "frames"))
+            }
+            for key in ["outcome", "hash", "metrics", "inputs", "error", "tick"] {
                 if has(web, key) { result = assess_with(result, key, field(web, key)) }
             }
-            if has(web, "hash") && typed_whole(web, "hash") != typed_whole(sample.result, "hash") {
+            if typed_flag(web, "saved") {
                 result = assess_with(result, "bytes", string_value("$file.web"))
             }
             break

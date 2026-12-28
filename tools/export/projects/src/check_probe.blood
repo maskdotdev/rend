@@ -2,16 +2,24 @@ namespace projects
 
 // The recorder plays and verifies the tape in the same memory. Its checked
 // layout names the first word changed by an input after the ending.
-priv fn check_probe(s: CheckState, what: str, policy: str, seed: u64, profile: Option<u64>, limit: u64) -> std.json.Value
+priv fn check_probe(s: CheckState, what: str, policy: str, seed: u64, profile: Option<u64>, limit: u64, draw: Option<u64>) -> std.json.Value
     needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
     let player = assess_number(s.project, policy) ?? fail Invalid { message: "Unknown policy $policy" }
     let value = match profile { .Some(n) => "$n", .None => "-" }
     let extension = explain_text(field(s.project, "tape"), "extension")
     let file = "${s.folder}/$what.$extension"
-    let run = build_run(s.recorder, ["probe", "$player", "$seed", value, "$limit", "${s.root}/$file"], s.root)?
+    let args: Vec<str> = ["probe", "$player", "$seed", value, "$limit", "${s.root}/$file"]
+    if s.paint && draw is .Some(start) {
+        args[0] = "probe-paint"
+        args.push("$start")
+        args.push("${s.span}")
+    }
+    let run = build_run(s.recorder, args, s.root)?
     if run.status != 0 { fail Invalid { message: "Cannot verify $policy on seed $seed. ${run.err.trim()}" } }
     let result = std.json.Value.parse(run.out) ?? fail Invalid { message: "Incomplete verification of $policy on seed $seed" }
     if has(result, "bytes") { result = assess_with(result, "bytes", string_value(file)) }
+    let flash = field(result, "flash")
+    if flash.is_object() { result = assess_with(result, "flash", assess_with(flash, "bytes", string_value("$file.flash"))) }
     let moved = field(result, "moved")
     if moved.is_object() {
         let word = typed_whole(moved, "word")
@@ -31,6 +39,12 @@ priv struct Sample { job: CheckJob, row: CheckRow, result: std.json.Value, from:
 
 priv fn check_samples(mut s: CheckState)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    // Keep only tapes that a finding needs. Concurrent checks have separate sample files.
+    let batch = "samples-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    let folder = "${s.root}/${s.folder}/$batch"
+    build_make(folder)?
+    let keep = false
+    defer { if !keep { build_clear(folder) ?? () } }
     let jobs = s.jobs.clone()
     let samples: Vec<Sample> = []
     for job in jobs {
@@ -38,7 +52,8 @@ priv fn check_samples(mut s: CheckState)
         let seed = job.row.seed
         let row = if job.known && job.row.inputs > limit { check_alone(s, job.policy, seed, limit)? } else { job.row.clone() }
         let what = check_stem(mut s, "${job.policy}-$seed")
-        let result = check_probe(s, what, job.policy, seed, .None, limit)?
+        let start = check_from(job.part, s.paint, row.inputs, s.span)
+        let result = check_probe(s, "$batch/$what", job.policy, seed, .None, limit, start)?
         let inputs = typed_whole(result, "inputs")
         let from = check_from(job.part, true, inputs, s.span)
         let count = if from.is_some() { s.span } else { 0u64 }
@@ -47,12 +62,18 @@ priv fn check_samples(mut s: CheckState)
     }
 
     let adapter = "${s.root}/tools/pixels/sample.mjs"
-    if path_exists(adapter) && std.sys.which("node", .BinaryOnly) is .Some(node) {
+    if !typed_flag(s.project, "nativeOnly") && path_exists(adapter) && std.sys.which("node", .BinaryOnly) is .Some(node) {
         s.portable = true
         sample_player(mut s, samples, node, adapter)?
     } else {
-        s.parts[CHECK_SAME].unchecked.push("WebAssembly was unavailable. Only native runs were compared.")
-        s.parts[CHECK_FLASH].unchecked.push("The picture host is unavailable.")
+        let why = if typed_flag(s.project, "nativeOnly") { "WebAssembly was skipped by --native." } else { "WebAssembly was unavailable." }
+        s.parts[CHECK_SAME].unchecked.push("$why Only native runs were compared.")
+        if !s.paint { s.parts[CHECK_FLASH].unchecked.push("This renderer needs the picture host, which did not run.") }
         for sample in samples { check_repeat(mut s, sample.job, sample.row, sample.result)? }
+    }
+    for part in s.parts {
+        for finding in part.findings {
+            for command in finding.commands { if command.contains("/$batch/") { keep = true } }
+        }
     }
 }

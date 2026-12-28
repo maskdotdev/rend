@@ -72,8 +72,9 @@ priv fn check_judge(mut s: CheckState, policy: str, seed: u64, draw: bool, resul
         let commands: Vec<str> = []
         if file != "" { commands.push(check_replay(s, file)) }
         let drawing = if draw { " or drawing" } else { "" }
+        let host = if typed_flag(result, "wasmError") { "Wasm module" } else { "native recorder" }
         check_once(mut s, "stopped", CHECK_TRAP,
-            "The Wasm module stopped at input ${field(result, "tick").encode()}, playing$drawing $who. ${explain_text(result, "error")}.", "certain", commands)
+            "The $host stopped at input ${field(result, "tick").encode()}, playing$drawing $who. ${explain_text(result, "error")}.", "certain", commands)
         return false
     }
     let moved = field(result, "moved")
@@ -103,7 +104,8 @@ priv fn check_differs(mut s: CheckState, policy: str, seed: u64, limit: u64, alo
         return
     }
     if !policy.starts_with("+") { commands.push("./rend playtest ${s.game} --policy $policy --seed $seed --ticks $limit --trials 1") }
+    let other = if s.portable { "Wasm" } else { "the native recorder" }
     check_once(mut s, "differs", CHECK_SAME,
-        "$who differs between the native build (${alone.outcome} after ${alone.inputs}) and Wasm (${explain_text(result, "outcome")} after ${explain_count(result, "inputs")}).",
+        "$who differs between the native build (${alone.outcome} after ${alone.inputs}) and $other (${explain_text(result, "outcome")} after ${explain_count(result, "inputs")}).",
         "certain", commands)
 }

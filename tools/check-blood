@@ -29,6 +29,8 @@ cp -R "$dir/src/tools/export/projects" "$dir/catalog/tools/export/"
 cp -R "$dir/src/tools/pixels/worker/src" "$dir/catalog/tools/pixels/worker/"
 cp tools/pixels/worker/package.blood tools/pixels/worker/*.blood.in "$dir/catalog/tools/pixels/worker/"
 cp -R "$dir/src/engine" "$dir/catalog/"
+mkdir -p "$dir/catalog/platform"
+cp -R "$dir/src/platform/quads" "$dir/catalog/platform/"
 cp -R templates/lantern "$dir/catalog/examples/"
 cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
 cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
@@ -134,6 +136,11 @@ done
         grep -qF '"passed":true' checked
         grep -qF 'WebAssembly was unavailable' checked
         grep -qF 'native tick' checked
+        grep -qF '4,386 frames drawn by the native recorder' checked
+        ./rend check lantern --native --json > checked
+        grep -qF '"passed":true' checked
+        grep -qF 'frames drawn by the native recorder' checked
+        grep -qF 'Its quads were drawn on the CPU' checked
         printf '%s\n' '{"goals":{"snap wins":"38..55%"},"knobs":{"GOAL":"1..5"}}' > goal.json
         ./rend tune quiver --plan goal.json --seconds 1 --json > tuned
         grep -qF '"status":"found"' tuned

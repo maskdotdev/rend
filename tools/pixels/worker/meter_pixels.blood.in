@@ -1,0 +1,23 @@
+namespace worker_entry
+
+// A game that draws its own pixels.
+
+struct MeterLens { unused: u32 = 0 }
+
+fn meter_lens(xs: [u64], ys: [u64]) -> MeterLens { MeterLens {} }
+
+fn meter_words() -> u64 { METER_WIDTH * METER_HEIGHT }
+
+fn ProbeMeter.expose(mut m: ProbeMeter, mut run: @PREFIX@RendRun)@NEEDS@ fails { Refused } {
+    if !run.picture(m.before, mut m.frame) { fail Refused { message: "The game refused to draw" } }
+    let at: u64 = 0
+    for row in 0..m.ys.len() {
+        let line = m.ys[row] * METER_WIDTH
+        for column in 0..m.xs.len() {
+            // A native surface has blue in its lowest byte.
+            let color = m.frame[line + m.xs[column]]
+            m.put(at, (color & 0xff00) | (color & 255) << 16 | (color >> 16 & 255))
+            at += 4
+        }
+    }
+}

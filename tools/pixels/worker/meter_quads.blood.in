@@ -1,0 +1,38 @@
+namespace worker_entry
+
+// A game that draws quads without pictures of its own. The renderer is platform/quads, which the builder puts beside
+// this file. Like every player it gets an empty atlas of 8 x 8 texels and a black background of one.
+
+struct MeterLens { mask: Vec<u32>, light: Vec<u32>, shown: Vec<u32>, atlas: Vec<u32>, back: Vec<u32> }
+
+fn meter_lens(xs: [u64], ys: [u64]) -> MeterLens {
+    let mask = Vec.filled(METER_WIDTH + METER_HEIGHT, 0u32)
+    for x in xs { mask[x] = 1 }
+    for y in ys { mask[METER_WIDTH + y] = 1 }
+    let light = Vec.filled((METER_WIDTH + 3) / 4 * ((METER_HEIGHT + 3) / 4), 0u32)
+    // The atlas has its three smaller copies behind it. All texels are opaque black, as in the picture that
+    // packet-art.mjs makes.
+    MeterLens {
+        mask, light, shown: Vec.filled(METER_WIDTH * METER_HEIGHT, 0u32),
+        atlas: Vec.filled(85, 0xff000000u32), back: [0xff000000u32]
+    }
+}
+
+fn meter_words() -> u64 { std.mem.size_of<rend.Canvas>() / 4 }
+
+fn ProbeMeter.expose(mut m: ProbeMeter, mut run: @PREFIX@RendRun)@NEEDS@ fails { Refused } {
+    if !run.picture(m.before, mut m.frame) { fail Refused { message: "The game refused to draw" } }
+    if worker_entry.quads.sample(m.frame, m.lens.atlas, 8, m.lens.back, 1, METER_WIDTH.to_u32(), METER_HEIGHT.to_u32(),
+        m.lens.mask, mut m.lens.light, mut m.lens.shown) != 1 {
+        fail Refused { message: "The renderer refused the list. Check the quad kinds, pages and source rectangles" }
+    }
+    let at: u64 = 0
+    for row in 0..m.ys.len() {
+        let line = m.ys[row] * METER_WIDTH
+        for column in 0..m.xs.len() {
+            let color = m.lens.shown[line + m.xs[column]]
+            m.put(at, color)
+            at += 4
+        }
+    }
+}

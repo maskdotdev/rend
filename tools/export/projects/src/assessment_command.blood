@@ -3,20 +3,21 @@ namespace projects
 priv fn assess_help(op: str) -> str {
     if op == "check" {
         return r#"Usage
-  ./rend check GAME [--seed N] [--screen WxH] [--patch FILE] [--full] [--json]
+  ./rend check GAME [--seed N] [--screen WxH] [--patch FILE] [--full] [--native] [--json]
 
 Play native batches and replay samples. Report broken rules, evidence and any checks that
 could not run. --full gives slow games ten times the budget and draws longer samples.
+--native skips the independent WebAssembly player and reports any missing coverage.
 A finding exits with status 1. Passing says nothing about how much fun the game is."#
     }
     r#"Usage
   ./rend tune GAME --goal 'POLICY MEASURE LOW..HIGH' --knob NAME:LOW..HIGH[/STEP]
-  ./rend tune GAME --plan FILE.json [--seed N] [--seconds N] [--json]
+  ./rend tune GAME --plan FILE.json [--seed N] [--seconds N] [--native] [--json]
 
 Repeat --goal and --knob to combine goals and search up to six whole-number constants.
 Examples include 'lead wins 40..60%', 'lead lasts 30s 70%..' and 'lead hits ..4'.
 The search gets 30 seconds by default. Each proposal must pass fresh seeds and a
-build from its source patch. The game's files stay unchanged."#
+build from its source patch. The game's files stay unchanged. --native skips the WebAssembly player."#
 }
 
 // A report can describe a failed check or an unmet goal. Print it on stdout
@@ -40,9 +41,9 @@ priv fn assessment_command(root: str, cwd: str, op: str, args: [str]) -> (str, u
         let key = arg[2..at].clone()
         let allowed = if check { core_among(["screen", "full", "patch"], key) }
             else { core_among(["goal", "knob", "plan", "seconds"], key) }
-        if !allowed && key != "seed" && key != "json" { fail Invalid { message: "$op has no --$key option" } }
+        if !allowed && key != "seed" && key != "json" && key != "native" { fail Invalid { message: "$op has no --$key option" } }
         let value = ""
-        if key == "json" || key == "full" {
+        if key == "json" || key == "full" || key == "native" {
             if at < arg.len() { fail Invalid { message: "--$key takes no value" } }
         } else if at < arg.len() { value = arg[at + 1..].clone() }
         else {
@@ -61,6 +62,8 @@ priv fn assessment_command(root: str, cwd: str, op: str, args: [str]) -> (str, u
     let patch = play_file(given, "patch", cwd)?
     let game = play_project(own, given.lookup("screen"), patch)?
     let project = assess_with(game, "called", string_value(name))
+    if given.contains("native") { project = assess_with(project, "nativeOnly", .Bool { value: true }) }
+    if single_draws(project) { project = assess_with(project, "measure", .Bool { value: true }) }
     let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }
     let seed = play_number(given, "seed", 1, 0, if check { 0xffff0000 } else { 0xff000000 })?
     let json = given.contains("json")

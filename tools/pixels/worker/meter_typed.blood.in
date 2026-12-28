@@ -1,0 +1,12 @@
+
+// The picture of a typed world and the one before it. It joins the exports of the session in validate.blood.in.
+@export("rend_check_picture")
+pub fn check_picture(r: [@GAME@.World], h: [u32], p: [@GAME@.World], mut frame: [@PICTURE@], mut o: [u32]) -> u32 {
+    @DRAW@
+}
+
+fn RendRun.picture(mut g: RendRun, before: [u32], mut frame: [u32]) -> bool needs { Session } {
+    let pictures = if @LIST@ { 1 } else { frame.len() }
+    Session.picture(g.world, one(), g.notes, before, one(), mut frame, std.ffi.CSize.from_u64(pictures), mut g.output) == 1 &&
+        Session.trapped() == 0
+}
