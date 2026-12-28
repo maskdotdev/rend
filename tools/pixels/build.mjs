@@ -381,15 +381,24 @@ function minify(dir, source) {
 
 // The two offline payloads are independent. A verifier can unpack the code
 // and assets without running any page script.
-function bootstrap(source) {
-  return `try{
+function bootstrap(source, context) {
+  // Start decompressing before the parser reaches inline pictures. Open
+  // the real canvas in parallel. The player gets this same context back
+  // from getContext, with the same readback policy for tests.
+  const launch = context ? `const decoded=new Response(stream).text();
+(${context})(document.getElementById("game"),[location.search,location.hash].some(s=>new URLSearchParams(s.slice(1)).has("test")))
+child.textContent=await decoded
+if(document.readyState==="loading")await new Promise(r=>document.addEventListener("DOMContentLoaded",r,{once:true}))` :
+    "child.textContent=await new Response(stream).text()"
+  const body = `try{
 const bytes=Uint8Array.from(atob("${pack(Buffer.from(source))}"),c=>c.charCodeAt(0))
 const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))
 const child=document.createElement("script")
 child.type="module"
-child.textContent=await new Response(stream).text()
+${launch}
 document.body.append(child)
 }catch(e){const o=document.getElementById("failure");o.hidden=false;o.textContent=String(e)}`
+  return context ? `<script>(async()=>{${body}})()</script>\n` : `<script type="module">\n${body}\n</script>`
 }
 
 // A served page gets paths. An offline page has one non-executable element per piece, read only when needed.
@@ -554,11 +563,13 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       ONLINE: String(online), CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
     })
+    const opening = progressive && pictures.residencyMiB && (await load("platform/web/quads.mjs")).quadContext
+    const boot = bootstrap(minify(dir, script), opening)
     writeFileSync(join(dir, name), fill(page, {
       DISPLAY: escape(project.display), DESCRIPTION: escape(project.description),
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
-      HOST: bootstrap(minify(dir, script)), GAME: online ? JSON.stringify(first) : embed(payload),
+      EARLY: opening ? boot : "", HOST: opening ? "" : boot, GAME: online ? JSON.stringify(first) : embed(payload),
       PRELOAD: first.slice(0, sounds ? -1 : undefined).map(([path]) => `<link rel="preload" href="${path}" as="fetch">\n`).join(""), STAGE: stage,
       STYLE: styles.map(file => {
         const css = fill(file, file === "platform/web/pads.css" ? { STAGE: stage + (typed ? ", #note:not(.small)" : "") } : {})

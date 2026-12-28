@@ -18,8 +18,6 @@
   <canvas id="game" width="@WIDTH@" height="@HEIGHT@" aria-label="@DISPLAY@. @DESCRIPTION@"></canvas>@COVER@
   <output id="failure" hidden></output>
 </main>
-<script type="application/octet-stream" id="bundle">@GAME@</script>
-@MUSIC@<script type="module">
-@HOST@
-</script>
+@EARLY@<script type="application/octet-stream" id="bundle">@GAME@</script>
+@MUSIC@@HOST@
 </html>

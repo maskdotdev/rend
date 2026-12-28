@@ -357,6 +357,17 @@ async function rejectedOpening(browser, url, engine) {
   await page.addInitScript(() => {
     const gl = WebGL2RenderingContext.prototype, source = gl.shaderSource
     window.opening = []
+    const context = HTMLCanvasElement.prototype.getContext
+    const contexts = new Set()
+    HTMLCanvasElement.prototype.getContext = function(kind, options) {
+      const result = context.apply(this, arguments)
+      if (this.id === "game" && kind === "webgl2") {
+        contexts.add(result)
+        window.devices = contexts.size
+        window.early ??= !document.getElementById("bundle")
+      }
+      return result
+    }
     const bitmap = window.createImageBitmap
     window.createImageBitmap = (...args) => {
       opening.push("bitmap")
@@ -385,12 +396,17 @@ async function rejectedOpening(browser, url, engine) {
     await page.waitForFunction(() => window.rendTest || !failure.hidden)
     const result = await page.evaluate(() => {
       if (!window.rendTest) throw Error(failure.textContent)
-      return { calls:opening, defaults, tick:rendTest.snapshot()[0], recorded:rendTest.stats().recorded,
+      const gl = document.getElementById("game").getContext("webgl2")
+      return { early, devices, preserve:gl.getContextAttributes().preserveDrawingBuffer,
+        calls:opening, defaults, tick:rendTest.snapshot()[0], recorded:rendTest.stats().recorded,
         pixel:[...rendTest.pixels().slice(0,4)] }
     })
     assert.equal(result.tick,0)
     assert.equal(result.recorded,0)
     assert.deepEqual(result.pixel,[16,32,48,255])
+    assert.equal(result.early,true)
+    assert.equal(result.devices,1)
+    assert.equal(result.preserve,true)
     assert.deepEqual(result.defaults, [[1,1,1],[4,8,8]])
     const storage = result.calls.indexOf("texStorage2D")
     assert(result.calls.indexOf("linkProgram") < storage && storage < result.calls.indexOf("getProgramParameter"))
