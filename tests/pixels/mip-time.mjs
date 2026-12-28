@@ -1,4 +1,4 @@
-// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms]
+// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive]
 // No network. Measure the actual exported player from a key press, including
 // the wait for the next game step. A WebGL submission isn't scan-out.
 import assert from "node:assert/strict"
@@ -23,7 +23,9 @@ function installMeter() {
   const set = gl.texParameteri, store = gl.texStorage2D
   window.meter = {}
   gl.texStorage2D = function (target, levels, format, width, height) {
-    if (window.begin && width === 2048 && height === 2048) {
+    if (window.begin && width === height && width >= 256 && width === 128*(1 << levels)) {
+      meter.width = width
+      meter.previewLevel = levels-1
       meter.format = format
       meter.storage = performance.now() - begin
     }
@@ -34,7 +36,7 @@ function installMeter() {
   gl.texParameteri = function (target, key, level) {
     const answer = set.apply(this, arguments)
     if (window.begin && key === this.TEXTURE_MIN_LOD) {
-      if (level === 3) meter.submitted = performance.now() - begin
+      if (level === meter.previewLevel) meter.submitted = performance.now() - begin
       checking = level
     }
     return answer
@@ -47,7 +49,10 @@ function installMeter() {
     if (checking !== undefined) {
       if (code) throw Error("Texture upload refused")
       meter["lod" + checking] = performance.now() - begin
-      if (checking === 3) meter.sync = performance.now() - start
+      if (checking === meter.previewLevel) {
+        meter.preview = meter["lod" + checking]
+        meter.sync = performance.now() - start
+      }
       checking = undefined
     }
     return code
@@ -72,9 +77,10 @@ async function play({ progressive, delay }) {
   throw Error("Did not finish loading both places: " + failure.textContent)
 }
 
-const source = process.argv[2], ext = source ? extname(source) : ".png"
+const args = process.argv.slice(2).filter(x => x !== "--adaptive")
+const source = args[0], ext = source ? extname(source) : ".png"
 assert.match(ext, /^\.(png|webp)$/)
-const delay = Number(process.argv[3] ?? 150)
+const delay = Number(args[1] ?? 150)
 assert(Number.isInteger(delay) && delay >= 0 && delay <= 10000)
 console.log("Title interval", delay, "ms")
 const pixels = source ? readFileSync(source) : sample()
@@ -83,6 +89,7 @@ mkdirSync(".rend/qa", { recursive: true })
 const dir = mkdtempSync(join(root, ".rend/qa/mip-time-"))
 try {
   const variants = ["whole", "cold", "predicted"], urls = {}
+  if (process.argv.includes("--adaptive")) variants.push("adaptive")
   for (const variant of variants) {
     const home = join(dir, variant, "walk"), config = join(home, "export.json")
     cpSync("tests/games/walk", home, { recursive: true })
@@ -91,7 +98,8 @@ try {
     game.pictures.blocks = true
     game.pictures.bake = "smaller"
     if (variant !== "whole") game.pictures.mipFirst = true
-    if (variant === "predicted") game.pictures.prefetch = [1, 2]
+    if (variant === "predicted" || variant === "adaptive") game.pictures.prefetch = [1, 2]
+    if (variant === "adaptive") game.pictures.residencyMiB = 4
     writeFileSync(join(home, game.pictures.files[0]), pixels)
     writeFileSync(config, JSON.stringify(game))
     urls[variant] = pathToFileURL(await web(readGame(home))).href + "?test"
@@ -103,7 +111,7 @@ try {
         ["--enable-gpu", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])],
     })
     try {
-      const samples = { whole: [], cold: [], predicted: [] }
+      const samples = Object.fromEntries(variants.map(kind => [kind,[]]))
       for (let round = 0; round < 5; round++) {
         for (const kind of round % 2 ? [...variants].reverse() : variants) {
           const page = await browser.newPage({ viewport: { width: 800, height: 400 } })
@@ -121,14 +129,15 @@ try {
           }))
           const times = await page.evaluate(play, {progressive:kind !== "whole", delay})
           assert(times.format, "Supply a 2048 × 2048 picture")
-          if (kind !== "whole") assert(times.lod3 > 0 && times.lod0 >= times.lod3)
+          assert.equal(times.width, kind === "adaptive" ? (times.format === 0x83f3 ? 1024 : 512) : 2048)
+          if (kind !== "whole") assert(times.preview > 0 && times.lod0 >= times.preview)
           samples[kind].push(times)
           console.log(name, kind, JSON.stringify(times))
           await page.close()
         }
       }
       for (const [kind, rows] of Object.entries(samples)) {
-        for (const metric of ["room", "storage", "submitted", "sync", "lod3", "ready", "arrival", "lod0"]) {
+        for (const metric of ["room", "storage", "submitted", "sync", "lod3", "preview", "ready", "arrival", "lod0"]) {
           if (!(metric in rows[0])) continue
           const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
           console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), "ms")

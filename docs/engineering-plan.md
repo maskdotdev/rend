@@ -245,6 +245,21 @@ The early SwiftShader run missed 50 ms. The first upload reached the driver quic
 
 Run `node --test tests/pixels/residency.mjs` for predictor behavior, mandatory oversubscription and exact BC3, ETC2 and ASTC refinement bytes. Use `node tests/pixels/gpu.mjs --adaptive --gl --browser` for physical GL storage, sample colors, replacement, forced RGBA, stalled HTTP detail and arrival counts. Repeat with `--compact` in place of `--adaptive` for compact sources. `node tests/pixels/residency-time.mjs` measures only BC3 compression of prefiltered bands, rotating the order over 15 measured passes. Measure first use and end-to-end latency separately.
 
+For a startup comparison, run `node tests/pixels/mip-time.mjs FILE.webp 150 --adaptive`, then replace 150 with 1200. Use a 2048² source. The additional variant uses the same prediction route with a 4 MiB target. The benchmark checks the physical allocation. It reports `preview` when the driver accepts the coarse level, `ready` when the game sees that file, `arrival` when both files are available and `lod0` when the finest **allocated** level is usable. For this BC3 sample the physical top level was 1024².
+
+Five local runs per variant on the M5 Pro during other build activity, with no network. Values are medians in milliseconds. The paired column compares the existing predicted four-level configuration with adaptive residency. Use these for diagnosing the stages. The machine load and small sample make them unsuitable as release thresholds.
+
+| Title interval | Browser | GPU preview, four levels → adaptive | Adaptive game sees file | Both files | Target detail |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 150 ms | WebKit | 12.0 → 16.0 | 60.0 | 61.0 | 209.0 |
+| 150 ms | Chromium Metal | 7.0 → 10.9 | 22.8 | 22.8 | 117.1 |
+| 150 ms | Chromium SwiftShader, 4× CPU slowdown | 167.8 → 261.7 | 265.1 | 265.1 | 327.7 |
+| 1200 ms | WebKit | 20.0 → 9.0 | 20.0 | 67.0 | 223.0 |
+| 1200 ms | Chromium Metal | 18.5 → 6.6 | 17.8 | 17.8 | 114.9 |
+| 1200 ms | Chromium SwiftShader, 4× CPU slowdown | 20.9 → 23.2 | 32.5 | 32.5 | 131.2 |
+
+The early software-renderer run submitted its preview at 13.5 ms but waited much longer for the driver. Even with the longer interval the slowest adaptive software preview took 85.8 ms. Keep startup and low-end hardware in the test matrix. A smaller payload alone cannot guarantee a 50 ms first frame.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.
