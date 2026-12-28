@@ -1,7 +1,7 @@
 {
   "id": "games.test.library", "title": "Library", "display": "Library", "description": "Choose a language and type a line.",
   "renderer": "quads", "width": 512, "height": 208,
-  "presentation": { "atlas": "atlas.png", "squares": true },
+  "presentation": { "atlas": "atlas.png", "sharp": true, "squares": true },
   "pictures": { "fonts": true, "places": 2, "files": ["jp1.webp", "jp2.webp", "kr1.webp", "kr2.webp", "sc1.webp", "sc2.webp", "tc1.webp", "tc2.webp"] },
   "typing": { "fields": 1, "bytes": 64 },
   "keys": 15, "bindings": { "Digit1": 1, "Digit2": 2, "Digit3": 4, "Digit4": 8 },

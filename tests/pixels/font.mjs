@@ -2,6 +2,12 @@
 // Reads back what tools/art/font.mjs writes, the way engine/src/font.blood does. It needs the packages of tools/art.
 import assert from "node:assert/strict"
 import test from "node:test"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { decodePng, encodePng } from "../../tools/lib/png.mjs"
+import { stampLetters } from "../../tools/art/letters.mjs"
 import { createHash } from "node:crypto"
 import { paintGroups, squarePage, subset } from "./woff.mjs"
 import { stampFont } from "../../tools/art/font.mjs"
@@ -90,4 +96,33 @@ test("a page fits exactly its grid and keeps subset order", () => {
   assert.throws(() => squarePage([], 40, 1), /WOFF2/)
   assert.throws(() => squarePage([batch([65, 66])], 40, 1), /WOFF2/)
   assert.throws(() => squarePage([batch([65])], 96, 19), /WOFF2/)
+})
+
+test("native atlas commands preserve neighboring paint and leave failed stamps untouched", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rend-font-")), path = join(dir, "face.png")
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run = (mode, obj) => execFileSync("./rend", ["font", mode, path, JSON.stringify(obj)],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  const read = () => decodePng(readFileSync(path), path)
+  const plain = { x: 0, y: 0, w: 512, h: 512 }
+  const face = stampFont(old(), plain)
+  assert.equal(run("latin", plain), face.source)
+  assert.deepEqual(read().data, face.image.data)
+  const initial = readFileSync(path)
+  run("latin", plain)
+  assert.deepEqual(readFileSync(path), initial)
+
+  const painted = old()
+  painted.data.set([50, 100, 150, 0, 80, 30, 5, 64])
+  writeFileSync(path, encodePng(painted))
+  const expected = stampFont(painted, area)
+  assert.equal(run("latin", area), expected.source)
+  assert.deepEqual(read().data, expected.image.data)
+  const grid = { x: 4, y: 7, w: 20, h: 27, columns: 18 }
+  assert.equal(run("letters", grid), stampLetters(expected.image, grid) + "\n")
+  assert.deepEqual(read().data, expected.image.data)
+  const saved = readFileSync(path)
+  assert.throws(() => run("letters", { ...grid, x: 500 }), /do not fit/)
+  assert.throws(() => run("latin", { ...plain, more: "漢" }), /has no 漢/)
+  assert.deepEqual(readFileSync(path), saved)
 })

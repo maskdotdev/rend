@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { stampFont } from "../../tools/art/font.mjs"
-import { squares } from "../../tools/art/squares.mjs"
+import { squareLetters, squares } from "../../tools/art/squares.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { difference, loadPlaywright } from "../../tools/pixels/pictures.mjs"
@@ -32,7 +32,12 @@ try {
   writeFileSync(join(home, "atlas.png"), encodePng(face.image))
   const config = join(home, "export.json"), raw = JSON.parse(readFileSync(config))
   for (const [i, [language, menu, chat]] of samples.entries()) {
-    const { source, pictures } = await squares({ namespace: "library", language, letters: menu + chat, first: i * 2 + 1, side: 160 })
+    // Exercise two full default pages alongside the small partial ones.
+    // The Korean menu is in the first 361 and both rare letters follow it.
+    const fill = language === "kr"
+      ? String.fromCodePoint(...[...squareLetters({ language, set: "hangul" }).keys()].slice(0, 720)) : ""
+    const { source, pictures } = await squares({ namespace: "library", language, letters: menu + chat + fill,
+      first: i * 2 + 1, side: fill ? 1024 : 160 })
     assert.equal(pictures.length, 2)
     writeFileSync(join(home, "src", language + ".blood"), source)
     pictures.forEach((bytes, j) => writeFileSync(join(home, raw.pictures.files[2 * i + j]), bytes))
@@ -93,9 +98,11 @@ async function browser(engine, game, world, replay) {
     await page.addInitScript(() => {
       const proto = WebGL2RenderingContext.prototype
       const storage = proto.texStorage2D, upload = proto.texSubImage2D
+      window.latinStorage = []
       window.fontStorage = []
       window.fontBytes = 0
       proto.texStorage2D = function (target, levels, format, w, h) {
+        if (format === this.RGBA8 && w === 512 && h === 512) latinStorage.push([levels, w, h])
         if (format === this.R8) fontStorage.push([levels, w, h])
         return storage.apply(this, arguments)
       }
@@ -150,8 +157,10 @@ async function browser(engine, game, world, replay) {
       assert(!difference(expected, empty, game.width).same)
     }
     const { pages, bytes } = await page.evaluate(() => ({ pages: fontStorage, bytes: fontBytes }))
+    assert.deepEqual(await page.evaluate(() => latinStorage), [[1, 512, 512]])
     assert.equal(pages.length, 8)
-    assert.ok(pages.every(([levels]) => levels === 1))
+    assert.ok(pages.every(([levels, w, h]) => levels === 1 && w * h <= (1 << 20)))
+    assert.deepEqual(pages.slice(2, 4), [[1, 992, 992], [1, 992, 992]])
     assert.equal(bytes, pages.reduce((n, [, w, h]) => n + w * h, 0))
     console.log(engine.name(), bytes, "bytes in eight single-channel uploads")
     console.log(engine.name(), "slow menus, rare typed letters, eight requests, CPU pixels and replay passed")

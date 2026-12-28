@@ -28,8 +28,10 @@ node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
 node --test tests/pixels/pace.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/paint.mjs
 if [ ! -d tools/art/noto/node_modules ]; then
+    python3 tests/font_memory.py --latin-only
     echo 'Skipped Japanese, Korean and Chinese letters. Their fonts need npm --prefix tools/art/noto ci.'
 else
+    python3 tests/font_memory.py --full
     node --test tests/pixels/squares.mjs
     if [ "${1:-}" = --live ]; then node tests/games/squares.mjs --browser
     else node tests/games/squares.mjs

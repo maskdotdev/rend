@@ -153,12 +153,16 @@ Letters are sharp at every size and turn, and come from the atlas like any sprit
 
 ```sh
 npm --prefix tools/art ci --omit=dev
-node tools/art/font.mjs examples/GAME/assets/atlas.png '{"x":0,"y":512,"w":512,"h":512,"namespace":"GAME"}' > examples/GAME/src/face.blood
+./rend font latin examples/game/assets/atlas.png '{"x":0,"y":512,"w":512,"h":512,"namespace":"game"}' > examples/game/src/face.blood
 ```
 
-This install includes just the two Fontsource families. The atlas tools use Node to read the WOFF2 directory and decompress Brotli. Blood reconstructs the quadratic outlines, measures the supported kerning pairs, rasterizes the glyphs and computes their signed distances. The tools target the pinned subsets. For a font supplied directly in a game recipe, use a [TrueType file](pixels.md). To run the independent Canvas comparisons or rebuild older artwork, use `npm --prefix tools/art ci --include=dev`.
+The install supplies two Fontsource families. The native Blood command reads the WOFF2 directory, decompresses Brotli, reconstructs the quadratic outlines, measures the supported kerning pairs, rasterizes the glyphs and computes their signed distances. The tools target the pinned subsets. For a font supplied directly in a game recipe, use a [TrueType file](pixels.md). To run the independent Canvas comparisons or rebuild older artwork, use `npm --prefix tools/art ci --include=dev`.
 
-The atlas grows when the area reaches past it, and everything else in it stays. The Blood file holds the constant `FACE`, which `namespace` makes complete. Without it the command prints the constant alone, to paste. `family` and `weight` choose a font from `tools/art/package.json`, by default Fira Sans at 600. It covers ASCII and À to ÿ. List others in `more`, such as `"“”’…—€"`. `em` is the size of the letters in the atlas. The default of 48 texels suits text of 12 to 200 pixels. All 159 letters take 512 by 503 texels and about 103 kB. For less, 40 takes 512 by 394 and 85 kB, and its corners get rounder in large letters.
+The atlas grows when the area reaches past it, and everything else in it stays. The Blood file holds the constant `FACE`, which `namespace` makes complete. Without it the command prints the constant alone, to paste. `family` and `weight` choose a font from `tools/art/package.json`, by default Fira Sans at 600. It covers ASCII and À to ÿ. List others in `more`, such as `"“”’…—€"`. `em` is the size of the letters in the atlas. The default of 48 texels suits text of 12 to 200 pixels. All 159 letters use 512 by 503 texels. A new 512 by 512 font-only PNG takes about 88 kB. With `em` set to 40, the letters use 512 by 394 texels and the PNG takes about 73 kB. The corners get rounder in large letters.
+
+For a dedicated Latin atlas, `"sharp": true` in the quads presentation avoids allocating smaller copies. The distance shader always reads level zero. A 512 by 512 RGBA texture then takes 1 MiB. The switch also affects every sprite, so leave it off on a mixed atlas that needs smooth downscaling.
+
+To stamp outlined capitals for `Canvas.text` into an existing image, run `./rend font letters atlas.png '{"x":0,"y":0,"w":20,"h":27,"columns":18}'`. It prints a `rend.Letters` value. Both atlas commands replace only the selected rectangle and publish the finished PNG atomically.
 
 ```blood
 c.centered(FACE, "Night falls", 480, 200, 64, 0xffffffff)
@@ -184,7 +188,7 @@ For a web game, keep the Latin font in the atlas and [load pictures](#load-pictu
 
 ```sh
 npm --prefix ../../tools/art/noto ci
-node ../../tools/art/squares.mjs art '{"language":"jp","namespace":"game","letters":"新しい冒険を始める"}' > src/jp.blood
+../../rend font squares art '{"language":"jp","namespace":"game","letters":"新しい冒険を始める"}' > src/jp.blood
 ```
 
 Use your package name for `namespace`. The second command writes numbered WebP files, prints their paths on standard error and writes the constant `JP` into the Blood file. Put the paths in `export.json` in that order.
@@ -228,7 +232,7 @@ Each square takes one full step on the same baseline as the Latin letters. A squ
 
 `paragraph` and `fit` can break between ideographs and kana. They keep an opening bracket with what follows, and closing marks and small kana with what precedes, even if that group is wider than the line. Korean and Latin break at spaces. A word longer than the line is cut. This draws horizontal text without shaping or ruby.
 
-**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. With the defaults, a full 992 × 992 picture holds 361 letters and takes 4.99 MiB on the card with its smaller copies. Here are the downloads for the most common kana and ideographs.
+**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. A full default page holds 361 letters. Two resident 992 × 992 pages with `pictures.fonts` take 1.88 MiB of texture data together. The general color path takes 4.99 MiB per page including smaller copies. Browser image decoding and temporary upload buffers cost extra. Here are the downloads for the most common kana and ideographs.
 
 | Language | First 361 letters | Next 361 |
 | --- | ---: | ---: |
