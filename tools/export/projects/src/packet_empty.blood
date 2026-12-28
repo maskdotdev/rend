@@ -19,7 +19,7 @@ priv fn packet_empty(width: u64, height: u64) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn packet_chunk(kind: str, body: [u8], mut out: std.bytes.Bytes) {
+pub fn packet_chunk(kind: str, body: [u8], mut out: std.bytes.Bytes) {
     let named = std.bytes.Bytes.with_capacity(body.len() + 4)
     named.push_str(kind)
     named.push_bytes(body)

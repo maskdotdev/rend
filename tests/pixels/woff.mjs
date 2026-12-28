@@ -1,8 +1,7 @@
-// The file host supplies Brotli. The Blood project tool consumes whole
-// subsets, including the transformed glyph stream, in one call per page.
+// Independent Node Brotli and table framing for corruption tests.
 import { readFileSync } from "node:fs"
 import { brotliDecompressSync } from "node:zlib"
-import { fontGlyphs } from "../export/resolver.mjs"
+import { fontGlyphs } from "../../tools/export/resolver.mjs"
 
 const tags = "cmap head hhea hmtx maxp name OS/2 post cvt fpgm glyf loca prep CFF VORG EBDT EBLC gasp hdmx kern LTSH PCLT VDMX vhea vmtx BASE GDEF GPOS GSUB".split(" ")
 export function subset(file) {

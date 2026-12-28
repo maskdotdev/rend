@@ -3,11 +3,11 @@ namespace projects
 // OpenType sfnt, Unicode cmap 4/12, horizontal metrics and TrueType glyf.
 // Read only the characters used by the atlas. Never execute hint programs.
 priv fn tt_bad() -> Invalid { packet_invalid("Invalid or unsupported TrueType outline font") }
-priv fn tt_u16(src: [u8], pos: u64) -> u64 fails { Invalid } {
+pub fn tt_u16(src: [u8], pos: u64) -> u64 fails { Invalid } {
     if pos+2 > src.len() { fail tt_bad() }
     std.bytes.load_u16_be(src,pos).to_u64()
 }
-priv fn tt_u32(src: [u8], pos: u64) -> u64 fails { Invalid } {
+pub fn tt_u32(src: [u8], pos: u64) -> u64 fails { Invalid } {
     if pos+4 > src.len() { fail tt_bad() }
     std.bytes.load_u32_be(src,pos).to_u64()
 }
@@ -26,7 +26,7 @@ priv fn tt_table(src: [u8], tag: str) -> [u8] fails { Invalid } {
     }
     fail packet_invalid("TrueType font needs a $tag table")
 }
-priv fn tt_cmap(data: [u8]) -> [u8] fails { Invalid } {
+pub fn tt_cmap(data: [u8]) -> [u8] fails { Invalid } {
     let count = tt_u16(data,2)?
     let start = 0u64
     for i in 0..count {
@@ -43,7 +43,7 @@ priv fn tt_cmap(data: [u8]) -> [u8] fails { Invalid } {
     if start+size > data.len() { fail tt_bad() }
     data[start..start+size]
 }
-priv fn tt_id(map: [u8], code: u64) -> u64 fails { Invalid } {
+pub fn tt_id(map: [u8], code: u64) -> u64 fails { Invalid } {
     if tt_u16(map,0)? == 12 {
         let count = tt_u32(map,12)?
         if count > map.len()/12 { fail tt_bad() }

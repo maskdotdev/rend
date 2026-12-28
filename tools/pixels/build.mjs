@@ -165,7 +165,11 @@ export async function prepared(project, recipe) {
     if (files.has("tools/art/palette.mjs")) {
       for (const name of ["packet_palette", "packet_empty", "packet_bytes"]) files.add(`tools/export/projects/src/${name}.blood`)
     }
-    if (files.has("tools/art/woff.mjs")) {
+    if (files.has("tools/art/fonts.mjs")) {
+      files.add("package.lock")
+      files.add("tools/art/fonts/package.blood")
+      for (const file of readdirSync(here("tools/art/fonts/src")))
+        if (file.endsWith(".blood")) files.add("tools/art/fonts/src/" + file)
       for (const name of ["woff", "ttf", "glyph", "kern", "distance", "letters", "bytes"]) files.add(`tools/export/projects/src/packet_${name}.blood`)
     }
     if (files.has("tools/art/png.mjs")) {

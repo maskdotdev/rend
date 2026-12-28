@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createHash } from "node:crypto"
-import { paintGroups, squarePage, subset } from "../../tools/art/woff.mjs"
+import { paintGroups, squarePage, subset } from "./woff.mjs"
 import { stampFont } from "../../tools/art/font.mjs"
 
 const number = text => [...text].reduce((n, c) => { const six = c.charCodeAt(0) - 40; return n * 64 + (six > 52 ? six - 1 : six) }, 0)

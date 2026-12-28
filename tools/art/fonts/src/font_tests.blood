@@ -1,0 +1,23 @@
+namespace fonts
+
+test "WOFF2 variable lengths reject overlong, truncated and overflowing values" {
+    let i = 0u64
+    assert base128([0x8f,255,255,255,127],mut i)? == 0xffffffff
+    assert i == 5
+    i = 0
+    assert (base128([0x80,0],mut i) ?? 99) == 99
+    i = 0
+    assert (base128([0x82],mut i) ?? 99) == 99
+    i = 0
+    assert (base128([0x90,128,128,128,0],mut i) ?? 99) == 99
+}
+
+test "font digits skip the escape character and never truncate a cell" {
+    let out = std.bytes.Bytes.new()
+    digits(mut out,51,1)?
+    digits(mut out,52,1)?
+    assert std.text.from_utf8_lossy(out.view_of()) == "[]"
+    let ok = try { digits(mut out,262144,3)?; true } catch { projects.Invalid { .. } => false }
+    assert !ok
+    assert out.len() == 2
+}

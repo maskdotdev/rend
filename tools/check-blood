@@ -22,6 +22,14 @@ find engine examples tools platform benchmarks \
 tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
 tar -xf "$dir/src.tar" -C "$dir/src"
 
+# Font packages contain data only. The generator must work with just
+# one pinned subset and no JavaScript host or system fonts.
+subset=tools/art/node_modules/@fontsource/fira-sans/files/fira-sans-latin-600-normal.woff2
+if [ -f "$subset" ]; then
+    mkdir -p "$dir/src/${subset%/*}"
+    cp "$subset" "$dir/src/$subset"
+fi
+
 # A project outside the workspace and a catalog with only Blood sources and game data.
 mkdir -p "$dir/catalog/tools/export" "$dir/catalog/tools/pixels/worker" "$dir/catalog/examples"
 cp "$dir/src/rend" "$dir/catalog/"
@@ -62,6 +70,14 @@ done
     cd "$dir/src"
     PATH=$dir/bin
     export PATH
+    if [ -f "$subset" ]; then
+        ./rend font latin "$dir/atlas.png" '{"x":0,"y":0,"w":512,"h":512}' > "$dir/face.blood"
+        grep -q 'const FACE: rend.Font' "$dir/face.blood"
+        test -s "$dir/atlas.png"
+        echo 'Blood-only font atlas and table passed'
+    else
+        echo 'Skipped font data check. Install with npm --prefix tools/art ci --omit=dev.'
+    fi
     ./rend blood build foxfire_art.main --release -o "$dir/foxfire-art"
     "$dir/foxfire-art" < "$dir/empty.rgba" > "$dir/crows.rgba"
     ./rend blood build sunskip_art.main --release -o "$dir/sunskip-art"

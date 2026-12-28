@@ -100,7 +100,7 @@ priv fn wf_section(src: [u8], mut at: u64) -> [u8] fails { Invalid } {
 
 // Groups are independent WOFF2 subsets. A single call can paint a page
 // spanning many files without launching a process for each file or glyph.
-priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
+pub fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
     if src.len() < 12 { fail wf_bad() }
     let mode = packet_u32(src,0)
     let em = packet_u32(src,4)
@@ -126,6 +126,21 @@ priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
         if w < 4 || h < 4 || w > 256 || h > 256 || w*9 <= h { fail wf_bad() }
         at += 8
     }
+    glyph_groups(src[at..src.len()],mode,em,w,h,remaining,mut out)?
+    if mode == 1 { return glyph_page(out.view_of(),em+12,columns)? }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// Append one subset at a time so a sparse page does not retain all the
+// decompressed font files while encoding the picture.
+pub fn glyph_masks(src: [u8], em: u64, mut out: std.bytes.Bytes) fails { Invalid } {
+    if em < 16 || em > 96 { fail wf_bad() }
+    glyph_groups(src,1,em,0,0,1024,mut out)?
+}
+
+priv fn glyph_groups(src: [u8], mode: u64, em: u64, w: u64, h: u64, limit: u64, mut out: std.bytes.Bytes) fails { Invalid } {
+    let remaining = limit
+    let at = 0u64
     while at < src.len() {
         let codes = wf_section(src,mut at)?
         let head = wf_section(src,mut at)?
@@ -177,8 +192,6 @@ priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
         }
         if mode == 0 { wf_pairs(kern,substitutions,ids,units,mut out)? }
     }
-    if mode == 1 { return glyph_page(out.view_of(),em+12,columns)? }
-    out.view_of().to_vec()
 }
 
 // The missing-letter mark is a 0.5 em rectangle with a 0.07 em border.
@@ -193,8 +206,10 @@ priv fn glyph_missing(cap: f64, em: u64, mut out: std.bytes.Bytes) fails { Inval
 
 // A CJK page is an alpha-only lossless image. Quantize distances at the
 // existing five-level interval and compare the two native WebP predictors.
-priv fn glyph_page(src: [u8], cell: u64, columns: u64) -> Vec<u8> fails { Invalid } {
+pub fn glyph_page(src: [u8], cell: u64, columns: u64) -> Vec<u8> fails { Invalid } {
+    if cell < 28 || cell > 108 || columns == 0 || columns > 2048/cell { fail wf_bad() }
     let n = src.len()/(cell*cell)
+    if n > columns*columns { fail wf_bad() }
     if n == 0 || src.len() != n*cell*cell { fail wf_bad() }
     let width = ((std.num.min(n,columns)*cell+7)/8)*8
     let height = (((n+columns-1)/columns*cell+7)/8)*8

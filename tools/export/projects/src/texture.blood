@@ -4,7 +4,7 @@ namespace projects
 // and also refuses a damaged signature, a header of the wrong length and sides beyond TEXTURE_SIDE.
 
 /// Straight RGBA, one word a pixel from the top left, with red in the low byte.
-priv struct Texture { width: u64, height: u64, pixels: Vec<u32> }
+pub struct Texture { pub width: u64, pub height: u64, pub pixels: Vec<u32> }
 
 priv const TEXTURE_SIDE: u64 = 4096
 priv const TEXTURE_OPAQUE: u32 = 0xff000000
@@ -18,7 +18,7 @@ priv const TEXTURE_TRNS: u32 = 0x74524e53
 
 /// Decodes a PNG of 8 bits a channel, or a palette of 1, 2, 4 or 8 bits. Color profiles are
 /// ignored, as in the web player. `name` starts the message of a refusal.
-priv fn texture_png(bytes: [u8], name: str) -> Texture fails { Invalid } {
+pub fn texture_png(bytes: [u8], name: str) -> Texture fails { Invalid } {
     if bytes.len() < 33 || std.bytes.load_u64_be(bytes, 0) != 0x89504e470d0a1a0a {
         fail texture_invalid(name, "is not a PNG")
     }

@@ -1,0 +1,89 @@
+namespace fonts
+
+priv fn bad(msg: str) -> projects.Invalid { projects.Invalid { message: msg.clone() } }
+priv fn number(obj: std.json.Value, key: str, fallback: u64) -> u64 fails { projects.Invalid } {
+    if obj.get_view(key) is .Some(v) {
+        let n = v.as_u64() ?? fail bad("Expected a whole number for $key")
+        if n > 0x40000000 { fail bad("Too large a value for $key") }
+        return n
+    }
+    fallback
+}
+priv fn text(obj: std.json.Value, key: str, fallback: str) -> str fails { projects.Invalid } {
+    if obj.get_view(key) is .Some(v) { return (v.as_str() ?? fail bad("Expected text for $key")).clone() }
+    fallback.clone()
+}
+priv fn identifier(s: str, upper: bool) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if i > 0 && (b == 95 || (b >= 48 && b <= 57)) { continue }
+        if upper && b >= 65 && b <= 90 { continue }
+        if !upper && b >= 97 && b <= 122 { continue }
+        return false
+    }
+    !s.is_empty()
+}
+priv fn source_prefix(obj: std.json.Value, fallback: str, comment: str) -> str fails { projects.Invalid } {
+    let name = text(obj,"name",fallback)?
+    let ns = text(obj,"namespace","")?
+    if !identifier(name,true) || (obj.get_view("namespace") is .Some(_) && !identifier(ns,false)) {
+        fail bad("Use a Blood constant name and package namespace.")
+    }
+    if ns == "" { return "// $comment\nconst $name" }
+    "namespace $ns\n\n// $comment\npub const $name"
+}
+priv fn digits(mut out: std.bytes.Bytes, n: u64, count: u64) fails { projects.Invalid } {
+    if n >= (1u64<<(6*count)) { fail bad("A letter is too large for the table. Try a smaller em.") }
+    for i in 0..count {
+        let six = (n>>(6*(count-1-i)))&63
+        out.push_byte((40+six+(if six >= 52 { 1 } else { 0 })).to_u8())
+    }
+}
+priv fn word(src: [u8], at: u64) -> u64 { std.bytes.load_u32_le(src,at).to_u64() }
+priv fn family_name(obj: std.json.Value, fallback: str) -> str fails { projects.Invalid } {
+    let family = text(obj,"family",fallback)?
+    if family == "" { fail bad("Missing font family") }
+    for c in family.chars() {
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45) { fail bad("Invalid font family") }
+    }
+    family
+}
+priv struct Patch {
+    x: u64, y: u64, w: u64, h: u64, used: u64 = 0, count: u64 = 0, texels: u64 = 0,
+    source: str, rgba: Vec<u8>
+}
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(std.sys.Fs.resolve(path)?)? } catch { std.sys.IoError { .. } => false }
+}
+priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        if args.len() != 4 { fail bad("Usage: ./rend font latin|letters ATLAS.png OPTIONS or ./rend font squares DIR OPTIONS") }
+        let obj = std.json.Value.parse(args[3]) ?? fail bad("Invalid font options JSON")
+        if args[1] == "squares" || args[1] == "list" {
+            squares(args[0],obj,args[2],args[1] == "list")?
+            return 0
+        }
+        if args[1] != "latin" && args[1] != "letters" { fail bad("Unknown font command") }
+        let grow = args[1] == "latin"
+        let patch = if grow { latin(args[0],obj)? } else { letters(args[0],obj)? }
+        if args[2] != "-" {
+            let png = atlas(args[2],patch,grow)?
+            std.sys.Fs.write_atomic(args[2],png)?
+            std.sys.Stdio.write_out(patch.source)?
+            if !grow { std.sys.Stdio.write_out("\n")? }
+            return 0
+        }
+        let header = std.bytes.Bytes.new()
+        for n in [patch.x,patch.y,patch.w,patch.h,patch.used,patch.count,patch.texels,patch.source.len()] {
+            header.push_u32_le(n.to_u32())
+        }
+        std.sys.Stdio.write_out(header.view_of())?
+        std.sys.Stdio.write_out(patch.source)?
+        std.sys.Stdio.write_out(patch.rgba)?
+        0
+    } catch {
+        projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Font I/O failed"); 2 },
+    }
+}
+pub fn main() -> u8 { provide { std.sys.Host } { run(std.os.args()) } }

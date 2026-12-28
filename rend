@@ -6,6 +6,7 @@
 #   ./rend games           list projects and their recording formats
 #   ./rend render GAME     render packet frames on stdin to RGBA on stdout
 #   ./rend pack GAME       pack a file-based presentation and print its path
+#   ./rend font TYPE PATH OPTIONS   generate an atlas or square pages and print the Blood table
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
 #   ./rend run GAME        play a game on this computer
@@ -332,24 +333,24 @@ run_blood_compiler() {
 fingerprint() (
     cd "$root" || exit 1
     if command -v sha256sum >/dev/null 2>&1; then
-        set -- sha256sum
+        hash=sha256sum
     else
-        set -- shasum -a 256
+        hash='shasum -a 256'
     fi
-    sources=$(find workspace.blood package.lock engine examples/targets tools/cli \
+    sources=$(find workspace.blood package.lock "$@" \
         -type f \( -name '*.blood' -o -name package.lock -o -name '*.[chm]' \) \
-        -exec "$@" {} +) || exit 1
+        -exec $hash {} +) || exit 1
     key=$({
         printf '%s\n' "$toolchain"
         uname -sm
         printf '%s\n' "$sources" | LC_ALL=C sort
-    } | "$@") || exit 1
+    } | $hash) || exit 1
     printf '%s\n' "${key%% *}"
 )
 
 # Sets cli to a binary built from the current sources, or exits.
 select_cli() {
-    key=$(fingerprint) || die 'could not read the sources. Try again.'
+    key=$(fingerprint engine examples/targets tools/cli) || die 'could not read the sources. Try again.'
     cli=$state/bin/$key/rend
 }
 
@@ -459,9 +460,38 @@ build_projects() {
     mv -f "$stage/resolver" "$projects"
 }
 
+# Font generation alone needs the locked Blood Brotli decoder.
+select_fonts() {
+    key=$(toolchain=$blood_version fingerprint tools/art/fonts tools/export/projects/src tools/export/projects/package.blood) || die 'could not read font sources'
+    fonts=$state/fonts/$key/fonts
+}
+
+build_fonts() {
+    select_fonts
+    [ ! -x "$fonts" ] || return 0
+    need_clang 16 'Native builds'
+    prepare_packages
+    built=$key
+    mkdir -p "$state/fonts/$built"
+    (cd "$root" && "$blood" build fonts.main --release -o "$state/fonts/$built/new") </dev/null >&2 || die 'font tool build failed'
+    select_fonts
+    [ "$key" = "$built" ] || die 'font sources changed during the build. Try again.'
+    mv -f "$state/fonts/$key/new" "$fonts"
+}
+
 project_command=${1:-}
 if [ -n "$recording_command" ]; then project_command=playtest; fi
 case $project_command in
+    font|font-path)
+        select_fonts
+        if [ ! -x "$fonts" ]; then
+            find_blood
+            with_build_lock build_fonts
+        fi
+        if [ "$1" = font-path ]; then printf '%s\n' "$fonts"; exit; fi
+        shift
+        exec "$fonts" "$root" "$@"
+        ;;
     games|pack|playtest|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then

@@ -2,7 +2,7 @@ namespace projects
 
 // Pick the PNG predictor with the smallest sum of signed byte magnitudes.
 // Keep five candidates for only the current row, with ties in filter order.
-priv fn png_rows(src: [u8]) -> Vec<u8> fails { Invalid } {
+pub fn png_rows(src: [u8]) -> Vec<u8> fails { Invalid } {
     if src.len() < 8 { fail packet_invalid("Missing PNG dimensions") }
     let w = packet_u32(src,0)
     let h = packet_u32(src,4)
