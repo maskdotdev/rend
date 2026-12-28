@@ -1,0 +1,232 @@
+namespace worker_entry
+
+// Verifies a recording, reports one of its moments, and plays on from there with other inputs. It behaves like
+// replay and fork in tools/pixels/agent.mjs and practice.mjs. The caller adds the names of the game, policy and files.
+
+const BRANCH_TICKS: u32 = 14400 // what a policy plays when nobody chose a limit
+const POINT: u32 = @POINT@ // the keys that come with a chosen point
+
+/// The run just before one input. Only a branch needs the copies. No bot has played yet, so its notes are empty.
+struct Moment {
+    input: str = "", state: str = "", over: bool = false,
+    world: Vec<u32> = [], notes: Vec<u32> = [], output: Vec<u32> = [],
+}
+
+fn Moment.restore(m: Moment, mut run: @PREFIX@RendRun) {
+    let _ = std.slice.copy_from(mut run.world, m.world)
+    let _ = std.slice.copy_from(mut run.notes, m.notes)
+    let _ = std.slice.copy_from(mut run.output, m.output)
+}
+
+/// Plays the whole recording and requires its final world. Without `at` the moment stays empty.
+fn verify(mut run: @PREFIX@RendRun, t: Recording, at: Option<u32>, hold: bool) -> Moment@NEEDS@ fails { Refused } {
+    let moment = Moment {}
+    let stop = at ?? t.length
+    replay_open(mut run, t)?
+    for tick in 0..t.length {
+        let press = t.input(tick)
+        if tick == stop {
+            moment.input = press_json(t, press)
+            moment.state = members(run_state(run)?)
+            moment.over = outcome(run)? != 0
+            if hold {
+                moment.world = run.world.clone()
+                moment.notes = run.notes.clone()
+                moment.output = run.output.clone()
+            }
+        }
+        replay_step(mut run, t, press)?
+    }
+    if run.hash() != t.final_hash { fail Refused { message: "Replay diverged from the recorded state." } }
+    moment
+}
+
+/// The inside of a JSON object, to put more fields around it.
+fn members(object: str) -> str { object[1..object.len() - 1].clone() }
+
+/// Copies the inputs before `until`. The first one already holds the opening stage.
+fn copy_prefix(mut tape: Tape, t: Recording, until: u32) fails { Refused } {
+    for tick in 0..until {
+        let press = t.input(tick)
+        tape.append_first(press.keys, press.x, press.y, t.data.view_of()[press.start..press.end], [])?
+    }
+}
+
+fn write_tape(tape: Tape, t: Recording, hash: u32, save: str) needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.write(save, tape.encode(t.seed, t.profile, hash))? } catch {
+        std.sys.IoError { .. } => fail Refused { message: "Cannot write the recording to ${save}." },
+    }
+}
+
+/// Replaces the input at `at`. Then the recorded inputs or a policy finish the run.
+fn fork(mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, press: Press, policy: Option<u32>,
+        limit: u32, save: str) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
+    let tape = Tape { keep: save != "-", magic: t.magic }
+    copy_prefix(mut tape, t, at)?
+    start.restore(mut run)
+    replay_step(mut run, t, press)?
+    tape.append_first(press.keys, press.x, press.y, t.data.view_of()[press.start..press.end], [])?
+    if policy is .Some(index) {
+        while tape.length < limit && outcome(run)? == 0 {
+            let keys = run.read_agent(index)@ERROR@
+            tick(mut run, mut tape, keys, 0, 0, [])?
+        }
+    } else {
+        for later in at + 1..limit {
+            let next = t.input(later)
+            replay_step(mut run, t, next)?
+            tape.append_first(next.keys, next.x, next.y, t.data.view_of()[next.start..next.end], [])?
+        }
+    }
+    let ended = members(run_state(run)?)
+    if save != "-" { write_tape(tape, t, run.hash(), save)? }
+    let replaced = press_json(t, press)
+    "{\"seed\":${t.seed},\"inputs\":${tape.length},${ended},\"parent\":${t.final_hash},\"at\":{\"tick\":${at},\"input\":${start.input},${start.state},\"replacement\":${replaced}}}\n"
+}
+
+/// One try. Its tape is only written when somebody keeps the try. `batch` is reused by every tick that needs it.
+struct Try { tape: Tape, batch: Vec<u32> = [], ticks: u32 = 0, over: bool = false }
+
+/// A try that sends its own size, fingers, wheel or line replaces the recorded one. The session takes one of each.
+fn join(mut out: Vec<u32>, recorded: [u32], own: [u32]) {
+    out.clear()
+    let at: u64 = 0
+    while at < recorded.len() {
+        let end = at + 2 + recorded[at + 1].to_u64()
+        if recorded[at] >= 16 || !names(own, recorded[at]) {
+            for word in recorded[at..end] { out.push(word) }
+        }
+        at = end
+    }
+    for word in own { out.push(word) }
+}
+
+fn Try.play(mut g: Try, mut run: @PREFIX@RendRun, t: Recording, at: u32, keys: u32, x: u32, y: u32, own: [u32])@NEEDS@ fails { Refused } {
+    let now = at + g.ticks
+    if now >= TICKS { fail Refused { message: "This try reached the one-hour recording limit" } }
+    // What a server sent with the first input arrives again. Later files come from this try, before its own messages.
+    let count: u64 = 0
+    if g.ticks == 0 {
+        let first = t.input(at)
+        count = deliver(mut run.notes, t.data.view_of()[first.start..first.end], false)?
+    } else {
+        count = deliver(mut run.notes, [], true)?
+    }
+    if own.len() != 0 {
+        join(mut g.batch, run.notes.view_of()[INBOX..INBOX + count], own)
+        count = deliver(mut run.notes, g.batch, false)?
+    }
+    if !run.advance(keys, x, y) {
+        fail Refused { message: "The game refused input ${now} with keys ${keys} at ${x},${y}." }
+    }
+    if g.tape.keep {
+        try { g.tape.append_first(keys, x, y, run.notes.view_of()[INBOX..INBOX + count], [])? } catch {
+            Refused { .. } => fail Refused { message: "The try exceeds the recording limit" },
+        }
+    }
+    g.ticks += 1
+    g.over = outcome(run)? != 0
+}
+
+/// The steps of a script, then a policy if there is one. The try stops when the run is over.
+fn attempt(mut g: Try, mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, words: [u32],
+           policy: Option<u32>) -> str@NEEDS@ fails { Refused } {
+    start.restore(mut run)
+    g.ticks = 0
+    g.over = false
+    let step: u64 = 0
+    while step < words.len() && !g.over {
+        let end = step + 5 + words[step + 4].to_u64()
+        for _ in 0..words[step] {
+            if g.over { break }
+            g.play(mut run, t, at, words[step + 1], words[step + 2], words[step + 3], words[step + 5..end])?
+        }
+        step = end
+    }
+    if policy is .Some(index) {
+        let last = std.num.min(BRANCH_TICKS, TICKS - at)
+        while !g.over && g.ticks < last {
+            let keys = run.read_agent(index)@ERROR@
+            g.play(mut run, t, at, keys, 0, 0, [])?
+        }
+    }
+    let ended = members(run_state(run)?)
+    "{\"practiced\":${g.ticks},\"inputs\":${at + g.ticks},${ended}}"
+}
+
+/// An optional number of the command, where "-" leaves it out.
+fn chosen(text: str, name: str, min: u32, max: u32) -> Option<u32> fails { Refused } {
+    if text == "-" { return .None }
+    let .Some(value) = whole(text, min, max) else {
+        fail Refused { message: "--${name} must be a whole number from ${min} to ${max}" }
+    }
+    .Some(value)
+}
+
+/// Arguments: replay, fork or practice, then at, limit, policy, keys, x, y and save, each of which may be "-", then the
+/// files with the steps to practice. Nothing is saved before the whole recording was verified.
+fn branch(t: Recording, args: [str]) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
+    if args.len() < 8 { fail Refused { message: "A branch needs its mode, moment, limit, policy, input and file." } }
+    let forks = args[0] == "fork"
+    let practices = args[0] == "practice"
+    if !forks && !practices && args[0] != "replay" { fail Refused { message: "Choose replay, fork or practice" } }
+    let save = args[7]
+    let at = chosen(args[1], "at", 0, if practices { TICKS - 1 } else { t.length - 1 })?
+    if forks && at.is_none() { fail Refused { message: "Choose the input to replace with --at N" } }
+    if practices && at.is_none() { fail Refused { message: "Choose the input to practice from with --at N" } }
+    let tick = at ?? 0
+    if tick >= t.length { fail Refused { message: "The input index must be a whole number from 0 to ${t.length - 1}." } }
+    let policy = chosen(args[3], "policy", 0, 0xffffffff)?
+    if policy is .Some(index) { if index >= POLICIES { fail Refused { message: "The game has no policy ${index}." } } }
+
+    // Everything the caller chose is read before the recording plays.
+    let limit = if policy.is_some() { std.num.min(tick + BRANCH_TICKS, TICKS) } else { t.length }
+    let press = t.input(tick)
+    let scripts: Vec<Vec<u32>> = []
+    if forks {
+        limit = chosen(args[2], "ticks", tick + 1, TICKS)? ?? limit
+        press.keys = chosen(args[4], "keys", 0, 0xffffffff)? ?? press.keys
+        if args[5] != "-" || args[6] != "-" {
+            press.x = chosen(args[5], "point X", 0, 0xffffffff)? ?? press.x
+            press.y = chosen(args[6], "point Y", 0, 0xffffffff)? ?? press.y
+            press.keys = press.keys | POINT
+        }
+    }
+    if practices {
+        if args.len() == 8 { fail Refused { message: "Practice needs a script" } }
+        if save != "-" && args.len() > 9 { fail Refused { message: "--save keeps one try. Name a single --practice script" } }
+        for i in 8..args.len() {
+            try { scripts.push(steps(std.sys.Fs.read(args[i])?)?) } catch {
+                Refused { message } => fail Refused { message },
+                std.sys.IoError { .. } => fail Refused { message: "Cannot read the input script." },
+            }
+        }
+    }
+
+    let run = @PREFIX@RendRun.new()
+    let start = verify(mut run, t, at, forks || practices)?
+    if forks {
+        if policy.is_none() && limit > t.length {
+            fail Refused { message: "The tick limit must be a whole number from ${tick + 1} to ${t.length}." }
+        }
+        return fork(mut run, t, start, tick, press, policy, limit, save)?
+    }
+
+    let report = "{\"seed\":${t.seed},\"inputs\":${t.length},${members(run_state(run)?)}"
+    if at.is_some() { report.push(",\"at\":{\"tick\":${tick},\"input\":${start.input},${start.state}}") }
+    report.push(",\"verified\":true")
+    if practices {
+        if start.over { fail Refused { message: "The run was already over before input ${tick}. Practice from an earlier one" } }
+        let g = Try { tape: Tape { keep: save != "-", magic: t.magic } }
+        if g.tape.keep { copy_prefix(mut g.tape, t, tick)? }
+        report.push(",\"tries\":[")
+        for i in 0..scripts.len() {
+            if i != 0 { report.push(",") }
+            report.push(attempt(mut g, mut run, t, start, tick, scripts[i], policy)?)
+        }
+        report.push("]")
+        if g.tape.keep { write_tape(g.tape, t, run.hash(), save)? }
+    }
+    report.push("}\n")
+    report
+}

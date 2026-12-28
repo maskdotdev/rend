@@ -98,7 +98,11 @@ test "single run replaces the campaign's entry" {
         for sample in [(SINGLE_TYPED, "examples/moth", "moth"), (SINGLE_WORDED, "games/old", "old"), (SINGLE_BARE, "examples/bare", "bare")] {
             let files = single_game(sample.1)
             single_files(mut files, root, std.json.Value.parse(sample.0)?)?
-            assert files.len() == 4
+            for file in ["decode", "replay", "branch"] {
+                let body = files.lookup("worker_entry/src/${file}.blood") ?? ""
+                assert body.starts_with("namespace worker_entry") && !single_left(body)
+            }
+            assert files.contains("worker_entry/src/trace.blood") == (sample.0 == SINGLE_TYPED)
             let main = files.lookup("worker_entry/src/main.blood") ?? ""
             let package = files.lookup("worker_entry/package.blood") ?? ""
             assert main.starts_with("namespace worker_entry\n") && !single_left(main)

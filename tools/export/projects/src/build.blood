@@ -158,6 +158,7 @@ priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str
                     build_write(proof, "")?
                 }
             }
+            if !cached && job.single { build_write("${stage}/result/.recording", "1")? }
             if !cached { build_publish("${stage}/result", to)? }
             if check != "" { build_write("${to}/.checked-${check}", "")? }
         }

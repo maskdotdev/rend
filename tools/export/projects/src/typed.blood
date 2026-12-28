@@ -66,6 +66,8 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     for flag in ["--emit-header", header.clone(), "-o", library] { build.push(flag.clone()) }
     typed_build(compiler, build, source)?
     let text = path_read(header)?
+    // Publish the exact layout next to its executable, including for older revisions.
+    if recorder != "" { build_write(path_join(std.path.parent(recorder) ?? out.clone(), "game.h"), text)? }
     let types = typed_layouts(text)
     let world = "${name}_World"
     let size = typed_number(text, "sizeof", world) ?? 0

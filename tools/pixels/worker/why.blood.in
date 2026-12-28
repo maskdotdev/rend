@@ -1,0 +1,223 @@
+namespace worker_entry
+
+// Looks for what decided a lost run of a typed game. Going back from the end, it hands moments to a policy until the
+// policy wins, and changes single inputs before handing over until that wins. A bot's failure to win proves nothing
+// about a better player. A change that wins is certain, since a fork repeats it.
+
+const WHY_KEEP: u64 = 67108864 // bytes of worlds to keep while searching
+const WHY_AHEAD: u32 = 14400 // ticks that a fork plays after its new input
+const WHY_WORDS: u64 = WORLD / 4
+const WHY_PLACES: u64 = WHY_WORDS + rend.play.OUTPUT // where the places start in a snapshot
+const WHY_SPAN: u64 = WHY_PLACES + PLACES
+
+struct Search {
+    run: RendRun, policy: u32, stop: u64,
+    every: u64, kept: Vec<u32>, // a snapshot of every so many moments, one after the other
+    from: Vec<u32>, // the moment before a changed input
+    seen: Vec<Vec<u32>> = [], known: u64 = 0, // worlds that one moment has led to. Later moments reuse the memory
+    tries: u32 = 0, ticks: u64 = 0, late: bool = false,
+}
+
+/// A moment from which the policy won, with the new keys if it needed some.
+@derive(Copy)
+struct Won { at: u32, keys: u32, inputs: u32 }
+
+/// `failed` is the earliest moment that was tried in vain.
+struct Latest { won: Option<Won>, skipped: u32, failed: u32 }
+
+fn why_save(run: RendRun, mut to: [u32]) {
+    let _ = std.slice.copy_from(mut to[..WHY_WORDS], run.world)
+    let _ = std.slice.copy_from(mut to[WHY_WORDS..WHY_PLACES], run.output)
+    let _ = std.slice.copy_from(mut to[WHY_PLACES..], run.notes.view_of()[HISTORY - PLACES..])
+}
+
+// The bot's notes belong to the world that was here, so they start empty as in a fork.
+fn why_load(mut run: RendRun, from: [u32]) {
+    let _ = std.slice.copy_from(mut run.world, from[..WHY_WORDS])
+    let _ = std.slice.copy_from(mut run.output, from[WHY_WORDS..WHY_PLACES])
+    for note in mut run.notes { note = 0 }
+    let _ = std.slice.copy_from(mut run.notes[HISTORY - PLACES..], from[WHY_PLACES..])
+}
+
+/// Returns to the moment before input `at`.
+fn Search.go(mut s: Search, t: Recording, at: u32) needs { Session } fails { Refused } {
+    let nearest = at.to_u64() / s.every
+    why_load(mut s.run, s.kept.view_of()[nearest * WHY_SPAN..(nearest + 1) * WHY_SPAN])
+    for tick in (nearest * s.every).to_u32()..at { replay_step(mut s.run, t, t.input(tick))? }
+}
+
+/// Lets the policy play on from moment `tick`, with the limit of a fork at `at`. Returns the inputs of a win.
+fn Search.wins(mut s: Search, from: u32, at: u32) -> Option<u32>
+    needs { std.sys.Clock, Session } fails { Refused } {
+    let limit = std.num.min(at + WHY_AHEAD, TICKS)
+    let tick = from
+    s.tries += 1
+    while tick < limit && outcome(s.run)? == 0 {
+        let keys = s.run.read_agent(s.policy)?
+        let _ = deliver(mut s.run.notes, [], true)?
+        if !s.run.advance(keys, 0, 0) {
+            fail Refused { message: "The game refused input ${tick} with keys ${keys} at 0,0." }
+        }
+        tick += 1
+        if tick & 63 == 0 && std.sys.Clock.now() > s.stop { s.late = true; break }
+    }
+    s.ticks += (tick - from).to_u64()
+    if outcome(s.run)? == 1 { .Some(tick) } else { .None }
+}
+
+/// Whether no input tried at this moment has led to the world that is here now.
+fn Search.fresh(mut s: Search) -> bool {
+    for i in 0..s.known { if std.slice.eq(s.seen[i], s.run.world) { return false } }
+    if s.known == s.seen.len() { s.seen.push(s.run.world.clone()) }
+    else { let _ = std.slice.copy_from(mut s.seen[s.known], s.run.world) }
+    s.known += 1
+    true
+}
+
+/// The other keys worth trying in place of `keys`, those that change the fewest first. With more than four keys, only
+/// let one go, add one or hold one alone.
+fn why_masks(keys: u32) -> Vec<u32> {
+    let bits: Vec<u32> = []
+    for i in 0..31u32 { if KEYS & (1 << i) != 0 { bits.push(1 << i) } }
+    let masks: Vec<u32> = []
+    if bits.len() <= 4 {
+        for choice in 0..1u32 << bits.len().to_u32() {
+            let mask: u32 = 0
+            for i in 0..bits.len() { if choice >> i.to_u32() & 1 != 0 { mask |= bits[i] } }
+            if mask != keys { masks.push(mask) }
+        }
+    } else {
+        if keys != 0 { masks.push(0) }
+        for bit in bits { if bit != keys { masks.push(bit) } }
+        for bit in bits { if !masks.contains(keys ^ bit) { masks.push(keys ^ bit) } }
+    }
+    // No two are equal, so every order is a strict one.
+    masks.sort_by_key(|mask| ((mask ^ keys).popcount().to_u64() << 32) | mask.to_u64())
+    masks
+}
+
+/// Changes the input at `at` and hands over right after it.
+fn Search.change(mut s: Search, t: Recording, at: u32) -> Option<Won>
+    needs { std.sys.Clock, Session } fails { Refused } {
+    let press = t.input(at)
+    s.go(t, at)?
+    why_save(s.run, mut s.from)
+    // An input that leads to a world already tried cannot end differently.
+    s.known = 0
+    replay_step(mut s.run, t, press)?
+    let _ = s.fresh()
+    for keys in why_masks(press.keys) {
+        if s.late { return .None }
+        why_load(mut s.run, s.from)
+        replay_step(mut s.run, t, Press { keys, x: press.x, y: press.y, start: press.start, end: press.end })?
+        if !s.fresh() { continue }
+        if s.wins(at + 1, at)? is .Some(inputs) { return .Some(Won { at, keys, inputs }) }
+    }
+    .None
+}
+
+/// Hands over at `at`, with or without changing the input there.
+fn Search.test(mut s: Search, t: Recording, at: u32, change: bool) -> Option<Won>
+    needs { std.sys.Clock, Session } fails { Refused } {
+    if change { return s.change(t, at)? }
+    s.go(t, at)?
+    if s.wins(at, at)? is .Some(inputs) { .Some(Won { at, keys: 0, inputs }) } else { .None }
+}
+
+/// Tries moments back from the end, each of the last 128 and then ever fewer. Once one wins, it tries those it
+/// skipped just after it, latest first.
+fn Search.latest(mut s: Search, t: Recording, over: u32, change: bool) -> Latest
+    needs { std.sys.Clock, Session } fails { Refused } {
+    let skipped: u32 = 0
+    let failed = over
+    while failed > 0 && !s.late {
+        let at = failed - std.num.min(failed, std.num.max(1, (over - failed) >> 6))
+        if s.test(t, at, change)? is .Some(first) {
+            let tick = failed - 1
+            while tick > at && !s.late {
+                if s.test(t, tick, change)? is .Some(later) { return Latest { won: .Some(later), skipped, failed } }
+                tick -= 1
+            }
+            return Latest { won: .Some(first), skipped, failed }
+        }
+        if s.late { break }
+        skipped = std.num.max(skipped, failed - at - 1)
+        failed = at
+    }
+    Latest { won: .None, skipped, failed }
+}
+
+fn why_words(words: [u32]) -> str {
+    let out = "["
+    for i in 0..words.len() {
+        if i != 0 { out.push(",") }
+        out.push("${words[i]}")
+    }
+    out.push("]")
+    out
+}
+
+/// Answers ./rend inspect --why with one JSON object. The controller names the fields, the keys and the policy.
+fn explain_loss(t: Recording, policy: u32, seconds: u32) -> str
+    needs { std.sys.Clock, std.sys.Fs, Session } fails { Refused } {
+    if policy >= POLICIES { fail Refused { message: "Unknown policy ${policy}." } }
+    let begun = std.sys.Clock.now()
+    let moments = t.length.to_u64() + 1
+    let every = (moments * WHY_SPAN * 4 + WHY_KEEP - 1) / WHY_KEEP
+    let s = Search {
+        run: RendRun.new(), policy, stop: begun + seconds.to_u64() * 1000000000, every,
+        kept: Vec.filled(((moments - 1) / every + 1) * WHY_SPAN, 0u32), from: Vec.filled(WHY_SPAN, 0u32),
+    }
+
+    // Nothing is reported or searched before the run has ended in the world that its recording names.
+    replay_open(mut s.run, t)?
+    let ended: Option<u32> = .None
+    for tick in 0..t.length + 1 {
+        if tick != 0 { replay_step(mut s.run, t, t.input(tick - 1))? }
+        if tick.to_u64() % every == 0 {
+            let at = tick.to_u64() / every * WHY_SPAN
+            why_save(s.run, mut s.kept[at..at + WHY_SPAN])
+        }
+        if ended.is_none() && outcome(s.run)? != 0 { ended = .Some(tick) }
+    }
+    if s.run.hash() != t.final_hash { fail Refused { message: "The recording does not play out as recorded." } }
+    let end = run_state(s.run)?
+    let .Some(over) = ended else {
+        fail Refused { message: "The recorded run has not ended, so nothing has decided it yet" }
+    }
+    if over == 0 { fail Refused { message: "This run was over before its first input, so no input decided it" } }
+    if outcome(s.run)? != 2 { fail Refused { message: "--why looks for what lost a run, and this one was won" } }
+
+    // The input that ended it.
+    s.go(t, over - 1)?
+    let before = why_words(s.run.world)
+    replay_step(mut s.run, t, t.input(over - 1))?
+    let after = why_words(s.run.world)
+    let events = events_json(s.run)?
+
+    let change = s.latest(t, over, true)?
+    let change_late = s.late
+    let hand: Option<Latest> = if s.late { .None } else { .Some(s.latest(t, over, false)?) }
+    let ms = (std.sys.Clock.now() - begun + 500000) / 1000000
+
+    let why = "{\"over\":${over},\"tries\":${s.tries},\"ticks\":${s.ticks},\"ms\":${ms},\"finished\":${!s.late}"
+    if hand is .Some(found) {
+        if found.won is .Some(won) {
+            why.push(",\"open\":{\"at\":${won.at},\"inputs\":${won.inputs},\"skipped\":${found.skipped}}")
+        } else { why.push(",\"open\":{\"at\":null,\"back\":${found.failed},\"skipped\":${found.skipped}}") }
+    }
+    if change.won is .Some(won) {
+        let press = t.input(won.at)
+        // An independent fork from the first input has to win too.
+        let fork = branch(t, ["fork", "${won.at}", "-", "${policy}", "${won.keys}", "-", "-", "-"])?
+        if !fork.contains("\"outcome\":\"win\"") {
+            fail Refused { message: "The fork did not repeat the win that the search found" }
+        }
+        why.push(",\"change\":{\"at\":${won.at},\"from\":[${press.keys},${press.x},${press.y}]")
+        why.push(",\"to\":[${won.keys},${press.x},${press.y}],\"skipped\":${change.skipped}")
+        if change_late { why.push(",\"late\":true") }
+        why.push(",\"fork\":${fork.trim()}}")
+    } else { why.push(",\"change\":{\"at\":null,\"back\":${change.failed},\"skipped\":${change.skipped}}") }
+    why.push("}")
+    "{\"seed\":${t.seed},\"profile\":${t.profile},\"inputs\":${t.length},\"end\":${end},\"before\":${before},\"after\":${after},\"events\":${events},\"why\":${why}}"
+}

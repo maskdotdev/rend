@@ -17,6 +17,10 @@ fn RendRun.open(mut g: RendRun, seed: u32, profile: u32) -> bool needs { Session
     Session.open(seed, profile, mut g.world, one(), mut g.notes, mut g.output) == 1 && Session.trapped() == 0
 }
 
+fn RendRun.open_version(mut g: RendRun, seed: u32, profile: u32, version: u32) -> bool needs { Session } {
+    version == 1 && g.open(seed, profile)
+}
+
 fn RendRun.advance(mut g: RendRun, keys: u32, x: u32, y: u32) -> bool needs { Session } {
     Session.advance(keys, x, y, mut g.world, one(), mut g.notes, mut g.output) == 1 && Session.trapped() == 0
 }

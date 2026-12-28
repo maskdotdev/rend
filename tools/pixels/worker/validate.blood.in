@@ -43,6 +43,9 @@ pub fn check_outcome(r: [@GAME@.World]) -> u32 { @GAME@.World.outcome(r[0]) }
 @export("rend_check_profile")
 pub fn check_profile(r: [@GAME@.World]) -> u32 { rend.play.profile<@GAME@.World>(RULES, r) }
 
+@export("rend_check_events")
+pub fn check_events(r: [@GAME@.World], mut events: [u32]) -> u32 { rend.play.events<@GAME@.World>(RULES, r, mut events) }
+
 @export("rend_check_draw")
 pub fn check_draw(r: [@GAME@.World], h: [u32], mut frame: [@PICTURE@], mut o: [u32]) -> u32 {
     let none: [@GAME@.World; 0] = []
@@ -57,6 +60,7 @@ extern service Session {
     fn observe(@ptr r: [u32], one: std.ffi.CSize, mut fields: [u32]) -> u32 = "rend_check_observe"
     fn outcome(@ptr r: [u32], one: std.ffi.CSize) -> u32 = "rend_check_outcome"
     fn profile(@ptr r: [u32], one: std.ffi.CSize) -> u32 = "rend_check_profile"
+    fn events(@ptr r: [u32], one: std.ffi.CSize, mut events: [u32]) -> u32 = "rend_check_events"
     fn draw(@ptr r: [u32], one: std.ffi.CSize, h: [u32], @ptr mut frame: [u32], pictures: std.ffi.CSize, mut o: [u32]) -> u32 = "rend_check_draw"
     fn trapped() -> i32 = "rend_check_cdylib_last_trap"
 }

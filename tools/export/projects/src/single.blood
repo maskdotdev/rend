@@ -18,7 +18,11 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     if !package.contains("Dep { name: \"rend\"") { fail Invalid { message: "${home}/package.blood needs Dep { name: \"rend\" }" } }
 
     let values = single_values(files, project, name, at, typed)?
-    files.insert("worker_entry/src/main.blood", stage_fill(single_template(root, "single")?, values)?)
+    for template in ["single", "decode", "replay", "branch", "trace", "why"] {
+        if !typed && (template == "trace" || template == "why") { continue }
+        let file = if template == "single" { "main" } else { template.clone() }
+        files.insert("worker_entry/src/${file}.blood", stage_fill(single_template(root, template)?, values)?)
+    }
     if typed {
         let check = typed_entry(single_template(root, "validate")?, project)
         let run = single_template(root, "single_typed")?
@@ -38,6 +42,12 @@ priv fn single_template(root: str, name: str) -> str needs { std.sys.Fs } fails 
 
 priv fn single_number(obj: std.json.Value, key: str) -> u64 { field(obj, key).as_u64() ?? 0 }
 
+priv fn recording_code(name: str) -> u64 {
+    let word = 0u64
+    for i in 0..4u64 { word = word * 256 + name.byte(3 - i).to_u64() }
+    word
+}
+
 priv fn single_side(sides: std.json.Value, i: u64) -> u64 { (sides.at(i) ?? .Null).as_u64() ?? 0 }
 
 // The tapes of small stages keep ten bits for each axis. Larger ones borrow from the length of a run.
@@ -54,8 +64,15 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let rules = magics.len()
     let magic = if rules == 0 { "" } else { (magics.at(rules - 1) ?? .Null).as_str() ?? "" }
     if magic.len() != 4 { fail Invalid { message: "Recordings need a different magic for each rule version, such as ABC1" } }
-    let word = 0u64
-    for i in 0..4u64 { word = word * 256 + magic.byte(3 - i).to_u64() }
+    let names = stage_strings(magics)
+    let codes = ["${recording_code(name)}" for name in names.view_of()]
+    let retired = field(tape, "retired")
+    let removed = ""
+    for name in core_keys(retired) {
+        let reason = field(retired, name).as_str() ?? ""
+        let message = std.json.encode<str>("This is a ${name} recording. ${reason}")
+        removed.push("if magic == ${recording_code(name)} { fail Refused { message: ${message} } }\n    ")
+    }
 
     let policies = field(project, "policies").len()
     let metrics = core_keys(field(project, "metrics"))
@@ -91,7 +108,26 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("POLICIES", "${policies}")
     out.insert("METRICS", "${metrics.len()}")
     out.insert("LABELS", std.text.join(labels, ", "))
-    out.insert("MAGIC", "${word}")
+    let engine = Vec.filled(16, 0u64)
+    let screen = field(project, "screen")
+    let typing = field(project, "typing")
+    if !screen.is_null() { engine[1] = single_number(screen, "words") }
+    engine[SCRIPT_FINGERS] = single_number(project, "fingers")
+    if typed_flag(project, "wheel") { engine[SCRIPT_WHEEL] = 4 }
+    if !typing.is_null() { engine[single_number(typing, "kind")] = single_number(typing, "words") }
+    if places != 0 { engine[single_number(field(project, "pictures"), "kind")] = 2 * places }
+    out.insert("MAGIC", "${recording_code(magic)}")
+    out.insert("MAGICS", std.text.join(codes, ", "))
+    out.insert("MAGICNAMES", std.json.encode<str>(std.text.join(names, " or ")))
+    out.insert("RETIRED", removed)
+    out.insert("BOUNDX", "${if stage.is_array() { single_side(stage, 0) } else { width }}")
+    out.insert("BOUNDY", "${if stage.is_array() { single_side(stage, 1) } else { height }}")
+    out.insert("QUEUE", "${single_number(messages, "queue")}")
+    out.insert("MESSAGEWORDS", "${single_number(messages, "words")}")
+    out.insert("FIRST", "${single_number(screen, "kind")}")
+    out.insert("ENGINE", std.text.join(["${n}" for n in engine.view_of()], ", "))
+    out.insert("POINT", "${single_number(field(project, "controls"), "point")}")
+    out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" || args[2] == \"why\" { return question(t, args[2..])? }" } else { "" })
     out.insert("PROFILE", "${single_number(tape, "profile")}")
     out.insert("YSHIFT", "${x_bits}")
     out.insert("RUNSHIFT", "${x_bits + y_bits}")

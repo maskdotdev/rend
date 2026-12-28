@@ -1,0 +1,26 @@
+namespace worker_entry
+
+// Replay never synthesizes arrivals. Only messages present on the tape can enter the session.
+fn replay_open(mut run: @PREFIX@RendRun, t: Recording)@NEEDS@ fails { Refused } {
+    let _ = deliver(mut run.notes, t.data.view_of()[t.first..t.until], false)?
+    if !run.open_version(t.seed, t.profile, t.version) { fail Refused { message: "The game refused rend_open" } }
+}
+
+fn replay_step(mut run: @PREFIX@RendRun, t: Recording, p: Press)@NEEDS@ fails { Refused } {
+    let _ = deliver(mut run.notes, t.data.view_of()[p.start..p.end], false)?
+    if !run.advance(p.keys, p.x, p.y) { fail Refused { message: "The game refused rend_advance" } }
+}
+
+fn press_json(t: Recording, p: Press) -> str {
+    let out = "[${p.keys},${p.x},${p.y}"
+    if p.end != p.start {
+        out.push(",[")
+        for i in p.start..p.end {
+            if i != p.start { out.push(",") }
+            out.push("${t.data[i]}")
+        }
+        out.push("]")
+    }
+    out.push("]")
+    out
+}

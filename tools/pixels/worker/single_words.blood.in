@@ -27,9 +27,13 @@ pub fn RendRun.new() -> RendRun {
 pub fn RendRun.read_start_profile(policy: u32) -> u32 { @START@ }
 
 pub fn RendRun.open(mut g: RendRun, seed: u32, profile: u32) -> bool {
+    g.open_version(seed, profile, @VERSIONS@)
+}
+
+pub fn RendRun.open_version(mut g: RendRun, seed: u32, profile: u32, version: u32) -> bool {
     let before: [u32; 0] = []
     let history: [u32; 0] = []
-    rend.pixels.open<RendSession>(seed, profile, @VERSIONS@, 0, mut g.world, mut history, mut before, mut g.output) == 1
+    rend.pixels.open<RendSession>(seed, profile, version, 0, mut g.world, mut history, mut before, mut g.output) == 1
 }
 
 pub fn RendRun.advance(mut g: RendRun, keys: u32, x: u32, y: u32) -> bool {
