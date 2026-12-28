@@ -29,6 +29,21 @@ static void pacing(void) {
     }
     assert(!fast_display(&p, 0));
     assert(!fast_display(&p, 1.0 / 60));
+    // A single late callback and its catch-up can straddle a normal one. A 60 Hz screen stays at 60.
+    const double tick = 1.0 / 60;
+    for (int i = 0; i < 8; ++i) {
+        assert(!fast_display(&p, tick + .004));
+        assert(!fast_display(&p, tick - .004));
+        for (int j = 0; j < 6; ++j) assert(!fast_display(&p, tick));
+        assert(!fast_display(&p, tick - .002));
+        assert(!fast_display(&p, tick - .002));
+        assert(!fast_display(&p, tick + .004));
+        for (int j = 0; j < 3; ++j) assert(!fast_display(&p, tick));
+    }
+    for (int i = 0; i < 4; ++i) fast_display(&p, 1.0 / 75);
+    assert(fast_display(&p, 1.0 / 75));
+    assert(!fast_display(&p, 0.25));
+    assert(!fast_display(&p, tick));
 
     SDL_Event moved = {.type = SDL_EVENT_WINDOW_DISPLAY_CHANGED};
     SDL_Event changed = {.type = SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED};

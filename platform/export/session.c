@@ -79,7 +79,7 @@ typedef struct {
     SDL_Gamepad *controller;
     uint64_t last;
     double interval;
-    unsigned fast_left;
+    unsigned fast_left, fast_pairs;
 #ifdef REND_PACKED
     SDL_GLContext gl;
 #ifdef REND_QUADS
@@ -901,15 +901,24 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
     return p->error[0] ? failure(p) : SDL_APP_CONTINUE;
 }
 
-// A late refresh followed by an early one is still the same display. Look at two intervals together.
-// One missed refresh spoils two such pairs, so wait for a third slow pair before dropping interpolation.
+// A late refresh and its catch-up can make one pair of intervals look fast even at 60 Hz.
+// Enter immediately at 80 Hz or faster. Near the threshold require three consecutive fast pairs.
+// A missed refresh spoils two pairs, so wait for a third slow pair before dropping interpolation.
 static bool fast_display(Player *p, double elapsed) {
-    const double prior = p->interval;
+    if (elapsed <= 0 || elapsed >= 0.1) {
+        p->interval = 0;
+        p->fast_left = p->fast_pairs = 0;
+        return false;
+    }
+    const double pair = p->interval + elapsed;
+    if (!p->interval) p->fast_left = elapsed < 0.015;
+    else if (pair < 0.030) {
+        if (p->fast_left || pair <= 2.0 / 80 || ++p->fast_pairs == 3) p->fast_left = 3;
+    } else {
+        p->fast_pairs = 0;
+        if (p->fast_left) --p->fast_left;
+    }
     p->interval = elapsed;
-    if (elapsed <= 0 || elapsed >= 0.1) p->fast_left = 0;
-    else if (!prior) p->fast_left = elapsed < 0.015;
-    else if (prior + elapsed < 0.030) p->fast_left = 3;
-    else if (p->fast_left) --p->fast_left;
     return p->fast_left != 0;
 }
 
