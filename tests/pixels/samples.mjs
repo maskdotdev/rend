@@ -44,3 +44,35 @@ test("a message keeps what matters", () => {
   const missing = "Browser evidence and WebGL capture need Playwright in .rend/qa"
   assert.equal(pageError(Error(missing)), missing)
 })
+
+test("drawing overlaps a slow pipe but writes stay ordered and finish waits for the last", async () => {
+  const drawing = [], writing = [], drains = []
+  const reel = batches(async lists => {
+    const [tick] = ticks(lists)
+    drawing.push(tick)
+    return Buffer.of(tick)
+  }, samples => new Promise(resolve => {
+    writing.push(samples[0])
+    drains.push(resolve)
+  }), { most: 1 })
+  await reel.add(list(1))
+  const next = reel.add(list(2))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(drawing, [1, 2])
+  assert.deepEqual(writing, [1])
+  drains.shift()()
+  await next
+  assert.deepEqual(writing, [1, 2])
+  let done = false
+  const last = reel.finish().then(result => { done = true; return result })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(done, false)
+  drains.shift()()
+  assert.deepEqual(await last, { shown: 2, failure: "" })
+})
+
+test("a failed delivery cannot turn into a successful observation", async () => {
+  const reel = batches(async () => Buffer.alloc(4), async () => { throw Error("pipe closed") })
+  await reel.add(list(1))
+  await assert.rejects(reel.finish(), /pipe closed/)
+})

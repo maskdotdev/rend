@@ -109,6 +109,8 @@ Each line gives its sample size, and what could not be checked is listed as **no
 
 Flashing is judged on real pictures of every renderer. The shaders of [sprites and stages](games.md#see-it-without-a-window) run only on the pixels that the measurement reads, 20,736 of them at 960 × 540. Each has the same color as in the whole picture, so nothing the full size would report can hide. The command under a finding makes a sheet of the second that failed. Fast scenery with many small lights can fail too, so look before you decide what to change.
 
+For custom quad materials the CPU cannot draw, Chromium runs the game's WebGL presenter. The check reads up to eight frames together, keeping the same sample positions and frame order. Larger frames are read in smaller groups or one at a time. A missing browser, shader error or failed read leaves flashing **not checked**. The report names the renderer that ran.
+
 Two settings in `export.json` answer what no bot can know. The report repeats them.
 
 ```json

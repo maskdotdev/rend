@@ -90,19 +90,36 @@ async function studio(project, spots, args = []) {
         return text(quads ? renderer.read() : ctx.getImageData(0, 0, width, height).data)
       }
       if (!spots) return ""
-      const gl = canvas.getContext("webgl2"), { xs, ys } = spots, screen = new Uint32Array(width * height)
-      const whole = new Uint8Array(screen.buffer)
+      const gl = canvas.getContext("webgl2"), { xs, ys } = spots
       if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) throw Error(`WebGL has no room for ${width} x ${height} pixels`)
+      // Queue a few reads before waiting for the GPU. Cap staging at 4 MiB on
+      // each side. A large picture keeps the original single-buffer path.
+      const area = width * height, capacity = Math.max(1, Math.min(8, Math.floor((1 << 20) / area)))
+      const screen = new Uint32Array(area * capacity), bytesOut = new Uint8Array(screen.buffer)
+      const pack = capacity > 1 && gl.createBuffer()
+      if (pack) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack)
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, bytesOut.length, gl.STREAM_READ)
+      }
       window.sample = async blocks => {
         const out = new Uint32Array(blocks.length * xs.length * ys.length)
         let to = 0
-        for (const block of blocks) {
-          await draw(block)
-          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, whole) // from the bottom up
-          for (const y of ys) for (let i = 0, row = (height - 1 - y) * width; i < xs.length; i++) out[to++] = screen[row + xs[i]]
+        for (let start = 0; start < blocks.length;) {
+          const count = pack ? Math.min(capacity, blocks.length - start) : 1
+          for (let i = 0; i < count; i++) {
+            await draw(blocks[start++])
+            gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pack ? i * area * 4 : bytesOut)
+          }
+          if (pack) gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, bytesOut, 0, count * area * 4)
+          for (let i = 0; i < count; i++) for (const y of ys) {
+            const row = i * area + (height - 1 - y) * width
+            for (let x = 0; x < xs.length; x++) out[to++] = screen[row + xs[x]]
+          }
         }
         // A card that is gone draws nothing, which must never pass for a calm picture.
         if (lost || gl.isContextLost()) throw Error("The browser took the graphics card away")
+        const error = gl.getError()
+        if (error !== gl.NO_ERROR) throw Error(`WebGL could not draw or read the samples (error ${error})`)
         const wrong = gl.getError()
         if (wrong) throw Error("WebGL reports error " + wrong)
         return text(new Uint8Array(out.buffer))
@@ -157,6 +174,7 @@ export async function sampler(project, spots) {
  *  how many pictures they show, in order. After a failure nothing more is drawn, and `finish` says what arrived before. */
 export function batches(sample, deliver, { most = 32, room = 4 << 20 } = {}) {
   let lists = [], size = 0, shown = 0, failure = ""
+  let delivered, writeError
   async function flush() {
     if (failure || !lists.length) return
     const batch = lists
@@ -167,7 +185,11 @@ export function batches(sample, deliver, { most = 32, room = 4 << 20 } = {}) {
       failure = pageError(error) || "It gave no reason."
       return
     }
-    await deliver(samples, batch.length)
+    // Overlap the pipe to the Blood meter with the next draw. Do not
+    // queue another write until the previous one has drained.
+    await delivered
+    if (writeError) throw writeError
+    delivered = Promise.resolve(deliver(samples, batch.length)).catch(error => { writeError = error || Error("Sample delivery failed") })
     shown += batch.length
   }
   return {
@@ -181,6 +203,8 @@ export function batches(sample, deliver, { most = 32, room = 4 << 20 } = {}) {
     },
     async finish() {
       await flush()
+      await delivered
+      if (writeError) throw writeError
       return { shown, failure }
     },
   }
