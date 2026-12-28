@@ -144,6 +144,13 @@ function connect(project, defines, developer, target) {
     `blurs: ${controls.blur !== 0}, quiet: ${controls.point | controls.blur}, packets: ${Boolean(project.presentation)}`,
     `art: ${project.art}, demos: ${project.demo}, saves: ${Boolean(project.save)}, controls: ${masks(project)}`].join(", ")
   const call = typed ? "rend.play." : "rend.pixels.", owner = typed ? "World" : "RendSession", world = typed ? "World" : "u32"
+  const practice = typed && project.typedPractice ? `
+@export("rend_practice_at")
+pub fn rend_practice_at(length: u32, at: u32, action: u32) -> u32 { rend.play.practice_at(length, at, action) }
+
+@export("rend_practice")
+pub fn rend_practice(mut h: [u32], mut o: [u32]) -> u32 { rend.play.practice(mut h, mut o${messages ? ", REND_INBOX" : ""}) }
+` : ""
   const events = project.sounds || project.vibration || typed && developer ? `
 @export("rend_events")
 pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>(${typed ? "REND_RULES, " : ""}r, mut e) }
@@ -192,7 +199,7 @@ pub fn rend_window_draw(token: u32, hover: u32, full: u32, mut pixels: [u32]) ->
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
-    TAIL: events + music + reader + form + frame + (developer ? inspection(project, defines) : "") + (developer === "press" ? pressing : ""),
+    TAIL: practice + events + music + reader + form + frame + (developer ? inspection(project, defines) : "") + (developer === "press" ? pressing : ""),
   }
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }

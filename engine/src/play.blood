@@ -21,8 +21,7 @@ pub const FRAME: u64 = 12328
 const HEADER: u64 = 40
 const SCHEMA: u32 = 4
 
-// Private to the session. Practice in a typed game is a machine of its own (tools/pixels/practice.mjs) and never a
-// jump inside this one, so the word for jumps is free.
+// A practice checkpoint lives outside the running session, so the word for jumps is free.
 const PICTURES: u32 = 0
 const SCREEN: u32 = 0 // the project's message kind, zero for a fixed stage
 const WHEEL: u32 = 0 // the project's message kind, zero without a wheel
@@ -150,6 +149,33 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
         show<W>(r[0], p[0], true, 0, 0, mut o)
         if access <= rend.pixels.ACCESS_LIVE && !box.continuous { rest<W>(rules, mut o) }
     }
+    1
+}
+
+/// Index before the next input. Open three seconds before loss by default, then seek a second at a time.
+/// The all-ones sentinel requests the default on open and signals an invalid selection on return.
+pub fn practice_at(length: u32, at: u32, action: u32) -> u32 {
+    if length == 0 { return 0xffffffff }
+    if action == 0 && at == 0xffffffff { return length - std.num.min(length, 180) }
+    if at >= length { return 0xffffffff }
+    match action {
+        0 => at,
+        1 => at - std.num.min(at, 60),
+        2 => at + std.num.min(length - 1 - at, 60),
+        _ => 0xffffffff,
+    }
+}
+
+/// Arm a restored checkpoint. Only a replay may be practiced. Keep its inbox and picture cache intact.
+/// A player's first press counts even if the recording held the same key across the checkpoint.
+pub fn practice(mut h: [u32], mut o: [u32], box: Inbox = Inbox {}) -> u32 {
+    if o.len() != OUTPUT || h.len() != history(box) || o[rend.pixels.FORM] != rend.pixels.FORM_FULL ||
+       o[rend.pixels.ACCESS] != rend.pixels.ACCESS_REPLAY || o[rend.pixels.FLAGS] & OVER != 0 { return 0 }
+    for i in 0..NOTES { h[i] = 0 }
+    o[rend.pixels.HELD] = 0
+    o[rend.pixels.KEYS] = 0
+    o[rend.pixels.CUES] = 0
+    o[rend.pixels.FLAGS] = still(o[rend.pixels.FLAGS]) | rend.pixels.DIRTY
     1
 }
 
