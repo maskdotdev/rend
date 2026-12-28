@@ -205,10 +205,14 @@ A game with [quads](drawing.md) also sends the last list with the pixels that th
 
 Use [`particles`](../benchmarks/particles/src/particles.blood) to measure transparent overdraw. Six streams run for a minute. The default `covered` policy puts an opaque gate in front of them. Compare with `veil` (alpha 254), `open` (no gate), `tiny` (small sparks) and `overload` (more and larger glows behind a taller gate). A veil must keep every glow that the open scene draws. On the same device, compare one policy at a time at the same resolution and seed.
 
-The benchmark marks completion as a win after 3,600 ticks regardless of input. Expect `./rend check particles` to flag idle wins and no losses. `node --test tests/pixels/paint.mjs` checks the submitted layers and the unchanged world during drawing.
+In a playable build, press an arrow to start. Hold right to open the gate, left for the veil, up for tiny sparks or down for overload. Release for the opaque gate. In the mobile player, start a drag on the left half of the picture and slide in the same directions.
+
+The benchmark marks completion as a win after 3,600 ticks regardless of input. Expect `./rend check particles` to flag idle wins and no losses. `node --test tests/pixels/paint.mjs` checks the submitted layers, the hints for partly covered glows and the unchanged world during drawing.
 
 ```sh
 ./rend pace particles --on mac
+./rend playtest particles --policy overload --seed 1 --save overload.sparks
+./rend pace particles --replay overload.sparks --on chrome
 ./rend playtest particles --policy veil --seed 1 --save veil.sparks
 ./rend pace particles --replay veil.sparks --on chrome
 ./rend pace particles --replay veil.sparks --on page --host 100.64.0.7

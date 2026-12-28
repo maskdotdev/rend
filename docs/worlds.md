@@ -189,7 +189,7 @@ The last command stays open and [compares every edit](pixels.md#see-what-an-edit
 ./rend export check moth --version 1
 ```
 
-The Moth is a page of 26,656 bytes, 22.0 KB with gzip. The picture is drawn at the full resolution of the screen, whatever its size. [Draw with quads](drawing.md) has everything that `draw` can do, from a hundred thousand sprites to lights, particles and a camera that follows.
+The Moth's complete offline page fits in [a budget of 32,000 bytes](../tests/pixels/worlds.mjs). Run `node tests/pixels/worlds.mjs packages` to check it. The picture is drawn at the full resolution of the screen, whatever its size. [Draw with quads](drawing.md) has everything that `draw` can do, from a hundred thousand sprites to lights, particles and a camera that follows.
 
 ## Find out why
 
