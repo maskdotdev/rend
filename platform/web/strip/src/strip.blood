@@ -42,25 +42,6 @@ pub fn convert(mut rgba: [u32], width: u32, height: u32, flags: u32) -> u32 {
         let p = color(rgba[i],blue)
         rgba[i] = if ready { p } else { multiply(p) }
     }
-    let src = 0u64
-    for _ in 0..3 {
-        let dst = src+w*h
-        let at = dst
-        for y in 0..h/2 {
-            let row = src+y*2*w
-            for x in 0..w/2 {
-                let k = row+2*x
-                let a = rgba[k]
-                let b = rgba[k+1]
-                let c = rgba[k+w]
-                let d = rgba[k+w+1]
-                rgba[at] = box_four(a,b,c,d)
-                at += 1
-            }
-        }
-        src = dst
-        w /= 2
-        h /= 2
-    }
+    mipmaps(mut rgba,w,h)
     1
 }
