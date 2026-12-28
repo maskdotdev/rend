@@ -109,7 +109,7 @@ Measure progress by the work a developer can finish with Blood and the dependenc
 - Run `node tests/pixels/check.mjs` and `node tests/pixels/tune.mjs` for planted faults, independent replay, difficulty goals and patches. Add `--native` to the Rend commands to isolate the native implementation.
 - Run `./rend blood test tools/export/projects --format=compact` for the resolver, playtesting, replay, inspection, check and tune commands. The launcher keeps the compiler cache under `.rend/projects/.workspace` between source edits. It replaces staged sources under a writer lock and rechecks their content before publishing an executable. Run `node tests/pixels/compare.mjs` to test watched edits against per-seed results and `node --test tests/games/describe.mjs` for the public command and export decisions. The [host bridge](../tools/export/resolver.mjs) retains the path to the executable for one process. Batch related requests to avoid repeated process launches. Always read fresh project data when a preview rebuilds.
 
-**Font memory budgets**
+#### Font memory budgets
 
 Run `python3 tests/font_memory.py --full` with the two font installs above. The [check](../tests/font_memory.py) launches the release executable in a new process for each build. It measures peak resident memory with `wait4`, including file I/O, decoding, rendering, compression and writing the output. Compilation and any JS adapter are outside that process. Use `--latin-only` without Noto.
 
@@ -121,9 +121,17 @@ Run `python3 tests/font_memory.py --full` with the two font installs above. The 
 
 The first two rows take the maximum RSS and median elapsed time of three fresh processes. The complete set runs once to catch memory retained across pages. Custom page sizes and existing painted atlases can require more memory.
 
-Run `node tests/games/squares.mjs --browser` for the runtime budget. Chromium and WebKit each have to allocate a single 1 MiB RGBA level for the dedicated Latin atlas and at most 1 MiB per streamed R8 page. Check actual uploads, CPU reference pixels and replay. These are texture payloads. Driver overhead, browser caches, transient RGBA decode buffers and total device memory require separate measurements.
+Run `node tests/games/squares.mjs --browser` for the runtime budget. Chromium and WebKit each have to allocate a single 1 MiB RGBA level for the dedicated Latin atlas and at most 1 MiB per streamed R8 page. Check actual uploads, CPU reference pixels and replay. The test also rejects a browser bitmap or canvas on the font path and caps the compressed input, header, output and largest observed inflater chunk together at 2 MiB per fixture page. The worker checks the header, exact length and deflate checksum before handing off the mask.
 
-**Artwork measurements**
+#### Streamed color memory budgets
+
+Run `node tests/games/loading.mjs` to compare the shipped Blood module with an independent byte calculation and test cancellation during a partial upload. Add `--browser` for retry, hot reload, context restoration and recorded arrivals. Use `--cost` separately to measure a 2048 × 2048 WebP opening alongside a small page. It checks a 5 MiB worker limit for canvas pixels, readback and Wasm linear memory together, plus a 3 MiB limit on queued transfers for this fixture. Each color picture can have two strips outstanding, each containing at most 1 MiB of base color and 336 KiB of smaller levels. Two pictures can overlap.
+
+Include the decoded bitmap separately when estimating memory. For a 2048 × 2048 RGBA image that adds 16 MiB. The worker used to need a second full-size surface to draw the bitmap and could queue 21.25 MiB of levels per picture. These buffer counts exclude codec internals, garbage awaiting collection, browser caches, driver allocations and the final GPU textures. Measure process RSS and device memory separately. Compare worker throughput and time to arrival separately as decoding can overlap the upload.
+
+On this Mac, the fixture used 4.38 MiB of worker scratch and queued 2.66 MiB of transfers. The offline page grew from 567,983 to 571,811 bytes. Across seven alternating launches after warmup, the median from input to both arrivals fell from 400 to 376 ms in Chromium with 4× CPU throttling and SwiftShader, and from 455 to 421 ms in WebKit. The isolated WebKit worker took longer on the WebP (49 to 70 ms). The first upload began sooner (103 to 70 ms), overlapping the rest of the work. These timings describe this machine and this fixture.
+
+#### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.
 

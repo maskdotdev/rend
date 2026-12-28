@@ -198,7 +198,7 @@ Use your package name for `namespace`. The second command writes numbered WebP f
 "pictures": { "places": 2, "fonts": true, "files": ["art/jp-1.webp"] }
 ```
 
-Set `pictures.fonts` only when every streamed file is a square-letter page. WebGL then stores the alpha mask in one R8 level. The letter shader reads that level at every size. A full page at the default settings is 992 × 992 and uses 984,064 bytes of texture storage. Static atlases keep their colors. Leave the flag out when a streamed page can also supply a sprite or a material. These settings leave the picture numbers and the recording protocol unchanged.
+Set `pictures.fonts` only when every streamed file is a square-letter page. Blood extracts the alpha mask at build time. Both served and offline games deliver compressed row differences, so the worker can recover the mask without a browser bitmap or a color canvas. WebGL stores it in one R8 level. The letter shader reads that level at every size. A full page at the default settings is 992 × 992 and uses 984,064 bytes of texture storage. Static atlases keep their colors. Leave the flag out when a streamed page can also supply a sprite or a material. These settings leave the picture numbers and the recording protocol unchanged.
 
 - Choose `jp`, `kr`, `sc` or `tc` for Noto Sans Japanese, Korean, simplified Chinese or traditional Chinese. The default `weight` is 500. `name` changes the constant's name.
 - List just the square characters in `letters`, including punctuation. The tool names any it cannot paint. For chat, replace `letters` with `"set":"all"` for all the square letters in that font, or `"set":"hangul"` for the 11,172 Korean syllables. Use precomposed letters.
@@ -232,12 +232,14 @@ Each square takes one full step on the same baseline as the Latin letters. A squ
 
 `paragraph` and `fit` can break between ideographs and kana. They keep an opening bracket with what follows, and closing marks and small kana with what precedes, even if that group is wider than the line. Korean and Latin break at spaces. A word longer than the line is cut. This draws horizontal text without shaping or ruby.
 
-**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. A full default page holds 361 letters. Two resident 992 × 992 pages with `pictures.fonts` take 1.88 MiB of texture data together. The general color path takes 4.99 MiB per page including smaller copies. Browser image decoding and temporary upload buffers cost extra. Here are the downloads for the most common kana and ideographs.
+**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. A full default page holds 361 letters. Two resident 992 × 992 pages with `pictures.fonts` take 1.88 MiB of texture data together. The general color path takes 4.99 MiB per page including smaller copies. The worker also needs temporary space during [decoding and upload](engineering-plan.md#font-memory-budgets). These are the compressed mask bytes for the first two full pages of each common group at the default size, before base64 encoding in an offline game.
 
 | Language | First 361 letters | Next 361 |
 | --- | ---: | ---: |
-| Japanese | 188,848 bytes | 216,096 |
-| Simplified Chinese | 189,530 bytes | 215,288 |
+| Japanese | 160,575 | 185,064 |
+| Korean | 123,192 | 130,669 |
+| Simplified Chinese | 162,690 | 186,947 |
+| Traditional Chinese | 172,357 | 197,986 |
 
 A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tests/games/squares.mjs).
 
