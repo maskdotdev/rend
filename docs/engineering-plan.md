@@ -133,6 +133,14 @@ On this Mac, the fixture used 2.38 MiB of worker scratch on the direct path and 
 
 The offline page grew from 567,983 to 572,927 bytes. Across seven alternating launches after warmup, the median from input to both arrivals fell from 400 to 367 ms in Chromium with 4× CPU throttling and SwiftShader, and from 451 to 422 ms in WebKit. These timings describe this machine and this fixture.
 
+#### Native streaming budgets
+
+Run `node --test tests/pixels/native-pages.mjs` for Blood packing and independent pixel comparisons. With a C compiler and SDL 3.4 available through pkg-config, run `node tests/pixels/native-pages.mjs --sdl` for exact upload bytes, cancellation, corrupt input and shutdown with a full queue. Run `node tests/games/portable.mjs walk` on a Mac or Linux display for the packaged game, recorded arrivals, damage rejection and interpreter fallback after a module change.
+
+Keep at most two 256 KiB decoded strips in the queue and one in the consumer. The loader reuses a 280,000-byte input buffer. Count SDL scratch, file buffers, thread stack, driver staging and GPU residency separately. The render thread checks its 1.5 ms budget between submissions, so a single slow driver call can still overrun it. A frame must never submit more than 256 KiB of streamed pixels. Games without `pictures` omit the loader.
+
+On Apple silicon, five fresh runs of the SDL probe gave median peak process RSS of 9.41 MiB for an 8 × 8 color page, 11.63 MiB for 2048 × 2048 color and 10.67 MiB for a 992 × 992 font mask. The 2048 × 2048 page supplied 21.25 MiB in 85 strips. The probe replaces GL with a byte sink and runs without frame pacing. Its RSS and timings do not establish foreground device memory or time to first display. Track source bytes and native download bytes alongside RAM. A 398,752-byte WebP in this test expanded to about 6.9 MiB of native strips before archive compression.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.

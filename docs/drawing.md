@@ -56,7 +56,7 @@ Mix pages freely in one draw call. Each page takes four bytes per pixel on the g
 
 ## Load pictures during play
 
-For a typed game on the web, reserve places after the permanent atlas pages.
+For a typed game on the web or in a native SDL export, reserve places after the permanent atlas pages.
 Put `pictures` beside `presentation` in `export.json`.
 
 ```json
