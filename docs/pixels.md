@@ -85,10 +85,15 @@ Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used
 
 ```sh
 ./rend check quiver
+./rend check quiver --native
 ./rend check riftfall --full
 ```
 
 The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for every game. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
+
+Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels and typed quad games with no external artwork, custom material or dynamic screen. When Node and the WebAssembly toolchain are available, the default command also plays the independent Wasm build. Its picture host supplies the other renderers, including artwork and supported shaders.
+
+Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. When Node or the host source is absent, the command runs that native path automatically. Run the default command with the web tools installed before claiming cross-target agreement.
 
 | Check | What counts as broken |
 | --- | --- |
@@ -122,7 +127,9 @@ Say who should find the game how hard, and name a few constants that may change.
 ./rend tune driftline --goal 'hands wins 40..60%' --knob CRUISE:2200..2900 --knob CLOCK:900..1500
 ```
 
-Part of the first of three answers.
+For a short native search, try `./rend tune quiver --native --goal 'snap wins 38..55%' --knob GOAL:1..5 --seconds 1`. Blood builds one search worker and reuses each distinct setting. The time limit applies to search. Verification and the build from source take additional time. The default command also replays the answer in Wasm when the host is available.
+
+Part of the first of three answers for Driftline.
 
 ```text
 1. CRUISE 2500 -> 2340, CLOCK stays 1260
@@ -153,7 +160,7 @@ Repeat `--goal` for more. A curve fits better in a file, used with `--plan curve
 ```
 
 - **A knob** is a whole-number constant in the game's own package, up to six at once. Its value may be arithmetic, and constants made from it follow. `/10` sets the step. A name that is missing or declared twice is refused, and so is one that Blood needs while compiling, such as a pattern in `match`.
-- **An answer** changes as little as it can, as a share of each range. A second one must differ from it by a fifth of some range, so there may be only one. Each is confirmed on 1,000 seeds that the search never played, then built from the patched source, which must play exactly like the search did.
+- **An answer** changes as little as it can, as a share of each range. A second one must differ from it by a fifth of some range, so there may be only one. Each is confirmed on 1,000 seeds that the search never played, then built from the patched source, which must match the outcome, input count, final hash and metrics on all 1,000 seeds per goal policy.
 - **No answer** fails the command. It shows the closest setting and the limits that hold it back. If the current rules already meet the goal, it says so and stops.
 - **Any command that plays the game takes `--patch FILE`**, so you can run, compare, check or replay an answer before you apply it.
 
