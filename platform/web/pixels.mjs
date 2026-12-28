@@ -57,7 +57,8 @@ let reader, readerAt, deferred, pictures;
 let form, formAt;
 const wheel = @WHEEL@ ? trackWheel() : null;
 const fingers = @FINGERS@ ? trackFingers(project) : null;
-const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
+const server = @SERVER@ ? createServer(project, @ADAPTER@, fail, () => ask("rend_facts", runAt, SPAN, historyAt, HISTORY)) : null;
+const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server.connect : @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let buffer, run, out, pace, events, picture; // the game's memory and our views of it
@@ -78,6 +79,7 @@ function look() {
   if (@FINGERS@) fingers.bind(buffer, historyAt);
   if (@PICTURES@) pictures.bind(buffer, historyAt);
   if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
+  if (@SERVER@) server.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
@@ -100,6 +102,10 @@ function call(name, ...values) {
   const status = ask(name, ...values);
   if (@QUADS@ && status !== 1 && name === "rend_draw") {
     const why = project.drawErrors[picture[2]];
+    if (why) throw Error(why);
+  }
+  if (@SERVER@ && status !== 1 && name === "rend_advance") {
+    const why = project.askErrors[server.lost()];
     if (why) throw Error(why);
   }
   if (status !== 1) throw new Error(`${name} returned ${status}`);
@@ -402,6 +408,7 @@ function restart(profile, first, resizing = false) {
   const version = watch?.version ?? project.tape.version;
   const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
   call("rend_open", seed, profile, version, access, ...session);
+  if (@SERVER@) server.open();
   if (@PICTURES@) pictures.follow();
   accept();
   if (@READER@) {
@@ -469,6 +476,8 @@ function step(delay, input, restoring) {
   }
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
+    // A run that waits goes on only with a key. Until then there is nothing to compare.
+    if (@SERVER@ && !demo && !input && (keys || !(flags & WAIT))) server.queue(messages);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);
@@ -500,10 +509,12 @@ function step(delay, input, restoring) {
   }
   if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
     messages.consumed();
+    if (@SERVER@) server.consumed();
     if (@TYPING@) form.consumed();
     reportRest();
     messages.start(); // the first live tick after a replay or demo
     messages.dispatch();
+    if (@SERVER@) server.dispatch();
   }
   if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
   if (@SAVES@ && flags & SAVE) save();

@@ -1,0 +1,83 @@
+namespace harbor
+
+// Ships wait in a harbor that only a server knows. Every way into a world asks for something here, so one tick can ask for five
+// things at once.
+
+const SHIPS: u32 = rend.facts.SHIPS
+const TIDE: u32 = rend.facts.TIDE
+const BERTH: u32 = 1 // a finger that lifts gives the first ship a berth, and the game waits for the answer
+const SEEK: u32 = 2 // a line that was typed
+const MEET: u32 = 3 // somebody taps into the field
+const THANK: u32 = 4 // for each message
+const STEER: u32 = 5 // the newest counts
+const MANY: u32 = 6
+
+const STEERS: u32 = 1
+const BURST: u32 = 2 // asks for as many things as x says
+const ANEW: u32 = 4 // the game throws its own world away
+const ANSWER: u32 = 20
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0,
+    waiting: u32 = 0, answer: u32 = 0, // the request that nobody has answered yet, and what the last answer said
+    told: u32 = 0, tides: u32 = 0, // which facts came with this tick, and how often the tide did
+    fleet: u32 = 0, // the ships at the time of the last message
+    server: rend.Server = rend.Server.new()
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { w.server.pass(part, mut words) }
+
+    fn told(mut w: Self, fact: u32) {
+        w.told |= 1 << fact
+        if fact == TIDE { w.tides += 1 }
+    }
+    fn receive(mut w: Self, kind: u32, words: [u32]) {
+        w.fleet = w.server.count(SHIPS)
+        if kind == ANSWER {
+            if words.len() == 2 && words[0] == w.waiting { w.waiting = 0; w.answer = words[1] }
+            return
+        }
+        let _ = w.server.ask([THANK, kind])
+    }
+    fn fingers(mut w: Self, list: [rend.play.Finger]) {
+        for f in list { if f.phase == .Left && w.server.count(SHIPS) != 0 { w.waiting = w.server.ask([BERTH, w.server.row(SHIPS, 0)[0]]) } }
+    }
+    fn focused(mut w: Self, field: u32) { let _ = w.server.ask([MEET, field]) }
+    fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
+        if text.len() != 0 { let _ = w.server.ask([SEEK, text.len().to_u32(), text[0].to_u32()]) }
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        if input.keys & ANEW != 0 { w = World {} }
+        w.tick += 1
+        if input.keys & STEERS != 0 { let _ = w.server.latest([STEER, input.x, input.y]) }
+        if input.keys & BURST != 0 { for i in 0..input.x { let _ = w.server.ask([MANY, i]) } }
+    }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.server.count(SHIPS)
+        fields[1] = w.server.total(SHIPS)
+        fields[2] = w.waiting
+        3
+    }
+    fn fields(w: Self, mut form: rend.Form) {
+        form.add(rend.Field { id: 1, area: rend.area(20, 10, 200, 24), size: 14, kind: "search" }, "Seek a ship", "")
+    }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 320, 240), 0x12324aff)
+        let high = std.num.min(w.server.fact(TIDE)[0], 40).to_i32()
+        c.solid(rend.area(0, 240 - high, 320, high + 1), 0x2f7fa8ff)
+        for i in 0..std.num.min(w.server.count(SHIPS), 14) {
+            let ship = w.server.row(SHIPS, i)
+            c.solid(rend.area(20, 40 + i.to_i32() * 13, (ship[1] % 250).to_i32() + 10, 9), ship[2] << 8 | 0xff)
+        }
+        // More ships than there is room for.
+        if w.server.total(SHIPS) > w.server.count(SHIPS) { c.solid(rend.area(300, 10, 10, 10), 0xffb400ff) }
+    }
+    fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
+        for pixel in mut pixels { pixel = rend.pixels.opaque(0x12324a) }
+    }
+}

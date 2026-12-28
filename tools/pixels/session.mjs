@@ -158,6 +158,10 @@ pub fn rend_read(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<Worl
 @export("rend_fields")
 pub fn rend_fields(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World>(r[0], mut form[0]) }
 ` : ""
+  const facts = messages?.server?.facts.length ? `
+@export("rend_facts")
+pub fn rend_facts(mut r: [World], mut h: [u32]) -> u32 { rend.play.facts<World>(mut r, mut h) }
+` : ""
   // Only the Mac player manages its window. A game of words may draw its own buttons over the finished picture.
   const own = defines.has("window")
   const frame = target === "native" ? `
@@ -190,7 +194,7 @@ pub fn rend_window_draw(token: u32, hover: u32, full: u32, mut pixels: [u32]) ->
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
-    TAIL: events + music + reader + form + frame + (developer ? inspection(project, defines) : ""),
+    TAIL: events + music + reader + form + facts + frame + (developer ? inspection(project, defines) : ""),
   }
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }

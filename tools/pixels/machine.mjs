@@ -36,6 +36,12 @@ export const drawErrors = {
   7: "Enable presentation.squares and pictures to draw square letters.",
 }
 
+// Why a world with a rend.Server refused a tick, by the word that it leaves in place of its requests.
+export const askErrors = {
+  0xffffffff: "World asked for more in one tick than messages.requests in export.json allows. Raise it, up to 64, or ask for less.",
+  0xfffffffe: "World asked for something with more words than messages.words in export.json allows. Raise it, up to 1024.",
+}
+
 // The first tick marks a request as new. Only a file still pending on the next tick can arrive.
 export function pictureMessage(kind, places, inbox) {
   let n = 2
@@ -100,7 +106,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
   const s = view(room), past = view(journal), previous = view(earlier), o = view(output), metrics = view(measured)
   // A typed history starts with 32 bot notes, then the two lengths and the request and input buffers.
   const places = project.pictures && past.subarray(-project.pictures.places)
-  const inbox = project.messages && past.subarray(34 + project.messages.words, history - (places?.length ?? 0))
+  const server = project.messages?.server, tail = history - (places?.length ?? 0) - (server?.part ?? 0)
+  const inbox = project.messages && past.subarray(34 + project.messages.words, tail)
   function deliver(batch) {
     if (batch !== undefined) {
       if (!inbox || !(batch instanceof Uint32Array) || batch.length > inbox.length) throw Error("Invalid message batch for this game.")
@@ -125,7 +132,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
       const why = drawErrors[view(screen)[2]]
       if (why) throw Error(why)
     }
-    throw Error("Wasm refused " + name)
+    const lost = server && name === "rend_advance" && askErrors[past[tail + 1]]
+    throw Error(lost || "Wasm refused " + name)
   }
   if (visual) check("rend_prepare", ...sprites, ...wall)
 
@@ -207,6 +215,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
       if (!inbox) throw Error("This game has no messages.")
       return past.subarray(34, 34 + past[33])
     },
+    // Adds the message that makes true what facts.mjs wrote into the history.
+    facts: () => ask("rend_facts", ...run, ...journal),
     agent: policy => ask("rend_agent", ...run, policy, ...journal),
     profile: () => ask("rend_profile", ...run),
     startProfile: policy => typed ? 0 : ask("rend_start_profile", policy),

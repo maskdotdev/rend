@@ -1,0 +1,29 @@
+namespace rend
+
+// The build writes this file anew for a project with messages.requests or messages.facts, since Blood wants the length of an
+// array as a number. See tools/pixels/facts.mjs. These numbers serve the engine's own tests.
+
+const SERVER_REQUESTS: u32 = 3 // that fit into one tick
+const SERVER_WORDS: u64 = 4 // in the longest request, and in the longest message of the adapter
+const SERVER_FACTS: u64 = 3
+const SERVER_ROWS: [u32; 3] = [6, 0, 5] // the room in each list, and none for a fact that is no list
+const SERVER_WIDE: [u32; 3] = [3, 2, 1] // words in a row
+const SERVER_START: [u32; 3] = [0, 18, 20] // where the rows of each begin among all words
+const SERVER_FIRST: [u32; 3] = [0, 0, 6] // and its order among all orders
+const SERVER_ALL: u64 = 25 // words of all rows
+const SERVER_MOST: u64 = 6 // rows in the longest list
+const SERVER_HEADS: u64 = 8 // a power of two that is no smaller
+const SERVER_PART: u64 = 74 // the session's words for all this, as laid out in server.blood
+const SERVER_ASKS: u64 = 18 // words of its requests
+
+/// What a game asks of a server and what it knows from it. Keep one in the world. The build gives it the room that the
+/// project's export.json asks for.
+@derive(Copy, Eq) @repr(C)
+pub struct Server {
+    priv turn: u32 = 0, // how often facts have come
+    priv number: u32 = 0, // of the last request
+    priv many: u32 = 0, priv used: u32 = 0, priv lost: u32 = 0, // requests of this tick, their words, and why one had no room
+    priv asks: [u32; 18] = [0; 18],
+    priv counts: [u32; 3] = [0; 3], priv totals: [u32; 3] = [0; 3], priv known: [u32; 3] = [0; 3],
+    priv words: [u32; 25] = [0; 25], priv order: [u16; 12] = [0; 12]
+}

@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { WHEEL } from "./wheel.mjs"
+import { serverFiles } from "./facts.mjs"
 import { clipSlots } from "./presentation.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -122,7 +123,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
  *  keeps its test files and its own manifest, which declares what they may use. A package has its folder in `home`, and
  *  in `at` the one it gets in a build's workspace. They only differ for a game outside this repository, which is built
  *  in games/NAME. The files go by that second path, and so does `edits`, the text to build in place of some of them. */
-export function sources({ name, home, edits, presentation, reader, screen, fingers, wheel, typing, pictures }, tests = false) {
+export function sources({ name, home, edits, presentation, reader, screen, fingers, wheel, typing, pictures, messages }, tests = false) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
   const packages = new Map([[name, open(name, home, home)]])
   for (const { home: from, deps } of packages.values()) {
@@ -153,6 +154,12 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
     files.set(form, files.get(form).replace("BYTES: u64 = 200", "BYTES: u64 = " + bytes)
       .replace("[Line; 4]", `[Line; ${fields}]`).replace("1_824", fields * (bytes + 256)))
     files.set(line, files.get(line).replaceAll("; 200]", `; ${bytes}]`))
+  }
+  if (messages?.server && files.has(play)) {
+    for (const [path, text] of serverFiles(messages)) files.set(path, text)
+    // Without its default the compiler asks for the one line that joins the world to the session.
+    files.set(play, files.get(play).replace("SERVER: u64 = 0", "SERVER: u64 = " + messages.server.part)
+      .replace(/(fn server\(.*?\) -> u32) \{ 1 \}/, "$1"))
   }
   const squares = "engine/src/squares.blood"
   if (files.has(squares)) {

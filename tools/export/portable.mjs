@@ -26,12 +26,20 @@ function key(code) {
   return "SDL_SCANCODE_" + (special[code] ?? code.replace(/^(Key|Digit|Arrow)/, "").replace(/^Numpad/, "KP_").toUpperCase())
 }
 
+// Only a world with a rend.Server has these, and only then does the player compile what goes with them.
+function serverHeader(server) {
+  if (!server) return ""
+  const { part, asks, facts, all } = server, list = pick => `{${facts.map(pick).join(", ")}}`
+  return `#define SESSION_SERVER ${part}\n#define SESSION_ASKS ${asks}\n` + (facts.length ? `#define SESSION_FACTS ${facts.length}\n` +
+    `#define SESSION_FACT_WORDS ${all}\n#define SESSION_ROWS ${list(({ rows }) => rows)}\n#define SESSION_WIDE ${list(({ wide }) => wide)}\n` : "")
+}
+
 export function sessionHeader(project) {
   const bindings = Object.entries(project.bindings).map(([code, mask]) => `[${key(code)}] = ${mask}u`)
   // The SDL preview ABI also defines REND_WORDS, so keep the session constants separate.
   return header(project).replaceAll("#define REND_", "#define SESSION_")
     .replace(/^#define SESSION_KEYS .+$/m, `#define SESSION_KEYS {${bindings.join(", ") || "0"}}`) +
-    `#define SESSION_CONTINUOUS ${Number(!!project.messages?.continuous)}\n` +
+    `#define SESSION_CONTINUOUS ${Number(!!project.messages?.continuous)}\n` + serverHeader(project.messages?.server) +
     `#define SESSION_TOUCH ${Number(project.touch)}\n#define SESSION_ID "${project.id}"\n`
 }
 
@@ -159,6 +167,7 @@ export async function portable(project, platform, version, temp, run, native) {
     "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,
     `set(REND_QUADS ${project.presentation?.quads ? "ON" : "OFF"})`,
     `set(REND_AUDIO ${project.audio ? "ON" : "OFF"})`,
+    ...project.messages?.server?.facts.length ? ["set(REND_FACTS ON)"] : [],
     ...compiled ? [`set(REND_COMPILED "${compiled}")`, `set(REND_COMPILED_FILE ${natives[target]?.file ?? "game.a"})`] : [],
     `set(REND_LARGE_ATLAS ${project.presentation?.largeAtlas ? "ON" : "OFF"})`, "",
   ].join("\n"))

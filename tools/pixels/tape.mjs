@@ -2,6 +2,7 @@
 // settings and C players as a generated header. Each project lists its supported rule versions, oldest first.
 import { WHEEL } from "./wheel.mjs"
 import { FINGERS } from "./fingers.mjs"
+import { TOLD } from "./facts.mjs"
 import { pixelTape, messageTape } from "../../platform/web/pixel-tape.mjs"
 
 // Header words in file order. Each run after them holds its keys, then x, y and its length - 1.
@@ -53,6 +54,7 @@ export function tapeFormat({ words, width, height, keys, tape, messages, screen,
   if (wheel) engine[WHEEL] = 4
   if (typing) engine[typing.kind] = typing.words
   if (pictures) engine[pictures.kind] = 2 * pictures.places
+  if (messages?.server?.message) engine[TOLD] = messages.server.message
   const engineWords = Object.values(engine).reduce((sum, n) => sum + 2 + n, 0)
   if (screen) [width, height] = screen.max
   integer("width", width, 1, 4096)

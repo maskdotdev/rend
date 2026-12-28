@@ -39,7 +39,11 @@ export function client(project) {
   if (project.typing) result.typing = project.typing
   if (project.screen) result.screen = project.screen
   if (project.fingers) result.fingers = project.fingers
-  if (project.messages) result.messages = { words: project.messages.words, queue: project.messages.queue }
+  if (project.messages) {
+    const { words, queue, server } = project.messages
+    result.messages = { words, queue }
+    if (server) result.messages.server = { asks: server.asks, facts: server.facts, part: server.part }
+  }
   if (save) result.save = { web: save.web }
   return result
 }

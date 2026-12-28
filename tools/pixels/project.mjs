@@ -9,6 +9,7 @@ import { keyCode } from "./host.mjs"
 import { tapeFormat } from "./tape.mjs"
 import { screenSettings } from "./screen.mjs"
 import { typingSettings } from "./typing.mjs"
+import { serverSettings } from "./facts.mjs"
 import { NOTES } from "./world.mjs"
 
 const AREA = 1 << 23, WORDS = 1 << 22
@@ -103,7 +104,8 @@ export function gameProject(project, config, folder, requested = project.rendere
   let messages
   if (project.messages !== undefined) {
     if (!typed) fail("needs a typed world for messages")
-    const { words, queue, continuous = false, adapter } = record(project.messages, "messages setting", ["words", "queue", "continuous", "adapter"])
+    const { words, queue, continuous = false, adapter, requests, facts } =
+      record(project.messages, "messages setting", ["words", "queue", "continuous", "adapter", "requests", "facts"])
     whole(words, "messages.words", 1, 1024)
     whole(queue, "messages.queue", 1, 64)
     if (typeof continuous !== "boolean") fail("needs true or false for messages.continuous")
@@ -113,6 +115,8 @@ export function gameProject(project, config, folder, requested = project.rendere
       fail("needs messages.adapter to name a local .mjs file without links")
     }
     messages = { words, queue, continuous, adapter: adapter && relative(root, join(folder, adapter)) }
+    const server = serverSettings({ requests, facts }, words, record, whole, fail)
+    if (server) messages.server = server
   }
   const { save, server } = project
   if (server !== undefined) {
@@ -229,7 +233,7 @@ export function gameProject(project, config, folder, requested = project.rendere
   if (messages) game.messages = messages
   const { engineWords } = tapeFormat(game)
   if (messages) {
-    game.history += 2 + messages.words + messages.queue * (2 + messages.words) + engineWords
+    game.history += 2 + messages.words + messages.queue * (2 + messages.words) + engineWords + (messages.server?.part ?? 0)
     if (engineWords) messages.engineWords = engineWords
   }
   // All variants have the same rules, tape, saves and controls. Only the presenter is selected.
