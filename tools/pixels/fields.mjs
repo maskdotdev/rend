@@ -16,26 +16,23 @@ export const viewOf = words => new DataView(words.buffer, words.byteOffset, word
 
 /**
  * Every number of a world in memory order, as { path, kind, read(view) }. With `most`, an array shows only that
- * many entries and `left` counts the others by the name of their array. `facts` are those of export.json, which name what a
- * rend.Server holds: server.goods[3][1] is a word of the fourth row, and reads as undefined while the list is shorter.
+ * many entries and `left` counts the others by the name of their array. `facts` are those that the world was built with.
+ * They name what a rend.Server holds: server.goods[3][1] is a word of the fourth row, and undefined while the list is shorter.
  */
 export function readFields(type, most = Infinity, facts = []) {
   const fields = [], left = {}
-  /** Whether a world was built with these facts. An older one keeps the names of its memory. */
-  function told({ name, fields }) {
-    const long = what => fields.find(field => field.name === what)?.counts[0]
-    return name === "rend_Server" && facts.length > 0 && long("counts") === facts.length && long("words") === facts.reduce((sum, { rows, wide }) => sum + (rows || 1) * wide, 0)
-  }
   function server(type, at, path) {
     const kind = "uint32_t", place = name => at + type.fields.find(field => field.name === name).at, word = at => view => view.getUint32(at, true)
     let words = place("words"), order = place("order")
     for (const field of type.fields.filter(({ counts }) => !counts.length)) entries(field.type, field.counts, at + field.at, `${path}.${field.name}`)
     for (const [k, { name, rows, wide }] of facts.entries()) {
-      const own = `${path}.${name}`, from = words, places = order, count = word(place("counts") + 4 * k), across = Math.min(wide, most)
-      if (rows) fields.push({ path: own + ".count", kind, read: count }, { path: own + ".total", kind, read: word(place("totals") + 4 * k) })
+      const own = `${path}.${name}`, count = place("counts") + 4 * k, across = Math.min(wide, most)
+      fields.push({ path: own + ".count", kind, read: word(count) })
+      if (rows) fields.push({ path: own + ".total", kind, read: word(place("totals") + 4 * k) })
       for (let i = 0; i < Math.min(rows || 1, most); i++) for (let j = 0; j < across; j++) {
-        fields.push(rows ? { path: `${own}[${i}][${j}]`, kind, read: view => i < count(view) ? view.getUint32(from + 4 * (view.getUint16(places + 2 * i, true) * wide + j), true) : undefined }
-          : { path: `${own}[${j}]`, kind, read: word(from + 4 * j) })
+        const slot = order + 2 * i, column = words + 4 * j, step = 4 * wide
+        fields.push(rows ? { path: `${own}[${i}][${j}]`, kind, read: view => i < view.getUint32(count, true) ? view.getUint32(column + step * view.getUint16(slot, true), true) : undefined }
+          : { path: `${own}[${j}]`, kind, read: word(column) })
       }
       if (rows > most) left[own] = rows - most
       if (!rows && wide > most) left[own] = wide - most
@@ -44,7 +41,7 @@ export function readFields(type, most = Infinity, facts = []) {
     }
   }
   function add(type, at, path) {
-    if (type.fields && told(type)) return server(type, at, path)
+    if (type.name === "rend_Server" && facts.length) return server(type, at, path)
     if (!type.fields) {
       const read = readers[type.kind]
       fields.push({ path, kind: type.kind, read: view => read(view, at) })

@@ -54,7 +54,8 @@ export async function openGame(project, rules) {
   const type = layouts(readFileSync(join(dir, "game.h"), "utf8")).get(project.name + "_World")
   if (!type) throw Error(`World of ${project.name} has a field whose type the C header does not describe, so its fields cannot be read`)
   const world = await fromModule(project, readFileSync(join(dir, "game.wasm")))
-  return { project, world, type, fields: readFields(type, Infinity, project.messages?.server?.facts).fields, rules: basename(dir).slice(0, NAME), old: rules !== undefined }
+  const { facts } = JSON.parse(readFileSync(join(dir, "world.json"), "utf8"))
+  return { project, world, type, facts, fields: readFields(type, Infinity, facts).fields, rules: basename(dir).slice(0, NAME), old: rules !== undefined }
 }
 
 // ---- Playing ----
@@ -119,7 +120,7 @@ function changes(fields, before, after, limit) {
 /** The world at one moment. Without a pattern a long array shows its first entries. */
 export function moment(game, tape, at = tape.length, pattern) {
   const { world } = game, view = viewOf(world.s)
-  const { fields, left } = pattern === undefined ? readFields(game.type, SHOWN, game.project.messages?.server?.facts) : { fields: select(game.fields, pattern), left: {} }
+  const { fields, left } = pattern === undefined ? readFields(game.type, SHOWN, game.facts) : { fields: select(game.fields, pattern), left: {} }
   let before, found
   const end = walk(game, tape, tick => {
     if (tick === at - 1) before = viewOf(world.s.slice())
@@ -135,13 +136,14 @@ export function moment(game, tape, at = tape.length, pattern) {
 /** Every stretch of moments where a condition holds, as [from, to) in `spans`. */
 export function when(game, tape, text) {
   const { holds, fields } = condition(game.fields, text), view = viewOf(game.world.s)
-  const copy = game.world.s.slice(), copied = viewOf(copy), spans = [], ranges = fields.slice(0, 8).map(field => ({ field, low: field.read(view), high: field.read(view) }))
+  const copy = game.world.s.slice(), copied = viewOf(copy), spans = [], ranges = fields.slice(0, 8).map(field => ({ field }))
   let before = null, open
   const end = walk(game, tape, tick => {
     for (const range of ranges) {
       const now = range.field.read(view)
-      if (tick === 0 || now < range.low) range.low = now
-      if (tick === 0 || now > range.high) range.high = now
+      if (now === undefined) continue // a row that is not there
+      if (range.low === undefined || now < range.low) range.low = now
+      if (range.high === undefined || now > range.high) range.high = now
     }
     const now = holds(view, before)
     if (now && !open) spans.push(open = { from: tick, ...(tick && { by: held(game, tape.at(tick - 1)) }), values: values(fields.slice(0, 8), view) })
@@ -183,8 +185,10 @@ function turns(series, least) {
 /** The way of one field: each step if there are few, or its larger turns, or the range in equal parts of the run if
  *  it keeps going up and down. */
 function way(list, kind) {
-  const series = list.map(Number), steps = [0]
-  let low = 0, high = 0
+  // While a row is not there, its last value stands in, and before that its first.
+  const first = Math.max(0, list.findIndex(value => value !== undefined)), series = [], steps = [0]
+  for (const value of list) series.push(Number(value ?? series.at(-1) ?? list[first]))
+  let low = first, high = first
   for (let i = 1; i < list.length; i++) {
     if (!Object.is(list[i], list[i - 1])) steps.push(i)
     if (series[i] < series[low]) low = i
@@ -203,7 +207,7 @@ function way(list, kind) {
         if (series[tick] < series[low]) low = tick
         if (series[tick] > series[high]) high = tick
       }
-      return [parts[i], plain(list[low], kind), plain(list[high], kind)]
+      return [parts[i], plain(list[low] ?? series[low], kind), plain(list[high] ?? series[high], kind)]
     }) }
   }
   return { ...range, turns: at(found), ...(least && { least: Number(least.toPrecision(3)) }) }
@@ -228,10 +232,17 @@ export function against(a, b, pattern) {
   const pairs = chosen.filter(({ path }) => others.has(path)).map(field => [field, others.get(field.path)])
   const only = [one.game.fields.filter(({ path }) => !others.has(path)), two.game.fields.filter(({ path }) => !names.has(path))].map(list => list.map(({ path }) => path))
   const layout = ({ fields }) => JSON.stringify(fields.map(({ path, kind }) => [path, kind])), alike = layout(one.game) === layout(two.game)
-  const differ = () => alike && one.bytes.equals(two.bytes) ? [] : pairs.filter(([x, y]) => {
+  const apart = pairs => pairs.filter(([x, y]) => {
     const [p, q] = [x.read(one.view), y.read(two.view)]
     return p != q && !(Number.isNaN(p) && Number.isNaN(q))
   })
+  // Worlds can differ where a rend.Server keeps something that no name shows, such as a row that left the list. Then its memory says where.
+  let memory
+  function differ() {
+    if (alike && one.bytes.equals(two.bytes)) return []
+    const named = apart(pairs)
+    return named.length || !alike || pattern !== undefined || !one.game.facts ? named : apart(memory ??= readFields(one.game.type).fields.map(field => [field, field]))
+  }
 
   const recordings = a.tape !== b.tape, shared = Math.min(a.tape.length, b.tape.length)
   let inputs
@@ -249,13 +260,13 @@ export function against(a, b, pattern) {
   for (;;) {
     const tick = one.run.tick
     if (followed <= AHEAD) {
-      const apart = differ(), added = apart.filter(([{ path }]) => !seen.has(path)).map(([{ path }]) => path)
+      const different = differ(), added = different.filter(([{ path }]) => !seen.has(path)).map(([{ path }]) => path)
       for (const path of added) seen.add(path)
-      if (apart.length && !worlds) {
-        worlds = { tick, ...(tick && { by: [one, two].map(({ game, tape }) => held(game, tape.at(tick - 1))) }), count: apart.length,
-          fields: Object.fromEntries(apart.slice(0, CHANGES).map(([x, y]) => [x.path, [value(x, one.view), value(y, two.view)]])) }
-      } else if (added.length) spread.push({ tick, differ: apart.length, added: added.slice(0, CHANGES), ...(added.length > CHANGES && { more: added.length - CHANGES }) })
-      if (apart.length) {
+      if (different.length && !worlds) {
+        worlds = { tick, ...(tick && { by: [one, two].map(({ game, tape }) => held(game, tape.at(tick - 1))) }), count: different.length,
+          fields: Object.fromEntries(different.slice(0, CHANGES).map(([x, y]) => [x.path, [value(x, one.view), value(y, two.view)]])) }
+      } else if (added.length) spread.push({ tick, differ: different.length, added: added.slice(0, CHANGES), ...(added.length > CHANGES && { more: added.length - CHANGES }) })
+      if (different.length) {
         followed++
         if (!open) stretches.push(open = [tick, tick])
         open[1] = tick + 1

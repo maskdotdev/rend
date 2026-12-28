@@ -449,9 +449,9 @@ The list is part of the world, and a world is copied once a tick. 10,000 rows of
 
 A row that comes, goes or changes sends itself and a few words. Two changes far apart in one tick also send the order between them, one word for two rows. A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `node tests/games/facts.mjs --cost`.
 
-**Say when something ends, not how long is left.** What is left is another number in every tick, and a row that is told once more would begin its wait anew. Give the row the server's time instead. Tell the clock itself as a fact now and then, and let the world count on between.
+**Say when something ends, not how long is left.** What is left is another number in every tick, and a row that is told once more would begin its wait anew. Give the row the server's time instead. Tell the clock itself as a fact now and then, and let the world count on between. Count its milliseconds from the start of the session, since a word holds only 49 days of them.
 
-**Keep the places of a list that something points at.** If a target is the fourth creature, no creature may move up when the second one goes. Let such a list always have all its places, with zeros in an empty one, and use the place that was free the longest next. In any other list, look for a row by a key in its words.
+**Point at a row by a key, not by its place.** Rows move up when one goes, so the fourth creature is soon another one. Put a number that nobody else gets into each row and look for that. For a few dozen rows a list may instead have fixed places, with zeros in an empty one, which saves the search. Even there the key has to tell whether the place was taken again.
 
 In your own Blood tests, `w.server.learn(rend.facts.GOODS, words)` tells the world a list, all rows behind each other, and `w.server.hear(mut words)` takes the oldest request that it asked. `learn` calls no `told`, so call it yourself where it matters.
 

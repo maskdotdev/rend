@@ -85,6 +85,7 @@ pub fn Server.fact(s: Server, fact: u32) -> [u32] {
 /// game, which have no page around them. In a page the adapter has the last word.
 pub fn Server.learn(mut s: Server, fact: u32, words: [u32]) {
     let k = fact.to_u64()
+    assert k < SERVER_FACTS
     let wide = SERVER_WIDE[k].to_u64()
     let room = SERVER_ROWS[k].to_u64()
     let rows = words.len() / wide
@@ -96,6 +97,7 @@ pub fn Server.learn(mut s: Server, fact: u32, words: [u32]) {
     s.counts[k] = count.to_u32()
     s.totals[k] = rows.to_u32()
     s.known[k] = std.num.max(s.known[k], count.to_u32())
+    s.turn = s.turn.wrapping_add(1) // so a page looks at all of it again
 }
 
 /// Takes the oldest request that nobody has heard yet, writes its words and returns how many there are. For the tests of a game too.
@@ -127,6 +129,7 @@ priv fn Server.leave(mut s: Server, mut part: [u32]) -> u32 {
     part[1] = if s.lost != 0 { s.lost } else { s.used }
     if s.lost != 0 { return 0 }
     if part.len() > 2 { for i in 0..s.used.to_u64() { part[2 + i] = s.asks[i] } }
+    for i in 0..s.used.to_u64() { s.asks[i] = 0 } // what was asked is no part of the world any more
     s.many = 0
     s.used = 0
     1

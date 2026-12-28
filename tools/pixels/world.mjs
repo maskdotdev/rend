@@ -73,16 +73,17 @@ export function checkPadding(project, header) {
 /**
  * What a host may know about a World without running it. `words` is its size and `fields` the word and type of
  * each number at its top level. `layout` changes with the name, type or place of any field. A session must never
- * move into a world with another layout, even one of the same size.
+ * move into a world with another layout, even one of the same size. `facts` are the names and sizes that a rend.Server was built with.
  */
-export function describeWorld(name, header) {
+export function describeWorld(name, header, server) {
   const size = sizeOf(name, header)
   const types = header.slice(header.indexOf('extern "C"'), header.search(/^extern \w+ rend_/m)).replaceAll(name + "_", "")
   const body = types.match(new RegExp(`^typedef struct \\w+ \\{\\n([^}]*)\\} World;$`, "m"))?.[1] ?? ""
   const simple = new Map([...body.matchAll(/^ +(u?int32_t|float) (\w+);$/gm)].map(([, type, field]) => [field, type]))
   const fields = (layouts(header).get(name + "_World")?.fields ?? []).filter(({ name }) => simple.has(name))
   return { words: size / 4, layout: createHash("sha256").update(types).digest("hex").slice(0, 16),
-    fields: Object.fromEntries(fields.map(({ name, at }) => [name, [at / 4, simple.get(name)]])) }
+    fields: Object.fromEntries(fields.map(({ name, at }) => [name, [at / 4, simple.get(name)]])),
+    ...(server?.facts.length && { facts: server.facts.map(({ name, rows, wide }) => ({ name, rows, wide })) }) }
 }
 
 // Blood refuses a bool that is not 0 or 1 and an enum without that value, so dirty memory needs a legal one.

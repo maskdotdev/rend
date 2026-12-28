@@ -260,7 +260,7 @@ export async function compile(project, dir, target, developer = false, room = jo
       if (typed) {
         const text = readFileSync(header, "utf8")
         await checkWorld(project, readFileSync(file), text)
-        writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text)) + "\n")
+        writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text, project.messages?.server)) + "\n")
       }
     } else {
       await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", device ? device.emit : "staticlib",
@@ -270,7 +270,7 @@ export async function compile(project, dir, target, developer = false, room = jo
         const header = join(out, "game.h"), text = readFileSync(header, "utf8")
         if (typed) {
           checkPadding(project, text)
-          writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text)) + "\n")
+          writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text, project.messages?.server)) + "\n")
         }
         // Players hold every world and picture as words, so they see one interface whatever its type.
         writeFileSync(header, text.replace(/^extern \w+ rend_.*$/gm, line => line.replaceAll(/\w+_(World|Canvas) \*/g, "uint32_t *")))
