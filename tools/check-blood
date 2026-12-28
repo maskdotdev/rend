@@ -137,6 +137,10 @@ done
         grep -qF 'WebAssembly was unavailable' checked
         grep -qF 'native tick' checked
         grep -qF '4,386 frames drawn by the native recorder' checked
+        # The measured worker can open a PNG without a JS image or canvas library.
+        printf '%b' "\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\010\000\000\000\010\010\006\000\000\000\304\017\276\213\000\000\000\017\111\104\101\124\170\332\143\150\040\000\030\106\206\002\000\004\346\200\001\252\342\070\216\000\000\000\000\111\105\116\104\256\102\140\202" > examples/lantern/page.png
+        sed 's/"quads": 2048/"quads": 2048, "atlas": "page.png"/' examples/lantern/export.json > presented
+        mv presented examples/lantern/export.json
         ./rend check lantern --native --json > checked
         grep -qF '"passed":true' checked
         grep -qF 'frames drawn by the native recorder' checked

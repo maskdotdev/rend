@@ -24,6 +24,9 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
         if !typed && (template == "trace" || template == "why") { continue }
         let file = if template == "single" { "main" } else { template.clone() }
         let text = stage_fill(single_template(root, template)?, values)?
+        if template == "probe" && measured && single_textures(project) {
+            text = single_change(text, "    if g.profile > PROFILE", "    if order.count != 0 { g.meter.lens.load()? }\n    if g.profile > PROFILE")?
+        }
         if template == "single" && measured { text = single_change(text, SINGLE_PROBE, "${SINGLE_PAINT}${SINGLE_PROBE}")? }
         files.insert("worker_entry/src/${file}.blood", text)
     }
@@ -99,14 +102,33 @@ pub fn RendRun.picture(mut g: RendRun, before: [u32], mut frame: [u32]) -> bool 
     rend.pixels.draw<RendSession>(g.world, [], before, [], mut wall, 256, mut frame, mut g.output) == 1
 }"#
 
-/// Whether a recorder can draw this game by itself. That takes a game that draws its own pixels, or a typed one whose
-/// quads need no picture, background or material. Neither may load art.
+priv fn single_textures(project: std.json.Value) -> bool {
+    let shown = field(project, "presentation")
+    !core_empty(field(shown, "atlas")) || !core_empty(field(shown, "background"))
+}
+
+// Encode filenames as data. Even a dollar sign in a project folder must stay literal.
+priv fn single_path(root: str, project: std.json.Value, key: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let .Some(file) = field(field(project, "presentation"), key).as_str() else { return "\"\"" }
+    let home = explain_text(project, "home")
+    let path = source_path(home, file)
+    path_inside(root, path, home)?
+    let bytes: Vec<str> = []
+    for b in std.bytes.of_str(path) { bytes.push("${b}u8") }
+    "std.text.from_utf8_lossy([${std.text.join(bytes, ",")}])"
+}
+
+/// Native quad metering supports one PNG page and one PNG background.
 priv fn single_draws(project: std.json.Value) -> bool {
     for key in ["art", "backdrop", "pictures", "screen"] { if !core_empty(field(project, key)) { return false } }
     let shown = field(project, "presentation")
     if core_empty(shown) { return true }
     if !typed_flag(project, "typed") || !single_quads(project) { return false }
-    for key in ["atlas", "background", "fragment"] { if !core_empty(field(shown, key)) { return false } }
+    if !core_empty(field(shown, "fragment")) { return false }
+    for key in ["atlas", "background"] {
+        let value = field(shown, key)
+        if !core_empty(value) && !(value.as_str() ?? "").ends_with(".png") { return false }
+    }
     true
 }
 
@@ -122,6 +144,14 @@ priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Valu
     let flash = path_read("${root}/tools/export/projects/src/flash.blood")?
     files.insert("worker_entry/src/flash.blood", single_change(flash, "namespace projects\n", "namespace worker_entry\n")?)
     if !single_quads(project) { return }
+    if single_textures(project) {
+        let codec = path_read("${root}/tools/export/projects/src/texture.blood")?
+        files.insert("worker_entry/src/texture.blood", single_change(codec, "namespace projects\n", "namespace worker_entry\n")?)
+        let paths = Map.new<str, str>()
+        paths.insert("ATLAS", single_path(root, project, "atlas")?)
+        paths.insert("BACKGROUND", single_path(root, project, "background")?)
+        files.insert("worker_entry/src/meter_texture.blood", stage_fill(single_template(root, "meter_texture")?, paths)?)
+    }
     let quads = path_read("${root}/platform/quads/src/quads.blood")?
     quads = single_change(quads, "namespace quads\n", "namespace worker_entry.quads\n")?
     // The library of the session exports its own functions and no others.

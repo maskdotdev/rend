@@ -1,9 +1,9 @@
 namespace worker_entry
 
-// A game that draws quads without pictures of its own. The renderer is platform/quads, which the builder puts beside
+// A game that draws quads with optional PNG pictures. The renderer is platform/quads, which the builder puts beside
 // this file. Like every player it gets an empty atlas of 8 x 8 texels and a black background of one.
 
-struct MeterLens { mask: Vec<u32>, light: Vec<u32>, shown: Vec<u32>, atlas: Vec<u32>, back: Vec<u32> }
+struct MeterLens { mask: Vec<u32>, light: Vec<u32>, shown: Vec<u32>, atlas: Vec<u32>, back: Vec<u32>, atlas_width: u32 = 8, back_width: u32 = 1 }
 
 fn meter_lens(xs: [u64], ys: [u64]) -> MeterLens {
     if xs.is_empty() { return MeterLens { mask: [], light: [], shown: [], atlas: [], back: [] } }
@@ -23,7 +23,7 @@ fn meter_words() -> u64 { std.mem.size_of<rend.Canvas>() / 4 }
 
 fn ProbeMeter.expose(mut m: ProbeMeter, mut run: @PREFIX@RendRun)@NEEDS@ fails { Refused } {
     if !run.picture(m.before, mut m.frame) { fail Refused { message: "The game refused to draw" } }
-    if worker_entry.quads.sample(m.frame, m.lens.atlas, 8, m.lens.back, 1, METER_WIDTH.to_u32(), METER_HEIGHT.to_u32(),
+    if worker_entry.quads.sample(m.frame, m.lens.atlas, m.lens.atlas_width, m.lens.back, m.lens.back_width, METER_WIDTH.to_u32(), METER_HEIGHT.to_u32(),
         m.lens.mask, mut m.lens.light, mut m.lens.shown) != 1 {
         fail Refused { message: "The renderer refused the list. Check the quad kinds, pages and source rectangles" }
     }

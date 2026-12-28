@@ -1,0 +1,319 @@
+namespace projects
+
+priv struct TextureChunk { kind: str, body: Vec<u8> }
+
+priv fn texture_chunk(kind: str, body: [u8]) -> TextureChunk { TextureChunk { kind: kind.clone(), body: body.to_vec() } }
+
+/// A file of these chunks with correct checksums.
+priv fn texture_wrap(chunks: [TextureChunk]) -> Vec<u8> {
+    let out: Vec<u8> = [0x89u8, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    for chunk in chunks {
+        out.push_u32_be(chunk.body.len().to_u32())
+        let from = out.len()
+        out.push_str(chunk.kind)
+        out.push_bytes(chunk.body)
+        let sum = std.hash.crc32(out.view_of()[from..out.len()])
+        out.push_u32_be(sum)
+    }
+    out
+}
+
+priv fn texture_header(width: u64, height: u64, depth: u8, kind: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_be(width.to_u32())
+    out.push_u32_be(height.to_u32())
+    out.push_bytes([depth, kind, 0u8, 0u8, 0u8])
+    out
+}
+
+/// A file with these unpacked rows. `extra` goes in front of the pixels.
+priv fn texture_file(width: u64, height: u64, depth: u8, kind: u8, extra: [TextureChunk], rows: [u8]) -> Vec<u8> {
+    let chunks: Vec<TextureChunk> = [texture_chunk("IHDR", texture_header(width, height, depth, kind))]
+    for chunk in extra { chunks.push(texture_chunk(chunk.kind, chunk.body)) }
+    chunks.push(texture_chunk("IDAT", std.compress.deflate.deflate_zlib(rows)))
+    chunks.push(texture_chunk("IEND", []))
+    texture_wrap(chunks)
+}
+
+priv fn texture_answer(bytes: [u8]) -> str {
+    try { let picture = texture_png(bytes, "a.png")?; "${picture.width}x${picture.height}" } catch { Invalid { message } => message }
+}
+
+priv fn texture_random(seed: u64, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count { out.push((std.rand.splitmix_word(seed, i) >> 56).to_u8()) }
+    out
+}
+
+/// decodePng from tools/lib/png.mjs, a byte at a time and without its refusals.
+priv fn texture_slow(bytes: [u8]) -> Texture fails { std.compress.deflate.Error } {
+    let packed: Vec<u8> = []
+    let palette: Vec<u8> = []
+    let clear: Vec<u8> = []
+    let at = 8u64
+    while at < bytes.len() {
+        let end = at + 8 + std.bytes.load_u32_be(bytes, at).to_u64()
+        let kind = std.bytes.load_u32_be(bytes, at + 4)
+        if kind == TEXTURE_IDAT { packed.push_bytes(bytes[at + 8..end]) }
+        if kind == TEXTURE_PLTE { palette.push_bytes(bytes[at + 8..end]) }
+        if kind == TEXTURE_TRNS { clear.push_bytes(bytes[at + 8..end]) }
+        at = end + 4
+    }
+    let width = std.bytes.load_u32_be(bytes, 16).to_u64()
+    let height = std.bytes.load_u32_be(bytes, 20).to_u64()
+    let depth = bytes[24].to_u64()
+    let kind = bytes[25]
+    let channels = match kind { 2u8 => 3u64, 4u8 => 2u64, 6u8 => 4u64, _ => 1u64 }
+    let stride = (width * channels * depth + 7) / 8
+    let raw = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: (stride + 1) * height })?
+    let above = Vec.filled<i64>(stride, 0i64)
+    let pixels: Vec<u32> = []
+    for y in 0..height {
+        let start = y * (stride + 1)
+        let row: Vec<i64> = []
+        for i in 0..stride {
+            let a = if i < channels { 0i64 } else { row[i - channels] }
+            let b = above[i]
+            let c = if i < channels { 0i64 } else { above[i - channels] }
+            let guess = match raw[start] {
+                0u8 => 0i64, 1u8 => a, 2u8 => b, 3u8 => (a + b) / 2,
+                _ => texture_nearest(a, b, c),
+            }
+            row.push((raw[start + 1 + i].to_i64() + guess) % 256)
+        }
+        for x in 0..width {
+            let from = x * channels
+            let rgba = [0i64, 0, 0, 255]
+            if kind == 3 {
+                let color = (row[x * depth / 8].to_u64() >> (8 - depth - x * depth % 8).to_u32()) % (1u64 << depth.to_u32())
+                for i in 0..3 { rgba[i] = palette[3 * color + i].to_i64() }
+                if color < clear.len() { rgba[3] = clear[color].to_i64() }
+            } else {
+                let same = !clear.is_empty()
+                for i in 0..3 {
+                    let channel = if channels < 3 { 0u64 } else { i }
+                    rgba[i] = row[from + channel]
+                    if same && rgba[i] != clear[2 * channel].to_i64() * 256 + clear[2 * channel + 1].to_i64() { same = false }
+                }
+                if channels % 2 == 0 { rgba[3] = row[from + channels - 1] }
+                else if same { rgba[3] = 0 }
+            }
+            pixels.push((rgba[0] + rgba[1] * 256 + rgba[2] * 65536 + rgba[3] * 16777216).to_u32())
+        }
+        above = row
+    }
+    Texture { width, height, pixels }
+}
+
+priv fn texture_nearest(a: i64, b: i64, c: i64) -> i64 {
+    let p = a + b - c
+    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs())
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+priv const TEXTURE_KINDS: [(u8, u8); 8] = [(0, 8), (2, 8), (3, 1), (3, 2), (3, 4), (3, 8), (4, 8), (6, 8)]
+
+/// Rows of random differences, each with one of the five filters.
+priv fn texture_noise(seed: u64, width: u64, height: u64, kind: u8, depth: u8) -> Vec<u8> {
+    let channels = match kind { 2u8 => 3u64, 4u8 => 2u64, 6u8 => 4u64, _ => 1u64 }
+    let pitch = (width * channels * depth.to_u64() + 7) / 8 + 1
+    let rows = texture_random(seed, pitch * height)
+    for y in 0..height { rows[y * pitch] = ((seed + y) % 5).to_u8() }
+    let extra: Vec<TextureChunk> = []
+    if kind == 3 {
+        extra.push(texture_chunk("PLTE", texture_random(seed + 1, 3 * (1u64 << depth.to_u32()))))
+        extra.push(texture_chunk("tRNS", texture_random(seed + 2, seed % 3 * (1u64 << depth.to_u32()) / 2)))
+    }
+    texture_file(width, height, depth, kind, extra, rows)
+}
+
+test "every filter of every kind of picture matches a decoder of single bytes" {
+    let seed = 0u64
+    for (kind, depth) in TEXTURE_KINDS {
+        for width in [1u64, 2, 3, 5, 8, 16, 17, 40] {
+            for height in [1u64, 2, 11] {
+                // Each filter comes first in some picture, where no row is above it.
+                for _ in 0..5 {
+                    seed += 1
+                    let file = texture_noise(seed, width, height, kind, depth)
+                    let picture = texture_png(file, "a.png")?
+                    let wanted = texture_slow(file)?
+                    assert picture.width == width && picture.height == height
+                    assert picture.pixels == wanted.pixels
+                }
+            }
+        }
+    }
+    assert seed == 960
+}
+
+test "Paeth on four lanes picks what the specification picks" {
+    for a in 0..64 {
+        for b in 0..256 {
+            // An odd step visits every remainder and both ends.
+            for third in 0..52 {
+                let c = third * 5
+                let left = (4 * a) | (4 * a + 1) << 16 | (4 * a + 2) << 32 | (4 * a + 3) << 48
+                let guess = texture_paeth(left, b * 0x0001000100010001, c * 0x0001000100010001)
+                for lane in 0..4 {
+                    let wanted = texture_nearest((4 * a + lane).to_i64(), b.to_i64(), c.to_i64())
+                    if (guess >> (16 * lane).to_u32() & 0xffff).to_i64() != wanted { assert false }
+                }
+            }
+        }
+    }
+}
+
+test "red is in the low byte and every kind keeps its alpha" {
+    let rgba = texture_file(2, 1, 8, 6, [], [0u8, 1, 2, 3, 4, 255, 0, 0, 128])
+    assert texture_png(rgba, "a.png")?.pixels == [0x04030201u32, 0x800000ff]
+    let rgb = texture_file(2, 1, 8, 2, [], [0u8, 1, 2, 3, 255, 0, 0])
+    assert texture_png(rgb, "a.png")?.pixels == [0xff030201u32, 0xff0000ff]
+    let gray = texture_file(3, 1, 8, 0, [], [0u8, 0, 7, 255])
+    assert texture_png(gray, "a.png")?.pixels == [0xff000000u32, 0xff070707, 0xffffffff]
+    let both = texture_file(2, 1, 8, 4, [], [0u8, 7, 9, 255, 0])
+    assert texture_png(both, "a.png")?.pixels == [0x09070707u32, 0x00ffffff]
+    // Three pixels of two bits, 2 1 0, and padding that is no pixel.
+    let colors = [texture_chunk("PLTE", [1u8, 2, 3, 4, 5, 6, 7, 8, 9]), texture_chunk("tRNS", [0u8, 128])]
+    let small = texture_file(3, 1, 2, 3, colors, [0u8, 0b10010011])
+    assert texture_png(small, "a.png")?.pixels == [0xff090807u32, 0x80060504, 0x00030201]
+}
+
+test "one color of a picture without alpha can be transparent" {
+    // The second row is filtered, so the key must not change what it is predicted from.
+    let rows = [0u8, 1, 2, 3, 4, 5, 6, 2, 0, 0, 0, 0, 0, 0]
+    let rgb = texture_file(2, 2, 8, 2, [texture_chunk("tRNS", [0u8, 1, 0, 2, 0, 3])], rows)
+    assert texture_png(rgb, "a.png")?.pixels == [0x00030201u32, 0xff060504, 0x00030201, 0xff060504]
+    let wide = texture_file(2, 2, 8, 2, [texture_chunk("tRNS", [1u8, 1, 0, 2, 0, 3])], rows)
+    assert texture_png(wide, "a.png")?.pixels == [0xff030201u32, 0xff060504, 0xff030201, 0xff060504]
+    let gray = texture_file(2, 1, 8, 0, [texture_chunk("tRNS", [0u8, 7])], [0u8, 7, 8])
+    assert texture_png(gray, "a.png")?.pixels == [0x00070707u32, 0xff080808]
+    let none = texture_file(2, 1, 8, 0, [texture_chunk("tRNS", [1u8, 7])], [0u8, 7, 8])
+    assert texture_png(none, "a.png")?.pixels == [0xff070707u32, 0xff080808]
+}
+
+test "pixels may come in several blocks and other chunks are ignored" {
+    let rows = [0u8, 1, 2, 3, 4, 1, 1, 1, 1, 1]
+    let packed = std.compress.deflate.deflate_zlib(rows)
+    let chunks: Vec<TextureChunk> = [texture_chunk("IHDR", texture_header(1, 2, 8, 6)), texture_chunk("tEXt", [1u8, 2])]
+    for i in 0..packed.len() {
+        chunks.push(texture_chunk("IDAT", [packed[i]]))
+        if i == 3 { chunks.push(texture_chunk("IDAT", [])) }
+    }
+    // Bytes after the stream, no end and a few stray bytes are all fine in Node too.
+    chunks.push(texture_chunk("IDAT", [9u8, 9, 9]))
+    let file = texture_wrap(chunks)
+    file.push_bytes([1u8, 2, 3])
+    assert texture_png(file, "a.png")?.pixels == [0x04030201u32, 0x01010101]
+}
+
+test "a refusal names the picture and the reason" {
+    let row = [0u8, 1, 2, 3, 4]
+    let head = texture_chunk("IHDR", texture_header(1, 1, 8, 6))
+    let data = texture_chunk("IDAT", std.compress.deflate.deflate_zlib(row))
+    assert texture_answer(texture_wrap([texture_chunk("IHDR", texture_header(1, 1, 8, 6)), texture_chunk("IDAT", data.body)])) == "1x1"
+
+    assert texture_answer([]) == "a.png is not a PNG"
+    assert texture_answer(Vec.filled<u8>(64, 0u8)) == "a.png is not a PNG"
+    assert texture_answer(texture_wrap([texture_chunk("IDAT", data.body)])) == "a.png has no header"
+    for size in [0u64, 7, 12, 14] {
+        let bad = texture_chunk("IHDR", Vec.filled<u8>(size, 1u8))
+        assert texture_answer(texture_wrap([bad, texture_chunk("IDAT", data.body)])) == "a.png is damaged"
+    }
+    // No pixels at all, or an empty stream.
+    assert texture_answer(texture_wrap([texture_chunk("IHDR", head.body), texture_chunk("IEND", [])])) == "a.png is damaged"
+    assert texture_answer(texture_wrap([texture_chunk("IHDR", head.body), texture_chunk("IDAT", [])])) == "a.png is damaged"
+
+    let shape = "a.png must have 8 bits a channel and no interlacing"
+    for (depth, kind) in [(16u8, 6u8), (4, 0), (0, 3), (3, 3), (16, 3), (8, 1), (8, 5), (8, 7), (255, 255)] {
+        assert texture_answer(texture_file(1, 1, depth, kind, [], row)) == shape
+    }
+    let woven = texture_header(1, 1, 8, 6)
+    woven[12] = 1
+    assert texture_answer(texture_wrap([texture_chunk("IHDR", woven), texture_chunk("IDAT", data.body)])) == shape
+
+    let sides = "a.png must have from 1 to 4096 pixels on each side"
+    for (width, height) in [(0u64, 1u64), (1, 0), (4097, 1), (1, 4097), (0xffffffff, 0xffffffff)] {
+        assert texture_answer(texture_file(width, height, 8, 6, [], row)) == sides
+    }
+    let count = "a.png has the wrong number of pixels"
+    assert texture_answer(texture_file(1, 1, 8, 6, [], [0u8, 1, 2, 3])) == count
+    assert texture_answer(texture_file(1, 1, 8, 6, [], [0u8, 1, 2, 3, 4, 5])) == count
+    assert texture_answer(texture_file(4096, 4096, 8, 6, [], row)) == count
+    assert texture_answer(texture_file(1, 1, 8, 6, [], [5u8, 1, 2, 3, 4])) == "a.png is damaged"
+
+    // The checksum of the stream is wrong and the one of its chunk is right.
+    let sum = data.body.clone()
+    sum[sum.len() - 1] = sum[sum.len() - 1] ^ 1
+    assert texture_answer(texture_wrap([texture_chunk("IHDR", head.body), texture_chunk("IDAT", sum)])) == "a.png is damaged"
+
+    let outside = "a.png uses a color outside its palette"
+    assert texture_answer(texture_file(1, 1, 8, 3, [], [0u8, 0])) == outside
+    assert texture_answer(texture_file(1, 1, 8, 3, [texture_chunk("PLTE", [])], [0u8, 0])) == outside
+    assert texture_answer(texture_file(2, 1, 8, 3, [texture_chunk("PLTE", [1u8, 2, 3, 4, 5])], [0u8, 0, 1])) == outside
+    assert texture_answer(texture_file(2, 1, 4, 3, [texture_chunk("PLTE", [1u8, 2, 3])], [0u8, 0x01])) == outside
+    // A color that no pixel uses may be missing, and so may the end of a list that is too long.
+    assert texture_answer(texture_file(1, 1, 8, 3, [texture_chunk("PLTE", [1u8, 2, 3, 4]), texture_chunk("tRNS", [1u8, 2, 3])], [0u8, 0])) == "1x1"
+    assert texture_answer(texture_file(1, 1, 8, 3, [texture_chunk("PLTE", texture_random(1, 900))], [0u8, 255])) == "1x1"
+    assert texture_answer(texture_file(1, 1, 8, 2, [texture_chunk("tRNS", [0u8, 1, 0, 2, 0])], [0u8, 1, 2, 3])) == "a.png is damaged"
+    assert texture_answer(texture_file(1, 1, 8, 0, [texture_chunk("tRNS", [0u8])], [0u8, 1])) == "a.png is damaged"
+}
+
+test "a file that is cut or changed anywhere is refused" {
+    let file = texture_noise(4, 9, 7, 3, 8)
+    let whole = texture_answer(file)
+    assert whole == "9x7"
+    // The last chunk says only that the file ends.
+    for size in 0..file.len() - 12 { assert texture_answer(file.view_of()[0..size]) != whole }
+    for i in 0..file.len() {
+        for bit in [1u8, 128] {
+            let bad = file.clone()
+            bad[i] = bad[i] ^ bit
+            assert texture_answer(bad) != whole
+        }
+    }
+    // A chunk that claims almost everything a length can say.
+    let long = file.clone()
+    long[8] = 0xff
+    long[9] = 0xff
+    long[10] = 0xff
+    long[11] = 0xff
+    assert texture_answer(long) == "a.png is damaged"
+}
+
+test "damage behind correct checksums never traps" (seed: u64) {
+    for (kind, depth) in TEXTURE_KINDS {
+        for turn in 0..60 {
+            let key = seed * 1000 + turn
+            let file = texture_noise(key, 6, 5, kind, depth)
+            // Reads the chunks back, damages one of them and signs them again.
+            let chunks: Vec<TextureChunk> = []
+            let at = 8u64
+            while at < file.len() {
+                let size = std.bytes.load_u32_be(file, at).to_u64()
+                chunks.push(TextureChunk { kind: std.bytes.to_str(file.view_of()[at + 4..at + 8])?, body: file.view_of()[at + 8..at + 8 + size].to_vec() })
+                at += size + 12
+            }
+            let which = std.rand.splitmix_word(key, 0) % chunks.len()
+            let bad = chunks[which].body.clone()
+            for i in 0..1 + turn % 3 {
+                if bad.is_empty() { break }
+                let place = std.rand.splitmix_word(key, 2 * i + 1) % bad.len()
+                bad[place] = (std.rand.splitmix_word(key, 2 * i + 2) >> 56).to_u8()
+            }
+            if turn % 4 == 0 { bad.truncate(bad.len() / 2) }
+            chunks[which].body = bad
+            let answer = texture_answer(texture_wrap(chunks))
+            assert answer.starts_with("a.png ") || answer.contains("x")
+        }
+    }
+}
+
+test "the largest picture fits and its last pixel is right" {
+    let rows = Vec.filled<u8>(4096 * 4097, 0u8)
+    rows[4096 * 4097 - 1] = 1
+    let file = texture_file(4096, 4096, 8, 3, [texture_chunk("PLTE", [1u8, 2, 3, 4, 5, 6])], rows)
+    let picture = texture_png(file, "a.png")?
+    assert picture.pixels.len() == 4096 * 4096
+    assert picture.pixels[0] == 0xff030201 && picture.pixels[4096 * 4096 - 1] == 0xff060504
+}
