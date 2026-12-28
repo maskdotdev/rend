@@ -22,11 +22,12 @@ priv fn build_worker(root: str, project: std.json.Value, compiler: str, single: 
     loop {
         let room = if single { 0u64 } else { build_room(root, name)? }
         let files = build_files(root, project, room, single)?
-        let revision = build_fingerprint(by, files)
+        let typed = field(project, "typed").as_bool() ?? false
+        let revision = build_fingerprint(by, files, single && typed)
         let to = "${parent}/${revision}"
         // Other hosts share the campaign cache. A binary alone says nothing about the
         // padding and dirty-memory checks, which also depend on settings outside the worker.
-        let check = if field(project, "typed").as_bool() ?? false {
+        let check = if typed {
             let template = path_read("${root}/tools/pixels/worker/validate.blood.in")?
             let validation = typed_entry(template, project)
             build_hex(std.crypto.sha256("v1\0${validation}"))
@@ -204,7 +205,7 @@ priv fn build_compile(job: BuildJob, files: Map<str, str>, stage: str, mut sound
     }
     let recorder = job.single && (field(job.project, "typed").as_bool() ?? false)
     if recorder {
-        validate_typed(job.root, job.project, job.by.compiler, source, job.room, exe, job.by.os)?
+        validate_typed(job.root, job.project, job.by.compiler, source, job.room, exe)?
     } else {
         let args: Vec<str> = ["build", "worker_entry.main"]
         for flag in build_flags(job.by.os) { args.push(flag.clone()) }
@@ -218,7 +219,7 @@ priv fn build_compile(job: BuildJob, files: Map<str, str>, stage: str, mut sound
         }
     }
     // Another build may have raised the room meanwhile, which is not an edit.
-    if build_fingerprint(job.by, build_files(job.root, job.project, job.room, job.single)?) != job.revision {
+    if build_fingerprint(job.by, build_files(job.root, job.project, job.room, job.single)?, recorder) != job.revision {
         fail Invalid { message: "${job.name} changed during the build. Run it again." }
     }
     // Without arguments a worker only prints its usage, unless its world has outgrown the room.

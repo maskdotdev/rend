@@ -17,7 +17,7 @@ priv const TYPED_LIMIT: u64 = 300_000_000_000
 /// Checks the world of the game staged in `source` and names the first problem. The worker's entry is back in place
 /// afterwards, whatever happened. Only campaigns need a room. A recorder links this same
 /// session statically and hashes the checked world in place.
-priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source: str, room: u64, recorder: str = "", os: str = "")
+priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source: str, room: u64, recorder: str = "")
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let check = if recorder == "" {
         typed_entry(path_read(path_join(root, "tools/pixels/worker/validate.blood.in"))?, project)
@@ -27,7 +27,7 @@ priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source
     let entry = path_read(main)?
     let manifest = path_read(settings)?
     let out = path_join(source, "worker_entry/$TYPED_OUT")
-    let checked = try { typed_check(project, compiler, source, out, room, check, recorder, os)? }
+    let checked = try { typed_check(project, compiler, source, out, room, check, recorder)? }
     // The compiler's cache in the same workspace stays sound. The next build sees the sources it knows.
     try {
         std.sys.write_text(main, entry)?
@@ -46,7 +46,7 @@ priv fn typed_manifest(name: str, linked: bool) -> str {
     "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi { symbols: [\"rend_check_*\"]$link }, deps: [Dep { name: \"$name\" }, Dep { name: \"rend\" }] }\n"
 }
 
-priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: str, room: u64, entry: str, recorder: str, os: str)
+priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: str, room: u64, entry: str, recorder: str)
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let name = field(project, "name").as_str() ?? ""
     let home = field(project, "home").as_str() ?? ""
@@ -61,8 +61,10 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     // The compiler supplies the exact layout with a library. Keep the short-lived
     // checker cheap, and optimize the session that will also play recordings.
     let library = path_join(out, "libworld.a")
-    typed_build(compiler, ["worker_entry.check_profile", "--release", "--opt", if recorder == "" { "1" } else { "3" }, "--lto", "off", "--emit", "staticlib",
-        "--rt-prefix", "rend_check", "--emit-header", header.clone(), "-o", library], source)?
+    let build: Vec<str> = ["worker_entry.check_profile"]
+    for flag in session_flags(recorder != "") { build.push(flag.clone()) }
+    for flag in ["--emit-header", header.clone(), "-o", library] { build.push(flag.clone()) }
+    typed_build(compiler, build, source)?
     let text = path_read(header)?
     let types = typed_layouts(text)
     let world = "${name}_World"
@@ -74,7 +76,7 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
     let args: Vec<str> = ["worker_entry.main"]
     if recorder == "" { args.push("--dev") }
-    else { for flag in build_flags(os) { args.push(flag.clone()) } }
+    else { for flag in recorder_flags() { args.push(flag.clone()) } }
     args.push("-o")
     args.push(program.clone())
     typed_build(compiler, args, source)?

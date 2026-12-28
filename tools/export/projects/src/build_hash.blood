@@ -15,10 +15,23 @@ priv fn build_flags(os: str) -> Vec<str> {
     flags
 }
 
-priv fn build_fingerprint(by: Builder, files: Map<str, str>) -> str {
+// Typed recorders link the game at full optimization. Optimizing the small file and
+// tape driver separately avoids a whole-program link every time the game changes.
+priv fn recorder_flags() -> Vec<str> { ["--release", "--opt", "1", "--lto", "off"] }
+
+priv fn session_flags(recording: bool) -> Vec<str> {
+    ["--release", "--opt", if recording { "3" } else { "1" }, "--lto", "off", "--emit", "staticlib", "--rt-prefix", "rend_check"]
+}
+
+priv fn build_fingerprint(by: Builder, files: Map<str, str>, recording: bool = false) -> str {
     let hash = std.crypto.Sha256.new()
     hash.update("${by.stamp}\0${by.os}\0${by.arch}\0${by.cpu}\0${by.cc}")
-    for flag in build_flags(by.os) { hash.update("\0${flag}") }
+    if recording {
+        for flag in session_flags(true) { hash.update("\0${flag}") }
+        for flag in recorder_flags() { hash.update("\0${flag}") }
+    } else {
+        for flag in build_flags(by.os) { hash.update("\0${flag}") }
+    }
     for name in build_names(files) {
         let text = files.lookup(name) ?? ""
         // JavaScript counts UTF-16 units.
