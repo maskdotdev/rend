@@ -1,6 +1,5 @@
 // Plays, verifies and branches runs of any game. Every result comes from public
 // inputs and the measurements the game names in its project.
-import { playTrials } from "./worker.mjs"
 
 export const maxTicks = 216000 // one hour at 60 ticks per second
 export const defaultTicks = 14400
@@ -97,12 +96,4 @@ export function fork(world, parent, { at, input, policy = 0, recorded = false,
     return input
   }, recorded ? limit : at + 1)
   return { ...branch, parent: original.hash, at: { ...original.at, replacement: input } }
-}
-
-export async function batch(project, { seed, count, jobs, policy, limit }) {
-  const { wallNs, cpuNs, ...result } = await playTrials(project, {
-    seed, count, jobs, policy: project.policies[policy], ticks: limit,
-  })
-  return { ...result, wallMs: wallNs / 1e6, cpuMs: cpuNs / 1e6,
-    inputsPerSecond: Math.round(result.inputs * 1e9 / Math.max(wallNs, 1)) }
 }

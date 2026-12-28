@@ -281,6 +281,8 @@ async function checkCommands(name, dir) {
   assert.deepEqual([game, played, path], [name, policy, tape])
   assert.deepEqual(Object.keys(run.metrics), Object.keys(project.metrics ?? {}))
   const bytes = readFileSync(tape), parent = openTape(bytes)
+  const reference = playtest(await machine(project), { policy: project.policies.length - 1, limit: ticks })
+  assert.ok(bytes.equals(reference.bytes), "native recording differs from the WebAssembly player")
   assert.deepEqual([parent.length, parent.finalHash], [run.inputs, run.hash])
 
   // The last tick is the shortest branch. A middle tick leaves the agent time to diverge.

@@ -2,13 +2,13 @@
 // Edits a private game while its campaigns run. A build that reuses the last folder must match one from an
 // empty folder, a comparison must follow from the rows, and every save must be noticed.
 import assert from "node:assert/strict"
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
+import { once } from "node:events"
+import { createInterface } from "node:readline"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
-import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
-import { compare, describe, follow } from "../../tools/pixels/compare.mjs"
 import { playTrials, trials } from "../../tools/pixels/worker.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -68,79 +68,61 @@ async function builds() {
   save(rules, original)
 }
 
-function comparisons() {
-  const batch = (rules, outcomes, extra = {}) => {
-    const rows = outcomes.map((outcome, i) => ({ seed: 5 + i, outcome, inputs: 10, hash: i, ...extra[i] }))
-    const wins = outcomes.filter(o => o === "win").length, losses = outcomes.filter(o => o === "loss").length
-    return { rules, seed: 5, ticks: 99, runs: rows.length, wins, losses, unfinished: rows.length - wins - losses,
-      metrics: { fruit: 10 * rows.length, top: 9 }, rows }
-  }
-  const before = batch("a", ["win", "loss", "loss", "unfinished"])
-  const after = batch("b", ["loss", "win", "loss", "win"], { 2: { hash: 77 } })
-  after.metrics.fruit = 50
-  assert.deepEqual(compare(before, after, { fruit: "sum", top: "max", added: "sum" }), {
-    against: "a", rules: "b", seed: 5, ticks: 99, runs: 4, wins: [1, 2], losses: [2, 2], unfinished: [1, 0], winRate: [25, 50],
-    change: 25, margin: 81.26, gained: 2, dropped: 1, firstGained: 6, firstDropped: 5, identical: 0, averages: { fruit: [10, 12.5] },
-  })
-  const still = compare(before, { ...before, rules: "c" })
-  assert.deepEqual([still.identical, still.change, still.margin, still.firstGained], [4, 0, undefined, undefined])
-  assert.throws(() => compare(before, { ...after, seed: 6 }), /same seeds/)
-  assert.throws(() => compare(before, { ...after, ticks: 98 }), /same seeds/)
-  assert.throws(() => compare(before, batch("b", ["win"])), /same seeds/)
-
-  assert.match(describe({ batch: after, ...compare(before, after), start: 1, ms: 950 }, "play"),
-    /^2 wins in 4 runs \(50%\), \+25 points ± 81\.26, 0\.95 s\n {2}2 seeds now won, 1 no longer won, 0 unchanged\. Started at 1 win\.\n.*play --seed 5 --save/)
-  assert.match(describe({ batch: before, ...still, start: 1, ms: 10 }, "play"), /exactly as before/)
-  assert.match(describe({ error: "broken\n", ms: 10 }, "play"), /^broken\nStill comparing/)
-}
-
+// Exact rounding, text reports and invalid rows are tested in reports_tests.blood.
+// Here the public watcher has to agree with the independent per-seed worker rows.
 async function saves() {
-  let readable = true
-  const read = () => {
-    if (!readable) throw Error("export.json is not finished")
-    return project
-  }
-  const stop = new AbortController(), results = follow(read, settings, stop.signal)
+  const manifest = JSON.stringify({ renderer: "pixels", id: "org.example.grove", title: "Grove", display: "Grove",
+    description: "Pick fruit.", width: 32, height: 18, keys: 1, bindings: { Space: 1 },
+    words: project.words, observations: project.observations, policies: project.policies, metrics })
+  save("export.json", manifest)
+  const child = spawn("./rend", ["playtest", dir, "--policy", settings.policy, "--seed", String(settings.seed),
+    "--trials", String(settings.count), "--ticks", String(settings.ticks), "--jobs", String(settings.jobs), "--watch", "--json"],
+    { cwd: root, stdio: ["ignore", "pipe", "inherit"] })
+  const closed = once(child, "close")
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   const next = async edit => {
     edit?.()
-    const { value, done } = await Promise.race([results.next(), sleep(40000, { done: true }, { ref: false })])
-    assert.ok(!done, "a save went unnoticed")
-    return value
+    const timer = setTimeout(() => child.kill(), 40000)
+    try {
+      const line = await lines.next()
+      assert.ok(!line.done, "the watcher stopped or missed a save")
+      return JSON.parse(line.value)
+    } finally { clearTimeout(timer) }
   }
-  const first = await next()
-  assert.deepEqual([first.rules, first.batch.runs], [undefined, settings.count])
+  try {
+    const first = await next()
+    assert.deepEqual([first.against, first.runs], [undefined, settings.count])
+    const won = ({ rows }) => new Set(rows.filter(row => row.outcome === "win").map(row => row.seed))
+    const then = won(await play())
+    const easier = await next(() => save(rules, goal(75)))
+    assert.deepEqual([easier.against, easier.start], [first.rules, first.wins])
+    const now = won(await play())
+    assert.deepEqual([easier.gained, easier.dropped], [[...now].filter(s => !then.has(s)).length, [...then].filter(s => !now.has(s)).length])
+    assert.ok(easier.gained > 0)
 
-  const easier = await next(() => save(rules, goal(75)))
-  assert.deepEqual([easier.against, easier.rules, easier.start], [first.batch.rules, easier.batch.rules, first.batch.wins])
-  const won = ({ rows }) => new Set(rows.filter(row => row.outcome === "win").map(row => row.seed))
-  const then = won(first.batch), now = won(easier.batch)
-  assert.deepEqual([easier.gained, easier.dropped], [[...now].filter(s => !then.has(s)).length, [...then].filter(s => !now.has(s)).length])
-  assert.ok(easier.gained > 0)
+    assert.match((await next(() => save(rules, goal("75 +")))).error, /Blood build failed/)
+    const fixed = await next(() => save(rules, goal(60)))
+    assert.equal(fixed.against, easier.rules, "a broken save replaced the rules to compare with")
+    const noted = await next(() => save(rules, goal(60) + "\n// The same rules.\n"))
+    assert.deepEqual([noted.identical, noted.change], [settings.count, 0])
 
-  assert.match((await next(() => save(rules, goal("75 +")))).error, /Blood build failed/)
-  const fixed = await next(() => save(rules, goal(60)))
-  assert.equal(fixed.against, easier.rules, "a broken save replaced the rules to compare with")
-  const noted = await next(() => save(rules, goal(60) + "\n// The same rules.\n"))
-  assert.deepEqual([noted.identical, noted.change], [settings.count, 0])
+    const unfinished = await next(() => save("export.json", "{"))
+    assert.match(unfinished.error, /export.json/)
+    const repaired = await next(() => save("export.json", manifest))
+    assert.deepEqual([repaired.against, repaired.rules], [noted.rules, noted.rules])
 
-  // No build starts while the project cannot be read, so the same watcher has to see the repair.
-  const unfinished = await next(() => { readable = false; save(rules, goal(61)) })
-  assert.equal(unfinished.error, "export.json is not finished")
-  const repaired = await next(() => { readable = true; save(rules, goal(75)) })
-  assert.equal(repaired.rules, easier.rules)
-
-  // A folder added later is followed too.
-  await next(() => {
-    mkdirSync(join(dir, "src/deep"))
-    writeFileSync(join(dir, "src/deep/extra.blood"), `namespace ${name}\n\nfn target() -> u32 { 60 }\n`)
-    save(rules, goal("target()"))
-  })
-  const deep = await next(() => save("src/deep/extra.blood", `namespace ${name}\n\nfn target() -> u32 { 90 }\n`))
-  assert.deepEqual([deep.batch.wins, deep.start], [first.batch.wins, first.batch.wins])
-
-  const last = results.next()
-  stop.abort()
-  assert.deepEqual(await last, { value: undefined, done: true })
+    // A folder added later is followed too.
+    await next(() => {
+      mkdirSync(join(dir, "src/deep"))
+      writeFileSync(join(dir, "src/deep/extra.blood"), `namespace ${name}\n\nfn target() -> u32 { 60 }\n`)
+      save(rules, goal("target()"))
+    })
+    const deep = await next(() => save("src/deep/extra.blood", `namespace ${name}\n\nfn target() -> u32 { 90 }\n`))
+    assert.deepEqual([deep.wins[1], deep.start], [first.wins, first.wins])
+  } finally {
+    child.kill()
+    await closed
+  }
 }
 
 async function commands() {
@@ -159,7 +141,6 @@ async function commands() {
 }
 
 try {
-  comparisons()
   await builds()
   await saves()
   await commands()
