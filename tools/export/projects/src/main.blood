@@ -117,6 +117,11 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
 
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try {
+        if args.len() == 3 && args[2] == "palette-png" {
+            let input = std.sys.Stdio.read_all_bytes((64 << 20)+8)?
+            std.sys.Stdio.write_out(palette_png(input)?)?
+            return 0
+        }
         if args.len() == 3 && args[2] == "font-distances" {
             let input = std.sys.Stdio.read_all_bytes(16 << 20)?
             std.sys.Stdio.write_out(distance_batch(input)?)?

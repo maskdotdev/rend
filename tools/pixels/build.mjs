@@ -149,6 +149,10 @@ export async function prepared(project, recipe) {
   }
   const code = () => {
     const files = modules(module)
+    if (files.has("tools/art/palette.mjs")) {
+      for (const name of ["packet_palette", "packet_empty", "packet_bytes"]) files.add(`tools/export/projects/src/${name}.blood`)
+    }
+    if (files.has("tools/art/font.mjs")) files.add("tools/export/projects/src/packet_distance.blood")
     if (files.has("tools/art/pack.mjs")) {
       for (const name of ["packet", "packet_bytes", "packet_webp", "packet_vp", "packet_vp_tables", "packet_fonts", "packet_ttf", "packet_recipe", "packet_smooth", "texture", "packet_cells", "packet_cue", "packet_rans", "packet_tiles", "packet_plate", "packet_prepared"]) {
         files.add(`tools/export/projects/src/${name}.blood`)

@@ -64,6 +64,7 @@ export function readPictureCells(project) {
 }
 export function packCells(input) { return packBinary("pack-cells", input) }
 
+export const paletteImage = input => packBinary("palette-png", input)
 export const fontDistances = input => packBinary("font-distances", input)
 export const webPage = input => packBinary("web-page", input)
 export const webColors = input => packBinary("web-colors", input)
