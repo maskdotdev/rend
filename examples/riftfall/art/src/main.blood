@@ -1,0 +1,120 @@
+namespace riftfall_art
+
+// Read the same picture-cells stream as the general sprite packer. Return
+// an uncompressed RFq2 table and straight RGBA for the shared PNG writer.
+priv struct Invalid {}
+priv fn word(src: [u8], at: u64) -> u64 { std.bytes.load_u32_le(src,at).to_u64() }
+priv fn read_cells(src: [u8]) -> Vec<Tile> fails { Invalid } {
+    if src.len() < 8 || word(src,0) != 110 || word(src,4) != 475 { fail Invalid {} }
+    let cells: Vec<Tile> = []
+    let guardians: Vec<Tile> = []
+    embers(mut cells)
+    let pos = 8u64
+    for i in 0..585 {
+        if pos+16 > src.len() { fail Invalid {} }
+        let w = word(src,pos)
+        let h = word(src,pos+4)
+        let value = word(src,pos+8)
+        let size = word(src,pos+12)
+        pos += 16
+        let glyph = i >= 110
+        if w > 256 || h > 256 { fail Invalid {} }
+        let expected = if glyph { (w*h+1)/2 } else { w*h*4 }
+        if w == 0 || h == 0 || size != expected || pos+size > src.len() { fail Invalid {} }
+        let tile = blank(w,h)
+        if glyph {
+            tile.advance = value
+            for k in 0..w*h {
+                let n = (src[pos+k/2]>>((k%2)*4).to_u8())&15
+                tile.pixels[k] = white(n.to_f64())
+            }
+        } else {
+            for k in 0..w*h {
+                let p = std.bytes.load_u32_le(src,pos+4*k)
+                if p>>24 != 0 {
+                    if p&0xf0f0f0f0 != 0 { fail Invalid {} }
+                    tile.pixels[k] = p*17
+                }
+            }
+        }
+        pos += size
+        let kind = if glyph { "letter" } else if i < 12 { "actor" } else { "standing" }
+        if i >= 100 && i < 110 { guardians.push(trim(tile,kind)) }
+        else { cells.push(trim(tile,kind)) }
+    }
+    if pos != src.len() { fail Invalid {} }
+    while !guardians.is_empty() { cells.push(guardians.remove(0) ?? fail Invalid {}) }
+    for kit in 1..4 {
+        for pose in 3..15 {
+            let tile = costume(cells[pose],kit)
+            cells.push(move tile)
+        }
+    }
+    carpets(mut cells)
+    lights(mut cells)
+    cells
+}
+
+priv fn layout(mut cells: Vec<Tile>) -> u64 fails { Invalid } {
+    let order = [((256-cells[i].h)*257+(256-cells[i].w),i) for i in 3..cells.len()]
+    order.sort_by_key(|pair| pair.0*1024+pair.1)
+    let sky = [0u64;1024]
+    let height = 0u64
+    for j in 0..cells.len() {
+        let i = if j < 3 { j } else { order[j-3].1 }
+        let w = cells[i].w
+        let top = 2049u64
+        let left = 0u64
+        let x = 0u64
+        while x+w <= 1024 {
+            let y = 0u64
+            for k in x..x+w {
+                y = std.num.max(y,sky[k])
+                if y >= top { x = k; break }
+            }
+            if y < top { top = y; left = x }
+            if top == 0 { break }
+            x += 1
+        }
+        cells[i].x = left
+        cells[i].y = top
+        let bottom = top+cells[i].h
+        if bottom > 2048 { fail Invalid {} }
+        height = std.num.max(height,bottom)
+        for k in left..left+w { sky[k] = bottom }
+    }
+    (height+7)/8*8
+}
+priv fn cast(src: [u8]) -> Vec<u8> fails { Invalid } {
+    let cells = read_cells(src)?
+    let height = layout(mut cells)?
+    let table = 16*(cells.len()-3)
+    let out = Vec.filled<u8>(8+table+4096*height,0)
+    out.put_u32_le(0,table.to_u32())
+    out.put_u32_le(4,height.to_u32())
+    for i in 0..cells.len() {
+        let t = cells[i]
+        if i >= 3 {
+            let at = 8+(i-3)*16
+            out.put_u32_le(at,(t.x|(t.y<<16)).to_u32())
+            out.put_u32_le(at+4,t.w.to_u32())
+            out.put_u32_le(at+8,t.h.to_u32())
+            out.put_u32_le(at+12,t.advance.to_u32())
+        }
+        for y in 0..t.h {
+            let row = 8+table+4*((t.y+y)*1024+t.x)
+            for x in 0..t.w { out.put_u32_le(row+4*x,t.pixels[y*t.w+x]) }
+        }
+    }
+    out
+}
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.sys.Stdio.read_all_bytes(32<<20)?
+        std.sys.Stdio.write_out(generate(input)?)?
+        0
+    } catch {
+        Invalid {} => { std.sys.Stdio.eprintln("Invalid Riftfall cast or atlas dimensions"); 1 },
+        std.sys.IoError { .. } => 2,
+    }
+}

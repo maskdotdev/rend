@@ -43,8 +43,9 @@ export function projects(op, args = [], settings) {
 
 // Plate streams, masks and PCM can be larger than command-line limits.
 export function packRecipe(project) { return packBinary("pack-recipe", JSON.stringify(project)) }
+export const pictureStream = project => packBinary("picture-cells", JSON.stringify(project))
 export function readPictureCells(project) {
-  const bytes = packBinary("picture-cells", JSON.stringify(project))
+  const bytes = pictureStream(project)
   let offset = 0
   const word = () => { const n = bytes.readUInt32LE(offset); offset += 4; return n }
   const count = word(), glyphs = word()
@@ -77,6 +78,10 @@ function packBinary(op, input) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   const args = [root, process.cwd(), op]
   const maxBuffer = op === "web-colors" ? (64 << 20) + 8 : 32 << 20
+  return runArtBinary(binary, args, input, maxBuffer)
+}
+
+export function runArtBinary(binary, args, input, maxBuffer = 32 << 20) {
   let result
   // On macOS a large synchronous socket write can leave both the parent
   // and the reader waiting. Use a private, already unlinked file for stdin.

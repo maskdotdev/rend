@@ -1,0 +1,1 @@
+Package { name: "riftfall_art", caps: [.Stdio], entry: "riftfall_art.main" }

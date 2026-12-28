@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { deflateSync, inflateSync } from "node:zlib"
 import { test } from "node:test"
 import { loadCanvas, wavSamples } from "../../tools/art/pack.mjs"
+import { decodePng } from "../../tools/lib/png.mjs"
 import { packPlate } from "../../tools/lib/plates.mjs"
 import { buildAtlas } from "../../examples/riftfall/art.mjs"
 import { project, root } from "../../tools/riftfall/build.mjs"
@@ -44,6 +45,12 @@ test("the quads sheet fits each frame, keeps clear pixels and reuses the cue ban
     const cpu = inflateSync((await built(false)).bytes.subarray(4))
     const { bytes, inputs } = await buildAtlas(dir, "", false, true)
     const gpu = inflateSync(bytes.subarray(4)), word = i => gpu.readUInt32LE(i * 4)
+    // The pre-port generator with the repository's own fallback roster.
+    // Compare straight RGBA independently of the PNG compressor.
+    const digest = data => createHash("sha256").update(data).digest("hex")
+    assert.equal(digest(decodePng(readFileSync(join(dir, "cast.png"))).data),
+      "9347ace1d82650dfe8453369b424bd83f3b51f3cb0d2b8755ce4cd8e7cf2f69f")
+    assert.equal(digest(bytes), "2634c0507968057ceaa49d6d21a53832a148f59d1ac6adac763454bdd9caaabc")
     assert.equal(word(1) * 4, gpu.length)
     assert.ok(word(22) * word(23) <= 1024 * 1280, "leave less than 5 MiB of base texels")
     assert.equal(word(20), 0x32714652)

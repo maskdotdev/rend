@@ -5,9 +5,10 @@ import { homedir } from "node:os"
 import { dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { packPlates } from "../../tools/export/resolver.mjs"
+import { packPlates, pictureStream, runArtBinary } from "../../tools/export/resolver.mjs"
 import { fontInputs, loadCanvas, pack } from "../../tools/art/pack.mjs"
-import { packCast } from "./quads.mjs"
+import { artGenerator } from "../../tools/pixels/build.mjs"
+import { palettePng } from "../../tools/art/palette.mjs"
 
 const assets = fileURLToPath(new URL("./assets/", import.meta.url))
 const local = join(homedir(), "code/games/fractara")
@@ -72,64 +73,52 @@ async function roster(out, recipe, inputs, sources) {
 }
 
 
-// Only one guardian is visible at a time. Rend trims and packs them as usual.
-// Keep their sprite stream but reserve two bytes per texel instead of four.
-// The row headers stay intact so they use the same clipper as other sprites.
+// Leave the original files and compression settings at the host boundary.
+// Both scene layouts and all procedural pixels live in the art package.
+function word(value) {
+  const bytes = Buffer.alloc(4)
+  bytes.writeUInt32LE(value)
+  return bytes
+}
+
+async function generate(mode, ...sections) {
+  const binary = await artGenerator("riftfall")
+  return runArtBinary(binary, [], Buffer.concat([word(mode), ...sections.flatMap(data => [word(data.length), data])]))
+}
+
+async function packCast(project, { sprites, fonts, sounds }) {
+  const recipe = join(project.home, "assets/pack.json")
+  writeFileSync(recipe, JSON.stringify({ sprites, fonts, sounds }))
+  const cells = pictureStream(project)
+  writeFileSync(recipe, JSON.stringify({ sounds }))
+  const sound = inflateSync((await pack(project)).bytes.subarray(4))
+  const output = await generate(1, sound, cells)
+  const size = output.readUInt32LE(0), height = output.readUInt32LE(4)
+  const raw = output.subarray(8, 8 + size)
+  writeFileSync(join(project.home, "cast.png"), palettePng(output.subarray(8 + size), 1024, height))
+  return Buffer.concat([word(size), deflateSync(raw, { level: 9 })])
+}
+
 async function guardianRows(home) {
-  const [width, height, names] = sheets[2]
+  const [width, height] = sheets[2]
   const sprites = [{ file: "roster-2.png", width, height }]
   writeFileSync(join(home, "assets/pack.json"), JSON.stringify({ sprites }))
   const { bytes } = await pack({ home, width: 960, height: 540 })
-  const raw = inflateSync(bytes.subarray(4))
-  const word = n => raw.readUInt32LE(4 * n)
-  const first = word(16), words = word(17)
-  const entries = Buffer.alloc(names.length * 16)
-  let cursor = entries.length / 4
-  for (let i = 0; i < names.length; ++i) {
-    const at = 64 + 4 * i
-    const end = i + 1 < names.length ? word(at + 4) : first + word(18)
-    const w = word(at + 1), h = word(at + 2), count = end - word(at) - h
-    for (const [j, v] of [cursor, w, h, count].entries()) entries.writeUInt32LE(v, i * 16 + j * 4)
-    cursor += h + Math.ceil(count / 2)
-  }
-  const region = Buffer.alloc(cursor * 4)
-  if (entries.length + words * 4 > region.length) throw Error("Guardian stream exceeds its room")
-  entries.copy(region)
-  raw.copy(region, entries.length, 4 * first, 4 * (first + words))
-  return { region, words }
+  return inflateSync(bytes.subarray(4))
 }
 
-// The cover uses the full-screen atlas slot. Smaller scenes use Rend plates
-// of their own in a trailer, followed by twelve word offsets. This lets
-// Blood read just one 480 × 270 mural when a door opens, into the wall cache.
-function addChambers({ bytes, report }, inputs, guardians) {
-  const packed = [inflateSync(bytes.subarray(4))]
-  packed[0].writeUInt32LE(packed[0].length / 4, 19 * 4)
-  packed[0].writeUInt32LE(guardians.words, 20 * 4)
-  packed.push(guardians.region)
-  const first = packed[0].length + guardians.region.length
-  let end = first
-  const index = Buffer.alloc(12 * 4)
+async function addChambers({ bytes, report }, inputs, guardians) {
   const files = Array.from({ length: 11 }, (_, i) => join(assets, "chambers", (i + 1) + ".mrl"))
   inputs.push(...files)
-  for (const [i, plate] of packPlates(files, 480, 270).entries()) {
-    index.writeUInt32LE(end / 4, 4 * i)
-    packed.push(plate)
-    end += plate.length
-  }
-  index.writeUInt32LE(end / 4, 44)
-  packed.push(index)
-  const raw = Buffer.concat(packed)
-  if (raw.length > 6 * 1024 * 1024 || raw.length % 4) throw Error("Bad Riftfall atlas length")
-  raw.writeUInt32LE(raw.length / 4, 4)
-  const size = Buffer.alloc(4)
-  size.writeUInt32LE(raw.length)
+  const base = inflateSync(bytes.subarray(4))
+  const output = await generate(0, base, guardians, ...packPlates(files, 480, 270))
+  const raw = output.subarray(4), first = base.length + output.readUInt32LE(0)
   const compress = data => deflateSync(data, { level: 9, memLevel: 6 })
-  report.fightersAndItems.bytes += guardians.region.length
-  report.fightersAndItems.compressed += compress(guardians.region).length
+  report.fightersAndItems.bytes += first - base.length
+  report.fightersAndItems.compressed += compress(raw.subarray(base.length, first)).length
   report.rooms.bytes += raw.length - first
   report.rooms.compressed += compress(raw.subarray(first)).length
-  return { bytes: Buffer.concat([size, compress(raw)]), report }
+  return { bytes: Buffer.concat([word(raw.length), compress(raw)]), report }
 }
 
 export async function buildAtlas(out, sources = root, classic = false, quads = false) {
@@ -160,7 +149,7 @@ export async function buildAtlas(out, sources = root, classic = false, quads = f
   const guardians = classic ? null : await guardianRows(out)
   writeFileSync(join(dest, "pack.json"), JSON.stringify(recipe))
   const packed = await pack(project)
-  return { ...(classic ? packed : addChambers(packed, inputs, guardians)), inputs }
+  return { ...(classic ? packed : await addChambers(packed, inputs, guardians)), inputs }
 }
 
 export async function packArt(out, { renderer } = {}) {

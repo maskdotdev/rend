@@ -94,6 +94,18 @@ async function cached(project, kind, key, write) {
   }
 }
 
+// Only authoring tools link these programs. Reuse the same immutable build
+// cache as the game, with the generator's sources and compiler as inputs.
+const generatorFiles = name => list(`examples/${name}/art`, /\.blood$/)
+export async function artGenerator(name) {
+  if (!/^[a-z][a-z0-9_]*$/.test(name)) throw Error("Invalid generator name")
+  const key = () => digest(["rend", "workspace.blood", "package.lock", ...generatorFiles(name)], toolchain("./rend blood-path"))
+  const dir = await cached({ name, title: name + " artwork" }, "generator", key, out => {
+    run("./rend", ["blood", "build", name + "_art.main", "--release", "-o", join(out, "draw")])
+  })
+  return join(dir, "draw")
+}
+
 const described = ({ typed }) => typed ? ["world.json"] : []
 
 async function blood(project, target, files, tools, developer = false, outside = {}) {
@@ -149,6 +161,7 @@ export async function prepared(project, recipe) {
   }
   const code = () => {
     const files = modules(module)
+    for (const source of generatorFiles(from)) files.add(source)
     if (files.has("tools/art/palette.mjs")) {
       for (const name of ["packet_palette", "packet_empty", "packet_bytes"]) files.add(`tools/export/projects/src/${name}.blood`)
     }
