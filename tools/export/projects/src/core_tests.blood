@@ -82,7 +82,7 @@ test "core refuses text" {
     let wide = ""
     for _ in 0..30 { wide.push("😀") }
     assert core_typed(",\"display\":\"$wide\"").starts_with("{")
-    for wrong in ["", "   ", "${sixty}a", "${wide}a", "a\\u0000b", "a\\u200db", "a\\u2028b", "a\\ue000b", "a\\ufeffb"] {
+    for wrong in ["", "   ", "${sixty}a", "${wide}a", "a\\u0000b", "a\\u0378b", "a\\u038bb", "a\\u200db", "a\\u2028b", "a\\ue000b", "a\\ufeffb"] {
         core_says(core_typed(",\"display\":\"$wrong\""), "needs a display name of 1 to 60 printable characters")
     }
     for wrong in ["a/b", "a\\\\b", "a:b", ".a", "a.", " a", "a ", "\\u00a0a"] {

@@ -529,22 +529,6 @@ priv fn core_printable(text: str) -> bool {
     true
 }
 
-// The controls, format characters, private characters and noncharacters of \p{C}, with the line and paragraph
-// separators. Of the characters Unicode has not assigned yet it knows the empty planes, not each small gap.
-priv fn core_hidden(c: u32) -> bool {
-    if c < 0x20 || (c >= 0x7f && c <= 0x9f) { return true }
-    if c < 0xad { return false }
-    if c <= 0xffff {
-        return c == 0xad || (c >= 0x600 && c <= 0x605) || c == 0x61c || c == 0x6dd || c == 0x70f
-            || c == 0x890 || c == 0x891 || c == 0x8e2 || c == 0x180e || (c >= 0x200b && c <= 0x200f)
-            || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || (c >= 0xe000 && c <= 0xf8ff)
-            || (c >= 0xfdd0 && c <= 0xfdef) || c == 0xfeff || (c >= 0xfff0 && c <= 0xfffb) || c >= 0xfffe
-    }
-    c == 0x110bd || c == 0x110cd || (c >= 0x13430 && c <= 0x1343f) || (c >= 0x1bca0 && c <= 0x1bca3)
-        || (c >= 0x1d173 && c <= 0x1d17a) || c == 0x1fffe || c == 0x1ffff || c == 0x2fffe || c == 0x2ffff
-        || c == 0x3fffe || c == 0x3ffff || (c >= 0x40000 && c <= 0xe00ff) || c >= 0xe01f0
-}
-
 // Every key that has the same position on a Mac keyboard and in a browser. KeyV is missing on purpose.
 priv const CORE_KEYS: [str; 93] = ["KeyA", "KeyS", "KeyD", "KeyF", "KeyH", "KeyG", "KeyZ", "KeyX", "KeyC",
     "IntlBackslash", "KeyB", "KeyQ", "KeyW", "KeyE", "KeyR", "KeyY", "KeyT",
