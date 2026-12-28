@@ -1,0 +1,308 @@
+namespace projects
+
+// Runs a built campaign worker and compares two of its batches. The worker in tools/pixels/worker
+// writes one line for each seed, when asked, and then one line of totals.
+
+priv enum Played { Finished { text: str }, Trapped { message: str } }
+
+/// Plays a batch and returns its totals, the name of its rules and, when asked, one entry per seed with
+/// the fields that a comparison reads. A trap fails with the lowest seed that reproduces it.
+/// `earlier` marks a worker built from other rules, which --against names.
+priv fn campaign(exe: str, options: PlayOptions, rows: bool, earlier: bool) -> std.json.Value
+    needs { std.sys.Process } fails { Invalid } {
+    let game = field(options.project, "name").as_str() ?? ""
+    let names = field(options.project, "policies")
+    let policy = (names.at(options.policy) ?? .Null).as_str() ?? fail Invalid { message: "Unknown policy ${options.policy}" }
+    let text = match campaign_play(exe, options, options.seed, options.count, rows)? {
+        .Finished { text } => text,
+        .Trapped { .. } => fail campaign_trap(exe, options, rows, "$game $policy")?,
+    }
+    let incomplete = Invalid { message: "Incomplete batch." }
+    let batch = try { campaign_read(text, options.seed, if rows { options.count } else { 0 })? } catch {
+        std.json.Bad { .. } => fail incomplete,
+        std.NotFound { .. } => fail incomplete,
+    }
+    if earlier && (field(batch.totals, "policy").as_str() ?? "") != policy {
+        fail Invalid { message: "Rules ${options.against} have a different list of policies" }
+    }
+    let version = field(options.project, "observations").as_u64() ?? 1
+    if field(batch.totals, "format").as_u64() != .Some(1) || (field(batch.totals, "game").as_str() ?? "") != game ||
+        (!earlier && field(batch.totals, "observations").as_u64() != .Some(version)) ||
+        field(batch.totals, "runs").as_u64() != .Some(options.count) { fail incomplete }
+
+    let .Object { keys, values } = batch.totals else { fail incomplete }
+    let all_keys = std.buf.new<str>()
+    let all_values = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        all_keys.push(keys.get(i).clone())
+        all_values.push(values.get(i).clone())
+    }
+    all_keys.push("rules")
+    all_values.push(string_value(campaign_rules(exe)))
+    if rows {
+        // Moved, since a copy of 100,000 rows would cost as much as reading them.
+        all_keys.push("rows")
+        all_values.push(.List { items: move batch.rows })
+    }
+    .Object { keys: move all_keys, values: move all_values }
+}
+
+// A worker is kept in a folder named after its rules.
+priv fn campaign_rules(exe: str) -> str {
+    let folder = std.path.parent(exe) ?? ""
+    let parts = folder.split("/")
+    if parts.is_empty() { return "" }
+    let name = parts[parts.len() - 1].clone()
+    if name.len() > 12 { name[0..12].clone() } else { name }
+}
+
+priv fn campaign_play(exe: str, options: PlayOptions, seed: u64, count: u64, rows: bool) -> Played
+    needs { std.sys.Process } fails { Invalid } {
+    let command = std.sys.command(exe)
+    let jobs = if options.jobs < count { options.jobs } else { count }
+    for number in [seed, count, jobs, options.policy, options.ticks] { command.args.push("$number") }
+    if !rows { command.args.push("--summary") }
+    let output = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, .. } => fail Invalid { message: "Cannot run $exe: ${kind.message()}" },
+    }
+    match output.status {
+        .Code { code } => {
+            if code == 0 { return .Finished { text: output.stdout } }
+            // Blood ends a trapped program with status 101.
+            if code == 101 { return .Trapped { message: campaign_trap_text(output.stderr) } }
+            let message = output.stderr.trim()
+            fail Invalid { message: if message.is_empty() { "$exe ended with status $code" } else { message } }
+        },
+        .Signal { number } => fail Invalid { message: "$exe was stopped by signal $number" },
+        .Unknown => fail Invalid { message: "$exe ended without a status" },
+    }
+}
+
+priv fn campaign_trap_text(stderr: str) -> str {
+    for line in stderr.lines() {
+        if line.starts_with("blood trap: ") { return line.replace("blood trap: ", "") }
+    }
+    "unknown trap"
+}
+
+// Campaigns are deterministic. Halve the range until one seed is left.
+priv fn campaign_trap(exe: str, options: PlayOptions, rows: bool, who: str) -> Invalid
+    needs { std.sys.Process } fails { Invalid } {
+    let first = options.seed
+    let left = options.count
+    while left > 1 {
+        let half = left / 2
+        if campaign_play(exe, options, first, half, rows)? is .Trapped { .. } { left = half } else {
+            first += half
+            left -= half
+        }
+    }
+    match campaign_play(exe, options, first, 1, rows)? {
+        .Trapped { message } => Invalid { message: "$who trapped at seed $first: $message" },
+        .Finished { .. } => Invalid {
+            message: "$who trapped between seeds ${options.seed} and ${options.seed + options.count - 1}, but not when repeated",
+        },
+    }
+}
+
+priv struct Batch { totals: std.json.Value, rows: buf<std.json.Value> }
+
+// Reads each line once and keeps no metrics of single runs, so 100,000 rows stay small.
+priv fn campaign_read(text: str, seed: u64, count: u64) -> Batch fails { std.json.Bad, std.NotFound } {
+    let lines = std.json.Pull.new(text)
+    let rows = std.buf.new<std.json.Value>()
+    for i in 0..count {
+        if lines.next_doc()?.is_none() { fail std.NotFound {} }
+        rows.push(campaign_row(mut lines, seed + i)?)
+    }
+    if lines.next_doc()?.is_none() { fail std.NotFound {} }
+    let totals = std.json.Value.parse_bytes(lines.read_raw()?)?
+    if lines.next_doc()?.is_some() { fail std.NotFound {} }
+    Batch { totals, rows: move rows }
+}
+
+priv fn campaign_row(mut line: std.json.Pull, expected: u64) -> std.json.Value fails { std.json.Bad, std.NotFound } {
+    let seed: Option<u64> = .None
+    let outcome: Option<str> = .None
+    let inputs: Option<u64> = .None
+    let hash: Option<u64> = .None
+    line.enter_object()?
+    while line.next_field_key()? is .Some(key) {
+        if std.json.key_eq(key, "seed") { seed = .Some(line.read_u64()?) }
+        else if std.json.key_eq(key, "outcome") { outcome = .Some(line.read_str()?) }
+        else if std.json.key_eq(key, "inputs") { inputs = .Some(line.read_u64()?) }
+        else if std.json.key_eq(key, "hash") { hash = .Some(line.read_u64()?) }
+        else { line.skip_value()? }
+    }
+    if seed != .Some(expected) { fail std.NotFound {} }
+    let .Some(ended) = outcome else { fail std.NotFound {} }
+    let .Some(ticks) = inputs else { fail std.NotFound {} }
+    let .Some(state) = hash else { fail std.NotFound {} }
+    let row = std.json.object()
+    row.push("seed", std.json.Value.from_u64(expected))
+    row.push("outcome", .Str { value: ended })
+    row.push("inputs", std.json.Value.from_u64(ticks))
+    row.push("hash", std.json.Value.from_u64(state))
+    row.finish()
+}
+
+/// The totals as a command prints them, with times in milliseconds and without rows.
+priv fn campaign_report(batch: std.json.Value) -> std.json.Value {
+    let wall = report_number(batch, "wallNs")
+    let cpu = report_number(batch, "cpuNs")
+    let out = std.json.object()
+    if batch is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i).clone()
+            if key != "wallNs" && key != "cpuNs" && key != "rows" { out.push(key, values.get(i)) }
+        }
+    }
+    out.push("wallMs", media_number(wall / 1000000.0))
+    out.push("cpuMs", media_number(cpu / 1000000.0))
+    let rate = report_number(batch, "inputs") * 1000000000.0 / (if wall > 1.0 { wall } else { 1.0 })
+    out.push("inputsPerSecond", media_number(std.f64.floor(rate + 0.5)))
+    out.finish()
+}
+
+/// Both batches need rows for the same seeds. Rates and the margin are percentages of all runs. The margin
+/// is the 95% range for the change on seeds nobody played, and is missing when no seed changed sides.
+/// Any difference between two runs of one seed comes from the rules.
+priv fn compare_campaigns(before: std.json.Value, after: std.json.Value, metrics: std.json.Value) -> std.json.Value fails { Invalid } {
+    let different = Invalid { message: "Compare the same seeds and tick limit." }
+    let .Some(then_rows) = before.get_view("rows") else { fail different }
+    let .Some(now_rows) = after.get_view("rows") else { fail different }
+    let n = now_rows.len()
+    if n == 0 || then_rows.len() != n || field(before, "seed") != field(after, "seed") ||
+        field(before, "ticks") != field(after, "ticks") { fail different }
+    let gained = 0u64
+    let dropped = 0u64
+    let identical = 0u64
+    let first_gained: std.json.Value = .Null
+    let first_dropped: std.json.Value = .Null
+    for i in 0..n {
+        let .Some(now) = now_rows.at_view(i) else { fail different }
+        let .Some(then) = then_rows.at_view(i) else { fail different }
+        if report_same(now, then, "outcome") && report_same(now, then, "inputs") && report_same(now, then, "hash") { identical += 1 }
+        let won = report_won(now)
+        let had = report_won(then)
+        if won && !had {
+            if gained == 0 { first_gained = field(now, "seed") }
+            gained += 1
+        }
+        if had && !won {
+            if dropped == 0 { first_dropped = field(now, "seed") }
+            dropped += 1
+        }
+    }
+    let runs = n.to_f64()
+    let flips = (gained + dropped).to_f64()
+    let net = gained.to_f64() - dropped.to_f64()
+    let out = std.json.object()
+    out.push("against", field(before, "rules"))
+    for key in ["rules", "seed", "ticks"] { out.push(key, field(after, key)) }
+    out.push("runs", std.json.Value.from_u64(n))
+    for key in ["wins", "losses", "unfinished"] { out.push(key, draw_list([field(before, key), field(after, key)])) }
+    out.push("winRate", draw_list([
+        report_round(100.0 * report_number(before, "wins") / runs, 2), report_round(100.0 * report_number(after, "wins") / runs, 2),
+    ]))
+    out.push("change", report_round(100.0 * net / runs, 2))
+    if flips > 0.0 { out.push("margin", report_round(196.0 * std.f64.sqrt(flips - net * net / runs) / runs, 2)) }
+    out.push("gained", std.json.Value.from_u64(gained))
+    out.push("dropped", std.json.Value.from_u64(dropped))
+    if gained > 0 { out.push("firstGained", first_gained) }
+    if dropped > 0 { out.push("firstDropped", first_dropped) }
+    out.push("identical", std.json.Value.from_u64(identical))
+    let averages = std.json.object()
+    let then_totals = field(before, "metrics")
+    let now_totals = field(after, "metrics")
+    if metrics is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i).clone()
+            // Only a sum adds up to an average per run.
+            if (values.get(i).as_str() ?? "") != "sum" || !has(then_totals, key) { continue }
+            averages.push(key, draw_list([
+                report_round(report_number(then_totals, key) / runs, 2), report_round(report_number(now_totals, key) / runs, 2),
+            ]))
+        }
+    }
+    out.push("averages", averages.finish())
+    out.finish()
+}
+
+priv fn report_same(a: std.json.Value, b: std.json.Value, key: str) -> bool {
+    let .Some(x) = a.get_view(key) else { return false }
+    let .Some(y) = b.get_view(key) else { return false }
+    x == y
+}
+
+priv fn report_won(row: std.json.Value) -> bool {
+    let .Some(outcome) = row.get_view("outcome") else { return false }
+    if outcome is .Str { value } { value == "win" } else { false }
+}
+
+priv fn report_number(value: std.json.Value, key: str) -> f64 { field(value, key).as_f64() ?? 0.0 }
+
+/// The same result for a person. `diff` is Null for the first batch of a watch, `first_wins` counts the
+/// wins of that batch and `again` is the command that plays one seed.
+priv fn watch_description(batch: std.json.Value, diff: std.json.Value, first_wins: u64, ms: u64, again: str) -> str {
+    let time = "${report_fixed(ms.to_f64() / 1000.0, 2)} s"
+    let wins = field(batch, "wins").as_u64() ?? 0
+    let runs = field(batch, "runs").as_u64() ?? 0
+    let share = report_round(100.0 * wins.to_f64() / runs.to_f64(), 1).encode()
+    let rate = "${report_count(wins, "win")} in ${report_count(runs, "run")} ($share%)"
+    if diff.is_null() { return "$rate, $time\nSave a change to the rules to compare. Ctrl-C stops.\n" }
+    let identical = field(diff, "identical").as_u64() ?? 0
+    if identical == runs { return "$rate, $time\n  Every run played out exactly as before.\n" }
+    let change = field(diff, "change")
+    let sign = if (change.as_f64() ?? 0.0) > 0.0 { "+" } else { "" }
+    let margin = if report_number(diff, "margin") > 0.0 { " ± ${field(diff, "margin").encode()}" } else { "" }
+    let out = "$rate, $sign${change.encode()} points$margin, $time\n"
+    let gained = field(diff, "gained").as_u64() ?? 0
+    let dropped = field(diff, "dropped").as_u64() ?? 0
+    out.push("  ${report_count(gained, "seed")} now won, $dropped no longer won, $identical unchanged. Started at ${report_count(first_wins, "win")}.\n")
+    let moved: Vec<str> = []
+    if field(diff, "averages") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let then = values.get(i).at(0) ?? .Null
+            let now = values.get(i).at(1) ?? .Null
+            if then != now { moved.push("${keys.get(i)} ${then.encode()} to ${now.encode()}") }
+        }
+    }
+    if !moved.is_empty() { out.push("  Average per run: ${std.text.join(moved, ", ")}\n") }
+    let seed = if has(diff, "firstDropped") { field(diff, "firstDropped") } else { field(diff, "firstGained") }
+    if !seed.is_null() { out.push("  See one that changed: $again --seed ${seed.encode()} --save FILE\n") }
+    out
+}
+
+/// What a watch says when a build or a run fails.
+priv fn watch_failure(message: str) -> str { "${message.trim()}\nStill comparing with the last rules that worked.\n" }
+
+priv fn report_count(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "$n ${one}s" } }
+
+priv fn report_round(value: f64, places: u64) -> std.json.Value {
+    media_number(std.num.parse_f64(report_fixed(value, places)) ?? value)
+}
+
+/// Number.toFixed for one or two places. It rounds the exact value of the number, and a tie away from
+/// zero, so 1.005 gives 1.00 and 0.125 gives 0.13.
+priv fn report_fixed(value: f64, places: u64) -> str {
+    let size = value.abs()
+    let scale: u64 = if places == 1 { 10 } else { 100 }
+    if size >= 9007199254740992.0 { return media_number(value).encode() }
+    let whole = size.to_u64()
+    let part: u64 = 0
+    let rest = size - whole.to_f64()
+    // Less than this rounds to nothing. Every bit of anything larger fits in 62 places.
+    if rest >= 0.0009765625 {
+        let bits = (rest * 4611686018427387904.0).to_u64()
+        let high = (bits >> 32) * scale + (((bits & 0xffffffff) * scale) >> 32)
+        part = (high >> 30) + ((high >> 29) & 1)
+        if part == scale {
+            whole += 1
+            part = 0
+        }
+    }
+    let sign = if value < 0.0 && whole + part > 0 { "-" } else { "" }
+    let zero = if scale == 100 && part < 10 { "0" } else { "" }
+    "$sign$whole.$zero$part"
+}
