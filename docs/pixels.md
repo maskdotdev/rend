@@ -29,6 +29,8 @@ Use `--target web` to watch in a browser alone. Omit the target to verify the re
 ./rend replay riftfall tests/riftfall/cases/46-loss.rfr
 ```
 
+`./rend playtest` uses Blood and the native compiler for every mode. A single run records the inputs of a policy or a JSON script. Use `--save` to keep its tape. Rend publishes a complete recording only after the run succeeds and refuses to replace an existing file. The independent `./rend replay` command still uses Node and WebAssembly.
+
 Each job reuses a world. The worker skips the display, art, sound, practice history and per-tick messages. It reduces observations in seed order and reports the first win and loss when present. Run that seed on its own with `--save` to investigate.
 
 ## See a whole run at once
@@ -57,7 +59,7 @@ Keep a batch open while you change the rules.
 ./rend playtest riftfall --policy rush --trials 1000 --watch
 ```
 
-Every save plays the same seeds again and compares them with the last rules that worked. Giving the knight 40 more health prints this.
+Rend checks source and folder metadata every 125 ms while idle. It groups nearby saves, plays the same seeds and compares them with the last rules that worked. If sources change during a run, Rend discards the stale result and runs the latest edit. Giving the knight 40 more health prints this.
 
 ```text
 166 wins in 1000 runs (16.6%), +15.9 points ± 2.27, 1.01 s
@@ -66,7 +68,7 @@ Every save plays the same seeds again and compares them with the last rules that
   See one that changed: ./rend playtest riftfall --policy rush --seed 8 --save FILE
 ```
 
-The time runs from the save to the answer. The margin is the 95% range you could expect on other seeds. It says how sure the change is for this agent. It cannot say whether the game got better. An error in the code leaves the last good rules in place. Add `--json` for one report per line.
+The time runs from detecting an edit to reporting the result. The margin is the 95% range you could expect on other seeds. It says how sure the change is for this agent. It cannot say whether the game got better. An error in the code leaves the last good rules in place. Add `--json` for one report per line.
 
 An agent can ask once instead. Each batch names its `rules`. After an edit, pass that name back.
 
@@ -75,7 +77,7 @@ An agent can ask once instead. Each batch names its `rules`. After an edit, pass
 ./rend playtest riftfall --policy rush --trials 1000 --against a49682b961d2
 ```
 
-Earlier builds stay in `.rend/workers`. Delete that folder to reclaim the space. The first build of a game takes a few seconds and later ones reuse its work.
+Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used. Single runs reuse native builds in `.rend/recorders`. The first build also checks a typed world for padding and reset errors. Removing these caches between runs forces a rebuild and discards the earlier rules available to `--against`. Saved recordings live at the paths you chose.
 
 ## Check that it is not broken
 
