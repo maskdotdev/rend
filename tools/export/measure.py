@@ -187,7 +187,8 @@ def measure_archive(target, data, payload_out=None, player=None):
     android = target == "android"
     light = bool(player) and len(player) == 3 and player[2] == "light"
     compiled = bool(player) and len(player) == 3 and player[2] == "compiled"
-    session = compiled or bool(player) and len(player) == 3 and player[2] == "session"
+    stream_library = bool(player) and len(player) == 3 and player[2] == "stream"
+    session = compiled or stream_library or bool(player) and len(player) == 3 and player[2] == "session"
     required, names = (LIGHT_FILES, LIGHT_FILES) if light else (REQUIRED, GAME_FILES)
     if session:
         required, names = ("game.wasm",), ("game.wasm", "game.bin")
@@ -231,7 +232,7 @@ def measure_archive(target, data, payload_out=None, player=None):
                 content += entry.compress_size
         if player:
             from player import check_compiled, check_player
-            check_player(archive, target, *(player[:2] if session else player))
+            check_player(archive, target, *(player[:2] if session else player), stream_library=stream_library)
             if compiled:
                 check_compiled(archive, target, player[0])
     require(android == ("androidmanifest.xml" in seen),

@@ -3,8 +3,12 @@
 #pragma once
 enum { PACKED = 280000, HISTORY = 4100 + 717 * 256, OUTPUT = 4096 * 16 * 85 / 64 };
 
-#ifdef REND_COMPILED
+#if defined(REND_COMPILED) || defined(REND_STREAM_LIBRARY)
+#ifdef REND_STREAM_LIBRARY
+#include "stream_game.h"
+#else
 #include "game.h"
+#endif
 typedef struct {
     uint8_t input[PACKED], history[HISTORY];
     uint32_t output[OUTPUT];

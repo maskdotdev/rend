@@ -20,26 +20,27 @@ export const natives = {
 export const own = here && `${here}-${process.arch}`
 
 /** The absolute start of every MinGW tool's name, such as /…/bin/x86_64-w64-mingw32. The first use downloads it. */
-export function mingw() {
-  return execFileSync("sh", ["-c", ". ./tools/lib/mingw.sh; rend_mingw_prefix x86_64"],
+export function mingw(cpu = "x86_64") {
+  return execFileSync("sh", ["-c", '. ./tools/lib/mingw.sh; rend_mingw_prefix "$1"', "sh", cpu],
     { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", 2] }).trim()
 }
 
 // Blood links Windows libraries as Visual Studio would, by these names. They all come from the pinned MinGW here, so any
 // computer can build them and the result needs nothing that Windows does not have.
-const start = `int __stdcall DllMainCRTStartup(void *, unsigned long, void *);
+const startup = `int __stdcall DllMainCRTStartup(void *, unsigned long, void *);
 int __stdcall _DllMainCRTStartup(void *a, unsigned long b, void *c) { return DllMainCRTStartup(a, b, c); }
 int _fltused = 0x9875;
 void *__CTOR_LIST__[2] = {(void *)-1, 0}, *__DTOR_LIST__[2] = {(void *)-1, 0};
-__asm__(".globl __chkstk\\n__chkstk: jmp ___chkstk_ms");
 `
 
-function windows() {
-  const prefix = mingw(), home = join(prefix, "../.."), version = execFileSync(prefix + "-clang", ["--version"], { encoding: "utf8" })
-  const to = join(root, ".rend/windows/blood-" + createHash("sha256").update([home, version, start].join("\0")).digest("hex").slice(0, 16))
+export function windows(cpu = "x86_64") {
+  // ARM64 compiler-rt already exports __chkstk by the MSVC name.
+  const start = startup + (cpu === "x86_64" ? '__asm__(".globl __chkstk\\n__chkstk: jmp ___chkstk_ms");\n' : "")
+  const prefix = mingw(cpu), home = join(prefix, "../.."), version = execFileSync(prefix + "-clang", ["--version"], { encoding: "utf8" })
+  const to = join(root, ".rend/windows/blood-" + createHash("sha256").update([home, cpu, version, start].join("\0")).digest("hex").slice(0, 16))
   if (!existsSync(to)) {
-    const lib = join(home, "x86_64-w64-mingw32/lib"), clang = join(home, "lib/clang")
-    const builtins = join(clang, readdirSync(clang)[0], "lib/windows/libclang_rt.builtins-x86_64.a")
+    const lib = join(home, cpu + "-w64-mingw32/lib"), clang = join(home, "lib/clang")
+    const builtins = join(clang, readdirSync(clang)[0], "lib/windows/libclang_rt.builtins-" + cpu + ".a")
     mkdirSync(join(root, ".rend/windows"), { recursive: true })
     const stage = mkdtempSync(join(root, ".rend/windows/stage."))
     try {

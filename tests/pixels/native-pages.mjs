@@ -13,7 +13,7 @@ import { encodePng } from "../../tools/lib/png.mjs"
 import { nativeEncoder } from "../../tools/pixels/lossless.mjs"
 import { nativePage, webColors } from "../../tools/export/resolver.mjs"
 
-const library = process.argv.includes("--sdl") && await streamModule(true)
+const library = process.argv.includes("--sdl") && await streamModule("native")
 const { instance: { exports: api } } = await WebAssembly.instantiate(readFileSync(await streamModule()))
 api.__wasm_call_ctors()
 const stateSize = 4100 + 717 * 256, capacity = 87040

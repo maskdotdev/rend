@@ -50,7 +50,7 @@ def check_elf(archive, name, arch, shared):
         require(kind in (2, 3) and entry, f"{name!r} is not an executable")
 
 
-def check_pe(archive, name, arch):
+def check_pe(archive, name, arch, shared=False):
     header = read(archive, name, 4096)
     start = int.from_bytes(header[60:64], "little")
     pe = header[start:start + 26]
@@ -58,20 +58,29 @@ def check_pe(archive, name, arch):
     number, flags, magic = struct.unpack_from("<H16xHH", pe, 4)
     check_cpu(name, PE, number, arch)
     require(magic == 0x20B, f"{name!r} is not PE32+")
-    require(flags & 0x2002 == 2, f"{name!r} is a DLL or was not fully linked")
+    if shared:
+        require(flags & 0x2002 == 0x2002, f"{name!r} is not a linked DLL")
+    else:
+        require(flags & 0x2002 == 2, f"{name!r} is a DLL or was not fully linked")
 
 
-def check_apple(archive, target, arch, title, player):
-    contents = f"{title}.app/" + ("Contents/" if target == "macos" else "")
-    name = contents + ("MacOS/" if target == "macos" else "") + title
+def check_mach(archive, name, arch, shared=False):
     header = read(archive, name, 32)
     require(len(header) == 32 and header[:4] == b"\xcf\xfa\xed\xfe",
             f"{name!r} is not a 64-bit Mach-O file for one processor")
     number, kind = struct.unpack_from("<I4xI", header, 4)
     check_cpu(name, MACH_O, number, arch)
-    require(kind == 2, f"{name!r} is not an executable")
+    if shared:
+        require(kind == 6, f"{name!r} is not a dynamic library")
+    else:
+        require(kind == 2, f"{name!r} is not an executable")
     check_mode(archive, name)
 
+
+def check_apple(archive, target, arch, title, player):
+    contents = f"{title}.app/" + ("Contents/" if target == "macos" else "")
+    name = contents + ("MacOS/" if target == "macos" else "") + title
+    check_mach(archive, name, arch)
     plist = contents + "Info.plist"
     data = read(archive, plist)
     try:
@@ -85,7 +94,7 @@ def check_apple(archive, target, arch, title, player):
         require(info.get(key) == expected, f"{plist!r} has {key} {info.get(key)!r}, expected {expected!r}")
 
 
-def check_player(archive, target, arch, title, player=None):
+def check_player(archive, target, arch, title, player=None, stream_library=False):
     """Raise ValueError unless the open ZipFile holds the player ./rend export builds for target and arch.
 
     player is "blood" or "light" for those macOS players and None for SDL.
@@ -108,6 +117,13 @@ def check_player(archive, target, arch, title, player=None):
         require(re.fullmatch(rb"dex\n\d{3}\0", read(archive, "classes.dex", 8)), "'classes.dex' is not Android bytecode")
     else:
         raise ValueError(f"{target!r} has no native player")
+    if stream_library:
+        if target == "windows":
+            check_pe(archive, "stream.dll", arch, shared=True)
+        elif target == "macos":
+            check_mach(archive, f"{title}.app/Contents/Frameworks/stream.dylib", arch, shared=True)
+        else:
+            raise ValueError(f"no separate stream decoder for {target!r}")
 
 
 def check_compiled(archive, target, arch):

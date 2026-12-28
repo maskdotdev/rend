@@ -145,7 +145,18 @@ set -- $(xcrun lipo -archs "$program") $(xcrun vtool -show-build "$program" |
     awk '$1 == "platform" { p = $2 } $1 == "minos" { m = $2 } END { print p, m }')
 [ "$*" = "$arch $platform $minimum" ] ||
     { echo "The executable is for $*. Expected $arch $platform $minimum."; exit 1; }
-foreign=$(xcrun otool -L "$program" | awk 'NR > 1 && $1 !~ "^(/usr/lib|/System/Library)/" { print $1 }')
+decoder=
+if [ -f "$REND_BUNDLE/stream.dylib" ]; then
+    [ "$REND_TARGET-$arch" = macos-x86_64 ] || exit 1
+    mkdir -p "$app/Contents/Frameworks"
+    lib="$app/Contents/Frameworks/stream.dylib"
+    cp -X "$REND_BUNDLE/stream.dylib" "$lib"
+    decoder=@executable_path/../Frameworks/stream.dylib
+    xcrun otool -L "$lib" | awk -v id="$decoder" 'NR == 2 && $1 != id {exit 1} NR > 2 && $1 !~ "^(/usr/lib|/System/Library)/" {exit 1}'
+    xcrun strip -x "$lib"
+    codesign --force --sign - --timestamp=none "$lib"
+fi
+foreign=$(xcrun otool -L "$program" | awk -v id="$decoder" 'NR > 1 && $1 != id && $1 !~ "^(/usr/lib|/System/Library)/" { print $1 }')
 [ -z "$foreign" ] || { echo "The executable needs libraries outside the system: $foreign"; exit 1; }
 
 if [ "$REND_TARGET" = ios ]; then

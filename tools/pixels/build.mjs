@@ -11,7 +11,7 @@ import { streamFiles, streamSources } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
-import { natives } from "../lib/natives.mjs"
+import { natives, windows } from "../lib/natives.mjs"
 import { compilerStamp, tools as find } from "../lib/tools.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -153,12 +153,16 @@ export async function quadModule() {
 
 // The scalar variant runs on hosts without a Blood machine-code target.
 // The standalone native variant is for the SDL verification harness.
-export async function streamModule(native = false) {
-  const ld = linker()
-  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...streamFiles],
-    toolchain("./rend blood-path", ...native ? [] : [ld + " --version"]))
-  const file = native ? "decode.a" : "decode.wasm"
-  const dir = await cached({ name: "image_stream", title: "Stream decoder" }, native ? "native" : "scalar", key, dir => {
+export async function streamModule(target = "scalar") {
+  const intel = target === "macos-x64", win = target === "windows-arm64", native = target !== "scalar"
+  const ld = native ? null : linker()
+  const tools = intel ? ["xcrun clang --version", "xcrun --show-sdk-path"] : native ? [] : [ld + " --version"]
+  const env = win ? windows("aarch64") : {}
+  const inputs = win ? ["tools/lib/natives.mjs", "tools/lib/mingw.sh"] : []
+  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...inputs, ...streamFiles],
+    toolchain("./rend blood-path", ...tools) + (env.LIB ?? ""))
+  const file = intel ? "stream.dylib" : win ? "stream.dll" : native ? "decode.a" : "decode.wasm"
+  const dir = await cached({ name: "image_stream", title: "Stream decoder" }, target, key, dir => {
     const cwd = join(dir, "build")
     mkdirSync(join(cwd, "src"), { recursive: true })
     writeFileSync(join(cwd, "workspace.blood"), 'Workspace { members: ["."] }')
@@ -167,11 +171,16 @@ export async function streamModule(native = false) {
       writeFileSync(join(cwd, name), source.replace(/^pub fn unpack\(/m, '@export("rend_unstrip")\npub fn unpack('))
     }
     const compiler = execFileSync("./rend", ["blood-path"], { cwd: root, encoding: "utf8" }).trim()
-    const options = native ? ["--emit", "staticlib", "--rt-prefix", "game", "--emit-header", join(dir, "game.h")] :
+    // Blood supports dynamic libraries on Intel Macs. Resolve cross-unit
+    // relocations with full LTO before linking the Mach-O image.
+    const emit = intel ? ["--emit", "cdylib", "--target", "x86_64-apple-macosx12.0", "--lto", "full"] :
+      win ? ["--emit", "cdylib", "--target", "aarch64-pc-windows-msvc"] : ["--emit", "staticlib"]
+    const options = native ? [...emit, "--rt-prefix", "game", "--emit-header", join(dir, "game.h")] :
       ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"]
     execFileSync(compiler, ["build", "image_stream.unpack", "--release", "--opt", "3", ...options, "-o", join(dir, file)],
-      { cwd, stdio: ["ignore", 2, 2], env: native ? process.env :
+      { cwd, stdio: ["ignore", 2, 2], env: native ? { ...process.env, ...env } :
         { ...process.env, BLOOD_CPU: "-mno-simd128", BLOOD_WASM_LD: existsSync(here(ld)) ? here(ld) : ld } })
+    if (intel) execFileSync("xcrun", ["install_name_tool", "-id", "@executable_path/../Frameworks/stream.dylib", join(dir, file)])
     rmSync(cwd, { recursive: true })
   })
   return join(dir, file)

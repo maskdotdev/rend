@@ -141,7 +141,13 @@ export async function portable(project, platform, version, temp, run, native) {
   }
   // The module goes along with its machine code, for `./rend export check` and for the day an update replaces it.
   const target = platform.interpret ? undefined : compiledFor(platform), compiled = target && await library(project, target)
-  if (project.pictures && !compiled) {
+  const host = `${platform.name}-${platform.arch}`
+  const streamLibrary = !!project.pictures && !compiled && !platform.interpret && ["macos-x64", "windows-arm64"].includes(host)
+  if (streamLibrary) {
+    const decoder = await streamModule(host)
+    copyFileSync(decoder, join(bundle, platform.name === "windows" ? "stream.dll" : "stream.dylib"))
+    copyFileSync(join(dirname(decoder), "game.h"), join(bundle, "stream_game.h"))
+  } else if (project.pictures && !compiled) {
     const bytes = readFileSync(await streamModule())
     writeFileSync(join(bundle, "stream_code.h"), "static const unsigned char stream_code[] = {\n" +
       bytes.toString("hex").replace(/../g, "0x$&,").replace(/(.{100})/g, "$1\n") + "\n};\n")
@@ -160,14 +166,15 @@ export async function portable(project, platform, version, temp, run, native) {
   ].join("\n"))
   if (platform.name !== "windows" && platform.name !== "linux") await icon(project, join(bundle, "icon.png"))
   native({ ...project, bundle, sprites: project.renderer === "sprites" }, { ...platform, player: "sdl" }, version, dirname(temp), temp)
-  const { sizes, module, art: delivered } = inspectPortable(project, { ...platform, target: platform.name, artifact: temp, compiled: !!compiled }, run)
+  const { sizes, module, art: delivered } = inspectPortable(project, { ...platform, target: platform.name, artifact: temp, compiled: !!compiled, streamLibrary }, run)
   if (pages.some((hash, i) => hash !== sizes.files[i + 2]?.sha256)) throw Error("The package changed a streamed picture")
   if (!module.equals(code) || (art ? !delivered?.equals(art) : delivered)) throw Error("The package changed the game files")
   return { ...sizes, compiled: !!compiled }
 }
 
-export function inspectPortable(project, { target, arch, artifact, compiled, sha256: expected }, run) {
-  const job = { target, artifact, player: [arch, project.title, compiled ? "compiled" : "session"], sha256: expected, wasm: true }
+export function inspectPortable(project, { target, arch, artifact, compiled, streamLibrary, sha256: expected }, run) {
+  const kind = compiled ? "compiled" : streamLibrary ? "stream" : "session"
+  const job = { target, artifact, player: [arch, project.title, kind], sha256: expected, wasm: true }
   const { error, wasm, art, ...sizes } = JSON.parse(run("python3", ["tools/export/measure.py", "--batch"],
     { input: JSON.stringify([job]), maxBuffer: 40 << 20 }))
   if (error) throw Error(`${artifact}: ${error}`)
