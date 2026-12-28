@@ -534,6 +534,19 @@ test "a replacement can hide the whole glow after a disjoint set becomes overlap
     assert c.quads[0].color == 0x6688aaff && c.quads[8].color == 0x997755ff
 }
 
+test "a join must recheck the panel that moves to the front" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(161, 90, 31), 0xff7711aa, true) }
+    // In reverse order the last two walls are separate. Joining the first
+    // and last moves the middle one to the front. Its cut is safe, but the
+    // joined wall covers the whole glow across the seam.
+    c.solid(area(150, 20, 82, 140), 0x112233ff)
+    c.solid(area(172, 40, 100, 100), 0x445566ff)
+    c.solid(area(20, 20, 140, 140), 0x778899ff)
+    assert c.finish_list() && c.drawn() == 3
+    assert c.quads[0].color == 0x112233ff && c.quads[2].color == 0x778899ff
+}
+
 test "trim eligibility uses the original list length and leaves clipped glows whole" {
     for count in 127..129u32 {
         let c = staged()
