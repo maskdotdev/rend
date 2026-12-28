@@ -8,7 +8,7 @@ struct MeterLens {
 }
 
 fn meter_lens(xs: [u64], ys: [u64]) -> MeterLens {
-    let size = if xs.is_empty() { 0u64 } else { @AW@u64 * @AH@u64 }
+    let size = if xs.is_empty() || @HASATLAS@ { 0u64 } else { @AW@u64 * @AH@u64 }
     MeterLens { xs: xs.to_vec(), ys: ys.to_vec(), shown: Vec.filled(xs.len() * ys.len(), 0u32),
         atlas: Vec.filled(size, 0xff000000u32), back: [0xff000000u32] }
 }
@@ -25,8 +25,13 @@ fn meter_bound(axis: [u64], edge: i64) -> u64 {
     lo
 }
 
+@inline
 fn meter_mix(old: u32, rgba: [f32; 4]) -> u32 {
     if rgba[3] == 0.0 { return old }
+    if rgba[3] == 1.0 {
+        return 0xff000000u32 | (rgba[0] * 255.0).round_ties_even().to_u32() |
+            ((rgba[1] * 255.0).round_ties_even().to_u32() << 8) | ((rgba[2] * 255.0).round_ties_even().to_u32() << 16)
+    }
     let rest = 1.0f32 - rgba[3]
     let out = 0xff000000u32
     for i in 0u64..3 {
@@ -46,7 +51,7 @@ fn meter_draw(mut lens: MeterLens, frame: [u32]) fails { Refused } {
     if frame[36].to_u64() != METER_WIDTH || frame[37].to_u64() != METER_HEIGHT {
         fail Refused { message: "The stage dimensions changed" }
     }
-    for i in 0..lens.shown.len() { lens.shown[i] = 0xff000000 }
+    std.slice.fill(mut lens.shown, 0xff000000u32)
     for n in 0..count {
         let k = 40 + n * 12
         let left = frame[k+1].to_i32().to_i64() - 4096

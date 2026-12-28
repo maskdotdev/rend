@@ -150,6 +150,10 @@ done
         packed=$(./rend pack lantern)
         test -s "$packed"
         test "$(./rend pack lantern)" = "$packed"
+        cp "$packed" intact.rpk
+        printf 'bad' > "$packed"
+        test "$(./rend pack lantern)" = "$packed"
+        cmp intact.rpk "$packed"
         ./rend check lantern --native --json > checked
         grep -qF '"passed":true' checked
         grep -qF 'frames drawn by the native recorder' checked

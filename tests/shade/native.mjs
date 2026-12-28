@@ -2,6 +2,9 @@
 // Exercise overlapping sprites, off-screen edges, translucent materials and a second frame.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { moth, tidy } from "../pixels/moth.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { packetPainter } from "../../tools/pixels/camera.mjs"
 import { everything, frameOf } from "./scenes.mjs"
@@ -26,3 +29,22 @@ for (const name of ["sunskip", "wispwake"]) {
     /Expected whole packet frames/)
   console.log(`${name} matched the Wasm shader reference on all ${frames.length * width * height} pixels`)
 }
+
+// A same-length edit in the same directory must invalidate the measured
+// executable, even without a change to the game rules or manifest.
+try {
+  const project = moth(undefined, { renderer: "stage", presentation: { fragment: ["@engine/shaders/draw.frag", "own.frag"] } })
+  const { width, height, frameWords, home } = project
+  const input = Buffer.alloc(frameWords * 4)
+  Buffer.from(frameOf(width, height, 0, [{}]).buffer).copy(input)
+  const draw = source => {
+    writeFileSync(join(home, "own.frag"), `void main() {\n    ${source}\n}\n`)
+    return execFileSync("./rend", ["render", home], { input, stdio: "pipe", maxBuffer: width * height * 4 + 1024 })
+  }
+  for (const channel of [0, 1, 0]) {
+    const pixels = draw(`oColor = vec4(${channel}.0, 0.0, 0.0, 1.0);`)
+    assert.deepEqual(pixels, Buffer.alloc(width * height * 4, Buffer.from([channel * 255, 0, 0, 255])))
+  }
+  assert.throws(() => draw("switch(vKind) {}"), /own\.frag:2: Rend cannot draw switch/)
+  console.log("native shader edits, restoration and line diagnostics passed")
+} finally { tidy() }

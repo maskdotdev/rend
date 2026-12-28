@@ -37,6 +37,7 @@ priv fn raster_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     names.insert("AW", if sprites { "512" } else { "1024" })
     names.insert("AH", if sprites { "256" } else { "512" })
     names.insert("LARGE", "${typed_flag(field(project, "presentation"), "largeAtlas")}")
+    names.insert("HASATLAS", "${!core_empty(field(field(project, "presentation"), "atlas"))}")
     names.insert("ATLAS", single_path(root, project, "atlas")?)
     names.insert("BACKGROUND", single_path(root, project, "background")?)
     files.insert("worker_entry/src/shade.blood", code)

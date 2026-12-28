@@ -27,9 +27,6 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
         if template == "probe" && measured && single_textures(project) {
             text = single_change(text, "    if g.profile > PROFILE", "    if order.count != 0 { g.meter.lens.load()? }\n    if g.profile > PROFILE")?
         }
-        if template == "single" && measured && single_packets(project) {
-            text = single_change(text, SINGLE_PROBE, "if args.len() == 1 && args[0] == \"paint-frames\" { return meter_frames() }\n    ${SINGLE_PROBE}")?
-        }
         if template == "single" && measured { text = single_change(text, SINGLE_PROBE, "${SINGLE_PAINT}${SINGLE_PROBE}")? }
         files.insert("worker_entry/src/${file}.blood", text)
     }
@@ -249,7 +246,12 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("SERVICE", if typed { ", Session" } else { "" })
     out.insert("NEEDS", if typed { " needs { Session }" } else { "" })
     out.insert("ERROR", if typed { "?" } else { "" })
-    out.insert("VALIDATE", if typed { "if args.len() == 1 { return validate() }\n    " } else { "" })
+    let validate = if typed { "if args.len() == 1 { return validate() }\n    " } else { "" }
+    // Typed workers also have a one-argument validation command.
+    if typed_flag(project, "measure") && single_packets(project) {
+        validate = "if args.len() == 1 && args[0] == \"paint-frames\" { return meter_frames() }\n    ${validate}"
+    }
+    out.insert("VALIDATE", validate)
     out.insert("TYPED", "${typed}")
     out.insert("TRAPPING", if typed { ", ProbeTrap" } else { "" })
     out.insert("TRAPS", if typed { SINGLE_TRAPS.clone() } else { SINGLE_NO_TRAPS.clone() })
