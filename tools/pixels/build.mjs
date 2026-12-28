@@ -544,6 +544,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(relative(dir, here(file)).replaceAll("\\", "/"))}\n`).join("") +
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
+      VARIANTS: String(!!(progressive && pictures.residencyMiB)),
       BAKED: baked ? "bakedAtlas(inflate)" : "null", QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
       WHEEL: String(!!project.wheel),
       FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),

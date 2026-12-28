@@ -171,9 +171,13 @@ static bool load_game(Player *p) {
         }
     }
 #define BUFFER(name, words) vm_slice(p->game, #name, (words), &p->name, p->error)
+    unsigned wall = SESSION_BACKDROP ? WIDTH * HEIGHT : 0;
+#ifdef SESSION_RESIDENCY
+    wall = 1; // Typed quad games have no backdrop in this buffer.
+#endif
     bool ready = BUFFER(run, SESSION_WORDS) && BUFFER(history, SESSION_HISTORY) &&
         BUFFER(previous, SESSION_WORDS) && BUFFER(output, OUTPUTS) && BUFFER(pace, PACE) &&
-        BUFFER(wall, SESSION_BACKDROP ? WIDTH * HEIGHT : 0) && BUFFER(frame, SESSION_FRAME_WORDS) &&
+        BUFFER(wall, wall) && BUFFER(frame, SESSION_FRAME_WORDS) &&
         BUFFER(art, (uint32_t)(bytes / 4));
 #undef BUFFER
     if (ready && data) memcpy(vm_view(p->game, p->art), data, bytes);
@@ -747,6 +751,9 @@ static bool present(Player *p, uint32_t alpha) {
             alpha, p->frame.at, SESSION_FRAME_SPAN, PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
     const uint32_t *pixels = vm_view(p->game, p->frame);
 #if defined(REND_QUADS)
+#ifdef SESSION_RESIDENCY
+    quads_hint(p->renderer, vm_view(p->game, p->wall)[0] == 1);
+#endif
     if (!quads_draw(p->renderer, vm_view(p->game, p->art), p->art.words, pixels, p->frame.words, w, h, p->error) ||
         !SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
 #elif defined(REND_PACKED)

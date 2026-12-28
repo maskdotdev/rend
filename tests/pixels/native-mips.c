@@ -24,6 +24,44 @@ static void sample(GLuint program, uint8_t pixel[4]) {
     assert(glGetError() == GL_NO_ERROR);
 }
 
+#ifdef SESSION_RESIDENCY
+static void variants(const char *folder, char *error) {
+    char path[REND_PATH];
+    SDL_snprintf(path,sizeof path,"%squad.art",folder);
+    size_t size;
+    uint32_t *art = SDL_LoadFile(path,&size);
+    assert(art && size%4==0);
+    Quads *q = quads_open(art,size/4,folder,error);
+    assert(q && !q->program && !q->cover);
+    assert(quads_places(q,1,2,error));
+    uint32_t list[FIRST+WORDS] = { [0]=SCHEMA, [COUNT]=1, [WIDTH]=64, [HEIGHT]=64,
+        [FIRST]=8192, [FIRST+1]=8192, [FIRST+2]=0x20002000, [FIRST+5]=0xff2200ff };
+    quads_hint(q,true);
+    assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
+    GLuint first=q->program;
+    assert(first && q->simple && !q->cover);
+    quads_rebase(q,1,2);
+    publish_base(q,1);
+    quads_rebase(q,1,1); // No new pixels published yet.
+    list[FIRST+7]=5;
+    assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
+    GLuint full=q->program;
+    assert(full && full!=first && !q->simple && !glIsProgram(first));
+    GLfloat mip[2]={0};
+    glGetUniformfv(full,glGetUniformLocation(full,"uMip1"),mip);
+    assert(mip[0]==3 && mip[1]==2);
+    list[FIRST+7]=0;
+    list[LIT]=1;
+    list[DUSK]=0x808080ff;
+    quads_hint(q,true);
+    assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
+    assert(q->program==full && q->cover && glGetError()==GL_NO_ERROR);
+    quads_close(q);
+    SDL_free(art);
+    puts("simple, full and lit programs, published mip preserved");
+}
+#endif
+
 int main(int argc, char **argv) {
     const Uint64 launched = SDL_GetTicksNS();
     assert(argc >= 3 && SESSION_FIRST == 1 && SESSION_PLACES >= 2);
@@ -163,6 +201,9 @@ int main(int argc, char **argv) {
     glDeleteTextures(1,&q.blank);
     glDeleteVertexArrays(1,&vao);
     glDeleteProgram(q.program);
+#ifdef SESSION_RESIDENCY
+    variants(argv[1],error);
+#endif
     SDL_GL_DestroyContext(context);
     SDL_DestroyWindow(window);
     SDL_Quit();

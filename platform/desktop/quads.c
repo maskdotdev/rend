@@ -84,7 +84,9 @@ struct Quads {
     GLuint program, cover, atlas[MAX_PAGES], back, light, target;
 #if defined(REND_STREAM) && defined(REND_BAKED)
     GLuint previous[MAX_PAGES];
-    unsigned base[MAX_PAGES];
+    unsigned base[MAX_PAGES], places;
+    uint8_t published[MAX_PAGES];
+    bool simple, hint;
     bool staging[MAX_PAGES];
 #endif
     unsigned pages;
@@ -102,14 +104,15 @@ static bool fail(char *error, const char *why, const char *more) {
     return false;
 }
 
-static GLuint link_program(Part vertex, Part fragment, char *error) {
+static GLuint link_variant(Part vertex, Part fragment, bool simple, char *error) {
     const Part sources[] = {vertex, fragment};
     char log[REND_ERROR - 64] = "";
     GLuint shaders[2], program = glCreateProgram();
     GLint fine = GL_FALSE;
     for (int i = 0; i < 2; i++) {
         GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-        glShaderSource(shader, 2, (const GLchar *[]){HEAD, sources[i].bytes}, (GLint[]){-1, (GLint)sources[i].size});
+        const char *prefix = simple && i ? HEAD "#define REND_SIMPLE 1\n" : HEAD;
+        glShaderSource(shader, 2, (const GLchar *[]){prefix, sources[i].bytes}, (GLint[]){-1, (GLint)sources[i].size});
         glCompileShader(shader);
         shaders[i] = shader;
         glAttachShader(program, shader);
@@ -233,6 +236,57 @@ static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
     return made;
 }
 
+static GLuint link_program(Part vertex, Part fragment, char *error) {
+    return link_variant(vertex, fragment, false, error);
+}
+
+static void use_program(Quads *q, GLuint program) {
+    glUseProgram(program);
+    if (q->program) glDeleteProgram(q->program);
+    q->program = program;
+    q->stage = glGetUniformLocation(program, "uStage");
+    q->screen = glGetUniformLocation(program, "uScreen");
+    q->time = glGetUniformLocation(program, "uTime");
+    glUniform1i(glGetUniformLocation(program, "uBack"), 1);
+    for (unsigned i = 0; i < q->pages; i++) {
+        char name[24] = "uAtlas";
+        if (i) snprintf(name, sizeof name, "uPage%u", i);
+        glUniform1i(glGetUniformLocation(program, name), i ? (GLint)i + 2 : 0);
+    }
+}
+
+#if defined(REND_STREAM) && defined(REND_BAKED)
+void quads_hint(Quads *q, bool simple) {
+    q->hint = simple;
+}
+
+static bool select_program(Quads *q, const uint32_t *art, uint32_t words, bool simple, char *error) {
+    // The VM may move its artwork. Borrow it only during the link.
+    QuadArt packed;
+    if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
+    const Part *parts = packed.parts;
+    GLuint program = link_variant(parts[VERTEX], parts[FRAGMENT], simple, error);
+    if (!program && simple) {
+        simple = false;
+        error[0] = 0;
+        program = link_program(parts[VERTEX], parts[FRAGMENT], error);
+    }
+    if (!program) return false;
+    use_program(q, program);
+    q->simple = simple;
+    for (unsigned i = q->pages; i < q->pages + q->places; i++) {
+        char name[24];
+        snprintf(name, sizeof name, "uPage%u", i);
+        glUniform1i(glGetUniformLocation(program, name), (GLint)i + 2);
+        // During refinement the sampled texture may still be the old one.
+        unsigned base = q->published[i];
+        snprintf(name, sizeof name, "uMip%u", i);
+        glUniform2f(glGetUniformLocation(program, name), (1u << base) - 1, base);
+    }
+    return true;
+}
+#endif
+
 static bool prepare_cover(Quads *q, char *error) {
     // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
     static const char cover[] = "out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); "
@@ -265,12 +319,19 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *f
     }
     q->pages = packed.count;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &q->shown);
-    if (!(q->program = link_program(parts[VERTEX], parts[FRAGMENT], error)) ||
-        !(q->back = load_picture(GL_TEXTURE1, packed.backgrounds[0], 0, error))) return false;
-    q->stage = glGetUniformLocation(q->program, "uStage");
-    q->screen = glGetUniformLocation(q->program, "uScreen");
-    q->time = glGetUniformLocation(q->program, "uTime"); // -1 without a material of the game, and OpenGL ignores that.
-    glUseProgram(q->program);
+    bool deferred = false;
+#if defined(REND_STREAM) && defined(REND_BAKED)
+    static const char marker[] = "#define REND_VARIANTS 1\n";
+    deferred = parts[FRAGMENT].size >= sizeof marker - 1 &&
+               !memcmp(parts[FRAGMENT].bytes, marker, sizeof marker - 1);
+#endif
+    if (!deferred) {
+        GLuint program = link_program(parts[VERTEX], parts[FRAGMENT], error);
+        if (!program) return false;
+        use_program(q, program);
+    }
+    q->back = load_picture(GL_TEXTURE1, packed.backgrounds[0], 0, error);
+    if (!q->back) return false;
     for (unsigned i = 0; i < q->pages; i++) {
         const unsigned unit = i ? i + 2 : 0;
         const unsigned levels = packed.sharp ? 0 : LEVELS;
@@ -279,12 +340,8 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *f
 #endif
         if (!q->atlas[i]) q->atlas[i] = load_picture(GL_TEXTURE0 + unit, packed.pages[i], levels, error);
         if (!q->atlas[i]) return false;
-        char name[24] = "uAtlas";
-        if (i) snprintf(name, sizeof name, "uPage%u", i);
-        glUniform1i(glGetUniformLocation(q->program, name), (GLint)unit);
     }
-    glUniform1i(glGetUniformLocation(q->program, "uBack"), 1);
-    const bool clips = glGetUniformBlockIndex(q->program, "Clips") != GL_INVALID_INDEX;
+    const bool clips = !deferred && glGetUniformBlockIndex(q->program, "Clips") != GL_INVALID_INDEX;
     for (int i = 0; i < FRAMES; i++) {
         if (clips) {
             glGenBuffers(1, &q->lists[i].clips);
@@ -324,7 +381,10 @@ Quads *quads_open(const uint32_t *art, uint32_t words, const char *folder, char 
 #ifdef REND_STREAM
 bool quads_places(Quads *q, unsigned first, unsigned count, char *error) {
     if (first != q->pages || count > MAX_PAGES - first) return fail(error, "Wrong number of picture places", "");
-    glUseProgram(q->program);
+#ifdef REND_BAKED
+    q->places = count;
+#endif
+    if (q->program) glUseProgram(q->program);
     const uint32_t clear = 0;
     q->blank = new_texture(GL_TEXTURE0 + first + 2, GL_LINEAR);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -332,7 +392,7 @@ bool quads_places(Quads *q, unsigned first, unsigned count, char *error) {
     for (unsigned i = first; i < first + count; i++) {
         char name[24];
         snprintf(name, sizeof name, "uPage%u", i);
-        glUniform1i(glGetUniformLocation(q->program, name), (GLint)i + 2);
+        if (q->program) glUniform1i(glGetUniformLocation(q->program, name), (GLint)i + 2);
         quads_drop(q, i);
     }
     return (q->blank && glGetError() == GL_NO_ERROR) || fail(error, "Cannot bind picture places", "");
@@ -350,8 +410,11 @@ void quads_rebase(Quads *q, unsigned page, unsigned base) {
 static void publish_base(Quads *q, unsigned page) {
     char name[24];
     snprintf(name, sizeof name, "uMip%u", page);
-    glUseProgram(q->program);
-    glUniform2f(glGetUniformLocation(q->program, name), (1u << q->base[page])-1, q->base[page]);
+    q->published[page] = (uint8_t)q->base[page];
+    if (q->program) {
+        glUseProgram(q->program);
+        glUniform2f(glGetUniformLocation(q->program, name), (1u << q->base[page])-1, q->base[page]);
+    }
     glDeleteTextures(1, &q->previous[page]);
     q->previous[page] = 0;
     q->staging[page] = false;
@@ -478,6 +541,12 @@ bool quads_draw(Quads *q, const uint32_t *art, uint32_t art_words, const uint32_
     const uint32_t boxes = list[BOXES];
     if (boxes > 255 || FIRST + all * WORDS + 4 * boxes > words || (boxes && !q->lists[0].clips))
         return fail(error, "Check the clip boxes and enable presentation.clips.", "");
+#if defined(REND_STREAM) && defined(REND_BAKED)
+    const bool simple = q->hint;
+    q->hint = false;
+    if ((!q->program || (q->simple && !simple)) &&
+        !select_program(q, art, art_words, simple, error)) return false;
+#endif
     const uint32_t background = list[17] & 0xffff;
     if (background != q->background) {
         QuadArt packed;

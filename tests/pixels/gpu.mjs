@@ -6,6 +6,8 @@ import { execFileSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { inflateSync } from "node:zlib"
+import { packPackets } from "../../tools/pixels/packet-art.mjs"
 import { firstPictures } from "../../tools/pixels/export.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { sessionHeader } from "../../tools/export/portable.mjs"
@@ -34,7 +36,18 @@ try {
     config.pictures.bake = compact ? "smaller" : true
     config.presentation = { atlas: "atlas.png", blocks: true }
   }
-  if (adaptive) config.pictures.residencyMiB = 8
+  if (adaptive) {
+    config.pictures.residencyMiB = 8
+    // A chord changes only the drawing, keeping both loaded pages. Room
+    // seven requests the same files as room one. Never edit the fixture.
+    const file = join(home,"src/walk.blood")
+    writeFileSync(file, readFileSync(file,"utf8")
+      .replace("if input.keys & 2", "if input.keys & 3 == 3 { w.rooms = 7 } else if input.keys & 2")
+      .replace("    }\n\n    fn agent", `        if w.rooms == 7 { c.ellipse(rend.area(80,16,32,32), 0x00ff00ff) }
+    }
+
+    fn agent`))
+  }
   if (mips) Object.assign(config.pictures, { mipFirst: true, prefetch: [1, 2] })
   writeFileSync(manifest, JSON.stringify(config))
   const data = Buffer.alloc(width * height * 4)
@@ -57,6 +70,7 @@ try {
     writeFileSync(join(dir, "p1.rpi"), nativeEncoder(false)(source))
     writeFileSync(join(dir, "p2.rpi"), nativeEncoder(false)(readFileSync(join(home, "two.webp"))))
     writeFileSync(join(dir, "cartridge.h"), sessionHeader(project))
+    if (adaptive) writeFileSync(join(dir, "quad.art"), inflateSync(packPackets(project, null, null, dir).subarray(4)))
     // Compare the GL driver's four compressed levels with a single
     // whole-page call in the independent browser build of the kernel.
     const {
@@ -335,7 +349,14 @@ async function adaptiveProbe(browser, url, engine, fallback = false) {
     }
     const parameter = gl.texParameteri, remove = gl.deleteTexture
     const textures = new Set()
-    window.probe = { storage:[], done:0, deleted:0, transfers:[] }
+    window.probe = { storage:[], done:0, deleted:0, transfers:[], shaders:[] }
+    const source = gl.shaderSource
+    gl.shaderSource = function(shader, text) {
+      if (text.includes("out vec4 oColor")) {
+        probe.shaders.push(text.includes("#define REND_SIMPLE 1") ? "simple" : "full")
+      }
+      return source.apply(this,arguments)
+    }
     // Charge the first real submit of each class 30 ms without blocking
     // the driver. Observe the actual next pass through the exported player.
     const instantiate = WebAssembly.instantiate, charged = [false,false]
@@ -397,6 +418,26 @@ async function adaptiveProbe(browser, url, engine, fallback = false) {
     for (const [,grant,bytes] of submits) assert(bytes <= grant*65536)
     const base = [1,2,1,0][i] + (f === 0x83f3 ? 0 : 1)
     assert.deepEqual([w,n],[2048>>base,4-base])
+    assert.deepEqual(result.shaders, i ? ["simple","full"] : ["simple"])
+    if (!i) {
+      // Switch with a physically reduced page still bound. Both texture
+      // selection and uMip must survive replacing the linked program.
+      await page.evaluate(() => {
+        for (const type of ["keydown","keyup"]) for (const code of ["Space","Backspace"]) {
+          window.dispatchEvent(new KeyboardEvent(type,{code}))
+        }
+      })
+      await page.waitForFunction(() => rendTest.snapshot()[1] === 7 && probe.shaders.length === 2)
+      const after = decodePng(await page.locator("#game").screenshot())
+      assert.deepEqual(after.data.subarray(at,at+4), shot.data.subarray(at,at+4))
+      const center = at + 2*shot.width
+      assert.deepEqual([...after.data.subarray(center,center+3)],[0,255,0])
+      const mip = await page.evaluate(() => {
+        const gl = game.getContext("webgl2"), program = gl.getParameter(gl.CURRENT_PROGRAM)
+        return [...gl.getUniform(program, gl.getUniformLocation(program, "uMip1"))]
+      })
+      assert.deepEqual(mip,[(1<<base)-1,base])
+    }
     console.log(engine, w, n, f, "resident, arrivals unchanged")
   }
   await page.close()

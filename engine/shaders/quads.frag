@@ -48,6 +48,7 @@ vec4 sprite(vec4 tint, float flash, float outline) {
     }
     vec4 color = atlas(place, vSize.z) * tint;
     color.rgb = mix(color.rgb, vec3(color.a), flash);
+    // @FULL@
     if (outline > 0.0) {
         // Keep one page selection in the loop. Eight copies make the
         // driver compile the whole sampler tree eight times on first draw.
@@ -57,6 +58,7 @@ vec4 sprite(vec4 tint, float flash, float outline) {
         for (int i = 0; i < 8; i++) around = max(around, near(place + taps[i]));
         color += vec4(OUTLINE, 1.0) * (around * outline * tint.a * (1.0 - color.a));
     }
+    // @END_FULL@
     return color;
 }
 
@@ -111,6 +113,7 @@ void main() {
 #endif
     if (kind == 1u) oColor = sprite(color, effect, extra);
     else if (kind == 0u) oColor = (vQuad.w & FINE) == 0u ? color : color * (covered(vAt.x, vSize.x) * covered(vAt.y, vSize.y));
+    // @FULL@
     else if (kind == 2u) oColor = textureLod(uBack, vAt.xy / (2.0 * vSize.xy) + 0.5, 0.0) * color;
     else if (kind == 3u) {
         vec2 unit = vAt.xy / vSize.xy;
@@ -118,5 +121,6 @@ void main() {
         oColor = color * (fall * fall * fall);
     } else if (kind == 6u) oColor = color * letter(effect, extra);
     else oColor = color * curved(kind == 4u ? effect : 1e6);
+    // @END_FULL@
     if ((vQuad.w & ADD) != 0u) oColor.a = 0.0;
 }

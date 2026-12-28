@@ -390,6 +390,7 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 | 36, 37 | Width and height of the stage |
 | 38 | How many clip boxes follow the lights, 0 to 255 |
 
+For adaptive streamed pictures without clipping or custom materials, Blood can certify a list of solids and sprites without outlines while it packs the quads. A typed host may supply one word of presenter scratch in the otherwise unused wall buffer. A value of 1 permits the simple shader. A missing hint or any other value selects the full shader. The draw list, world and recording are identical either way.
 
 In the 44-byte RPA1 footer for quads only, the word at byte 28 equals 1 for an all-sharp atlas. Zero keeps the usual three smaller copies. The list already contains the chosen filtering for each sprite.
 

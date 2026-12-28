@@ -139,7 +139,7 @@ export function quadContext(canvas, preserve = false) {
 
 export function createQuads(canvas, { preserve, pictures, gl = quadContext(canvas, preserve) } = {}) {
   if (!gl) return null
-  let program, own = [], split, cover, lists, textures, light, backgrounds, page, turn = 0 // `own` are the programs for materials, those from `split` on in the second
+  let specialize, program, own = [], split, cover, lists, textures, light, backgrounds, page, turn = 0 // `own` are the programs for materials, those from `split` on in the second
 
   function link(vertex, fragment, inputs) {
     const made = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].map(([type, text]) => {
@@ -197,9 +197,11 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
     const head = gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
     const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment, parted = Number(SPLIT.exec(rest)?.[1] ?? Infinity)
     const ways = ["", ...(painted ? parted < Infinity ? HALVES.map(half => ONLY + half) : [ONLY] : [])]
+    const variants = fragment.startsWith("#define REND_VARIANTS 1\n")
+    const compile = way => link(head + vertex, head + way + rest, ["aPlace", "aStyle"])
     const next = []
     try {
-      for (const way of ways) next.push(link(head + vertex, head + way + rest, ["aPlace", "aStyle"]))
+      if (!variants) for (const way of ways) next.push(compile(way))
     } catch (error) {
       for (const linked of next) gl.deleteProgram(linked.program)
       throw error
@@ -208,17 +210,34 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
     for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
     ;[program, ...own] = next
     split = MATERIALS + parted
-    program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
+    if (program) program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
     backgrounds = pages
     page = 0
     textures = { back: texture(1, backgrounds[0], 0) }
     for (let i = 0; i < atlas.length; i++) textures[i] = texture(i ? i + 2 : 0, atlas[i], sharp ? 0 : LEVELS) // 1 is the background and 2 the light
-    for (const each of next) {
+    function use(each, old) {
       gl.useProgram(each.program)
       for (let i = 0; i < atlas.length; i++) gl.uniform1i((i ? each["uPage" + i] : each.uAtlas) ?? null, i ? i + 2 : 0)
-      pictures?.sample(gl, each)
+      pictures?.sample(gl, each, old)
       gl.uniform1i(each.uBack ?? null, 1)
     }
+    for (const each of next) use(each)
+    // Blood certifies the first list. Once we need the full program it
+    // stays active, even if the next frame is simple again.
+    specialize = variants ? simple => {
+      let made
+      if (simple) {
+        try { made = compile("#define REND_SIMPLE 1\n") }
+        catch (error) { if (gl.isContextLost()) throw error }
+      }
+      if (!made) {
+        made = compile("")
+        specialize = null
+      }
+      use(made, program)
+      if (program) gl.deleteProgram(program.program)
+      program = made
+    } : null
     pictures?.attach(gl, texture)
     gl.disable(gl.DITHER)
     gl.enable(gl.BLEND)
@@ -233,7 +252,7 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
       return { vao, buffer, room: 0 }
     })
     // WebGL needs the whole block bound even for a picture without clips. Its default binding is zero.
-    if (program.clips) for (const list of lists) {
+    if (program?.clips) for (const list of lists) {
       if (list.clips) continue
       list.clips = gl.createBuffer()
       gl.bindBuffer(gl.UNIFORM_BUFFER, list.clips)
@@ -286,10 +305,11 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
   }
 
   /** Draws one list. `words` may be a view of the game's own memory. It is read before this returns. */
-  function draw(words) {
+  function draw(words, simple = false) {
     if (gl.isContextLost()) return
     const count = words[COUNT], lights = words[LIGHTS], all = count + lights, width = words[WIDTH], height = words[HEIGHT]
     if (words.length < FIRST || words[0] !== SCHEMA || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
+    if (specialize && (!program || !simple)) specialize(simple)
     const boxes = words[BOXES], end = FIRST + all * WORDS
     if (boxes > 255 || end + 4 * boxes > words.length || boxes && !program.clips) throw Error("Check the clip boxes and enable presentation.clips.")
     const index = words[WALL] & 0xffff
@@ -360,7 +380,7 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { pictures?.lost(); program = cover = lists = textures = light = backgrounds = undefined; own = [] }
+  function forget() { pictures?.lost(); specialize = program = cover = lists = textures = light = backgrounds = undefined; own = [] }
 
   function destroy() {
     for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
@@ -387,16 +407,17 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
   // The list on the canvas, how long it is and for which size it was drawn. While a game stands still, every list is like the one
   // before. The canvas then keeps its picture and the graphics card sleeps.
   const still = new Uint32Array(STILL)
-  let length = 0, across = 0, down = 0
+  let length = 0, across = 0, down = 0, simpleList = false
   function again(words) {
     if (!length || across !== canvas.width || down !== canvas.height) return false
     for (let i = 0; i < length; i++) if (words[i] !== still[i] && (i !== CLOCK || quads.timed())) return false
     return true
   }
-  function draw(words) {
+  function draw(words, simple = false) {
     if (!ready || again(words)) return
     length = 0
-    quads.draw(words)
+    simpleList = simple
+    quads.draw(words, simple)
     const used = FIRST + (words[COUNT] + words[LIGHTS]) * WORDS + words[BOXES] * 4
     if (used > STILL) return
     still.set(words.subarray(0, used))
@@ -469,7 +490,7 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
   canvas.addEventListener("webglcontextrestored", onRestore)
   /** The picture on the canvas as RGBA from the top left. Without `preserve` only right after a draw. */
   function read() {
-    if (!preserve && length) quads.draw(still.subarray(0, length)) // the browser may have taken what a list like this one left
+    if (!preserve && length) quads.draw(still.subarray(0, length), simpleList) // the browser may have taken what a list like this one left
     const { gl } = quads, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, row = w * 4
     const found = new Uint8Array(row * h), turned = new Uint8ClampedArray(row * h)
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, found)

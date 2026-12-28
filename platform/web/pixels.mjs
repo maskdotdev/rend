@@ -14,7 +14,7 @@ const recording = "@TAPE@";
 
 const { title, width: WIDTH, height: HEIGHT, words: WORDS, span: SPAN, history: HISTORY = 0, bindings, controls, audio: sound } = project;
 const { primary, secondary, point: POINT, blur: BLUR, confirm, left, right, up, down: below } = controls;
-const PIXELS = WIDTH * HEIGHT, WALL = project.backdrop ? PIXELS : 0, OUTPUTS = 16;
+const PIXELS = WIDTH * HEIGHT, WALL = project.backdrop ? PIXELS : @VARIANTS@ ? 1 : 0, OUTPUTS = 16;
 const ART_LIMIT = 64 * 1024 * 1024, MAX_VOICES = 16;
 const SAVE_KEY = project.save?.web;
 
@@ -58,7 +58,7 @@ const fingers = @FINGERS@ ? trackFingers(project) : null;
 const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
-let buffer, run, out, pace, events, picture; // the game's memory and our views of it
+let buffer, run, out, pace, events, picture, shaderHint; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
 let screen = 0; // names what the player is looking at, for hit testing
 
@@ -78,6 +78,7 @@ function look() {
   if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
+  if (@VARIANTS@) shaderHint = new Uint32Array(buffer, wallAt, 1);
   pace = new Uint32Array(buffer, paceAt, PACE);
   if (@SOUNDS@ || @VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
@@ -540,7 +541,7 @@ function draw(alpha) {
   screen = out[ROUTE];
   if (@SCREEN@) stage.show(picture);
   if (@TYPING@ && !watch && !demo) form.show();
-  if (@QUADS@) presenter.draw(picture);
+  if (@QUADS@) presenter.draw(picture, @VARIANTS@ && shaderHint[0] === 1);
   else if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
   if (@PACE@) stopwatch.mark("show");

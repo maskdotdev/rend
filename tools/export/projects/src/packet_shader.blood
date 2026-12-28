@@ -108,8 +108,16 @@ priv fn packet_code(root: str, file: str, pages: u64, clips: bool) -> Vec<u8> ne
     if pages == 0 { packet_lean(text) } else { packet_lean(packet_quads(text, pages, clips)) }
 }
 
+// Specialize only the shared, unclipped shader. In the absence of an
+// explicit draw hint this is still the ordinary complete shader. The
+// guards occupy existing comment lines so diagnostics keep their numbers.
+priv fn packet_variants(shader: str) -> str {
+    let body = shader.replace("// @FULL@", "#ifndef REND_SIMPLE").replace("// @END_FULL@", "#endif")
+    "#define REND_VARIANTS 1\n${PACKET_NEXT}${body}"
+}
+
 /// The web renderer adds three lines of its own and counts errors from the line after them.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, font_first: u64, adaptive_first: u64) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, font_first: u64, adaptive_first: u64, variants: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let out = std.bytes.Bytes.new()
     for i in 0..files.len() {
         if i > 0 { out.push_str("\n${PACKET_NEXT}") }
@@ -130,6 +138,7 @@ priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, font_f
                     shader = next
                 }
             }
+            if variants { shader = packet_variants(shader) }
             out.push_bytes(packet_lean(shader))
         } else { out.push_bytes(packet_code(root, files[i], if i == 0 { pages } else { 0 }, clips)?) }
     }

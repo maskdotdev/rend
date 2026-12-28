@@ -188,7 +188,9 @@ pub fn rend_window_draw(token: u32, hover: u32, full: u32, mut pixels: [u32]) ->
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
     PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",
-    DRAW: project.presentation?.quads && typed ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h)`
+    DRAW: project.presentation?.quads && typed && project.pictures?.residencyMiB
+      ? `rend.play.present_list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h, mut wall)`
+      : project.presentation?.quads && typed ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h)`
       : `${call}${project.presentation?.quads ? "list" : "draw"}<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")

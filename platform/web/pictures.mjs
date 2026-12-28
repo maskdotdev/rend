@@ -396,7 +396,10 @@ function residency({ areas, residencyMiB, forecast }, slots, worker, listen, app
   const programs = []
   return {
     reduce,
-    sample(program) { programs.push(program) },
+    sample(program, old) {
+      if (old) programs.splice(programs.indexOf(old), 1)
+      programs.push(program)
+    },
     publish(gl, name, base) {
       for (const each of programs) if (each[name]) {
         gl.useProgram(each.program)
@@ -554,6 +557,7 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive, sc
   function publish(slot, job) {
     if (slot.page && slot.page !== job.page) gl.deleteTexture(slot.page)
     slot.page = job.page
+    slot.publishedBase = job.base
     policy?.publish(gl, "uMip"+(first+slot.place), job.base)
     if (job.base === 3) slot.upload = null
   }
@@ -671,9 +675,16 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive, sc
       wanted = new Uint32Array(buffer, at + 4 * (project.history - places), places)
     },
     /** Tells a program where each place is. It has to be the current one. */
-    sample(gl, program) {
-      policy?.sample(program)
-      for (const slot of slots) gl.uniform1i(program["uPage" + (first + slot.place)] ?? null, slot.unit)
+    sample(gl, program, old) {
+      policy?.sample(program, old)
+      for (const slot of slots) {
+        const page = first + slot.place
+        gl.uniform1i(program["uPage" + page] ?? null, slot.unit)
+        // The replacement may still be loading at another resolution.
+        if (policy && slot.page && slot.publishedBase) {
+          gl.uniform2f(program["uMip" + page] ?? null, (1 << slot.publishedBase)-1, slot.publishedBase)
+        }
+      }
     },
     attach(context, make) {
       gl = context

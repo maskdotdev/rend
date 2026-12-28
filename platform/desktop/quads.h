@@ -14,6 +14,10 @@ void quads_close(Quads *quads);
 void quads_forget(Quads *quads); // For a lost context only. Makes no GL calls.
 
 #ifdef REND_STREAM
+#ifdef REND_BAKED
+// Applies only to the next draw. Without a hint all effects are available.
+void quads_hint(Quads *quads, bool simple);
+#endif
 #ifdef REND_BLOCKS
 unsigned quads_blocks(void);
 #endif
