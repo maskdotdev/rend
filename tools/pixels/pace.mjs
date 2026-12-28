@@ -41,23 +41,26 @@ const LIMIT = 8 << 20, PICTURE = 128 << 20
 
 /** What the rows of platform/web/pace.mjs say. Each holds the time since the picture before, the milliseconds of ticks,
  *  drawing and showing, and how many quads there were. */
-export function summarize({ rows, card = [] }) {
+export function summarize({ rows, card = [], refresh }) {
   const at = (list, part) => list.length ? [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(part * list.length))] : null
   const column = i => rows.map(row => row[i]), gaps = column(0), all = gaps.reduce((a, b) => a + b, 0)
-  // The display's own rhythm is what most pictures keep.
+  // The median describes the observed rhythm. A consistently slow game can keep
+  // that rhythm while missing a fixed target on every single frame.
   const beat = at(gaps, 0.5), work = rows.map(([, ...parts]) => parts.slice(0, 3).reduce((a, b) => a + b, 0))
   const of = list => ({ mean: list.reduce((a, b) => a + b, 0) / list.length, p99: at(list, 0.99), most: at(list, 1) })
   const missed = every => gaps.reduce((sum, gap) => sum + Math.max(0, Math.round(gap / every) - 1), 0)
   return { pictures: rows.length, seconds: all / 1000, rate: rows.length * 1000 / all, display: 1000 / beat, late: missed(beat), lateAt60: missed(1000 / 60),
+    ...(Number.isFinite(refresh) && refresh > 0 && { lateAtMax: missed(1000 / refresh) }),
     longest: at(gaps, 1), work: of(work), tick: of(column(1)), draw: of(column(2)), show: of(column(3)), card: card.length ? of(card) : null, waiting: rows[0]?.length > 5 ? of(column(5)) : null,
     quads: { least: Math.min(...column(4)), most: Math.max(...column(4)) } }
 }
 
 const ms = ({ mean, p99 }) => `${mean.toFixed(2)} ms (99% under ${p99.toFixed(2)})`
 export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
-  `${on}: ${s.rate.toFixed(1)} pictures a second at ${size.join(" x ")} on a display of about ${s.display.toFixed(0)} Hz, ${s.quads.least === s.quads.most ? s.quads.most.toLocaleString("en")
+  `${on}: ${s.rate.toFixed(1)} pictures a second at ${size.join(" x ")}, typical interval ${(1000 / s.display).toFixed(2)} ms, ${s.quads.least === s.quads.most ? s.quads.most.toLocaleString("en")
     : s.quads.least.toLocaleString("en") + " to " + s.quads.most.toLocaleString("en")} quads`,
-  `  ${s.late} of ${s.pictures} late for this display, ${s.lateAt60} for 60 Hz, longest wait ${s.longest.toFixed(1)} ms`,
+  `  ${s.pictures} pictures, ${s.late} missed intervals at the observed pace, ${s.lateAt60} at 60 Hz` +
+    (s.lateAtMax === undefined ? "" : `, ${s.lateAtMax} at the ${s.refresh} Hz screen maximum`) + `, longest wait ${s.longest.toFixed(1)} ms`,
   `  work ${ms(s.work)}: ticks ${ms(s.tick)}, list ${ms(s.draw)}, showing ${ms(s.show)}`,
   ...(s.card ? [`  graphics card ${ms(s.card)}`] : []), ...(s.waiting ? [`  waiting for the display ${ms(s.waiting)}, memory ${(s.footprint / 2 ** 20).toFixed(1)} MiB, most ${(s.peak / 2 ** 20).toFixed(1)}`] : []), `  ${gpu}`, ...(agent ? [`  ${agent}`] : []),
   ...(hidden ? ["  It was in the background for a while, so do not trust this."] : [])].join("\n")
@@ -150,7 +153,7 @@ async function main(args) {
   const server = await serve(project, found => {
     const result = take(answered?.on ?? "page", found)
     if (!found.pictured) answered?.resolve()
-    return `${result.rate.toFixed(1)} pictures a second at ${result.size.join(" x ")}. ${result.lateAt60} of ${result.pictures} came late for 60 Hz.`
+    return `${result.rate.toFixed(1)} pictures a second at ${result.size.join(" x ")}. ${result.lateAt60} missed intervals at 60 Hz over ${result.pictures} pictures.`
   }, async found => {
     try {
       const { mean, worst, off, square, same, size } = await compare(project, found)

@@ -2,7 +2,7 @@
 // The counting of ./rend pace, on rows whose answer is known. A browser measures nothing here.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { summarize } from "../../tools/pixels/pace.mjs"
+import { explain, summarize } from "../../tools/pixels/pace.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 
 const row = (gap, tick = 1, draw = 2, show = 0.5, quads = 100000) => [gap, tick, draw, show, quads]
@@ -35,6 +35,16 @@ test("a display that always shows every second picture is late for 60 Hz and not
   const { late, lateAt60, rate } = summarize({ rows: beats(300, 1000 / 30) })
   assert.deepEqual([late, lateAt60], [0, 300])
   assert.ok(Math.abs(rate - 30) < 0.1)
+})
+
+test("a steady slowdown cannot lower the fixed target of a 120 Hz screen", () => {
+  const rows = beats(300, 1000 / 30), refresh = 120
+  const result = summarize({ rows, refresh })
+  assert.deepEqual([result.late, result.lateAt60, result.lateAtMax], [0, 300, 900])
+  assert.match(explain({ on: "mac", gpu: "test", size: [640, 360], refresh, ...result }), /900 at the 120 Hz screen maximum/)
+  for (const value of [undefined, 0, -1, Infinity, "120"]) {
+    assert.equal(summarize({ rows, refresh: value }).lateAtMax, undefined)
+  }
 })
 
 test("the difference of two pictures counts pixels and finds the one square that is wrong", () => {

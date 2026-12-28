@@ -185,7 +185,9 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ./rend pace foxfire --replay run.fox             # the same run on every device and after every change
 ```
 
-The game plays itself at the full resolution of the screen. After three seconds of warming up, every picture of the next twenty is measured: when the display asked for it, and how long the ticks, the drawing and the showing took. The report counts **every late picture** and never only an average. It says so if the page was in the background for a moment.
+The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background.
+
+Compare missed intervals against a fixed target. A steady 30 pictures a second misses one interval per picture at 60 Hz (`lateAt60`) and three at 120 Hz. The Mac also reports `lateAtMax` against the screen's stated maximum (`refresh`). A variable refresh screen can run below that maximum. These counts estimate missed opportunities from gaps between submissions. They cannot tell you how often the panel actually refreshed. The median interval gives the observed rhythm (`display` in Hz), so a steady 30 can show zero misses against its own rhythm (`late`).
 
 Before it measures, a game with quads hears where its pixels go, from a playthrough on this computer:
 
