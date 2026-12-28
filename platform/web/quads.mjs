@@ -25,7 +25,7 @@ const NEAR = 64 // how many sprites and letters a material may pass at most
  *  leaves the picture as it is. `program(kind)` gives a number, 0 for sprites, letters and shapes. */
 export function sorter(program) {
   const early = [], late = [], boxes = new Int32Array(NEAR * 4 + 4), OWN_BOX = NEAR * 4
-  const plan = { words: new Uint32Array(0), runs: [], start, part } // the quads in their new order, and [program, count, program, count, …]
+  const plan = { words: new Uint32Array(0), runs: [], start, part, direct } // the quads in their new order, and [program, count, program, count, …]
   let end = 0, first = 0, edge = 0
 
   // Where a quad can show, in 256ths of a stage pixel. A turned one counts as if it were turned by an eighth.
@@ -48,6 +48,26 @@ export function sorter(program) {
     else runs.push(which, list.length)
     for (const at of list) for (let i = 0; i < WORDS; i++) out[end++] = words[at + i]
     list.length = 0
+  }
+  // A long stretch of shapes cannot be crossed by a material. When a whole
+  // layer already has one contiguous material run there, upload the source
+  // buffer directly, without scratch storage, overlap tests or reordering.
+  function direct(words, count) {
+    if (count <= NEAR) return false
+    const last = FIRST + count * WORDS
+    let at = FIRST
+    while (at < last && !(words[at + KIND] & MATERIALS)) at += WORDS
+    const before = (at - FIRST) / WORDS
+    if (before && before <= NEAR) return false
+    const own = at < last ? program(words[at + KIND] & 255) : 0
+    while (at < last && program(words[at + KIND] & 255) === own) at += WORDS
+    const after = (last - at) / WORDS
+    for (; at < last; at += WORDS) if (words[at + KIND] & MATERIALS) return false
+    plan.runs.length = 0
+    if (before) plan.runs.push(0, before)
+    if (own) plan.runs.push(own, count - before - after)
+    if (after) plan.runs.push(0, after)
+    return true
   }
   /** Begins a new list with room for so many quads. `pixels` of the screen make one of the stage. */
   function start(count, pixels) {
@@ -317,7 +337,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     }
     const dusk = words[DUSK], lit = dusk ? Math.min(words[LIT], count) : 0
     let dark = 0 // where the runs of what lies in the dark end
-    if (own.length) {
+    if (own.length && (lit || !plan.direct(words, count))) {
       plan.start(count, w / width)
       plan.part(words, 0, lit)
       dark = plan.runs.length

@@ -50,3 +50,29 @@ test("in random lists nothing changes places with what it touches", () => {
     for (let r = 0; r < runs.length; r += 2) for (let n = 0; n < runs[r + 1]; n++) { const kind = list[order[place++]][0]; assert.equal(kind < 128 ? 0 : kind < 228 ? 1 : 2, runs[r]) }
   }
 })
+
+test("a direct upload has the exact program runs and word order of the sorter", () => {
+  const batch = (n, kind) => Array.from({ length: n }, () => kind)
+  const shapes = batch(65, 0), water = batch(3, 128), flame = batch(2, 228)
+  for (const [fast, kinds] of [
+    [true, shapes], [true, batch(65, 128)], [true, [...water, ...shapes]],
+    [true, [...shapes, ...water]], [true, [...shapes, 128, 129, ...shapes]],
+    [true, [...shapes, ...flame, ...shapes]], [false, [...shapes, ...water, ...flame]],
+    [false, [...shapes, ...water, 1, ...water]], [false, [...batch(64, 1), ...water]],
+  ]) {
+    const source = new Uint32Array(FIRST + 8 * kinds.length)
+    kinds.forEach((kind, i) => {
+      source[FIRST + 8 * i + 5] = i
+      source[FIRST + 8 * i + 7] = 0x43210000 | kind
+    })
+    const expected = source.slice(FIRST)
+    assert.equal(plan.direct(source, kinds.length), fast)
+    if (!fast) continue
+    const runs = plan.runs.slice()
+    plan.start(kinds.length, 1)
+    plan.part(source, 0, kinds.length)
+    assert.deepEqual(plan.runs, runs)
+    assert.deepEqual(plan.words.subarray(0, expected.length), expected)
+    assert.deepEqual(source.subarray(FIRST), expected)
+  }
+})
