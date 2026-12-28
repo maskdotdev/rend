@@ -270,6 +270,18 @@ Run `node --test tests/pixels/upload.mjs` to compare 2,000 decisions in the expo
 
 The quad fragment shader now loops over the same eight outline taps so the driver can compile the page-selection logic once per loop body. Check actual exported pages with `node tests/pixels/mip-time.mjs FILE.webp 150 --startup`. This starts a fresh browser for each of five samples per backend. No network or synthetic draw is involved. `title` and `input` are measured from navigation. All other times start at the input event. `preview` includes the production WebGL fence check, and `sprite` records the first draw submission using that file. Neither establishes scan-out. A 4× CPU slowdown with software rendering is a stress test. Keep physical older-device results separate.
 
+On an M5 Pro under concurrent build load, five fresh browsers per backend ran the same local 2048² WebP with the 4 MiB budget and 150 ms title interval. These medians in milliseconds use the cold-process probe above. A new page in a running process can reuse driver work, so keep those results separate.
+
+| Backend | Navigation to title submission | Input to upload submission | Input to usable preview | Input to sprite submission | Input to target detail |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WebKit | 107.0 | 15.0 | 20.0 | 67.0 | 228.0 |
+| Chromium Metal | 104.6 | 3.6 | 7.5 | 19.5 | 119.4 |
+| Chromium SwiftShader, 4× CPU slowdown | 250.9 | 13.1 | 418.5 | 426.4 | 484.9 |
+
+A separate paired run alternated frozen exports of `d084359` and `18f37dd` in ten fresh throttled Chromium processes. Median time from input to sprite submission fell from 563.1 to 424.7 ms, while navigation to title submission rose from 229.3 to 269.9 ms. Navigation through the sprite, including the title interval, fell from 975.9 to 871.5 ms. The software renderer still missed 50 ms on every cold run. The next bottleneck is the wait after submission.
+
+In a single cold native adaptive probe, SDL video initialization took 115.7 ms, the window 52.6 ms, the GL context 17.6 ms and preparation 1.1 ms. After that, the first request took 17.8 ms to become usable and 26.6 ms through sampled readback. Total time from probe entry through readback was 213.5 ms. The paired predicted probe sampled in 18.8 ms from request. These do not establish cold game launch on a phone.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.

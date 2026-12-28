@@ -335,7 +335,25 @@ async function adaptiveProbe(browser, url, engine, fallback = false) {
     }
     const parameter = gl.texParameteri, remove = gl.deleteTexture
     const textures = new Set()
-    window.probe = { storage:[], done:0, deleted:0 }
+    window.probe = { storage:[], done:0, deleted:0, transfers:[] }
+    // Charge the first real submit of each class 30 ms without blocking
+    // the driver. Observe the actual next pass through the exported player.
+    const instantiate = WebAssembly.instantiate, charged = [false,false]
+    WebAssembly.instantiate = async function (...args) {
+      const result = await instantiate.apply(this,args)
+      const api = result.instance?.exports
+      if (!api?.rend_upload) return result
+      function schedule(state,bytes,busy,gap,kind) {
+        if (bytes && !charged[kind]) {
+          charged[kind] = true
+          busy = 30000
+        }
+        const next = api.rend_upload(state,bytes,busy,gap,kind)
+        if (bytes) probe.transfers.push([kind,state&31,bytes,next&31])
+        return next
+      }
+      return { ...result, instance:{ exports:{ ...api, rend_upload:schedule } } }
+    }
     gl.texStorage2D = function(t,n,f,w,h) {
       if (w === h && w >= 256 && w <= 2048 && w === 128*(1 << n)) {
         textures.add(this.getParameter(this.TEXTURE_BINDING_2D))
@@ -372,6 +390,11 @@ async function adaptiveProbe(browser, url, engine, fallback = false) {
     assert.equal(result.storage.length,i+1)
     const [w,n,f] = result.storage[i]
     if (fallback) assert.equal(f,0x8058)
+    const submits = result.transfers.filter(([kind]) => kind === +(f !== 0x8058))
+    assert(submits.length >= 2)
+    assert.equal(submits[0][3],1)
+    assert.equal(submits[1][1],1)
+    for (const [,grant,bytes] of submits) assert(bytes <= grant*65536)
     const base = [1,2,1,0][i] + (f === 0x83f3 ? 0 : 1)
     assert.deepEqual([w,n],[2048>>base,4-base])
     console.log(engine, w, n, f, "resident, arrivals unchanged")
