@@ -6,15 +6,15 @@ export function typingSettings(project, game, record, whole, fail) {
   return { fields, bytes, kind: 3, words: 3 + Math.ceil(bytes / 4) }
 }
 
-// As in rend.play.valid_line, the last word is padded with zeroes.
+// As in rend.play.valid_line, the last word is padded with zeroes. A field that gets the focus sends no text.
 export function typedMessage({ typing }, edit) {
   if (!typing) throw Error("Add typing to export.json before sending typed text.")
-  const { field, text, state = "editing" } = edit ?? {}
-  const code = ["editing", "finished", "left"].indexOf(state)
+  const { field, state = "editing", text = state === "focused" ? "" : undefined } = edit ?? {}
+  const code = ["editing", "finished", "left", "focused"].indexOf(state)
   if (!Number.isInteger(field) || field < 1 || field > 0xffffffff || typeof text !== "string" ||
-      !text.isWellFormed() || /[\r\n]/.test(text) || code < 0 ||
+      !text.isWellFormed() || /[\r\n]/.test(text) || code < 0 || code === 3 && text ||
       Object.keys(edit).some(key => !["field", "text", "state"].includes(key))) {
-    throw Error("Give typed a positive field id, a single line of text and a state of editing, finished or left.")
+    throw Error("Give typed a positive field id, a single line of text and a state of editing, finished or left. With focused leave out the text.")
   }
   const data = new TextEncoder().encode(text)
   if (data.length > typing.bytes) throw Error(`Give typed at most ${typing.bytes} UTF-8 bytes.`)

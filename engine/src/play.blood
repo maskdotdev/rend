@@ -88,6 +88,8 @@ pub trait Game {
     fn fields(w: Self, mut form: rend.Form) {}
     /// A complete UTF-8 line. Copy what you need into the world before returning.
     fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {}
+    /// Somebody tapped into a field and may type now. Make room for the keyboard here.
+    fn focused(mut w: Self, field: u32) {}
     /// Messages arrive in order just before step. Check their contents before using them.
     fn receive(mut w: Self, kind: u32, words: [u32]) {}
     /// One request after step. Return the number of words written, or zero for none.

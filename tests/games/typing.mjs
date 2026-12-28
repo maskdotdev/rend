@@ -58,7 +58,7 @@ async function check() {
   const before = mixed.s.slice(), resize = words(1, 6, 600, 400, 0, 0, 0, 0)
   assert.throws(() => mixed.reset(1, 0, 1, valid), /refused/)
   mixed.reset(1)
-  for (const bad of [words(3, 0), words(3, 3, 0, 0, 0), words(3, 3, 7, 3, 0), words(3, 3, 7, 0, 1),
+  for (const bad of [words(3, 0), words(3, 3, 0, 0, 0), words(3, 3, 7, 4, 0), words(3, 4, 7, 3, 1, 65), words(3, 3, 7, 0, 1),
     words(3, 4, 7, 0, 0, 0), words(3, 4, 7, 0, 1, 0x2020), words(3, 4, 7, 0, 1, 0xff),
     words(3, 4, 7, 0, 1, 10), words(3, 4, 7, 0, 2, 0x80c0), words(3, 4, 7, 0, 3, 0x80a0ed), words(3, 4, 7, 0, 3, 0x989ff0),
     words(3, 8, 7, 0, 20, 0, 0, 0, 0, 0), words(...valid, ...valid)]) {
@@ -67,6 +67,10 @@ async function check() {
   }
   mixed.tick(1, 0, 0, words(16, 0, ...resize, ...valid))
   assert.equal(line(mixed.s, 6), sample.text)
+  assert.deepEqual(typedMessage(game, { field: 7, state: "focused" }), words(3, 3, 7, 3, 0))
+  assert.throws(() => typedMessage(game, { field: 7, state: "focused", text: "a" }), /leave out the text/)
+  mixed.tick(1, 0, 0, typedMessage(screen, { field: 8, state: "focused" }))
+  assert.deepEqual([mixed.s[24], mixed.s[25], line(mixed.s, 6)], [1, 8, sample.text], "the focus changes no line")
   const interactive = await machine(game, false, true)
   interactive.reset(1)
   interactive.tick(0, 0, 0, valid)
@@ -158,7 +162,7 @@ async function play(browser, name, game, screen, web, world, replay) {
   }), ["1", "36px", "rgb(36, 56, 73)"])
   const met = await advance(page)
   assert.equal(met[1], 0, "Focus releases held game keys")
-  assert.deepEqual([met[2], line(met, 6)], [1, "Ada"], "the game hears of the focus before the first letter")
+  assert.deepEqual([met[24], met[25], met[2], line(met, 6)], [1, 7, 0, "Ada"], "the game hears of the focus before the first letter")
   await page.keyboard.up("a")
   await page.keyboard.press("ControlOrMeta+a")
   // A second edit can start before the tick that accepts the first one.
@@ -195,9 +199,12 @@ async function play(browser, name, game, screen, web, world, replay) {
   await page.touchscreen.tap(120, 244)
   await page.keyboard.type("quick")
   await page.keyboard.press("Enter")
+  const known = state[24]
   await page.touchscreen.tap(120, 244)
-  await advance(page)
+  state = await advance(page, 4)
   assert.equal(await chat.inputValue(), "")
+  assert.deepEqual([state[12], state[25]], [0, 8], "coming back does not bring the old line back")
+  assert(state[24] >= known + 2, "and the game hears of both times")
   await page.keyboard.press("Escape")
   await advance(page)
   await page.touchscreen.tap(120, 116)
