@@ -327,6 +327,11 @@ priv fn web_lossless(payload: [u8]) -> Texture fails { Invalid } {
 }
 
 priv fn recipe_webp(name: str, bytes: [u8]) -> Texture fails { Invalid } {
+    let unused: Vec<Vec<u8>> = []
+    web_chunks(name,bytes,false,mut unused)?
+}
+
+priv fn web_chunks(name: str, bytes: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { Invalid } {
     if bytes.len() < 20 || !packet_has(bytes,0,"RIFF") || !packet_has(bytes,8,"WEBP") || packet_u32(bytes,4)+8 != bytes.len() {
         fail packet_invalid("$name is not a WebP image")
     }
@@ -358,7 +363,7 @@ priv fn recipe_webp(name: str, bytes: [u8]) -> Texture fails { Invalid } {
         at += 8+length+length%2
     }
     if start == 0 || at != bytes.len() { fail web_bad() }
-    let image = if lossy { vp_frame(bytes[start..end])? } else { web_lossless(bytes[start..end])? }
+    let image = if lossy { vp_frame(bytes[start..end],stream,mut chunks)? } else { web_lossless(bytes[start..end])? }
     if extended && ((packet_u32(bytes,24)&0xffffff)+1 != image.width ||
         (packet_u32(bytes,27)&0xffffff)+1 != image.height) { fail vp_bad() }
     if alpha != 0 {

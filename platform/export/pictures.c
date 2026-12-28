@@ -1,7 +1,8 @@
 #include "pictures.h"
 #include "cartridge.h"
+#include "stream.h"
 
-enum { STRIP = 256 * 1024, PACKED = 280000, RING = 2 };
+enum { STRIP = 256 * 1024, RING = 2 };
 #define FILE_NUMBER 0x3fffffffu
 #define PENDING 0x80000000u
 
@@ -12,8 +13,8 @@ typedef struct {
 
 typedef struct {
     unsigned place, ticket, level, width, height, y, rows;
-    bool last;
-    SDL_Surface *surface;
+    unsigned end, sent, offset, bytes;
+    uint8_t *pixels;
 } Strip;
 
 struct Pictures {
@@ -27,7 +28,7 @@ struct Pictures {
     Strip queue[RING];
     unsigned first, used;
     SDL_AtomicInt queued; // Idle frames skip both the clock and the lock.
-    uint8_t packed[PACKED];
+    Decoder decoder;
 };
 
 // The producer checks the ticket before each read and before publication.
@@ -53,62 +54,71 @@ static bool push(Pictures *s, Strip b) {
         SDL_SetAtomicInt(&s->queued, 1);
     }
     SDL_UnlockMutex(s->lock);
-    if (!ok && b.surface) SDL_DestroySurface(b.surface);
+    if (!ok) SDL_free(b.pixels);
     return ok;
 }
 
-static SDL_Surface *decode(Pictures *s, SDL_IOStream *in, unsigned pitch, unsigned rows) {
-    uint32_t size, crc;
-    if (!SDL_ReadU32LE(in, &size) || !SDL_ReadU32LE(in, &crc) || size < 57 || size > PACKED) return NULL;
-    const uint8_t *bytes = s->packed;
-    if (SDL_ReadIO(in, s->packed, size) != size || SDL_crc32(0, bytes, size) != crc ||
-        SDL_memcmp(bytes, "\211PNG\r\n\032\n\0\0\0\rIHDR", 16) ||
-        SDL_memcmp(bytes + 24, "\10\6\0\0\0", 5)) return NULL;
-    uint32_t w, h;
-    SDL_memcpy(&w, bytes + 16, 4);
-    SDL_memcpy(&h, bytes + 20, 4);
-    if (SDL_Swap32BE(w) != pitch / 4 || SDL_Swap32BE(h) != rows) return NULL;
-    SDL_IOStream *part = SDL_IOFromConstMem(bytes, size);
-    SDL_Surface *image = part ? SDL_LoadPNG_IO(part, true) : NULL;
-    if (image && image->format != SDL_PIXELFORMAT_RGBA32) {
-        SDL_Surface *rgba = SDL_ConvertSurface(image, SDL_PIXELFORMAT_RGBA32);
-        SDL_DestroySurface(image);
-        image = rgba;
-    }
-    if (image && (image->pitch != (int)pitch || image->w != (int)pitch / 4 || image->h != (int)rows)) {
-        SDL_DestroySurface(image);
-        image = NULL;
-    }
-    return image;
+static uint32_t read_record(SDL_IOStream *in, uint8_t *dst, unsigned limit) {
+    uint32_t n, crc;
+    if (!SDL_ReadU32LE(in, &n) || !n || n > limit || !SDL_ReadU32LE(in, &crc) ||
+        SDL_ReadIO(in, dst, n) != n || SDL_crc32(0, dst, n) != crc) return 0;
+    return n;
 }
 
-static void load(Pictures *s, Strip b, SDL_IOStream *in) {
-    uint32_t head[4];
-    if (in && SDL_ReadIO(in, head, sizeof head) == sizeof head && !SDL_memcmp(head, "RPI1", 4) &&
-        head[3] == SESSION_CHANNELS && head[1] && head[2] && head[1] <= 4096 && head[2] <= 4096 &&
-        !(head[1] % 8 || head[2] % 8)) {
-        b.width = head[1];
-        b.height = head[2];
-        for (b.level = 0; b.level < SESSION_CHANNELS; b.level++) {
-            const unsigned pitch = (b.width >> b.level) * SESSION_CHANNELS, h = b.height >> b.level;
-            for (b.y = 0; b.y < h; b.y += b.rows) {
-                if (!room(s, &b)) return;
-                b.rows = SDL_min(h - b.y, SDL_min(4096u, STRIP / pitch));
-                b.last = b.level + 1 == SESSION_CHANNELS && b.y + b.rows == h;
-                b.surface = decode(s, in, pitch, b.rows);
-                if (b.surface && b.last && SDL_TellIO(in) != SDL_GetIOSize(in)) {
-                    SDL_DestroySurface(b.surface);
-                    b.surface = NULL;
-                }
-                bool ok = b.surface != NULL;
-                if (!push(s, b) || !ok) return;
-            }
-        }
-    } else if (room(s, &b)) push(s, b); // A missing surface reports a failed file.
+// Keep all levels of a band together. A very wide VP8 macroblock row
+// can fill a slot on its own, in which case the mips take the next slot.
+static bool publish(Pictures *s, Strip b, const uint8_t *src) {
+    unsigned base = b.width * b.rows * SESSION_CHANNELS;
+    unsigned total = SESSION_CHANNELS == 1 ? base : base / 64 * 85;
+    for (unsigned offset = 0; offset < total;) {
+        if (!room(s, &b)) return false;
+        b.bytes = offset ? total - base : total > STRIP ? base : total;
+        b.level = offset ? 1 : 0;
+        b.end = b.bytes == base ? 1 : SESSION_CHANNELS;
+        b.pixels = SDL_malloc(b.bytes);
+        if (!b.pixels) { push(s, b); return false; }
+        SDL_memcpy(b.pixels, src + offset, b.bytes);
+        if (!push(s, b)) return false;
+        offset += b.bytes;
+    }
+    return true;
+}
+
+static bool load(Pictures *s, Strip b, SDL_IOStream *in) {
+    uint32_t header[4];
+    if (!in || SDL_ReadIO(in, header, sizeof header) != sizeof header || SDL_memcmp(header, "RPI2", 4)) return false;
+    b.width = header[1];
+    b.height = header[2];
+    unsigned codec = header[3];
+    if (!b.width || !b.height || b.width > 4096 || b.height > 4096 || b.width % 8 || b.height % 8 ||
+        (SESSION_CHANNELS == 1 ? codec != 1 : (codec != 4 && codec != 8))) return false;
+    Decoder *d = &s->decoder;
+    if (codec == 8) {
+        uint8_t *state = history(d);
+        unsigned n = read_record(in, state + 4, 4096);
+        if (!n) return false;
+        SDL_memcpy(state, &n, 4);
+    }
+    const unsigned step = codec == 8 ? 16 : codec == 1 ? STRIP / b.width : 49152 / b.width / 8 * 8;
+    for (unsigned row = 0; b.y < b.height; row++) {
+        if (!room(s, &b)) return true;
+        bool flush = codec == 8 && row * 16 >= b.height;
+        unsigned n = flush ? 0 : read_record(in, input(d), PACKED);
+        if (!n && !flush) return false;
+        b.rows = SDL_min(step, b.height - b.y);
+        const uint8_t *pixels = unpack(d, n, b.width, codec == 8 ? b.height : b.rows, row, codec);
+        if (!pixels) return false;
+        if (codec == 8 && !row) continue; // The first row still needs its lower neighbour.
+        if (b.y + b.rows == b.height && SDL_TellIO(in) != SDL_GetIOSize(in)) return false;
+        if (!publish(s, b, pixels)) return true;
+        b.y += b.rows;
+    }
+    return true;
 }
 
 static int SDLCALL loader(void *context) {
     Pictures *s = context;
+    bool started = decoder_open(&s->decoder);
     unsigned next = 0;
     SDL_LockMutex(s->lock);
     while (!s->quit) {
@@ -129,11 +139,12 @@ static int SDLCALL loader(void *context) {
         char path[REND_PATH];
         SDL_IOStream *in = SDL_snprintf(path, sizeof path, "%sp%u.rpi", s->folder, file) < REND_PATH ?
             SDL_IOFromFile(path, "rb") : NULL;
-        load(s, b, in);
+        if ((!started || !load(s, b, in)) && room(s, &b)) push(s, b);
         if (in) SDL_CloseIO(in);
         SDL_LockMutex(s->lock);
     }
     SDL_UnlockMutex(s->lock);
+    decoder_close(&s->decoder);
     return 0;
 }
 
@@ -147,8 +158,7 @@ void pictures_close(Pictures *s) {
         SDL_WaitThread(s->worker, NULL);
     }
     for (unsigned i = 0; i < s->used; i++) {
-        SDL_Surface *image = s->queue[(s->first + i) % RING].surface;
-        if (image) SDL_DestroySurface(image);
+        SDL_free(s->queue[(s->first + i) % RING].pixels);
     }
     if (s->changed) SDL_DestroyCondition(s->changed);
     if (s->lock) SDL_DestroyMutex(s->lock);
@@ -194,26 +204,37 @@ bool pictures_upload(Pictures *s, char *error) {
     for (;;) {
         SDL_LockMutex(s->lock);
         if (!s->used) { SDL_UnlockMutex(s->lock); break; }
-        Strip b = s->queue[s->first];
-        bool valid = current(s, &b);
-        unsigned size = b.rows * (b.width >> b.level) * SESSION_CHANNELS;
-        if (valid && size > budget) { SDL_UnlockMutex(s->lock); break; }
+        Strip *b = &s->queue[s->first];
+        bool valid = current(s, b);
+        SDL_UnlockMutex(s->lock);
+        // The producer cannot reuse this slot until we retire it. Leave
+        // partially uploaded bands at the front across frame boundaries.
+        while (valid && b->level < b->end && b->pixels) {
+            unsigned pitch = (b->width >> b->level) * SESSION_CHANNELS;
+            unsigned left = (b->rows >> b->level) - b->sent;
+            unsigned rows = SDL_min(left, budget / pitch);
+            if (!rows) return true;
+            bool last = b->level + 1 == SESSION_CHANNELS && rows == left && b->y + b->rows == b->height;
+            if (!quads_strip(s->renderer, SESSION_FIRST + b->place, SESSION_CHANNELS, b->width, b->height,
+                             b->level, (b->y >> b->level) + b->sent, rows, b->pixels + b->offset, last, error)) return false;
+            if (last) s->slots[b->place].ready = true;
+            b->offset += rows * pitch;
+            budget -= rows * pitch;
+            b->sent += rows;
+            if (rows == left) { b->sent = 0; b->level++; }
+            if (!budget || SDL_GetTicksNS() >= until) break;
+        }
+        if (valid && !b->pixels) {
+            SDL_snprintf(error, REND_ERROR, "Missing or damaged picture %u", s->slots[b->place].file);
+            return false;
+        }
+        if (valid && b->level < b->end) return true;
+        SDL_free(b->pixels);
+        SDL_LockMutex(s->lock);
         if (!--s->used) SDL_SetAtomicInt(&s->queued, 0);
         s->first = (s->first + 1) % RING;
         SDL_SignalCondition(s->changed);
         SDL_UnlockMutex(s->lock);
-        if (valid) {
-            if (!b.surface) {
-                SDL_snprintf(error, REND_ERROR, "Missing or damaged picture %u", s->slots[b.place].file);
-                return false;
-            }
-            bool ok = quads_strip(s->renderer, SESSION_FIRST + b.place, SESSION_CHANNELS, b.width, b.height,
-                                  b.level, b.y, b.rows, b.surface->pixels, b.last, error);
-            SDL_DestroySurface(b.surface);
-            if (!ok) return false;
-            if (b.last) s->slots[b.place].ready = true;
-            budget -= size;
-        } else if (b.surface) SDL_DestroySurface(b.surface);
         if (!budget || SDL_GetTicksNS() >= until) break;
     }
     return true;

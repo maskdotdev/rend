@@ -158,20 +158,27 @@ def measure_picture(file, source):
         digest.update(chunk)
         return chunk
 
-    magic, width, height, channels = struct.unpack("<4sIII", take(16))
-    require(magic == b"RPI1" and channels in (1, 4) and 0 < width <= 4096 and 0 < height <= 4096
+    magic, width, height, codec = struct.unpack("<4sIII", take(16))
+    require(magic == b"RPI2" and codec in (1, 4, 8) and 0 < width <= 4096 and 0 < height <= 4096
             and not (width % 8 or height % 8), f"invalid picture {file}")
-    for level in range(channels):
-        stride, rows = (width >> level) * channels, height >> level
-        while rows:
-            count = min(rows, 4096, 262144 // stride)
-            length, crc = struct.unpack("<II", take(8))
-            require(57 <= length <= 280000, f"invalid strip length in {file}")
-            data = take(length)
-            require(data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR" and
-                    struct.unpack(">II", data[16:24]) == (stride // 4, count) and data[24:29] == bytes((8, 6, 0, 0, 0))
-                    and zlib.crc32(data) == crc, f"damaged picture strip in {file}")
-            rows -= count
+    channels = 1 if codec == 1 else 4
+
+    def record(limit):
+        length, crc = struct.unpack("<II", take(8))
+        require(0 < length <= limit, f"invalid strip length in {file}")
+        data = take(length)
+        require(zlib.crc32(data) == crc, f"damaged picture strip in {file}")
+        return data
+
+    if codec == 8:
+        record(4096)
+    step = 16 if codec == 8 else 262144 // width if codec == 1 else 49152 // width // 8 * 8
+    for _ in range(0, height, step):
+        part = record(280000)
+        if codec == 8:
+            a = int.from_bytes(part[:4], "little")
+            require(a + 28 <= len(part) and a + 28 + int.from_bytes(part[a+24:a+28], "little") <= len(part),
+                    f"invalid VP8 row in {file}")
     require(not source.read(1), f"trailing data in {file}")
     return {"name": file, "bytes": source.tell(), "sha256": digest.hexdigest(), "channels": channels}
 

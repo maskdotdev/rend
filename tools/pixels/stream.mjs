@@ -1,0 +1,24 @@
+// Native games link the decoder into the same Blood library. Hosts with
+// no machine-code target get the same decoder in a private Wasm instance.
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const root = fileURLToPath(new URL("../../", import.meta.url))
+const kernels = ["packet_vp_kernel", "packet_vp_tables", "packet_levels", "packet_rows"]
+export const streamFiles = ["platform/stream/src/decode.blood", ...kernels.map(k => "tools/export/projects/src/" + k + ".blood")]
+export const streamBridge = `
+@export("rend_unstrip")
+pub fn rend_unstrip(data: [u8], mut state: [u8], mut out: [u32], w: u32, h: u32, row: u32, codec: u32) -> u32 {
+    image_stream.unpack(data,mut state,mut out,w,h,row,codec)
+}
+`
+
+export function streamSources() {
+  const files = new Map()
+  for (const source of streamFiles) {
+    const text = readFileSync(join(root, source), "utf8").replace(/^namespace projects/, "namespace image_stream")
+    files.set("src/" + source.split("/").at(-1), text)
+  }
+  return files
+}

@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static unsigned frame, total, strips, frames;
+static unsigned frame, total, strips, frames, received[4];
 static bool finished;
 static FILE *reference;
 static unsigned char scratch[256 * 1024];
@@ -26,10 +26,16 @@ bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, uns
     (void)q; (void)error;
     assert(page == SESSION_FIRST && !finished && channels == SESSION_CHANNELS);
     assert(level < channels && rows && y + rows <= (height >> level));
+    assert(y == received[level]);
+    received[level] += rows;
+    if (last) for (unsigned i = 0; i < channels; i++) assert(received[i] == (height >> i));
     const unsigned bytes = (width >> level) * rows * channels;
     frame += bytes;
     assert(frame <= sizeof scratch);
     if (reference) {
+        unsigned at = y * (width >> level) * channels;
+        for (unsigned i = 0; i < level; i++) at += (width >> i) * (height >> i) * channels;
+        assert(fseek(reference, at, SEEK_SET) == 0);
         assert(fread(scratch, 1, bytes, reference) == bytes);
         assert(!memcmp(scratch, pixels, bytes));
     }

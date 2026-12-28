@@ -8,6 +8,7 @@ import { spawn } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { streamSources, streamBridge } from "./stream.mjs"
 import { natives } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
@@ -209,6 +210,15 @@ export async function compile(project, dir, target, developer = false, room = jo
   if (!packages.some(({ name }) => name === "rend")) throw Error(`${home}/package.blood needs Dep { name: "rend" }`)
   if (files.has(join(at, "src", generated))) throw Error(`${generated} is reserved for the generated session`)
   const main = { ...packages[0] }, homes = packages.map(({ at }) => at)
+  const stream = !module && project.pictures
+  if (stream) {
+    const library = { name: "image_stream", deps: [] }, folder = "platform/stream"
+    if (packages.some(p => p.name === library.name || p.at === folder)) throw Error("image_stream belongs to the picture loader")
+    main.deps = [...main.deps, library]
+    homes.push(folder)
+    files.set(join(folder, "package.blood"), manifest(library))
+    for (const [file, text] of streamSources()) files.set(join(folder, file), text)
+  }
   if (developer === "press") {
     // Only this one file. The rest of the worker needs threads and a clock.
     if (packages.some(({ name }) => name === "trials")) throw Error("The package name trials belongs to the worker")
@@ -259,7 +269,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}` +
       (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
 
-    writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target))
+    writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target) + (stream ? streamBridge : ""))
 
     mkdirSync(out, { recursive: true })
     if (module) {

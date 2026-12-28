@@ -10,7 +10,7 @@ import { decodeWebP, iconRgb } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
 import { tapeHeader } from "../pixels/tape.mjs"
-import { artwork, library, prepared, sized, wasm } from "../pixels/build.mjs"
+import { artwork, library, prepared, sized, streamModule, wasm } from "../pixels/build.mjs"
 import { natives, own } from "../lib/natives.mjs"
 import { sha256 } from "./project.mjs"
 
@@ -141,6 +141,11 @@ export async function portable(project, platform, version, temp, run, native) {
   }
   // The module goes along with its machine code, for `./rend export check` and for the day an update replaces it.
   const target = platform.interpret ? undefined : compiledFor(platform), compiled = target && await library(project, target)
+  if (project.pictures && !compiled) {
+    const bytes = readFileSync(await streamModule())
+    writeFileSync(join(bundle, "stream_code.h"), "static const unsigned char stream_code[] = {\n" +
+      bytes.toString("hex").replace(/../g, "0x$&,").replace(/(.{100})/g, "$1\n") + "\n};\n")
+  }
   // An edit between the two builds would pair a module with other rules.
   if (built !== await wasm(source, false, true)) throw Error(`${project.title} changed during the export. Run it again.`)
   writeFileSync(join(bundle, "cartridge.h"), sessionHeader(project) + identity(code))

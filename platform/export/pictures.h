@@ -1,5 +1,5 @@
 // Stream one Blood-packed page at a time. Only the player thread owns GL,
-// VM views and recorded arrivals. The loader owns its file and PNG decoder.
+// VM views and recorded arrivals. The loader owns its file and Blood decoder.
 #pragma once
 #include "quads.h"
 

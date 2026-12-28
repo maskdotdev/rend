@@ -1,0 +1,73 @@
+// One decoder per worker. Both backends execute the same Blood entry.
+// Its input, prediction history and output must never alias a game buffer.
+#pragma once
+enum { PACKED = 280000, HISTORY = 4100 + 717 * 256, OUTPUT = 4096 * 16 * 85 / 64 };
+
+#ifdef REND_COMPILED
+#include "game.h"
+typedef struct {
+    uint8_t input[PACKED], history[HISTORY];
+    uint32_t output[OUTPUT];
+} Decoder;
+
+static bool decoder_open(Decoder *d) {
+    (void)d;
+    (void)game_thread_enter();
+    return true;
+}
+static void decoder_close(Decoder *d) { (void)d; game_thread_leave(); }
+static uint8_t *input(Decoder *d) { return d->input; }
+static uint8_t *history(Decoder *d) { return d->history; }
+
+static const uint8_t *unpack(Decoder *d, unsigned bytes, unsigned w, unsigned h, unsigned row, unsigned codec) {
+    return rend_unstrip(d->input, bytes, d->history, HISTORY, d->output, OUTPUT, w, h, row, codec) == 1 ?
+        (const uint8_t *)d->output : NULL;
+}
+#else
+#include "wasm_export.h"
+#include "stream_code.h"
+
+// The interpreter player initialized WAMR before starting this thread.
+// WAMR edits its module bytes. Keep a private copy through unload.
+typedef struct {
+    wasm_module_t module;
+    wasm_module_inst_t instance;
+    wasm_exec_env_t env;
+    wasm_function_inst_t entry;
+    uint32_t address;
+    uint8_t code[sizeof stream_code];
+} Decoder;
+
+static bool decoder_open(Decoder *d) {
+    char error[192];
+    if (!wasm_runtime_init_thread_env()) return false;
+    SDL_memcpy(d->code, stream_code, sizeof stream_code);
+    d->module = wasm_runtime_load(d->code, sizeof d->code, error, sizeof error);
+    if (!d->module) return false;
+    d->instance = wasm_runtime_instantiate(d->module, 256 * 1024, 0, error, sizeof error);
+    if (!d->instance) return false;
+    d->env = wasm_runtime_create_exec_env(d->instance, 256 * 1024);
+    d->entry = wasm_runtime_lookup_function(d->instance, "rend_unstrip");
+    wasm_function_inst_t alloc = wasm_runtime_lookup_function(d->instance, "blood_alloc");
+    const unsigned size = PACKED + HISTORY + OUTPUT * 4;
+    uint32_t args[] = {size, 16};
+    if (!d->env || !d->entry || !alloc || !wasm_runtime_call_wasm(d->env, alloc, 2, args)) return false;
+    d->address = args[0];
+    return d->address && wasm_runtime_validate_app_addr(d->instance, d->address, size);
+}
+static void decoder_close(Decoder *d) {
+    if (d->env) wasm_runtime_destroy_exec_env(d->env);
+    if (d->instance) wasm_runtime_deinstantiate(d->instance);
+    if (d->module) wasm_runtime_unload(d->module);
+    if (wasm_runtime_thread_env_inited()) wasm_runtime_destroy_thread_env();
+}
+static uint8_t *input(Decoder *d) { return wasm_runtime_addr_app_to_native(d->instance, d->address); }
+static uint8_t *history(Decoder *d) { return input(d) + PACKED; }
+
+static const uint8_t *unpack(Decoder *d, unsigned bytes, unsigned w, unsigned h, unsigned row, unsigned codec) {
+    uint32_t args[] = {d->address, bytes, d->address + PACKED, HISTORY,
+                       d->address + PACKED + HISTORY, OUTPUT, w, h, row, codec};
+    if (!wasm_runtime_call_wasm(d->env, d->entry, 10, args) || args[0] != 1) return NULL;
+    return history(d) + HISTORY; // The guest allocator may have moved memory.
+}
+#endif

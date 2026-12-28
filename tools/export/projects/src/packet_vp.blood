@@ -5,7 +5,16 @@ namespace projects
 // across a partition boundary.
 priv fn vp_bad() -> Invalid { packet_invalid("Invalid lossy WebP (VP8) bitstream") }
 
-priv fn vp_frame(src: [u8]) -> Texture fails { Invalid } {
+// At a row boundary each partition holds at most 39 unread bits. Store
+// these along with its range, then just the new bytes read by that row.
+// The player never seeks or holds a second full partition in memory.
+priv fn vp_checkpoint(b: VPBits, mut out: std.bytes.Bytes) {
+    out.push_byte(b.range.to_u8())
+    out.push_byte(b.extra.to_u8())
+    out.push_u64_le(b.window)
+}
+
+priv fn vp_frame(src: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { Invalid } {
     if src.len() < 11 || src[0]&25 != 16 || src[3] != 157 || src[4] != 1 || src[5] != 42 { fail vp_bad() }
     let end = 10+((packet_u32(src,0)&0xffffff)>>5)
     let width = std.bytes.load_u16_le(src,6).to_u64()&16383
@@ -13,6 +22,7 @@ priv fn vp_frame(src: [u8]) -> Texture fails { Invalid } {
     if width == 0 || height == 0 || width > TEXTURE_SIDE || height > TEXTURE_SIDE || end > src.len() { fail vp_bad() }
     let b = VPBits { bytes:src[10..end].to_vec() }
     let h = vp_header(mut b)?
+    if stream { chunks.push(b.bytes.view_of()[0..std.num.min(b.pos,b.bytes.len())].to_vec()) }
     let pos = end+3*(h.parts-1)
     if pos > src.len() { fail vp_bad() }
     let streams: Vec<VPBits> = []
@@ -35,8 +45,24 @@ priv fn vp_frame(src: [u8]) -> Texture fails { Invalid } {
     let filters: Vec<VPFilter> = []
     for y in 0..rows {
         let left = VPContext {}
+        let partition = y%h.parts
+        let m = std.num.min(b.pos,b.bytes.len())
+        let t = std.num.min(streams[partition].pos,streams[partition].bytes.len())
+        let header = std.bytes.Bytes.new()
+        if stream {
+            vp_checkpoint(b,mut header)
+            vp_checkpoint(streams[partition],mut header)
+        }
         for x in 0..blocks {
-            filters.push(vp_block(mut b,mut streams[y%h.parts],h,mut above[x],mut left,mut planes,x,y,blocks)?)
+            filters.push(vp_block(mut b,mut streams[partition],h,mut above[x],mut left,mut planes,x,y,blocks)?)
+        }
+        if stream {
+            let modes = b.bytes.view_of()[m..std.num.min(b.pos,b.bytes.len())]
+            let tokens = streams[partition].bytes.view_of()[t..std.num.min(streams[partition].pos,streams[partition].bytes.len())]
+            header.push_u32_le(modes.len().to_u32())
+            header.push_bytes(modes)
+            header.push_bytes(tokens)
+            chunks.push(std.bytes.Bytes.into_vec(move header))
         }
     }
     for i in 0..3 {

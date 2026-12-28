@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync } from "node:zlib"
+import { streamFiles, streamSources } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
@@ -111,7 +112,8 @@ const described = ({ typed }) => typed ? ["world.json"] : []
 async function blood(project, target, files, tools, developer = false, outside = {}) {
   const session = "tools/pixels/session.mjs", { compile, sources, players } = await load(session)
   const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
-  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session), ...(developer === "press" ? [players] : [])],
+  const stream = project.pictures && !["portable", "web"].includes(target)
+  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session), ...(stream ? streamFiles : []), ...(developer === "press" ? [players] : [])],
     JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood-path", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)
@@ -147,6 +149,32 @@ export async function quadModule() {
   const dir = await cached({ name: "quads", title: "The quad renderer" }, "web", key, async dir =>
     run("./tools/build-wasm", ["quads.draw", join(dir, "quads.wasm")]))
   return join(dir, "quads.wasm")
+}
+
+// The scalar variant runs on hosts without a Blood machine-code target.
+// The standalone native variant is for the SDL verification harness.
+export async function streamModule(native = false) {
+  const ld = linker()
+  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...streamFiles],
+    toolchain("./rend blood-path", ...native ? [] : [ld + " --version"]))
+  const file = native ? "decode.a" : "decode.wasm"
+  const dir = await cached({ name: "image_stream", title: "Stream decoder" }, native ? "native" : "scalar", key, dir => {
+    const cwd = join(dir, "build")
+    mkdirSync(join(cwd, "src"), { recursive: true })
+    writeFileSync(join(cwd, "workspace.blood"), 'Workspace { members: ["."] }')
+    writeFileSync(join(cwd, "package.blood"), 'Package { name: "image_stream", caps: [], entry: "image_stream.unpack", ffi: Ffi { symbols: ["rend_*"] } }')
+    for (const [name, source] of streamSources()) {
+      writeFileSync(join(cwd, name), source.replace(/^pub fn unpack\(/m, '@export("rend_unstrip")\npub fn unpack('))
+    }
+    const compiler = execFileSync("./rend", ["blood-path"], { cwd: root, encoding: "utf8" }).trim()
+    const options = native ? ["--emit", "staticlib", "--rt-prefix", "game", "--emit-header", join(dir, "game.h")] :
+      ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"]
+    execFileSync(compiler, ["build", "image_stream.unpack", "--release", "--opt", "3", ...options, "-o", join(dir, file)],
+      { cwd, stdio: ["ignore", 2, 2], env: native ? process.env :
+        { ...process.env, BLOOD_CPU: "-mno-simd128", BLOOD_WASM_LD: existsSync(here(ld)) ? here(ld) : ld } })
+    rmSync(cwd, { recursive: true })
+  })
+  return join(dir, file)
 }
 
 // The worker lives outside the game. Only streamed color pages need this kernel.
