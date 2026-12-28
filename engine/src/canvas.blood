@@ -202,7 +202,7 @@ priv fn Panel.surface(p: Panel) -> u64 {
 // after the insets. A gap, including one along a shared edge, stays open.
 @inline(never)
 @overflow(wrap)
-priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel) -> u64 {
+priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel, mut separate: bool) -> u64 {
     let b = add
     let n = used
     let i: u64 = 0
@@ -210,9 +210,10 @@ priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel) -> u64 {
     let smallest = b.surface()
     while i < n {
         let p = panels[i]
-        let row = b.top == p.top && b.bottom == p.bottom && (p.right - b.left | b.right - p.left) >= 0
-        let column = b.left == p.left && b.right == p.right && (p.bottom - b.top | b.bottom - p.top) >= 0
-        if row || column {
+        let overlap = (p.right - b.left | b.right - p.left | p.bottom - b.top | b.bottom - p.top) >= 0
+        let row = b.top == p.top && b.bottom == p.bottom
+        let column = b.left == p.left && b.right == p.right
+        if overlap && (row || column) {
             b = Panel {
                 left: std.num.min(b.left, p.left), top: std.num.min(b.top, p.top),
                 right: std.num.max(b.right, p.right), bottom: std.num.max(b.bottom, p.bottom)
@@ -221,6 +222,9 @@ priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel) -> u64 {
             panels[i] = panels[n]
             i = 0 // The wider panel may now join another. Each restart removes one.
         } else {
+            // Keep the conservative answer even if a later join or eviction
+            // removes the overlap. We never need to rescan the whole set.
+            if overlap { separate = false }
             if n == panels.len() && p.surface() < smallest {
                 smallest = p.surface()
                 least = i
@@ -240,7 +244,7 @@ priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel) -> u64 {
 @inline
 @overflow(wrap)
 priv fn glow_cut(near: i32, far: i32, length: i32) -> u32 {
-    if near < 0 && far < 0 { return 0 }
+    if (near & far) < 0 { return 0 }
     let cut = length + std.num.min(near, far)
     if cut * 4 < length { return 0 }
     let fraction = ((cut.to_u64() << 15) / length.to_u64()).to_u32()
@@ -282,6 +286,7 @@ priv fn Canvas.occlude(mut c: Canvas) {
     let span = std.num.max(c.width, c.height) - 1
     let shift = 8 + std.num.min(16u32, 32 - (span >> 5).leading_zeros())
     let n: u64 = 0
+    let separate = true
     let full = false
     let lit = c.lit.to_u64()
     let i = c.cover.to_u64() + 1
@@ -294,7 +299,7 @@ priv fn Canvas.occlude(mut c: Canvas) {
         // reach outside its bounds, so only a full stage cover can hide it.
         let hidden = full && (kind == SOLID || kind == GLOW || kind == ELLIPSE || kind == RING)
         let cut: u32 = 0
-        if !full && (q.kind == SOLID || q.kind == GLOW || q.kind == (GLOW | ADD)) {
+        if !full && (q.kind == SOLID || (q.kind & ~ADD) == GLOW) {
             let b = q.bounds(0)
             // An empty cell rules out every panel for a small particle.
             // Larger shapes can reach past the margin. Check those directly.
@@ -304,8 +309,11 @@ priv fn Canvas.occlude(mut c: Canvas) {
                 if row == 0 || row & (1u32 << panel_cell(signed(q.x), shift)) == 0 { candidates = 0 }
             }
             let trim = kind == GLOW && c.count >= 128 && q.effect == 0
+            // A burst often hits the same panel repeatedly. Keep the first
+            // test at a fixed address and index the rest only on a miss.
+            let front = panels[0]
             for j in 0..candidates {
-                let p = panels[j]
+                let p = if j == 0 { front } else { panels[j] }
                 if b.right <= p.left || b.left >= p.right { continue }
                 let left = b.left - p.left
                 let right = p.right - b.right
@@ -315,16 +323,18 @@ priv fn Canvas.occlude(mut c: Canvas) {
                 // fit in 27. Either sign bit means the panel falls short on that axis.
                 let x = left | right
                 let y = top | bottom
+                if (x & y) < 0 { continue } // Neither axis fits, even for a cut.
                 if (x | y) >= 0 {
-                    // Successive particles often belong to the same burst.
-                    if j != 0 { panels[j] = panels[0]; panels[0] = p }
+                    if j != 0 { panels[j] = front; panels[0] = p }
                     hidden = true
                     break
                 }
-                // Keep looking for full coverage after finding a safe edge.
+                // A panel hiding the entire glow must also cover the cut.
+                // Only overlapping panels can improve on the first safe edge.
                 if trim && cut == 0 {
                     if y >= 0 { cut = glow_cut(left, right, b.right - b.left) }
-                    else if x >= 0 { cut = glow_cut(top, bottom, b.bottom - b.top) << 16 }
+                    else { cut = glow_cut(top, bottom, b.bottom - b.top) << 16 }
+                    if cut != 0 && separate { break }
                 }
             }
             if q.kind == SOLID && !hidden && i >= PANEL_PREFIX.to_u64() && q.panel(c.width, c.height) {
@@ -333,7 +343,7 @@ priv fn Canvas.occlude(mut c: Canvas) {
                 if !full && q.across() > INSET && q.down() > INSET {
                     let p = q.bounds(INSET)
                     p.mark(mut rows, shift)
-                    n = remember_panel(mut panels, n, p)
+                    n = remember_panel(mut panels, n, p, mut separate)
                 }
             }
         }
@@ -341,8 +351,8 @@ priv fn Canvas.occlude(mut c: Canvas) {
             if i < lit { c.lit -= 1 }
         } else {
             keep -= 1
-            if keep != i { c.quads[keep] = q }
-            if cut != 0 { c.quads[keep].from = cut }
+            if cut != 0 { c.quads[i].from = cut }
+            if keep != i { c.quads[keep] = c.quads[i] }
         }
     }
     if keep == 0 { return }
