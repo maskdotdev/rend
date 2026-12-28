@@ -338,6 +338,16 @@ Eight pairs per backend alternated fresh processes in both orders on the M5 Pro 
 
 WebKit's slowest sprite went from 86 to 47 ms. Full detail arrived later, and the Chromium Metal sprite median regressed in this sample. No cold title met 50 ms. Software rendering under CPU throttling does not establish physical older-device behavior. The native GL path does not use the WebGL link overlap.
 
+We repeated the same eight pairs after `tools/check --full` and the other browser tests finished. The machine still had other work running. CPU idle time ranged from 0% to 25% in two-second samples.
+
+| Backend | Link status wait | Title GPU | Sprite GPU | Target detail | Sprites under 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WebKit | 6 → 0 | 115 → 117.5 | 67 → 30.5 | 223.5 → 239.5 | 1/8 → 8/8 |
+| Chromium Metal | 4.2 → 2 | 82.9 → 76.4 | 29.2 → 25.5 | 122.9 → 115.9 | 8/8 → 8/8 |
+| SwiftShader, 4× CPU slowdown | 2.8 → 1.2 | 467.4 → 438.3 | 494.6 → 494.7 | 541.3 → 566.5 | 0/8 → 0/8 |
+
+On WebKit the median interval from preview confirmation to sprite submission fell from 47.5 to 12 ms. Its slowest sprite went from 118 to 35 ms. Both sets showed a later full-detail image on WebKit. The Chromium Metal sprite median and WebKit title median moved in opposite directions between sets, so neither has a reliable speedup here. No cold title met 50 ms in either set. A shorter link check alone cannot account for the time to the first completed draw.
+
 In a separate six-pair Chromium Metal run, the median of the highest renderer RSS samples per launch was 143.70 → 143.62 MiB, sampled approximately every 30 ms. This excludes the GPU process and can miss transient peaks. The game module used 1,114,112 bytes of linear memory in every run. The small adaptive web fixture grew 491 bytes offline and 460 bytes in the online index. The compact macOS zip grew 11 bytes.
 
 #### Artwork measurements
