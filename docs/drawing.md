@@ -152,9 +152,11 @@ A picture can have 255 different boxes and as many open at once. Equal intersect
 Letters are sharp at every size and turn, and come from the atlas like any sprite. Put a font into free space there once:
 
 ```sh
-npm --prefix tools/art ci
+npm --prefix tools/art ci --omit=dev
 node tools/art/font.mjs examples/GAME/assets/atlas.png '{"x":0,"y":512,"w":512,"h":512,"namespace":"GAME"}' > examples/GAME/src/face.blood
 ```
+
+This install includes just the two Fontsource families. The atlas tools use Node to read the WOFF2 directory and decompress Brotli. Blood reconstructs the quadratic outlines, measures the supported kerning pairs, rasterizes the glyphs and computes their signed distances. The tools target the pinned subsets. For a font supplied directly in a game recipe, use a [TrueType file](pixels.md). To run the independent Canvas comparisons or rebuild older artwork, use `npm --prefix tools/art ci --include=dev`.
 
 The atlas grows when the area reaches past it, and everything else in it stays. The Blood file holds the constant `FACE`, which `namespace` makes complete. Without it the command prints the constant alone, to paste. `family` and `weight` choose a font from `tools/art/package.json`, by default Fira Sans at 600. It covers ASCII and À to ÿ. List others in `more`, such as `"“”’…—€"`. `em` is the size of the letters in the atlas. The default of 48 texels suits text of 12 to 200 pixels. All 159 letters take 512 by 503 texels and about 103 kB. For less, 40 takes 512 by 394 and 85 kB, and its corners get rounder in large letters.
 

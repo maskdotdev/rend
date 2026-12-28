@@ -49,6 +49,10 @@ cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
 cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
 
+# Blank atlas and bough for the native Foxfire generator. The three on-frame
+# eyes must come from the generator itself.
+dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=1 2>/dev/null
+
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
 for tool in sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
             xcrun xcode-select clang ld as ar dsymutil; do
@@ -58,6 +62,8 @@ done
     cd "$dir/src"
     PATH=$dir/bin
     export PATH
+    ./rend blood build foxfire_art.main --release -o "$dir/foxfire-art"
+    "$dir/foxfire-art" < "$dir/empty.rgba" > "$dir/crows.rgba"
     ./rend blood build sunskip_art.main --release -o "$dir/sunskip-art"
     "$dir/sunskip-art" --check "$dir/catalog/examples/sunskip/assets"
     "$dir/sunskip-art" "$dir/drawn"
@@ -280,5 +286,10 @@ done
     ./rend retry sample.rendcase --candidate working --repeat 100 --json > retry
     grep -qF '"assertion_passed":true,' retry
 )
+test "$(wc -c < "$dir/crows.rgba")" -eq $((4 * 1024 * 512))
+printf '\377\351\250\377' > "$dir/eye.rgba"
+for x in 28 140 252; do
+    dd if="$dir/crows.rgba" bs=4 skip=$((286 * 1024 + x)) count=1 2>/dev/null | cmp "$dir/eye.rgba" -
+done
 cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
 echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
