@@ -117,10 +117,11 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
 
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try {
-        if args.len() == 3 && args[2] == "pack-cells" {
+        if args.len() == 3 && core_among(["pack-cells", "pack-plates"], args[2]) {
             let data = std.sys.Stdio.read_all_bytes(32 << 20)?
             let reader = CellInput { data: move data }
-            std.sys.Stdio.write_out(cell_pack(mut reader)?)?
+            let packed = if args[2] == "pack-cells" { cell_pack(mut reader)? } else { cell_plates(mut reader)? }
+            std.sys.Stdio.write_out(packed)?
             return 0
         }
         if args.len() >= 3 && core_among(["check", "tune"], args[2]) {

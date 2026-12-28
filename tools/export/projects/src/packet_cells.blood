@@ -1,7 +1,7 @@
 namespace projects
 
 // The image host sends six little-endian words, then length-prefixed plates,
-// tile descriptors and their entropy stream, glyphs with masks, and PCM clips.
+// tile descriptors and their RGBA channels, glyphs with masks, and PCM clips.
 // Only this writer decides offsets in the player's version-six atlas.
 priv struct CellInput { data: std.bytes.Bytes, pos: u64 = 0 }
 priv fn CellInput.word(mut r: CellInput) -> u64 fails { Invalid } {
@@ -46,11 +46,7 @@ priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
     let body = std.bytes.Bytes.new()
     for i in 0..plates {
         let packed = r.blob()?
-        let max_size = 512 + ((w+15)/16) * ((h+15)/16) * 6 * 193 + 3
-        let raw = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: max_size }) ?? fail packet_invalid("Backdrop $i has invalid compressed data")
-        let data = try { packet_plate(raw, w, h)? } catch {
-            Invalid { message } => fail packet_invalid("Backdrop $i $message")
-        }
+        let data = cell_plate(packed, w, h, i)?
         header.put_u32_le(16+i*8, (base + body.len()/4).to_u32())
         header.put_u32_le(20+i*8, (data.len()/4).to_u32())
         cell_append(mut body, data, data.len())?
@@ -112,5 +108,31 @@ priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
     raw.push_bytes(header)
     raw.push_bytes(body.view_of())
     out.push_bytes(packet_compress(raw.view_of()))
+    out.view_of().to_vec()
+}
+
+priv fn cell_plate(packed: [u8], w: u64, h: u64, i: u64) -> Vec<u8> fails { Invalid } {
+    let max_size = 512 + ((w+15)/16) * ((h+15)/16) * 6 * 193 + 3
+    let raw = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: max_size }) ?? fail packet_invalid("Backdrop $i has invalid compressed data")
+    try { packet_plate(raw, w, h)? } catch {
+        Invalid { message } => fail packet_invalid("Backdrop $i $message")
+    }
+}
+
+// A game may keep smaller plates after its ordinary atlas. Keep offsets and
+// game-specific trailers with the recipe and share the same mural codec.
+priv fn cell_plates(mut r: CellInput) -> Vec<u8> fails { Invalid } {
+    let w = r.word()?
+    let h = r.word()?
+    if w == 0 || h == 0 || w > 4096 || h > 4096 { fail packet_invalid("Invalid plate dimensions") }
+    let out = std.bytes.Bytes.new()
+    let i = 0u64
+    while r.pos < r.data.len() {
+        let data = cell_plate(r.blob()?, w, h, i)?
+        if out.len() + data.len() + 4 > 16 << 20 { fail packet_invalid("Too many packed plates") }
+        out.push_u32_le(data.len().to_u32())
+        out.push_bytes(data)
+        i += 1
+    }
     out.view_of().to_vec()
 }

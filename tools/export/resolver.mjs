@@ -42,10 +42,30 @@ export function projects(op, args = [], settings) {
 
 
 // Plate streams, masks and PCM can be larger than command-line limits.
-export function packCells(input) {
+export function packCells(input) { return packBinary("pack-cells", input) }
+
+function packBinary(op, input) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
-  const result = spawnSync(binary, [root, process.cwd(), "pack-cells"], { input, maxBuffer: 32 << 20 })
+  const result = spawnSync(binary, [root, process.cwd(), op], { input, maxBuffer: 32 << 20 })
   if (result.error) throw result.error
   if (result.status !== 0) throw Error(result.stderr.toString().trim() || "Blood could not assemble the artwork")
   return result.stdout
+}
+
+export function packPlates(files, width, height) {
+  const word = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }
+  const input = [word(width), word(height)]
+  for (const file of files) {
+    const data = readFileSync(file)
+    input.push(word(data.length), data)
+  }
+  const output = packBinary("pack-plates", Buffer.concat(input))
+  let at = 0
+  const plates = files.map(() => {
+    const n = output.readUInt32LE(at)
+    at += 4 + n
+    return output.subarray(at - n, at)
+  })
+  if (at !== output.length) throw Error("Incomplete Blood plate batch")
+  return plates
 }

@@ -4,9 +4,10 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { inflateSync } from "node:zlib"
+import { deflateSync, inflateSync } from "node:zlib"
 import { test } from "node:test"
 import { loadCanvas, wavSamples } from "../../tools/art/pack.mjs"
+import { packPlate } from "../../tools/lib/plates.mjs"
 import { buildAtlas } from "../../examples/riftfall/art.mjs"
 import { project, root } from "../../tools/riftfall/build.mjs"
 
@@ -20,15 +21,20 @@ async function built(classic) {
 }
 const wav = readFileSync(recordings[0])
 
-test("the original six-plate recipe still packs byte for byte", { skip: !canvas && "needs npm ci --prefix tools/art" }, async () => {
+test("the six-plate Blood package preserves the original stream when recompressed with the old settings", { skip: !canvas && "needs npm ci --prefix tools/art" }, async () => {
   const { bytes, report } = await built(true)
   assert.deepEqual(report, {
-    rooms: { bytes: 520844, compressed: 516975 },
-    fightersAndItems: { bytes: 625748, compressed: 125585 },
-    type: { bytes: 103032, compressed: 21505 },
-    effects: { bytes: 192548, compressed: 74408 },
+    rooms: { bytes: 520844, compressed: 516116 },
+    fightersAndItems: { bytes: 625748, compressed: 125179 },
+    type: { bytes: 103032, compressed: 20646 },
+    effects: { bytes: 192548, compressed: 72581 },
   })
+  // Keep the original digest as an independent check on every unpacked word.
   assert.equal(createHash("sha256").update(bytes).digest("hex"),
+    "4c17f743e10a2ae42bd15e84057438f25f893a61fb071ad38984646294b55ef5")
+  const legacy = deflateSync(inflateSync(bytes.subarray(4)), { level: 9, memLevel: 6 })
+  assert.ok(bytes.length < legacy.length + 4)
+  assert.equal(createHash("sha256").update(bytes.subarray(0, 4)).update(legacy).digest("hex"),
     "f998d75aec4a556055fe532832f4905888fa1957bd318c2f09eff667271d74ba")
 })
 
@@ -85,6 +91,9 @@ test("each arena can be decoded by itself, with all ten rosters in budget", { sk
   assert.equal(u32(directory + 11), directory, "the last plate ends at its directory")
   for (let i = 0; i < 11; ++i) {
     const start = u32(directory + i)
+    const original = readFileSync(join(assets, "chambers", (i + 1) + ".mrl"))
+    const reference = packPlate(inflateSync(original), 480, 270)
+    assert.ok(raw.subarray(start * 4, u32(directory + i + 1) * 4).equals(reference), `chamber ${i + 1}`)
     assert.ok(start >= 64 && start + 128 < u32(directory + i + 1), "a bounded nonempty plate")
     for (let k = 0; k < 128; ++k) assert.ok(u32(start + k) >= 1 && u32(start + k) <= 255, "valid quantization step")
   }
@@ -103,8 +112,8 @@ test("each arena can be decoded by itself, with all ten rosters in budget", { sk
   assert.ok(raw.length <= 1720000, "leave room for the live replay history inside 7 MiB")
   assert.ok(bytes.length < 690000)
   assert.ok(report.rooms.compressed < 370000)
-  assert.equal(report.type.compressed, 21505)
-  assert.equal(report.effects.compressed, 74408)
+  assert.equal(report.type.compressed, 20646)
+  assert.equal(report.effects.compressed, 72581)
 })
 
 test("every recording is a supported WAV", () => {

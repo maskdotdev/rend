@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { packPlate } from "../../tools/lib/plates.mjs"
+import { packPlates } from "../../tools/export/resolver.mjs"
 import { loadCanvas, pack } from "../../tools/art/pack.mjs"
 import { packCast } from "./quads.mjs"
 
@@ -110,11 +110,10 @@ function addChambers({ bytes, report }, inputs, guardians) {
   const first = packed[0].length + guardians.region.length
   let end = first
   const index = Buffer.alloc(12 * 4)
-  for (let scene = 1; scene <= 11; ++scene) {
-    const file = join(assets, "chambers", scene + ".mrl")
-    inputs.push(file)
-    const plate = packPlate(inflateSync(readFileSync(file)), 480, 270)
-    index.writeUInt32LE(end / 4, 4 * (scene - 1))
+  const files = Array.from({ length: 11 }, (_, i) => join(assets, "chambers", (i + 1) + ".mrl"))
+  inputs.push(...files)
+  for (const [i, plate] of packPlates(files, 480, 270).entries()) {
+    index.writeUInt32LE(end / 4, 4 * i)
     packed.push(plate)
     end += plate.length
   }
