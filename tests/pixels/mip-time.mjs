@@ -1,6 +1,8 @@
-// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive | --startup] [--completion]
+// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive | --startup] [--completion] [--slow-cpu]
 // --startup isolates adaptive pages in a new browser process per sample.
 // --completion separately measures when title and sprite fences have signaled.
+// --slow-cpu runs only Chromium with 4x CPU throttling and its regular
+// GPU backend. Check the reported renderer before interpreting the run.
 // No network. Measure the actual exported player from a key press, including
 // the wait for the next game step. A WebGL submission isn't scan-out.
 import assert from "node:assert/strict"
@@ -157,7 +159,8 @@ async function play({ progressive, delay, completion }) {
 
 const startup = process.argv.includes("--startup")
 const completion = process.argv.includes("--completion")
-const args = process.argv.slice(2).filter(x => !["--adaptive","--startup","--completion"].includes(x))
+const slowCPU = process.argv.includes("--slow-cpu")
+const args = process.argv.slice(2).filter(x => !["--adaptive","--startup","--completion","--slow-cpu"].includes(x))
 const source = args[0], ext = source ? extname(source) : ".png"
 assert.match(ext, /^\.(png|webp)$/)
 const delay = Number(args[1] ?? 150)
@@ -185,7 +188,7 @@ try {
     urls[variant] = pathToFileURL(await web(readGame(home))).href + "?test"
   }
   const { chromium, webkit } = await loadPlaywright()
-  for (const name of ["webkit", "chromium", "throttled"]) {
+  for (const name of slowCPU ? ["chromium-4x"] : ["webkit", "chromium", "throttled"]) {
     const launch = () => name === "webkit" ? webkit.launch() : chromium.launch({
       args: name === "throttled" ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] :
         ["--enable-gpu", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])],
@@ -197,7 +200,7 @@ try {
         browser ??= await launch()
         for (const kind of round % 2 ? [...variants].reverse() : variants) {
           const page = await browser.newPage({ viewport: { width: 800, height: 400 } })
-          if (name === "throttled") {
+          if (slowCPU || name === "throttled") {
             const cdp = await page.context().newCDPSession(page)
             await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
           }
