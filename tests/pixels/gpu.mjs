@@ -131,7 +131,10 @@ try {
           await adaptiveProbe(client, url, engine.name())
           if (engine === chromium) {
             await adaptiveProbe(client, url, engine.name(), true)
-            if (!compact) await networkProbe(client, project)
+            if (!compact) {
+              await networkProbe(client, project)
+              await networkProbe(client, project, true)
+            }
           }
           continue
         }
@@ -230,7 +233,7 @@ try {
 // Hold the full-resolution response until the game has used the prediction.
 // A network stall must not delay arrival, trigger a second fetch, or revive
 // an evicted place when the detail finally arrives.
-async function networkProbe(browser, project) {
+async function networkProbe(browser, project, previewOnly = false) {
   const index = await web(project, { online: true })
   const opening = await firstPictures(project)
   assert.equal(opening.count, 0)
@@ -270,12 +273,20 @@ async function networkProbe(browser, project) {
         return poll.apply(this, arguments)
       }
     })
+    if (previewOnly) await page.addInitScript(() => {
+      const gl = WebGL2RenderingContext.prototype
+      const extension = gl.getExtension
+      gl.getExtension = function(name) {
+        return name.includes("compressed_texture") ? null : extension.apply(this,arguments)
+      }
+    })
     const warm = page.waitForResponse(response => response.url().endsWith(".mip"))
     await page.goto("https://probe.invalid/?test")
     await warm
     await page.waitForFunction(() => window.rendTest)
     assert.equal(await page.evaluate(() => rendTest.snapshot()[2]), 0)
     assert.equal(details, 0)
+    if (previewOnly) await page.evaluate(() => window.dispatchEvent(new Event("memorypressure")))
     const tap = code => page.evaluate(code => {
       for (const type of ["keydown","keyup"]) window.dispatchEvent(new KeyboardEvent(type,{code}))
     }, code)
@@ -284,8 +295,10 @@ async function networkProbe(browser, project) {
     assert.equal(await page.evaluate(() => rendTest.snapshot()[3]), 0)
     await page.evaluate(() => { window.waitingForMip = false })
     await page.waitForFunction(() => rendTest.snapshot()[2] === 2)
-    assert.equal(guesses, 1)
-    assert.equal(details, 1)
+    // Pressure cancels even a warm speculative prefix. A new demand
+    // can reuse the HTTP cache but must never request a detail file.
+    if (!previewOnly) assert.equal(guesses, 1)
+    assert.equal(details, previewOnly ? 0 : 1)
     const shot = decodePng(await page.locator("#game").screenshot())
     const at = 4 * ((shot.height >> 1) * shot.width + (shot.width >> 2))
     const [r,g,b] = shot.data.subarray(at,at+3)
@@ -296,7 +309,10 @@ async function networkProbe(browser, project) {
     await tap("Space")
     await page.waitForFunction(() => rendTest.snapshot()[2] === 4)
     assert.deepEqual(await page.evaluate(() => Array.from(rendTest.snapshot().slice(3))), [1,2])
-    console.log("online: one predicted prefix, first use with detail stalled, eviction and re-entry")
+    if (previewOnly) {
+      assert.equal(details,0)
+      console.log("online: RGBA preview-only residency skipped detail through eviction and re-entry")
+    } else console.log("online: one predicted prefix, first use with detail stalled, eviction and re-entry")
   } finally {
     release()
     await page.close()
