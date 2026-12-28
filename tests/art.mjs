@@ -562,3 +562,18 @@ test("native TrueType rasterization preserves holes, metrics and composite offse
     assert.throws(() => packRecipe(game(recipe, { "face.ttf": font.subarray(0, end) })), /TrueType/)
   }
 })
+
+test("quadratic outlines have partial coverage and cyclic components fail", async () => {
+  const recipe = { fonts: [{ file: "face.ttf", size: 16 }] }
+  const face = outlineFixture()
+  // The final two tables contain 56 bytes of simple contours and an
+  // 18-byte composite. Mark two adjacent points off-curve for an implied midpoint.
+  const simple = face.length - 18 - 56
+  face.fill(0, simple + 16, simple + 18)
+  const { type } = await pictureCells(game(recipe, { "face.ttf": face }))
+  const { mask } = type[77 - 32]
+  assert.ok(mask.some(byte => (byte & 15) > 0 && (byte & 15) < 15))
+  assert.deepEqual((await pictureCells(game(recipe, { "face.ttf": face }))).type, type)
+  face.writeUInt16BE(2, face.length - 6)
+  assert.throws(() => packRecipe(game(recipe, { "face.ttf": face })), /TrueType/)
+})
