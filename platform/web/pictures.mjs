@@ -347,6 +347,7 @@ function pictures(project, listen, redraw, decoder) {
       largest = gl.getParameter(gl.MAX_TEXTURE_SIZE)
       if (project.pictures.blocks) {
         format = gl.getExtension("WEBGL_compressed_texture_s3tc") ? 1 :
+          gl.getExtension("WEBGL_compressed_texture_astc") ? 3 :
           gl.getExtension("WEBGL_compressed_texture_etc") ? 2 : 0
       }
       if (!blank) {
@@ -420,7 +421,7 @@ function pictures(project, listen, redraw, decoder) {
           const { levels, width, height } = job.queue[0]
           job.page = texture(slot.unit, null, levels.length - 1)
           const mode = job.queue[0].format
-          job.compressed = mode === 1 ? 0x83f3 : mode === 2 ? 0x9278 : 0 // BC3 or ETC2 RGBA
+          job.compressed = mode === 1 ? 0x83f3 : mode === 2 ? 0x9278 : mode === 3 ? 0x93b0 : 0
           gl.texStorage2D(gl.TEXTURE_2D, levels.length, job.compressed || (fonts ? gl.R8 : gl.RGBA8), width, height)
         } else bind(slot, job.page)
         while (job.queue.length) {

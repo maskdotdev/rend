@@ -134,6 +134,22 @@ static GLuint new_texture(GLenum unit, GLint smaller) {
     return made;
 }
 
+#ifdef REND_BLOCKS
+// ES 3 guarantees ETC2. Desktop GL may emulate it in RGBA memory,
+// so prefer BC3 and otherwise leave the original pixels alone.
+unsigned quads_blocks(void) {
+#ifdef REND_MOBILE
+    return SDL_GL_ExtensionSupported("GL_KHR_texture_compression_astc_ldr") ? 3 : 2;
+#else
+    return SDL_GL_ExtensionSupported("GL_EXT_texture_compression_s3tc") ? 1 : 0;
+#endif
+}
+
+static GLenum block_format(unsigned mode) {
+    return mode == 3 ? 0x93B0 : mode == 2 ? 0x9278 : 0x83F3; // ASTC 4x4, ETC2 RGBA or BC3
+}
+#endif
+
 static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
     SDL_Surface *decoded = SDL_LoadPNG_IO(SDL_IOFromConstMem(png.bytes, png.size), true);
     SDL_Surface *image = decoded ? SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32) : NULL;
@@ -259,24 +275,12 @@ void quads_drop(Quads *q, unsigned page) {
     q->atlas[page] = 0;
 }
 
-#ifdef REND_BLOCKS
-// ES 3 guarantees ETC2. Desktop GL may emulate it in RGBA memory,
-// so prefer BC3 and otherwise leave the original pixels alone.
-unsigned quads_blocks(void) {
-#ifdef REND_MOBILE
-    return 2;
-#else
-    return SDL_GL_ExtensionSupported("GL_EXT_texture_compression_s3tc") ? 1 : 0;
-#endif
-}
-#endif
-
 bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, unsigned height,
                  unsigned compression, unsigned level, unsigned y, unsigned rows, const void *pixels, bool last, char *error) {
     const GLenum unit = GL_TEXTURE0 + page + 2;
     GLenum format = channels == 1 ? GL_RED : GL_RGBA;
 #ifdef REND_BLOCKS
-    const GLenum compressed = compression == 1 ? 0x83F3 : 0x9278; // DXT5 or RGBA8_ETC2_EAC
+    const GLenum compressed = block_format(compression);
 #else
     (void)compression;
 #endif

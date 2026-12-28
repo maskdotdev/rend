@@ -14,7 +14,7 @@ pub fn rend_unstrip(data: [u8], mut state: [u8], mut out: [u32], w: u32, h: u32,
 }
 `
 
-export const blockFile = "platform/stream/src/blocks.blood"
+export const blockFile = "tools/export/projects/src/blocks.blood"
 export const blockBridge = `
 @export("rend_blocks")
 pub fn rend_blocks(mut pixels: [u32], w: u32, h: u32, y: u32, format: u32) -> u32 {

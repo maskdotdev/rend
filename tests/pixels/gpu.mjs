@@ -94,7 +94,7 @@ try {
         engine === chromium ? { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] } : {},
       )
       try {
-        for (const mode of engine === chromium ? ["auto", "etc", "off", "reject"] : ["auto"]) {
+        for (const mode of engine === chromium ? ["auto", "astc", "etc", "off", "reject"] : ["auto"]) {
           const page = await client.newPage({ viewport: { width: 256, height: 128 } })
           await page.addInitScript((mode) => {
             const gl = WebGL2RenderingContext.prototype,
@@ -105,9 +105,10 @@ try {
             const textures = new Set()
             window.probe = { formats: [], uploads: 0, deleted: 0, invalid: 0, expected: 0 }
             gl.getExtension = function (key) {
-              if (key.includes("compressed_texture") && (mode === "off" || (mode === "etc" && key.endsWith("s3tc")))) return null
+              if (key.includes("compressed_texture") && (mode === "off" || (["astc", "etc"].includes(mode) && !key.endsWith("_" + mode)))) return null
               const answer = ext.call(this, key)
               if (answer && key === "WEBGL_compressed_texture_s3tc") probe.expected = 0x83f3
+              if (answer && key === "WEBGL_compressed_texture_astc") probe.expected = 0x93b0
               if (answer && key === "WEBGL_compressed_texture_etc") probe.expected = 0x9278
               return answer
             }

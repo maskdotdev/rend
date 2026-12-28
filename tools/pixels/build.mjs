@@ -201,7 +201,7 @@ export async function stripModule(blocks = false) {
       copyFileSync(here(file), target)
     }
     if (blocks) {
-      writeFileSync(join(cwd, "src/blocks.blood"), read(blockFile).toString().replace("namespace image_stream", "namespace strip")
+      writeFileSync(join(cwd, "src/blocks.blood"), read(blockFile).toString().replace("namespace projects", "namespace strip")
         .replace("pub fn blocks(", '@export("blocks")\npub fn blocks('))
     }
     writeFileSync(join(cwd, "src/levels.blood"), read(shared).toString().replace("namespace projects", "namespace strip"))
