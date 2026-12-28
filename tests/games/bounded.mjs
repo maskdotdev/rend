@@ -1,9 +1,9 @@
 // node tests/games/bounded.mjs [--browser] [--mac]
 // Satchel with a real save slot. No test touches the developer's own profile.
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readGame } from "../../tools/export/project.mjs"
@@ -152,7 +152,23 @@ async function mac(project, world) {
     assert.deepEqual(tape.first, batch(words))
     assert.equal(replay(world, tape).metrics.room, room)
   }
-  play(initial, 1)
+  const writer = join(home, "writer")
+  execFileSync("xcrun", ["clang", "-fobjc-arc", "-framework", "Foundation", "tests/games/bounded_crash.m", "-o", writer])
+  for (const before of [true, false]) {
+    const env = { ...process.env, REND_SAVE_FOLDER: home }
+    if (before) env.BEFORE_RENAME = "1"
+    else delete env.BEFORE_RENAME
+    const result = spawnSync(writer, [], { env, timeout: 10000 })
+    assert.equal(result.signal, "SIGKILL", result.stderr.toString())
+    assert.equal(existsSync(file(1)), !before)
+    assert.equal(existsSync(join(path, project.save.mac + ".tmp")), before)
+    // The real player must see the old or new *complete* generation and start the tape with that exact one.
+    play(before ? initial : [2, 3, 9, 0, 1, 5, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0], 1)
+    if (before) {
+      writeFileSync(file(0), Buffer.concat([body, digest]))
+      rmSync(file(1))
+    }
+  }
   const migrated = readFileSync(file(1)), checkpoint = readFileSync(file(0))
   const payload = data => Array.from({ length: data.readUInt32LE(8) }, (_, i) => data.readUInt32LE(12 + i * 4))
   assert.equal(payload(migrated)[0], 2)
@@ -163,5 +179,5 @@ async function mac(project, world) {
   writeFileSync(join(path, project.save.mac + ".tmp"), checkpoint.subarray(0, 19))
   play(payload(migrated), 1)
   assert.deepEqual(readFileSync(file(0)), checkpoint)
-  console.log("ok   Mac migration, checkpoint, recording, reopen and recovery in a private folder")
+  console.log("ok   Mac migration, checkpoint, recording, reopen, two killed writes and recovery in a private folder")
 }

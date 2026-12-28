@@ -55,11 +55,15 @@ impl rend.play.Game for World {
         }
     }
     fn step(mut w: Self, input: rend.play.Input) {
+        if w.hearts == 0 || w.bag.room >= GOAL {
+            // The prototype still owes its first receipt for a completed bag.
+            if w.tick == 0 && w.start == STARTED { w.tick = 1 }
+            return
+        }
         w.tick += 1
         w.saved = 0
         let press = input.keys & (0xffffffff ^ w.held)
         w.held = input.keys
-        if w.hearts == 0 || w.bag.room >= GOAL { return }
         if press & BUY != 0 { w.bag.buy() }
         if press & DRINK != 0 && w.hearts < w.bag.most_hearts() && w.bag.drink() { w.hearts += 1 }
         if press & FIRE != 0 { w.foe -= std.num.min(w.foe, w.bag.shoot()) }
@@ -102,7 +106,7 @@ impl rend.play.Game for World {
             let x = (i % 64).to_u32()
             let y = i / 64
             pixels[i] = if y >= 4 && y < 10 && x < w.hearts * 6 { rend.pixels.opaque(0xe8455a) }
-                else if y >= 13 && y < 19 && x < w.foe * 6 { rend.pixels.opaque(0x2fc083) }
+                else if y >= 15 && y < 17 && x < w.foe * 6 { rend.pixels.opaque(0x2fc083) }
                 else if y >= 22 && y < 28 && x < w.bag.gold { rend.pixels.opaque(0xffd24a) }
                 else { rend.pixels.opaque(0x1a1d26) }
         }

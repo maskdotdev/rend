@@ -46,4 +46,4 @@ The original experiment uses game message 16 with the first press. It tests an i
 
 ## What remains
 
-The update-store test kills a process during writes. It does not establish power-loss safety for the players. Test quota and disk exhaustion, suspension and physical devices before claiming support there. Activating a build and its save together and rolling both back belong to the [update trial](../tools/pixels/updates.mjs).
+The [Mac crash test](../tests/games/bounded_crash.m) kills a disposable writer on either side of the rename and reopens the result with the player. The update-store test also kills processes during writes. Neither establishes power-loss safety. Test quota and disk exhaustion, suspension and physical devices before claiming support there. Activating a build and its save together and rolling both back belong to the [update trial](../tools/pixels/updates.mjs).
