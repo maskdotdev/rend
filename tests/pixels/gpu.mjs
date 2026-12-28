@@ -139,6 +139,16 @@ try {
   }
   if (process.argv.includes("--browser")) {
     const url = pathToFileURL(await web(project)).href + "?test"
+    // The pressure tests use a real permanent atlas. Exercise both
+    // packer defaults separately without altering that artwork recipe.
+    let emptyURL
+    if (adaptive && !compact) {
+      const plain = join(dir, "empty", "walk")
+      cpSync(home, plain, { recursive:true })
+      const { presentation, ...withoutAtlas } = config
+      writeFileSync(join(plain, "export.json"), JSON.stringify(withoutAtlas))
+      emptyURL = pathToFileURL(await web(readGame(plain))).href + "?test"
+    }
     const { chromium, webkit } = await loadPlaywright()
     for (const engine of [chromium, webkit]) {
       const client = await engine.launch(
@@ -147,7 +157,7 @@ try {
       try {
         if (adaptive) {
           await adaptiveProbe(client, url, engine.name(), false, compact && project)
-          if (!compact) await rejectedOpening(client, url, engine.name())
+          if (!compact) await rejectedOpening(client, emptyURL, engine.name())
           if (engine === chromium) {
             await adaptiveProbe(client, url, engine.name(), true)
             if (!compact) {
@@ -347,6 +357,17 @@ async function rejectedOpening(browser, url, engine) {
   await page.addInitScript(() => {
     const gl = WebGL2RenderingContext.prototype, source = gl.shaderSource
     window.opening = []
+    const bitmap = window.createImageBitmap
+    window.createImageBitmap = (...args) => {
+      opening.push("bitmap")
+      return bitmap(...args)
+    }
+    const storage = gl.texStorage2D
+    window.defaults = []
+    gl.texStorage2D = function(target, levels, format, width, height) {
+      if (format === this.RGB8) defaults.push([levels,width,height])
+      return storage.apply(this, arguments)
+    }
     gl.shaderSource = function(shader, text) {
       if (text.includes("#define REND_SIMPLE 1")) text += "\n#error rejected_compact\n"
       source.call(this, shader, text)
@@ -364,12 +385,13 @@ async function rejectedOpening(browser, url, engine) {
     await page.waitForFunction(() => window.rendTest || !failure.hidden)
     const result = await page.evaluate(() => {
       if (!window.rendTest) throw Error(failure.textContent)
-      return { calls:opening, tick:rendTest.snapshot()[0], recorded:rendTest.stats().recorded,
+      return { calls:opening, defaults, tick:rendTest.snapshot()[0], recorded:rendTest.stats().recorded,
         pixel:[...rendTest.pixels().slice(0,4)] }
     })
     assert.equal(result.tick,0)
     assert.equal(result.recorded,0)
     assert.deepEqual(result.pixel,[16,32,48,255])
+    assert.deepEqual(result.defaults, [[1,1,1],[4,8,8]])
     const storage = result.calls.indexOf("texStorage2D")
     assert(result.calls.indexOf("linkProgram") < storage && storage < result.calls.indexOf("getProgramParameter"))
     assert.deepEqual(result.calls.filter(k => k !== "texStorage2D"),

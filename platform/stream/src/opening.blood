@@ -1,0 +1,24 @@
+namespace image_stream
+
+// The two opaque black PNGs written by packet_empty for an absent quad
+// atlas or backdrop. Check the entire encoded file, including its CRCs.
+// A different encoding, even of the same size, goes to the normal decoder.
+pub fn black_page(file: [u8]) -> u32 {
+    if file.len() != 69 { return 0 }
+    let atlas: [u8; 69] = [
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,8,0,0,0,8,8,2,0,0,0,75,109,41,220,
+        0,0,0,12,73,68,65,84,120,218,99,96,24,30,0,0,0,200,0,1,147,189,165,142,
+        0,0,0,0,73,69,78,68,174,66,96,130
+    ]
+    let back: [u8; 69] = [
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,144,119,83,222,
+        0,0,0,12,73,68,65,84,120,218,99,96,96,96,0,0,0,4,0,1,200,234,235,249,
+        0,0,0,0,73,69,78,68,174,66,96,130
+    ]
+    if file[19] == 8 {
+        for i in 0..69 { if file[i] != atlas[i] { return 0 } }
+        return 8
+    }
+    for i in 0..69 { if file[i] != back[i] { return 0 } }
+    1
+}

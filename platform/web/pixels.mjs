@@ -963,7 +963,7 @@ async function start() {
     // The same first Blood list chooses the program and reaches the GPU.
     // No warm-up draw, simulated tick or second traversal of the quads.
     packFrame(256);
-    (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1)).commit();
+    (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1, game.rend_black_page)).commit();
     showFrame(256);
   } else draw(256);
   if (@READER@) reader.show(0);

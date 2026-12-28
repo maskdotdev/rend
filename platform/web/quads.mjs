@@ -196,7 +196,10 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
     for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
-    if (image && !image.gpu) {
+    if (image?.black) {
+      // WebGL zero-initializes every level. RGB8 supplies opaque alpha.
+      gl.texStorage2D(gl.TEXTURE_2D, levels + 1, gl.RGB8, image.width, image.height)
+    } else if (image && !image.gpu) {
       gl.texStorage2D(gl.TEXTURE_2D, levels + 1, gl.RGBA8, image.width, image.height)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image)
       if (levels) gl.generateMipmap(gl.TEXTURE_2D)
@@ -458,7 +461,7 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     art?.atlas.forEach(image => image.close())
     art?.back.forEach(image => image.close())
   }
-  async function prepare(bytes, simple) {
+  async function prepare(bytes, simple, blackPage) {
     if (bytes.length < 44) throw Error("Invalid artwork for quads")
     const info = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 44, 44)
     if (info.getUint32(0) !== 0x52504131 || info.getUint32(8, true) !== 3) throw Error("Invalid artwork for quads")
@@ -477,6 +480,12 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     // Only one deflated atlas may occupy staging memory at a time.
     let previous = Promise.resolve()
     const decoded = await Promise.allSettled(files.map((file, i) => {
+      // Only this initial package lives in the module owning blackPage.
+      // Multiple backgrounds can be replaced in place and need bitmaps.
+      if (blackPage && (i < sheets.length || files.length === sheets.length + 1)) {
+        const side = blackPage(file.byteOffset, file.length)
+        if (side === (i < sheets.length ? 8 : 1)) return { width:side, height:side, black:true, close() {} }
+      }
       if (!baked || i >= sheets.length) return picture(file)
       previous = previous.then(() => baked(quads.gl, file, i, sharp, picture))
       return previous

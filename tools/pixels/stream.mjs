@@ -24,6 +24,12 @@ pub fn rend_blocks(mut pixels: [u32], w: u32, h: u32, y: u32, format: u32) -> u3
 }
 `
 
+export const openingFile = "platform/stream/src/opening.blood"
+export function openingSource() {
+  return readFileSync(join(root, openingFile), "utf8").replace("namespace image_stream", "")
+    .replace("pub fn black_page(", '@export("rend_black_page")\npub fn rend_black_page(')
+}
+
 export const uploadFile = "platform/stream/src/upload.blood"
 // Compile this scalar function directly into the presenter-facing module.
 // It has no pointers into the world or the decoder's private memory.

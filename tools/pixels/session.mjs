@@ -8,7 +8,7 @@ import { spawn } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { streamSources, streamBridge, blockBridge, policyBridge, uploadSource } from "./stream.mjs"
+import { streamSources, streamBridge, blockBridge, policyBridge, openingSource, uploadSource } from "./stream.mjs"
 import { natives } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
@@ -272,7 +272,8 @@ export async function compile(project, dir, target, developer = false, room = jo
       (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
 
     writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target) + (stream ? streamBridge : "") + (stream?.blocks ? blockBridge : "") + (stream?.residencyMiB ? policyBridge : "") +
-      (project.pictures?.residencyMiB && target !== "portable" ? uploadSource() : ""))
+      (project.pictures?.residencyMiB && target !== "portable" ? uploadSource() : "") +
+      (project.pictures?.residencyMiB && target === "web" ? openingSource() : ""))
 
     mkdirSync(out, { recursive: true })
     if (module) {

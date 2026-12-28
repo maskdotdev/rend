@@ -6,6 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join } from "node:path"
 import { readGame } from "../../tools/export/project.mjs"
 import { root, wasm, streamModule } from "../../tools/pixels/build.mjs"
+import { opened, packPackets } from "../../tools/pixels/packet-art.mjs"
 import { yieldDetail } from "../../platform/web/pictures.mjs"
 
 const {instance:{exports:api}} = await WebAssembly.instantiate(readFileSync(await streamModule("scalar",true,true,true)))
@@ -85,6 +86,22 @@ test("the exported browser presenter and standalone scalar decoder choose identi
   writeFileSync(manifest,JSON.stringify(config))
   const project = readGame(home)
   const {instance:{exports:game}} = await WebAssembly.instantiate(readFileSync(await wasm(project)))
+  // Derive the defaults from the real packer. The WebGL shortcut must
+  // never accept a partial match, even with the same size and PNG header.
+  const {atlas, lake} = opened(packPackets(project, undefined, undefined, dir))
+  for (const [file, side] of [[atlas[0],8],[lake,1]]) {
+    const ptr = game.blood_alloc(file.length+1,16)
+    const bytes = new Uint8Array(game.memory.buffer,ptr,file.length)
+    bytes.set(file)
+    assert.equal(game.rend_black_page(ptr,file.length),side)
+    assert.equal(game.rend_black_page(ptr,file.length-1),0)
+    assert.equal(game.rend_black_page(ptr,file.length+1),0)
+    for (let i=0; i<file.length; i++) {
+      bytes[i] ^= 1
+      assert.equal(game.rend_black_page(ptr,file.length),0)
+      bytes[i] ^= 1
+    }
+  }
   for (const pending of [0,1]) for (const frames of [0,1,2,3,0xffffffff]) {
     assert.equal(game.rend_detail_wait(pending,frames),api.rend_detail_wait(pending,frames))
   }
