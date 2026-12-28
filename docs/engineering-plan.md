@@ -318,6 +318,28 @@ The separate native GL cold probe took 111.3 ms for video initialization, 54.1 f
 
 Six alternating macOS replays per build verified hash `412284216` on 480 inputs. Median maximum RSS went from 103.03 to 103.28 MiB and median peak footprint from 191.27 to 174.34 MiB. The compact fixture grew by 1,608 bytes on macOS, 1,418 on Windows, 2,317 on iOS and zero on Android. The small adaptive web export grew by 422 bytes offline and the online index by 292 bytes.
 
+#### First draw and page-side image decoding
+
+Adaptive web players now pack the first Blood draw list once, before decoding the atlas. For a stock shader with variants, WebGL submits exactly the program selected by that list. It checks link status and resolves uniforms after setting up the textures. A failed compact program falls back to the full shader on the same frame. No hidden warm-up draw, timer-driven game tick or extra simulation input is needed. Other artwork still follows the ordinary loading path.
+
+Some browsers cannot decode a local bitmap in a worker. In a WebKit trace the coarse mip was ready 6 ms after input, but the page began opening a 2048² detail image at 15 ms. The next frame arrived at 61 ms. For this fallback, `platform/stream/src/upload.blood` gives a pending preview up to two refreshes to reach the regular game loop and yields one final refresh before opening the bitmap. The three-refresh bound matters when a replay waits for a second file on the same worker. A changed request ticket cancels the pending decode. Worker decoding, ordinary images without previews and native playback keep their existing schedules.
+
+Run `node tests/pixels/gpu.mjs --adaptive --gl --browser` for first-link refusal, single-draw recovery and the later program switch. Run `node tests/pixels/gpu.mjs --compact --gl --browser` to force page-side decoding and verify each browser recording in native Blood and Wasm. Live arrival ticks can differ. Each recorded sequence must replay exactly.
+
+The startup probe with `--completion` reports `linkGap` from link submission to the player's first status query, `linkWait` inside that query and `afterPreview` from a confirmed preview to sprite submission. The driver can still perform work after the link query. A zero wait means the interval was below the timer's resolution.
+
+Eight pairs per backend alternated fresh processes in both orders on the M5 Pro during concurrent builds. The frozen Walk exports were `e474798` and `ca1703c`, with the same local 2048² WebP, 4 MiB limit, 800 × 400 viewport and 150 ms title interval. Values are median milliseconds before → after. Title time starts at navigation. Sprite and detail time start at input. The count applies to the sprite only.
+
+| Backend | Link status wait | Title GPU | Sprite GPU | Target detail | Sprites under 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WebKit | 5 → 0 | 141.5 → 120.5 | 38 → 33.5 | 257 → 282.5 | 7/8 → 8/8 |
+| Chromium Metal | 5.2 → 2.3 | 93.5 → 79.8 | 25.7 → 32.6 | 121 → 126.6 | 8/8 → 8/8 |
+| SwiftShader, 4× CPU slowdown | 2.7 → 1 | 488.8 → 453.1 | 807.5 → 704.1 | 817.6 → 779.7 | 0/8 → 0/8 |
+
+WebKit's slowest sprite went from 86 to 47 ms. Full detail arrived later, and the Chromium Metal sprite median regressed in this sample. No cold title met 50 ms. Software rendering under CPU throttling does not establish physical older-device behavior. The native GL path does not use the WebGL link overlap.
+
+In a separate six-pair Chromium Metal run, the median of the highest renderer RSS samples per launch was 143.70 → 143.62 MiB, sampled approximately every 30 ms. This excludes the GPU process and can miss transient peaks. The game module used 1,114,112 bytes of linear memory in every run. The small adaptive web fixture grew 491 bytes offline and 460 bytes in the online index. The compact macOS zip grew 11 bytes.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.
