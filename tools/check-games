@@ -16,7 +16,7 @@ for option do
 done
 node tests/games/contract.mjs "$@"
 node tests/games/elsewhere.mjs
-for test in messages screen fingers wheel; do
+for test in messages facts screen fingers wheel; do
     if "$live"; then node "tests/games/$test.mjs" --browser --portable
     else node "tests/games/$test.mjs"
     fi

@@ -5,6 +5,8 @@ import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { createServer } from "../../platform/web/facts.mjs"
+import { createMessages } from "../../platform/web/messages.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { replay } from "../../tools/pixels/agent.mjs"
 import { library, root, sized, wasm } from "../../tools/pixels/build.mjs"
@@ -243,8 +245,151 @@ async function portable() {
   }
 }
 
+/** The page's own code for messages and facts, around a machine without a page. */
+function host(world, connect) {
+  const { project, notes } = world, fail = error => { throw error }
+  const server = createServer(project, connect, fail, () => world.facts()), queue = createMessages(project.messages, server.connect, fail)
+  queue.bind(notes.buffer, notes.byteOffset, notes.length - 32)
+  server.bind(notes.buffer, notes.byteOffset)
+  const open = () => { world.reset(1); server.open() }
+  open()
+  queue.start()
+  return { open, tick(keys = 0, x = 0, y = 0) {
+    queue.before(true)
+    server.queue(queue)
+    const start = 34 + project.messages.words, n = queue.length
+    world.tick(keys, x, y, notes.slice(start, start + n))
+    queue.consumed()
+    server.consumed()
+    server.dispatch()
+    return n
+  } }
+}
+
+const other = (name, change, fields, body) => {
+  const home = join(dir, String(++made), name)
+  mkdirSync(join(home, "src"), { recursive: true })
+  writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
+  writeFileSync(join(home, "export.json"), JSON.stringify({ renderer: "quads", id: "games.test." + name, title: name, display: name, description: name, width: 320, height: 200, keys: 7,
+    bindings: { Space: 1 }, controls: { primary: 1 }, tape: { magic: ["OTH1"], extension: "oth" }, ...change }))
+  writeFileSync(join(home, `src/${name}.blood`), `namespace ${name}
+@derive(Copy, Eq) @repr(C)
+pub struct World { tick: u32 = 0, ${fields}, server: rend.Server = rend.Server.new() }
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { w.server.pass(part, mut words) }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { c.solid(rend.area(0, 0, 320, 200), 0x204030ff) }
+${body}
+}
+`)
+  return readGame(home)
+}
+
+/** Two games that have nothing in common with a harbor or with each other. */
+async function kinds() {
+  const cards = other("cards", { metrics: { waiting: "last", refused: "last", hand: "last", turn: "last" }, messages: { words: 4, queue: 4, requests: 2, facts: { hand: { rows: 10, words: 2 }, turn: { words: 1 } } } },
+    "waiting: u32 = 0, refused: u32 = 0", `    // Plays the first card when it is the player's turn, and only one at a time.
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        if input.keys & 1 != 0 && w.waiting == 0 && w.server.fact(rend.facts.TURN)[0] == 1 && w.server.count(rend.facts.HAND) != 0 {
+            w.waiting = w.server.ask([1, w.server.row(rend.facts.HAND, 0)[0]])
+        }
+    }
+    fn receive(mut w: Self, kind: u32, words: [u32]) {
+        if kind == 20 && words.len() == 2 && words[0] == w.waiting { w.waiting = 0; w.refused += words[1] }
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.waiting
+        fields[1] = w.refused
+        fields[2] = w.server.count(rend.facts.HAND)
+        fields[3] = w.server.fact(rend.facts.TURN)[0]
+        4
+    }`)
+  const arena = other("arena", { metrics: { shots: "last", players: "last", where: "last" }, messages: { words: 3, queue: 1, continuous: true, requests: 4, facts: { players: { rows: 32, words: 4 } } } },
+    "shots: u32 = 0", `    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        let _ = w.server.latest([1, input.x, input.y])
+        if input.keys & 1 != 0 { w.shots += 1; let _ = w.server.ask([2, w.shots]) }
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.shots
+        fields[1] = w.server.count(rend.facts.PLAYERS)
+        fields[2] = 0
+        for i in 0..w.server.count(rend.facts.PLAYERS) { fields[2] = (fields[2] * 31 + w.server.row(rend.facts.PLAYERS, i)[1]) % 1000003 }
+        3
+    }`)
+  const [table, field] = await Promise.all([machine(cards), machine(arena)])
+
+  // A slow server that plays each card once, loses every third answer and refuses what is not in the hand.
+  let now = 0, deal, hand = Array.from({ length: 7 }, (_, i) => [i + 40, i % 4]), late = []
+  const done = new Map(), played = [], post = [], old = []
+  const slow = host(table, ({ facts, onAsk, onTick }) => {
+    const tell = () => { facts.hand.set(hand); facts.turn.set([1]) }
+    deal = tell
+    tell()
+    onTick(() => {
+      now++
+      for (const letter of post) if (now >= letter.at) {
+        const { request, tries } = letter, name = request.run + ":" + request.number
+        if (!done.has(name)) {
+          const has = hand.some(([card]) => card === request.words[1])
+          if (has) { played.push(request.words[1]); hand = hand.filter(([card]) => card !== request.words[1]) }
+          done.set(name, has ? 0 : 1)
+        }
+        if (tries === 0 && request.number % 3 === 0) { letter.tries++; letter.at = now + 40; continue } // the answer is lost, so it asks again
+        letter.at = Infinity
+        tell()
+        late.push([request, request.answer(20, [done.get(name)])])
+      }
+    })
+    onAsk(request => { old.push(request); post.push({ request, tries: 0, at: now + 25 }) })
+  })
+  for (let i = 0; i < 400; i++) slow.tick(i % 2)
+  assert.deepEqual(played, [40, 41, 42, 43, 44, 45, 46], "each card once, although some answers were lost")
+  assert.deepEqual(table.observe(), { waiting: 0, refused: 0, hand: 0, turn: 1 })
+  hand = [[50, 1], [51, 1]]
+  deal()
+  // The run ends while it waits. The late answer is not for the next one, whose first request has the same number.
+  slow.open()
+  for (let i = 0; i < 4; i++) slow.tick(i % 2)
+  slow.open()
+  late = []
+  for (let i = 0; i < 4; i++) slow.tick(i % 2)
+  assert.deepEqual(old.slice(-2).map(({ run, number }) => [run, number]), [[2, 1], [3, 1]])
+  for (let i = 0; i < 20; i++) slow.tick(0)
+  assert.deepEqual(late.map(([{ run }, heard]) => [run, heard]), [[2, false]], "an answer to an earlier run goes nowhere")
+  assert.equal(table.observe().waiting, 1)
+  for (let i = 0; i < 6; i++) slow.tick(0)
+  assert.deepEqual([late.length, table.observe().waiting, table.observe().refused], [2, 0, 1], "the server had played that card already")
+
+  // An arena whose line takes one packet in four ticks. A shot may wait, an old direction may not.
+  const sent = [], waiting = [], players = Array.from({ length: 32 }, (_, i) => [i + 1, i * 10, i * 5, 100])
+  let room = 0, ticks = 0, biggest = 0
+  const fast = host(field, ({ facts, onAsk, onTick }) => {
+    onTick(() => {
+      if (++ticks % 3 === 0) { for (const player of players) player[1] = player[1] + 1 + player[0] % 3; facts.players.set(players) }
+      if (ticks % 4 === 0) { room = 1; if (waiting.length) { sent.push(waiting.shift()); room = 0 } }
+    })
+    onAsk(({ number, latest, words }) => {
+      if (room) { room = 0; sent.push([number, latest, ...words]) } else if (!latest) waiting.push([number, latest, ...words])
+    })
+  })
+  for (let i = 1; i <= 600; i++) {
+    biggest = Math.max(biggest, fast.tick(i % 20 === 0 ? 1 : 0, i % 320, 7))
+    const where = players.reduce((sum, [, x]) => (sum * 31 + x) % 1000003, 0)
+    if (ticks >= 3) assert.equal(field.observe().where, where, "every tick shows where the others are")
+  }
+  for (let i = 0; i < 40; i++) fast.tick()
+  const shots = sent.filter(([, latest]) => !latest)
+  assert.deepEqual(shots.map(([,,, shot]) => shot), Array.from({ length: 30 }, (_, i) => i + 1), "no shot is lost, and none overtakes another")
+  assert(sent.length <= 160 && sent.length - shots.length > 90, "the newest direction goes whenever the line is free")
+  assert.equal(biggest, 5 + 32 * 5 + 16, "32 players that all move take a word more than their own, and the first time their order")
+  console.log(`A card game with a slow server and an arena with a narrow line passed. ${sent.length - shots.length} of ${ticks} directions went out, and all ${shots.length} shots`)
+}
+
 const inBrowser = name => async () => (await import("./facts-page.mjs")).pages({ make, machine, source, dir }, name)
-const parts = { portable, browser: inBrowser("chromium"), webkit: inBrowser("webkit"), cost: async () => (await import("./facts-page.mjs")).cost({ make, dir }, "chromium"), settings: async () => settings(), requests: async () => { const game = make(); await requests(game, await machine(game)) }, facts: async () => { const game = make(); await facts(game, await machine(game)) } }
+const parts = { kinds, portable, browser: inBrowser("chromium"), webkit: inBrowser("webkit"), cost: async () => (await import("./facts-page.mjs")).cost({ make, dir }, "chromium"), settings: async () => settings(), requests: async () => { const game = make(); await requests(game, await machine(game)) }, facts: async () => { const game = make(); await facts(game, await machine(game)) } }
 const flags = process.argv.slice(2), optional = ["portable", "browser", "webkit", "cost"]
 const chosen = Object.keys(parts).filter(name => flags.includes(name) || flags.includes("--" + name) || !optional.includes(name) && !flags.some(flag => parts[flag]))
 try { for (const name of chosen) await parts[name]() }
