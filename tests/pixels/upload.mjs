@@ -12,6 +12,58 @@ import { yieldDetail } from "../../platform/web/pictures.mjs"
 const {instance:{exports:api}} = await WebAssembly.instantiate(readFileSync(await streamModule("scalar",true,true,true)))
 const step = api.rend_upload
 const unit = 65536
+
+// Independent schema-5 packets. All positions here are in stage pixels.
+function solid(x, y, w, h, color) {
+  const place = (p, size) => ((p + size/2)*256 & 0xffffff) | ((size*128 >>> 16) << 24)
+  return [place(x,w), place(y,h), (w*128 & 65535) | h*128 << 16, 0, 0, color, 0, 0]
+}
+
+function checkOpening(game) {
+  const start = game.blood_alloc((40+8*9+40)*4,16)
+  const words = new Uint32Array(game.memory.buffer,start,40+8*9)
+  const scratch = new Uint32Array(game.memory.buffer,start+words.byteLength,40)
+  const run = (w=320,h=160,length=words.length,room=40) => {
+    const snapshot = words.slice()
+    const n = game.rend_opening(start,length,scratch.byteOffset,room,w,h)
+    assert.deepEqual(words,snapshot)
+    assert(n >= 0 && n <= 8)
+    return Array.from(scratch.subarray(0,n*5))
+  }
+  const blue = 0x102030ff, gold = 0xffff80ff
+  words[0] = 5
+  words[32] = 2
+  words[36] = 128
+  words[37] = 64
+  words.set(solid(0,0,64,64,blue),40)
+  words.set(solid(64,0,64,64,blue),48)
+  assert.deepEqual(run(),[0,0,320,160,blue])
+  assert.deepEqual(run(320,160,55),[])
+  assert.deepEqual(run(320,160,56,9),[])
+  assert.deepEqual(run(0,160),[])
+  assert.deepEqual(run(320,0),[])
+  assert.deepEqual(run(321,160),[]) // no rounding of the internal edge
+  words.set(solid(-4,8,80,80,gold),48)
+  assert.deepEqual(run(),[0,0,160,160,blue,0,20,190,160,gold])
+  // Even the very last quad must pass. Zero means ignore *all* scratch.
+  for (const [at, bad] of [[0,4],[2,1],[17,1],[32,0],[32,9],[32,0xffffffff],[33,1],
+    [34,1],[35,1],[36,0],[37,0],[38,1],[53,0xffff80fe],[54,1],[55,1],[55,4],[55,256],
+    [55,512],[55,1024],[55,65536],[55,0x80000000]]) {
+    const old = words[at]
+    words[at] = bad
+    assert.deepEqual(run(),[],`word ${at}=${bad}`)
+    words[at] = old
+  }
+  words.set(solid(0,0,640,180,blue),40)
+  words.set(solid(0,180,640,180,blue),48)
+  words[36] = 640
+  words[37] = 360
+  assert.deepEqual(run(1280,720),[0,0,1280,720,blue]) // high bits of a half-extent
+  for (let i=0;i<8;i++) words.set(solid(80*i,0,80,360,i%2 ? blue : gold),40+8*i)
+  words[32] = 8
+  assert.equal(run(1280,720).length,40)
+}
+
 test("a page bitmap yields to the preview without waiting on a replay forever", async t => {
   const wait = api.rend_detail_wait
   const slot = { place: 1, ticket: 7 }, wanted = new Uint32Array([0, 0x80000001])
@@ -86,6 +138,7 @@ test("the exported browser presenter and standalone scalar decoder choose identi
   writeFileSync(manifest,JSON.stringify(config))
   const project = readGame(home)
   const {instance:{exports:game}} = await WebAssembly.instantiate(readFileSync(await wasm(project)))
+  await t.test("Blood accepts only pixel-exact opaque opening lists", () => checkOpening(game))
   // Derive the defaults from the real packer. The WebGL shortcut must
   // never accept a partial match, even with the same size and PNG header.
   const {atlas, lake} = opened(packPackets(project, undefined, undefined, dir))
