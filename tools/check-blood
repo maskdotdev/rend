@@ -150,6 +150,8 @@ done
         answer=${1%/*}
         ./rend replay quiver "$answer/1-loss.qvr" --patch "$1" > verified
         grep -qF '"verified":true' verified
+        grep -qF '"seed":1000331,"inputs":691,"outcome":"loss"' verified
+        grep -qF '"hash":111530715' verified
         ./rend replay quiver miss > verified
         grep -qF '"hash":4121437477' verified
         # Swarm's 100,000 birds have no default initializer. Compare the entire
@@ -158,6 +160,25 @@ done
         grep -qF '"hash":2652451544' large
         printf 'SWM1\001\000\000\000\000\000\000\000\006\000\000\000\330\062\031\236\216\354\121\016\011\000\000\000\000\000\120\000' > expected
         cmp flight expected
+        # Exercise a real edit, a new invalid source and its deletion in the
+        # isolated project compiler cache. Each successful build has a new key.
+        src=tools/export/projects/src
+        original_cli=$(./rend projects-path)
+        cp "$src/assessment_command.blood" original-help
+        sed 's/Play native batches/Exercise native batches/' original-help > "$src/assessment_command.blood"
+        ./rend check --help > help
+        grep -qF 'Exercise native batches' help
+        [ "$(./rend projects-path)" != "$original_cli" ]
+        printf '%s\n' 'namespace projects' 'fn unfinished(' > "$src/new.blood"
+        if ./rend projects-path > invalid 2> reason; then exit 1; fi
+        grep -qF 'new.blood' reason
+        rm "$src/new.blood"
+        # Force a rebuild after removal so a stale staged file cannot hide.
+        printf '\n// after deletion\n' >> "$src/assessment_command.blood"
+        ./rend games lantern --json > rebuilt
+        cmp by-name rebuilt
+        mv original-help "$src/assessment_command.blood"
+        [ "$(./rend projects-path)" = "$original_cli" ]
         export BLOOD="$dir/no-compiler"
         (cd examples/lantern && ../../rend games . --json) > by-folder
         cmp by-name by-folder
