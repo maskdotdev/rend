@@ -4,15 +4,32 @@ namespace projects
 // arithmetic decoder. A final byte of lookahead is allowed, never read
 // across a partition boundary.
 priv fn vp_bad() -> Invalid { packet_invalid("Invalid lossy WebP (VP8) bitstream") }
+// Shifts to normalize the remaining arithmetic range in one step.
+priv const VP_NORM: [u8;128] = [
+    8,7,6,6,5,5,5,5,4,4,4,4,4,4,4,4,
+    3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,
+    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+]
 priv struct VPBits {
     bytes: Vec<u8>, pos: u64 = 0, range: u64 = 255, window: u64 = 0, extra: u64 = 0
 }
 priv fn VPBits.bit(mut b: VPBits, p: u64) -> u64 {
     if b.extra < 8 {
-        b.window <<= 8
-        if b.pos < b.bytes.len() { b.window |= b.bytes[b.pos].to_u64() }
-        b.pos += 1
-        b.extra += 8
+        if b.pos+4 <= b.bytes.len() {
+            b.window = (b.window<<32)|std.bytes.load_u32_be(b.bytes.view_of(),b.pos).to_u64()
+            b.pos += 4
+            b.extra += 32
+        } else {
+            b.window <<= 8
+            if b.pos < b.bytes.len() { b.window |= b.bytes[b.pos].to_u64() }
+            b.pos += 1
+            b.extra += 8
+        }
     }
     let split = 1+(((b.range-1)*p)>>8)
     let threshold = split<<(b.extra-8)
@@ -22,7 +39,11 @@ priv fn VPBits.bit(mut b: VPBits, p: u64) -> u64 {
         b.range -= split
         b.window -= threshold
     } else { b.range = split }
-    while b.range < 128 { b.range <<= 1; b.extra -= 1 }
+    if b.range < 128 {
+        let shift = VP_NORM[b.range].to_u64()
+        b.range <<= shift
+        b.extra -= shift
+    }
     result
 }
 priv fn VPBits.check(b: VPBits) fails { Invalid } {
@@ -428,27 +449,49 @@ priv fn vp_block(mut b: VPBits, mut tokens: VPBits, h: VPHeader, mut above: VPCo
     VPFilter { level:vp_clip(level,0,63), inner }
 }
 
-// Chroma samples are centered between four luma samples. Clamp to the
-// visible extent, including on odd image sizes, before interpolating.
-priv fn vp_chroma(p: [u8], i: u64, j: u64, x: u64, y: u64) -> i64 {
-    (9*p[i+x].to_i64()+3*(p[i+y].to_i64()+p[j+x].to_i64())+p[j+y].to_i64()+8)>>4
+// The pixels between four chroma samples have weights 9:3:3:1.
+// Share the four sums for each two-by-two region. Clamp edge pairs
+// to the visible image, never to the padded macroblock extent.
+priv fn vp_pair(p: [u8], i: u64, j: u64, x: u64, y: u64) -> [i64;4] {
+    let a = p[i+x].to_i64()
+    let b = p[i+y].to_i64()
+    let c = p[j+x].to_i64()
+    let d = p[j+y].to_i64()
+    let sum = 3*(a+b+c+d)+8
+    [(sum+6*a-2*d)>>4,(sum+6*b-2*c)>>4,(sum+6*c-2*b)>>4,(sum+6*d-2*a)>>4]
+}
+priv fn vp_color(y: u8, u: i64, v: i64) -> u32 {
+    let l = (y.to_i64()*19077)>>8
+    let red = vp_byte((l+((v*26149)>>8)-14234)>>6)
+    let green = vp_byte((l-((u*6419)>>8)-((v*13320)>>8)+8708)>>6)
+    let blue = vp_byte((l+((u*33050)>>8)-17685)>>6)
+    0xff000000u32 | red.to_u32() | (green.to_u32()<<8) | (blue.to_u32()<<16)
 }
 priv fn vp_colors(planes: [Vec<u8>;3], stride: u64, width: u64, height: u64) -> Texture {
     let pixels = Vec.filled<u32>(width*height,0)
-    for y in 0..height {
-        let i = (y/2)*(stride/2)
-        let j = if y == 0 || (y+1 == height && y%2 == 1) { i } else if y%2 == 0 { i-stride/2 } else { i+stride/2 }
-        for x in 0..width {
-            let a = x/2
-            let b = if x == 0 || (x+1 == width && x%2 == 1) { a } else if x%2 == 0 { a-1 } else { a+1 }
-            let u = vp_chroma(planes[1],i,j,a,b)
-            let v = vp_chroma(planes[2],i,j,a,b)
-            let l = (planes[0][y*stride+x].to_i64()*19077)>>8
-            let red = vp_byte((l+((v*26149)>>8)-14234)>>6)
-            let green = vp_byte((l-((u*6419)>>8)-((v*13320)>>8)+8708)>>6)
-            let blue = vp_byte((l+((u*33050)>>8)-17685)>>6)
-            pixels[y*width+x] = 0xff000000u32 | red.to_u32() | (green.to_u32()<<8) | (blue.to_u32()<<16)
+    let y = 0u64
+    while y <= height {
+        let i = (std.num.max(1u64,y)-1)/2*(stride/2)
+        let j = std.num.min(y,height-1)/2*(stride/2)
+        let x = 0u64
+        while x <= width {
+            let a = (std.num.max(1u64,x)-1)/2
+            let b = std.num.min(x,width-1)/2
+            let u = vp_pair(planes[1],i,j,a,b)
+            let v = vp_pair(planes[2],i,j,a,b)
+            let src = y*stride+x
+            let dst = y*width+x
+            if y > 0 {
+                if x > 0 { pixels[dst-width-1] = vp_color(planes[0][src-stride-1],u[0],v[0]) }
+                if x < width { pixels[dst-width] = vp_color(planes[0][src-stride],u[1],v[1]) }
+            }
+            if y < height {
+                if x > 0 { pixels[dst-1] = vp_color(planes[0][src-1],u[2],v[2]) }
+                if x < width { pixels[dst] = vp_color(planes[0][src],u[3],v[3]) }
+            }
+            x += 2
         }
+        y += 2
     }
     Texture { width,height,pixels:move pixels }
 }
