@@ -213,18 +213,58 @@ pub fn glyph_page(src: [u8], cell: u64, columns: u64) -> Vec<u8> fails { Invalid
     if n == 0 || src.len() != n*cell*cell { fail wf_bad() }
     let width = ((std.num.min(n,columns)*cell+7)/8)*8
     let height = (((n+columns-1)/columns*cell+7)/8)*8
-    let pixels = Vec.filled<u32>(width*height,0)
+    let pixels = Vec.filled<u8>(width*height,0)
     for i in 0..n {
         for y in 0..cell {
             let row = (i/columns*cell+y)*width+i%columns*cell
             let start = (i*cell+y)*cell
             for x in 0..cell {
-                pixels[row+x] = ((src[start+x].to_u32()+2)/5*5)<<24
+                pixels[row+x] = ((src[start+x].to_u32()+2)/5*5).to_u8()
             }
         }
     }
-    let texture = Texture { width,height,pixels:move pixels }
-    let first = page_encode(texture,12)
-    let other = page_encode(texture,0)
+    // Both predictors see exactly one varying channel. Run lengths
+    // depend only on equality, so expand a literal only at emission.
+    let codes = Vec.filled<u8>(width*height,0)
+    let gradient = page_begin(width,height)
+    page_predictor(mut gradient,12)
+    packet_put(mut gradient,0,3)
+    for y in 0..height {
+        let start = y*width
+        let top = if y > 0 { pixels[start-width] } else { 255u8 }
+        codes[start] = pixels[start].wrapping_sub(top)
+        for x in 1..width {
+            let i = start+x
+            let left = pixels[i-1].to_u32()
+            let pred = if y == 0 { left } else {
+                std.num.min(255u32,(left+pixels[i-width].to_u32()).saturating_sub(pixels[i-width-1].to_u32()))
+            }
+            codes[i] = pixels[i].wrapping_sub(pred.to_u8())
+        }
+    }
+    page_stream(mut gradient,codes.view_of(),width,|p| p.to_u32()<<24)
+    let first = page_finish(mut gradient)
+
+    // Reuse the gradient buffer for first-seen palette indices.
+    let indexed = page_begin(width,height)
+    let slots = [255u8;256]
+    let table: Vec<u32> = []
+    for i in 0..pixels.len() {
+        let k = pixels[i].to_u64()
+        if slots[k] == 255 {
+            slots[k] = table.len().to_u8()
+            table.push(k.to_u32()<<24)
+        }
+        codes[i] = slots[k]
+    }
+    if table.len() > 16 {
+        page_colors(mut indexed,mut table)
+        packet_put(mut indexed,0,3)
+        page_stream(mut indexed,codes.view_of(),width,|p| p.to_u32()<<8)
+    } else {
+        packet_put(mut indexed,0,3)
+        page_stream(mut indexed,pixels.view_of(),width,|p| p.to_u32()<<24)
+    }
+    let other = page_finish(mut indexed)
     if first.len() <= other.len() { first } else { other }
 }

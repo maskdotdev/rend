@@ -411,3 +411,22 @@ test "lossless decoder rejects short headers and truncated code trees" {
         assert bad.width == 0
     }
 }
+
+test "single-channel font pages match the RGBA encoder through padding and palette thresholds" {
+    for levels in [1u64, 16, 17, 52] {
+        let mask: Vec<u8> = []
+        let pixels = Vec.filled<u32>(88*56,0)
+        for i in 0..5u64*28*28 {
+            let value = (i*13+i/17)%levels*5
+            mask.push(value.to_u8())
+            let x = i/784%3*28+i%28
+            let y = i/784/3*28+i/28%28
+            pixels[y*88+x] = value.to_u32()<<24
+        }
+        let image = Texture { width:88, height:56, pixels:move pixels }
+        let gradient = page_encode(image,12)
+        let palette = page_encode(image,0)
+        let expected = if gradient.len() <= palette.len() { gradient } else { palette }
+        assert glyph_page(mask,28,3)? == expected
+    }
+}
