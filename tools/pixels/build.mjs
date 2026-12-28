@@ -185,8 +185,17 @@ export async function prepared(project, recipe) {
     }
     return [...files, runner, "tools/art/package-lock.json"]
   }
-  const variables = () => [...new Set(code().flatMap(file =>
-    [...read(file).toString().matchAll(/\bprocess\.env\.(\w+)/g)].map(([, name]) => name)))].sort()
+  // A recipe may import artGenerator. Toolchain settings are already
+  // keyed below. Stop the environment scan at the build host so a PATH
+  // lookup in a platform linker cannot invalidate unrelated artwork.
+  // Keep hashing all source bytes, including the host, in code().
+  const variables = () => {
+    const host = "tools/pixels/build.mjs"
+    const recipe = modules(module, new Set([host]))
+    recipe.delete(host)
+    return [...new Set([...recipe].flatMap(file =>
+      [...read(file).toString().matchAll(/\bprocess\.env\.(\w+)/g)].map(([, name]) => name)))].sort()
+  }
   const version = () => digest(code(), JSON.stringify([project.renderer, variables().map(name => [name, process.env[name]])]) + toolchain())
   const revision = version(), home = join(root, ".rend/art", from, revision), list = join(home, "inputs.json")
   const find = () => {

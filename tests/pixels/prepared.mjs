@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -41,6 +41,7 @@ const icon = block(0, Buffer.from("icon"))
 const source = `import { appendFileSync, copyFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { name } from "./name.mjs"
+import { artGenerator } from "../../tools/pixels/build.mjs"
 export async function packArt(out) {
   const input = join(process.env.PAINTS || ${JSON.stringify(join(dir, "paints"))}, "field")
   appendFileSync(${JSON.stringify(join(dir, "runs"))}, ".")
@@ -89,7 +90,8 @@ test("two games share the art, and only a real change makes it again", async () 
   const before = runs()
   await artwork(one)
   await artwork(two)
-  assert.equal(runs(), before)
+  await artwork(two, { PATH: dir + delimiter + process.env.PATH })
+  assert.equal(runs(), before, "the player launcher path is not a recipe input")
 
   put("paints/field", block(2, stream("new text")))
   assert.deepEqual(await artwork(one), block(8, stream("new text")), "an input changed")
