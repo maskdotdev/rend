@@ -18,20 +18,22 @@ process.chdir(root)
 mkdirSync(".rend/qa", { recursive: true })
 const dir = mkdtempSync(join(root, ".rend/qa/texture-")),
   home = join(dir, "walk")
-const width = 1024,
-  height = 544,
+const adaptive = process.argv.includes("--adaptive")
+const width = adaptive ? 2048 : 1024,
+  height = adaptive ? 2048 : 544,
   bytes = (width * height * 85) / 64
 try {
   cpSync("tests/games/walk", home, { recursive: true })
   const manifest = join(home, "export.json"),
     config = JSON.parse(readFileSync(manifest))
-  const mips = process.argv.includes("--mips")
+  const mips = adaptive || process.argv.includes("--mips")
   const bake = mips || process.argv.includes("--baked")
   config.pictures.blocks = true
   if (bake) {
     config.pictures.bake = true
     config.presentation = { atlas: "atlas.png", blocks: true }
   }
+  if (adaptive) config.pictures.residencyMiB = 8
   if (mips) Object.assign(config.pictures, { mipFirst: true, prefetch: [1, 2] })
   writeFileSync(manifest, JSON.stringify(config))
   const data = Buffer.alloc(width * height * 4)
@@ -69,7 +71,7 @@ try {
     const flags = execFileSync("pkg-config", ["--cflags", "--libs", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
     const openGL = process.platform === "darwin" ? ["-framework", "OpenGL"] : ["-lGL"]
     for (const [blocks, baked] of mips ? [[true,true]] : [[true, false], [false, false], [true, true]]) {
-      const library = await streamModule("native", blocks, baked)
+      const library = await streamModule("native", blocks, baked, adaptive)
       if (baked) {
         writeFileSync(join(dir,"p1.rpi"),gpuEncoder(1,mips ? 9 : 1)(source))
         writeFileSync(join(dir,"a1.rgt"),gpuEncoder(1,0)(source))

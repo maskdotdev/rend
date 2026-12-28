@@ -16,6 +16,9 @@ enum { STRIP = 256 * 1024 };
 typedef struct {
     uint32_t file, ticket;
     bool requested, ready;
+#ifdef SESSION_RESIDENCY
+    unsigned base;
+#endif
 #ifdef SESSION_MIP_FIRST
     unsigned resume, width, height, mode;
 #endif
@@ -29,6 +32,9 @@ typedef struct {
 #ifdef SESSION_MIP_FIRST
     bool early, reverse;
     unsigned resume, mode;
+#ifdef SESSION_RESIDENCY
+    unsigned base;
+#endif
 #endif
 #endif
     uint8_t *pixels;
@@ -48,10 +54,14 @@ struct Pictures {
     unsigned bytes;
 #endif
     SDL_AtomicInt queued; // Idle frames skip both the clock and the lock.
-#ifdef SESSION_FORECAST
+#if defined(SESSION_FORECAST) || defined(SESSION_RESIDENCY)
     uint32_t guess, cached;
     unsigned length;
     uint8_t *warm;
+#endif
+#ifdef SESSION_RESIDENCY
+    uint32_t plan[128];
+    bool dirty;
 #endif
     Decoder decoder;
 };
@@ -147,8 +157,10 @@ static bool mip_header(const uint32_t *head) {
     return !SDL_memcmp(head, "RMP1", 4) && head[1] && head[2] && head[1] <= 4096 && head[2] <= 4096 &&
         !(head[1]%32 || head[2]%32) && (head[3] == 1 || head[3] == 3) && head[4] && head[4] <= PREVIEW_LIMIT-24;
 }
+#if defined(SESSION_FORECAST) || defined(SESSION_RESIDENCY)
 #ifdef SESSION_FORECAST
 static const uint32_t forecast[] = SESSION_FORECAST;
+#endif
 // Only the loader touches the cached bytes. A miss discards at most one
 // compressed mip. Never allocate a speculative GL texture or post an event.
 static void prefetch(Pictures *s, unsigned file, SDL_IOStream *in) {
@@ -178,7 +190,7 @@ static bool levels(Pictures *s, Strip b, SDL_IOStream *in, unsigned mode, int fi
             const unsigned rows = SDL_min(step, h-y);
             const unsigned n = read_record(in, input(&s->decoder), 70000);
             if (!n) return false;
-            if (level == last && y+rows == h) {
+            if (level == last && y+rows == h && (first != 2 || last == 0)) {
                 Sint64 end = SDL_GetIOSize(in);
 #ifdef SESSION_MIP_FIRST
                 if (first == 3) end = b.resume;
@@ -217,6 +229,9 @@ static bool load(Pictures *s, Strip b, SDL_IOStream *in) {
         b.height = header[2];
         b.early = b.reverse = true;
         if (!levels(s,b,in,header[3],3,3,-1)) return false;
+#ifdef SESSION_RESIDENCY
+        if (b.base == 3) return true;
+#endif
         SDL_LockMutex(s->lock);
         if (current(s,&b)) {
             Place *p = &s->slots[b.place];
@@ -239,7 +254,11 @@ static bool load(Pictures *s, Strip b, SDL_IOStream *in) {
         b.early = true;
         if (codec == 32 + b.mode) {
             b.reverse = true;
-            return levels(s,b,in,b.mode,2,0,-1);
+            int last = 0;
+#ifdef SESSION_RESIDENCY
+            last = b.base;
+#endif
+            return levels(s,b,in,b.mode,2,last,-1);
         }
         if (codec != 4 && codec != 8) return false;
     }
@@ -288,12 +307,54 @@ static bool load(Pictures *s, Strip b, SDL_IOStream *in) {
     return true;
 }
 
+#ifdef SESSION_RESIDENCY
+void pictures_resize(Pictures *s, int w, int h, int pressure) {
+    if (!s) return;
+    SDL_LockMutex(s->lock);
+    if (w > 0 && h > 0) s->plan[2] = (uint32_t)SDL_min((Uint64)w*h, 33554432);
+    if (pressure >= 0) s->plan[3] = pressure;
+    s->dirty = true;
+    SDL_SignalCondition(s->changed);
+    SDL_UnlockMutex(s->lock);
+}
+
+// Called under the queue lock between jobs. A new depth invalidates
+// queued strips, but the last complete texture stays visible.
+static bool replan(Pictures *s, unsigned *next) {
+    static const uint32_t areas[] = SESSION_AREAS;
+    for (unsigned i = 0; i < SESSION_PLACES; i++) {
+        uint32_t file = s->slots[i].file;
+        s->plan[8+4*i] = file;
+        s->plan[9+4*i] = file <= SESSION_PICTURES ? areas[file] : 0;
+    }
+    if (!choose(&s->decoder, s->plan, &s->guess)) return false;
+    s->plan[5] = 0;
+    for (unsigned i = 0; i < SESSION_PLACES; i++) {
+        Place *slot = &s->slots[i];
+        unsigned base = s->plan[10+4*i];
+        if (!slot->file || base == slot->base) continue;
+        if (base > slot->base) *next = i;
+        slot->base = base;
+        slot->ticket++;
+        slot->requested = true;
+        slot->resume = 0;
+    }
+    return true;
+}
+#endif
+
 static int SDLCALL loader(void *context) {
     Pictures *s = context;
     bool started = decoder_open(&s->decoder);
     unsigned next = 0;
     SDL_LockMutex(s->lock);
     while (!s->quit) {
+#ifdef SESSION_RESIDENCY
+        if (s->dirty) {
+            if (started) started = replan(s, &next);
+            s->dirty = false;
+        }
+#endif
         unsigned i = 0;
         while (i < SESSION_PLACES && !s->slots[next].requested) {
             next = (next + 1) % SESSION_PLACES;
@@ -310,7 +371,7 @@ static int SDLCALL loader(void *context) {
         Place *slot = &s->slots[next];
         Strip b = { .place = next, .ticket = slot->ticket };
         uint32_t file = slot->file;
-#ifdef SESSION_FORECAST
+#if defined(SESSION_FORECAST) || defined(SESSION_RESIDENCY)
         if (idle && s->guess && s->guess != s->cached) {
             file = s->guess;
             s->guess = 0;
@@ -323,6 +384,9 @@ static int SDLCALL loader(void *context) {
         if (!idle) {
             slot->requested = false;
 #ifdef SESSION_MIP_FIRST
+#ifdef SESSION_RESIDENCY
+            b.base = slot->base;
+#endif
             b.resume = slot->resume;
             b.width = slot->width;
             b.height = slot->height;
@@ -334,14 +398,14 @@ static int SDLCALL loader(void *context) {
         SDL_UnlockMutex(s->lock);
         char path[REND_PATH];
         SDL_IOStream *in;
-#ifdef SESSION_FORECAST
+#if defined(SESSION_FORECAST) || defined(SESSION_RESIDENCY)
         if (!idle && !b.resume && file == s->cached) {
             in = SDL_IOFromConstMem(s->warm,s->length);
         } else
 #endif
         in = SDL_snprintf(path, sizeof path, "%sp%u.rpi", s->folder, file) < REND_PATH ?
             SDL_IOFromFile(path, "rb") : NULL;
-#ifdef SESSION_FORECAST
+#if defined(SESSION_FORECAST) || defined(SESSION_RESIDENCY)
         if (idle) prefetch(s,file,in);
         else
 #endif
@@ -366,7 +430,7 @@ void pictures_close(Pictures *s) {
     for (unsigned i = 0; i < s->used; i++) {
         SDL_free(s->queue[(s->first + i) % RING].pixels);
     }
-#ifdef SESSION_FORECAST
+#if defined(SESSION_FORECAST) || defined(SESSION_RESIDENCY)
     SDL_free(s->warm);
 #endif
     if (s->changed) SDL_DestroyCondition(s->changed);
@@ -386,6 +450,18 @@ Pictures *pictures_open(const char *folder, Quads *renderer, char *error) {
 #ifdef REND_BLOCKS
         s->format = quads_blocks();
 #endif
+#ifdef SESSION_RESIDENCY
+        s->plan[0] = SESSION_PLACES;
+        s->plan[1] = SESSION_RESIDENCY;
+#ifdef REND_MOBILE
+        s->plan[4] = s->format == 3;
+#else
+        s->plan[4] = s->format == 1;
+#endif
+#ifdef SESSION_FORECAST
+        s->plan[5] = forecast[0];
+#endif
+#endif
         s->lock = SDL_CreateMutex();
         s->changed = SDL_CreateCondition();
         if (s->lock && s->changed) s->worker = SDL_CreateThread(loader, "Rend pictures", s);
@@ -397,16 +473,24 @@ Pictures *pictures_open(const char *folder, Quads *renderer, char *error) {
 }
 
 void pictures_follow(Pictures *s, const uint32_t *wanted) {
+    bool locked = false;
     for (unsigned i = 0; i < SESSION_PLACES; i++) {
         Place *slot = &s->slots[i];
         uint32_t file = wanted[i] & FILE_NUMBER;
         if (slot->file == file) continue;
         if (slot->file) quads_drop(s->renderer, SESSION_FIRST + i);
-        SDL_LockMutex(s->lock);
+        if (!locked) SDL_LockMutex(s->lock);
+        locked = true;
         slot->ticket++;
 #ifdef SESSION_MIP_FIRST
         slot->resume = 0;
+#ifdef SESSION_RESIDENCY
+        slot->base = 0;
+        s->dirty = true;
 #ifdef SESSION_FORECAST
+        if (file && file <= SESSION_PICTURES) s->plan[5] = forecast[file];
+#endif
+#elif defined(SESSION_FORECAST)
         if (file && file <= SESSION_PICTURES) {
             s->guess = forecast[file];
             for (unsigned j = 0; j < SESSION_PLACES; ++j)
@@ -417,6 +501,8 @@ void pictures_follow(Pictures *s, const uint32_t *wanted) {
         slot->file = file;
         slot->requested = file != 0;
         slot->ready = false;
+    }
+    if (locked) {
         SDL_SignalCondition(s->changed);
         SDL_UnlockMutex(s->lock);
     }
@@ -453,6 +539,13 @@ bool pictures_upload(Pictures *s, char *error) {
             unsigned pitch = (b->width >> b->level) * (b->format ? 1 : SESSION_CHANNELS);
             unsigned y = line(b->y, b->level, b->format) + b->sent;
             unsigned left = line(b->y + b->rows, b->level, b->format) - y;
+#ifdef SESSION_RESIDENCY
+            if (b->level < b->base) {
+                b->offset += left*pitch;
+                b->level++;
+                continue;
+            }
+#endif
             if (!left) { b->level++; continue; }
             unsigned rows = SDL_min(left, budget / pitch);
 #ifdef REND_BAKED
@@ -468,6 +561,10 @@ bool pictures_upload(Pictures *s, char *error) {
                 const bool complete = rows == left && b->y + b->rows == b->height;
                 if (complete && b->reverse) lod = (int)b->level;
                 if (complete && !b->reverse && b->level == 2) lod = 0;
+#ifdef SESSION_RESIDENCY
+                if (b->level == 3 && !y) quads_rebase(s->renderer, SESSION_FIRST + b->place, b->base);
+                if (lod == 0) lod = (int)b->base;
+#endif
                 last = lod == 3;
                 presented |= last;
                 visible = last || s->slots[b->place].ready;

@@ -5,6 +5,7 @@
 
 typedef struct Pictures Pictures;
 Pictures *pictures_open(const char *folder, Quads *renderer, char *error);
+void pictures_resize(Pictures *s, int w, int h, int pressure);
 void pictures_close(Pictures *s);
 void pictures_follow(Pictures *s, const uint32_t *wanted);
 bool pictures_upload(Pictures *s, char *error);

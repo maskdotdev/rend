@@ -651,6 +651,14 @@ static void touch(Player *p, const SDL_TouchFingerEvent *event) {
     }
 }
 
+#ifdef SESSION_RESIDENCY
+static void picture_budget(Player *p, int pressure) {
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(p->window, &w, &h);
+    pictures_resize(p->pictures, w, h, pressure);
+}
+#endif
+
 static bool display(Player *p) {
 #if defined(REND_QUADS)
 #if defined(REND_STREAM) || defined(REND_ATLAS_BLOCKS)
@@ -664,6 +672,9 @@ static bool display(Player *p) {
 #ifdef REND_STREAM
     p->pictures = pictures_open(folder, p->renderer, p->error);
     if (!p->pictures) return false;
+#ifdef SESSION_RESIDENCY
+    picture_budget(p, 0);
+#endif
     pictures_follow(p->pictures, wanted(p));
 #endif
 #elif defined(REND_PACKED)
@@ -830,13 +841,23 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             return p->until_end && !p->done ? SDL_APP_FAILURE : SDL_APP_SUCCESS;
-        case SDL_EVENT_WINDOW_EXPOSED:
-        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: p->dirty = true; break;
+#ifdef SESSION_RESIDENCY
+        case SDL_EVENT_LOW_MEMORY: picture_budget(p, 1); break;
+#endif
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+#ifdef SESSION_RESIDENCY
+            picture_budget(p, -1);
+#endif
+            p->dirty = true; break;
+        case SDL_EVENT_WINDOW_EXPOSED: p->dirty = true; break;
         case SDL_EVENT_WINDOW_FOCUS_LOST: leave(p); break;
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
         case SDL_EVENT_WINDOW_MINIMIZED: p->suspended = true; leave(p); break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
         case SDL_EVENT_WINDOW_RESTORED:
+#ifdef SESSION_RESIDENCY
+            picture_budget(p, 0);
+#endif
             p->suspended = false;
             p->last = 0;
             p->dirty = true;

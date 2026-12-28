@@ -35,12 +35,15 @@ int main(int argc, char **argv) {
     assert(context);
     char error[REND_ERROR] = {0};
     const char vs[] = "void main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}";
-    const char fs[] = "out vec4 oColor; uniform sampler2D uPage1; uniform vec2 spot; void main(){oColor=textureLod(uPage1,spot/vec2(textureSize(uPage1,0)),0.);}";
+    const char fs[] = "out vec4 oColor; uniform sampler2D uPage1; uniform vec2 spot,uMip1; void main(){oColor=textureLod(uPage1,spot/((1.+uMip1.x)*vec2(textureSize(uPage1,0))),-uMip1.y);}";
     Quads q = {.pages=1};
     q.program = link_program((Part){vs,sizeof vs-1},(Part){fs,sizeof fs-1},error);
     if (!q.program) { fprintf(stderr,"%s\n",error); return 1; }
     Pictures *s = pictures_open(argv[1],&q,error);
     assert(s);
+#ifdef SESSION_RESIDENCY
+    pictures_resize(s,1920,1080,0);
+#endif
     GLuint vao;
     glGenVertexArrays(1,&vao);
     glBindVertexArray(vao);
@@ -99,6 +102,35 @@ int main(int argc, char **argv) {
     if (argc==4) assert(pixel[0]>210 && pixel[1]<40 && pixel[2]<40);
     printf("file %u usable %.3f sampled %.3f full %.3f worst %.3f ms\n",file,first/1e6,shown/1e6,
            (SDL_GetTicksNS()-start)/1e6,worst/1e6);
+#ifdef SESSION_RESIDENCY
+    // Inspect actual GL storage. A sampler clamp alone cannot pass this.
+    const int widths[]={1024,512,2048};
+    for (int i=0; i<3; i++) {
+        GLuint old=q.atlas[SESSION_FIRST];
+        pictures_resize(s,i==2?1920:320,i==2?1080:240,i==1);
+        Uint64 since=SDL_GetTicksNS();
+        for (;;) {
+            assert(SDL_GetTicksNS()-since<10000000000ull);
+            assert(pictures_upload(s,error));
+            assert(!pictures_arrivals(s,waiting,inbox));
+            glActiveTexture(GL_TEXTURE3);
+            GLint w,lod,bound,levels;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D,&bound);
+            glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&w);
+            glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MIN_LOD,&lod);
+            glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,&levels);
+            sample(q.program,pixel);
+            if (argc==4) assert(pixel[0]>210 && pixel[1]<40 && pixel[2]<40);
+            if (w==widths[i] && !lod) {
+                assert(levels==(i==2?3:2-i) && !glIsTexture(old));
+                printf("resident %d levels %d\n",w,levels+1);
+                break;
+            }
+            assert((GLuint)bound==old || w==widths[i]);
+            SDL_DelayNS(100000);
+        }
+    }
+#endif
     GLuint name=q.atlas[SESSION_FIRST];
     pictures_follow(s,empty);
     assert(!glIsTexture(name) && !pictures_arrivals(s,waiting,inbox));

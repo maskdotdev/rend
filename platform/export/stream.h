@@ -99,3 +99,21 @@ static const uint8_t *encode(Decoder *d, unsigned w, unsigned h, unsigned y, uns
 }
 #endif
 #endif
+
+#ifdef SESSION_RESIDENCY
+// The worker calls this only between jobs. Reuse the decoder input buffer.
+static bool choose(Decoder *d, uint32_t *plan, uint32_t *guess) {
+#if defined(REND_COMPILED) || defined(REND_STREAM_LIBRARY)
+    (void)d;
+    *guess = rend_residency(plan, 128);
+#else
+    wasm_function_inst_t fn = wasm_runtime_lookup_function(d->instance, "rend_residency");
+    uint32_t args[] = {d->address, 128};
+    SDL_memcpy(input(d), plan, 512);
+    if (!fn || !wasm_runtime_call_wasm(d->env, fn, 2, args)) return false;
+    SDL_memcpy(plan, input(d), 512);
+    *guess = args[0];
+#endif
+    return true;
+}
+#endif

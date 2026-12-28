@@ -82,6 +82,11 @@ enum {
 
 struct Quads {
     GLuint program, cover, atlas[MAX_PAGES], back, light, target;
+#if defined(REND_STREAM) && defined(REND_BAKED)
+    GLuint previous[MAX_PAGES];
+    unsigned base[MAX_PAGES];
+    bool staging[MAX_PAGES];
+#endif
     unsigned pages;
 #ifdef REND_STREAM
     GLuint blank;
@@ -323,7 +328,33 @@ bool quads_places(Quads *q, unsigned first, unsigned count, char *error) {
     return (q->blank && glGetError() == GL_NO_ERROR) || fail(error, "Cannot bind picture places", "");
 }
 
+#ifdef REND_BAKED
+void quads_rebase(Quads *q, unsigned page, unsigned base) {
+    if (q->staging[page]) glDeleteTextures(1, &q->atlas[page]);
+    else q->previous[page] = q->atlas[page];
+    q->atlas[page] = 0;
+    q->staging[page] = true;
+    q->base[page] = base;
+}
+
+static void publish_base(Quads *q, unsigned page) {
+    char name[24];
+    snprintf(name, sizeof name, "uMip%u", page);
+    glUseProgram(q->program);
+    glUniform2f(glGetUniformLocation(q->program, name), (1u << q->base[page])-1, q->base[page]);
+    glDeleteTextures(1, &q->previous[page]);
+    q->previous[page] = 0;
+    q->staging[page] = false;
+}
+#endif
+
 void quads_drop(Quads *q, unsigned page) {
+#ifdef REND_BAKED
+    if (q->base[page] || q->staging[page]) {
+        q->base[page] = 0;
+        publish_base(q, page);
+    }
+#endif
     glActiveTexture(GL_TEXTURE0 + page + 2);
     glBindTexture(GL_TEXTURE_2D, q->blank);
     glDeleteTextures(1, &q->atlas[page]);
@@ -334,6 +365,15 @@ bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, uns
                  unsigned compression, unsigned level, unsigned y, unsigned rows, const void *pixels, bool visible, int lod, char *error) {
     const GLenum unit = GL_TEXTURE0 + page + 2;
     GLenum format = channels == 1 ? GL_RED : GL_RGBA;
+    unsigned count = channels;
+#ifdef REND_BAKED
+    unsigned base = q->base[page];
+    count -= base;
+    width >>= base;
+    height >>= base;
+    level -= base;
+    if (lod >= 0) lod -= (int)base;
+#endif
 #ifdef REND_BLOCKS
     const GLenum compressed = block_format(compression);
 #else
@@ -342,8 +382,8 @@ bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, uns
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     if (!q->atlas[page]) {
         q->atlas[page] = new_texture(unit, channels == 1 ? GL_LINEAR : GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)channels - 1);
-        for (unsigned i = 0; i < channels; ++i) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)count - 1);
+        for (unsigned i = 0; i < count; ++i) {
 #ifdef REND_BLOCKS
             if (compression) {
                 glCompressedTexImage2D(GL_TEXTURE_2D, i, compressed, width >> i, height >> i, 0,
@@ -365,10 +405,16 @@ bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, uns
     } else
 #endif
     glTexSubImage2D(GL_TEXTURE_2D, level, 0, y, width >> level, rows, format, GL_UNSIGNED_BYTE, pixels);
-    // textureSize(s, 0) must still describe the original sprite coordinates.
-    // MIN_LOD clamps textureLod without changing the base level.
+    // MIN_LOD is relative to the physical base. Publish only complete previews.
 #ifdef REND_BAKED
     if (lod >= 0) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, lod);
+    if (q->staging[page]) {
+        if (lod >= 0) publish_base(q, page);
+        else {
+            glBindTexture(GL_TEXTURE_2D, q->previous[page] ? q->previous[page] : q->blank);
+            visible = true;
+        }
+    }
 #else
     (void)lod;
 #endif
@@ -483,6 +529,9 @@ void quads_close(Quads *q) {
 #ifdef REND_STREAM
     glDeleteTextures(1, &q->blank);
     glDeleteTextures(MAX_PAGES, q->atlas);
+#ifdef REND_BAKED
+    glDeleteTextures(MAX_PAGES, q->previous);
+#endif
 #else
     glDeleteTextures((GLsizei)q->pages, q->atlas);
 #endif
