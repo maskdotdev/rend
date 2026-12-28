@@ -71,7 +71,6 @@ try {
         "-Iplatform/desktop",
         "-Iplatform/export",
         "tests/pixels/native-gpu.c",
-        "platform/export/pictures.c",
         library,
         ...flags,
         ...openGL,

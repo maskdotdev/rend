@@ -1,8 +1,7 @@
 // Desktop GL integration probe. Include the renderer to query its real
 // texture names without adding inspection calls to exported games.
 #include "quads.c"
-#include "pictures.h"
-#include "cartridge.h"
+#include "pictures.c"
 #include <assert.h>
 
 int main(int argc, char **argv) {
@@ -28,7 +27,25 @@ int main(int argc, char **argv) {
     uint32_t inbox[2+2*SESSION_PLACES];
     unsigned passes = 0;
     Uint64 worst = 0, submit = 0, start = SDL_GetTicksNS();
+    const bool paced = SDL_getenv("REND_GPU_60HZ") != NULL;
     pictures_follow(s, waiting);
+#ifdef REND_BLOCKS
+    if (argc == 4 && s->format) {
+        // Before consuming anything, a large compressed page should fill
+        // a frame, without exceeding the former two-strip byte budget.
+        for (;;) {
+            SDL_LockMutex(s->lock);
+            const unsigned bytes = s->bytes, count = s->used;
+            SDL_UnlockMutex(s->lock);
+            if (bytes >= STRIP) {
+                assert(count > 2 && bytes <= 2*STRIP);
+                break;
+            }
+            assert(SDL_GetTicksNS()-start < 10000000000ull);
+            SDL_Delay(1);
+        }
+    }
+#endif
     while (!pictures_arrivals(s, waiting, inbox)) {
         Uint64 before = SDL_GetTicksNS();
         if (!pictures_upload(s, error)) { fprintf(stderr,"%s\n", error); return 1; }
@@ -37,7 +54,8 @@ int main(int argc, char **argv) {
         if (took > worst) worst = took;
         passes++;
         assert(before-start < 30000000000ull);
-        SDL_DelayNS(100000);
+        if (!paced) SDL_DelayNS(100000);
+        else if (took < 16666667) SDL_DelayNS(16666667-took);
     }
     glFinish();
     Uint64 elapsed = SDL_GetTicksNS()-start;

@@ -2,7 +2,12 @@
 #include "cartridge.h"
 #include "stream.h"
 
-enum { STRIP = 256 * 1024, RING = 2 };
+#ifdef REND_BLOCKS
+enum { RING = 8 };
+#else
+enum { RING = 2 };
+#endif
+enum { STRIP = 256 * 1024 };
 #define FILE_NUMBER 0x3fffffffu
 #define PENDING 0x80000000u
 
@@ -27,6 +32,9 @@ struct Pictures {
     Place slots[SESSION_PLACES];
     Strip queue[RING];
     unsigned first, used, format;
+#ifdef REND_BLOCKS
+    unsigned bytes;
+#endif
     SDL_AtomicInt queued; // Idle frames skip both the clock and the lock.
     Decoder decoder;
 };
@@ -37,9 +45,21 @@ static bool current(Pictures *s, const Strip *b) {
     return !s->quit && s->slots[b->place].ticket == b->ticket;
 }
 
+// A pair of compressed strips can be much smaller than one frame's
+// allowance. Stop as soon as a full frame is queued. One last strip
+// can take it to at most two frames, including a partially sent front.
+static bool full(const Pictures *s, const Strip *b) {
+#ifdef REND_BLOCKS
+    if (s->used >= 2 && (!b->format || s->bytes >= STRIP)) return true;
+#else
+    (void)b;
+#endif
+    return s->used == RING;
+}
+
 static bool room(Pictures *s, const Strip *b) {
     SDL_LockMutex(s->lock);
-    while (current(s, b) && s->used == RING) SDL_WaitCondition(s->changed, s->lock);
+    while (current(s, b) && full(s, b)) SDL_WaitCondition(s->changed, s->lock);
     bool ok = current(s, b);
     SDL_UnlockMutex(s->lock);
     return ok;
@@ -51,6 +71,9 @@ static bool push(Pictures *s, Strip b) {
     if (ok) {
         s->queue[(s->first + s->used) % RING] = b;
         s->used++;
+#ifdef REND_BLOCKS
+        s->bytes += b.bytes;
+#endif
         SDL_SetAtomicInt(&s->queued, 1);
     }
     SDL_UnlockMutex(s->lock);
@@ -254,6 +277,9 @@ bool pictures_upload(Pictures *s, char *error) {
         if (valid && b->level < b->end) return true;
         SDL_free(b->pixels);
         SDL_LockMutex(s->lock);
+#ifdef REND_BLOCKS
+        s->bytes -= b->bytes;
+#endif
         if (!--s->used) SDL_SetAtomicInt(&s->queued, 0);
         s->first = (s->first + 1) % RING;
         SDL_SignalCondition(s->changed);
