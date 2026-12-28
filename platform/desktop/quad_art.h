@@ -56,3 +56,12 @@ static inline bool quad_art(const uint32_t *art, uint32_t words, QuadArt *out) {
     }
     return quad_pages(atlas, 0, 2, MAX_PAGES, out->pages, &out->count);
 }
+
+// Like WebGL, only fold an unmodified opaque solid exactly the size of the stage.
+// Its center equals its half-size. Each coordinate also holds the high size bits.
+static inline uint32_t quad_stage_fill(const uint32_t *q, uint32_t width, uint32_t height) {
+    if (q[7] || q[6] || (q[5] & 255) != 255 || width >= 65536 || height >= 65536) return 0;
+    const uint32_t x = width * 128, y = height * 128;
+    return q[0] == (x | (x >> 16) << 24) && q[1] == (y | (y >> 16) << 24) &&
+           q[2] == ((x & 65535) | y << 16) ? q[5] : 0;
+}

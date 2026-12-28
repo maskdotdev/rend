@@ -370,18 +370,24 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
         return nil;
     }
     if (lit) shine(work, uniforms, count, words[LIGHTS], dusk);
-    id<MTLRenderCommandEncoder> to = onto(work, target, MTLClearColorMake(0, 0, 0, 1));
+    // The load action also clears the bars of a capture. Keep those black.
+    const uint32_t fill = count && at[2] == target.width && at[3] == target.height ?
+        quad_stage_fill(words + FIRST, width, height) : 0;
+    const uint32_t start = fill ? 1 : 0;
+    id<MTLRenderCommandEncoder> to = onto(work, target, MTLClearColorMake(
+        (fill >> 24) / 255.0, (fill >> 16 & 255) / 255.0, (fill >> 8 & 255) / 255.0, 1));
     [to setViewport:(MTLViewport){at[0], at[1], at[2], at[3], 0, 1}];
     place(to, quads, &uniforms);
-    draw(to, 0, lit);
     if (lit) {
+        draw(to, start, lit - start);
         [to setRenderPipelineState:cover];
         [to setFragmentTexture:light atIndex:0];
         [to setFragmentSamplerState:samplers[1] atIndex:0];
         [to drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         place(to, quads, &uniforms);
     }
-    draw(to, lit, count - lit);
+    const uint32_t from = lit ? lit : start;
+    draw(to, from, count - from);
     [to endEncoding];
     dispatch_semaphore_t done = unread;
     [work addCompletedHandler:^(id<MTLCommandBuffer> finished) {

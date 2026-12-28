@@ -306,17 +306,21 @@ bool quads_draw(Quads *q, const uint32_t *art, uint32_t art_words, const uint32_
     glUniform2f(q->screen, (float)view.w, (float)view.h);
     glViewport(view.x, height - view.y - view.h, view.w, view.h);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glClearColor(0, 0, 0, 1);
+    // glClear also touches the bars outside the viewport. Keep those black.
+    const uint32_t fill = count && view.w == width && view.h == height ? quad_stage_fill(list + FIRST, w, h) : 0;
+    const uint32_t start = fill ? 1 : 0;
+    glClearColor((fill >> 24) / 255.0f, (fill >> 16 & 255) / 255.0f, (fill >> 8 & 255) / 255.0f, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    draw_quads(0, lit);
     if (lit) {
+        draw_quads(start, lit - start);
         glUseProgram(q->cover);
         glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR); // Twice the color times the light.
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glUseProgram(q->program);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
-    draw_quads(lit, count - lit);
+    const uint32_t from = lit ? lit : start;
+    draw_quads(from, count - from);
     return true;
 }
 

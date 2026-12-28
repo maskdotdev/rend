@@ -279,6 +279,8 @@ A phone's graphics card reserves room for the longest way through a program, for
 
 ## Let a still picture rest
 
+For a flat background, start with a plain opaque solid exactly the size of the stage. When the stage fills the surface, Metal, OpenGL ES, OpenGL and WebGL can use its color to clear the surface and skip shading that rectangle. A clip, rotation, soft edge or letterbox bars keep the ordinary draw. The area estimate in `./rend pace` counts the original list, including that rectangle.
+
 A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
 
 **One number that nobody sees can keep the card awake.** A bar whose rim pulses only when health is low should pass 0 at any other time, not a pulse that its material then ignores. `./rend pace` says at how many moments nothing moved between two ticks.

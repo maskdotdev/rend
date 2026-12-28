@@ -145,7 +145,7 @@ try {
     ;[canvas.width, canvas.height] = [w, h]
     calls = 0
     quads.draw(words)
-    if (draws && calls !== draws) throw Error("Expected " + draws + " draw calls, got " + calls)
+    if (draws !== undefined && calls !== draws) throw Error("Expected " + draws + " draw calls, got " + calls + " in job " + i)
     const found = new Uint8Array(4 * w * h), turned = new Uint8Array(4 * w * h)
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, found)
     for (let y = 0; y < h; y++) turned.set(found.subarray(4 * w * y, 4 * w * (y + 1)), 4 * w * (h - 1 - y))
@@ -204,6 +204,29 @@ const near = (found, wanted, by, what) => assert.ok(found.every((value, i) => Ma
 
 /** Lists whose pixels follow from the document, each with its size on the screen and what has to be true. */
 export const facts = {
+  "an opaque stage fill needs only the clear, even with high size bits": {
+    words: list({ width: 1280, height: 640 }, [quad({ x: 640, y: 320, w: 1280, h: 640, color: 0x1263a7ff })]),
+    draws: 0,
+    check(data) { assert.ok(data.every((v, i) => v === [18, 99, 167, 255][i % 4])) },
+  },
+  "the fill leaves letterbox bars black": {
+    size: [64, 48], words: list(STAGE, [quad({ x: 32, y: 16, w: 64, h: 32, color: 0x1263a7ff })]), draws: 1,
+    check(data, w) {
+      for (const y of [0, 7, 8, 39, 40, 47]) near(pixel(data, w, 0, y), y < 8 || y >= 40 ? [0, 0, 0] : [18, 99, 167], 0, "bar")
+    },
+  },
+  "a clipped stage fill still leaves the outside black": {
+    words: list({ ...STAGE, boxes: [[1, 0, 64, 32]] }, [quad({ x: 32, y: 16, w: 64, h: 32, clip: 1 })]), draws: 1,
+    check(data, w) { near(pixel(data, w, 0, 0), [0, 0, 0], 0, "clipped"); near(pixel(data, w, 1, 0), [255, 255, 255], 0, "inside") },
+  },
+  "a translucent stage fill blends with black": {
+    words: list(STAGE, [quad({ x: 32, y: 16, w: 64, h: 32, color: 0xffffff80 })]), draws: 1,
+    check(data, w) { near(pixel(data, w, 32, 16), [128, 128, 128], 0, "half") },
+  },
+  "turning a stage fill uncovers its ends": {
+    words: list(STAGE, [quad({ x: 32, y: 16, w: 64, h: 32, turn: 16384 })]), draws: 1,
+    check(data, w) { near(pixel(data, w, 15, 16), [0, 0, 0], 0, "outside"); near(pixel(data, w, 16, 16), [255, 255, 255], 0, "inside") },
+  },
   "a hard edge right on the middle of a pixel takes that pixel in on the left and top alone": {
     words: list(STAGE, [quad({ x: 6.5, y: 6.5, w: 4, h: 4 })]), // from 4.5 to 8.5
     check(data, w) {

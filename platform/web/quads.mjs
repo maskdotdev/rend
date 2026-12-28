@@ -20,6 +20,16 @@ const LAY = `${HEAD}uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; void
 const STILL = FIRST + 4096 * WORDS // a longer list never stands still, and to compare it would cost more than it saves
 const NEAR = 64 // how many sprites and letters a material may pass at most
 
+// A hard opaque solid exactly covering the stage can become the attachment clear.
+// The center and half-size are identical in 1/256ths. Upper size bits share x and y.
+function stageFill(words, at, width, height) {
+  const x = width * 128, y = height * 128
+  return words[at + KIND] === 0 && !words[at + 6] && (words[at + 5] & 255) === 255 &&
+    x < 0x800000 && y < 0x800000 &&
+    words[at] === x + (x >>> 16) * 0x1000000 && words[at + 1] === y + (y >>> 16) * 0x1000000 &&
+    words[at + 2] === ((x & 65535) | y << 16) >>> 0 ? words[at + 5] : 0
+}
+
 /** Orders quads for the programs that draw them, since each change between two programs costs a draw call. Plates and the words
  *  on them take turns in most lists. A material moves in front of the words since the last one if it touches none of them, which
  *  leaves the picture as it is. `program(kind)` gives a number, 0 for sprites, letters and shapes. */
@@ -337,7 +347,8 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     }
     const dusk = words[DUSK], lit = dusk ? Math.min(words[LIT], count) : 0
     let dark = 0 // where the runs of what lies in the dark end
-    if (own.length && (lit || !plan.direct(words, count))) {
+    const sorted = own.length && (lit || !plan.direct(words, count))
+    if (sorted) {
       plan.start(count, w / width)
       plan.part(words, 0, lit)
       dark = plan.runs.length
@@ -362,17 +373,23 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     gl.uniform2f(program.uScreen, w, h)
     gl.viewport(left, down - top - h, w, h)
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-    gl.clearColor(0, 0, 0, 1)
+    // Clears include the bars. Only replace a fill on a surface with none,
+    // and look at the first quad in final draw order, after material sorting.
+    const fill = count && w === across && h === down && stageFill(sorted ? plan.words : words, sorted ? 0 : FIRST, width, height)
+    const start = fill ? 1 : 0
+    gl.clearColor((fill >>> 24) / 255, (fill >>> 16 & 255) / 255, (fill >>> 8 & 255) / 255, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    scene(0, lit, 0, dark)
+    if (fill && own.length) plan.runs[1]--
     if (lit) {
+      scene(start, lit - start, 0, dark)
       gl.useProgram(cover.program)
       gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR) // twice the color times the light
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.useProgram(program.program)
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
-    scene(lit, count - lit, dark, plan.runs.length)
+    const from = lit || start
+    scene(from, count - from, dark, plan.runs.length)
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
