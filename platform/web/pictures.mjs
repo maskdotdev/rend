@@ -1,9 +1,9 @@
 // Decode one file at a time, then transfer its levels without copying their bytes.
 // Each worker gets exactly one decoder. The host transfers fetched bytes
 // or supplies the offline base64 once, keyed by the original file number.
-function decodePictures(options, start) {
+function decodePictures(options, start, baked) {
   const files = []
-  const decode = start(options)
+  const decode = start(options, baked)
   self.onmessage = async ({ data }) => {
     const { place, ticket, file, bitmap } = data
     if (place === undefined) { files[file] = data.bytes; return }
@@ -78,9 +78,24 @@ function masks() {
   }
 }
 
-function colors(options) {
+function colors(options, baked) {
   let onPage = false, kernel, at, capacity = 0
   return async ({ place, ticket, bytes, bitmap, format }) => {
+    if (!kernel) {
+      const code = Uint8Array.from(atob(options.strips), c => c.charCodeAt(0))
+      const stream = new Response(code).body.pipeThrough(new DecompressionStream("deflate"))
+      const module = await WebAssembly.instantiate(await new Response(stream).arrayBuffer())
+      kernel = module.instance.exports
+    }
+    if (baked && bytes && new DataView(bytes).getUint32(0,true) === 0x32495052) {
+      const needed = 70000 + 262144
+      if (capacity < needed) {
+        if (capacity) kernel.blood_free(at,capacity)
+        at = kernel.blood_alloc(needed,16)
+        capacity = needed
+      }
+      return baked(kernel,at,place,ticket,bytes,format)
+    }
     if (bitmap) onPage = true
     else {
       const type = new Uint8Array(bytes)[0] === 82 ? "image/webp" : "image/png"
@@ -97,12 +112,6 @@ function colors(options) {
     try {
       if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
         throw Error("Make both sides of the picture multiples of 8 up to 4096.")
-      }
-      if (!kernel) {
-        const bytes = Uint8Array.from(atob(options.strips), c => c.charCodeAt(0))
-        const stream = new Response(bytes).body.pipeThrough(new DecompressionStream("deflate"))
-        const module = await WebAssembly.instantiate(await new Response(stream).arrayBuffer())
-        kernel = module.instance.exports
       }
       // Up to 1 MiB of base pixels. Eight rows align every mip level.
       // Align every mip to 4x4, including level 3. Smaller or odd pages
@@ -194,6 +203,56 @@ function colors(options) {
   }
 }
 
+// RPI2 carries the four levels in order. A message holds only one
+// bounded record. Credits return with the transferred storage.
+async function bakedBands(kernel, at, place, ticket, bytes, format) {
+  const view = new DataView(bytes)
+  const u32 = offset => view.getUint32(offset, true)
+  const width = u32(4), height = u32(8)
+  if (u32(12) !== 17 || !width || !height || width%32 || height%32 || Math.max(width,height)>4096) {
+    throw Error("Invalid baked picture")
+  }
+  // A portable web download contains BC3. Blood expands a single record
+  // on other devices or after a driver refuses the compressed upload.
+  const packed = format === 1, channel = new MessageChannel(), spare = []
+  let free = packed ? 16 : 2, wake, stopped = false, offset = 16
+  channel.port1.onmessage = ({data}) => {
+    if (!data) stopped = true
+    else spare.push(data)
+    free++
+    wake?.()
+    wake = null
+  }
+  try {
+    for (let level = 0; level < 4; level++) {
+      const w = width >> level, h = height >> level, step = (65536/w) & ~3
+      for (let y = 0; y < h; y += step) {
+        if (!free) await new Promise(resolve => { wake = resolve })
+        if (stopped) { self.postMessage({ place, ticket, cancelled: true }); return }
+        free--
+        const rows = Math.min(step,h-y), n = u32(offset), crc = u32(offset+4)
+        if (!n || n > 70000 || offset+8+n > bytes.byteLength) throw Error("Truncated GPU record")
+        new Uint8Array(kernel.memory.buffer,at,n).set(new Uint8Array(bytes,offset+8,n))
+        if (!kernel.unbake(at,n,at+70000,65536,w,rows,+!packed,crc)) throw Error("Damaged GPU record")
+        const port = offset === 16 ? channel.port2 : undefined
+        offset += 8+n
+        const more = level !== 3 || y+rows !== h
+        if (!more && offset !== bytes.byteLength) throw Error("Trailing bytes in GPU picture")
+        const buffer = spare.pop() ?? new ArrayBuffer(packed ? 65536 : 262144)
+        const levels = []
+        levels[level] = new Uint8Array(buffer,0,w*rows*(packed ? 1 : 4))
+        levels[level].set(new Uint8Array(kernel.memory.buffer,at+70000,levels[level].length))
+        self.postMessage({ place, ticket, width, height, y:y<<level, rows:rows<<level, levels, port,
+          format:+packed, more, level, baked:true }, port ? [buffer,port] : [buffer])
+      }
+    }
+  } finally { channel.port1.close() }
+}
+
+export function createBaked(project, listen, redraw) {
+  return pictures(project, listen, redraw, colors, bakedBands)
+}
+
 export function createPictures(project, listen, redraw) {
   return pictures(project, listen, redraw, colors)
 }
@@ -202,7 +261,7 @@ export function createMasks(project, listen, redraw) {
   return pictures(project, listen, redraw, masks)
 }
 
-function pictures(project, listen, redraw, decoder) {
+function pictures(project, listen, redraw, decoder, baked) {
   const { places, first, kind, fonts } = project.pictures
   const slots = Array.from({ length: places }, (_, place) => ({
     place, unit: first + place + 2, file: 0, ticket: 0, failures: 0,
@@ -213,7 +272,7 @@ function pictures(project, listen, redraw, decoder) {
   let opened = false // whether everything the game first asked for has been there
   let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
   const options = { strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
-  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + decoder.toString() + ")"
+  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + decoder.toString() + (baked ? "," + baked.toString() : "") + ")"
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   const worker = new Worker(url)
   // WebKit can still be reading the script when the constructor returns.
@@ -247,7 +306,7 @@ function pictures(project, listen, redraw, decoder) {
       failed(slot, data.error || "Reduce each side to " + largest + " pixels.")
     } else if (!data.cancelled) {
       slot.upload ||= { queue: [], port: data.port }
-      slot.upload.queue.push({ ...data, level: 0, row: 0 })
+      slot.upload.queue.push({ level: 0, ...data, row: 0 })
     }
     decode()
   }
@@ -415,14 +474,18 @@ function pictures(project, listen, redraw, decoder) {
       for (let i = 0; i < places; i++) {
         const slot = slots[i], job = slot.upload
         if (!job?.queue.length) continue
-        if (!until) until = performance.now() + (opened ? 1.5 : 4)
+        if (!until) {
+          until = performance.now() + (opened ? 1.5 : 4)
+          if (job.queue[0].baked && job.queue[0].format) budget = 1024 * 1024
+        }
         else if (!budget || performance.now() >= until) return
         if (!job.page) {
-          const { levels, width, height } = job.queue[0]
-          job.page = texture(slot.unit, null, levels.length - 1)
+          const { levels, width, height, baked } = job.queue[0]
+          const count = baked ? 4 : levels.length
+          job.page = texture(slot.unit, null, count - 1)
           const mode = job.queue[0].format
           job.compressed = mode === 1 ? 0x83f3 : mode === 2 ? 0x9278 : mode === 3 ? 0x93b0 : 0
-          gl.texStorage2D(gl.TEXTURE_2D, levels.length, job.compressed || (fonts ? gl.R8 : gl.RGBA8), width, height)
+          gl.texStorage2D(gl.TEXTURE_2D, count, job.compressed || (fonts ? gl.R8 : gl.RGBA8), width, height)
         } else bind(slot, job.page)
         while (job.queue.length) {
           const band = job.queue[0]
@@ -445,7 +508,7 @@ function pictures(project, listen, redraw, decoder) {
           if (++band.level !== band.levels.length) continue
           job.queue.shift()
           if (band.more) {
-            const buffer = band.levels[0].buffer
+            const buffer = band.levels[band.levels.length - 1].buffer
             job.port.postMessage(buffer, [buffer])
           } else {
             if (job.compressed && gl.getError() !== gl.NO_ERROR) {

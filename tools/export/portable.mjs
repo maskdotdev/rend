@@ -2,9 +2,9 @@
 // WAMR uses scalar code, and SDL decodes PNG. Neither limitation changes a game.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { inflateSync } from "node:zlib"
+import { crc32, inflateSync } from "node:zlib"
 import { backgroundPages } from "../../platform/web/quads.mjs"
-import { nativeEncoder, gpuEncoder, gpuAtlases } from "../pixels/lossless.mjs"
+import { nativeEncoder, gpuEncoder, gpuAtlases, openAtlas } from "../pixels/lossless.mjs"
 import { backgroundBytes, pictureBytes } from "../pixels/packet-art.mjs"
 import { decodeWebP, iconRgb } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
@@ -202,6 +202,19 @@ export function inspectPortable(project, { target, arch, artifact, compiled, str
   if (pages.length !== (project.pictures?.files.length ?? 0) ||
       pages.some((f, i) => f.name !== `p${i + 1}.rpi` || f.channels !== (project.pictures.fonts ? 1 : 4))) {
     throw Error("Missing or mismatched native pictures")
+  }
+  const atlases = sizes.files.filter(f => f.name.endsWith(".rgt"))
+  if (atlases.length) {
+    if (!raw || !project.presentation?.blocks) throw Error("Unexpected permanent GPU pages")
+    const { pages, info } = openAtlas(raw)
+    const format = ["ios", "ios-simulator", "android"].includes(target) ? 3 : 1
+    const levels = info.readUInt32LE(28) ? 1 : 4
+    for (const file of atlases) {
+      const page = pages[Number(file.name.slice(1, -4)) - 1]
+      if (!page || file.format !== format || file.levels !== levels || file.sourceCRC !== crc32(page)) {
+        throw Error("Mismatched permanent GPU page " + file.name)
+      }
+    }
   }
   return { sizes, module, art: raw }
 }

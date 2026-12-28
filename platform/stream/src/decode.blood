@@ -3,17 +3,6 @@ namespace image_stream
 // State is local to one loader, never to the game. The first 4100 bytes
 // hold the length and bytes of the page's VP8 probability header. Each
 // column needs 13 context bytes, 448 YUV bytes and 256 alpha bytes.
-priv struct Invalid { bad: bool = true }
-priv fn vp_bad() -> Invalid { Invalid {} }
-
-priv fn inflate(data: [u8], n: u64) -> Vec<u8> fails { Invalid } {
-    let raw: Vec<u8> = []
-    let options = std.compress.deflate.Options { max_out:n, size_hint:n, max_blocks:data.len()+1 }
-    let read = std.compress.deflate.inflate_zlib_consumed_into(data,options,mut raw) ?? fail vp_bad()
-    if read.consumed != data.len() || raw.len() != n { fail vp_bad() }
-    raw
-}
-
 priv fn resume(data: [u8], at: u64, partition: [u8]) -> VPBits fails { Invalid } {
     let range = data[at].to_u64()
     let extra = data[at+1].to_u64()

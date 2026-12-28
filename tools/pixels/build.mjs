@@ -6,8 +6,8 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
   renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { deflateSync } from "node:zlib"
-import { streamFiles, streamSources, blockFile, restoreFile } from "./stream.mjs"
+import { deflateSync, inflateSync } from "node:zlib"
+import { streamFiles, streamSources, blockFile, restoreFile, inflateFile } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
@@ -188,10 +188,10 @@ export async function streamModule(target = "scalar", blocks = false, baked = fa
 }
 
 // The worker lives outside the game. Only streamed color pages need this kernel.
-export async function stripModule(blocks = false) {
+export async function stripModule(blocks = false, baked = false) {
   const source = "platform/web/strip", ld = linker()
   const shared = "tools/export/projects/src/packet_levels.blood"
-  const key = () => digest(["rend", "tools/pixels/build.mjs", shared, ...(blocks ? [blockFile] : []), ...list(source, /\.blood$/)],
+  const key = () => digest(["rend", "tools/pixels/build.mjs", shared, ...(blocks ? [blockFile] : []), ...(baked ? [inflateFile, restoreFile] : []), ...list(source, /\.blood$/)],
     toolchain("./rend blood-path", ld + " --version"))
   const dir = await cached({ name: "strips", title: "Picture strips" }, "web", key, dir => {
     const cwd = join(dir, "build")
@@ -203,6 +203,18 @@ export async function stripModule(blocks = false) {
     if (blocks) {
       writeFileSync(join(cwd, "src/blocks.blood"), read(blockFile).toString().replace("namespace projects", "namespace strip")
         .replace("pub fn blocks(", '@export("blocks")\npub fn blocks('))
+    }
+    if (baked) {
+      for (const file of [inflateFile, restoreFile]) {
+        writeFileSync(join(cwd, "src", file.split("/").at(-1)), read(file).toString().replace("namespace image_stream","namespace strip"))
+      }
+      writeFileSync(join(cwd, "src/gpu.blood"), `namespace strip
+@export("unbake")
+pub fn unbake(data: [u8], mut out: [u32], w: u32, h: u32, expand: u32, crc: u32) -> u32 {
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || std.hash.crc32(data) != crc { return 0 }
+    baked_strip(data, mut out, w.to_u64(), h.to_u64(), expand, 17)
+}
+`)
     }
     writeFileSync(join(cwd, "src/levels.blood"), read(shared).toString().replace("namespace projects", "namespace strip"))
     const compiler = execFileSync("./rend", ["blood-path"], { cwd: root, encoding: "utf8" }).trim()
@@ -408,6 +420,13 @@ function besidePage(folder) {
 export async function picturePaths(project, beside = besidePage(out(project))) {
   const { pictureBytes } = await load("tools/pixels/packet-art.mjs")
   const { files, fonts } = project.pictures
+  if (project.pictures.bake) {
+    const { webGpuPage } = await load("tools/pixels/lossless.mjs")
+    return files.map(file => {
+      const bytes = webGpuPage(pictureBytes(file))
+      return beside(bytes, bytes.readUInt32LE(0) === 0x32495052 ? ".rpi" : extname(file))
+    })
+  }
   if (!fonts) return files.map(file => beside(pictureBytes(file), extname(file)))
   const { fontPage, maskEncoder } = await load("tools/pixels/lossless.mjs")
   const key = maskEncoder()
@@ -415,10 +434,10 @@ export async function picturePaths(project, beside = besidePage(out(project))) {
 }
 
 export function serveFile(project, path, res) {
-  if (!project || !/^files\/[a-f0-9]{24}\.(png|webp|mp3|r8)$/.test(path)) return false
+  if (!project || !/^files\/[a-f0-9]{24}\.(png|webp|mp3|r8|rpi)$/.test(path)) return false
   const file = join(out(project), path)
   if (!existsSync(file) || !lstatSync(file).isFile()) return false
-  const type = { ".png": "image/png", ".webp": "image/webp", ".mp3": "audio/mpeg", ".r8": "application/octet-stream" }[extname(path)]
+  const type = { ".png": "image/png", ".webp": "image/webp", ".mp3": "audio/mpeg", ".r8": "application/octet-stream", ".rpi": "application/octet-stream" }[extname(path)]
   res.writeHead(200, { "Content-Type": type, "Cache-Control": "public, max-age=31536000, immutable" }).end(read(file))
   return true
 }
@@ -442,7 +461,9 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     ...(pads ? ["platform/web/pads.css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
     ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : []),
     ...(screen && pads ? ["platform/web/screen-pads.css"] : [])]
-  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"],
+  // A live preview can replace the packet without replacing the page.
+  const baked = presentation?.blocks && !preview
+  const imports = [[baked, "{ bakedAtlas }", "platform/web/baked.mjs"], [presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
@@ -450,13 +471,13 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
     [project.wheel, `{ trackWheel }`, "platform/web/wheel.mjs"],
     [typing, `{ createForm }`, "platform/web/typing.mjs"],
-    [pictures, pictures?.fonts ? "{ createMasks as createPictures }" : "{ createPictures }", "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
+    [pictures, pictures?.fonts ? "{ createMasks as createPictures }" : pictures?.bake ? "{ createBaked as createPictures }" : "{ createPictures }", "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   const pages = presentation?.quads && await load("tools/pixels/lossless.mjs")
   if (pages) parts.push("tools/pixels/machine.mjs", "tools/pixels/lossless.mjs")
-  const strips = pictures && !pictures.fonts && await stripModule(pictures.blocks)
+  const strips = pictures && !pictures.fonts && await stripModule(pictures.blocks, pictures.bake)
   if (strips) parts.push(strips)
   if (pictures) parts.push(...pictures.files)
   if (music) {
@@ -469,7 +490,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     }
   }
   const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
-    JSON.stringify([project, demo, rematch, tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : []), ...(pages ? [pictures?.fonts ? pages.maskEncoder() : pages.encoder()] : [])]) + toolchain("bun --version"))
+    JSON.stringify([project, demo, rematch, tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : []), ...(pages ? [pictures?.fonts ? pages.maskEncoder() : pages.encoder()] : []), ...(pictures?.bake || presentation?.blocks ? [pages.bakeKey()] : [])]) + toolchain("bun --version"))
   const name = project.title + ".html"
   const dir = await cached(project, "page", key, async dir => {
     const code = deflateSync(read(module), { level: 9 }), images = !art ? Buffer.alloc(0) : pages ? pages.lighter(read(art)) : read(art)
@@ -490,12 +511,18 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       }
       settings.pictures = options
     }
+    if (baked) {
+      const raw = inflateSync(images.subarray(4), {maxOutputLength:16<<20})
+      pages.gpuAtlases(raw,1).forEach((bytes,i)=>{
+        if (bytes) inline += `<script type="application/octet-stream" id="atlas${i}" data-bytes="${bytes.length}">${deflateSync(bytes,{level:9}).toString("base64")}</script>\n`
+      })
+    }
     const score = music && await musicFor(project, beside)
     if (score) settings.music = score.settings
     const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(relative(dir, here(file)).replaceAll("\\", "/"))}\n`).join("") +
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
-      QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
+      BAKED: baked ? "bakedAtlas(inflate)" : "null", QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
       WHEEL: String(!!project.wheel),
       FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
       SCREEN: String(!!screen), MESSAGES: String(!!messages), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.adapter ? "connectMessages" : "null",

@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const kernels = ["packet_vp_kernel", "packet_vp_tables", "packet_levels", "packet_rows"]
-export const streamFiles = ["platform/stream/src/decode.blood", ...kernels.map(k => "tools/export/projects/src/" + k + ".blood")]
+export const inflateFile = "platform/stream/src/inflate.blood"
+export const streamFiles = ["platform/stream/src/decode.blood", inflateFile, ...kernels.map(k => "tools/export/projects/src/" + k + ".blood")]
 export const streamBridge = `
 @export("rend_unstrip")
 pub fn rend_unstrip(data: [u8], mut state: [u8], mut out: [u32], w: u32, h: u32, row: u32, codec: u32) -> u32 {

@@ -24,7 +24,12 @@ try {
   cpSync("tests/games/walk", home, { recursive: true })
   const manifest = join(home, "export.json"),
     config = JSON.parse(readFileSync(manifest))
+  const bake = process.argv.includes("--baked")
   config.pictures.blocks = true
+  if (bake) {
+    config.pictures.bake = true
+    config.presentation = { atlas: "atlas.png", blocks: true }
+  }
   writeFileSync(manifest, JSON.stringify(config))
   const data = Buffer.alloc(width * height * 4)
   for (let y = 0; y < height; y++)
@@ -33,6 +38,7 @@ try {
     }
   const source = encodePng({ width, height, data })
   writeFileSync(join(home, "one.png"), source)
+  if (bake) writeFileSync(join(home, "atlas.png"), encodePng({ width: 512, height: 128, data: data.subarray(0, 512*128*4) }))
   const project = readGame(home)
   assert.equal(project.pictures.blocks, true)
   if (process.argv.includes("--gl")) {
@@ -108,7 +114,7 @@ try {
             const put = gl.compressedTexSubImage2D,
               remove = gl.deleteTexture
             const textures = new Set()
-            window.probe = { formats: [], uploads: 0, deleted: 0, invalid: 0, expected: 0 }
+            window.probe = { atlas: 0, formats: [], uploads: 0, deleted: 0, invalid: 0, expected: 0 }
             gl.getExtension = function (key) {
               if (key.includes("compressed_texture") && (mode === "off" || (["astc", "etc"].includes(mode) && !key.endsWith("_" + mode)))) return null
               const answer = ext.call(this, key)
@@ -126,7 +132,8 @@ try {
             }
             gl.compressedTexSubImage2D = function (t, l, x, y, w, h, f, p, o, n) {
               if ((x | y | w | h) % 4 || w * h !== n || n > 65536) probe.invalid++
-              probe.uploads += n
+              if (!textures.has(this.getParameter(this.TEXTURE_BINDING_2D))) probe.atlas += n
+              else probe.uploads += n
               if (mode === "reject" && probe.uploads === n) return put.call(this, t, l, x, y, w, h, 0, p, o, n)
               return put.apply(this, arguments)
             }
@@ -135,6 +142,8 @@ try {
               return remove.call(this, tex)
             }
           }, mode)
+          page.on("pageerror", error => console.error(error))
+          page.on("console", line => { if (/Cannot load/.test(line.text())) console.error(line.text()) })
           await page.goto(url)
           await page.waitForFunction(() => window.rendTest)
           const tap = (code) =>
@@ -148,6 +157,8 @@ try {
             ready: Array.from(rendTest.snapshot().slice(3)),
             error: game.getContext("webgl2").getError(),
           }))
+          if (bake && result.expected !== 0x83f3) result.expected = 0
+          assert.equal(result.atlas, bake && result.expected ? 512*128*85/64 : 0)
           assert.deepEqual(result.ready, [1, 2])
           assert.equal(result.error, 0)
           assert.equal(result.invalid, 0)
@@ -156,6 +167,15 @@ try {
           assert.deepEqual(result.formats, retry ? [result.expected, 0x8058] : [result.expected || 0x8058])
           await tap("Backspace")
           await page.waitForFunction(() => probe.deleted === probe.formats.length)
+          if (bake && result.atlas && mode === "auto" && engine === chromium) {
+            await page.evaluate(() => {
+              const lose = game.getContext("webgl2").getExtension("WEBGL_lose_context")
+              game.addEventListener("webglcontextlost", () => setTimeout(() => lose.restoreContext(), 100), { once: true })
+              lose.loseContext()
+            })
+            await page.waitForFunction(bytes => probe.atlas === 2 * bytes, result.atlas)
+            assert.equal(await page.evaluate(() => game.getContext("webgl2").getError()), 0)
+          }
           console.log(engine.name(), mode, result.formats, result.uploads, "bytes in blocks, released on exit")
           await page.close()
         }

@@ -66,7 +66,7 @@ export function gpuEncoder(format, layout) {
 // Only pages with a whole number of blocks at every level get a companion.
 // Leave the packet and the simulation's copy of it alone.
 export function gpuAtlases(art, format) {
-  const { info, pages } = open(art)
+  const { info, pages } = openAtlas(art)
   const encode = gpuEncoder(format, info.readUInt32LE(28) ? 2 : 0)
   return pages.map(page => {
     const data = encode(page)
@@ -107,13 +107,13 @@ export function smaller(png) {
 }
 
 // An unpacked block of artwork: what comes before the atlas, its pages, what follows and the sizes at the end.
-function open(art) {
+export function openAtlas(art) {
   const info = Buffer.from(art.subarray(-44)), size = at => info.readUInt32LE(at), from = size(4) + size(12) + size(16), to = from + size(20)
   return { info, before: art.subarray(0, from), pages: atlasPages(art.subarray(from, to)).map(page => Buffer.from(page)), after: art.subarray(to, to + size(24)) }
 }
 /** The packed artwork of a game for quads, with every page as small as it gets. */
 export function lighter(packed) {
-  const { info, before, pages, after } = open(inflateSync(packed.subarray(4)))
+  const { info, before, pages, after } = openAtlas(inflateSync(packed.subarray(4)))
   const optimized = pages.map(page => once(page))
   if (optimized.every((page, i) => page.length === pages[i].length)) return packed
   const atlas = packAtlas(optimized), size = Buffer.alloc(4)
@@ -126,8 +126,14 @@ export function lighter(packed) {
 /** Whether two unpacked blocks show the same, however their pages are written. */
 export function alike(one, two) {
   if (one.equals(two)) return true
-  const [a, b] = [open(one), open(two)]
+  const [a, b] = [openAtlas(one), openAtlas(two)]
   for (const { info } of [a, b]) info.writeUInt32LE(0, 20)
   return a.info.equals(b.info) && a.before.equals(b.before) && a.after.equals(b.after) && a.pages.length === b.pages.length &&
     a.pages.every((page, i) => page.equals(b.pages[i]) || same(colors(page), colors(b.pages[i])))
+}
+
+// A browser can still open unaligned PNG and WebP directly.
+export function webGpuPage(source) {
+  const result = gpuEncoder(1, 1)(source)
+  return result.readUInt32LE(12) === 17 ? result : source
 }

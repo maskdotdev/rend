@@ -164,13 +164,13 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
   }
 
   function texture(unit, image, levels) {
-    const made = gl.createTexture()
+    const made = image?.gpu ?? gl.createTexture()
     gl.activeTexture(gl.TEXTURE0 + unit)
     gl.bindTexture(gl.TEXTURE_2D, made)
     for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
-    if (image) {
+    if (image && !image.gpu) {
       gl.texStorage2D(gl.TEXTURE_2D, levels + 1, gl.RGBA8, image.width, image.height)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image)
       if (levels) gl.generateMipmap(gl.TEXTURE_2D)
@@ -375,7 +375,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
  *  hears that the picture is gone for now and `restored()` that it can be drawn again. */
-export function quadPresenter(canvas, { display, preserve, lost, restored, fail, pictures } = {}) {
+export function quadPresenter(canvas, { display, preserve, lost, restored, fail, pictures, baked } = {}) {
   const quads = createQuads(canvas, { preserve, pictures })
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
@@ -418,7 +418,13 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
     if (sharp > 1) throw Error("Invalid atlas filter")
     const sheets = atlasPages(parts[2])
     const files = [...sheets, ...backgroundPages(parts[3])]
-    const decoded = await Promise.allSettled(files.map(picture))
+    // Only one deflated atlas may occupy staging memory at a time.
+    let previous = Promise.resolve()
+    const decoded = await Promise.allSettled(files.map((file, i) => {
+      if (!baked || i >= sheets.length) return picture(file)
+      previous = previous.then(() => baked(quads.gl, file, i, sharp, picture))
+      return previous
+    }))
     const failed = decoded.find(result => result.status === "rejected")
     if (failed) {
       for (const result of decoded) result.value?.close()
@@ -441,8 +447,19 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
   }
   // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
   const onLost = event => { event.preventDefault(); ready = false; length = 0; quads.forget(); lost?.() }
-  const onRestore = () => {
-    if (shown) try { quads.load(shown); ready = true; restored?.() } catch (error) { fail?.(error) }
+  const onRestore = async () => {
+    const art = shown
+    if (art) try {
+      for (let i = 0; i < art.atlas.length; i++) {
+        if (!art.atlas[i].restore) continue
+        const page = await art.atlas[i].restore()
+        if (art !== shown || quads.gl.isContextLost()) { page.close(); return }
+        art.atlas[i] = page
+      }
+      quads.load(art)
+      ready = true
+      restored?.()
+    } catch (error) { fail?.(error) }
   }
   canvas.addEventListener("webglcontextlost", onLost)
   canvas.addEventListener("webglcontextrestored", onRestore)
