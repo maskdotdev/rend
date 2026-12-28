@@ -38,7 +38,7 @@ node tests/pixels/quads.mjs cpu
 node tests/pixels/check.mjs
 node tests/pixels/tune.mjs
 node tests/pixels/inspect.mjs
-node --test tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
+node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
 node tests/pixels/quiver.mjs "$@"
 
 if [ "${1:-}" = --live ]; then

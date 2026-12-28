@@ -16,11 +16,6 @@ priv const TEXTURE_PLTE: u32 = 0x504c5445
 priv const TEXTURE_IDAT: u32 = 0x49444154
 priv const TEXTURE_TRNS: u32 = 0x74524e53
 
-// Four channels in the 16 bit lanes of a word, for the Paeth filter.
-priv const TEXTURE_LANES: u64 = 0x00ff00ff00ff00ff
-priv const TEXTURE_HIGH: u64 = 0x8000800080008000
-priv const TEXTURE_BIAS: u64 = 0x0200020002000200
-
 /// Decodes a PNG of 8 bits a channel, or a palette of 1, 2, 4 or 8 bits. Color profiles are
 /// ignored, as in the web player. `name` starts the message of a refusal.
 priv fn texture_png(bytes: [u8], name: str) -> Texture fails { Invalid } {
@@ -144,7 +139,7 @@ priv fn texture_palette(mut table: Vec<u32>, palette: Option<[u8]>, clear: Optio
 priv fn texture_key(mut pixels: [u32], key: [u8]) {
     if key[0] != 0 || key[2] != 0 || key[4] != 0 { return }
     let color = key[1].to_u32() | key[3].to_u32() << 8 | key[5].to_u32() << 16 | TEXTURE_OPAQUE
-    for i in 0..pixels.len() { if pixels[i] == color { pixels[i] = color & 0x00ffffff } }
+    for pixel in mut pixels { if pixel == color { pixel = color & 0x00ffffff } }
 }
 
 /// Undoes the filters of RGB and RGBA rows while it packs them. The pixels above and to the left
@@ -187,14 +182,18 @@ priv fn texture_rows(raw: [u8], mut out: [u32], width: u64, height: u64, step: u
                 out[to + x] = left
             }
         } else {
-            let left = 0u64
-            let corner = 0u64
+            // Each channel is a chain of its own, which a processor follows side by side.
+            let (red, green, blue, alpha) = (0u32, 0u32, 0u32, 0u32)
+            let corner = 0u32
             for x in 0..width {
-                let above = texture_spread(out[to + x - width])
-                let value = texture_spread(std.bytes.load_u32_le(raw, from + x * step) >> shift)
-                left = (value + texture_paeth(left, above, corner)) & TEXTURE_LANES
+                let above = out[to + x - width]
+                let value = std.bytes.load_u32_le(raw, from + x * step) >> shift
+                red = (value + texture_paeth(red, above & 0xff, corner & 0xff)) & 0xff
+                green = ((value >> 8) + texture_paeth(green, above >> 8 & 0xff, corner >> 8 & 0xff)) & 0xff
+                blue = ((value >> 16) + texture_paeth(blue, above >> 16 & 0xff, corner >> 16 & 0xff)) & 0xff
+                if step == 4 { alpha = ((value >> 24) + texture_paeth(alpha, above >> 24, corner >> 24)) & 0xff }
                 corner = above
-                out[to + x] = texture_pack(left) | opaque
+                out[to + x] = red | green << 8 | blue << 16 | alpha << 24 | opaque
             }
         }
     }
@@ -205,39 +204,18 @@ priv fn texture_rows(raw: [u8], mut out: [u32], width: u64, height: u64, step: u
 @overflow(wrap)
 priv fn texture_add(a: u32, b: u32) -> u32 { ((a & 0x7f7f7f7f) + (b & 0x7f7f7f7f)) ^ ((a ^ b) & 0x80808080) }
 
-@inline(always)
-priv fn texture_spread(color: u32) -> u64 {
-    let wide = color.to_u64()
-    let pairs = (wide | wide << 16) & 0x0000ffff0000ffff
-    (pairs | pairs << 8) & TEXTURE_LANES
-}
-
-@inline(always)
-priv fn texture_pack(lanes: u64) -> u32 {
-    let pairs = (lanes | lanes >> 8) & 0x0000ffff0000ffff
-    ((pairs | pairs >> 16) & 0xffffffff).to_u32()
-}
-
-/// All bits of each lane where `a` is at least `b`. Lanes stay below 0x8000.
+/// The Paeth prediction of one channel. The nearest of left, above and corner to
+/// left + above - corner is the smaller neighbor where 3 * corner - left - above reaches the larger
+/// one, the larger where it does not pass the smaller, and otherwise the corner. This needs no
+/// distances. The difference is 512 too large here, so that it is never negative, and what does
+/// not need `left` comes first, because `left` is the last result.
 @inline(always)
 @overflow(wrap)
-priv fn texture_least(a: u64, b: u64) -> u64 {
-    let high = ((a | TEXTURE_HIGH) - b) & TEXTURE_HIGH
-    high | high - (high >> 15)
-}
-
-/// The Paeth prediction of four channels at once. The nearest of left, above and corner to
-/// left + above - corner is the larger or smaller neighbor, or the corner between them, which two
-/// comparisons with 3 * corner - left - above decide.
-@inline(always)
-@overflow(wrap)
-priv fn texture_paeth(left: u64, above: u64, corner: u64) -> u64 {
-    let swap = (left ^ above) & texture_least(left, above)
-    let high = above ^ swap
-    let low = left ^ swap
-    let limit = corner * 3 + TEXTURE_BIAS - left - above
-    let some = corner ^ (corner ^ low) & texture_least(limit, high + TEXTURE_BIAS)
-    some ^ (some ^ high) & texture_least(low + TEXTURE_BIAS, limit)
+priv fn texture_paeth(left: u32, above: u32, corner: u32) -> u32 {
+    let limit = corner * 3 + 512 - above - left
+    let low = std.num.min(left, above)
+    let high = std.num.max(left, above)
+    if limit >= high + 512 { low } else if limit <= low + 512 { high } else { corner }
 }
 
 /// Undoes the filters of rows of one or two bytes a pixel, or of packed palette indices, in place.
@@ -272,8 +250,7 @@ priv fn texture_bytes(mut raw: [u8], pitch: u64, height: u64, step: u64) {
             // Without a pixel to the left, Paeth picks the one above.
             for i in from..first { raw[i] = raw[i] + raw[i - pitch] }
             for i in first..end {
-                let guess = texture_paeth(raw[i - step].to_u64(), raw[i - pitch].to_u64(), raw[i - pitch - step].to_u64())
-                raw[i] = raw[i] + (guess & 0xff).to_u8()
+                raw[i] = raw[i] + texture_paeth(raw[i - step].to_u32(), raw[i - pitch].to_u32(), raw[i - pitch - step].to_u32()).to_u8()
             }
         }
     }

@@ -1,0 +1,23 @@
+namespace projects
+
+// A developer can build and inspect a presentation without the JS export hosts.
+// Publish only a complete block under its own digest, never over a project's artwork.
+priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let usage = "Usage: ./rend pack GAME\nPack a file-based presentation and print the path of its game.rpk."
+    if args.len() != 1 { fail Invalid { message: usage } }
+    if args[0] == "--help" || args[0] == "-h" { return usage }
+    let found = find_game(root, cwd, args[0])?
+    let game = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    if !core_empty(field(game, "art")) || field(field(game, "presentation"), "atlas").is_object() {
+        fail Invalid { message: "This game needs its art recipe. Use ./rend export ${called(root, found)?}." }
+    }
+    let bytes = packet_pack(root, game, [], "")?
+    let folder = "${root}/.rend/pixels/${found.name}/packed/${build_hex(std.crypto.sha256(bytes))}"
+    build_make(folder)?
+    let file = "${folder}/game.rpk"
+    if path_exists(file) && (std.sys.Fs.read(file) ?? []) == bytes { return file }
+    try { std.sys.Fs.write_atomic(file, bytes)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "write", file)
+    }
+    file
+}

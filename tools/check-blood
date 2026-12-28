@@ -29,6 +29,7 @@ cp -R "$dir/src/tools/export/projects" "$dir/catalog/tools/export/"
 cp -R "$dir/src/tools/pixels/worker/src" "$dir/catalog/tools/pixels/worker/"
 cp tools/pixels/worker/package.blood tools/pixels/worker/*.blood.in "$dir/catalog/tools/pixels/worker/"
 cp -R "$dir/src/engine" "$dir/catalog/"
+cp -R engine/shaders "$dir/catalog/engine/"
 mkdir -p "$dir/catalog/platform"
 cp -R "$dir/src/platform/quads" "$dir/catalog/platform/"
 cp -R templates/lantern "$dir/catalog/examples/"
@@ -140,11 +141,17 @@ done
         # The measured worker can open a PNG without a JS image or canvas library.
         printf '%b' "\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\010\000\000\000\010\010\006\000\000\000\304\017\276\213\000\000\000\017\111\104\101\124\170\332\143\150\040\000\030\106\206\002\000\004\346\200\001\252\342\070\216\000\000\000\000\111\105\116\104\256\102\140\202" > examples/lantern/page.png
         sed 's/"quads": 2048/"quads": 2048, "atlas": "page.png"/' examples/lantern/export.json > presented
+        mv examples/lantern/export.json original-manifest
         mv presented examples/lantern/export.json
+        packed=$(./rend pack lantern)
+        test -s "$packed"
+        test "$(./rend pack lantern)" = "$packed"
         ./rend check lantern --native --json > checked
         grep -qF '"passed":true' checked
         grep -qF 'frames drawn by the native recorder' checked
         grep -qF 'Its quads were drawn on the CPU' checked
+        mv original-manifest examples/lantern/export.json
+        rm examples/lantern/page.png
         printf '%s\n' '{"goals":{"snap wins":"38..55%"},"knobs":{"GOAL":"1..5"}}' > goal.json
         ./rend tune quiver --plan goal.json --seconds 1 --json > tuned
         grep -qF '"status":"found"' tuned

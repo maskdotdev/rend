@@ -147,21 +147,18 @@ test "every filter of every kind of picture matches a decoder of single bytes" {
     assert seed == 960
 }
 
-test "Paeth on four lanes picks what the specification picks" {
-    for a in 0..64 {
-        for b in 0..256 {
-            // An odd step visits every remainder and both ends.
-            for third in 0..52 {
-                let c = third * 5
-                let left = (4 * a) | (4 * a + 1) << 16 | (4 * a + 2) << 32 | (4 * a + 3) << 48
-                let guess = texture_paeth(left, b * 0x0001000100010001, c * 0x0001000100010001)
-                for lane in 0..4 {
-                    let wanted = texture_nearest((4 * a + lane).to_i64(), b.to_i64(), c.to_i64())
-                    if (guess >> (16 * lane).to_u32() & 0xffff).to_i64() != wanted { assert false }
-                }
+test "Paeth without distances picks what the specification picks" {
+    let wrong = 0u64
+    for a in 0..256u32 {
+        for b in 0..256u32 {
+            // A step of five visits both ends.
+            for fifth in 0..52u32 {
+                let c = fifth * 5
+                if texture_paeth(a, b, c).to_i64() != texture_nearest(a.to_i64(), b.to_i64(), c.to_i64()) { wrong += 1 }
             }
         }
     }
+    assert wrong == 0
 }
 
 test "red is in the low byte and every kind keeps its alpha" {

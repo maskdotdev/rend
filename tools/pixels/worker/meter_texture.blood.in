@@ -1,18 +1,5 @@
 namespace worker_entry
 
-// Only a measured sample opens pictures. Keep these out of the compiled session and replay.
-struct Invalid { message: str }
-
-fn meter_texture(path: str, atlas: bool) -> Texture needs { std.sys.Fs } fails { ProbeBroken } {
-    if path == "" {
-        let side = if atlas { 8u64 } else { 1u64 }
-        return Texture { width: side, height: side, pixels: Vec.filled(side * side, 0xff000000u32) }
-    }
-    let bytes = std.sys.Fs.read(path) ?? fail ProbeBroken { message: "Cannot read $path" }
-    if bytes.len() > 16 * 1024 * 1024 { fail ProbeBroken { message: "Too large a texture at $path" } }
-    try { texture_png(bytes, path)? } catch { Invalid { message } => fail ProbeBroken { message } }
-}
-
 fn meter_page(path: str, atlas: bool) -> Texture needs { std.sys.Fs } fails { ProbeBroken } {
     let image = meter_texture(path, atlas)?
     if atlas && (image.width % 8 != 0 || image.height % 8 != 0) {

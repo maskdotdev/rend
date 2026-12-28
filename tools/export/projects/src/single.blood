@@ -145,6 +145,7 @@ priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Valu
     files.insert("worker_entry/src/flash.blood", single_change(flash, "namespace projects\n", "namespace worker_entry\n")?)
     if !single_quads(project) { return }
     if single_textures(project) {
+        files.insert("worker_entry/src/meter_png.blood", single_template(root, "meter_png")?)
         let codec = path_read("${root}/tools/export/projects/src/texture.blood")?
         files.insert("worker_entry/src/texture.blood", single_change(codec, "namespace projects\n", "namespace worker_entry\n")?)
         let paths = Map.new<str, str>()

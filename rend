@@ -4,6 +4,7 @@
 #   ./rend ARGS...         run the CLI
 #   ./rend build           print the path to the current release binary
 #   ./rend games           list projects and their recording formats
+#   ./rend pack GAME       pack a file-based presentation and print its path
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
 #   ./rend run GAME        play a game on this computer
@@ -148,7 +149,7 @@ if [ "${1:-}" = --renderer ]; then
     shift 2
     case $1 in
         export) if [ "$2" = check ]; then REND_RENDERER_GAME=${3:-}; else REND_RENDERER_GAME=$2; fi ;;
-        dev|run|live|playtest|replay|fork|check|pace|devices|inspect|test|share) REND_RENDERER_GAME=$2 ;;
+        dev|run|live|pack|playtest|replay|fork|check|pace|devices|inspect|test|share) REND_RENDERER_GAME=$2 ;;
         riftfall) REND_RENDERER_GAME=riftfall ;;
         *) die 'Choose a game command, such as ./rend --renderer quads run riftfall.' ;;
     esac
@@ -160,7 +161,7 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/games|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/runs) shift; set -- "$1" --help ;;
+    help/games|help/pack|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/runs) shift; set -- "$1" --help ;;
 esac
 # Tells a game from a file or a command that older tools take in the same place.
 is_game() {
@@ -458,7 +459,7 @@ build_projects() {
 project_command=${1:-}
 if [ -n "$recording_command" ]; then project_command=playtest; fi
 case $project_command in
-    games|playtest|projects-path)
+    games|pack|playtest|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood

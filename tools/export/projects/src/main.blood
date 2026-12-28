@@ -52,6 +52,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let op = args[2].clone()
     if core_among(["fork", "replay", "inspect"], op) { return recording_command(root, cwd, op, args[3..])? }
     if op == "playtest" { return playtest(root, cwd, args[3..])? }
+    if op == "pack" { return packet_command(root, cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }
     if op == "sources" && args.len() == 6 {
@@ -59,9 +60,19 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     }
     if op == "catalog" { return catalog(root, true, true)? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
-    if settings || (op == "targets" && args.len() == 4) {
+    let packing = op == "pack-packets" && args.len() == 6
+    if packing || settings || (op == "targets" && args.len() == 4) {
         let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail Invalid { message: "Cannot read project settings" }
         let raw = std.json.Value.parse_bytes(input.view_of()) ?? fail Invalid { message: "Invalid project JSON" }
+        if packing {
+            let prefix: Vec<u8> = []
+            if args[3] != "" { prefix = std.sys.Fs.read(args[3]) ?? fail Invalid { message: "Cannot read game artwork" } }
+            let block = packet_pack(root, raw, prefix, args[4])?
+            try { std.sys.Fs.write_atomic(args[5], block)? } catch {
+                std.sys.IoError { .. } => fail Invalid { message: "Cannot write packed artwork" }
+            }
+            return "${block.len()}"
+        }
         if op == "targets" { return targets(raw, args[3] == "portable" || args[3] == "sdl").encode() }
         let project = canonical(raw)
         let home = path_relative(root, args[4])

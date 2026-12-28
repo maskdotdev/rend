@@ -201,13 +201,13 @@ export async function artwork(project) {
   const atlas = project.presentation?.atlas?.from
     ? relative(root, (await prepared(project, project.presentation.atlas)).art) : undefined
   const key = () => digest([...(project.art ? artInputs(project, source) : []),
-    ...(packets ? [...modules("tools/pixels/packet-art.mjs"), ...packets.packetFiles(project, atlas).inputs] : [])], JSON.stringify(project) + toolchain())
+    ...(packets ? [...modules("tools/pixels/packet-art.mjs"), ...packets.packingSources(), ...packets.packetFiles(project, atlas).inputs] : [])], JSON.stringify(project) + toolchain())
   const dir = await cached(project, "art", key, async dir => {
     const { bytes: original, report } = project.art ? await pack(project, source) : {}
-    const bytes = packets ? await packets.packPackets(project, original, atlas) : original
+    const bytes = packets ? await packets.packPackets(project, original, atlas, dir) : original
     const size = bytes.length > 4 ? bytes.readUInt32LE(0) : 0
     if (!size || size % 4 || size > ART_LIMIT) throw Error("game.rpk must unpack to whole words and at most 16 MiB")
-    writeFileSync(join(dir, "game.rpk"), bytes)
+    if (!packets) writeFileSync(join(dir, "game.rpk"), bytes)
     writeFileSync(join(dir, "sizes.json"), JSON.stringify(report ?? {}, null, 2) + "\n")
   })
   return join(dir, "game.rpk")

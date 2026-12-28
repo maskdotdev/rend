@@ -1,0 +1,263 @@
+namespace projects
+
+// Every presenter expects both pictures, so a game without one gets a black picture. It lies in the package as a
+// finished PNG. The compressed bytes inside it are part of the package's contents, so they must be the ones that
+// zlib writes at level 9. std.compress makes a valid stream of zeros too, but another one.
+
+/// A black RGB picture, the same file that encodePng in tools/lib/png.mjs writes.
+priv fn packet_empty(width: u64, height: u64) -> Vec<u8> {
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(width.to_u32())
+    head.push_u32_be(height.to_u32())
+    head.push_bytes([8, 2, 0, 0, 0]) // 8 bits, RGB, no interlace
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    packet_chunk("IHDR", head.view_of(), mut out)
+    // One byte before each row selects its filter, 0 for none.
+    packet_chunk("IDAT", packet_zeros((width * 3 + 1) * height), mut out)
+    packet_chunk("IEND", [], mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn packet_chunk(kind: str, body: [u8], mut out: std.bytes.Bytes) {
+    let named = std.bytes.Bytes.with_capacity(body.len() + 4)
+    named.push_str(kind)
+    named.push_bytes(body)
+    out.push_u32_be(body.len().to_u32())
+    out.push_bytes(named.view_of())
+    out.push_u32_be(std.hash.crc32(named.view_of()))
+}
+
+/// The lowest bit of each byte comes first.
+priv struct PacketBits { out: std.bytes.Bytes, bits: u64 = 0, count: u64 = 0 }
+
+priv fn PacketBits.put(mut b: PacketBits, value: u64, size: u64) {
+    b.bits |= value << b.count
+    b.count += size
+    while b.count >= 8 {
+        b.out.push_byte((b.bits & 255).to_u8())
+        b.bits >>= 8
+        b.count -= 8
+    }
+}
+
+/// Codes go out with their highest bit first.
+priv fn PacketBits.code(mut b: PacketBits, lengths: [u64], symbol: u64) {
+    let code = packet_canonical(lengths, symbol)
+    let size = lengths[symbol]
+    for i in 0..size { b.put((code >> (size - 1 - i)) & 1, 1) }
+}
+
+/// The code of a symbol, from the lengths of all of them (RFC 1951, 3.2.2).
+priv fn packet_canonical(lengths: [u64], symbol: u64) -> u64 {
+    let size = lengths[symbol]
+    let code = 0u64
+    for shorter in 1..size {
+        let same = 0u64
+        for length in lengths { if length == shorter { same += 1 } }
+        code = (code + same) * 2
+    }
+    for i in 0..symbol { if lengths[i] == size { code += 1 } }
+    code
+}
+
+/// How zlib reads `size` zeros. It never looks back to the very first byte, so two of them stand alone. Then come
+/// copies of the byte before, 258 at a time, and what is left. A rest under three bytes cannot be a copy.
+priv struct PacketRun { single: u64, full: u64, rest: u64 }
+
+priv fn packet_run(size: u64) -> PacketRun {
+    if size < 3 { return PacketRun { single: size, full: 0, rest: 0 } }
+    let full = (size - 2) / 258
+    let rest = (size - 2) % 258
+    if rest < 3 { PacketRun { single: 2 + rest, full, rest: 0 } } else { PacketRun { single: 2, full, rest } }
+}
+
+/// The zlib stream of that many zeros at level 9.
+priv fn packet_zeros(size: u64) -> Vec<u8> {
+    let run = packet_run(size)
+    if run.single + run.full + 1 >= 16383 {
+        // zlib starts another block here. No package has such a large empty picture.
+        return std.compress.deflate.deflate_zlib_level(std.bytes.of_str("\0".repeat(size)), 9)
+    }
+    let literals = packet_counts(286)
+    literals[0] = run.single
+    literals[256] = 1
+    literals[285] = run.full
+    let distances = packet_counts(30)
+    distances[0] = run.full
+    let last = 0u64
+    if run.rest > 0 {
+        while last + 1 < 29 && std.compress.deflate.LENGTH_BASE[last + 1].to_u64() <= run.rest { last += 1 }
+        literals[257 + last] = 1
+        distances[0] += 1
+    }
+    let extra: u64 = if run.rest > 0 { std.compress.deflate.LENGTH_EXTRA[last].to_u64() } else { 0 }
+    let above: u64 = if run.rest > 0 { run.rest - std.compress.deflate.LENGTH_BASE[last].to_u64() } else { 0 }
+
+    let own = packet_lengths(literals)
+    let near = packet_lengths(distances)
+    let usual: Vec<u64> = []
+    for i in 0..288u64 { usual.push(if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 }) }
+    let flat: Vec<u64> = []
+    for _ in 0..30u64 { flat.push(5) }
+
+    // The lengths of the codes, packed with codes of their own.
+    let packed: Vec<PacketLength> = []
+    packet_pack_lengths(own, mut packed)
+    packet_pack_lengths(near, mut packed)
+    let kinds = packet_counts(19)
+    for item in packed { kinds[item.symbol] += 1 }
+    let short = packet_lengths(kinds)
+    let shown = 19u64
+    while shown > 4 && short_at(short, std.compress.deflate.CL_ORDER[shown - 1].to_u64()) == 0 { shown -= 1 }
+
+    let dynamic = 14 + 3 * shown + extra + packet_cost(literals, own) + distances[0] * near[0]
+    for item in packed { dynamic += short_at(short, item.symbol) + item.size }
+    let fixed = extra + packet_cost(literals, usual) + distances[0] * 5
+    let simple = (fixed + 10) / 8 <= (dynamic + 10) / 8
+
+    let b = PacketBits { out: std.bytes.Bytes.new() }
+    b.out.push_bytes([0x78, 0xda])
+    b.put(1, 1)
+    b.put(if simple { 1 } else { 2 }, 2)
+    if !simple {
+        b.put(packet_used(own) - 257, 5)
+        b.put(packet_used(near) - 1, 5)
+        b.put(shown - 4, 4)
+        for i in 0..shown { b.put(short_at(short, std.compress.deflate.CL_ORDER[i].to_u64()), 3) }
+        for item in packed {
+            b.code(short, item.symbol)
+            b.put(item.value, item.size)
+        }
+    }
+    let codes = if simple { usual } else { own }
+    let places = if simple { flat } else { near }
+    // A rest of one or two zeros follows the copies.
+    for _ in 0..std.num.min(run.single, 2) { b.code(codes, 0) }
+    for _ in 0..run.full {
+        b.code(codes, 285)
+        b.code(places, 0)
+    }
+    if run.rest > 0 {
+        b.code(codes, 257 + last)
+        b.put(above, extra)
+        b.code(places, 0)
+    }
+    for _ in 2..std.num.max(run.single, 2) { b.code(codes, 0) }
+    b.code(codes, 256)
+    if b.count > 0 { b.put(0, 8 - b.count) }
+    // Adler-32 of zeros, whose lower half stays 1.
+    b.out.push_u32_be(((size % 65521) << 16 | 1).to_u32())
+    b.out.view_of().to_vec()
+}
+
+priv fn short_at(lengths: [u64], symbol: u64) -> u64 { lengths[symbol] }
+
+priv fn packet_counts(size: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..size { out.push(0) }
+    out
+}
+
+priv fn packet_cost(counts: [u64], lengths: [u64]) -> u64 {
+    let bits = 0u64
+    for i in 0..counts.len() { bits += counts[i] * lengths[i] }
+    bits
+}
+
+/// How many lengths count, up to the last symbol that has a code.
+priv fn packet_used(lengths: [u64]) -> u64 {
+    let used = lengths.len()
+    while used > 0 && lengths[used - 1] == 0 { used -= 1 }
+    used
+}
+
+/// One symbol of the packed lengths and the bits that follow it.
+priv struct PacketLength { symbol: u64, value: u64, size: u64 }
+
+/// Lengths other than 0 never repeat often enough here for the code that copies them.
+priv fn packet_pack_lengths(lengths: [u64], mut out: Vec<PacketLength>) {
+    let used = packet_used(lengths)
+    let at = 0u64
+    while at < used {
+        let run = 0u64
+        while at + run < used && run < 138 && lengths[at + run] == 0 { run += 1 }
+        if run > 10 { out.push(PacketLength { symbol: 18, value: run - 11, size: 7 }) }
+        else if run > 2 { out.push(PacketLength { symbol: 17, value: run - 3, size: 3 }) }
+        else {
+            run = 1
+            out.push(PacketLength { symbol: lengths[at], value: 0, size: 0 })
+        }
+        at += run
+    }
+}
+
+/// The heap from which zlib takes the two rarest nodes. The order of equal ones decides the lengths, so this
+/// follows build_tree and pqdownheap in its trees.c step by step. Nothing here gets deep enough for its limits.
+priv struct PacketTree { counts: Vec<u64>, depths: Vec<u64>, heap: Vec<u64>, size: u64 }
+
+priv fn PacketTree.before(t: PacketTree, a: u64, b: u64) -> bool {
+    t.counts[a] < t.counts[b] || t.counts[a] == t.counts[b] && t.depths[a] <= t.depths[b]
+}
+
+priv fn PacketTree.sink(mut t: PacketTree, from: u64) {
+    let at = from
+    let node = t.heap[at]
+    while at * 2 <= t.size {
+        let next = at * 2
+        if next < t.size && t.before(t.heap[next + 1], t.heap[next]) { next += 1 }
+        if t.before(node, t.heap[next]) { break }
+        t.heap[at] = t.heap[next]
+        at = next
+    }
+    t.heap[at] = node
+}
+
+/// The length of the code for each symbol, 0 for one that never occurs.
+priv fn packet_lengths(counts: [u64]) -> Vec<u64> {
+    let t = PacketTree { counts: counts.to_vec(), depths: packet_counts(counts.len()), heap: [0], size: 0 }
+    let next = 0u64
+    for i in 0..counts.len() {
+        if counts[i] > 0 {
+            t.heap.push(i)
+            next = i + 1
+        }
+    }
+    // Some decoders want two codes, so zlib always writes two.
+    while t.heap.len() < 3 {
+        let spare: u64 = if next < 2 { next } else { 0 }
+        next += 1
+        t.counts[spare] = 1
+        t.heap.push(spare)
+    }
+    t.size = t.heap.len() - 1
+    let start = t.size / 2
+    while start > 0 {
+        t.sink(start)
+        start -= 1
+    }
+    let parents = packet_counts(counts.len())
+    while t.size > 1 {
+        let a = t.heap[1]
+        t.heap[1] = t.heap[t.size]
+        t.size -= 1
+        t.sink(1)
+        let b = t.heap[1]
+        let node = t.counts.len()
+        t.counts.push(t.counts[a] + t.counts[b])
+        t.depths.push(std.num.max(t.depths[a], t.depths[b]) + 1)
+        parents.push(0)
+        parents[a] = node
+        parents[b] = node
+        t.heap[1] = node
+        t.sink(1)
+    }
+    // A parent always comes after its children, and the last node is the root.
+    let deep = packet_counts(parents.len())
+    let at = parents.len() - 1
+    while at > 0 {
+        at -= 1
+        if parents[at] > 0 { deep[at] = deep[parents[at]] + 1 }
+    }
+    deep.slice(0, counts.len())
+}

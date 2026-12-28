@@ -1,0 +1,114 @@
+namespace projects
+
+// Prepares shader text for a package. Keep every byte in step with quadShader and lean in
+// tools/pixels/packet-art.mjs, since the players and tools/shade count lines in the result.
+
+priv const PACKET_NEXT: str = "#line 4\n"
+
+/// The marked lines of the two shared shaders, for just the pages and clips of one game. GLSL ES 3 needs a
+/// literal sampler at each read. CLIPS and PAGES are lines for all of them, PAGE is one for each page and
+/// PICK chooses the one to run.
+priv fn packet_quads(text: str, pages: u64, clips: bool) -> str {
+    let bytes: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let at = 0u64
+    while at < bytes.len() {
+        let end = packet_line(bytes, at)
+        let next = end + packet_break(bytes, end)
+        // Only a plain line feed ends a marked line.
+        let marked = end < bytes.len() && bytes[end] == 10 && packet_marked(text[at..end], pages, clips, mut out)
+        if !marked { out.push_bytes(bytes[at..next]) }
+        at = next
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Writes what stands in place of a marked line. Any other line is left to the caller.
+priv fn packet_marked(line: str, pages: u64, clips: bool, mut out: std.bytes.Bytes) -> bool {
+    let spaces = 0u64
+    while spaces < line.len() && line.byte(spaces) == 32 { spaces += 1 }
+    let indent = line[0..spaces]
+    let rest = line[spaces..line.len()]
+    for name in ["PAGES", "PAGE", "PICK", "CLIPS"] {
+        let mark = "// @${name}@ "
+        if !rest.starts_with(mark) { continue }
+        let code = rest[mark.len()..rest.len()]
+        if name == "CLIPS" {
+            if clips { out.push_str("${indent}${code}\n") }
+        } else if pages > 1 {
+            if name == "PAGES" { out.push_str("${indent}${code}\n") }
+            else if name == "PAGE" { for page in 1..pages { packet_own(indent, code, page, mut out) } }
+            else {
+                out.push_str("${indent}if (vPage > 0u) {\n")
+                packet_pick(1, pages - 1, "${indent}    ", code, mut out)
+                out.push_str("${indent}}\n")
+            }
+        }
+        return true
+    }
+    false
+}
+
+priv fn packet_own(indent: str, code: str, page: u64, mut out: std.bytes.Bytes) {
+    out.push_str("${indent}${code.replace("@N@", "${page}")}\n")
+}
+
+/// An outline reads nine times for a pixel, so each comparison leaves out half of the pages.
+priv fn packet_pick(first: u64, last: u64, indent: str, code: str, mut out: std.bytes.Bytes) {
+    if first == last {
+        packet_own(indent, code, first, mut out)
+        return
+    }
+    let middle = (first + last + 1) / 2
+    out.push_str("${indent}if (vPage < ${middle}u) {\n")
+    packet_pick(first, middle - 1, "${indent}    ", code, mut out)
+    out.push_str("${indent}}\n")
+    packet_pick(middle, last, indent, code, mut out)
+}
+
+/// Comments go and lines stay, so an error still names the right one.
+priv fn packet_lean(text: str) -> Vec<u8> {
+    let bytes: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let at = 0u64
+    while at < bytes.len() {
+        let end = packet_line(bytes, at)
+        let next = end + packet_break(bytes, end)
+        let keep = at
+        while keep < end && !(bytes[keep] == '/' && keep + 1 < end && bytes[keep + 1] == '/') { keep += 1 }
+        if keep < end { while keep > at && (bytes[keep - 1] == 32 || bytes[keep - 1] == 9) { keep -= 1 } }
+        out.push_bytes(bytes[at..keep])
+        out.push_bytes(bytes[end..next])
+        at = next
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Where the line that starts here ends, without its line break.
+priv fn packet_line(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && !path_line_end(bytes, at) { at += 1 }
+    at
+}
+
+/// How many bytes break the line here. U+2028 and U+2029 take three.
+priv fn packet_break(bytes: [u8], at: u64) -> u64 {
+    if at >= bytes.len() { 0 } else if bytes[at] == 0xe2 { 3 } else { 1 }
+}
+
+/// Reads a shader. Damaged UTF-8 becomes U+FFFD, as it does in Node. `pages` is 0 for a shader without marks.
+priv fn packet_code(root: str, file: str, pages: u64, clips: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    let text = std.text.from_utf8_lossy(packet_read(root, file)?)
+    if pages == 0 { packet_lean(text) } else { packet_lean(packet_quads(text, pages, clips)) }
+}
+
+/// The web renderer adds three lines of its own and counts errors from the line after them.
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    let out = std.bytes.Bytes.new()
+    for i in 0..files.len() {
+        if i > 0 { out.push_str("\n${PACKET_NEXT}") }
+        // Only the first file is shared and has marks.
+        out.push_bytes(packet_code(root, files[i], if i == 0 { pages } else { 0 }, clips)?)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
