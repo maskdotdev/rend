@@ -6,12 +6,13 @@ import { execFileSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { firstPictures } from "../../tools/pixels/export.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { sessionHeader } from "../../tools/export/portable.mjs"
 import { root, streamModule, stripModule, web } from "../../tools/pixels/build.mjs"
 import { nativeEncoder, gpuEncoder } from "../../tools/pixels/lossless.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
-import { encodePng } from "../../tools/lib/png.mjs"
+import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 
 process.chdir(root)
 mkdirSync(".rend/qa", { recursive: true })
@@ -39,6 +40,10 @@ try {
       data.set([x >> 2, y >> 2, 140, (x + y) & 255], 4 * (y * width + x))
     }
   if (mips) for (let y = 64; y < 144; y++) for (let x = 64; x < 144; x++)
+    data.set([240, 10, 10, 255], 4*(y*width+x))
+  // Walk samples the top-left 8x8. The only usable mip during the
+  // network stall must also show this marker at the original coordinates.
+  if (mips) for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++)
     data.set([240, 10, 10, 255], 4*(y*width+x))
   const source = encodePng({ width, height, data })
   writeFileSync(join(home, "one.png"), source)
@@ -216,7 +221,11 @@ try {
 // an evicted place when the detail finally arrives.
 async function networkProbe(browser, project) {
   const index = await web(project, { online: true })
-  const page = await browser.newPage()
+  const opening = await firstPictures(project)
+  assert.equal(opening.count, 0)
+  assert.equal(opening.bytes, opening.prefetchBytes)
+  assert(opening.prefetchBytes > 0)
+  const page = await browser.newPage({ viewport:{ width:512, height:256 } })
   let guesses = 0, details = 0, release
   const hold = new Promise(resolve => { release = resolve })
   try {
@@ -224,12 +233,31 @@ async function networkProbe(browser, project) {
       const path = new URL(route.request().url()).pathname
       if (path === "/") return route.fulfill({ path:index, contentType:"text/html" })
       assert.match(path, /^\/files\/[0-9a-f]{24}\.[a-z0-9]+$/)
-      if (path.endsWith(".mip")) guesses++
+      if (path.endsWith(".mip")) {
+        assert.equal(readFileSync(join(dirname(index),path)).length, opening.prefetchBytes)
+        guesses++
+      }
       if (path.endsWith(".rpi")) {
         details++
         await hold
       }
       await route.fulfill({ path:join(dirname(index),path) })
+    })
+    // Simulate a busy driver without sleeping on the UI thread. Force two
+    // real frames of waiting before the first texture can be accepted.
+    await page.addInitScript(() => {
+      const gl = WebGL2RenderingContext.prototype
+      const poll = gl.clientWaitSync
+      window.waitingForMip = true
+      window.polls = 0
+      gl.clientWaitSync = function (fence, flags, timeout) {
+        if (timeout !== 0) throw Error("Blocking wait in picture loader")
+        if (window.waitingForMip) {
+          window.polls++
+          return this.TIMEOUT_EXPIRED
+        }
+        return poll.apply(this, arguments)
+      }
     })
     const warm = page.waitForResponse(response => response.url().endsWith(".mip"))
     await page.goto("https://probe.invalid/?test")
@@ -241,9 +269,16 @@ async function networkProbe(browser, project) {
       for (const type of ["keydown","keyup"]) window.dispatchEvent(new KeyboardEvent(type,{code}))
     }, code)
     await tap("Space")
+    await page.waitForFunction(() => window.polls >= 2)
+    assert.equal(await page.evaluate(() => rendTest.snapshot()[3]), 0)
+    await page.evaluate(() => { window.waitingForMip = false })
     await page.waitForFunction(() => rendTest.snapshot()[2] === 2)
     assert.equal(guesses, 1)
     assert.equal(details, 1)
+    const shot = decodePng(await page.locator("#game").screenshot())
+    const at = 4 * ((shot.height >> 1) * shot.width + (shot.width >> 2))
+    const [r,g,b] = shot.data.subarray(at,at+3)
+    assert(r > 210 && g < 40 && b < 40, "Missing first-mip marker: " + [r,g,b])
     await tap("Backspace")
     await page.waitForFunction(() => !rendTest.snapshot()[1])
     release()

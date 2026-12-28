@@ -1,0 +1,139 @@
+// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms]
+// No network. Measure the actual exported player from a key press, including
+// the wait for the next game step. A WebGL submission isn't scan-out.
+import assert from "node:assert/strict"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { extname, join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { encodePng } from "../../tools/lib/png.mjs"
+import { readGame } from "../../tools/export/project.mjs"
+import { root, web } from "../../tools/pixels/build.mjs"
+import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
+
+function sample() {
+  const data = Buffer.alloc(2048 * 2048 * 4)
+  for (let y = 0; y < 2048; y++) for (let x = 0; x < 2048; x++) {
+    data.set([x >>> 3, y >>> 3, (x ^ y) & 255, (x + y) & 255], 4 * (y * 2048 + x))
+  }
+  return encodePng({ width: 2048, height: 2048, data })
+}
+
+function installMeter() {
+  const gl = WebGL2RenderingContext.prototype
+  const set = gl.texParameteri, store = gl.texStorage2D
+  window.meter = {}
+  gl.texStorage2D = function (target, levels, format, width, height) {
+    if (window.begin && width === 2048 && height === 2048) {
+      meter.format = format
+      meter.storage = performance.now() - begin
+    }
+    return store.apply(this, arguments)
+  }
+  const error = gl.getError
+  let checking
+  gl.texParameteri = function (target, key, level) {
+    const answer = set.apply(this, arguments)
+    if (window.begin && key === this.TEXTURE_MIN_LOD) {
+      if (level === 3) meter.submitted = performance.now() - begin
+      checking = level
+    }
+    return answer
+  }
+  // Observe the production check. Injecting a flush, readback or error
+  // query in the timed path would synchronize the browser with the GPU.
+  gl.getError = function () {
+    const start = performance.now()
+    const code = error.apply(this, arguments)
+    if (checking !== undefined) {
+      if (code) throw Error("Texture upload refused")
+      meter["lod" + checking] = performance.now() - begin
+      if (checking === 3) meter.sync = performance.now() - start
+      checking = undefined
+    }
+    return code
+  }
+}
+
+async function play({ progressive, delay }) {
+  // Report the title interval separately. Early input can overlap GPU startup.
+  await new Promise(resolve => setTimeout(resolve, delay))
+  window.begin = performance.now()
+  for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
+  while (performance.now() - begin < 10000 && failure.hidden) {
+    await new Promise(requestAnimationFrame)
+    const state = rendTest.snapshot()
+    if (state[1]) meter.room ??= performance.now() - begin
+    if (state[3] === 1) meter.ready ??= performance.now() - begin
+    if (state[2] === 2 && state[3] === 1 && state[4] === 2) {
+      meter.arrival ??= performance.now() - begin
+      if (!progressive || meter.lod0) return meter
+    }
+  }
+  throw Error("Did not finish loading both places: " + failure.textContent)
+}
+
+const source = process.argv[2], ext = source ? extname(source) : ".png"
+assert.match(ext, /^\.(png|webp)$/)
+const delay = Number(process.argv[3] ?? 150)
+assert(Number.isInteger(delay) && delay >= 0 && delay <= 10000)
+console.log("Title interval", delay, "ms")
+const pixels = source ? readFileSync(source) : sample()
+process.chdir(root)
+mkdirSync(".rend/qa", { recursive: true })
+const dir = mkdtempSync(join(root, ".rend/qa/mip-time-"))
+try {
+  const variants = ["whole", "cold", "predicted"], urls = {}
+  for (const variant of variants) {
+    const home = join(dir, variant, "walk"), config = join(home, "export.json")
+    cpSync("tests/games/walk", home, { recursive: true })
+    const game = JSON.parse(readFileSync(config))
+    game.pictures.files[0] = "one" + ext
+    game.pictures.blocks = true
+    game.pictures.bake = "smaller"
+    if (variant !== "whole") game.pictures.mipFirst = true
+    if (variant === "predicted") game.pictures.prefetch = [1, 2]
+    writeFileSync(join(home, game.pictures.files[0]), pixels)
+    writeFileSync(config, JSON.stringify(game))
+    urls[variant] = pathToFileURL(await web(readGame(home))).href + "?test"
+  }
+  const { chromium, webkit } = await loadPlaywright()
+  for (const name of ["webkit", "chromium", "throttled"]) {
+    const browser = name === "webkit" ? await webkit.launch() : await chromium.launch({
+      args: name === "throttled" ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] :
+        ["--enable-gpu", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])],
+    })
+    try {
+      const samples = { whole: [], cold: [], predicted: [] }
+      for (let round = 0; round < 5; round++) {
+        for (const kind of round % 2 ? [...variants].reverse() : variants) {
+          const page = await browser.newPage({ viewport: { width: 800, height: 400 } })
+          if (name === "throttled") {
+            const cdp = await page.context().newCDPSession(page)
+            await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
+          }
+          await page.addInitScript(installMeter)
+          await page.goto(urls[kind])
+          await page.waitForFunction(() => window.rendTest)
+          if (!round && kind === "whole") console.log(name, await page.evaluate(() => {
+            const gl = game.getContext("webgl2")
+            const info = gl.getExtension("WEBGL_debug_renderer_info")
+            return gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)
+          }))
+          const times = await page.evaluate(play, {progressive:kind !== "whole", delay})
+          assert(times.format, "Supply a 2048 × 2048 picture")
+          if (kind !== "whole") assert(times.lod3 > 0 && times.lod0 >= times.lod3)
+          samples[kind].push(times)
+          console.log(name, kind, JSON.stringify(times))
+          await page.close()
+        }
+      }
+      for (const [kind, rows] of Object.entries(samples)) {
+        for (const metric of ["room", "storage", "submitted", "sync", "lod3", "ready", "arrival", "lod0"]) {
+          if (!(metric in rows[0])) continue
+          const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
+          console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), "ms")
+        }
+      }
+    } finally { await browser.close() }
+  }
+} finally { rmSync(dir, { recursive: true, force: true }) }

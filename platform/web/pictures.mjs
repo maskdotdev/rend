@@ -362,7 +362,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
   const warned = new Set()
   const batch = new Uint32Array(2 + 2 * places)
   batch[0] = kind
-  let idleUpload
+  let idleUpload, confirming
   let opened = false // whether everything the game first asked for has been there
   let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
   const options = { early: !!predict, strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
@@ -433,6 +433,10 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
   }
 
   function cancel(slot) {
+    if (confirming?.slot === slot) {
+      gl.deleteSync(confirming.fence)
+      confirming = null
+    }
     slot.ticket++
     slot.controller?.abort()
     clearTimeout(slot.timeout)
@@ -443,6 +447,35 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
     slot.pending = false
     slot.upload = slot.retry = slot.controller = slot.bytes = null
     decode()
+  }
+
+  // A synchronous error query during shader startup can stall the game.
+  // Poll only one fence at a time so uploads cannot consume each other's
+  // errors. Cancellation retires the fence along with its texture.
+  function confirmMip() {
+    const { slot, fence } = confirming
+    const state = gl.clientWaitSync(fence, 0, 0)
+    if (state === gl.TIMEOUT_EXPIRED) return false
+    confirming = null
+    gl.deleteSync(fence)
+    const job = slot.upload
+    if (gl.getError() !== gl.NO_ERROR || state === gl.WAIT_FAILED) {
+      rejected(slot, job)
+      return false
+    }
+    if (slot.page) gl.deleteTexture(slot.page)
+    slot.page = job.page
+    job.lod = 3
+    bind(slot, slot.page)
+    redraw()
+    return true
+  }
+
+  function rejected(slot, job) {
+    if (job.page === slot.page) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, job.lod)
+    bind(slot, slot.page || blank)
+    if (job.compressed) { format = 0; request(slot) }
+    else { cancel(slot); failed(slot, "Texture upload refused") }
   }
 
   function failed(slot, error) {
@@ -598,6 +631,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
     // One budget for all places together. Keep a partial texture out of the shader. Four times as much may go while the
     // game opens, when a picture that is late looks worse than a frame that is.
     upload() {
+      if (confirming && !confirmMip()) return
       if (mips) idleUpload = this
       opened ||= slots.every(slot => slot.page || !slot.file) && slots.some(slot => slot.page)
       let budget = (opened ? 256 : 1024) * 1024, until = 0
@@ -649,13 +683,21 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
           // A rejected refinement must leave the last complete mip usable.
           const lod = band.coarse ? 3 : band.reverse ? band.level-1 : 0
           if (promote) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, lod)
-          if ((promote || (!band.more && job.compressed)) && gl.getError() !== gl.NO_ERROR) {
-            if (job.page === slot.page) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, job.lod)
-            bind(slot, slot.page || blank)
-            if (job.compressed) { format = 0; request(slot) }
-            else { cancel(slot); failed(slot, "Texture upload refused") }
-            return
+          if (band.coarse) {
+            const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+            if (fence) {
+              confirming = { slot, fence }
+              bind(slot, slot.page || blank)
+              gl.flush()
+              // WebGL only signals a new sync after returning to the event
+              // loop. Try once between frames, then only at frame cadence.
+              setTimeout(() => {
+                if (confirming?.fence === fence && !document.hidden) confirmMip()
+              }, 3)
+              return
+            }
           }
+          if ((promote || (!band.more && job.compressed)) && gl.getError() !== gl.NO_ERROR) return rejected(slot, job)
           if (promote && band.more) {
             job.lod = lod
             if (slot.page && slot.page !== job.page) gl.deleteTexture(slot.page)

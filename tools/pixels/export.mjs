@@ -50,13 +50,15 @@ export async function firstPictures(project) {
   }
   const route = project.pictures.forecast
   if (route) {
+    let prefetchBytes = 0
     // An unused route hint fetches just its prefix. Charge it against the
     // first-second allowance even if the game requests no pictures at all.
     for (const id of new Set([route[0], ...Array.from(asked, file => route[file])])) {
       if (!id || asked.has(id)) continue
       const data = webGpuPage(pictureBytes(project.pictures.files[id-1]), project.pictures.bake, true)
-      if (data.toString("ascii",0,4) === "RMP1") bytes += 24 + data.readUInt32LE(16)
+      if (data.toString("ascii",0,4) === "RMP1") prefetchBytes += 24 + data.readUInt32LE(16)
     }
+    return { count: asked.size, bytes: bytes + prefetchBytes, prefetchBytes }
   }
   return { count: asked.size, bytes }
 }
