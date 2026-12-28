@@ -65,6 +65,7 @@ export function readPictureCells(project) {
 }
 export function packCells(input) { return packBinary("pack-cells", input) }
 
+export const muralWords = input => packBinary("mural-words", input)
 export const paletteImage = input => packBinary("palette-png", input)
 export const fontDistances = input => packBinary("font-distances", input)
 export const webPage = input => packBinary("web-page", input)
@@ -77,7 +78,7 @@ export function decodeWebP(input) {
 function packBinary(op, input) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   const args = [root, process.cwd(), op]
-  const maxBuffer = op === "web-colors" ? (64 << 20) + 8 : 32 << 20
+  const maxBuffer = op === "web-colors" ? (64 << 20) + 8 : op === "mural-words" ? 76 << 20 : 32 << 20
   return runArtBinary(binary, args, input, maxBuffer)
 }
 
