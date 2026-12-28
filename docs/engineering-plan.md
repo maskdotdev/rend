@@ -278,9 +278,13 @@ On an M5 Pro under concurrent build load, five fresh browsers per backend ran th
 | Chromium Metal | 104.6 | 3.6 | 7.5 | 19.5 | 119.4 |
 | Chromium SwiftShader, 4× CPU slowdown | 250.9 | 13.1 | 418.5 | 426.4 | 484.9 |
 
-A separate paired run alternated frozen exports of `d084359` and `18f37dd` in ten fresh throttled Chromium processes. Median time from input to sprite submission fell from 563.1 to 424.7 ms, while navigation to title submission rose from 229.3 to 269.9 ms. Navigation through the sprite, including the title interval, fell from 975.9 to 871.5 ms. The software renderer still missed 50 ms on every cold run. The next bottleneck is the wait after submission.
+A separate paired run alternated frozen exports of `d084359` and `18f37dd` in ten fresh throttled Chromium processes. Median time from input to sprite submission fell from 563.1 to 424.7 ms, while navigation to title submission rose from 229.3 to 269.9 ms. Navigation through the sprite, including the title interval, fell from 975.9 to 871.5 ms. After mobile emulation stopped, repeating the ten fresh launches brought sprite submission from 611.4 to 382.3 ms and title submission from 233.7 to 217.9 ms. The title result varied in direction. The software renderer still missed 50 ms on every cold run. Its largest delay was the wait after submission.
+
+In the separate `--adaptive` run using a shared browser process per backend, the median adaptive sprite submission was 21.1 ms in Chromium Metal, 50.0 ms in WebKit and 31.4 ms in throttled SwiftShader. These runs include other variants before the first adaptive sample.
 
 In a single cold native adaptive probe, SDL video initialization took 115.7 ms, the window 52.6 ms, the GL context 17.6 ms and preparation 1.1 ms. After that, the first request took 17.8 ms to become usable and 26.6 ms through sampled readback. Total time from probe entry through readback was 213.5 ms. The paired predicted probe sampled in 18.8 ms from request. These do not establish cold game launch on a phone.
+
+For six alternating macOS replays per build, median maximum RSS went from 114.77 to 114.45 MiB. Median peak footprint went from 197.81 to 196.94 MiB as reported by `/usr/bin/time -l`. The ranges overlap. All twelve runs verified 480 inputs with hash `412284216`. With the compact Walk fixture, package size changed by +1,000 bytes on macOS, +721 on Windows, +1,512 on iOS and zero on Android. The small adaptive web fixture grew by 598 bytes offline and its online index by 304 bytes. With residency disabled, those increases were 354 and 316 bytes. The nonadaptive decoder omits the Blood export, but the shared web host still carries the dispatch code.
 
 #### Artwork measurements
 
