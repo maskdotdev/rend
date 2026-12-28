@@ -65,6 +65,18 @@ export function readPictureCells(project) {
 }
 export function packCells(input) { return packBinary("pack-cells", input) }
 
+export function fitRow(files, { width, height, count = files.length, cellWidth = 0, cellHeight = 0, percent = 100, mirror = false, threshold = 32 }) {
+  if (files.length !== 1 && files.length !== count) throw Error("Expected one picture or a picture for each sprite")
+  function words(...values) {
+    const bytes = Buffer.alloc(4 * values.length)
+    values.forEach((v, i) => bytes.writeUInt32LE(v, 4 * i))
+    return bytes
+  }
+  const header = words(width, height, count, cellWidth, cellHeight, percent, Number(mirror), threshold)
+  const input = Buffer.concat([header, ...files.flatMap(file => [words(file.length), file])])
+  return packBinary("fit-row", input)
+}
+
 export const muralWords = input => packBinary("mural-words", input)
 export const paletteImage = input => packBinary("palette-png", input)
 export const fontDistances = input => packBinary("font-distances", input)

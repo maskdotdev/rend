@@ -66,6 +66,9 @@ priv fn filter_tap(origin: u64, side: u64, size: u64, extent: u64, x: u64) -> Fi
     let forward = size.to_f32()/side.to_f32()
     let scale = 1.0f32/forward
     let center = std.f32.fma(x.to_f32()+0.5, scale, (origin.to_f32()*forward)*scale)
+    filter_sample(center,extent)
+}
+priv fn filter_sample(center: f32, extent: u64) -> FilterTap {
     let phase = center+0.5
     let t = phase-phase.floor()
     let at = [0u64; 4]
@@ -98,6 +101,9 @@ priv fn filter_premul(p: u32, c: u64, webp: bool) -> u32 {
 }
 
 priv fn filter_pixel(image: Texture, x: FilterTap, y: FilterTap, webp: bool) -> u32 {
+    filter_cover(image,x,y,webp,1.0)
+}
+priv fn filter_cover(image: Texture, x: FilterTap, y: FilterTap, webp: bool, coverage: f32) -> u32 {
     let acc = [0.0f32; 4]
     for j in 0..4 {
         for i in 0..4 {
@@ -114,7 +120,7 @@ priv fn filter_pixel(image: Texture, x: FilterTap, y: FilterTap, webp: bool) -> 
     let pixel = 0u32
     for c in 0..4 {
         let v = std.num.max(0.0f32, std.num.min(acc[c], a))
-        pixel |= (v*255.0).round_ties_even().to_u32() << (8*c).to_u32()
+        pixel |= (v*coverage*255.0).round_ties_even().to_u32() << (8*c).to_u32()
     }
     pixel
 }

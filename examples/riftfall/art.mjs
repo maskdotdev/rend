@@ -5,8 +5,9 @@ import { homedir } from "node:os"
 import { dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { packPlates, pictureStream, runArtBinary } from "../../tools/export/resolver.mjs"
-import { fontInputs, loadCanvas, pack } from "../../tools/art/pack.mjs"
+import { fitRow, packPlates, pictureStream, runArtBinary } from "../../tools/export/resolver.mjs"
+import { encodePng } from "../../tools/lib/png.mjs"
+import { fontInputs, pack } from "../../tools/art/pack.mjs"
 import { artGenerator } from "../../tools/pixels/build.mjs"
 import { palettePng } from "../../tools/art/palette.mjs"
 
@@ -34,44 +35,20 @@ const sheets = [
 
 // Trim transparent source padding before fitting each silhouette to its role.
 // The player draws from the center of a frame, including during a turn.
-async function roster(out, recipe, inputs, sources) {
-  const { createCanvas, loadImage } = loadCanvas()
+function roster(out, recipe, inputs, sources) {
   for (const [row, [width, height, names]] of sheets.entries()) {
     const file = "roster-" + row + ".png"
-    const c = createCanvas(names.length * width, height).getContext("2d")
-    c.imageSmoothingQuality = "high"
-    for (const [i, name] of names.entries()) {
-      const fallback = recipe.sprites[[1, 3, 4, 3, 2][row]]
-      const path = sources ? join(sources, extname(name) ? name : approved + name + ".png") : join(assets, fallback.file)
-      inputs.push(path)
-      const image = await loadImage(path)
-      const w = sources ? image.width : fallback.width, h = sources ? image.height : fallback.height
-      const pixels = createCanvas(w, h).getContext("2d")
-      pixels.drawImage(image, 0, 0)
-      const { data } = pixels.getImageData(0, 0, w, h)
-      let left = w, top = h, right = -1, bottom = -1
-      for (let y = 0; y < h; ++y) for (let x = 0; x < w; ++x) {
-        if (data[(y * w + x) * 4 + 3] < 32) continue
-        left = Math.min(left, x)
-        top = Math.min(top, y)
-        right = Math.max(right, x)
-        bottom = Math.max(bottom, y)
-      }
-      if (left > right) throw Error("Empty creature in " + path)
-      const sw = right - left + 1, sh = bottom - top + 1
-      const scale = Math.min((width - 2) / sw, (height - 2) / sh) * (sources ? 1 : 0.90)
-      const dw = Math.round(scale * sw), dh = Math.round(scale * sh)
-      c.save()
-      c.translate(i * width + width / 2, height / 2)
-      if (sources) c.scale(-1, 1) // Rend mirrors right-facing art for a foe looking left.
-      c.drawImage(image, left, top, sw, sh, -dw / 2, -dh / 2, dw, dh)
-      c.restore()
-    }
-    writeFileSync(join(out, file), c.canvas.toBuffer("image/png"))
+    const fallback = recipe.sprites[[1, 3, 4, 3, 2][row]]
+    const paths = sources
+      ? names.map(name => join(sources, extname(name) ? name : approved + name + ".png"))
+      : [join(assets, fallback.file)]
+    inputs.push(...paths)
+    const frames = sources ? { mirror: true } : { cellWidth: fallback.width, cellHeight: fallback.height, percent: 90 }
+    const data = fitRow(paths.map(path => readFileSync(path)), { width, height, count: names.length, ...frames })
+    writeFileSync(join(out, file), encodePng({ width: width * names.length, height, data }))
     if (row !== 2) recipe.sprites.push({ file, width, height })
   }
 }
-
 
 // Leave the original files and compression settings at the host boundary.
 // Both scene layouts and all procedural pixels live in the art package.
@@ -134,7 +111,7 @@ export async function buildAtlas(out, sources = root, classic = false, quads = f
     copyFileSync(join(assets, file), join(dest, file))
   }
   if (!classic) {
-    await roster(dest, recipe, inputs, sources)
+    roster(dest, recipe, inputs, sources)
     inputs.push(join(assets, "landmarks.png"))
     copyFileSync(join(assets, "landmarks.png"), join(dest, "landmarks.png"))
     recipe.sprites.push({ file: "landmarks.png", width: 44, height: 50 })
