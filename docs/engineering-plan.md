@@ -139,7 +139,7 @@ The offline page grew from 567,983 to 572,927 bytes. Across seven alternating la
 
 Each VP8 record carries the compressed partitions and arithmetic decoder state for one macroblock row. Keep unfiltered prediction samples separate from the filtered row awaiting its lower neighbour. Alpha uses lossless horizontal deltas. If the probability header exceeds 4,096 bytes or any row exceeds 280,000 bytes, use the lossless filtered strip path for the page. That path also handles PNG, lossless WebP and single-channel font masks. Color pages ship only the base level.
 
-Keep two queue slots of at most 256 KiB each, including any partially uploaded strip. The decoder reserves 280,000 bytes for input, 187,652 for history and 348,160 for output. Count transient codec buffers, the interpreter, thread stack, driver staging and GPU residency separately. Cap uploads at 256 KiB per frame and check 1.5 ms between submissions. A single driver call can overrun that time. By default a 2048 × 2048 color page uploads 21.25 MiB across four levels. Games without `pictures` omit the decoder.
+Keep the native queue within 512 KiB, including any partially uploaded strip. By default it holds two strips of at most 256 KiB each. The decoder reserves 280,000 bytes for input, 187,652 for history and 348,160 for output. Count transient codec buffers, the interpreter, thread stack, driver staging and GPU residency separately. Cap uploads at 256 KiB per frame and check 1.5 ms between submissions. A single driver call can overrun that time. By default a 2048 × 2048 color page uploads 21.25 MiB across four levels. Games without `pictures` omit the decoder.
 
 Run `node --test tests/pixels/native-pages.mjs` for packing and independent pixel comparisons. With SDL 3.4 through pkg-config, run `node tests/pixels/native-pages.mjs --sdl` for exact upload bytes, cancellation, damage and shutdown with a full queue. The small VP8 alpha fixture always runs. Install `cwebp` and `dwebp` for the wider matrix. Run `node tests/games/portable.mjs walk` on a Mac or Linux display for recorded arrivals, damaged data and interpreter fallback after an update.
 
@@ -157,20 +157,20 @@ When measuring a player that interprets game code, check how it decodes pictures
 
 #### GPU texture budgets
 
-[Opt in per game](worlds.md#compress-streamed-textures) for streamed color pages. The [Blood kernel](../platform/stream/src/blocks.blood) writes 16 bytes per 4 × 4 block in place. Native decoders reserve 18 KiB for partial blocks between bands. The browser worker aligns bands to 32 rows so it needs no carry. Keep the two queue slots and per-frame upload limits. A 2048 × 2048 page falls from 22,282,240 to 5,570,560 bytes over four levels, or from 85 to at least 22 upload passes at 256 KiB per pass. These are texture payloads. A driver can add padding, retain copies or emulate a format. Measure process and device memory separately.
+[Opt in per game](worlds.md#compress-streamed-textures) for streamed color pages. The [Blood kernel](../platform/stream/src/blocks.blood) writes 16 bytes per 4 × 4 block in place. Native decoders reserve 18 KiB for partial blocks between bands. The browser worker aligns bands to 32 rows so it needs no carry. Native GPU-compressed pages can queue up to eight smaller strips. The producer stops once at least 256 KiB is queued. The last strip can take the total to at most 512 KiB. The browser still keeps at most two strips per picture. A 2048 × 2048 page falls from 22,282,240 to 5,570,560 bytes over four levels, or from 85 to at least 22 upload passes at 256 KiB per pass. These are texture payloads. A driver can add padding, retain copies or emulate a format. Measure process and device memory separately.
 
-Ten alternating pairs per input on a busy Apple silicon Mac used the same RPI2 files and a hidden desktop GL context. Median elapsed time includes file reads, checks, decoding, encoding, uploads and a final GL finish. The probe sleeps 0.1 ms between polls without display pacing. Submission time sums CPU time in the upload calls. The last column is the median of each run's slowest poll.
+Five alternating pairs per input on an Apple silicon Mac used the same RPI2 files and a hidden desktop GL context. Median elapsed time includes file reads, checks, decoding, encoding, uploads and a final GL finish. The probe sleeps 0.1 ms between polls without display pacing. Submission time sums CPU time in the upload calls. The last column is the median of each run's slowest poll.
 
 | 2048 × 2048 input | Elapsed ms, RGBA → BC3 | Submission ms | Slowest poll ms |
 | --- | ---: | ---: | ---: |
-| Transparent PNG | 156.30 → 221.38 | 6.24 → 2.40 | 0.219 → 0.147 |
-| Lossy WebP | 246.52 → 298.79 | 7.37 → 2.97 | 0.195 → 0.137 |
+| Transparent PNG | 47.92 → 59.17 | 4.32 → 1.01 | 0.146 → 0.066 |
+| Lossy WebP | 90.54 → 101.00 | 4.78 → 1.28 | 0.167 → 0.081 |
 
-Elapsed time varied widely with host load. Even the uncompressed PNG took between 56 and 574 ms. The encoder trades worker time for lower render-thread cost and fewer uploaded bytes. Measure arrival under actual frame pacing before enabling it.
+The worker spends more time encoding, but fewer uploads can shorten the wait between requesting a page and using it. A second set of five pairs simulated one upload pass every 16.67 ms with the same GL context and byte cap. The PNG took 87 → 23 polls (1,530 → 404 ms) and the WebP took 97 → 23 polls (1,705 → 403 ms). With a limit of two compressed strips, the same files had taken 44 and 65 polls. The probe includes empty polls and the final wait. Set `REND_GPU_60HZ=1` on the desktop probe to reproduce the cadence. These are offscreen timings. Host load affects them, and a device's actual frame pacing and memory use need separate measurements.
 
 An independent block reader found all 2,232,463 fully transparent pixels in the base PNG level still transparent black in both formats. The rest of the image is lossy. Premultiplied RGB peak signal-to-noise ratios against the uncompressed base level were 43.0 dB for BC3 and 38.4 dB for ETC2 on the PNG, and 38.0 and 34.9 dB on the WebP. Inspect each game's art.
 
-The six Walk RPI2 files were byte-identical. The ARM64 Mac ZIP grew from 3,499,919 to 3,505,808 bytes and the offline web page from 4,406,179 to 4,412,255 bytes. Games without the option omit the block encoder.
+The six Walk RPI2 files were byte-identical. The ARM64 Mac ZIP grew from 3,499,919 to 3,505,791 bytes and the offline web page from 4,406,179 to 4,412,255 bytes. Games without the option omit the block encoder.
 
 Run `node --test tests/pixels/blocks.mjs` for independent block decoding and band boundaries. Run `node tests/pixels/gpu.mjs --gl` with SDL3 and desktop GL to query all four levels, compare BC3 readback with a whole-page Wasm encode on supported drivers and check texture deletion. Run `node tests/pixels/gpu.mjs --browser` with Chromium and WebKit for upload sizes, fallback and release. Also compare recorded arrivals and final world hashes. Pixel colors can vary between formats.
 
