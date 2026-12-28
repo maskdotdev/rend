@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { readGame } from "../../tools/export/project.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
+import { gradient } from "../pixels/stream-fixture.mjs"
 import { catalog } from "../../tools/pixels/catalog.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
@@ -37,6 +38,7 @@ try {
     const width = 520, height = 536, data = Buffer.alloc(width * height * 4)
     for (let i = 0; i < data.length; i++) data[i] = 47 * i + (i >>> 9) * 23
     writeFileSync(join(walk, "one.png"), encodePng({ width, height, data }))
+    writeFileSync(join(walk, "two.webp"), gradient)
     games.push(readGame(walk))
   }
   const inputs = join(dir, "inputs.json")

@@ -1,6 +1,8 @@
 // node --test tests/pixels/native-pages.mjs
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { createHash } from "node:crypto"
+import { gradient } from "./stream-fixture.mjs"
 import { crc32 } from "node:zlib"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -100,6 +102,15 @@ test("native strips match all premultiplied levels and packed R8 including parti
   for (const mask of [true, false]) compare(webp, raw.readUInt32LE(0), raw.readUInt32LE(4), raw.subarray(8), mask)
   assert.throws(() => nativePage(source.subarray(0, 40), false))
   assert.throws(() => nativePage(encodePng({ width: 7, height: 8, data: Buffer.alloc(224) }), true), /multiples of 8/)
+})
+
+test("VP8 with filtered alpha uses the compressed path without a system WebP install", () => {
+  const rgba = webColors(gradient).subarray(8)
+  // dwebp -pam output, after ENDHDR
+  assert.equal(createHash("sha256").update(rgba).digest("hex"), "4bea4ea3faee34fb4551fe600f257a9aa7af8364774cf1ce9119fbd4770f0185")
+  const page = compare(gradient, 24, 40, rgba, false)
+  assert.equal(page.readUInt32LE(12), 8)
+  assert.ok(page.length < 512)
 })
 
 const webpTools = ["cwebp", "dwebp"].every(tool => spawnSync(tool, ["-version"]).status === 0)

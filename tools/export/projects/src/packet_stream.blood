@@ -42,7 +42,17 @@ priv fn stream_vp(image: Texture, chunks: [Vec<u8>], mut out: std.bytes.Bytes) -
         for k in start..end { if image.pixels[k]>>24 != 255 { alpha = true; break } }
         if alpha {
             let bytes = Vec.filled<u8>(end-start,0)
-            for k in start..end { bytes[k-start] = (image.pixels[k]>>24).to_u8() }
+            // Horizontal alpha deltas preserve ramps without carrying any
+            // state across bands. The first value of each line is absolute.
+            for y in 0..(end-start)/image.width {
+                let left = 0u32
+                for x in 0..image.width {
+                    let k = y*image.width+x
+                    let value = image.pixels[start+k]>>24
+                    bytes[k] = ((256+value-left)&255).to_u8()
+                    left = value
+                }
+            }
             let packed = stream_zlib(bytes)
             row.push_u32_le(packed.len().to_u32())
             row.push_bytes(packed)

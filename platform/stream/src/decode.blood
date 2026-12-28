@@ -109,7 +109,14 @@ priv fn vp_row(data: [u8], mut state: [u8], mut out: [u32], w: u64, h: u64, row:
         if a == 0 { for i in 0..n { state[alpha+i] = 255 } }
         else {
             let mask = inflate(data[4..4+a],n)?
-            let _ = std.slice.copy_from(mut state[alpha..alpha+n],mask)
+            for y in 0..n/w {
+                let left = 0u32
+                for x in 0..w {
+                    let k = y*w+x
+                    left = (left+mask[k].to_u32())&255
+                    state[alpha+k] = left.to_u8()
+                }
+            }
         }
     }
 }
