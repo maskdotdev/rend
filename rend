@@ -432,17 +432,20 @@ build_projects() {
     select_projects
     [ ! -x "$projects" ] || return 0
     need_clang 16 'Native builds'
-    mkdir -p "$state/tmp"
-    stage=$(mktemp -d "$state/tmp/projects.XXXXXX")
-    trap 'rm -rf "$stage"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM HUP
+    # This workspace has a single writer under the projects lock. Replace
+    # its entire input set (including deletions) while retaining Blood's
+    # incremental cache. Never execute anything out of the staging tree.
+    stage=$state/projects/.workspace
+    mkdir -p "$stage"
+    rm -rf "$stage/projects" "$stage/resolver"
     printf '%s\n' 'Workspace { members: ["projects"] }' > "$stage/workspace.blood"
     mkdir -p "$stage/projects/src"
     cp "$root/tools/export/projects/package.blood" "$stage/projects/"
+    set --
     for file in "$root"/tools/export/projects/src/*.blood; do
-        case $file in *_tests.blood) ;; *) cp "$file" "$stage/projects/src/" ;; esac
+        case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
     done
+    cp "$@" "$stage/projects/src/"
     built=$(projects_key "$stage/projects")
     (cd "$stage" && "$blood" build projects.main --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
         { cat "$stage/log" >&2; die 'project tool build failed'; }
@@ -450,8 +453,6 @@ build_projects() {
     [ "$key" = "$built" ] || die 'project tool sources changed during the build. Try again.'
     mkdir -p "$state/projects/$key"
     mv -f "$stage/resolver" "$projects"
-    rm -rf "$stage"
-    trap - EXIT INT TERM HUP
 }
 
 project_command=${1:-}
