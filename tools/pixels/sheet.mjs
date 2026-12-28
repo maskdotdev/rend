@@ -58,7 +58,7 @@ export function* shoot(world, tape, moments, see, { between = 1, fill = false } 
     const input = tick < tape.length ? tape.at(tick) : undefined
     if (wanted.has(tick)) {
       const whole = between > 1 && (tick === 0 || !(world.output[0] & SMOOTH)) && { whole: true }
-      for (let i = 1; i < between; i++) {
+      for (let i = 1; tick && i < between; i++) { // nothing comes before the start
         const at = tick - 1 + i / between
         if (!whole) yield { tick: at, pixels: Buffer.from(see(Math.round(256 * i / between))) }
         else if (fill) yield { tick: at, ...whole, pixels: Buffer.from(see(256)) }
@@ -86,20 +86,49 @@ export function capture(world, tape, moments, see) {
 
 /** Makes a picture smaller by averaging what falls into each new pixel, or larger by repeating pixels. */
 function fit(from, width, height, to, high) {
-  const parts = (size, count) => Array.from({ length: count }, (_, i) => {
-    const start = i * size / count, end = (i + 1) * size / count, list = []
-    for (let at = Math.floor(start); at < Math.min(size, Math.ceil(end - 1e-9)); at++) list.push([at, (Math.min(at + 1, end) - Math.max(at, start)) * count / size])
-    return list
-  })
-  const xs = parts(width, to), ys = parts(height, high), row = new Float64Array(to * 3), out = Buffer.alloc(to * high * 3)
-  ys.forEach((list, y) => {
+  if (to === width && high === height) return rgb(from)
+  const xs = parts(width, to), ys = parts(height, high), row = new Float64Array(to * 3), out = Buffer.allocUnsafe(to * high * 3)
+  for (let y = 0, n = 0; y < high; y++) {
     row.fill(0)
-    for (const [line, share] of list) xs.forEach((cells, x) => {
-      for (const [at, part] of cells) for (let c = 0; c < 3; c++) row[3 * x + c] += from[4 * (line * width + at) + c] * share * part
-    })
+    for (; n < ys.ends[y]; n++) {
+      const line = 4 * ys.from[n] * width, share = ys.share[n]
+      for (let x = 0, to = 0, m = 0; x < xs.ends.length; x++, to += 3) {
+        let red = row[to], green = row[to + 1], blue = row[to + 2]
+        for (; m < xs.ends[x]; m++) {
+          const at = line + 4 * xs.from[m], part = xs.share[m]
+          red += from[at] * share * part
+          green += from[at + 1] * share * part
+          blue += from[at + 2] * share * part
+        }
+        row[to] = red
+        row[to + 1] = green
+        row[to + 2] = blue
+      }
+    }
     for (let i = 0; i < row.length; i++) out[y * to * 3 + i] = Math.round(row[i])
-  })
+  }
   return out
+}
+
+/** Which of `size` pixels fall into each of `count` new ones, one after the other, with their shares. The entries of new
+ *  pixel `i` end at `ends[i]`. */
+function parts(size, count) {
+  const from = [], share = [], ends = new Uint32Array(count)
+  for (let i = 0; i < count; i++) {
+    const start = i * size / count, end = (i + 1) * size / count
+    for (let at = Math.floor(start); at < Math.min(size, Math.ceil(end - 1e-9)); at++) {
+      from.push(at)
+      share.push((Math.min(at + 1, end) - Math.max(at, start)) * count / size)
+    }
+    ends[i] = from.length
+  }
+  return { from: Uint32Array.from(from), share: Float64Array.from(share), ends }
+}
+
+function rgb(from) {
+  const to = Buffer.allocUnsafe(from.length / 4 * 3)
+  for (let i = 0, at = 0; i < from.length; i += 4) { to[at++] = from[i]; to[at++] = from[i + 1]; to[at++] = from[i + 2] }
+  return to
 }
 
 /** How many letters fit into this many pixels. */
@@ -115,8 +144,7 @@ const numbers = metrics => Object.entries(metrics).map(([name, value]) => `${nam
 
 /** An empty page for encodePng. `write` puts letters on it and `place` a picture in RGB. */
 function page(width, height) {
-  const data = Buffer.alloc(width * height * 3)
-  for (let i = 0; i < data.length; i++) data[i] = BACK[i % 3]
+  const data = Buffer.alloc(width * height * 3, Buffer.from(BACK))
   return { width, height, data, channels: 3,
     write(text, x, y, color) {
       [...text].forEach((letter, n) => {
@@ -167,12 +195,6 @@ export function grid(count, width, height, rows = 1) {
   const cell = Math.max(width, NARROW), across = Math.floor((WIDE - GAP) / (cell + GAP)), above = rows > 1 ? LINE : 0
   const tall = above + height + 2 * LINE + 2 * GAP, down = Math.floor((TALL - 5 * LINE) / (rows * tall))
   return { cell, above, tall, columns: Math.max(1, Math.min(count, across)), most: across * down }
-}
-
-function rgb(from) {
-  const to = Buffer.alloc(from.length / 4 * 3)
-  for (let i = 0, at = 0; i < from.length; i += 4) { to[at++] = from[i]; to[at++] = from[i + 1]; to[at++] = from[i + 2] }
-  return to
 }
 
 /** One moment: its picture, the tick below and under that the keys pressed next. The picture is a close-up of this size or

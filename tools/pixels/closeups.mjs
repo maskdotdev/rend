@@ -1,7 +1,7 @@
 // ./rend replay GAME FILE --sheet FILE with --crop, --between or --against, or as a video. Shows how something moves, tick by
 // tick or in between, and beside what another build makes of the same inputs. The recording is played to its end in every
 // build before anything is drawn, so a picture never shows a run that did not happen.
-import { darkroom } from "./camera.mjs"
+import { ahead, darkroom } from "./camera.mjs"
 import { number } from "./input.mjs"
 import { cells, grid, MOST, shoot, still, strip } from "./sheet.mjs"
 import { film } from "./video.mjs"
@@ -26,7 +26,8 @@ export function closeUp({ sheet, crop, zoom, between, against, slow }) {
 export function footage(moments, length, between) {
   const list = moments ?? Array.from({ length: length + 1 }, (_, i) => i)
   if (list.at(-1) - list[0] !== list.length - 1) throw Error("A video shows one stretch without gaps. Write --at FROM-TO")
-  if (list.length * between > PICTURES) throw Error(`A video holds up to ${PICTURES} pictures, and these are ${list.length * between}. Choose a stretch with --at FROM-TO`)
+  const pictures = list.length * between - (list[0] ? 0 : between - 1) // nothing comes before the start
+  if (pictures > PICTURES) throw Error(`A video holds up to ${PICTURES} pictures, and these are ${pictures}. Choose a stretch with --at FROM-TO`)
   return list
 }
 
@@ -66,14 +67,14 @@ export async function develop(project, builds, moments, { video, between, slow, 
   /** Gives `take` one moment at a time, drawn, as a list with the picture of each build. */
   const draw = take => darkroom(project, view, async (develop, other) => {
     drawnBy = other
-    const plays = builds.map(({ world, tape }) => shoot(world, tape, moments, alpha => world.draw(alpha), options))
-    for (;;) {
-      const next = plays.map(play => play.next())
-      if (next[0].done) return
-      const versions = []
-      for (const { value } of next) versions.push({ ...value, pixels: Buffer.from(await develop(value.pixels)) })
-      await take(versions)
-    }
+    const plays = builds.map(({ world, tape }) => ({ play: shoot(world, tape, moments, alpha => world.draw(alpha), options) }))
+    // The end is known already, so nothing is played after the last picture.
+    await ahead(count, () => Promise.all(plays.map(async last => {
+      const { value } = last.play.next()
+      // While a game stands still it draws the same thing again.
+      if (!last.frame?.equals(value.pixels)) Object.assign(last, { frame: value.pixels, picture: develop(value.pixels) })
+      return { ...value, pixels: await last.picture }
+    })), take)
   })
   if (video) {
     let input // of the tick before, which the pictures on the way from it show
@@ -86,6 +87,6 @@ export async function develop(project, builds, moments, { video, between, slow, 
   const shots = []
   await draw(versions => { shots.push(versions) })
   const { encodePng } = await import("../lib/png.mjs")
-  return { bytes: encodePng(strip(project, report, shots, { ...size, names, notes })), report, drawnBy,
+  return { bytes: encodePng({ ...strip(project, report, shots, { ...size, names, notes }), level: 6 }), report, drawnBy,
     shown: { moments: shots.map(([{ pixels, ...moment }]) => moment) } }
 }

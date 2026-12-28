@@ -66,12 +66,12 @@ A swing that is drawn after its hit has landed passes every test. Look at it tic
 
 - **`--at FROM-TO`** takes every tick of a range, and `FROM-TO/STEP` every one of so many. Ranges and single inputs mix, as in `0,298-310/2`.
 - **`--crop X,Y,WIDTH,HEIGHT`** shows only this part of the stage, in game pixels. A sheet then holds as many moments as fit into 1,568 x 3,136 pixels and says how many that are. It never shrinks them.
-- **`--zoom N`** enlarges a crop up to eight times. A game with quads is really drawn at that size. Other games have no more pixels, so each is repeated.
+- **`--zoom N`** enlarges a crop up to eight times. A game with quads is really drawn at that size, as long as its whole stage would then have no side above 4,096 pixels, or 8,192 in Chromium. Other games have no more pixels, so each is repeated.
 - **`--between N`** gives N pictures for each tick, as a display with N times 60 pictures a second shows them. `302.25` is a quarter of the way from tick 302 to 303. Where players show a tick only as a whole, there is one picture and the label says `whole`. That happens when the clock of [`describe`](worlds.md#what-each-function-does) stands still or skips.
 - **`--against RULES`** puts the same moments of an earlier build below these. Every report of a sheet names its `build`, so make one before an edit and pass its name afterwards. Both builds must reach the final world of the recording, which holds as long as only the drawing changed. Otherwise `./rend inspect --against` finds the first difference. Only the Blood code is the earlier one. Both rows use today's artwork and shader.
 - **A name that ends in `.mp4`** makes a silent video of one range, or of the whole recording, with up to 3,600 pictures. `--slow N` makes it up to 16 times as slow. It needs an installed `ffmpeg`. With `--against` the two builds stand side by side.
 
-A game with its own `fragment` shader is drawn by Chromium here too, as `drawnBy` in the report says.
+A game with quads and its own `fragment` shader is drawn by Chromium here too, on a Mac with the graphics card. `drawnBy` in the report names it. Another card or a computer without one rounds colors a little differently, so make both sheets of a comparison on the same computer.
 
 ## See what an edit changed
 

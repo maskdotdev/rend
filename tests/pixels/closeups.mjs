@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { decodePng } from "../../tools/lib/png.mjs"
 import { headless } from "../../tools/pixels/build.mjs"
-import { darkroom, quadCamera } from "../../tools/pixels/camera.mjs"
+import { darkroom, develop, quadCamera } from "../../tools/pixels/camera.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { grid } from "../../tools/pixels/sheet.mjs"
 import { film } from "../../tools/pixels/video.mjs"
@@ -60,13 +60,18 @@ const words = frame => new Uint32Array(frame.buffer, frame.byteOffset, frame.len
 const part = (data, width, { x, y, w, h }) => Buffer.concat(Array.from({ length: h }, (_, row) => Buffer.from(data.subarray(((y + row) * width + x) * 4, ((y + row) * width + x + w) * 4))))
 
 test("a close-up is that part of the whole picture, really drawn larger", async () => {
-  const frame = await listAt(30), camera = await quadCamera(game)
+  const [frame, later] = [await listAt(30), await listAt(60)], camera = await quadCamera(game)
   for (const view of [{ x: 0, y: 0, w: 320, h: 180, zoom: 1 }, { x: 301, y: 7, w: 19, h: 173, zoom: 1 }, { x: 120, y: 90, w: 80, h: 75, zoom: 3 }, { x: 319, y: 179, w: 1, h: 1, zoom: 8 }]) {
-    const { x, y, w, h, zoom } = view, whole = Buffer.from(await camera(words(frame), 320 * zoom, 180 * zoom))
-    const near = await darkroom(game, view, async draw => Buffer.from(await draw(frame)))
-    assert.ok(near.equals(part(whole, 320 * zoom, { x: x * zoom, y: y * zoom, w: w * zoom, h: h * zoom })), JSON.stringify(view))
+    const { x, y, w, h, zoom } = view, wholes = [frame, later].map(list => Buffer.from(camera(words(list), 320 * zoom, 180 * zoom)))
+    // Both are asked for at once, and the painter has one memory for all of its pictures.
+    const near = await darkroom(game, view, draw => Promise.all([draw(frame), draw(later)]))
+    for (const [i, whole] of wholes.entries()) assert.ok(near[i].equals(part(whole, 320 * zoom, { x: x * zoom, y: y * zoom, w: w * zoom, h: h * zoom })), `${JSON.stringify(view)} ${i}`)
+    if (w === 320) assert.ok(!near[0].equals(near[1]), "the moth has moved")
   }
-  for (const [view, message] of [[{ x: 300, y: 0, w: 21, h: 9, zoom: 1 }, /outside the stage, which has 320 x 180/], [{ x: 0, y: 172, w: 9, h: 9, zoom: 1 }, /outside/]]) {
+  const { pictures } = await develop(game, [frame, later, frame])
+  assert.ok(pictures[0].equals(pictures[2]) && !pictures[0].equals(pictures[1]), "whole pictures have memory of their own too")
+  for (const [view, message] of [[{ x: 300, y: 0, w: 21, h: 9, zoom: 1 }, /outside the stage, which has 320 x 180/], [{ x: 0, y: 172, w: 9, h: 9, zoom: 1 }, /outside/],
+    [{ x: 0, y: 0, w: 9, h: 9, zoom: 13 }, /--zoom goes up to 12 on a stage of 320 x 180/]]) {
     await assert.rejects(darkroom(game, view, draw => draw(frame)), message)
   }
 })

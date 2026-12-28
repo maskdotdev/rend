@@ -2,6 +2,7 @@
 // Which moments a sheet shows and what it looks like. tests/pixels/agent.mjs runs the command itself.
 import assert from "node:assert/strict"
 import test from "node:test"
+import { ahead } from "../../tools/pixels/camera.mjs"
 import { closeUp, footage } from "../../tools/pixels/closeups.mjs"
 import { capture, grid, layout, moments, shoot, spread, still, story, strip } from "../../tools/pixels/sheet.mjs"
 
@@ -49,6 +50,25 @@ test("a sheet holds every shot, its label and nothing outside its edges", () => 
   assert.ok(shot.width === 1216 && shot.data.includes(Buffer.alloc(3600, 90)), "one shot keeps its size")
 })
 
+test("a picture is averaged, repeated or kept, and never shifted", () => {
+  // The same sums written plainly, for sizes that no whole number connects.
+  for (const [w, h] of [[1027, 5], [700, 3], [320, 4], [200, 2]]) {
+    const pixels = Buffer.from(Array.from({ length: w * h * 4 }, (_, i) => i * 37 + (i >> 5) & 255)), { shots, ...rest } = take([0, 1, 2, 3, 4, 5, 6, 7, 8])
+    const page = layout({ ...project, width: w, height: h }, { ...rest, shots: shots.map(shot => ({ ...shot, pixels })) }), columns = 3
+    const wide = (page.width - 8) / columns - 8, high = Math.max(1, Math.round(h * wide / w))
+    const share = (i, at, size, count) => Math.max(0, Math.min(at + 1, (i + 1) * size / count) - Math.max(at, i * size / count)) * count / size
+    let top = -1
+    const expected = Buffer.from(Array.from({ length: 3 * Math.min(wide, 40) }, (_, n) => {
+      const x = Math.floor(n / 3)
+      let sum = 0
+      for (let line = 0; line < h; line++) for (let at = 0; at < w; at++) sum += pixels[4 * (line * w + at) + n % 3] * share(0, line, h, high) * share(x, at, w, wide)
+      return Math.round(sum)
+    }))
+    for (let y = 0; y < page.height && top < 0; y++) if (page.data.subarray(3 * (y * page.width + 8)).subarray(0, expected.length).equals(expected)) top = y
+    assert.ok(top >= 0, `${w} x ${h} as ${wide} x ${high} is another picture`)
+  }
+})
+
 test("a smaller picture averages what it covers", () => {
   const wide = { ...project, width: 1024, height: 4 }, pixels = Buffer.alloc(1024 * 4 * 4)
   for (let i = 0; i < pixels.length; i += 8) pixels.fill(200, i, i + 4)
@@ -80,6 +100,7 @@ test("pictures between two ticks lead up to the tick, and only where players sho
   assert.deepEqual(shots([0, 4, 5], { between: 2 }), [[0, true, 0, 256], [3.5, false, undefined, 128], [4, false, 8, 256], [5, true, 0, 256]])
   assert.deepEqual(shots([6], { between: 2, fill: true }), [[5.5, true, undefined, 256], [6, true, 0, 256]], "a video keeps its time")
   assert.deepEqual(shots([2, 6], {}), [[2, false, 0, 256], [6, false, 0, 256]])
+  assert.deepEqual(shots([0, 1], { between: 2, fill: true }), [[0, true, 0, 256], [0.5, false, undefined, 128], [1, false, 0, 256]], "a video has nothing before the start either")
 })
 
 test("close-ups keep their size, fill the sheet from the left and say how many fit", () => {
@@ -113,6 +134,28 @@ test("close-ups keep their size, fill the sheet from the left and say how many f
   assert.equal(still(project, [], { width: 75, height: 33, versions: 2 }).width, film.width)
 })
 
+test("pictures on their way at once arrive in order, and the first failure ends them", async () => {
+  let open = 0, most = 0
+  const work = fail => async i => {
+    most = Math.max(most, ++open)
+    await new Promise(resolve => setTimeout(resolve, 9 - 3 * (i % 4)))
+    open--
+    if (fail.includes(i)) throw Error("picture " + i)
+    return i
+  }
+  for (const count of [0, 1, 3, 11]) {
+    const seen = []
+    await ahead(count, work([]), i => { seen.push(i) })
+    assert.deepEqual(seen, Array.from({ length: count }, (_, i) => i))
+  }
+  assert.deepEqual([open, most], [0, 4])
+  const seen = []
+  await assert.rejects(ahead(9, work([5, 6]), i => { seen.push(i) }), /picture 5/)
+  assert.deepEqual(seen, [0, 1, 2, 3, 4])
+  await assert.rejects(ahead(9, work([]), () => { throw Error("full") }), /full/)
+  await new Promise(resolve => setTimeout(resolve, 30)) // a late failure must not end the process
+})
+
 test("options that do nothing here are refused", () => {
   const png = "a.png", mp4 = "a.MP4"
   assert.equal(closeUp({ sheet: png }), undefined)
@@ -125,4 +168,6 @@ test("options that do nothing here are refused", () => {
   assert.deepEqual([footage(undefined, 2, 1), footage([4, 5], 9, 8)], [[0, 1, 2], [4, 5]])
   assert.throws(() => footage([1, 3], 9, 1), /without gaps/)
   assert.throws(() => footage(undefined, 3600, 1), /up to 3600 pictures, and these are 3601/)
+  assert.equal(footage(undefined, 514, 7).length, 515, "the start has no picture before it")
+  assert.throws(() => footage([1, 2, 3], 9, 1201), /these are 3603/)
 })

@@ -75,31 +75,54 @@ export async function camera(project, world, spots) {
   return () => draw(wordsOf(world.draw()))
 }
 
-const LARGEST = 8192 // the longest side that every renderer can draw
+const LARGEST = 8192, DRAWN = 4096 // the longest side of a stage that a graphics card and the processor draw
 
 /** A piece of a picture of this size in RGBA, with every pixel repeated `zoom` times to each side. */
 function cut(from, width, { x, y, w, h }, zoom) {
-  const to = Buffer.alloc(w * h * zoom * zoom * 4), row = w * zoom * 4
+  const pixels = wordsOf(from.byteOffset % 4 ? Buffer.from(new Uint8Array(from).buffer) : from)
+  const to = new Uint32Array(w * h * zoom * zoom), row = w * zoom
   for (let line = 0; line < h; line++) {
-    const at = line * zoom * row, start = ((y + line) * width + x) * 4
-    if (zoom === 1) to.set(from.subarray(start, start + row), at)
-    else for (let i = 0; i < w * zoom; i++) for (let c = 0; c < 4; c++) to[at + 4 * i + c] = from[start + 4 * Math.floor(i / zoom) + c]
+    const at = line * zoom * row, start = (y + line) * width + x
+    if (zoom === 1) to.set(pixels.subarray(start, start + w), at)
+    else for (let i = 0, next = at; i < w; i++, next += zoom) to.fill(pixels[start + i], next, next + zoom)
     for (let n = 1; n < zoom; n++) to.copyWithin(at + n * row, at, at + row)
   }
-  return to
+  return Buffer.from(to.buffer)
 }
 
 /** Whether a stage of this size has the piece, and room for it at this zoom. */
-function holds({ x, y, w, h, zoom }, width, height) {
+function holds({ x, y, w, h, zoom }, width, height, largest = LARGEST) {
   if (x + w > width || y + h > height) throw Error(`--crop ${[x, y, w, h].join()} reaches outside the stage, which has ${width} x ${height} pixels here`)
-  const most = Math.floor(LARGEST / Math.max(width, height))
+  const most = Math.floor(largest / Math.max(width, height))
   if (zoom > most) throw Error(`--zoom goes up to ${most} on a stage of ${width} x ${height}`)
+}
+
+const inTurn = work => {
+  let turn = Promise.resolve()
+  return (...args) => {
+    const next = turn.then(() => work(...args))
+    turn = next.catch(() => {})
+    return next
+  }
+}
+
+/** Runs `work` for every item with a few of them on their way at once, and gives `take` the results in order. */
+export async function ahead(count, work, take, most = 4) {
+  const waiting = []
+  for (let i = 0; i < count || waiting.length;) {
+    if (i < count && waiting.length < most) {
+      const next = Promise.resolve(work(i++))
+      next.catch(() => {}) // the first failure below is the one that counts
+      waiting.push(next)
+    } else await take(await waiting.shift())
+  }
 }
 
 /**
  * Opens what can turn copies of what a machine drew into RGBA, gives `use` that function and closes it again. A shader that
  * tools/shade refuses goes to Chromium, and the second argument of `use` says so. With `view`, { x, y, w, h, zoom }, a picture
  * is only that piece of the stage. Quads are really drawn larger. Other games have no more pixels, so each is repeated.
+ * Every picture has memory of its own, and the next may be asked for before the last is there.
  */
 export async function darkroom(project, view, use) {
   const { width, height } = project, quads = !!project.presentation?.quads
@@ -117,25 +140,28 @@ export async function darkroom(project, view, use) {
       const camera = await quadCamera(project)
       draw = async frame => {
         const [across, down] = stage(frame)
-        holds(view, across, down)
-        return cut(await camera(wordsOf(frame), across * zoom, down * zoom, spots), across * zoom, big, 1)
+        holds(view, across, down, DRAWN)
+        // Chosen pixels cost several times as much each as a whole picture, so they pay only for a small part of one.
+        const small = 8 * view.w * view.h < across * down
+        return cut(await camera(wordsOf(frame), across * zoom, down * zoom, small ? spots : undefined), across * zoom, big, 1)
       }
     } else {
       const camera = await developer(project)
-      draw = frame => camera(wordsOf(frame))
+      draw = async frame => Buffer.from(await camera(wordsOf(frame)))
     }
+    draw = inTurn(draw) // since a camera lends its memory only until it draws again
   } catch (error) {
     if (!(error instanceof Refused)) throw error
     const { pictures } = await import("./pictures.mjs"), failed = cause => Error(`${error.message}. Chromium could not draw it either. ${cause.message}`, { cause })
     let open = false
     try {
-      return await pictures(project, present => {
+      return await pictures(project, (present, gpu) => {
         open = true
         return use(piece(async frame => {
           if (view && quads) holds(view, ...stage(frame))
           try { return await present(frame, quads ? view : undefined) } catch (cause) { throw failed(cause) }
-        }), `Chromium. ${error.message}`)
-      })
+        }), `Chromium${gpu ? ` with WebGL on ${gpu}` : ""}. ${error.message}`)
+      }, { card: true })
     } catch (cause) { throw open ? cause : failed(cause) }
   }
   return use(piece(draw))
@@ -145,7 +171,7 @@ export async function darkroom(project, view, use) {
 export function develop(project, frames) {
   return darkroom(project, undefined, async (draw, drawnBy) => {
     const pictures = []
-    for (const frame of frames) pictures.push(Buffer.from(await draw(frame)))
+    await ahead(frames.length, i => draw(frames[i]), picture => { pictures.push(picture) })
     return { ...(drawnBy && { drawnBy }), pictures }
   })
 }
