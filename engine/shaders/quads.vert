@@ -52,9 +52,16 @@ void main() {
     // stays outside the unit circle even after snapping both axes toward the center
     // by 257/512 of a pixel: 1 + 0.48 - 2 * (257/512) / 16 > sqrt(2).
     if (gl_VertexID >= GLOW_STRIP && kind == 3u && turn == 0u && (aStyle.z >> 24u) == 0u && min(extent.x, extent.y) >= 16.0) {
-        int row = (gl_VertexID - GLOW_STRIP) >> 1;
-        vec2 edge = row == 0 || row == 3 ? vec2(0.48, 1.0) : vec2(1.0, 0.48);
-        corner = vec2(float(gl_VertexID & 1) * 2.0 - 1.0, row < 2 ? -1.0 : 1.0) * edge;
+        if (aPlace.w != 0u) {
+            // An opaque panel covers one complete edge. Shrink just that side
+            // before snapping. Keep the original center and extent for vAt.
+            vec2 cut = vec2(ivec2(aPlace.w << 16u, aPlace.w) >> 16) / 32768.0;
+            corner = corner * (1.0 - abs(cut)) + cut;
+        } else {
+            int row = (gl_VertexID - GLOW_STRIP) >> 1;
+            vec2 edge = row == 0 || row == 3 ? vec2(0.48, 1.0) : vec2(1.0, 0.48);
+            corner = vec2(float(gl_VertexID & 1) * 2.0 - 1.0, row < 2 ? -1.0 : 1.0) * edge;
+        }
     }
 
     // A soft edge reaches half a pixel past the shape. A straight hard one begins with the first pixel whose middle

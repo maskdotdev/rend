@@ -425,6 +425,27 @@ test "only a completed session removes hidden draws and rebases dusk, lights and
     assert c.quads[7].effect >> 24 == 1 && c.quads[8].color == 0xffee77ff && c.quads[9].x == 120 * 256
 }
 
+test "a dense cloud can trim exactly one edge of a glow behind an opaque panel" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(30, 30, 20), 0x01234567) }
+    c.glow(around(100, 90, 32), 0x123456ff)
+    c.glow(around(220, 90, 32), 0x123456ff, true)
+    c.glow(around(160, 40, 32), 0x123456ff)
+    c.glow(around(160, 140, 32), 0x123456ff, true)
+    c.glow(around(100, 40, 32), 0x123456ff) // corner
+    c.glow(area(80, 80, 160, 20), 0x123456ff) // visible on both sides
+    c.glow(around(80, 90, 32), 0x123456ff) // less than a quarter covered
+    c.clip(area(90, 40, 90, 100))
+    c.glow(around(100, 90, 32), 0x123456ff)
+    c.unclip()
+    c.solid(area(100, 40, 120, 100), 0x112233ff)
+    c.glow(around(220, 90, 32), 0x123456ff)
+    assert c.finish_list() && c.drawn() == 138
+    assert c.quads[128].from == 0xc020 && c.quads[129].from == 0x3fe0
+    assert c.quads[130].from == 0xc0200000 && c.quads[131].from == 0x3fe00000
+    for i in 132..138 { assert c.quads[i].from == 0 }
+}
+
 test "a barely translucent, clipped, turned or absent cover never hides particles" {
     let c = staged()
     for _ in 0..16 { c.glow(around(160, 90, 5), 0xffffff01, true) }

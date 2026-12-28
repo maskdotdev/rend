@@ -46,6 +46,17 @@ test("the particle benchmark culls behind an opaque gate and keeps every glow be
   const end = 40 + open[32] * 8
   assert.deepEqual(veil.subarray(40, end), open.subarray(40, end))
   assert.equal(veil[end + 5] & 255, 254)
+  const cuts = words => {
+    let total = 0
+    for (let i = 40; i < 40 + 8 * words[32]; i += 8) {
+      if ((words[i + 7] & 255) !== 3 || !words[i + 3]) continue
+      assert.notEqual((words[i + 3] & 65535) === 0, (words[i + 3] >>> 16) === 0)
+      total++
+    }
+    return total
+  }
+  assert.equal(cuts(veil) + cuts(open) + cuts(tiny), 0)
+  assert.ok(cuts(covered) > 0 && cuts(overload) > 0)
   const glows = words => painted(words).get("glows")
   assert.ok(glows(covered) > 0 && glows(covered) < glows(open) / 2)
   assert.ok(glows(tiny) > 0 && glows(tiny) < 1 && glows(overload) > 30)

@@ -256,6 +256,26 @@ export const facts = {
       near(pixel(data, w, 8, 110), [0, 255, 0], 0, "ordinary solid")
     },
   },
+  "a panel cuts four glow edges without shifting their falloff": {
+    size: [320, 192], draws: 1, strip: true,
+    words: list({ width: 320, height: 192 }, [
+      ...Array.from({ length: 128 }, () => quad({ kind: GLOW, x: 32, y: 32, w: 48, h: 48, color: 0x00000011 })),
+      quad({ kind: GLOW, x: 80.5, y: 96.5, w: 64, h: 64, from: [0xc000, 0] }),
+      quad({ kind: GLOW, x: 239.5, y: 96.5, w: 64, h: 64, from: [0x4000, 0], flags: ADD }),
+      quad({ kind: GLOW, x: 160.5, y: 48.5, w: 64, h: 64, from: [0, 0xc000] }),
+      quad({ kind: GLOW, x: 160.5, y: 143.5, w: 64, h: 64, from: [0, 0x4000], flags: ADD }),
+      quad({ x: 160, y: 96, w: 160, h: 96, color: 0x112233ff }),
+    ]),
+    check(data, w) {
+      for (const [cx, cy] of [[80, 96], [239, 96], [160, 48], [160, 143]]) {
+        for (let y = cy - 32; y <= cy + 32; y++) for (let x = cx - 32; x <= cx + 32; x++) {
+          const covered = x >= 80 && x < 240 && y >= 48 && y < 144
+          const fall = Math.max(0, 1 - ((x - cx) / 32) ** 2 - ((y - cy) / 32) ** 2)
+          near(pixel(data, w, x, y), covered ? [17, 34, 51] : Array(3).fill(Math.round(255 * fall ** 3)), 1, `panel at ${x}, ${y}`)
+        }
+      }
+    },
+  },
   "a dense cloud of small particles keeps the four vertex strip": {
     draws: 1, strip: false,
     words: list(STAGE, Array.from({ length: 192 }, () => quad({ kind: GLOW, x: 16.5, y: 16.5, w: 4, h: 4 }))),

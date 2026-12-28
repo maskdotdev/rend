@@ -285,7 +285,9 @@ Draw opaque scenery in front of any particles it hides. After the game finishes 
 
 This happens before upload and after the list has to fit. Budget room for every draw. `Canvas.drawn()` while drawing counts the accepted calls, and `./rend pace` measures the resulting list.
 
-Large glows have fully transparent corners. Metal, OpenGL and WebGL can leave those corners outside the triangles they draw. For lists of at least 128 quads, the renderer samples eight evenly spaced entries. If at least four are straight, unclipped glows at least 40 screen pixels across both ways, it uses an eight-vertex strip in the same draw call. Each eligible glow at least 32 screen pixels across becomes an octagon enclosing the entire falloff. Other quads keep their rectangles. This cuts about 13.5% of a large glow's area before pixel snapping. The area estimate in `./rend pace` still counts the full rectangle.
+Large glows have fully transparent corners. Metal, OpenGL and WebGL can leave those corners outside the triangles they draw. For lists of at least 128 quads, the renderer samples eight evenly spaced entries. If at least four are straight, unclipped glows at least 40 screen pixels across both ways, it uses an eight-vertex strip in the same draw call. Each eligible glow at least 32 screen pixels across can become an octagon enclosing the entire falloff. This cuts about 13.5% of a large glow's area before pixel snapping.
+
+When the opaque panel covers a whole edge and at least a quarter of a glow, the strip can instead shrink to the visible rectangle. The light still fades from its original center. A glow sticking out on both sides of the panel or around a corner keeps its full extent. Both optimizations leave the area estimate in `./rend pace` counting the full rectangle.
 
 A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
 
@@ -394,7 +396,7 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 0, 1 | 0 to 23 | The middle, x and y, signed, in 256ths of a stage pixel |
 | | 24 to 31 | The upper 8 bits of the width (word 0) and the height (word 1) |
 | 2 | 0 to 15, 16 to 31 | The lower 16 bits of the width and the height, in 128ths of a stage pixel |
-| 3 | 0 to 15, 16 to 31 | Left and top in the atlas, in texels |
+| 3 | 0 to 15, 16 to 31 | Left and top in the atlas, in texels. For a glow only, an optional hint about hidden edges |
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
@@ -405,6 +407,8 @@ The other words belong to the engine. A host must ignore them. A list without an
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
 Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1 and for a material with a source, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
+
+For a straight, unclipped glow, the low and high halves of word 3 are signed fractions of the full width and height in units of 1/32768. Zero leaves an axis alone. A positive fraction hides that much from the left or top, a negative one from the right or bottom. Only one axis can be nonzero. The session rounds toward zero after leaving 1/16 of a stage pixel inside the occluding solid. This is a drawing shortcut. A renderer can always ignore the hint and draw the entire glow, as the reference does.
 
 A box holds its left, top, right and bottom edges in 256ths of a stage pixel, unsigned and held inside the stage. The first box is number 1.
 
