@@ -61,7 +61,7 @@ const part = (data, width, { x, y, w, h }) => Buffer.concat(Array.from({ length:
 
 test("a close-up is that part of the whole picture, really drawn larger", async () => {
   const [frame, later] = [await listAt(30), await listAt(60)], camera = await quadCamera(game)
-  for (const view of [{ x: 0, y: 0, w: 320, h: 180, zoom: 1 }, { x: 301, y: 7, w: 19, h: 173, zoom: 1 }, { x: 120, y: 90, w: 80, h: 75, zoom: 3 }, { x: 40, y: 61, w: 201, h: 30, zoom: 2 }, { x: 319, y: 179, w: 1, h: 1, zoom: 8 }]) {
+  for (const view of [{ x: 0, y: 0, w: 320, h: 180, zoom: 1 }, { x: 301, y: 7, w: 19, h: 173, zoom: 1 }, { x: 120, y: 90, w: 80, h: 75, zoom: 3 }, { x: 40, y: 61, w: 201, h: 30, zoom: 2 }, { x: 70, y: 83, w: 40, h: 5, zoom: 4 }, { x: 319, y: 179, w: 1, h: 1, zoom: 8 }]) {
     const { x, y, w, h, zoom } = view, wholes = [frame, later].map(list => Buffer.from(camera(words(list), 320 * zoom, 180 * zoom)))
     // Both are asked for at once, and the painter has one memory for all of its pictures.
     const near = await darkroom(game, view, draw => Promise.all([draw(frame), draw(later)]))
@@ -73,7 +73,7 @@ test("a close-up is that part of the whole picture, really drawn larger", async 
   const [{ pictures }, others] = await Promise.all([develop(game, [frame, later, frame]), darkroom(game, large, draw => Promise.all([draw(later), draw(frame)]))])
   for (const [i, list] of [frame, later, frame].entries()) assert.ok(pictures[i].equals(Buffer.from(camera(words(list), 320, 180))), `whole picture ${i}`)
   for (const [i, list] of [later, frame].entries()) assert.ok(others[i].equals(Buffer.from(camera(words(list), 960, 540))), `large picture ${i}`)
-  for (const [width, part] of [[320, { first: 170, rows: 11 }], [320, { first: -1, rows: 9 }], [300, { first: 0, rows: 9 }]]) assert.throws(() => camera(words(frame), width, 180, part), /Invalid rows/)
+  for (const [width, part] of [[320, { first: 170, rows: 11 }], [320, { first: -1, rows: 9 }], [320, { first: 1.5, rows: 9 }], [320, { first: 0, rows: 9.5 }], [300, { first: 0, rows: 9 }]]) assert.throws(() => camera(words(frame), width, 180, part), /Invalid rows/)
   for (const [view, message] of [[{ x: 300, y: 0, w: 21, h: 9, zoom: 1 }, /outside the stage, which has 320 x 180/], [{ x: 0, y: 172, w: 9, h: 9, zoom: 1 }, /outside/],
     [{ x: 0, y: 0, w: 9, h: 9, zoom: 13 }, /--zoom goes up to 12 on a stage of 320 x 180/]]) {
     await assert.rejects(darkroom(game, view, draw => draw(frame)), message)

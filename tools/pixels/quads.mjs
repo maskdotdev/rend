@@ -98,7 +98,7 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
     const w = flat ? Math.floor(height * stageWidth / stageHeight) : width
     const h = flat ? height : Math.floor(width * stageHeight / stageWidth)
     const bars = w !== width || h !== height, { first = 0, rows = h } = part ?? {}
-    if (!(first >= 0 && rows > 0 && first + rows <= h) || rows < h && bars) throw Error("Invalid rows of a picture")
+    if (![first, rows].every(Number.isInteger) || first < 0 || rows < 1 || first + rows > h || rows < h && bars) throw Error("Invalid rows of a picture")
     const words = reuse("list", list.length), stage = reuse("stage", w * rows)
     const light = reuse("light", Math.ceil(w / 4) * Math.ceil(h / 4))
     new Uint32Array(renderer.memory.buffer, ...words).set(list)

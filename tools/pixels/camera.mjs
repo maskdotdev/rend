@@ -143,8 +143,8 @@ export async function darkroom(project, view, use) {
       draw = frame => camera.inTurn(async () => {
         const [across, down] = stage(frame)
         holds(view, across, down, DRAWN)
-        // Chosen pixels cost several times as much each as whole rows, so they pay only for a narrow piece.
-        const narrow = 4 * view.w <= across, part = narrow ? spots : { first: big.y, rows: big.h }
+        // Chosen pixels cost more each than whole rows and visit every quad, so they pay only for a narrow piece of some height.
+        const narrow = 4 * view.w <= across && 32 * view.h >= down, part = narrow ? spots : { first: big.y, rows: big.h }
         return cut(await camera(wordsOf(frame), across * zoom, down * zoom, part), across * zoom, narrow ? big : { ...big, y: 0 }, 1)
       })
     } else if (quads) {
