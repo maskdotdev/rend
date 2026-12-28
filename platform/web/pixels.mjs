@@ -880,6 +880,10 @@ function sharpen() {
     const { inlineSize, blockSize } = @QUADS@ && exact?.[0] || {};
     const near = (one, other) => Math.abs(one - other * ratio) <= 1 + ratio / 2; // w and h are rounded to whole CSS pixels
     if (near(inlineSize, w) && near(blockSize, h)) size.splice(0, 2, inlineSize, blockSize);
+    if (@VARIANTS@) {
+      if (presenter.resize(size)) dirty = true;
+      return;
+    }
     if (size[0] === canvas.width && size[1] === canvas.height) return;
     [canvas.width, canvas.height] = size;
     dirty = true;

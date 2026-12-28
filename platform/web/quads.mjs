@@ -450,7 +450,7 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
   const quads = createQuads(canvas, { preserve, pictures, gl })
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
-  let shown, ready = false, pending, upgrade
+  let shown, ready = false, pending, upgrade, nextSize
   // The list on the canvas, how long it is and for which size it was drawn. While a game stands still, every list is like the one
   // before. The canvas then keeps its picture and the graphics card sleeps.
   const still = new Uint32Array(STILL)
@@ -479,7 +479,11 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     }).catch(fail)
   }
   function draw(words, simple = false) {
-    if (!ready || again(words)) return
+    if (!ready) return
+    if (again(words)) {
+      if (!nextSize) return
+      if (pending) { pending.changed = true; return }
+    }
     // Only presentation waits. The next refresh after linking uses the
     // current world, never a queue of obsolete frames or game inputs.
     if (pending) { pending.changed = true; return false }
@@ -490,6 +494,10 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
       if (install) { backgroundLink(install, redraw); return false }
     }
     length = 0
+    if (nextSize) {
+      [canvas.width,canvas.height] = nextSize
+      nextSize = undefined
+    }
     quads.draw(words, simple)
     remember(words, simple)
   }
@@ -602,5 +610,11 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
   }
   /** Something that no list says has changed, such as the pixels of a loaded picture. */
   const wake = () => { length = 0 }
-  return { prepare, read, draw, wake, destroy }
+  // Resizing a drawing buffer erases it. Keep the last visible frame
+  // scaled by CSS until a replacement can actually be drawn.
+  function resize(size) {
+    nextSize = size[0] === canvas.width && size[1] === canvas.height ? undefined : size
+    return !!nextSize
+  }
+  return { prepare, read, draw, wake, resize, destroy }
 }

@@ -9,6 +9,7 @@ import { readGame } from "../../tools/export/project.mjs"
 import { root, web } from "../../tools/pixels/build.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
+import { decodePng } from "../../tools/lib/png.mjs"
 
 function observe({ w, h, mode }) {
   const open = HTMLCanvasElement.prototype.getContext
@@ -29,16 +30,16 @@ function observe({ w, h, mode }) {
   gl.getExtension = function(name) {
     if (name === "KHR_parallel_shader_compile") {
       if (mode === "serial") return null
-      if (mode === "lose") return { COMPLETION_STATUS_KHR:status }
+      if (mode === "lose" || mode === "resize") return { COMPLETION_STATUS_KHR:status }
     }
     return get.apply(this,arguments)
   }
   gl.getProgramParameter = function(program,key) {
     if (old.has(program) && lost) probe.stale++
-    if (mode === "lose" && key === status && !lost) {
+    if ((mode === "lose" || mode === "resize") && key === status && !lost) {
       probe.polls++
       old.add(program)
-      return false
+      return !!probe.release
     }
     if (key === this.LINK_STATUS) probe.checks++
     return query.apply(this,arguments)
@@ -58,6 +59,35 @@ function observe({ w, h, mode }) {
       return original.apply(this,arguments)
     }
   }
+}
+
+// A real player has a non-preserving drawing buffer and a ResizeObserver.
+// A successful readPixels before its first refresh cannot prove that a
+// player can see the picture while the shader job is outstanding.
+async function resize(browser, url) {
+  const page = await browser.newPage({ viewport:{ width:512, height:256 } })
+  try {
+    await page.addInitScript(observe,{ w:128,h:64,mode:"resize" })
+    await page.goto(url.replace("?test","?seed=2"))
+    await page.waitForFunction(() => !failure.hidden || probe.polls >= 3)
+    for (const width of [512,768]) {
+      await page.setViewportSize({ width,height:width/2 })
+      const shot = decodePng(await page.locator("#game").screenshot())
+      assert.equal(shot.width,width)
+      // Sample inside each rectangle, outside the player's start prompt.
+      const sample = (x,y) => {
+        const at = 4*(x+y*width)*(width/128)
+        return [...shot.data.subarray(at,at+4)]
+      }
+      assert.deepEqual(sample(12,18),[16,64,112,255])
+      assert.deepEqual(sample(40,50),[144,192,240,255])
+      assert.deepEqual(sample(109,53),[33,172,53,255])
+    }
+    assert.deepEqual(await page.evaluate(() => [probe.checks,probe.draws]),[0,0])
+    await page.evaluate(() => { probe.release = true })
+    await page.waitForFunction(() => !failure.hidden || game.width === 768 && probe.draws > 0)
+    assert.deepEqual(await page.evaluate(() => [failure.textContent,game.height,probe.checks]),["",384,1])
+  } finally { await page.close() }
 }
 
 async function compare(page, ref, w, h) {
@@ -139,6 +169,7 @@ try {
       await verify(browser,url,ref,133,75,"fractional")
       await verify(browser,url,ref,171,80,"lose")
       await verify(browser,url,ref,128,64,"error")
+      await resize(browser,url)
       console.log(engine.name(),"exact clear, scissor, letterbox and shader pixels, lost and rejected links")
     } finally { await browser.close() }
   }
