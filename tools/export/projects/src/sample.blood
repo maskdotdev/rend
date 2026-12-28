@@ -32,36 +32,30 @@ priv fn SampleStream.json(mut p: SampleStream, n: u64) -> std.json.Value needs {
     std.json.Value.parse_bytes(p.take(n)?) ?? fail Invalid { message: "Unreadable Wasm observation" }
 }
 
-priv fn sample_player(mut s: CheckState, samples: [Sample], node: str, adapter: str)
-    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
+priv fn sample_player(mut s: CheckState, batch: str, node: str, adapter: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
     let cmd = std.sys.command(node)
     std.sys.arg(mut cmd, adapter)
     std.sys.in_dir(mut cmd, s.root)
     let child = std.sys.spawn_stdin(cmd) ?? fail Invalid { message: "Cannot start the WebAssembly host" }
     let stream = SampleStream { child: move child }
-    let played = try { sample_stream(mut stream, mut s, samples)? }
+    let played = try { sample_stream(mut stream, mut s, batch)? }
     let SampleStream { child: host, .. } = move stream
     if played is .Err(problem) { host.abort(); fail Invalid { message: problem.message.clone() } }
     if (host.close_exit() ?? .Unknown) != .Code(0) { fail Invalid { message: "WebAssembly host stopped unexpectedly" } }
 }
 
-priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, samples: [Sample])
-    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
+priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, batch: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
     let width = typed_whole(s.project, "width")
     let height = typed_whole(s.project, "height")
     let meter = flash_new(width, height)
-    let jobs: Vec<str> = []
-    for sample in samples {
-        let result = sample.result
-        let file = if has(result, "error") || typed_flag(result, "differs") { "" } else { explain_text(result, "bytes") }
-        let player = assess_number(s.project, sample.job.policy) ?? fail Invalid { message: "Unknown sample policy" }
-        jobs.push("{\"player\":$player,\"file\":${std.json.encode<str>(file)},\"from\":${sample.from},\"count\":${sample.count},\"after\":${sample.after},\"output\":${std.json.encode<str>("$file.web")}}")
-    }
-    let proof = explain_text(s.project, "proofTape")
-    if proof != "" { jobs.push("{\"file\":${std.json.encode<str>(proof)}}") }
-    let request = "{\"project\":${s.project.encode()},\"xs\":${std.json.encode<Vec<u64>>(meter.xs)},\"ys\":${std.json.encode<Vec<u64>>(meter.ys)},\"jobs\":[${std.text.join(jobs, ",")}]}"
-    stream.child.write_all(request) ?? fail Invalid { message: "Cannot send the sample list to the WebAssembly host" }
-    stream.child.close_stdin()
+    // Let the Wasm player open its module and artwork during native play.
+    // Send each completed tape while the recorder plays the next ones.
+    let setup = "{\"project\":${s.project.encode()},\"xs\":${std.json.encode<Vec<u64>>(meter.xs)},\"ys\":${std.json.encode<Vec<u64>>(meter.ys)}}\n"
+    stream.child.write_all(setup) ?? fail Invalid { message: "Cannot start the WebAssembly comparison" }
+    let queue = probe_queue(mut s, batch)?
+    defer { probe_close(move queue) }
     let size = std.bytes.load_u32_le(stream.take(4)?, 0).to_u64()
     let ready = stream.json(size)?
     s.visual = s.paint || typed_flag(ready, "visual")
@@ -69,17 +63,27 @@ priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, samples: [Sam
     s.judged = s.paint || (s.visual && reason == "")
     if !s.judged { s.parts[CHECK_FLASH].unchecked.push(reason) }
 
-    for sample in samples {
+    for i in 0..s.jobs.len() {
+        let sample = probe_next(mut queue, mut s, i)?
+        let native = sample.result
+        let file = if has(native, "error") || typed_flag(native, "differs") { "" } else { explain_text(native, "bytes") }
+        let player = assess_number(s.project, sample.job.policy) ?? fail Invalid { message: "Unknown sample policy" }
+        let request = "{\"player\":$player,\"file\":${std.json.encode<str>(file)},\"from\":${sample.from},\"count\":${sample.count},\"after\":${sample.after},\"output\":${std.json.encode<str>("$file.web")}}\n"
+        stream.child.write_all(request) ?? fail Invalid { message: "Cannot send a sample to the WebAssembly host" }
         let result = sample_read(mut stream, sample, width, height, s.judged && !s.paint)?
         check_repeat(mut s, sample.job, sample.row, result)?
     }
+    let proof = explain_text(s.project, "proofTape")
     if proof != "" {
+        let request = "{\"file\":${std.json.encode<str>(proof)}}\n"
+        stream.child.write_all(request) ?? fail Invalid { message: "Cannot send $proof to the WebAssembly host" }
         let n = std.bytes.load_u32_le(stream.take(4)?, 0).to_u64()
         let replay = stream.json(n)?
         if !has(replay, "hash") || field(replay, "hash") != field(replay, "expected") {
             fail Invalid { message: "The WebAssembly player could not verify $proof. ${explain_text(replay, "error")}" }
         }
     }
+    stream.child.close_stdin()
 }
 
 priv fn sample_read(mut stream: SampleStream, sample: Sample, width: u64, height: u64, judged: bool)

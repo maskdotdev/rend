@@ -73,45 +73,20 @@ priv fn check_samples(mut s: CheckState)
     build_make(folder)?
     let keep = false
     defer { if !keep { build_clear(folder) ?? () } }
-    let jobs = s.jobs.clone()
-    let samples: Vec<Sample> = []
-    // Issue independent runs in a small window. Drain in request order so
-    // the first finding and every saved example are stable across core counts.
-    let lanes = std.num.max(1u64, std.num.min(3u64, build_number(std.os.env("REND_PROCESSORS") ?? "1")))
-    let pending: Vec<PendingProbe> = []
-    let rows: Vec<CheckRow> = []
-    defer { probe_abort(move pending) }
-    for i in 0..jobs.len() {
-        while rows.len() < jobs.len() && pending.len() < lanes {
-            let next = jobs[rows.len()]
-            let limit = std.num.min(next.ticks, CHECK_WATCHED)
-            let seed = next.row.seed
-            let row = if next.known && next.row.inputs > limit { check_alone(s, next.policy, seed, limit)? } else { next.row.clone() }
-            let what = check_stem(mut s, "${next.policy}-$seed")
-            let start = check_from(next.part, s.paint, row.inputs, s.span)
-            pending.push(probe_start(s, "$batch/$what", next.policy, seed, .None, limit, start)?)
-            rows.push(row)
-        }
-        let task = pending.remove(0) ?? fail Invalid { message: "Missing sample" }
-        let result = probe_finish(s, move task)?
-        let job = jobs[i]
-        let row = rows[i].clone()
-        let inputs = typed_whole(result, "inputs")
-        let from = check_from(job.part, true, inputs, s.span)
-        let count = if from.is_some() { s.span } else { 0u64 }
-        let after = if count > inputs && explain_text(result, "outcome") != "unfinished" { std.num.min(60u64, count - inputs) } else { 0u64 }
-        samples.push(Sample { job: job.clone(), row, result, from: from ?? 0, count, after })
-    }
-
     let adapter = "${s.root}/tools/pixels/sample.mjs"
     if !typed_flag(s.project, "nativeOnly") && path_exists(adapter) && std.sys.which("node", .BinaryOnly) is .Some(node) {
         s.portable = true
-        sample_player(mut s, samples, node, adapter)?
+        sample_player(mut s, batch, node, adapter)?
     } else {
+        let queue = probe_queue(mut s, batch)?
+        defer { probe_close(move queue) }
         let why = if typed_flag(s.project, "nativeOnly") { "WebAssembly was skipped by --native." } else { "WebAssembly was unavailable." }
         s.parts[CHECK_SAME].unchecked.push("$why Only native runs were compared.")
         if !s.paint { s.parts[CHECK_FLASH].unchecked.push("This renderer needs the picture host, which did not run.") }
-        for sample in samples { check_repeat(mut s, sample.job, sample.row, sample.result)? }
+        for i in 0..s.jobs.len() {
+            let sample = probe_next(mut queue, mut s, i)?
+            check_repeat(mut s, sample.job, sample.row, sample.result)?
+        }
     }
     for part in s.parts {
         for finding in part.findings {
@@ -120,6 +95,40 @@ priv fn check_samples(mut s: CheckState)
     }
 }
 
-priv fn probe_abort(move pending: Vec<PendingProbe>) needs { std.sys.Process } {
-    pending.drain_with(|move task| { task.child.abort() })
+// Issue independent runs in a small window. Drain in request order so the
+// first finding and every saved example are stable across core counts.
+priv struct ProbeQueue { batch: str, lanes: u64, rows: Vec<CheckRow>, pending: Vec<PendingProbe> }
+
+priv fn probe_close(move q: ProbeQueue) needs { std.sys.Process } {
+    q.pending.drain_with(|move task| { task.child.abort() })
+}
+
+priv fn probe_queue(mut s: CheckState, batch: str) -> ProbeQueue
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
+    if s.policies.is_empty() { check_bare(mut s) } else { check_native(mut s)? }
+    let lanes = std.num.max(1u64, std.num.min(3u64, build_number(std.os.env("REND_PROCESSORS") ?? "1")))
+    ProbeQueue { batch: batch.clone(), lanes, rows: [], pending: [] }
+}
+
+priv fn probe_next(mut q: ProbeQueue, mut s: CheckState, i: u64) -> Sample
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
+    while q.rows.len() < s.jobs.len() && q.pending.len() < q.lanes {
+        let next = s.jobs[q.rows.len()].clone()
+        let limit = std.num.min(next.ticks, CHECK_WATCHED)
+        let seed = next.row.seed
+        let row = if next.known && next.row.inputs > limit { check_alone(s, next.policy, seed, limit)? } else { next.row.clone() }
+        let what = check_stem(mut s, "${next.policy}-$seed")
+        let start = check_from(next.part, s.paint, row.inputs, s.span)
+        q.pending.push(probe_start(s, "${q.batch}/$what", next.policy, seed, .None, limit, start)?)
+        q.rows.push(row)
+    }
+    let task = q.pending.remove(0) ?? fail Invalid { message: "Missing sample" }
+    let result = probe_finish(s, move task)?
+    let job = s.jobs[i]
+    let row = q.rows[i].clone()
+    let inputs = typed_whole(result, "inputs")
+    let from = check_from(job.part, true, inputs, s.span)
+    let count = if from.is_some() { s.span } else { 0u64 }
+    let after = if count > inputs && explain_text(result, "outcome") != "unfinished" { std.num.min(60u64, count - inputs) } else { 0u64 }
+    Sample { job: job.clone(), row, result, from: from ?? 0, count, after }
 }

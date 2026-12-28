@@ -4,13 +4,14 @@
 // for that tape. No base64, full-resolution screenshots or temporary images.
 import { readFileSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
-import { camera } from "./camera.mjs"
+import { createInterface } from "node:readline"
 import { machine } from "./machine.mjs"
 import { ownPolicy } from "./press.mjs"
 import { artwork } from "./build.mjs"
 import { withPatch } from "./patch.mjs"
 
-const { project: raw, jobs, xs, ys } = JSON.parse(readFileSync(0, "utf8"))
+const requests = createInterface({ input: process.stdin, crlfDelay: Infinity })[Symbol.asyncIterator]()
+const { project: raw, xs, ys } = JSON.parse((await requests.next()).value)
 if (raw.initial) raw.initial = Uint32Array.from(raw.initial)
 const project = raw.patch ? withPatch(raw, readFileSync(raw.patch, "utf8"), raw.patch) : raw
 const send = async value => {
@@ -36,13 +37,17 @@ if (!project.measure) try { await artwork(project) } catch (error) {
 async function open() {
   world = await machine(project, visual)
   if (!project.measure && visual && !reason) {
-    try { draw = await camera(project, world, { xs, ys }) }
+    try {
+      const { camera } = await import("./camera.mjs")
+      draw = await camera(project, world, { xs, ys })
+    }
     catch (error) { reason = "Its picture could not be drawn. " + error.message.split("\n")[0] }
   }
 }
 await open()
 await send({ visual, reason })
-for (const { file, from, count, after, output, player } of jobs) {
+for await (const line of requests) {
+  const { file, from, count, after, output, player } = JSON.parse(line)
   if (!file) { await send({}); continue }
   if (!world) await open()
   const tape = world.codec.openTape(readFileSync(file))

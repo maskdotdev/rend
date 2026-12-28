@@ -88,8 +88,6 @@ priv fn check_unbuilt(mut s: CheckState, problem: str) {
 
 priv fn check_run(mut s: CheckState)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
-    if s.policies.is_empty() { check_bare(mut s) } else { check_native(mut s)? }
-    // In the order they were asked for.
     check_samples(mut s)?
     check_summary(mut s)
 }
