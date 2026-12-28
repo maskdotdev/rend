@@ -887,7 +887,10 @@ async function start() {
   const [code, images] = @ONLINE@ ? files.map(openFile) : [data.subarray(0, codeLength), data.subarray(codeLength, codeLength + imagesLength)];
   if (@ONLINE@) images?.catch(() => {}); // it fails where the start waits for it
   el.remove();
-  game = (await WebAssembly.instantiate(await inflate(await code), {})).instance.exports;
+  // Open the graphics context while the module is being unpacked and compiled.
+  const module = inflate(await code).then(bytes => WebAssembly.instantiate(bytes, {}));
+  const graphics = @QUADS@ && quadContext(canvas, testing || @PREVIEW@);
+  game = (await module).instance.exports;
   game.__wasm_call_ctors();
   // The art comes last, so no later allocation can grow memory and detach or copy it.
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
@@ -909,7 +912,7 @@ async function start() {
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
-    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, baked: @BAKED@, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
+    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, baked: @BAKED@, gl: graphics }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (@SCREEN@ || !testing) sharpen();
   }

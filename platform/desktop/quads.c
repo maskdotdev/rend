@@ -105,14 +105,13 @@ static bool fail(char *error, const char *why, const char *more) {
 static GLuint link_program(Part vertex, Part fragment, char *error) {
     const Part sources[] = {vertex, fragment};
     char log[REND_ERROR - 64] = "";
-    GLuint program = glCreateProgram();
+    GLuint shaders[2], program = glCreateProgram();
     GLint fine = GL_FALSE;
     for (int i = 0; i < 2; i++) {
         GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
         glShaderSource(shader, 2, (const GLchar *[]){HEAD, sources[i].bytes}, (GLint[]){-1, (GLint)sources[i].size});
         glCompileShader(shader);
-        glGetShaderiv(shader, GL_COMPILE_STATUS, &fine);
-        if (!fine && !log[0]) glGetShaderInfoLog(shader, sizeof log, NULL, log);
+        shaders[i] = shader;
         glAttachShader(program, shader);
         glDeleteShader(shader); // It goes along with the program.
     }
@@ -121,6 +120,12 @@ static GLuint link_program(Part vertex, Part fragment, char *error) {
     glLinkProgram(program);
     glGetProgramiv(program, GL_LINK_STATUS, &fine);
     if (fine) return program;
+    // A successful link implies both shaders compiled. Avoid draining the
+    // driver queue between vertex and fragment compilation on the hot path.
+    for (int i = 0; i < 2 && !log[0]; i++) {
+        glGetShaderiv(shaders[i], GL_COMPILE_STATUS, &fine);
+        if (!fine) glGetShaderInfoLog(shaders[i], sizeof log, NULL, log);
+    }
     if (!log[0]) glGetProgramInfoLog(program, sizeof log, NULL, log);
     glDeleteProgram(program);
     fail(error, "A shader does not compile. ", log);
@@ -228,15 +233,23 @@ static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
     return made;
 }
 
-static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *folder, char *error) {
-#ifndef REND_ATLAS_BLOCKS
-    (void)folder;
-#endif
+static bool prepare_cover(Quads *q, char *error) {
     // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
     static const char cover[] = "out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); "
         "gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }";
     static const char lay[] = "uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; "
         "void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }";
+    q->cover = link_program((Part){cover, sizeof cover - 1}, (Part){lay, sizeof lay - 1}, error);
+    if (!q->cover) return false;
+    glUseProgram(q->cover);
+    glUniform1i(glGetUniformLocation(q->cover, "uLight"), 2);
+    return true;
+}
+
+static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *folder, char *error) {
+#ifndef REND_ATLAS_BLOCKS
+    (void)folder;
+#endif
     QuadArt packed;
     if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
     const Part *parts = packed.parts;
@@ -253,7 +266,6 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *f
     q->pages = packed.count;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &q->shown);
     if (!(q->program = link_program(parts[VERTEX], parts[FRAGMENT], error)) ||
-        !(q->cover = link_program((Part){cover, sizeof cover - 1}, (Part){lay, sizeof lay - 1}, error)) ||
         !(q->back = load_picture(GL_TEXTURE1, packed.backgrounds[0], 0, error))) return false;
     q->stage = glGetUniformLocation(q->program, "uStage");
     q->screen = glGetUniformLocation(q->program, "uScreen");
@@ -272,8 +284,6 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *f
         glUniform1i(glGetUniformLocation(q->program, name), (GLint)unit);
     }
     glUniform1i(glGetUniformLocation(q->program, "uBack"), 1);
-    glUseProgram(q->cover);
-    glUniform1i(glGetUniformLocation(q->cover, "uLight"), 2);
     const bool clips = glGetUniformBlockIndex(q->program, "Clips") != GL_INVALID_INDEX;
     for (int i = 0; i < FRAMES; i++) {
         if (clips) {
@@ -509,6 +519,7 @@ bool quads_draw(Quads *q, const uint32_t *art, uint32_t art_words, const uint32_
     glClear(GL_COLOR_BUFFER_BIT);
     draw_quads(0, lit);
     if (lit) {
+        if (!q->cover && !prepare_cover(q, error)) return false;
         glUseProgram(q->cover);
         glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR); // Twice the color times the light.
         glDrawArrays(GL_TRIANGLES, 0, 3);

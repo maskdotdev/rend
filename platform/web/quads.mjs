@@ -132,9 +132,12 @@ export function atlasPages(bytes) {
   return pages
 }
 
-export function createQuads(canvas, { preserve = false, pictures } = {}) {
-  const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
+export function quadContext(canvas, preserve = false) {
+  return canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
     preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
+}
+
+export function createQuads(canvas, { preserve, pictures, gl = quadContext(canvas, preserve) } = {}) {
   if (!gl) return null
   let program, own = [], split, cover, lists, textures, light, backgrounds, page, turn = 0 // `own` are the programs for materials, those from `split` on in the second
 
@@ -197,7 +200,6 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     const next = []
     try {
       for (const way of ways) next.push(link(head + vertex, head + way + rest, ["aPlace", "aStyle"]))
-      cover ??= link(COVER, LAY, [])
     } catch (error) {
       for (const linked of next) gl.deleteProgram(linked.program)
       throw error
@@ -218,8 +220,6 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       gl.uniform1i(each.uBack ?? null, 1)
     }
     pictures?.attach(gl, texture)
-    gl.useProgram(cover.program)
-    gl.uniform1i(cover.uLight, 2)
     gl.disable(gl.DITHER)
     gl.enable(gl.BLEND)
     lists ??= Array.from({ length: FRAMES }, () => {
@@ -346,7 +346,11 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     gl.clear(gl.COLOR_BUFFER_BIT)
     scene(0, lit, 0, dark)
     if (lit) {
-      gl.useProgram(cover.program)
+      if (!cover) {
+        cover = link(COVER, LAY, [])
+        gl.useProgram(cover.program)
+        gl.uniform1i(cover.uLight, 2)
+      } else gl.useProgram(cover.program)
       gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR) // twice the color times the light
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.useProgram(program.program)
@@ -375,8 +379,8 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
  *  hears that the picture is gone for now and `restored()` that it can be drawn again. */
-export function quadPresenter(canvas, { display, preserve, lost, restored, fail, pictures, baked } = {}) {
-  const quads = createQuads(canvas, { preserve, pictures })
+export function quadPresenter(canvas, { display, preserve, gl, lost, restored, fail, pictures, baked } = {}) {
+  const quads = createQuads(canvas, { preserve, pictures, gl })
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
   let shown, ready = false
