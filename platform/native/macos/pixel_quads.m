@@ -139,15 +139,6 @@ static id<MTLTexture> texture(NSData *file, NSUInteger levels) {
     id<MTLTexture> made = [card newTextureWithDescriptor:form];
     [made replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:bytes bytesPerRow:w * 4];
     free(bytes);
-    if (levels && made) {
-        id<MTLCommandBuffer> work = [queue commandBuffer];
-        id<MTLBlitCommandEncoder> copies = [work blitCommandEncoder];
-        [copies generateMipmapsForTexture:made];
-        [copies endEncoding];
-        [work commit];
-        [work waitUntilCompleted];
-        if (!copies || work.status != MTLCommandBufferStatusCompleted) return nil;
-    }
     return made;
 }
 
@@ -268,11 +259,29 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
     // Texture 0 is page 0 and 1 the background, as before. Every other page uses the filter of page 0.
     id<MTLTexture> next[MAX_PAGES + 1];
     for (unsigned i = 0; i <= packed.count; i++) {
-        const Part image = i == 1 ? packed.backgrounds[0] : packed.pages[i ? i - 1 : 0];
+        if (i == 1) continue;
+        const Part image = packed.pages[i ? i - 1 : 0];
         next[i] = texture([NSData dataWithBytesNoCopy:(void *)image.bytes length:image.size freeWhenDone:NO],
-                          i == 1 || packed.sharp ? 0 : LEVELS);
-        if (!next[i]) return refuse(error, @"Could not load the atlas pages and background. Check the pictures.");
+                          packed.sharp ? 0 : LEVELS);
+        if (!next[i]) return refuse(error, @"Could not load an atlas page. Check the pictures.");
     }
+    // Prepare all smaller copies in one pass while the CPU decodes the first background.
+    id<MTLCommandBuffer> work = nil;
+    if (!packed.sharp) {
+        work = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> copies = [work blitCommandEncoder];
+        if (!copies) return refuse(error, @"Could not start the atlas copies.");
+        for (unsigned i = 0; i <= packed.count; ++i) if (i != 1) [copies generateMipmapsForTexture:next[i]];
+        [copies endEncoding];
+        [work commit];
+    }
+    next[1] = texture(bank.firstObject, 0);
+    // A reload must know whether the entire batch worked before replacing any live texture.
+    if (work) {
+        [work waitUntilCompleted];
+        if (work.status != MTLCommandBufferStatusCompleted) return refuse(error, @"Could not finish the atlas copies.");
+    }
+    if (!next[1]) return refuse(error, @"Could not load the background. Check the picture.");
     for (unsigned i = packed.count + 1; i <= pages; ++i) pictures[i] = nil;
     pages = packed.count;
     strips = packed.strips;

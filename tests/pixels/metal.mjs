@@ -151,9 +151,12 @@ if (wanted("faults")) {
   await Promise.all(Object.entries(edits).map(async ([name, edit]) => found(name, right, (await player(plain, edit))(small, [job])[0], job.w)))
 }
 if (wanted("pacing")) {
-  const { folder, exe } = await program("pacing", plain), { words } = Object.values(facts)[0], files = ["art", "list"].map(name => join(folder, name))
+  const { folder, exe } = await program("pacing", plain), files = ["art", "list", "broken"].map(name => join(folder, name))
+  const { words } = facts["a tile keeps its brightness when it is drawn small"]
+  const blank = png({ ...painted.atlas, data: Buffer.alloc(painted.atlas.data.length) })
   writeFileSync(files[0], block(plain, ...small))
   writeFileSync(files[1], Buffer.from(words.buffer, words.byteOffset, words.byteLength))
+  writeFileSync(files[2], block(plain, [blank, Buffer.of(0)], small[1]))
   execFileSync(exe, files, { env: { ...process.env, MTL_DEBUG_LAYER: "1" }, stdio: "inherit" })
 }
 if (wrong) console.log(`The pictures that differ are in ${kept}`)

@@ -1,4 +1,4 @@
-// Checks how the Mac player waits for a free picture, with a planted display and no window: pacing ART LIST.
+// Checks how the Mac player waits for a free picture, with a planted display and no window: pacing ART LIST BROKEN.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include "pixel_quads.h"
@@ -53,12 +53,20 @@ static bool show(double seconds) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         char error[512] = "expected artwork and a list";
-        NSData *art = argc == 3 ? [NSData dataWithContentsOfFile:@(argv[1])] : nil;
-        list = argc == 3 ? [NSData dataWithContentsOfFile:@(argv[2])] : nil;
-        if (!art || !list || !packet_prepare(art.bytes, (uint32_t)(art.length / 4), 64, 32, error)) {
+        NSData *art = argc == 4 ? [NSData dataWithContentsOfFile:@(argv[1])] : nil;
+        list = argc == 4 ? [NSData dataWithContentsOfFile:@(argv[2])] : nil;
+        NSData *broken = argc == 4 ? [NSData dataWithContentsOfFile:@(argv[3])] : nil;
+        if (!art || !list || !broken || !packet_prepare(art.bytes, (uint32_t)(art.length / 4), 64, 32, error)) {
             fprintf(stderr, "pacing: %s\n", error);
             return 1;
         }
+        uint32_t original[64 * 32], again[64 * 32];
+        expect(packet_present(list.bytes, original, error), "the initial artwork draws");
+        *error = 0;
+        expect(!packet_prepare(broken.bytes, (uint32_t)(broken.length / 4), 64, 32, error) && *error,
+               "a broken last atlas page refuses the whole reload");
+        expect(packet_present(list.bytes, again, error) && !memcmp(original, again, sizeof original),
+               "the previous artwork still draws exactly after a refused reload");
         display = [Display layer];
         display.device = quads_card();
         display.maximumDrawableCount = 2;
@@ -96,7 +104,8 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 60; i++) show(0);
         expect(built == before_stall, "a stalled display never asks the game to build an unusable list");
         expect(quads_delays.picture_misses == 61 && !quads_delays.list_misses, "all attempts waited on the display");
-        expect(quads_list(nil, 0) != NULL, "a capture can still take the reserved list without waiting for a display");
+        expect(packet_present(list.bytes, again, error) && !memcmp(original, again, sizeof original),
+               "a capture can take the reserved list and draw exactly while the display is stalled");
         [display free];
         expect(show(0.5) && built == before_stall + 1, "one list is built when the picture arrives");
 
