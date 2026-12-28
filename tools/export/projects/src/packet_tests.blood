@@ -430,3 +430,30 @@ test "single-channel font pages match the RGBA encoder through padding and palet
         assert glyph_page(mask,28,3)? == expected
     }
 }
+
+test "stock shader folds only missing pictures and keeps the authored and prepared paths" {
+    provide { std.sys.MemFs } {
+        packet_seed()?
+        let atlas = "textureLod(uAtlas, place / vec2(textureSize(uAtlas, 0)), level)"
+        let back = "textureLod(uBack, vAt.xy / (2.0 * vSize.xy) + 0.5, 0.0)"
+        std.sys.Fs.write("/r/engine/shaders/quads.frag", std.bytes.of_str("uniform sampler2D uAtlas;\nuniform sampler2D uBack;\n${atlas}\n${back}\n"))?
+        let extra = "uniform sampler2D uAtlas;\n${atlas}\ntextureSize(uAtlas,0)\n"
+        assert packet_black(extra, "uAtlas", atlas) == extra
+        for row in [
+            (r#"{"quads":1}"#, "", false, false),
+            (r#"{"quads":1}"#, ".rend/made.png", true, false),
+            (r#"{"quads":1,"background":["a.png"]}"#, "", false, true),
+            (r#"{"quads":1,"atlas":"a.png","background":"b.png"}"#, "", true, true),
+            (r#"{"quads":1,"clips":true}"#, "", true, true),
+            (r#"{"quads":1,"vertex":"own.vert"}"#, "", true, true),
+            (r#"{"quads":1,"fragment":["a.frag"]}"#, "", true, true)
+        ] {
+            let text = packet_game("quads", row.0).replace("\"height\":540", "\"height\":540,\"pictures\":{\"residencyMiB\":4}")
+            let result = packet_seen(packet_pack("/r", std.json.Value.parse(text)?, [], row.1)?)?.fragment
+            assert result.contains(atlas) == row.2
+            assert result.contains(back) == row.3
+            assert result.contains("#define REND_BLACK_ATLAS 1") == !row.2
+            assert result.contains("#define REND_BLACK_BACK 1") == !row.3
+        }
+    }
+}

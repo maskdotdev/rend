@@ -376,7 +376,7 @@ async function rejectedOpening(browser, url, engine) {
     const storage = gl.texStorage2D
     window.defaults = []
     gl.texStorage2D = function(target, levels, format, width, height) {
-      if (format === this.RGB8) defaults.push([levels,width,height])
+      defaults.push([levels,width,height])
       return storage.apply(this, arguments)
     }
     gl.shaderSource = function(shader, text) {
@@ -407,7 +407,9 @@ async function rejectedOpening(browser, url, engine) {
     assert.equal(result.early,true)
     assert.equal(result.devices,1)
     assert.equal(result.preserve,true)
-    assert.deepEqual(result.defaults, [[1,1,1],[4,8,8]])
+    // Just the transparent texel shared by the streaming slots. The
+    // two opaque defaults are constants in the linked fragment shader.
+    assert.deepEqual(result.defaults, [[1,1,1]])
     const storage = result.calls.indexOf("texStorage2D")
     assert(result.calls.indexOf("linkProgram") < storage && storage < result.calls.indexOf("getProgramParameter"))
     assert.deepEqual(result.calls.filter(k => k !== "texStorage2D"),

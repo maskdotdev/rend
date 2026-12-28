@@ -190,16 +190,14 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
   }
 
   function texture(unit, image, levels) {
+    if (image?.unused) return null
     const made = image?.gpu ?? gl.createTexture()
     gl.activeTexture(gl.TEXTURE0 + unit)
     gl.bindTexture(gl.TEXTURE_2D, made)
     for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
-    if (image?.black) {
-      // WebGL zero-initializes every level. RGB8 supplies opaque alpha.
-      gl.texStorage2D(gl.TEXTURE_2D, levels + 1, gl.RGB8, image.width, image.height)
-    } else if (image && !image.gpu) {
+    if (image && !image.gpu) {
       gl.texStorage2D(gl.TEXTURE_2D, levels + 1, gl.RGBA8, image.width, image.height)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image)
       if (levels) gl.generateMipmap(gl.TEXTURE_2D)
@@ -484,7 +482,11 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
       // Multiple backgrounds can be replaced in place and need bitmaps.
       if (blackPage && (i < sheets.length || files.length === sheets.length + 1)) {
         const side = blackPage(file.byteOffset, file.length)
-        if (side === (i < sheets.length ? 8 : 1)) return { width:side, height:side, black:true, close() {} }
+        const atlas = i < sheets.length
+        if (side === (atlas ? 8 : 1) && fragment.startsWith(VARIANTS) &&
+            fragment.includes(atlas ? "#define REND_BLACK_ATLAS 1\n" : "#define REND_BLACK_BACK 1\n")) {
+          return { width:side, height:side, unused:true, close() {} }
+        }
       }
       if (!baked || i >= sheets.length) return picture(file)
       previous = previous.then(() => baked(quads.gl, file, i, sharp, picture))

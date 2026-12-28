@@ -108,16 +108,37 @@ priv fn packet_code(root: str, file: str, pages: u64, clips: bool) -> Vec<u8> ne
     if pages == 0 { packet_lean(text) } else { packet_lean(packet_quads(text, pages, clips)) }
 }
 
+@derive(Copy)
+priv struct PacketVariants { enabled: bool, black_atlas: bool, black_back: bool }
+
+// Emit the no-storage mark only when every use disappeared. If a
+// shader edit introduces another read, keep its original declaration.
+priv fn packet_black(shader: str, sampler: str, lookup: str) -> str {
+    let declaration = "uniform sampler2D ${sampler};"
+    let mark = if sampler == "uAtlas" { "REND_BLACK_ATLAS" } else { "REND_BLACK_BACK" }
+    let body = shader.replace(lookup, "vec4(0.0,0.0,0.0,1.0)").replace(declaration, "#define ${mark} 1")
+    if body.contains(sampler) { shader.clone() } else { body }
+}
+
 // Specialize only the shared, unclipped shader. In the absence of an
 // explicit draw hint this is still the ordinary complete shader. The
 // guards occupy existing comment lines so diagnostics keep their numbers.
-priv fn packet_variants(shader: str) -> str {
+priv fn packet_variants(shader: str, stock: PacketVariants) -> str {
     let body = shader.replace("// @FULL@", "#ifndef REND_SIMPLE").replace("// @END_FULL@", "#endif")
+    // Only the packer knows whether a page is an authored asset. Its
+    // two RGB defaults sample opaque black at every coordinate and LOD.
+    // Leave streamed page selection and source line numbers intact.
+    if stock.black_atlas {
+        body = packet_black(body, "uAtlas", "textureLod(uAtlas, place / vec2(textureSize(uAtlas, 0)), level)")
+    }
+    if stock.black_back {
+        body = packet_black(body, "uBack", "textureLod(uBack, vAt.xy / (2.0 * vSize.xy) + 0.5, 0.0)")
+    }
     "#define REND_VARIANTS 1\n${PACKET_NEXT}${body}"
 }
 
 /// The web renderer adds three lines of its own and counts errors from the line after them.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, font_first: u64, adaptive_first: u64, variants: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, font_first: u64, adaptive_first: u64, stock: PacketVariants) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let out = std.bytes.Bytes.new()
     for i in 0..files.len() {
         if i > 0 { out.push_str("\n${PACKET_NEXT}") }
@@ -138,7 +159,7 @@ priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, font_f
                     shader = next
                 }
             }
-            if variants { shader = packet_variants(shader) }
+            if stock.enabled { shader = packet_variants(shader, stock) }
             out.push_bytes(packet_lean(shader))
         } else { out.push_bytes(packet_code(root, files[i], if i == 0 { pages } else { 0 }, clips)?) }
     }
