@@ -45,7 +45,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url))
 const here = fileURLToPath(new URL("./", import.meta.url))
 const require = createRequire(new URL("./package.json", import.meta.url))
 const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-  "export/projects/src/packet_bytes.blood", "export/projects/src/packet_webp.blood", "export/projects/src/packet_vp.blood", "export/projects/src/packet_vp_tables.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_ttf.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
+  "export/projects/src/packet_bytes.blood", "export/projects/src/packet_webp.blood", "export/projects/src/packet_vp.blood", "export/projects/src/packet_vp_kernel.blood", "export/projects/src/packet_rows.blood", "export/projects/src/packet_vp_tables.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_ttf.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
   "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"].map(name => join(root, "tools", name))
 
 const VERSION = 6
