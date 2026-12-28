@@ -541,7 +541,7 @@ if w.want[1] != 2 {
 
 Draw the bay only when `w.ready[1] == 2`. With one permanent atlas page, choose `c.page(2)` for place 1. Always read the current world for this, even when blending with the last one. Choosing an empty place refuses the draw. For more places, you can keep the tick each was last used and replace the oldest one you no longer draw. [Walk](../tests/games/walk/src/walk.blood) visits six rooms with two places.
 
-The browser fetches just the files you ask for. For a color picture the browser opens a bitmap. If only the page can open it, it hands the bitmap to the worker. The worker reads at most 1 MiB of color at a time. When the browser can copy a native frame directly into Blood memory, the worker checks the first pixel where alpha handling matters against the original bitmap. If the browser cannot supply a matching format, it reads strips through a canvas. [Blood](../platform/web/strip/src/strip.blood) premultiplies each strip and builds its three smaller levels. Starting on eight-row boundaries keeps all four levels identical to processing the whole image. At most two strips per picture can wait for upload. The game sees the new texture only after the final strip.
+By default the browser fetches just the files you ask for. For a color picture the browser opens a bitmap. If only the page can open it, it hands the bitmap to the worker. The worker reads at most 1 MiB of color at a time. When the browser can copy a native frame directly into Blood memory, the worker checks the first pixel where alpha handling matters against the original bitmap. If the browser cannot supply a matching format, it reads strips through a canvas. [Blood](../platform/web/strip/src/strip.blood) premultiplies each strip and builds its three smaller levels. Starting on eight-row boundaries keeps all four levels identical to processing the whole image. At most two strips per picture can wait for upload. The game sees the new texture only after the final strip.
 
 The browser sends strips of up to 64 KiB to the card. It stops after 256 KiB or 1.5 ms per frame across all places, so ask early. Until all of the pictures you first asked for are there, it takes up to 1 MiB or 4 ms. By default a 2048 × 2048 color picture holds 21.25 MiB on the card. Uploading it alone takes at least 22 frames at opening or 85 frames during play. A missing or damaged file leaves the place empty. The browser warns once per file and retries with growing pauses up to 30 seconds. Coming back to the page or going online retries at once. Keep a fallback in the atlas so the game can still play.
 
@@ -549,7 +549,7 @@ The browser sends strips of up to 64 KiB to the card. It stops after 256 KiB or 
 
 Native exports put each picture in a separate `game/pN.rpi` file. Rebuild the player and its pages together when moving to RPI2. Blood keeps the compressed color data from lossy WebP wherever a row fits the [streaming limits](engineering-plan.md#native-streaming-budgets). It preserves transparency losslessly. Other color pages ship as compressed strips of premultiplied pixels. The worker builds the three smaller levels on demand with the [same arithmetic](../tools/export/projects/src/packet_levels.blood) as the web worker. Fonts keep one level of distance bytes.
 
-One native worker reads only the requested pages. It can queue two decoded strips by default. Smaller GPU-compressed strips share the same 512 KiB limit. The player uploads at most 256 KiB per frame and checks a 1.5 ms time budget between uploads. By default a 2048 × 2048 color page needs at least 85 frames, so request it before the room change. Changing the file cancels the old request. The player keeps the place blank until the final strip and stops with the file number on missing or damaged data. Check the package receipt. The decoder adds a fixed cost that can outweigh the savings on small pictures.
+By default one native worker reads only requested pages. It can queue two decoded strips by default. Smaller GPU-compressed strips share the same 512 KiB limit. The player uploads at most 256 KiB per frame and checks a 1.5 ms time budget between uploads. By default a 2048 × 2048 color page needs at least 85 frames, so request it before the room change. Changing the file cancels the old request. Without [mip-first loading](#show-a-coarse-picture-first), the player keeps the place blank until the final strip. Missing or damaged data stops the player with the file number. Check the package receipt. The decoder adds a fixed cost that can outweigh the savings on small pictures.
 
 Only the arrival goes in the recording. A replay waits at that input if the picture is still on its way. A new headless run, including a bot or `./rend check`, spends one whole tick waiting. A request made after tick 10 arrives before step 12 if step 11 still wanted it. That gives a test time to draw the empty place or cancel the request. To drive a headless machine by hand, pass its `arrivals()` as the fourth argument of `tick` for new inputs. Replay the recorded batch unchanged.
 
@@ -578,6 +578,29 @@ To move work to export time, try the following settings in a typed quad game. Yo
 * **Timing.** A 2048 × 2048 page uses 5.3125 MiB in blocks across four levels. A runtime-only player needs at least 22 passes during play at 256 KiB per pass. With baking enabled, compressed uploads can use up to 1 MiB per pass in calls of at most 64 KiB. Allow time for decoding, frame pacing and other uploads. Request the next room while the current one is still visible.
 
 Inspect edges and small text on the target hardware. Check the [measured costs](engineering-plan.md#gpu-texture-budgets) and compare actual exports. Selecting a smaller picture alone cannot guarantee a smaller package. Only the existing recorded arrival messages change the world.
+
+#### Show a coarse picture first
+
+Enable `mipFirst` on a game with baked color pages to display distant scenery while the remaining detail loads. Use `prefetch` when you can predict the order of rooms.
+
+```json
+{
+  "pictures": {
+    "places": 2,
+    "files": ["harbor.webp", "forest.png", "tower.webp"],
+    "blocks": true,
+    "bake": "smaller",
+    "mipFirst": true,
+    "prefetch": [1, 2, 3]
+  }
+}
+```
+
+Blood compiles this order into a table of file numbers. The player predicts the harbor at startup. Asking for the harbor predicts the forest, and asking for the forest predicts the tower. List each file number at most once. Omit `prefetch` to load only on demand. Speculation keeps at most one extra preview and never claims a place, creates a GPU texture or calls `loaded`. An online player can fetch that preview even if the player never enters the room.
+
+Both sides must be multiples of 32 and the page must have at least 65,536 pixels. Smaller and unaligned pages load as before. The first complete mip is one eighth of each side. Use the original sprite coordinates throughout. The game receives its usual recorded arrival when this mip becomes usable. Further detail changes the picture without another message. A replay still waits for every recorded arrival and ignores unrequested predictions.
+
+With `bake: true`, the player can show four successive levels. With `"smaller"`, a compact source may win. In that case it goes straight from the preview to full quality. The prefix adds bytes when the original source wins. Check [the measurements](engineering-plan.md#first-usable-texture) before choosing a mode. Full texture storage is still allocated on demand. Keep fine labels and small, tightly packed sprites on pages that stay legible at the lowest level, or leave this option off. Live web preview keeps the ordinary loading path for hot replacement.
 
 #### Choose which files to keep
 

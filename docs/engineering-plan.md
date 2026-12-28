@@ -195,6 +195,39 @@ The [ASTC profile](https://github.com/ARM-software/astc-encoder/blob/main/Docs/F
 
 Run `./tools/check-blood`, `node --test tests/pixels/blocks.mjs tests/pixels/baked.mjs`, `node tests/pixels/gpu.mjs --gl` and `node tests/pixels/gpu.mjs --browser --baked`. The last test also exercises context restoration in Chromium. Compare packages with `./rend export check` and replay archived inputs on each available player. A package check alone provides no device rendering result.
 
+#### First usable texture
+
+[Enable the preview and prediction route](worlds.md#show-a-coarse-picture-first) for a typed quad game. The local target is under 50 ms to a **usable** texture. Measure early input, normal play, full detail and per-frame work separately. A cold network fetch can exceed the target before decoding starts.
+
+* Blood validates the route, prepares the preview, chooses the detail representation and filters, encodes and decodes the block records. The player handles I/O, cancellation, upload credits and GL. No game clock or simulation step reads the prediction. Only the normal requested-picture arrival enters the recording. Replaying the same input stream may wait for data and can show different levels of detail on different frames.
+* An RMP1 prefix has a 24-byte header with dimensions, format, compressed record length and a CRC of the paired detail payload. A native file holds the prefix followed by the body. Offline pages embed the two pieces. Online pages address each by its own content digest. The verifier checks both parts. A failed prediction cannot claim a place. A damaged demanded record must surface an error.
+* With prebuilt blocks, level 3 moves to the front and RPI2 codecs 33 and 35 carry levels 2, 1 and 0 once each. Clamp the minimum LOD only after the last strip of each level succeeds. Changing the base level would break sprite coordinates computed with `textureSize(page, 0)`. A source-encoded refinement preserves the visible preview until the three finer levels are complete.
+* Native speculation keeps one compressed prefix, at most 280,056 bytes. The web worker reserves 332,144 bytes of scratch for progressive loading and can retain one undemanded decoded mip of up to 256 KiB in BC3 or 1 MiB in RGBA. No speculative texture allocation. A demanded page still reserves the entire GPU mip chain. The web loader can spend an unused upload pass as soon as a preview is available. The transfer budget applies across places. The browser inserts one fence before checking the first mip. It checks for completion without waiting once between frames and subsequently at frame cadence. A slow driver can still delay readiness or exceed the submission budget.
+* The compact Mac arm64 ZIP for the same two 2048 × 2048 stress pages and four small files grew from 3,077,595 to 3,110,828 bytes (+1.08%). The PNG's prefix is 25,192 bytes but moves existing blocks, adding just 24 bytes. The compact WebP keeps the source data and adds a 32,153-byte preview. The smaller online fixture predicts one 588-byte file at startup. The first-second byte estimate includes predicted prefixes.
+
+Five native runs per source with prediction compiled out on Apple silicon, offscreen desktop GL, local files and 60 Hz polling. The probe reads an actual rendered pixel at the original sprite coordinates. The timing includes the readback. The worst submission column reports the median of each run's longest call to `pictures_upload`.
+
+| 2048 × 2048 source | First sampled mip | Full detail | Worst submission |
+| --- | ---: | ---: | ---: |
+| PNG, compact | 19.8 ms | 127.7 ms | 0.26 ms |
+| WebP, compact | 19.3 ms | 177.9 ms | 0.19 ms |
+
+Run `node tests/pixels/gpu.mjs --gl --browser --mips` for prediction hits, a sampled color, release, driver refusal and a stalled HTTP body. The browser checks an actual screenshot while the detail response is withheld. Run `node tests/pixels/mip-time.mjs` to measure a generated PNG, or append a local 2048 × 2048 PNG or WebP path and a title interval in milliseconds. The test writes only to a disposable Walk project. Run separately from other heavy jobs for device comparisons.
+
+
+Local 2048 × 2048 WebP on Apple silicon. Medians of five runs per mode, alternating the order. The title interval starts when the test player is ready. All remaining times start at the key press. The first mip column ends after the driver check. The game column ends when Walk observes the recorded arrival for this specific texture. Full detail ends at the final driver check. The whole-page baseline measures game arrival without mip-first loading. These figures exclude network and physical scan-out. CPU throttling with SwiftShader is a software-renderer stress test. It cannot establish older phone performance.
+
+| Title interval | Player | Whole page | Mip without prediction | Predicted mip | Game with prediction | Full detail with prediction |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 150 ms | WebKit | 206.0 ms | 15.0 ms | 13.0 ms | 48.0 ms | 198.0 ms |
+| 150 ms | Chromium Metal | 123.2 ms | 15.2 ms | 12.3 ms | 23.9 ms | 118.9 ms |
+| 150 ms | Chromium SwiftShader, 4× CPU slowdown | 159.0 ms | 82.8 ms | 64.2 ms | 65.2 ms | 153.4 ms |
+| 1200 ms | WebKit | 190.0 ms | 17.0 ms | 7.0 ms | 41.0 ms | 197.0 ms |
+| 1200 ms | Chromium Metal | 120.0 ms | 11.9 ms | 9.8 ms | 20.4 ms | 105.2 ms |
+| 1200 ms | Chromium SwiftShader, 4× CPU slowdown | 116.9 ms | 9.6 ms | 15.6 ms | 23.1 ms | 115.8 ms |
+
+The early SwiftShader run missed 50 ms. The first upload reached the driver quickly, but GPU startup overlapped the request. The nonblocking check kept the median duration of the final error query to 1.0 ms for the predicted case. Earlier synchronous runs blocked the main thread for over 100 ms. On WebKit the same early run crossed 50 ms at game arrival in individual trials. Do not promise 50 ms for each request. Recheck on physical hardware with real art, competing uploads, input and representative network latency.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.
