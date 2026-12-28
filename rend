@@ -396,7 +396,9 @@ test_game() {
 
 # The resolver has no dependencies. Hash only its production sources, never game data.
 # Compile in isolation so even an invalid workspace can be diagnosed by "games".
+# Keep the warm host lookup in tools/export/resolver.mjs byte-for-byte equivalent.
 projects_key() (
+    export LC_ALL=C
     cd "$1" || exit 1
     set -- package.blood
     for file in src/*.blood; do

@@ -9,6 +9,7 @@ import { join } from "node:path"
 import test, { after } from "node:test"
 import { fileURLToPath } from "node:url"
 import { packageKey } from "../../tools/export/verify.mjs"
+import { cachedResolver } from "../../tools/export/resolver.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { catalog, resolved } from "../../tools/pixels/catalog.mjs"
 import { accept } from "../../tools/pixels/export.mjs"
@@ -41,6 +42,12 @@ function moth(settings) {
   writeFileSync(join(home, "export.json"), JSON.stringify({ ...JSON.parse(block("export.json")), ...settings }))
   return { name, home }
 }
+
+test("the host reuses the executable selected by the launcher", () => {
+  const { status, stdout, stderr } = rend(["projects-path"])
+  assert.equal(status, 0, stderr)
+  assert.equal(cachedResolver(), stdout.trimEnd())
+})
 
 test("a game with two renderers", () => {
   const manifest = JSON.parse(readFileSync(join(root, "examples/riftfall/export.json"), "utf8")), game = describe("riftfall")
