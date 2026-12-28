@@ -9,14 +9,15 @@ const SOON = 4000; // the same after a sleep, when it probably is
 const SPREAD = 2000, SELDOM = 15_000; // the longest wait before the first attempt to come back, and before a later one
 const HELD = 10_000; // a line that worked this long was a good one
 const LATE = 1000; // what is `latest` is worth nothing after this
-const OLD = 12 * 3_600_000; // a server remembers its answers for a day, so nothing older is sent again
+const DAY = 24 * 3_600_000; // a server remembers its answers this long if it does not say otherwise. Nothing older than half of it is sent again
 const NAP = 1000, SET = 500; // the page slept if a timer comes this late, or if its two clocks came apart this much
 const MOST = 10_000; // of what the server said, waiting for a game that takes nothing
-const DONE = Promise.resolve();
+const WENT = Promise.resolve(true), LEFT = Promise.resolve(false);
 
 /** Turns frames into what goes over the line. Pass another function as `speak` for a server that speaks something else.
  *  `tell` gets every frame for the server, and `hear` takes every frame from it. It also takes `["time", server, asked]` from one
- *  that tells its time somewhere else than in a pong, with `asked` from performance.now() if it was an answer. */
+ *  that tells its time somewhere else than in a pong, with `asked` from performance.now() if it was an answer. `gone(code, reason)`
+ *  is for a server that only says why when it hangs up. */
 const json = (send, hear) => ({ tell: frame => send(JSON.stringify(frame)), got: data => hear(JSON.parse(data)) });
 
 /** What the connection needs from the device. A test passes its own. */
@@ -78,13 +79,14 @@ function createWaiting(keep, store) {
 
 /** Opens the connection. `url` leads to the server, or makes its socket. `who` goes to the server with every greeting, and a
  *  function is asked each time. `onState` hears of each change, `onAnew` that everything comes again, `onSaid` what the server
- *  says and `onLeft` what became of a request of the page before a reload. While `ready` says no, what the server says waits. */
-export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, onLeft, ready = () => true }, use = device) {
+ *  says and `onLeft` what became of a request of the page before a reload. While `ready` says no, what the server says waits.
+ *  `spread` is the longest wait before the first attempt to come back. */
+export function open({ url, who, keep, spread = SPREAD, speak = json, onState, onAnew, onSaid, onLeft, ready = () => true }, use = device) {
   const { now, wall } = use, page = use.name(), clock = createClock(now), newest = new Map(), inbox = [];
   const waiting = createWaiting(keep, use.store?.());
   let state = "connecting", line, last = 0, pings = 0, tries = 0;
   let take = true; // the player asked for this page
-  let session, heard = 0, memory; // what the server says is one long row, and the name of what it remembers
+  let session, heard = 0, memory, old; // what the server says is one long row, the name of what it remembers and when that is too old
   let away = false, over = false, apart = wall() - now(), woke = -Infinity;
   let due, stop, cancel; // when it looks after itself next, what stops that, and what stops the next attempt
 
@@ -101,7 +103,7 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
 
   async function connect() {
     cancel?.();
-    const before = line, mine = line = { pinged: -Infinity };
+    const before = line, mine = line = { pinged: -Infinity, early: [] };
     mine.limit = now() + patience();
     watch();
     before?.socket?.close();
@@ -118,7 +120,11 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
         mine.tell(["hello", { ...greeting, page, take, session, heard }]);
       };
       socket.onmessage = ({ data }) => { if (line === mine) attempt(() => speech.got(data)); };
-      socket.onclose = socket.onerror = () => lose(mine);
+      socket.onclose = ({ code, reason }) => {
+        if (line === mine) attempt(() => speech.gone?.(code, reason));
+        lose(mine);
+      };
+      socket.onerror = () => lose(mine);
     } catch (error) {
       console.error(error);
       lose(mine);
@@ -130,12 +136,13 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
     line = undefined;
     watch();
     mine.socket?.close();
+    for (const { done } of newest.values()) done(false);
     newest.clear();
     over = !!end;
     change(end ?? (state === "connecting" ? state : "returning"), why);
     if (over || away) return;
     // Pages that lost their line together do not come back together. One that somebody just looked at again is alone.
-    const wait = now() - woke < SOON ? 0 : use.random() * Math.min(SELDOM, SPREAD * 2 ** tries);
+    const wait = now() - woke < SOON ? 0 : use.random() * Math.min(SELDOM, spread * 2 ** tries);
     woke = -Infinity;
     tries++;
     cancel = use.after(wait, connect);
@@ -192,15 +199,20 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
       heard = 0;
       inbox.push(["anew"]);
     }
+    // A greeting of several steps may bring news before it is over.
+    heard += mine.early.length;
+    inbox.push(...mine.early.splice(0));
     memory = given.memory;
+    old = (given.keeps ?? DAY) / 2;
     take = false;
     mine.since = at;
     mine.limit = Infinity;
     for (const one of waiting.all()) {
       // It may have been done, and this server could not tell. Nobody knows, and the game has to look.
-      if (one.sent && (!memory || one.memory !== memory || wall() - one.sent > OLD)) inbox.push(["answer", one.page, one.n]);
+      if (one.sent && (!memory || one.memory !== memory || wall() - one.sent > old)) inbox.push(["answer", one.page, one.n]);
       else send(one);
     }
+    if (away) mine.tell(["away", true]);
     ping();
     change("connected");
   }
@@ -208,9 +220,11 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
   function hear(mine, frame) {
     if (line !== mine) return;
     const at = now(), [kind, first, second] = frame;
+    if (kind === "time") clock.note(first, second);
     if (mine.since === undefined) {
       if (kind === "welcome") welcome(mine, first);
       else if (kind === "over") return end(mine, first);
+      else if (kind === "say") mine.early.push(frame);
       return pump();
     }
     mine.limit = mine.ping ? at + patience() : Infinity;
@@ -223,8 +237,7 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
       mine.sure = true;
       release();
       watch();
-    } else if (kind === "time") clock.note(first, second);
-    else if (kind === "over") end(mine, first);
+    } else if (kind === "over") end(mine, first);
     else if (kind === "say" || kind === "answer") {
       if (kind === "say") heard++;
       if (inbox.push(frame) > MOST) throw Error("The game takes too little of what the server says. It gets everything anew.");
@@ -250,8 +263,18 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
   function release() {
     if (!newest.size || full()) return;
     const time = now();
-    for (const { what, at, since } of newest.values()) if (time - since <= LATE) tell(["latest", at, what]);
+    for (const { what, at, since, done } of newest.values()) {
+      const went = time - since <= LATE;
+      if (went) tell(["latest", at, what]);
+      done(went);
+    }
     newest.clear();
+  }
+
+  /** Whatever waits from now on is the newest of its word, and goes out behind the others. */
+  function replace(word) {
+    newest.get(word)?.done(false);
+    newest.delete(word);
   }
 
   // Sleep and sight
@@ -294,6 +317,7 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
   function rest(value) {
     if (over === "closed") return;
     away = value;
+    if (line?.since !== undefined) line.tell(["away", away]);
     watch();
     if (away) cancel?.();
     else back();
@@ -313,9 +337,10 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
   return {
     get state() { return state; },
     /** Resolves with the server's answer, or with undefined if nobody knows whether it happened. One that is `latest` has no
-     *  answer and is left out when the line is gone. While the line is full, the newest that begins with the same word waits. */
+     *  answer and is left out when the line is gone. While the line is full, the newest that begins with the same word waits. It
+     *  resolves with whether it went out. */
     ask(what, latest = false) {
-      if (latest && line?.since === undefined) return DONE;
+      if (latest && line?.since === undefined) return LEFT;
       if (ArrayBuffer.isView(what)) what = Array.from(what);
       if (!latest) return new Promise(done => {
         const one = { page, n: ++last, what, asked: wall(), done };
@@ -324,14 +349,15 @@ export function open({ url, who, keep, speak = json, onState, onAnew, onSaid, on
         else waiting.save(one);
       });
       const at = Math.round(clock.time());
-      if (full()) {
-        newest.set(what[0], { what, at, since: now() });
-        if (newest.size === 1) watch();
-      } else {
-        newest.delete(what[0]);
+      replace(what[0]);
+      if (!full()) {
         tell(["latest", at, what]);
+        return WENT;
       }
-      return DONE;
+      return new Promise(done => {
+        newest.set(what[0], { what, at, since: now(), done });
+        if (newest.size === 1) watch();
+      });
     },
     /** The player wants to play on this page, now. */
     retry() {

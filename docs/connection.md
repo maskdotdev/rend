@@ -12,15 +12,16 @@ One WebSocket goes from each page to the server. Each message is text, a JSON li
 | `["ask", page, n, upto, what]` | `["answer", page, n, answer]` |
 | `["latest", at, what]` | `["say", what]` |
 | `["ping", k, heard]` | `["pong", k, time]` |
+| `["away", yes]` | |
 | | `["over", why]`, then it hangs up |
 
 1. **Greet.** `hello` comes first and brings whatever the adapter passes as `who`, such as a token. Find out who the player is and answer with `welcome`. `time` is your clock in milliseconds. If they may not play, say `["over", "refused"]`. Do not refuse with an HTTP error, because a page cannot read one and tries again.
 2. **A player has one page.** Remember which page a player took last. `page` is its random name. If another page says `hello` with `take: true`, give it the player, say `["over", "elsewhere"]` to the page before and hang up on it. If it says `take: false`, it only comes back by itself, so say the same to this one. Once a player's page has been gone for ten minutes, any page may have them. A new line from the same page replaces its old one.
 3. **Do each request once.** `page` and `n` together name a request, and it can come again on another line. Save the answer in one step with what the request changed. If it comes again, change nothing and send the saved answer. Do the requests of a page one after another. The page has every answer up to `upto`, so you can delete those. If a request comes that is not above `upto`, send `["answer", page, n]` without an answer. Keep the rest for a day.
-4. **Say what you remember.** `memory` is the name of the place where the answers are, for example made once with the database table. Answers that only live in the process get a new name at each start. **If you cannot recognise a repeated request, leave `memory` out.** The page then repeats nothing, and the game hears that nobody knows.
+4. **Say what you remember.** `memory` is the name of the place where the answers are, for example made once with the database table. Answers that only live in the process get a new name at each start. **If you cannot recognise a repeated request, leave `memory` out.** The page then repeats nothing, and the game hears that nobody knows. If you keep the answers for less than a day, say for how many milliseconds with `keeps`. The page sends nothing again that is older than half of it.
 5. **Leave out what is late.** `at` is the moment by your clock when the player meant it. If that was more than a second ago, ignore the message. Let nobody steer on for longer than a second after their last `latest`.
 6. **Answer a `ping` at once**, also while you work on something else.
-7. **Hang up after 30 seconds of silence.** A page that somebody sees says something every 5 seconds. One in a pocket cannot tell you that it went away.
+7. **Hang up after 30 seconds of silence.** A page that somebody sees says something every 5 seconds. One in a pocket may not be able to tell you anything more. The last thing it says is `["away", true]`, and `["away", false]` comes when somebody looks again. Until then you can say less, or hang up sooner.
 8. **Say things in order.** After a break the page sends the `session` that you gave it and how many `say` it `heard` in it. If you still have everything after that, answer with the same `session` and send the rest. If not, or if you don't want to keep anything, make up a new `session` and say everything anew. If the line is slow, leave out what the next message replaces.
 
 Ignore words that you do not know.
@@ -96,4 +97,4 @@ open({ url: "wss://old.example", speak(send, hear) {
 } })
 ```
 
-A greeting may take several steps. Say `welcome` once all of them are done. Give it a `memory` only if the server recognises a repeated `id`. If your server tells its time with other messages and not with a pong, pass on `["time", milliseconds]` when you read one. `url` can also be a function that returns a socket, for one with headers or a protocol.
+A greeting may take several steps. Say `welcome` once all of them are done. News that comes before waits for it. Give it a `memory` only if the server recognises a repeated `id`. Some servers do so only if the whole message is the same, so keep with the `id` whatever else you number, and send the same again. If your server tells its time with other messages and not with a pong, pass on `["time", milliseconds]` when you read one. If it says only in the end of the line why it hangs up, add `gone(code, reason)` beside `got` and hear `["over", "elsewhere"]` or `["over", "refused"]` there. Without it the page comes back by itself. `url` can also be a function that returns a socket, for one with headers or a protocol.

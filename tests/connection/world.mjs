@@ -102,7 +102,7 @@ export function createNet(time, random, { up = 40, down = 40, uneven = 0, each =
       if (net.hangs) return
       there = net.reachable && !shut ? open({
         send: text => pass(1, () => heard("onmessage", { data: text })),
-        close() { pass(1, () => { heard("onclose", {}); over() }); time.after(1000, lost) }, // it still reads for a moment
+        close() { pass(1, () => { heard("onclose", { code: 1000, reason: "bye" }); over() }); time.after(1000, lost) }, // it still reads for a moment
         waiting: () => 0,
       }) : undefined
       if (there) pass(1, () => heard("onopen", {}))
@@ -117,7 +117,7 @@ export function createNet(time, random, { up = 40, down = 40, uneven = 0, each =
 export function createServer(time, random, { remember } = {}) {
   const it = { shift: 0, slow: 0, late: 0, up: true, boots: 0, lines: 0, greetings: 0,
     done: new Map(), order: new Map(), ages: [], wrong: 0, left: 0, // what outlives a restart: how often each thing was done, and in which order
-    memory: undefined, counts: new Map(),
+    memory: undefined, counts: new Map(), away: [], // whether a page said that it is out of sight
     time: () => EPOCH + time.now + it.shift }
   let alive // of this start of the server, so that nothing of the one before goes on
   const cuts = new Set()
@@ -166,6 +166,7 @@ export function createServer(time, random, { remember } = {}) {
       hear(text) {
         if (alive !== mine) return
         if (text.startsWith('["hello"')) it.greetings++
+        if (text.startsWith('["away"')) it.away.push(JSON.parse(text)[1])
         if (!it.slow && ready <= time.now) return hear(text)
         ready = Math.max(ready, time.now + it.slow * random.next()) // busy, and one thing after another
         time.after(ready - time.now, () => { if (alive === mine) hear(text) })
@@ -183,16 +184,16 @@ export function createStore(random, from) {
 }
 
 /** One browser tab. It can go out of sight, sleep, be loaded again and be doubled. */
-export function createPage({ open, time, random, net, server, player, store = createStore(random), keep = "game", hidden = false, stops = random.odds(0.5), speak, ready }) {
+export function createPage({ open, time, random, net, server, player, store = createStore(random), keep = "game", hidden = false, stops = random.odds(0.5), speak, ready, spread }) {
   const { between } = random, born = between(0, 1e6), drift = 1 + random.between(-5e-5, 5e-5)
-  const page = { player, store, told: ["connecting"], said: undefined, wrong: [], anew: 0, answers: new Map(), unsure: new Set(), kept: new Map(), sockets: 0, woken: 0, asked: [],
+  const page = { player, store, told: ["connecting"], said: undefined, wrong: [], anew: 0, answers: new Map(), unsure: new Set(), kept: new Map(), sockets: 0, woken: 0, asked: [], went: 0, leftOut: 0,
     dead: false, hidden, asleep: false, woke: time.now, since: undefined, get state() { return link.state } }
   let slept = 0, from = 0, waiting = [], see, back, late // `late` is what came over the line and is not there yet after a sleep
   const run = act => { if (page.dead) return; if (page.asleep) waiting.push(act); else act() }
   const hear = act => { if (page.dead) return; if (late) late.push(act); else act() }
 
   const link = page.link = open({
-    who: { player }, keep, speak, ready,
+    who: { player }, keep, speak, ready, spread,
     url: () => {
       page.sockets++
       let socket
@@ -235,7 +236,7 @@ export function createPage({ open, time, random, net, server, player, store = cr
       return id
     },
     /** What counts only now, with how wrong the page's clock is at the moment. */
-    steer() { link.ask([2, page.link.time() - server.time() || 0, time.now], true) },
+    steer(word = 2) { return link.ask([word, page.link.time() - server.time() || 0, time.now], true).then(went => { page[went ? "went" : "leftOut"]++; return went }) },
     hide() { page.hidden = true; run(() => see(true)) },
     /** The device wakes and the page is seen. Either may come first. */
     show() { page.hidden = false; page.woke = time.now; if (page.asleep && random.odds(0.5)) page.thaw(() => see(false)); else { page.thaw(); see(false) } },
