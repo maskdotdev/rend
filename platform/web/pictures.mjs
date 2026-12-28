@@ -93,7 +93,7 @@ function colors(options) {
       if (!bitmap) { self.postMessage({ place, ticket, blob }); return }
     }
     const { width, height } = bitmap
-    let canvas, channel
+    let canvas, channel, frame
     try {
       if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
         throw Error("Make both sides of the picture multiples of 8 up to 4096.")
@@ -112,9 +112,25 @@ function colors(options) {
         at = kernel.blood_alloc(needed, 16)
         capacity = needed
       }
-      canvas = new OffscreenCanvas(width, step)
-      const context = canvas.getContext("2d", { willReadFrequently: true })
-      context.globalCompositeOperation = "copy"
+      // A native copy writes into Blood memory, avoiding one ImageData
+      // allocation per strip. Keep small pictures on the cheaper canvas path.
+      let blue = 0, alpha = 0, context
+      if (step < height && typeof VideoFrame !== "undefined") {
+        try {
+          frame = new VideoFrame(bitmap, { timestamp: 0 })
+          if (frame.format === "BGRA") blue = 1
+          else if (frame.format !== "RGBA") { frame.close(); frame = null }
+        } catch {}
+      }
+      function read(x, y, w, h) {
+        if (!canvas || canvas.width < w || canvas.height < h) {
+          canvas = new OffscreenCanvas(w, h)
+          context = canvas.getContext("2d", { willReadFrequently: true })
+          context.globalCompositeOperation = "copy"
+        }
+        context.drawImage(bitmap, x, y, w, h, 0, 0, w, h)
+        return context.getImageData(0, 0, w, h).data
+      }
       // Two strips can fill the opening frame's MiB even across strip boundaries.
       // Stop drawing when the card is behind, including while the tab is hidden.
       let free = 2, wake, stopped = false
@@ -134,12 +150,26 @@ function colors(options) {
         if (stopped) { self.postMessage({ place, ticket, cancelled: true }); return }
         free--
         const rows = Math.min(step, height - y), n = width * rows
-        context.drawImage(bitmap, 0, y, width, rows, 0, 0, width, rows)
-        const rgba = context.getImageData(0, 0, width, rows).data
         const size = n / 64 * 85
         const view = new Uint8Array(kernel.memory.buffer, at, size * 4)
-        view.set(rgba)
-        if (!kernel.convert(at, size, width, rows)) throw Error("Invalid picture strip")
+        if (frame) {
+          try {
+            await frame.copyTo(view, { rect: { x: 0, y, width, height: rows }, layout: [{ offset: 0, stride: width * 4 }] })
+            // The format names only the channel order. Check the first
+            // informative pixel against the bitmap, once per image.
+            if (!alpha) {
+              const i = kernel.probe(at, n) - 1
+              if (i >= 0) {
+                const pixel = read(i % width, y + Math.floor(i / width), 1, 1)
+                alpha = kernel.alpha(new Uint32Array(view.buffer, at, n)[i], blue, new Uint32Array(pixel.buffer)[0])
+                if (!alpha) { frame.close(); frame = null }
+              }
+            }
+          } catch { frame.close(); frame = null }
+        }
+        if (!frame) view.set(read(0, y, width, rows))
+        const flags = frame ? blue | (alpha & 2) : 0
+        if (!kernel.convert(at, size, width, rows, flags)) throw Error("Invalid picture strip")
         const buffer = recycled.pop() ?? new ArrayBuffer(view.length)
         new Uint8Array(buffer, 0, view.length).set(view)
         const levels = [new Uint8Array(buffer, 0, n * 4), new Uint8Array(buffer, n * 4, n),
@@ -149,6 +179,7 @@ function colors(options) {
           port ? [buffer, port] : [buffer])
       }
     } finally {
+      frame?.close()
       bitmap.close()
       if (canvas) canvas.width = 0
       channel?.port1.close()

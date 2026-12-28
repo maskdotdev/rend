@@ -169,8 +169,8 @@ async function strips(html) {
     const rows = Math.min(height - y, step), words = width * rows / 64 * 85
     const bytes = new Uint8Array(kernel.memory.buffer, at, words * 4)
     bytes.set(pixels.subarray(y * width * 4, (y + rows) * width * 4))
-    assert.equal(kernel.convert(at, words - 1, width, rows), 0)
-    assert.equal(kernel.convert(at, words, width, rows), 1)
+    assert.equal(kernel.convert(at, words - 1, width, rows, 0), 0)
+    assert.equal(kernel.convert(at, words, width, rows, 0), 1)
     let offset = 0
     for (const [l, level] of expected.entries()) {
       const start = (y >> l) * (width >> l) * 4, length = (rows >> l) * (width >> l) * 4
@@ -178,6 +178,21 @@ async function strips(html) {
       offset += length
     }
     assert.equal(offset, bytes.length)
+    const converted = bytes.slice()
+    for (const flags of [1, 2, 3]) {
+      bytes.set(flags === 1 ? pixels.subarray(y * width * 4, (y + rows) * width * 4) : converted)
+      if (flags & 1) for (let i = 0; i < width * rows * 4; i += 4) {
+        const red = bytes[i]
+        bytes[i] = bytes[i + 2]
+        bytes[i + 2] = red
+      }
+      assert(kernel.probe(at, width * rows))
+      assert.equal(kernel.convert(at, words, width, rows, flags), 1)
+      assert.deepEqual(bytes, converted)
+    }
+    assert.equal(kernel.alpha(0x800000ff, 1, 0x80ff0000), 1)
+    assert.equal(kernel.alpha(0x80000080, 1, 0x80ff0000), 2)
+    assert.equal(kernel.alpha(0x80000040, 1, 0x80ff0000), 0)
   }
 }
 
@@ -288,6 +303,53 @@ function noWorkerDecoder() {
   }
 }
 
+// Drive the actual bundled worker with a page that starts opaque and
+// becomes translucent only after the first strip. Check every base pixel
+// against the canvas path, including the final partial strip.
+async function streamedAlpha() {
+  const w = 520, h = 1040, canvas = new OffscreenCanvas(w, h)
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })
+  const input = ctx.createImageData(w, h)
+  for (let i = 0; i < w * h; i++) {
+    input.data.set([i & 255, i >> 4 & 255, 255 - (i & 255), i < w * 510 ? 255 : i >> 2 & 255], i * 4)
+  }
+  ctx.putImageData(input, 0, 0)
+  const bitmap = await createImageBitmap(await canvas.convertToBlob(), { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" })
+  ctx.globalCompositeOperation = "copy"
+  ctx.drawImage(bitmap, 0, 0)
+  const expected = ctx.getImageData(0, 0, w, h).data
+  const url = URL.createObjectURL(window.pictureWorker)
+  const worker = new Worker(url)
+  let port, line = 0
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error("No final strip")), 8000)
+      worker.onerror = event => reject(Error(event.message))
+      worker.onmessage = ({ data }) => {
+        if (data.error) return reject(Error(data.error))
+        if (data.y !== line) return reject(Error("Missing strip at " + line))
+        const base = data.levels[0]
+        for (let i = 0, j = line * w * 4; i < base.length; i += 4, j += 4) {
+          for (let c = 0; c < 4; c++) {
+            const a = expected[j + 3], value = c === 3 ? a : (expected[j + c] * a + 127) / 255 | 0
+            if (base[i + c] !== value) return reject(Error("Wrong color at byte " + (j + c)))
+          }
+        }
+        line += data.rows
+        port ||= data.port
+        if (data.more) port.postMessage(base.buffer, [base.buffer])
+        else { clearTimeout(timer); resolve() }
+      }
+      worker.postMessage({ place: 0, ticket: 1, bitmap }, [bitmap])
+    })
+    if (line !== h) throw Error("Incomplete transparent picture")
+  } finally {
+    port?.close()
+    worker.terminate()
+    URL.revokeObjectURL(url)
+  }
+}
+
 // Instrument only the disposable player. Measure the two calls on the page apart from the wait between them.
 async function cost(readGame, { createCanvas, loadImage }) {
   const { chromium, webkit } = await loadPlaywright()
@@ -297,7 +359,7 @@ async function cost(readGame, { createCanvas, loadImage }) {
     .replace("let free =", "const ready = performance.now(); let processing = 0, max = 0; let free =")
     .replace("free--", "const started = performance.now(); free--")
     .replace("const port = y", `processing += performance.now() - started
-        max = Math.max(max, canvas.width * canvas.height * 4 + rgba.byteLength + kernel.memory.buffer.byteLength)
+        max = Math.max(max, (canvas ? canvas.width * canvas.height * 8 : 0) + kernel.memory.buffer.byteLength)
         const port = y`)
     .replace("y, rows, levels, port,", "y, rows, levels, port, timing: [ready - begin, processing, max],")
     .replace("    decoding = !!data.more", "    window.cost.jobs[place] = data.timing; decoding = !!data.more")
@@ -343,7 +405,17 @@ async function cost(readGame, { createCanvas, loadImage }) {
         await session.send("Emulation.setCPUThrottlingRate", { rate: 4 })
       }
       if (force) await page.addInitScript(noWorkerDecoder)
-      await page.addInitScript(() => { window.cost = { jobs: [], page: [], upload: [], sent: 0, queued: 0, peak: 0 } })
+      await page.addInitScript(force => {
+        window.cost = { jobs: [], page: [], upload: [], sent: 0, queued: 0, peak: 0 }
+        const make = URL.createObjectURL
+        URL.createObjectURL = blob => {
+          if (blob.type === "text/javascript") {
+            if (force) blob = new Blob(["self.VideoFrame = undefined;", blob], { type: blob.type })
+            window.pictureWorker = blob
+          }
+          return make.call(URL, blob)
+        }
+      }, force)
       await page.goto(url)
       await page.waitForFunction(() => window.rendTest)
       const renderer = await page.evaluate(() => {
@@ -368,8 +440,11 @@ async function cost(readGame, { createCanvas, loadImage }) {
       assert(result.sent >= 2048 * 2048 * 4 * 85 / 64 && samples.length >= Math.ceil(result.sent / 1048576))
       assert.equal(result.queued, 0)
       assert(result.peak > 0 && result.peak <= 3 * 1048576)
-      assert(result.jobs.every(([, , bytes]) => bytes > 0 && bytes <= 5 * 1048576))
+      const limit = (force ? 5 : 2.5) * 1048576
+      assert(result.jobs.every(([, , bytes]) => bytes > 0 && bytes <= limit))
+      if (force) assert(result.jobs[0][2] > 4 * 1048576, "the canvas fallback must actually run")
       if (force) assert.equal(result.page.length, 2)
+      await page.evaluate(streamedAlpha)
     } finally { await client.close() }
   }
 }
