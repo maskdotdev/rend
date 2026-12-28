@@ -3,7 +3,8 @@ namespace lantern
 // The picture, made of plain shapes. Nothing here can change the rules, so recordings survive every edit.
 
 // 1 draws everything. 0 leaves out the mist, the light in the sky, the far trees, the reflected trees and the fireflies,
-// for a weak device.
+// for a weak device. 2 draws everything and lets a shader paint the water. It needs pond.frag as the `fragment` of
+// export.json.
 const DETAIL: u32 = 1
 
 const SHORE: i32 = 310 * PX
@@ -112,6 +113,10 @@ fn pine(x: i32, base: i32, tall: i32, tiers: i32, color: u32, mut c: rend.Canvas
 }
 
 fn pond(x: i32, phase: u32, lights: u32, mut c: rend.Canvas) {
+    if DETAIL == 2 {
+        mirror(x, phase, lights, mut c)
+        return
+    }
     c.solid(rend.area(0, SHORE, WIDTH, 360 * PX - SHORE), 0x0d3a45ff)
     if DETAIL != 0 {
         // The near trees again, upside down.
@@ -130,6 +135,14 @@ fn pond(x: i32, phase: u32, lights: u32, mut c: rend.Canvas) {
         ripple(466 * PX + swing(own, 5 * PX), y, 30 - i * 2 + swing(own + 9000, 9), 0xd8f5dc48, mut c)
         ripple(x + swing(own + 30000, 4 * PX), y, 34 - i * 3 + swing(own, 8), 0xffc56a00 | lights * 30, mut c)
     }
+}
+
+/// The same water from pond.frag, which reads one word. From the top: 16 bits of time, 2 for the lights and 14 for the
+/// place of the moth in 16ths of a pixel.
+fn mirror(x: i32, phase: u32, lights: u32, mut c: rend.Canvas) {
+    let turn = (phase / 2) & 0xffff
+    c.material(0, rend.area(0, SHORE, WIDTH, 360 * PX - SHORE), (turn << 16) | (lights << 14) | (x / 16).to_u32())
+    c.solid(rend.area(0, SHORE - PX / 2, WIDTH, PX), 0x7fcfc470)
 }
 
 fn ripple(x: i32, y: i32, wide: i32, color: u32, mut c: rend.Canvas) {

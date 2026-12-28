@@ -68,10 +68,10 @@ function checkRecording(project, original, folder) {
   return "same inputs"
 }
 
-/** Hands `use` a function that draws a frame without the Mac player. For quads that is the CPU reference, which needs no
- *  browser and is much faster than one without a graphics card. */
+/** Hands `use` a function that draws a frame without the Mac player. Built-in quads use the CPU reference.
+ *  Custom materials use the WebGL presenter, just as they do for a screenshot sheet. */
 async function redrawn(project, use) {
-  if (!project.presentation?.quads) return pictures(project, use)
+  if (!project.presentation?.quads || project.presentation.fragment) return pictures(project, use)
   const draw = await quadCamera(project)
   return use(async frame => Buffer.from(await draw(new Uint32Array(Uint8Array.from(commands(frame)).buffer), project.width, project.height)))
 }

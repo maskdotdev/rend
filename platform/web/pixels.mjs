@@ -1154,6 +1154,9 @@ async function start() {
   if (@READER@) reader.show(0);
   attach();
   if (testing) {
+    // A capture can suppress GPU work between samples. Invalidate the cached quad list
+    // when the harness requests a fresh picture, even at the same tick.
+    if (@QUADS@) listen(canvas, "contextrestored", presenter.wake);
     // A valid project name can also be a browser property, such as history.
     window.rendTest = Object.freeze({
       ...(@TYPED@ ? { waiting: () => !!(flags & WAIT) } : {}),
