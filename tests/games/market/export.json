@@ -1,0 +1,12 @@
+{
+  "id": "games.test.market", "title": "Market", "display": "Market",
+  "description": "Buy and sell cards at one table with everybody else. Each sale must happen once.",
+  "renderer": "quads", "width": 360, "height": 640,
+  "presentation": { "atlas": "@examples/foxfire/assets/atlas.png" },
+  "keys": 3, "bindings": { "Space": 1 }, "controls": { "primary": 1, "point": 2 }, "buttons": {},
+  "waits": "It waits for its server.",
+  "metrics": { "coins": "last", "cards": "last", "sales": "sum" },
+  "tape": { "magic": ["MKT1"], "extension": "mkt" },
+  "messages": { "words": 4, "queue": 8, "continuous": true, "adapter": "page.mjs", "connection": true, "requests": 1,
+    "facts": { "line": { "words": 1 }, "coins": { "words": 1 }, "table": { "rows": 5, "words": 3 }, "hand": { "rows": 30, "words": 3 } } }
+}

@@ -1,0 +1,69 @@
+// node tests/connection/faults.mjs [WORD]
+// Puts one fault at a time into a copy of the module or of the server's rules. A check has to find each, or the checks prove
+// nothing. The numbers are the seven things that a connection has to get right.
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+
+const root = fileURLToPath(new URL("../../", import.meta.url)), PAGE = "platform/web/connection.mjs", CLOCK = "platform/web/clock.mjs", RULES = "examples/server/rules.mjs"
+
+/** [what goes wrong, the check that finds it, the file, the text or texts, what stands there instead] */
+const faults = [
+  ["1 a page comes back although another one has the player", "twoPages", PAGE, "over = !!end;", "over = false;"],
+  ["1 a page that comes back by itself takes the player", "tookWhileAsleep", PAGE, "page, take, session, heard", "page, take: true, session, heard"],
+  ["1 the server lets every page take the player", "tookWhileAsleep", RULES, "player.page !== page && !take)", "false)"],
+  ["2 a repeated request gets a new number", "askedWhileItBreaks", PAGE, "    one.sent ??= wall();", "    if (one.sent) one.n = ++last;\n    one.sent ??= wall();"],
+  ["2 a request whose line broke is given up", "askedWhileItBreaks", PAGE, "one.sent && (!memory ||", "one.sent && (true ||"],
+  ["2 only what was not sent yet goes out again", "lateFromTheOldLine", PAGE, "      else send(one);", "      else if (!one.sent) send(one);"],
+  ["2 a request is repeated to a server that forgot", "forgetful", PAGE, "!memory || one.memory !== memory", "!memory"],
+  ["2 a reloaded page gives the old requests its own name", "reloaded", PAGE, "list.push({ page, n: Number(n), left: true", "list.push({ page: `${page}x`, n: Number(n), left: true"],
+  ["2 a doubled page says what the first one no longer needs", "doubled", PAGE, "one.left ? 0 : ", ""],
+  ["2 a reloaded page forgets what it asked", "reloaded", PAGE, "store.setItem(key(one)", "store.nothing?.(key(one)"],
+  ["2 the server does what it is asked each time", "askedWhileItBreaks", RULES, "if (!(n in book.answers)) {", "{"],
+  ["2 the server does again what a late line brings", "lateFromTheOldLine", RULES, ["before.player = undefined", "if (n <= book.upto) return"], ["", "if (false) return"]],
+  ["3 nobody notices a silent line", "silence", PAGE, "if (at >= line.limit) return lose(line);", "if (at >= line.limit) line.limit = Infinity;"],
+  ["3 a sleep counts as silence", "sleepIsNoSilence", PAGE, "at - due > NAP || Math.abs(wall() - at - apart) > SET", "false"],
+  ["3 a woken page trusts its old line", "diedInItsSleep", PAGE, "line.limit = at + SOON;", "line.limit = Infinity;\n    return watch();"],
+  ["4 a page out of sight keeps its connection", "hourAway", PAGE, "if (away || !line) return;", "if (!line) return;"],
+  ["4 the server waits for ever", "hourAway", RULES, "at - line.heard > silence", "false"],
+  ["4 a page out of sight hangs up at once", "glance", PAGE, "if (away) cancel?.();", "if (away) { if (line) lose(line); cancel?.(); }"],
+  ["4 a page out of sight comes back", "hourAway", PAGE, "if (over || away) return;\n    // Pages", "if (over) return;\n    // Pages"],
+  ["4 a page that is seen again waits before it comes back", "hourAway", PAGE, "now() - woke < SOON ? 0 : ", ""],
+  ["5 all pages come back together", "herd", PAGE, "use.random() * Math.min", "0.1 * Math.min"],
+  ["5 a page never waits longer", "seldom", PAGE, "SPREAD * 2 ** tries", "SPREAD"],
+  ["6 the page needs https", "withoutHttps", PAGE, 'Array.from(crypto.getRandomValues(new Uint32Array(4)), word => word.toString(36)).join("")', "crypto.randomUUID()"],
+  ["7 the last answer sets the clock", "clock", CLOCK, "at - one.at < KEEP &&", "false &&"],
+  ["7 the clock does not know that the page slept", "clock", PAGE, "clock.forget();", ""],
+  ["7 the clock does not get used to another server", "clock", CLOCK, "seen = seen.slice(-1);", ""],
+  ["steering waits in a line that is full", "narrow", PAGE, "const full = () => line.ping &&", "const full = () => false &&"],
+  ["steering that comes late is taken", "steering", RULES, "time() - rest[0] <= LATE", "true"],
+  ["an idle page looks four times a second", "quiet", PAGE, "if (away || !line) return;\n    const at = now();\n    due = Math.max(at, Math.min(", "if (away || !line) return;\n    const at = now();\n    due = Math.max(at, Math.min(at + 250, "],
+  ["what a game does not take fills the memory", "takesNothing", PAGE, "> MOST", "> Infinity"],
+  ["the page does not say what it heard", "goesOn", PAGE, 'if (kind === "say") heard++;', ""],
+  ["the server forgets what it did not get through", "goesOn", RULES, "missed <= player.said.length", "true"],
+  ["a slow server counts as silent", "patient", PAGE, "PATIENCE = 8000", "PATIENCE = 800"],
+  ["a page that was refused tries again", "refused", PAGE, "over = !!end;", "over = false;"],
+]
+
+const only = process.argv[2], dir = mkdtempSync(join(root, ".rend/qa/faults-"))
+let missed = 0
+console.error = () => {} // the module says what a fault made of it
+try {
+  await Promise.all(faults.filter(([what]) => !only || what.includes(only)).map(async ([what, name, file, text, instead], i) => {
+    const home = join(dir, String(i))
+    for (const part of ["platform/web", "examples/server", "tests/connection"]) mkdirSync(join(home, part), { recursive: true })
+    for (const one of [PAGE, CLOCK, RULES, "tests/connection/world.mjs", "tests/connection/checks.mjs"]) cpSync(join(root, one), join(home, one))
+    let source = readFileSync(join(root, file), "utf8")
+    for (const [at, part] of [text].flat().entries()) {
+      if (source.split(part).length !== 2) throw Error(`${what}: '${part}' has to stand in ${file} once`)
+      source = source.replace(part, () => [instead].flat()[at])
+    }
+    writeFileSync(join(home, file), source)
+    const load = file => import(pathToFileURL(join(home, file)).href), [{ open }, { checks }] = await Promise.all([load(PAGE), load("tests/connection/checks.mjs")])
+    let found
+    try { await checks[name](open) } catch (error) { found = error.message.split("\n")[0].slice(0, 90) }
+    if (!found) missed++
+    console.log(`${found ? "found " : "MISSED"} ${what.padEnd(60)} ${name}: ${found ?? ""}`)
+  }))
+} finally { rmSync(dir, { recursive: true, force: true }) }
+if (missed) process.exit(1)

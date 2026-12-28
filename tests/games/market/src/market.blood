@@ -1,0 +1,97 @@
+namespace market
+
+// A card game that asks seldom, and each time it must happen once. Five cards lie on a table that everybody shares. A tap on one
+// buys it and a tap on one in the hand sells it.
+
+// Painted capitals from Foxfire.
+const FACE: rend.Letters = rend.Letters { x: 664, y: 0, w: 20, h: 27, columns: 18, widths: [
+        6, 7, 9, 14, 14, 17, 18, 6, 11, 11, 9, 11, 7, 9, 6, 10, 16, 10, 15, 14,
+        15, 13, 15, 13, 14, 15, 6, 7, 12, 11, 11, 11, 18, 16, 16, 18, 18, 15, 14, 18,
+        18, 10, 10, 18, 15, 18, 18, 18, 16, 18, 18, 15, 16, 18, 16, 18, 17, 16, 15,
+    ] }
+const LINE: u32 = rend.facts.LINE
+const COINS: u32 = rend.facts.COINS
+const TABLE: u32 = rend.facts.TABLE
+const HAND: u32 = rend.facts.HAND
+const BUY: u32 = 1
+const SELL: u32 = 2
+const HERE: u32 = 3 // the player wants to play on this page
+const ANSWER: u32 = 20
+const PRESS: u32 = 3
+const CONNECTED: u32 = 1
+const SUITS: [u32; 4] = [0xc8553dff, 0x3f7cacff, 0x5b9a57ff, 0xd9a441ff]
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0, held: u32 = 0,
+    waiting: u32 = 0, wanted: u32 = 0, // the request without an answer, and its card
+    sales: u32 = 0, unsure: u32 = 0, away: u32 = 0, // how many ticks the connection has been away
+    server: rend.Server = rend.Server.new()
+}
+
+fn on_table(i: u32) -> rend.Area { rend.area(12 + i.to_i32() * 68, 92, 64, 92) }
+fn in_hand(i: u32) -> rend.Area { rend.area(12 + (i % 5).to_i32() * 68, 232 + (i / 5).to_i32() * 66, 64, 62) }
+fn inside(a: rend.Area, x: i32, y: i32) -> bool { x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h }
+
+fn draw_card(w: World, mut c: rend.Canvas, card: [u32], at: rend.Area) {
+    let waits = w.waiting != 0 && w.wanted == card[0]
+    c.solid(at, if waits { 0x8a8f98ff } else { 0xf4ead5ff })
+    c.solid(rend.area(at.x + 6, at.y + 6, at.w - 12, 20), SUITS[(card[2] % 4).to_u64()])
+    let _ = c.number(FACE, card[1], at.x + 14, at.y + 32, 24, 0x2a2320ff)
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { w.server.pass(part, mut words) }
+
+    fn receive(mut w: Self, kind: u32, words: [u32]) {
+        if kind != ANSWER || words.len() != 2 || words[0] != w.waiting { return }
+        w.waiting = 0
+        // 0 is no, 1 is yes, and 2 means that nobody knows. Then the hand says it.
+        if words[1] == 1 { w.sales += 1 }
+        if words[1] == 2 { w.unsure += 1 }
+    }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        let press = input.keys & PRESS != 0 && w.held & PRESS == 0
+        w.held = input.keys
+        let line = w.server.fact(LINE)[0]
+        w.away = if line == CONNECTED { 0 } else { w.away + 1 }
+        if !press { return }
+        if line > 2 { let _ = w.server.ask([HERE]); return }
+        if w.waiting != 0 { return }
+        let x = input.x.to_i32()
+        let y = input.y.to_i32()
+        for i in 0..w.server.count(TABLE) {
+            if inside(on_table(i), x, y) { w.wanted = w.server.row(TABLE, i)[0]; w.waiting = w.server.ask([BUY, w.wanted]); return }
+        }
+        for i in 0..w.server.count(HAND) {
+            if inside(in_hand(i), x, y) { w.wanted = w.server.row(HAND, i)[0]; w.waiting = w.server.ask([SELL, w.wanted]); return }
+        }
+    }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.server.fact(COINS)[0]
+        fields[1] = w.server.count(HAND)
+        fields[2] = w.sales
+        3
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 360, 640), 0x24523bff)
+        let _ = c.number(FACE, w.server.fact(COINS)[0], 48, 22, 28, 0xffe9a8ff)
+        c.ellipse(rend.area(14, 22, 26, 26), 0xffc94aff)
+        c.centered(FACE, "TABLE", 180, 62, 20, 0xb9d8c4ff)
+        for i in 0..w.server.count(TABLE) { draw_card(w, mut c, w.server.row(TABLE, i), on_table(i)) }
+        c.centered(FACE, "YOUR HAND", 180, 202, 20, 0xb9d8c4ff)
+        for i in 0..w.server.count(HAND) { draw_card(w, mut c, w.server.row(HAND, i), in_hand(i)) }
+        // A glitch of half a second is not worth a word.
+        if w.away < 30 { return }
+        let line = w.server.fact(LINE)[0]
+        c.solid(rend.area(0, 270, 360, 90), 0x101820e6)
+        c.centered(FACE, if line == 3 { "YOU PLAY ELSEWHERE" } else if line == 4 { "THE SERVER SAID NO" } else if line == 0 { "CONNECTING" } else { "COMING BACK" }, 180, 288, 24, 0xffffffff)
+        if line > 2 { c.centered(FACE, "TAP TO PLAY HERE", 180, 324, 18, 0xffe9a8ff) }
+    }
+}

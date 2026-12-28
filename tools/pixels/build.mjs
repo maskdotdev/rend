@@ -328,7 +328,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [pictures, `{ createPictures }`, "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages?.server, `{ createServer }`, "platform/web/facts.mjs"],
-    [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
+    [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter],
+    [messages?.connection, `{ withConnection }`, "platform/web/connection.mjs"]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   const pages = presentation?.quads && await load("tools/pixels/lossless.mjs")
   if (pages) parts.push("tools/pixels/machine.mjs", "tools/pixels/lossless.mjs")
@@ -372,7 +373,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
       WHEEL: String(!!project.wheel),
       FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
-      SCREEN: String(!!screen), MESSAGES: String(!!messages), SERVER: String(!!messages?.server), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.adapter ? "connectMessages" : "null",
+      SCREEN: String(!!screen), MESSAGES: String(!!messages), SERVER: String(!!messages?.server), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.connection ? "withConnection(connectMessages)" : messages?.adapter ? "connectMessages" : "null",
       TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",

@@ -104,8 +104,8 @@ export function gameProject(project, config, folder, requested = project.rendere
   let messages
   if (project.messages !== undefined) {
     if (!typed) fail("needs a typed world for messages")
-    const { words, queue, continuous = false, adapter, requests, facts } =
-      record(project.messages, "messages setting", ["words", "queue", "continuous", "adapter", "requests", "facts"])
+    const { words, queue, continuous = false, adapter, connection = false, requests, facts } =
+      record(project.messages, "messages setting", ["words", "queue", "continuous", "adapter", "connection", "requests", "facts"])
     whole(words, "messages.words", 1, 1024)
     whole(queue, "messages.queue", 1, 64)
     if (typeof continuous !== "boolean") fail("needs true or false for messages.continuous")
@@ -114,7 +114,9 @@ export function gameProject(project, config, folder, requested = project.rendere
         realpathSync(join(folder, adapter)) !== join(realpathSync(folder), adapter))) {
       fail("needs messages.adapter to name a local .mjs file without links")
     }
-    messages = { words, queue, continuous, adapter: adapter && relative(root, join(folder, adapter)) }
+    if (typeof connection !== "boolean") fail("needs true or false for messages.connection")
+    if (connection && !adapter) fail("needs messages.adapter for messages.connection")
+    messages = { words, queue, continuous, adapter: adapter && relative(root, join(folder, adapter)), ...(connection && { connection }) }
     const server = serverSettings({ requests, facts }, words, record, whole, fail)
     if (server) messages.server = server
   }

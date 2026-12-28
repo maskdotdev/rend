@@ -24,6 +24,11 @@ done
 if "$live"; then node tests/games/typing.mjs --browser --webkit
 else node tests/games/typing.mjs
 fi
+for test in hours faults real; do node "tests/connection/$test.mjs"; done
+if "$live"; then
+    node tests/connection/pages.mjs
+    node tests/connection/pages.mjs --webkit
+fi
 for test in loading online; do
     node "tests/games/$test.mjs"
     if "$live"; then node "tests/games/$test.mjs" --browser; fi

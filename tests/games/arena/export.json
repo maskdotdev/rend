@@ -1,0 +1,13 @@
+{
+  "id": "games.test.arena", "title": "Arena", "display": "Arena",
+  "description": "Stay out of the circles. A blow lands at a moment that the server chose.",
+  "renderer": "quads", "width": 640, "height": 360,
+  "presentation": { "atlas": "@examples/foxfire/assets/atlas.png" },
+  "keys": 63, "bindings": { "ArrowLeft": 1, "ArrowRight": 2, "ArrowUp": 4, "ArrowDown": 8, "Space": 16 },
+  "controls": { "left": 1, "right": 2, "up": 4, "down": 8, "primary": 16, "point": 32 }, "buttons": {},
+  "waits": "It waits for its server.",
+  "metrics": { "hits": "last", "players": "last", "blows": "sum" },
+  "tape": { "magic": ["ARN1"], "extension": "arn" },
+  "messages": { "words": 5, "queue": 16, "continuous": true, "adapter": "page.mjs", "connection": true, "requests": 2,
+    "facts": { "line": { "words": 1 }, "me": { "words": 1 }, "players": { "rows": 16, "words": 5 } } }
+}

@@ -356,6 +356,7 @@ Say in `export.json` how much there can be of each. Nothing is left out without 
 - **`queue`** is the most messages that may wait, from 1 to 64. A full queue stops the run with an error. Slow the sender or raise the limit.
 - **`continuous`** starts the run at once. Losing focus releases the keys and play goes on. The game can use **Escape**. Leave it out for the usual wait for a press.
 - **`adapter`** names a local web module in your game. Leave it out if the page needs no connection. Refresh the page after editing it.
+- **`connection`** gives the adapter [a connection that looks after itself](#keep-the-connection).
 - **`requests`** is the most that the game may [ask for](#ask-for-something) in one tick, from 1 to 64.
 - **`facts`** names what the adapter [keeps true](#know-what-the-server-knows) in the world, up to 32 of them. `words` is their length, up to 1,024. With `rows`, up to 65,535, it is a list.
 
@@ -392,7 +393,7 @@ export function connect({ onAsk, deliver }) {
 }
 ```
 
-Register one `onAsk` handler. A request is yours to keep, to send later and to send again. `run` counts the runs since the page opened. **`run` and `number` together name a request, and stay the same however often you send it.** Send them along with a random number for the page, and a server can tell a repeated request from a new one.
+Register one `onAsk` handler. A request is yours to keep, to send later and to send again. `run` counts the runs since the page opened. **`run` and `number` together name a request, and stay the same however often you send it.** [The connection](#keep-the-connection) sends a request until it has an answer. In one of your own, send both along with a random name for the page, and a server can tell a repeated request from a new one.
 
 `answer(kind, words)` delivers a message that begins with the number of the request. If the run that asked is over by then, it delivers nothing and returns `false`. So an answer never reaches the wrong run.
 
@@ -455,14 +456,7 @@ A row that comes, goes or changes sends itself and a few words. Two changes far 
 
 In your own Blood tests, `w.server.learn(rend.facts.GOODS, words)` tells the world a list, all rows behind each other, and `w.server.hear(mut words)` takes the oldest request that it asked. `learn` calls no `told`, so call it yourself where it matters.
 
-**A card game** asks seldom and waits. The hand is a list, whose turn it is a fact, and `ask` returns the number that the answer brings back. **An arena** steers with `latest` in every tick and shoots with `ask`. The other players are a list that the adapter sets whenever the server speaks. When its line is slow, the adapter leaves out what is `latest`:
-
-```js
-onAsk(({ run, number, latest, words }) => {
-  if (latest && socket.bufferedAmount > 0) return // the next one is only a tick away
-  socket.send(Uint32Array.of(run, number, ...words))
-})
-```
+**A card game** asks seldom and waits. The hand is a list, whose turn it is a fact, and `ask` returns the number that the answer brings back. **An arena** steers with `latest` in every tick and shoots with `ask`. The other players are a list that the adapter sets whenever the server speaks. When its line is slow, [the connection](#keep-the-connection) leaves out what is `latest`.
 
 ### Tell what happened
 
@@ -509,6 +503,42 @@ After an hour of ticks, 8 MiB of message history or a reload of the rules, the p
 
 `./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. The native Mac player and `./rend devices` refuse games with messages for now.
 
+### Keep the connection
+
+Add `"connection": true` to `messages` and the adapter gets `open`. It finds a line that died, comes back and repeats what must happen. The server follows [a page of rules](connection.md), in any language and without a library.
+
+```js
+const STATES = ["connecting", "connected", "returning", "elsewhere", "refused"], HERE = 3
+
+export function connect({ open, onAsk, facts }) {
+  const server = open({
+    url: "/play", who: { token },
+    onState: state => facts.line.set([STATES.indexOf(state)]),
+    onSaid: news => { for (const name in news) facts[name].set(news[name]) },
+  })
+  onAsk(async ({ words, latest, answer }) => {
+    if (words[0] === HERE) return server.retry()
+    const got = await server.ask(words, latest)
+    if (!latest) answer(20, got ?? []) // nothing when nobody knows
+  })
+}
+```
+
+- **`url`** counts from the page, so `/play` finds the server that the page came from. **`who`** is sent with every greeting. Pass a function, which can be `async`, if a token gets old.
+- **`onState(state)`** says what is going on. It begins with `connecting`, then comes `connected`. `returning` means that it is coming back by itself. `elsewhere` means that the player opened another page, and `refused` that the server said no. In these two it does nothing until you call **`retry()`**, so let the player ask for it. Wait half a second before you show `returning`, since most breaks are over by then or soon after.
+- **`onSaid(what)`** gets everything that the server says, once and in order. After a break the server either goes on where it stopped or says everything anew. **`onAnew()`** comes before the second kind. Forget there what you keep yourself.
+- **`ask(what)`** happens once, however often the line breaks, and resolves with the server's answer. It waits as long as it takes. `undefined` means that nobody knows whether it happened, because the server lost its memory. Look at what the server says next.
+- **`ask(what, true)`** is for what only counts now. It is left out when the line is gone. While the line is full, the newest that begins with the same word waits for up to a second. Ask in every tick for as long as it is true, since the server stops a player who says nothing for a second.
+- **`time()`** is the server's clock in milliseconds and `undefined` before the first answer. To tell the world, take off a moment that you chose at the start, because so many milliseconds do not fit into a word. **`until(moment)`** says how long it is until then. A game that hears of a blow before it lands turns that into ticks: `deliver(BLOW, Uint32Array.of(x, y, Math.round(server.until(at) * 60 / 1000)))`.
+- **`keep: "a name"`** lets a request outlive a reload of the page. The new page sends it on, under its old name. The game starts from the beginning then, so its answer goes to `onLeft(what, answer)`. Give each player a name of their own there.
+- **`speak`** translates for [a server that speaks something else](connection.md#a-server-that-speaks-something-else).
+
+After a break the first attempt comes within two seconds and later ones within up to fifteen, at a random moment, so that a thousand pages do not return in the same second. It connects at once when somebody looks at the page again, the network returns or the player asks for it. A page out of sight says nothing more. The server hangs up after half a minute, and nobody connects until somebody looks.
+
+What the server says waits outside while the game's own queue is half full, so a burst after a break stops nothing. One `onSaid` must not deliver more than the other half. When 10,000 messages wait outside, the page drops them and gets everything anew. While the game rests, facts still go in, but leave out what only happened: `onRest` says when.
+
+A page with it is 3,792 bytes larger and one without it stays the same. On a PC one steering takes 0.7 µs in the page and the server's rules together, and a request with its answer 1.9 µs. The sockets come on top. A page with nothing to do wakes its phone every five seconds. `node tests/connection/cost.mjs` measures both.
+
 ### Try a bad connection
 
 **A replay and a playtest never see the connection.** They begin where a message reaches the game, so a run can be perfect while the page around it drops out every few seconds. Try the adapter on the line that a phone has.
@@ -517,16 +547,21 @@ After an hour of ticks, 8 MiB of message history or a reload of the rules, the p
 ./rend line http://127.0.0.1:4000 --delay 200 --uneven 150 --cut 40
 ```
 
-It prints an address that leads to your server: 200 ms longer there and back, up to 150 more and never the same, and broken off after 40 seconds without a word. Any page and any headless client can use it in place of the real address. In a test of your own, `line` in [line.mjs](../tools/pixels/line.mjs) does the same.
+It prints an address that leads to your server: 200 ms longer there and back, up to 150 more and never the same, and broken off after 40 seconds. With `--still 40` nothing passes after 40 seconds and nobody is told, as when a phone loses its network. Any page and any headless client can use it in place of the real address. In a test of your own, `line` in [line.mjs](../tools/pixels/line.mjs) does the same.
 
-Try at least these with it, and count the connections that each one opens:
+[The connection](#keep-the-connection) takes care of all this. One of your own has to do it itself, so try each and count the connections that every page opens:
 
-- **Two pages of one player.** Where a player has one connection, a new page takes it from the old one. If the old one comes back by itself, they take it from each other for ever, and each player sees a line that breaks every few seconds. Have the server say why it hangs up, and let the page that lost its place wait until the player asks for it.
-- **A page out of sight.** On `onRest(true)` keep the connection for a while, so a glance away costs nothing, then let it go. On `onRest(false)` connect at once. A phone stops the timers of a hidden page, so let the server end the wait.
-- **A line that is gone for a minute.** Wait longer before each attempt, by a random part of the time, and begin anew after a connection that held.
-- **A finger that never rests.** Send 50 requests a second at 200 ms. Each has to arrive once, in its order. Send one again until the server has answered, always with the same `run` and `number`. One that is `latest` is not worth it.
+- **Two pages of one player.** If the page that lost its player comes back by itself, the two take them from each other for ever, and each shows a line that breaks every few seconds. Let it wait until the player asks for it.
+- **A request in flight when the line breaks.** Send it again until the server has answered, always under the same name, and have the server remember what it did.
+- **A line that is dead without a word.** The browser says nothing for minutes. Ask the server for a sign of life every few seconds. A phone that stopped the page's timers looks the same, so after a gap in your own timers ask once more before you give up.
+- **A page out of sight.** Its timers may not run, so the server has to end the wait.
+- **Many pages that lose their line together.** Wait longer before each attempt, by a random part of the time, and begin anew after a connection that held.
+- **A finger that never rests.** Send 50 requests a second at 200 ms. Each has to arrive once, in its order. One that is `latest` must not wait behind others in a full line.
+- **The server's time.** Take it from an answer, between the question and its arrival. A device that slept or a server that started again has another clock.
 
-The rules for coming back need no server and no waiting. Give the module that keeps the connection a small server in the test and a clock that the test turns, such as `mock.timers` of `node:test`, and an hour of bad luck takes less than a second.
+**What the connection cannot do for you:** choose between `ask` and `latest`, show the player what is going on, and follow the rules on the server. Try your own server with it at 0, 80 and 200 ms, with `--cut 3` and `--still 10`, and stop and start it in the middle of a purchase.
+
+The rules for coming back need no real server and no waiting. [The connection's own tests](../tests/connection/checks.mjs) let pages, lines and a server run in a world whose clock is a number. An hour in which everything breaks takes a twentieth of a second, and `node tests/connection/hours.mjs` plays 40 of them with new seeds each time. `real.mjs` beside it uses real sockets over this line, `pages.mjs` a browser, and `faults.mjs` breaks the connection in 34 ways to see whether the tests notice.
 
 ## Let someone type
 

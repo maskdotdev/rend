@@ -1,0 +1,120 @@
+namespace arena
+
+// An action game in which only the newest input counts. It says in every tick where the player steers. A blow comes with the
+// number of ticks until it lands, which the page has worked out from the server's clock.
+
+// Painted capitals from Foxfire.
+const FACE: rend.Letters = rend.Letters { x: 664, y: 0, w: 20, h: 27, columns: 18, widths: [
+        6, 7, 9, 14, 14, 17, 18, 6, 11, 11, 9, 11, 7, 9, 6, 10, 16, 10, 15, 14,
+        15, 13, 15, 13, 14, 15, 6, 7, 12, 11, 11, 11, 18, 16, 16, 18, 18, 15, 14, 18,
+        18, 10, 10, 18, 15, 18, 18, 18, 16, 18, 18, 15, 16, 18, 16, 18, 17, 16, 15,
+    ] }
+const LINE: u32 = rend.facts.LINE
+const ME: u32 = rend.facts.ME
+const PLAYERS: u32 = rend.facts.PLAYERS // id, x, y, color, hits
+const STEER: u32 = 1
+const HERE: u32 = 2 // the player wants to play on this page
+const BLOW: u32 = 16
+const CONNECTED: u32 = 1
+const POINT: u32 = 32
+const LONG: u32 = 20 // ticks that a blow shows after it landed
+
+@derive(Copy, Eq) @repr(C)
+pub struct Blow { x: i32 = 0, y: i32 = 0, r: i32 = 0, lands: u32 = 0, whole: u32 = 0 }
+@derive(Copy, Eq) @repr(C)
+pub struct Place { id: u32 = 0, x: i32 = 0, y: i32 = 0 }
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0, held: u32 = 0, away: u32 = 0, blows: u32 = 0,
+    blow: Blow = Blow {},
+    seen: [Place; 16] = [Place {}; 16], // where the picture has each player, on the way to where the server has them
+    server: rend.Server = rend.Server.new()
+}
+
+fn World.mine(w: World) -> Option<Place> {
+    for p in w.seen { if p.id != 0 && p.id == w.server.fact(ME)[0] { return .Some(p) } }
+    .None
+}
+
+fn World.glide(mut w: World) {
+    let old = w.seen
+    for i in 0..16 {
+        w.seen[i] = Place {}
+        if i.to_u32() >= w.server.count(PLAYERS) { continue }
+        let row = w.server.row(PLAYERS, i.to_u32())
+        let to = Place { id: row[0], x: row[1].to_i32() * 16, y: row[2].to_i32() * 16 }
+        w.seen[i] = to
+        for p in old { if p.id == to.id { w.seen[i].x = p.x + (to.x - p.x) / 4; w.seen[i].y = p.y + (to.y - p.y) / 4 } }
+    }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { w.server.pass(part, mut words) }
+
+    fn receive(mut w: Self, kind: u32, words: [u32]) {
+        if kind != BLOW || words.len() != 4 || words[0] > 640 || words[1] > 360 || words[2] > 360 || words[3] > 600 { return }
+        w.blow = Blow { x: words[0].to_i32(), y: words[1].to_i32(), r: words[2].to_i32(), lands: w.tick + words[3], whole: words[3] + 1 }
+        w.blows += 1
+    }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        let line = w.server.fact(LINE)[0]
+        w.away = if line == CONNECTED { 0 } else { w.away + 1 }
+        let press = input.keys & (POINT | 16) != 0 && w.held & (POINT | 16) == 0
+        w.held = input.keys
+        if line > 2 { if press { let _ = w.server.ask([HERE]) }; return }
+        w.glide()
+        let x: i32 = 0
+        let y: i32 = 0
+        if input.keys & 1 != 0 { x -= 100 }
+        if input.keys & 2 != 0 { x += 100 }
+        if input.keys & 4 != 0 { y -= 100 }
+        if input.keys & 8 != 0 { y += 100 }
+        if input.keys & POINT != 0 {
+            if w.mine() is .Some(me) {
+                x = std.num.clamp(input.x.to_i32() - me.x / 16, 0 - 100, 100)
+                y = std.num.clamp(input.y.to_i32() - me.y / 16, 0 - 100, 100)
+            }
+        }
+        if x != 0 || y != 0 { let _ = w.server.latest([STEER, (x + 100).to_u32(), (y + 100).to_u32()]) }
+    }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        for i in 0..w.server.count(PLAYERS) {
+            let row = w.server.row(PLAYERS, i)
+            if row[0] == w.server.fact(ME)[0] { fields[0] = row[4] }
+        }
+        fields[1] = w.server.count(PLAYERS)
+        fields[2] = w.blows
+        3
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 640, 360), 0x1d2333ff)
+        let b = w.blow
+        if b.lands != 0 && w.tick < b.lands {
+            c.ellipse(rend.around(b.x, b.y, b.r), 0x7a2f3f80)
+            let r = b.r - b.r * (b.lands - w.tick).to_i32() / b.whole.to_i32()
+            c.ellipse(rend.around(b.x, b.y, r), 0xd9485fa0)
+        } else if b.lands != 0 && w.tick < b.lands + LONG { c.ellipse(rend.around(b.x, b.y, b.r), rend.fade(0xffe0a0ff, 256 - (w.tick - b.lands) * 12)) }
+        for i in 0..w.server.count(PLAYERS) {
+            let row = w.server.row(PLAYERS, i)
+            let p = w.seen[i.to_u64()]
+            let from = before.seen[i.to_u64()]
+            let x = if from.id == p.id { rend.between(from.x, p.x, blend) } else { p.x }
+            let y = if from.id == p.id { rend.between(from.y, p.y, blend) } else { p.y }
+            if row[0] == w.server.fact(ME)[0] { c.ellipse(rend.around(x / 16, y / 16, 14), 0xffffffff) }
+            c.ellipse(rend.around(x / 16, y / 16, 11), row[3] << 8 | 0xff)
+            let _ = c.number(FACE, row[4], x / 16 + 14, y / 16 - 24, 16, 0xffffffff)
+        }
+        if w.away < 30 { return }
+        let line = w.server.fact(LINE)[0]
+        c.solid(rend.area(0, 140, 640, 80), 0x101820e6)
+        c.centered(FACE, if line == 3 { "YOU PLAY ELSEWHERE" } else if line == 4 { "THE SERVER SAID NO" } else if line == 0 { "CONNECTING" } else { "COMING BACK" }, 320, 152, 26, 0xffffffff)
+        if line > 2 { c.centered(FACE, "TAP TO PLAY HERE", 320, 190, 18, 0xffe9a8ff) }
+    }
+}
