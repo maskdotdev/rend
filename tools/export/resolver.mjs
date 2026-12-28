@@ -102,9 +102,9 @@ function packBinary(op, input) {
 
 export function runArtBinary(binary, args, input, maxBuffer = 32 << 20) {
   let result
-  // On macOS a large synchronous socket write can leave both the parent
-  // and the reader waiting. Use a private, already unlinked file for stdin.
-  if (process.platform === "darwin" && input.length >= 64 * 1024) {
+  // On macOS even a 3x3 PNG can leave a synchronous socket waiting for
+  // EOF. Use a private, unlinked descriptor for every artwork command.
+  if (process.platform === "darwin") {
     const path = join(root, ".rend", randomUUID())
     const fd = openSync(path, "wx+", 0o600)
     try {

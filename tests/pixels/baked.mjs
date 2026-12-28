@@ -7,6 +7,7 @@ import { inflateSync, crc32 } from "node:zlib"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { streamModule, stripModule } from "../../tools/pixels/build.mjs"
 import { gpuEncoder, nativeEncoder } from "../../tools/pixels/lossless.mjs"
+import { runArtBinary } from "../../tools/export/resolver.mjs"
 
 async function kernel(path) {
   const {
@@ -108,4 +109,17 @@ test("smaller compares complete target payloads per page, including VP8 row reco
   }
   assert.equal(gpuEncoder(1, 3)(noise).readUInt32LE(12), 17)
   assert.deepEqual(gpuEncoder(1, 4)(solid), solid)
+})
+
+test("small Mac artwork requests have a finite input even when the parent is waiting", { skip: process.platform !== "darwin" }, () => {
+  // The fit-row regression was only 105 bytes. Check the actual child
+  // descriptor rather than hoping to reproduce a socket timing race.
+  const input = Buffer.alloc(105, 0x83)
+  const output = runArtBinary(process.execPath, ["-e", `
+    const fs = require("node:fs")
+    const file = fs.fstatSync(0)
+    if (!file.isFile() || file.nlink !== 0) throw Error("expected an anonymous input file")
+    process.stdout.write(fs.readFileSync(0))
+  `], input)
+  assert.deepEqual(output, input)
 })
