@@ -243,7 +243,15 @@ done
         if command -v dwebp >/dev/null; then
             cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
             printf '%s\n' '{"sprites":[{"file":"cell.webp","width":64,"height":44,"smooth":true,"scaled":[24,16]}],"sounds":["effect.wav"]}' > "$recipe"
-            test -s "$(./rend pack quiver)"
+            decoded=$(./rend pack quiver)
+            test -s "$decoded"
+            mv "$dir/bin/dwebp" "$dir/decoder"
+            test "$(./rend pack quiver)" = "$decoded"
+            for item in .rend/webp-v1/*; do printf 'broken' >> "$item"; done
+            if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+            grep -qF 'needs dwebp' reason
+            mv "$dir/decoder" "$dir/bin/dwebp"
+            test "$(./rend pack quiver)" = "$decoded"
         fi
         mv valid-recipe "$recipe"
         test "$(./rend pack quiver)" = "$artwork"
