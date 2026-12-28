@@ -1,0 +1,145 @@
+// node tests/pixels/opening.mjs
+// Real browser surfaces, an independently rendered Blood reference, and
+// a private game. Never edit the Walk fixture or the shared artwork.
+import assert from "node:assert/strict"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { readGame } from "../../tools/export/project.mjs"
+import { root, web } from "../../tools/pixels/build.mjs"
+import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
+import { quadPainter } from "../../tools/pixels/quads.mjs"
+
+function observe({ w, h, mode }) {
+  const open = HTMLCanvasElement.prototype.getContext
+  const gl = WebGL2RenderingContext.prototype, get = gl.getExtension, query = gl.getProgramParameter
+  const status = 0x91b1
+  const old = new Set()
+  let surface, lost = false
+  window.probe = { calls:[], stale:0, polls:0, draws:0, checks:0 }
+  HTMLCanvasElement.prototype.getContext = function(type) {
+    if (!surface && type === "webgl2" && this.id === "game") {
+      surface = this
+      this.width = w
+      this.height = h
+      this.addEventListener("webglcontextlost", () => { lost = true })
+    }
+    return open.apply(this,arguments)
+  }
+  gl.getExtension = function(name) {
+    if (name === "KHR_parallel_shader_compile") {
+      if (mode === "serial") return null
+      if (mode === "lose") return { COMPLETION_STATUS_KHR:status }
+    }
+    return get.apply(this,arguments)
+  }
+  gl.getProgramParameter = function(program,key) {
+    if (old.has(program) && lost) probe.stale++
+    if (mode === "lose" && key === status && !lost) {
+      probe.polls++
+      old.add(program)
+      return false
+    }
+    if (key === this.LINK_STATUS) probe.checks++
+    return query.apply(this,arguments)
+  }
+  const source = gl.shaderSource
+  gl.shaderSource = function(shader,text) {
+    if (mode === "error" && text.includes("out vec4 oColor")) text += "\n#error broken_opening\n"
+    source.call(this,shader,text)
+  }
+  for (const call of ["clear","linkProgram","drawArraysInstanced","deleteProgram"]) {
+    const original = gl[call]
+    gl[call] = function() {
+      if (this.canvas === surface) {
+        probe.calls.push(call)
+        if (call === "drawArraysInstanced") probe.draws++
+      }
+      return original.apply(this,arguments)
+    }
+  }
+}
+
+async function compare(page, ref, w, h) {
+  const result = await page.evaluate(() => {
+    if (!failure.hidden) throw Error(failure.textContent)
+    const gl = game.getContext("webgl2")
+    return { pixels:[...rendTest.pixels()], words:[...rendTest.packets()],
+      scissor:gl.isEnabled(gl.SCISSOR_TEST), error:gl.getError(), ...probe }
+  })
+  assert(!result.scissor)
+  assert.equal(result.error,0)
+  const expected = ref.draw(new Uint32Array(result.words),w,h)
+  const mismatch = result.pixels.findIndex((v,i) => v !== expected[i])
+  assert.equal(result.pixels.length,expected.length)
+  assert.equal(mismatch,-1,`byte ${mismatch}: ${result.pixels[mismatch]} instead of ${expected[mismatch]}`)
+  return result
+}
+
+async function verify(browser, url, ref, w, h, mode) {
+  const page = await browser.newPage()
+  try {
+    await page.addInitScript(observe,{ w,h,mode })
+    await page.goto(url)
+    if (mode === "error") {
+      await page.waitForFunction(() => !failure.hidden)
+      assert.match(await page.locator("#failure").textContent(),/shader does not compile/i)
+      assert.deepEqual(await page.evaluate(() => probe.calls.slice(-4)),
+        ["linkProgram","deleteProgram","linkProgram","deleteProgram"])
+      return
+    }
+    await page.waitForFunction(mode => !failure.hidden || window.rendTest &&
+      (mode === "lose" ? probe.polls : probe.checks),mode)
+    const before = await compare(page,ref,w,h)
+    if (mode === "fractional") {
+      assert.deepEqual(before.calls,["linkProgram","clear","drawArraysInstanced"])
+      return
+    }
+    assert.deepEqual(before.calls,["clear","clear","clear","clear","linkProgram"])
+    if (mode !== "lose") return
+    assert.equal(before.checks,0)
+    await page.evaluate(() => {
+      const extension = game.getContext("webgl2").getExtension("WEBGL_lose_context")
+      if (!extension) throw Error("Cannot test context restoration")
+      game.addEventListener("webglcontextlost", () => setTimeout(() => extension.restoreContext(),50), { once:true })
+      extension.loseContext()
+    })
+    await page.waitForFunction(() => !failure.hidden || probe.draws > 0)
+    const after = await compare(page,ref,w,h)
+    assert.equal(after.stale,0)
+    assert.equal(after.checks,1)
+  } finally { await page.close() }
+}
+
+process.chdir(root)
+mkdirSync(".rend/qa",{ recursive:true })
+const dir = mkdtempSync(join(root,".rend/qa/opening-"))
+try {
+  const home = join(dir,"walk"), manifest = join(home,"export.json"), file = join(home,"src/walk.blood")
+  cpSync("tests/games/walk",home,{ recursive:true })
+  const config = JSON.parse(readFileSync(manifest))
+  Object.assign(config.pictures,{ blocks:true,bake:true,mipFirst:true,residencyMiB:4 })
+  writeFileSync(manifest,JSON.stringify(config))
+  writeFileSync(file,readFileSync(file,"utf8").replace("        for i in 0..2 {",`
+        if w.rooms == 0 {
+            c.solid(rend.area(-4, 8, 84, 44), 0x104070ff)
+            c.solid(rend.area(28, 20, 80, 40), 0x90c0f0ff)
+            c.solid(rend.area(96, 40, 48, 32), 0x21ac35ff)
+            return
+        }
+        for i in 0..2 {`))
+  const url = pathToFileURL(await web(readGame(home))).href+"?test"
+  const ref = await quadPainter()
+  const { chromium, webkit } = await loadPlaywright()
+  for (const engine of [chromium,webkit]) {
+    const browser = await engine.launch(engine === chromium ?
+      { args:["--use-angle=swiftshader","--enable-unsafe-swiftshader"] } : {})
+    try {
+      await verify(browser,url,ref,128,71,"serial")
+      await verify(browser,url,ref,133,75,"fractional")
+      await verify(browser,url,ref,171,80,"lose")
+      await verify(browser,url,ref,128,64,"error")
+      console.log(engine.name(),"exact clear, scissor, letterbox and shader pixels, lost and rejected links")
+    } finally { await browser.close() }
+  }
+} finally { rmSync(dir,{ recursive:true,force:true }) }

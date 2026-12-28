@@ -54,6 +54,8 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/gpu.mjs --browser --baked
     node tests/pixels/gpu.mjs --browser --mips
     node tests/pixels/gpu.mjs --browser --adaptive
+    node tests/pixels/gpu.mjs --browser --compact
+    node tests/pixels/opening.mjs
     node tests/pixels/still.mjs
     node tests/pixels/metal.mjs
     node tests/games/pictures.mjs

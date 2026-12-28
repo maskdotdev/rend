@@ -1,5 +1,14 @@
 namespace image_stream
 
+// Yield one task before the first non-blocking poll. Long compiles get
+// at most one poll per 16 ms. If completion cannot be queried, allow the
+// first picture a refresh before the one unavoidable link check.
+pub fn link_wait(polls: u32, parallel: u32) -> u32 {
+    if parallel == 0 || polls >= 5 { return 16 }
+    if polls == 0 { return 0 }
+    1u32 << (polls-1)
+}
+
 // The list is in 256ths of a stage pixel. A clear has integer screen
 // edges. Leave rounding to the normal renderer whenever they disagree.
 priv fn opening_edge(edge: i32, stage: u32, screen: u32) -> u32 {

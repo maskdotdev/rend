@@ -545,11 +545,17 @@ function draw(alpha) {
 }
 
 function showFrame(alpha) {
+  // A shader in flight can keep the previous picture on screen. Keep its
+  // hit targets too. The presenter requests a fresh frame when it can draw.
+  if (@VARIANTS@ && presenter.draw(picture, shaderHint[0] === 1) === false) {
+    dirty = false;
+    return;
+  }
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
   if (@SCREEN@) stage.show(picture);
   if (@TYPING@ && !watch && !demo) form.show();
-  if (@QUADS@) presenter.draw(picture, @VARIANTS@ && shaderHint[0] === 1);
+  if (@QUADS@) { if (!@VARIANTS@) presenter.draw(picture); }
   else if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
   if (@PACE@) stopwatch.mark("show");
@@ -905,6 +911,7 @@ async function start() {
   // The art comes last, so no later allocation can grow memory and detach or copy it.
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
+  const scratch = @VARIANTS@ && allocate(40);
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@READER@) {
     reader = createReader(project, stage, canvas, activate, guard);
@@ -960,10 +967,12 @@ async function start() {
     if (!(flags & REMATCH)) throw Error("The game offers no practice at the end of this replay.");
   }
   if (@VARIANTS@) {
-    // The same first Blood list chooses the program and reaches the GPU.
-    // No warm-up draw, simulated tick or second traversal of the quads.
+    // The first list chooses the program and, for a small opaque picture,
+    // can go straight to the surface while that program links.
     packFrame(256);
-    (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1, game.rend_black_page)).commit();
+    const first = firstFrame(game, picture, scratch, () => { dirty = true; });
+    const page = await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1, game.rend_black_page, first);
+    await page.commit();
     showFrame(256);
   } else draw(256);
   if (@READER@) reader.show(0);

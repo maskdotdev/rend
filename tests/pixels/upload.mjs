@@ -139,6 +139,8 @@ test("the exported browser presenter and standalone scalar decoder choose identi
   const project = readGame(home)
   const {instance:{exports:game}} = await WebAssembly.instantiate(readFileSync(await wasm(project)))
   await t.test("Blood accepts only pixel-exact opaque opening lists", () => checkOpening(game))
+  assert.deepEqual([0,1,2,3,4,5,100,0xffffffff].map(i=>game.rend_link_wait(i,1)),[0,1,2,4,8,16,16,16])
+  assert.equal(game.rend_link_wait(0,0),16)
   // Derive the defaults from the real packer. The WebGL shortcut must
   // never accept a partial match, even with the same size and PNG header.
   const {atlas, lake} = opened(packPackets(project, undefined, undefined, dir))

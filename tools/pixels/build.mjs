@@ -489,6 +489,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const progressive = pictures?.mipFirst && !preview
   const baked = presentation?.blocks && !preview
   const imports = [[baked, "{ bakedAtlas }", "platform/web/baked.mjs"], [presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter, quadContext }`, "platform/web/quads.mjs"],
+    [progressive && pictures.residencyMiB, "{ firstFrame }", "platform/web/opening.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],

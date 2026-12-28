@@ -453,6 +453,38 @@ async function adaptiveProbe(browser, url, engine, fallback = false, record) {
         super(options?.type === "text/javascript" ? ["self.createImageBitmap=undefined;", ...parts] : parts, options)
       }
     }
+    // Keep the first real program pending until both pictures are in
+    // the world. Only the completion query may run during that interval.
+    const gl = WebGL2RenderingContext.prototype, get = gl.getExtension, query = gl.getProgramParameter
+    const completion = 0x91b1
+    let native
+    window.linking = { hold:true, polls:0, checks:0, clears:0, draws:0, early:[] }
+    gl.getExtension = function(name) {
+      const ext = get.apply(this,arguments)
+      if (name !== "KHR_parallel_shader_compile") return ext
+      native = ext
+      return ext ?? { COMPLETION_STATUS_KHR:completion }
+    }
+    gl.getProgramParameter = function(program,key) {
+      if (key === completion) {
+        linking.polls++
+        if (linking.hold) return false
+        if (!native) return true
+      } else {
+        if (key === this.LINK_STATUS) linking.checks++
+        if (linking.hold) linking.early.push("query")
+      }
+      return query.apply(this,arguments)
+    }
+    for (const name of ["getActiveUniform","getUniformLocation","useProgram","drawArraysInstanced","clear"]) {
+      const original = gl[name]
+      gl[name] = function() {
+        if (name === "clear") linking.clears++
+        else if (linking.hold) linking.early.push(name)
+        if (name === "drawArraysInstanced") linking.draws++
+        return original.apply(this,arguments)
+      }
+    }
   })
   page.on("pageerror", err => console.error(err))
   page.on("console", msg => { if (/Cannot load|error/i.test(msg.text())) console.error(msg.text()) })
@@ -467,6 +499,11 @@ async function adaptiveProbe(browser, url, engine, fallback = false, record) {
     const parameter = gl.texParameteri, remove = gl.deleteTexture
     const textures = new Set()
     window.probe = { storage:[], done:0, deleted:0, transfers:[], shaders:[], waits:[] }
+    const draw = gl.drawArraysInstanced
+    gl.drawArraysInstanced = function() {
+      probe.shown = probe.shaders.length
+      return draw.apply(this,arguments)
+    }
     const source = gl.shaderSource
     gl.shaderSource = function(shader, text) {
       if (text.includes("out vec4 oColor")) {
@@ -520,9 +557,25 @@ async function adaptiveProbe(browser, url, engine, fallback = false, record) {
     // that frame must not spend another draw or affect upload scheduling.
     const gl = game.getContext("webgl2"), draw = gl.drawArraysInstanced
     gl.drawArraysInstanced = () => { throw Error("Redrew a preserved frame") }
-    try { rendTest.pixels() } finally { gl.drawArraysInstanced = draw }
+    try {
+      const bytes = rendTest.pixels()
+      for (let i=0; i<bytes.length; i+=4) {
+        if (bytes[i] !== 16 || bytes[i+1] !== 32 || bytes[i+2] !== 48 || bytes[i+3] !== 255) {
+          throw Error("Incorrect opening pixel at " + i/4)
+        }
+      }
+    } finally { gl.drawArraysInstanced = draw }
     for (const type of ["keydown","keyup"]) window.dispatchEvent(new KeyboardEvent(type,{code:"Space"}))
   })
+  if (record) {
+    await page.waitForFunction(() => linking.polls > 0 && rendTest.snapshot()[2] === 2)
+    const { polls, ...before } = await page.evaluate(() => linking)
+    assert.deepEqual(before,{hold:true,checks:0,clears:1,draws:0,early:[]})
+    await page.evaluate(() => { linking.hold = false })
+    await page.waitForFunction(() => linking.draws > 0)
+    assert.equal(await page.evaluate(() => linking.checks),1)
+    console.log(engine,"one clear and two recorded arrivals during",polls,"completion polls")
+  }
   for (let i=0; i<4; i++) {
     if (i===1 || i===2) await page.evaluate(type => window.dispatchEvent(new Event(type)),
       i===1 ? "memorypressure" : "pageshow")
@@ -548,12 +601,19 @@ async function adaptiveProbe(browser, url, engine, fallback = false, record) {
     if (!i) {
       // Switch with a physically reduced page still bound. Both texture
       // selection and uMip must survive replacing the linked program.
-      await page.evaluate(() => {
+      const polls = await page.evaluate(() => {
+        if (window.linking) linking.hold = true
         for (const type of ["keydown","keyup"]) for (const code of ["Space","Backspace"]) {
           window.dispatchEvent(new KeyboardEvent(type,{code}))
         }
+        return window.linking?.polls
       })
-      await page.waitForFunction(() => rendTest.snapshot()[1] === 7 && probe.shaders.length === 2)
+      if (record) {
+        await page.waitForFunction(n => linking.polls > n && probe.shaders.length === 2,polls)
+        assert.deepEqual(await page.evaluate(() => [linking.checks,probe.shown]),[1,1])
+        await page.evaluate(() => { linking.hold = false })
+      }
+      await page.waitForFunction(() => rendTest.snapshot()[1] === 7 && probe.shown === 2)
       const after = decodePng(await page.locator("#game").screenshot())
       assert.deepEqual(after.data.subarray(at,at+4), shot.data.subarray(at,at+4))
       const center = at + 2*shot.width
