@@ -449,6 +449,8 @@ The list is part of the world, and a world is copied once a tick. 10,000 rows of
 
 A row that comes, goes or changes sends itself and a few words. Two changes far apart in one tick also send the order between them, one word for two rows. A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `node tests/games/facts.mjs --cost`.
 
+In your own Blood tests, `w.server.learn(rend.facts.GOODS, words)` tells the world a list, all rows behind each other, and `w.server.hear(mut words)` takes the oldest request that it asked. `learn` calls no `told`, so call it yourself where it matters.
+
 **A card game** asks seldom and waits. The hand is a list, whose turn it is a fact, and `ask` returns the number that the answer brings back. **An arena** steers with `latest` in every tick and shoots with `ask`. The other players are a list that the adapter sets whenever the server speaks. When its line is slow, the adapter leaves out what is `latest`:
 
 ```js

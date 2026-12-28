@@ -81,6 +81,34 @@ pub fn Server.fact(s: Server, fact: u32) -> [u32] {
     s.words[at..at + SERVER_WIDE[fact.to_u64()].to_u64()]
 }
 
+/// Tells a fact, or a whole list with the words of all rows behind each other, as if an adapter had set it. For the tests of a
+/// game, which have no page around them. In a page the adapter has the last word.
+pub fn Server.learn(mut s: Server, fact: u32, words: [u32]) {
+    let k = fact.to_u64()
+    let wide = SERVER_WIDE[k].to_u64()
+    let room = SERVER_ROWS[k].to_u64()
+    let rows = words.len() / wide
+    assert words.len() == rows * wide && (room != 0 || rows == 1)
+    let count = if room == 0 { 1 } else { std.num.min(rows, room) }
+    let start = SERVER_START[k].to_u64()
+    for i in 0..count * wide { s.words[start + i] = words[i] }
+    if room != 0 { for i in 0..count { s.order[SERVER_FIRST[k].to_u64() + i] = i.to_u16() } }
+    s.counts[k] = count.to_u32()
+    s.totals[k] = rows.to_u32()
+    s.known[k] = std.num.max(s.known[k], count.to_u32())
+}
+
+/// Takes the oldest request that nobody has heard yet, writes its words and returns how many there are. For the tests of a game too.
+pub fn Server.hear(mut s: Server, mut words: [u32]) -> Option<u32> {
+    if s.many == 0 { return .None }
+    let count = (s.asks[0] & ~LATEST).to_u64()
+    for i in 0..count { words[i] = s.asks[2 + i] }
+    s.many -= 1
+    s.used -= 2 + count.to_u32()
+    for i in 0..s.used.to_u64() { s.asks[i] = s.asks[2 + count + i] }
+    .Some(count.to_u32())
+}
+
 /// The one line that every game writes hands over here. Only the session knows the parts.
 pub fn Server.pass(mut s: Server, part: u32, mut words: [u32]) -> u32 {
     match part {
