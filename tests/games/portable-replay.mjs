@@ -22,6 +22,7 @@ export async function portable(dir, { sized, library, artwork, wasm }, game, byt
     "-DREND_QUADS", "-DREND_PACKED", "-Iplatform/desktop", "-I", dir, "-I", lib, "tests/games/screen.c", "platform/desktop/quads.c",
     "platform/portable/native.c", join(lib, "game.a"), ...sdl, ...gl, "-lm", "-lpthread", "-ldl", "-o", exe])
   const env = { ...process.env, SDL_VIDEO_DRIVER: "dummy" }
+  delete env.SDL_MAIN_CALLBACK_RATE // The fixture tests both SDL defaults and an explicit rate.
   assert.deepEqual(execFileSync(exe, [], { env, input: bytes }), Buffer.from(bytes))
   console.log("Portable player replayed the run and wrote the same recording")
 }

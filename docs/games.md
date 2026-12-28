@@ -189,6 +189,8 @@ The game plays itself at the full resolution of the screen. After three seconds 
 
 Compare missed intervals against a fixed target. A steady 30 pictures a second misses one interval per picture at 60 Hz (`lateAt60`) and three at 120 Hz. The Mac also reports `lateAtMax` against the screen's stated maximum (`refresh`). A variable refresh screen can run below that maximum. These counts estimate missed opportunities from gaps between submissions. They cannot tell you how often the panel actually refreshed. The median interval gives the observed rhythm (`display` in Hz), so a steady 30 can show zero misses against its own rhythm (`late`).
 
+The portable player asks the graphics driver for vertical sync. If the driver refuses, Rend asks SDL to schedule callbacks at the display's current rate, or 60 Hz when the rate is unknown. It checks again on a screen change or resume and respects an explicit `SDL_MAIN_CALLBACK_RATE`. Some platforms control the callback loop themselves and ignore this hint. The Blood simulation still runs at 60 ticks a second.
+
 Before it measures, a game with quads hears where its pixels go, from a playthrough on this computer:
 
 ```text

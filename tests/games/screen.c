@@ -1,7 +1,39 @@
 // A recorded turn through the real portable player. No window or clock is needed.
 #define SDL_MAIN_HANDLED 1
-#include "../../platform/export/session.c"
+#include <SDL3/SDL.h>
 #include <assert.h>
+
+// The dummy driver has no GL device. Supply its answers while exercising the real SDL rate hint and display events.
+static SDL_DisplayMode test_mode;
+static bool synced, missing;
+#define SDL_GL_SetSwapInterval(interval) ((interval) == 1 && synced)
+#define SDL_GetCurrentDisplayMode(id) (missing ? NULL : &test_mode)
+#include "../../platform/export/session.c"
+
+static void pacing(void) {
+    Player p = {0};
+    SDL_Event moved = {.type = SDL_EVENT_WINDOW_DISPLAY_CHANGED};
+    SDL_Event changed = {.type = SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED};
+    synced = true;
+    start_pacing(&p);
+    assert(SDL_AppEvent(&p, &moved) == SDL_APP_CONTINUE && !SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE));
+    synced = false;
+    test_mode.refresh_rate = 59.94f;
+    start_pacing(&p);
+    assert(fabs(SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) - 59.94) < 0.001);
+    test_mode.refresh_rate = 120;
+    assert(SDL_AppEvent(&p, &moved) == SDL_APP_CONTINUE && SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) == 120);
+    test_mode.refresh_rate = 0;
+    assert(SDL_AppEvent(&p, &changed) == SDL_APP_CONTINUE && SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) == 60);
+    missing = true;
+    assert(SDL_ResetHint(SDL_HINT_MAIN_CALLBACK_RATE));
+    start_pacing(&p);
+    assert(SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) == 60);
+    assert(SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "45"));
+    start_pacing(&p);
+    assert(SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) == 45);
+    assert(SDL_ResetHint(SDL_HINT_MAIN_CALLBACK_RATE));
+}
 
 #ifdef TAPE_FINGERS
 static void send_finger(Player *p, SDL_EventType type, SDL_FingerID id, float x) {
@@ -82,6 +114,7 @@ int main(void) {
     assert(p && tape_open(&p->watch, file, bytes));
     SDL_SetMainReady();
     assert(SDL_Init(SDL_INIT_VIDEO));
+    pacing();
     p->access = REPLAY;
     p->source = RECORDING;
     p->seed = p->watch.seed;
