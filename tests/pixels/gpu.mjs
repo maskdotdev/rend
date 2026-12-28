@@ -395,6 +395,11 @@ async function adaptiveProbe(browser, url, engine, fallback = false) {
   await page.waitForFunction(() => window.rendTest || !failure.hidden)
   await page.evaluate(() => {
     if (!window.rendTest) throw Error(failure.textContent)
+    // The context opened during unpack preserves the test frame. Reading
+    // that frame must not spend another draw or affect upload scheduling.
+    const gl = game.getContext("webgl2"), draw = gl.drawArraysInstanced
+    gl.drawArraysInstanced = () => { throw Error("Redrew a preserved frame") }
+    try { rendTest.pixels() } finally { gl.drawArraysInstanced = draw }
     for (const type of ["keydown","keyup"]) window.dispatchEvent(new KeyboardEvent(type,{code:"Space"}))
   })
   for (let i=0; i<4; i++) {

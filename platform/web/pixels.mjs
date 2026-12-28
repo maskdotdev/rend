@@ -890,7 +890,8 @@ async function start() {
   el.remove();
   // Open the graphics context while the module is being unpacked and compiled.
   const module = inflate(await code).then(bytes => WebAssembly.instantiate(bytes, {}));
-  const graphics = @QUADS@ && quadContext(canvas, testing || @PREVIEW@);
+  const preserve = testing || @PREVIEW@;
+  const graphics = @QUADS@ && quadContext(canvas, preserve);
   game = (await module).instance.exports;
   game.__wasm_call_ctors();
   // The art comes last, so no later allocation can grow memory and detach or copy it.
@@ -913,7 +914,7 @@ async function start() {
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
-    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, baked: @BAKED@, gl: graphics }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
+    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, baked: @BAKED@, gl: graphics, preserve }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (@SCREEN@ || !testing) sharpen();
   }
