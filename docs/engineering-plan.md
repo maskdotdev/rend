@@ -159,14 +159,18 @@ When measuring a player that interprets game code, check how it decodes pictures
 
 [Opt in per game](worlds.md#compress-streamed-textures) for streamed color pages. The [Blood kernel](../platform/stream/src/blocks.blood) writes 16 bytes per 4 × 4 block in place. Native decoders reserve 18 KiB for partial blocks between bands. The browser worker aligns bands to 32 rows so it needs no carry. Keep the two queue slots and per-frame upload limits. A 2048 × 2048 page falls from 22,282,240 to 5,570,560 bytes over four levels, or from 85 to at least 22 upload passes at 256 KiB per pass. These are texture payloads. A driver can add padding, retain copies or emulate a format. Measure process and device memory separately.
 
-Five alternating pairs per input on an Apple silicon Mac used the same RPI2 files and a hidden desktop GL context. Median elapsed time includes file reads, checks, decoding, encoding, uploads and a final GL finish. The probe sleeps 0.1 ms between polls without display pacing. Submission time sums CPU time in the upload calls. The last column is the median of each run's slowest poll.
+Ten alternating pairs per input on a busy Apple silicon Mac used the same RPI2 files and a hidden desktop GL context. Median elapsed time includes file reads, checks, decoding, encoding, uploads and a final GL finish. The probe sleeps 0.1 ms between polls without display pacing. Submission time sums CPU time in the upload calls. The last column is the median of each run's slowest poll.
 
 | 2048 × 2048 input | Elapsed ms, RGBA → BC3 | Submission ms | Slowest poll ms |
 | --- | ---: | ---: | ---: |
-| Transparent PNG | 46.85 → 60.51 | 4.36 → 1.21 | 0.143 → 0.082 |
-| Lossy WebP | 81.21 → 96.51 | 4.84 → 1.39 | 0.157 → 0.086 |
+| Transparent PNG | 156.30 → 221.38 | 6.24 → 2.40 | 0.219 → 0.147 |
+| Lossy WebP | 246.52 → 298.79 | 7.37 → 2.97 | 0.195 → 0.137 |
 
-The encoder trades worker time for lower render-thread cost and fewer uploaded bytes. Measure arrival under actual frame pacing before enabling it. The six Walk RPI2 files were byte-identical. The ARM64 Mac ZIP grew from 3,499,919 to 3,505,582 bytes and the offline web page from 4,406,179 to 4,411,839 bytes. Games without the option omit the block encoder.
+Elapsed time varied widely with host load. Even the uncompressed PNG took between 56 and 574 ms. The encoder trades worker time for lower render-thread cost and fewer uploaded bytes. Measure arrival under actual frame pacing before enabling it.
+
+An independent block reader found all 2,232,463 fully transparent pixels in the base PNG level still transparent black in both formats. The rest of the image is lossy. Premultiplied RGB peak signal-to-noise ratios against the uncompressed base level were 43.0 dB for BC3 and 38.4 dB for ETC2 on the PNG, and 38.0 and 34.9 dB on the WebP. Inspect each game's art.
+
+The six Walk RPI2 files were byte-identical. The ARM64 Mac ZIP grew from 3,499,919 to 3,505,808 bytes and the offline web page from 4,406,179 to 4,412,255 bytes. Games without the option omit the block encoder.
 
 Run `node --test tests/pixels/blocks.mjs` for independent block decoding and band boundaries. Run `node tests/pixels/gpu.mjs --gl` with SDL3 and desktop GL to query all four levels, compare BC3 readback with a whole-page Wasm encode on supported drivers and check texture deletion. Run `node tests/pixels/gpu.mjs --browser` with Chromium and WebKit for upload sizes, fallback and release. Also compare recorded arrivals and final world hashes. Pixel colors can vary between formats.
 
