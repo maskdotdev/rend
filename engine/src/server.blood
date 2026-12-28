@@ -105,7 +105,6 @@ priv fn Server.leave(mut s: Server, mut part: [u32]) -> u32 {
 }
 
 // One list or fact of a message. `rows`, `places` and `end` are where its parts are in it.
-@derive(Copy)
 priv struct Change {
     k: u64, wide: u64, fresh: u64, rows: u64, places: u64, end: u64,
     count: u64 = 1, total: u32 = 1, from: u64 = 0, gone: u64 = 0, come: u64 = 0
