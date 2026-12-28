@@ -8,12 +8,12 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { readProject } from "../../tools/export/project.mjs"
-import { fork, playtest } from "../../tools/pixels/agent.mjs"
-import { condition, keyNames, plain, readFields, select, viewOf } from "../../tools/pixels/fields.mjs"
-import { describe, inspect } from "../../tools/pixels/inspect.mjs"
+import { fork } from "./reference-fork.mjs"
+import { playtest } from "../../tools/pixels/agent.mjs"
+import { keyNames, plain, readFields, viewOf } from "../../tools/pixels/fields.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { layouts } from "../../tools/pixels/world.mjs"
-import { forget, moth, tidy } from "./moth.mjs"
+import { block, forget, moth as example, tidy } from "./moth.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
 process.chdir(root)
@@ -42,34 +42,40 @@ function fields() {
   bytes.writeFloatLE(0.1, 48)
   bytes.writeInt8(-1, 53)
   bytes.writeDoubleLE(2.5, 56)
-  const read = path => { const [field] = select(fields, path); return plain(field.read(view), field.kind) }
+  const read = path => { const field = fields.find(f => f.path === path); return plain(field.read(view), field.kind) }
   for (const [path, value] of [["tick", 4000000000], ["debt", -5], ["foes[1][2].x", -300], ["foes[1][2].kind", 200], ["foes[1][2].on", true], ["foes[0][0].on", false],
     ["wide", "18446744073709551615"], ["deep", -7], ["heat", 0.1], ["tiny[1]", -1], ["far", 2.5]]) assert.equal(read(path), value, path)
   assert.equal(fields.length, 2 + 6 * 3 + 2 + 1 + 4 + 1)
 
-  const paths = pattern => select(fields, pattern).map(({ path }) => path)
-  assert.deepEqual(paths("foes[1][0]"), ["foes[1][0].x", "foes[1][0].kind", "foes[1][0].on"])
-  assert.deepEqual(paths("far, foes[*][2].x"), ["foes[0][2].x", "foes[1][2].x", "far"])
-  assert.equal(paths("foes").length, 18)
-  assert.deepEqual(paths("t*"), ["tick", "tiny[0]", "tiny[1]", "tiny[2]", "tiny[3]"])
-  assert.throws(() => select(fields, "het"), /World has no field 'het'\. Did you mean heat\? It has tick, debt, foes, wide, deep, heat, tiny, far$/)
-  assert.throws(() => select(fields, "foes[0][3].x"), /names run from foes\[0\]\[0\]\.x to foes\[1\]\[2\]\.x/)
-  assert.throws(() => select(fields, "tick,"), /Name a field/)
   assert.deepEqual(Object.entries(readFields(type, 1).left), [["foes[0]", 2], ["foes", 1], ["tiny", 3]])
-
-  const holds = (text, before = null) => condition(fields, text).holds(view, before)
-  for (const text of ["debt < 0", "tick > 3999999999", "wide == 18446744073709551615", "wide > deep", "heat == 0.1", "far >= 2.5", "foes[1][2].on == true",
-    "foes[1][2].on == 1", "debt==-5", "tick == 1 or debt < 0", "tick == 1 and debt < 0 or far == 2.5", "-6 < debt", "tiny[1] != tiny[0]"]) assert.ok(holds(text), text)
-  for (const text of ["debt > 0", "wide == 18446744073709551614", "tick == 1 and far == 2.5", "far == 1 or tick == 1 and debt < 0", "tick changed"]) assert.ok(!holds(text), text)
-  const old = Buffer.from(bytes)
-  old[8 + 5 * 4 + 2] = 3
-  const before = viewOf(new Uint8Array(old.buffer, old.byteOffset, 64))
-  assert.deepEqual(["foes changed", "foes[1][2].kind changed", "foes[1][2].x changed", "tick changed"].map(text => holds(text, before)), [true, true, false, false])
-  for (const [text, message] of [["debt = 3", /at '= 3'/], ["debt <", /Cannot read/], ["debt", /Cannot read/], ["1 < 2", /compares two numbers/], ["foes < 3", /18 numbers.*foes\[0\]\[0\]\.x/],
-    ["", /Cannot read/], ["debt < 3 far > 1", /Cannot read/], ["process.exit() == 1", /Cannot read the condition at '\(\)/], ["debt < 1e3", /Cannot read/], ["5 changed", /Cannot read/], ["dept < 3", /Did you mean debt/]]) {
-    assert.throws(() => condition(fields, text), message, text)
-  }
 }
+
+// Pattern and condition unit tests live in projects/fields_tests.blood.
+// All interactive questions below must go through the public Blood command.
+function moth(edit) {
+  const game = example(edit)
+  writeFileSync(join(game.home, "export.json"), block("export.json"))
+  return game
+}
+
+const commands = new WeakMap()
+async function inspect(project, bytes, { other, ...options }) {
+  const dir = folder(), file = join(dir, "one")
+  writeFileSync(file, bytes)
+  if (other) {
+    options.against = join(dir, "other")
+    writeFileSync(options.against, other)
+  }
+  const args = ["inspect", project.home, file]
+  for (const [name, value] of Object.entries(options)) {
+    args.push("--" + name)
+    if (value !== true) args.push(name === "policy" ? project.policies[value] : value)
+  }
+  const result = await json(...args)
+  commands.set(result, args)
+  return result
+}
+const describe = report => rend(...commands.get(report))
 
 /** Every answer about one Moth, against the words of the world. They are five numbers and then eight lights of four. */
 async function moments() {
@@ -98,7 +104,7 @@ async function moments() {
   assert.ok(worlds.flatMap(words => [...words]).some(value => value < 0), "a light starts above the picture, at a negative y")
   const some = await inspect(project, bytes, { at: "200", fields: "lights[*].y" })
   assert.deepEqual(Object.values(some.at.world), Array.from({ length: 8 }, (_, i) => worlds[200][light(i, "y")]))
-  const text = describe(await inspect(project, bytes, { at: "200" }))
+  const text = await describe(await inspect(project, bytes, { at: "200" }))
   assert.match(text, new RegExp(`lights\\[3\\]: x ${worlds[200][light(3, "x")]}  y ${worlds[200][light(3, "y")]}  speed`))
   assert.match(text, /Moment 200 of \d+, 3\.3 s\. Input 199 was (left|right|none)/)
 
@@ -113,7 +119,7 @@ async function moments() {
   }
   const never = await inspect(project, bytes, { when: "passed > 100000" })
   assert.deepEqual([never.starts, never.spans, never.ranges.passed], [0, [], [0, worlds[last][passed]]])
-  assert.match(describe(never), /never holds at any of \d+ moments\.\n  passed runs from 0 to \d+/)
+  assert.match(await describe(never), /never holds at any of \d+ moments\.\n  passed runs from 0 to \d+/)
 
   const { track } = await inspect(project, bytes, { track: "x,passed,seed,lights[0].y" })
   assert.deepEqual(track.x.values, worlds.map(words => words[x]))
@@ -141,7 +147,7 @@ async function moments() {
   // The same run, and one that a fork made. Its first input and its first field are known.
   const same = await inspect(project, bytes, { against: "file", other: bytes })
   assert.deepEqual([same.inputs, same.worlds, same.moments], [null, null, last + 1])
-  assert.match(describe(same, {}), /The inputs are the same\.\nThe worlds never differ/)
+  assert.match(await describe(same), /The inputs are the same\.\nThe worlds never differ/)
   const at = 200, [keys] = tape.at(at), other = fork(world, tape, { at, input: [keys === 1 ? 2 : 1, 0, 0], policy: 0 })
   const parted = await inspect(project, bytes, { against: "file", other: other.bytes })
   assert.deepEqual([parted.inputs.tick, parted.inputs.a.keys, parted.inputs.b.keys, parted.worlds.tick], [at, keys, keys === 1 ? 2 : 1, at + 1])
@@ -162,8 +168,9 @@ async function wide() {
   const at = await ask({ at: "100" })
   assert.deepEqual([at.at.leftOut, at.at.world["trail[15][1]"], at.at.world["trail[16][0]"]], [{ trail: 7984 }, -15, undefined])
   assert.deepEqual([at.at.world.heat, at.at.world["on[0]"], at.at.world["on[1]"], at.at.changed["trail[100][1]"]], [50.1, true, true, [0, -100]])
-  assert.match(describe(at), /trail has 7984 more entries\. See all with --fields 'trail' or one with --fields 'trail\[16\]'/)
-  assert.ok(describe(at).length < 3000 && JSON.stringify(at).length < 4000)
+  const text = await describe(at)
+  assert.match(text, /trail has 7984 more entries\. See all with --fields 'trail' or one with --fields 'trail\[16\]'/)
+  assert.ok(text.length < 3000 && JSON.stringify(at).length < 4000)
   assert.deepEqual((await ask({ at: "100", fields: "trail[100]" })).at.world, { "trail[100][0]": 0, "trail[100][1]": -100 })
   assert.deepEqual((await ask({ when: "heat >= 2.6 and heat < 3.6" })).spans.map(({ from, to }) => [from, to]), [[5, 7]])
   assert.equal((await ask({ when: "trail changed" })).moments, 7200)
@@ -180,8 +187,8 @@ async function wide() {
 /** An edit whose first effect is known, read from a recording made before it. */
 async function edits() {
   const project = moth(), file = join(root, project.home, "src/moth.blood"), first = readFileSync(file, "utf8")
-  const { bytes, inputs } = playtest(await machine(project), { seed: 3, policy: 0 }), [name] = readdirSync(join(root, ".rend/pixels", project.name, "web"))
-  const old = name.slice(0, 12), ask = question => inspect(project, bytes, question), expected = (await ask({ track: "passed,x" })).track
+  const { bytes, inputs } = playtest(await machine(project), { seed: 3, policy: 0 })
+  const ask = question => inspect(project, bytes, question), { rules: old, track: expected } = await ask({ track: "passed,x" })
   const scored = expected.passed.values.findIndex(value => value === 1)
 
   writeFileSync(file, change("            w.passed += 1", "            w.passed += 2")(first))
@@ -197,7 +204,7 @@ async function edits() {
   const moved = await ask({ against: old }), left = expected.x.values.findIndex((x, i) => i && x < expected.x.values[i - 1])
   assert.ok(left > 0)
   assert.deepEqual([moved.worlds.tick, moved.worlds.fields, moved.missing], [left, { x: [expected.x.values[left], expected.x.values[left] - 1] }, { a: ["fresh"], b: [] }])
-  assert.match(describe(moved), /Only B has fresh\.\n/)
+  assert.match(await describe(moved), /Only B has fresh\.\n/)
 
   // Rules that trap still show where they part.
   writeFileSync(file, change("            w.passed += 1", "            w.passed = w.passed / (w.seed - 3)")(first))
@@ -205,7 +212,9 @@ async function edits() {
   assert.deepEqual([trapped.worlds, trapped.sides[1].outcome, trapped.sides[1].inputs, trapped.sides[0].inputs], [null, "trapped", scored - 1, inputs])
 
   await assert.rejects(ask({ against: "0123456789ab" }), new RegExp(`No build of .* matches rules '0123456789ab'\\. These are left, newest first: .*${old}`))
-  rmSync(join(root, ".rend/pixels", project.name, "web", name), { recursive: true })
+  const kept = join(root, ".rend/recorders", project.name)
+  const name = readdirSync(kept).find(name => name.startsWith(old))
+  rmSync(join(kept, name), { recursive: true })
   await assert.rejects(ask({ at: "5" }), /No build of .* left in .* reproduces it either\. Check out the rules that made it/)
 }
 

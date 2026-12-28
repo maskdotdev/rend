@@ -1,8 +1,7 @@
-// ./rend run, replay, inspect, fork, check, tune and runs for every game.
-import { wheelMessage } from "./wheel.mjs"
-import { fingerSteps } from "./fingers.mjs"
-import { typedMessage } from "./typing.mjs"
-import { change, number } from "./input.mjs"
+// Player launches, pictures, evidence and the remaining host commands.
+// Headless replay, practice, forks and field questions enter tools/export/projects directly.
+import { execFileSync } from "node:child_process"
+import { number } from "./input.mjs"
 import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -10,8 +9,8 @@ import { parseArgs } from "node:util"
 import { called, gameArgument, readGame } from "../export/project.mjs"
 import { develop } from "./camera.mjs"
 import { check, explain as describeCheck } from "./check.mjs"
-import { fork, maxTicks, replay } from "./agent.mjs"
-import { describe as explain, earlier, inspect } from "./inspect.mjs"
+import { replay } from "./agent.mjs"
+import { earlier } from "./earlier.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
 import { withPatch } from "./knobs.mjs"
 import { machine } from "./machine.mjs"
@@ -19,7 +18,6 @@ import { describe as describeRuns, describeAll, overview, readRuns } from "./run
 import { capture, layout, MOST, spread, story } from "./sheet.mjs"
 import { explain as describeTune, readPlan, tune } from "./tune.mjs"
 import { tapeBytes } from "./tape.mjs"
-import { attempt, practice } from "./practice.mjs"
 
 const usage = `Usage
   ./rend games [--json]
@@ -92,8 +90,7 @@ Inspect answers one question about a recording of a typed world, by the names of
   --track NAMES   how fields develop. --json has every value
   --against OTHER where another recording parts from this one, and in which fields. Name an earlier build in
                   place of a file to see what an edit to the rules changed first
-  --rules NAME    inspect or replay under an earlier build. Builds stay in .rend/pixels/GAME/web, and inspect names the
-                  one that made a recording if the current rules did not
+  --rules NAME    pictures use a retained web build. Headless commands use the recording build named by inspect
   --why           the last input whose change turns a loss into a win when --policy plays on, and the last moment
                   from which it wins without one. It stops after --seconds, 5 if you leave it out
 
@@ -114,25 +111,14 @@ Every recording is verified from its first input before it is shown or forked.`
 const allowed = {
   run: ["seed", "demo", "target", "patch"],
   replay: ["at", "frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser", "rules", "practice", "policy", "save", "patch"],
-  inspect: ["at", "fields", "when", "track", "against", "why", "rules", "policy", "seconds", "json", "patch"],
-  fork: ["recorded", "at", "keys", "point", "policy", "ticks", "save", "patch"],
   check: ["screen", "seed", "full", "json", "patch"],
   tune: ["goal", "knob", "plan", "seed", "seconds", "json"],
   runs: ["last", "json"],
 }
-const players = ["macos", "web", "both"], switches = ["demo", "rematch", "recorded", "json", "why", "full"], lists = ["goal", "knob", "practice"]
-const maxFile = 2 << 20 // more than an hour that changes input on every tick
-
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "json", "full"], lists = ["goal", "knob", "practice"]
 function chooseTarget(choice, names) {
   if (!names.includes(choice)) throw Error(`--target must be ${names.slice(0, -1).join(", ")} or ${names.at(-1)}`)
   return choice
-}
-
-function choosePolicy({ name, policies = [] }, choice) {
-  if (!policies.length) throw Error(`${name} has no agent policies`)
-  const index = choice === undefined && policies.length === 1 ? 0 : policies.indexOf(choice)
-  if (index < 0) throw Error(`Choose --policy from ${policies.join(", ")}`)
-  return index
 }
 
 function read(file, project) {
@@ -170,39 +156,11 @@ function readStage(game, screen) {
   return { ...own, width, height, initial: new Uint32Array([kind, words, width, height, 0, 0, 0, 0]) }
 }
 
-function script(project, file, option) {
-  const item = statSync(file)
-  if (!item.isFile() || item.size > maxFile) throw Error(option + " needs a JSON file of at most 2 MiB")
-  const steps = JSON.parse(readFileSync(file, "utf8"))
-  if (!Array.isArray(steps) || !steps.length) throw Error(option + " needs a nonempty array of input steps")
-  let total = 0, xy = [0, 0]
-  const fingers = fingerSteps(project)
-  return steps.flatMap((step, index) => {
-    if (!step || typeof step !== "object" || Array.isArray(step) ||
-        Object.keys(step).some(key => !["keys", "point", "ticks", "fingers", "wheel", "typed"].includes(key)) ||
-        !(typeof step.keys === "string" || Number.isInteger(step.keys)) ||
-        (step.point !== undefined && typeof step.point !== "string")) throw Error(`Invalid input step ${index}`)
-    const { ticks = 1, point } = step
-    if (!Number.isInteger(ticks) || ticks < 1 || (total += ticks) > maxTicks) {
-      throw Error(`Input step ${index} needs positive whole ticks, up to ${maxTicks} in total`)
-    }
-    const input = change(project, [0, ...xy], { keys: String(step.keys), point })
-    xy = input.slice(1)
-    // What happens once belongs to the first tick of the step.
-    const batch = []
-    if (step.fingers !== undefined) batch.push(...fingers(step.fingers, index))
-    if (step.wheel !== undefined) batch.push(...wheelMessage(project, step.wheel))
-    if (step.typed !== undefined) batch.push(...typedMessage(project, step.typed))
-    if (batch.length) {
-      const first = { input: [...input, new Uint32Array(batch)], ticks: 1 }
-      return ticks === 1 ? first : [first, { input, ticks: ticks - 1 }]
-    }
-    return { input, ticks }
-  })
-}
-
 async function runReplay(project, file, o) {
-  if (o.practice) return runPractice(project, file, o)
+  if (o.practice) {
+    const option = ["frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser"].find(key => o[key] !== undefined)
+    throw Error(`--practice plays without a window or a picture. Leave out --${option}`)
+  }
   for (const name of ["policy", "save"]) if (o[name] !== undefined) throw Error(`replay has no --${name} option without --practice`)
   if (o.sheet !== undefined) return runSheet(project, file, o)
   for (const name of ["count", "when"]) if (o[name] !== undefined) throw Error(`--${name} chooses moments for --sheet`)
@@ -242,21 +200,6 @@ async function runReplay(project, file, o) {
     : { ...result, opened: await launch(project, target, { replay: { file, bytes, rematch } }) }
 }
 
-async function runPractice(project, file, o) {
-  for (const name of ["frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser"]) {
-    if (o[name] !== undefined) throw Error(`--practice plays without a window or a picture. Leave out --${name}`)
-  }
-  if (o.at === undefined) throw Error("Choose the input to practice from with --at N")
-  if (o.save && o.practice.length > 1) throw Error("--save keeps one try. Name a single --practice script")
-  const at = number(o.at, "at", 0, maxTicks - 1), policy = o.policy === undefined ? undefined : choosePolicy(project, o.policy)
-  const scripts = o.practice.map(path => ({ script: path, steps: script(project, path, "--practice") }))
-  const branch = await practice(project, read(file, project), { at, dir: o.rules && earlier(project, o.rules) })
-  const tries = scripts.map(({ script, steps }) => ({ script, ...attempt(branch, steps, policy) }))
-  const saved = o.save && save(o.save, branch.encode())
-  branch.cancel()
-  return { game: project.name, policy: project.policies[policy], ...branch.parent, verified: true, tries, saved }
-}
-
 async function runSheet(project, file, o) {
   for (const name of ["frame", "target", "rematch", "evidence", "browser"]) if (o[name] !== undefined) throw Error(`--sheet draws a picture of its own. Leave out --${name}`)
   if (o.at !== undefined && (o.when !== undefined || o.count !== undefined)) throw Error("Choose the moments with --at, --count or --when")
@@ -267,7 +210,12 @@ async function runSheet(project, file, o) {
     moments = o.at.split(",").map(text => number(text.trim(), "at", 0, tape.length))
     if (new Set(moments).size > MOST) throw Error(`--at takes up to ${MOST} moments`)
   } else if (o.when !== undefined) {
-    const { starts, spans } = await inspect(project, bytes, { when: o.when, rules: o.rules })
+    // A sheet is a host operation. Ask the same Blood inspector as the terminal
+    // for its moments, then require the drawing module to reproduce the tape too.
+    const args = ["inspect", resolve(project.home), file, "--when", o.when, "--json"]
+    if (o.patch) args.push("--patch", o.patch)
+    if (o.rules) args.push("--rules", o.rules)
+    const { starts, spans } = JSON.parse(execFileSync("./rend", args, { maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] }))
     if (!starts) throw Error(`'${o.when}' never holds in this recording`)
     moments = spans.slice(0, count ?? 12).map(({ from }) => from)
     note = `'${o.when}' starts to hold ${moments.length < starts ? `${starts} times, the first ${moments.length} are here` : "here"}`
@@ -277,27 +225,6 @@ async function runSheet(project, file, o) {
   shots.forEach((shot, i) => { shot.pixels = pictures[i] })
   const { encodePng } = await import("../lib/png.mjs"), sheet = save(o.sheet, encodePng(layout(project, { ...result, shots }, note)))
   return { game: project.name, ...(project.recordedReplies && { replies: "recorded" }), ...result, verified: true, sheet, ...(drawnBy && { drawnBy }), moments: shots.map(({ pixels, ...moment }) => moment) }
-}
-
-// `typed` holds the names of the files as they were typed, for the text.
-async function runInspect(project, file, o, typed) {
-  const policy = o.why ? choosePolicy(project, o.policy) : o.policy
-  const seconds = o.seconds === undefined ? undefined : number(o.seconds, "seconds", 1, 3600)
-  const report = await inspect(project, read(file, project), { ...o, policy, seconds, other: o.other && read(o.other, project) })
-  return o.json ? report : explain(report, { ...typed, game: called(project) })
-}
-
-async function runFork(project, file, o) {
-  if (o.recorded && o.policy !== undefined) throw Error("Choose either --recorded or --policy")
-  const recorded = o.recorded || (!project.policies.length && o.policy === undefined)
-  const policy = recorded ? undefined : choosePolicy(project, o.policy)
-  if (o.at === undefined) throw Error("Choose the input to replace with --at N")
-  if (o.keys === undefined && o.point === undefined) throw Error("Choose the new input with --keys or --point")
-  const world = await machine(project), { tape } = open(world, file)
-  const at = number(o.at, "at", 0, tape.length - 1)
-  const limit = o.ticks === undefined ? undefined : number(o.ticks, "ticks", at + 1, maxTicks)
-  const { bytes, ...result } = fork(world, tape, { at, policy, recorded, limit, input: change(project, tape.at(at), o) })
-  return { game: project.name, policy: project.policies[policy], ...result, saved: save(o.save, bytes) }
 }
 
 async function runCheck(project, { seed, full, json, patch }) {
@@ -332,20 +259,19 @@ async function main() {
       help: { type: "boolean", short: "h" } },
   })
   if (o.help) return console.log(usage)
-  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, replay, inspect, fork, check, tune or runs")
+  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, replay, check, tune or runs")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error(`${command} has no --${name} option`)
   if (command === "runs" && !game) {
     if (o.last !== undefined) throw Error("--last needs a game")
     const games = overview((await import("./catalog.mjs")).catalog())
     return console.log(o.json ? JSON.stringify(games) : describeAll(games))
   }
-  if (!game || files.length !== Number(["replay", "inspect", "fork"].includes(command))) {
+  if (!game || files.length !== Number(command === "replay")) {
     throw Error(`Check the arguments with ./rend ${command} ${game ?? "GAME"} --help`)
   }
 
   // Paths belong to the caller. Projects and builds belong to the checkout.
   const [file] = files.map(path => resolve(path))
-  if (o.practice) o.practice = o.practice.map(path => resolve(path))
   for (const name of ["save", "frame", "sheet"]) {
     if (o[name] === undefined) continue
     if (!o[name]) throw Error(`--${name} needs a file name`)
@@ -360,14 +286,13 @@ async function main() {
       throw Error("--evidence needs a folder separate from the frame file")
     }
   }
-  const typed = { file: files[0], other: o.against }, chosen = gameArgument(game)
-  if (command === "inspect" && o.against && existsSync(o.against)) o.other = resolve(o.against)
+  const chosen = gameArgument(game)
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
   const own = readStage(chosen, o.screen)
   const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
   const report = command === "run" ? await runGame(project, o)
     : command === "check" ? await runCheck(project, o) : command === "tune" ? await runTune(project, o) : command === "runs" ? await runRuns(project, o)
-    : await ({ replay: runReplay, inspect: runInspect, fork: runFork })[command](project, file, o, typed)
+    : await runReplay(project, file, o)
   if (!report) return
   if (typeof report === "object" && project.recordedReplies) report.replies = "recorded"
   console.log(typeof report === "string" ? report : JSON.stringify(report))

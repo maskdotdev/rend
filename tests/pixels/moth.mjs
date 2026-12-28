@@ -20,7 +20,7 @@ export const tidy = () => { for (const folder of made) rmSync(folder, { recursiv
 export function moth(edit = text => text, settings = {}) {
   mkdirSync(join(root, ".rend/qa"), { recursive: true })
   const home = mkdtempSync(join(root, ".rend/qa/world-")), name = unique("moth")
-  forget(home, join(root, ".rend/workers", name), join(root, ".rend/pixels", name))
+  forget(home, join(root, ".rend/recorders", name), join(root, ".rend/workers", name), join(root, ".rend/pixels", name))
   mkdirSync(join(home, "src"))
   writeFileSync(join(home, "package.blood"), block("package.blood").replace("moth", name))
   writeFileSync(join(home, "src/moth.blood"), edit(block("src/moth.blood")).replace("namespace moth", "namespace " + name))

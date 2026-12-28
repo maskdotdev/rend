@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import { SAYS } from "../../platform/web/playtest.mjs"
 import { called } from "../export/project.mjs"
 import { headless } from "./build.mjs"
-import { earlier } from "./inspect.mjs"
+import { earlier } from "./earlier.mjs"
 import { fromModule, measures } from "./machine.mjs"
 import { tapeCodec, tapeText } from "./tape.mjs"
 

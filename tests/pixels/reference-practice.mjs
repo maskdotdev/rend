@@ -1,10 +1,11 @@
+// Independent Wasm reference for the practice checks.
 // Practice for typed worlds: a disposable branch of a verified recording, from any of its inputs.
 //
 // It plays on a machine of its own that exists only while somebody practices. The caller hands over the bytes of a
 // recording and never a running world, so no try can reach a live run, its bot's notes, its waiting input or a save.
 // Every input goes through the same rend_advance as a script's, which never asks a host to save.
-import { defaultTicks, maxTicks, replay } from "./agent.mjs"
-import { machine } from "./machine.mjs"
+import { defaultTicks, maxTicks, replay } from "../../tools/pixels/agent.mjs"
+import { machine } from "../../tools/pixels/machine.mjs"
 
 // A try that sends its own size, fingers, wheel or line replaces the recorded one. Blood takes one of each per tick.
 function join(recorded, own) {

@@ -6,9 +6,10 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { readGame } from "../../tools/export/project.mjs"
-import { fork, playtest, replay } from "../../tools/pixels/agent.mjs"
+import { fork } from "./reference-fork.mjs"
+import { playtest, replay } from "../../tools/pixels/agent.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { attempt, practice as open } from "../../tools/pixels/practice.mjs"
+import { attempt, practice as open } from "./reference-practice.mjs"
 import { block, forget, moth } from "./moth.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
