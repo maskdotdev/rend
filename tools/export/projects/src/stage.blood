@@ -10,13 +10,14 @@ priv const STAGE_WHEEL: u64 = 5
 priv const STAGE_CLIPS: u64 = 255
 
 /// `room` is how many words a typed world may have before its worker asks for a larger build.
-priv fn worker_files(root: str, project: std.json.Value, room: u64) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
+priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool = false) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
     let name = field(project, "name").as_str() ?? ""
     let home = field(project, "home").as_str() ?? ""
     stage_check(root, project, name, home)?
-    let plan = source_plan(root, Found { name: name.clone(), home: home.clone() }, "worker")?
+    let plan = source_plan(root, Found { name: name.clone(), home: home.clone() }, if single { "game" } else { "worker" })?
     let files = Map.new<str, str>()
-    let members: Vec<str> = [STAGE_WORKER.clone()]
+    let members: Vec<str> = []
+    if !single { members.push(STAGE_WORKER.clone()) }
     if field(plan, "packages") is .List { items } {
         for package in items.view_of() {
             let from = field(package, "home").as_str() ?? ""
@@ -35,11 +36,17 @@ priv fn worker_files(root: str, project: std.json.Value, room: u64) -> Map<str, 
         files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
     }
 
-    let settings = path_join(STAGE_WORKER, "package.blood")
-    files.insert(settings.clone(), path_read(path_resolve(root, settings))?)
-    for path in stage_strings(field(plan, "worker")) { files.insert(path.clone(), path_read(path_resolve(root, path))?) }
+    if !single {
+        let settings = path_join(STAGE_WORKER, "package.blood")
+        files.insert(settings.clone(), path_read(path_resolve(root, settings))?)
+        for path in stage_strings(field(plan, "worker")) { files.insert(path.clone(), path_read(path_resolve(root, path))?) }
+    }
     members.push("worker_entry")
     files.insert("workspace.blood", "Workspace { members: ${core_list(members).encode()} }\n")
+    if single {
+        single_files(mut files, root, project, room)?
+        return files
+    }
     let typed = field(project, "typed").as_bool() ?? false
     let engine = if typed { ", Dep { name: \"rend\" }" } else { "" }
     files.insert("worker_entry/package.blood", "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi {}, deps: [Dep { name: \"trials\" }, Dep { name: \"${name}\" }${engine}] }\n")

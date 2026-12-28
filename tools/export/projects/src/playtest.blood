@@ -24,7 +24,7 @@ priv fn playtest(root: str, cwd: str, args: [str]) -> str
         play_fields(mut out, compare_campaigns(before, after, field(options.project, "metrics"))?)
     } else {
         let exe = build_worker(root, options.project, compiler, false)?
-        play_fields(mut out, campaign_report(campaign(exe, options, false, false)?))
+        play_fields(mut out, campaign_report(campaign(exe, options, false, false)?.totals))
     }
     if field(options.project, "recordedReplies").as_bool() ?? false { out.push("replies", string_value("recorded")) }
     out.finish().encode()

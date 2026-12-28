@@ -1,8 +1,9 @@
 // Checks a typed world before its new campaign worker is published. Hosts hash, copy and compare worlds as plain
 // memory, so a byte that belongs to no field, or that reset leaves behind, would make two equal runs look different.
 //
-// One more native build in the worker's own workspace answers both questions. The compiler writes the layout of the
-// world into a C header, and the program plays the runs described in tools/pixels/worker/validate.blood.in.
+// Two small native builds in the worker's own workspace answer both questions. The first is the session as a library,
+// for which the compiler writes the layout of the world into a C header. The second is a program that plays the runs
+// described in tools/pixels/worker/validate.blood.in with it.
 namespace projects
 
 priv const TYPED_ENTRY: str = "worker_entry/src/main.blood"
@@ -57,7 +58,7 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     // Only a library gets a header and keeps its exports. A few thousand ticks run, so a quick build is the shorter wait.
     let library = path_join(out, "${std.os.DLL_PREFIX}world${std.os.DLL_SUFFIX}")
     typed_build(compiler, ["worker_entry.check_profile", "--release", "--opt", "1", "--lto", "off", "--emit", "cdylib",
-        "--emit-header", header.clone(), "-o", library], source)?
+        "--rt-prefix", "rend_check", "--emit-header", header.clone(), "-o", library], source)?
     let text = path_read(header)?
     let types = typed_layouts(text)
     let world = "${name}_World"
@@ -67,41 +68,36 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
 
     try { std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, true))? }
     catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
-    typed_build(compiler, ["worker_entry.main", "--release", "--opt", "1", "--lto", "off", "-o", program.clone()], source)?
+    typed_build(compiler, ["worker_entry.main", "--dev", "-o", program.clone()], source)?
     let bytes: Vec<u8> = []
     for _ in 0..size { bytes.push(1) }
     typed_dirty(types, world, 0, mut bytes)
     try { std.sys.Fs.write(dirt, bytes)? } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
-    let played = typed_run(program, [dirt.clone()], source)?
+    // The program finds its library here. A package cannot write the place into the program itself.
+    let env: Vec<str> = ["DYLD_LIBRARY_PATH=$out", "LD_LIBRARY_PATH=$out"]
+    let played = typed_run(program, [dirt], source, .Some(env))?
     if played.status == .Code(0) && played.stdout == "sound\n" { return }
     if played.status == .Code(3) {
         fail Invalid { message: "$home: ${typed_problem(project, types, played.stdout)}" }
     }
-    // It trapped. The same run stops at the same place, so ask it to say where.
-    let traced = typed_run(program, [dirt, "--trace"], source)?
-    let why = typed_trap(project, traced.stdout) ?? "World could not be checked. ${played.stderr.trim()}"
-    fail Invalid { message: "$home: $why" }
+    fail Invalid { message: "$home: World could not be checked. ${played.stderr.trim()}" }
 }
 
 priv fn typed_build(compiler: str, args: [str], source: str) needs { std.sys.Process } fails { Invalid } {
     let all: Vec<str> = ["build"]
     for arg in args { all.push(arg.clone()) }
     let built = typed_run(compiler, all, source)?
-    dbg(built.elapsed_ms)
     if built.status != .Code(0) {
         fail Invalid { message: "Blood build failed\n${built.stdout}${built.stderr}".trim().clone() }
     }
 }
 
-priv fn typed_run(program: str, args: [str], cwd: str) -> std.sys.Output needs { std.sys.Process } fails { Invalid } {
+priv fn typed_run(program: str, args: [str], cwd: str, env: Option<Vec<str>> = .None) -> std.sys.Output
+    needs { std.sys.Process } fails { Invalid } {
     let command = std.sys.command(program)
+    command.env = env.clone()
     for arg in args { std.sys.arg(mut command, arg) }
     std.sys.in_dir(mut command, cwd)
-    // Only the check executable needs its private library. Compiler processes inherit the caller's environment.
-    if program.ends_with("/.rend-check/check") {
-        let dir = std.path.parent(program) ?? cwd
-        command.env = .Some(["DYLD_LIBRARY_PATH=$dir", "LD_LIBRARY_PATH=$dir"])
-    }
     std.sys.timeout(mut command, TYPED_LIMIT)
     try { std.sys.Process.run_status(command)? } catch {
         std.sys.IoError { kind, path } => fail Invalid { message: if kind == .TimedOut {
@@ -144,8 +140,8 @@ priv fn typed_entry(template: str, project: std.json.Value) -> str {
         }
     }
     let world = "$name.World"
-    let draw = if list { "rend.play.list<$world>(RULES, r[..1], none, 256, mut frame[..1], mut o, h)" }
-        else { "let wall: [u32; 0] = []\n    rend.play.draw<$world>(RULES, r[..1], h, none, [], mut wall, 256, mut frame, mut o)" }
+    let draw = if list { "rend.play.list<$world>(RULES, r, none, 256, mut frame, mut o, h)" }
+        else { "let wall: [u32; 0] = []\n    rend.play.draw<$world>(RULES, r, h, none, [], mut wall, 256, mut frame, mut o)" }
     let frame = if list { "std.mem.size_of<rend.Canvas>() / 4" } else if packets { "rend.play.FRAME" } else { "${width * height}" }
     let out = template.clone()
     for (key, value) in [
@@ -269,15 +265,27 @@ priv fn typed_locate(types: Map<str, TypedLayout>, world: str, byte: u64) -> Opt
     }
 }
 
-priv fn typed_padding(types: Map<str, TypedLayout>, world: str, size: u64) -> Option<str> {
-    if types.contains(world) {
-        for byte in 0..size {
-            if typed_locate(types, world, byte) is .Some(found) {
-                if found.1 {
-                    return .Some("World has padding after ${found.0}, at byte $byte. $TYPED_PADDING")
-                }
-            }
+// Every element in an array has the same layout. Visit one element of each field,
+// then use its stride to skip to the next field. Look up the name only on failure.
+priv fn typed_gap(types: Map<str, TypedLayout>, kind: str) -> Option<u64> {
+    let .Some(layout) = types.get_view(kind) else { return .None }
+    if layout.fields.is_empty() { return .None }
+    let end = 0u64
+    for member in layout.fields {
+        if member.at != end { return .Some(end) }
+        let .Some(inner) = types.get_view(member.kind) else { return .None }
+        if !inner.fields.is_empty() {
+            if typed_gap(types, member.kind) is .Some(gap) { return .Some(end + gap) }
         }
+        end += inner.size * member.count()
+    }
+    if end < layout.size { .Some(end) } else { .None }
+}
+
+priv fn typed_padding(types: Map<str, TypedLayout>, world: str, size: u64) -> Option<str> {
+    if typed_gap(types, world) is .Some(byte) {
+        let found = typed_locate(types, world, byte) ?? ("unknown", true)
+        return .Some("World has padding after ${found.0}, at byte $byte. $TYPED_PADDING")
     }
     if size == 0 || size % 4 != 0 { return .Some("World has $size bytes. It needs a multiple of 4, for example one u32.") }
     .None
@@ -285,7 +293,7 @@ priv fn typed_padding(types: Map<str, TypedLayout>, world: str, size: u64) -> Op
 
 /// Blood refuses a bool that is not 0 or 1 and an enum without that value, so dirty memory needs a legal one.
 priv fn typed_dirty(types: Map<str, TypedLayout>, kind: str, at: u64, mut bytes: [u8]) {
-    let .Some(layout) = types.lookup(kind) else { return }
+    let .Some(layout) = types.get_view(kind) else { return }
     if layout.fields.is_empty() {
         for i in at..at + layout.size { bytes[i] = if layout.choice && i > at { 0 } else { 1 } }
         return
@@ -306,6 +314,7 @@ priv fn typed_problem(project: std.json.Value, types: Map<str, TypedLayout>, lin
     let words = line.trim().split(" ")
     let what = if words.len() > 1 { words[1].clone() } else { "" }
     let first = typed_word(words, 2)
+    if what == "trap" { return typed_trap(project, words) }
     if what == "closed" { return "the world refused to open" }
     if what == "refused" {
         let round = typed_word(words, 3)
@@ -343,20 +352,18 @@ priv fn typed_problem(project: std.json.Value, types: Map<str, TypedLayout>, lin
     }
 }
 
-/// The last thing a program said before it trapped.
-priv fn typed_trap(project: std.json.Value, trace: str) -> Option<str> {
-    let lines = trace.trim().split("\n")
-    let words = lines[lines.len() - 1].split(" ")
-    if words.len() < 3 || words[0] != "at" { return .None }
-    let when = match words[2] {
+/// For a line such as problem trap ones tick 12.
+priv fn typed_trap(project: std.json.Value, words: [str]) -> str {
+    if words.len() < 4 { return "World could not be checked. It trapped" }
+    let when = match words[3] {
         "open" => "Opening a run",
-        "agent" if words.len() == 5 => "Policy ${typed_policy(project, std.num.parse_u64(words[3]) ?? 0)} at tick ${words[4]}",
-        "tick" if words.len() == 4 => "Tick ${words[3]}",
+        "agent" => "Policy ${typed_policy(project, typed_word(words, 4))} at tick ${typed_word(words, 5)}",
+        "tick" => "Tick ${typed_word(words, 4)}",
         "profile" => "World.profile",
         _ => "Drawing",
     }
-    let hint = if words[1] == "ones" { " It worked in zeros, so reset reads a field before it assigns it." } else { "" }
-    .Some("$when trapped in memory full of ${words[1]}.$hint")
+    let hint = if words[2] == "ones" { " It worked in zeros, so reset reads a field before it assigns it." } else { "" }
+    "$when trapped in memory full of ${words[2]}.$hint"
 }
 
 priv fn typed_commas(value: u64) -> str {

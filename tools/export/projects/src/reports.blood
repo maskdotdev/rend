@@ -8,7 +8,7 @@ priv enum Played { Finished { text: str }, Trapped { message: str } }
 /// Plays a batch and returns its totals, the name of its rules and, when asked, one entry per seed with
 /// the fields that a comparison reads. A trap fails with the lowest seed that reproduces it.
 /// `earlier` marks a worker built from other rules, which --against names.
-priv fn campaign(exe: str, options: PlayOptions, rows: bool, earlier: bool) -> std.json.Value
+priv fn campaign(exe: str, options: PlayOptions, rows: bool, earlier: bool) -> Batch
     needs { std.sys.Process } fails { Invalid } {
     let game = field(options.project, "name").as_str() ?? ""
     let names = field(options.project, "policies")
@@ -39,12 +39,8 @@ priv fn campaign(exe: str, options: PlayOptions, rows: bool, earlier: bool) -> s
     }
     all_keys.push("rules")
     all_values.push(string_value(campaign_rules(exe)))
-    if rows {
-        // Moved, since a copy of 100,000 rows would cost as much as reading them.
-        all_keys.push("rows")
-        all_values.push(.List { items: move batch.rows })
-    }
-    .Object { keys: move all_keys, values: move all_values }
+    batch.totals = .Object { keys: move all_keys, values: move all_values }
+    batch
 }
 
 // A worker is kept in a folder named after its rules.
@@ -105,12 +101,16 @@ priv fn campaign_trap(exe: str, options: PlayOptions, rows: bool, who: str) -> I
     }
 }
 
-priv struct Batch { totals: std.json.Value, rows: buf<std.json.Value> }
+// Row order is verified as we read. The first seed and the offset recover every seed,
+// so comparisons need only three machine words per run, even at 100,000 trials.
+@derive(Copy, Eq)
+priv struct Trial { outcome: u32, inputs: u32, hash: u32 }
+priv struct Batch { totals: std.json.Value, rows: Vec<Trial> }
 
 // Reads each line once and keeps no metrics of single runs, so 100,000 rows stay small.
 priv fn campaign_read(text: str, seed: u64, count: u64) -> Batch fails { std.json.Bad, std.NotFound } {
     let lines = std.json.Pull.new(text)
-    let rows = std.buf.new<std.json.Value>()
+    let rows = Vec.with_capacity<Trial>(count)
     for i in 0..count {
         if lines.next_doc()?.is_none() { fail std.NotFound {} }
         rows.push(campaign_row(mut lines, seed + i)?)
@@ -118,10 +118,10 @@ priv fn campaign_read(text: str, seed: u64, count: u64) -> Batch fails { std.jso
     if lines.next_doc()?.is_none() { fail std.NotFound {} }
     let totals = std.json.Value.parse_bytes(lines.read_raw()?)?
     if lines.next_doc()?.is_some() { fail std.NotFound {} }
-    Batch { totals, rows: move rows }
+    Batch { totals, rows }
 }
 
-priv fn campaign_row(mut line: std.json.Pull, expected: u64) -> std.json.Value fails { std.json.Bad, std.NotFound } {
+priv fn campaign_row(mut line: std.json.Pull, expected: u64) -> Trial fails { std.json.Bad, std.NotFound } {
     let seed: Option<u64> = .None
     let outcome: Option<str> = .None
     let inputs: Option<u64> = .None
@@ -138,12 +138,12 @@ priv fn campaign_row(mut line: std.json.Pull, expected: u64) -> std.json.Value f
     let .Some(ended) = outcome else { fail std.NotFound {} }
     let .Some(ticks) = inputs else { fail std.NotFound {} }
     let .Some(state) = hash else { fail std.NotFound {} }
-    let row = std.json.object()
-    row.push("seed", std.json.Value.from_u64(expected))
-    row.push("outcome", .Str { value: ended })
-    row.push("inputs", std.json.Value.from_u64(ticks))
-    row.push("hash", std.json.Value.from_u64(state))
-    row.finish()
+    let result: u32 = match ended {
+        "win" => 1, "loss" => 2, "unfinished" => 0,
+        _ => fail std.NotFound {},
+    }
+    if ticks > 0xffffffff || state > 0xffffffff { fail std.NotFound {} }
+    Trial { outcome: result, inputs: ticks.to_u32(), hash: state.to_u32() }
 }
 
 /// The totals as a command prints them, with times in milliseconds and without rows.
@@ -167,30 +167,31 @@ priv fn campaign_report(batch: std.json.Value) -> std.json.Value {
 /// Both batches need rows for the same seeds. Rates and the margin are percentages of all runs. The margin
 /// is the 95% range for the change on seeds nobody played, and is missing when no seed changed sides.
 /// Any difference between two runs of one seed comes from the rules.
-priv fn compare_campaigns(before: std.json.Value, after: std.json.Value, metrics: std.json.Value) -> std.json.Value fails { Invalid } {
+priv fn compare_campaigns(old: Batch, current: Batch, metrics: std.json.Value) -> std.json.Value fails { Invalid } {
     let different = Invalid { message: "Compare the same seeds and tick limit." }
-    let .Some(then_rows) = before.get_view("rows") else { fail different }
-    let .Some(now_rows) = after.get_view("rows") else { fail different }
-    let n = now_rows.len()
-    if n == 0 || then_rows.len() != n || field(before, "seed") != field(after, "seed") ||
+    let before = old.totals
+    let after = current.totals
+    let n = current.rows.len()
+    if n == 0 || old.rows.len() != n || field(before, "seed") != field(after, "seed") ||
         field(before, "ticks") != field(after, "ticks") { fail different }
+    let seed = field(after, "seed").as_u64() ?? fail different
     let gained = 0u64
     let dropped = 0u64
     let identical = 0u64
     let first_gained: std.json.Value = .Null
     let first_dropped: std.json.Value = .Null
     for i in 0..n {
-        let .Some(now) = now_rows.at_view(i) else { fail different }
-        let .Some(then) = then_rows.at_view(i) else { fail different }
-        if report_same(now, then, "outcome") && report_same(now, then, "inputs") && report_same(now, then, "hash") { identical += 1 }
-        let won = report_won(now)
-        let had = report_won(then)
+        let now = current.rows[i]
+        let then = old.rows[i]
+        if now == then { identical += 1 }
+        let won = now.outcome == 1
+        let had = then.outcome == 1
         if won && !had {
-            if gained == 0 { first_gained = field(now, "seed") }
+            if gained == 0 { first_gained = std.json.Value.from_u64(seed + i) }
             gained += 1
         }
         if had && !won {
-            if dropped == 0 { first_dropped = field(now, "seed") }
+            if dropped == 0 { first_dropped = std.json.Value.from_u64(seed + i) }
             dropped += 1
         }
     }
@@ -227,17 +228,6 @@ priv fn compare_campaigns(before: std.json.Value, after: std.json.Value, metrics
     }
     out.push("averages", averages.finish())
     out.finish()
-}
-
-priv fn report_same(a: std.json.Value, b: std.json.Value, key: str) -> bool {
-    let .Some(x) = a.get_view(key) else { return false }
-    let .Some(y) = b.get_view(key) else { return false }
-    x == y
-}
-
-priv fn report_won(row: std.json.Value) -> bool {
-    let .Some(outcome) = row.get_view("outcome") else { return false }
-    if outcome is .Str { value } { value == "win" } else { false }
 }
 
 priv fn report_number(value: std.json.Value, key: str) -> f64 { field(value, key).as_f64() ?? 0.0 }

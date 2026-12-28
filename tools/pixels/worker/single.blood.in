@@ -29,16 +29,19 @@ const OPENING: [u32; @OPENINGS@] = [@OPENING@] // the stage chosen with --screen
 
 struct Refused { message: str }
 
-struct Tape { runs: Vec<u32>, tail: Vec<u32>, length: u32 = 0 }
+struct Tape { keep: bool, runs: Vec<u32> = [], tail: Vec<u32> = [], length: u32 = 0, words: u64 = 0 }
 
 fn fold(hash: u32, word: u32) -> u32 { (hash ^ word).wrapping_mul(16777619) }
 
 fn Tape.append(mut t: Tape, keys: u32, x: u32, y: u32, batch: [u32]) fails { Refused } {
     let opening = if t.length == 0 { OPENING.len() } else { 0 }
     let count = opening + batch.len()
-    if t.length >= TICKS || (count != 0 && t.tail.len() + count + 2 > TAIL) {
+    if t.length >= TICKS || (count != 0 && t.words + count + 2 > TAIL) {
         fail Refused { message: "The run exceeds the one-hour recording limit." }
     }
+    // Unsaved runs still enforce the recording limits without allocating a tape.
+    if count != 0 { t.words += count + 2 }
+    if !t.keep { t.length += 1; return }
     let event = x | (y << Y_SHIFT)
     let used = t.runs.len()
     if used != 0 && t.runs[used - 2] == keys && t.runs[used - 1] & (RUN_UNIT - 1) == event &&
@@ -157,7 +160,7 @@ fn steps(bytes: [u8]) -> Vec<u32> fails { Refused } {
 fn play(seed: u32, policy: u32, limit: u32, script: Option<Vec<u32>>, save: str) -> str
     needs { std.sys.Fs } fails { Refused } {
     let run = @GAME@.RendRun.new()
-    let tape = Tape { runs: Vec.with_capacity<u32>(4096), tail: [] }
+    let tape = Tape { keep: save != "-" }
     let profile = if script.is_some() { 0 } else { @GAME@.RendRun.read_start_profile(policy) }
     open(mut run, seed, profile)?
     if script is .Some(words) {
@@ -178,7 +181,7 @@ fn play(seed: u32, policy: u32, limit: u32, script: Option<Vec<u32>>, save: str)
     }
 
     let ended = outcome(run)?
-    let fields = [0u32; @METRICS@]
+    let fields = Vec.filled(METRICS, 0u32)
     if METRICS != 0 && run.read_observe(mut fields).to_u64() != METRICS {
         fail Refused { message: "The game did not measure the ${METRICS} metrics of its project." }
     }

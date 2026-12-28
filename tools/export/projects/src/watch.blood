@@ -58,7 +58,7 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
     let again = "./rend playtest ${called(root, game)?} --policy ${policy}"
     if play_parse(args)?.given.lookup("screen") is .Some(size) { again.push(" --screen ${size}") }
     let first_wins = 0u64
-    let last: std.json.Value = .Null
+    let last = Batch { totals: .Null, rows: [] }
     let failed = false
     let files: Vec<Watched> = []
     while true {
@@ -72,7 +72,7 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
             }
             let exe = build_worker(root, options.project, compiler, false)?
             let batch = campaign(exe, options, true, false)?
-            let diff: std.json.Value = if last.is_null() { .Null } else { compare_campaigns(last, batch, field(options.project, "metrics"))? }
+            let diff: std.json.Value = if last.totals.is_null() { .Null } else { compare_campaigns(last, batch, field(options.project, "metrics"))? }
             (batch, diff)
         }
         if watch_changed(files) { continue }
@@ -83,14 +83,14 @@ priv fn watch_games(root: str, cwd: str, args: [str], processors: u64, original:
             .Ok(pair) => {
                 let batch = pair.0
                 let diff = pair.1
-                if last.is_null() { first_wins = field(batch, "wins").as_u64() ?? 0 }
-                if failed || last.is_null() || field(last, "rules").as_str() != field(batch, "rules").as_str() {
+                if last.totals.is_null() { first_wins = field(batch.totals, "wins").as_u64() ?? 0 }
+                if failed || last.totals.is_null() || field(last.totals, "rules").as_str() != field(batch.totals, "rules").as_str() {
                     if original.json {
-                        if diff.is_null() { play_fields(mut out, batch) }
+                        if diff.is_null() { play_fields(mut out, batch.totals) }
                         else { play_fields(mut out, diff); out.push("start", std.json.Value.from_u64(first_wins)) }
                         out.push("ms", std.json.Value.from_u64(ms))
                         line = out.finish().encode()
-                    } else { line = watch_description(batch, diff, first_wins, ms, again) }
+                    } else { line = watch_description(batch.totals, diff, first_wins, ms, again) }
                 }
                 last = batch
                 failed = false
