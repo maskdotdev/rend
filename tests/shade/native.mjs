@@ -27,15 +27,31 @@ for (const name of ["sunskip", "wispwake"]) {
     const at = got.findIndex((value, j) => value !== wanted[j])
     assert.equal(at, -1, `${name} frame ${i}, byte ${at}: got ${got[at]}, wanted ${wanted[at]}`)
   }
-  assert.throws(() => execFileSync("./rend", ["render", name], { input: input.subarray(1), stdio: "pipe" }),
+  assert.throws(() => execFileSync("./rend", ["render", name], { input: input.subarray(0, 127), timeout: 30000, stdio: "pipe" }),
     /Expected whole packet frames/)
+  const invalid = Buffer.from(input.subarray(0, frameWords * 4))
+  invalid.writeUInt32LE(0xffffffff, 32 * 4)
+  assert.throws(() => execFileSync("./rend", ["render", name], { input: invalid, timeout: 30000, stdio: "pipe" }),
+    /no valid frame/)
   const stream = ["render", name, "--stream"]
   const command = Buffer.concat([Buffer.of(3), input])
   assert.deepEqual(execFileSync("./rend", stream, {
     input: Buffer.concat([command, command]), maxBuffer: output.length * 2 + 1024
   }), Buffer.concat([output, output]))
-  for (const bad of [Buffer.of(0), Buffer.of(65), command.subarray(0, -1)]) {
-    assert.throws(() => execFileSync("./rend", stream, { input: bad, stdio: "pipe" }), /Expected/)
+  for (const bad of [Buffer.of(0), Buffer.of(65), command.subarray(0, 127)]) {
+    assert.throws(() => execFileSync("./rend", stream, { input: bad, timeout: 30000, stdio: "pipe" }), /Expected/)
+  }
+  // Large truncated writes use asynchronous pipes so a short write from
+  // the host cannot block the reader waiting for the rest of a frame.
+  for (const [args, bytes] of [[["render", name], input.subarray(1)], [stream, command.subarray(0, -1)]]) {
+    const broken = spawn("./rend", args, { timeout: 30000 })
+    const done = once(broken, "close")
+    let error = ""
+    broken.stderr.on("data", chunk => { error += chunk })
+    broken.stdout.resume()
+    broken.stdin.end(bytes)
+    assert.equal((await done)[0], 1)
+    assert.match(error, /Expected whole packet frames/)
   }
   const mixed = Buffer.concat(Array(5).fill(input))
   assert.deepEqual(execFileSync("./rend", stream, {
@@ -57,7 +73,7 @@ for (const name of ["sunskip", "wispwake"]) {
     varying[0] = 12
     varied.forEach((frame, i) => Buffer.from(frame.buffer).copy(varying, 1 + i * frameWords * 4))
     let request = Buffer.concat([Buffer.of(12), batch])
-    const pixels = Buffer.allocUnsafe(size * 12)
+    let pixels = Buffer.allocUnsafe(size * 12)
     const resident = () => new Promise((resolve, reject) => {
       let offset = 0
       function receive(chunk) {
@@ -92,10 +108,30 @@ for (const name of ["sunskip", "wispwake"]) {
         changing.blood.push(middle - start)
       }
     }
-    child.stdin.end()
-    assert.equal((await closed)[0], 0)
     for (const [i, frame] of varied.entries()) {
       assert.ok(pixels.subarray(i * size, (i + 1) * size).equals(await paint(frame)), `${name} changing frame ${i}`)
+    }
+    pixels = Buffer.allocUnsafe(size)
+    const single = { blood: [], wasm: [] }
+    for (let i = 0; i < 24; i++) {
+      const n = i % varied.length, at = 1 + n * frameWords * 4
+      request = Buffer.concat([Buffer.of(1), varying.subarray(at, at + frameWords * 4)])
+      const start = performance.now()
+      await resident()
+      const middle = performance.now()
+      const reference = paint(varied[n])
+      const end = performance.now()
+      assert.ok(pixels.equals(reference), `${name} single frame ${n}`)
+      if (i >= varied.length) {
+        single.blood.push(middle - start)
+        single.wasm.push(end - middle)
+      }
+    }
+    child.stdin.end()
+    assert.equal((await closed)[0], 0)
+    for (const [method, times] of Object.entries(single)) {
+      times.sort((a, b) => a - b)
+      console.log(`${name} single frame ${method} median ${((times[5] + times[6]) / 2).toFixed(2)} ms`)
     }
     for (const [method, times] of Object.entries(changing)) {
       console.log(`${name} changing frames ${method} median ${times.sort((a, b) => a - b)[3].toFixed(1)} ms`)
@@ -111,7 +147,7 @@ for (const name of ["sunskip", "wispwake"]) {
 // A same-length edit in the same directory must invalidate the measured
 // executable, even without a change to the game rules or manifest.
 try {
-  const project = moth(undefined, { renderer: "stage", presentation: { fragment: ["@engine/shaders/draw.frag", "own.frag"] } })
+  const project = moth(undefined, { width: 481, height: 273, renderer: "stage", presentation: { fragment: ["@engine/shaders/draw.frag", "own.frag"] } })
   const { width, height, frameWords, home } = project
   const input = Buffer.alloc(frameWords * 4)
   Buffer.from(frameOf(width, height, 0, [{}]).buffer).copy(input)
