@@ -31,7 +31,7 @@ for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["chromium"
       : route.fulfill({ contentType: "text/html", body: "<canvas width=320 height=180></canvas>" }))
     await page.goto("http://renderer.local/")
     const seen = await page.evaluate(async ({ list, arts }) => {
-      const canvas = document.querySelector("canvas"), { quadPresenter } = await import("/quads.mjs"), presenter = quadPresenter(canvas), gl = canvas.getContext("webgl2")
+      const canvas = document.querySelector("canvas"), { quadPresenter, plainQuadPresenter } = await import("/quads.mjs"), presenter = quadPresenter(canvas), gl = canvas.getContext("webgl2")
       const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0)), clear = gl.clear.bind(gl), found = {}
       let draws = 0
       gl.clear = (...args) => { draws++; clear(...args) }
@@ -45,6 +45,21 @@ for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["chromium"
       await load(arts[0])
       found.first = count(() => presenter.draw(words))
       const picture = presenter.read()
+      // The smaller export has no material sorter. It must draw the same shapes
+      // and retain its working program when given artwork for a different player.
+      const small = plainQuadPresenter(canvas.cloneNode())
+      ;(await small.prepare(bytes(arts[0]))).commit()
+      small.draw(words)
+      if (String(small.read()) !== String(picture)) throw Error("The two players drew different shapes")
+      try {
+        ;(await small.prepare(bytes(arts[1]))).commit()
+        throw Error("The small player accepted an unsupported material")
+      } catch (err) {
+        if (!err.message.includes("Rebuild the player for custom materials")) throw err
+      }
+      small.draw(words)
+      if (String(small.read()) !== String(picture)) throw Error("The refused material changed the picture")
+      small.destroy()
       found.same = count(() => { presenter.draw(words.slice()); presenter.draw(words.slice()) })
       found.clock = count(() => presenter.draw(later))
       await frame(); await frame()

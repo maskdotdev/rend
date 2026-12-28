@@ -331,7 +331,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     ...(pads ? ["platform/web/pads.css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
     ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : []),
     ...(screen && pads ? ["platform/web/screen-pads.css"] : [])]
-  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"],
+  const quads = preview || presentation?.fragment ? "{ quadPresenter }" : "{ plainQuadPresenter as quadPresenter }"
+  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, quads, "platform/web/quads.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],

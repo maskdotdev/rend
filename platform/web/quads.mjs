@@ -120,6 +120,44 @@ export function sorter(program) {
   return plan
 }
 
+// This entire path drops out of fixed pages without custom materials. Keep its
+// buffers with the programs they serve. A failed reload must leave both intact.
+function materials(gl, quads, programs, fragment) {
+  const split = Number(SPLIT.exec(fragment)?.[1] ?? Infinity)
+  const ways = split < Infinity ? ["", ...HALVES.map(half => ONLY + half)] : ["", ONLY]
+  const plan = sorter(kind => kind < MATERIALS ? 0 : kind < MATERIALS + split ? 1 : 2)
+  let dark = 0
+  function upload(words, count, lit, lights, width, height, w, h) {
+    for (let i = 1; i < programs.length; i++) {
+      const each = programs[i]
+      gl.useProgram(each.program)
+      gl.uniform2f(each.uStage, width, height)
+      gl.uniform2f(each.uScreen, w, h)
+      if (each.uTime) gl.uniform1f(each.uTime, words[CLOCK] / 60)
+    }
+    dark = 0
+    if (!lit && plan.direct(words, count)) return null
+    plan.start(count, w / width)
+    plan.part(words, 0, lit)
+    dark = plan.runs.length
+    plan.part(words, lit, count)
+    if (count) gl.bufferSubData(gl.ARRAY_BUFFER, 0, plan.words, 0, count * WORDS)
+    if (lights) gl.bufferSubData(gl.ARRAY_BUFFER, count * BYTES, words, FIRST + count * WORDS, lights * WORDS)
+    return plan.words
+  }
+
+  function scene(from, beforeDusk, glows) {
+    const end = beforeDusk ? dark : plan.runs.length
+    for (let i = beforeDusk ? 0 : dark; i < end; i += 2) {
+      gl.useProgram(programs[plan.runs[i]].program)
+      quads(from, plan.runs[i + 1], glows && !plan.runs[i])
+      from += plan.runs[i + 1]
+    }
+    gl.useProgram(programs[0].program)
+  }
+  return { ways, upload, scene, runs: plan.runs }
+}
+
 /** The largest picture of the stage's shape that fits, as left, top, width and height from the top left. */
 export function fit(across, down, width, height) {
   const w = Math.max(1, Math.min(across, Math.floor(down * width / height))), h = Math.max(1, Math.min(down, Math.floor(across * height / width)))
@@ -176,11 +214,13 @@ export function atlasPages(bytes) {
   return pages
 }
 
-export function createQuads(canvas, { preserve = false, pictures } = {}) {
+export function createQuads(canvas, options) { return renderer(canvas, options, materials) }
+
+function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
     preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
   if (!gl) return null
-  let program, own = [], split, cover, lists, textures, light, backgrounds, page, turn = 0 // `own` are the programs for materials, those from `split` on in the second
+  let program, programs = [], custom, cover, lists, textures, light, backgrounds, page, turn = 0
 
   function link(vertex, fragment, inputs) {
     const made = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].map(([type, text]) => {
@@ -236,21 +276,22 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       }
     }
     const head = gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
-    const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment, parted = Number(SPLIT.exec(rest)?.[1] ?? Infinity)
-    const ways = ["", ...(painted ? parted < Infinity ? HALVES.map(half => ONLY + half) : [ONLY] : [])]
-    const next = []
+    const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment
+    if (painted && !arrange) throw Error("Rebuild the player for custom materials.")
+    const next = [], paint = painted ? arrange(gl, quads, next, rest) : null
     try {
-      for (const way of ways) next.push(link(head + vertex, head + way + rest, ["aPlace", "aStyle"]))
+      for (const way of paint?.ways ?? [""]) next.push(link(head + vertex, head + way + rest, ["aPlace", "aStyle"]))
       cover ??= link(COVER, LAY, [])
     } catch (error) {
       for (const linked of next) gl.deleteProgram(linked.program)
       throw error
     }
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
-    for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
-    ;[program, ...own] = next
+    for (const old of programs) gl.deleteProgram(old.program)
+    programs = next
+    program = next[0]
+    custom = paint
     program.strips = vertex.startsWith("const int GLOW_STRIP = 4;")
-    split = MATERIALS + parted
     program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
     backgrounds = pages
     page = 0
@@ -291,18 +332,6 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     gl.vertexAttribIPointer(0, 4, gl.UNSIGNED_INT, BYTES, from * BYTES)
     gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_INT, BYTES, from * BYTES + 16)
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, glows ? 4 : 0, glows ? 8 : 4, count)
-  }
-
-  const plan = sorter(kind => kind < MATERIALS ? 0 : kind < split ? 1 : 2)
-  /** Draws a part of the list, each run of quads with the program that knows them. `runs` says which of the plan's they are. */
-  function scene(from, count, runs, last, glows) {
-    if (!own.length) return quads(from, count, glows)
-    for (let i = runs; i < last; i += 2) {
-      gl.useProgram((plan.runs[i] ? own[plan.runs[i] - 1] : program).program)
-      quads(from, plan.runs[i + 1], glows && !plan.runs[i])
-      from += plan.runs[i + 1]
-    }
-    gl.useProgram(program.program)
   }
 
   // The dark is drawn first, into a small picture of its own.
@@ -361,27 +390,13 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       gl.bufferData(gl.ARRAY_BUFFER, list.room * BYTES, gl.DYNAMIC_DRAW)
     }
     const dusk = words[DUSK], lit = dusk ? Math.min(words[LIT], count) : 0
-    let dark = 0 // where the runs of what lies in the dark end
-    const sorted = own.length && (lit || !plan.direct(words, count))
-    if (sorted) {
-      plan.start(count, w / width)
-      plan.part(words, 0, lit)
-      dark = plan.runs.length
-      plan.part(words, lit, count)
-      if (count) gl.bufferSubData(gl.ARRAY_BUFFER, 0, plan.words, 0, count * WORDS)
-      if (lights) gl.bufferSubData(gl.ARRAY_BUFFER, count * BYTES, words, FIRST + count * WORDS, lights * WORDS)
-    } else if (all) gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
+    const sorted = custom?.upload(words, count, lit, lights, width, height, w, h)
+    if (!sorted && all) gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
     if (program.clips) {
       gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, list.clips)
       if (boxes) gl.bufferSubData(gl.UNIFORM_BUFFER, 0, words, end, boxes * 4)
     }
 
-    for (const each of own) {
-      gl.useProgram(each.program)
-      gl.uniform2f(each.uStage, width, height)
-      gl.uniform2f(each.uScreen, w, h)
-      if (each.uTime) gl.uniform1f(each.uTime, words[CLOCK] / 60)
-    }
     gl.useProgram(program.program)
     gl.uniform2f(program.uStage, width, height)
     if (lit) shine(count, lights, dusk, w, h)
@@ -390,14 +405,15 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     // Clears include the bars. Only replace a fill on a surface with none,
     // and look at the first quad in final draw order, after material sorting.
-    const fill = count && w === across && h === down && stageFill(sorted ? plan.words : words, sorted ? 0 : FIRST, width, height)
+    const fill = count && w === across && h === down && stageFill(sorted ?? words, sorted ? 0 : FIRST, width, height)
     const start = fill ? 1 : 0
     const glows = program.strips && denseGlows(words, count, width, height, w, h)
     gl.clearColor((fill >>> 24) / 255, (fill >>> 16 & 255) / 255, (fill >>> 8 & 255) / 255, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    if (fill && own.length) plan.runs[1]--
+    if (fill && custom) custom.runs[1]--
     if (lit) {
-      scene(start, lit - start, 0, dark, glows)
+      if (custom) custom.scene(start, true, glows)
+      else quads(start, lit - start, glows)
       gl.useProgram(cover.program)
       gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR) // twice the color times the light
       gl.drawArrays(gl.TRIANGLES, 0, 3)
@@ -405,14 +421,15 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
     const from = lit || start
-    scene(from, count - from, dark, plan.runs.length, glows)
+    if (custom) custom.scene(from, false, glows)
+    else quads(from, count - from, glows)
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { pictures?.lost(); program = cover = lists = textures = light = backgrounds = undefined; own = [] }
+  function forget() { pictures?.lost(); program = custom = cover = lists = textures = light = backgrounds = undefined; programs = [] }
 
   function destroy() {
-    for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
+    for (const old of programs) gl.deleteProgram(old.program)
     if (cover) gl.deleteProgram(cover.program)
     for (const t of Object.values(textures ?? {})) gl.deleteTexture(t)
     if (light) { gl.deleteTexture(light.made); gl.deleteFramebuffer(light.target) }
@@ -421,15 +438,21 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
   }
 
   /** Whether a material of the game moves by itself. */
-  const timed = () => own.some(each => each.uTime) || !!program?.uTime
+  const timed = () => programs.some(each => each.uTime)
 
   return { gl, load, draw, timed, forget, destroy }
 }
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
  *  hears that the picture is gone for now and `restored()` that it can be drawn again. */
-export function quadPresenter(canvas, { display, preserve, lost, restored, fail, pictures } = {}) {
-  const quads = createQuads(canvas, { preserve, pictures })
+export function quadPresenter(canvas, options) { return present(canvas, options, materials) }
+
+// Fixed exports with only the built-in shapes and sprites can leave the entire
+// material sorter out of the download. Previews may gain a material on reload.
+export function plainQuadPresenter(canvas, options) { return present(canvas, options) }
+
+function present(canvas, { display, preserve, lost, restored, fail, pictures } = {}, arrange) {
+  const quads = renderer(canvas, { preserve, pictures }, arrange)
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
   let shown, ready = false
