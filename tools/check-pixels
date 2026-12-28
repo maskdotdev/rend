@@ -23,7 +23,7 @@ node tests/pixels/agent.mjs --players quiver riftfall
 node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
 node tests/pixels/worlds.mjs
 node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mjs tests/pixels/samples.mjs
-node --test tests/pixels/closeups.mjs
+node --test tests/pixels/closeups.mjs tests/pixels/motion.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
 node --test tests/pixels/pace.mjs tests/pixels/font.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/paint.mjs
