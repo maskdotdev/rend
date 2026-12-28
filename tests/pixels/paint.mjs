@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { readGame } from "../../tools/export/project.mjs"
 import { root } from "../../tools/pixels/build.mjs"
+import { quadCamera } from "../../tools/pixels/camera.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { explain, painted, survey } from "../../tools/pixels/paint.mjs"
 
@@ -40,7 +41,7 @@ test("the particle benchmark culls behind an opaque gate and keeps every glow be
     assert.equal(world.codec.worldHash(world.s), hash)
     return words
   }
-  const [covered, veil, open, tiny, overload] = [0, 1, 2, 3, 4].map(sample)
+  const [covered, veil, open, tiny, overload, panels, joined] = [0, 1, 2, 3, 4, 5, 6].map(sample)
   assert.ok(open[32] > 2000 && covered[32] < open[32] / 2)
   assert.equal(veil[32], open[32] + 2)
   const end = 40 + open[32] * 8
@@ -60,6 +61,14 @@ test("the particle benchmark culls behind an opaque gate and keeps every glow be
   const glows = words => painted(words).get("glows")
   assert.ok(glows(covered) > 0 && glows(covered) < glows(open) / 2)
   assert.ok(glows(tiny) > 0 && glows(tiny) < 1 && glows(overload) > 30)
+  // Six overlapping pieces make the same opaque gate. Four separated ones
+  // leave gaps through which we must still see the stream.
+  const draw = await quadCamera(game)
+  for (const [w, h] of [[320, 180], [517, 291]]) {
+    const original = Buffer.from(draw(overload, w, h))
+    assert.ok(original.equals(draw(joined, w, h)))
+    assert.ok(!original.equals(draw(panels, w, h)))
+  }
 })
 
 test("a timing survey rejects a readable tape with a different final world", async () => {

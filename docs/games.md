@@ -205,7 +205,9 @@ For a game with [quads](drawing.md), the headless survey checks the complete rec
 
 Use [`particles`](../benchmarks/particles/src/particles.blood) to measure transparent overdraw. Six streams run for a minute. The default `covered` policy puts an opaque gate in front of them. Compare with `veil` (alpha 254), `open` (no gate), `tiny` (small sparks) and `overload` (more and larger glows behind a taller gate). A veil must keep every glow that the open scene draws. On the same device, compare one policy at a time at the same resolution and seed.
 
-In a playable build, press an arrow to start. Hold right to open the gate, left for the veil, up for tiny sparks or down for overload. Release for the opaque gate. In the mobile player, start a drag on the left half of the picture and slide in the same directions.
+Two more policies use the same heavy stream as `overload`. In `panels`, light must stay visible through three gaps between four staggered walls. In `joined`, six overlapping panels must show exactly the same picture as the single gate in `overload`.
+
+In a playable build, press an arrow to start. Hold right to open the gate, left for the veil, up for tiny sparks or down for overload. While holding down, add left for separate panels or right for joined panels. Release for the opaque gate. In the mobile player, start a drag on the left half of the picture and slide in the same directions.
 
 The benchmark marks completion as a win after 3,600 ticks regardless of input. Expect `./rend check particles` to flag idle wins and no losses. `node --test tests/pixels/paint.mjs` checks the submitted layers, the hints for partly covered glows and the unchanged world during drawing.
 
@@ -213,12 +215,16 @@ The benchmark marks completion as a win after 3,600 ticks regardless of input. E
 ./rend pace particles --on mac
 ./rend playtest particles --policy overload --seed 1 --save overload.sparks
 ./rend pace particles --replay overload.sparks --on mac,chrome
+./rend playtest particles --policy panels --seed 1 --save panels.sparks
+./rend pace particles --replay panels.sparks --on mac,chrome
+./rend playtest particles --policy joined --seed 1 --save joined.sparks
+./rend pace particles --replay joined.sparks --on mac,chrome
 ./rend playtest particles --policy veil --seed 1 --save veil.sparks
 ./rend pace particles --replay veil.sparks --on chrome
 ./rend pace particles --replay veil.sparks --on page --host 100.64.0.7
 ```
 
-Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player and browsers can take any of the five recordings. Omit `--replay` for the default policy.
+Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player and browsers can take any of the seven recordings. Omit `--replay` for the default policy.
 
 `mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
 
