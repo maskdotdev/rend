@@ -13,7 +13,7 @@ import { packAtlas } from "./packet-art.mjs"
 // Both the built game and the per-page cache must change with the codec.
 export const encoder = () => {
   const digest = createHash("sha256")
-  for (const name of ["packet_webp", "packet_page", "packet_empty", "texture"]) {
+  for (const name of ["packet_bytes", "packet_webp", "packet_vp", "packet_vp_tables", "packet_page", "packet_empty", "texture"]) {
     digest.update(readFileSync(new URL(`../export/projects/src/${name}.blood`, import.meta.url)))
   }
   return digest.digest("hex")

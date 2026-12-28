@@ -121,7 +121,7 @@ For sprites and stages, [the painter](../tools/shade/painter.mjs) runs the game'
 
 `node tests/games/pictures.mjs` compares the painter with the players' presenter in Chromium. At 108 moments of Clash, Driftline, Foxfire, Sunskip, Wispwake and the Moth, the average difference was at most 0.006 of 255 levels and at most 0.005% of the pixels were off by more than one. Up to 0.3% in Wispwake, whose pixel art is stretched by uneven amounts, showed the edge of a texel one pixel over. GL leaves that to the driver, so real graphics cards differ there too. Fractara needs its own artwork for a picture and says so.
 
-A WebP background needs the picture tools in `tools/art`. The first command that meets one says so and installs them with `npm ci`. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
+Blood decodes still WebP backgrounds without installing canvas. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
 
 For cross-player evidence, run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. The players must agree on the world and logical drawing. Pixel surfaces compare exactly. The [GPU comparison](../tools/pixels/pictures.mjs) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
 

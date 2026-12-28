@@ -27,12 +27,14 @@ if (home) {
   try {
     mkdirSync(join(dir, "assets"))
     copyFileSync("examples/sunskip/assets/favicon.png", join(dir, "assets/cell.png"))
+    copyFileSync(join(assets, "chambers/1.webp"), join(dir, "assets/room.webp"))
     for (const { file } of sprites) copyFileSync(join(assets, file), join(dir, "assets", file))
     console.log("Median ms | fresh canvas / Blood | warm canvas / Blood")
     for (const [name, recipe, quad] of [
       ["PNG 1:1 ties", { sprites: [cell] }],
       ["PNG resized", { sprites: [{ ...cell, scaled: [161, 158] }] }],
       ["WebP sprites", { sprites }],
+      ["Lossy WebP", { sprites: [{ file: "room.webp", width: 480, height: 270, scaled: [120, 68] }] }],
       ["Fonts", { fonts }],
       ["Quad cells", { sprites, fonts }, true],
     ]) {

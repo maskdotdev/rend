@@ -66,6 +66,10 @@ export function packCells(input) { return packBinary("pack-cells", input) }
 
 export const webPage = input => packBinary("web-page", input)
 export const webColors = input => packBinary("web-colors", input)
+export function decodeWebP(input) {
+  const raw = webColors(input)
+  return { width: raw.readUInt32LE(0), height: raw.readUInt32LE(4), data: raw.subarray(8) }
+}
 
 function packBinary(op, input) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()

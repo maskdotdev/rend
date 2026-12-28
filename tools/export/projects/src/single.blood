@@ -118,7 +118,7 @@ priv fn single_path(root: str, project: std.json.Value, key: str) -> str needs {
     "std.text.from_utf8_lossy([${std.text.join(bytes, ",")}])"
 }
 
-/// Native quad metering supports one PNG page and one PNG background.
+/// Native quad metering supports one PNG page and one PNG or WebP background.
 priv fn single_draws(project: std.json.Value) -> bool {
     for key in ["art", "backdrop", "pictures", "screen"] { if !core_empty(field(project, key)) { return false } }
     let shown = field(project, "presentation")
@@ -128,6 +128,7 @@ priv fn single_draws(project: std.json.Value) -> bool {
     } else if !single_packets(project) { return false }
     for key in ["atlas", "background"] {
         let value = field(shown, key)
+        if key == "background" && (value.as_str() ?? "").ends_with(".webp") { continue }
         if !core_empty(value) && !(value.as_str() ?? "").ends_with(".png") { return false }
     }
     true
@@ -150,7 +151,15 @@ priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Valu
     let flash = path_read("${root}/tools/export/projects/src/flash.blood")?
     files.insert("worker_entry/src/flash.blood", single_change(flash, "namespace projects\n", "namespace worker_entry\n")?)
     if single_textures(project) {
-        files.insert("worker_entry/src/meter_png.blood", single_template(root, "meter_png")?)
+        let loader = single_template(root, "meter_png")?
+        if explain_text(field(project,"presentation"),"background").ends_with(".webp") {
+            for name in ["packet_bytes","packet_webp","packet_vp","packet_vp_tables"] {
+                let source = path_read("${root}/tools/export/projects/src/${name}.blood")?
+                files.insert("worker_entry/src/${name}.blood",single_change(source,"namespace projects\n","namespace worker_entry\n")?)
+            }
+            loader = single_change(loader,"texture_png(bytes, path)?",r#"(if path.ends_with(".webp") { recipe_webp(path,bytes)? } else { texture_png(bytes,path)? })"#)?
+        }
+        files.insert("worker_entry/src/meter_png.blood", move loader)
         let codec = path_read("${root}/tools/export/projects/src/texture.blood")?
         files.insert("worker_entry/src/texture.blood", single_change(codec, "namespace projects\n", "namespace worker_entry\n")?)
     }

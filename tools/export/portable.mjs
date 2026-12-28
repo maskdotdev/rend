@@ -6,6 +6,7 @@ import { dirname, join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { backgroundPages } from "../../platform/web/quads.mjs"
 import { backgroundBytes } from "../pixels/packet-art.mjs"
+import { decodeWebP } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
 import { tapeHeader } from "../pixels/tape.mjs"
@@ -51,7 +52,7 @@ export async function portableArt(project, raw) {
   let bytes = 0
   for (const page of pages) {
     // Expand only the current page. A bank of 64 rooms must never mean 64 decoded canvases at once.
-    const image = page[0] === 137 ? page : await portableBackdrop(page)
+    const image = page[0] === 137 ? page : portableBackdrop(page)
     bytes += image.length
     if (at + bytes + 44 > limit) throw Error("Portable artwork exceeds 16 MiB")
     converted.push(image)
@@ -63,15 +64,10 @@ export async function portableArt(project, raw) {
   return result
 }
 
-async function portableBackdrop(page) {
+function portableBackdrop(page) {
   if (page.length < 30 || page.toString("ascii", 0, 4) !== "RIFF" || page.toString("ascii", 8, 16) !== "WEBPVP8 " ||
       (page.readUInt16LE(26) & 16383) > 4096 || (page.readUInt16LE(28) & 16383) > 4096) throw Error("Invalid portable backdrop")
-  const { createCanvas, loadImage } = canvasTools()
-  const image = await loadImage(page)
-  const { width, height } = image
-  const canvas = createCanvas(width, height), context = canvas.getContext("2d")
-  context.drawImage(image, 0, 0)
-  return encodePng({ width, height, data: context.getImageData(0, 0, width, height).data })
+  return encodePng(decodeWebP(page))
 }
 
 // Reuse a game's PNG entries in its Mac icon. The other packagers take

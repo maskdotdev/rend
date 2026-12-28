@@ -41,6 +41,7 @@ mkdir "$dir/drawn"
 mkdir -p "$dir/catalog/tools/art/strikes"
 cp tools/art/strikes/*.rfs "$dir/catalog/tools/art/strikes/"
 cp examples/riftfall/assets/skitter.webp "$dir/skitter.webp"
+cp examples/riftfall/assets/chambers/1.webp "$dir/chamber.webp"
 cp examples/riftfall/assets/audio/hit-a.wav "$dir/effect.wav"
 cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
 cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
@@ -241,6 +242,9 @@ done
         mv original-font tools/art/strikes/cinzel.rfs
         test "$(./rend pack quiver)" = "$lettered"
         # Decode from source with neither a WebP tool nor prebuilt cache.
+        cp "$dir/chamber.webp" examples/quiver/assets/cell.webp
+        printf '%s\n' '{"sprites":[{"file":"cell.webp","width":480,"height":270,"scaled":[120,68]}],"sounds":["effect.wav"]}' > "$recipe"
+        test -s "$(./rend pack quiver)"
         cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
         printf '%s\n' '{"sprites":[{"file":"cell.webp","width":64,"height":44,"smooth":true,"scaled":[24,16]}],"sounds":["effect.wav"]}' > "$recipe"
         decoded=$(./rend pack quiver)

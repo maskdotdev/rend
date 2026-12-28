@@ -13,8 +13,6 @@ priv const PACKET_PNG: [u8; 16] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 /// The files of a package from the repository. An empty name stands for a picture that the game does not have.
 priv struct PacketFiles { vertex: str, fragment: Vec<str>, atlas: Vec<str>, lake: Vec<str>, lakes: bool, material: str }
 
-priv fn packet_invalid(message: str) -> Invalid { Invalid { message: message.clone() } }
-
 /// The files that decide a package, from the repository and in the order of packetFiles. A cache has to hash these,
 /// the resolved project and the game's own artwork. `prepared` is the atlas that a tool made, or empty.
 priv fn packet_inputs(root: str, project: std.json.Value, prepared: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
@@ -231,15 +229,6 @@ priv fn packet_texture(root: str, file: str, background: bool) -> Vec<u8> needs 
     let height = if png { packet_side(bytes, 20) } else { packet_u32(bytes, 28) & 16383 }
     if width == 0 || height == 0 || width > 4096 || height > 4096 { fail packet_invalid("Invalid dimensions at ${file}") }
     bytes
-}
-
-priv fn packet_has(bytes: [u8], at: u64, text: str) -> bool {
-    let wanted: [u8] = text
-    bytes[at..at + wanted.len()] == wanted
-}
-
-priv fn packet_u32(bytes: [u8], at: u64) -> u64 {
-    bytes[at].to_u64() | bytes[at + 1].to_u64() << 8 | bytes[at + 2].to_u64() << 16 | bytes[at + 3].to_u64() << 24
 }
 
 /// A side of a PNG, whose highest byte comes first.

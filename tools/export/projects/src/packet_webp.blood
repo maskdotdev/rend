@@ -331,20 +331,71 @@ priv fn recipe_webp(name: str, bytes: [u8]) -> Texture fails { Invalid } {
         fail packet_invalid("$name is not a WebP image")
     }
     let at = 12u64
+    let alpha = 0u64
+    let limit = 0u64
+    let extended = false
+    let lossy = false
     let start = 0u64
     let end = 0u64
     while at+8 <= bytes.len() {
         let length = packet_u32(bytes,at+4)
         if at+8+length > bytes.len() { fail web_bad() }
-        if packet_has(bytes,at,"VP8L") {
+        if packet_has(bytes,at,"VP8L") || packet_has(bytes,at,"VP8 ") {
+            lossy = packet_has(bytes,at,"VP8 ")
             if start != 0 { fail web_bad() }
             start = at+8
             end = start+length
-        } else if packet_has(bytes,at,"VP8 ") || packet_has(bytes,at,"ANIM") {
-            fail packet_invalid("$name needs a lossless WebP or PNG sprite sheet")
+        } else if packet_has(bytes,at,"VP8X") {
+            if at != 12 || length != 10 || bytes[20]&2 != 0 { fail packet_invalid("$name needs a still WebP") }
+            extended = true
+        } else if packet_has(bytes,at,"ALPH") {
+            if !extended || alpha != 0 || start != 0 || bytes[20]&16 == 0 { fail vp_bad() }
+            alpha = at+8
+            limit = alpha+length
+        } else if packet_has(bytes,at,"ANIM") || packet_has(bytes,at,"ANMF") {
+            fail packet_invalid("$name needs a still WebP")
         }
         at += 8+length+length%2
     }
     if start == 0 || at != bytes.len() { fail web_bad() }
-    web_lossless(bytes[start..end])?
+    let image = if lossy { vp_frame(bytes[start..end])? } else { web_lossless(bytes[start..end])? }
+    if extended && ((packet_u32(bytes,24)&0xffffff)+1 != image.width ||
+        (packet_u32(bytes,27)&0xffffff)+1 != image.height) { fail vp_bad() }
+    if alpha != 0 {
+        if !lossy { fail vp_bad() }
+        web_alpha(mut image,bytes[alpha..limit])?
+    }
+    image
+}
+
+// ALPH carries either bytes or a headerless lossless image. Its green
+// channel contains the deltas, with a separate spatial predictor.
+priv fn web_alpha(mut image: Texture, src: [u8]) fails { Invalid } {
+    let width = image.width
+    let height = image.height
+    if src.len() < 2 || src[0] & 0xe2 != 0 { fail vp_bad() }
+    let compressed = src[0]&1 != 0
+    let filter = (src[0]>>2)&3
+    let delta: Vec<u32> = []
+    if compressed {
+        let data = std.bytes.Bytes.new()
+        data.push_byte(47)
+        data.push_u32_le(((width-1)|((height-1)<<14)).to_u32())
+        data.push_bytes(src[1..src.len()])
+        let mask = web_lossless(data.view_of())?
+        delta = move mask.pixels
+    } else if src.len() != 1+width*height { fail vp_bad() }
+    for i in 0..width*height {
+        let a = if compressed { (delta[i]>>8)&255 } else { src[i+1].to_u32() }
+        let predict = 0u32
+        if filter != 0 && i > 0 {
+            if i < width || (filter == 1 && i%width != 0) { predict = image.pixels[i-1]>>24 }
+            else if i%width == 0 || filter == 2 { predict = image.pixels[i-width]>>24 }
+            else {
+                predict = vp_byte((image.pixels[i-1]>>24).to_i64()+(image.pixels[i-width]>>24).to_i64()-
+                    (image.pixels[i-width-1]>>24).to_i64()).to_u32()
+            }
+        }
+        image.pixels[i] = (image.pixels[i]&0xffffff)|(((predict+a)&255)<<24)
+    }
 }
