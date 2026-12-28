@@ -191,7 +191,7 @@ Compare missed intervals against a fixed target. A steady 30 pictures a second m
 
 The portable player asks the graphics driver for vertical sync. If the driver refuses, Rend asks SDL to schedule callbacks at the display's current rate, or 60 Hz when the rate is unknown. It checks again on a screen change or resume and respects an explicit `SDL_MAIN_CALLBACK_RATE`. Some platforms control the callback loop themselves and ignore this hint.
 
-For games that interpolate motion, the portable player looks at pairs of refresh intervals. After a slower stretch it starts blending again when a pair reaches 80 Hz or four consecutive pairs each take less than 32 ms. This keeps a single catch-up on a 60 Hz screen from switching modes. Three consecutive slow pairs turn blending off, so one missed refresh on a fast display can recover without snapping to a whole tick. The Blood simulation still runs at 60 ticks a second.
+For games that interpolate motion, the portable player looks at pairs of refresh intervals. Four consecutive pairs under 32 ms start blending. A pair averaging at least 80 Hz can start it sooner if the newest interval is under 15 ms or the previous pair also took less than 32 ms. This keeps a single catch-up followed by a normal 60 Hz refresh from switching modes. Three consecutive slow pairs turn blending off, so one missed refresh on a fast display can recover without snapping to a whole tick. The Blood simulation still runs at 60 ticks a second.
 
 Before it measures, a game with quads hears where its pixels go, from a playthrough on this computer:
 

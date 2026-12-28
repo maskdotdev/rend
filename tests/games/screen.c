@@ -35,6 +35,11 @@ static void pacing(void) {
         assert(!fast_display(&p, tick + .004));
         assert(!fast_display(&p, tick - .004));
         for (int j = 0; j < 6; ++j) assert(!fast_display(&p, tick));
+        // Following a nearly missed deadline, the catch-up and the next normal
+        // callback can take less than 25 ms together on the same 60 Hz display.
+        assert(!fast_display(&p, tick + .014));
+        assert(!fast_display(&p, tick - .014));
+        for (int j = 0; j < 6; ++j) assert(!fast_display(&p, tick));
         assert(!fast_display(&p, tick - .002));
         assert(!fast_display(&p, tick - .002));
         assert(!fast_display(&p, tick + .004));
