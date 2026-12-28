@@ -586,7 +586,19 @@ test "an isolated wall joins the search even when it misses all the later walls"
     assert c.quads[3].color == 0x335577ff
 }
 
-test "the grid finds quarter cuts one cell beyond all four edges of a panel" {
+test "grid marks leave one-cell lanes free between inset walls" {
+    // 16 pixel cells. Padding these bounds makes every particle in the
+    // clear lane pay for a full search even though the picture is unchanged.
+    let rows = [0u32; 32]
+    let first = Panel { left: 16, top: 16, right: 64 * 256 - 16, bottom: 32 * 256 - 16 }
+    let next = Panel { left: 80 * 256 + 16, top: 48 * 256 + 16, right: 144 * 256 - 16, bottom: 80 * 256 - 16 }
+    mark_panel(first, mut rows, 12)
+    mark_panel(next, mut rows, 12)
+    assert rows[0] == 0x0f && rows[1] == 0x0f && rows[2] == 0
+    assert rows[3] == 0x1e0 && rows[4] == 0x1e0 && rows[5] == 0
+}
+
+test "the grid finds quarter cuts on all four edges of a panel" {
     let c = staged()
     for _ in 0..128 { c.glow(around(128, 96, 5), 0x12345678) }
     // Cells are 16 pixels across. Each small glow has a 15 pixel radius.

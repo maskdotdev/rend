@@ -287,7 +287,7 @@ Draw opaque scenery in front of any particles it hides. After the game finishes 
 
 A panel is a straight, unclipped `solid` covering at least 1/64 of the stage after at least 16 earlier draws. An alpha of 254 is already too low. Two panels with the same top and bottom can join if they overlap even after allowing 1/16 of a stage pixel inside each edge. The same goes for matching left and right sides. A shared edge alone leaves both panels separate. Gaps and missing corners stay visible. Only a single panel covering the full stage can also hide soft and turned shapes.
 
-With five or more panels, the session checks the center of each small particle in a 32 × 32 grid. Each panel marks an extra half cell on all sides so even a quarter cut reaches the center cell. An empty cell skips the search. A marked cell only triggers an exact check. Shapes whose half width or half height reaches a full cell go straight to the exact check. The grid and the eight panels together use 256 bytes of temporary storage.
+With five or more panels, the session checks two opposite corners of a shape in a 32 × 32 grid. Any panel that hides the whole shape or covers a whole edge must contain at least one of those corners. If both cells are empty, the session skips the search. A marked cell only triggers an exact check. The grid and the eight panels together use 256 bytes of temporary storage.
 
 This happens before upload and after the list has to fit. Budget room for every draw. `Canvas.drawn()` while drawing counts the accepted calls, and `./rend pace` measures the resulting list.
 

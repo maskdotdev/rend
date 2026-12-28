@@ -258,19 +258,17 @@ priv fn panel_cell(edge: i32, shift: u32) -> u32 {
     std.num.min(31u32, std.num.max(edge, 0).to_u32() >> shift)
 }
 
-// A full cover contains the center. A quarter cut can miss it by at most
-// half the glow's radius on one axis. Expand the panel by half a cell so
-// one center lookup suffices for shapes with both half sizes below a cell.
+// Mark only the cells touched by the inset panel. Padding them can close
+// a whole lane and send every particle in the gap through the exact search.
 // Joins preserve the union. Stale bits on replacement only add exact tests.
 @inline
 @overflow(wrap)
-priv fn Panel.mark(p: Panel, mut rows: [u32], shift: u32) {
-    let margin: i32 = 1 << (shift.to_i32() - 1)
-    let left = panel_cell(p.left - margin, shift)
-    let right = panel_cell(p.right + margin, shift)
+priv fn mark_panel(p: Panel, mut rows: [u32], shift: u32) {
+    let left = panel_cell(p.left, shift)
+    let right = panel_cell(p.right, shift)
     let mask = (0xffffffffu32 << left) & (0xffffffffu32 >> (31 - right))
-    let end = panel_cell(p.bottom + margin, shift).to_u64() + 1
-    for y in panel_cell(p.top - margin, shift).to_u64()..end { rows[y] |= mask }
+    let end = panel_cell(p.bottom, shift).to_u64() + 1
+    for y in panel_cell(p.top, shift).to_u64()..end { rows[y] |= mask }
 }
 
 // Walk backwards so only later draws can hide a shape. Pack survivors
@@ -301,12 +299,14 @@ priv fn Canvas.occlude(mut c: Canvas) {
         let cut: u32 = 0
         if !full && (q.kind == SOLID || (q.kind & ~ADD) == GLOW) {
             let b = q.bounds(0)
-            // An empty cell rules out every panel for a small particle.
-            // Larger shapes can reach past the margin. Check those directly.
+            // Every whole edge contains either the top left or the bottom
+            // right corner. A cut needs one of them, a full cover needs both.
+            // Two empty cells rule out every panel, even for large shapes.
             let candidates = n
-            if n >= 5 && (q.across() | q.down()) < (1 << shift.to_i32()) {
-                let row = rows[panel_cell(signed(q.y), shift).to_u64()]
-                if row == 0 || row & (1u32 << panel_cell(signed(q.x), shift)) == 0 { candidates = 0 }
+            if n >= 5 &&
+                rows[panel_cell(b.top, shift).to_u64()] & (1u32 << panel_cell(b.left, shift)) == 0 &&
+                rows[panel_cell(b.bottom, shift).to_u64()] & (1u32 << panel_cell(b.right, shift)) == 0 {
+                candidates = 0
             }
             let trim = kind == GLOW && c.count >= 128 && q.effect == 0
             // A burst often hits the same panel repeatedly. Keep the first
@@ -342,7 +342,7 @@ priv fn Canvas.occlude(mut c: Canvas) {
                     b.right.to_i64() >= c.width.to_i64() * 256 && b.bottom.to_i64() >= c.height.to_i64() * 256
                 if !full && q.across() > INSET && q.down() > INSET {
                     let p = q.bounds(INSET)
-                    p.mark(mut rows, shift)
+                    mark_panel(p, mut rows, shift)
                     n = remember_panel(mut panels, n, p, mut separate)
                 }
             }
