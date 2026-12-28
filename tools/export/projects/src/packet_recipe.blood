@@ -57,8 +57,8 @@ priv fn recipe_tile(mut out: std.bytes.Bytes, image: Texture, index: u64, grid: 
     let cell = if grid.smooth { 0u64 } else { index }
     let ox = cell * grid.width % image.width
     let oy = cell * grid.width / image.width * grid.height
-    let xs = [ox + ((2*x+1)*grid.width-1)/(2*w) for x in 0..w]
-    let ys = [(oy + ((2*y+1)*grid.height-1)/(2*h))*image.width for y in 0..h]
+    let xs = [if grid.smooth { x } else { ox + ((2*x+1)*grid.width-1)/(2*w) } for x in 0..w]
+    let ys = [if grid.smooth { y*w } else { (oy + ((2*y+1)*grid.height-1)/(2*h))*image.width } for y in 0..h]
     let left = w
     let top = h
     for y in 0..h {
@@ -136,9 +136,6 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
             grid.w = sides[0].as_u64() ?? 0
             grid.h = sides[1].as_u64() ?? 0
             if grid.w == 0 || grid.h == 0 || grid.w > 4096 || grid.h > 4096 { fail packet_invalid("Invalid scaled dimensions") }
-        }
-        if smooth && (grid.webp || grid.w != w || grid.h != h || w > 256 || h > 256) {
-            fail packet_invalid("Smoothed sprites need the canvas host")
         }
         let image = if name.ends_with(".webp") {
             recipe_webp(root, name, recipe_file(root, home, name, ".webp")?)?

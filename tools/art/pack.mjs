@@ -45,7 +45,8 @@ const root = fileURLToPath(new URL("../../", import.meta.url))
 const here = fileURLToPath(new URL("./", import.meta.url))
 const require = createRequire(new URL("./package.json", import.meta.url))
 const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-  "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"].map(name => join(root, "tools", name))
+  "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
+    "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"].map(name => join(root, "tools", name))
 
 const VERSION = 6
 const SOUNDS = 24
@@ -358,14 +359,13 @@ export async function pack(project, prepared, output) {
     check(prepared, recipe, "needs its prepared art")
     return reading(prepared, path => repack(path, output))
   }
-  // The export host can hand the same plain file recipe to the native CLI.
-  // Keep the canvas adapter available for authoring tools and external codecs.
-  if (output && !fonts.length && sprites.every(s => s.path.endsWith(".png") &&
-    (!s.smooth || (s.width <= 256 && s.height <= 256 && s.width === s.scaled[0] && s.height === s.scaled[1]))) && existsSync(recipe)) {
+  // The output-free path remains the independent canvas reference.
+  if (output && !fonts.length && existsSync(recipe)) {
     const { packRecipe } = await import("../export/resolver.mjs")
     try { return unpackReport(packRecipe(project)) }
     catch (error) {
-      if (error.message !== "Sprite filter rounding needs the canvas host") throw error
+      // An export host with canvas can still decode WebP without libwebp.
+      if (!error.message.endsWith(" needs dwebp from libwebp")) throw error
     }
   }
   const { tiles, type } = await cells(sprites, fonts)

@@ -226,8 +226,7 @@ done
         sed 's/"height":128/"smooth":true,"height":32,"count":1/' valid-recipe > "$recipe"
         test -s "$(./rend pack quiver)"
         sed 's/"width":128/"smooth":true,"scaled":[64,64],"width":128/' valid-recipe > "$recipe"
-        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
-        grep -qF 'Smoothed sprites need the canvas host' reason
+        test -s "$(./rend pack quiver)"
         mv valid-recipe "$recipe"
         test "$(./rend pack quiver)" = "$artwork"
         export BLOOD="$dir/no-compiler"
