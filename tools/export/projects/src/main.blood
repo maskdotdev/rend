@@ -62,6 +62,12 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend to select the compiler" }
         return build_worker(root, assess_with(game, "measure", .Bool { value: true }), compiler, true)?
     }
+    if op == "pack-prepared" && args.len() == 5 {
+        let bytes = std.sys.Fs.read(args[3]) ?? fail packet_invalid("Cannot read prepared artwork")
+        let length = packet_prepared(mut bytes)?
+        std.sys.Fs.write_atomic(args[4], bytes) ?? fail packet_invalid("Cannot write prepared artwork")
+        return "${length}"
+    }
     if op == "pack" { return packet_command(root, cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }

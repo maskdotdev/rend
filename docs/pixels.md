@@ -83,7 +83,7 @@ Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used
 
 ## Pack and draw with Blood
 
-Run `./rend pack sunskip` to make a presentation without Node or Bun. The command prints the path of the finished `game.rpk` under `.rend/pixels/`. It reads the selected renderer, shader parts, material, atlas pages and backgrounds. The export host uses the same packer after running any required artwork recipe. Games with recipes still need that host.
+Run `./rend pack sunskip` to make a presentation without Node or Bun. The command prints the path of the finished `game.rpk` under `.rend/pixels/`. It reads the selected renderer, shader parts, material, atlas pages and backgrounds. The export host uses the same packer after running any required artwork recipe. For a recipe that already produced its files, pass `--art PATH.rpk` for the game block and `--atlas PATH.png` for a generated atlas when the presentation declares one. Blood validates the exact zlib stream, normalizes a word count to bytes and keeps the original compressed bytes for standalone blocks. Producing those files from a JavaScript recipe still needs its host.
 
 For raw frame capture, pipe **one to 64 complete frames** from a sprite or stage session into `./rend render GAME`. This is a binary interface. A frame contains 12,328 little-endian 32-bit words, including unused packet slots, as in the [preview protocol](preview-protocol.md). Each output picture has width × height × 4 bytes in RGBA order, top row first. Provide a fresh output file. A recording contains inputs and needs replay before it can supply frames.
 

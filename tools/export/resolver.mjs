@@ -35,7 +35,7 @@ function run(file, args, input) {
 
 export function projects(op, args = [], settings) {
   // Never publish art under a new source digest with an earlier packer from this process.
-  if (op === "pack-packets" && binary && cachedResolver() !== binary) binary = undefined
+  if ((op === "pack-packets" || op === "pack-prepared") && binary && cachedResolver() !== binary) binary = undefined
   binary ??= cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   return JSON.parse(run(binary, [root, process.cwd(), op, ...args], JSON.stringify(settings)))
 }

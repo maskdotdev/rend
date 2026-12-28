@@ -352,14 +352,11 @@ function letters({ createCanvas }, { where, family, size }) {
 }
 
 // The game receives the stream as it was compressed. Only the length in front becomes a count of bytes.
-function repack(path) {
-  const bytes = readFileSync(path)
-  const { buffer: raw, engine } = inflateSync(bytes.subarray(4), { info: true, maxOutputLength: MAX_BYTES })
-  const length = bytes.readUInt32LE(0)
-  if (!raw.length || raw.length % 4 || ![raw.length, raw.length / 4].includes(length)) throw Error("its length is wrong")
-  if (engine.bytesWritten !== bytes.length - 4) throw Error("it has data after the art")
-  bytes.writeUInt32LE(raw.length)
-  return { bytes, report: { prepared: { bytes: raw.length, compressed: bytes.length - 4 } } }
+async function repack(path, output) {
+  const { projects } = await import("../export/resolver.mjs")
+  const length = projects("pack-prepared", [path, output])
+  const bytes = readFileSync(output)
+  return { bytes, report: { prepared: { bytes: length, compressed: bytes.length - 4 } } }
 }
 
 // Presentation adapters can use the same trimmed sprites and glyph masks
@@ -379,11 +376,11 @@ async function cells(sprites, fonts) {
   return { tiles, type }
 }
 
-export async function pack(project, prepared) {
+export async function pack(project, prepared, output) {
   const { path: recipe, width, height, rate, backdrops, sprites, fonts, sounds } = load(project)
   if (preparation(project.home)) {
     check(prepared, recipe, "needs its prepared art")
-    return reading(prepared, repack)
+    return reading(prepared, path => repack(path, output))
   }
   const { tiles, type } = await cells(sprites, fonts)
 

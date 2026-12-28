@@ -1,6 +1,6 @@
 // node --test tests/pixels/prepared.mjs
 // Makes art with a small module in a private copy of the tools. Checks what reaches the game, which
-// changes run the module again, and what a recipe cannot name. Needs no compiler, canvas or network.
+// changes run the module again, and what a recipe cannot name. Uses the native resolver and needs no canvas or network.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
@@ -16,6 +16,12 @@ const dir = mkdtempSync(join(root, ".rend/prepared-test-"))
 after(() => rmSync(dir, { recursive: true, force: true }))
 for (const path of ["tools/pixels", "tools/art", "tools/lib", "platform/web"]) {
   cpSync(join(root, path), join(dir, path), { recursive: true, filter: file => !file.includes("node_modules") })
+}
+
+// Keep the generated art private while reusing the real compiler and its cache.
+mkdirSync(join(dir, "tools/export"))
+for (const item of ["resolver.mjs", "projects"]) {
+  symlinkSync(join(root, "tools/export", item), join(dir, "tools/export", item))
 }
 
 const put = (file, data) => {
