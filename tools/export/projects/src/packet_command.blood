@@ -2,7 +2,7 @@ namespace projects
 
 // A developer can build and inspect a presentation without the JS export hosts.
 // Publish only a complete block under its own digest, never over a project's artwork.
-priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let usage = "Usage: ./rend pack GAME [--art FILE.rpk] [--atlas FILE.png]\nPack a presentation or prepared artwork and print the path of its game.rpk."
     if args.is_empty() || args.len() % 2 == 0 { fail Invalid { message: usage } }
     if args[0] == "--help" || args[0] == "-h" { return usage }

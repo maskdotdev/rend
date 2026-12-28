@@ -37,17 +37,18 @@ priv fn recipe_sound(mut data: std.bytes.Bytes, wav: [u8], rate: u64, name: str)
 
 // The canvas first stores premultiplied bytes and reads them through normalized
 // single-precision channels. Keep the rounding boundaries before quantizing to four bits.
-priv fn recipe_channel(channel: u32, alpha: u32) -> u8 {
+priv fn recipe_channel(channel: u32, alpha: u32, webp: bool) -> u8 {
     if alpha < 9 { return 0 }
     if alpha == 255 { return ((channel+8)/17).to_u8() }
-    let stored = (channel*alpha + 127)/255
+    // The WebP loader truncates during premultiplication. PNG rounds.
+    let stored = if webp { channel*alpha/255 } else { (channel*alpha + 127)/255 }
     let scale = 1.0f32 / 255.0
     let inverse = 1.0f32 / (alpha.to_f32()*scale)
     let straight = (stored.to_f32()*scale*inverse*255.0).round_ties_even().to_u32()
     ((straight+8)/17).to_u8()
 }
 
-priv struct RecipeGrid { width: u64, height: u64, w: u64, h: u64 }
+priv struct RecipeGrid { width: u64, height: u64, w: u64, h: u64, webp: bool }
 
 // Nearest sampling selects the lower source coordinate at a center exactly on a boundary.
 priv fn recipe_tile(mut out: std.bytes.Bytes, image: Texture, index: u64, grid: RecipeGrid, radius: u64) fails { Invalid } {
@@ -80,7 +81,7 @@ priv fn recipe_tile(mut out: std.bytes.Bytes, image: Texture, index: u64, grid: 
             let p = image.pixels[ys[y]+xs[x]]
             let a = if recipe_visible(x,y,w,h,radius) { ((p >> 24)+8)/17 } else { 0u32 }
             if a != 0 { first = std.num.min(first, x); end = x+1 }
-            for shift in [0u32, 8, 16] { pixels.push_byte(recipe_channel((p >> shift) & 255, p >> 24)) }
+            for shift in [0u32, 8, 16] { pixels.push_byte(recipe_channel((p >> shift) & 255, p >> 24, grid.webp)) }
             pixels.push_byte(a.to_u8())
         }
         if end > first { stored += end-first }
@@ -96,7 +97,7 @@ priv fn recipe_visible(x: u64, y: u64, w: u64, h: u64, radius: u64) -> bool {
     dx+dy <= 2*radius
 }
 
-priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let config = path_join(home, "assets/pack.json")
     path_inside(root, config, home)?
     let recipe = read_settings(root, config)?
@@ -122,13 +123,15 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
         }
         if has(sheet,"smooth") && field(sheet,"smooth").as_bool() != .Some(false) { fail packet_invalid("Smoothed sprites need the canvas host") }
         let name = explain_text(sheet, "file")
-        let image = texture_png(recipe_file(root, home, name, ".png")?, name)?
+        let image = if name.ends_with(".webp") {
+            recipe_webp(root, name, recipe_file(root, home, name, ".webp")?)?
+        } else { texture_png(recipe_file(root, home, name, ".png")?, name)? }
         let w = recipe_whole(sheet, "width", 1, 4096)?
         let h = recipe_whole(sheet, "height", 1, 4096)?
         if image.width % w != 0 || image.height % h != 0 { fail packet_invalid("Invalid sprite grid for $name") }
         let total = image.width/w * (image.height/h)
         let n = if has(sheet,"count") { recipe_whole(sheet,"count",1,std.num.min(total,65535))? } else { total }
-        let grid = RecipeGrid { width: w, height: h, w, h }
+        let grid = RecipeGrid { width: w, height: h, w, h, webp: name.ends_with(".webp") }
         if has(sheet,"scaled") {
             let sides = recipe_list(sheet,"scaled")?
             if sides.len() != 2 { fail packet_invalid("Expected two scaled dimensions") }
@@ -163,4 +166,22 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
     let reader = CellInput { data: move data }
     let block = cell_pack(mut reader)?
     block.view_of()[32..].to_vec()
+}
+
+// libwebp owns the codec. The host sees only a private copy of these input
+// bytes, never a live source path or an output under the game directory.
+priv fn recipe_webp(root: str, name: str, bytes: [u8]) -> Texture
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    if bytes.len() < 20 || !packet_has(bytes,0,"RIFF") || !packet_has(bytes,8,"WEBP") {
+        fail packet_invalid("$name is not a WebP image")
+    }
+    let dir = "${root}/.rend/.webp-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", dir)
+    }
+    defer { build_clear(dir) ?? () }
+    packet_publish("${dir}/source.webp", bytes)?
+    let decoded = build_run("dwebp", ["-quiet", "source.webp", "-o", "decoded.png"], dir) ?? fail packet_invalid("Reading $name needs dwebp from libwebp")
+    if decoded.status != 0 { fail packet_invalid("Cannot decode $name: ${decoded.err}") }
+    texture_png(packet_read(dir, "decoded.png")?, name)?
 }

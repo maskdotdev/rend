@@ -1,7 +1,7 @@
 // Packs small throwaway games. Only the tests that draw need the canvas library.
 // Usage: node --test tests/art.mjs
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { delimiter, join } from "node:path"
@@ -418,6 +418,15 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
     writeFileSync(join(home, "assets/sheet.png"), encodePng({width:256,height:256,data}))
     saveRecipe()
     assert.ok(readFileSync(build()).equals((await pack(project)).bytes), "all 65,536 color and alpha pairs")
+    if (["cwebp", "dwebp"].every(tool => spawnSync(tool, ["-version"]).status === 0)) {
+      const path = join(home, "assets/sheet.png"), webp = join(home, "assets/sheet.webp")
+      execFileSync("cwebp", ["-quiet", "-lossless", "-exact", path, "-o", webp])
+      sheet.file = "sheet.webp"
+      saveRecipe()
+      assert.ok(readFileSync(build()).equals((await pack(project)).bytes), "WebP and canvas decode agree")
+      writeFileSync(webp, Buffer.alloc(32))
+      assert.throws(build, /not a WebP/)
+    }
     sheet.file = "../sheet.png"
     writeFileSync(join(home, "assets/pack.json"), JSON.stringify(recipe))
     assert.throws(build, /inside assets/)
