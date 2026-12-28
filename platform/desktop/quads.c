@@ -80,8 +80,14 @@ enum {
     COARSE = 4, // The light has a pixel for this many of the screen, along each side.
 };
 
+typedef struct { GLuint program, shaders[2]; } Link;
+
 struct Quads {
     GLuint program, cover, atlas[MAX_PAGES], back, light, target;
+#ifdef REND_OPENING
+    Link pending;
+    bool compact, parallel, polling;
+#endif
 #if defined(REND_STREAM) && defined(REND_BAKED)
     GLuint previous[MAX_PAGES];
     unsigned base[MAX_PAGES], places;
@@ -104,35 +110,44 @@ static bool fail(char *error, const char *why, const char *more) {
     return false;
 }
 
-static GLuint link_variant(Part vertex, Part fragment, bool simple, char *error) {
+static Link submit(Part vertex, Part fragment, bool simple) {
     const Part sources[] = {vertex, fragment};
-    char log[REND_ERROR - 64] = "";
-    GLuint shaders[2], program = glCreateProgram();
-    GLint fine = GL_FALSE;
+    Link job = {.program = glCreateProgram()};
     for (int i = 0; i < 2; i++) {
         GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
         const char *prefix = simple && i ? HEAD "#define REND_SIMPLE 1\n" : HEAD;
         glShaderSource(shader, 2, (const GLchar *[]){prefix, sources[i].bytes}, (GLint[]){-1, (GLint)sources[i].size});
         glCompileShader(shader);
-        shaders[i] = shader;
-        glAttachShader(program, shader);
+        job.shaders[i] = shader;
+        glAttachShader(job.program, shader);
         glDeleteShader(shader); // It goes along with the program.
     }
-    glBindAttribLocation(program, 0, "aPlace");
-    glBindAttribLocation(program, 1, "aStyle");
-    glLinkProgram(program);
+    glBindAttribLocation(job.program, 0, "aPlace");
+    glBindAttribLocation(job.program, 1, "aStyle");
+    glLinkProgram(job.program);
+    return job;
+}
+
+static GLuint finish_link(Link job, char *error) {
+    char log[REND_ERROR - 64] = "";
+    const GLuint program = job.program;
+    GLint fine = GL_FALSE;
     glGetProgramiv(program, GL_LINK_STATUS, &fine);
     if (fine) return program;
     // A successful link implies both shaders compiled. Avoid draining the
     // driver queue between vertex and fragment compilation on the hot path.
     for (int i = 0; i < 2 && !log[0]; i++) {
-        glGetShaderiv(shaders[i], GL_COMPILE_STATUS, &fine);
-        if (!fine) glGetShaderInfoLog(shaders[i], sizeof log, NULL, log);
+        glGetShaderiv(job.shaders[i], GL_COMPILE_STATUS, &fine);
+        if (!fine) glGetShaderInfoLog(job.shaders[i], sizeof log, NULL, log);
     }
     if (!log[0]) glGetProgramInfoLog(program, sizeof log, NULL, log);
     glDeleteProgram(program);
     fail(error, "A shader does not compile. ", log);
     return 0;
+}
+
+static GLuint link_variant(Part vertex, Part fragment, bool simple, char *error) {
+    return finish_link(submit(vertex, fragment, simple), error);
 }
 
 static GLuint new_texture(GLenum unit, GLint smaller) {
@@ -260,12 +275,91 @@ void quads_hint(Quads *q, bool simple) {
     q->hint = simple;
 }
 
+#ifdef REND_OPENING
+bool quads_first(const Quads *q) { return !q->program && !q->pending.program; }
+
+bool quads_clear(const uint32_t *plan, unsigned count, StageRect view, int width, int height) {
+    if (!count || count > CLEAR_WORDS / 5) return false;
+    // Nothing crosses the VM boundary unchecked, including an updated
+    // module's final command. Keep GL state untouched on any refusal.
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *p = plan + 5 * i;
+        if (p[0] >= p[2] || p[2] > (unsigned)view.w || p[1] >= p[3] ||
+            p[3] > (unsigned)view.h || (p[4] & 255) != 255) return false;
+    }
+    // The first command may cover the entire framebuffer by itself.
+    const unsigned scissor_from = !view.x && !view.y && !plan[0] && !plan[1] &&
+                                  plan[2] == (unsigned)width && plan[3] == (unsigned)height ? 1 : 0;
+    if (!scissor_from) {
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *p = plan + 5 * i;
+        if (i == scissor_from) glEnable(GL_SCISSOR_TEST);
+        if (i >= scissor_from) glScissor(view.x + (int)p[0], height - view.y - (int)p[3],
+                                         (int)(p[2] - p[0]), (int)(p[3] - p[1]));
+        const uint32_t color = p[4];
+        glClearColor((color >> 24) / 255.f, ((color >> 16) & 255) / 255.f, ((color >> 8) & 255) / 255.f, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    if (count > scissor_from) glDisable(GL_SCISSOR_TEST);
+    return true;
+}
+
+static void cancel_link(Quads *q) {
+    glDeleteProgram(q->pending.program);
+    q->pending.program = 0;
+    q->polling = false;
+}
+
+bool quads_submit(Quads *q, const uint32_t *art, uint32_t words, bool simple, char *error) {
+    if (q->program && (!q->simple || simple)) return true;
+    if (q->pending.program) {
+        if (!q->compact || simple) return true;
+        // The first demand already needs effects. Don't install a
+        // superseded compact shader or carry any of its sampler bindings.
+        cancel_link(q);
+    }
+    QuadArt packed;
+    if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
+    q->compact = simple;
+    q->pending = submit(packed.parts[VERTEX], packed.parts[FRAGMENT], simple);
+    if (!q->pending.program) return fail(error, "Cannot create the quad program", "");
+    q->polling = q->parallel;
+    glFlush();
+    return true;
+}
+
+bool quads_waiting(Quads *q) {
+    if (!q->polling) return false;
+    // GL_COMPLETION_STATUS_KHR and _ARB are the same token. Older SDKs
+    // need not define either. No link status or uniform queries here.
+    GLint done = GL_TRUE;
+    glGetProgramiv(q->pending.program, 0x91B1, &done);
+    if (done) q->polling = false;
+    return q->polling;
+}
+#endif
+
 static bool select_program(Quads *q, const uint32_t *art, uint32_t words, bool simple, char *error) {
     // The VM may move its artwork. Borrow it only during the link.
     QuadArt packed;
     if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
     const Part *parts = packed.parts;
-    GLuint program = link_variant(parts[VERTEX], parts[FRAGMENT], simple, error);
+    GLuint program;
+#ifdef REND_OPENING
+    // A synchronous caller can demand effects after submitting a compact
+    // opening, too. Never install that compact program for this list.
+    if (q->pending.program && q->compact && !simple) cancel_link(q);
+    if (q->pending.program) {
+        simple = q->compact;
+        program = finish_link(q->pending, error);
+        q->pending.program = 0;
+        q->polling = false;
+    } else
+#endif
+    program = link_variant(parts[VERTEX], parts[FRAGMENT], simple, error);
     if (!program && simple) {
         simple = false;
         error[0] = 0;
@@ -324,6 +418,10 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *f
     static const char marker[] = "#define REND_VARIANTS 1\n";
     deferred = parts[FRAGMENT].size >= sizeof marker - 1 &&
                !memcmp(parts[FRAGMENT].bytes, marker, sizeof marker - 1);
+#ifdef REND_OPENING
+    if (deferred) q->parallel = SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile") ||
+                                SDL_GL_ExtensionSupported("GL_ARB_parallel_shader_compile");
+#endif
 #endif
     if (!deferred) {
         GLuint program = link_program(parts[VERTEX], parts[FRAGMENT], error);
@@ -617,6 +715,9 @@ void quads_close(Quads *q) {
 #endif
     glDeleteTextures(2, (GLuint[]){q->back, q->light});
     glDeleteFramebuffers(1, &q->target);
+#ifdef REND_OPENING
+    if (q->pending.program) cancel_link(q);
+#endif
     if (q->program) glDeleteProgram(q->program);
     if (q->cover) glDeleteProgram(q->cover);
     free(q);

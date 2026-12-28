@@ -1,4 +1,4 @@
-// node tests/pixels/gpu.mjs --browser [--gl]
+// node tests/pixels/gpu.mjs --browser [--gl] [--adaptive --gl --startup]
 // Real WebGL 2 and desktop GL probes. Use a disposable game with
 // one multi-band page, one unaligned page, and the original Walk rules.
 import assert from "node:assert/strict"
@@ -11,7 +11,7 @@ import { packPackets } from "../../tools/pixels/packet-art.mjs"
 import { firstPictures } from "../../tools/pixels/export.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { sessionHeader } from "../../tools/export/portable.mjs"
-import { root, streamModule, stripModule, web } from "../../tools/pixels/build.mjs"
+import { library as gameLibrary, root, sized, streamModule, stripModule, web } from "../../tools/pixels/build.mjs"
 import { nativeEncoder, gpuEncoder } from "../../tools/pixels/lossless.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
@@ -73,7 +73,8 @@ try {
   if (process.argv.includes("--gl")) {
     writeFileSync(join(dir, "p1.rpi"), nativeEncoder(false)(source))
     writeFileSync(join(dir, "p2.rpi"), nativeEncoder(false)(readFileSync(join(home, "two.webp"))))
-    writeFileSync(join(dir, "cartridge.h"), sessionHeader(project))
+    const native = adaptive && await gameLibrary(project)
+    writeFileSync(join(dir, "cartridge.h"), sessionHeader(native ? await sized(project,native) : project))
     if (adaptive) writeFileSync(join(dir, "quad.art"), inflateSync(packPackets(project, null, null, dir).subarray(4)))
     // Compare the GL driver's four compressed levels with a single
     // whole-page call in the independent browser build of the kernel.
@@ -90,7 +91,9 @@ try {
     const flags = execFileSync("pkg-config", ["--cflags", "--libs", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
     const openGL = process.platform === "darwin" ? ["-framework", "OpenGL"] : ["-lGL"]
     for (const [blocks, baked] of mips ? [[true,true]] : [[true, false], [false, false], [true, true]]) {
-      const library = await streamModule("native", blocks, baked, adaptive)
+      // A real adaptive game supplies both the rendering plan on the
+      // player thread and the independent image kernels on the worker.
+      const library = native ? join(native,"game.a") : await streamModule("native",blocks,baked)
       if (baked) {
         writeFileSync(join(dir,"p1.rpi"),gpuEncoder(1,compact ? 11 : mips ? 9 : 1)(source))
         writeFileSync(join(dir,"a1.rgt"),gpuEncoder(1,0)(source))
@@ -105,6 +108,7 @@ try {
         "-Werror",
         "-DREND_STREAM",
         "-DREND_COMPILED",
+        ...(adaptive ? ["-DREND_OPENING"] : []),
         ...(blocks ? ["-DREND_BLOCKS"] : []),
         ...(baked ? ["-DREND_BAKED", "-DREND_ATLAS_BLOCKS"] : []),
         "-I" + dirname(library),
@@ -119,6 +123,17 @@ try {
         probe,
       ]
       execFileSync("cc", compile)
+      if (adaptive && process.argv.includes("--startup")) {
+        for (const delay of [0,150]) {
+          for (let pair = 0; pair < 6; pair++) for (const fast of pair % 2 ? [true,false] : [false,true]) {
+            const env = { ...process.env, REND_TEST_TITLE:String(delay) }
+            if (fast) env.REND_TEST_CLEAR = "1"
+            else delete env.REND_TEST_CLEAR
+            const times = JSON.parse(execFileSync(probe,[dir+"/","1"],{ env, encoding:"utf8" }))
+            console.log("native startup",JSON.stringify({ pair,delay,fast,...times }))
+          }
+        }
+      }
       if (mips) {
         for (const warm of ["", "1"]) {
           const env = { ...process.env, REND_GPU_60HZ:"1" }

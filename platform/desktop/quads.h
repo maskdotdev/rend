@@ -13,6 +13,16 @@ bool quads_draw(Quads *quads, const uint32_t *art, uint32_t art_words, const uin
 void quads_close(Quads *quads);
 void quads_forget(Quads *quads); // For a lost context only. Makes no GL calls.
 
+#ifdef REND_OPENING
+enum { CLEAR_WORDS = 8 * 5 };
+bool quads_first(const Quads *q);
+// Validates and executes a whole plan from the Blood session. No shader
+// commands before the caller has swapped the window.
+bool quads_clear(const uint32_t *plan, unsigned count, StageRect view, int width, int height);
+bool quads_submit(Quads *q, const uint32_t *art, uint32_t words, bool simple, char *error);
+bool quads_waiting(Quads *q);
+#endif
+
 #ifdef REND_STREAM
 #ifdef REND_BAKED
 // Applies only to the next draw. Without a hint all effects are available.

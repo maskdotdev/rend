@@ -273,7 +273,7 @@ export async function compile(project, dir, target, developer = false, room = jo
 
     writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target) + (stream ? streamBridge : "") + (stream?.blocks ? blockBridge : "") + (stream?.residencyMiB ? policyBridge : "") +
       (project.pictures?.residencyMiB && target !== "portable" ? uploadSource() : "") +
-      (project.pictures?.residencyMiB && target === "web" ? openingSource() : ""))
+      (project.pictures?.residencyMiB ? openingSource(target === "web") : ""))
 
     mkdirSync(out, { recursive: true })
     if (module) {

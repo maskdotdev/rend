@@ -175,6 +175,7 @@ export async function portable(project, platform, version, temp, run, native) {
     "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,
     `set(REND_QUADS ${project.presentation?.quads ? "ON" : "OFF"})`,
     `set(REND_STREAM ${project.pictures ? "ON" : "OFF"})`,
+    `set(REND_OPENING ${project.pictures?.residencyMiB ? "ON" : "OFF"})`,
     `set(REND_BLOCKS ${project.pictures?.blocks ? "ON" : "OFF"})`,
     `set(REND_ATLAS_BLOCKS ${atlases.size ? "ON" : "OFF"})`,
     `set(REND_BAKED ${project.pictures?.bake ? "ON" : "OFF"})`,

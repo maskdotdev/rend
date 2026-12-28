@@ -1,0 +1,66 @@
+namespace image_stream
+
+// The list is in 256ths of a stage pixel. A clear has integer screen
+// edges. Leave rounding to the normal renderer whenever they disagree.
+priv fn opening_edge(edge: i32, stage: u32, screen: u32) -> u32 {
+    if edge <= 0 { return 0 }
+    let span = stage.to_u64()*256
+    if edge.to_u64() >= span { return screen }
+    let scaled = edge.to_u64()*screen.to_u64()
+    if scaled % span != 0 { return 0xffffffff }
+    (scaled/span).to_u32()
+}
+
+// An optional first picture, from the *actual* schema-5 draw list.
+// Return the number of ordered (left, top, right, bottom, RGBA) clears
+// inside the fitted viewport. Zero rejects the entire plan. Never read
+// more than eight quads or write to the list, history or world.
+pub fn opening(words: [u32], mut plan: [u32], w: u32, h: u32) -> u32 {
+    if words.len() < 40 || words[0] != 5 || words[2] != 0 || words[17] != 0 { return 0 }
+    let count = words[32].to_u64()
+    if count == 0 || count > 8 || words.len() < 40+8*count || plan.len() < 5*count { return 0 }
+    if (words[33] | words[34] | words[35] | words[38]) != 0 { return 0 }
+    let width = words[36]
+    let height = words[37]
+    if width == 0 || height == 0 || width > 32768 || height > 32768 { return 0 }
+    if w == 0 || h == 0 || w > 16384 || h > 16384 { return 0 }
+    let used = 0u64
+    for i in 0..count {
+        let at = 40+8*i
+        let color = words[at+5]
+        if (color & 255) != 255 || words[at+6] != 0 || words[at+7] != 0 { return 0 }
+        let a = words[at]
+        let b = words[at+1]
+        let size = words[at+2]
+        let x = ((a & 0xffffff) ^ 0x800000).to_i32()-0x800000
+        let y = ((b & 0xffffff) ^ 0x800000).to_i32()-0x800000
+        let dx = ((a >> 24 << 16) | (size & 65535)).to_i32()
+        let dy = ((b >> 24 << 16) | (size >> 16)).to_i32()
+        // Keep the shader's scaled center and half-size near the stage.
+        // Huge, nearly cancelling coordinates need the shader's precision.
+        if dx > width.to_i32()*512 || dy > height.to_i32()*512 { return 0 }
+        let left = opening_edge(x-dx,width,w)
+        let right = opening_edge(x+dx,width,w)
+        let top = opening_edge(y-dy,height,h)
+        let bottom = opening_edge(y+dy,height,h)
+        if left >= right || right > w || top >= bottom || bottom > h { return 0 }
+        // A solid split across tiles need only clear the screen once.
+        if used > 0 && plan[used-1] == color {
+            if plan[used-3] == left && plan[used-4] == top && plan[used-2] == bottom {
+                plan[used-3] = right
+                continue
+            }
+            if plan[used-2] == top && plan[used-5] == left && plan[used-3] == right {
+                plan[used-2] = bottom
+                continue
+            }
+        }
+        plan[used] = left
+        plan[used+1] = top
+        plan[used+2] = right
+        plan[used+3] = bottom
+        plan[used+4] = color
+        used += 5
+    }
+    (used/5).to_u32()
+}

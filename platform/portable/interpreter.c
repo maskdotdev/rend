@@ -153,6 +153,9 @@ static const Signature methods[VM_METHODS] = {
     [VM_PROFILE] = {"rend_profile", 2, 1, false},
     [VM_KEYS] = {"rend_keys", 5, 1, false}, [VM_CANCEL] = {"rend_cancel", 4, 0, false},
     [VM_REST] = {"rend_rest", 2, 0, false},
+#ifdef REND_OPENING
+    [VM_OPENING] = {"rend_opening", 6, 1, false},
+#endif
 };
 #endif
 
@@ -184,6 +187,12 @@ static bool check_interface(wasm_module_t module, char *err) {
 #ifdef REND_SESSION
     for (size_t i = 0; i < VM_METHODS; ++i) {
         Signature s = methods[i];
+#ifdef REND_OPENING
+        // Older cartridges have no fast path. A present export still
+        // has to pass the same signature check as every other method.
+        wasm_export_t optional;
+        if (i == VM_OPENING && !find_export(module, s.name, WASM_IMPORT_EXPORT_KIND_FUNC, &optional)) continue;
+#endif
         if (!check_function(module, s.name, s.params, s.results, s.elapsed, err)) return false;
     }
 #else
@@ -226,6 +235,9 @@ static bool prepare(Game *game, char *err) {
 #ifdef REND_SESSION
     for (size_t i = 0; i < VM_METHODS; ++i) {
         game->methods[i] = wasm_runtime_lookup_function(game->instance, methods[i].name);
+#ifdef REND_OPENING
+        if (i == VM_OPENING) continue;
+#endif
         if (!game->methods[i]) return fail(err, "cannot link %s", methods[i].name);
     }
 #else
@@ -301,6 +313,9 @@ bool vm_call(Game *game, Method method, uint32_t *cells, size_t count, char *err
     if (!game->instance || (unsigned)method >= VM_METHODS ||
         count != methods[method].params + (uint32_t)methods[method].elapsed)
         return fail(error, "invalid session call");
+#ifdef REND_OPENING
+    if (method == VM_OPENING && !game->methods[method]) { cells[0] = 0; return true; }
+#endif
     if (!wasm_runtime_call_wasm(game->env, game->methods[method], (uint32_t)count, cells))
         return trapped(game, trap_reason(game), error);
     return true;

@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { streamFiles, streamSources, policyFile, openingFile, uploadFile, uploadSource, blockFile, restoreFile, inflateFile } from "./stream.mjs"
+import { streamFiles, streamSources, policyFile, clearsFile, openingFile, uploadFile, uploadSource, blockFile, restoreFile, inflateFile } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
@@ -113,7 +113,11 @@ async function blood(project, target, files, tools, developer = false, outside =
   const session = "tools/pixels/session.mjs", { compile, sources, players } = await load(session)
   const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
   const stream = project.pictures && !["portable", "web"].includes(target)
-  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session), ...(stream ? streamFiles : []), ...(stream && project.pictures.residencyMiB ? [policyFile] : []), ...(project.pictures?.residencyMiB && target !== "portable" ? [uploadFile] : []), ...(target === "web" && project.pictures?.residencyMiB ? [openingFile] : []), ...(stream && project.pictures.blocks ? [blockFile] : []), ...(stream && project.pictures.bake ? [restoreFile] : []), ...(developer === "press" ? [players] : [])],
+  const adaptive = project.pictures?.residencyMiB
+  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session),
+    ...(stream ? streamFiles : []), ...(stream && adaptive ? [policyFile] : []), ...(adaptive ? [clearsFile] : []),
+    ...(adaptive && target !== "portable" ? [uploadFile] : []), ...(target === "web" && adaptive ? [openingFile] : []),
+    ...(stream && project.pictures.blocks ? [blockFile] : []), ...(stream && project.pictures.bake ? [restoreFile] : []), ...(developer === "press" ? [players] : [])],
     JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood-path", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)

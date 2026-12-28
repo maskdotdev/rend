@@ -59,6 +59,9 @@ typedef struct {
 typedef struct {
     Game *game;
     Slice run, history, previous, output, wall, frame, art, pace;
+#ifdef REND_OPENING
+    Slice clears;
+#endif
     uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
     bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done;
     Finger fingers[10];
@@ -175,7 +178,11 @@ static bool load_game(Player *p) {
 #ifdef SESSION_RESIDENCY
     wall = 1; // Typed quad games have no backdrop in this buffer.
 #endif
-    bool ready = BUFFER(run, SESSION_WORDS) && BUFFER(history, SESSION_HISTORY) &&
+    bool ready =
+#ifdef REND_OPENING
+        BUFFER(clears, CLEAR_WORDS) &&
+#endif
+        BUFFER(run, SESSION_WORDS) && BUFFER(history, SESSION_HISTORY) &&
         BUFFER(previous, SESSION_WORDS) && BUFFER(output, OUTPUTS) && BUFFER(pace, PACE) &&
         BUFFER(wall, wall) && BUFFER(frame, SESSION_FRAME_WORDS) &&
         BUFFER(art, (uint32_t)(bytes / 4));
@@ -745,6 +752,11 @@ static bool open_window(Player *p) {
 }
 
 static bool present(Player *p, uint32_t alpha) {
+#ifdef REND_OPENING
+    // Keep ticking while the driver links. Leave both the last visible
+    // picture and its input route alone. Always finish a replay's last draw.
+    if (!p->done && quads_waiting(p->renderer)) { SDL_Delay(2); return true; }
+#endif
     int w, h;
     if (!SDL_GetWindowSizeInPixels(p->window, &w, &h) || w < 1 || h < 1) return true;
     if (CALL(VM_DRAW, WORLD(p->run), PART(p->history), WORLD(p->previous), PART(p->art), PART(p->wall),
@@ -752,10 +764,33 @@ static bool present(Player *p, uint32_t alpha) {
     const uint32_t *pixels = vm_view(p->game, p->frame);
 #if defined(REND_QUADS)
 #ifdef SESSION_RESIDENCY
-    quads_hint(p->renderer, vm_view(p->game, p->wall)[0] == 1);
+    const bool simple = vm_view(p->game, p->wall)[0] == 1;
+    quads_hint(p->renderer, simple);
 #endif
-    if (!quads_draw(p->renderer, vm_view(p->game, p->art), p->art.words, pixels, p->frame.words, w, h, p->error) ||
-        !SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
+    bool cleared = false;
+#ifdef REND_OPENING
+    if (simple && quads_first(p->renderer) && p->frame.words >= 40 &&
+        pixels[36] && pixels[36] <= STAGE_MAX && pixels[37] && pixels[37] <= STAGE_MAX) {
+        const StageRect view = stage_viewport((StagePoint){(int)pixels[36], (int)pixels[37]}, w, h);
+        const unsigned count = CALL(VM_OPENING, PART(p->frame), PART(p->clears), view.w, view.h);
+        if (p->error[0]) return false;
+        pixels = vm_view(p->game, p->frame);
+        cleared = quads_clear(vm_view(p->game, p->clears), count, view, w, h);
+    }
+#endif
+    const uint32_t *art = vm_view(p->game, p->art);
+#ifdef REND_OPENING
+    if (!cleared) {
+        if (!quads_submit(p->renderer, art, p->art.words, simple, p->error)) return false;
+        if (!p->done && quads_waiting(p->renderer)) { p->dirty = true; return true; }
+    }
+#endif
+    if (!cleared && !quads_draw(p->renderer, art, p->art.words, pixels, p->frame.words, w, h, p->error))
+        return problem(p, SDL_GetError());
+    if (!SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
+#ifdef REND_OPENING
+    if (cleared && !quads_submit(p->renderer, art, p->art.words, true, p->error)) return false;
+#endif
 #elif defined(REND_PACKED)
     if (!pixels[32] || pixels[32] > 1024) return problem(p, "Invalid draw count");
     if (!renderer_draw(p->renderer, pixels, w, h, NULL, p->error) ||

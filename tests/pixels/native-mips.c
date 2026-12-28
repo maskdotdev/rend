@@ -25,6 +25,74 @@ static void sample(GLuint program, uint8_t pixel[4]) {
 }
 
 #ifdef SESSION_RESIDENCY
+static void complete(Quads *q) {
+    const Uint64 start = SDL_GetTicksNS();
+    while (quads_waiting(q)) {
+        assert(SDL_GetTicksNS()-start < 10000000000ull);
+        SDL_Delay(1);
+    }
+}
+
+static bool compact_source(const Quads *q) {
+    char head[256];
+    glGetShaderSource(q->pending.shaders[1],sizeof head,NULL,head);
+    return strstr(head,"#define REND_SIMPLE 1\n") != NULL;
+}
+
+// One cold context per run. Render the real initial session list, then
+// sample a resident texel through the production sprite program. A one-
+// pixel readback fences each picture. It cannot measure physical scan-out.
+static void startup(const char *folder, SDL_Window *window, Uint64 launched, Uint64 ready, char *error) {
+    char path[REND_PATH];
+    SDL_snprintf(path,sizeof path,"%squad.art",folder);
+    size_t bytes;
+    uint32_t *art = SDL_LoadFile(path,&bytes);
+    assert(art && bytes%4==0);
+    const bool fast = SDL_getenv("REND_TEST_CLEAR") != NULL;
+    const Uint64 delay = SDL_strtoull(SDL_getenv("REND_TEST_TITLE"),NULL,10)*1000000;
+    uint32_t run[SESSION_WORDS]={0}, prev[SESSION_WORDS]={0}, history[SESSION_HISTORY]={0}, out[16]={0};
+    uint32_t list[SESSION_FRAME_WORDS]={0}, wall=0, plan[CLEAR_WORDS];
+    assert(rend_prepare(art,bytes/4,&wall,1)==1);
+    assert(rend_open(2,0,SESSION_TAPE_VERSION,0,run,1,history,SESSION_HISTORY,prev,1,out,16)==1);
+    Quads *q = quads_open(art,bytes/4,folder,error);
+    assert(q && quads_places(q,SESSION_FIRST,SESSION_PLACES,error));
+    assert(rend_draw(run,1,history,SESSION_HISTORY,prev,1,art,bytes/4,&wall,1,256,list,1,out,16)==1);
+    assert(wall==1 && list[COUNT]==2 && list[WIDTH]==128 && list[HEIGHT]==64);
+    const Uint64 packed = SDL_GetTicksNS();
+    if (fast) {
+        const StageRect view = stage_viewport((StagePoint){128,64},64,64);
+        unsigned count = rend_opening(list,SESSION_FRAME_WORDS,plan,CLEAR_WORDS,view.w,view.h);
+        assert(count==1 && quads_clear(plan,count,view,64,64));
+    } else {
+        quads_hint(q,true);
+        assert(quads_draw(q,art,bytes/4,list,SESSION_FRAME_WORDS,64,64,error));
+    }
+    uint8_t pixel[4];
+    glReadPixels(1,32,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+    const Uint64 title = SDL_GetTicksNS();
+    assert(pixel[0]==16 && pixel[1]==32 && pixel[2]==48 && pixel[3]==255);
+    assert(SDL_GL_SwapWindow(window));
+    const Uint64 start = SDL_GetTicksNS(), demand = start+delay;
+    if (fast) assert(quads_submit(q,art,bytes/4,true,error));
+    const Uint64 submitted = SDL_GetTicksNS();
+    if (demand>submitted) SDL_DelayNS(demand-submitted);
+    complete(q);
+    // Keep shader and texture costs separate from streaming and ticks.
+    list[FIRST+4]=0x10001;
+    list[FIRST+5]=0xffffffff;
+    list[FIRST+7]=1;
+    quads_hint(q,true);
+    assert(quads_draw(q,art,bytes/4,list,SESSION_FRAME_WORDS,64,64,error));
+    glReadPixels(1,32,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+    const Uint64 sprite = SDL_GetTicksNS();
+    assert(pixel[0]>210 && pixel[1]<40 && pixel[2]<40 && glGetError()==GL_NO_ERROR);
+    printf("{\"context\":%.3f,\"prepare\":%.3f,\"draw\":%.3f,\"title\":%.3f,\"submit\":%.3f,\"sprite\":%.3f}\n",
+           (ready-launched)/1e6,(packed-ready)/1e6,(title-packed)/1e6,(title-launched)/1e6,
+           (submitted-start)/1e6,(sprite-demand)/1e6);
+    quads_close(q);
+    SDL_free(art);
+}
+
 static void variants(const char *folder, char *error) {
     char path[REND_PATH];
     SDL_snprintf(path,sizeof path,"%squad.art",folder);
@@ -36,14 +104,39 @@ static void variants(const char *folder, char *error) {
     assert(quads_places(q,1,2,error));
     uint32_t list[FIRST+WORDS] = { [0]=SCHEMA, [COUNT]=1, [WIDTH]=64, [HEIGHT]=64,
         [FIRST]=8192, [FIRST+1]=8192, [FIRST+2]=0x20002000, [FIRST+5]=0xff2200ff };
+    assert(quads_first(q));
+    uint32_t plan[CLEAR_WORDS]={0};
+    const StageRect square = {0,0,64,64};
+    assert(rend_opening(list,FIRST+WORDS,plan,CLEAR_WORDS,64,64)==1);
+    assert(quads_clear(plan,1,square,64,64));
+    uint8_t cleared[64*64*4], drawn[sizeof cleared];
+    glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,cleared);
+    assert(cleared[0]==255 && cleared[1]==34 && cleared[2]==0 && cleared[3]==255);
+    assert(!q->program && !q->pending.program);
+    // A bad last command must not leak even the first clear to GL.
+    plan[4] = 0x0000ffff;
+    assert(!quads_clear(plan,2,square,64,64) && !quads_clear(plan,9,square,64,64));
+    glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,drawn);
+    assert(!memcmp(drawn,cleared,sizeof drawn));
+    assert(quads_submit(q,art,size/4,true,error) && !quads_first(q));
+    GLuint queued=q->pending.program;
+    assert(queued && !q->program && quads_submit(q,art,size/4,true,error));
+    assert(queued==q->pending.program);
+    complete(q);
     quads_hint(q,true);
     assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
     GLuint first=q->program;
-    assert(first && q->simple && !q->cover);
+    assert(first==queued && !q->pending.program && q->simple && !q->cover);
+    glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,drawn);
+    assert(!memcmp(drawn,cleared,sizeof drawn));
     quads_rebase(q,1,2);
     publish_base(q,1);
     quads_rebase(q,1,1); // No new pixels published yet.
     list[FIRST+7]=5;
+    assert(!rend_opening(list,FIRST+WORDS,plan,CLEAR_WORDS,64,64));
+    assert(quads_submit(q,art,size/4,false,error));
+    assert(q->pending.program && q->program==first && q->simple);
+    complete(q);
     assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
     GLuint full=q->program;
     assert(full && full!=first && !q->simple && !glIsProgram(first));
@@ -56,6 +149,21 @@ static void variants(const char *folder, char *error) {
     quads_hint(q,true);
     assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
     assert(q->program==full && q->cover && glGetError()==GL_NO_ERROR);
+    printf("native exact opening, parallel compile %s, ",q->parallel?"available":"unavailable");
+    quads_close(q);
+    q=quads_open(art,size/4,folder,error);
+    assert(q && quads_submit(q,art,size/4,true,error));
+    assert(compact_source(q));
+    assert(quads_submit(q,art,size/4,false,error));
+    // GL may immediately reuse a deleted program's numeric name.
+    assert(q->pending.program && !q->compact && !compact_source(q));
+    queued=q->pending.program;
+    quads_close(q);
+    assert(!glIsProgram(queued) && glGetError()==GL_NO_ERROR);
+    q=quads_open(art,size/4,folder,error);
+    assert(q && quads_submit(q,art,size/4,true,error));
+    assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
+    assert(q->program && !q->simple && !q->pending.program && glGetError()==GL_NO_ERROR);
     quads_close(q);
     SDL_free(art);
     puts("simple, full and lit programs, published mip preserved");
@@ -76,6 +184,15 @@ int main(int argc, char **argv) {
     assert(context);
     const Uint64 ready = SDL_GetTicksNS();
     char error[REND_ERROR] = {0};
+#ifdef SESSION_RESIDENCY
+    if (SDL_getenv("REND_TEST_TITLE")) {
+        startup(argv[1],window,launched,ready,error);
+        SDL_GL_DestroyContext(context);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 0;
+    }
+#endif
     const char vs[] = "void main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}";
     const char fs[] = "out vec4 oColor; uniform sampler2D uPage1; uniform vec2 spot,uMip1; void main(){oColor=textureLod(uPage1,spot/((1.+uMip1.x)*vec2(textureSize(uPage1,0))),-uMip1.y);}";
     Quads q = {.pages=1};
