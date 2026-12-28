@@ -5,7 +5,7 @@ priv fn delivery(mut list: buf<std.json.Value>, game: std.json.Value, target: st
     let row = std.json.object()
     row.push("target", string_value(target))
     row.push("arch", string_value(arch))
-    let native = !portable && !has(game, "pictures") && target == "macos" && arch == "arm64"
+    let native = !portable && !has(game, "pictures") && !has(field(game,"presentation"),"blocks") && target == "macos" && arch == "arm64"
     if target == "online" && !(field(game, "typed").as_bool() ?? false) {
         row.push("refused", string_value("The online target needs a game with a typed world. Use --target web for this one."))
     } else if target == "web" || target == "online" {

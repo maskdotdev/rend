@@ -14,6 +14,7 @@ pub fn rend_unstrip(data: [u8], mut state: [u8], mut out: [u32], w: u32, h: u32,
 }
 `
 
+export const restoreFile = "platform/stream/src/unbake.blood"
 export const blockFile = "tools/export/projects/src/blocks.blood"
 export const blockBridge = `
 @export("rend_blocks")
@@ -22,11 +23,12 @@ pub fn rend_blocks(mut pixels: [u32], w: u32, h: u32, y: u32, format: u32) -> u3
 }
 `
 
-export function streamSources(blocks = false) {
+export function streamSources(blocks = false, baked = false) {
   const files = new Map()
-  for (const source of blocks ? [...streamFiles, blockFile] : streamFiles) {
+  for (const source of [...streamFiles, ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])]) {
     const text = readFileSync(join(root, source), "utf8").replace(/^namespace projects/, "namespace image_stream")
-    files.set("src/" + source.split("/").at(-1), text)
+    const load = "if codec == 17 || codec == 19 { return baked_strip(data,mut out,w,h,index,codec) }"
+    files.set("src/" + source.split("/").at(-1), text.replace("// @BAKED@", baked ? load : ""))
   }
   return files
 }

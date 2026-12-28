@@ -56,6 +56,8 @@ test "written settings keep their order and lists of one atlas become a file" {
         draw_seed()?
         assert draw_settings("stage", r#"{"largeAtlas":true,"material":[0,1.5,1.0,-2],"fragment":["@engine/shaders/draw.frag","x.frag"],"vertex":"s/x.vert","background":"b.webp","atlas":{"from":"cast","art":"cast.png"}}"#)? ==
             r#"[{"name":"stage","default":true,"backdrop":false,"frameWords":12328,"presentation":{"atlas":{"from":"cast","art":"cast.png"},"background":"b.webp","vertex":"s/x.vert","fragment":["@engine/shaders/draw.frag","x.frag"],"material":[0,1.5,1,-2],"largeAtlas":true}}]"#
+        assert draw_told("bare", r#"{"renderer":"quads","pictures":{"places":1},"presentation":{"squares":true,"blocks":true}}"#, "quads")?.0 ==
+            "g.json cannot compress square-letter atlases"
         assert draw_told("bare", r#"{"renderer":"quads","pictures":{"places":1},"presentation":{"squares":true,"clips":true,"sharp":true,"quads":16,"atlas":["a.png"],"background":["a.png","b.webp"]}}"#, "quads")?.1 ==
             r#"{"frameWords":2208,"frameSpan":1,"presentation":{"atlas":"a.png","background":["a.png","b.webp"],"quads":16,"sharp":true,"clips":true,"squares":true}}"#
         assert draw_settings("quads", r#"{"quads":1048576,"atlas":["a.png","b.png"],"clips":false}"#)? ==
@@ -111,6 +113,7 @@ test "invalid settings name what is wrong" {
             ("quads", r#"{"squares":1}"#, "needs true or false for presentation.squares"),
             ("quads", r#"{"squares":true}"#, "needs pictures for presentation.squares"),
             ("quads", r#"{"clips":null}"#, "needs true or false for clips"),
+            ("quads", r#"{"blocks":1}"#, "needs true or false for presentation.blocks"),
             ("quads", r#"{"sharp":"yes"}"#, "needs true or false for sharp"),
             ("quads", r#"{"sharp":true,"fragment":[]}"#, "cannot use a custom shader with a sharp atlas"),
             ("quads", r#"{"sharp":true,"fragment":null}"#, "needs a list of fragment shader files"),

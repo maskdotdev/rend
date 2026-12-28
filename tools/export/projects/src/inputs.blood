@@ -90,7 +90,7 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
     }
     if raw.get_view("pictures") is .Some(p) {
         if !typed || renderer != "quads" { fail Invalid { message: "${config} needs a typed world and the quads renderer for pictures" } }
-        core_record(p, "pictures setting", ["places", "files", "fonts", "blocks"], config)?
+        core_record(p, "pictures setting", ["places", "files", "fonts", "blocks", "bake"], config)?
         let places = core_whole(field(p, "places"), "pictures.places", 1, 13, config)?
         let atlas = field(field(raw, "presentation"), "atlas")
         let first = if atlas.is_array() { atlas.len() } else { 1u64 }
@@ -106,6 +106,10 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         }
         let pictures = std.json.object()
         let blocks = draw_switch(p, "blocks", config, "pictures.blocks")?
+        if draw_switch(p, "bake", config, "pictures.bake")? {
+            if !blocks { fail Invalid { message: "${config} needs pictures.blocks for pictures.bake" } }
+            pictures.push("bake", .Bool { value: true })
+        }
         if blocks { pictures.push("blocks", .Bool { value: true }) }
         if draw_switch(p, "fonts", config, "pictures.fonts")? {
             if blocks { fail Invalid { message: "${config} cannot use pictures.blocks for font masks" } }

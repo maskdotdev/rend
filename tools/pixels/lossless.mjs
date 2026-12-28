@@ -1,6 +1,6 @@
 // Only the browser download uses lossless WebP. The original PNG stays in
 // the native package. Blood verifies the smaller page before returning it.
-import { webColors, webPage, webMask, nativePage } from "../export/resolver.mjs"
+import { webColors, webPage, webMask, nativePage, bakeGpu } from "../export/resolver.mjs"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -46,6 +46,32 @@ export function nativeEncoder(mask) {
   }
   const revision = key.digest("hex")
   return bytes => once(bytes, input => nativePage(input, mask), revision)
+}
+
+// Baked bytes and original pages have independent cache identities.
+// A fallback page is never a substitute for a new encoder revision.
+export function bakeKey() {
+  const hash = createHash("sha256").update(encoder())
+  for (const name of ["bake", "blocks", "packet_stream", "packet_levels", "packet_filter", "packet_recipe"]) {
+    hash.update(readFileSync(new URL(`../export/projects/src/${name}.blood`, import.meta.url)))
+  }
+  return hash.digest("hex")
+}
+
+export function gpuEncoder(format, layout) {
+  const key = bakeKey() + ":" + format + ":" + layout
+  return bytes => once(bytes, input => bakeGpu(input, format, layout), key)
+}
+
+// Only pages with a whole number of blocks at every level get a companion.
+// Leave the packet and the simulation's copy of it alone.
+export function gpuAtlases(art, format) {
+  const { info, pages } = open(art)
+  const encode = gpuEncoder(format, info.readUInt32LE(28) ? 2 : 0)
+  return pages.map(page => {
+    const data = encode(page)
+    return data.toString("ascii", 0, 4) === "RGT1" ? data : null
+  })
 }
 
 function colors(page) {

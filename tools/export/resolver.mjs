@@ -96,7 +96,7 @@ export function decodeWebP(input) {
 function packBinary(op, input) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   const args = [root, process.cwd(), op]
-  const maxBuffer = op === "native-page" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
+  const maxBuffer = op === "bake-gpu" || op === "native-page" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
   return runArtBinary(binary, args, input, maxBuffer)
 }
 
@@ -136,3 +136,6 @@ export function packPlates(files, width, height) {
   if (at !== output.length) throw Error("Incomplete Blood plate batch")
   return plates
 }
+
+// One-byte texture family and layout, followed by an untouched PNG or WebP.
+export const bakeGpu = (input, format, layout) => packBinary("bake-gpu", Buffer.concat([Buffer.from([format, layout]), input]))

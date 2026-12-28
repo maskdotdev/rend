@@ -26,7 +26,7 @@ node tests/shade/native.mjs
 node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
-node --test tests/pixels/pace.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/native-pages.mjs tests/pixels/blocks.mjs tests/pixels/paint.mjs
+node --test tests/pixels/pace.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/native-pages.mjs tests/pixels/blocks.mjs tests/pixels/baked.mjs tests/pixels/paint.mjs
 if [ ! -d tools/art/noto/node_modules ]; then
     python3 tests/font_memory.py --latin-only
     echo 'Skipped Japanese, Korean and Chinese letters. Their fonts need npm --prefix tools/art/noto ci.'

@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync } from "node:zlib"
-import { streamFiles, streamSources, blockFile } from "./stream.mjs"
+import { streamFiles, streamSources, blockFile, restoreFile } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
@@ -113,7 +113,7 @@ async function blood(project, target, files, tools, developer = false, outside =
   const session = "tools/pixels/session.mjs", { compile, sources, players } = await load(session)
   const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
   const stream = project.pictures && !["portable", "web"].includes(target)
-  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session), ...(stream ? streamFiles : []), ...(stream && project.pictures.blocks ? [blockFile] : []), ...(developer === "press" ? [players] : [])],
+  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session), ...(stream ? streamFiles : []), ...(stream && project.pictures.blocks ? [blockFile] : []), ...(stream && project.pictures.bake ? [restoreFile] : []), ...(developer === "press" ? [players] : [])],
     JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood-path", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)
@@ -153,13 +153,13 @@ export async function quadModule() {
 
 // The scalar variant runs on hosts without a Blood machine-code target.
 // The standalone native variant is for the SDL verification harness.
-export async function streamModule(target = "scalar", blocks = false) {
+export async function streamModule(target = "scalar", blocks = false, baked = false) {
   const intel = target === "macos-x64", win = target === "windows-arm64", native = target !== "scalar"
   const ld = native ? null : linker()
   const tools = intel ? ["xcrun clang --version", "xcrun --show-sdk-path"] : native ? [] : [ld + " --version"]
   const env = win ? windows("aarch64") : {}
   const inputs = win ? ["tools/lib/natives.mjs", "tools/lib/mingw.sh"] : []
-  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...inputs, ...streamFiles, ...(blocks ? [blockFile] : [])],
+  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...inputs, ...streamFiles, ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])],
     toolchain("./rend blood-path", ...tools) + (env.LIB ?? ""))
   const file = intel ? "stream.dylib" : win ? "stream.dll" : native ? "decode.a" : "decode.wasm"
   const dir = await cached({ name: "image_stream", title: "Stream decoder" }, target, key, dir => {
@@ -167,7 +167,7 @@ export async function streamModule(target = "scalar", blocks = false) {
     mkdirSync(join(cwd, "src"), { recursive: true })
     writeFileSync(join(cwd, "workspace.blood"), 'Workspace { members: ["."] }')
     writeFileSync(join(cwd, "package.blood"), 'Package { name: "image_stream", caps: [], entry: "image_stream.unpack", ffi: Ffi { symbols: ["rend_*"] } }')
-    for (const [name, source] of streamSources(blocks)) {
+    for (const [name, source] of streamSources(blocks, baked)) {
       writeFileSync(join(cwd, name), source.replace(/^pub fn unpack\(/m, '@export("rend_unstrip")\npub fn unpack(')
         .replace(/^pub fn blocks\(/m, '@export("rend_blocks")\npub fn blocks('))
     }

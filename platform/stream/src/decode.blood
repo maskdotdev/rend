@@ -126,7 +126,9 @@ priv fn vp_row(data: [u8], mut state: [u8], mut out: [u32], w: u64, h: u64, row:
 pub fn unpack(data: [u8], mut state: [u8], mut out: [u32], width: u32, height: u32, index: u32, codec: u32) -> u32 {
     let w = width.to_u64()
     let h = height.to_u64()
-    if w == 0 || h == 0 || w > 4096 || h > 4096 || w%8 != 0 || data.len() > 280000 { return 0 }
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || data.len() > 280000 { return 0 }
+    // @BAKED@
+    if w%8 != 0 { return 0 }
     if codec == 8 {
         if h%8 != 0 || out.len() < w*16/64*85 { return 0 }
         let _ = vp_row(data,mut state,mut out,w,h,index.to_u64()) ?? return 0

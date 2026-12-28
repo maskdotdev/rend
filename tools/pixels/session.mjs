@@ -217,7 +217,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     main.deps = [...main.deps, library]
     homes.push(folder)
     files.set(join(folder, "package.blood"), manifest(library))
-    for (const [file, text] of streamSources(stream.blocks)) files.set(join(folder, file), text)
+    for (const [file, text] of streamSources(stream.blocks, stream.bake)) files.set(join(folder, file), text)
   }
   if (developer === "press") {
     // Only this one file. The rest of the worker needs threads and a clock.

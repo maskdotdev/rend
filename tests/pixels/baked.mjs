@@ -1,0 +1,90 @@
+// No graphics driver. Compare the export compiler, independent zlib,
+// the browser's worker and the scalar fallback in the portable player.
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { inflateSync, crc32 } from "node:zlib"
+import { encodePng } from "../../tools/lib/png.mjs"
+import { streamModule, stripModule } from "../../tools/pixels/build.mjs"
+import { gpuEncoder, nativeEncoder } from "../../tools/pixels/lossless.mjs"
+
+async function kernel(path) {
+  const {
+    instance: { exports: api },
+  } = await WebAssembly.instantiate(readFileSync(await path))
+  api.__wasm_call_ctors?.()
+  return api
+}
+const strip = await kernel(stripModule(true)),
+  reader = await kernel(streamModule("scalar", true, true))
+const w = 544,
+  h = 288,
+  size = (w * h * 85) / 64
+const pixels = Buffer.alloc(w * h * 4)
+for (let i = 0; i < w * h; i++) {
+  const x = i % w,
+    y = Math.floor(i / w)
+  pixels.set([x & 255, y & 255, 127, x < 4 ? 0 : 255], i * 4)
+}
+const png = encodePng({ width: w, height: h, data: pixels })
+const at = strip.blood_alloc(size * 4, 16),
+  input = reader.blood_alloc(70000, 16),
+  output = reader.blood_alloc(262144, 16)
+for (const format of [1, 3])
+  test("baked " + (format === 1 ? "BC3" : "ASTC") + " carries exactly one copy of four levels", () => {
+    const encode = gpuEncoder(format, 1),
+      stream = encode(png),
+      atlas = gpuEncoder(format, 0)(png)
+    assert.deepEqual(encode(png), stream)
+    assert.equal(atlas.toString("ascii", 0, 4), "RGT1")
+    assert.equal(atlas.length, 28 + size)
+    assert.equal(atlas.readUInt32LE(20), crc32(png))
+    assert.equal(atlas.readUInt32LE(-4 + atlas.length), crc32(atlas.subarray(0, -4)))
+    assert.equal(gpuEncoder(format, 2)(png).length, 28 + w * h)
+    const rgba = Buffer.from(strip.memory.buffer, at, size * 4)
+    rgba.set(pixels)
+    assert.equal(strip.convert(at, size, w, h, 0), 1)
+    const original = Buffer.from(rgba)
+    assert.equal(strip.blocks(at, size, w, h, 0, format), size)
+    assert.deepEqual(atlas.subarray(24, -4), rgba.subarray(0, size))
+    assert.equal(stream.toString("ascii", 0, 4), "RPI2")
+    assert.equal(stream.readUInt32LE(12), 16 + format)
+    let cursor = 16,
+      from = 0,
+      error = 0
+    for (let i = 0; i < 4; i++) {
+      const width = w >> i,
+        height = h >> i,
+        step = Math.floor(65536 / width / 4) * 4
+      for (let y = 0; y < height; y += step) {
+        const n = stream.readUInt32LE(cursor),
+          rows = Math.min(step, height - y),
+          bytes = rows * width
+        const band = stream.subarray(cursor + 8, cursor + 8 + n)
+        assert.equal(crc32(band), stream.readUInt32LE(cursor + 4))
+        const expected = rgba.subarray(from, from + bytes)
+        assert.deepEqual(inflateSync(band), expected)
+        const packed = Buffer.from(reader.memory.buffer, input, n)
+        packed.set(band)
+        const read = (expand, len = n) => reader.rend_unstrip(input, len, input, 0, output, 65536, width, rows, expand, 16 + format)
+        assert.equal(read(0), 1)
+        assert.deepEqual(Buffer.from(reader.memory.buffer, output, bytes), expected)
+        assert.equal(read(1), 1)
+        const colors = Buffer.from(reader.memory.buffer, output, bytes * 4)
+        for (let j = 0; j < colors.length; j++) error += Math.abs(colors[j] - original[4 * from + j])
+        if (!from) assert.deepEqual(colors.subarray(0, 16), Buffer.alloc(16))
+        assert.equal(read(0, n - 1), 0)
+        assert.equal(read(2), 0)
+        cursor += 8 + n
+        from += bytes
+      }
+    }
+    assert.equal(from, size)
+    assert.equal(cursor, stream.length)
+    assert.ok(error / (4 * size) < 5)
+  })
+test("unaligned pages retain the source atlas and the ordinary native codec", () => {
+  const page = readFileSync("tests/games/walk/one.png")
+  assert.deepEqual(gpuEncoder(1, 0)(page), page)
+  assert.deepEqual(gpuEncoder(3, 1)(page), nativeEncoder(false)(page))
+})

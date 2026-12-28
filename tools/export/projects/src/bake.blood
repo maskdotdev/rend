@@ -1,0 +1,69 @@
+namespace projects
+
+// Pack only for an explicit export target. Keep the same premultiplication,
+// box filters and block writer as the runtime worker. A band starts on a
+// 32-row boundary, so no block in any level crosses a band boundary.
+priv fn bake_gpu(input: [u8], format: u32, stream: bool, sharp: bool) -> Vec<u8> fails { Invalid } {
+    if format < 1 || format > 3 || (stream && (sharp || format == 2)) { fail packet_invalid("Invalid GPU page format") }
+    let image = if input.len() >= 4 && packet_has(input,0,"RIFF") {
+        recipe_webp("GPU picture",input)?
+    } else { texture_png(input,"GPU picture")? }
+    let w = image.width
+    let h = image.height
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w%32 != 0 || h%32 != 0 {
+        return if stream { native_page(input,false)? } else { input.to_vec() }
+    }
+    let step = std.num.min(h,196608/w/32*32)
+    let rgba = Vec.filled<u32>(w*step/64*85,0)
+    let levels = if sharp { 1u64 } else { 4u64 }
+    let pages: Vec<std.bytes.Bytes> = []
+    for i in 0..levels { pages.push(std.bytes.Bytes.with_capacity((w*h)>>(i*2))) }
+    let y = 0u64
+    while y < h {
+        let rows = std.num.min(step,h-y)
+        let area = w*rows
+        for i in 0..area { rgba[i] = multiply(image.pixels[y*w+i]) }
+        mipmaps(mut rgba,w,rows)
+        let n = blocks(mut rgba,w.to_u32(),rows.to_u32(),0,format).to_u64()
+        if n != area/64*85 { fail packet_invalid("Could not encode GPU blocks") }
+        let at = 0u64
+        for level in 0..levels {
+            let end = at+((area/4)>>(level*2))
+            for i in at..end { pages[level].push_u32_le(rgba[i]) }
+            at = end
+        }
+        y += rows
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str(if stream { "RPI2" } else { "RGT1" })
+    out.push_u32_le(w.to_u32())
+    out.push_u32_le(h.to_u32())
+    out.push_u32_le(if stream { 16+format } else { format })
+    if stream {
+        // A single record can expand to 256 KiB of fallback RGBA.
+        // Independent checksums let the reader stop at any strip.
+        for level in 0..4u64 {
+            let width = w>>level
+            let step_bytes = 65536/width/4*4*width
+            let page = pages[level].view_of()
+            let start = 0u64
+            while start < page.len() {
+                let end = std.num.min(start+step_bytes,page.len())
+                stream_record(stream_zlib(page[start..end]),mut out)
+                start = end
+            }
+        }
+    } else {
+        out.push_u32_le(levels.to_u32())
+        out.push_u32_le(std.hash.crc32(input))
+        for page in pages { out.push_bytes(page.view_of()) }
+        let crc = std.hash.crc32(out.view_of())
+        out.push_u32_le(crc)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn bake_request(input: [u8]) -> Vec<u8> fails { Invalid } {
+    if input.len() < 3 || input[1] > 2 { fail packet_invalid("Missing GPU page") }
+    bake_gpu(input[2..],input[0].to_u32(),input[1] == 1,input[1] == 2)?
+}
