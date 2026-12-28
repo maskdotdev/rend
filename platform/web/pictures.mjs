@@ -476,9 +476,12 @@ function pictures(project, listen, redraw, decoder, baked) {
         if (!job?.queue.length) continue
         if (!until) {
           until = performance.now() + (opened ? 1.5 : 4)
-          if (job.queue[0].baked && job.queue[0].format) budget = 1024 * 1024
+          if (baked && job.queue[0].format) budget = 1024 * 1024
         }
         else if (!budget || performance.now() >= until) return
+        // Keep the ordinary in-play allowance when a compressed page
+        // finishes just before an RGBA fallback in another slot.
+        if (opened && !job.queue[0].format && budget > 256 * 1024) return
         if (!job.page) {
           const { levels, width, height, baked } = job.queue[0]
           const count = baked ? 4 : levels.length

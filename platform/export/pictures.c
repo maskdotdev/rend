@@ -56,9 +56,10 @@ static bool current(Pictures *s, const Strip *b) {
 static bool full(const Pictures *s, const Strip *b) {
 #ifdef REND_BLOCKS
 #ifdef REND_BAKED
-    // Only fast-path records may prefetch up to one MiB. Leave room
-    // for the next complete strip before the producer allocates it.
-    if (b->baked) return s->used == RING || s->bytes > 4*STRIP-65536;
+    // The size-aware exporter mixes baked and runtime-compressed pages.
+    // Both share the same one MiB prefetch budget. Reserve a full record
+    // before reading it or the exact packed strip before allocating it.
+    if (b->format) return s->used == RING || s->bytes > 4*STRIP-(b->baked ? 65536 : b->bytes);
 #endif
     if (s->used >= 2 && (!b->format || s->bytes >= STRIP)) return true;
 #else
@@ -109,8 +110,8 @@ static unsigned line(unsigned y, unsigned level, unsigned format) {
 static bool publish(Pictures *s, Strip b, const uint8_t *src, unsigned total) {
     unsigned base = b.width * b.rows * SESSION_CHANNELS;
     for (unsigned offset = 0; offset < total;) {
-        if (!room(s, &b)) return false;
         b.bytes = offset ? total - base : total > STRIP ? base : total;
+        if (!room(s, &b)) return false;
         b.level = offset ? 1 : 0;
         b.end = b.bytes == base ? 1 : SESSION_CHANNELS;
         b.pixels = SDL_malloc(b.bytes);
@@ -294,8 +295,8 @@ bool pictures_upload(Pictures *s, char *error) {
         bool valid = current(s, b);
         SDL_UnlockMutex(s->lock);
 #ifdef REND_BAKED
-        if (valid && b->baked && budget == STRIP && first_band) budget = 4*STRIP;
-        if (valid && !b->baked && budget > STRIP) return true;
+        if (valid && b->format && first_band) budget = 4*STRIP;
+        if (valid && !b->format && budget > STRIP) return true;
         first_band = false;
 #endif
         // The producer cannot reuse this slot until we retire it. Leave
@@ -307,7 +308,7 @@ bool pictures_upload(Pictures *s, char *error) {
             if (!left) { b->level++; continue; }
             unsigned rows = SDL_min(left, budget / pitch);
 #ifdef REND_BAKED
-            if (b->baked) rows = SDL_min(rows, 65536 / pitch);
+            if (b->format) rows = SDL_min(rows, 65536 / pitch);
 #endif
             if (b->format) rows &= ~3u;
             if (!rows) return true;
