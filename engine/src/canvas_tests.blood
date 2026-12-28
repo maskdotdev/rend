@@ -529,6 +529,43 @@ test "a ninth panel can replace a smaller one without allocating or filling a ga
     assert c.quads[gap].color == 0xaabbccff && c.quads[gap + 1].color == 0x223344ff
 }
 
+test "an isolated wall joins the search even when it misses all the later walls" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(160, 90, 8), 0x88442233, true) }
+    c.glow(around(128, 90, 8), 0xffaa7733)
+    c.glow(around(160, 64, 8), 0x22aa7733, true)
+    // The right wall shares its row and the upper wall its column. Neither hides it.
+    c.glow(around(224, 90, 6), 0xee117733)
+    c.solid(area(128, 64, 64, 48), 0x335577ff)
+    c.solid(area(0, 0, 64, 48), 0x112233ff)
+    c.solid(area(196, 0, 60, 48), 0x112233ff)
+    c.solid(area(256, 64, 64, 48), 0x112233ff)
+    c.solid(area(0, 132, 64, 48), 0x112233ff)
+    c.solid(area(256, 132, 64, 48), 0x112233ff)
+    assert c.finish_list() && c.drawn() == 9
+    assert c.quads[0].from == 0xc080 && c.quads[1].from == 0xc0800000
+    assert c.quads[2].color == 0xee117733 && c.quads[2].from == 0
+    assert c.quads[3].color == 0x335577ff
+}
+
+test "offstage corners and full width panels still cover tiny glows at both extremes" {
+    let c = Canvas.open()
+    c.begin(511, 319, 0)
+    for _ in 0..16 {
+        c.glow(around(-1, 1, 6), 0x88442233)
+        c.glow(around(512, 316, 6), 0x88442233)
+        c.glow(around(504, 163, 6), 0x88442233)
+    }
+    c.glow(around(496, 202, 6), 0xffaa7733)
+    c.solid(area(450, 260, 100, 100), 0x112233ff)
+    c.solid(area(-40, 140, 600, 48), 0x112233ff)
+    c.solid(area(420, 0, 80, 48), 0x112233ff)
+    c.solid(area(50, 260, 80, 48), 0x112233ff)
+    c.solid(area(-40, -20, 100, 70), 0x112233ff)
+    assert c.finish_list() && c.drawn() == 6
+    assert c.quads[0].color == 0xffaa7733
+}
+
 test "a dense cloud can trim exactly one edge of a glow behind an opaque panel" {
     let c = staged()
     for _ in 0..128 { c.glow(around(30, 30, 20), 0x01234567) }

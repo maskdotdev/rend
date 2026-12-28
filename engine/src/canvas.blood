@@ -247,14 +247,37 @@ priv fn glow_cut(near: i32, far: i32, length: i32) -> u32 {
     if near < 0 { 65536 - fraction } else { fraction }
 }
 
+// Map even offstage corners into the grid without wrapping to the opposite edge.
+@inline
+priv fn panel_cell(edge: i32, shift: u32) -> u32 {
+    std.num.min(31u32, std.num.max(edge, 0).to_u32() >> shift)
+}
+
+// A set bit means a panel might reach this cell. Keep old bits on replacement.
+// They only cost another exact test. A join covers precisely the two old spans.
+@inline
+@overflow(wrap)
+priv fn Panel.mark(p: Panel, mut rows: [u32], shift: u32) {
+    let left = panel_cell(p.left, shift)
+    let right = panel_cell(p.right, shift)
+    let mask = (0xffffffffu32 << left) & (0xffffffffu32 >> (31 - right))
+    let end = panel_cell(p.bottom, shift).to_u64() + 1
+    for y in panel_cell(p.top, shift).to_u64()..end { rows[y] |= mask }
+}
+
 // Walk backwards so only later draws can hide a shape. Pack survivors
 // against the end of the prefix, then slide the list down only if needed.
 // The lights stay at the far end until finish moves them into place.
 @inline(never)
 @overflow(wrap)
 priv fn Canvas.occlude(mut c: Canvas) {
-    // 128 bytes of scratch. A particle never has to search the whole list.
+    // 256 bytes of scratch. Use the next power of two that fits the stage
+    // into 32 cells per side. Coordinates are in 256ths of a stage pixel.
     let panels = [Panel {}; 8]
+    let rows = [0u32; 32]
+    let shift: u32 = 8
+    let span = std.num.max(c.width, c.height) - 1
+    while span > 31 && shift < 24 { span >>= 1; shift += 1 }
     let n: u64 = 0
     let full = false
     let lit = c.lit.to_u64()
@@ -270,9 +293,19 @@ priv fn Canvas.occlude(mut c: Canvas) {
         let cut: u32 = 0
         if !full && (q.kind == SOLID || q.kind == GLOW || q.kind == (GLOW | ADD)) {
             let b = q.bounds(0)
+            // A full cover or a cut must contain at least one corner. For small
+            // particles among many walls, four empty cells rule out every panel.
+            // Larger shapes and short searches are cheaper to check directly.
+            let candidates = n
+            if n >= 5 && (q.across() | q.down()) < (1 << shift.to_i32()) {
+                let occupied = rows[panel_cell(b.top, shift).to_u64()] | rows[panel_cell(b.bottom, shift).to_u64()]
+                let ends = (1u32 << panel_cell(b.left, shift)) | (1u32 << panel_cell(b.right, shift))
+                if occupied & ends == 0 { candidates = 0 }
+            }
             let trim = kind == GLOW && c.count >= 128 && q.effect == 0
-            for j in 0..n {
+            for j in 0..candidates {
                 let p = panels[j]
+                if b.right <= p.left || b.left >= p.right { continue }
                 let left = b.left - p.left
                 let right = p.right - b.right
                 let top = b.top - p.top
@@ -297,7 +330,9 @@ priv fn Canvas.occlude(mut c: Canvas) {
                 full = b.left <= 0 && b.top <= 0 &&
                     b.right.to_i64() >= c.width.to_i64() * 256 && b.bottom.to_i64() >= c.height.to_i64() * 256
                 if !full && q.across() > INSET && q.down() > INSET {
-                    n = remember_panel(mut panels, n, q.bounds(INSET))
+                    let p = q.bounds(INSET)
+                    p.mark(mut rows, shift)
+                    n = remember_panel(mut panels, n, p)
                 }
             }
         }

@@ -287,6 +287,8 @@ Draw opaque scenery in front of any particles it hides. After the game finishes 
 
 A panel is a straight, unclipped `solid` covering at least 1/64 of the stage after at least 16 earlier draws. An alpha of 254 is already too low. Two panels with the same top and bottom can join if they overlap even after allowing 1/16 of a stage pixel inside each edge. The same goes for matching left and right sides. A shared edge alone leaves both panels separate. Gaps and missing corners stay visible. Only a single panel covering the full stage can also hide soft and turned shapes.
 
+With five or more panels, a 32 × 32 grid lets small particles skip the search when all four corners lie in empty cells. A marked cell only triggers an exact check. The grid and the eight panels together use 256 bytes of temporary storage.
+
 This happens before upload and after the list has to fit. Budget room for every draw. `Canvas.drawn()` while drawing counts the accepted calls, and `./rend pace` measures the resulting list.
 
 Large glows have fully transparent corners. Metal, OpenGL and WebGL can leave those corners outside the triangles they draw. For lists of at least 128 quads, the renderer samples eight evenly spaced entries. If at least four are straight, unclipped glows at least 40 screen pixels across both ways, it uses an eight-vertex strip in the same draw call. Each eligible glow at least 32 screen pixels across can become an octagon enclosing the entire falloff. This cuts about 13.5% of a large glow's area before pixel snapping.
