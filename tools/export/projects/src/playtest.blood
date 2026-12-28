@@ -1,0 +1,113 @@
+namespace projects
+
+// Keep one executable per set of rules. The executable owns the entire simulation, including
+// bot decisions, messages, metrics and tape encoding. Only commands with files need a scratch folder.
+priv fn playtest(root: str, cwd: str, args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if play_wants_help(args) { return play_help() }
+    let processors = build_number(std.os.env("REND_PROCESSORS") ?? "1")
+    let options = play_options(root, cwd, args, processors)?
+    let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend playtest to select the compiler" }
+    if options.watch { return watch_games(root, cwd, args, processors, options, compiler)? }
+
+    let out = play_labels(options)
+    if options.count == 0 {
+        let steps: Vec<u8> = if options.inputs != "" { play_script(options.project, options.inputs)? } else { [] }
+        let exe = build_worker(root, options.project, compiler, true)?
+        play_fields(mut out, record_game(root, exe, options, steps)?)
+        if options.save != "" { out.push("saved", string_value(options.save)) }
+    } else if options.against != "" {
+        let old = earlier_build(root, field(options.project, "name").as_str() ?? "", options.against)?
+        let before = campaign(old, options, true, true)?
+        let exe = build_worker(root, options.project, compiler, false)?
+        let after = campaign(exe, options, true, false)?
+        play_fields(mut out, compare_campaigns(before, after, field(options.project, "metrics"))?)
+    } else {
+        let exe = build_worker(root, options.project, compiler, false)?
+        play_fields(mut out, campaign_report(campaign(exe, options, false, false)?))
+    }
+    if field(options.project, "recordedReplies").as_bool() ?? false { out.push("replies", string_value("recorded")) }
+    out.finish().encode()
+}
+
+priv fn play_labels(options: PlayOptions) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    out.push("game", field(options.project, "name"))
+    if options.inputs == "" { out.push("policy", field(options.project, "policies").at(options.policy) ?? .Null) }
+    out
+}
+
+priv fn play_fields(mut out: std.json.ObjectBuilder, result: std.json.Value) {
+    if result is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys.get(i)
+            if !core_among(["game", "policy", "rows", "cpuNs", "wallNs"], key) { out.push(key, values.get(i)) }
+        }
+    }
+}
+
+priv fn earlier_build(root: str, name: str, rules: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let parent = "${root}/.rend/workers/${name}"
+    let missing = Invalid { message: "No build of ${name} here match rules '${rules}'" }
+    if rules.len() < 6 || rules.len() > 24 || !path_exists(parent) { fail missing }
+    for i in 0..rules.len() {
+        let c = rules.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { fail missing }
+    }
+    let exe = ""
+    for entry in path_list(parent)? {
+        if !entry.name.starts_with(rules) { continue }
+        if exe != "" { fail Invalid { message: "Several builds of ${name} here match rules '${rules}'" } }
+        exe = "${parent}/${entry.name}/trials"
+    }
+    if exe == "" || !path_exists(exe) { fail missing }
+    exe
+}
+
+priv fn record_game(root: str, exe: str, options: PlayOptions, steps: Vec<u8>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    if options.inputs == "" && options.save == "" { return record_run(root, exe, options, "-", "-")? }
+    // A private sibling on the same volume allows atomic publication with no replacement.
+    let parent = if options.save == "" { "${root}/.rend" } else { std.path.parent(options.save) ?? root.clone() }
+    let dir = "${parent}/.rend-run-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", dir)
+    }
+    let result: Result<std.json.Value, Invalid> = try {
+        let script = if options.inputs == "" { "-" } else { "${dir}/steps" }
+        let tape = if options.save == "" { "-" } else { "${dir}/tape" }
+        if script != "-" { std.sys.Fs.write(script, steps)? }
+        let report = record_run(root, exe, options, script, tape)?
+        if tape != "-" {
+            std.sys.Fs.link_os(std.path.OsPath.from_bytes(tape), std.path.OsPath.from_bytes(options.save))?
+        }
+        .Ok(report)
+    } catch {
+        Invalid { message } => .Err(Invalid { message }),
+        std.sys.IoError { kind, path } => {
+            if kind == .Exists { .Err(Invalid { message: "${options.save} already exists. Choose a new file." }) }
+            else { .Err(path_failure(kind, "write", path)) }
+        },
+    }
+    try { std.sys.Fs.remove_tree(dir)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "remove", dir)
+    }
+    match result {
+        .Ok(report) => report,
+        .Err(Invalid { message }) => fail Invalid { message: message.clone() },
+    }
+}
+
+priv fn record_run(root: str, exe: str, options: PlayOptions, script: str, tape: str) -> std.json.Value
+    needs { std.sys.Process } fails { Invalid } {
+    let result = build_run(exe, ["${options.seed}", "${options.policy}", "${options.ticks}", script.clone(), tape.clone()], root)?
+    if result.status != 0 {
+        let why = result.err.trim()
+        fail Invalid { message: if why.is_empty() { "The recorder stopped without completing the run" } else { why.clone() } }
+    }
+    let report = parse_settings(result.out)?
+    if field(report, "seed").as_u64() != .Some(options.seed) || !has(report, "hash") || !has(report, "inputs") {
+        fail Invalid { message: "Incomplete run." }
+    }
+    report
+}

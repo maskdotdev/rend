@@ -1,0 +1,56 @@
+namespace @GAME@
+
+// Written by tools/export/projects/src/single.blood. It opens the same session as the headless module, inside the
+// namespace of the game, so a World need not be public. worker_entry owns the files, the clock-free loop and the tape.
+
+const REND_RULES: rend.play.Rules = rend.play.Rules { width: @WIDTH@, height: @HEIGHT@, keys: @KEYS@, policies: @POLICIES@ }
+const REND_INBOX: rend.play.Inbox = rend.play.Inbox { @INBOX@ }
+const REND_SIZE: u64 = std.mem.size_of<World>()
+
+// The world and its words. The room is a guess that the builder raises when a world outgrows it.
+@repr(C, union) @derive(Copy)
+struct RendRoom { world: World, words: [u32; @ROOM@] }
+
+/// One scripted run. `notes` holds the bot's notes, both lengths, the request, the messages and the picture places.
+pub struct RendRun { world: Vec<World>, pub notes: Vec<u32>, output: Vec<u32> }
+
+/// Words of a world that does not fit its room, or 0.
+pub fn rend_outgrown() -> u64 { if REND_SIZE / 4 > @ROOM@ { REND_SIZE / 4 } else { 0 } }
+
+// World.reset must assign the same values regardless of the initial memory.
+pub fn RendRun.new() -> RendRun {
+    RendRun {
+        world: Vec.filled(1, World {}), notes: Vec.filled(@HISTORY@, 0u32),
+        output: Vec.filled(rend.play.OUTPUT, 0u32),
+    }
+}
+
+pub fn RendRun.read_start_profile(policy: u32) -> u32 { 0 }
+
+pub fn RendRun.open(mut g: RendRun, seed: u32, profile: u32) -> bool {
+    let before: [World; 0] = []
+    rend.play.open<World>(REND_RULES, seed, profile, 1, 0, mut g.world, mut g.notes, mut before,
+                          mut g.output, REND_INBOX) == 1
+}
+
+pub fn RendRun.advance(mut g: RendRun, keys: u32, x: u32, y: u32) -> bool {
+    let before: [World; 0] = []
+    rend.play.advance<World>(REND_RULES, keys, x, y, 3, mut g.world, mut g.notes, mut before,
+                             mut g.output, REND_INBOX) == 1
+}
+
+pub fn RendRun.read_agent(mut g: RendRun, policy: u32) -> u32 {
+    rend.play.agent<World>(REND_RULES, g.world, policy, mut g.notes, REND_INBOX)
+}
+
+pub fn RendRun.read_outcome(g: RendRun) -> u32 { World.outcome(g.world[0]) }
+
+pub fn RendRun.read_observe(g: RendRun, mut fields: [u32]) -> u32 { World.observe(g.world[0], mut fields) }
+
+/// The hash of the whole world that recordings end with.
+pub fn RendRun.hash(g: RendRun) -> u32 {
+    let bytes = RendRoom { world: g.world[0] }
+    let hash: u32 = 2166136261
+    for i in 0..REND_SIZE / 4 { hash = (hash ^ bytes.words[i]).wrapping_mul(16777619) }
+    hash
+}

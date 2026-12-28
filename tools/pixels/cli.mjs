@@ -1,21 +1,18 @@
-// ./rend run, playtest, replay, inspect, fork, check, tune and runs for every game.
+// ./rend run, replay, inspect, fork, check, tune and runs for every game.
 import { wheelMessage } from "./wheel.mjs"
 import { fingerSteps } from "./fingers.mjs"
 import { typedMessage } from "./typing.mjs"
 import { change, number } from "./input.mjs"
 import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { availableParallelism } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { called, gameArgument, readGame } from "../export/project.mjs"
 import { develop } from "./camera.mjs"
 import { check, explain as describeCheck } from "./check.mjs"
-import { batch, defaultTicks, fork, maxTicks, playtest, replay, scripted } from "./agent.mjs"
-import { compare, describe, follow } from "./compare.mjs"
+import { fork, maxTicks, replay } from "./agent.mjs"
 import { describe as explain, earlier, inspect } from "./inspect.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
-import { headless } from "./build.mjs"
 import { withPatch } from "./knobs.mjs"
 import { machine } from "./machine.mjs"
 import { describe as describeRuns, describeAll, overview, readRuns } from "./runs.mjs"
@@ -23,7 +20,6 @@ import { capture, layout, MOST, spread, story } from "./sheet.mjs"
 import { explain as describeTune, readPlan, tune } from "./tune.mjs"
 import { tapeBytes } from "./tape.mjs"
 import { attempt, practice } from "./practice.mjs"
-import { playTrials } from "./worker.mjs"
 
 const usage = `Usage
   ./rend games [--json]
@@ -59,22 +55,16 @@ the game's named metrics and a world hash. Inspect prints text unless you add --
   --seed N        start from this seed. Run then leaves the player's save alone
   --demo          watch the game play itself, in games that offer a demo
   --rematch       open a recorded loss at its end, in games that offer practice
-  --practice FILE try the steps of a script, as for --inputs, from the world just before input N of a typed game.
+  --practice FILE try the steps of a script, as for ./rend playtest --inputs, from the world just before input N of a typed game.
                   Repeat it to compare several tries from that moment. With --policy an agent plays on after
                   each script. Tries touch neither the recording nor a save. --save keeps a single one
   --policy NAME   an agent listed by the game, optional when there is only one
-  --screen WxH    choose a stage in game pixels for playtest or check, e.g. 390x844
-  --inputs FILE   JSON array of steps, e.g. [{"keys":"Space","ticks":2},{"keys":"none"}]
-                  Each step sets keys, optional point "X,Y" and duration in ticks (default 1)
+  --screen WxH    choose a stage in game pixels for check, e.g. 390x844
   --recorded      follow the original inputs after the replacement, even without a bot
   --ticks N       stop after N inputs, counted from the start of the recording
-  --trials N      play N consecutive seeds in parallel and combine the results
-  --against RULES play the same seeds under an earlier build and compare. Every batch reports the
-                  name of its rules. Builds stay in .rend/workers
-  --watch         stay open, play the batch again after every save and compare it with the last one
   --patch FILE    use the game as it would be with a patch from tune, without applying it
   --last N        with runs, the newest N runs, 20 if you leave it out
-  --json          with check, tune, runs and inspect, print one JSON report instead of text. With --watch, print one per line
+  --json          with check, tune, runs and inspect, print one JSON report instead of text.
   --full          let check play about ten times as long
   --at N          choose a recorded input, counted from zero. Replay reports the world
                   just before it. Fork replaces it and then hands over to the policy
@@ -123,7 +113,6 @@ Every recording is verified from its first input before it is shown or forked.`
 
 const allowed = {
   run: ["seed", "demo", "target", "patch"],
-  playtest: ["screen", "inputs", "policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json", "patch"],
   replay: ["at", "frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser", "rules", "practice", "policy", "save", "patch"],
   inspect: ["at", "fields", "when", "track", "against", "why", "rules", "policy", "seconds", "json", "patch"],
   fork: ["recorded", "at", "keys", "point", "policy", "ticks", "save", "patch"],
@@ -131,7 +120,7 @@ const allowed = {
   tune: ["goal", "knob", "plan", "seed", "seconds", "json"],
   runs: ["last", "json"],
 }
-const players = ["macos", "web", "both"], switches = ["demo", "rematch", "recorded", "watch", "json", "why", "full"], lists = ["goal", "knob", "practice"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "recorded", "json", "why", "full"], lists = ["goal", "knob", "practice"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
 
 function chooseTarget(choice, names) {
@@ -170,12 +159,6 @@ async function runGame(project, { seed: text, demo, target }) {
   return { game: project.name, seed, opened }
 }
 
-// The module of a typed game is only built after its world passed the check in world.mjs. A batch needs no
-// module, so ask for one before anyone trusts its hashes.
-async function checked(project) {
-  if (project.typed) await headless(project)
-}
-
 function readStage(game, screen) {
   const own = readGame(game)
   if (screen === undefined) return own
@@ -187,21 +170,7 @@ function readStage(game, screen) {
   return { ...own, width, height, initial: new Uint32Array([kind, words, width, height, 0, 0, 0, 0]) }
 }
 
-// Prints as it goes, so it returns nothing to report.
-async function watchTrials(project, settings, { json, screen }) {
-  const stop = new AbortController(), { name, home } = project
-  const again = `./rend playtest ${called(project)} --policy ${settings.policy}` + (screen ? ` --screen ${screen}` : "")
-  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => stop.abort())
-  const read = () => readStage(home, screen)
-  await checked(read()).catch(error => console.error("rend: " + error.message))
-  for await (const result of follow(read, settings, stop.signal)) {
-    if (!json) { console.log(describe(result, again)); continue }
-    const { batch, ...rest } = result, { rows, wallNs, cpuNs, ...totals } = batch ?? {}
-    console.log(JSON.stringify({ game: name, policy: settings.policy, ...(rest.rules || rest.error ? rest : { ...totals, ...rest }) }))
-  }
-}
-
-function script(project, file, option = "--inputs") {
+function script(project, file, option) {
   const item = statSync(file)
   if (!item.isFile() || item.size > maxFile) throw Error(option + " needs a JSON file of at most 2 MiB")
   const steps = JSON.parse(readFileSync(file, "utf8"))
@@ -230,38 +199,6 @@ function script(project, file, option = "--inputs") {
     }
     return { input, ticks }
   })
-}
-
-async function runPlaytest(project, o) {
-  if (o.json && !o.watch) throw Error("--json goes with --watch. Every other playtest already prints JSON")
-  const seed = number(o.seed ?? "1", "seed", 0, 0xffffffff)
-  if (o.inputs !== undefined) {
-    if (["policy", "ticks", "jobs", "trials"].some(key => o[key] !== undefined)) {
-      throw Error("--inputs specifies every input. Remove --policy, --ticks, --jobs and --trials")
-    }
-    const steps = script(project, o.inputs)
-    const { bytes, ...result } = scripted(await machine(project), seed, steps)
-    return { game: project.name, ...result, saved: save(o.save, bytes) }
-  }
-  const policy = choosePolicy(project, o.policy)
-  const limit = number(o.ticks ?? String(defaultTicks), "ticks", 1, o.trials === undefined ? maxTicks : 36000)
-  const labels = { game: project.name, policy: project.policies[policy] }
-  if (o.trials === undefined) {
-    for (const name of ["jobs", "against", "watch"]) if (o[name] !== undefined) throw Error(`--${name} needs --trials`)
-    const { bytes, ...result } = playtest(await machine(project), { seed, policy, limit })
-    return { ...labels, ...result, saved: save(o.save, bytes) }
-  }
-  if (o.save) throw Error("Save a single run by its seed, without --trials")
-  const count = number(o.trials, "trials", 1, 100000)
-  const jobs = number(o.jobs ?? String(Math.min(count, 8, availableParallelism())), "jobs", 1, Math.min(64, count))
-  if (seed + count - 1 > 0xffffffff) throw Error("The last seed must fit in 32 bits")
-  const settings = { seed, count, jobs, policy: labels.policy, ticks: limit }
-  if (o.against !== undefined && o.watch) throw Error("Choose --against or --watch")
-  if (o.watch) return watchTrials(project, settings, o)
-  await checked(project)
-  if (o.against === undefined) return { ...labels, ...await batch(project, { seed, count, jobs, policy, limit }) }
-  const before = await playTrials(project, { ...settings, rows: true, rules: o.against })
-  return { ...labels, ...compare(before, await playTrials(project, { ...settings, rows: true }), project.metrics) }
 }
 
 async function runReplay(project, file, o) {
@@ -395,7 +332,7 @@ async function main() {
       help: { type: "boolean", short: "h" } },
   })
   if (o.help) return console.log(usage)
-  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay, inspect, fork, check, tune or runs")
+  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, replay, inspect, fork, check, tune or runs")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error(`${command} has no --${name} option`)
   if (command === "runs" && !game) {
     if (o.last !== undefined) throw Error("--last needs a game")
@@ -408,7 +345,6 @@ async function main() {
 
   // Paths belong to the caller. Projects and builds belong to the checkout.
   const [file] = files.map(path => resolve(path))
-  if (o.inputs !== undefined) o.inputs = resolve(o.inputs)
   if (o.practice) o.practice = o.practice.map(path => resolve(path))
   for (const name of ["save", "frame", "sheet"]) {
     if (o[name] === undefined) continue
@@ -417,7 +353,6 @@ async function main() {
     if (existsSync(o[name])) throw Error(`${o[name]} already exists. Choose a new file.`)
   }
   for (const name of ["plan", "patch"]) if (o[name] !== undefined) o[name] = resolve(o[name])
-  if (o.patch && o.watch) throw Error("--watch follows the game's own files. Apply the patch first")
   if (o.evidence !== undefined) {
     if (!o.evidence) throw Error("--evidence needs a folder")
     o.evidence = resolve(o.evidence)
@@ -430,7 +365,7 @@ async function main() {
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
   const own = readStage(chosen, o.screen)
   const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
-  const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
+  const report = command === "run" ? await runGame(project, o)
     : command === "check" ? await runCheck(project, o) : command === "tune" ? await runTune(project, o) : command === "runs" ? await runRuns(project, o)
     : await ({ replay: runReplay, inspect: runInspect, fork: runFork })[command](project, file, o, typed)
   if (!report) return

@@ -171,7 +171,7 @@ is_game() {
 }
 game_command=
 case ${1:-} in
-    run|playtest|inspect|fork|check|tune|runs) game_command=1 ;;
+    run|inspect|fork|check|tune|runs) game_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay) [ -f "${2:-}" ] || ! is_game "${2:-}" || game_command=1 ;;
 esac
@@ -443,15 +443,22 @@ build_projects() {
 }
 
 case ${1:-} in
-    games|projects-path)
+    games|playtest|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood
             with_lock projects build_projects
         fi
         if [ "$1" = projects-path ]; then printf '%s\n' "$projects"; exit; fi
-        shift
-        exec "$projects" "$root" "$(pwd -P)" games "$@"
+        if [ "$1" = playtest ]; then
+            [ -n "${blood:-}" ] || find_blood
+            REND_BLOOD=$blood
+            case $(uname -s) in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; *) REND_OS=$(uname -s) ;; esac
+            case $(uname -m) in arm64|aarch64) REND_ARCH=arm64 ;; x86_64) REND_ARCH=x64 ;; *) REND_ARCH=$(uname -m) ;; esac
+            REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+            export REND_BLOOD REND_OS REND_ARCH REND_PROCESSORS
+        fi
+        exec "$projects" "$root" "$(pwd -P)" "$@"
         ;;
 esac
 

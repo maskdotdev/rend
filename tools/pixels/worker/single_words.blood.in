@@ -1,0 +1,57 @@
+namespace @GAME@
+
+// Written by tools/export/projects/src/single.blood. It opens the same session as the headless module, inside the
+// namespace of the game, so its functions need not be public. worker_entry owns the files, the loop and the tape.
+
+struct RendSession { unused: u32 = 0 }
+
+impl rend.pixels.Game for RendSession {
+    fn words() -> u64 { @WORDS@ }
+    fn width() -> u32 { @WIDTH@ }
+    fn height() -> u32 { @HEIGHT@ }
+    fn versions() -> u32 { @VERSIONS@ }
+    fn keys() -> u32 { @KEYS@ }
+    fn policies() -> u32 { @POLICIES@ }
+    fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { reset(seed, profile, mut s) }
+    fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { @TICK@ }
+    fn agent(s: [u32], policy: u32) -> u32 { @AGENT@ }
+}
+
+/// One scripted run. A world of words has neither notes nor messages.
+pub struct RendRun { world: Vec<u32>, pub notes: Vec<u32>, output: Vec<u32> }
+
+pub fn rend_outgrown() -> u64 { 0 }
+
+pub fn RendRun.new() -> RendRun {
+    RendRun { world: Vec.filled(@WORDS@, 0u32), notes: [], output: Vec.filled(rend.pixels.OUTPUT, 0u32) }
+}
+
+pub fn RendRun.read_start_profile(policy: u32) -> u32 { @START@ }
+
+pub fn RendRun.open(mut g: RendRun, seed: u32, profile: u32) -> bool {
+    let before: [u32; 0] = []
+    let history: [u32; 0] = []
+    rend.pixels.open<RendSession>(seed, profile, @VERSIONS@, 0, mut g.world, mut history, mut before, mut g.output) == 1
+}
+
+pub fn RendRun.advance(mut g: RendRun, keys: u32, x: u32, y: u32) -> bool {
+    let before: [u32; 0] = []
+    let history: [u32; 0] = []
+    rend.pixels.advance<RendSession>(keys, x, y, 3, mut g.world, mut history, mut before, mut g.output) == 1
+}
+
+pub fn RendRun.read_agent(mut g: RendRun, policy: u32) -> u32 {
+    let history: [u32; 0] = []
+    rend.pixels.agent<RendSession>(g.world, policy, mut history)
+}
+
+pub fn RendRun.read_outcome(g: RendRun) -> u32 { @OUTCOME@ }
+
+pub fn RendRun.read_observe(g: RendRun, mut fields: [u32]) -> u32 { @OBSERVE@ }
+
+/// The hash of the whole world that recordings end with.
+pub fn RendRun.hash(g: RendRun) -> u32 {
+    let hash: u32 = 2166136261
+    for word in g.world { hash = (hash ^ word).wrapping_mul(16777619) }
+    hash
+}

@@ -1,0 +1,257 @@
+namespace projects
+
+// The private workspace of a game's batch worker, by relative path and in the order it is written. Its text
+// names the build, so it must match sources.mjs and worker.mjs in tools/pixels byte for byte.
+
+priv const STAGE_WORKER: str = "tools/pixels/worker"
+priv const STAGE_OUTGROWN: u64 = 3
+// The kind of a wheel message, as in tools/pixels/wheel.mjs, and clipSlots in presentation.mjs.
+priv const STAGE_WHEEL: u64 = 5
+priv const STAGE_CLIPS: u64 = 255
+
+/// `room` is how many words a typed world may have before its worker asks for a larger build.
+priv fn worker_files(root: str, project: std.json.Value, room: u64) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
+    let name = field(project, "name").as_str() ?? ""
+    let home = field(project, "home").as_str() ?? ""
+    stage_check(root, project, name, home)?
+    let plan = source_plan(root, Found { name: name.clone(), home: home.clone() }, "worker")?
+    let files = Map.new<str, str>()
+    let members: Vec<str> = [STAGE_WORKER.clone()]
+    if field(plan, "packages") is .List { items } {
+        for package in items.view_of() {
+            let from = field(package, "home").as_str() ?? ""
+            files.insert(stage_path(root, name, home, path_join(from, "package.blood")), stage_manifest(package))
+            for path in stage_strings(field(package, "paths")) {
+                files.insert(stage_path(root, name, home, path), path_read(path_resolve(root, path))?)
+            }
+            members.push(stage_path(root, name, home, from))
+        }
+    }
+    // An edit replaces the text on disk, so the sizes below also reach an edited file.
+    if field(project, "patch").as_str() is .Some(patch) { patch_sources(mut files, project, patch)? }
+    stage_sizes(mut files, project)?
+    if field(plan, "adapter").as_bool() ?? false {
+        let text = path_read(path_resolve(root, path_join(home, "session.blood")))?
+        files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
+    }
+
+    let settings = path_join(STAGE_WORKER, "package.blood")
+    files.insert(settings.clone(), path_read(path_resolve(root, settings))?)
+    for path in stage_strings(field(plan, "worker")) { files.insert(path.clone(), path_read(path_resolve(root, path))?) }
+    members.push("worker_entry")
+    files.insert("workspace.blood", "Workspace { members: ${core_list(members).encode()} }\n")
+    let typed = field(project, "typed").as_bool() ?? false
+    let engine = if typed { ", Dep { name: \"rend\" }" } else { "" }
+    files.insert("worker_entry/package.blood", "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi {}, deps: [Dep { name: \"trials\" }, Dep { name: \"${name}\" }${engine}] }\n")
+    files.insert("worker_entry/src/main.blood", stage_entry(root, project, name, typed, room)?)
+    files
+}
+
+// The project was checked when it was resolved. These are the limits that only a worker has.
+priv fn stage_check(root: str, project: std.json.Value, name: str, home: str) needs { std.sys.Fs } fails { Invalid } {
+    if name == "trials" || name == "worker_entry" { fail Invalid { message: "${name} worker: this name belongs to the worker" } }
+    if !path_exists(path_resolve(root, path_join(home, "package.blood"))) {
+        fail Invalid { message: "${name} worker: no package.blood in ${home}" }
+    }
+}
+
+/// A game outside this repository is built in games/NAME, and its own packages beside it.
+priv fn stage_path(root: str, name: str, home: str, path: str) -> str {
+    if !path_outside(path) { return path.clone() }
+    path_join("games/${name}", path_relative(path_resolve(root, home), path_resolve(root, path)))
+}
+
+priv fn stage_manifest(package: std.json.Value) -> str {
+    let deps: Vec<str> = []
+    if field(package, "deps") is .List { items } {
+        for dep in items.view_of() {
+            let name = field(dep, "name").as_str() ?? ""
+            deps.push("Dep { name: \"${name}\" }")
+        }
+    }
+    let cartridge = field(package, "cartridge").as_bool() ?? false
+    let extra = if cartridge { ", ffi: Ffi { symbols: [\"rend_frame\", \"rend_step\"] }" } else { "" }
+    let name = field(package, "name").as_str() ?? ""
+    let list = std.text.join(deps, ", ")
+    "Package { name: \"${name}\", caps: [], deps: [${list}]${extra} }\n"
+}
+
+// The engine declares room for the largest game. Each one gets what its settings ask for.
+priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { Invalid } {
+    let presentation = field(project, "presentation")
+    let pictures = field(project, "pictures")
+    let places = stage_number(pictures, "places", 0)
+    let first = stage_number(pictures, "first", 0)
+    let play = "engine/src/play.blood"
+    if files.contains(play) {
+        let screen = field(project, "screen")
+        if !core_empty(screen) { stage_set(mut files, play, "SCREEN: u32 = ", "0", stage_number(screen, "kind", 0))? }
+        if !core_empty(field(project, "wheel")) { stage_set(mut files, play, "WHEEL: u32 = ", "0", STAGE_WHEEL)? }
+    }
+    let points = "engine/src/fingers.blood"
+    let fingers = stage_number(project, "fingers", 0)
+    if fingers > 0 && files.contains(points) { stage_set(mut files, points, "FINGERS: u32 = ", "0", fingers)? }
+    let typing = field(project, "typing")
+    if !core_empty(typing) && files.contains(play) {
+        let lines = stage_number(typing, "fields", 0)
+        let bytes = stage_number(typing, "bytes", 0)
+        let room = lines * (bytes + 256)
+        stage_set(mut files, play, "TYPING: u32 = ", "0", stage_number(typing, "kind", 0))?
+        let form = "engine/src/form.blood"
+        stage_set(mut files, form, "BYTES: u64 = ", "200", bytes)?
+        let text = stage_first(stage_text(files, form)?, "[Line; 4]", "[Line; ${lines}]")
+        files.insert(form, stage_first(text, "1_824", "${room}"))
+        let line = "engine/src/typing.blood"
+        let typed = stage_text(files, line)?.replace("; 200]", "; ${bytes}]")
+        files.insert(line, typed)
+    }
+    let squares = "engine/src/squares.blood"
+    if files.contains(squares) {
+        let page: u64 = if core_empty(field(presentation, "squares")) { 0 } else { first }
+        stage_set(mut files, squares, "SQUARE_PAGE: u32 = ", "1", page)?
+    }
+    if !core_empty(pictures) && files.contains(play) {
+        let count = field(pictures, "files").len()
+        let cache = "engine/src/cache.blood"
+        let text = stage_text(files, cache)?.replace("; 13]", "; ${places}]")
+        text = stage_first(text, "count: u32 = 13", "count: u32 = ${places}")
+        files.insert(cache, text.replace("; 64]", "; ${count}]"))
+        stage_set(mut files, play, "PICTURES: u32 = ", "0", stage_number(pictures, "kind", 0))?
+        let path = "engine/src/pictures.blood"
+        stage_set(mut files, path, "PLACES: u64 = ", "0", places)?
+        stage_set(mut files, path, "FILES: u32 = ", "0", count)?
+    }
+    let list = "engine/src/canvas.blood"
+    if files.contains(list) {
+        let atlas = field(presentation, "atlas")
+        let pages: u64 = if !core_empty(pictures) { first + places } else if atlas.is_array() { atlas.len() } else { 1 }
+        let slots: u64 = if core_empty(field(presentation, "clips")) { 0 } else { STAGE_CLIPS }
+        stage_set(mut files, list, "ATLAS_PAGES: u32 = ", "14", pages)?
+        stage_set(mut files, list, "CLIPS: u64 = ", "255", slots)?
+        let parts = stage_text(files, list)?.split("1_279")
+        if parts.len() != 3 { fail Invalid { message: "${list} must name its room for quads twice as 1_279" } }
+        let quads = stage_number(presentation, "quads", 1024) + slots
+        let source = std.text.join(parts, "${quads}")
+        if !core_empty(field(presentation, "sharp")) {
+            let flag = "const SHARP_ATLAS: bool = false"
+            if !source.contains(flag) { fail Invalid { message: "${list} needs its sharp atlas switch" } }
+            source = stage_first(source, flag, "const SHARP_ATLAS: bool = true")
+        }
+        files.insert(list, source)
+    }
+    let page = "engine/src/reader.blood"
+    let reader = field(project, "reader")
+    if !core_empty(reader) && files.contains(page) {
+        let source = stage_text(files, page)?
+        if !source.contains("[Entry; 1_024]") || !source.contains("[u8; 16_384]") {
+            fail Invalid { message: "${page} needs the two reader limits" }
+        }
+        let entries = stage_number(reader, "entries", 0)
+        let bytes = stage_number(reader, "bytes", 0)
+        source = stage_first(source, "1_024", "${entries}")
+        files.insert(page, stage_first(source, "16_384", "${bytes}"))
+    }
+}
+
+priv fn stage_entry(root: str, project: std.json.Value, name: str, typed: bool, room: u64) -> str
+    needs { std.sys.Fs } fails { Invalid } {
+    let folder = path_join(root, STAGE_WORKER)
+    let kind = if typed { "typed" } else { "entry" }
+    let top = path_read("${folder}/${kind}.blood.in")?
+    let bottom = path_read("${folder}/main.blood.in")?
+    let places = stage_number(field(project, "pictures"), "places", 0)
+    let metrics = field(project, "metrics")
+    let fields: Vec<str> = []
+    for key in core_keys(metrics) {
+        let reduction = match field(metrics, key).as_str() ?? "" {
+            "sum" => ".Sum",
+            "max" => ".Max",
+            "last" => ".Last",
+            _ => fail Invalid { message: "${name} worker: metric '${key}' must use sum, max or last" },
+        }
+        fields.push("trials.Field { name: \"${key}\", reduction: ${reduction} }")
+    }
+    let policies: Vec<str> = []
+    for policy in stage_strings(field(project, "policies")) { policies.push(string_value(policy).encode()) }
+    let values = Map.new<str, str>()
+    values.insert("GAME", name.clone())
+    values.insert("PLACES", if places > 0 { ", places: [u32; ${places}] = [0; ${places}]" } else { "" })
+    values.insert("CLEAR", if places > 0 { "\n        g.places = [0; ${places}]" } else { "" })
+    values.insert("PLAY", if places > 0 { "rend.play.delayed<${name}.World>(mut g.world, mut g.places, input)" }
+        else { "${name}.World.step(mut g.world, input)\n    true" })
+    values.insert("OBSERVE", if fields.len() > 0 { "${name}.observe(version, g.world, mut fields)" } else { "0" })
+    values.insert("ROOM", "${room}")
+    values.insert("GUARD", if typed {
+        "if SIZE / 4 > ${room} {\n        std.sys.Stdio.eprintln(\"$${SIZE / 4}\")\n        return ${STAGE_OUTGROWN}\n    }\n    "
+    } else { "" })
+    let words = stage_number(project, "words", 0)
+    values.insert("WORDS", if typed { "SIZE / 4" } else { "${words}" })
+    let numbers: [(str, str, u64); 5] = [("KEYS", "keys", 0), ("WIDTH", "width", 1), ("HEIGHT", "height", 1),
+        ("VERSION", "observations", 1), ("TICKS", "maxTicks", 36000)]
+    for (key, setting, usual) in numbers {
+        let n = stage_number(project, setting, usual)
+        values.insert(key.clone(), "${n}")
+    }
+    values.insert("POLICIES", std.text.join(policies, ", "))
+    values.insert("FIELDS", std.text.join(fields, ", "))
+    // Only a report in plain text chooses its columns.
+    values.insert("ROW", "")
+    values.insert("SUMMARY", "")
+    stage_fill("${top}${bottom}", values)?
+}
+
+/// Replaces every @NAME@ of capital letters once. A value that has one itself stays as it is.
+priv fn stage_fill(text: str, values: Map<str, str>) -> str fails { Invalid } {
+    let parts = text.split("@")
+    let out: Vec<str> = [parts[0].clone()]
+    let i: u64 = 1
+    while i < parts.len() {
+        // The last part has no @ behind it, so it is never a name.
+        if i + 1 < parts.len() && stage_capitals(parts[i]) {
+            let .Some(value) = values.lookup(parts[i]) else { fail Invalid { message: "The worker has no value for @${parts[i]}@" } }
+            out.push(value.clone())
+            out.push(parts[i + 1].clone())
+            i += 2
+        } else {
+            out.push("@")
+            out.push(parts[i].clone())
+            i += 1
+        }
+    }
+    std.text.join(out, "")
+}
+
+priv fn stage_capitals(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 65 || text.byte(i) > 90 { return false } }
+    !text.is_empty()
+}
+
+priv fn stage_text(files: Map<str, str>, path: str) -> str fails { Invalid } {
+    let .Some(text) = files.lookup(path) else { fail Invalid { message: "The game needs ${path} for its settings" } }
+    text.clone()
+}
+
+priv fn stage_set(mut files: Map<str, str>, path: str, before: str, usual: str, value: u64) fails { Invalid } {
+    let text = stage_text(files, path)?
+    files.insert(path.clone(), stage_first(text, "${before}${usual}", "${before}${value}"))
+}
+
+/// Like JavaScript's `replace` with a string. Only the first match changes.
+priv fn stage_first(text: str, from: str, to: str) -> str {
+    let parts = text.split(from)
+    if parts.len() < 2 { return text.clone() }
+    let out: Vec<str> = [parts[0].clone(), to.clone(), parts[1].clone()]
+    for i in 2..parts.len() {
+        out.push(from.clone())
+        out.push(parts[i].clone())
+    }
+    std.text.join(out, "")
+}
+
+priv fn stage_number(obj: std.json.Value, name: str, usual: u64) -> u64 { field(obj, name).as_u64() ?? usual }
+
+priv fn stage_strings(list: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if list is .List { items } { for item in items.view_of() { out.push(item.as_str() ?? "") } }
+    out
+}

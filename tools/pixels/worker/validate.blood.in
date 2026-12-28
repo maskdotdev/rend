@@ -1,0 +1,167 @@
+namespace worker_entry
+
+// Written by tools/export/projects/src/typed.blood in place of the campaign's entry while a new worker is checked.
+// It plays the same runs in memory full of zeros and in memory that holds other legal values, and compares every
+// byte after each tick. It prints one line of numbers for the first problem. The builder has the names and sentences.
+//
+// The world has to live in plain memory for this, so the session is reached through its C interface, as in a player.
+// Pass a count of one for a World or Canvas. The library measures slices in elements, not in words.
+
+const RULES: rend.play.Rules = rend.play.Rules { @RULES@ }
+const INBOX: rend.play.Inbox = rend.play.Inbox { @INBOX@ }
+const KEYS: u32 = @KEYS@
+const POLICIES: u32 = @POLICIES@
+const HISTORY: u64 = @HISTORY@
+const PROFILE: u32 = @PROFILE@
+const TICKS: u32 = 240
+const WORLD: u64 = std.mem.size_of<@GAME@.World>()
+
+@export("rend_check_open")
+pub fn check_open(seed: u32, profile: u32, mut r: [@GAME@.World], mut h: [u32], mut o: [u32]) -> u32 {
+    let none: [@GAME@.World; 0] = []
+    rend.play.open<@GAME@.World>(RULES, seed, profile, 1, 0, mut r[..1], mut h, mut none, mut o, INBOX)
+}
+
+@export("rend_check_advance")
+pub fn check_advance(keys: u32, mut r: [@GAME@.World], mut h: [u32], mut o: [u32]) -> u32 {
+    let none: [@GAME@.World; 0] = []
+    rend.play.advance<@GAME@.World>(RULES, keys, 0, 0, rend.pixels.SOURCE_SCRIPT, mut r[..1], mut h, mut none, mut o, INBOX)
+}
+
+@export("rend_check_agent")
+pub fn check_agent(policy: u32, r: [@GAME@.World], mut h: [u32]) -> u32 {
+    rend.play.agent<@GAME@.World>(RULES, r[..1], policy, mut h, INBOX)
+}
+
+@export("rend_check_profile")
+pub fn check_profile(r: [@GAME@.World]) -> u32 { rend.play.profile<@GAME@.World>(RULES, r[..1]) }
+
+@export("rend_check_draw")
+pub fn check_draw(r: [@GAME@.World], h: [u32], mut frame: [@PICTURE@], mut o: [u32]) -> u32 {
+    let none: [@GAME@.World; 0] = []
+    @DRAW@
+}
+
+extern service Session {
+    fn open(seed: u32, profile: u32, mut r: [u32], mut h: [u32], mut o: [u32]) -> u32 = "rend_check_open"
+    fn advance(keys: u32, mut r: [u32], mut h: [u32], mut o: [u32]) -> u32 = "rend_check_advance"
+    fn agent(policy: u32, r: [u32], mut h: [u32]) -> u32 = "rend_check_agent"
+    fn profile(r: [u32]) -> u32 = "rend_check_profile"
+    fn draw(r: [u32], h: [u32], mut frame: [u32], mut o: [u32]) -> u32 = "rend_check_draw"
+}
+
+struct Side { fill: str, run: Vec<u32>, notes: Vec<u32>, output: Vec<u32> }
+
+fn filled(count: u64, value: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(count)
+    for _ in 0..count { out.push(value) }
+    out
+}
+
+fn Side.new(fill: str) -> Side {
+    Side { fill: fill.clone(), run: filled(WORLD / 4, 0), notes: filled(HISTORY, 0), output: filled(rend.play.OUTPUT, 0) }
+}
+
+/// A trap ends the program, so a second run with --trace says what it was doing.
+struct Trace { on: bool }
+
+fn Trace.say(t: Trace, side: Side, what: str) needs { std.sys.Stdio } {
+    if t.on { print("at ${side.fill} $what") }
+}
+
+fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }
+
+fn begin(t: Trace, mut side: Side, profile: u32) -> bool needs { Session, std.sys.Stdio } {
+    t.say(side, "open")
+    Session.open(7, profile, mut side.run[..1], mut side.notes, mut side.output) == 1
+}
+
+/// The first byte that differs.
+fn differs(a: [u32], b: [u32]) -> Option<u64> {
+    for i in 0..a.len() {
+        let odd = a[i] ^ b[i]
+        if odd != 0 {
+            let byte: u64 = 0
+            while odd & 255 == 0 { odd = odd >> 8; byte += 1 }
+            return .Some(i * 4 + byte)
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+fn mash(random: u32) -> u32 { random * 1664525 + 1013904223 }
+
+/// Returns what is wrong, or nothing.
+fn check(t: Trace, dirt: [u32]) -> Option<str> needs { Session, std.sys.Stdio } {
+    let zeros = Side.new("zeros")
+    let ones = Side.new("ones")
+    let random: u32 = 1
+    // The first round has no policy. It holds each random set of keys for a few ticks.
+    for round in 0..POLICIES + 1 {
+        for i in 0..dirt.len() {
+            zeros.run[i] = 0
+            ones.run[i] = dirt[i]
+        }
+        for i in 0..HISTORY {
+            zeros.notes[i] = 0
+            ones.notes[i] = 0
+        }
+        if !begin(t, mut zeros, 0) || !begin(t, mut ones, 0) { return .Some("closed") }
+        if differs(zeros.run, ones.run) is .Some(byte) { return .Some("reset $byte") }
+        for tick in 0..TICKS {
+            if round == 0 && tick % 6 == 0 { random = mash(random) }
+            let keys = random >> 8 & KEYS
+            if round > 0 { t.say(zeros, "agent ${round - 1} $tick"); keys = Session.agent(round - 1, zeros.run[..1], mut zeros.notes) }
+            t.say(zeros, "tick $tick")
+            if Session.advance(keys, mut zeros.run[..1], mut zeros.notes, mut zeros.output) != 1 { return .Some("refused $tick $round $keys") }
+            if round > 0 { t.say(ones, "agent ${round - 1} $tick"); keys = Session.agent(round - 1, ones.run[..1], mut ones.notes) }
+            t.say(ones, "tick $tick")
+            if Session.advance(keys, mut ones.run[..1], mut ones.notes, mut ones.output) != 1 { return .Some("refused $tick $round $keys") }
+            if differs(zeros.run, ones.run) is .Some(byte) { return .Some("step $byte $tick") }
+        }
+    }
+    // What a player saves, and what a recording starts with, must lead back to the same world.
+    for i in 0..33u32 {
+        let value = if i == 0 { PROFILE } else { 1u32 << (i - 1) }
+        if value == 0 || value > PROFILE { break }
+        begin(t, mut zeros, value)
+        let first = zeros.run.clone()
+        t.say(zeros, "profile")
+        let kept = Session.profile(zeros.run[..1])
+        begin(t, mut zeros, kept)
+        if kept > PROFILE || differs(zeros.run, first) is .Some(_) { return .Some("profile $kept $value") }
+    }
+    if @DRAWS@ { return picture(t, mut zeros) }
+    .None
+}
+
+fn picture(t: Trace, mut side: Side) -> Option<str> needs { Session, std.sys.Stdio } {
+    let frame = filled(@FRAME@, 0x01010101)
+    begin(t, mut side, 0)
+    t.say(side, "draw")
+    let drawn = Session.draw(side.run[..1], side.notes, mut frame[..if @LIST@ { 1 } else { frame.len() }], mut side.output)
+    if @PACKETS@ {
+        // Word 2 of a list says why it was refused. Word 32 counts what is in any picture.
+        if drawn != 1 { return .Some("draw ${if @LIST@ { frame[2] & 255 } else { 0 }}") }
+        return if frame[32] == 0 { .Some("draw 0") } else { .None }
+    }
+    for pixel in frame { if pixel != 0x01010101 { return .None } }
+    .Some("paint")
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() == 0 { return 2 }
+    let bytes = std.sys.Fs.read(args[0]) ?? []
+    if bytes.len() != WORLD { return 2 }
+    let dirt = filled(WORLD / 4, 0)
+    for i in 0..bytes.len() { dirt[i / 4] = dirt[i / 4] | bytes[i].to_u32() << (i % 4 * 8).to_u32() }
+    let problem = provide { Session } { check(Trace { on: args.len() > 1 }, dirt) }
+    if problem is .Some(text) {
+        print("problem $text")
+        return 3
+    }
+    print("sound")
+    0
+}

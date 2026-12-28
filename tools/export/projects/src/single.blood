@@ -1,0 +1,134 @@
+namespace projects
+
+// One run needs no scheduler. Replace the campaign's entry with a small program around the session that every
+// player opens. The part that knows the game goes into its own namespace, as in tools/pixels/session.mjs.
+
+priv const SINGLE_FOLDER: str = "tools/pixels/worker"
+priv const SINGLE_NOTES: u64 = 32 // rend.play.NOTES
+
+priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Value, room: u64)
+    needs { std.sys.Fs } fails { Invalid } {
+    let name = field(project, "name").as_str() ?? ""
+    let home = field(project, "home").as_str() ?? ""
+    let typed = field(project, "typed").as_bool() ?? false
+    let at = stage_path(root, name, home, home)
+    let session = "${at}/src/rend_session.blood"
+    if files.contains(session) { fail Invalid { message: "rend_session.blood is reserved for the generated session" } }
+    let package = files.lookup("${at}/package.blood") ?? ""
+    if !package.contains("Dep { name: \"rend\"") { fail Invalid { message: "${home}/package.blood needs Dep { name: \"rend\" }" } }
+
+    let values = single_values(files, project, name, at, typed, room)?
+    let game = if typed { "single_typed" } else { "single_words" }
+    files.insert(session, stage_fill(single_template(root, game)?, values)?)
+    files.insert("worker_entry/package.blood",
+        "Package { name: \"worker_entry\", entry: \"worker_entry.main\", deps: [Dep { name: \"${name}\" }] }\n")
+    files.insert("worker_entry/src/main.blood", stage_fill(single_template(root, "single")?, values)?)
+}
+
+priv fn single_template(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let path = "${root}/${SINGLE_FOLDER}/${name}.blood.in"
+    std.sys.Fs.read_text(path) ?? fail Invalid { message: "Cannot read ${path}" }
+}
+
+priv fn single_number(obj: std.json.Value, key: str) -> u64 { field(obj, key).as_u64() ?? 0 }
+
+priv fn single_side(sides: std.json.Value, i: u64) -> u64 { (sides.at(i) ?? .Null).as_u64() ?? 0 }
+
+// The tapes of small stages keep ten bits for each axis. Larger ones borrow from the length of a run.
+priv fn single_bits(size: u64) -> u64 {
+    let bits = 10u64
+    while (1u64 << bits.to_u32()) < size { bits += 1 }
+    bits
+}
+
+priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, at: str, typed: bool, room: u64)
+    -> Map<str, str> fails { Invalid } {
+    let tape = field(project, "tape")
+    let magics = field(tape, "magic")
+    let rules = magics.len()
+    let magic = if rules == 0 { "" } else { (magics.at(rules - 1) ?? .Null).as_str() ?? "" }
+    if magic.len() != 4 { fail Invalid { message: "Recordings need a different magic for each rule version, such as ABC1" } }
+    let word = 0u64
+    for i in 0..4u64 { word = word * 256 + magic.byte(3 - i).to_u64() }
+
+    let policies = field(project, "policies").len()
+    let metrics = core_keys(field(project, "metrics"))
+    let labels = [std.json.encode<str>(metric) for metric in metrics]
+    let width = single_number(project, "width")
+    let height = single_number(project, "height")
+    let stage = field(field(project, "screen"), "max")
+    let x_bits = single_bits(if stage.is_array() { single_side(stage, 0) } else { width })
+    let y_bits = single_bits(if stage.is_array() { single_side(stage, 1) } else { height })
+
+    let messages = field(project, "messages")
+    let inbox = messages is .Object { .. }
+    let places = single_number(field(project, "pictures"), "places")
+    let history = if typed { std.num.max(single_number(project, "history"), SINGLE_NOTES) } else { 0u64 }
+    let start = if inbox { SINGLE_NOTES + 2 + single_number(messages, "words") } else { 0u64 }
+    if start + places > history { fail Invalid { message: "${name} has no room for its messages" } }
+    let opening: Vec<str> = []
+    let initial = field(project, "initial")
+    for i in 0..initial.len() { opening.push("${single_side(initial, i)}") }
+
+    let limits = field(field(project, "screen"), "min")
+    let box = if !inbox { "" } else {
+        let text = "words: ${single_number(messages, "words")}, queue: ${single_number(messages, "queue")}, engine: ${single_number(messages, "engineWords")}"
+        if stage.is_array() {
+            text.push(", min_w: ${single_side(limits, 0)}, min_h: ${single_side(limits, 1)}, max_w: ${single_side(stage, 0)}, max_h: ${single_side(stage, 1)}")
+        }
+        text
+    }
+
+    let out = Map.new<str, str>()
+    out.insert("GAME", name.clone())
+    out.insert("ROOM", "${room}")
+    out.insert("WIDTH", "${width}")
+    out.insert("HEIGHT", "${height}")
+    out.insert("KEYS", "${single_number(project, "keys")}")
+    out.insert("WORDS", "${single_number(project, "words")}")
+    out.insert("VERSIONS", "${rules}")
+    out.insert("HISTORY", "${history}")
+    out.insert("INBOX", box)
+    out.insert("POLICIES", "${policies}")
+    out.insert("METRICS", "${metrics.len()}")
+    out.insert("LABELS", std.text.join(labels, ", "))
+    out.insert("MAGIC", "${word}")
+    out.insert("PROFILE", "${single_number(tape, "profile")}")
+    out.insert("YSHIFT", "${x_bits}")
+    out.insert("RUNSHIFT", "${x_bits + y_bits}")
+    out.insert("INBOXAT", "${start}")
+    out.insert("INBOXROOM", "${if inbox { history - places - start } else { 0u64 }}")
+    out.insert("PLACES", "${places}")
+    out.insert("PICTURES", "${single_number(field(project, "pictures"), "kind")}")
+    out.insert("OPENINGS", "${opening.len()}")
+    out.insert("OPENING", std.text.join(opening, ", "))
+    // Only a game with policies has to say when it ends, and only one with metrics has to measure itself.
+    out.insert("TICK", if !typed && single_defines(files, at, name, "tick_version") { "tick_version(version, keys, x, y, mut s)" } else { "tick(keys, x, y, mut s)" })
+    out.insert("AGENT", if policies == 0 { "0" } else { "agent(s, policy)" })
+    out.insert("START", if policies == 0 { "0" } else { "start_profile(policy)" })
+    out.insert("OUTCOME", if policies == 0 { "0" } else { "outcome(g.world)" })
+    let observations = if has(project, "observations") { single_number(project, "observations") } else { 1u64 }
+    out.insert("OBSERVE", if metrics.len() == 0 { "0" } else { "observe(${observations}, g.world, mut fields)" })
+    out
+}
+
+// Whether the game's own namespace defines an optional function. The compiler would answer too, at the price of a run.
+priv fn single_defines(files: Map<str, str>, at: str, name: str, function: str) -> bool {
+    let folder = "${at}/src/"
+    for path in files.keys_view() {
+        if !path.starts_with(folder) { continue }
+        let inside = false
+        for line in (files.lookup(path) ?? "").lines() {
+            let text = line.trim()
+            if text.starts_with("namespace ") {
+                let rest = text.replace("namespace ", "").split("//")
+                inside = rest[0].trim().replace(";", "") == name
+            }
+            if !inside { continue }
+            for start in ["fn ", "pub fn ", "priv fn "] {
+                if text.starts_with("${start}${function}(") { return true }
+            }
+        }
+    }
+    false
+}

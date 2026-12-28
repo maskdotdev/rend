@@ -1,0 +1,44 @@
+namespace projects
+
+// Names a worker by everything that decides its code. tools/pixels/worker.mjs computes the same names,
+// so both find each other's builds. Change them together.
+
+/// What decides a build besides its sources. `stamp` names the compiler, as compilerStamp in tools/lib/tools.mjs does.
+priv struct Builder { compiler: str, stamp: str, os: str, arch: str, cpu: str, cc: str }
+
+priv fn build_flags(os: str) -> Vec<str> {
+    let flags: Vec<str> = ["--release", "--opt", "3"]
+    if os == "darwin" {
+        flags.push("--lto")
+        flags.push("full")
+    }
+    flags
+}
+
+priv fn build_fingerprint(by: Builder, files: Map<str, str>) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update("${by.stamp}\0${by.os}\0${by.arch}\0${by.cpu}\0${by.cc}")
+    for flag in build_flags(by.os) { hash.update("\0${flag}") }
+    for name in build_names(files) {
+        let text = files.lookup(name) ?? ""
+        // JavaScript counts UTF-16 units.
+        hash.update("\0${name}\0${core_units(text)}\0")
+        hash.update(text)
+    }
+    build_hex(hash.finish())
+}
+
+/// The first 24 hexadecimal digits of a digest.
+priv fn build_hex(digest: [u8; 32]) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..12u64 { bytes.push(digest[i]) }
+    std.text.to_hex(bytes)
+}
+
+/// The paths in order. They are ASCII, where the order of bytes is the order of JavaScript.
+priv fn build_names(files: Map<str, str>) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in files.keys_view() { names.push(name.clone()) }
+    names.sort()
+    names
+}
