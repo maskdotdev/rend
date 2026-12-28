@@ -236,7 +236,7 @@ The fork is certain, since anyone can repeat it. That nothing later wins is only
 ./rend inspect driftline lost.drf --against fbbc006eabd5
 ```
 
-`--rules NAME` answers the other questions under that build. Builds stay in `.rend/pixels/GAME/web` until you delete them, and have other names than the workers of `playtest --against`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` refuses them. Use `./rend replay GAME FILE --at N` for their metrics.
+`--rules NAME` answers the other questions under that build. Headless replay and inspection use the 12-character name printed by `inspect`. The native executable and the compiler's field layout stay together in `.rend/recorders/GAME`. A game update can add or move fields, so a comparison reads each build's own layout. Campaign workers for `playtest --against` and WebAssembly builds for pictures have their own names. An older WebAssembly build alone cannot supply a native inspection. For a picture from an older web build use its web name with `--rules` and explicit moments with `--at`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` refuses them. Use `./rend replay GAME FILE --at N` for their metrics.
 
 A picture says more than fields. `./rend replay moth lost.moth --sheet lost.png` shows a whole run at once and `--when 'passed changed'` picks the moments. [Neither needs a browser](games.md#see-it-without-a-window).
 
@@ -251,19 +251,7 @@ Write what you would have done instead and try it from any input of a recording.
 
 The recording is verified to its end first. Every script then starts from the same world, just before input 200, and stops when the run is won or lost. With `--policy` a bot plays on after each script. The report has the outcome, metrics and hash of every try. `--save` keeps a single try as an ordinary recording. `fork` is shorter when one changed input is enough.
 
-A tool can do the same step by step with [`practice`](../tools/pixels/practice.mjs).
-
-```js
-const game = await practice(project, bytes, { at: 200 })
-game.tick(1)                  // keys, x, y and messages, returns "running", "win" or "loss"
-game.tick(game.agent(0))      // the first policy, with notes that belong to this try
-game.look()                   // inputs, outcome, metrics and hash
-const better = game.encode()  // this try as a recording
-game.retry()                  // back to input 200, without notes
-game.cancel()                 // drops everything
-```
-
-Practice runs on a machine of its own that exists only between `practice` and `cancel`. It takes the bytes of a recording and never a running world, so it cannot reach a live run, its bot's notes, its waiting input or a save. Without practice nothing is copied and no tick costs more. A recording holds no notes, so a bot starts without them, as in a fork. Messages that were recorded with the first input arrive again. Later ones do not, except pictures, which arrive one tick after the request.
+An agent can pass several `--practice` paths to compare scripts in one process. Read the JSON `tries` array in argument order. Each try restores the snapshot and starts with empty bot notes. The worker takes only a recording and script files. It has no access to a live session or its profile. Messages recorded with the first input arrive again. Later ones do not, except pictures, which arrive one tick after the request.
 
 Pages and the Mac player do not offer this yet, so `--rematch` still refuses a typed game.
 

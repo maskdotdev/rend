@@ -29,7 +29,9 @@ Use `--target web` to watch in a browser alone. Omit the target to verify the re
 ./rend replay riftfall tests/riftfall/cases/46-loss.rfr
 ```
 
-`./rend playtest` uses Blood and the native compiler for every mode. A single run records the inputs of a policy or a JSON script. Use `--save` to keep its tape. Rend publishes a complete recording only after the run succeeds and refuses to replace an existing file. The independent `./rend replay` command still uses Node and WebAssembly.
+`./rend playtest` uses Blood and the native compiler for every mode. A single run records the inputs of a policy or a JSON script. Use `--save` to keep its tape. Rend publishes a complete recording only after the run succeeds and refuses to replace an existing file. Headless `replay`, `fork`, `inspect` and scripted practice use the same native toolchain. Every run must reach the final world named by the tape, even when you ask for the very first input. A fork saves the state before the chosen input, verifies the rest of the original run, then restores that state to play the new input. Only a successful branch can publish a new recording.
+
+Pictures, interactive players and evidence still need their platform tools. These hosts replay independently with the session they actually display. The native recorder and its inspection code stay out of game exports.
 
 Each job reuses a world. The worker skips the display, art, sound, practice history and per-tick messages. It reduces observations in seed order and reports the first win and loss when present. Run that seed on its own with `--save` to investigate.
 

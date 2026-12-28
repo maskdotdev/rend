@@ -30,6 +30,8 @@ cp -R "$dir/src/tools/pixels/worker/src" "$dir/catalog/tools/pixels/worker/"
 cp tools/pixels/worker/package.blood tools/pixels/worker/*.blood.in "$dir/catalog/tools/pixels/worker/"
 cp -R "$dir/src/engine" "$dir/catalog/"
 cp -R templates/lantern "$dir/catalog/examples/"
+cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
+cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
 cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
@@ -114,6 +116,18 @@ done
         ./rend playtest lantern --policy pilot --trials 4 --jobs 2 > campaign
         grep -qF '"runs":4' campaign
         grep -qF '"jobs":2' campaign
+        # Quiver keeps its state in numbered words. Release an arrow one tick
+        # sooner, then hand over to Lead. Pin the parent and winning worlds.
+        ./rend playtest quiver --seed 2 --policy snap --save miss > loss
+        grep -qF '"hash":4121437477' loss
+        ./rend fork quiver miss --at 57 --keys none --policy lead --save hit > win
+        grep -qF '"parent":4121437477' win
+        ./rend replay quiver hit > verified
+        grep -qF '"outcome":"win"' verified
+        grep -qF '"hash":502492073' verified
+        ./rend replay quiver miss > verified
+        grep -qF '"outcome":"loss"' verified
+        grep -qF '"hash":4121437477' verified
         # Swarm's 100,000 birds have no default initializer. Compare the entire
         # six-tick recording to the independent WebAssembly player's bytes.
         ./rend playtest ./swarm --policy leader --ticks 6 --save flight > large
