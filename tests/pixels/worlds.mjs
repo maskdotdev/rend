@@ -267,6 +267,7 @@ async function pages() {
   const path = await artwork(game), { atlas } = opened(readFileSync(path))
   assert.deepEqual(atlas, ["a.png", "b.png"].map(file => readFileSync(join(game.home, file))))
   const parts = packAtlas(atlas)
+  assert.match((await built(game)).script, /Invalid atlas page count/)
   assert.throws(() => atlasPages(parts.subarray(0, -1)), /Missing atlas page 1/)
   assert.throws(() => packAtlas([Buffer.alloc(8 << 20), Buffer.alloc(8 << 20)]), /16 MiB/)
   repaint([0, 0, 255])
@@ -280,6 +281,10 @@ async function pages() {
   const one = { ...single, ...gameProject({ ...settings, presentation: { atlas: [single.presentation.atlas] } }, "export.json", join(root, single.home)) }
   assert.deepEqual(one, single)
   assert.equal(await web(one), await web(single))
+  assert.doesNotMatch((await built(single)).script, /Invalid atlas page count|REND_ONLY_MATERIAL/)
+  const preview = await built(single, { preview: true })
+  assert.match(preview.script, /Invalid atlas page count/)
+  assert.match(preview.script, /REND_ONLY_MATERIAL/)
 }
 
 /** What a page carries, taken apart as its presenter does it. */

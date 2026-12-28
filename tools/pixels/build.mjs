@@ -331,7 +331,11 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     ...(pads ? ["platform/web/pads.css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
     ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : []),
     ...(screen && pads ? ["platform/web/screen-pads.css"] : [])]
-  const quads = preview || presentation?.fragment ? "{ quadPresenter }" : "{ plainQuadPresenter as quadPresenter }"
+  // A preview can gain pages or custom shaders while running. A fixed player
+  // only needs the readers for the artwork bundled with it.
+  const directories = Array.isArray(presentation?.atlas) || Array.isArray(presentation?.background)
+  const quads = preview || presentation?.fragment ? "{ quadPresenter }" :
+    directories ? "{ plainQuadPresenter as quadPresenter }" : "{ singlePagePresenter as quadPresenter }"
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, quads, "platform/web/quads.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],

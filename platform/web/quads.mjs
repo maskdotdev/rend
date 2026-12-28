@@ -445,13 +445,20 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
  *  hears that the picture is gone for now and `restored()` that it can be drawn again. */
-export function quadPresenter(canvas, options) { return present(canvas, options, materials) }
+export function quadPresenter(canvas, options) { return present(canvas, options, atlasPages, backgroundPages, materials) }
 
 // Fixed exports with only the built-in shapes and sprites can leave the entire
 // material sorter out of the download. Previews may gain a material on reload.
-export function plainQuadPresenter(canvas, options) { return present(canvas, options) }
+export function plainQuadPresenter(canvas, options) { return present(canvas, options, atlasPages, backgroundPages) }
 
-function present(canvas, { display, preserve, lost, restored, fail, pictures } = {}, arrange) {
+// A single PNG or WebP needs neither directory reader.
+function single(bytes) {
+  if (bytes[0] !== 137 && bytes[0] !== 82) throw Error("Expected a single picture")
+  return [bytes]
+}
+export function singlePagePresenter(canvas, options) { return present(canvas, options, single, single) }
+
+function present(canvas, { display, preserve, lost, restored, fail, pictures } = {}, sheetsOf, backgroundsOf, arrange) {
   const quads = renderer(canvas, { preserve, pictures }, arrange)
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
@@ -492,8 +499,8 @@ function present(canvas, { display, preserve, lost, restored, fail, pictures } =
     const text = part => new TextDecoder().decode(part)
     const sharp = info.getUint32(28, true)
     if (sharp > 1) throw Error("Invalid atlas filter")
-    const sheets = atlasPages(parts[2])
-    const files = [...sheets, ...backgroundPages(parts[3])]
+    const sheets = sheetsOf(parts[2])
+    const files = [...sheets, ...backgroundsOf(parts[3])]
     const decoded = await Promise.allSettled(files.map(picture))
     const failed = decoded.find(result => result.status === "rejected")
     if (failed) {
