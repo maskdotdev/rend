@@ -12,7 +12,7 @@ import { artwork, native, root, wasm, web } from "./build.mjs"
 import { alike, encoder, lighter } from "./lossless.mjs"
 import { checkPictureFile } from "./packet-art.mjs"
 import { machine, pictureMessage, usedWords } from "./machine.mjs"
-import { playerFor } from "./targets.mjs"
+import { playerFor, players } from "../export/targets.mjs"
 import { called } from "../export/project.mjs"
 import { downloadName, packageKey, siteFiles } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
@@ -24,11 +24,12 @@ const file = (name, bytes) => ({ name, bytes: bytes.length, sha256: sha256(bytes
 const need = (passed, message) => { if (!passed) throw Error(message) }
 const stamp = ({ id }, version) => `<meta name="rend-export" content="${id} ${version}">`
 
-export function accept(project, { targets, player }) {
+export function accept(project, { targets, player }, decisions) {
   need(!player || ["session", "portable", "sdl"].includes(player),
     `--player ${player} needs a legacy cartridge. Use --player session for ${project.title}`)
+  decisions ??= players(project, player)
   for (const target of targets) {
-    if (playerFor(project, target, player) !== "portable") continue
+    if (playerFor(decisions, target) !== "portable") continue
     target.player = "portable"
     if (target.name === "macos" && target.arch === "arm64") target.key = packageKey(target.name, target.arch, target.player)
   }

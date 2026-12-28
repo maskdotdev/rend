@@ -12,7 +12,7 @@ import { packageKey } from "../../tools/export/verify.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { catalog, resolved } from "../../tools/pixels/catalog.mjs"
 import { accept } from "../../tools/pixels/export.mjs"
-import { targets } from "../../tools/pixels/targets.mjs"
+import { targets as platforms } from "../../tools/export/targets.mjs"
 import { block, unique } from "../pixels/moth.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), launcher = join(root, "rend")
@@ -66,6 +66,7 @@ test("every game of the catalog", () => {
     assert.equal(game, name)
     assert.deepEqual(renderers.filter(entry => entry.default).map(({ name }) => name), [renderer], name)
     assert.ok(targets.every(({ player, refused }) => !player !== !refused), name)
+    assert.deepEqual(targets.map(t => [t.target, t.arch]), Object.entries(platforms).flatMap(([os, archs]) => archs.map(arch => [os, arch])))
     assert.equal(at({ targets }, "web").player, "session", name)
   }
 })
@@ -126,7 +127,7 @@ test("an export refuses what the description refuses, before a build", () => {
 
 test("the targets are those of ./rend export", () => {
   const { stdout } = rend(["export", "--help"])
-  assert.deepEqual(stdout.match(/--target NAME +(.+)/)[1].split(/, | or /).sort(), Object.keys(targets).sort())
+  assert.deepEqual(stdout.match(/--target NAME +(.+)/)[1].split(/, | or /).sort(), Object.keys(platforms).sort())
 })
 
 test("invalid settings and arguments", () => {

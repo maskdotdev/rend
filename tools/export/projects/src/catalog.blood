@@ -1,11 +1,11 @@
 namespace projects
 
 // The order is the public export order, including both architectures of desktop targets.
-priv fn delivery(mut list: buf<std.json.Value>, game: std.json.Value, target: str, arch: str) {
+priv fn delivery(mut list: buf<std.json.Value>, game: std.json.Value, target: str, arch: str, portable: bool) {
     let row = std.json.object()
     row.push("target", string_value(target))
     row.push("arch", string_value(arch))
-    let native = target == "macos" && arch == "arm64"
+    let native = !portable && target == "macos" && arch == "arm64"
     if target == "online" && !(field(game, "typed").as_bool() ?? false) {
         row.push("refused", string_value("The online target needs a game with a typed world. Use --target web for this one."))
     } else if target == "web" || target == "online" {
@@ -20,15 +20,15 @@ priv fn delivery(mut list: buf<std.json.Value>, game: std.json.Value, target: st
     list.push(row.finish())
 }
 
-priv fn targets(game: std.json.Value) -> std.json.Value {
+priv fn targets(game: std.json.Value, portable: bool) -> std.json.Value {
     let rows = std.buf.new<std.json.Value>()
-    for name in ["web", "online"] { delivery(mut rows, game, name, "wasm32") }
+    for name in ["web", "online"] { delivery(mut rows, game, name, "wasm32", portable) }
     for name in ["macos", "linux"] {
-        delivery(mut rows, game, name, "arm64")
-        delivery(mut rows, game, name, "x64")
+        delivery(mut rows, game, name, "arm64", portable)
+        delivery(mut rows, game, name, "x64", portable)
     }
-    delivery(mut rows, game, "windows", "x64")
-    for name in ["windows", "android", "ios-simulator", "ios"] { delivery(mut rows, game, name, "arm64") }
+    delivery(mut rows, game, "windows", "x64", portable)
+    for name in ["windows", "android", "ios-simulator", "ios"] { delivery(mut rows, game, name, "arm64", portable) }
     .List { items: rows }
 }
 
@@ -47,7 +47,7 @@ priv fn report(root: str, found: Found, resolved: Resolved) -> std.json.Value ne
     size.push("ticks", std.json.Value.from_u64(ticks))
     size.push("bytes", std.json.Value.from_u64((bytes + unit - 1) / unit * unit))
     out.push("recording", size.finish())
-    out.push("targets", targets(resolved.project))
+    out.push("targets", targets(resolved.project, false))
     out.finish()
 }
 

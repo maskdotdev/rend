@@ -56,9 +56,11 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         return source_plan(root, Found { name: args[3].clone(), home: args[4].clone() }, args[5])?.encode()
     }
     if op == "catalog" { return catalog(root, true, true)? }
-    if (op == "settings" || op == "presentation") && args.len() == 6 {
+    let settings = (op == "settings" || op == "presentation") && args.len() == 6
+    if settings || (op == "targets" && args.len() == 4) {
         let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail Invalid { message: "Cannot read project settings" }
         let raw = std.json.Value.parse_bytes(input.view_of()) ?? fail Invalid { message: "Invalid project JSON" }
+        if op == "targets" { return targets(raw, args[3] == "portable" || args[3] == "sdl").encode() }
         let project = canonical(raw)
         let home = path_relative(root, args[4])
         if op == "presentation" { return presentations(project, args[3], Location { root, home }, args[5])?.selected.encode() }
@@ -70,6 +72,13 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         let out = std.json.object()
         out.push("name", string_value(found.name))
         out.push("home", string_value(found.home))
+        return out.finish().encode()
+    }
+    if op == "export" && args.len() == 5 {
+        let game = resolve_game(root, found, renderer_for(root, found), true, true)?
+        let out = std.json.object()
+        out.push("project", game.project)
+        out.push("targets", targets(game.project, args[4] == "portable" || args[4] == "sdl"))
         return out.finish().encode()
     }
     if op != "game" && op != "project" { fail Invalid { message: USAGE } }

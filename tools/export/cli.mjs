@@ -6,10 +6,11 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual, parseArgs } from "node:util"
 import { tools } from "../lib/tools.mjs"
-import { targets as platforms, playerFor } from "../pixels/targets.mjs"
+import { targets as platforms, playerFor } from "./targets.mjs"
+import { projects } from "./resolver.mjs"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
-import { buildGame, gameArgument, readGame, readProject, sha256 } from "./project.mjs"
+import { buildGame, gameArgument, readGame, sha256 } from "./project.mjs"
 import { downloadName, inspect, packageKey, siteFiles, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
@@ -255,8 +256,8 @@ async function main() {
   if (!opts) return console.log(help)
   process.chdir(root)
   run.verbose = opts.verbose
-  const project = readProject(opts.name)
-  for (const target of opts.targets) if (target.name === "online") playerFor(project, target)
+  const { project, targets } = projects("export", [opts.name, opts.player ?? ""])
+  for (const target of opts.targets) if (target.name === "online") playerFor(targets, target)
   // Keep compact releases and standalone four-field cartridges reproducible.
   const compact = typeof project.controls === "string"
   const existing = compact && releaseKind(project, opts)
@@ -265,7 +266,7 @@ async function main() {
   if (session) {
     const game = compact ? readGame(opts.name) : project, player = await import("../pixels/export.mjs")
     if (opts.check) return player.verify(game, opts, run)
-    player.accept(game, opts)
+    player.accept(game, opts, compact ? undefined : targets)
     return report(game, opts, () => game, (game, target, version, temp, run) =>
       player.make(game, target, version, temp, run, native))
   }
