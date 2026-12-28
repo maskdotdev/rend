@@ -28,7 +28,7 @@ cd rend
 
 `./rend test` plays ten quick scenarios. `./tools/check` runs the full set and takes a few minutes. If a compiler is missing or too old, `./rend` stops before building and says what to install.
 
-For the examples below, add Node.js 22.16+ with npm. Building web pages also uses Bun. On a Mac, WebAssembly builds need `wasm-ld` from `brew install llvm lld`. See [toolchain setup](docs/preview.md#set-up-a-workstation). The artwork and sound effects are included.
+You can run `./rend games` and `./rend games riftfall --json` with Blood and a native compiler alone. For game builds, playtests and the full check suite, add Node.js 22.16+ with npm. Building web pages also uses Bun. On a Mac, WebAssembly builds need `wasm-ld` from `brew install llvm lld`. See [toolchain setup](docs/preview.md#set-up-a-workstation). The artwork and sound effects are included.
 
 ## Choose a game
 

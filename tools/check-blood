@@ -40,13 +40,25 @@ done
     PATH=$dir/bin
     export PATH
     (cd "$dir/catalog"
-        ./rend games --json > games
-        grep -qF '"name":"lantern"' games
+        # Two cold readers must see a complete binary. Then remove compiler access.
+        ./rend games --json > games &
+        reader=$!
         ./rend games lantern --json > by-name
+        wait "$reader"
+        grep -qF '"name":"lantern"' games
+        export BLOOD="$dir/no-compiler"
         (cd examples/lantern && ../../rend games . --json) > by-folder
         cmp by-name by-folder
         grep -qF '"recording":{"ticks":216000,' by-name
         grep -qF '"typed":true' by-name
+        printf '%s\n' '{"title":}' > examples/lantern/export.json
+        if ./rend games lantern --json > invalid 2> reason; then
+            echo "The resolver accepted an invalid manifest after an edit" >&2
+            exit 1
+        fi
+        [ ! -s invalid ]
+        grep -qF "examples/lantern/export.json" reason
+        grep -qF "line 1 column" reason
     )
     ./rend build
     ./rend test

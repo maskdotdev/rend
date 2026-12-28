@@ -61,7 +61,7 @@ Select the oldest physical iPhone and a low-memory Android phone the team intend
 
 ### Count every byte
 
-Start with the [project download limit](../tools/pixels/project.mjs) of 1,000,000 bytes by default. Keep the complete offline web starter below that limit. Report raw, compressed and installed totals separately. Do not apply one web number to a signed native package. Derive a per-target cap from the first clean export of an empty game, the starter and a content-heavy game. Record the exact limits before accepting the next size change. Keep the existing smaller or game-specific limits in force.
+Start with the [project download limit](../tools/export/projects/src/core.blood) of 1,000,000 bytes by default. Keep the complete offline web starter below that limit. Report raw, compressed and installed totals separately. Do not apply one web number to a signed native package. Derive a per-target cap from the first clean export of an empty game, the starter and a content-heavy game. Record the exact limits before accepting the next size change. Keep the existing smaller or game-specific limits in force.
 
 - Report engine, rules, art, fonts, audio, shaders and packaging separately. Include the first playable level, later downloads, peak unpacking space, steady disk use, retained rollback copy and cache cap. Never hide mandatory files behind a small loader.
 - Compile out unused systems, including the updater in an offline-only game. Deduplicate assets by content, strip development data, subset fonts and pack by first use and change frequency. Break large bundles where a tiny edit forces a large transfer. Compare compression savings against decode time, memory and picture quality on the slowest device.
@@ -73,7 +73,7 @@ At revision `eb62ba6`, 10 of 12 catalog games use numbered words. Driftline and 
 
 | Decision | Owner | Remove or prevent |
 | --- | --- | --- |
-| Resolve defaults, input bindings, limits and capabilities once per build | [Project validation](../tools/pixels/project.mjs) and [presenter selection](../tools/pixels/presentation.mjs) | A second interpretation in Studio, the exporter, docs or a player |
+| Resolve defaults, input bindings, limits and capabilities once per build | [Project validation](../tools/export/projects/src/core.blood) and [presenter selection](../tools/export/projects/src/presentation.blood) | A second interpretation in Studio, the exporter, docs or a player |
 | Advance time, apply input and order outside messages | [Typed](../engine/src/play.blood) and [word](../engine/src/pixels.blood) implementations behind the current session | Host-specific game rules, parallel simulation loops and game-name checks |
 | Name state for tools | [Layouts](../tools/pixels/world.mjs), [fields](../tools/pixels/fields.mjs) and game declarations | Raw game offsets in tools or clients. The game owns the names. |
 | Choose pictures, sounds and device interaction | Presenters and host adapters | Renderer choices changing rules, saves, workers or tape identity |
@@ -89,14 +89,16 @@ Measure progress by the work a developer can finish with Blood and the dependenc
 | --- | --- | --- |
 | Share deterministic tools | Native campaigns, WebAssembly probes and device courses now use [one Blood input generator](../tools/pixels/worker/src/press.blood). | Pinned inputs, recordings and results match. A change to the generator invalidates only builds that use it. No test code enters a release. |
 | Author a complete game | The [starter](first-game.md) uses Blood for all game code and JSON for settings and sound cues. Browser audio and input calls stay in the host. | From a clean external folder, change the rules, art, sound and controls, then play, record, inspect and export without writing JavaScript. |
-| Run the core development loop without Node or Bun | Start with the existing [Blood CLI](../tools/cli/src/). Move project resolution, replay, inspection, forks and campaign scheduling one command at a time. | In a clean environment with the pinned Blood and native toolchains, hide Node and Bun from PATH. Build a native game, run a seeded campaign, replay a loss, inspect a field and save a winning branch. The public commands, exit status and machine-readable results must agree. |
+| Discover and configure projects in Blood | [The resolver](../tools/export/projects/src/) powers `./rend games`, including external folders. The build hosts consume its validated settings, player decisions and package graph. | Build and run the catalog without JavaScript. Keep command output, error locations, inputs, ordered build files and shipped bytes covered by tests. Measure cold startup, repeated reads and a whole catalog. |
+| Run the core development loop without Node or Bun | Next, stage and run one native seeded campaign from a resolved project. Then move replay, inspection, forks and scheduling one command at a time. | In a clean environment with the pinned Blood and native toolchains, hide Node and Bun from PATH. Build a native game, run a seeded campaign, replay a loss, inspect a field and save a winning branch. The public commands, exit status and machine-readable results must agree. |
 | Simplify players and delivery | Move portable save, update and asset decisions behind Blood interfaces. Reuse established signing libraries, platform storage, GPU APIs and browser services. | The same failure fixtures cover each host. Interrupted upgrades, rollback and offline play preserve progress. List every remaining external requirement by target. |
 
 **What works today**
 
 - Run `node tests/pixels/check.mjs players` and `node tests/worker/check.mjs` to compare the WebAssembly and native test players with the same pre-migration reference. Run `node tests/pixels/sources.mjs` to check that local commands reuse a single module after an edit and the site and shipped games leave the test players out.
-- Run `node tests/games/starter.mjs` to exercise [Lantern](../templates/lantern/) in a separate folder. The author writes no JavaScript. The development tools still use Node and the web build uses Bun.
-- Run [`./tools/check-blood`](../tools/check-blood) to build the native fixture CLI without JavaScript sources, Node or Bun on its build path. It plays 10,000 seeded trials, records a known bug, compares the case byte for byte, reproduces the failure and checks the corrected rule 100 times. This covers the Targets fixture. The next step is to resolve a real game by name or folder without Node, including the same diagnostics for invalid projects.
+- Run `node tests/games/starter.mjs` to exercise [Lantern](../templates/lantern/) in a separate folder. The author writes no JavaScript. Building and playing still use Node and the web build uses Bun.
+- Run [`./tools/check-blood`](../tools/check-blood) to build both native tools without JavaScript sources, Node or Bun. It lists Lantern and compares its settings by name and folder. The Targets fixture runs 10,000 seeded trials, records a known bug, compares the case byte for byte, reproduces the failure and checks the corrected rule 100 times.
+- Run `./rend blood test tools/export/projects --format=compact` for the resolver and `node --test tests/games/describe.mjs` for the public command and export decisions. The [host bridge](../tools/export/resolver.mjs) retains the path to the executable for one process. Batch related requests to avoid repeated process launches. Always read fresh project data when a preview rebuilds.
 
 **How a port earns its place**
 

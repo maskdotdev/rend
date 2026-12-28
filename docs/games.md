@@ -41,7 +41,9 @@ The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm lin
 ./rend games ../moth --json
 ```
 
-This validates one game, here or in [its own folder](#keep-a-game-in-its-own-folder), and prints the settings that the tools share. It builds nothing.
+This validates one game, here or in [its own folder](#keep-a-game-in-its-own-folder), and prints the settings that the tools share. The first call builds a small native [Blood resolver](../tools/export/projects/src/) with the pinned toolchain. Later calls reuse it until its sources or the pinned Blood version change. Neither Node nor Bun is required. The game itself is never compiled by this command.
+
+Rend reads the manifests and asset settings on each request. The catalog checks the dependencies and source paths of all games together. Asking about just one game reads its settings even if another project is broken. Session builds and campaign workers use the same [package discovery](../tools/export/projects/src/discovery.blood) before staging their files.
 
 | Field | What it holds |
 | --- | --- |
@@ -51,7 +53,7 @@ This validates one game, here or in [its own folder](#keep-a-game-in-its-own-fol
 | `recording` | The longest recording in ticks and the most bytes that a recording file may have |
 | `targets` | For each export target and architecture either the `player` that `./rend export` uses without `--player`, or `refused` with the reason |
 
-`session` is the page or the native Mac app and `portable` is the SDL player. [One function](../tools/pixels/targets.mjs) decides this for the description and for session exports, so a refused export stops before anything is built. The answer is about the settings of the game. It does not say which SDKs this computer has, whether the artwork exists or whether the rules compile. The [compact players](#build-and-update) of Sunskip and Wispwake are not listed.
+`session` is the page or the native Mac app and `portable` is the SDL player. [One Blood function](../tools/export/projects/src/catalog.blood) decides this for the description and for session exports, so a refused export stops before anything is built. The answer is about the settings of the game. It does not say which SDKs this computer has, whether the artwork exists or whether the rules compile. The [compact players](#build-and-update) of Sunskip and Wispwake are not listed.
 
 ## Keep a game in its own folder
 
@@ -272,7 +274,7 @@ Without settings, `assets/atlas.png` and `assets/lake.png` are used when they ex
 
 The web player adds `buttons` on a touch screen and `sounds` made from events for [a project that asks](worlds.md#add-art-and-sound). It draws packets at the resolution of the display.
 
-The [manifest reader](../tools/export/project.mjs) creates one project and the [session generator](../tools/pixels/session.mjs) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
+The [manifest reader](../tools/export/projects/src/resolve.blood) creates one project and the [session generator](../tools/pixels/session.mjs) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
 
 ## Build and update
 
