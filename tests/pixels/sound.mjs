@@ -28,3 +28,19 @@ test("takes of one cue play in turn, each cue on its own", async () => {
   assert.deepEqual(started.map(([name]) => name).join(""), "abdecadfde")
   assert.equal(started[3][1], 0.5)
 })
+
+test("waves and noise are ready before the game needs them", async () => {
+  const waves = [], made = []
+  const { createOscillator, createBuffer } = AudioContext.prototype
+  AudioContext.prototype.createOscillator = () => ({ set type(wave) { waves.push(wave) } })
+  AudioContext.prototype.createBuffer = (...size) => { made.push(size); return { getChannelData: () => new Float32Array(8) } }
+  try {
+    const cues = { 1: { tone: [440] }, 2: [{ tone: [880], wave: "triangle" }, { tone: [990], wave: "triangle" }, { sound: "a" }] }
+    await createSound({ cues, load: async name => name }).toggle()
+    assert.deepEqual([waves, made.length], [["sine", "triangle"], 0])
+    await createSound({ cues: { 1: { noise: [4000, 300] } }, load: async name => name }).toggle()
+    assert.deepEqual([waves.length, made.length], [2, 1])
+    await createSound({ cues: { 1: { sound: "a" } }, load: async name => name }).toggle()
+    assert.deepEqual([waves.length, made.length], [2, 1], "a game with recordings alone makes nothing")
+  } finally { Object.assign(AudioContext.prototype, { createOscillator, createBuffer }) }
+})
