@@ -6,6 +6,7 @@ namespace worker_entry
 struct MeterLens { mask: Vec<u32>, light: Vec<u32>, shown: Vec<u32>, atlas: Vec<u32>, back: Vec<u32> }
 
 fn meter_lens(xs: [u64], ys: [u64]) -> MeterLens {
+    if xs.is_empty() { return MeterLens { mask: [], light: [], shown: [], atlas: [], back: [] } }
     let mask = Vec.filled(METER_WIDTH + METER_HEIGHT, 0u32)
     for x in xs { mask[x] = 1 }
     for y in ys { mask[METER_WIDTH + y] = 1 }
@@ -26,13 +27,8 @@ fn ProbeMeter.expose(mut m: ProbeMeter, mut run: @PREFIX@RendRun)@NEEDS@ fails {
         m.lens.mask, mut m.lens.light, mut m.lens.shown) != 1 {
         fail Refused { message: "The renderer refused the list. Check the quad kinds, pages and source rectangles" }
     }
-    let at: u64 = 0
-    for row in 0..m.ys.len() {
-        let line = m.ys[row] * METER_WIDTH
-        for column in 0..m.xs.len() {
-            let color = m.lens.shown[line + m.xs[column]]
-            m.put(at, color)
-            at += 4
-        }
-    }
+}
+
+fn ProbeMeter.measure(mut m: ProbeMeter) -> Option<std.json.Value> {
+    flash_read(mut m.detector, [], m.lens.shown, false)
 }

@@ -78,7 +78,7 @@ test "knobs: a table feeds every constant made from its knob" {
         let project = knob_project("examples/coin")
         let patch = tune_patch("/repo", project, tune_knobs("/repo", project, ["HARD:1..2", "EASY:1..2"])?, [], true)?
         let files = knob_patched("/repo", project, patch)?
-        // The same three words as in knobs.mjs.
+        // Pin the three marker words independently of the table reader.
         let mark = "${0x52656e6454756e65i64}, ${0x1f3d5b79a7c5e30bi64}"
         let last = 0x6b8b4567327b2300i64
         // Only the first match is code. The other one is in a comment or a text.

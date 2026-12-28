@@ -23,7 +23,7 @@ test "runs that differ in one fact are no proof" {
 
 test "a table that the compiler left out names its knob" {
     provide { std.sys.MemFs } {
-        // MARK in tools/pixels/knobs.mjs for the knobs 0 and 1, as little-endian words.
+        // The markers for the knobs 0 and 1, as little-endian words.
         let bytes: Vec<u8> = [9, 9, 9, 0x65, 0x6e, 0x75, 0x54, 0x64, 0x6e, 0x65, 0x52, 0x0b, 0xe3, 0xc5, 0xa7, 0x79, 0x5b, 0x3d, 0x1f,
             0x00, 0x23, 0x7b, 0x32, 0x67, 0x45, 0x8b, 0x6b, 100, 0, 0, 0, 0, 0, 0, 0]
         std.sys.Fs.make_dir_all("/w")?

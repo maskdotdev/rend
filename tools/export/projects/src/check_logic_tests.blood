@@ -137,7 +137,7 @@ test "both builds write facts the same way" {
 
 test "one fault is explained once and a recording is never replaced" {
     let s = check_sample_state(true)?
-    let broken = parse_settings(r#"{"error":"unreachable","tick":7,"frames":3,"bytes":"d/run.moth"}"#)?
+    let broken = parse_settings(r#"{"wasmError":true,"error":"unreachable","tick":7,"frames":3,"bytes":"d/run.moth"}"#)?
     assert !check_judge(mut s, "glide", 1, true, broken)
     assert !check_judge(mut s, "glide", 2, true, broken)
     let found = s.parts[CHECK_TRAP].findings
@@ -167,6 +167,7 @@ test "flashes, late steps and leaks name their evidence" {
 
 test "a worker that played nothing else tells a leak from a difference" {
     let s = check_sample_state(false)?
+    s.portable = true
     let result = parse_settings(r#"{"outcome":"loss","inputs":90,"metrics":{},"hash":1,"bytes":"d/a.moth"}"#)?
     let row = check_row(result)
     check_differs(mut s, "glide", 4, 7200, row, result)
@@ -210,4 +211,16 @@ test "a world that depends on old memory is a finding" {
     check_unbuilt(mut s, "World.passed depends on what the memory held.")
     assert s.parts[CHECK_SAME].findings[0].commands == ["./rend playtest moth --policy glide"]
     for i in 0..s.parts.len() { assert s.parts[i].unchecked.is_empty() == (i == CHECK_SAME) }
+}
+
+test "native findings identify the recorder even if a portable comparison was requested" {
+    let s = check_sample_state(true)?
+    s.portable = true
+    let broken = parse_settings(r#"{"error":"unreachable","tick":7,"frames":3,"bytes":"d/run.moth"}"#)?
+    assert !check_judge(mut s, "glide", 1, true, broken)
+    assert s.parts[CHECK_TRAP].findings[0].problem.starts_with("The native recorder stopped")
+    s.portable = false
+    let row = check_row(parse_settings(r#"{"outcome":"loss","inputs":90,"metrics":{},"hash":1}"#)?)
+    check_differs(mut s, "glide", 4, 7200, row, parse_settings(r#"{"outcome":"win","inputs":90,"metrics":{},"hash":2}"#)?)
+    assert s.parts[CHECK_SAME].findings[0].problem.contains("and the native recorder (win after 90)")
 }

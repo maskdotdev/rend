@@ -1,7 +1,7 @@
 namespace worker_entry
 
 // Plays one run for ./rend check, replays it at once in the memory it left behind and, in a typed world, plays on after
-// its end. The report has the fields of `play` in tools/pixels/probe.mjs, with files in place of bytes. Pictures
+// its end. The report points to recordings for the findings in check_judge.blood. Pictures
 // are only drawn in a project with `measure`, by `probe-paint` and meter.blood.in. The players come from press.blood,
 // which the builder puts beside this file in a namespace of its own.
 

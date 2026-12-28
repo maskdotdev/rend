@@ -17,18 +17,16 @@ priv fn media_number(number: f64) -> std.json.Value {
 /// `before` is the world one tick earlier, which a game may draw from. `flash` is the first finding as JSON.
 struct ProbeMeter {
     frames: u32 = 0, flash: str = "", from: u32, count: u32, seed: u32, save: str,
-    detector: FlashDetector, xs: Vec<u64>, ys: Vec<u64>, bytes: Vec<u8>, before: Vec<u32>, frame: Vec<u32>, lens: MeterLens
+    detector: FlashDetector, before: Vec<u32>, frame: Vec<u32>, lens: MeterLens
 }
 
 fn probe_meter(order: ProbeOrder) -> ProbeMeter {
-    let detector = flash_new(METER_WIDTH, METER_HEIGHT)
-    let xs = flash_xs(detector)
-    let ys = flash_ys(detector)
-    let bytes = Vec.filled(xs.len() * ys.len() * 4, 0u8)
-    let lens = meter_lens(xs, ys)
+    let draw = order.count != 0
+    let detector = if draw { flash_new(METER_WIDTH, METER_HEIGHT) } else { flash_new(1, 1) }
+    let lens = if draw { meter_lens(flash_xs(detector), flash_ys(detector)) } else { meter_lens([], []) }
     ProbeMeter {
         from: order.from, count: order.count, seed: order.seed, save: "${order.save}.flash",
-        detector, xs, ys, bytes, before: [], frame: Vec.filled(meter_words(), 0u32), lens
+        detector, before: [], frame: Vec.filled(if draw { meter_words() } else { 0 }, 0u32), lens
     }
 }
 
@@ -40,20 +38,12 @@ fn ProbeMeter.keep(mut m: ProbeMeter, world: [u32]) {
     let _ = std.slice.copy_from(mut m.before, world)
 }
 
-/// Puts one pixel that the detector reads into its picture, as 0xBBGGRR.
-@inline(always)
-fn ProbeMeter.put(mut m: ProbeMeter, at: u64, color: u32) {
-    m.bytes[at] = (color & 255).to_u8()
-    m.bytes[at + 1] = (color >> 8 & 255).to_u8()
-    m.bytes[at + 2] = (color >> 16 & 255).to_u8()
-}
-
 /// Draws the world as it is. The first flashing is saved with everything that was played up to here.
 fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) needs { std.sys.Fs, std.sys.Stdio@SERVICE@ } fails { Refused, ProbeBroken } {
     g.meter.frames += 1
     g.meter.expose(mut run)?
     if g.meter.flash != "" { return }
-    let .Some(found) = flash_frame(mut g.meter.detector, g.meter.bytes) else { return }
+    let .Some(found) = g.meter.measure() else { return }
     probe_save(g.meter.save, g.tape.encode(g.meter.seed, g.profile, run.hash()))?
     let parts: Vec<str> = []
     for key in ["kind", "from", "to", "share", "x", "y"] {

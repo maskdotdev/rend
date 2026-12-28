@@ -10,7 +10,7 @@ namespace projects
 // counts once it has flashed too often itself and changes the same way as the others. Sparks that cross many places one
 // after another are busy, and no flash.
 //
-// tools/pixels/flash.mjs is the same detector for the JavaScript hosts. Both must give the same evidence.
+// The native recorder and the project tool use this same source for direct surfaces and streamed samples.
 
 priv const FLASH_SCREEN: f64 = 1024.0
 priv const FLASH_COLUMNS: u64 = 64
@@ -87,10 +87,18 @@ priv fn flash_ys(detector: FlashDetector) -> Vec<u64> { detector.ys.clone() }
 /// Takes the next frame and answers with the first flashing it finds in it. `bytes` is the whole picture as RGBA, or
 /// only the pixels at flash_xs and flash_ys, row by row. Any other length is a mistake of the caller and traps.
 priv fn flash_frame(mut detector: FlashDetector, bytes: [u8]) -> Option<std.json.Value> {
-    let whole = bytes.len() == detector.width * detector.height * 4
+    flash_read(mut detector, bytes, [], false)
+}
+
+/// Native surfaces are full-sized. Read just the chosen texels directly from the
+/// renderer, without packing a second picture or converting its channel order.
+priv fn flash_read(mut detector: FlashDetector, bytes: [u8], surface: [u32], blue_first: bool) -> Option<std.json.Value> {
+    let native = !surface.is_empty()
+    if native { assert surface.len() == detector.width * detector.height }
+    let whole = native || bytes.len() == detector.width * detector.height * 4
     assert whole || bytes.len() == detector.xs.len() * detector.ys.len() * 4
     detector.tick += 1
-    let stride = 4 * if whole { detector.width } else { detector.xs.len() }
+    let stride = if whole { detector.width } else { detector.xs.len() }
     for row in 0..detector.rows {
         let top = detector.row_at[row]
         let bottom = detector.row_at[row + 1]
@@ -104,12 +112,21 @@ priv fn flash_frame(mut detector: FlashDetector, bytes: [u8]) -> Option<std.json
             for y in top..bottom {
                 let line = stride * if whole { detector.ys[y] } else { y }
                 for x in left..right {
-                    let at = line + 4 * if whole { detector.xs[x] } else { x }
-                    r += detector.linear[bytes[at].to_u64()].to_f64()
-                    g += detector.linear[bytes[at + 1].to_u64()].to_f64()
-                    b += detector.linear[bytes[at + 2].to_u64()].to_f64()
+                    let pixel = line + if whole { detector.xs[x] } else { x }
+                    if native {
+                        let rgb = surface[pixel]
+                        r += detector.linear[(rgb & 255).to_u64()].to_f64()
+                        g += detector.linear[(rgb >> 8 & 255).to_u64()].to_f64()
+                        b += detector.linear[(rgb >> 16 & 255).to_u64()].to_f64()
+                    } else {
+                        let at = pixel * 4
+                        r += detector.linear[bytes[at].to_u64()].to_f64()
+                        g += detector.linear[bytes[at + 1].to_u64()].to_f64()
+                        b += detector.linear[bytes[at + 2].to_u64()].to_f64()
+                    }
                 }
             }
+            if blue_first { let red = b; b = r; r = red }
             let cell = row * detector.columns + column
             let last = detector.shown[cell]
             if detector.tick > 0 && last.r == r && last.g == g && last.b == b { continue }

@@ -114,3 +114,17 @@ test "small and narrow pictures have a grid too" {
         assert flash_run(width, height, false, |_, _, t| if flash_on(t, 5) { FLASH_WHITE } else { FLASH_BLACK }) == ""
     }
 }
+
+test "native blue-first surfaces and CPU quads give the same red flash as RGBA" {
+    for blue_first in [true, false] {
+        let meter = flash_new(320, 180)
+        let red = Vec.filled(320 * 180, if blue_first { 0xff960000u32 } else { 0xff000096u32 })
+        let grey = Vec.filled(320 * 180, 0xff3c3c3cu32)
+        for tick in 0u64..36 {
+            let result = if flash_on(tick, 5) { flash_read(mut meter, [], red, blue_first) }
+                else { flash_read(mut meter, [], grey, blue_first) }
+            if tick < 35 { assert result.is_none() }
+            else { assert (result ?? .Null).encode() == r#"{"kind":"red","from":0,"to":35,"share":1,"x":0,"y":0}"# }
+        }
+    }
+}

@@ -1,7 +1,7 @@
 namespace projects
 
-// Goals and plans of ./rend tune, and how far a batch of runs is from them. Numbers are worked out in the same order
-// as in tools/pixels/tune.mjs, so both give the same last digit.
+// Goals and plans of ./rend tune, and how far a batch of runs is from them. Preserve operation order
+// so the last digit matches the independent reference.
 
 priv const TUNE_TICKS: f64 = 14400.0 // where every run stops
 priv const TUNE_OPEN: f64 = 1e100 // an end of a range that the author left out, or anything as far away
