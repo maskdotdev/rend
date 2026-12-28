@@ -9,7 +9,6 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync } from "node:zlib"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
-import { source } from "./presentation.mjs"
 import { embed } from "../lib/embed.mjs"
 import { natives } from "../lib/natives.mjs"
 import { compilerStamp, tools as find } from "../lib/tools.mjs"
@@ -337,6 +336,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const directories = Array.isArray(presentation?.atlas) || Array.isArray(presentation?.background)
   let arrange = preview ? "materials" : ""
   if (!preview && presentation?.quads && presentation.fragment) {
+    const { source } = await load("tools/pixels/presentation.mjs")
     const text = presentation.fragment.map(file => read(source(project.home, file)).toString()).join("\n")
     arrange = /^#define REND_ORDERED 1$/m.test(text) && !/^#define REND_SPLIT /m.test(text) ? "orderedMaterials" : "materials"
   }
