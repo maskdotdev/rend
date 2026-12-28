@@ -53,8 +53,8 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if core_among(["fork", "replay", "inspect"], op) { return recording_command(root, cwd, op, args[3..])? }
     if op == "playtest" { return playtest(root, cwd, args[3..])? }
     if op == "render" {
-        let usage = "Usage: ./rend render GAME < packets.bin > frames.rgba\nRead up to 64 whole sprite or stage frames, in little-endian words."
-        if args.len() != 4 { fail Invalid { message: usage } }
+        let usage = "Usage: ./rend render GAME [--stream] < packets.bin > frames.rgba\nRead up to 64 whole sprite or stage frames, in little-endian words. With --stream prefix each batch with its one-byte frame count."
+        if args.len() != 4 && !(args.len() == 5 && args[4] == "--stream") { fail Invalid { message: usage } }
         if args[3] == "--help" || args[3] == "-h" { return usage }
         let found = find_game(root, cwd, args[3])?
         let game = resolve_game(root, found, renderer_for(root, found), false, true)?.project

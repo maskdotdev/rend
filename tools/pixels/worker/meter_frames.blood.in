@@ -2,29 +2,71 @@ namespace worker_entry
 
 // A batch of packet frames from an independent player. The pictures go straight
 // to the caller in RGBA, one at a time. No world or simulation runs in this path.
-fn meter_frames() -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+fn meter_frames(stream: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
     try {
         let stride = meter_words() * 4
-        let input = std.sys.Stdio.read_all_bytes(64 * stride)?
-        if input.len() == 0 || input.len() % stride != 0 {
-            fail Refused { message: "Expected whole packet frames" }
-        }
         let xs: Vec<u64> = [x for x in 0..METER_WIDTH]
         let ys: Vec<u64> = [y for y in 0..METER_HEIGHT]
         let lens = meter_lens(xs, ys)
         @LOAD@
-        let frame = Vec.filled(meter_words(), 0u32)
-        let output = Vec.filled(METER_WIDTH * METER_HEIGHT * 4, 0u8)
-        for n in 0..(input.len() / stride) {
-            for i in 0..frame.len() { frame[i] = std.bytes.load_u32_le(input.view_of(), n * stride + i * 4) }
-            meter_draw(mut lens, frame)?
-            for i in 0..lens.shown.len() { output.put_u32_le(i * 4, lens.shown[i]) }
-            std.sys.Stdio.write_out(output)?
+        lens.shown = []
+        if stream {
+            // A one-byte count precedes each batch. Retain any read-ahead for the next request.
+            let buffer = std.bytes.Bytes.new()
+            while std.sys.Stdio.read_in(mut buffer)? > 0 {
+                while !buffer.is_empty() {
+                    let count = buffer.view_of()[0].to_u64()
+                    if count == 0 || count > 64 { fail Refused { message: "Expected 1 to 64 frames" } }
+                    let size = 1 + count * stride
+                    if buffer.len() < size { break }
+                    meter_batch(lens, buffer.view_of()[1..size], stride)?
+                    buffer.consume(size)
+                }
+            }
+            if !buffer.is_empty() { fail Refused { message: "Expected whole packet frames" } }
+        } else {
+            let input = std.sys.Stdio.read_all_bytes(64 * stride)?
+            if input.len() == 0 || input.len() % stride != 0 {
+                fail Refused { message: "Expected whole packet frames" }
+            }
+            meter_batch(lens, input, stride)?
         }
         0
     } catch {
         Refused { message } => { std.sys.Stdio.eprintln(message); 1 },
         @BROKEN@
         std.sys.IoError { .. } => 2,
+    }
+}
+
+struct MeterPicture { bytes: Vec<u8>, message: str }
+
+fn meter_picture(lens: MeterLens, input: [u8], offset: u64) -> MeterPicture {
+    let frame = Vec.filled(meter_words(), 0u32)
+    for i in 0..frame.len() { frame[i] = std.bytes.load_u32_le(input, offset + i * 4) }
+    let shown = Vec.filled(METER_WIDTH * METER_HEIGHT, 0u32)
+    try { meter_draw(lens, frame, mut shown)? } catch {
+        Refused { message } => return MeterPicture { bytes: [], message }
+    }
+    let bytes = Vec.filled(shown.len() * 4, 0u8)
+    for i in 0..shown.len() { bytes.put_u32_le(i * 4, shown[i]) }
+    MeterPicture { bytes: move bytes, message: "" }
+}
+
+fn meter_batch(lens: MeterLens, input: [u8], stride: u64) needs { std.sys.Stdio, std.tasks.Tasks } fails { Refused, std.sys.IoError } {
+    // Bound simultaneous color and output buffers to 48 MiB for ordinary frames.
+    let budget = 6u64 * 1024 * 1024 / (METER_WIDTH * METER_HEIGHT)
+    let limit = if budget == 0 { 1u64 } else if budget > 12 { 12u64 } else { budget }
+    let count = input.len() / stride
+    let start = 0u64
+    while start < count {
+        let end = if start + limit < count { start + limit } else { count }
+        let indices = [n for n in start..end]
+        let results = std.tasks.par_map_dynamic(indices, 1, { n => meter_picture(lens, input, n * stride) })
+        for result in results {
+            if result.message != "" { fail Refused { message: result.message.clone() } }
+            std.sys.Stdio.write_out(result.bytes)?
+        }
+        start = end
     }
 }

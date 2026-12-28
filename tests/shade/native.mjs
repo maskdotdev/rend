@@ -1,7 +1,8 @@
 // The existing Wasm shader interpreter is independent of the native translator.
 // Exercise overlapping sprites, off-screen edges, translucent materials and a second frame.
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { once } from "node:events"
+import { execFileSync, spawn } from "node:child_process"
 import { performance } from "node:perf_hooks"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -28,6 +29,18 @@ for (const name of ["sunskip", "wispwake"]) {
   }
   assert.throws(() => execFileSync("./rend", ["render", name], { input: input.subarray(1), stdio: "pipe" }),
     /Expected whole packet frames/)
+  const stream = ["render", name, "--stream"]
+  const command = Buffer.concat([Buffer.of(3), input])
+  assert.deepEqual(execFileSync("./rend", stream, {
+    input: Buffer.concat([command, command]), maxBuffer: output.length * 2 + 1024
+  }), Buffer.concat([output, output]))
+  for (const bad of [Buffer.of(0), Buffer.of(65), command.subarray(0, -1)]) {
+    assert.throws(() => execFileSync("./rend", stream, { input: bad, stdio: "pipe" }), /Expected/)
+  }
+  const mixed = Buffer.concat(Array(5).fill(input))
+  assert.deepEqual(execFileSync("./rend", stream, {
+    input: Buffer.concat([Buffer.of(15), mixed]), maxBuffer: size * 15 + 1024
+  }), Buffer.concat(Array(5).fill(output)))
   if (process.argv.includes("--benchmark")) {
     // Charge the CLI for process startup, PNG decoding and the pipe. The reference
     // runs in this process with an already compiled shader and decoded textures.
@@ -37,13 +50,55 @@ for (const name of ["sunskip", "wispwake"]) {
       assert.equal(bytes.length, size * 12)
     }
     const reference = () => { for (let i = 0; i < 12; i++) paint(frames[1]) }
-    const timings = { native: [], reference: [] }
+    const child = spawn("./rend", stream, { stdio: ["pipe", "pipe", "inherit"] })
+    const closed = once(child, "close")
+    const varied = Array.from({ length: 12 }, (_, i) => everything(width, height, i * 37))
+    const varying = Buffer.alloc(1 + 12 * frameWords * 4)
+    varying[0] = 12
+    varied.forEach((frame, i) => Buffer.from(frame.buffer).copy(varying, 1 + i * frameWords * 4))
+    let request = Buffer.concat([Buffer.of(12), batch])
+    const pixels = Buffer.allocUnsafe(size * 12)
+    const resident = () => new Promise((resolve, reject) => {
+      let offset = 0
+      function receive(chunk) {
+        offset += chunk.copy(pixels, offset)
+        if (offset === pixels.length) {
+          child.stdout.off("data", receive)
+          child.off("close", reject)
+          resolve()
+        }
+      }
+      child.once("close", reject)
+      child.stdout.on("data", receive)
+      child.stdin.write(request)
+    })
+    const timings = { native: [], reference: [], resident: [] }
     for (let i = 0; i < 8; i++) {
-      for (const run of i % 2 ? [reference, native] : [native, reference]) {
+      for (const run of i % 2 ? [reference, resident, native] : [native, resident, reference]) {
         const start = performance.now()
-        run()
+        await run()
         if (i) timings[run.name].push(performance.now() - start)
       }
+    }
+    request = varying
+    const changing = { blood: [], wasm: [] }
+    for (let i = 0; i < 8; i++) {
+      const start = performance.now()
+      await resident()
+      const middle = performance.now()
+      for (const frame of varied) paint(frame)
+      if (i) {
+        changing.wasm.push(performance.now() - middle)
+        changing.blood.push(middle - start)
+      }
+    }
+    child.stdin.end()
+    assert.equal((await closed)[0], 0)
+    for (const [i, frame] of varied.entries()) {
+      assert.ok(pixels.subarray(i * size, (i + 1) * size).equals(await paint(frame)), `${name} changing frame ${i}`)
+    }
+    for (const [method, times] of Object.entries(changing)) {
+      console.log(`${name} changing frames ${method} median ${times.sort((a, b) => a - b)[3].toFixed(1)} ms`)
     }
     for (const [method, times] of Object.entries(timings)) {
       times.sort((a, b) => a - b)

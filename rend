@@ -478,6 +478,7 @@ case $project_command in
         if [ "$1" = render ] && [ "${2:-}" != --help ] && [ "${2:-}" != -h ]; then
             worker=$("$projects" "$root" "$(pwd -P)" "$@" </dev/null) || exit $?
             cd "$root"
+            if [ "${3:-}" = --stream ]; then exec "$worker" paint-stream; fi
             exec "$worker" paint-frames
         fi
         exec "$projects" "$root" "$(pwd -P)" "$@"

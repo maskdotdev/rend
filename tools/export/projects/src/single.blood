@@ -249,8 +249,11 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let validate = if typed { "if args.len() == 1 { return validate() }\n    " } else { "" }
     // Typed workers also have a one-argument validation command.
     if typed_flag(project, "measure") && single_packets(project) {
-        validate = "if args.len() == 1 && args[0] == \"paint-frames\" { return meter_frames() }\n    ${validate}"
+        validate = "if args.len() == 1 && args[0] == \"paint-frames\" { return meter_frames(false) }\n    if args.len() == 1 && args[0] == \"paint-stream\" { return meter_frames(true) }\n    ${validate}"
     }
+    let parallel = typed_flag(project, "measure") && single_packets(project)
+    out.insert("TASKS", if parallel { ", std.tasks.Tasks" } else { "" })
+    out.insert("POOL", if parallel { ", std.tasks.PoolTasks" } else { "" })
     out.insert("VALIDATE", validate)
     out.insert("TYPED", "${typed}")
     out.insert("TRAPPING", if typed { ", ProbeTrap" } else { "" })
