@@ -6,8 +6,7 @@ import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { characters, digits } from "./font.mjs"
-import { paintGroups, subset } from "./woff.mjs"
-import { fontPage } from "../export/resolver.mjs"
+import { squarePage, subset } from "./woff.mjs"
 
 const fonts = createRequire(new URL("./noto/package.json", import.meta.url))
 const square = /[\p{Unified_Ideograph}\u3001-\u301f\u3041-\u3096\u309d-\u30ff\u3105-\u312f\u3131-\u318e\u31f0-\u31ff\uac00-\ud7a3\uf900-\ufaff\uff01-\uff60\u{2f800}-\u{2fa1f}]/u
@@ -58,19 +57,14 @@ export async function squares(options) {
   const order = [...codes.keys()], pictures = []
   for (let start = 0; start < order.length; start += per) {
     const page = order.slice(start, start + per)
-    const files = new Map()
+    // Preserve page order even when a page straddles multiple subsets.
+    const groups = []
     for (const code of page) {
       const file = codes.get(code)
-      if (!files.has(file)) files.set(file, [])
-      files.get(file).push(code)
+      if (groups.at(-1)?.file !== file) groups.push({ file, tables: subset(file), codes: [] })
+      groups.at(-1).codes.push(code)
     }
-    const groups = [...files].map(([file, codes]) => ({ tables: subset(file), codes }))
-    const painted = paintGroups(groups, em, 1)
-    const header = Buffer.alloc(12)
-    header.writeUInt32LE(cell)
-    header.writeUInt32LE(columns, 4)
-    header.writeUInt32LE(page.length, 8)
-    pictures.push(fontPage(Buffer.concat([header, ...page.map(code => painted.get(code).alpha)])))
+    pictures.push(squarePage(groups, em, columns))
   }
 
   const cells = order.map((code, i) => [code, i]).sort(([a], [b]) => a - b)

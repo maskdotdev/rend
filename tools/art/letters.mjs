@@ -26,7 +26,7 @@ export function stampLetters(surface, area) {
   if (x + width > target.width || y + height > target.height) throw Error("The letters do not fit in the atlas.")
   const file = require.resolve(`@fontsource/${family}/files/${family}-latin-${weight}-normal.woff2`)
   const codes = Array.from({ length: COUNT }, (_, i) => FIRST + i)
-  const glyphs = paintGroups([{ tables: subset(file), codes }], size, 2, [w, h])
+  const glyphs = paintGroups([{ tables: subset(file), codes }], size, [w, h])
   const patch = surface.canvas ? surface.createImageData(width, height) : null
   const widths = []
   const image = patch ?? surface
@@ -37,10 +37,10 @@ export function stampLetters(surface, area) {
   }
   for (const [i, code] of codes.entries()) {
     const glyph = glyphs.get(code)
-    widths.push(glyph.x)
+    widths.push(glyph.advance)
     const left = offset + i % columns * w + Math.floor(i / columns) * h * image.width
     for (let row = 0; row < h; row++) {
-      image.data.set(glyph.alpha.subarray(4 * row * w, 4 * (row + 1) * w), 4 * (left + row * image.width))
+      image.data.set(glyph.rgba.subarray(4 * row * w, 4 * (row + 1) * w), 4 * (left + row * image.width))
     }
   }
   if (patch) surface.putImageData(patch, x, y)

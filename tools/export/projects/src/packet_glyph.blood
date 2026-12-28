@@ -73,11 +73,11 @@ priv fn glyph_record(mut shape: TTShape, em: u64, units: u64, square: bool, mut 
         w = std.f64.ceil((right-left)*scale+9.0).to_u64()
         h = std.f64.ceil((bottom-top)*scale+9.0).to_u64()
         if w > 512 || h > 512 || cx.abs() >= size*2.048 || cy.abs() >= size*2.048 { fail wf_bad() }
-    }
-    out.push_u32_le(w.to_u32())
-    out.push_u32_le(h.to_u32())
-    for center in [cx,cy] {
-        out.push_u32_le(std.f64.floor(2048.5+center*1000.0/size).to_u32())
+        out.push_u32_le(w.to_u32())
+        out.push_u32_le(h.to_u32())
+        for center in [cx,cy] {
+            out.push_u32_le(std.f64.floor(2048.5+center*1000.0/size).to_u32())
+        }
     }
     for i in 0..shape.points.len() {
         let x = shape.points[i].x*scale-cx+w.to_f64()/2.0
@@ -107,6 +107,16 @@ priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
     if mode > 2 || em < 4 || em > 128 { fail wf_bad() }
     let out = std.bytes.Bytes.new()
     let at = 8u64
+    // Mode 1 returns an encoded page. No glyph metadata or unpacked
+    // alpha crosses back through the host on this path.
+    let columns = 0u64
+    let remaining = 0u64
+    if mode == 1 {
+        columns = packet_u32(src,8)
+        if em < 16 || em > 96 || columns == 0 || columns*(em+12) > 2048 { fail wf_bad() }
+        remaining = columns*columns
+        at += 4
+    }
     let w = 0u64
     let h = 0u64
     if mode == 2 {
@@ -131,6 +141,10 @@ priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
         let n = codes.len()/4
         if n == 0 || n > 1024 || codes.len()%4 != 0 || units < 16 || units > 16384 ||
             metrics == 0 || metrics > count || widths.len() < metrics*4 { fail wf_bad() }
+        if mode == 1 {
+            if n > remaining { fail wf_bad() }
+            remaining -= n
+        }
         let outlines = wf_transform(raw,count)?
         let ids: Vec<u64> = []
         for i in 0..n {
@@ -140,7 +154,9 @@ priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
             if id >= count || id == 0 { fail wf_bad() }
             ids.push(id)
         }
-        for v in [units,tt_u16(hhea,4)?,tt_u16(hhea,6)?] { out.push_u32_le(v.to_u32()) }
+        if mode != 1 {
+            for v in [units,tt_u16(hhea,4)?,tt_u16(hhea,6)?] { out.push_u32_le(v.to_u32()) }
+        }
         for id in ids.view_of() {
             if id == 0 {
                 let cap = TTShape { points:[],ends:[] }
@@ -152,7 +168,7 @@ priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
                 continue
             }
             let advance = tt_u16(widths,4*std.num.min(id,metrics-1))?
-            out.push_u32_le(advance.to_u32())
+            if mode != 1 { out.push_u32_le(advance.to_u32()) }
             let shape = TTShape { points:[],ends:[] }
             tt_glyph(outlines.loc,outlines.glyf,true,id,0,mut shape)?
             if mode == 2 { letter_draw(mut shape,em.to_f64()/units.to_f64(),advance,w,h,mut out)? }
@@ -161,6 +177,7 @@ priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
         }
         if mode == 0 { wf_pairs(kern,substitutions,ids,units,mut out)? }
     }
+    if mode == 1 { return glyph_page(out.view_of(),em+12,columns)? }
     out.view_of().to_vec()
 }
 
@@ -176,20 +193,16 @@ priv fn glyph_missing(cap: f64, em: u64, mut out: std.bytes.Bytes) fails { Inval
 
 // A CJK page is an alpha-only lossless image. Quantize distances at the
 // existing five-level interval and compare the two native WebP predictors.
-priv fn glyph_page(src: [u8]) -> Vec<u8> fails { Invalid } {
-    if src.len() < 12 { fail wf_bad() }
-    let cell = packet_u32(src,0)
-    let columns = packet_u32(src,4)
-    let n = packet_u32(src,8)
-    if cell < 28 || cell > 108 || columns == 0 || columns*cell > 2048 || n == 0 ||
-        n > columns*columns || src.len() != 12+n*cell*cell { fail wf_bad() }
+priv fn glyph_page(src: [u8], cell: u64, columns: u64) -> Vec<u8> fails { Invalid } {
+    let n = src.len()/(cell*cell)
+    if n == 0 || src.len() != n*cell*cell { fail wf_bad() }
     let width = ((std.num.min(n,columns)*cell+7)/8)*8
     let height = (((n+columns-1)/columns*cell+7)/8)*8
     let pixels = Vec.filled<u32>(width*height,0)
     for i in 0..n {
         for y in 0..cell {
             let row = (i/columns*cell+y)*width+i%columns*cell
-            let start = 12+(i*cell+y)*cell
+            let start = (i*cell+y)*cell
             for x in 0..cell {
                 pixels[row+x] = ((src[start+x].to_u32()+2)/5*5)<<24
             }

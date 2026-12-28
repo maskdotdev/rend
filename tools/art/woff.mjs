@@ -47,7 +47,7 @@ function words(...numbers) {
   return bytes
 }
 
-export function paintGroups(groups, em, mode = 0, cell = []) {
+function rasterize(groups, em, mode, cell) {
   if (!Number.isInteger(em) || em < 4 || em > 128) throw Error("Choose an em from 4 to 128.")
   const inputs = [words(mode, em, ...cell)]
   for (const { tables: t, codes } of groups) {
@@ -56,7 +56,16 @@ export function paintGroups(groups, em, mode = 0, cell = []) {
       if (table) inputs.push(table)
     }
   }
-  const raw = fontGlyphs(Buffer.concat(inputs))
+  return fontGlyphs(Buffer.concat(inputs))
+}
+
+export function squarePage(groups, em, columns) {
+  return rasterize(groups, em, 1, [columns])
+}
+
+export function paintGroups(groups, em, cell) {
+  const mode = cell ? 2 : 0
+  const raw = rasterize(groups, em, mode, cell ?? [])
   let at = 0
   const word = () => { at += 4; return raw.readUInt32LE(at - 4) }
   const take = n => { at += n; return raw.subarray(at - n, at) }
@@ -68,7 +77,7 @@ export function paintGroups(groups, em, mode = 0, cell = []) {
     for (const [index, code] of group.codes.entries()) {
       const step = Math.round(word() * 1000 / units), w = word(), h = word(), x = word(), y = word()
       const alpha = take(w * h * (mode === 2 ? 4 : 1))
-      glyphs.set(code, { code, step, w, h, x, y, alpha, group, index })
+      glyphs.set(code, cell ? { advance: x, rgba: alpha } : { code, step, w, h, x, y, alpha, group, index })
     }
     if (mode === 0) group.pairs = take(group.codes.length ** 2)
   }

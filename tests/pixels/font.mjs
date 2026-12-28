@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createHash } from "node:crypto"
-import { paintGroups, subset } from "../../tools/art/woff.mjs"
+import { paintGroups, squarePage, subset } from "../../tools/art/woff.mjs"
 import { stampFont } from "../../tools/art/font.mjs"
 
 const number = text => [...text].reduce((n, c) => { const six = c.charCodeAt(0) - 40; return n * 64 + (six > 52 ? six - 1 : six) }, 0)
@@ -78,4 +78,16 @@ test("transformed outlines reject missing bytes, bad stream lengths and invalid 
   copy.writeUInt16BE(0xffff, 36)
   assert.throws(() => draw(copy), /WOFF2|TrueType/)
   assert.ok(draw(tables.glyf).get(192).alpha.some(v => v > 128))
+})
+
+test("a page fits exactly its grid and keeps subset order", () => {
+  const tables = subset(new URL("../../tools/art/node_modules/@fontsource/fira-sans/files/fira-sans-latin-600-normal.woff2", import.meta.url))
+  const batch = codes => ({ tables, codes })
+  const together = squarePage([batch([65, 66, 67, 68])], 40, 2)
+  assert.equal(together.toString("ascii", 8, 12), "WEBP")
+  assert.deepEqual(squarePage([batch([65]), batch([66, 67, 68])], 40, 2), together)
+  assert.notDeepEqual(squarePage([batch([66, 67, 68]), batch([65])], 40, 2), together)
+  assert.throws(() => squarePage([], 40, 1), /WOFF2/)
+  assert.throws(() => squarePage([batch([65, 66])], 40, 1), /WOFF2/)
+  assert.throws(() => squarePage([batch([65])], 96, 19), /WOFF2/)
 })
