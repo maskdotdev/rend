@@ -1,0 +1,127 @@
+namespace projects
+
+// WOFF2 section 5.1. Brotli belongs to the file host. Expand the seven
+// transformed streams once per subset, then reuse the TrueType reader for
+// all requested glyphs, including forward references in composites.
+priv fn wf_bad() -> Invalid { packet_invalid("Invalid or unsupported WOFF2 font") }
+priv fn wf_byte(src: [u8], mut pos: u64) -> u64 fails { Invalid } {
+    if pos >= src.len() { fail wf_bad() }
+    pos += 1
+    src[pos-1].to_u64()
+}
+priv fn wf_count(src: [u8], mut pos: u64) -> u64 fails { Invalid } {
+    let b = wf_byte(src,mut pos)?
+    if b < 253 { return b }
+    if b == 253 { pos += 2; return tt_u16(src,pos-2)? }
+    wf_byte(src,mut pos)?+if b == 255 { 253u64 } else { 506u64 }
+}
+priv fn wf_delta(flag: u64, src: [u8], mut pos: u64) -> (i64,i64) fails { Invalid } {
+    let f = flag&127
+    let b = wf_byte(src,mut pos)?
+    let x = 0u64
+    let y = 0u64
+    if f < 10 { y = (f/2)*256+b }
+    else if f < 20 { x = ((f-10)/2)*256+b }
+    else if f < 84 {
+        x = 1+((f-20)&48)+(b>>4)
+        y = 1+((f-20)&12)*4+(b&15)
+    } else if f < 120 {
+        x = 1+((f-84)/12)*256+b
+        y = 1+((f-84)%12/4)*256+wf_byte(src,mut pos)?
+    } else if f < 124 {
+        let c = wf_byte(src,mut pos)?
+        x = b*16+c/16
+        y = (c&15)*256+wf_byte(src,mut pos)?
+    } else {
+        x = b*256+wf_byte(src,mut pos)?
+        y = tt_u16(src,pos)?
+        pos += 2
+    }
+    let sy = if f < 10 { f } else { f>>1 }
+    (if f&1 == 1 { x.to_i64() } else { -x.to_i64() },if sy&1 == 1 { y.to_i64() } else { -y.to_i64() })
+}
+priv fn wf_short(mut out: std.bytes.Bytes, n: i64) fails { Invalid } {
+    if n < -32768 || n > 32767 { fail wf_bad() }
+    out.push_byte(((n>>8)&255).to_u8())
+    out.push_byte((n&255).to_u8())
+}
+priv struct WFOutlines { loc: Vec<u8>, glyf: Vec<u8> }
+priv fn wf_transform(src: [u8], count: u64) -> WFOutlines fails { Invalid } {
+    if src.len() < 36 || tt_u16(src,0)? != 0 || tt_u16(src,2)? > 1 || tt_u16(src,4)? != count { fail wf_bad() }
+    let offsets = [36u64;8]
+    for k in 0..7 { offsets[k+1] = offsets[k]+tt_u32(src,8+k*4)? }
+    let overlap = if tt_u16(src,2)? == 1 { (count+7)/8 } else { 0u64 }
+    if offsets[7]+overlap != src.len() || offsets[1] != 36+count*2 { fail wf_bad() }
+    let lengths = src[offsets[1]..offsets[2]]
+    let flags = src[offsets[2]..offsets[3]]
+    let coords = src[offsets[3]..offsets[4]]
+    let parts = src[offsets[4]..offsets[5]]
+    let boxes = src[offsets[5]..offsets[6]]
+    let bbox = 4*((count+31)/32)
+    if bbox > boxes.len() || flags.len() > 4000000 { fail wf_bad() }
+    let lp = 0u64
+    let fp = 0u64
+    let cp = 0u64
+    let pp = 0u64
+    let hints = 0u64
+    let loc = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    for i in 0..count {
+        loc.push_u32_be(out.len().to_u32())
+        let contours = tt_u16(src,36+2*i)?
+        let explicit = boxes[i/8] & (128u8>>(i%8).to_u8()) != 0
+        if explicit { bbox += 8 }
+        if bbox > boxes.len() { fail wf_bad() }
+        if contours == 0 {
+            if explicit { fail wf_bad() }
+            continue
+        }
+        // The rasterizer derives extents from transformed points.
+        out.push_byte((contours>>8).to_u8())
+        out.push_byte((contours&255).to_u8())
+        out.push_u32_be(0)
+        out.push_u32_be(0)
+        if contours == 65535 {
+            if !explicit { fail wf_bad() }
+            let start = pp
+            let instructions = false
+            while true {
+                let f = tt_u16(parts,pp)?
+                if f&256 != 0 { instructions = true }
+                pp += if f&1 == 1 { 8u64 } else { 6u64 }
+                if f&8 != 0 { pp += 2 }
+                else if f&64 != 0 { pp += 4 }
+                else if f&128 != 0 { pp += 8 }
+                if pp > parts.len() { fail wf_bad() }
+                if f&32 == 0 { break }
+            }
+            out.push_bytes(parts[start..pp])
+            if instructions { hints += wf_count(coords,mut cp)? }
+            continue
+        }
+        if contours > 8192 { fail wf_bad() }
+        let points = 0u64
+        for _ in 0..contours {
+            let n = wf_count(lengths,mut lp)?
+            points += n
+            if n == 0 || points > 8192 { fail wf_bad() }
+            wf_short(mut out,(points-1).to_i64())?
+        }
+        if fp+points > flags.len() { fail wf_bad() }
+        wf_short(mut out,0)?
+        for j in fp..fp+points { out.push_byte(1-(flags[j]>>7)) }
+        let ys = std.bytes.Bytes.new()
+        for j in fp..fp+points {
+            let (x,y) = wf_delta(flags[j].to_u64(),coords,mut cp)?
+            wf_short(mut out,x)?
+            wf_short(mut ys,y)?
+        }
+        out.push_bytes(ys.view_of())
+        fp += points
+        hints += wf_count(coords,mut cp)?
+    }
+    loc.push_u32_be(out.len().to_u32())
+    if lp != lengths.len() || fp != flags.len() || cp != coords.len() || pp != parts.len() ||
+        bbox != boxes.len() || hints != offsets[7]-offsets[6] { fail wf_bad() }
+    WFOutlines { loc:loc.view_of().to_vec(), glyf:out.view_of().to_vec() }
+}

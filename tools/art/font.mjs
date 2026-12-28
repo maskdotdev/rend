@@ -12,35 +12,25 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { brotliDecompressSync } from "node:zlib"
+import { subset, paintGroups } from "./woff.mjs"
 import { fontDistances } from "../export/resolver.mjs"
 import { decodePng, encodePng } from "../lib/png.mjs"
 
 const require = createRequire(new URL("./package.json", import.meta.url))
-const REACH = 4 // texels on either side of an edge. engine/shaders/quads.frag knows it as well
 const UNIT = 1000 // metrics are in thousandths of the size
 const BOX = 127 // stands for every character that the font lacks
 
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
 
-/** The characters that a WOFF2 file has a glyph for. A canvas would draw others in some font of this computer. */
-export function characters(file) {
-  const bytes = readFileSync(file)
-  let at = 48, start = 0, found
-  const length = () => { let n = 0, byte; do { byte = bytes[at++]; n = n * 128 + (byte & 127) } while (byte & 128); return n }
-  for (let i = bytes.readUInt16BE(12); i--;) {
-    const flags = bytes[at++], tag = flags & 63, own = tag === 63 ? bytes.toString("latin1", at, at += 4) : tag
-    let size = length()
-    // Only glyf and loca come transformed as version 0, every other table as any other version.
-    if ((tag === 10 || tag === 11) === (flags >> 6 === 0)) size = length()
-    if (own === 0 || own === "cmap") found = start
-    start += size
-  }
-  const map = brotliDecompressSync(bytes.subarray(at, at + bytes.readUInt32BE(20))).subarray(found), codes = new Set()
+/** Read the actual Unicode coverage of a Fontsource subset. */
+export function characters(file, { cmap: map } = subset(file)) {
+  const codes = new Set()
   for (let i = 0; i < map.readUInt16BE(2); i++) {
     const table = map.subarray(map.readUInt32BE(8 + 8 * i)), format = table.readUInt16BE(0)
     if (format === 12) for (let g = 0; g < table.readUInt32BE(12); g++) {
-      for (const code of range(table.readUInt32BE(16 + 12 * g), table.readUInt32BE(20 + 12 * g))) codes.add(code)
+      const first = table.readUInt32BE(16 + 12 * g), last = table.readUInt32BE(20 + 12 * g)
+      if (first > last || last > 0x10ffff) throw Error("Invalid Unicode range in " + file)
+      for (let code = first; code <= last; code++) codes.add(code)
     }
     if (format !== 4) continue
     const twice = table.readUInt16BE(6)
@@ -55,7 +45,7 @@ export function characters(file) {
   return codes
 }
 
-// The canvas supplies high-resolution outline coverage. Send bit masks in
+// A caller supplying its own high-resolution masks can send them in
 // bounded batches. Only the small destination masks survive a flush.
 export function glyphBatch() {
   let buffers = [], outputs = [], bytes = 0
@@ -92,20 +82,6 @@ export function glyphBatch() {
   return { add, flush }
 }
 
-/** One glyph as distances. `paint(g)` draws it around its origin, `box` holds its left, top, right and bottom in texels. */
-export function distances(createCanvas, paint, [left, top, right, bottom], fine = 16, batch) {
-  // The outermost texels lie past the reach of the edge, so nothing of the letter is ever cut off.
-  const rim = REACH + 0.5, w = Math.ceil(right - left + 2 * rim), h = Math.ceil(bottom - top + 2 * rim)
-  const x = (left + right - w) / 2, y = (top + bottom - h) / 2, across = w * fine, down = h * fine
-  const g = createCanvas(across, down).getContext("2d")
-  g.setTransform(fine, 0, 0, fine, -x * fine, -y * fine)
-  paint(g)
-  const current = batch ?? glyphBatch()
-  const alpha = current.add(g.getImageData(0, 0, across, down).data, w, h, fine)
-  if (!batch) current.flush()
-  return { w, h, alpha, x: x + w / 2, y: y + h / 2 }
-}
-
 /** Finds a place for every glyph, tall ones first, each as low and then as far left as it goes. Returns the height used. */
 function pack(glyphs, width) {
   const skyline = new Uint16Array(width)
@@ -136,44 +112,24 @@ export const digits = (value, count) => {
 
 /** Writes the font into `image`, which is { width, height, data } in RGBA, and returns what it became and the Blood source. */
 export function stampFont(image, { x, y, w, h, family = "fira-sans", weight = 600, em = 48, more = "", name = "FACE", namespace }) {
-  const { createCanvas, GlobalFonts } = require("@napi-rs/canvas")
   const files = join(dirname(require.resolve(`@fontsource/${family}/package.json`)), "files")
   const wanted = [...new Set([...range(32, 126), ...range(0xc0, 0xff), ...Array.from(more, c => c.codePointAt(0))])]
-  // Fontsource cuts a font into files by script. Text may mix them, so the canvas gets all that are needed at once.
-  const missing = new Set(wanted), names = []
+  // Never use an installed system font to substitute a missing character.
+  const missing = new Set(wanted), groups = []
   for (const script of ["latin", "latin-ext", "greek", "greek-ext", "cyrillic", "cyrillic-ext", "vietnamese"]) {
     const file = join(files, `${family}-${script}-${weight}-normal.woff2`)
     if (!missing.size || !existsSync(file)) continue
-    const has = characters(file), before = missing.size
-    for (const code of missing) if (has.has(code)) missing.delete(code)
-    if (missing.size === before) continue
-    const own = `${family}-${script}-${weight}`
-    if (!GlobalFonts.has(own) && !GlobalFonts.registerFromPath(file, own)) throw Error("Cannot load " + file)
-    names.push(own)
+    const tables = subset(file), has = characters(file, tables)
+    const codes = [...missing].filter(code => has.has(code))
+    if (!codes.length) continue
+    for (const code of codes) missing.delete(code)
+    groups.push({ tables, codes })
   }
-  if (!names.length) throw Error(`There is no ${family} of weight ${weight} in tools/art/package.json.`)
+  if (!groups.length) throw Error(`There is no ${family} of weight ${weight} in tools/art/package.json.`)
   if (missing.size) throw Error(`${family} has no ${[...missing].map(code => String.fromCodePoint(code)).join(" ")}`)
-
-  const pen = createCanvas(1, 1).getContext("2d"), measure = text => pen.measureText(text)
-  pen.font = `${UNIT}px ${names.join(", ")}`
-  const { fontBoundingBoxAscent: above, fontBoundingBoxDescent: below } = measure("x"), capital = measure("H").actualBoundingBoxAscent
-  const batch = glyphBatch()
-  const texel = em / UNIT, glyphs = wanted.map(code => {
-    const text = String.fromCodePoint(code), size = measure(text)
-    // The canvas rounds these outwards, and an empty box means a space.
-    const box = [-size.actualBoundingBoxLeft, -size.actualBoundingBoxAscent, size.actualBoundingBoxRight, size.actualBoundingBoxDescent]
-      .map(n => n * texel)
-    // At a small size the canvas would move the outline to its pixels before the transform enlarges it.
-    const paint = g => { g.scale(texel, texel); g.font = pen.font; g.fillText(text, 0, 0) }
-    const ink = code !== 32 && box[2] > box[0] && box[3] > box[1]
-    return { code, step: Math.round(size.width), ...(ink ? distances(createCanvas, paint, box, 16, batch) : { w: 0, h: 0, x: 0, y: 0 }) }
-  })
-  const thick = 0.07 * em, wide = 0.5 * em, tall = capital * texel, side = 0.05 * em
-  glyphs.push({ code: BOX, step: 600, ...distances(createCanvas, g => {
-    g.lineWidth = thick
-    g.strokeRect(side + thick / 2, -tall + thick / 2, wide - thick, tall - thick)
-  }, [side, -tall, side + wide, 0], 16, batch) })
-  batch.flush()
+  groups[0].codes.push(BOX)
+  const glyphs = [...paintGroups(groups, em).values()]
+  const { above, below } = groups[0]
   glyphs.sort((a, b) => a.code - b.code)
 
   const drawn = glyphs.filter(glyph => glyph.w), used = pack(drawn, w)
@@ -186,21 +142,21 @@ export function stampFont(image, { x, y, w, h, family = "fira-sans", weight = 60
   for (let row = 0; row < image.height; row++) data.set(image.data.subarray(row * image.width * 4, (row + 1) * image.width * 4), row * width * 4)
   for (let row = y; row < y + h; row++) data.fill(0, (row * width + x) * 4, (row * width + x + w) * 4)
   for (const glyph of drawn) for (let i = 0; i < glyph.alpha.length; i++) {
-    data.set([255, 255, 255, glyph.alpha[i]], ((y + glyph.top + Math.floor(i / glyph.w)) * width + x + glyph.left + i % glyph.w) * 4)
+    const at = ((y + glyph.top + Math.floor(i / glyph.w)) * width + x + glyph.left + i % glyph.w) * 4
+    data[at] = data[at + 1] = data[at + 2] = 255
+    data[at + 3] = glyph.alpha[i]
   }
 
   // Letters that push their neighbors alike share a row or a column of the kerning. A step is a hundredth of the size.
-  const texts = glyphs.map(({ code }) => code === BOX ? "" : String.fromCodePoint(code))
-  const widths = kerning => { pen.fontKerning = kerning; return texts.map(a => texts.map(b => a && b ? measure(a + b).width : 0)) }
-  const near = widths("normal"), apart = widths("none")
-  const pairs = near.map((row, i) => row.map((n, j) => Math.min(Math.max(Math.round((n - apart[i][j]) / 10), -48), 15)))
+  const pairs = glyphs.map(a => glyphs.map(b => a.group === b.group
+    ? a.group.pairs[a.index * a.group.codes.length + b.index] - 48 : 0))
   const classes = lines => {
     const kinds = [...new Set(lines.map(line => line.join()))]
     return [lines.map(line => kinds.indexOf(line.join())), kinds.map(kind => kind.split(",").map(Number))]
   }
   const [rows, short] = classes(pairs), [columns, turned] = classes(short[0].map((_, j) => short.map(row => row[j])))
   const marks = glyphs.map((glyph, i) => digits(glyph.code, 3) + [x + (glyph.left ?? 0), y + (glyph.top ?? 0), glyph.w, glyph.h, glyph.step,
-    Math.round(glyph.x / texel) + 2048, Math.round(glyph.y / texel) + 2048, rows[i], columns[i]].map(n => digits(n, 2)).join("")).join("\n")
+    glyph.x, glyph.y, rows[i], columns[i]].map(n => digits(n, 2)).join("")).join("\n")
   const kerns = short.map((_, i) => turned.map(column => digits(column[i] + 48, 1)).join("")).join("\n")
   const text = `// ${family} ${weight}, written by tools/art/font.mjs. Its letters are in the atlas at ${x}, ${y}, ${w} by ${used}.
 ${namespace ? "pub " : ""}const ${name}: rend.Font = rend.Font {

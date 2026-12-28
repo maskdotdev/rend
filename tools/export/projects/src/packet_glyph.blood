@@ -1,0 +1,192 @@
+namespace projects
+
+// Scan one high-resolution, one-bit mask. Horizontal runs usually occupy
+// many bytes. Only the two end bytes of a run need individual bit masks.
+priv fn glyph_span(mut mask: Vec<u8>, begin: u64, end: u64) {
+    let x = begin
+    while x < end && x%8 != 0 {
+        mask[x/8] |= 1u8<<(x%8).to_u8()
+        x += 1
+    }
+    while x+8 <= end { mask[x/8] = 255; x += 8 }
+    while x < end {
+        mask[x/8] |= 1u8<<(x%8).to_u8()
+        x += 1
+    }
+}
+priv fn glyph_bits(shape: TTShape, width: u64, height: u64) -> Vec<u8> fails { Invalid } {
+    let grid = TTRows { rows:[] }
+    for _ in 0..height { grid.rows.push([]) }
+    tt_outline(mut grid,shape)?
+    let mask = Vec.filled<u8>(width*height/8,0)
+    for y in 0..height {
+        if grid.rows[y].is_empty() { continue }
+        grid.rows[y].sort_by(|a,b| {
+            if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal }
+        })
+        let winding = 0i64
+        let left = 0u64
+        for (x,dir) in grid.rows[y].view_of() {
+            let right = if x < 0.5 { 0u64 } else if x >= width.to_f64() { width } else { std.f64.ceil(x-0.5).to_u64() }
+            if winding == 0 { left = right }
+            winding += dir
+            if winding == 0 { glyph_span(mut mask,y*width+left,y*width+right) }
+        }
+    }
+    mask
+}
+
+priv fn glyph_record(mut shape: TTShape, em: u64, units: u64, square: bool, mut out: std.bytes.Bytes) fails { Invalid } {
+    let size = em.to_f64()
+    let scale = size/units.to_f64()
+    let fine = if square { 8u64 } else { 16u64 }
+    let w = em+12
+    let h = w
+    let cx = size*0.5
+    let cy = -size*0.38
+    if !square {
+        if shape.points.is_empty() {
+            for v in [0u32,0,2048,2048] { out.push_u32_le(v) }
+            return
+        }
+        let left = shape.points[0].x
+        let right = left
+        let top = -shape.points[0].y
+        let bottom = top
+        for p in shape.points.view_of() {
+            left = std.num.min(left,p.x)
+            right = std.num.max(right,p.x)
+            top = std.num.min(top,-p.y)
+            bottom = std.num.max(bottom,-p.y)
+        }
+        // Match the historical 64-unit measuring grid. Rasterize the
+        // original outline, only the containing box is quantized.
+        if shape.parts > 0 {
+            let step = units.to_f64()/64.0
+            left = std.f64.floor(left/step)*step
+            top = std.f64.floor(top/step)*step
+            right = std.f64.ceil(right/step)*step
+            bottom = std.f64.ceil(bottom/step)*step
+        }
+        cx = (left+right)*scale*0.5
+        cy = (top+bottom)*scale*0.5
+        w = std.f64.ceil((right-left)*scale+9.0).to_u64()
+        h = std.f64.ceil((bottom-top)*scale+9.0).to_u64()
+        if w > 512 || h > 512 || cx.abs() >= size*2.048 || cy.abs() >= size*2.048 { fail wf_bad() }
+    }
+    out.push_u32_le(w.to_u32())
+    out.push_u32_le(h.to_u32())
+    for center in [cx,cy] {
+        out.push_u32_le(std.f64.floor(2048.5+center*1000.0/size).to_u32())
+    }
+    for i in 0..shape.points.len() {
+        let x = shape.points[i].x*scale-cx+w.to_f64()/2.0
+        let y = -shape.points[i].y*scale-cy+h.to_f64()/2.0
+        shape.points[i].x = x*fine.to_f64()
+        // tt_edge emits eight subrows per unit.
+        shape.points[i].y = y*fine.to_f64()/8.0
+    }
+    let bits = glyph_bits(shape,w*fine,h*fine)?
+    distance_rows(bits,w,h,fine,mut out)
+}
+
+priv fn wf_section(src: [u8], mut at: u64) -> [u8] fails { Invalid } {
+    if at+4 > src.len() { fail wf_bad() }
+    let size = packet_u32(src,at)
+    at += size+4
+    if at > src.len() { fail wf_bad() }
+    src[at-size..at]
+}
+
+// Groups are independent WOFF2 subsets. A single call can paint a page
+// spanning many files without launching a process for each file or glyph.
+priv fn glyph_batch(src: [u8]) -> Vec<u8> fails { Invalid } {
+    if src.len() < 12 { fail wf_bad() }
+    let mode = packet_u32(src,0)
+    let em = packet_u32(src,4)
+    if mode > 1 || em < 4 || em > 128 { fail wf_bad() }
+    let out = std.bytes.Bytes.new()
+    let at = 8u64
+    while at < src.len() {
+        let codes = wf_section(src,mut at)?
+        let head = wf_section(src,mut at)?
+        let hhea = wf_section(src,mut at)?
+        let widths = wf_section(src,mut at)?
+        let map = tt_cmap(wf_section(src,mut at)?)?
+        let raw = wf_section(src,mut at)?
+        let count = tt_u16(raw,4)?
+        let units = tt_u16(head,18)?
+        let metrics = tt_u16(hhea,34)?
+        let kern = wf_section(src,mut at)?
+        let substitutions = wf_section(src,mut at)?
+        let n = codes.len()/4
+        if n == 0 || n > 1024 || codes.len()%4 != 0 || units < 16 || units > 16384 ||
+            metrics == 0 || metrics > count || widths.len() < metrics*4 { fail wf_bad() }
+        let outlines = wf_transform(raw,count)?
+        let ids: Vec<u64> = []
+        for i in 0..n {
+            let code = packet_u32(codes,4*i)
+            if code == 127 && mode == 0 { ids.push(0); continue }
+            let id = tt_id(map,code)?
+            if id >= count || id == 0 { fail wf_bad() }
+            ids.push(id)
+        }
+        for v in [units,tt_u16(hhea,4)?,tt_u16(hhea,6)?] { out.push_u32_le(v.to_u32()) }
+        for id in ids.view_of() {
+            if id == 0 {
+                let cap = TTShape { points:[],ends:[] }
+                tt_glyph(outlines.loc,outlines.glyf,true,tt_id(map,72)?,0,mut cap)?
+                let top = 0.0f64
+                for p in cap.points.view_of() { top = std.num.max(top,p.y) }
+                out.push_u32_le((units*6/10).to_u32())
+                glyph_missing(std.f64.ceil(top*64.0/units.to_f64())*15.625,em,mut out)?
+                continue
+            }
+            let advance = tt_u16(widths,4*std.num.min(id,metrics-1))?
+            out.push_u32_le(advance.to_u32())
+            let shape = TTShape { points:[],ends:[] }
+            tt_glyph(outlines.loc,outlines.glyf,true,id,0,mut shape)?
+            glyph_record(mut shape,em,units,mode == 1,mut out)?
+            if out.len() > 24<<20 { fail wf_bad() }
+        }
+        if mode == 0 { wf_pairs(kern,substitutions,ids,units,mut out)? }
+    }
+    out.view_of().to_vec()
+}
+
+// The missing-letter mark is a 0.5 em rectangle with a 0.07 em border.
+priv fn glyph_missing(cap: f64, em: u64, mut out: std.bytes.Bytes) fails { Invalid } {
+    let shape = TTShape { points:[], ends:[4,8] }
+    for (x,y) in [(50.0f64,0.0f64),(550.0,0.0),(550.0,cap),(50.0,cap),
+                  (120.0,70.0),(120.0,cap-70.0),(480.0,cap-70.0),(480.0,70.0)] {
+        shape.points.push(TTPoint { x,y,on:true })
+    }
+    glyph_record(mut shape,em,1000,false,mut out)?
+}
+
+// A CJK page is an alpha-only lossless image. Quantize distances at the
+// existing five-level interval and compare the two native WebP predictors.
+priv fn glyph_page(src: [u8]) -> Vec<u8> fails { Invalid } {
+    if src.len() < 12 { fail wf_bad() }
+    let cell = packet_u32(src,0)
+    let columns = packet_u32(src,4)
+    let n = packet_u32(src,8)
+    if cell < 28 || cell > 108 || columns == 0 || columns*cell > 2048 || n == 0 ||
+        n > columns*columns || src.len() != 12+n*cell*cell { fail wf_bad() }
+    let width = ((std.num.min(n,columns)*cell+7)/8)*8
+    let height = (((n+columns-1)/columns*cell+7)/8)*8
+    let pixels = Vec.filled<u32>(width*height,0)
+    for i in 0..n {
+        for y in 0..cell {
+            let row = (i/columns*cell+y)*width+i%columns*cell
+            let start = 12+(i*cell+y)*cell
+            for x in 0..cell {
+                pixels[row+x] = ((src[start+x].to_u32()+2)/5*5)<<24
+            }
+        }
+    }
+    let texture = Texture { width,height,pixels:move pixels }
+    let first = page_encode(texture,12)
+    let other = page_encode(texture,0)
+    if first.len() <= other.len() { first } else { other }
+}

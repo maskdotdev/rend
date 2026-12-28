@@ -2,6 +2,8 @@
 // Reads back what tools/art/font.mjs writes, the way engine/src/font.blood does. It needs the packages of tools/art.
 import assert from "node:assert/strict"
 import test from "node:test"
+import { createHash } from "node:crypto"
+import { paintGroups, subset } from "../../tools/art/woff.mjs"
 import { stampFont } from "../../tools/art/font.mjs"
 
 const number = text => [...text].reduce((n, c) => { const six = c.charCodeAt(0) - 40; return n * 64 + (six > 52 ? six - 1 : six) }, 0)
@@ -51,4 +53,29 @@ test("what cannot work is refused", () => {
   assert.throws(() => stampFont(old(), { ...area, more: "漢" }), /has no 漢/)
   assert.throws(() => stampFont(old(), { ...area, h: 100 }), /need \d+ rows/)
   assert.throws(() => stampFont(old(), { ...area, weight: 450 }), /no fira-sans of weight 450/)
+})
+
+// Before the port these tables came from measuring each pair twice in
+// Canvas. Includes the #& contextual ligature and the Latin-extended subset.
+test("WOFF2 advances, placements and pair tables match the reference", () => {
+  assert.equal(createHash("sha256").update(made.source).digest("hex"),
+    "76f425461aa420716874af2c7f3fbe84b6ddf660e75f557269836094b0fb3290")
+  const other = stampFont(old(), { ...area, h: 1024, family: "cinzel", weight: 900, em: 42 })
+  assert.equal(createHash("sha256").update(other.source).digest("hex"),
+    "6607087e75b5c93cb3f3e2b33e23c44d1b57b96614e5dfdfb9d62da2581e3ab0")
+})
+
+test("transformed outlines reject missing bytes, bad stream lengths and invalid component data", () => {
+  const tables = subset(new URL("../../tools/art/node_modules/@fontsource/fira-sans/files/fira-sans-latin-600-normal.woff2", import.meta.url))
+  const draw = glyf => paintGroups([{ codes: [65, 192], tables: { ...tables, glyf } }], 48)
+  for (const size of [0, 35, tables.glyf.length - 1]) assert.throws(() => draw(tables.glyf.subarray(0, size)), /WOFF2|TrueType/)
+  for (let i = 8; i < 36; i += 4) {
+    const copy = Buffer.from(tables.glyf)
+    copy.writeUInt32BE(0xffffffff, i)
+    assert.throws(() => draw(copy), /WOFF2/)
+  }
+  const copy = Buffer.from(tables.glyf)
+  copy.writeUInt16BE(0xffff, 36)
+  assert.throws(() => draw(copy), /WOFF2|TrueType/)
+  assert.ok(draw(tables.glyf).get(192).alpha.some(v => v > 128))
 })

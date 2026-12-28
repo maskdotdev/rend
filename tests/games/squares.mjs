@@ -1,7 +1,7 @@
 // node tests/games/squares.mjs [--browser]
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { stampFont } from "../../tools/art/font.mjs"
@@ -25,7 +25,6 @@ try {
   for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib", "tools/shade",
     "platform/course", "platform/quads", "tools/preview", "tools/art/pack.mjs", "tools/art/prepare.mjs", "platform/web", "platform/updates"])
     cpSync(file, join(dir, file), { recursive: true })
-  symlinkSync(join(root, "tools/art/node_modules"), join(dir, "tools/art/node_modules")) // reads WebP for the sheet
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine", "platform/quads"] }\n')
   cpSync("tests/games/library", home, { recursive: true })
   const face = stampFont({ width: 0, height: 0, data: Buffer.alloc(0) }, { x: 0, y: 0, w: 512, h: 512, namespace: "library" })
