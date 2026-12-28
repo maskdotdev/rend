@@ -1,0 +1,52 @@
+namespace sunridge
+
+test "the climber reaches the flag with all the crystals" {
+    let w = World {}
+    World.reset(mut w, 1, 0)
+    let notes = [0u32; 32]
+    for _ in 0..600 {
+        let keys = World.agent(w, 0, mut notes)
+        World.step(mut w, rend.play.Input { keys })
+        if w.result != 0 { break }
+    }
+    assert w.crystals == 3
+    assert w.result == 1
+    let finished = w
+    w.advance(level(), 4)
+    assert w == finished && !w.can_jump()
+}
+
+test "a fresh jump works off a ledge or just before landing but holding jump cannot repeat it" {
+    let l = level()
+    let w = start(l)
+    for _ in 0..19 { w.advance(l, 2) }
+    assert w.y > 128 * 256 && w.can_jump()
+    w.advance(l, 6)
+    assert w.vy < 0 && !w.can_jump()
+    w = World { x: 24, y: 124 * 256, vy: 1280 }
+    w.advance(l, 4)
+    assert w.top() == 128 && w.can_jump()
+    w.advance(l, 4)
+    assert w.top() < 128
+    for _ in 0..60 { w.advance(l, 4) }
+    assert w.top() == 128 && !w.can_jump()
+    w.advance(l, 0)
+    assert w.can_jump()
+}
+
+test "a crystal counts once and the flag opens only after the last pickup" {
+    let l = layout([
+        Object { id: 1, kind: .Player, x: 0, y: 128 },
+        Object { id: 2, kind: .Flag, x: 0, y: 120 },
+        Object { id: 3, kind: .Platform, x: 0, y: 144, width: 64 },
+        Object { id: 4, kind: .Crystal, x: 2, y: 128 },
+        Object { id: 5, kind: .Crystal, x: 32, y: 128 },
+    ])
+    let w = start(l)
+    for _ in 0..8 { w.advance(l, 0) }
+    assert w.crystals == 1 && w.collected(3) && !w.collected(4) && w.result == 0
+    for _ in 0..16 { w.advance(l, 2) }
+    assert w.crystals == 2 && w.result == 0
+    for _ in 0..16 { w.advance(l, 1) }
+    assert w.result == 1
+}

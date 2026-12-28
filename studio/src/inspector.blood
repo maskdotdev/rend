@@ -1,0 +1,145 @@
+namespace studio
+
+struct Numeric { axis: Axis, id: u32, text: str }
+
+fn field_value(o: sunridge.Object, axis: Axis) -> i32 {
+    match axis { .X => o.x, .Y => o.y, .Width => o.w() }
+}
+
+fn Studio.begin_number(mut s: Studio, axis: Axis) {
+    let .Some(o) = s.project.editor.scene.selection() else { return }
+    s.number = .Some(Numeric { axis, id: o.id, text: "${field_value(o, axis)}" })
+}
+
+/// Typing a three-digit value should be one edit. Validate the entire value on Enter or focus loss.
+fn Studio.finish_number(mut s: Studio) needs { std.sys.Fs } fails { Refusal } {
+    let .Some(n) = s.number else { return }
+    let axis = n.axis
+    let value = n.text.clone()
+    let id = n.id
+    s.number = .None
+    let .Some(o) = s.project.editor.scene.selection() else { return }
+    if id != o.id { return }
+    let (field, min, max) = match axis {
+        .X => ("X", 0i32, sunridge.WIDTH - o.w())
+        .Y => ("Y", 0i32, sunridge.HEIGHT - o.h())
+        .Width => ("Width", MIN_WIDTH, sunridge.WIDTH - o.x)
+    }
+    let invalid = Refusal { message: "$field needs a whole number from $min to $max px." }
+    if value.len() == 0 || value.len() > 3 { fail invalid }
+    let amount = 0i32
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < '0' || c > '9' { fail invalid }
+        amount = amount * 10 + (c - '0').to_i32()
+    }
+    if amount < min || amount > max { fail invalid }
+    if amount == field_value(o, axis) { return }
+    let next = match axis {
+        .X => sunridge.Object { x: amount, ..o }
+        .Y => sunridge.Object { y: amount, ..o }
+        .Width => sunridge.Object { width: amount, ..o }
+    }
+    s.project.edit([change(next)])?
+}
+
+fn field_style(mut v: ui.View<Msg>, focused: bool) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ink(INSET)), border_w: 1.0, radius: 5.0,
+        color: .Some(ink(TEXT)), border: .Some(ink(if focused { MINT } else { DIVIDER })),
+        hover_border: .Some(ink(0x626a7b)), pressed_border: .Some(ink(MINT)),
+        caret_ink: .Some(ink(MINT)), font: ui.Font.sized(13.0,4) })
+}
+
+fn property(s: Studio, mut v: ui.View<Msg>, o: sunridge.Object, axis: Axis, key: str) {
+    let active = false
+    let value = "${field_value(o, axis)}"
+    if s.number is .Some(n) && o.id == n.id && axis == n.axis { active = true; value = n.text.clone() }
+    v.row(key, ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+        v.row("label", ui.Box { w: .Fixed(58.0), align: .Center }) { mut v => label(mut v, key, SECONDARY) }
+        let style = field_style(mut v, active)
+        v.field("value", key, value, ui.FieldSpec { style }, |move text| .Type { axis, text: move text })
+        v.on_input(|move e| match e.kind {
+            .Focus => .Send(.Begin(axis))
+            .Blur => .Send(.End(axis))
+            _ => .Pass
+        })
+        button(mut v, "minus", .Minus, "", .Plain, .Nudge { axis, by: -1 }, "", 27.0, 30.0, "Decrease $key")
+        button(mut v, "plus", .Plus, "", .Plain, .Nudge { axis, by: 1 }, "", 27.0, 30.0, "Increase $key")
+    }
+}
+
+fn object_name(level: sunridge.Level, o: sunridge.Object) -> str {
+    if o.kind == .Player { return "Player" }
+    if o.kind == .Flag { return "Finish flag" }
+    let index = 0u32
+    for obj in level.objects() {
+        if obj.kind == o.kind { index += 1 }
+        if obj.id == o.id { break }
+    }
+    "${name_of(o.kind)} $index"
+}
+
+fn inspector(s: Studio, mut v: ui.View<Msg>, scene: Scene) {
+    line(mut v, "inspector-line")
+    v.col("properties", ui.Box { pad: ui.Insets.all(18.0), gap: 9.0, min_h: 247.0 }) { mut v =>
+        let .Some(o) = scene.selection() else {
+            label(mut v, "Properties", TEXT, 14.0, 2)
+            label(mut v, "Select an object to edit it.", MUTED, 12.0)
+            return
+        }
+        v.row("item", ui.Box { h: .Fixed(28.0), gap: 9.0, align: .Center }) { mut v =>
+            icon(mut v, object_icon(o.kind), MINT)
+            label(mut v, object_name(scene.level, o), TEXT, 14.0, 2)
+            v.space()
+            label(mut v, "ID ${o.id}", MUTED, 11.0, 4)
+        }
+        property(s, mut v, o, .X, "X")
+        property(s, mut v, o, .Y, "Y")
+        if o.kind == .Platform {
+            property(s, mut v, o, .Width, "Width")
+        } else {
+            v.row("size", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
+                v.row("label", ui.Box { w: .Fixed(58.0) }) { mut v => label(mut v, "Size", SECONDARY) }
+                label(mut v, "${o.w()} × ${o.h()} px", MUTED, 12.0, 4)
+            }
+        }
+        if removable(o.kind) {
+            v.row("object-actions", ui.Box { h: .Fixed(44.0), gap: 6.0, align: .Center }) { mut v =>
+                button(mut v, "copy", .Duplicate, "Duplicate", .Framed, .Duplicate, "", -1.0)
+                button(mut v, "delete", .Delete, "Delete", .Danger, .Delete, "", 86.0)
+            }
+        }
+    }
+}
+
+fn sidebar(s: Studio, mut v: ui.View<Msg>, side: f32) {
+    let scene = s.display()
+    let style = surface(mut v, PANEL)
+    v.col("sidebar", ui.Box { w: .Fixed(side), h: .Fill, style }) { mut v =>
+        v.row("heading", ui.Box { h: .Fixed(54.0), pad: ui.Insets.xy(18.0,0.0), gap: 9.0, align: .Center }) { mut v =>
+            icon(mut v, .Layers, SECONDARY)
+            label(mut v, "Scene", TEXT, 14.0, 2)
+            v.space()
+            label(mut v, "${scene.level.count} objects", MUTED, 12.0)
+        }
+        line(mut v, "list-line")
+        let selected = button_style(mut v, .Active)
+        let normal = button_style(mut v, .Plain)
+        // Keep the starter's ten rows visible on short desktops without moving targets on insert.
+        let room = v.height() - 65.0 - 55.0 - 248.0 - 20.0
+        let row_height = std.num.clamp((room / 10.0).to_i32() - 2, 28, 36).to_f32()
+        v.scroll("objects", ui.Box { h: .Fill, pad: ui.Insets.all(10.0), gap: 2.0 }) { mut v =>
+            for o in scene.level.objects() {
+                let active = o.id == scene.selected
+                v.row_at("object", o.id.to_u64(), ui.Box { h: .Fixed(row_height), gap: 12.0, align: .Center,
+                    pad: ui.Insets.xy(12.0,0.0), style: if active { selected } else { normal } }) { mut v =>
+                    v.on_click(.Do(.Select(o.id)))
+                    v.describe(if active { ui.SELECTED } else { 0 }, object_name(scene.level, o))
+                    icon(mut v, object_icon(o.kind), TEXT)
+                    label(mut v, object_name(scene.level, o), if active { MINT } else { SECONDARY }, 13.0, if active { 2 } else { 0 })
+                }
+            }
+        }
+        inspector(s, mut v, scene)
+    }
+}

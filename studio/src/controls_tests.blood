@@ -1,0 +1,171 @@
+namespace studio
+
+fn fresh_studio() -> Studio {
+    Studio { project: Project { editor: starter(), file: "scene.json", output: "examples" } }
+}
+
+test "a pointer drag is local until release, cancels cleanly and costs one undo" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        let first = s.display()
+        s.pointer(Pointer { phase: .Down, x: 151, y: 96 })?
+        s.pointer(Pointer { phase: .Move, x: 157, y: 101 })?
+        assert s.display().level.items[4].x == 148
+        assert s.display().level.items[4].y == 96
+        assert s.project.editor.scene == first && !std.sys.Fs.exists("scene.json")?
+        s.pointer(Pointer { phase: .Cancel })?
+        assert s.display() == first && s.project.editor.undo.is_empty()
+        s.pointer(Pointer { phase: .Down, x: 151, y: 96 })?
+        s.pointer(Pointer { phase: .Move, x: 200, y: 90 })?
+        s.pointer(Pointer { phase: .Up, x: 157, y: 101, free: true })?
+        assert s.display().level.items[4].x == 146
+        assert s.display().level.items[4].y == 97
+        assert s.project.editor.undo.len() == 1 && s.project.editor.revision == 1
+        assert open_project("scene.json", "examples")?.editor.scene.level == s.display().level
+        s.project.send(.Undo)?
+        assert s.display() == first
+    }
+}
+
+test "resize keeps the far edge fixed and clamps captured moves outside the canvas" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        s.pointer(Pointer { phase: .Down, x: 140, y: 98 })?
+        s.pointer(Pointer { phase: .Up, x: 202, y: 112 })?
+        let item = s.display().level.items[4]
+        assert item.x == 172 && item.width == MIN_WIDTH && item.y == 92
+        s.pointer(Pointer { phase: .Down, x: 184, y: 98 })?
+        s.pointer(Pointer { phase: .Up, x: 493, y: -100 })?
+        assert s.display().level.items[4].width == 148
+        s.pointer(Pointer { phase: .Down, x: 223, y: 98 })?
+        s.pointer(Pointer { phase: .Up, x: -12, y: 420 })?
+        assert s.display().level.items[4].x == 0 && s.display().level.items[4].y == 168
+    }
+}
+
+test "clicking a piece places exactly one and the player remains selectable over it" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        s.tool = .Place(.Crystal)
+        s.pointer(Pointer { phase: .Down, x: 29, y: 135 })?
+        s.pointer(Pointer { phase: .Up, x: 29, y: 135 })?
+        assert s.tool == .Select && s.display().level.count == 11 && s.display().selected == 11
+        s.pointer(Pointer { phase: .Down, x: 29, y: 135 })?
+        assert s.display().selected == 1
+        s.pointer(Pointer { phase: .Cancel })?
+        s.nudge(.X, -1)?
+        assert s.display().level.items[0].x == 23
+        s.pointer(Pointer { phase: .Down, x: 130, y: 4 })?
+        assert s.display().selected == 0
+    }
+}
+
+test "the inspector validates before saving and does not reinterpret a field on another selection" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        for bad in ["-1", "321", "3.2", "", "0001", "a"] {
+            s.number = .Some(Numeric { axis: .X, id: 5, text: bad.clone() })
+            assert (try s.finish_number()).is_err()
+            assert s.number.is_none() && !s.project.saved
+        }
+        s.number = .Some(Numeric { axis: .X, id: 4, text: "89" })
+        s.finish_number()?
+        assert !s.project.saved
+        s.number = .Some(Numeric { axis: .Width, id: 5, text: "39" })
+        s.finish_number()?
+        assert s.display().level.items[4].width == 39 && s.project.editor.revision == 1
+    }
+}
+
+test "a jump pressed and released inside one display frame survives, then the focus pause drops held keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        s.action(.TogglePlay, mut cmds)?
+        s.frame(1000000000)?
+        s.action(.Key { mask: 4, down: true }, mut cmds)?
+        s.action(.Key { mask: 4, down: false }, mut cmds)?
+        s.action(.Key { mask: 2, down: true }, mut cmds)?
+        s.frame(1016666667)?
+        let .Some(w) = s.project.editor.preview else { assert false; return }
+        assert w.tick == 1 && w.top() < 128 && w.x == 26
+        s.action(.Focus(false), mut cmds)?
+        assert !s.running() && s.held == 0 && s.sent == 0
+        s.frame(2016666667)?
+        assert s.project.editor.preview == .Some(w)
+        s.action(.Back, mut cmds)?
+        assert s.project.editor.preview.is_none() && s.project.editor.scene == starter().scene
+    }
+}
+
+test "a placement preview tracks snap and never becomes a saved object until the click" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        s.tool = .Place(.Platform)
+        let hover = Pointer { phase: .Move, x: 101, y: 31 }
+        s.pointer(hover)?
+        let .Some(snapped) = s.canvas_scene().selection() else { assert false; return }
+        assert snapped.x == 80 && snapped.y == 24 && snapped.id == 11
+        assert s.display() == starter().scene && !s.project.saved
+        s.pointer(Pointer { phase: .Leave })?
+        assert s.canvas_scene().level == s.display().level
+        s.pointer(Pointer { free: true, ..hover })?
+        let draft = s.canvas_scene()
+        assert draft.level.items[10].x == 81 && draft.level.items[10].y == 25
+        s.pointer(Pointer { phase: .Down, free: true, ..hover })?
+        assert s.display() == draft && s.project.editor.revision == 1
+    }
+}
+
+test "releasing an arrow while its letter is down keeps the player moving" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        s.action(.TogglePlay, mut cmds)?
+        s.frame(1000000000)?
+        for key in [ui.KeyIn.Right, ui.KeyIn.Char(100)] {
+            s.action(.Key { mask: game_key(key), down: true }, mut cmds)?
+        }
+        s.frame(1016666667)?
+        s.action(.Key { mask: game_key(.Right), down: false }, mut cmds)?
+        s.frame(1033333334)?
+        let .Some(w) = s.project.editor.preview else { assert false; return }
+        assert w.x == 28 && w.keys == 2
+        s.action(.Key { mask: game_key(.Char(100)), down: false }, mut cmds)?
+        assert s.held == 0
+        assert buttons(game_key(.Up) | game_key(.Space) | game_key(.Char(119))) == 4
+    }
+}
+
+test "holding jump through a fall only restarts on a fresh press" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        s.project.edit([Edit.Delete(3)])?
+        s.action(.TogglePlay, mut cmds)?
+        let jump = game_key(.Char(119))
+        s.action(.Key { mask: jump, down: true }, mut cmds)?
+        s.project.send(.Step { keys: 4, ticks: 100 })?
+        assert s.finished()
+        s.action(.Key { mask: jump, down: true }, mut cmds)?
+        assert s.finished()
+        s.action(.Key { mask: jump, down: false }, mut cmds)?
+        s.action(.Key { mask: jump, down: true }, mut cmds)?
+        assert s.running()
+    }
+}
+
+test "an invalid property still explains its range after Enter moves focus" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Type { axis: .X, text: "999" }, mut cmds)
+        update(mut s, .Apply, mut cmds)
+        update(mut s, .End(.X), mut cmds)
+        update(mut s, .Begin(.Y), mut cmds)
+        assert s.error.contains("276") && !s.project.saved
+        update(mut s, .Type { axis: .Y, text: "88" }, mut cmds)
+        update(mut s, .End(.Y), mut cmds)
+        assert s.error.is_empty() && s.display().level.items[4].y == 88
+    }
+}

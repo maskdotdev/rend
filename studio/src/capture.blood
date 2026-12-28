@@ -1,0 +1,35 @@
+namespace studio
+
+fn chunk(mut png: std.bytes.Bytes, kind: str, data: [u8]) {
+    png.push_u32_be(data.len().to_u32())
+    png.push_bytes(kind)
+    png.push_bytes(data)
+    png.push_u32_be(std.hash.crc32_from(std.hash.crc32(kind), data))
+}
+
+/// An agent can see the very same frame without a window or a file. RGB8, one unfiltered scanline per row.
+fn capture(e: Editor) -> str {
+    let pixels = Vec.filled<u32>(57600, 0)
+    let level = e.scene.level
+    let world = e.preview ?? sunridge.start(level)
+    sunridge.picture(level, world, mut pixels.slice_mut(0, pixels.len()))
+    let raw = std.bytes.Bytes.with_capacity(180 * 961)
+    for y in 0..180u64 {
+        raw.push_byte(0)
+        for x in 0..320u64 {
+            let p = pixels[y*320 + x]
+            raw.push_byte((p >> 16 & 255).to_u8())
+            raw.push_byte((p >> 8 & 255).to_u8())
+            raw.push_byte((p & 255).to_u8())
+        }
+    }
+    let data = std.compress.deflate.deflate_zlib(raw.view_of())
+    let png = std.bytes.Bytes.with_capacity(data.len() + 57)
+    png.push_bytes([137u8,80,78,71,13,10,26,10])
+    chunk(mut png, "IHDR", [0u8,0,1,64, 0,0,0,180, 8,2,0,0,0])
+    chunk(mut png, "IDAT", data.view_of())
+    chunk(mut png, "IEND", [])
+    let encoded = ""
+    std.enc.push_base64(mut encoded, png.view_of(), png.len(), .Standard)
+    encoded
+}

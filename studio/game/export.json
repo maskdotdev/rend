@@ -1,0 +1,16 @@
+{
+  "id": "org.rend.sunridge",
+  "title": "Sunridge",
+  "display": "Sunridge",
+  "description": "Collect the crystals and reach the flag. Move with the arrows and press Space to jump.",
+  "renderer": "pixels",
+  "width": 320,
+  "height": 180,
+  "keys": 7,
+  "bindings": { "ArrowLeft": 1, "ArrowRight": 2, "KeyA": 1, "KeyD": 2, "Space": 4, "ArrowUp": 4, "KeyW": 4 },
+  "controls": { "left": 1, "right": 2, "primary": 4 },
+  "waits": "The courier waits on a ledge until the player moves or jumps.",
+  "policies": ["climber"],
+  "metrics": { "crystals": "sum", "ticks": "max" },
+  "tape": { "extension": "ridge", "magic": ["RDG1"] }
+}

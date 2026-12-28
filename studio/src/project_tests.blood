@@ -1,0 +1,71 @@
+namespace studio
+
+test "save and reopen a scene but no preview" {
+    provide { std.sys.MemFs } {
+        let p = open_project("ridge.json", "examples")?
+        p.edit([Edit.Set { id: 4, x: .Some(88), y: .None, width: .Some(24) }])?
+        p.send(.Play)?
+        let saved = open_project("ridge.json", "examples")?
+        assert p.editor.scene.level == saved.editor.scene.level
+        assert saved.editor.preview.is_none() && saved.saved && saved.editor.revision == 1
+        assert !saved.editor.scene.selection().is_some()
+        p.send(.Stop)?
+        p.send(.Undo)?
+        assert open_project("ridge.json", "examples")?.editor.scene.level == sunridge.level()
+    }
+}
+
+test "reject duplicate IDs, a missing player, out of bounds and unknown document versions" {
+    let doc = document(starter())
+    doc.objects[1].id = 1
+    assert (try restore(doc)).is_err()
+    doc.objects[1].id = 2
+    doc.objects[0].kind = "platform"
+    doc.objects[0].height = 12
+    assert (try restore(doc)).is_err()
+    doc = document(starter())
+    doc.objects[2].width = 2147483647
+    assert (try restore(doc)).is_err()
+    doc = document(starter())
+    doc.format += 1
+    assert (try restore(doc)).is_err()
+    doc = document(starter())
+    doc.next_id = 10
+    assert (try restore(doc)).is_err()
+    doc.next_id = MAX_ID + 2
+    assert (try restore(doc)).is_err()
+    doc = document(starter())
+    doc.revision = MAX_REVISION + 1
+    assert (try restore(doc)).is_err()
+}
+
+test "the exporter writes the edited game once and leaves later hand edits alone" {
+    provide { std.sys.MemFs } {
+        let p = open_project("ridge.json", "examples")?
+        p.edit([Edit.Add { kind: .Platform, x: 20, y: 44, width: .Some(71) }])?
+        let path = export_game(p.editor.scene.level, p.output, "ridge2")?
+        assert path == "examples/ridge2"
+        let level = std.sys.Fs.read_text("examples/ridge2/src/level.blood")?
+        assert level.starts_with("namespace ridge2\n") && level.contains("x: 20, y: 44, width: 71")
+        assert std.sys.Fs.read_text("examples/ridge2/export.json")?.contains("org.rend.ridge2")
+        assert std.sys.Fs.read_text("examples/ridge2/src/scene.blood")?.starts_with("namespace ridge2\n")
+        std.sys.write_text("examples/ridge2/src/scene.blood", "my painting")?
+        assert (try export_game(p.editor.scene.level, p.output, "ridge2")).is_err()
+        assert std.sys.Fs.read_text("examples/ridge2/src/scene.blood")? == "my painting"
+        for name in ["../out", "a/b", "my game", "rend", "", "2jump", "fn", "UP", "swarm",
+            "namespace", "requires", "std", "if", "region", "recur", "trials", "provide", "try", "is",
+            "p", "g", "keys", "press", "seed", "policy", "profile", "version", "fields"] {
+            assert (try export_game(p.editor.scene.level, p.output, name)).is_err()
+        }
+        assert name_error("seed").contains("seed2")
+        assert package_name("region2") && package_name("main") && package_name("type")
+    }
+}
+
+test "no edit lands in memory when its working file cannot be saved" {
+    provide { std.sys.MemFs } {
+        let p = Project { editor: starter(), output: "out", file: "missing/scene.json" }
+        assert (try p.edit([Edit.Delete(3)])).is_err()
+        assert p.editor.revision == 0 && p.editor.undo.is_empty() && p.editor.scene == starter().scene
+    }
+}

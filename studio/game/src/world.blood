@@ -1,0 +1,144 @@
+namespace sunridge
+
+pub const WIDTH: i32 = 320
+pub const HEIGHT: i32 = 180
+pub const LIMIT: u64 = 16
+
+@derive(Copy, Eq)
+pub enum Kind { Player, Flag, Platform, Crystal }
+
+@derive(Copy, Eq)
+pub struct Object {
+    id: u32 = 0, kind: Kind = .Platform, x: i32 = 0, y: i32 = 0, width: i32 = 0
+}
+
+pub fn Object.w(o: Object) -> i32 {
+    match o.kind { .Player => 12, .Flag => 16, .Crystal => 8, .Platform => o.width }
+}
+
+pub fn Object.h(o: Object) -> i32 {
+    match o.kind { .Player => 16, .Flag => 24, .Crystal => 12, .Platform => 12 }
+}
+
+@derive(Copy, Eq)
+pub struct Level { items: [Object; 16] = [Object {}; 16], count: u64 = 0 }
+
+pub fn layout(objects: [Object]) -> Level {
+    let l = Level { count: objects.len() }
+    for i in 0..objects.len() { l.items[i] = objects[i] }
+    l
+}
+
+pub fn Level.objects(l: Level) -> [Object] { l.items[0..l.count] }
+
+/// A run contains only things that move or change. A bit in `taken` belongs to the crystal at that index.
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0, x: i32 = 0, y: i32 = 0, vy: i32 = 0, facing: i32 = 1,
+    keys: u32 = 0, grace: u32 = 0, jump: u32 = 0, taken: u32 = 0,
+    crystals: u32 = 0, needed: u32 = 0, result: u32 = 0
+}
+
+pub fn start(l: Level) -> World {
+    let w = World {}
+    for o in l.objects() {
+        if o.kind == .Player { w.x = o.x; w.y = o.y * 256 }
+        if o.kind == .Crystal { w.needed += 1 }
+    }
+    if w.surface(l) { w.grace = 6 }
+    w
+}
+
+pub fn World.top(w: World) -> i32 { w.y >> 8 }
+
+pub fn World.collected(w: World, index: u64) -> bool { w.taken & (1u32 << index.to_u32()) != 0 }
+
+/// Whether a jump input on the next tick can take off, including a buffered press.
+pub fn World.can_jump(w: World) -> bool {
+    w.result == 0 && w.grace > 0 && (w.keys & rend.buttons.ACTION == 0 || w.jump > 0)
+}
+
+fn World.over(w: World, o: Object) -> bool { w.x + 10 > o.x && w.x + 2 < o.x + o.w() }
+
+fn World.surface(w: World, l: Level) -> bool {
+    for o in l.objects() {
+        if o.kind == .Platform && w.over(o) && w.y == (o.y - 16) * 256 { return true }
+    }
+    false
+}
+
+/// Only vertical motion needs fractions of a pixel. Allow a jump just before landing or just after a ledge.
+pub fn World.advance(mut w: World, l: Level, keys: u32) {
+    if w.result != 0 { return }
+    w.tick += 1
+    if rend.buttons.pressed(keys, w.keys) & rend.buttons.ACTION != 0 { w.jump = 6 }
+    w.keys = keys
+    if w.jump > 0 && w.grace > 0 {
+        w.vy = -1312
+        w.jump = 0
+        w.grace = 0
+    }
+    if w.grace > 0 { w.grace -= 1 }
+    if w.jump > 0 { w.jump -= 1 }
+    let dx = ((keys >> 1) & 1).to_i32() - (keys & 1).to_i32()
+    if dx != 0 { w.facing = dx }
+    w.x = std.num.clamp(w.x + dx * 2, 0, WIDTH - 12)
+    let old = w.y
+    w.vy = std.num.min(w.vy + 64, 1792)
+    w.y += w.vy
+    for o in l.objects() {
+        if o.kind != .Platform || !w.over(o) { continue }
+        let top = (o.y - 16) * 256
+        if old <= top && w.y >= top {
+            w.y = top
+            w.vy = 0
+            w.grace = 6
+        }
+    }
+    let flag = false
+    for i in 0..l.count {
+        let o = l.items[i]
+        if !w.over(o) || w.top() >= o.y + o.h() || w.top() + 16 <= o.y { continue }
+        if o.kind == .Crystal && !w.collected(i) { w.taken |= 1u32 << i.to_u32(); w.crystals += 1 }
+        if o.kind == .Flag { flag = true }
+    }
+    if flag && w.needed == w.crystals { w.result = 1 }
+    if w.top() >= HEIGHT { w.result = 2 }
+}
+
+/// A simple climber aims at the next crystal, taking off near the end of each platform.
+pub fn World.climb(w: World, l: Level) -> u32 {
+    let goal = Object {}
+    for i in 0..l.count {
+        let o = l.items[i]
+        if o.kind == .Flag { goal = o }
+        if o.kind == .Crystal && !w.collected(i) { goal = o; break }
+    }
+    let x = w.x + 6
+    let at = goal.x + goal.w() / 2
+    let keys: u32 = if x < at - 1 { 2 } else if x > at + 1 { 1 } else { 0 }
+    if w.vy == 0 && w.grace > 0 {
+        for o in l.objects() {
+            if o.kind != .Platform || !w.over(o) || w.top() + 16 != o.y { continue }
+            let edge = if at < x { x - o.x } else { o.x + o.w() - x }
+            if edge <= 8 || (keys == 0 && goal.y < w.top()) { keys |= 4 }
+        }
+    }
+    keys
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = start(level()) }
+    fn step(mut w: Self, input: rend.play.Input) { w.advance(level(), input.keys) }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn outcome(w: Self) -> u32 { w.result }
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { w.climb(level()) }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.crystals
+        fields[1] = w.tick
+        2
+    }
+    fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
+        picture(level(), w, mut pixels)
+    }
+}

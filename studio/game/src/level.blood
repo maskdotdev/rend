@@ -1,0 +1,17 @@
+namespace sunridge
+
+// Positions are the top left in game pixels. Platforms are one-way.
+pub fn level() -> Level {
+    layout([
+        Object { id: 1, kind: .Player, x: 24, y: 128 },
+        Object { id: 2, kind: .Flag, x: 284, y: 60 },
+        Object { id: 3, kind: .Platform, x: 0, y: 144, width: 64 },
+        Object { id: 4, kind: .Platform, x: 80, y: 116, width: 40 },
+        Object { id: 5, kind: .Platform, x: 140, y: 92, width: 44 },
+        Object { id: 6, kind: .Platform, x: 204, y: 120, width: 36 },
+        Object { id: 7, kind: .Platform, x: 260, y: 84, width: 60 },
+        Object { id: 8, kind: .Crystal, x: 96, y: 96 },
+        Object { id: 9, kind: .Crystal, x: 156, y: 72 },
+        Object { id: 10, kind: .Crystal, x: 216, y: 100 },
+    ])
+}

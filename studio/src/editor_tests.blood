@@ -1,0 +1,89 @@
+namespace studio
+
+test "edits decode from the same operations a tool can send" {
+    let edit = std.json.decode<Edit>("{\"op\":\"add\",\"kind\":\"platform\",\"x\":4,\"y\":8}")?
+    assert edit == .Add { kind: .Platform, x: 4, y: 8, width: .None }
+    let e = starter()
+    e.apply([edit])?
+    assert e.scene.selected == 11
+    assert e.scene.level.items[10].w() == 40
+}
+
+test "one batch, one undo, identities survive and new branches keep advancing" {
+    let e = starter()
+    let first = e.scene
+    e.apply([Edit.Delete(4), Edit.Add { kind: .Crystal, x: 0, y: 0, width: .None }])?
+    let next = e.scene
+    assert next.find(4).is_none() && next.selected == 11 && e.revision == 1
+    e.command(.Undo)?
+    assert e.scene == first && e.revision == 2
+    e.command(.Redo)?
+    assert e.scene == next && e.revision == 3
+    e.command(.Undo)?
+    e.apply([Edit.Add { kind: .Crystal, x: 7, y: 2, width: .None }])?
+    assert e.scene.selected == 12 && e.redo.is_empty()
+}
+
+test "a bad tail never leaves the first change or consumes an ID" {
+    let e = starter()
+    let first = e.scene
+    for edit in [Edit.Delete(2), Edit.Set { id: 3, x: .Some(2147483647), y: .None, width: .Some(12) },
+        Edit.Delete(1), Edit.Set { id: 8, x: .None, y: .None, width: .Some(20) }, Edit.Delete(88)] {
+        let result = try e.apply([Edit.Add { kind: .Platform, x: 0, y: 0, width: .None }, edit])
+        assert result.is_err()
+        assert e.scene == first && e.next_id == 11 && e.undo.is_empty() && e.revision == 0
+    }
+}
+
+test "simulation uses edited geometry but never changes a document" {
+    let e = starter()
+    let first = e.scene
+    e.command(.Play)?
+    e.command(.Step { keys: 2, ticks: 20 })?
+    let .Some(w) = e.preview else { assert false; return }
+    assert w.x == 64 && w.tick == 20
+    assert (try e.apply([Edit.Delete(3)])).is_err()
+    e.command(.Stop)?
+    assert e.scene == first && e.undo.is_empty()
+    e.apply([Edit.Delete(3)])?
+    e.command(.Play)?
+    e.command(.Step { keys: 0, ticks: 100 })?
+    let .Some(lost) = e.preview else { assert false; return }
+    assert lost.result == 2
+    e.command(.Stop)?
+    e.command(.Undo)?
+    assert e.scene == first
+}
+
+test "only the last 64 edits remain undoable and revision exhaustion cannot drop history" {
+    let e = starter()
+    for x in 0..65i32 { e.apply([Edit.Set { id: 5, x: .Some(x), y: .None, width: .None }])? }
+    assert e.undo.len() == 64 && e.revision == 65
+    for _ in 0..64 { e.command(.Undo)? }
+    assert e.scene.level.items[4].x == 0 && (try e.command(.Undo)).is_err()
+    assert e.redo.len() == 64
+    e.revision = MAX_REVISION - 1
+    e.command(.Redo)?
+    let last = e.scene
+    assert e.revision == MAX_REVISION && last.level.items[4].x == 1
+    assert (try e.command(.Redo)).is_err()
+    assert (try e.command(.Undo)).is_err()
+    assert (try e.apply([Edit.Delete(4)])).is_err()
+    assert e.scene == last && e.redo.len() == 63 && e.undo.len() == 1
+}
+
+test "piece and batch limits refuse the whole change without consuming a fresh ID" {
+    let e = starter()
+    let piece = Edit.Add { kind: .Crystal, x: 312, y: 168, width: .None }
+    e.apply([piece; 5])?
+    let level = e.scene.level
+    assert (try e.apply([piece, piece])).is_err()
+    assert e.scene.level == level && e.next_id == 16
+    e.apply([piece])?
+    assert e.scene.level.count == 16 && e.scene.selected == 16
+    assert (try e.apply([])).is_err()
+    let small = Edit.Set { id: 5, x: .None, y: .None, width: .Some(12) }
+    assert (try e.apply([small; 65])).is_err()
+    e.apply([small; 64])?
+    assert e.scene.level.items[4].width == 12 && e.revision == 3
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "studio"
+    entry: "studio.main"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "sunridge" }
+        Dep { name: "rend" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

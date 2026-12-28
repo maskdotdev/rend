@@ -1,0 +1,231 @@
+namespace studio
+
+@derive(Copy, Eq)
+enum Tool { Select, Place(Piece) }
+
+@derive(Copy, Eq)
+enum Axis { X, Y, Width }
+
+@derive(Copy, Eq)
+enum Phase { Down, Move, Up, Cancel, Leave }
+
+@derive(Copy, Eq)
+struct Pointer { phase: Phase, x: i32 = 0, y: i32 = 0, free: bool = false }
+
+@derive(Copy, Eq)
+struct Drag {
+    origin: Pointer,
+    item: sunridge.Object,
+    edge: i32,
+    draft: sunridge.Object
+}
+
+fn snapped(n: i32, snap: bool) -> i32 { if snap { (n + 2) & -4 } else { n } }
+
+fn bounded(o: sunridge.Object, x: i32, y: i32) -> sunridge.Object {
+    sunridge.Object { x: std.num.clamp(x, 0, sunridge.WIDTH - o.w()),
+        y: std.num.clamp(y, 0, sunridge.HEIGHT - o.h()), ..o }
+}
+
+fn change(o: sunridge.Object) -> Edit {
+    .Set { id: o.id, x: .Some(o.x), y: .Some(o.y), width: if o.kind == .Platform { .Some(o.width) } else { .None } }
+}
+
+fn piece_at(piece: Piece, x: i32, y: i32, snap: bool) -> sunridge.Object {
+    let o = if piece == .Crystal { sunridge.Object { kind: .Crystal } } else { sunridge.Object { width: 40 } }
+    bounded(o, snapped(x - o.w() / 2, snap), snapped(y - o.h() / 2, snap))
+}
+
+fn addition(o: sunridge.Object) -> Edit {
+    .Add { kind: if o.kind == .Crystal { .Crystal } else { .Platform }, x: o.x, y: o.y, width: if o.kind == .Platform { .Some(o.width) } else { .None } }
+}
+
+/// Pick in reverse paint order. A player standing on a platform is still easy to pick up.
+fn hit(l: sunridge.Level, x: i32, y: i32) -> Option<sunridge.Object> {
+    let found: Option<sunridge.Object> = .None
+    for o in l.objects() {
+        if x < o.x || y < o.y || x >= o.x + o.w() || y >= o.y + o.h() { continue }
+        if o.kind == .Player { return .Some(o) }
+        if found is .Some(prev) && prev.kind != .Platform && o.kind == .Platform { continue }
+        found = .Some(o)
+    }
+    found
+}
+
+fn handle(s: Scene, x: i32, y: i32) -> i32 {
+    let .Some(o) = s.selection() else { return 0 }
+    if o.kind != .Platform || (y - o.y - 6).abs() > 4 { return 0 }
+    if (x - o.x).abs() <= 3 { return -1 }
+    if (x - o.x - o.width).abs() <= 3 { return 1 }
+    0
+}
+
+fn Drag.update(mut drag: Drag, point: Pointer, snap: bool) {
+    let o = drag.item
+    let dx = point.x - drag.origin.x
+    let dy = point.y - drag.origin.y
+    if dx == 0 && dy == 0 { drag.draft = o; return }
+    let grid = snap && !point.free
+    let end = o.x + o.width
+    if drag.edge == 1 {
+        let to = std.num.clamp(snapped(end + dx, grid), o.x + MIN_WIDTH, sunridge.WIDTH)
+        drag.draft = sunridge.Object { width: to - o.x, ..o }
+    } else if drag.edge == -1 {
+        let to = std.num.clamp(snapped(o.x + dx, grid), 0, end - MIN_WIDTH)
+        drag.draft = sunridge.Object { x: to, width: end - to, ..o }
+    } else {
+        drag.draft = bounded(o, snapped(o.x + dx, grid && dx != 0), snapped(o.y + dy, grid && dy != 0))
+    }
+}
+
+fn Studio.display(s: Studio) -> Scene {
+    let scene = s.project.editor.scene
+    if s.drag is .Some(d) {
+        if scene.find(d.item.id) is .Some(i) { scene.level.items[i] = d.draft }
+    }
+    scene
+}
+
+/// The proposed placement is visible on the board only. The object list, history, and agent
+/// observations describe the committed document until the mouse goes down.
+fn Studio.canvas_scene(s: Studio) -> Scene {
+    let scene = s.display()
+    if s.tool is .Place(piece) {
+        scene.selected = 0
+        if s.hover is .Some(at) && scene.level.count < sunridge.LIMIT {
+            let o = piece_at(piece, at.x, at.y, s.snap && !at.free)
+            scene.selected = s.project.editor.next_id
+            scene.level.items[scene.level.count] = sunridge.Object { id: scene.selected, ..o }
+            scene.level.count += 1
+        }
+    }
+    scene
+}
+
+fn Studio.pointer(mut s: Studio, point: Pointer) needs { std.sys.Fs } fails { Refusal } {
+    let scene = s.project.editor.scene
+    if point.phase == .Cancel { s.drag = .None; s.hover = .None; return }
+    if point.phase == .Leave { s.hover = .None; return }
+    if point.phase == .Move && s.tool != .Select { s.hover = .Some(point); return }
+    if point.phase == .Down {
+        s.hover = .None
+        if s.tool is .Place(piece) {
+            let item = piece_at(piece, point.x, point.y, s.snap && !point.free)
+            s.project.edit([addition(item)])?
+            s.tool = .Select
+            return
+        }
+        let edge = handle(scene, point.x, point.y)
+        let object = if edge == 0 { hit(scene.level, point.x, point.y) } else { scene.selection() }
+        let .Some(o) = object else { s.project.send(.Select(0))?; return }
+        s.project.send(.Select(o.id))?
+        s.drag = .Some(Drag { origin: point, item: o, draft: o, edge })
+    } else if s.drag is .Some(active) {
+        let drag = active
+        drag.update(point, s.snap)
+        if point.phase == .Up {
+            s.drag = .None
+            if drag.draft != drag.item { s.project.edit([change(drag.draft)])? }
+        } else { s.drag = .Some(drag) }
+    }
+}
+
+fn Studio.nudge(mut s: Studio, axis: Axis, delta: i32) needs { std.sys.Fs } fails { Refusal } {
+    let .Some(o) = s.project.editor.scene.selection() else { return }
+    let next = match axis {
+        .X => bounded(o, o.x + delta, o.y)
+        .Y => bounded(o, o.x, o.y + delta)
+        .Width => sunridge.Object { width: std.num.clamp(o.width + delta, MIN_WIDTH, sunridge.WIDTH - o.x), ..o }
+    }
+    if next != o { s.project.edit([change(next)])? }
+}
+
+fn game_key(k: ui.KeyIn) -> u32 {
+    match k {
+        .Left => 1
+        .Right => 2
+        .Space => 4
+        .Char(97) | .Char(65) => 8
+        .Char(100) | .Char(68) => 16
+        .Char(119) | .Char(87) => 32
+        .Up => 64
+        _ => 0
+    }
+}
+
+/// Releasing one physical key must not release another key bound to the same game action.
+fn buttons(held: u32) -> u32 {
+    (held & 7) | ((held >> 3) & 7) | (if held & 64 != 0 { 4u32 } else { 0 })
+}
+
+@derive(Copy, Eq)
+enum StageMode { Edit, Placing, Dragging, Playing }
+
+fn stage_input(move event: ui.InputEvent, mode: StageMode) -> ui.Reply<Msg> {
+    if mode == .Playing {
+        match event.kind {
+            .Key { key, repeat } if game_key(key) != 0 =>
+                if repeat { .Take } else { .Send(.Key { mask: game_key(key), down: true }) }
+            // Printable keys arrive as text on hosts with text input enabled.
+            .Text { text } if text.len() == 1 => {
+                let mask = game_key(.Char(text.byte(0).to_u32()))
+                if mask == 0 { .Pass } else { .Send(.Key { mask, down: true }) }
+            }
+            .KeyUp { key } if game_key(key) != 0 => .Send(.Key { mask: game_key(key), down: false })
+            .Blur => .Send(.Release)
+            .Down { .. } => .Take
+            _ => .Pass
+        }
+    } else {
+        let phase: Phase = match event.kind {
+            .Down { button: .Left, .. } => .Down
+            .Up { button: .Left } if mode == .Dragging => .Up
+            .Move if mode == .Dragging || mode == .Placing => .Move
+            .Leave if mode == .Placing => .Leave
+            .Cancel => .Cancel
+            _ => return .Pass
+        }
+        if event.rect.w <= 0.0 || event.rect.h <= 0.0 { return .Pass }
+        let x = std.num.clamp(event.x * 320.0 / event.rect.w, -640.0, 640.0).to_i32()
+        let y = std.num.clamp(event.y * 180.0 / event.rect.h, -360.0, 360.0).to_i32()
+        .Send(.Point(Pointer { phase, x, y, free: event.mods.shift }))
+    }
+}
+
+fn shortcuts(s: Studio, mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Escape, plain, .Back)
+    if s.number.is_some() { v.key(.Enter, plain, .Apply); return }
+    if s.exporting {
+        v.key(.Enter, plain, .Export)
+        return
+    }
+    if s.project.editor.preview.is_some() {
+        v.key(.Char(114), plain, .Do(.Restart))
+        v.key(.Char(112), plain, .TogglePlay)
+        return
+    }
+    v.key(.Enter, plain, .TogglePlay)
+    v.key(.Char(118), plain, .Choose(.Select))
+    v.key(.Char(112), plain, .Choose(.Place(.Platform)))
+    v.key(.Char(99), plain, .Choose(.Place(.Crystal)))
+    v.key(.Char(103), plain, .Grid)
+    v.key(.Char(115), plain, .Snap)
+    v.key(.Char(115), cmd, .Save)
+    v.key(.Char(101), cmd, .ShowExport)
+    v.key(.Char(122), cmd, .Do(.Undo))
+    v.key(.Char(122), ui.Mods { cmd: true, shift: true }, .Do(.Redo))
+    v.key(.Char(121), cmd, .Do(.Redo))
+    v.key(.Char(100), cmd, .Duplicate)
+    v.key(.Backspace, plain, .Delete)
+    v.key(.Delete, plain, .Delete)
+    for shift in [false, true] {
+        let n: i32 = if shift { 4 } else { 1 }
+        let mods = ui.Mods { shift }
+        v.key(.Left, mods, .Nudge { axis: .X, by: 0 - n })
+        v.key(.Right, mods, .Nudge { axis: .X, by: n })
+        v.key(.Up, mods, .Nudge { axis: .Y, by: 0 - n })
+        v.key(.Down, mods, .Nudge { axis: .Y, by: n })
+    }
+}

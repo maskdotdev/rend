@@ -1,0 +1,99 @@
+namespace studio
+
+test "MCP notifications cannot edit, initialization comes first and each line has just one request" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        let h = Handshake.New
+        let discover = r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#
+        assert answer(mut s, mut h, discover).contains("-32002")
+        assert answer(mut s, mut h, "{").contains("-32700")
+        assert answer(mut s, mut h, "{} {}").contains("-32700")
+        assert answer(mut s, mut h, "[]").contains("-32600")
+        let init = r#"{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#
+        let response = answer(mut s, mut h, init)
+        assert response.contains("2025-06-18") && h == .Initialized(true)
+        assert answer(mut s, mut h, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_empty()
+        assert h == .Ready(true) && answer(mut s, mut h, discover).contains("edit_scene")
+        let notification = r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"edit_scene","arguments":{"revision":0,"edits":[{"op":"delete","id":4}]}}}"#
+        assert answer(mut s, mut h, notification).is_empty()
+        assert !s.project.saved && s.project.editor.revision == 0
+    }
+}
+
+test "stale revisions, active drags, unknown arguments and partial batches stay out of the project" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        let h = Handshake.Ready(true)
+        let edit = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"edit_scene","arguments":{"revision":0,"edits":[{"op":"set","id":5,"x":160},{"op":"add","kind":"crystal","x":90,"y":12}]}}}"#
+        s.pointer(Pointer { phase: .Down, x: 160, y: 96 })?
+        assert answer(mut s, mut h, edit).contains("active drag")
+        s.pointer(Pointer { phase: .Cancel })?
+        assert answer(mut s, mut h, edit).contains(r#""isError":false"#)
+        assert s.project.editor.revision == 1 && s.project.editor.scene.level.count == 11
+        assert answer(mut s, mut h, edit).contains("Stale")
+        let before = std.sys.Fs.read_text("scene.json")?
+        for bad in [
+            r#"{"revision":1,"edits":[{"op":"delete","id":5},{"op":"delete","id":2}]}"#,
+            r#"{"revision":1,"edits":[{"op":"add","kind":"player","x":9,"y":9}]}"#,
+            r#"{"revision":1,"edits":[{"op":"set","id":5,"y":170}]}"#,
+            r#"{"revision":1,"edits":[{"op":"delete","id":5}],"file":"other.json"}"#,
+            r#"{"revision":1,"edits":[{"op":"set","id":5,"nonsense":3}]}"#,
+        ] {
+            let response: Option<ToolReply> = try call_tool(mut s.project, false, "edit_scene", std.json.Cursor.new(bad))
+            assert response.is_none()
+            assert std.sys.Fs.read_text("scene.json")? == before
+            assert s.project.editor.undo.len() == 1 && s.project.editor.revision == 1
+        }
+    }
+}
+
+test "agent play is paused, step uses the game, stop discards it and undo works across callers" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        s.nudge(.Width, 4)?
+        let p = move s.project
+        let play = std.json.Cursor.new(r#"{"action":"play","revision":1}"#)
+        let step = std.json.Cursor.new(r#"{"action":"step","keys":6,"ticks":20,"revision":1}"#)
+        let _ = call_tool(mut p, false, "control_scene", play)?
+        assert p.editor.paused
+        let .Scene(info) = call_tool(mut p, false, "control_scene", step)? else { assert false; return }
+        let .Some(w) = info.preview else { assert false; return }
+        assert w.tick == 20 && w.x == 64 && w.y < 128
+        assert w.keys == 6 && !w.can_jump && w.remaining.len() == 3
+        assert info.document.revision == 1 && info.document.objects[4].width == 48
+        let response: Option<ToolReply> = try call_tool(mut p, false, "control_scene", std.json.Cursor.new(r#"{"action":"undo","revision":1}"#))
+        assert response.is_none()
+        let _ = call_tool(mut p, false, "control_scene", std.json.Cursor.new(r#"{"action":"stop","revision":1}"#))?
+        let _ = call_tool(mut p, false, "control_scene", std.json.Cursor.new(r#"{"action":"undo","revision":1}"#))?
+        assert p.editor.preview.is_none() && p.editor.revision == 2 && p.editor.scene == starter().scene
+    }
+}
+
+test "an agent follows remaining crystals by ID after a deletion reorders the list" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        s.project.edit([Edit.Delete(8), Edit.Set { id: 9, x: .Some(25), y: .Some(128), width: .None }])?
+        s.project.send(.Play)?
+        let .Some(before) = observe(s.project, false).preview else { assert false; return }
+        assert before.can_jump && before.keys == 0 && before.remaining[0] == 9
+        s.project.send(.Step { keys: 0, ticks: 5 })?
+        let .Some(after) = observe(s.project, false).preview else { assert false; return }
+        assert after.crystals == 1 && after.remaining.len() == 1 && after.remaining[0] == 10
+    }
+}
+
+test "the preview is the exact exported code and the agent cannot change the destination" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        let args = std.json.Cursor.new(r#"{"revision":0,"name":"mesa"}"#)
+        let .Text(preview) = call_tool(mut s.project, true, "preview_code", args)? else { assert false; return }
+        assert !std.sys.Fs.exists("examples")?
+        for bad in [r#"{"revision":0,"name":"../mesa"}"#, r#"{"revision":0,"name":"mesa","output":"/"}"#] {
+            let response: Option<ToolReply> = try call_tool(mut s.project, false, "export_game", std.json.Cursor.new(bad))
+            assert response.is_none()
+        }
+        let .Text(path) = call_tool(mut s.project, false, "export_game", args)? else { assert false; return }
+        assert path == "examples/mesa"
+        assert std.sys.Fs.read_text("examples/mesa/src/level.blood")? == preview
+    }
+}

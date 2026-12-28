@@ -1,0 +1,167 @@
+namespace studio
+
+enum Msg {
+    Do(Command), Choose(Tool), Point(Pointer), Nudge { axis: Axis, by: i32 },
+    Begin(Axis), Type { axis: Axis, text: str }, End(Axis), Apply,
+    Duplicate, Delete, Grid, Snap, Back, Save, ShowExport, Name(str), Export,
+    TogglePlay, Frame, Key { mask: u32, down: bool }, Release, Focus(bool)
+}
+
+struct Studio {
+    project: Project,
+    image: ui.ImageId = ui.ImageId.none(),
+    tool: Tool = .Select,
+    drag: Option<Drag> = .None,
+    hover: Option<Pointer> = .None,
+    number: Option<Numeric> = .None,
+    grid: bool = false,
+    snap: bool = true,
+    exporting: bool = false,
+    name: str = "sunridge",
+    title: str = "Sunridge",
+    redraw: bool = false,
+    exported: str = "",
+    error: str = "",
+    notice: str = "",
+    agent: bool = false,
+    held: u32 = 0,
+    sent: u32 = 0,
+    pacing: [u32; 2] = [0, 0],
+    last: u64 = 0
+}
+
+fn Studio.running(s: Studio) -> bool {
+    if s.project.editor.preview is .Some(w) { return w.result == 0 && !s.project.editor.paused }
+    false
+}
+
+fn Studio.finished(s: Studio) -> bool {
+    if s.project.editor.preview is .Some(w) { return w.result != 0 }
+    false
+}
+
+fn Studio.release(mut s: Studio) {
+    s.held = 0
+    s.sent = 0
+    s.pacing = [0, 0]
+    s.last = 0
+    rend.pacing.start(mut s.pacing)
+}
+
+fn Studio.frame(mut s: Studio, now: u64) fails { Refusal } {
+    if !s.running() { return }
+    if s.last != 0 && now > s.last {
+        let due = rend.pacing.take((now - s.last).to_f64() / 1000000000.0, true, mut s.pacing)
+        for _ in 0..due {
+            s.sent = rend.pacing.keys(buttons(s.held), s.sent, 3, mut s.pacing)
+            s.project.editor.command(.Step { keys: s.sent, ticks: 1 })?
+        }
+    }
+    s.last = now
+}
+
+fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    if msg is .Frame { s.frame(std.sys.Clock.now())?; return }
+    if msg is .Focus(focused) {
+        if !focused {
+            s.drag = .None
+            s.hover = .None
+            if s.running() { s.project.send(.Pause)? }
+            s.release()
+        }
+        return
+    }
+    if msg is .Release { s.release(); return }
+    if !(msg is .Point(_)) { s.hover = .None }
+    if msg is .Point(point) && (point.phase == .Move || point.phase == .Leave) {
+        s.pointer(point)?
+        return
+    }
+    // Enter ends the field before the toolkit sends its blur. Keep a refusal visible
+    // until the user starts another edit, including when tabbing between fields.
+    if !(msg is .End(_) | .Begin(_)) { s.error = "" }
+    s.notice = ""
+    if s.drag.is_some() && !(msg is .Point(_) | .Back) { return }
+    let keys = msg is .Key { .. }
+    match move msg {
+        .Do(cmd) => {
+            s.project.send(cmd)?
+            s.tool = .Select
+            s.release()
+        }
+        .TogglePlay => {
+            s.project.send(if s.running() { .Pause } else { .Play })?
+            s.tool = .Select
+            s.release()
+        }
+        .Key { mask, down } => {
+            if down {
+                // Text events may repeat without the key event's repeat flag.
+                if s.held & mask != 0 { return }
+                if s.finished() && buttons(mask) == 4 {
+                    s.project.send(.Restart)?
+                    s.release()
+                    return
+                }
+                s.pacing[rend.pacing.TAPS] |= buttons(mask) & (7 ^ buttons(s.held))
+                s.held |= mask
+            } else { s.held &= 127 ^ mask }
+        }
+        .Begin(axis) => s.begin_number(axis)
+        .Type { axis, text } => s.number = .Some(Numeric { axis, id: s.project.editor.scene.selected, text: move text })
+        .End(axis) => { if s.number is .Some(n) && n.axis == axis { s.finish_number()? } }
+        .Apply => { cmds.focus(ui.Id.none()); s.finish_number()? }
+        .Choose(tool) => {
+            if tool != .Select && s.project.editor.scene.level.count == sunridge.LIMIT {
+                fail Refusal { message: "The scene is full. Delete a platform or crystal first." }
+            }
+            s.tool = tool
+        }
+        .Point(point) => s.pointer(point)?
+        .Grid => s.grid = !s.grid
+        .Snap => s.snap = !s.snap
+        .Nudge { axis, by } => s.nudge(axis, by)?
+        .Duplicate => {
+            let .Some(o) = s.project.editor.scene.selection() else { return }
+            if !removable(o.kind) { fail Refusal { message: "Only platforms and crystals can be duplicated." } }
+            let y = if o.y < 144 { o.y + 20 } else { o.y - 20 }
+            s.project.edit([addition(bounded(o, o.x + 8, y))])?
+        }
+        .Delete => {
+            let id = s.project.editor.scene.selected
+            if id != 0 { s.project.edit([Edit.Delete(id)])? }
+        }
+        .Save => {
+            if !s.project.saved { s.project.commit(s.project.editor.clone())? }
+            s.notice = "Saved ${s.project.file}"
+        }
+        .ShowExport => {
+            s.exporting = true
+            cmds.focus(ui.key("root").child("export").child("options").child("name"))
+            s.exported = ""
+            s.tool = .Select
+        }
+        .Name(name) => s.name = move name
+        .Export => {
+            if !s.exported.is_empty() { s.exporting = false; return }
+            s.exported = export_game(s.project.editor.scene.level, s.project.output, s.name)?
+        }
+        .Back => {
+            if s.number.is_some() { s.number = .None; cmds.focus(ui.Id.none()) }
+            else if s.exporting { s.exporting = false }
+            else if s.project.editor.preview.is_some() { s.project.send(.Stop)?; s.release() }
+            else if s.drag.is_some() { s.drag = .None }
+            else if s.tool != .Select { s.tool = .Select }
+            else { s.project.send(.Select(0))? }
+        }
+        .Release | .Focus(_) | .Frame => {}
+    }
+    if s.running() && !keys {
+        cmds.focus(ui.key("root").child("body").child("work").child("center").child("strip").child("stage"))
+    }
+}
+
+fn update(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } {
+    try { s.action(move msg, mut cmds)? }
+    catch { Refusal { message } => s.error = move message }
+}

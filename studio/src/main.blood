@@ -1,0 +1,144 @@
+namespace studio
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.os.Libc } {
+        try { launch(std.os.args())? } catch {
+            Refusal { message } => { std.sys.Stdio.eprintln("Rend Studio · $message"); 2 }
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Rend Studio could not open the project or its lock file."); 2 }
+        }
+    }
+}
+
+/// Projects belong to the user, outside compiler and packaging caches.
+fn default_file() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    let data = if std.os.target() == .MacOs { std.path.join(home, "Library/Application Support") }
+        else { std.sys.Env.var("XDG_DATA_HOME") ?? std.path.join(home, ".local/share") }
+    std.path.join(data, "rend-studio/sunridge.json")
+}
+
+fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, ui.WindowHost, std.os.Libc } fails { std.sys.IoError, Refusal } {
+    let file = default_file()
+    let output = "examples"
+    let mcp = false
+    let window = false
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--mcp" { mcp = true; continue }
+        if arg == "--window" { window = true; continue }
+        if arg == "--help" || arg == "-h" {
+            std.sys.Stdio.write_out(HELP)?
+            return 0
+        }
+        if (arg != "--project" && arg != "--output") || i == args.len() || args[i].is_empty() || args[i].starts_with("--") {
+            fail Refusal { message: "Expected --project FILE or --output DIR. See --help." }
+        }
+        if arg == "--project" { file = args[i].clone() } else { output = args[i].clone() }
+        i += 1
+    }
+    let parent = std.path.parent(file) ?? fail Refusal { message: "Choose a project file." }
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    let lock = std.sys.Fs.open("$file.lock", .ReadWriteCreateNoFollow)?
+    defer { std.sys.Fs.close(move lock) ?? () }
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) ?? fail Refusal { message: "Could not lock $file. Close any other Studio using this project." }
+    let project = open_project(file, output)?
+    let name = project_name(file)
+    let title = title_of(name)
+    let state = Studio { project: move project, agent: mcp, title: move title, name: move name }
+    if mcp && !window {
+        let link = Connection {}
+        while link.receive(mut state)? {}
+        return 0
+    }
+    desktop(move state)?
+}
+
+const INITIAL: ui.app.Size = ui.app.Size { w: 1280.0, h: 800.0 }
+const MINIMUM: ui.app.Size = ui.app.Size { w: 900.0, h: 600.0 }
+
+fn shell(s: Studio, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "Rend Studio", ui.app.WindowSpec {
+        kind: .Standard { initial_size: INITIAL, min: .Some(MINIMUM) },
+        capacity: 512
+    })
+    sh.on_change(|info| .Focus(info.focused))
+    if s.running() { sh.every("clock", std.time.millis(16), .Frame) }
+}
+
+/// Convert Rend's native BGRA pixels to the sRGB RGBA image slot. Linux uses nearest filtering.
+/// On a linear sampler, expanding before upload preserves the artwork at the initial scale.
+fn texture(pixels: [u32], mut rgba: [u8], scale: u64) {
+    let stride = 320 * scale * 4
+    for y in 0..180u64 {
+        let row = y * scale * stride
+        for x in 0..320u64 {
+            let p = pixels[y * 320 + x]
+            for i in 0..scale {
+                let at = row + (x * scale + i) * 4
+                rgba[at] = (p >> 16 & 255).to_u8()
+                rgba[at + 1] = (p >> 8 & 255).to_u8()
+                rgba[at + 2] = (p & 255).to_u8()
+                rgba[at + 3] = 255
+            }
+        }
+        for j in 1..scale {
+            for i in 0..stride { rgba[row + j * stride + i] = rgba[row + i] }
+        }
+    }
+}
+
+fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, ui.WindowHost, std.os.Libc } fails { std.sys.IoError, Refusal } {
+    let link = Connection {}
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    if s.agent { r.set_idle_wait_ms(16) }
+    shell(s, mut r.sh)
+    r.reconcile_windows()
+    if !r.is_open(ui.app.MAIN) { fail Refusal { message: "Could not open the desktop window. Check the display and graphics driver." } }
+    // Leave room for window decorations on smaller displays. Only adjust the initial size.
+    let _ = r.with_window(ui.app.MAIN, |mut window| {
+        if window.window_display() is .Some(display) {
+            let area = display.visible_rect()
+            if area.w < INITIAL.w || area.h < INITIAL.h {
+                let width = std.num.clamp(area.w - 48.0, MINIMUM.w, INITIAL.w)
+                let height = std.num.clamp(area.h - 80.0, MINIMUM.h, INITIAL.h)
+                window.set_logical_size(width.to_u32(), height.to_u32())
+            }
+        }
+    })
+    let scale: u64 = if std.os.target() == .Linux { 1 } else { 3 }
+    let pixels = Vec.filled<u32>(57600, 0)
+    let rgba = Vec.filled<u8>(57600 * scale * scale * 4, 0)
+    let previous = sunridge.Level {}
+    let last = sunridge.World {}
+    loop {
+        if s.agent {
+            let ready = std.os.term_poll(0, 1, 0)
+            if ready < 0 { fail Refusal { message: "This host cannot monitor MCP input with an open window." } }
+            if ready > 0 {
+                if !link.receive(mut s)? { break }
+                if s.redraw { r.invalidate_all(); s.redraw = false }
+            }
+        }
+        let level = s.canvas_scene().level
+        let world = s.project.editor.preview ?? sunridge.start(level)
+        if previous != level || world != last {
+            sunridge.picture(level, world, mut pixels.slice_mut(0, pixels.len()))
+            texture(pixels.view_of(), mut rgba.slice_mut(0, rgba.len()), scale)
+            let image = s.image
+            let _ = r.with_window(ui.app.MAIN, |mut w| {
+                image = w.replace_image(image, rgba.view_of(), 320 * scale, 180 * scale)
+            })
+            if image.is_none() { fail Refusal { message: "Could not upload the scene to the display." } }
+            s.image = image
+            last = world
+            previous = level
+            r.invalidate_all()
+        }
+        if !r.next(mut s, shell, |_, state, mut v| draw(state, mut v),
+            |mut state, move msg, mut cmds| update(mut state, move msg, mut cmds)) { break }
+    }
+    0
+}
