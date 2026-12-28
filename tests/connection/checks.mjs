@@ -1,7 +1,8 @@
 // What the connection promises, each promise as a check that takes the module's `open`. hours.mjs runs them with the real one
 // and faults.mjs with one that has a fault, which has to be found.
 import assert from "node:assert/strict"
-import { chance, createNet, createPage, createServer, createStore, createTime } from "./world.mjs"
+import { createClock } from "../../platform/web/clock.mjs"
+import { chance, createNet, createPage, createServer, createStore, createTime, EPOCH } from "./world.mjs"
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE
 
@@ -568,6 +569,23 @@ async function brokenSpeech(open) {
   }
 }
 
+async function brokenWhileItFlushes(open) {
+  // What waited goes out with the next steering, and just then the translation fails.
+  let fails = false
+  const w = world(open, 68, { up: 60, down: 60 }), net = w.net(), page = w.page("ann", { net, speak: (send, hear) => ({ got: data => hear(JSON.parse(data)),
+    tell(frame) { if (fails && frame[0] === "latest") { fails = false; throw Error("no word for it") } send(JSON.stringify(frame)) } }) })
+  await w.pass(3000)
+  net.stall(3000)
+  page.steer()
+  await w.pass(600)
+  const waits = page.steer(3)
+  page.online()
+  fails = true
+  assert.deepEqual([await page.steer(5), await waits], [false, false])
+  await w.pass(15_000)
+  assert.equal(page.state, "connected")
+}
+
 async function saidTooEarly(open) {
   // More than anybody needs comes before the greeting is over. The page begins anew instead of keeping all of it.
   let first = true
@@ -579,14 +597,25 @@ async function saidTooEarly(open) {
 }
 
 async function onlyTells(open) {
-  // This server tells its time sixty times a second and answers no question about it. The clock is behind by one way at most.
+  // This server tells its time with everything it says and answers no question about it. The clock is behind by one way at most,
+  // also before any answer has shown how long the way is.
+  let early
   const w = world(open, 65, { up: 40, down: 40 }), page = w.page("ann", { speak: (send, hear) => ({ tell: frame => send(JSON.stringify(frame)),
-    got(data) { const [kind, first, ...rest] = JSON.parse(data); if (kind === "say") hear(["time", w.server.time() - 40]); else if (kind === "pong") hear([kind, first]); else hear([kind, kind === "welcome" ? { ...first, time: undefined } : first, ...rest]) } }) })
+    got(data) {
+      const [kind, first, ...rest] = JSON.parse(data)
+      hear(["time", w.server.time() - 40])
+      early ??= page.link.time() - w.server.time()
+      hear([kind, kind === "welcome" ? { ...first, time: undefined } : first, ...kind === "pong" ? [] : rest])
+    } }) })
   counts(w, "ann", 16)
   await w.pass(1000)
-  const from = performance.now()
+  assert(Math.abs(early) <= 45, `${early} ms off before the first answer`)
   for (let i = 0; i < 90; i++) { await w.pass(1000); const off = page.link.time() - w.server.time(); assert(Math.abs(off) <= 45, `${off} ms off`) }
-  assert(performance.now() - from < 400, `a minute and a half took ${Math.round(performance.now() - from)} ms`)
+  // However often it tells, that costs little. The device's clock runs a little fast here, so each time says less than the last.
+  let at = 0
+  const clock = createClock(() => at), from = performance.now()
+  for (let i = 0; i < 20_000; i++) { at += 3; clock.note(EPOCH + at * 0.9999) }
+  assert(performance.now() - from < 200, `twenty thousand took ${Math.round(performance.now() - from)} ms`)
 }
 
 async function againFromInside(open) {
@@ -681,6 +710,28 @@ async function leftOut(open) {
   all.push(page.steer(5))
   await w.pass(5000)
   assert.deepEqual([await Promise.all(all), w.server.words.slice(sent)], [[true, true, true], [2, 3, 4, 5]])
+  // The earliest of two is said again. The timer moves with it.
+  net.stall(5000)
+  page.steer()
+  await w.pass(600)
+  page.steer(3)
+  await w.pass(500)
+  page.steer(4); page.steer(3)
+  page.woken = 0
+  await w.pass(900)
+  assert.equal(page.woken, 0)
+  await w.pass(9000)
+  // A page that nobody sees anymore says nothing more, and leaves nobody waiting for it either.
+  net.stall(1500)
+  page.steer()
+  await w.pass(600)
+  let hidden
+  page.steer().then(yes => { hidden = yes })
+  page.hide()
+  await w.pass(4000)
+  assert.deepEqual([hidden, w.server.last, await page.steer()], [false, "away", false])
+  page.show()
+  await w.pass(3000)
   // And whoever closes the connection leaves nobody waiting.
   net.stall(5000)
   page.steer()
@@ -821,4 +872,4 @@ export async function hour(open, seed, length = HOUR) {
 }
 
 export const checks = { twoPages, tookWhileAsleep, otherPageIsGone, askedWhileItBreaks, lateFromTheOldLine, reloaded, doubled, forgetful, silence, sleepIsNoSilence, diedInItsSleep,
-  glance, hourAway, openedBehind, herd, seldom, withoutHttps, clock, steering, narrow, finger, longOutage, quiet, takesNothing, goesOn, otherSpeech, stepByStep, saysWhyItHangsUp, saysWhoLooks, brokenSpeech, saidTooEarly, onlyTells, againFromInside, remembersLess, soonAgain, leftOut, patient, refused, player }
+  glance, hourAway, openedBehind, herd, seldom, withoutHttps, clock, steering, narrow, finger, longOutage, quiet, takesNothing, goesOn, otherSpeech, stepByStep, saysWhyItHangsUp, saysWhoLooks, brokenSpeech, brokenWhileItFlushes, saidTooEarly, onlyTells, againFromInside, remembersLess, soonAgain, leftOut, patient, refused, player }

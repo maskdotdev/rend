@@ -83,7 +83,7 @@ function crew(project, visual, judged) {
 export async function check(project, { seed = 1, full = false, files = [], folder = join(".rend/check", project.name) } = {}) {
   const slow = full ? 10 : 1, span = full ? WATCHED : FRAMES
   const started = performance.now(), { name, policies, typed } = project, game = called(project)
-  const checks = Object.fromEntries(Object.entries(titles).filter(([id]) => id !== "order" || project.messages).map(([id, title]) => [id, { id, title, status: "", tried: [], findings: [], notes: [], unchecked: [] }]))
+  const checks = Object.fromEntries(Object.entries(titles).filter(([id]) => id !== "order" || project.messages?.queue).map(([id, title]) => [id, { id, title, status: "", tried: [], findings: [], notes: [], unchecked: [] }]))
   const { end, win, idle, same, odds, flash, trap, order } = checks
   let rules
   const finish = () => {
@@ -257,14 +257,25 @@ export async function check(project, { seed = 1, full = false, files = [], folde
   /** What a server says comes sooner, later, twice or never. No player here says anything, so this needs recordings. */
   async function shaken() {
     if (!files.length) return order.unchecked.push(`Only a recording has messages. Add one or more: ./rend check ${game} FILE`)
-    const times = SHAKES * slow, runs = files.flatMap(({ name, bytes }) => Array.from({ length: times }, (_, i) => ({ name, bytes, seed: seed + i })))
-    const results = await Promise.all(runs.map(({ bytes, seed }) => threads.run({ bytes, seed, limit: bytes.length })))
-    results.forEach(({ error, tick, bytes }, i) => {
-      const { name, seed } = runs[i]
-      if (error) once("shaken", order, `With the messages of ${name} at other moments the game stopped at input ${tick}. ${error}.`, "certain", replay(keep(`moved-${seed}`, bytes)))
-    })
-    const drawn = results.reduce((sum, { frames = 0 }) => sum + frames, 0)
-    order.tried.push(`${plural(files.length, "recording")} played ${times} times${files.length > 1 ? " each" : ""}, with messages up to a second later, twice or never${drawn ? `, and ${plural(drawn, "frame")} drawn` : ""}.`)
+    const times = SHAKES * slow, whole = []
+    let drawn = 0
+    // One that stopped has said enough, so each goes a few rounds at a time.
+    await Promise.all(files.map(async ({ name, bytes }, at) => {
+      for (let round = 0; round < times;) {
+        const seeds = Array.from({ length: Math.min(4, times - round) }, (_, i) => seed + round + i)
+        const results = await Promise.all(seeds.map(seed => threads.run({ bytes, seed, limit: WATCHED })))
+        for (const { frames } of results) drawn += frames
+        if (!results[0].error && !results[0].moved) return order.unchecked.push(`${name} has no message of the game's own.`)
+        const wrong = results.findIndex(({ error }) => error)
+        if (wrong >= 0) {
+          const { error, tick, bytes } = results[wrong]
+          return find(order, `With the messages of ${name} at other moments the game stopped at input ${tick}. ${error}.`, "certain", ...bytes ? [replay(keep(`moved-${at + 1}-${seeds[wrong]}`, bytes))] : [])
+        }
+        round += seeds.length
+      }
+      whole.push(name)
+    }))
+    if (whole.length) order.tried.push(`${plural(whole.length, "recording")} played ${times} times${whole.length > 1 ? " each" : ""}, with messages up to a second later, twice or never${drawn ? `, and ${plural(drawn, "frame")} drawn` : ""}.`)
   }
 
   async function native() {

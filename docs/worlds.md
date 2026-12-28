@@ -537,7 +537,7 @@ After a break the first attempt comes within two seconds and later ones within u
 
 What the server says waits outside while the game's own queue is half full, so a burst after a break stops nothing. One `onSaid` must not deliver more than the other half. When 10,000 messages wait outside, the page drops them and gets everything anew. While the game rests, facts still go in, but leave out what only happened: `onRest` says when.
 
-A page with it is 4,216 bytes larger and one without it stays the same. On a PC one steering takes 0.7 µs in the page and the server's rules together, and a request with its answer 1.9 µs. The sockets come on top. A page with nothing to do wakes its phone every five seconds. `node tests/connection/cost.mjs` measures both.
+A page with it is 4,268 bytes larger and one without it stays the same. On a PC one steering takes 0.7 µs in the page and the server's rules together, and a request with its answer 1.9 µs. The sockets come on top. A page with nothing to do wakes its phone every five seconds. `node tests/connection/cost.mjs` measures both.
 
 ### Try a bad connection
 

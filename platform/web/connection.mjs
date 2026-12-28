@@ -136,6 +136,11 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
     line = undefined;
     watch();
     mine?.socket?.close();
+    leave();
+  }
+
+  /** Nothing that waits to be the newest goes out anymore. */
+  function leave() {
     for (const { done } of newest.values()) done(false);
     newest.clear();
   }
@@ -330,6 +335,7 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
   function rest(value) {
     if (over === "closed" || value === away) return;
     away = value;
+    if (away) leave();
     if (line?.since !== undefined) line.tell(["away", away]);
     watch();
     if (away) cancel?.();
@@ -353,7 +359,7 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
      *  answer and is left out when the line is gone. While the line is full, the newest that begins with the same word waits. It
      *  resolves with whether it went out. */
     ask(what, latest = false) {
-      if (latest && line?.since === undefined) return LEFT;
+      if (latest && (away || line?.since === undefined)) return LEFT;
       if (ArrayBuffer.isView(what)) what = [...what];
       if (!latest) return new Promise(done => {
         const one = { page, n: ++last, what, asked: wall(), done };
@@ -361,15 +367,16 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
         if (line?.since !== undefined) send(one);
         else waiting.save(one);
       });
-      const at = Math.round(clock.time());
+      const at = Math.round(clock.time()), first = newest.keys().next().value === what[0];
       replace(what[0]);
       if (!full()) {
         release();
-        return tell(["latest", at, what]) ? WENT : LEFT;
+        if (line?.since === undefined) return LEFT;
+        if (!newest.size) return tell(["latest", at, what]) ? WENT : LEFT;
       }
       return new Promise(done => {
         newest.set(what[0], { what, at, since: now(), done });
-        if (newest.size === 1) watch();
+        if (first || newest.size === 1) watch();
       });
     },
     /** The player wants to play on this page, now. */

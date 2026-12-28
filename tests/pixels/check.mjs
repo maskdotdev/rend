@@ -188,28 +188,44 @@ const parts = {
   },
   async order() {
     // A server says numbers that rise, and the game subtracts the last one from each. In every recording they come in their order.
-    const hears = guard => moth(text => text.replace("    fn step(mut w: Self", `    fn receive(mut w: Self, kind: u32, words: [u32]) {
+    const hears = (rule, draws = "") => moth(text => text.replace("    fn step(mut w: Self", `    fn receive(mut w: Self, kind: u32, words: [u32]) {
         if kind != 16 || words.len() != 1 { return }
-        ${guard}
-        w.grew = words[0] - w.last
+        ${rule}
         w.last = words[0]
     }
-    fn step(mut w: Self`).replace(/pub struct World \{/, "pub struct World {\n    last: u32 = 0, grew: u32 = 0,"), { messages: { words: 4, queue: 4 } })
-    for (const [guard, broken] of [["", true], ["if words[0] < w.last { return }", false]]) {
-      const game = hears(guard), world = await machine(game), tape = new world.codec.Tape(7, 0)
-      world.reset(7)
-      for (let i = 0; i < 400; i++) { const input = [0, 0, 0, i % 20 ? undefined : Uint32Array.of(16, 1, i + 5)]; tape.append(...input); world.tick(...input) }
+    fn step(mut w: Self`).replace(/pub struct World \{/, "pub struct World {\n    last: u32 = 0, grew: u32 = 0,").replace(/(fn draw\(.*\{\n)/, `$1${draws}`), { messages: { words: 4, queue: 4 } })
+    const SUBTRACTS = "w.grew = words[0] - w.last", GUARDS = `if words[0] < w.last { return }\n        ${SUBTRACTS}`
+    /** A recording of this many ticks with a message in every `each`. */
+    async function record(game, { ticks = 400, each = 20, seed = 7 } = {}) {
+      const world = await machine(game), tape = new world.codec.Tape(seed, 0)
+      world.reset(seed)
+      for (let i = 0; i < ticks; i++) { const input = [0, 0, 0, !each || i % each ? undefined : Uint32Array.of(16, 1, i + 5)]; tape.append(...input); world.tick(...input) }
       const bytes = tape.encode(world.s)
       replay(world, world.codec.openTape(bytes))
-      forget(join(root, ".rend/check", game.name))
-      assert.deepEqual((await check(game)).checks.find(({ id }) => id === "order").unchecked.length, 1, "without a recording it says so")
-      const report = await check(game, { files: [{ name: "run.moth", bytes }] }), { findings, tried, status } = report.checks.find(({ id }) => id === "order")
-      assert.deepEqual([status, findings.length, tried.length], [broken ? "broken" : "clear", Number(broken), 1], explain(report))
-      if (!broken) continue
-      // The recording that it kept stops at the same place, and another round finds the same.
-      const [, file] = findings[0].commands[0].match(/^\.\/rend replay \S+ (\S+)$/), again = await machine(game)
-      assert.throws(() => replay(again, again.codec.openTape(readFileSync(file))), WebAssembly.RuntimeError)
-      assert.equal((await check(game, { files: [{ name: "run.moth", bytes }] })).checks.find(({ id }) => id === "order").findings[0].problem, findings[0].problem)
+      return { name: `run-${seed}`, bytes }
+    }
+    const look = async (game, files) => { forget(join(root, ".rend/check", game.name)); const report = await check(game, { files }); return { text: explain(report), ...report.checks.find(({ id }) => id === "order") } }
+
+    const good = hears(GUARDS), run = await record(good)
+    assert.equal((await look(good)).unchecked.length, 1, "without a recording it says so")
+    const clear = await look(good, [run])
+    assert.deepEqual([clear.status, clear.findings.length, clear.tried.length, clear.unchecked.length], ["clear", 0, 1, 0], clear.text)
+    const silent = await look(good, [await record(good, { ticks: 60, each: 0 })])
+    assert.deepEqual([silent.status, silent.unchecked], ["not checked", ["run-7 has no message of the game's own."]])
+
+    // Two recordings show the fault, and what is kept of each stops at the same place when it is played again.
+    const bad = hears(SUBTRACTS), broken = await look(bad, [await record(bad), await record(bad, { seed: 99 })])
+    assert.deepEqual([broken.status, broken.findings.length], ["broken", 2], broken.text)
+    for (const { problem, commands: [command] } of broken.findings) {
+      const [, file] = command.match(/^\.\/rend replay \S+ (\S+)$/), again = await machine(bad), tape = again.codec.openTape(readFileSync(file))
+      assert.equal(tape.seed, problem.includes("run-99") ? 99 : 7)
+      assert.throws(() => replay(again, tape), WebAssembly.RuntimeError)
+      assert.match(problem, new RegExp(`input ${tape.length - 1}\\.`))
+    }
+    // A picture that fails in a single tick of a kind is found as well, whether that is even or odd.
+    for (const half of [0, 1]) {
+      const blind = hears(GUARDS, `        if w.last == 25 && w.tick % 2 == ${half} && w.grew != 20 { c.page(99) }\n`)
+      assert.equal((await look(blind, [await record(blind)])).status, "broken", `ticks with ${half}`)
     }
   },
   command() {

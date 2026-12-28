@@ -62,8 +62,11 @@ const faults = [
   ["a page whose line died in its sleep waits on top", "diedInItsSleep", PAGE, "now() - woke < SOON + NAP ? 0", "now() - woke < SOON ? 0"],
   ["steering waits as long as the line is full", "leftOut", PAGE, ["if (!late && full()) return;", "newest.values().next().value.since + LATE"], ["if (full()) return;", "at + BUSY"]],
   ["a full line wakes the phone", "leftOut", PAGE, "newest.values().next().value.since + LATE", "at + BUSY"],
-  ["new steering overtakes what waits", "leftOut", PAGE, "        release();\n        return tell", "        return tell"],
+  ["new steering overtakes what waits", "leftOut", PAGE, "        release();\n        if (line?.since === undefined) return LEFT;\n        if (!newest.size) return tell", "        return tell"],
   ["closing leaves steering without an end", "leftOut", PAGE, 'over = "closed";\n      drop();', 'over = "closed";\n      const mine = line; line = undefined; watch(); mine?.socket?.close();'],
+  ["steering that fails on its way takes the page along", "brokenWhileItFlushes", PAGE, "        if (line?.since === undefined) return LEFT;\n", ""],
+  ["a page out of sight goes on steering", "leftOut", PAGE, "    if (away) leave();\n", ""],
+  ["a timer rings for steering that was said again", "leftOut", PAGE, "if (first || newest.size === 1) watch();", "if (newest.size === 1) watch();"],
   ["a slow server counts as silent", "patient", PAGE, "PATIENCE = 8000", "PATIENCE = 800"],
   ["a page that was refused tries again", "refused", PAGE, "over = !!end;", "over = false;"],
 ]

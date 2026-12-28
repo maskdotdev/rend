@@ -342,7 +342,8 @@ async function runFork(project, file, o) {
 }
 
 async function runCheck(project, paths, { seed, full, json, patch }) {
-  if (paths.length && !project.messages) throw Error(`${called(project)} has no messages, so check has no use for a recording`)
+  if (paths.length && !project.messages?.queue) throw Error(`${called(project)} has no messages of its own, so check has no use for a recording`)
+  if (paths.length && project.initial) throw Error("A recording has a screen of its own. Check it without --screen")
   const files = paths.map(path => ({ name: basename(path), bytes: read(path, project) }))
   const report = await check(project, { seed: number(seed ?? "1", "seed", 0, 0xffff0000), full, files })
   // A problem of a patched game only shows with the patch.

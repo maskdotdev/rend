@@ -11,6 +11,7 @@ import { ownPolicy, policyNumber, press } from "./press.mjs"
 const { project, visual, judged } = workerData, { typed } = project
 const AFTER = 60 // ticks played once a run is over
 const LATER = 60 // ticks that a message may come late
+const SEEN = 240 // and in which its effect is drawn
 let world, shown // the machine and a function that draws what it holds
 
 // `draw` is the first input to draw after and how many frames to draw from there.
@@ -85,36 +86,46 @@ function chance(seed) {
   }
 }
 
-/** Plays a recording whose messages come later, twice or never. What a player did and the facts of a server stay where they were. */
+/** Plays a recording whose messages come later, twice or never. What a player did and the facts of a server stay where they
+ *  were. It goes on until the last one is there. */
 async function shake({ bytes, seed }) {
   world ??= await machine(project, visual)
-  const from = world.codec.openTape(bytes), tape = new world.codec.Tape(from.seed, from.profile), random = chance(seed), due = new Map()
-  const { queue } = project.messages, wait = (tick, message) => due.set(tick, [...due.get(tick) ?? [], message])
-  let frames = 0
-  world.reset(from.seed, from.profile, from.version, from.first)
+  const from = world.codec.openTape(bytes), tape = new world.codec.Tape(from.seed, from.profile, from.version), random = chance(seed), due = new Map()
+  const { queue } = project.messages
+  const wait = (tick, message) => { if (due.has(tick)) due.get(tick).push(message); else due.set(tick, [message]) }
+  let frames = 0, moved = 0, look = 0 // up to which tick it is drawn
   try {
-    for (let tick = 0; tick < from.length; tick++) {
-      const [keys, x, y, batch = []] = from.at(tick), now = []
+    world.reset(from.seed, from.profile, from.version, from.first)
+    for (let tick = 0; tick < from.length || due.size; tick++) {
+      const [keys, x, y, batch = []] = tick < from.length ? from.at(tick) : from.at(from.length - 1).slice(0, 3), now = []
       for (let at = 0; at < batch.length; at += batch[at + 1] + 2) {
         const message = batch.subarray(at, at + batch[at + 1] + 2)
         // A picture arrives when this run has asked for it.
         if (message[0] === project.pictures?.kind) continue
         if (message[0] < 16) { now.push(message); continue }
         const fate = random()
+        moved++
         if (fate > 0.1) wait(tick + (random() < 0.5 ? 0 : Math.floor(random() * LATER)), message)
         if (fate > 0.9) wait(tick + Math.floor(random() * LATER), message)
       }
-      const mine = due.get(tick) ?? []
-      due.delete(tick)
-      for (const late of mine.splice(queue)) wait(tick + 1, late)
-      const words = new Uint32Array([...now, ...mine, world.arrivals() ?? []].flatMap(part => [...part]))
+      const mine = due.get(tick)
+      if (mine) {
+        due.delete(tick)
+        for (const late of mine.splice(queue)) wait(tick + 1, late)
+        now.push(...mine)
+        look = tick + SEEN
+      }
+      const arrived = world.arrivals()
+      if (arrived) now.push(arrived)
+      const words = now.length ? Uint32Array.from(now.flatMap(part => [...part])) : undefined
       tape.append(keys, x, y, words)
       world.tick(keys, x, y, words)
-      if (visual && tick % 2) { world.draw(); frames++ }
+      // Another half of the pictures in each round.
+      if (visual && tick < look && (tick + seed) % 2) { world.draw(); frames++ }
     }
-    return { inputs: from.length, frames }
+    return { frames, moved }
   } catch (error) {
-    const failed = { error: error.message, tick: tape.length - 1, bytes: tape.encode(world.s) }
+    const failed = { error: error.message, tick: tape.length - 1, frames, moved, bytes: tape.length ? tape.encode(world.s) : undefined }
     world = shown = undefined
     return failed
   }
