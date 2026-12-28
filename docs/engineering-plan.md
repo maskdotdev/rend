@@ -306,6 +306,14 @@ On the M5 Pro, alternate frozen exports from `fec7786` and `9737069` in fresh pr
 
 Walk linked one compact program instead of the full and lighting programs. In a separate WebKit repeat, run all six orderings of the baseline, initialization alone (`2480f89`) and complete change. The respective title medians were 100.5, 100 and 108.5 ms. Sprite medians were 67, 66.5 and 65 ms. WebKit shows no reliable improvement. In an earlier separate run a throttled launch reached the 10 s timeout. The five-launch completion probe subsequently passed on all three backends. No backend met 50 ms from navigation to first title consistently. These tests establish neither physical older-device latency nor input-to-display latency.
 
+Repeating the 36 alternating launches after emulation stopped gave these medians under lighter load. The title improved most on the software renderer. Its slowest sprite still worsened from 449 to 540 ms. The hardware-backed sprite results were essentially unchanged.
+
+| Backend | Navigation to title GPU, before → after | Input to preview, before → after | Input to sprite GPU, before → after | Sprite under 50 ms, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium Metal | 84 → 73 | 11 → 11.5 | 27.5 → 27.5 | 6/6 → 6/6 |
+| WebKit | 79 → 76 | 13 → 16.5 | 63 → 63.5 | 0/6 → 0/6 |
+| Chromium SwiftShader, 4× CPU slowdown | 411.5 → 335 | 367 → 307 | 407 → 342.5 | 0/6 → 0/6 |
+
 The separate native GL cold probe took 111.3 ms for video initialization, 54.1 for the window, 16.3 for the context and 1.1 for preparation. Time through first readback was 208.2 ms, including 25.4 ms from the texture request. This timed probe uses its own small shader. The program-switch regression test uses the exported shaders.
 
 Six alternating macOS replays per build verified hash `412284216` on 480 inputs. Median maximum RSS went from 103.03 to 103.28 MiB and median peak footprint from 191.27 to 174.34 MiB. The compact fixture grew by 1,608 bytes on macOS, 1,418 on Windows, 2,317 on iOS and zero on Android. The small adaptive web export grew by 422 bytes offline and the online index by 292 bytes.
