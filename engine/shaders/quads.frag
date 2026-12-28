@@ -49,9 +49,12 @@ vec4 sprite(vec4 tint, float flash, float outline) {
     vec4 color = atlas(place, vSize.z) * tint;
     color.rgb = mix(color.rgb, vec3(color.a), flash);
     if (outline > 0.0) {
-        float around = max(
-            max(max(near(place + vec2(-2, 0)), near(place + vec2(2, 0))), max(near(place + vec2(0, -2)), near(place + vec2(0, 2)))),
-            max(max(near(place + vec2(-1, -1)), near(place + vec2(1, -1))), max(near(place + vec2(-1, 1)), near(place + vec2(1, 1)))));
+        // Keep one page selection in the loop. Eight copies make the
+        // driver compile the whole sampler tree eight times on first draw.
+        const vec2 taps[8] = vec2[8](vec2(-2, 0), vec2(2, 0), vec2(0, -2), vec2(0, 2),
+            vec2(-1, -1), vec2(1, -1), vec2(-1, 1), vec2(1, 1));
+        float around = 0.0;
+        for (int i = 0; i < 8; i++) around = max(around, near(place + taps[i]));
         color += vec4(OUTLINE, 1.0) * (around * outline * tint.a * (1.0 - color.a));
     }
     return color;
