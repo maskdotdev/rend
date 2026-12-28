@@ -39,4 +39,28 @@ The visible player ran at 3024 × 1701 on a 120 Hz display. Each version ran fou
 
 All seven recordings kept their final world hashes. The other five scenes kept identical lists and sample counts. In 200 Metal picture pairs across four sizes, 559 channel values changed by one step out of 255. The CPU comparison above was exact. Two Riftfall recordings had identical lists across 10,217 frames, so there was no additional coverage to save there.
 
-The search has a CPU cost. In the portable interpreter on this Mac, the staggered case took 2.38 → 2.74 ms per list and the joined case took 2.35 → 2.46 ms. The iPhone simulator and Android emulator checked reproducibility. Measure a physical older device before drawing conclusions about its frame pacing or energy use.
+In that comparison, the extra panels added CPU work. In the portable interpreter on this Mac, the staggered case took 2.38 → 2.74 ms per list and the joined case took 2.35 → 2.46 ms. The iPhone simulator and Android emulator checked reproducibility. Measure a physical older device before drawing conclusions about its frame pacing or energy use.
+
+## CPU cost of up to eight panels
+
+On 28 December 2026, we used the same M5 Pro Mac to compare `182cd5a` with `fa33506`. Both builds remember up to eight panels. Times below are median elapsed microseconds per list. Finishing the list includes searching, trimming and packing. The whole draw also includes generating the particles. Neither includes simulation, upload or GPU work.
+
+| Scene | Native finish | Native whole draw | Interpreter finish | Interpreter whole draw |
+| --- | ---: | ---: | ---: | ---: |
+| Four staggered walls | 81.6 → 65.8 (-19.5%) | 153.3 → 138.8 (-9.5%) | 790.4 → 624.8 (-21.0%) | 2,957.2 → 2,746.5 (-7.1%) |
+| Six joined walls | 29.3 → 25.5 (-12.7%) | 133.5 → 127.3 (-4.6%) | 580.4 → 491.0 (-15.4%) | 2,993.9 → 2,864.7 (-4.3%) |
+| Eight staggered walls | 100.1 → 67.2 (-32.8%) | 193.3 → 165.5 (-14.4%) | 1,166.0 → 841.4 (-27.8%) | 3,213.4 → 2,855.0 (-11.2%) |
+
+We also interleaved builds within each trial and timed the thread itself. Native CPU time to finish the list fell by 19.1%, 10.6% and 31.7% in the same order. Across the whole draw, the reductions were 5.4%, 1.9% and 14.5%.
+
+The four walls stay separate. The six form one rectangular cover. To exercise the grid, repeat the `panels` recording in a test copy of each build. In the `PANELS` branch of [the fixture](src/particles.blood), use eight walls at `x = 3 + 80 * i`, each 73 pixels wide including the top border. Keep the heights and vertical offsets. This preserves the total wall area and the streams. Each of the 3,600 frames uses all eight panels.
+
+- For list finishing, capture 25 inputs at tick 72 and every 144 ticks thereafter just before culling. In a test build, restore each input outside the timer and call `finish_list`. Verify the active words against the release before timing. Alternate build order over 16 trials, with 900 calls per native trial and 75 per interpreter trial.
+- For whole draws, time unmodified release entry points in 12 alternating trials. Measure 1,000 native draws after 200 warm draws and 96 interpreted draws per trial. Check the replay states and list lengths. Compare the two builds within each column.
+- A separate WAMR 2.4.6 run counted interpreter dispatches. Finishing a list took 23.0% fewer with four walls, 15.4% fewer with six joined walls and 27.3% fewer with eight. Whole draws took fewer dispatches on all 18,000 frames with opaque cover. The other 10,800 particle frames were unchanged.
+
+The two builds produced identical active draw lists and world states over 28,800 particle frames and 10,217 Riftfall frames. All 800 pairs of Metal pictures matched byte for byte at the four sizes from 320 × 180 to 3024 × 1701.
+
+A synthetic case puts 4,992 large glows behind the first of eight panels tested. Here the grid can cost more than a single successful comparison. In separate native trials, the median went from 20.1 to 21.5 µs. Interleaving the builds gave 12.6 → 11.8 µs of thread CPU time per list. Under heavy load that time went from 17.6 to 18.6 µs. In the eight-wall recording, at most two large glows in a row were completely hidden by the first wall tested.
+
+The eight-wall case took 30.8% less time to finish on a two-vCPU Android emulator after startup and 33.4% less in an iPhone SE simulator. All ten pairs on each virtual device were faster. Both ran on this Mac. Physical phone performance and energy use remain unmeasured.
