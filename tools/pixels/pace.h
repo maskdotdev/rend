@@ -62,9 +62,9 @@ static void pace_finish(void) {
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&use)) die(@"could not read its memory");
     FILE *f = fopen(getenv("REND_PACE"), "wx");
     if (!f) die(@"could not write the measurements");
-    fprintf(f, "{\"gpu\":\"%s\",\"hidden\":%s,\"size\":[%.0f,%.0f],\"refresh\":%ld,\"footprint\":%llu,\"peak\":%llu,\"rows\":[",
+    fprintf(f, "{\"gpu\":\"%s\",\"hidden\":%s,\"size\":[%.0f,%.0f],\"refresh\":%ld,\"surfaceLimit\":%lu,\"footprint\":%llu,\"peak\":%llu,\"rows\":[",
         quads_card().name.UTF8String, pace_hidden ? "true" : "false", picture.drawableSize.width, picture.drawableSize.height,
-        (long)window.screen.maximumFramesPerSecond, use.ri_phys_footprint, use.ri_lifetime_max_phys_footprint);
+        (long)window.screen.maximumFramesPerSecond, (unsigned long)picture.maximumDrawableCount, use.ri_phys_footprint, use.ri_lifetime_max_phys_footprint);
     for (uint32_t i = 0; i < pace_rows; i++) {
         const float *row = pace_kept[i];
         fprintf(f, "%s[%.3f,%.3f,%.3f,%.3f,%.0f,%.3f,%.3f,%.3f,%.0f,%.0f,%.0f]", i ? "," : "",

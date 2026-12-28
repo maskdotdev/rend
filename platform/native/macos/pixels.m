@@ -873,10 +873,7 @@ static void practice_open(void) {
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
 #ifdef REND_QUADS
-    // During animation the request has had a refresh to run. Leave most of this one for drawing and input.
-    // A late callback can still take a ready picture. The first frame after opening or resuming has no head start.
-    const CFTimeInterval arrived = CACurrentMediaTime(), period = target - now;
-    const CFTimeInterval until = last ? MIN(target, arrived + period / 6) : arrived + 0.8 * period;
+    const CFTimeInterval until = quads_deadline(now, target, CACurrentMediaTime(), !last);
 #else
     const CFTimeInterval until = target;
 #endif

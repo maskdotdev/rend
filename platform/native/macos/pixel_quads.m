@@ -54,7 +54,7 @@ static double sent; // Last submission to the display, for retiring the idle com
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
 static dispatch_semaphore_t answered; // Counts its answers. Until then `drawable` belongs to that thread.
 static id<CAMetalDrawable> drawable;
-static bool asked, counted; // A request survives retries. Count a late answer only once.
+static enum { NO_REQUEST, ASKED, LATE } request; // A request can outlive several refreshes.
 #ifdef REND_QA
 void (^quads_timed)(double seconds);
 void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>);
@@ -184,9 +184,9 @@ bool quads_trim(bool hidden, double now) {
     if (!hidden && now - sent < 2) return false;
     // A request may still own the layer, even before a trimmed queue has reopened.
     // Never detach the device under nextDrawable or keep an old picture through a hide.
-    if (asked) {
+    if (request) {
         if (dispatch_semaphore_wait(answered, DISPATCH_TIME_NOW)) return false;
-        asked = false;
+        request = NO_REQUEST;
         drawable = nil;
     }
     if (!queue || !unread) return true;
@@ -446,13 +446,21 @@ static bool receipt(id<MTLCommandBuffer> work, id<CAMetalDrawable> next, char *e
 #endif
 
 void quads_ask(CAMetalLayer *layer) {
-    if (asked) return; // After a wait in vain the question stays open.
-    asked = true;
-    counted = false;
+    if (request) return;
+    request = ASKED;
     dispatch_async(asking, ^{
         @autoreleasepool { drawable = [layer nextDrawable]; }
         dispatch_semaphore_signal(answered);
     });
+}
+
+double quads_deadline(double timestamp, double target, double arrived, bool first) {
+    if (request == LATE) return arrived;
+    const double period = MIN(target - timestamp, 1.0 / 60.0); // A display slowdown must not lengthen the stall.
+    // Opening or resuming has no prefetch. Give the first picture its usual startup allowance.
+    if (first) return arrived + 0.8 * period;
+    // Leave most of this refresh for drawing and input. Even after the target we still take ready resources.
+    return MIN(target, arrived + period / 6);
 }
 
 // Waits for the answer. Two pictures show a key sooner than three and take less memory. A game that draws for long needs
@@ -461,11 +469,11 @@ void quads_ask(CAMetalLayer *layer) {
 static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
     static int missed;
     if (waited(answered, latest)) {
-        if (!counted) missed += 8;
-        counted = true;
+        if (request == ASKED) missed += 8;
+        request = LATE;
         return false;
     }
-    asked = false;
+    request = NO_REQUEST;
     if (missed) missed--;
     if (missed > 80 && layer.maximumDrawableCount < 3) layer.maximumDrawableCount = 3;
     const CGSize size = layer.drawableSize; // After a resize the first answer can still have the old one.
@@ -478,11 +486,13 @@ static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
 }
 
 uint32_t *quads_list(CAMetalLayer *layer, double seconds) {
-    const dispatch_time_t now = DISPATCH_TIME_NOW;
-    const dispatch_time_t latest = seconds > 0 ? dispatch_time(now, (int64_t)(seconds * NSEC_PER_SEC)) : now;
+    const dispatch_time_t latest = seconds > 0 ? dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)) : DISPATCH_TIME_NOW;
     if (layer) quads_ask(layer);
     if (!taken) {
-        if (waited(unread, latest)) return NULL;
+        if (waited(unread, latest)) {
+            if (layer) request = LATE; // More display surfaces cannot free a busy list.
+            return NULL;
+        }
         turn = (turn + 1) % FRAMES;
         taken = true;
     }

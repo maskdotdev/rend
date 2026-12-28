@@ -72,6 +72,13 @@ int main(int argc, char **argv) {
         display.maximumDrawableCount = 2;
         display.drawableSize = CGSizeMake(64, 32);
 
+        expect(quads_deadline(0, 0.008, 0.010, true) > 0.010, "a late first callback still gets a startup budget");
+        expect(quads_deadline(0, 0.008, 0.010, false) <= 0.010, "an overdue refresh only polls");
+        expect(quads_deadline(0, 0.016, 0.015, false) == 0.016, "a late wake cannot extend the refresh");
+        expect(quads_deadline(0, 0.008, 0, false) < 0.002 && quads_deadline(0, 0.016, 0, false) < 0.003,
+               "a normal refresh leaves room for drawing and input at 120 and 60 Hz");
+        expect(quads_deadline(0, 1.0 / 30, 0, false) == quads_deadline(0, 1.0 / 60, 0, false),
+               "a slow display gets no longer a wait than a 60 Hz one");
         int shown = 0;
         for (int i = 0; i < 12; i++) { [display free]; shown += show(0.5); }
         expect(shown == 12, "every free picture is used");
@@ -101,6 +108,7 @@ int main(int argc, char **argv) {
         const CFTimeInterval began = CACurrentMediaTime();
         const bool none = !show(0.004);
         expect(none && CACurrentMediaTime() - began < 0.5, "without a free picture the game goes on, long before the layer gives up");
+        expect(quads_deadline(0, 0.016, 0, false) == 0, "another refresh never waits again for the same surface");
         for (int i = 0; i < 60; i++) show(0);
         expect(built == before_stall, "a stalled display never asks the game to build an unusable list");
         expect(quads_delays.picture_misses == 61 && !quads_delays.list_misses, "all attempts waited on the display");
@@ -108,6 +116,7 @@ int main(int argc, char **argv) {
                "a capture can take the reserved list and draw exactly while the display is stalled");
         [display free];
         expect(show(0.5) && built == before_stall + 1, "one list is built when the picture arrives");
+        expect(quads_deadline(0, 0.016, 0, false) > 0, "a fresh request has a budget again");
 
         const int before = taken;
         show(0);
@@ -143,6 +152,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 60; ++i) show(0);
         expect(built == held && quads_delays.list_misses == 60 && !quads_delays.picture_misses,
                "a late GPU never hands the game a list it still reads");
+        expect(quads_deadline(0, 0.008, 0, false) == 0, "a busy list also exhausts the budget for this request");
         gate.signaledValue = 1;
         expect(show(0.5) && built == held + 1, "a completed list is reusable with the pending surface");
         for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);

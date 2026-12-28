@@ -6,6 +6,8 @@
 
 // Request the next display surface ahead of time during animation. At most one request is outstanding.
 void quads_ask(CAMetalLayer *layer);
+// One budget for both resources. If the last refresh already waited for this request, only poll.
+double quads_deadline(double timestamp, double target, double arrived, bool first);
 // Reserve a writable list and a matching surface together. Both share the same timeout. A null return leaves the
 // previous picture intact. Pass nil for a capture, which needs only a list. Finish a screen list with quads_show.
 uint32_t *quads_list(CAMetalLayer *layer, double seconds);
