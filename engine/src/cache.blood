@@ -88,3 +88,38 @@ pub fn Pictures.choose(mut p: Pictures, n: Needs, tick: u32) {
         p.last[oldest] = tick
     }
 }
+
+/// Call after choose, with one byte cost per file in manifest order.
+/// Charge pending requests too. Keep every winner of this tick, even
+/// when the visible set alone exceeds the budget. Return the remaining
+/// charge so the game can detect that case without querying a GPU.
+@overflow(wrap)
+pub fn Pictures.trim(mut p: Pictures, tick: u32, budget: u64, costs: [u32]) -> u64 {
+    let first = p.first.to_u64()
+    let end = first+p.count.to_u64()
+    assert end <= p.want.len()
+    let total = 0u64
+    for i in first..end {
+        let file = p.want[i].to_u64()
+        if file != 0 {
+            assert file <= costs.len()
+            total += costs[file-1].to_u64()
+        }
+    }
+    while total > budget {
+        let oldest = end
+        let age = 0u32
+        for i in first..end {
+            if p.want[i] != 0 && tick-p.last[i] > age {
+                oldest = i
+                age = tick-p.last[i]
+            }
+        }
+        if oldest == end { break }
+        total -= costs[p.want[oldest].to_u64()-1].to_u64()
+        p.want[oldest] = 0
+        p.ready[oldest] = 0
+        p.last[oldest] = 0
+    }
+    total
+}
