@@ -205,7 +205,7 @@ For a game with [quads](drawing.md), the headless survey checks the complete rec
 
 Use [`particles`](../benchmarks/particles/src/particles.blood) to measure transparent overdraw. Six streams run for a minute. The default `covered` policy puts an opaque gate in front of them. Compare with `veil` (alpha 254), `open` (no gate), `tiny` (small sparks) and `overload` (more and larger glows behind a taller gate). A veil must keep every glow that the open scene draws. On the same device, compare one policy at a time at the same resolution and seed.
 
-Two more policies use the same heavy stream as `overload`. In `panels`, light must stay visible through three gaps between four staggered walls. In `joined`, six overlapping panels must show exactly the same picture as the single gate in `overload`.
+Two more policies use the same heavy stream as `overload`. In `panels`, light must stay visible through three gaps between four staggered walls. In `joined`, six overlapping panels must show exactly the same picture as the single gate in `overload`. The [particle benchmark](../benchmarks/particles/README.md) records how much work these walls saved, what the search cost on the CPU and how to compare builds.
 
 In a playable build, press an arrow to start. Hold right to open the gate, left for the veil, up for tiny sparks or down for overload. While holding down, add left for separate panels or right for joined panels. Release for the opaque gate. In the mobile player, start a drag on the left half of the picture and slide in the same directions.
 
