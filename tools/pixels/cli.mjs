@@ -8,15 +8,13 @@ import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { called, gameArgument, readGame } from "../export/project.mjs"
 import { develop } from "./camera.mjs"
-import { check, explain as describeCheck } from "./check.mjs"
 import { replay } from "./agent.mjs"
 import { earlier } from "./earlier.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
-import { withPatch } from "./knobs.mjs"
+import { withPatch } from "./patch.mjs"
 import { machine } from "./machine.mjs"
 import { describe as describeRuns, describeAll, overview, readRuns } from "./runs.mjs"
 import { capture, layout, MOST, spread, story } from "./sheet.mjs"
-import { explain as describeTune, readPlan, tune } from "./tune.mjs"
 import { tapeBytes } from "./tape.mjs"
 
 const usage = `Usage
@@ -111,11 +109,9 @@ Every recording is verified from its first input before it is shown or forked.`
 const allowed = {
   run: ["seed", "demo", "target", "patch"],
   replay: ["at", "frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser", "rules", "practice", "policy", "save", "patch"],
-  check: ["screen", "seed", "full", "json", "patch"],
-  tune: ["goal", "knob", "plan", "seed", "seconds", "json"],
   runs: ["last", "json"],
 }
-const players = ["macos", "web", "both"], switches = ["demo", "rematch", "json", "full"], lists = ["goal", "knob", "practice"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "json"], lists = ["practice"]
 function chooseTarget(choice, names) {
   if (!names.includes(choice)) throw Error(`--target must be ${names.slice(0, -1).join(", ")} or ${names.at(-1)}`)
   return choice
@@ -143,17 +139,6 @@ async function runGame(project, { seed: text, demo, target }) {
   const seed = text === undefined ? undefined : number(text, "seed", 0, 0xffffffff)
   const opened = await launch(project, target, { seed, demo })
   return { game: project.name, seed, opened }
-}
-
-function readStage(game, screen) {
-  const own = readGame(game)
-  if (screen === undefined) return own
-  if (!own.screen) throw Error("--screen needs a game with screen in export.json")
-  const [, w, h] = screen.match(/^(\d+)x(\d+)$/) ?? []
-  const { min, max, kind, words } = own.screen
-  const width = number(w, "screen width", min[0], max[0])
-  const height = number(h, "screen height", min[1], max[1])
-  return { ...own, width, height, initial: new Uint32Array([kind, words, width, height, 0, 0, 0, 0]) }
 }
 
 async function runReplay(project, file, o) {
@@ -227,25 +212,6 @@ async function runSheet(project, file, o) {
   return { game: project.name, ...(project.recordedReplies && { replies: "recorded" }), ...result, verified: true, sheet, ...(drawnBy && { drawnBy }), moments: shots.map(({ pixels, ...moment }) => moment) }
 }
 
-async function runCheck(project, { seed, full, json, patch }) {
-  const report = await check(project, { seed: number(seed ?? "1", "seed", 0, 0xffff0000), full })
-  // A problem of a patched game only shows with the patch.
-  const game = ` ${called(project)} `
-  if (patch) for (const finding of report.checks.flatMap(({ findings }) => findings)) {
-    finding.commands = finding.commands.map(command => command.startsWith("./rend ") ? command.split(game).join(`${game}--patch ${patch} `) : command)
-  }
-  if (!report.passed) process.exitCode = 1
-  return json ? report : describeCheck(report)
-}
-
-async function runTune(project, { goal = [], knob = [], plan, seed, seconds, json }) {
-  const file = plan === undefined ? { goals: [], knobs: [] } : readPlan(readFileSync(plan, "utf8"), plan)
-  const report = await tune(project, { goals: [...file.goals, ...goal], knobs: [...file.knobs, ...knob], seed: number(seed ?? "1", "seed", 0, 0xff000000),
-    seconds: number(seconds ?? "30", "seconds", 1, 3600), note: text => console.error(`${text}.`) })
-  if (report.status === "unmet") process.exitCode = 1
-  return json ? report : describeTune(report)
-}
-
 async function runRuns(project, { last, json }) {
   const report = await readRuns(project, { last: number(last ?? "20", "last", 1, 10000) })
   return json ? report : describeRuns(report, called(project))
@@ -259,7 +225,7 @@ async function main() {
       help: { type: "boolean", short: "h" } },
   })
   if (o.help) return console.log(usage)
-  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, replay, check, tune or runs")
+  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, replay or runs")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error(`${command} has no --${name} option`)
   if (command === "runs" && !game) {
     if (o.last !== undefined) throw Error("--last needs a game")
@@ -278,7 +244,7 @@ async function main() {
     o[name] = resolve(o[name])
     if (existsSync(o[name])) throw Error(`${o[name]} already exists. Choose a new file.`)
   }
-  for (const name of ["plan", "patch"]) if (o[name] !== undefined) o[name] = resolve(o[name])
+  if (o.patch !== undefined) o.patch = resolve(o.patch)
   if (o.evidence !== undefined) {
     if (!o.evidence) throw Error("--evidence needs a folder")
     o.evidence = resolve(o.evidence)
@@ -288,10 +254,10 @@ async function main() {
   }
   const chosen = gameArgument(game)
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
-  const own = readStage(chosen, o.screen)
+  const own = readGame(chosen)
   const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
   const report = command === "run" ? await runGame(project, o)
-    : command === "check" ? await runCheck(project, o) : command === "tune" ? await runTune(project, o) : command === "runs" ? await runRuns(project, o)
+    : command === "runs" ? await runRuns(project, o)
     : await runReplay(project, file, o)
   if (!report) return
   if (typeof report === "object" && project.recordedReplies) report.replies = "recorded"

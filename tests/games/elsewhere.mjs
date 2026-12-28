@@ -9,7 +9,7 @@ import { basename, dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { called, chooseGames, findGame, readGame } from "../../tools/export/project.mjs"
 import { root, wasm } from "../../tools/pixels/build.mjs"
-import { findKnobs, withPatch, withValues, writePatch } from "../../tools/pixels/knobs.mjs"
+import { findKnobs, withPatch, withValues, writePatch } from "../pixels/knobs-reference.mjs"
 import { sources } from "../../tools/pixels/sources.mjs"
 import { block, forget, tidy, unique } from "../pixels/moth.mjs"
 

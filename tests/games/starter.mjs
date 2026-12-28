@@ -11,7 +11,7 @@ import { inflateSync } from "node:zlib"
 import { readGame } from "../../tools/export/project.mjs"
 import { decodePng } from "../../tools/lib/png.mjs"
 import { root, web } from "../../tools/pixels/build.mjs"
-import { findKnobs, withValues, writePatch } from "../../tools/pixels/knobs.mjs"
+import { findKnobs, withValues, writePatch } from "../pixels/knobs-reference.mjs"
 import { survey } from "../../tools/pixels/paint.mjs"
 import { forget, tidy, unique } from "../pixels/moth.mjs"
 

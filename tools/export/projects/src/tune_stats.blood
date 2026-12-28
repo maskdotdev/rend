@@ -164,7 +164,7 @@ priv fn tune_plan(text: str, name: str) -> (Vec<str>, Vec<str>) fails { Invalid 
 // ---- Results ----
 
 /// The 95% range of a rate, after Wilson. Without runs it can be anything.
-priv fn tune_range(wins: u64, runs: u64) -> (f64, f64) {
+priv fn assessment_range(wins: u64, runs: u64) -> (f64, f64) {
     if runs == 0 { return (0.0, 1.0) }
     let n = runs.to_f64()
     let rate = wins.to_f64() / n
@@ -181,7 +181,7 @@ priv fn tune_estimate(values: [f64], share: bool) -> TuneEstimate {
     for value in values { sum += value }
     let mean = if values.len() == 0 { 0.0 } else { sum / n }
     if share {
-        let (low, high) = tune_range(std.f64.floor(mean * n + 0.5).to_u64(), values.len())
+        let (low, high) = assessment_range(std.f64.floor(mean * n + 0.5).to_u64(), values.len())
         return TuneEstimate { value: mean, low, high }
     }
     if values.len() < 2 { return TuneEstimate { value: mean, low: std.f64.NEG_INFINITY, high: std.f64.INFINITY } }

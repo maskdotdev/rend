@@ -25,6 +25,7 @@ export function moth(edit = text => text, settings = {}) {
   writeFileSync(join(home, "package.blood"), block("package.blood").replace("moth", name))
   writeFileSync(join(home, "src/moth.blood"), edit(block("src/moth.blood")).replace("namespace moth", "namespace " + name))
   const project = { ...JSON.parse(block("export.json")), ...settings }
+  writeFileSync(join(home, "export.json"), JSON.stringify(project))
   return { name, home: relative(root, home), renderer: project.renderer, ...gameProject(project, "export.json", home) }
 }
 

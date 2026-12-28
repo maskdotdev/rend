@@ -172,8 +172,8 @@ is_game() {
 recording_command=
 game_command=
 case ${1:-} in
-    inspect|fork) recording_command=1 ;;
-    run|check|tune|runs) game_command=1 ;;
+    inspect|fork|check|tune) recording_command=1 ;;
+    run|runs) game_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay)
         if [ ! -f "${2:-}" ] && is_game "${2:-}"; then

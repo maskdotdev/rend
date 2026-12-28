@@ -12,7 +12,7 @@ import { backgroundPages, createQuads } from "../../platform/web/quads.mjs"
 import { quadModule } from "../../tools/pixels/build.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { BACKDROP, FINE, SPRITE, crowd, list, paint, quad } from "./quads.mjs"
-import { flashes } from "../../tools/pixels/flash.mjs"
+import { flashes } from "./flash-reference.mjs"
 
 test("desktop artwork converts each WebP and preserves page order, filters and PNGs", async () => {
   const png = encodePng({ width: 1, height: 1, data: Buffer.from([120, 54, 0, 255]) })

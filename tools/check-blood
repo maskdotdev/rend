@@ -128,6 +128,23 @@ done
         ./rend replay quiver miss > verified
         grep -qF '"outcome":"loss"' verified
         grep -qF '"hash":4121437477' verified
+        # A real search, independent source rebuild and answer replay, with
+        # neither Node nor any JavaScript present. The original loss survives.
+        ./rend check quiver --json > checked
+        grep -qF '"passed":true' checked
+        grep -qF 'WebAssembly was unavailable' checked
+        grep -qF 'native tick' checked
+        printf '%s\n' '{"goals":{"snap wins":"38..55%"},"knobs":{"GOAL":"1..5"}}' > goal.json
+        ./rend tune quiver --plan goal.json --seconds 1 --json > tuned
+        grep -qF '"status":"found"' tuned
+        grep -qF '"values":{"GOAL":2}' tuned
+        grep -qF '"runs":1000' tuned
+        set -- .rend/tune/quiver/*/1.patch
+        answer=${1%/*}
+        ./rend replay quiver "$answer/1-loss.qvr" --patch "$1" > verified
+        grep -qF '"verified":true' verified
+        ./rend replay quiver miss > verified
+        grep -qF '"hash":4121437477' verified
         # Swarm's 100,000 birds have no default initializer. Compare the entire
         # six-tick recording to the independent WebAssembly player's bytes.
         ./rend playtest ./swarm --policy leader --ticks 6 --save flight > large
@@ -159,4 +176,4 @@ done
     grep -qF '"assertion_passed":true,' retry
 )
 cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
-echo "Blood played, verified, inspected and branched recordings without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
+echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

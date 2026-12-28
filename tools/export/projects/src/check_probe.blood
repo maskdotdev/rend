@@ -1,0 +1,58 @@
+namespace projects
+
+// The recorder plays and verifies the tape in the same memory. Its checked
+// layout names the first word changed by an input after the ending.
+priv fn check_probe(s: CheckState, what: str, policy: str, seed: u64, profile: Option<u64>, limit: u64) -> std.json.Value
+    needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
+    let player = assess_number(s.project, policy) ?? fail Invalid { message: "Unknown policy $policy" }
+    let value = match profile { .Some(n) => "$n", .None => "-" }
+    let extension = explain_text(field(s.project, "tape"), "extension")
+    let file = "${s.folder}/$what.$extension"
+    let run = build_run(s.recorder, ["probe", "$player", "$seed", value, "$limit", "${s.root}/$file"], s.root)?
+    if run.status != 0 { fail Invalid { message: "Cannot verify $policy on seed $seed. ${run.err.trim()}" } }
+    let result = std.json.Value.parse(run.out) ?? fail Invalid { message: "Incomplete verification of $policy on seed $seed" }
+    if has(result, "bytes") { result = assess_with(result, "bytes", string_value(file)) }
+    let moved = field(result, "moved")
+    if moved.is_object() {
+        let word = typed_whole(moved, "word")
+        let header = path_read(path_join(std.path.parent(s.recorder) ?? "", "game.h"))?
+        let name = explain_text(s.project, "name")
+        let place = match typed_locate(typed_layouts(header), "${name}_World", 4 * word) {
+            .Some(found) => "World.${found.0}", .None => "Word $word",
+        }
+        moved = assess_with(moved, "field", string_value(place))
+        moved = assess_with(moved, "bytes", string_value("$file.moved"))
+        result = assess_with(result, "moved", moved)
+    }
+    result
+}
+
+priv struct Sample { job: CheckJob, row: CheckRow, result: std.json.Value, from: u64, count: u64, after: u64 }
+
+priv fn check_samples(mut s: CheckState)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let jobs = s.jobs.clone()
+    let samples: Vec<Sample> = []
+    for job in jobs {
+        let limit = std.num.min(job.ticks, CHECK_WATCHED)
+        let seed = job.row.seed
+        let row = if job.known && job.row.inputs > limit { check_alone(s, job.policy, seed, limit)? } else { job.row.clone() }
+        let what = check_stem(mut s, "${job.policy}-$seed")
+        let result = check_probe(s, what, job.policy, seed, .None, limit)?
+        let inputs = typed_whole(result, "inputs")
+        let from = check_from(job.part, true, inputs, s.span)
+        let count = if from.is_some() { s.span } else { 0u64 }
+        let after = if count > inputs && explain_text(result, "outcome") != "unfinished" { std.num.min(60u64, count - inputs) } else { 0u64 }
+        samples.push(Sample { job: job.clone(), row, result, from: from ?? 0, count, after })
+    }
+
+    let adapter = "${s.root}/tools/pixels/sample.mjs"
+    if path_exists(adapter) && std.sys.which("node", .BinaryOnly) is .Some(node) {
+        s.portable = true
+        sample_player(mut s, samples, node, adapter)?
+    } else {
+        s.parts[CHECK_SAME].unchecked.push("WebAssembly was unavailable. Only native runs were compared.")
+        s.parts[CHECK_FLASH].unchecked.push("The picture host is unavailable.")
+        for sample in samples { check_repeat(mut s, sample.job, sample.row, sample.result)? }
+    }
+}

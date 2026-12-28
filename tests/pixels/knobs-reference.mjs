@@ -1,9 +1,6 @@
-// Finds the constants of a game that ./rend tune may change, and changes them.
-//
-// A search needs hundreds of settings and a build takes a second, so the search builds the game once. That build reads
-// each knob from a small table in the executable, and another setting is a copy with other bytes in the table. The final
-// answers are ordinary edits of the source. tune.mjs plays both and requires the same worlds.
-import { sources } from "./sources.mjs"
+// Independent source editing oracle for the game and patch tests.
+import { sources } from "../../tools/pixels/sources.mjs"
+export { withPatch } from "../../tools/pixels/patch.mjs"
 
 const limits = { u8: [0, 255], u16: [0, 65535], u32: [0, 0xffffffff], u64: [0, Number.MAX_SAFE_INTEGER],
   i8: [-128, 127], i16: [-32768, 32767], i32: [-0x80000000, 0x7fffffff], i64: [-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER] }
@@ -143,20 +140,6 @@ export function withTables(project, knobs) {
   return edit(project, changes)
 }
 
-/** Finds the tables in a built worker. `write` puts other values into those bytes. */
-export function tables(bytes, knobs) {
-  const spots = knobs.map((_, i) => {
-    const mark = Buffer.alloc(24), at = []
-    MARK.forEach((word, n) => mark.writeBigInt64LE(word + (n === 2 ? BigInt(i) : 0n), 8 * n))
-    for (let next = bytes.indexOf(mark); next >= 0; next = bytes.indexOf(mark, next + 1)) at.push(next + 24)
-    return at
-  })
-  return {
-    unused: knobs.filter((_, i) => !spots[i].length).map(({ name }) => name),
-    write: values => spots.forEach((at, i) => { for (const spot of at) bytes.writeBigInt64LE(BigInt(values[i]), spot) }),
-  }
-}
-
 // A patch counts from the repository, and for a game outside it from the game's own folder.
 const patched = ({ home, at }) => home === at ? "" : at + "/"
 
@@ -180,29 +163,4 @@ export function writePatch(project) {
     }
   }
   return out
-}
-
-/** The project as it would be with this patch applied. Nothing is written. */
-export function withPatch(project, patch, name = "The patch") {
-  const { packages: [game], files } = sources(project), edits = new Map()
-  const fail = why => { throw Error(`${name} ${why}`) }
-  let file, before, after, at, shift = 0
-  for (const line of patch.split("\n")) {
-    const old = line.match(/^--- a\/(.+)$/), hunk = line.match(/^@@ -(\d+)/)
-    if (old) {
-      [file, shift] = [patched(game) + old[1], 0]
-      if (!files.has(file)) fail(`changes ${old[1]}, which ${project.name} is not built from`)
-      before = files.get(file).split("\n")
-      after = [...before]
-      edits.set(file, after)
-    } else if (hunk && file) at = Number(hunk[1]) - 1
-    else if (at !== undefined && /^[-+ ]/.test(line) && !line.startsWith("+++ ")) {
-      if (line[0] === "+") { after.splice(at + shift, 0, line.slice(1)); shift++; continue }
-      if (before[at] !== line.slice(1)) fail(`does not fit ${file}:${at + 1}. The game changed since it was written`)
-      if (line[0] === "-") { after.splice(at + shift, 1); shift-- }
-      at++
-    }
-  }
-  if (!edits.size || at === undefined) fail("changes nothing")
-  return { ...project, edits: new Map([...edits].map(([file, lines]) => [file, lines.join("\n")])) }
 }

@@ -86,13 +86,13 @@ test "tune: a plan of another shape is refused" {
 
 test "tune: the range of a rate after Wilson" {
     // With z = 1.96, no win in 10 runs allows z² / (10 + z²).
-    let (none, some) = tune_range(0, 10)
+    let (none, some) = assessment_range(0, 10)
     assert none == 0.0 && tune_near(some, 3.8416 / 13.8416)
-    let (most, all) = tune_range(10, 10)
+    let (most, all) = assessment_range(10, 10)
     assert tune_near(most, 10.0 / 13.8416) && all == 1.0
-    let (low, high) = tune_range(5, 10)
+    let (low, high) = assessment_range(5, 10)
     assert tune_near(low + high, 1.0) && tune_near(high - low, 1.96 / std.f64.sqrt(13.8416))
-    assert tune_range(0, 0) == (0.0, 1.0)
+    assert assessment_range(0, 0) == (0.0, 1.0)
 }
 
 test "tune: an average and its range" {
@@ -102,7 +102,7 @@ test "tune: an average and its range" {
     let single = tune_estimate([7.0], false)
     assert single.value == 7.0 && single.low == std.f64.NEG_INFINITY && single.high == std.f64.INFINITY
     let share = tune_estimate([1.0, 0.0, 1.0, 1.0], true)
-    assert share.value == 0.75 && (share.low, share.high) == tune_range(3, 4)
+    assert share.value == 0.75 && (share.low, share.high) == assessment_range(3, 4)
 }
 
 test "tune: every measure reads its own part of a run" {
