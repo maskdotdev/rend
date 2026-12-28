@@ -117,6 +117,11 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
 
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try {
+        if args.len() == 3 && args[2] == "font-distances" {
+            let input = std.sys.Stdio.read_all_bytes(16 << 20)?
+            std.sys.Stdio.write_out(distance_batch(input)?)?
+            return 0
+        }
         if args.len() == 3 && core_among(["web-page", "web-colors"], args[2]) {
             let input = std.sys.Stdio.read_all_bytes(32 << 20)?
             if args[2] == "web-page" { std.sys.Stdio.write_out(page_smaller(input)?)? }

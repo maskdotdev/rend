@@ -1,8 +1,8 @@
 // Native tools and JS hosts resolve exactly the same settings. Keep only the executable
 // path for this process. Previews must see edits to manifests and assets on the next read.
 import { spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
-import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from "node:fs"
 import { machine, type } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -64,6 +64,7 @@ export function readPictureCells(project) {
 }
 export function packCells(input) { return packBinary("pack-cells", input) }
 
+export const fontDistances = input => packBinary("font-distances", input)
 export const webPage = input => packBinary("web-page", input)
 export const webColors = input => packBinary("web-colors", input)
 export function decodeWebP(input) {
@@ -73,7 +74,21 @@ export function decodeWebP(input) {
 
 function packBinary(op, input) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
-  const result = spawnSync(binary, [root, process.cwd(), op], { input, maxBuffer: op === "web-colors" ? (64 << 20) + 8 : 32 << 20 })
+  const args = [root, process.cwd(), op]
+  const maxBuffer = op === "web-colors" ? (64 << 20) + 8 : 32 << 20
+  let result
+  // On macOS a large synchronous socket write can leave both the parent
+  // and the reader waiting. Use a private, already unlinked file for stdin.
+  if (process.platform === "darwin" && input.length >= 64 * 1024) {
+    const path = join(root, ".rend", randomUUID())
+    const fd = openSync(path, "wx+", 0o600)
+    try {
+      unlinkSync(path)
+      const data = Buffer.isBuffer(input) ? input : Buffer.from(input)
+      for (let at = 0; at < data.length;) at += writeSync(fd, data, at, data.length - at, at)
+      result = spawnSync(binary, args, { stdio: [fd, "pipe", "pipe"], maxBuffer })
+    } finally { closeSync(fd) }
+  } else result = spawnSync(binary, args, { input, maxBuffer })
   if (result.error) throw result.error
   if (result.status !== 0) throw Error(result.stderr.toString().trim() || "Blood could not assemble the artwork")
   return result.stdout

@@ -13,6 +13,7 @@ import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { brotliDecompressSync } from "node:zlib"
+import { fontDistances } from "../export/resolver.mjs"
 import { decodePng, encodePng } from "../lib/png.mjs"
 
 const require = createRequire(new URL("./package.json", import.meta.url))
@@ -54,53 +55,54 @@ export function characters(file) {
   return codes
 }
 
-/** Replaces every cell of `field` with its squared distance to the nearest one that is 0, one line at a time. */
-function nearest(field, width, height) {
-  const longest = Math.max(width, height), line = new Float64Array(longest), hull = new Int32Array(longest), from = new Float64Array(longest + 1)
-  const pass = (start, step, count) => {
-    for (let i = 0; i < count; i++) line[i] = field[start + i * step]
-    let k = -1
-    for (let i = 0; i < count; i++) {
-      if (line[i] === Infinity) continue
-      let cross = -Infinity
-      while (k >= 0 && (cross = (line[i] + i * i - line[hull[k]] - hull[k] * hull[k]) / (2 * i - 2 * hull[k])) <= from[k]) k--
-      hull[++k] = i
-      from[k] = k ? cross : -Infinity
+// The canvas supplies high-resolution outline coverage. Send bit masks in
+// bounded batches. Only the small destination masks survive a flush.
+export function glyphBatch() {
+  let buffers = [], outputs = [], bytes = 0
+  function flush() {
+    if (!bytes) return
+    const result = fontDistances(Buffer.concat(buffers, bytes))
+    let at = 0
+    for (const alpha of outputs) {
+      alpha.set(result.subarray(at, at + alpha.length))
+      at += alpha.length
     }
-    if (k < 0) return
-    from[k + 1] = Infinity
-    for (let i = 0, j = 0; i < count; i++) {
-      while (from[j + 1] < i) j++
-      field[start + i * step] = (i - hull[j]) ** 2 + line[hull[j]]
-    }
+    if (result.length !== at) throw Error("Invalid glyph batch length")
+    buffers = []
+    outputs = []
+    bytes = 0
   }
-  for (let x = 0; x < width; x++) pass(x, width, height)
-  for (let y = 0; y < height; y++) pass(y * width, 1, width)
+  function add(data, w, h, fine) {
+    const input = Buffer.alloc(12 + w * h * fine * fine / 8)
+    input.writeUInt32LE(w)
+    input.writeUInt32LE(h, 4)
+    input.writeUInt32LE(fine, 8)
+    for (let j = 12, i = 3; j < input.length; j++, i += 32) {
+      let value = 0
+      for (let k = 0; k < 8; k++) value |= (data[i + k * 4] >> 7) << k
+      input[j] = value
+    }
+    const alpha = new Uint8Array(w * h)
+    buffers.push(input)
+    outputs.push(alpha)
+    bytes += input.length
+    if (bytes >= 1 << 20) flush()
+    return alpha
+  }
+  return { add, flush }
 }
 
 /** One glyph as distances. `paint(g)` draws it around its origin, `box` holds its left, top, right and bottom in texels. */
-export function distances(createCanvas, paint, [left, top, right, bottom], fine = 16) {
+export function distances(createCanvas, paint, [left, top, right, bottom], fine = 16, batch) {
   // The outermost texels lie past the reach of the edge, so nothing of the letter is ever cut off.
   const rim = REACH + 0.5, w = Math.ceil(right - left + 2 * rim), h = Math.ceil(bottom - top + 2 * rim)
   const x = (left + right - w) / 2, y = (top + bottom - h) / 2, across = w * fine, down = h * fine
   const g = createCanvas(across, down).getContext("2d")
   g.setTransform(fine, 0, 0, fine, -x * fine, -y * fine)
   paint(g)
-  const { data } = g.getImageData(0, 0, across, down), inside = i => data[4 * i + 3] >= 128
-  const out = new Float64Array(across * down), within = new Float64Array(across * down)
-  for (let i = 0; i < out.length; i++) (inside(i) ? within : out)[i] = Infinity
-  nearest(out, across, down)
-  nearest(within, across, down)
-  const alpha = new Uint8Array(w * h)
-  for (let row = 0; row < h; row++) for (let column = 0; column < w; column++) {
-    // The middle of a texel is the corner of four fine cells. The edge runs between two of their middles.
-    let sum = 0
-    for (const i of [0, 1, across, across + 1]) {
-      const cell = ((row + 0.5) * fine - 1) * across + (column + 0.5) * fine - 1 + i
-      sum += inside(cell) ? Math.sqrt(within[cell]) - 0.5 : 0.5 - Math.sqrt(out[cell])
-    }
-    alpha[row * w + column] = Math.round(Math.min(Math.max(0.5 + sum / 4 / fine / (2 * REACH), 0), 1) * 255)
-  }
+  const current = batch ?? glyphBatch()
+  const alpha = current.add(g.getImageData(0, 0, across, down).data, w, h, fine)
+  if (!batch) current.flush()
   return { w, h, alpha, x: x + w / 2, y: y + h / 2 }
 }
 
@@ -155,6 +157,7 @@ export function stampFont(image, { x, y, w, h, family = "fira-sans", weight = 60
   const pen = createCanvas(1, 1).getContext("2d"), measure = text => pen.measureText(text)
   pen.font = `${UNIT}px ${names.join(", ")}`
   const { fontBoundingBoxAscent: above, fontBoundingBoxDescent: below } = measure("x"), capital = measure("H").actualBoundingBoxAscent
+  const batch = glyphBatch()
   const texel = em / UNIT, glyphs = wanted.map(code => {
     const text = String.fromCodePoint(code), size = measure(text)
     // The canvas rounds these outwards, and an empty box means a space.
@@ -163,13 +166,14 @@ export function stampFont(image, { x, y, w, h, family = "fira-sans", weight = 60
     // At a small size the canvas would move the outline to its pixels before the transform enlarges it.
     const paint = g => { g.scale(texel, texel); g.font = pen.font; g.fillText(text, 0, 0) }
     const ink = code !== 32 && box[2] > box[0] && box[3] > box[1]
-    return { code, step: Math.round(size.width), ...(ink ? distances(createCanvas, paint, box) : { w: 0, h: 0, x: 0, y: 0 }) }
+    return { code, step: Math.round(size.width), ...(ink ? distances(createCanvas, paint, box, 16, batch) : { w: 0, h: 0, x: 0, y: 0 }) }
   })
   const thick = 0.07 * em, wide = 0.5 * em, tall = capital * texel, side = 0.05 * em
   glyphs.push({ code: BOX, step: 600, ...distances(createCanvas, g => {
     g.lineWidth = thick
     g.strokeRect(side + thick / 2, -tall + thick / 2, wide - thick, tall - thick)
-  }, [side, -tall, side + wide, 0]) })
+  }, [side, -tall, side + wide, 0], 16, batch) })
+  batch.flush()
   glyphs.sort((a, b) => a.code - b.code)
 
   const drawn = glyphs.filter(glyph => glyph.w), used = pack(drawn, w)

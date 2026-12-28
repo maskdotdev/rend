@@ -6,7 +6,7 @@ import { createRequire } from "node:module"
 import { basename, dirname, join } from "node:path"
 import { setImmediate } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
-import { characters, digits, distances } from "./font.mjs"
+import { characters, digits, distances, glyphBatch } from "./font.mjs"
 import { loadCanvas } from "./pack.mjs"
 
 const fonts = createRequire(new URL("./noto/package.json", import.meta.url))
@@ -62,6 +62,7 @@ export async function squares(options) {
     const width = 8 * Math.ceil(Math.min(columns, page.length) * cell / 8)
     const height = 8 * Math.ceil(Math.ceil(page.length / columns) * cell / 8)
     const canvas = createCanvas(width, height), pen = canvas.getContext("2d"), image = pen.createImageData(width, height)
+    const batch = glyphBatch(), masks = []
     for (const [i, code] of page.entries()) {
       // Let the canvas release native pixel buffers between batches of outlines.
       if (i % 16 === 0) await setImmediate()
@@ -73,7 +74,11 @@ export async function squares(options) {
         g.scale(em / 1000, em / 1000)
         g.font = `1000px ${own}`
         g.fillText(String.fromCodePoint(code), 0, 0)
-      }, [x - half, y - half, x + half, y + half], 8)
+      }, [x - half, y - half, x + half, y + half], 8, batch)
+      masks.push(alpha)
+    }
+    batch.flush()
+    for (const [i, alpha] of masks.entries()) {
       const left = i % columns * cell, top = Math.floor(i / columns) * cell
       for (let p = 0; p < alpha.length; p++) {
         image.data[4 * ((top + Math.floor(p / cell)) * width + left + p % cell) + 3] = STEP * Math.round(alpha[p] / STEP)
