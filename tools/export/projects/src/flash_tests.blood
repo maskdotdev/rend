@@ -1,0 +1,116 @@
+namespace projects
+
+// The pictures are those of `meter` in tests/pixels/check.mjs.
+
+@derive(Copy)
+priv struct FlashColor{ r: u8, g: u8, b: u8 }
+
+priv const FLASH_BLACK: FlashColor = FlashColor { r: 0, g: 0, b: 0 }
+priv const FLASH_WHITE: FlashColor = FlashColor { r: 255, g: 255, b: 255 }
+
+priv fn flash_grey(level: u8) -> FlashColor { FlashColor { r: level, g: level, b: level } }
+priv fn flash_on(tick: u64, half: u64) -> bool { tick / half % 2 == 1 }
+
+/// The first evidence in 180 frames, or nothing. `paint` gives the color of a place in a frame.
+priv fn flash_run(width: u64, height: u64, packed: bool, paint: |u64, u64, u64| -> FlashColor) -> str {
+    let look = flash_new(width, height)
+    let xs: Vec<u64> = if packed { flash_xs(look) } else { [i for i in 0..width] }
+    let ys: Vec<u64> = if packed { flash_ys(look) } else { [i for i in 0..height] }
+    let picture = Vec.filled<u8>(xs.len() * ys.len() * 4, 255)
+    for tick in 0u64..180 {
+        let at = 0u64
+        for y in ys {
+            for x in xs {
+                let color = paint(x, y, tick)
+                picture[at] = color.r
+                picture[at + 1] = color.g
+                picture[at + 2] = color.b
+                at += 4
+            }
+        }
+        if flash_frame(mut look, picture) is .Some(found) { return found.encode() }
+    }
+    ""
+}
+
+/// The answer for 320 by 180, which must not depend on how the pixels arrive.
+priv fn flash_met(paint: |u64, u64, u64| -> FlashColor) -> str {
+    let whole = flash_run(320, 180, false, paint)
+    assert flash_run(320, 180, true, paint) == whole
+    whole
+}
+
+priv fn flash_blink(half: u64, a: FlashColor, b: FlashColor) -> str {
+    flash_met(|_, _, t| if flash_on(t, half) { a } else { b })
+}
+
+test "more than three flashes a second fail" {
+    // Changes at 5, 10 and so on. The seventh is at 35 and goes to white.
+    assert flash_blink(5, FLASH_WHITE, FLASH_BLACK) == r#"{"kind":"general","from":0,"to":35,"share":1,"x":0,"y":0}"#
+    assert flash_blink(1, FLASH_WHITE, FLASH_BLACK) == r#"{"kind":"general","from":0,"to":7,"share":1,"x":0,"y":0}"#
+    // The first tick of the second moves along, and so does the direction of the seventh change.
+    assert flash_met(|_, _, t| if t >= 60 && flash_on(t, 5) { FLASH_BLACK } else { FLASH_WHITE }) ==
+        r#"{"kind":"general","from":36,"to":95,"share":1,"x":0,"y":0}"#
+    // Six changes in a second are three flashes.
+    assert flash_blink(10, FLASH_WHITE, FLASH_BLACK) == ""
+}
+
+test "luminance needs a tenth and a dark side" {
+    assert flash_blink(5, flash_grey(80), FLASH_BLACK) == ""
+    assert flash_blink(5, flash_grey(90), FLASH_BLACK).contains(r#""to":35"#)
+    assert flash_blink(5, FLASH_WHITE, flash_grey(232)) == ""
+    assert flash_blink(5, FLASH_WHITE, flash_grey(220)).contains(r#""to":35"#)
+}
+
+test "flashing needs a quarter of the area" {
+    // That is about 46 by 46 pixels here.
+    assert flash_met(|x, y, t| if x < 40 && y < 40 && flash_on(t, 5) { FLASH_WHITE } else { FLASH_BLACK }) == ""
+    // Eleven by eleven cells flash. More than 85.25 are too many, so the first window that fails holds eight rows of
+    // them. It starts at column 10 and row 4, and has 88 of its 21 by 16 cells flashing.
+    assert flash_met(|x, y, t| if x >= 100 && x < 155 && y >= 60 && y < 115 && flash_on(t, 5) { FLASH_WHITE } else { FLASH_BLACK }) ==
+        r#"{"kind":"general","from":0,"to":35,"share":0.2619047619047619,"x":50,"y":20}"#
+}
+
+test "saturated red counts when it is hardly brighter" {
+    assert flash_blink(5, FlashColor { r: 150, g: 0, b: 0 }, flash_grey(60)) == r#"{"kind":"red","from":0,"to":35,"share":1,"x":0,"y":0}"#
+    assert flash_blink(5, FlashColor { r: 60, g: 60, b: 90 }, flash_grey(60)) == ""
+}
+
+test "only the named pixels matter" {
+    let look = flash_new(320, 180)
+    let xs = flash_xs(look)
+    let ys = flash_ys(look)
+    assert xs.len() == 192 && ys.len() == 108
+    assert xs[0..6] == [0, 2, 4, 5, 7, 9]
+    assert flash_run(320, 180, false, |x, y, t| if !(xs.contains(x) && ys.contains(y)) && flash_on(t, 5) { FLASH_WHITE } else { FLASH_BLACK }) == ""
+    assert flash_run(320, 180, false, |x, y, t| if xs.contains(x) && ys.contains(y) && flash_on(t, 5) { FLASH_WHITE } else { FLASH_BLACK }) ==
+        flash_blink(5, FLASH_WHITE, FLASH_BLACK)
+}
+
+test "a bar that sweeps past is no flash" {
+    // It crosses each place about once a second.
+    assert flash_met(|x, _, t| {
+        let bar = t * 5 % 320
+        if (if x > bar { x - bar } else { bar - x }) < 20 { FLASH_WHITE } else { FLASH_BLACK }
+    }) == ""
+}
+
+test "small and narrow pictures have a grid too" {
+    let small = flash_new(2, 3)
+    assert flash_xs(small) == [0, 1]
+    assert flash_ys(small) == [0, 1, 2]
+    let uneven = flash_new(100, 7)
+    // Four rows of one or two pixels.
+    assert uneven.rows == 4
+    assert flash_ys(uneven) == [0, 1, 2, 3, 4, 5, 6]
+    for (width, height) in [(2u64, 3u64), (100u64, 7u64), (7u64, 100u64)] {
+        for packed in [false, true] {
+            assert flash_run(width, height, packed, |_, _, t| if flash_on(t, 5) { FLASH_WHITE } else { FLASH_BLACK })
+                .starts_with(r#"{"kind":"general","from":0,"to":35,"share":1,"#)
+        }
+    }
+    // One line of 64 cells is less than a quarter of the area. A picture one pixel wide has no window of whole cells.
+    for (width, height) in [(64u64, 1u64), (1u64, 1u64)] {
+        assert flash_run(width, height, false, |_, _, t| if flash_on(t, 5) { FLASH_WHITE } else { FLASH_BLACK }) == ""
+    }
+}
