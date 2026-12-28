@@ -543,15 +543,27 @@ Draw the bay only when `w.ready[1] == 2`. With one permanent atlas page, choose 
 
 The browser fetches just the files you ask for. For a color picture the browser opens a bitmap. If only the page can open it, it hands the bitmap to the worker. The worker reads at most 1 MiB of color at a time. When the browser can copy a native frame directly into Blood memory, the worker checks the first pixel where alpha handling matters against the original bitmap. If the browser cannot supply a matching format, it reads strips through a canvas. [Blood](../platform/web/strip/src/strip.blood) premultiplies each strip and builds its three smaller levels. Starting on eight-row boundaries keeps all four levels identical to processing the whole image. At most two strips per picture can wait for upload. The game sees the new texture only after the final strip.
 
-The browser sends strips of up to 64 KiB to the card. It stops after 256 KiB or 1.5 ms per frame across all places, so ask early. Until all of the pictures you first asked for are there, it takes up to 1 MiB or 4 ms. A 2048 × 2048 color picture holds 21.25 MiB on the card. Uploading it alone takes at least 22 frames at opening or 85 frames during play. A missing or damaged file leaves the place empty. The browser warns once per file and retries with growing pauses up to 30 seconds. Coming back to the page or going online retries at once. Keep a fallback in the atlas so the game can still play.
+The browser sends strips of up to 64 KiB to the card. It stops after 256 KiB or 1.5 ms per frame across all places, so ask early. Until all of the pictures you first asked for are there, it takes up to 1 MiB or 4 ms. By default a 2048 × 2048 color picture holds 21.25 MiB on the card. Uploading it alone takes at least 22 frames at opening or 85 frames during play. A missing or damaged file leaves the place empty. The browser warns once per file and retries with growing pauses up to 30 seconds. Coming back to the page or going online retries at once. Keep a fallback in the atlas so the game can still play.
 
 `./rend dev`, `./rend share` and an online export serve each file under a name that changes with its contents. Editing a picture in `dev` replaces it in place. An offline page carries all the files inside it, so they count toward `downloadLimit` even if the player never visits those places. Color downloads keep the original PNG or WebP. [Font-only pages](drawing.md#text) carry compressed alpha and use one texture level.
 
 Native exports put each picture in a separate `game/pN.rpi` file. Rebuild the player and its pages together when moving to RPI2. Blood keeps the compressed color data from lossy WebP wherever a row fits the [streaming limits](engineering-plan.md#native-streaming-budgets). It preserves transparency losslessly. Other color pages ship as compressed strips of premultiplied pixels. The worker builds the three smaller levels on demand with the [same arithmetic](../tools/export/projects/src/packet_levels.blood) as the web worker. Fonts keep one level of distance bytes.
 
-One native worker reads only the requested pages. It can queue two decoded strips. The player uploads at most 256 KiB per frame and checks a 1.5 ms time budget between uploads. A 2048 × 2048 color page still needs at least 85 frames, so request it before the room change. Changing the file cancels the old request. The player keeps the place blank until the final strip and stops with the file number on missing or damaged data. Check the package receipt. The decoder adds a fixed cost that can outweigh the savings on small pictures.
+One native worker reads only the requested pages. It can queue two decoded strips. The player uploads at most 256 KiB per frame and checks a 1.5 ms time budget between uploads. By default a 2048 × 2048 color page needs at least 85 frames, so request it before the room change. Changing the file cancels the old request. The player keeps the place blank until the final strip and stops with the file number on missing or damaged data. Check the package receipt. The decoder adds a fixed cost that can outweigh the savings on small pictures.
 
 Only the arrival goes in the recording. A replay waits at that input if the picture is still on its way. A new headless run, including a bot or `./rend check`, spends one whole tick waiting. A request made after tick 10 arrives before step 12 if step 11 still wanted it. That gives a test time to draw the empty place or cancel the request. To drive a headless machine by hand, pass its `arrivals()` as the fourth argument of `tick` for new inputs. Replay the recorded batch unchanged.
+
+#### Compress streamed textures
+
+For a typed quad game, set `blocks` inside `pictures` in `export.json` to reduce upload traffic and texture storage. It is off by default.
+
+```json
+"pictures": { "places": 2, "files": ["bay.webp", "wood.png"], "blocks": true }
+```
+
+Both sides of a picture must be multiples of 32 so even its smallest level fits whole 4 × 4 blocks. The desktop SDL player uses BC3 with S3TC support. The iPhone and Android players use ETC2 RGBA on OpenGL ES 3. WebGL 2 tries S3TC, then ETC2. Other sizes and unsupported devices use RGBA8. WebGL also retries a refused compressed upload in RGBA8 before reporting arrival. Font pages use R8 and cannot set `blocks` to true.
+
+A 2048 × 2048 page takes 5.3125 MiB in blocks across four levels. Uploading it during play takes at least 22 frames. The worker spends extra CPU time compressing the pixels. The [measurements](engineering-plan.md#gpu-texture-budgets) show the tradeoff. This changes neither the source files nor the image downloads.
 
 #### Choose which files to keep
 
@@ -572,6 +584,14 @@ w.pages.choose(need, w.tick)
 ```
 
 The files with the most uses win. On a tie the one that is already here stays, then one on its way, then the lower number. `short` counts how many different files did not fit this tick. If it stays above zero, give the game more places or show fewer files together. Each winner keeps its place, even on the way. A new one gets an empty place or replaces the file last needed longest ago. The world remembers `want`, `ready` and the `last` tick for each place.
+
+To release idle pages under a byte budget, call `trim` immediately after `choose`. Give one cost per file in manifest order. For two 2048 × 2048 color pages and a 24 MiB budget, use
+
+```blood
+let charged = w.pages.trim(w.tick, 24u64 * 1024 * 1024, [22282240u32, 22282240])
+```
+
+Use the same table on every device so a replay makes the same choices. Budget for RGBA fallback with `width * height * 85 / 16` bytes across four levels. A font mask costs `width * height`. Pending requests count too. The oldest idle file goes first. All winners this tick stay, so `charged` can exceed the budget. In that case reduce the visible set or use smaller pictures. The charge covers only the places managed by this `Pictures` value.
 
 In `draw`, choose a page only when ready. The page number already counts the permanent atlas pages.
 

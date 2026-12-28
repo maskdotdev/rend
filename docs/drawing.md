@@ -74,6 +74,12 @@ empty and becomes empty again the tick its request changes. Until the world
 hears that the file has arrived, choosing that page refuses the picture. Keep
 drawing the old room from one place while asking for the next room in another.
 
+[Optional GPU compression](worlds.md#compress-streamed-textures) is lossy. Blood
+builds the levels from premultiplied pixels before compressing each level.
+Inspect alpha edges, fine text and sharp color changes on each target before
+enabling it. The headless reference uses the original colors. Permanent
+atlases and backdrops keep their existing formats.
+
 ## Draw from the world
 
 For a world of words, define `draw` with the arguments of `paint` and replace its final argument by `mut frames: [rend.Canvas]`. Draw into `frames[0]` and return 1 for a complete picture. The session begins and finishes this one borrowed list. It selects the visible practice world, history and backdrop just as for pixels. A refusal or overflow keeps the picture due.
