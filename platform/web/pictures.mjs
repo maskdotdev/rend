@@ -1,68 +1,23 @@
 // Decode one file at a time, then transfer its levels without copying their bytes.
-function decodePictures(options, fonts) {
+// Each worker gets exactly one decoder. The host transfers fetched bytes
+// or supplies the offline base64 once, keyed by the original file number.
+function decodePictures(options, start) {
   const files = []
-  let onPage = false
-  self.onmessage = async ({ data: { place, ticket, file, bytes, bitmap } }) => {
-    if (place === undefined) { files[file] = bytes; return }
+  const decode = start(options)
+  self.onmessage = async ({ data }) => {
+    const { place, ticket, file, bitmap } = data
+    if (place === undefined) { files[file] = data.bytes; return }
     try {
-      if (bitmap) onPage = true
-      else {
-        if (!bytes) {
-          const text = atob(files[file]), raw = new Uint8Array(text.length)
+      if (!bitmap && !data.bytes) {
+        const encoded = files[file]
+        if (Uint8Array.fromBase64) data.bytes = Uint8Array.fromBase64(encoded).buffer
+        else {
+          const text = atob(encoded), raw = new Uint8Array(text.length)
           for (let i = 0; i < raw.length; i++) raw[i] = text.charCodeAt(i)
-          bytes = raw.buffer
+          data.bytes = raw.buffer
         }
-        const type = new Uint8Array(bytes)[0] === 82 ? "image/webp" : "image/png"
-        const blob = new Blob([bytes], { type })
-        // Some WebKit workers cannot open a blob from a local page. Remember a successful
-        // fallback, so a damaged file alone never moves later work onto the player thread.
-        if (!onPage) {
-          try { bitmap = await createImageBitmap(blob, options) } catch {}
-        }
-        if (!bitmap) { self.postMessage({ place, ticket, blob }); return }
       }
-      const { width, height } = bitmap
-      if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
-        throw Error("Make both sides of the picture multiples of 8 up to 4096.")
-      }
-      const canvas = new OffscreenCanvas(width, height)
-      const context = canvas.getContext("2d", { willReadFrequently: true })
-      context.drawImage(bitmap, 0, 0)
-      bitmap.close()
-      if (fonts) {
-        // The letter shader always samples level zero. Read in strips so
-        // converting alpha never needs another full RGBA page.
-        const mask = new Uint8Array(width * height)
-        const step = Math.max(1, Math.floor(65536 / width))
-        for (let y = 0; y < height; y += step) {
-          const strip = context.getImageData(0, y, width, Math.min(height - y, step)).data
-          for (let at = y * width, i = 3; i < strip.length; i += 4) mask[at++] = strip[i]
-        }
-        canvas.width = 0
-        self.postMessage({ place, ticket, width, height, levels: [mask] }, [mask.buffer])
-        return
-      }
-      const pixels = new Uint8Array(context.getImageData(0, 0, width, height).data.buffer)
-      canvas.width = 0
-      // Premultiply before taking the mean of four neighbors.
-      for (let i = 0; i < pixels.length; i += 4) {
-        const alpha = pixels[i + 3]
-        if (alpha === 255) continue
-        for (let c = i; c < i + 3; c++) pixels[c] = (pixels[c] * alpha + 127) / 255 | 0
-      }
-      const levels = [pixels]
-      for (let level = 1; level <= 3; level++) {
-        const from = levels[level - 1], row = (width >> level) * 8
-        const to = new Uint8Array(from.length / 4)
-        let at = 0
-        for (let y = 0; y < from.length; y += 2 * row) {
-          for (let x = y; x < y + row; x += 8) {
-            for (let k = x; k < x + 4; k++) to[at++] = (from[k] + from[k + 4] + from[k + row] + from[k + row + 4] + 2) >> 2
-          }
-        }
-        levels.push(to)
-      }
-      self.postMessage({ place, ticket, width, height, levels }, levels.map(level => level.buffer))
+      await decode(data)
     } catch (error) {
       bitmap?.close()
       self.postMessage({ place, ticket, error: String(error) })
@@ -70,7 +25,114 @@ function decodePictures(options, fonts) {
   }
 }
 
+// Blood has already extracted alpha. Feed the browser inflater in small
+// pieces to bound queued output. Do not publish until the checksum passes.
+function masks() {
+  return async ({ place, ticket, bytes }) => {
+    let offset = 0
+    const reader = new ReadableStream({
+      pull(controller) {
+        if (offset === bytes.byteLength) return controller.close()
+        const n = Math.min(4096, bytes.byteLength - offset)
+        controller.enqueue(new Uint8Array(bytes, offset, n))
+        offset += n
+      },
+    }).pipeThrough(new DecompressionStream("deflate")).getReader()
+    const header = new Uint8Array(8)
+    let used = 0, width, height, mask
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        let from = 0
+        if (!mask) {
+          from = Math.min(value.length, header.length - used)
+          header.set(value.subarray(0, from), used)
+          used += from
+          if (used < header.length) continue
+          const head = new DataView(header.buffer)
+          width = head.getUint16(4, true)
+          height = head.getUint16(6, true)
+          if (head.getUint32(0) !== 0x52384431 || !width || !height || width % 8 || height % 8 ||
+              Math.max(width, height) > 4096) throw Error("Invalid font page")
+          mask = new Uint8Array(width * height)
+          used = 0
+        }
+        mask.set(value.subarray(from), used)
+        used += value.length - from
+      }
+      if (!mask || used !== mask.length) throw Error("Incomplete font page")
+    } catch (error) {
+      await reader.cancel().catch(() => {})
+      throw error
+    }
+    // Undo the row differences directly in the transferable R8 bytes.
+    // Width is a multiple of eight. Sum four low seven-bit lanes
+    // without carries between bytes, then restore their high bits.
+    const words = new Uint32Array(mask.buffer), row = width >>> 2
+    for (let i = row; i < words.length; i++) {
+      const a = words[i], b = words[i - row]
+      words[i] = ((a & 0x7f7f7f7f) + (b & 0x7f7f7f7f)) ^ ((a ^ b) & 0x80808080)
+    }
+    self.postMessage({ place, ticket, width, height, levels: [mask] }, [mask.buffer])
+  }
+}
+
+function colors(options) {
+  let onPage = false
+  return async ({ place, ticket, bytes, bitmap }) => {
+    if (bitmap) onPage = true
+    else {
+      const type = new Uint8Array(bytes)[0] === 82 ? "image/webp" : "image/png"
+      const blob = new Blob([bytes], { type })
+      // Some WebKit workers cannot open a blob from a local page. Remember a successful
+      // fallback, so a damaged file alone never moves later work onto the player thread.
+      if (!onPage) {
+        try { bitmap = await createImageBitmap(blob, options) } catch {}
+      }
+      if (!bitmap) { self.postMessage({ place, ticket, blob }); return }
+    }
+    const { width, height } = bitmap
+    if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
+      throw Error("Make both sides of the picture multiples of 8 up to 4096.")
+    }
+    const canvas = new OffscreenCanvas(width, height)
+    const context = canvas.getContext("2d", { willReadFrequently: true })
+    context.drawImage(bitmap, 0, 0)
+    bitmap.close()
+    const pixels = new Uint8Array(context.getImageData(0, 0, width, height).data.buffer)
+    canvas.width = 0
+    // Premultiply before taking the mean of four neighbors.
+    for (let i = 0; i < pixels.length; i += 4) {
+      const alpha = pixels[i + 3]
+      if (alpha === 255) continue
+      for (let c = i; c < i + 3; c++) pixels[c] = (pixels[c] * alpha + 127) / 255 | 0
+    }
+    const levels = [pixels]
+    for (let level = 1; level <= 3; level++) {
+      const from = levels[level - 1], row = (width >> level) * 8
+      const to = new Uint8Array(from.length / 4)
+      let at = 0
+      for (let y = 0; y < from.length; y += 2 * row) {
+        for (let x = y; x < y + row; x += 8) {
+          for (let k = x; k < x + 4; k++) to[at++] = (from[k] + from[k + 4] + from[k + row] + from[k + row + 4] + 2) >> 2
+        }
+      }
+      levels.push(to)
+    }
+    self.postMessage({ place, ticket, width, height, levels }, levels.map(level => level.buffer))
+  }
+}
+
 export function createPictures(project, listen, redraw) {
+  return pictures(project, listen, redraw, colors)
+}
+
+export function createMasks(project, listen, redraw) {
+  return pictures(project, listen, redraw, masks)
+}
+
+function pictures(project, listen, redraw, decoder) {
   const { places, first, kind, fonts } = project.pictures
   const slots = Array.from({ length: places }, (_, place) => ({
     place, unit: first + place + 2, file: 0, ticket: 0, failures: 0,
@@ -81,7 +143,7 @@ export function createPictures(project, listen, redraw) {
   let opened = false // whether everything the game first asked for has been there
   let paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
   const options = { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
-  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + !!fonts + ")"
+  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + decoder.toString() + ")"
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   const worker = new Worker(url)
   // WebKit can still be reading the script when the constructor returns.

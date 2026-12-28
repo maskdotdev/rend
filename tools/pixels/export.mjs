@@ -9,8 +9,8 @@ import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, root, wasm, web } from "./build.mjs"
-import { alike, lighter } from "./lossless.mjs"
-import { checkPictureFile } from "./packet-art.mjs"
+import { alike, lighter, fontPage } from "./lossless.mjs"
+import { checkPictureFile, pictureBytes } from "./packet-art.mjs"
 import { machine, pictureMessage, usedWords } from "./machine.mjs"
 import { playerFor, players } from "../export/targets.mjs"
 import { called } from "../export/project.mjs"
@@ -43,7 +43,12 @@ export async function firstPictures(project) {
     world.tick(0, 0, 0, world.arrivals())
     for (const place of world.places) if (place & 0x3fffffff) asked.add(place & 0x3fffffff)
   }
-  return { count: asked.size, bytes: [...asked].reduce((sum, id) => sum + statSync(join(root, project.pictures.files[id - 1])).size, 0) }
+  let bytes = 0
+  for (const id of asked) {
+    const file = project.pictures.files[id - 1]
+    bytes += project.pictures.fonts ? fontPage(pictureBytes(file)).length : statSync(join(root, file)).size
+  }
+  return { count: asked.size, bytes }
 }
 
 /** Writes one package to `temp` and returns its measurements. */
@@ -70,6 +75,18 @@ export async function make(project, target, version, temp, run, nativeBundle) {
     need(isDeepStrictEqual(sizes.files, files), `${name} changed the game files during packaging`)
     return { ...sizes, ...first }
   })
+}
+
+// Check the bytes actually delivered. This path must work with the
+// compiler and source artwork absent, including malformed downloads.
+function checkDownload(project, name, bytes) {
+  if (!project.pictures.fonts) return checkPictureFile(name, bytes)
+  const { buffer, engine } = inflateSync(bytes, { info: true, maxOutputLength: 8 + 4096 * 4096 })
+  need(engine.bytesWritten === bytes.length && buffer.length >= 8 && buffer.readUInt32BE() === 0x52384431,
+    "invalid font page stream")
+  const w = buffer.readUInt16LE(4), h = buffer.readUInt16LE(6)
+  need(w && h && !(w % 8 || h % 8) && w <= 4096 && h <= 4096 && buffer.length === 8 + w * h,
+    "invalid font page dimensions")
 }
 
 function inspectPage(project, version, data, site) {
@@ -118,7 +135,7 @@ function inspectPage(project, version, data, site) {
     shell = shell.replace(/<script type="application\/octet-stream" id="picture(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
       const file = project.pictures.files[count++]
       need(file && Number(id) === count, "the page has a missing or invalid picture")
-      checkPictureFile(file, Buffer.from(data, "base64"))
+      checkDownload(project, file, Buffer.from(data, "base64"))
       return ""
     })
     need(count === project.pictures.files.length, "the page is missing pictures")
@@ -145,13 +162,16 @@ function inspectSite(project, page, pieces, { files, read }) {
   const opening = { page: files[0].bytes }
   for (const [i, [name, size]] of pieces.entries()) if (page.includes(`<link rel="preload" href="${name}"`)) opening[["code", project.art || project.presentation ? "artwork" : "sounds", "sounds"][i]] = size
   const script = inflateSync(Buffer.from(page.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
-  const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3)/g) ?? []
+  const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3|r8)/g) ?? []
   const named = new Set([...asked, ...page.match(/files\/[0-9a-f]{24}\.bin/g)])
   need(named.size === files.length - 1 && files.slice(1).every(({ name }) => named.has(name)), "the page and the files beside it disagree")
   const pictures = asked.filter(name => !name.endsWith(".mp3")), music = asked.filter(name => name.endsWith(".mp3"))
   need(pictures.length === (project.pictures?.files.length ?? 0), "the page is missing pictures")
   need(music.length >= (project.music?.tracks.length ?? 0), "the page is missing music")
-  for (const name of pictures) checkPictureFile(name, read(name))
+  for (const name of pictures) {
+    need(name.endsWith(".r8") === !!project.pictures.fonts, "wrong picture type")
+    checkDownload(project, name, read(name))
+  }
   for (const name of music) need(read(name).readUInt16BE() === 0xfffb, "the page has an invalid music piece")
   const downloadBytes = files.reduce((sum, { bytes }) => sum + bytes, 0), contentBytes = downloadBytes - files[0].bytes
   const shellBytes = gzipSync(page, { level: 9 }).length

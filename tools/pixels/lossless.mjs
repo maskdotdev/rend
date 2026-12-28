@@ -1,6 +1,6 @@
 // Only the browser download uses lossless WebP. The original PNG stays in
 // the native package. Blood verifies the smaller page before returning it.
-import { webColors, webPage } from "../export/resolver.mjs"
+import { webColors, webPage, webMask } from "../export/resolver.mjs"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -20,18 +20,23 @@ export const encoder = () => {
 }
 const kept = fileURLToPath(new URL("../../.rend/pages", import.meta.url))
 /** As `smaller`, but every page is encoded once and not again with each change of the code. */
-function once(png) {
-  const file = join(kept, createHash("sha256").update(encoder()).update(png).digest("hex").slice(0, 32))
+function once(png, convert = smaller, key = encoder()) {
+  const file = join(kept, createHash("sha256").update(key).update(png).digest("hex").slice(0, 32))
   if (existsSync(file)) {
     const saved = readFileSync(file), data = saved.subarray(32)
     if (data.length && saved.subarray(0, 32).equals(createHash("sha256").update(data).digest())) return data
   }
-  const page = smaller(png)
+  const page = convert(png)
   mkdirSync(kept, { recursive: true })
   writeFileSync(file + "." + process.pid, Buffer.concat([createHash("sha256").update(page).digest(), page]))
   renameSync(file + "." + process.pid, file)
   return page
 }
+
+// A font conversion shares the verified cache, never its color key.
+export const maskEncoder = () => createHash("sha256").update(encoder())
+  .update(readFileSync(new URL("../export/projects/src/packet_mask.blood", import.meta.url))).digest("hex")
+export const fontPage = (bytes, key = maskEncoder()) => once(bytes, webMask, key)
 
 function colors(page) {
   if (page[0] === 82) {
@@ -73,7 +78,7 @@ function open(art) {
 /** The packed artwork of a game for quads, with every page as small as it gets. */
 export function lighter(packed) {
   const { info, before, pages, after } = open(inflateSync(packed.subarray(4)))
-  const optimized = pages.map(once)
+  const optimized = pages.map(page => once(page))
   if (optimized.every((page, i) => page.length === pages[i].length)) return packed
   const atlas = packAtlas(optimized), size = Buffer.alloc(4)
   info.writeUInt32LE(atlas.length, 20)

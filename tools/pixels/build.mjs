@@ -343,14 +343,18 @@ function besidePage(folder) {
 
 export async function picturePaths(project, beside = besidePage(out(project))) {
   const { pictureBytes } = await load("tools/pixels/packet-art.mjs")
-  return project.pictures.files.map(file => beside(pictureBytes(file), extname(file)))
+  const { files, fonts } = project.pictures
+  if (!fonts) return files.map(file => beside(pictureBytes(file), extname(file)))
+  const { fontPage, maskEncoder } = await load("tools/pixels/lossless.mjs")
+  const key = maskEncoder()
+  return files.map(file => beside(fontPage(pictureBytes(file), key), ".r8"))
 }
 
 export function serveFile(project, path, res) {
-  if (!project || !/^files\/[a-f0-9]{24}\.(png|webp|mp3)$/.test(path)) return false
+  if (!project || !/^files\/[a-f0-9]{24}\.(png|webp|mp3|r8)$/.test(path)) return false
   const file = join(out(project), path)
   if (!existsSync(file) || !lstatSync(file).isFile()) return false
-  const type = { ".png": "image/png", ".webp": "image/webp", ".mp3": "audio/mpeg" }[extname(path)]
+  const type = { ".png": "image/png", ".webp": "image/webp", ".mp3": "audio/mpeg", ".r8": "application/octet-stream" }[extname(path)]
   res.writeHead(200, { "Content-Type": type, "Cache-Control": "public, max-age=31536000, immutable" }).end(read(file))
   return true
 }
@@ -382,7 +386,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
     [project.wheel, `{ trackWheel }`, "platform/web/wheel.mjs"],
     [typing, `{ createForm }`, "platform/web/typing.mjs"],
-    [pictures, `{ createPictures }`, "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
+    [pictures, pictures?.fonts ? "{ createMasks as createPictures }" : "{ createPictures }", "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
@@ -399,7 +403,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     }
   }
   const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
-    JSON.stringify([project, demo, rematch, tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : []), ...(pages ? [pages.encoder()] : [])]) + toolchain("bun --version"))
+    JSON.stringify([project, demo, rematch, tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : []), ...(pages ? [pictures?.fonts ? pages.maskEncoder() : pages.encoder()] : [])]) + toolchain("bun --version"))
   const name = project.title + ".html"
   const dir = await cached(project, "page", key, async dir => {
     const code = deflateSync(read(module), { level: 9 }), images = !art ? Buffer.alloc(0) : pages ? pages.lighter(read(art)) : read(art)
@@ -413,8 +417,9 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       const { files, ...options } = pictures
       if (beside) options.paths = await picturePaths(project, beside)
       else {
-        const { pictureBytes } = await load("tools/pixels/packet-art.mjs")
-        inline = files.map((file, i) => `<script type="application/octet-stream" id="picture${i + 1}">${pictureBytes(file).toString("base64")}</script>\n`).join("")
+        let i = 0
+        inline = (await picturePaths(project, bytes =>
+          `<script type="application/octet-stream" id="picture${++i}">${bytes.toString("base64")}</script>\n`)).join("")
       }
       settings.pictures = options
     }

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { inflateSync, deflateSync } from "node:zlib"
 import { stampFont } from "../../tools/art/font.mjs"
 import { squareLetters, squares } from "../../tools/art/squares.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
@@ -64,7 +65,40 @@ try {
   assert.equal(world.s[1], 8)
   complete(world.frame(256))
   console.log("Four menus, typed text and headless sheet passed")
+  const { make, inspect } = await load("pixels/export")
+  const online = join(dir, "served"), offline = join(dir, "offline.html")
+  const project = { ...game, downloadLimit: 4 << 20 }
+  const site = await make(project, { name: "online", arch: "wasm32" }, 1, online)
+  await make(project, { name: "web", arch: "wasm32" }, 1, offline)
+  const masks = site.site.filter(f => f.name.endsWith(".r8"))
+  assert.equal(masks.length, 8)
+  const html = readFileSync(offline, "utf8")
+  const embedded = [...html.matchAll(/id="picture\d+">([^<]+)/g)].map(m => Buffer.from(m[1], "base64"))
+  assert.equal(embedded.length, 8)
+  const { picturePaths, out } = await load("pixels/build")
+  const paths = await picturePaths(game)
+  for (const [i, file] of paths.entries()) {
+    assert.deepEqual(embedded[i], readFileSync(join(online, file)))
+    assert.deepEqual(embedded[i], readFileSync(join(out(game), file)))
+  }
+  const full = embedded.slice(2, 4)
+  assert.ok(full.every((p, i) => p.length < readFileSync(join(dir, game.pictures.files[i + 2])).length))
+  console.log("Two full compressed masks", full.map(p => p.length), "bytes. Offline, preview and served bytes match.")
+  const rawMask = inflateSync(full[0])
+  const damaged = join(dir, "damaged.html")
+  for (const bad of [full[0].subarray(0, -1), deflateSync(rawMask.subarray(0, -1)), deflateSync(Buffer.alloc(8))]) {
+    writeFileSync(damaged, html.replace(full[0].toString("base64"), bad.toString("base64")))
+    assert.throws(() => inspect(project, { target: "web", arch: "wasm32", version: 1, artifact: damaged }, null, () => {}), /font page|unexpected end/i)
+  }
   if (process.argv.includes("--browser")) {
+    // Meter only the disposable worker. No browser bitmap or canvas is
+    // allowed on this path, including the WebKit fallback.
+    const source = join(dir, "platform/web/pictures.mjs")
+    writeFileSync(source, readFileSync(source, "utf8")
+      .replace("let used = 0", "let chunk = 0; let used = 0")
+      .replace("let from = 0", "chunk = Math.max(chunk, value.buffer.byteLength); let from = 0")
+      .replace("levels: [mask]", "peak: bytes.byteLength + mask.byteLength + 8 + chunk, levels: [mask]")
+      .replace("    decoding = false", "    if (data.peak) window.peaks.push(data.peak); decoding = false"))
     const engines = await loadPlaywright()
     for (const name of ["chromium", "webkit"]) await browser(engines[name], game, world, replay)
   }
@@ -78,7 +112,7 @@ function complete(frame) {
 }
 
 async function browser(engine, game, world, replay) {
-  const { web, picturePaths } = await load("pixels/build")
+  const { web, picturePaths, out } = await load("pixels/build")
   const { quadCamera } = await load("pixels/camera")
   const paths = await picturePaths(game), camera = await quadCamera(game)
   const html = readFileSync(await web(game, { preview: true }))
@@ -86,18 +120,33 @@ async function browser(engine, game, world, replay) {
   try {
     const page = await client.newPage({ viewport: { width: game.width, height: game.height } })
     const requests = [], pending = []
+    let broken = true
     await page.route("http://library.test/**", route => {
       const path = new URL(route.request().url()).pathname.slice(1)
       if (!path) return route.fulfill({ contentType: "text/html", body: html })
       if (path === "pixel-preview.mjs") return route.fulfill({ contentType: "text/javascript", body: "export function connect(){}" })
       const i = paths.indexOf(path)
       if (i < 0) return route.abort()
+      if (i === 0 && broken) {
+        broken = false
+        const bad = readFileSync(join(out(game), paths[i]))
+        bad[bad.length - 1] ^= 1 // A bad checksum must not publish a partial page.
+        return route.fulfill({ contentType: "application/octet-stream", body: bad })
+      }
       requests.push(i)
       pending.push(route)
     })
     await page.addInitScript(() => {
       const proto = WebGL2RenderingContext.prototype
       const storage = proto.texStorage2D, upload = proto.texSubImage2D
+      window.peaks = []
+      const url = URL.createObjectURL
+      URL.createObjectURL = function (blob) {
+        if (blob.type === "text/javascript") blob = new Blob([
+          "self.OffscreenCanvas = self.createImageBitmap = undefined;\n", blob,
+        ], { type: blob.type })
+        return url.call(this, blob)
+      }
       window.latinStorage = []
       window.fontStorage = []
       window.fontBytes = 0
@@ -128,7 +177,7 @@ async function browser(engine, game, world, replay) {
       assert.equal(requests.length, i + 1)
       assert.equal(requests[i], i)
       const blank = await page.evaluate(() => rendTest.pixels())
-      await pending[i].fulfill({ contentType: "image/webp", body: readFileSync(join(dir, game.pictures.files[i])) })
+      await pending[i].fulfill({ contentType: "application/octet-stream", body: readFileSync(join(out(game), paths[i])) })
       await page.waitForFunction(n => advance()[1] === n, i + 1, { polling: 10 })
       return blank
     }
@@ -158,6 +207,11 @@ async function browser(engine, game, world, replay) {
     }
     const { pages, bytes } = await page.evaluate(() => ({ pages: fontStorage, bytes: fontBytes }))
     assert.deepEqual(await page.evaluate(() => latinStorage), [[1, 512, 512]])
+    assert.equal(broken, false)
+    const peaks = await page.evaluate(() => window.peaks)
+    assert.equal(peaks.length, 8)
+    assert.ok(peaks.every(n => n < (2 << 20)), JSON.stringify(peaks))
+    console.log(engine.name(), Math.max(...peaks), "bytes for input, mask, header and largest inflater chunk")
     assert.equal(pages.length, 8)
     assert.ok(pages.every(([levels, w, h]) => levels === 1 && w * h <= (1 << 20)))
     assert.deepEqual(pages.slice(2, 4), [[1, 992, 992], [1, 992, 992]])

@@ -84,6 +84,7 @@ export const muralWords = input => packBinary("mural-words", input)
 export const paletteImage = input => packBinary("palette-png", input)
 export const fontGlyphs = input => packBinary("font-glyphs", input)
 export const fontDistances = input => packBinary("font-distances", input)
+export const webMask = input => packBinary("web-mask", input)
 export const webPage = input => packBinary("web-page", input)
 export const webColors = input => packBinary("web-colors", input)
 export function decodeWebP(input) {
