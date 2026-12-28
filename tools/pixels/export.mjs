@@ -46,7 +46,17 @@ export async function firstPictures(project) {
   let bytes = 0
   for (const id of asked) {
     const file = project.pictures.files[id - 1]
-    bytes += project.pictures.bake ? webGpuPage(pictureBytes(file), project.pictures.bake).length : project.pictures.fonts ? fontPage(pictureBytes(file)).length : statSync(join(root, file)).size
+    bytes += project.pictures.bake ? webGpuPage(pictureBytes(file), project.pictures.bake, project.pictures.mipFirst).length : project.pictures.fonts ? fontPage(pictureBytes(file)).length : statSync(join(root, file)).size
+  }
+  const route = project.pictures.forecast
+  if (route) {
+    // An unused route hint fetches just its prefix. Charge it against the
+    // first-second allowance even if the game requests no pictures at all.
+    for (const id of new Set([route[0], ...Array.from(asked, file => route[file])])) {
+      if (!id || asked.has(id)) continue
+      const data = webGpuPage(pictureBytes(project.pictures.files[id-1]), project.pictures.bake, true)
+      if (data.toString("ascii",0,4) === "RMP1") bytes += 24 + data.readUInt32LE(16)
+    }
   }
   return { count: asked.size, bytes }
 }
@@ -81,12 +91,14 @@ export async function make(project, target, version, temp, run, nativeBundle) {
 // compiler and source artwork absent, including malformed downloads.
 // The checker runs with neither the source images nor the compiler.
 // Check all records, including mips that a particular replay never sampled.
-function checkBaked(bytes) {
-  need(bytes.length >= 16 && bytes.readUInt32LE(12) === 17, "invalid browser block format")
+function checkBaked(bytes, prefix = false) {
+  const codec = bytes.readUInt32LE(12)
+  need(prefix ? codec === 1 && bytes.readUInt32LE(16) === bytes.length-24 : codec === 17 || codec === 33,
+    "invalid browser block format")
   const w = bytes.readUInt32LE(4), h = bytes.readUInt32LE(8)
   need(w && h && w <= 4096 && h <= 4096 && !(w%32 || h%32), "invalid GPU dimensions")
-  let at = 16
-  for (let level = 0; level < 4; level++) {
+  let at = prefix ? 24 : 16
+  for (const level of prefix ? [3] : codec === 33 ? [2,1,0] : [0,1,2,3]) {
     const width = w >> level, height = h >> level, step = (65536/width) & ~3
     for (let y = 0; y < height; y += step) {
       need(at+8 <= bytes.length, "truncated GPU picture")
@@ -117,7 +129,14 @@ function checkAtlases(page, art) {
   }
 }
 
-function checkDownload(project, name, bytes) {
+function checkDownload(project, name, bytes, prefix) {
+  const blocks = bytes.toString("ascii",0,4) === "RPI2"
+  if (prefix) {
+    need(project.pictures.mipFirst && prefix.toString("ascii",0,4) === "RMP1" &&
+      prefix.readUInt32LE(20) === crc32(bytes), "mismatched preview")
+    checkBaked(prefix, true)
+    if (blocks) need(bytes.readUInt32LE(12) === 33 && bytes.subarray(4,12).equals(prefix.subarray(4,12)), "wrong mip detail")
+  } else if (blocks) need(bytes.readUInt32LE(12) !== 33, "missing mip preview")
   if (project.pictures.bake && bytes.toString("ascii",0,4) === "RPI2") return checkBaked(bytes)
   if (!project.pictures.fonts) return checkPictureFile(name, bytes)
   const { buffer, engine } = inflateSync(bytes, { info: true, maxOutputLength: 8 + 4096 * 4096 })
@@ -171,14 +190,21 @@ function inspectPage(project, version, data, site) {
   const compressedBytes = gzipSync(data, { level: 9 }).length
   let shell = page.replace(text, "").replace(/<script type="application\/octet-stream" id="atlas\d+" data-bytes="\d+">[^<]*<\/script>/g, "")
   if (project.pictures) {
+    const prefixes = new Map()
+    shell = shell.replace(/<script type="application\/octet-stream" id="mip(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
+      need(!prefixes.has(id), "duplicate mip preview")
+      prefixes.set(id, Buffer.from(data, "base64"))
+      return ""
+    })
     let count = 0
     shell = shell.replace(/<script type="application\/octet-stream" id="picture(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
       const file = project.pictures.files[count++]
       need(file && Number(id) === count, "the page has a missing or invalid picture")
-      checkDownload(project, file, Buffer.from(data, "base64"))
+      checkDownload(project, file, Buffer.from(data, "base64"), prefixes.get(id))
+      prefixes.delete(id)
       return ""
     })
-    need(count === project.pictures.files.length, "the page is missing pictures")
+    need(!prefixes.size && count === project.pictures.files.length, "the page is missing pictures")
   }
   if (project.music) {
     let count = 0
@@ -202,15 +228,21 @@ function inspectSite(project, page, pieces, { files, read }) {
   const opening = { page: files[0].bytes }
   for (const [i, [name, size]] of pieces.entries()) if (page.includes(`<link rel="preload" href="${name}"`)) opening[["code", project.art || project.presentation ? "artwork" : "sounds", "sounds"][i]] = size
   const script = inflateSync(Buffer.from(page.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
-  const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3|r8|rpi)/g) ?? []
+  const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3|r8|rpi|mip)/g) ?? []
   const named = new Set([...asked, ...page.match(/files\/[0-9a-f]{24}\.bin/g)])
   need(named.size === files.length - 1 && files.slice(1).every(({ name }) => named.has(name)), "the page and the files beside it disagree")
-  const pictures = asked.filter(name => !name.endsWith(".mp3")), music = asked.filter(name => name.endsWith(".mp3"))
+  const pictures = asked.filter(name => !/\.(mp3|mip)$/.test(name)), music = asked.filter(name => name.endsWith(".mp3"))
   need(pictures.length === (project.pictures?.files.length ?? 0), "the page is missing pictures")
   need(music.length >= (project.music?.tracks.length ?? 0), "the page is missing music")
-  for (const name of pictures) {
+  // Preserve the file-to-preview association, even for repeated pictures.
+  // A bag of valid checksums would also accept two swapped URLs.
+  const prefixes = project.pictures?.mipFirst
+    ? JSON.parse(script.match(/\bpreviews:(\[[^\]]*\])/)?.[1] ?? "[]") : []
+  need(!project.pictures?.mipFirst || prefixes.length === pictures.length, "missing mip table")
+  need(isDeepStrictEqual(prefixes.filter(Boolean), asked.filter(name => name.endsWith(".mip"))), "invalid mip table")
+  for (const [i,name] of pictures.entries()) {
     need(name.endsWith(".r8") === !!project.pictures.fonts, "wrong picture type")
-    checkDownload(project, name, read(name))
+    checkDownload(project, name, read(name), prefixes[i] && read(prefixes[i]))
   }
   for (const name of music) need(read(name).readUInt16BE() === 0xfffb, "the page has an invalid music piece")
   const downloadBytes = files.reduce((sum, { bytes }) => sum + bytes, 0), contentBytes = downloadBytes - files[0].bytes

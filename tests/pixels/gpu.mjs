@@ -70,7 +70,7 @@ try {
         writeFileSync(join(dir,"a1.rgt"),gpuEncoder(1,0)(source))
       }
       const probe = join(dir, "probe")
-      execFileSync("cc", [
+      const compile = [
         "-O2",
         "-DGL_SILENCE_DEPRECATION",
         "-std=c11",
@@ -91,12 +91,14 @@ try {
         ...openGL,
         "-o",
         probe,
-      ])
+      ]
+      execFileSync("cc", compile)
       if (mips) {
         for (const warm of ["", "1"]) {
           const env = { ...process.env, REND_GPU_60HZ:"1" }
           if (warm) env.REND_WARM = warm
-          console.log(warm ? "predicted" : "cold", execFileSync(probe,[dir+"/","1","sample"], {encoding:"utf8", env}).trim())
+          else execFileSync("cc", ["-DREND_TEST_COLD", ...compile.slice(0,-1),probe+"-cold"])
+          console.log(warm ? "predicted" : "cold", execFileSync(warm ? probe : probe+"-cold",[dir+"/","1","sample"], {encoding:"utf8", env}).trim())
         }
         continue
       }
@@ -126,7 +128,12 @@ try {
             const put = gl.compressedTexSubImage2D,
               remove = gl.deleteTexture
             const textures = new Set()
-            window.probe = { atlas: 0, formats: [], uploads: 0, deleted: 0, invalid: 0, expected: 0 }
+            window.probe = { lods: [], atlas: 0, formats: [], uploads: 0, deleted: 0, invalid: 0, expected: 0 }
+            const parameter = gl.texParameteri
+            gl.texParameteri = function (target, key, level) {
+              if (key === this.TEXTURE_MIN_LOD && textures.has(this.getParameter(this.TEXTURE_BINDING_2D))) probe.lods.push(level)
+              return parameter.apply(this, arguments)
+            }
             gl.getExtension = function (key) {
               if (key.includes("compressed_texture") && (mode === "off" || (["astc", "etc"].includes(mode) && !key.endsWith("_" + mode)))) return null
               const answer = ext.call(this, key)
@@ -162,8 +169,10 @@ try {
             page.evaluate((code) => {
               for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code }))
             }, code)
+          if (mips) assert.equal(await page.evaluate(() => probe.formats.length), 0)
           await tap("Space")
           await page.waitForFunction(() => rendTest.snapshot()[2] === 2 || !failure.hidden)
+          if (mips) await page.waitForFunction(() => probe.lods.includes(0))
           const result = await page.evaluate(() => ({
             ...probe,
             ready: Array.from(rendTest.snapshot().slice(3)),
@@ -174,8 +183,9 @@ try {
           assert.deepEqual(result.ready, [1, 2])
           assert.equal(result.error, 0)
           assert.equal(result.invalid, 0)
-          assert.equal(result.uploads, result.expected ? bytes : 0)
           const retry = mode === "reject" && result.expected
+          if (mips) assert.deepEqual(result.lods, retry ? [3,3,2,1,0] : [3,2,1,0])
+          assert.equal(result.uploads, result.expected ? (retry && mips ? 1024*544/64 : bytes) : 0)
           assert.deepEqual(result.formats, retry ? [result.expected, 0x8058] : [result.expected || 0x8058])
           await tap("Backspace")
           await page.waitForFunction(() => probe.deleted === probe.formats.length)
@@ -191,6 +201,7 @@ try {
           console.log(engine.name(), mode, result.formats, result.uploads, "bytes in blocks, released on exit")
           await page.close()
         }
+        if (mips && engine === chromium) await networkProbe(client, project)
       } finally {
         await client.close()
       }
@@ -198,4 +209,50 @@ try {
   }
 } finally {
   rmSync(dir, { recursive: true, force: true })
+}
+
+// Hold the full-resolution response until the game has used the prediction.
+// A network stall must not delay arrival, trigger a second fetch, or revive
+// an evicted place when the detail finally arrives.
+async function networkProbe(browser, project) {
+  const index = await web(project, { online: true })
+  const page = await browser.newPage()
+  let guesses = 0, details = 0, release
+  const hold = new Promise(resolve => { release = resolve })
+  try {
+    await page.route("https://probe.invalid/**", async route => {
+      const path = new URL(route.request().url()).pathname
+      if (path === "/") return route.fulfill({ path:index, contentType:"text/html" })
+      assert.match(path, /^\/files\/[0-9a-f]{24}\.[a-z0-9]+$/)
+      if (path.endsWith(".mip")) guesses++
+      if (path.endsWith(".rpi")) {
+        details++
+        await hold
+      }
+      await route.fulfill({ path:join(dirname(index),path) })
+    })
+    const warm = page.waitForResponse(response => response.url().endsWith(".mip"))
+    await page.goto("https://probe.invalid/?test")
+    await warm
+    await page.waitForFunction(() => window.rendTest)
+    assert.equal(await page.evaluate(() => rendTest.snapshot()[2]), 0)
+    assert.equal(details, 0)
+    const tap = code => page.evaluate(code => {
+      for (const type of ["keydown","keyup"]) window.dispatchEvent(new KeyboardEvent(type,{code}))
+    }, code)
+    await tap("Space")
+    await page.waitForFunction(() => rendTest.snapshot()[2] === 2)
+    assert.equal(guesses, 1)
+    assert.equal(details, 1)
+    await tap("Backspace")
+    await page.waitForFunction(() => !rendTest.snapshot()[1])
+    release()
+    await tap("Space")
+    await page.waitForFunction(() => rendTest.snapshot()[2] === 4)
+    assert.deepEqual(await page.evaluate(() => Array.from(rendTest.snapshot().slice(3))), [1,2])
+    console.log("online: one predicted prefix, first use with detail stalled, eviction and re-entry")
+  } finally {
+    release()
+    await page.close()
+  }
 }

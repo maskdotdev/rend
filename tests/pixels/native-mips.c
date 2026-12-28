@@ -2,6 +2,18 @@
 // A readback also checks that the shader samples the intended colour at
 // the original pixel coordinates while level zero is still incomplete.
 #include "quads.c"
+#include "cartridge.h"
+#ifdef REND_TEST_COLD
+#undef SESSION_FORECAST
+#endif
+#ifdef SESSION_FORECAST
+static SDL_AtomicInt hits;
+static SDL_IOStream *cached_prefix(const void *bytes, size_t length) {
+    SDL_AddAtomicInt(&hits,1);
+    return SDL_IOFromConstMem(bytes,length);
+}
+#define SDL_IOFromConstMem cached_prefix
+#endif
 #include "pictures.c"
 #include <assert.h>
 
@@ -80,6 +92,9 @@ int main(int argc, char **argv) {
             if (delta<16666667) SDL_DelayNS(16666667-delta);
         }
     }
+#ifdef SESSION_FORECAST
+    if (SDL_getenv("REND_WARM")) assert(SDL_GetAtomicInt(&hits)==1);
+#endif
     sample(q.program,pixel);
     if (argc==4) assert(pixel[0]>210 && pixel[1]<40 && pixel[2]<40);
     printf("file %u usable %.3f sampled %.3f full %.3f worst %.3f ms\n",file,first/1e6,shown/1e6,

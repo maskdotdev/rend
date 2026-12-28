@@ -417,13 +417,18 @@ function besidePage(folder) {
   }
 }
 
-export async function picturePaths(project, beside = besidePage(out(project))) {
+export async function picturePaths(project, beside = besidePage(out(project)), previews) {
   const { pictureBytes } = await load("tools/pixels/packet-art.mjs")
   const { files, fonts } = project.pictures
   if (project.pictures.bake) {
     const { webGpuPage } = await load("tools/pixels/lossless.mjs")
-    return files.map(file => {
-      const bytes = webGpuPage(pictureBytes(file), project.pictures.bake)
+    return files.map((file, i) => {
+      let bytes = webGpuPage(pictureBytes(file), project.pictures.bake, !!previews)
+      if (previews && bytes.toString("ascii", 0, 4) === "RMP1") {
+        const end = 24 + bytes.readUInt32LE(16)
+        previews[i] = beside(bytes.subarray(0, end), ".mip", i)
+        bytes = bytes.subarray(end)
+      }
       return beside(bytes, bytes.readUInt32LE(0) === 0x32495052 ? ".rpi" : extname(file))
     })
   }
@@ -434,10 +439,10 @@ export async function picturePaths(project, beside = besidePage(out(project))) {
 }
 
 export function serveFile(project, path, res) {
-  if (!project || !/^files\/[a-f0-9]{24}\.(png|webp|mp3|r8|rpi)$/.test(path)) return false
+  if (!project || !/^files\/[a-f0-9]{24}\.(png|webp|mp3|r8|rpi|mip)$/.test(path)) return false
   const file = join(out(project), path)
   if (!existsSync(file) || !lstatSync(file).isFile()) return false
-  const type = { ".png": "image/png", ".webp": "image/webp", ".mp3": "audio/mpeg", ".r8": "application/octet-stream", ".rpi": "application/octet-stream" }[extname(path)]
+  const type = { ".png": "image/png", ".webp": "image/webp", ".mp3": "audio/mpeg", ".r8": "application/octet-stream", ".rpi": "application/octet-stream", ".mip": "application/octet-stream" }[extname(path)]
   res.writeHead(200, { "Content-Type": type, "Cache-Control": "public, max-age=31536000, immutable" }).end(read(file))
   return true
 }
@@ -462,6 +467,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : []),
     ...(screen && pads ? ["platform/web/screen-pads.css"] : [])]
   // A live preview can replace the packet without replacing the page.
+  const progressive = pictures?.mipFirst && !preview
   const baked = presentation?.blocks && !preview
   const imports = [[baked, "{ bakedAtlas }", "platform/web/baked.mjs"], [presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
@@ -471,7 +477,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
     [project.wheel, `{ trackWheel }`, "platform/web/wheel.mjs"],
     [typing, `{ createForm }`, "platform/web/typing.mjs"],
-    [pictures, pictures?.fonts ? "{ createMasks as createPictures }" : pictures?.bake ? "{ createBaked as createPictures }" : "{ createPictures }", "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
+    [pictures, pictures?.fonts ? "{ createMasks as createPictures }" : progressive ? "{ createProgressive as createPictures }" : pictures?.bake ? "{ createBaked as createPictures }" : "{ createPictures }", "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
@@ -503,12 +509,17 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     if (pictures) {
       const { files, ...options } = pictures
       if (strips) options.strips = pack(read(strips))
-      if (beside) options.paths = await picturePaths(project, beside)
+      const previews = progressive ? Array(files.length).fill(null) : null
+      if (beside) options.paths = await picturePaths(project, beside, previews)
       else {
         let i = 0
-        inline = (await picturePaths(project, bytes =>
-          `<script type="application/octet-stream" id="picture${++i}">${bytes.toString("base64")}</script>\n`)).join("")
+        await picturePaths(project, (bytes, ext, index) => {
+          const id = ext === ".mip" ? "mip" + (index+1) : "picture" + (++i)
+          inline += `<script type="application/octet-stream" id="${id}">${bytes.toString("base64")}</script>\n`
+          return id
+        }, previews)
       }
+      if (previews) options.previews = previews
       settings.pictures = options
     }
     if (baked) {
