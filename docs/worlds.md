@@ -253,7 +253,28 @@ The recording is verified to its end first. Every script then starts from the sa
 
 An agent can pass several `--practice` paths to compare scripts in one process. Read the JSON `tries` array in argument order. Each try restores the snapshot and starts with empty bot notes. The worker takes only a recording and script files. It has no access to a live session or its profile. Messages recorded with the first input arrive again. Later ones do not, except pictures, which arrive one tick after the request.
 
-Pages and the Mac player do not offer this yet, so `--rematch` still refuses a typed game.
+### Take over a loss in a player
+
+Record a loss, then open it for practice. Use a new filename each time you record.
+
+```sh
+./rend playtest driftline --policy idle --seed 9 --save loss.drf
+./rend replay driftline loss.drf --rematch --target web
+./rend replay driftline loss.drf --rematch --at 641 --target macos
+```
+
+Choose `--target both` on an Apple silicon Mac to open both players. Each player verifies the entire recording, then waits just before the selected input. Without `--at` the start is three seconds before the end, or input zero on a shorter run. The first gameplay press also plays the first tick.
+
+| Control | Result |
+| --- | --- |
+| `[` or `]` | Move the checkpoint earlier or later by 60 inputs, stopping at the first or last playable input. |
+| **R** | Return to the checkpoint and wait for a new press. A restart after a win or loss also returns here. |
+| **Escape** | Show the verified original loss. **R** reopens the same checkpoint. |
+| **V** | Save another copy of the original recording, even mid-try. Use `fork` or scripted practice above to save an alternative. |
+
+The web page also has touch buttons. A rematch never opens the live save or connects to a live message service. Messages recorded at the chosen input arrive on the first changed tick. Later play uses the player's own inputs. The same game can still play normally without any practice setting in its manifest.
+
+Only a typed rematch build exports `rend_practice_at` and `rend_practice`. The player retains the checkpoint and the verified loss, each with the current and previous world, session history and output. Retry and cancel restore one snapshot. Moving forward advances from the checkpoint. Moving backward replays the prefix from reset, so the work grows with the length of that prefix. No per-tick history of worlds is needed.
 
 ## Play in a browser
 

@@ -69,7 +69,7 @@ Start with the [project download limit](../tools/export/projects/src/core.blood)
 
 ## 1 · Clean up the architecture by removing exceptions
 
-At revision `eb62ba6`, 10 of 12 catalog games use numbered words. Driftline and Foxfire use typed worlds. Both already share [generated session entry points](../tools/pixels/session.blood.in). The [inspector](../tools/export/projects/src/inspection.blood) refuses word games. The [replay command](../tools/pixels/cli.mjs) refuses rematches for typed games. Converting Riftfall today would trade one missing capability for another.
+At revision `eb62ba6`, 10 of 12 catalog games use numbered words. Driftline and Foxfire use typed worlds. Both already share [generated session entry points](../tools/pixels/session.blood.in). The [inspector](../tools/export/projects/src/inspection.blood) refuses word games. Typed worlds now support [recorded-loss rematches](worlds.md#take-over-a-loss-in-a-player) in the web and Mac players. Riftfall’s game-specific battle history still needs its own comparison during conversion.
 
 | Decision | Owner | Remove or prevent |
 | --- | --- | --- |
@@ -293,14 +293,14 @@ Keep the [existing Studio](../site/README.md) running. Focus engineering on the 
 
 Work that can start together shares a row number. Each row should produce usable evidence even if later work stops.
 
-The first implementation includes [baseline reports](baseline.md), [six-platform package evidence and hardware gaps](platform-baseline.md), [signed update tests](../tests/pixels/updates.mjs), [project diagnostics](games.md#read-what-a-game-resolves-to), [typed replay practice](worlds.md), [Lantern](first-game.md) and a [save migration prototype](save-trial.md). The remaining work includes in-player practice, loading migrated saves before the first frame and testing upgrades on physical hardware.
+The first implementation includes [baseline reports](baseline.md), [six-platform package evidence and hardware gaps](platform-baseline.md), [signed update tests](../tests/pixels/updates.mjs), [project diagnostics](games.md#read-what-a-game-resolves-to), [typed replay practice](worlds.md), [Lantern](first-game.md) and a [save migration prototype](save-trial.md). The remaining work includes loading migrated saves before the first frame and testing upgrades on physical hardware.
 
 | Order | Scope and starting point | Done when |
 | --- | --- | --- |
 | 1A | Baseline in [catalog checks](../tests/games/contract.mjs), [worker](../tools/pixels/worker.mjs), [exports](../tools/pixels/export.mjs) and [pacing](../tools/pixels/pace.mjs) | One report ties the exact revision to outcomes, hashes, time, memory, bytes and missing targets. Seeded faults in a tick, a budget and a result identity are caught. |
 | 1B | Device inventory and first exported game | Name physical low-end devices, assign owners, attempt all six installs and report actual gaps. No guessed passes. |
 | 1C | OTA failure tests in [update fixtures](../tests/pixels/updates.mjs) | In disposable storage, a simulated remote feed changes one pack, stops mid-transfer, recovers offline and rejects a bad candidate. No deployment required. |
-| 2A | Resolved project and typed practice | One set of declarations drives builds and diagnostics. A tiny typed game rewinds without touching the live tape or save. |
+| 2A | Resolved project and [typed practice](worlds.md#take-over-a-loss-in-a-player) | One set of declarations drives builds and diagnostics. [Chromium](../tests/pixels/packets.mjs) and [Mac](../tests/pixels/practice-mac.mjs) rewind a tiny typed game without touching its tape or save. |
 | 2B | Playable starter and shader scene | A clean external folder produces a complete game, a replay, a screenshot sheet, a low-cost variant and a measured export. |
 | 2C | Bounded save and replay initialization | A schema upgrade, a recording with no local save and a killed write all recover correctly. |
 | 2D | [Blood self-sufficiency](#blood-self-sufficiency) | Share synthetic input generation first. Track game authoring, a standalone native workflow and host reduction as separate proofs alongside the following work. |

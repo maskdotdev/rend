@@ -42,12 +42,34 @@ function lost(world) {
   throw Error("No seed of the Moth is lost by standing still and won by the bot")
 }
 
+// Blood leaves everything below a folder called tests out of a build.
+function fixture(name) {
+  const dir = mkdtempSync(join(root, ".rend/qa/practice-"))
+  forget(dir)
+  cpSync(join(root, "tests/games", name), join(dir, name), { recursive: true })
+  return readGame(join(dir, name))
+}
+
+function recordedResize(world) {
+  const at = 420, tape = new world.codec.Tape(4, 0)
+  world.reset(4)
+  for (let i = 0; i < 600; i++) {
+    const batch = i === at ? Uint32Array.of(1, 6, 400, 700, 0, 0, 0, 0) : undefined
+    world.tick(0, 0, 0, batch)
+    tape.append(0, 0, 0, batch)
+  }
+  const bytes = tape.encode(world.s)
+  return { run: { bytes }, at, tape: world.codec.openTape(bytes) }
+}
+
 // Both actual players face the same loss. Compare their visible worlds with an independent replay.
-export async function practiceFixture() {
-  const project = keeper(), world = await machine(project), { run, at, tape } = lost(world)
-  const before = tick => {
+export async function practiceFixture(screen = false) {
+  const project = screen ? fixture("compass") : keeper(), world = await machine(project)
+  const { run, at, tape } = screen ? recordedResize(world) : lost(world)
+  const before = (tick, press = false) => {
     world.reset(tape.seed, tape.profile)
     for (let i = 0; i < tick; i++) world.tick(...tape.at(i))
+    if (press) world.tick(1, 0, 0, tape.at(tick)[3])
     return world.s.slice()
   }
   return { project, bytes: run.bytes, at, length: tape.length, before, hash: world.codec.worldHash }
@@ -191,13 +213,7 @@ export async function tries() {
 
 /** Recorded messages: a stage that changes size, and pictures that arrive while somebody practices. */
 export async function arrivals() {
-  const size = (w, h) => Uint32Array.of(1, 6, w, h, 0, 0, 0, 0), dir = mkdtempSync(join(root, ".rend/qa/arrivals-"))
-  forget(dir)
-  // Blood leaves everything below a folder called tests out of a build.
-  const fixture = name => {
-    cpSync(join(root, "tests/games", name), join(dir, name), { recursive: true })
-    return readGame(join(dir, name))
-  }
+  const size = (w, h) => Uint32Array.of(1, 6, w, h, 0, 0, 0, 0)
   const compass = fixture("compass"), world = await machine(compass), tape = new world.codec.Tape(4, 0)
   world.reset(4)
   for (let tick = 0; tick < 60; tick++) {

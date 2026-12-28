@@ -50,6 +50,7 @@ if [ "${1:-}" = --live ]; then
     node tests/games/pictures.mjs
     node tests/pixels/reader.mjs
     node tests/pixels/packets.mjs
+    node tests/pixels/practice-mac.mjs
     node tests/pixels/music.mjs
     node tests/pixels/share.mjs
     node tests/pixels/pace-replay.mjs

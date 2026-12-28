@@ -373,7 +373,6 @@ async function rematch(browser) {
     assert.equal(await tab.evaluate(() => localStorage.getItem("moth.best")), "7")
   }
   await expect(at)
-  await player.shoot("practice")
   await tab.keyboard.press("ArrowRight")
   await advance(10)
   assert.notDeepEqual(await world(), before(at))
@@ -400,9 +399,23 @@ async function rematch(browser) {
   await tab.keyboard.press("Escape")
   await expect(length, false)
   await player.close()
-  const other = await open(browser, await web(project, { tape: bytes, rematch: true }), { query: "?test" })
+  const other = await open(browser, await web(project, { tape: bytes, rematch: true }), { query: "?test", clock: false })
   assert.deepEqual(await other.world(), before(Math.max(0, length - 180)))
+  await other.shoot("practice")
   await other.close()
+
+  // A resize at the branch point must wait for the first changed input on every retry.
+  const resize = await practiceFixture(true)
+  const compass = await open(browser, await web(resize.project, { tape: resize.bytes, rematch: true, at: resize.at }))
+  for (let i = 0; i < 2; i++) {
+    await compass.advance(4)
+    assert.deepEqual(await compass.world(), resize.before(resize.at))
+    await compass.page.keyboard.press("Space")
+    await compass.advance(1)
+    assert.deepEqual(await compass.world(), resize.before(resize.at + 1))
+    await compass.page.keyboard.press("r")
+  }
+  await compass.close()
 }
 
 async function replays(browser) {
