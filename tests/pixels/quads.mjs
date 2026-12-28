@@ -227,6 +227,14 @@ export const facts = {
     words: list(STAGE, [quad({ x: 32, y: 16, w: 64, h: 32, turn: 16384 })]), draws: 1,
     check(data, w) { near(pixel(data, w, 15, 16), [0, 0, 0], 0, "outside"); near(pixel(data, w, 16, 16), [255, 255, 255], 0, "inside") },
   },
+  "a clipped glow keeps its center and falloff along both axes": {
+    words: list({ ...STAGE, boxes: [[18, 0, 64, 32]] }, [quad({ x: 24.5, y: 16.5, w: 32, h: 16, kind: GLOW, clip: 1 })]),
+    check(data, w) {
+      for (const [x, y, value] of [[17, 16, 0], [24, 16, 255], [32, 16, 108], [24, 20, 108], [32, 20, 32], [39, 23, 0]]) {
+        near(pixel(data, w, x, y), Array(3).fill(value), 1, `glow at ${x}, ${y}`)
+      }
+    },
+  },
   "a hard edge right on the middle of a pixel takes that pixel in on the left and top alone": {
     words: list(STAGE, [quad({ x: 6.5, y: 6.5, w: 4, h: 4 })]), // from 4.5 to 8.5
     check(data, w) {

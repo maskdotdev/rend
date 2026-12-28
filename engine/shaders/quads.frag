@@ -109,8 +109,7 @@ void main() {
     else if (kind == 0u) oColor = (vQuad.w & FINE) == 0u ? color : color * (covered(vAt.x, vSize.x) * covered(vAt.y, vSize.y));
     else if (kind == 2u) oColor = textureLod(uBack, vAt.xy / (2.0 * vSize.xy) + 0.5, 0.0) * color;
     else if (kind == 3u) {
-        vec2 unit = vAt.xy / vSize.xy;
-        float fall = max(1.0 - dot(unit, unit), 0.0);
+        float fall = max(1.0 - dot(vAt.zw, vAt.zw), 0.0);
         oColor = color * (fall * fall * fall);
     } else if (kind == 6u) oColor = color * letter(effect, extra);
     else oColor = color * curved(kind == 4u ? effect : 1e6);

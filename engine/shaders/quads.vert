@@ -14,7 +14,7 @@ in uvec4 aStyle; // part, color, effects, kind
 #ifdef REND_SUBPIXEL_4
 flat out float vMargin; // -1 for a straight hard edge, otherwise the coverage beyond each side
 #endif
-out vec4 vAt;         // from the middle of the quad along its own sides, then the place in the atlas in texels
+out vec4 vAt;         // local pixels, then atlas texels or normalized coordinates for a glow
 flat out uvec4 vQuad; // from, part, color, effects with the kind and its flags in the upper bits
 // @PAGES@ flat out uint vPage;
 flat out vec3 vSize;  // half the size, then how often the atlas is halved
@@ -82,7 +82,9 @@ void main() {
     // @CLIPS@     }
     // @CLIPS@ }
     vec2 part = halves(aStyle.x), way = at / extent;
-    vAt = vec4(at, halves(aPlace.w) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way)));
+    // Glows have no texture. Interpolate their normalized position in its place,
+    // keeping local pixels for the coverage test on coarse rasterizers.
+    vAt = vec4(at, kind == 3u ? way : halves(aPlace.w) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way)));
 
     vec2 shrink = part / (2.0 * extent);
     vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
