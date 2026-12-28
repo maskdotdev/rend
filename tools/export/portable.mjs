@@ -35,6 +35,8 @@ export function sessionHeader(project) {
     (pictures ? `#define SESSION_PLACES ${pictures.places}u\n#define SESSION_FIRST ${pictures.first}u\n` +
       `#define SESSION_PICTURES ${pictures.files.length}u\n#define SESSION_CHANNELS ${pictures.fonts ? 1 : 4}u\n` +
       `#define SESSION_ARRIVAL ${pictures.kind}u\n` : "") +
+    (pictures?.mipFirst ? "#define SESSION_MIP_FIRST 1\n" : "") +
+    (pictures?.forecast ? `#define SESSION_FORECAST {${pictures.forecast.join(",")}}\n` : "") +
     `#define SESSION_CONTINUOUS ${Number(!!project.messages?.continuous)}\n` +
     `#define SESSION_TOUCH ${Number(project.touch)}\n#define SESSION_ID "${project.id}"\n`
 }
@@ -142,7 +144,7 @@ export async function portable(project, platform, version, temp, run, native) {
   }
   const pages = []
   if (project.pictures) {
-    const encode = project.pictures.bake ? gpuEncoder(format, project.pictures.bake === "smaller" ? 3 : 1) : nativeEncoder(project.pictures.fonts)
+    const encode = project.pictures.bake ? gpuEncoder(format, (project.pictures.mipFirst ? 8 : 0) + (project.pictures.bake === "smaller" ? 3 : 1)) : nativeEncoder(project.pictures.fonts)
     for (const source of project.pictures.files) {
       const page = encode(pictureBytes(source))
       writeFileSync(join(game, `p${pages.length + 1}.rpi`), page)

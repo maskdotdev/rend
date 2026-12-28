@@ -152,16 +152,15 @@ def check_entry(entry, seen):
 def measure_picture(file, source):
     # Bound inspection to one strip even when a package carries many rooms.
     digest = hashlib.sha256()
+    body_crc = None
     def take(n):
+        nonlocal body_crc
         chunk = source.read(n)
         require(len(chunk) == n, f"truncated picture {file}")
         digest.update(chunk)
+        if body_crc is not None:
+            body_crc = zlib.crc32(chunk, body_crc)
         return chunk
-
-    magic, width, height, codec = struct.unpack("<4sIII", take(16))
-    require(magic == b"RPI2" and codec in (1, 4, 8, 17, 19) and 0 < width <= 4096 and 0 < height <= 4096
-            and not (width % 8 or height % 8), f"invalid picture {file}")
-    channels = 1 if codec == 1 else 4
 
     def record(limit):
         length, crc = struct.unpack("<II", take(8))
@@ -170,17 +169,35 @@ def measure_picture(file, source):
         require(zlib.crc32(data) == crc, f"damaged picture strip in {file}")
         return data
 
+    def mip(width, height, level):
+        w, h = width >> level, height >> level
+        step = 65536 // w // 4 * 4
+        for y in range(0, h, step):
+            packed = record(70000)
+            size = w * min(step, h-y)
+            decoder = zlib.decompressobj()
+            require(len(decoder.decompress(packed, size+1)) == size and decoder.eof and not decoder.unused_data,
+                    f"invalid GPU strip in {file}")
+
+    magic, width, height, codec = struct.unpack("<4sIII", take(16))
+    preview = magic == b"RMP1"
+    if preview:
+        count, expected = struct.unpack("<II", take(8))
+        require(codec in (1, 3) and 0 < width <= 4096 and 0 < height <= 4096 and
+                not (width % 32 or height % 32), f"invalid mip prefix in {file}")
+        mip(width, height, 3)
+        require(source.tell() == count + 24, f"invalid mip length in {file}")
+        body_crc = 0
+        magic, w, h, actual = struct.unpack("<4sIII", take(16))
+        require((w,h) == (width,height) and actual in (4,8,32+codec), f"wrong refinement in {file}")
+        codec = actual
+    require(magic == b"RPI2" and (preview or codec in (1, 4, 8, 17, 19)) and 0 < width <= 4096 and 0 < height <= 4096
+            and not (width % 8 or height % 8), f"invalid picture {file}")
+    channels = 1 if codec == 1 else 4
     if codec >= 17:
         require(not (width % 32 or height % 32), f"unaligned GPU picture {file}")
-        for level in range(4):
-            w, h = width >> level, height >> level
-            step = 65536 // w // 4 * 4
-            for y in range(0, h, step):
-                packed = record(70000)
-                size = w * min(step, h-y)
-                decoder = zlib.decompressobj()
-                require(len(decoder.decompress(packed, size+1)) == size and decoder.eof and not decoder.unused_data,
-                        f"invalid GPU strip in {file}")
+        for level in (range(2, -1, -1) if preview else range(4)):
+            mip(width, height, level)
     else:
         if codec == 8:
             record(4096)
@@ -191,6 +208,7 @@ def measure_picture(file, source):
                 a = int.from_bytes(part[:4], "little")
                 require(a + 28 <= len(part) and a + 28 + int.from_bytes(part[a+24:a+28], "little") <= len(part),
                         f"invalid VP8 row in {file}")
+    require(not preview or body_crc == expected, f"mismatched mip in {file}")
     require(not source.read(1), f"trailing data in {file}")
     return {"name": file, "bytes": source.tell(), "sha256": digest.hexdigest(), "channels": channels}
 

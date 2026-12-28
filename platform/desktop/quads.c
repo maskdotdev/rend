@@ -331,7 +331,7 @@ void quads_drop(Quads *q, unsigned page) {
 }
 
 bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, unsigned height,
-                 unsigned compression, unsigned level, unsigned y, unsigned rows, const void *pixels, bool last, char *error) {
+                 unsigned compression, unsigned level, unsigned y, unsigned rows, const void *pixels, bool visible, int lod, char *error) {
     const GLenum unit = GL_TEXTURE0 + page + 2;
     GLenum format = channels == 1 ? GL_RED : GL_RGBA;
 #ifdef REND_BLOCKS
@@ -340,7 +340,7 @@ bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, uns
     (void)compression;
 #endif
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    if (!level && !y) {
+    if (!q->atlas[page]) {
         q->atlas[page] = new_texture(unit, channels == 1 ? GL_LINEAR : GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)channels - 1);
         for (unsigned i = 0; i < channels; ++i) {
@@ -365,7 +365,14 @@ bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, uns
     } else
 #endif
     glTexSubImage2D(GL_TEXTURE_2D, level, 0, y, width >> level, rows, format, GL_UNSIGNED_BYTE, pixels);
-    if (!last) glBindTexture(GL_TEXTURE_2D, q->blank);
+    // textureSize(s, 0) must still describe the original sprite coordinates.
+    // MIN_LOD clamps textureLod without changing the base level.
+#ifdef REND_BAKED
+    if (lod >= 0) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, lod);
+#else
+    (void)lod;
+#endif
+    if (!visible) glBindTexture(GL_TEXTURE_2D, q->blank);
     return (q->atlas[page] && glGetError() == GL_NO_ERROR) || fail(error, "The graphics card refused a picture strip", "");
 }
 #endif

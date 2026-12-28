@@ -24,18 +24,22 @@ try {
   cpSync("tests/games/walk", home, { recursive: true })
   const manifest = join(home, "export.json"),
     config = JSON.parse(readFileSync(manifest))
-  const bake = process.argv.includes("--baked")
+  const mips = process.argv.includes("--mips")
+  const bake = mips || process.argv.includes("--baked")
   config.pictures.blocks = true
   if (bake) {
     config.pictures.bake = true
     config.presentation = { atlas: "atlas.png", blocks: true }
   }
+  if (mips) Object.assign(config.pictures, { mipFirst: true, prefetch: [1, 2] })
   writeFileSync(manifest, JSON.stringify(config))
   const data = Buffer.alloc(width * height * 4)
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
       data.set([x >> 2, y >> 2, 140, (x + y) & 255], 4 * (y * width + x))
     }
+  if (mips) for (let y = 64; y < 144; y++) for (let x = 64; x < 144; x++)
+    data.set([240, 10, 10, 255], 4*(y*width+x))
   const source = encodePng({ width, height, data })
   writeFileSync(join(home, "one.png"), source)
   if (bake) writeFileSync(join(home, "atlas.png"), encodePng({ width: 512, height: 128, data: data.subarray(0, 512*128*4) }))
@@ -59,10 +63,10 @@ try {
     writeFileSync(reference, Buffer.from(api.memory.buffer, at, bytes))
     const flags = execFileSync("pkg-config", ["--cflags", "--libs", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
     const openGL = process.platform === "darwin" ? ["-framework", "OpenGL"] : ["-lGL"]
-    for (const [blocks, baked] of [[true, false], [false, false], [true, true]]) {
+    for (const [blocks, baked] of mips ? [[true,true]] : [[true, false], [false, false], [true, true]]) {
       const library = await streamModule("native", blocks, baked)
       if (baked) {
-        writeFileSync(join(dir,"p1.rpi"),gpuEncoder(1,1)(source))
+        writeFileSync(join(dir,"p1.rpi"),gpuEncoder(1,mips ? 9 : 1)(source))
         writeFileSync(join(dir,"a1.rgt"),gpuEncoder(1,0)(source))
       }
       const probe = join(dir, "probe")
@@ -81,13 +85,21 @@ try {
         "-I" + dir,
         "-Iplatform/desktop",
         "-Iplatform/export",
-        "tests/pixels/native-gpu.c",
+        mips ? "tests/pixels/native-mips.c" : "tests/pixels/native-gpu.c",
         library,
         ...flags,
         ...openGL,
         "-o",
         probe,
       ])
+      if (mips) {
+        for (const warm of ["", "1"]) {
+          const env = { ...process.env, REND_GPU_60HZ:"1" }
+          if (warm) env.REND_WARM = warm
+          console.log(warm ? "predicted" : "cold", execFileSync(probe,[dir+"/","1","sample"], {encoding:"utf8", env}).trim())
+        }
+        continue
+      }
       for (const file of ["1", "2"]) {
         const result = execFileSync(probe, [dir + "/", file, ...(blocks && file === "1" ? [reference] : [])], {
           encoding: "utf8",

@@ -22,9 +22,9 @@ void quads_drop(Quads *q, unsigned page) {
 }
 
 bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, unsigned height,
-                 unsigned compression, unsigned level, unsigned y, unsigned rows, const void *pixels, bool last, char *error) {
+                 unsigned compression, unsigned level, unsigned y, unsigned rows, const void *pixels, bool last, int lod, char *error) {
     (void)q; (void)error;
-    assert(!compression);
+    assert(!compression && lod == -1);
     assert(page == SESSION_FIRST && !finished && channels == SESSION_CHANNELS);
     assert(level < channels && rows && y + rows <= (height >> level));
     assert(y == received[level]);

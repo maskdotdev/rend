@@ -16,6 +16,9 @@ enum { STRIP = 256 * 1024 };
 typedef struct {
     uint32_t file, ticket;
     bool requested, ready;
+#ifdef SESSION_MIP_FIRST
+    unsigned resume, width, height, mode;
+#endif
 } Place;
 
 typedef struct {
@@ -23,6 +26,10 @@ typedef struct {
     unsigned end, sent, offset, bytes, format;
 #ifdef REND_BAKED
     bool baked;
+#ifdef SESSION_MIP_FIRST
+    bool early, reverse;
+    unsigned resume, mode;
+#endif
 #endif
     uint8_t *pixels;
 } Strip;
@@ -41,6 +48,11 @@ struct Pictures {
     unsigned bytes;
 #endif
     SDL_AtomicInt queued; // Idle frames skip both the clock and the lock.
+#ifdef SESSION_FORECAST
+    uint32_t guess, cached;
+    unsigned length;
+    uint8_t *warm;
+#endif
     Decoder decoder;
 };
 
@@ -114,6 +126,11 @@ static bool publish(Pictures *s, Strip b, const uint8_t *src, unsigned total) {
         if (!room(s, &b)) return false;
         b.level = offset ? 1 : 0;
         b.end = b.bytes == base ? 1 : SESSION_CHANNELS;
+#ifdef SESSION_MIP_FIRST
+        // Source-encoded refinements retain the preview until levels 0..2
+        // are all complete. Never overwrite the visible mip in strips.
+        if (b.early && b.end == 4) b.end = 3;
+#endif
         b.pixels = SDL_malloc(b.bytes);
         if (!b.pixels) { push(s, b); return false; }
         SDL_memcpy(b.pixels, src + offset, b.bytes);
@@ -123,45 +140,119 @@ static bool publish(Pictures *s, Strip b, const uint8_t *src, unsigned total) {
     return true;
 }
 
+#ifdef SESSION_MIP_FIRST
+enum { PREVIEW_LIMIT = 4 * (70000 + 8) + 24 };
+
+static bool mip_header(const uint32_t *head) {
+    return !SDL_memcmp(head, "RMP1", 4) && head[1] && head[2] && head[1] <= 4096 && head[2] <= 4096 &&
+        !(head[1]%32 || head[2]%32) && (head[3] == 1 || head[3] == 3) && head[4] && head[4] <= PREVIEW_LIMIT-24;
+}
+#ifdef SESSION_FORECAST
+static const uint32_t forecast[] = SESSION_FORECAST;
+// Only the loader touches the cached bytes. A miss discards at most one
+// compressed mip. Never allocate a speculative GL texture or post an event.
+static void prefetch(Pictures *s, unsigned file, SDL_IOStream *in) {
+    uint32_t head[6];
+    if (!in || SDL_ReadIO(in, head, sizeof head) != sizeof head || !mip_header(head)) return;
+    SDL_free(s->warm);
+    s->cached = 0;
+    s->length = 24 + head[4];
+    s->warm = SDL_malloc(s->length);
+    if (!s->warm) return;
+    SDL_memcpy(s->warm, head, 24);
+    if (SDL_ReadIO(in, s->warm + 24, head[4]) == head[4]) s->cached = file;
+}
+#endif
+#endif
+
+#ifdef REND_BAKED
+static bool levels(Pictures *s, Strip b, SDL_IOStream *in, unsigned mode, int first, int last, int stepLevel) {
+    if (SESSION_CHANNELS != 4 || !b.width || !b.height || b.width > 4096 || b.height > 4096 ||
+        b.width % 32 || b.height % 32) return false;
+    b.baked = s->format == mode;
+    b.format = b.baked ? mode : 0;
+    for (int level = first; ; level += stepLevel) {
+        const unsigned w = b.width >> level, h = b.height >> level, step = (65536 / w) & ~3u;
+        for (unsigned y = 0; y < h; y += step) {
+            if (!room(s, &b)) return true;
+            const unsigned rows = SDL_min(step, h-y);
+            const unsigned n = read_record(in, input(&s->decoder), 70000);
+            if (!n) return false;
+            if (level == last && y+rows == h) {
+                Sint64 end = SDL_GetIOSize(in);
+#ifdef SESSION_MIP_FIRST
+                if (first == 3) end = b.resume;
+#endif
+                if (SDL_TellIO(in) != end) return false;
+            }
+            const uint8_t *data = unpack(&s->decoder, n, w, rows, !b.baked, mode+16);
+            if (!data) return false;
+            b.level = level;
+            b.end = level+1;
+            b.y = y << level;
+            b.rows = rows << level;
+            b.bytes = w*rows*(b.baked ? 1 : 4);
+            b.pixels = SDL_malloc(b.bytes);
+            if (!b.pixels) return false;
+            SDL_memcpy(b.pixels, data, b.bytes);
+            if (!push(s, b)) return true;
+        }
+        if (level == last) return true;
+    }
+}
+#endif
+
 static bool load(Pictures *s, Strip b, SDL_IOStream *in) {
-    uint32_t header[4];
-    if (!in || SDL_ReadIO(in, header, sizeof header) != sizeof header || SDL_memcmp(header, "RPI2", 4)) return false;
+    uint32_t header[6];
+    if (!in) return false;
+#ifdef SESSION_MIP_FIRST
+    if (b.resume && SDL_SeekIO(in,b.resume,SDL_IO_SEEK_SET) != b.resume) return false;
+#endif
+    if (SDL_ReadIO(in, header, 16) != 16) return false;
+#ifdef SESSION_MIP_FIRST
+    if (!b.resume && !SDL_memcmp(header,"RMP1",4)) {
+        if (SDL_ReadIO(in, header+4, 8) != 8 || !mip_header(header)) return false;
+        b.resume = 24 + header[4];
+        b.width = header[1];
+        b.height = header[2];
+        b.early = b.reverse = true;
+        if (!levels(s,b,in,header[3],3,3,-1)) return false;
+        SDL_LockMutex(s->lock);
+        if (current(s,&b)) {
+            Place *p = &s->slots[b.place];
+            p->resume = b.resume;
+            p->width = b.width;
+            p->height = b.height;
+            p->mode = header[3];
+        }
+        SDL_UnlockMutex(s->lock);
+        return true;
+    }
+    if (b.resume && (header[1] != b.width || header[2] != b.height)) return false;
+#endif
+    if (SDL_memcmp(header, "RPI2", 4)) return false;
     b.width = header[1];
     b.height = header[2];
     unsigned codec = header[3];
-#ifdef REND_BAKED
-    if (codec == 17 || codec == 19) {
-        if (SESSION_CHANNELS != 4 || !b.width || !b.height || b.width > 4096 || b.height > 4096 ||
-            b.width % 32 || b.height % 32) return false;
-        b.baked = s->format == codec-16;
-        b.format = b.baked ? s->format : 0;
-        for (unsigned level = 0; level < 4; level++) {
-            const unsigned w = b.width >> level, h = b.height >> level;
-            const unsigned step = (65536 / w) & ~3u;
-            for (unsigned y = 0; y < h; y += step) {
-                if (!room(s, &b)) return true;
-                const unsigned rows = SDL_min(step, h-y);
-                const unsigned n = read_record(in, input(&s->decoder), 70000);
-                if (!n || (level == 3 && y+rows == h && SDL_TellIO(in) != SDL_GetIOSize(in))) return false;
-                const uint8_t *data = unpack(&s->decoder, n, w, rows, !b.baked, codec);
-                if (!data) return false;
-                b.level = level;
-                b.end = level+1;
-                b.y = y << level;
-                b.rows = rows << level;
-                b.bytes = w*rows*(b.baked ? 1 : 4);
-                b.pixels = SDL_malloc(b.bytes);
-                if (!b.pixels) return false;
-                SDL_memcpy(b.pixels, data, b.bytes);
-                if (!push(s, b)) return true;
-            }
+#ifdef SESSION_MIP_FIRST
+    if (b.resume) {
+        b.early = true;
+        if (codec == 32 + b.mode) {
+            b.reverse = true;
+            return levels(s,b,in,b.mode,2,0,-1);
         }
-        return true;
+        if (codec != 4 && codec != 8) return false;
     }
+#endif
+#ifdef REND_BAKED
+    if (codec == 17 || codec == 19) return levels(s,b,in,codec-16,0,3,1);
 #endif
     if (!b.width || !b.height || b.width > 4096 || b.height > 4096 || b.width % 8 || b.height % 8 ||
         (SESSION_CHANNELS == 1 ? codec != 1 : (codec != 4 && codec != 8))) return false;
     if (!(b.width % 32 || b.height % 32)) b.format = s->format;
+#ifdef SESSION_MIP_FIRST
+    if (b.early && b.format != b.mode) b.format = 0;
+#endif
     Decoder *d = &s->decoder;
     if (codec == 8) {
         uint8_t *state = history(d);
@@ -208,18 +299,52 @@ static int SDLCALL loader(void *context) {
             next = (next + 1) % SESSION_PLACES;
             i++;
         }
-        if (i == SESSION_PLACES) {
+        bool idle = i == SESSION_PLACES;
+#ifdef SESSION_MIP_FIRST
+        // All requested previews outrank every queued detail transfer.
+        if (idle) for (i = 0; i < SESSION_PLACES; ++i) {
+            if (s->slots[next].resume) { idle = false; break; }
+            next = (next+1)%SESSION_PLACES;
+        }
+#endif
+        Place *slot = &s->slots[next];
+        Strip b = { .place = next, .ticket = slot->ticket };
+        uint32_t file = slot->file;
+#ifdef SESSION_FORECAST
+        if (idle && s->guess && s->guess != s->cached) {
+            file = s->guess;
+            s->guess = 0;
+        } else
+#endif
+        if (idle) {
             SDL_WaitCondition(s->changed, s->lock);
             continue;
         }
-        Strip b = { .place = next, .ticket = s->slots[next].ticket };
-        uint32_t file = s->slots[next].file;
-        s->slots[next].requested = false;
-        next = (next + 1) % SESSION_PLACES;
+        if (!idle) {
+            slot->requested = false;
+#ifdef SESSION_MIP_FIRST
+            b.resume = slot->resume;
+            b.width = slot->width;
+            b.height = slot->height;
+            b.mode = slot->mode;
+            slot->resume = 0;
+#endif
+            next = (next + 1) % SESSION_PLACES;
+        }
         SDL_UnlockMutex(s->lock);
         char path[REND_PATH];
-        SDL_IOStream *in = SDL_snprintf(path, sizeof path, "%sp%u.rpi", s->folder, file) < REND_PATH ?
+        SDL_IOStream *in;
+#ifdef SESSION_FORECAST
+        if (!idle && !b.resume && file == s->cached) {
+            in = SDL_IOFromConstMem(s->warm,s->length);
+        } else
+#endif
+        in = SDL_snprintf(path, sizeof path, "%sp%u.rpi", s->folder, file) < REND_PATH ?
             SDL_IOFromFile(path, "rb") : NULL;
+#ifdef SESSION_FORECAST
+        if (idle) prefetch(s,file,in);
+        else
+#endif
         if ((!started || !load(s, b, in)) && room(s, &b)) push(s, b);
         if (in) SDL_CloseIO(in);
         SDL_LockMutex(s->lock);
@@ -241,6 +366,9 @@ void pictures_close(Pictures *s) {
     for (unsigned i = 0; i < s->used; i++) {
         SDL_free(s->queue[(s->first + i) % RING].pixels);
     }
+#ifdef SESSION_FORECAST
+    SDL_free(s->warm);
+#endif
     if (s->changed) SDL_DestroyCondition(s->changed);
     if (s->lock) SDL_DestroyMutex(s->lock);
     SDL_free(s);
@@ -252,6 +380,9 @@ Pictures *pictures_open(const char *folder, Quads *renderer, char *error) {
     if (s) {
         SDL_strlcpy(s->folder, folder, sizeof s->folder);
         s->renderer = renderer;
+#ifdef SESSION_FORECAST
+        s->guess = forecast[0];
+#endif
 #ifdef REND_BLOCKS
         s->format = quads_blocks();
 #endif
@@ -273,6 +404,16 @@ void pictures_follow(Pictures *s, const uint32_t *wanted) {
         if (slot->file) quads_drop(s->renderer, SESSION_FIRST + i);
         SDL_LockMutex(s->lock);
         slot->ticket++;
+#ifdef SESSION_MIP_FIRST
+        slot->resume = 0;
+#ifdef SESSION_FORECAST
+        if (file && file <= SESSION_PICTURES) {
+            s->guess = forecast[file];
+            for (unsigned j = 0; j < SESSION_PLACES; ++j)
+                if ((wanted[j] & FILE_NUMBER) == s->guess) s->guess = 0;
+        }
+#endif
+#endif
         slot->file = file;
         slot->requested = file != 0;
         slot->ready = false;
@@ -287,6 +428,9 @@ bool pictures_upload(Pictures *s, char *error) {
 #ifdef REND_BAKED
     bool first_band = true;
 #endif
+#ifdef SESSION_MIP_FIRST
+    bool presented = false;
+#endif
     const Uint64 until = SDL_GetTicksNS() + 1500000;
     for (;;) {
         SDL_LockMutex(s->lock);
@@ -295,6 +439,10 @@ bool pictures_upload(Pictures *s, char *error) {
         bool valid = current(s, b);
         SDL_UnlockMutex(s->lock);
 #ifdef REND_BAKED
+#ifdef SESSION_MIP_FIRST
+        // Give a newly usable page a frame before spending time on detail.
+        if (presented && b->early && b->level != 3) return true;
+#endif
         if (valid && b->format && first_band) budget = 4*STRIP;
         if (valid && !b->format && budget > STRIP) return true;
         first_band = false;
@@ -313,8 +461,20 @@ bool pictures_upload(Pictures *s, char *error) {
             if (b->format) rows &= ~3u;
             if (!rows) return true;
             bool last = b->level + 1 == SESSION_CHANNELS && rows == left && b->y + b->rows == b->height;
+            bool visible = last;
+            int lod = -1;
+#ifdef SESSION_MIP_FIRST
+            if (b->early) {
+                const bool complete = rows == left && b->y + b->rows == b->height;
+                if (complete && b->reverse) lod = (int)b->level;
+                if (complete && !b->reverse && b->level == 2) lod = 0;
+                last = lod == 3;
+                presented |= last;
+                visible = last || s->slots[b->place].ready;
+            }
+#endif
             if (!quads_strip(s->renderer, SESSION_FIRST + b->place, SESSION_CHANNELS, b->width, b->height,
-                             b->format, b->level, y, rows, b->pixels + b->offset, last, error)) return false;
+                             b->format, b->level, y, rows, b->pixels + b->offset, visible, lod, error)) return false;
             if (last) s->slots[b->place].ready = true;
             b->offset += rows * pitch;
             budget -= rows * pitch;
