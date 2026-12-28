@@ -9,7 +9,7 @@ import { after, test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
 import { packRecipe } from "../tools/export/resolver.mjs"
-import { artInputs, pack, packCanvas, soundLayout } from "../tools/art/pack.mjs"
+import { artInputs, canvasCells, pack, packCanvas, pictureCells, soundLayout } from "../tools/art/pack.mjs"
 import { packPlate } from "../tools/lib/plates.mjs"
 import { packTiles } from "../tools/lib/tiles.mjs"
 
@@ -278,6 +278,23 @@ test("Blood smooths at sheet boundaries and across cells like canvas", drawing, 
     assert.deepEqual(packRecipe(project).subarray(32), expected.bytes)
     assert.deepEqual(await pack(project, undefined, true), expected)
   }
+})
+
+test("quad adapters get the same trimmed sprite rows and glyphs directly from Blood", drawing, async () => {
+  const project = game({
+    sprites: [{ file: "sheet.png", width: 16, height: 12, smooth: true, count: 3, scaled: [31, 19] }],
+    fonts: [{ family: "cinzel", size: 19 }]
+  }, { "sheet.png": paint().png })
+  const reference = await canvasCells(project)
+  const native = await pictureCells(project)
+  assert.deepEqual(native.type, reference.type)
+  // A clear texel has no visible color. The quad adapter zeros all its channels.
+  const visible = ({ rgba, ...geometry }) => {
+    const pixels = Buffer.from(rgba)
+    for (let i = 0; i < pixels.length; i += 4) if (!pixels[i + 3]) pixels.writeUInt32LE(0, i)
+    return { ...geometry, pixels }
+  }
+  assert.deepEqual(native.tiles.map(visible), reference.tiles.map(visible))
 })
 
 test("Blood resolves filter half ties at original size and handles resized PNG cells", drawing, async () => {

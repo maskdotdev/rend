@@ -151,6 +151,7 @@ export async function buildAtlas(out, sources = root, classic = false, quads = f
     recipe.sprites.push({ file: "landmarks.png", width: 44, height: 50 })
   }
   const project = { home: out, width: 960, height: 540, audio: { rate: 22050, count: 12, table: 24 } }
+  inputs.push(...fontInputs(recipe.fonts))
   if (quads) {
     const [width, height] = sheets[2]
     recipe.sprites.push({ file: "roster-2.png", width, height })
@@ -158,7 +159,6 @@ export async function buildAtlas(out, sources = root, classic = false, quads = f
   }
   const guardians = classic ? null : await guardianRows(out)
   writeFileSync(join(dest, "pack.json"), JSON.stringify(recipe))
-  inputs.push(...fontInputs(recipe.fonts))
   const packed = await pack(project)
   return { ...(classic ? packed : addChambers(packed, inputs, guardians)), inputs }
 }

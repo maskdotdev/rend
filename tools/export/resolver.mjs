@@ -43,6 +43,25 @@ export function projects(op, args = [], settings) {
 
 // Plate streams, masks and PCM can be larger than command-line limits.
 export function packRecipe(project) { return packBinary("pack-recipe", JSON.stringify(project)) }
+export function readPictureCells(project) {
+  const bytes = packBinary("picture-cells", JSON.stringify(project))
+  let offset = 0
+  const word = () => { const n = bytes.readUInt32LE(offset); offset += 4; return n }
+  const count = word(), glyphs = word()
+  const read = glyph => {
+    const width = word(), height = word(), value = word(), length = word()
+    const pixels = bytes.subarray(offset, offset + length)
+    offset += length
+    if (pixels.length !== length || length !== (glyph ? Math.ceil(width * height / 2) : width * height * 4)) {
+      throw Error("Invalid picture cell")
+    }
+    return glyph ? { width, height, advance: value, mask: pixels } : { width, height, stored: value, rgba: pixels }
+  }
+  const tiles = Array.from({ length: count }, () => read(false))
+  const type = Array.from({ length: glyphs }, () => read(true))
+  if (offset !== bytes.length) throw Error("Unexpected data after picture cells")
+  return { tiles, type }
+}
 export function packCells(input) { return packBinary("pack-cells", input) }
 
 function packBinary(op, input) {

@@ -117,12 +117,12 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
 
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try {
-        if args.len() == 3 && args[2] == "pack-recipe" {
+        if args.len() == 3 && core_among(["pack-recipe", "picture-cells"], args[2]) {
             let input = std.sys.Stdio.read_all_bytes(16 << 20)?
             let game = std.json.Value.parse_bytes(input.view_of()) ?? fail packet_invalid("Expected project settings")
             let home = field(game, "home").as_str() ?? fail packet_invalid("Expected a game folder")
             let folder = path_relative(args[0], path_resolve(args[0], home))
-            std.sys.Stdio.write_out(recipe_pack(args[0], folder, game)?)?
+            std.sys.Stdio.write_out(recipe_pack(args[0], folder, game, args[2] == "picture-cells")?)?
             return 0
         }
         if args.len() == 3 && core_among(["pack-cells", "pack-plates"], args[2]) {

@@ -26,7 +26,7 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
         index += 2
     }
     if needs_art && art.is_empty() {
-        let report = recipe_pack(root, found.home, game)?
+        let report = recipe_pack(root, found.home, game, false)?
         art = report.view_of()[32..].to_vec()
     }
     if needs_atlas && atlas == "" { fail packet_invalid("Provide the prepared page with --atlas FILE.png") }

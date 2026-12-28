@@ -343,7 +343,19 @@ async function repack(path, output) {
 
 // Presentation adapters can use the same trimmed sprites and glyph masks
 // before packing, without decoding the pixel stream a second time.
-export function pictureCells(project) {
+export async function pictureCells(project) {
+  const { path } = load(project)
+  if (existsSync(path)) {
+    const { readPictureCells } = await import("../export/resolver.mjs")
+    try { return readPictureCells(project) }
+    catch (error) {
+      if (!error.message.endsWith(" needs dwebp from libwebp")) throw error
+    }
+  }
+  return canvasCells(project)
+}
+
+export function canvasCells(project) {
   const { sprites, fonts } = load(project)
   return cells(sprites, fonts)
 }

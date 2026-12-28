@@ -1,11 +1,12 @@
 // Regenerate the two bitmap fonts only when deliberately updating the
 // reference rasterizer. Normal builds read these data files directly in Blood.
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { deflateSync } from "node:zlib"
-import { pictureCells } from "../tools/art/pack.mjs"
+import { canvasCells, pictureCells } from "../tools/art/pack.mjs"
 
+const write = process.argv.includes("--write")
 mkdirSync(".rend", { recursive: true })
 const home = mkdtempSync(join(process.cwd(), ".rend/strike-"))
 try {
@@ -17,8 +18,13 @@ try {
     let offset = offsets.length
     for (let size = 4; size <= 128; size++) {
       writeFileSync(join(home, "assets/pack.json"), JSON.stringify({ fonts: [{ family, size }] }))
-      const { type } = await pictureCells({ home, width: 960, height: 540 })
+      const project = { home, width: 960, height: 540 }
+      const { type } = await canvasCells(project)
       assert.equal(type.length, 95)
+      if (!write) {
+        assert.deepEqual((await pictureCells(project)).type, type)
+        continue
+      }
       const raw = Buffer.concat(type.flatMap(({ width, height, advance, mask }) => {
         assert.equal(width, advance + 4)
         assert.equal(height, Math.ceil(1.45 * size))
@@ -29,11 +35,14 @@ try {
       chunks.push(data)
       offset += data.length
     }
+    if (!write) {
+      console.log(family, "matched canvas for all 125 sizes")
+      continue
+    }
     offsets.writeUInt32LE(offset, offsets.length - 4)
     const file = join("tools/art/strikes", family + ".rfs")
     const font = Buffer.concat(chunks)
-    if (process.argv.includes("--write")) writeFileSync(file, font)
-    else assert.ok(font.equals(readFileSync(file)), file)
+    writeFileSync(file, font)
     console.log(file, font.length)
   }
 } finally {

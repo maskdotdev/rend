@@ -99,7 +99,7 @@ priv fn recipe_visible(x: u64, y: u64, w: u64, h: u64, radius: u64) -> bool {
     dx+dy <= 2*radius
 }
 
-priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn recipe_pack(root: str, home: str, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let config = path_join(home, "assets/pack.json")
     path_inside(root, config, home)?
     let recipe = read_settings(root, config)?
@@ -169,6 +169,16 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
         count += n
     }
     let data = std.bytes.Bytes.new()
+    // Quad presenters place the same trimmed cells in their own atlas. Send
+    // just counts and descriptors, without touching audio or backdrops.
+    if pictures_only {
+        data.push_u32_le(count.to_u32())
+        data.push_u32_le((95*fonts.len()).to_u32())
+        data.push_bytes(tiles.view_of())
+        recipe_fonts(root, fonts, mut data)?
+        if data.len() > 32 << 20 { fail packet_invalid("Picture cells exceed 32 MiB") }
+        return data.view_of().to_vec()
+    }
     for n in [single_number(game,"width"),single_number(game,"height"),plates.len(),count,95*fonts.len(),sounds.len()] { data.push_u32_le(n.to_u32()) }
     for item in plates {
         let bytes = recipe_file(root,home,item.as_str() ?? "",".mrl")?
