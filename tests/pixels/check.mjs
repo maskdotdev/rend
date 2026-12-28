@@ -145,10 +145,38 @@ const parts = {
     const refused = await expect(own("void main() {\n    switch (vKind) { default: oColor = vColor; }\n}\n"))
     assert.deepEqual(refused.checks.filter(({ status }) => status !== "clear").map(({ id }) => id), ["flash"])
     assert.match(refused.checks.find(({ id }) => id === "flash").unchecked.join(" "), /own\.frag:2: Rend cannot draw switch/)
-    // A game with quads can bring a material too, and only a graphics card runs that.
-    const water = await expect(own("vec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(1.0); }\n", { presentation: { fragment: ["own.frag"] } }))
-    assert.deepEqual(water.checks.filter(({ status }) => status !== "clear").map(({ id }) => id), ["flash"])
-    assert.match(water.checks.find(({ id }) => id === "flash").unchecked.join(" "), /does not know the game's own material/)
+    // A game with quads can bring a material too. The CPU refuses this one, at least for its switch, so Chromium draws it.
+    const covered = change(["0x141832ff)\n", "0x141832ff)\n        c.material(0, rend.area(0, 0, WIDTH, 180), 0)\n"])
+    const water = body => {
+      const project = moth(covered, { presentation: { fragment: ["own.frag"] } })
+      writeFileSync(join(root, project.home, "own.frag"), `vec4 material(int which, vec2 uv, uint data, vec2 effects) {\n    ${body}\n}\n`)
+      return project
+    }
+    const waves = rate => water(`float on = 0.0; switch (which) { default: on = step(0.5, fract(uTime * ${rate})); } return vec4(vec3(on), 1.0);`)
+    const flash = ({ checks }) => checks.find(({ id }) => id === "flash")
+    const unchecked = async (project, why) => {
+      const report = await expect(project)
+      assert.deepEqual(report.checks.filter(({ status }) => status !== "clear").map(({ id, status }) => [id, status]), [["flash", "not checked"]])
+      assert.match(flash(report).unchecked.join(" "), why)
+    }
+    // Without the browser the flashing is listed as not checked, and the rest still runs.
+    const before = process.env.PLAYWRIGHT_BROWSERS_PATH
+    process.env.PLAYWRIGHT_BROWSERS_PATH = join(root, ".rend/qa/no-browsers")
+    try { await unchecked(waves("5.0"), /Chromium could not draw own\.frag either\. \S/) } finally {
+      if (before === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH
+      else process.env.PLAYWRIGHT_BROWSERS_PATH = before
+    }
+    // The all-headless suite also runs on machines without Playwright.
+    // Request material explicitly or use check-pixels --live to exercise WebGL.
+    if (!only && !process.argv.includes("--browser")) return
+    const drawn = /so Chromium \d\S* with WebGL on \S.* drew its quads\. The measurement read 20,736 pixels of each picture/
+    const fast = await expect(waves("5.0"), "flash", /more than three flashes in a second/)
+    assert.match(flash(fast).tried.join(" "), drawn)
+    const still = await expect(waves("2.5"))
+    assert.equal(flash(still).status, "clear", flash(still).unchecked.join(" "))
+    assert.match(flash(still).tried.join(" "), drawn)
+    assert.doesNotMatch(flash(still).tried.join(" "), /on the CPU/)
+    await unchecked(water("switch (which) { default: return nothing; }"), /Chromium could not draw own\.frag either\. A shader does not compile\. .*line 2\b.*nothing/)
   },
   async traps() {
     await expect(moth(change(["        w.tick += 1\n", "        w.tick += 1\n        if input.x == 319 && input.y == 179 { w.passed = w.passed - 100000 }\n"])), "trap", /trapped at seed/, { stops: true })
@@ -238,7 +266,7 @@ const parts = {
   },
 }
 
-const [only] = process.argv.slice(2)
+const [only] = process.argv.slice(2).filter(arg => arg !== "--browser")
 if (only && !parts[only]) throw Error(`Choose ${Object.keys(parts).join(", ")}`)
 try {
   for (const name of only ? [only] : Object.keys(parts)) {

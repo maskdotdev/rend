@@ -190,6 +190,31 @@ test "a run that could not be repeated is not called clear" {
     assert explain_text(explain_item(field(report, "checks"), 3), "status") == "not checked"
 }
 
+test "the browser that drew is named" {
+    let s = check_sample_state(true)?
+    s.project = assess_with(s.project, "presentation", parse_settings(r#"{"quads":true,"fragment":["own.frag"]}"#)?)
+    s.judged = true
+    s.frames = 60
+    s.drawer = "Chromium 1 with WebGL on SwiftShader"
+    check_summary(mut s)
+    let tried = std.text.join(s.parts[CHECK_FLASH].tried, " ")
+    assert tried.contains("so Chromium 1 with WebGL on SwiftShader drew its quads. The measurement read 20,736 pixels")
+    assert !tried.contains("on the CPU")
+}
+
+test "a renderer that stops is not called clear" {
+    let s = check_sample_state(true)?
+    s.judged = true
+    s.frames = 60
+    check_undrawn(mut s, parse_settings(r#"{"frames":60}"#)?)
+    assert s.judged && s.parts[CHECK_FLASH].unchecked.is_empty()
+    check_undrawn(mut s, parse_settings(r#"{"frames":60,"undrawn":"Chromium 1 stopped."}"#)?)
+    check_summary(mut s)
+    assert s.parts[CHECK_FLASH].unchecked == ["Chromium 1 stopped."]
+    let report = check_report(s.parts, "moth", "", 1, .Null, 0)
+    assert explain_text(explain_item(field(report, "checks"), CHECK_FLASH), "status") == "not checked"
+}
+
 test "the report keeps its format and its words" {
     let parts = check_parts()
     parts[CHECK_END].tried.push("Tried.")

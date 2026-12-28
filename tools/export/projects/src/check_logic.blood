@@ -26,7 +26,7 @@ priv struct CheckCount { runs: u64, wins: u64, losses: u64, unfinished: u64 }
 priv struct CheckJob { policy: str, ticks: u64, row: CheckRow, known: bool, part: Option<f64> }
 
 priv struct CheckState {
-    root: str, project: std.json.Value, compiler: str, folder: str, exe: str, recorder: str = "", portable: bool = false, paint: bool = false, game: str, policies: Vec<str>, typed: bool,
+    root: str, project: std.json.Value, compiler: str, folder: str, exe: str, recorder: str = "", portable: bool = false, paint: bool = false, drawer: str = "", game: str, policies: Vec<str>, typed: bool,
     seed: u64, full: bool, slow: f64, span: u64, visual: bool, judged: bool, parts: Vec<CheckPart>,
     seen: Map<str, (u64, u64)>, // each kind of fault, with the check and the place of its finding
     stems: Map<str, u64>, // names of recordings
@@ -119,7 +119,10 @@ priv fn check_summary(mut s: CheckState) {
     if s.judged && s.frames > 0 {
         let shown = field(s.project, "presentation")
         s.parts[CHECK_FLASH].tried.push("${check_plural(s.frames, "frame")} drawn, up to ${s.span} in a row from different parts of a run, judged against WCAG 2.3.1.")
-        if explain_truthy(field(shown, "quads")) {
+        if s.drawer != "" {
+            let spots = check_spots(typed_whole(s.project, "width"), typed_whole(s.project, "height"))
+            s.parts[CHECK_FLASH].tried.push("The CPU refused the game's own material, so ${s.drawer} drew its quads. The measurement read ${typed_commas(spots)} pixels of each picture.")
+        } else if explain_truthy(field(shown, "quads")) {
             s.parts[CHECK_FLASH].tried.push("Its quads were drawn on the CPU, which every graphics card is compared with.")
         } else if explain_truthy(shown) {
             let width = typed_whole(s.project, "width")

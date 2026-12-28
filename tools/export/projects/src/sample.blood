@@ -61,6 +61,7 @@ priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, batch: str)
     s.visual = s.paint || typed_flag(ready, "visual")
     let reason = explain_text(ready, "reason")
     s.judged = s.paint || (s.visual && reason == "")
+    s.drawer = explain_text(ready, "drawnBy")
     if !s.judged { s.parts[CHECK_FLASH].unchecked.push(reason) }
 
     for i in 0..s.jobs.len() {
@@ -71,6 +72,7 @@ priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, batch: str)
         let request = "{\"player\":$player,\"file\":${std.json.encode<str>(file)},\"from\":${sample.from},\"count\":${sample.count},\"after\":${sample.after},\"output\":${std.json.encode<str>("$file.web")}}\n"
         stream.child.write_all(request) ?? fail Invalid { message: "Cannot send a sample to the WebAssembly host" }
         let result = sample_read(mut stream, sample, width, height, s.judged && !s.paint)?
+        check_undrawn(mut s, result)
         check_repeat(mut s, sample.job, sample.row, result)?
     }
     let proof = explain_text(s.project, "proofTape")
@@ -84,6 +86,15 @@ priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, batch: str)
         }
     }
     stream.child.close_stdin()
+}
+
+/// A renderer that stops leaves the flashing unchecked, whatever it drew before. A flash that it already showed still
+/// counts, and so does everything else about the run.
+priv fn check_undrawn(mut s: CheckState, result: std.json.Value) {
+    let reason = explain_text(result, "undrawn")
+    if reason == "" { return }
+    s.judged = false
+    s.parts[CHECK_FLASH].unchecked.push(reason)
 }
 
 priv fn sample_read(mut stream: SampleStream, sample: Sample, width: u64, height: u64, judged: bool)
@@ -104,7 +115,7 @@ priv fn sample_read(mut stream: SampleStream, sample: Sample, width: u64, height
             if has(web, "frames") && !has(result, "flash") && typed_whole(result, "frames") == 0 {
                 result = assess_with(result, "frames", field(web, "frames"))
             }
-            for key in ["outcome", "hash", "metrics", "inputs", "error", "tick"] {
+            for key in ["outcome", "hash", "metrics", "inputs", "error", "tick", "undrawn"] {
                 if has(web, key) { result = assess_with(result, key, field(web, key)) }
             }
             if typed_flag(web, "saved") {

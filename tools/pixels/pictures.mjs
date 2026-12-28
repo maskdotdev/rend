@@ -22,11 +22,11 @@ export async function loadPlaywright() {
   return import(pathToFileURL(file).href).then(module => module.default)
 }
 
-export async function pictures(project, use) {
-  if (!project.presentation) return use(null)
+/** One page with the game's own presenter and artwork. With `spots` it can answer with just those columns and rows. */
+async function studio(project, spots, args = []) {
   const { chromium } = await loadPlaywright()
   const data = inflateSync(readFileSync(await artwork(project)).subarray(4), { maxOutputLength: 16 << 20 })
-  const browser = await chromium.launch()
+  const browser = await chromium.launch({ args })
   try {
     const page = await browser.newPage()
     // Only local modules and the original pictures. No external requests.
@@ -41,7 +41,7 @@ export async function pictures(project, use) {
       await route.fulfill({ contentType: "text/javascript", body: readFileSync(join(root, "platform/web", module + ".mjs")) })
     })
     await page.goto("http://renderer.local/")
-    await page.evaluate(async ({ width, height, quads, sprites, large, assets, first, places }) => {
+    const gpu = await page.evaluate(async ({ width, height, quads, sprites, large, assets, first, places, spots }) => {
       const canvas = document.querySelector("canvas")
       canvas.width = width
       canvas.height = height
@@ -53,39 +53,136 @@ export async function pictures(project, use) {
       }, attach(gl, texture) {
         for (let i = first; i < first + places; i++) {
           const unit = i + 2
+          let held = 0, page
           pages.push(async list => {
             const id = list[18 + i]
-            if (!id) return
+            if (!id || id === held) return
             const bitmap = await createImageBitmap(await (await fetch("/picture/" + id)).blob(),
               { colorSpaceConversion: "none", premultiplyAlpha: "premultiply" })
-            const page = texture(unit, bitmap, 3)
+            if (page) gl.deleteTexture(page)
+            page = texture(unit, bitmap, 3)
+            held = id
             bitmap.close()
-            return () => gl.deleteTexture(page)
+            renderer.wake()
           })
         }
       } }
-      const renderer = quads ? (await import("/quads.mjs")).quadPresenter(canvas, { pictures })
+      // The presenter draws nothing for a list like the last one, so between two samples the canvas has to keep its picture.
+      let lost = false
+      const renderer = quads ? (await import("/quads.mjs")).quadPresenter(canvas, { pictures, preserve: !!spots, lost() { lost = true } })
         : (await import("/packet-presenter.mjs")).packetPresenter(width, height, sprites, large)
       const ctx = quads ? null : canvas.getContext("2d", { alpha: false, willReadFrequently: true })
-      const bytes = block => Uint8Array.from(atob(block), c => c.charCodeAt(0))
+      const bytes = block => Uint8Array.fromBase64 ? Uint8Array.fromBase64(block) : Uint8Array.from(atob(block), c => c.charCodeAt(0))
       ;(await renderer.prepare(bytes(assets))).commit()
-      window.present = async block => {
-        const list = new Uint32Array(bytes(block).buffer)
-        const release = await Promise.all(pages.map(load => load(list)))
-        renderer.draw(list, ctx)
-        const data = quads ? renderer.read() : ctx.getImageData(0, 0, width, height).data
-        for (const done of release) done?.()
-        renderer.wake?.() // the next list may name the same places with other pictures in them
+      const text = data => {
+        if (data.toBase64) return data.toBase64()
         let result = ""
         for (let i = 0; i < data.length; i += 32768) result += String.fromCharCode(...data.subarray(i, i + 32768))
         return btoa(result)
       }
-    }, { width: project.width, height: project.height, quads: !!project.presentation.quads, sprites: project.renderer === "sprites",
+      async function draw(block) {
+        const list = new Uint32Array(bytes(block).buffer)
+        if (pages.length) await Promise.all(pages.map(load => load(list)))
+        renderer.draw(list, ctx)
+      }
+      window.present = async block => {
+        await draw(block)
+        return text(quads ? renderer.read() : ctx.getImageData(0, 0, width, height).data)
+      }
+      if (!spots) return ""
+      const gl = canvas.getContext("webgl2"), { xs, ys } = spots, screen = new Uint32Array(width * height)
+      const whole = new Uint8Array(screen.buffer)
+      if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) throw Error(`WebGL has no room for ${width} x ${height} pixels`)
+      window.sample = async blocks => {
+        const out = new Uint32Array(blocks.length * xs.length * ys.length)
+        let to = 0
+        for (const block of blocks) {
+          await draw(block)
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, whole) // from the bottom up
+          for (const y of ys) for (let i = 0, row = (height - 1 - y) * width; i < xs.length; i++) out[to++] = screen[row + xs[i]]
+        }
+        // A card that is gone draws nothing, which must never pass for a calm picture.
+        if (lost || gl.isContextLost()) throw Error("The browser took the graphics card away")
+        const wrong = gl.getError()
+        if (wrong) throw Error("WebGL reports error " + wrong)
+        return text(new Uint8Array(out.buffer))
+      }
+      const info = gl.getExtension("WEBGL_debug_renderer_info")
+      return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))
+    }, { spots, width: project.width, height: project.height, quads: !!project.presentation.quads, sprites: project.renderer === "sprites",
       first: project.pictures?.first, places: project.pictures?.places, large: !!project.presentation.largeAtlas, assets: data.toString("base64") })
+    return { page, gpu, version: browser.version(), close: () => browser.close() }
+  } catch (error) {
+    await browser.close()
+    throw error
+  }
+}
+
+export async function pictures(project, use) {
+  if (!project.presentation) return use(null)
+  const { page, close } = await studio(project)
+  try {
     return await use(async frame => Buffer.from(await page.evaluate(data => window.present(data),
       commands(frame).toString("base64")), "base64"))
   } finally {
-    await browser.close()
+    await close()
+  }
+}
+
+/** The first line of what went wrong, without the name of the call that Playwright puts before it. */
+export const pageError = ({ message }) => message.split("\n")[0].replace(/^\w+\.\w+: (?:Error: )?/, "").trim()
+
+/** The flash meter's pixels of a game with quads, drawn by its real presenter. `sample` takes lists in base64 and gives
+ *  the RGBA at the chosen columns and rows, picture after picture. `drawnBy` names the renderer that ran. */
+export async function sampler(project, spots) {
+  if (!project.presentation?.quads) throw Error("Only a game with quads is sampled in Chromium")
+  // Chromium headless defaults to software on macOS. Prefer the system GPU
+  // for a whole batch and keep the default available to headless machines.
+  let session
+  if (process.platform === "darwin") {
+    try { session = await studio(project, spots, ["--use-angle=metal"]) }
+    catch (error) {
+      if (!/WebGL|context|graphics card/i.test(error.message)) throw error
+    }
+  }
+  const { page, gpu, version, close } = session ?? await studio(project, spots)
+  return { drawnBy: `Chromium ${version} with WebGL on ${gpu}`, close, async sample(lists) {
+    const samples = Buffer.from(await page.evaluate(lists => window.sample(lists), lists), "base64")
+    if (samples.length !== lists.length * spots.xs.length * spots.ys.length * 4) throw Error("Chromium returned incomplete samples")
+    return samples
+  } }
+}
+
+/** Collects the frames of one run, since asking the browser for each would cost a round trip. `deliver` gets samples and
+ *  how many pictures they show, in order. After a failure nothing more is drawn, and `finish` says what arrived before. */
+export function batches(sample, deliver, { most = 32, room = 4 << 20 } = {}) {
+  let lists = [], size = 0, shown = 0, failure = ""
+  async function flush() {
+    if (failure || !lists.length) return
+    const batch = lists
+    let samples
+    lists = []
+    size = 0
+    try { samples = await sample(batch) } catch (error) {
+      failure = pageError(error) || "It gave no reason."
+      return
+    }
+    await deliver(samples, batch.length)
+    shown += batch.length
+  }
+  return {
+    async add(frame) {
+      if (failure) return
+      const list = commands(frame).toString("base64") // a copy, since the game draws over its memory
+      if (lists.length && size + list.length > room) await flush()
+      lists.push(list)
+      size += list.length
+      if (lists.length >= most) await flush()
+    },
+    async finish() {
+      await flush()
+      return { shown, failure }
+    },
   }
 }
 

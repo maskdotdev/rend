@@ -58,7 +58,7 @@ Choose a build when you create the project. The default uses built-in glows. The
 ./rend replay ../my-pond first.lantern --sheet pond.png
 ```
 
-The shader sheet needs Chromium through [Playwright](preview.md#set-up-a-workstation). The CPU flash check reports custom materials as unchecked. To switch an existing shader project to the cheap picture, change `DETAIL` in `src/scene.blood` from `2` to `0` and remove `fragment` from `presentation` in `export.json`. Use `1` for the standard picture. This is a build choice. It never changes the simulation or the recording.
+The shader sheet needs Chromium through [Playwright](preview.md#set-up-a-workstation). For the pond, `./rend check` uses the same WebGL presenter in headless Chromium when the CPU cannot render the material. Read the flash row for the renderer and sample count. If Chromium is missing or the shader fails, the row says **not checked** and gives the reason. To switch an existing shader project to the cheap picture, change `DETAIL` in `src/scene.blood` from `2` to `0` and remove `fragment` from `presentation` in `export.json`. Use `1` for the standard picture. This is a build choice. It never changes the simulation or the recording.
 
 ### Measured offline builds
 
@@ -71,6 +71,8 @@ All three examples used the project name `lantern` and produced a byte-identical
 | Shader | 51,038 | 43,769 | 5.22 screens |
 
 The area estimate adds the rectangles drawn at 24 moments, including overlaps. Light reduces that work by 42%. Shader math also costs time per pixel. Use [`./rend pace ../my-game`](games.md#measure-how-smoothly-it-runs) to measure actual timing on a device.
+
+In one check of the shader project on an M5 Pro, Chromium 151 drew 5,472 frames for seed 1 and sampled 20,736 pixels per frame. The software run took 676 seconds and the Metal run took 31 seconds. Both cleared all seven checks. Other tests were running, so treat these as observed check times only. The Mac sampler now requests Metal first. This choice affects the developer tool only.
 
 For one Mac comparison, `./rend pace ../my-game --on mac --seconds 10` ran the pilot on an M5 Pro at 3024 × 1701 and 120 Hz while other tests ran. The light build averaged 2.06 ms of GPU time per frame, standard 3.24 ms and shader 3.62 ms. Light and standard each submitted 1,201 pictures without a late interval. Shader submitted 1,198 and missed three intervals, with a longest gap of 25 ms. Repeat on your target hardware before choosing a default for older devices.
 
