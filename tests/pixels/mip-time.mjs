@@ -24,6 +24,29 @@ function installMeter(completion) {
   const gl = WebGL2RenderingContext.prototype
   const set = gl.texParameteri, store = gl.texStorage2D
   window.meter = {}
+  // Observe only the player's own first link and status check. The driver
+  // can still defer other work until the first draw or shader use.
+  if (completion) {
+    const link = gl.linkProgram, query = gl.getProgramParameter
+    let first, linked
+    gl.linkProgram = function(program) {
+      const result = link.apply(this, arguments)
+      if (linked === undefined) {
+        first = program
+        linked = performance.now()
+      }
+      return result
+    }
+    gl.getProgramParameter = function(program, key) {
+      if (program !== first || key !== this.LINK_STATUS) return query.apply(this, arguments)
+      const start = performance.now()
+      const result = query.apply(this, arguments)
+      meter.linkGap = start - linked
+      meter.linkWait = performance.now() - start
+      first = null
+      return result
+    }
+  }
   function watch(context, key, origin) {
     const fence = context.fenceSync(context.SYNC_GPU_COMMANDS_COMPLETE, 0)
     if (!fence) throw Error("Cannot fence " + key)
@@ -51,6 +74,7 @@ function installMeter(completion) {
     }
     if (window.begin && meter.sprite === undefined && window.rendTest?.snapshot()[3] === 1) {
       meter.sprite = performance.now() - begin
+      if (meter.preview !== undefined) meter.afterPreview = meter.sprite - meter.preview
       if (completion) watch(this, "spriteGpu", begin)
     }
     return answer
@@ -168,7 +192,10 @@ try {
           }))
           const times = await page.evaluate(play, {progressive:kind !== "whole", delay, completion})
           assert(times.title <= times.input && times.sprite >= times.storage)
-          if (completion) assert(times.titleGpu >= times.title && times.spriteGpu >= times.sprite)
+          if (completion) {
+            assert(times.linkGap >= 0 && times.linkWait >= 0)
+            assert(times.titleGpu >= times.title && times.spriteGpu >= times.sprite)
+          }
           assert(times.format, "Supply a 2048 × 2048 picture")
           assert.equal(times.width, kind === "adaptive" ? (times.format === 0x83f3 ? 1024 : 512) : 2048)
           if (kind !== "whole") assert(times.preview > 0 && times.lod0 >= times.preview)
@@ -179,7 +206,7 @@ try {
         if (startup) { await browser.close(); browser = undefined }
       }
       for (const [kind, rows] of Object.entries(samples)) {
-        for (const metric of ["title", "titleGpu", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "ready", "sprite", "spriteGpu", "arrival", "lod0"]) {
+        for (const metric of ["linkGap", "linkWait", "title", "titleGpu", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "afterPreview", "ready", "sprite", "spriteGpu", "arrival", "lod0"]) {
           if (!(metric in rows[0])) continue
           const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
           console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), "ms")

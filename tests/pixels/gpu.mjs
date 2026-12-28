@@ -15,6 +15,8 @@ import { root, streamModule, stripModule, web } from "../../tools/pixels/build.m
 import { nativeEncoder, gpuEncoder } from "../../tools/pixels/lossless.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
+import { machine } from "../../tools/pixels/machine.mjs"
+import { replay } from "../../tools/pixels/agent.mjs"
 
 process.chdir(root)
 mkdirSync(".rend/qa", { recursive: true })
@@ -53,7 +55,7 @@ try {
   const data = Buffer.alloc(width * height * 4)
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
-      data.set(compact ? [10, 20, 140, 255] : [x >> 2, y >> 2, 140, (x + y) & 255], 4 * (y * width + x))
+      data.set(compact ? [x & 255, y & 255, 140, 255] : [x >> 2, y >> 2, 140, (x + y) & 255], 4 * (y * width + x))
     }
   if (mips) for (let y = 64; y < 144; y++) for (let x = 64; x < 144; x++)
     data.set([240, 10, 10, 255], 4*(y*width+x))
@@ -61,7 +63,9 @@ try {
   // network stall must also show this marker at the original coordinates.
   if (mips) for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++)
     data.set([240, 10, 10, 255], 4*(y*width+x))
-  const source = encodePng({ width, height, data })
+  // The Up filter makes the gradient smaller than the baked detail.
+  // A flat color compresses so well as blocks that it skips bitmap decode.
+  const source = encodePng({ width, height, data, soft:compact })
   writeFileSync(join(home, "one.png"), source)
   if (bake) writeFileSync(join(home, "atlas.png"), encodePng({ width: 512, height: 128, data: data.subarray(0, 512*128*4) }))
   const project = readGame(home)
@@ -142,7 +146,7 @@ try {
       )
       try {
         if (adaptive) {
-          await adaptiveProbe(client, url, engine.name())
+          await adaptiveProbe(client, url, engine.name(), false, compact && project)
           if (!compact) await rejectedOpening(client, url, engine.name())
           if (engine === chromium) {
             await adaptiveProbe(client, url, engine.name(), true)
@@ -374,8 +378,16 @@ async function rejectedOpening(browser, url, engine) {
   } finally { await page.close() }
 }
 
-async function adaptiveProbe(browser, url, engine, fallback = false) {
+async function adaptiveProbe(browser, url, engine, fallback = false, record) {
   const page = await browser.newPage({ viewport:{ width:256, height:128 } })
+  if (record) await page.addInitScript(() => {
+    // Force the local-page worker fallback on both engines.
+    window.Blob = class extends Blob {
+      constructor(parts, options) {
+        super(options?.type === "text/javascript" ? ["self.createImageBitmap=undefined;", ...parts] : parts, options)
+      }
+    }
+  })
   page.on("pageerror", err => console.error(err))
   page.on("console", msg => { if (/Cannot load|error/i.test(msg.text())) console.error(msg.text()) })
   await page.addInitScript(fallback => {
@@ -388,7 +400,7 @@ async function adaptiveProbe(browser, url, engine, fallback = false) {
     }
     const parameter = gl.texParameteri, remove = gl.deleteTexture
     const textures = new Set()
-    window.probe = { storage:[], done:0, deleted:0, transfers:[], shaders:[] }
+    window.probe = { storage:[], done:0, deleted:0, transfers:[], shaders:[], waits:[] }
     const source = gl.shaderSource
     gl.shaderSource = function(shader, text) {
       if (text.includes("out vec4 oColor")) {
@@ -412,7 +424,11 @@ async function adaptiveProbe(browser, url, engine, fallback = false) {
         if (bytes) probe.transfers.push([kind,state&31,bytes,next&31])
         return next
       }
-      return { ...result, instance:{ exports:{ ...api, rend_upload:schedule } } }
+      function wait(pending, frames) {
+        probe.waits.push(frames)
+        return api.rend_detail_wait(pending, frames)
+      }
+      return { ...result, instance:{ exports:{ ...api, rend_upload:schedule, rend_detail_wait:wait } } }
     }
     gl.texStorage2D = function(t,n,f,w,h) {
       if (w === h && w >= 256 && w <= 2048 && w === 128*(1 << n)) {
@@ -483,6 +499,23 @@ async function adaptiveProbe(browser, url, engine, fallback = false) {
       assert.deepEqual(mip,[(1<<base)-1,base])
     }
     console.log(engine, w, n, f, "resident, arrivals unchanged")
+  }
+  if (record) {
+    const waits = await page.evaluate(() => probe.waits)
+    assert.equal(waits[0],0)
+    assert(waits.every(n => n <= 2))
+    const saved = page.waitForEvent("download")
+    await page.keyboard.press("KeyV")
+    const path = join(dir,engine+".walk")
+    await (await saved).saveAs(path)
+    const world = await machine(record)
+    const run = replay(world,world.codec.openTape(readFileSync(path)))
+    const native = JSON.parse(execFileSync("./rend", ["replay",home,path], { encoding:"utf8" }))
+    assert.equal(native.verified,true)
+    assert.equal(native.hash,run.hash)
+    assert.equal(native.inputs,run.inputs)
+    assert.equal(native.metrics.arrivals,2)
+    console.log(engine,run.inputs,"recorded inputs, native and Wasm agree",run.hash)
   }
   await page.close()
 }
