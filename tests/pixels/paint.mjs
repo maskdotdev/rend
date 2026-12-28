@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { readGame } from "../../tools/export/project.mjs"
 import { root } from "../../tools/pixels/build.mjs"
+import { machine } from "../../tools/pixels/machine.mjs"
 import { explain, painted, survey } from "../../tools/pixels/paint.mjs"
 
 process.chdir(root)
@@ -28,6 +29,28 @@ test("a clip box cuts, and what is turned counts whole", () => {
   const sums = painted(list([quad(1, 100, 50, 200, 100, { box: 2 }), quad(3, 100, 50, 40, 50, { turn: 8192 })], [[0, 0, 1, 1], [50, 25, 100, 75]]))
   assert.deepEqual([...sums], [["sprites", 0.125], ["glows", 0.1]])
 })
+
+test("the particle benchmark culls behind an opaque gate and keeps every glow behind the veil", async () => {
+  const game = readGame("particles"), world = await machine(game, true)
+  const sample = policy => {
+    world.reset(1)
+    for (let t = 0; t < 120; t++) world.tick(world.agent(policy))
+    const hash = world.codec.worldHash(world.s)
+    const words = world.frame(128).slice()
+    assert.equal(world.codec.worldHash(world.s), hash)
+    return words
+  }
+  const [covered, veil, open, tiny, overload] = [0, 1, 2, 3, 4].map(sample)
+  assert.ok(open[32] > 2000 && covered[32] < open[32] / 2)
+  assert.equal(veil[32], open[32] + 2)
+  const end = 40 + open[32] * 8
+  assert.deepEqual(veil.subarray(40, end), open.subarray(40, end))
+  assert.equal(veil[end + 5] & 255, 254)
+  const glows = words => painted(words).get("glows")
+  assert.ok(glows(covered) > 0 && glows(covered) < glows(open) / 2)
+  assert.ok(glows(tiny) > 0 && glows(tiny) < 1 && glows(overload) > 30)
+})
+
 test("a clock that stands still is named, and one that runs is not", async () => {
   const swarm = readGame("swarm"), file = "benchmarks/swarm/src/swarm.blood", source = readFileSync(join(root, file), "utf8")
   const still = { ...swarm, edits: new Map([[file, source.replace("clock: w.tick", "clock: 0")]]) }

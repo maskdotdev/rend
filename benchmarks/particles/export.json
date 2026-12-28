@@ -1,0 +1,16 @@
+{
+  "renderer": "quads",
+  "id": "org.rend.particles",
+  "title": "Particles",
+  "display": "Particles",
+  "description": "Six streams of light. Hold right to open the gate, left for a translucent gate, up for tiny sparks or down for the heaviest load.",
+  "width": 640,
+  "height": 360,
+  "presentation": { "quads": 8192 },
+  "keys": 15,
+  "bindings": { "ArrowLeft": 1, "ArrowRight": 2, "ArrowUp": 4, "ArrowDown": 8 },
+  "controls": { "left": 1, "right": 2, "up": 4, "down": 8 },
+  "policies": ["covered", "veil", "open", "tiny", "overload"],
+  "metrics": { "ticks": "max" },
+  "tape": { "magic": ["PAR1"], "extension": "sparks" }
+}

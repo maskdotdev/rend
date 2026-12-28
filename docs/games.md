@@ -203,6 +203,19 @@ A game with [quads](drawing.md) also sends the last list with the pixels that th
 
 `swarm` is no game to win. It is [a flock of 100,000 birds](../benchmarks/swarm), each with its own place, speed, turn and color, and it exists for this measurement. A browser without a window has no display to keep up with. Its milliseconds mean something and its lateness little.
 
+Use [`particles`](../benchmarks/particles/src/particles.blood) to measure transparent overdraw. Six streams run for a minute. The default `covered` policy puts an opaque gate in front of them. Compare with `veil` (alpha 254), `open` (no gate), `tiny` (small sparks) and `overload` (more and larger glows behind a taller gate). A veil must keep every glow that the open scene draws. On the same device, compare one policy at a time at the same resolution and seed.
+
+The benchmark marks completion as a win after 3,600 ticks regardless of input. Expect `./rend check particles` to flag idle wins and no losses. `node --test tests/pixels/paint.mjs` checks the submitted layers and the unchanged world during drawing.
+
+```sh
+./rend pace particles --on mac
+./rend playtest particles --policy veil --seed 1 --save veil.sparks
+./rend pace particles --replay veil.sparks --on chrome
+./rend pace particles --replay veil.sparks --on page --host 100.64.0.7
+```
+
+Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player measures the default policy. Browsers can take any of the five recordings.
+
 `mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
 
 ## Control a live game
