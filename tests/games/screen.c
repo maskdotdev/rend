@@ -12,6 +12,24 @@ static bool synced, missing;
 
 static void pacing(void) {
     Player p = {0};
+    // The timing estimate must survive a single missed callback without alternating between whole ticks and blends.
+    assert(!fast_display(&p, 0));
+    for (int i = 0; i < 8; ++i) assert(fast_display(&p, 1.0 / 120));
+    assert(fast_display(&p, 1.0 / 40));
+    assert(fast_display(&p, 1.0 / 120));
+    assert(fast_display(&p, 1.0 / 120));
+    for (int i = 0; i < 4; ++i) fast_display(&p, 1.0 / 60);
+    for (int i = 0; i < 8; ++i) {
+        assert(!fast_display(&p, 0.014));
+        assert(!fast_display(&p, 0.019));
+    }
+    for (int i = 0; i < 8; ++i) {
+        assert(fast_display(&p, 0.006));
+        assert(fast_display(&p, 0.016));
+    }
+    assert(!fast_display(&p, 0));
+    assert(!fast_display(&p, 1.0 / 60));
+
     SDL_Event moved = {.type = SDL_EVENT_WINDOW_DISPLAY_CHANGED};
     SDL_Event changed = {.type = SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED};
     synced = true;
