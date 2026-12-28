@@ -67,9 +67,8 @@ try {
   console.log("Four menus, typed text and headless sheet passed")
   const { make, inspect } = await load("pixels/export")
   const online = join(dir, "served"), offline = join(dir, "offline.html")
-  const project = { ...game, downloadLimit: 4 << 20 }
-  const site = await make(project, { name: "online", arch: "wasm32" }, 1, online)
-  await make(project, { name: "web", arch: "wasm32" }, 1, offline)
+  const site = await make(game, { name: "online", arch: "wasm32" }, 1, online)
+  await make(game, { name: "web", arch: "wasm32" }, 1, offline)
   const masks = site.site.filter(f => f.name.endsWith(".r8"))
   assert.equal(masks.length, 8)
   const html = readFileSync(offline, "utf8")
@@ -88,7 +87,7 @@ try {
   const damaged = join(dir, "damaged.html")
   for (const bad of [full[0].subarray(0, -1), deflateSync(rawMask.subarray(0, -1)), deflateSync(Buffer.alloc(8))]) {
     writeFileSync(damaged, html.replace(full[0].toString("base64"), bad.toString("base64")))
-    assert.throws(() => inspect(project, { target: "web", arch: "wasm32", version: 1, artifact: damaged }, null, () => {}), /font page|unexpected end/i)
+    assert.throws(() => inspect(game, { target: "web", arch: "wasm32", version: 1, artifact: damaged }, null, () => {}), /font page|unexpected end/i)
   }
   if (process.argv.includes("--browser")) {
     // Meter only the disposable worker. No browser bitmap or canvas is
@@ -98,7 +97,7 @@ try {
       .replace("let used = 0", "let chunk = 0; let used = 0")
       .replace("let from = 0", "chunk = Math.max(chunk, value.buffer.byteLength); let from = 0")
       .replace("levels: [mask]", "peak: bytes.byteLength + mask.byteLength + 8 + chunk, levels: [mask]")
-      .replace("    decoding = false", "    if (data.peak) window.peaks.push(data.peak); decoding = false"))
+      .replace("    decoding = !!data.more", "    if (data.peak) window.peaks.push(data.peak); decoding = !!data.more"))
     const engines = await loadPlaywright()
     for (const name of ["chromium", "webkit"]) await browser(engines[name], game, world, replay)
   }

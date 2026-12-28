@@ -79,7 +79,7 @@ function masks() {
 }
 
 function colors(options) {
-  let onPage = false
+  let onPage = false, kernel, at, capacity = 0
   return async ({ place, ticket, bytes, bitmap }) => {
     if (bitmap) onPage = true
     else {
@@ -93,34 +93,66 @@ function colors(options) {
       if (!bitmap) { self.postMessage({ place, ticket, blob }); return }
     }
     const { width, height } = bitmap
-    if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
-      throw Error("Make both sides of the picture multiples of 8 up to 4096.")
-    }
-    const canvas = new OffscreenCanvas(width, height)
-    const context = canvas.getContext("2d", { willReadFrequently: true })
-    context.drawImage(bitmap, 0, 0)
-    bitmap.close()
-    const pixels = new Uint8Array(context.getImageData(0, 0, width, height).data.buffer)
-    canvas.width = 0
-    // Premultiply before taking the mean of four neighbors.
-    for (let i = 0; i < pixels.length; i += 4) {
-      const alpha = pixels[i + 3]
-      if (alpha === 255) continue
-      for (let c = i; c < i + 3; c++) pixels[c] = (pixels[c] * alpha + 127) / 255 | 0
-    }
-    const levels = [pixels]
-    for (let level = 1; level <= 3; level++) {
-      const from = levels[level - 1], row = (width >> level) * 8
-      const to = new Uint8Array(from.length / 4)
-      let at = 0
-      for (let y = 0; y < from.length; y += 2 * row) {
-        for (let x = y; x < y + row; x += 8) {
-          for (let k = x; k < x + 4; k++) to[at++] = (from[k] + from[k + 4] + from[k + row] + from[k + row + 4] + 2) >> 2
+    let canvas, channel
+    try {
+      if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
+        throw Error("Make both sides of the picture multiples of 8 up to 4096.")
+      }
+      if (!kernel) {
+        const bytes = Uint8Array.from(atob(options.strips), c => c.charCodeAt(0))
+        const stream = new Response(bytes).body.pipeThrough(new DecompressionStream("deflate"))
+        const module = await WebAssembly.instantiate(await new Response(stream).arrayBuffer())
+        kernel = module.instance.exports
+      }
+      // Up to 1 MiB of base pixels. Eight rows align every mip level.
+      const step = Math.min(height, Math.floor(262144 / width / 8) * 8)
+      const needed = step * width / 64 * 85 * 4
+      if (needed > capacity) {
+        if (capacity) kernel.blood_free(at, capacity)
+        at = kernel.blood_alloc(needed, 16)
+        capacity = needed
+      }
+      canvas = new OffscreenCanvas(width, step)
+      const context = canvas.getContext("2d", { willReadFrequently: true })
+      context.globalCompositeOperation = "copy"
+      // Two strips can fill the opening frame's MiB even across strip boundaries.
+      // Stop drawing when the card is behind, including while the tab is hidden.
+      let free = 2, wake, stopped = false
+      const recycled = []
+      if (step < height) {
+        channel = new MessageChannel()
+        channel.port1.onmessage = ({ data }) => {
+          if (!data) stopped = true
+          else recycled.push(data)
+          free++
+          wake?.()
+          wake = null
         }
       }
-      levels.push(to)
+      for (let y = 0; y < height; y += step) {
+        if (!free) await new Promise(resolve => { wake = resolve })
+        if (stopped) { self.postMessage({ place, ticket, cancelled: true }); return }
+        free--
+        const rows = Math.min(step, height - y), n = width * rows
+        context.drawImage(bitmap, 0, y, width, rows, 0, 0, width, rows)
+        const rgba = context.getImageData(0, 0, width, rows).data
+        const size = n / 64 * 85
+        const view = new Uint8Array(kernel.memory.buffer, at, size * 4)
+        view.set(rgba)
+        if (!kernel.convert(at, size, width, rows)) throw Error("Invalid picture strip")
+        const buffer = recycled.pop() ?? new ArrayBuffer(view.length)
+        new Uint8Array(buffer, 0, view.length).set(view)
+        const levels = [new Uint8Array(buffer, 0, n * 4), new Uint8Array(buffer, n * 4, n),
+          new Uint8Array(buffer, n * 5, n / 4), new Uint8Array(buffer, n * 5 + n / 4, n / 16)]
+        const port = y === 0 ? channel?.port2 : undefined
+        self.postMessage({ place, ticket, width, height, y, rows, levels, port, more: y + rows < height },
+          port ? [buffer, port] : [buffer])
+      }
+    } finally {
+      bitmap.close()
+      if (canvas) canvas.width = 0
+      channel?.port1.close()
     }
-    self.postMessage({ place, ticket, width, height, levels }, levels.map(level => level.buffer))
   }
 }
 
@@ -142,7 +174,7 @@ function pictures(project, listen, redraw, decoder) {
   batch[0] = kind
   let opened = false // whether everything the game first asked for has been there
   let paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
-  const options = { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
+  const options = { strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
   const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + decoder.toString() + ")"
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   const worker = new Worker(url)
@@ -168,17 +200,21 @@ function pictures(project, listen, redraw, decoder) {
         bitmap.close()
       } catch (error) { data.error = String(error) }
     }
-    decoding = false
-    if (slot.ticket === data.ticket) {
-      if (data.error) failed(slot, data.error)
-      else if (Math.max(data.width, data.height) > largest) failed(slot, "Reduce each side to " + largest + " pixels.")
-      else slot.upload = { ...data, level: 0, row: 0 }
+    decoding = !!data.more
+    if (slot.ticket !== ticket) {
+      data.port?.postMessage(false)
+    } else if (data.error || Math.max(data.width, data.height) > largest) {
+      data.port?.postMessage(false)
+      cancel(slot)
+      failed(slot, data.error || "Reduce each side to " + largest + " pixels.")
+    } else if (!data.cancelled) {
+      slot.upload ||= { queue: [], port: data.port }
+      slot.upload.queue.push({ ...data, level: 0, row: 0 })
     }
     decode()
   }
 
   // Fetch in parallel. Decode one at a time so abandoned work cannot pile up, and at most two ahead of the card.
-  // An opened picture takes 21 MB where its file took one, and a phone has to hold all that wait.
   function decode() {
     if (decoding || slots.filter(slot => slot.upload).length > 1) return
     for (const slot of slots) {
@@ -202,6 +238,8 @@ function pictures(project, listen, redraw, decoder) {
     slot.controller?.abort()
     clearTimeout(slot.timeout)
     clearTimeout(slot.retry)
+    slot.upload?.port?.postMessage(false)
+    slot.upload?.port?.close()
     if (slot.upload?.page) gl.deleteTexture(slot.upload.page)
     slot.pending = false
     slot.upload = slot.retry = slot.controller = slot.bytes = null
@@ -333,33 +371,45 @@ function pictures(project, listen, redraw, decoder) {
       let budget = (opened ? 256 : 1024) * 1024, until = 0
       for (let i = 0; i < places; i++) {
         const slot = slots[i], job = slot.upload
-        if (!job) continue
+        if (!job?.queue.length) continue
         if (!until) until = performance.now() + (opened ? 1.5 : 4)
         else if (!budget || performance.now() >= until) return
         if (!job.page) {
-          job.page = texture(slot.unit, null, job.levels.length - 1)
-          gl.texStorage2D(gl.TEXTURE_2D, job.levels.length, fonts ? gl.R8 : gl.RGBA8, job.width, job.height)
+          const { levels, width, height } = job.queue[0]
+          job.page = texture(slot.unit, null, levels.length - 1)
+          gl.texStorage2D(gl.TEXTURE_2D, levels.length, fonts ? gl.R8 : gl.RGBA8, width, height)
         } else bind(slot, job.page)
-        while (job.level < job.levels.length) {
-          const w = job.width >> job.level, h = job.height >> job.level
+        while (job.queue.length) {
+          const band = job.queue[0]
+          const w = band.width >> band.level, h = (band.rows || band.height) >> band.level
           // Even on a slow device, only one small copy can overrun the time budget.
-          const stride = w * (fonts ? 1 : 4) // font widths are multiples of eight
-          const rows = Math.min(h - job.row, Math.floor(Math.min(budget, 64 * 1024) / stride))
-          if (!rows || performance.now() >= until) {
-            bind(slot, slot.page || blank)
-            return
-          }
-          gl.texSubImage2D(gl.TEXTURE_2D, job.level, 0, job.row, w, rows, fonts ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE,
-            job.levels[job.level], stride * job.row)
+          const stride = w * (fonts ? 1 : 4)
+          const rows = Math.min(h - band.row, Math.floor(Math.min(budget, 64 * 1024) / stride))
+          if (!rows || performance.now() >= until) break
+          gl.texSubImage2D(gl.TEXTURE_2D, band.level, 0, (band.y >> band.level) + band.row, w, rows,
+            fonts ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, band.levels[band.level], stride * band.row)
           budget -= rows * stride
-          job.row += rows
-          if (job.row === h) { job.levels[job.level++] = null; job.row = 0 }
+          band.row += rows
+          if (band.row !== h) continue
+          band.row = 0
+          if (++band.level !== band.levels.length) continue
+          job.queue.shift()
+          if (band.more) {
+            const buffer = band.levels[0].buffer
+            job.port.postMessage(buffer, [buffer])
+          } else {
+            job.port?.close()
+            if (slot.page) gl.deleteTexture(slot.page)
+            slot.page = job.page
+            slot.upload = slot.controller = null
+            decode()
+            redraw()
+          }
         }
-        if (slot.page) gl.deleteTexture(slot.page)
-        slot.page = job.page
-        slot.upload = slot.controller = null
-        decode()
-        redraw()
+        if (slot.upload) {
+          bind(slot, slot.page || blank)
+          if (job.queue.length) return
+        }
       }
     },
   }

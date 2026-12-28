@@ -70,7 +70,7 @@ export function quadShader(text, pages, clips = false, fontFirst = 0) {
   })
 }
 
-// The web player takes the original file. Check the header here and again in an offline download.
+// Check the source header. Color downloads keep the file, font downloads carry its packed alpha.
 export function checkPictureFile(file, bytes) {
   const bad = () => { throw Error(`Supply a valid still PNG or WebP at ${file}.`) }
   if (bytes.length > 12 << 20) throw Error(`Reduce ${file} to at most 12 MiB`)

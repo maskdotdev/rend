@@ -1,0 +1,1 @@
+Package { name: "strip", caps: [], entry: "strip.convert", ffi: Ffi { symbols: ["convert"] } }

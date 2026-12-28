@@ -1,0 +1,44 @@
+namespace strip
+
+// Process a multiple of eight rows. Every box used by all three levels
+// stays inside the strip, so the result is independent of strip height.
+@export("convert")
+pub fn convert(mut rgba: [u32], width: u32, height: u32) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || h == 0 || w%8 != 0 || h%8 != 0 || w > 4096 || h > 4096 || rgba.len() != w*h/64*85 { return 0 }
+    for i in 0..w*h {
+        let p = rgba[i]
+        let alpha = p>>24
+        if alpha == 255 { continue }
+        if alpha == 0 { rgba[i] = 0; continue }
+        let r = ((p&255)*alpha+127)/255
+        let g = (((p>>8)&255)*alpha+127)/255
+        let b = (((p>>16)&255)*alpha+127)/255
+        rgba[i] = r | (g<<8) | (b<<16) | (alpha<<24)
+    }
+    let src = 0u64
+    for _ in 0..3 {
+        let dst = src+w*h
+        let at = dst
+        for y in 0..h/2 {
+            let row = src+y*2*w
+            for x in 0..w/2 {
+                let k = row+2*x
+                let a = rgba[k]
+                let b = rgba[k+1]
+                let c = rgba[k+w]
+                let d = rgba[k+w+1]
+                let pair = 0x00ff00ffu32
+                let rb = ((a&pair)+(b&pair)+(c&pair)+(d&pair)+0x00020002)>>2
+                let ga = (((a>>8)&pair)+((b>>8)&pair)+((c>>8)&pair)+((d>>8)&pair)+0x00020002)>>2
+                rgba[at] = (rb&pair) | ((ga&pair)<<8)
+                at += 1
+            }
+        }
+        src = dst
+        w /= 2
+        h /= 2
+    }
+    1
+}

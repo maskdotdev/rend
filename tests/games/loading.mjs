@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { inflateSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
 import { root } from "../../tools/pixels/build.mjs"
 import { difference, loadPlaywright } from "../../tools/pixels/pictures.mjs"
@@ -113,7 +114,71 @@ async function opening() {
       assert.equal(each.reduce((sum, n) => sum + n), all)
       assert.ok(Math.max(...each) <= most && Math.max(...each) > most / 2, `picture ${file} took ${Math.max(...each)} bytes of a frame`)
     }
+    // A partly uploaded texture never produces an arrival. Cancelling
+    // must wake a stalled decoder and discard every late strip.
+    history[99] = 0x80000001
+    pictures.follow()
+    await new Promise(done => setTimeout(done))
+    const { place, ticket } = asked.at(-1), replies = []
+    const port = { postMessage(value) { replies.push(value) }, close() {} }
+    const band = { place, ticket, width: 8, height: 32, rows: 8, y: 0, port, more: true,
+      levels: [8, 4, 2, 1].map(n => new Uint8Array(4 * n * n)) }
+    await worker.onmessage({ data: band })
+    pictures.upload()
+    assert.equal(pictures.waiting(words(4, 2, 0, 1)), true)
+    assert(replies[0] instanceof ArrayBuffer)
+    history[99] = 0x80000002
+    pictures.follow()
+    assert.equal(replies[1], false)
+    await worker.onmessage({ data: { ...band, port: undefined, y: 8 } })
+    await worker.onmessage({ data: { place, ticket, cancelled: true } })
+    await new Promise(done => setTimeout(done))
+    assert.equal(asked.at(-1).file, 2)
+    assert.notEqual(asked.at(-1).ticket, ticket)
+    assert.equal(pictures.waiting(words(4, 2, 0, 2)), true)
   } finally { Object.assign(globalThis, real) }
+}
+
+// Compare the shipped module with a byte-at-a-time implementation. Use a
+// non-square image, a short last strip, and every alpha including 0 and 255.
+async function strips(html) {
+  const script = inflateSync(Buffer.from(html.match(/from\(atob\("([^"]+)"/)[1], "base64")).toString()
+  const code = inflateSync(Buffer.from(script.match(/strips:"([^"]+)"/)[1], "base64"))
+  assert(code.length < 8192)
+  const { instance: { exports: kernel } } = await WebAssembly.instantiate(code)
+  const width = 520, height = 536, step = 504
+  const pixels = new Uint8Array(width * height * 4)
+  for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 71 + (i >>> 7) * 43) & 255
+  const expected = [pixels.slice()]
+  for (let i = 0; i < pixels.length; i += 4) {
+    for (let k = i; k < i + 3; k++) expected[0][k] = (pixels[k] * pixels[i + 3] + 127) / 255 | 0
+  }
+  for (let l = 1; l <= 3; l++) {
+    const from = expected[l - 1], stride = (width >> (l - 1)) * 4
+    const to = new Uint8Array(from.length / 4)
+    let at = 0
+    for (let y = 0; y < from.length; y += 2 * stride) {
+      for (let x = y; x < y + stride; x += 8) {
+        for (let k = x; k < x + 4; k++) to[at++] = (from[k] + from[k + 4] + from[k + stride] + from[k + stride + 4] + 2) >> 2
+      }
+    }
+    expected.push(to)
+  }
+  const at = kernel.blood_alloc(width * step / 64 * 85 * 4, 16)
+  for (let y = 0; y < height; y += step) {
+    const rows = Math.min(height - y, step), words = width * rows / 64 * 85
+    const bytes = new Uint8Array(kernel.memory.buffer, at, words * 4)
+    bytes.set(pixels.subarray(y * width * 4, (y + rows) * width * 4))
+    assert.equal(kernel.convert(at, words - 1, width, rows), 0)
+    assert.equal(kernel.convert(at, words, width, rows), 1)
+    let offset = 0
+    for (const [l, level] of expected.entries()) {
+      const start = (y >> l) * (width >> l) * 4, length = (rows >> l) * (width >> l) * 4
+      assert.deepEqual(bytes.subarray(offset, offset + length), level.subarray(start, start + length))
+      offset += length
+    }
+    assert.equal(offset, bytes.length)
+  }
 }
 
 async function headless(readGame, machine, game, world) {
@@ -147,6 +212,7 @@ async function headless(readGame, machine, game, world) {
   const check = project => inspect(project, { target: "web", arch: target.arch, version: 1, artifact }, null, () => {})
   assert.throws(() => check({ ...game, downloadLimit: downloadBytes - 1 }), /must stay under/)
   const page = readFileSync(artifact, "utf8")
+  await strips(page)
   const pictures = [...page.matchAll(/id="picture(\d+)">([^<]*)<\/script>/g)]
   assert.equal(pictures.length, raw.pictures.files.length)
   for (const [, id, text] of pictures) assert.deepEqual(Buffer.from(text, "base64"), readFileSync(join(home, raw.pictures.files[id - 1])))
@@ -228,15 +294,25 @@ async function cost(readGame, { createCanvas, loadImage }) {
   const source = join(dir, "platform/web/pictures.mjs")
   writeFileSync(source, readFileSync(source, "utf8")
     .replace("if (bitmap) onPage", "const begin = performance.now(); if (bitmap) onPage")
-    .replace("const levels =", "const copied = performance.now(); const levels =")
-    .replace("width, height, levels },", "width, height, levels, timing: [copied - begin, performance.now() - copied] },")
-    .replace("    decoding = false", "    window.cost.jobs[place] = data.timing; decoding = false")
+    .replace("let free =", "const ready = performance.now(); let processing = 0, max = 0; let free =")
+    .replace("free--", "const started = performance.now(); free--")
+    .replace("const port = y", `processing += performance.now() - started
+        max = Math.max(max, canvas.width * canvas.height * 4 + rgba.byteLength + kernel.memory.buffer.byteLength)
+        const port = y`)
+    .replace("y, rows, levels, port,", "y, rows, levels, port, timing: [ready - begin, processing, max],")
+    .replace("    decoding = !!data.more", "    window.cost.jobs[place] = data.timing; decoding = !!data.more")
+    .replace("slot.upload.queue.push", `const bytes = data.levels[0].buffer.byteLength
+      window.cost.sent += bytes
+      window.cost.queued += bytes
+      window.cost.peak = Math.max(window.cost.peak, window.cost.queued)
+      slot.upload.queue.push`)
+    .replace("job.queue.shift()", "window.cost.queued -= band.levels[0].buffer.byteLength; job.queue.shift()")
     .replace("const bitmap = await createImageBitmap(blob, options)",
       "const begin = performance.now(), promise = createImageBitmap(blob, options), sent = performance.now(), bitmap = await promise, ready = performance.now()")
     .replace("worker.postMessage({ place, ticket, bitmap }, [bitmap])",
       "$&; window.cost.page[place] = [sent - begin, ready - sent, performance.now() - ready]")
     .replace("    upload() {", "    upload() { let work = false; const t = performance.now(); try {")
-    .replace("if (!job) continue", "if (!job) continue; work = true")
+    .replace("if (!job?.queue.length) continue", "$&; work = true")
     .replace("    },\n  }\n}", "    } finally { if (work) window.cost.upload.push(performance.now() - t) } },\n  }\n}"))
   const canvas = createCanvas(2048, 2048), image = await loadImage("examples/foxfire/assets/shrine.webp")
   canvas.getContext("2d").drawImage(image, 0, 0, 2048, 2048)
@@ -261,12 +337,13 @@ async function cost(readGame, { createCanvas, loadImage }) {
     try {
       const page = await client.newPage({ viewport: { width: 800, height: 400 } })
       page.on("pageerror", error => console.error(error))
+      page.on("console", line => { if (line.text().includes("Cannot load picture")) console.error(line.text()) })
       if (engine === chromium) {
         const session = await page.context().newCDPSession(page)
         await session.send("Emulation.setCPUThrottlingRate", { rate: 4 })
       }
       if (force) await page.addInitScript(noWorkerDecoder)
-      await page.addInitScript(() => { window.cost = { jobs: [], page: [], upload: [] } })
+      await page.addInitScript(() => { window.cost = { jobs: [], page: [], upload: [], sent: 0, queued: 0, peak: 0 } })
       await page.goto(url)
       await page.waitForFunction(() => window.rendTest)
       const renderer = await page.evaluate(() => {
@@ -283,10 +360,15 @@ async function cost(readGame, { createCanvas, loadImage }) {
       const result = await page.evaluate(() => ({ ...cost, elapsed: performance.now() - cost.start }))
       const late = result.upload.flatMap((ms, frame) => ms > 4 ? [{ frame, ms }] : [])
       const samples = result.upload.sort((a, b) => a - b)
-      console.log(engine.name(), renderer, { elapsed: result.elapsed, workerDecodeAndCopies: result.jobs,
+      console.log(engine.name(), renderer, { elapsed: result.elapsed, decodeProcessScratch: result.jobs, peakQueued: result.peak,
         pageStartWaitTransfer: result.page, uploadFrames: samples.length,
         p95: samples[Math.floor(samples.length * 0.95)], worst: samples.at(-1), late })
-      assert(result.jobs.length === 2 && samples.length >= 86)
+      // The game opens with a 1 MiB per-frame allowance, then drops to 256 KiB.
+      assert.equal(result.jobs.length, 2)
+      assert(result.sent >= 2048 * 2048 * 4 * 85 / 64 && samples.length >= Math.ceil(result.sent / 1048576))
+      assert.equal(result.queued, 0)
+      assert(result.peak > 0 && result.peak <= 3 * 1048576)
+      assert(result.jobs.every(([, , bytes]) => bytes > 0 && bytes <= 5 * 1048576))
       if (force) assert.equal(result.page.length, 2)
     } finally { await client.close() }
   }

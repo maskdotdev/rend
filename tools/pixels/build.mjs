@@ -150,6 +150,27 @@ export async function quadModule() {
   return join(dir, "quads.wasm")
 }
 
+// The worker lives outside the game. Only streamed color pages need this kernel.
+async function stripModule() {
+  const source = "platform/web/strip", ld = linker()
+  const key = () => digest(["rend", "tools/pixels/build.mjs", ...list(source, /\.blood$/)],
+    toolchain("./rend blood-path", ld + " --version"))
+  const dir = await cached({ name: "strips", title: "Picture strips" }, "web", key, dir => {
+    const cwd = join(dir, "build")
+    for (const file of list(source, /\.blood$/)) {
+      const target = join(cwd, relative(source, file))
+      mkdirSync(dirname(target), { recursive: true })
+      copyFileSync(here(file), target)
+    }
+    const compiler = execFileSync("./rend", ["blood-path"], { cwd: root, encoding: "utf8" }).trim()
+    execFileSync(compiler, ["build", "strip.convert", "--release", "--target", "wasm32-unknown-unknown",
+      "--emit", "cdylib", "-o", join(dir, "strip.wasm")], { cwd, stdio: ["ignore", 2, 2],
+      env: { ...process.env, BLOOD_WASM_LD: existsSync(here(ld)) ? here(ld) : ld } })
+    rmSync(cwd, { recursive: true })
+  })
+  return join(dir, "strip.wasm")
+}
+
 /** The art and icon that another folder's art.mjs makes for this game, or null. They are made once for each
  *  version of the module, the environment variables it names and the files it read. */
 export async function prepared(project, recipe) {
@@ -392,6 +413,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   const pages = presentation?.quads && await load("tools/pixels/lossless.mjs")
   if (pages) parts.push("tools/pixels/machine.mjs", "tools/pixels/lossless.mjs")
+  const strips = pictures && !pictures.fonts && await stripModule()
+  if (strips) parts.push(strips)
   if (pictures) parts.push(...pictures.files)
   if (music) {
     parts.push("tools/pixels/music.mjs")
@@ -415,6 +438,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     let inline = ""
     if (pictures) {
       const { files, ...options } = pictures
+      if (strips) options.strips = pack(read(strips))
       if (beside) options.paths = await picturePaths(project, beside)
       else {
         let i = 0
