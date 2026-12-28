@@ -104,6 +104,17 @@ Measure progress by the work a developer can finish with Blood and the dependenc
 - Run `node tests/pixels/check.mjs` and `node tests/pixels/tune.mjs` for planted faults, independent replay, difficulty goals and patches. Add `--native` to the Rend commands to isolate the native implementation.
 - Run `./rend blood test tools/export/projects --format=compact` for the resolver, playtesting, replay, inspection, check and tune commands. The launcher keeps the compiler cache under `.rend/projects/.workspace` between source edits. It replaces staged sources under a writer lock and rechecks their content before publishing an executable. Run `node tests/pixels/compare.mjs` to test watched edits against per-seed results and `node --test tests/games/describe.mjs` for the public command and export decisions. The [host bridge](../tools/export/resolver.mjs) retains the path to the executable for one process. Batch related requests to avoid repeated process launches. Always read fresh project data when a preview rebuilds.
 
+**Packet and shader measurements**
+
+Run `node tests/shade/native.mjs --benchmark` to compare seven alternating batches after warmup. Each batch draws twelve 960 × 540 frames from the same fixture. The Blood command starts a process, looks up the compiled worker, decodes PNGs and returns RGBA over a pipe. The Wasm painter is already in memory with decoded textures. This measures the choice facing a sheet host. It does not isolate shader arithmetic or measure gameplay.
+
+| Local Apple silicon run | Blood CLI median | Resident Wasm median | Web page before | Web page after |
+| --- | ---: | ---: | ---: | ---: |
+| Sunskip | 155.8 ms | 49.2 ms | 42,779 B | 42,737 B |
+| Wispwake | 231.0 ms | 79.6 ms | 2,543,203 B | 2,523,196 B |
+
+The web comparison starts at `aa08297` and uses the same games with the Blood packer. The Wasm digest and decompressed artwork matched for both games. Local build load varied. These samples do not establish a release budget. Keep the resident painter for replay sheets until measurements justify a change. For native checks, measure only the required samples and skip packets that cover none of them.
+
 **How a port earns its place**
 
 1. Record a clean reference and pin the inputs. Include both a small game and a demanding one. Exercise success, refusal, boundary values, interrupted work and damaged data where relevant.

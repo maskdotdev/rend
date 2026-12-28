@@ -12,4 +12,3 @@ fn meter_texture(path: str, atlas: bool) -> Texture needs { std.sys.Fs } fails {
     if bytes.len() > 16 * 1024 * 1024 { fail ProbeBroken { message: "Too large a texture at $path" } }
     try { texture_png(bytes, path)? } catch { Invalid { message } => fail ProbeBroken { message } }
 }
-

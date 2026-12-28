@@ -2,6 +2,7 @@
 // Exercise overlapping sprites, off-screen edges, translucent materials and a second frame.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { performance } from "node:perf_hooks"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { moth, tidy } from "../pixels/moth.mjs"
@@ -27,6 +28,28 @@ for (const name of ["sunskip", "wispwake"]) {
   }
   assert.throws(() => execFileSync("./rend", ["render", name], { input: input.subarray(1), stdio: "pipe" }),
     /Expected whole packet frames/)
+  if (process.argv.includes("--benchmark")) {
+    // Charge the CLI for process startup, PNG decoding and the pipe. The reference
+    // runs in this process with an already compiled shader and decoded textures.
+    const batch = Buffer.concat(Array(12).fill(input.subarray(frameWords * 4, frameWords * 8)))
+    const native = () => {
+      const bytes = execFileSync("./rend", ["render", name], { input: batch, maxBuffer: size * 12 + 1024 })
+      assert.equal(bytes.length, size * 12)
+    }
+    const reference = () => { for (let i = 0; i < 12; i++) paint(frames[1]) }
+    const timings = { native: [], reference: [] }
+    for (let i = 0; i < 8; i++) {
+      for (const run of i % 2 ? [reference, native] : [native, reference]) {
+        const start = performance.now()
+        run()
+        if (i) timings[run.name].push(performance.now() - start)
+      }
+    }
+    for (const [method, times] of Object.entries(timings)) {
+      times.sort((a, b) => a - b)
+      console.log(`${name} ${method}, 12 frames in ms, median ${times[3].toFixed(1)}, range ${times[0].toFixed(1)}–${times[6].toFixed(1)}`)
+    }
+  }
   console.log(`${name} matched the Wasm shader reference on all ${frames.length * width * height} pixels`)
 }
 
