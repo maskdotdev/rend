@@ -1,6 +1,8 @@
 // node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive | --startup] [--completion] [--slow-cpu]
 // --startup isolates adaptive pages in a new browser process per sample.
 // --completion separately measures when title and sprite fences have signaled.
+// With a zero title interval send input as soon as the player attaches,
+// before a pending shader can stall the first browser automation callback.
 // --slow-cpu runs only Chromium with 4x CPU throttling and its regular
 // GPU backend. Check the reported renderer before interpreting the run.
 // No network. Measure the actual exported player from a key press, including
@@ -22,10 +24,19 @@ function sample() {
   return encodePng({ width: 2048, height: 2048, data })
 }
 
-function installMeter(completion) {
+function installMeter({ completion, immediate }) {
   const gl = WebGL2RenderingContext.prototype
   const set = gl.texParameteri, store = gl.texStorage2D
   window.meter = {}
+  window.press = () => {
+    meter.input = window.begin = performance.now()
+    for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
+  }
+  Object.defineProperty(window,"rendTest",{ configurable:true, set(value) {
+    Object.defineProperty(window,"rendTest",{ configurable:true, writable:true, value })
+    meter.attached = performance.now()
+    if (immediate) press()
+  } })
   // Observe only the player's own first link and status check. The driver
   // can still defer other work until the first draw or shader use.
   if (completion) {
@@ -40,17 +51,26 @@ function installMeter(completion) {
       meter.contextCall = performance.now() - meter.contextStart
       return result
     }
-    const link = gl.linkProgram, query = gl.getProgramParameter
-    let first, linked
+    const link = gl.linkProgram, query = gl.getProgramParameter, extension = gl.getExtension
+    let first, linked, status
+    gl.getExtension = function(name) {
+      const result = extension.apply(this, arguments)
+      if (name === "KHR_parallel_shader_compile" && meter.polls === undefined) {
+        status = result?.COMPLETION_STATUS_KHR
+        meter.polls = 0
+      }
+      return result
+    }
     gl.linkProgram = function(program) {
       const result = link.apply(this, arguments)
       if (linked === undefined) {
         first = program
-        linked = performance.now()
+        meter.link = linked = performance.now()
       }
       return result
     }
     gl.getProgramParameter = function(program, key) {
+      if (program === first && key === status) meter.polls++
       if (program !== first || key !== this.LINK_STATUS) return query.apply(this, arguments)
       const start = performance.now()
       const result = query.apply(this, arguments)
@@ -80,19 +100,43 @@ function installMeter(completion) {
     }
     setTimeout(poll, 4)
   }
+  function title(context, kind, started) {
+    meter.title = performance.now()
+    meter.path = kind
+    if (completion) {
+      meter.drawCall = meter.title - started
+      watch(context, "titleGpu", 0)
+    }
+  }
+  // Walk's title is exactly one screen of #102030. Never fence a
+  // preliminary black clear, a partial rectangle or a dummy draw.
+  const color = gl.clearColor, clear = gl.clear, enable = gl.enable, disable = gl.disable
+  let solid = false, clipped = false
+  gl.enable = function(cap) {
+    if (cap === this.SCISSOR_TEST) clipped = true
+    return enable.apply(this, arguments)
+  }
+  gl.disable = function(cap) {
+    if (cap === this.SCISSOR_TEST) clipped = false
+    return disable.apply(this, arguments)
+  }
+  gl.clearColor = function(r,g,b,a) {
+    solid = r === 16/255 && g === 32/255 && b === 48/255 && a === 1
+    return color.apply(this, arguments)
+  }
+  gl.clear = function(mask) {
+    const opening = meter.title === undefined && solid && !clipped && (mask & this.COLOR_BUFFER_BIT)
+    const start = opening && performance.now()
+    const answer = clear.apply(this, arguments)
+    if (opening) title(this, "clear", start)
+    return answer
+  }
   const draw = gl.drawArraysInstanced
   gl.drawArraysInstanced = function () {
-    const started = completion && meter.title === undefined ? performance.now() : 0
+    const started = meter.title === undefined && performance.now()
     const answer = draw.apply(this, arguments)
-    // Walk submits two quads in one draw. Slot zero becomes a sprite as
-    // soon as the recorded arrival is visible to the game. No gl.finish.
-    if (meter.title === undefined) {
-      meter.title = performance.now()
-      if (completion) {
-        meter.drawCall = meter.title - started
-        watch(this, "titleGpu", 0)
-      }
-    }
+    if (meter.title === undefined) title(this, "quads", started)
+    // Slot zero becomes a sprite on the recorded arrival. No gl.finish.
     if (window.begin && meter.sprite === undefined && window.rendTest?.snapshot()[3] === 1) {
       meter.sprite = performance.now() - begin
       if (meter.preview !== undefined) meter.afterPreview = meter.sprite - meter.preview
@@ -139,9 +183,10 @@ function installMeter(completion) {
 
 async function play({ progressive, delay, completion }) {
   // Report the title interval separately. Early input can overlap GPU startup.
-  await new Promise(resolve => setTimeout(resolve, delay))
-  meter.input = window.begin = performance.now()
-  for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
+  if (delay) {
+    await new Promise(resolve => setTimeout(resolve, delay))
+    press()
+  }
   while (performance.now() - begin < 10000 && failure.hidden) {
     await new Promise(requestAnimationFrame)
     if (meter.error) throw Error(meter.error)
@@ -204,20 +249,24 @@ try {
             const cdp = await page.context().newCDPSession(page)
             await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
           }
-          await page.addInitScript(installMeter, completion)
+          await page.addInitScript(installMeter, { completion, immediate:delay === 0 })
           await page.goto(urls[kind])
           await page.waitForFunction(() => window.rendTest)
+          const times = await page.evaluate(play, {progressive:kind !== "whole", delay, completion})
           if (!round && kind === variants[0]) console.log(name, await page.evaluate(() => {
             const gl = game.getContext("webgl2")
             const info = gl.getExtension("WEBGL_debug_renderer_info")
             return gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)
           }))
-          const times = await page.evaluate(play, {progressive:kind !== "whole", delay, completion})
-          assert(times.title <= times.input && times.sprite >= times.storage)
+          assert(times.title <= times.attached && times.attached <= times.input && times.sprite >= times.storage)
           if (completion) {
             assert(times.contextCall >= 0 && times.contextGpu >= times.contextCall)
             assert(times.drawCall >= 0 && times.afterDraw >= 0)
             assert(times.linkGap >= 0 && times.linkWait >= 0)
+            if (kind === "adaptive") {
+              assert.equal(times.path,"clear")
+              assert(times.title <= times.link)
+            }
             assert(times.titleGpu >= times.title && times.spriteGpu >= times.sprite)
           }
           assert(times.format, "Supply a 2048 × 2048 picture")
@@ -230,10 +279,10 @@ try {
         if (startup) { await browser.close(); browser = undefined }
       }
       for (const [kind, rows] of Object.entries(samples)) {
-        for (const metric of ["contextStart", "contextCall", "linkGap", "linkWait", "drawCall", "afterDraw", "contextGpu", "title", "titleGpu", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "afterPreview", "ready", "sprite", "spriteGpu", "arrival", "lod0"]) {
+        for (const metric of ["contextStart", "contextCall", "link", "polls", "linkGap", "linkWait", "drawCall", "afterDraw", "contextGpu", "title", "titleGpu", "attached", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "afterPreview", "ready", "sprite", "spriteGpu", "arrival", "lod0"]) {
           if (!(metric in rows[0])) continue
           const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
-          console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), "ms")
+          console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), metric === "polls" ? "queries" : "ms")
         }
       }
     } finally { await browser?.close() }
