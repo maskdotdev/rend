@@ -112,6 +112,14 @@ test("native atlas commands preserve neighboring paint and leave failed stamps u
   run("latin", plain)
   assert.deepEqual(readFileSync(path), initial)
 
+  // A nonzero origin used to switch a gray atlas to RGBA on its second build.
+  rmSync(path)
+  const padded = { ...plain, x: 8, y: 8 }
+  run("latin", padded)
+  const offset = readFileSync(path)
+  run("latin", padded)
+  assert.deepEqual(readFileSync(path), offset)
+
   const painted = old()
   painted.data.set([50, 100, 150, 0, 80, 30, 5, 64])
   writeFileSync(path, encodePng(painted))

@@ -67,8 +67,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         let grow = args[1] == "latin"
         let patch = if grow { latin(args[0],obj)? } else { letters(args[0],obj)? }
         if args[2] != "-" {
-            let png = atlas(args[2],patch,grow)?
-            std.sys.Fs.write_atomic(args[2],png)?
+            if atlas(args[2],patch,grow)? is .Some(png) { std.sys.Fs.write_atomic(args[2],png)? }
             std.sys.Stdio.write_out(patch.source)?
             if !grow { std.sys.Stdio.write_out("\n")? }
             return 0
