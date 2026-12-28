@@ -610,6 +610,8 @@ Blood starts each requested page at its coarsest usable mip, then adds detail ac
 
 The budget adapts to the display and pressure signals. Treat it as a target for [resident streamed texture data](engineering-plan.md#adaptive-texture-residency). Small and unaligned pictures must fit whole. Leave headroom for temporary replacements, permanent atlases, framebuffers and the driver. A web export can still fetch an entire detail file even if the GPU keeps only part of it.
 
+The same setting enables [adaptive uploads](engineering-plan.md#adaptive-uploads). The player measures time spent submitting pixels and reduces the amount it sends when submissions are expensive or a frame is late. Compressed pages and RGBA fallbacks have separate limits. The player keeps the last complete level visible while finer detail arrives. Timing changes how quickly the picture sharpens. A replay still waits for the recorded arrival.
+
 With this setting, the loader also learns repeated file transitions. It can predict one preview even without a `prefetch` list. A route supplies a starting guess and a fallback. Pressure suppresses new predictions. The prediction history lives in the presenter and never enters a recording.
 
 #### Choose which files to keep

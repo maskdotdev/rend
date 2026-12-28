@@ -25,14 +25,18 @@ static void sample(GLuint program, uint8_t pixel[4]) {
 }
 
 int main(int argc, char **argv) {
+    const Uint64 launched = SDL_GetTicksNS();
     assert(argc >= 3 && SESSION_FIRST == 1 && SESSION_PLACES >= 2);
     assert(SDL_Init(SDL_INIT_VIDEO));
+    const Uint64 video = SDL_GetTicksNS();
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_Window *window = SDL_CreateWindow("Mip probe", 64,64,SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    const Uint64 windowed = SDL_GetTicksNS();
     SDL_GLContext context = SDL_GL_CreateContext(window);
     assert(context);
+    const Uint64 ready = SDL_GetTicksNS();
     char error[REND_ERROR] = {0};
     const char vs[] = "void main(){gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);}";
     const char fs[] = "out vec4 oColor; uniform sampler2D uPage1; uniform vec2 spot,uMip1; void main(){oColor=textureLod(uPage1,spot/((1.+uMip1.x)*vec2(textureSize(uPage1,0))),-uMip1.y);}";
@@ -50,7 +54,9 @@ int main(int argc, char **argv) {
     glViewport(0,0,1,1);
     glUniform2f(glGetUniformLocation(q.program,"spot"),100.0f,100.0f);
     uint8_t pixel[4];
-    sample(q.program,pixel);
+    // Only the predicted case has already drawn a title. Charge first-use
+    // shader compilation to the first textured draw on a cold start.
+    if (SDL_getenv("REND_WARM")) sample(q.program,pixel);
     const unsigned file = atoi(argv[2]);
     uint32_t waiting[SESSION_PLACES]={0x80000000u|file}, inbox[2+2*SESSION_PLACES], empty[SESSION_PLACES]={0};
     // A prediction alone cannot allocate a texture or advance a replay.
@@ -100,6 +106,8 @@ int main(int argc, char **argv) {
 #endif
     sample(q.program,pixel);
     if (argc==4) assert(pixel[0]>210 && pixel[1]<40 && pixel[2]<40);
+    printf("video %.3f window %.3f context %.3f prepare %.3f first readback %.3f ms, ",
+           (video-launched)/1e6,(windowed-video)/1e6,(ready-windowed)/1e6,(start-ready)/1e6,(start-launched+shown)/1e6);
     printf("file %u usable %.3f sampled %.3f full %.3f worst %.3f ms\n",file,first/1e6,shown/1e6,
            (SDL_GetTicksNS()-start)/1e6,worst/1e6);
 #ifdef SESSION_RESIDENCY

@@ -1,4 +1,5 @@
-// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive]
+// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive | --startup]
+// --startup isolates adaptive pages in a new browser process per sample.
 // No network. Measure the actual exported player from a key press, including
 // the wait for the next game step. A WebGL submission isn't scan-out.
 import assert from "node:assert/strict"
@@ -22,6 +23,17 @@ function installMeter() {
   const gl = WebGL2RenderingContext.prototype
   const set = gl.texParameteri, store = gl.texStorage2D
   window.meter = {}
+  const draw = gl.drawArraysInstanced
+  gl.drawArraysInstanced = function () {
+    const answer = draw.apply(this, arguments)
+    // Walk submits two quads in one draw. Slot zero becomes a sprite as
+    // soon as the recorded arrival is visible to the game. No gl.finish.
+    meter.title ??= performance.now()
+    if (window.begin && meter.sprite === undefined && window.rendTest?.snapshot()[3] === 1) {
+      meter.sprite = performance.now() - begin
+    }
+    return answer
+  }
   gl.texStorage2D = function (target, levels, format, width, height) {
     if (window.begin && width === height && width >= 256 && width === 128*(1 << levels)) {
       meter.width = width
@@ -62,7 +74,7 @@ function installMeter() {
 async function play({ progressive, delay }) {
   // Report the title interval separately. Early input can overlap GPU startup.
   await new Promise(resolve => setTimeout(resolve, delay))
-  window.begin = performance.now()
+  meter.input = window.begin = performance.now()
   for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
   while (performance.now() - begin < 10000 && failure.hidden) {
     await new Promise(requestAnimationFrame)
@@ -71,13 +83,14 @@ async function play({ progressive, delay }) {
     if (state[3] === 1) meter.ready ??= performance.now() - begin
     if (state[2] === 2 && state[3] === 1 && state[4] === 2) {
       meter.arrival ??= performance.now() - begin
-      if (!progressive || meter.lod0) return meter
+      if (meter.sprite !== undefined && (!progressive || meter.lod0)) return meter
     }
   }
   throw Error("Did not finish loading both places: " + failure.textContent)
 }
 
-const args = process.argv.slice(2).filter(x => x !== "--adaptive")
+const startup = process.argv.includes("--startup")
+const args = process.argv.slice(2).filter(x => !["--adaptive","--startup"].includes(x))
 const source = args[0], ext = source ? extname(source) : ".png"
 assert.match(ext, /^\.(png|webp)$/)
 const delay = Number(args[1] ?? 150)
@@ -88,8 +101,8 @@ process.chdir(root)
 mkdirSync(".rend/qa", { recursive: true })
 const dir = mkdtempSync(join(root, ".rend/qa/mip-time-"))
 try {
-  const variants = ["whole", "cold", "predicted"], urls = {}
-  if (process.argv.includes("--adaptive")) variants.push("adaptive")
+  const variants = startup ? ["adaptive"] : ["whole", "cold", "predicted"], urls = {}
+  if (!startup && process.argv.includes("--adaptive")) variants.push("adaptive")
   for (const variant of variants) {
     const home = join(dir, variant, "walk"), config = join(home, "export.json")
     cpSync("tests/games/walk", home, { recursive: true })
@@ -106,13 +119,15 @@ try {
   }
   const { chromium, webkit } = await loadPlaywright()
   for (const name of ["webkit", "chromium", "throttled"]) {
-    const browser = name === "webkit" ? await webkit.launch() : await chromium.launch({
+    const launch = () => name === "webkit" ? webkit.launch() : chromium.launch({
       args: name === "throttled" ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] :
         ["--enable-gpu", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])],
     })
+    let browser
     try {
       const samples = Object.fromEntries(variants.map(kind => [kind,[]]))
       for (let round = 0; round < 5; round++) {
+        browser ??= await launch()
         for (const kind of round % 2 ? [...variants].reverse() : variants) {
           const page = await browser.newPage({ viewport: { width: 800, height: 400 } })
           if (name === "throttled") {
@@ -122,12 +137,13 @@ try {
           await page.addInitScript(installMeter)
           await page.goto(urls[kind])
           await page.waitForFunction(() => window.rendTest)
-          if (!round && kind === "whole") console.log(name, await page.evaluate(() => {
+          if (!round && kind === variants[0]) console.log(name, await page.evaluate(() => {
             const gl = game.getContext("webgl2")
             const info = gl.getExtension("WEBGL_debug_renderer_info")
             return gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)
           }))
           const times = await page.evaluate(play, {progressive:kind !== "whole", delay})
+          assert(times.title <= times.input && times.sprite >= times.storage)
           assert(times.format, "Supply a 2048 × 2048 picture")
           assert.equal(times.width, kind === "adaptive" ? (times.format === 0x83f3 ? 1024 : 512) : 2048)
           if (kind !== "whole") assert(times.preview > 0 && times.lod0 >= times.preview)
@@ -135,14 +151,15 @@ try {
           console.log(name, kind, JSON.stringify(times))
           await page.close()
         }
+        if (startup) { await browser.close(); browser = undefined }
       }
       for (const [kind, rows] of Object.entries(samples)) {
-        for (const metric of ["room", "storage", "submitted", "sync", "lod3", "preview", "ready", "arrival", "lod0"]) {
+        for (const metric of ["title", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "ready", "sprite", "arrival", "lod0"]) {
           if (!(metric in rows[0])) continue
           const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
           console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), "ms")
         }
       }
-    } finally { await browser.close() }
+    } finally { await browser?.close() }
   }
 } finally { rmSync(dir, { recursive: true, force: true }) }

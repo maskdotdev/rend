@@ -260,6 +260,16 @@ Five local runs per variant on the M5 Pro during other build activity, with no n
 
 The early software-renderer run submitted its preview at 13.5 ms but waited much longer for the driver. Even with the longer interval the slowest adaptive software preview took 85.8 ms. Keep startup and low-end hardware in the test matrix. A smaller payload alone cannot guarantee a 50 ms first frame.
 
+#### Adaptive uploads
+
+For packaged games with `pictures.residencyMiB`, [Blood](../platform/stream/src/upload.blood) controls the upload allowance independently of texture allocation. A cheap GPU submission does not imply available memory. The scheduler keeps one 32-bit word each for compressed blocks and RGBA. It starts at 1 MiB and 256 KiB respectively, checks elapsed time between copies of at most 64 KiB and permits one copy to make progress. A single driver call can exceed 1.5 ms. Submission time measures host work and driver stalls, not GPU execution time.
+
+A submission over 1.5 ms halves the allowance and caps it to an estimate of what fits in 1.2 ms. A missed frame also halves it. Estimate cadence from recent active passes and ignore gaps outside 4–100 ms. After four fast, sufficiently full passes, grow by a quarter or at least one unit. A short tail alone cannot earn a bigger allowance. WebGL prioritizes previews and rotates the starting place. Native players send the sample to the existing decoder thread, which keeps the interpreter off the graphics thread. No timer or scheduler state enters the game or tape.
+
+Run `node --test tests/pixels/upload.mjs` to compare 2,000 decisions in the exported game and standalone decoder, exercise backoff and recovery, and check that the ordinary decoder omits this export. Run `node tests/pixels/gpu.mjs --gl --adaptive` to inject a slow submit, verify that only the affected grant shrinks and check colors and arrivals as the texture resizes. The cold probe draws its first pixel with the streamed texture. It reports video initialization, window creation, context setup and preparation separately from the request. The predicted probe draws once and waits 35 ms before requesting. These are offscreen GL measurements with a small probe shader.
+
+The quad fragment shader now loops over the same eight outline taps so the driver can compile the page-selection logic once per loop body. Check actual exported pages with `node tests/pixels/mip-time.mjs FILE.webp 150 --startup`. This starts a fresh browser for each of five samples per backend. No network or synthetic draw is involved. `title` and `input` are measured from navigation. All other times start at the input event. `preview` includes the production WebGL fence check, and `sprite` records the first draw submission using that file. Neither establishes scan-out. A 4× CPU slowdown with software rendering is a stress test. Keep physical older-device results separate.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.
