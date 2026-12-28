@@ -103,6 +103,23 @@ int main(int argc, char **argv) {
     printf("file %u usable %.3f sampled %.3f full %.3f worst %.3f ms\n",file,first/1e6,shown/1e6,
            (SDL_GetTicksNS()-start)/1e6,worst/1e6);
 #ifdef SESSION_RESIDENCY
+    // Inject one expensive block upload while the worker is idle. The
+    // next real transfer must be able to make progress at a one-unit grant.
+    SDL_LockMutex(s->lock);
+    s->sent = 65536;
+    s->busy = 5000;
+    s->kind = 1;
+    s->gap = 0;
+    SDL_SignalCondition(s->changed);
+    Uint64 feedback_start = SDL_GetTicksNS();
+    while (s->sent) {
+        SDL_UnlockMutex(s->lock);
+        assert(SDL_GetTicksNS()-feedback_start < 2000000000ull);
+        SDL_DelayNS(100000);
+        SDL_LockMutex(s->lock);
+    }
+    assert((s->grants[1] & 31) == 1 && (s->grants[0] & 31) == 4);
+    SDL_UnlockMutex(s->lock);
     // Inspect actual GL storage. A sampler clamp alone cannot pass this.
     const int widths[]={1024,512,2048};
     for (int i=0; i<3; i++) {

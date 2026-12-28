@@ -24,6 +24,14 @@ pub fn rend_blocks(mut pixels: [u32], w: u32, h: u32, y: u32, format: u32) -> u3
 }
 `
 
+export const uploadFile = "platform/stream/src/upload.blood"
+// Compile this scalar function directly into the presenter-facing module.
+// It has no pointers into the world or the decoder's private memory.
+export function uploadSource() {
+  return readFileSync(join(root, uploadFile), "utf8").replace("namespace image_stream", "")
+    .replace("pub fn upload(", '@export("rend_upload")\npub fn rend_upload(')
+}
+
 export const policyFile = "platform/stream/src/residency.blood"
 export const policyBridge = `
 @export("rend_residency")

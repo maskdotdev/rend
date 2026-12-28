@@ -425,8 +425,8 @@ function residency({ areas, residencyMiB, forecast }, slots, worker, listen, app
   }
 }
 
-export function createAdaptive(project, listen, redraw) {
-  return pictures(project, listen, redraw, colors, bakedBands, predictions, residency)
+export function createAdaptive(project, listen, redraw, schedule) {
+  return pictures(project, listen, redraw, colors, bakedBands, predictions, residency, schedule)
 }
 
 export function createProgressive(project, listen, redraw) {
@@ -445,7 +445,11 @@ export function createMasks(project, listen, redraw) {
   return pictures(project, listen, redraw, masks)
 }
 
-function pictures(project, listen, redraw, decoder, baked, predict, adaptive) {
+function pictures(project, listen, redraw, decoder, baked, predict, adaptive, schedule) {
+  // The presenter keeps the feedback words. The Blood call has scalar
+  // arguments only and never sees the game, the tape or a decoder buffer.
+  const grants = schedule && [schedule(0,0,0,0,0), schedule(0,0,0,0,1)]
+  let previousUpload = 0, nextUpload = 0
   const { places, first, kind, fonts } = project.pictures
   const slots = Array.from({ length: places }, (_, place) => ({
     place, unit: first + place + 2, file: 0, ticket: 0, failures: 0,
@@ -690,6 +694,8 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive) {
     lost() {
       idleUpload = null
       policy?.lost()
+      previousUpload = nextUpload = 0
+      if (grants) grants.fill(0)
       mips?.clear()
       blank = null
       for (const slot of slots) {
@@ -747,99 +753,117 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive) {
       }
       return waiting
     },
-    // One budget for all places together. Keep a partial texture out of the shader. Four times as much may go while the
-    // game opens, when a picture that is late looks worse than a frame that is.
+    // Share one allowance among the places. Adaptive pages rotate the
+    // first slot so a large refinement cannot starve a small fallback.
     upload() {
       if (confirming && !confirmMip()) return
       if (mips) idleUpload = this
       opened ||= slots.every(slot => slot.page || !slot.file) && slots.some(slot => slot.page)
       let budget = (opened ? 256 : 1024) * 1024, until = 0
-      // Finish requested previews before spending this frame on detail.
-      for (let pass = mips ? 0 : 1; pass < 2; pass++) for (let i = 0; i < places; i++) {
-        const slot = slots[i], job = slot.upload
-        if (mips && !!job?.queue[0]?.coarse !== (pass === 0)) continue
-        if (!job?.queue.length) continue
-        if (!until) {
-          idleUpload = null
-          until = performance.now() + (opened ? 1.5 : 4)
-          if (baked && job.queue[0].format) budget = 1024 * 1024
-        }
-        else if (!budget || performance.now() >= until) return
-        // Keep the ordinary in-play allowance when a compressed page
-        // finishes just before an RGBA fallback in another slot.
-        if (opened && !job.queue[0].format && budget > 256 * 1024) return
-        if (!job.page) {
-          const { levels, width, height, baked } = job.queue[0]
-          job.base = slot.base || 0
-          const count = (baked ? 4 : levels.length) - job.base
-          job.page = texture(slot.unit, null, count - 1)
-          const mode = job.queue[0].format
-          job.compressed = mode === 1 ? 0x83f3 : mode === 2 ? 0x9278 : mode === 3 ? 0x93b0 : 0
-          gl.texStorage2D(gl.TEXTURE_2D, count, job.compressed || (fonts ? gl.R8 : gl.RGBA8), width >> job.base, height >> job.base)
-        } else bind(slot, job.page)
-        while (job.queue.length) {
-          const band = job.queue[0]
-          const w = band.width >> band.level, h = (band.rows || band.height) >> band.level
-          // Even on a slow device, only one small copy can overrun the time budget.
-          const stride = w * (fonts || job.compressed ? 1 : 4)
-          let rows = Math.min(h - band.row, Math.floor(Math.min(budget, 64 * 1024) / stride))
-          if (job.compressed) rows &= ~3
-          if (!rows || performance.now() >= until) break
-          const y = (band.y >> band.level) + band.row
-          if (job.compressed) {
-            gl.compressedTexSubImage2D(gl.TEXTURE_2D, band.level-job.base, 0, y, w, rows, job.compressed,
-              band.levels[band.level], stride * band.row, stride * rows)
-          } else gl.texSubImage2D(gl.TEXTURE_2D, band.level-job.base, 0, y, w, rows,
-            fonts ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, band.levels[band.level], stride * band.row)
-          budget -= rows * stride
-          band.row += rows
-          if (band.row !== h) continue
-          band.row = 0
-          if (++band.level !== band.levels.length) continue
-          job.queue.shift()
-          // Expose only complete levels, numbered from the physical base.
-          const promote = band.coarse || (band.reverse && band.y+band.rows === band.height) || (job.early && !band.more)
-          // A rejected refinement must leave the last complete mip usable.
-          const lod = band.coarse ? 3-job.base : band.reverse ? band.level-1-job.base : 0
-          if (promote) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, lod)
-          if (band.coarse) {
-            const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
-            if (fence) {
-              confirming = { slot, fence }
-              bind(slot, slot.page || blank)
-              gl.flush()
-              // WebGL only signals a new sync after returning to the event
-              // loop. Try once between frames, then only at frame cadence.
-              setTimeout(() => {
-                if (confirming?.fence === fence && !document.hidden) confirmMip()
-              }, 3)
-              return
+      let began = 0, kind = 0, granted = 0
+      try {
+        // Finish requested previews before spending this frame on detail.
+        const firstSlot = nextUpload
+        for (let pass = mips ? 0 : 1; pass < 2; pass++) for (let i = 0; i < places; i++) {
+          const slot = slots[firstSlot ? (firstSlot+i)%places : i], job = slot.upload
+          if (mips && !!job?.queue[0]?.coarse !== (pass === 0)) continue
+          if (!job?.queue.length) continue
+          if (!until) {
+            idleUpload = null
+            began = performance.now()
+            until = began + (opened || schedule ? 1.5 : 4)
+            if (schedule) {
+              nextUpload = (slot.place+1)%places
+              kind = +!!job.queue[0].format
+              grants[kind] ||= schedule(0,0,0,0,kind)
+              granted = budget = (grants[kind] & 31) * 65536
+            } else if (baked && job.queue[0].format) budget = 1024 * 1024
+          } else if (!budget || performance.now() >= until) return
+          // Keep the ordinary in-play allowance when a compressed page
+          // finishes just before an RGBA fallback in another slot.
+          if (schedule && kind !== +!!job.queue[0].format) return
+          if (opened && !job.queue[0].format && budget > 256 * 1024) return
+          if (!job.page) {
+            const { levels, width, height, baked } = job.queue[0]
+            job.base = slot.base || 0
+            const count = (baked ? 4 : levels.length) - job.base
+            job.page = texture(slot.unit, null, count - 1)
+            const mode = job.queue[0].format
+            job.compressed = mode === 1 ? 0x83f3 : mode === 2 ? 0x9278 : mode === 3 ? 0x93b0 : 0
+            gl.texStorage2D(gl.TEXTURE_2D, count, job.compressed || (fonts ? gl.R8 : gl.RGBA8), width >> job.base, height >> job.base)
+          } else bind(slot, job.page)
+          while (job.queue.length) {
+            const band = job.queue[0]
+            const w = band.width >> band.level, h = (band.rows || band.height) >> band.level
+            // Even on a slow device, only one small copy can overrun the time budget.
+            const stride = w * (fonts || job.compressed ? 1 : 4)
+            let rows = Math.min(h - band.row, Math.floor(Math.min(budget, 64 * 1024) / stride))
+            if (job.compressed) rows &= ~3
+            if (!rows || (budget !== granted && performance.now() >= until)) break
+            const y = (band.y >> band.level) + band.row
+            if (job.compressed) {
+              gl.compressedTexSubImage2D(gl.TEXTURE_2D, band.level-job.base, 0, y, w, rows, job.compressed,
+                band.levels[band.level], stride * band.row, stride * rows)
+            } else gl.texSubImage2D(gl.TEXTURE_2D, band.level-job.base, 0, y, w, rows,
+              fonts ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, band.levels[band.level], stride * band.row)
+            budget -= rows * stride
+            band.row += rows
+            if (band.row !== h) continue
+            band.row = 0
+            if (++band.level !== band.levels.length) continue
+            job.queue.shift()
+            // Expose only complete levels, numbered from the physical base.
+            const promote = band.coarse || (band.reverse && band.y+band.rows === band.height) || (job.early && !band.more)
+            // A rejected refinement must leave the last complete mip usable.
+            const lod = band.coarse ? 3-job.base : band.reverse ? band.level-1-job.base : 0
+            if (promote) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, lod)
+            if (band.coarse) {
+              const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+              if (fence) {
+                confirming = { slot, fence }
+                bind(slot, slot.page || blank)
+                gl.flush()
+                // WebGL only signals a new sync after returning to the event
+                // loop. Try once between frames, then only at frame cadence.
+                setTimeout(() => {
+                  if (confirming?.fence === fence && !document.hidden) confirmMip()
+                }, 3)
+                return
+              }
+            }
+            if (promote || (!band.more && job.compressed)) {
+              const error = gl.getError()
+              if (error !== gl.NO_ERROR) return rejected(slot, job, error)
+            }
+            if (promote && band.more) {
+              job.lod = lod
+              if (slot.page !== job.page) publish(slot, job)
+              redraw()
+              if (band.coarse) break
+            }
+            if (band.more) {
+              const buffer = band.levels[band.levels.length - 1].buffer
+              job.port.postMessage(buffer, [buffer])
+            } else {
+              job.port?.close()
+              if (slot.page !== job.page) publish(slot, job)
+              slot.upload = slot.controller = null
+              decode()
+              redraw()
             }
           }
-          if (promote || (!band.more && job.compressed)) {
-            const error = gl.getError()
-            if (error !== gl.NO_ERROR) return rejected(slot, job, error)
-          }
-          if (promote && band.more) {
-            job.lod = lod
-            if (slot.page !== job.page) publish(slot, job)
-            redraw()
-            if (band.coarse) break
-          }
-          if (band.more) {
-            const buffer = band.levels[band.levels.length - 1].buffer
-            job.port.postMessage(buffer, [buffer])
-          } else {
-            job.port?.close()
-            if (slot.page !== job.page) publish(slot, job)
-            slot.upload = slot.controller = null
-            decode()
-            redraw()
+          if (slot.upload) {
+            bind(slot, slot.page || blank)
+            if (job.queue.length && !job.early) return
           }
         }
-        if (slot.upload) {
-          bind(slot, slot.page || blank)
-          if (job.queue.length && !job.early) return
+      } finally {
+        if (schedule) {
+          if (granted > budget) {
+            const gap = previousUpload ? (began-previousUpload)*1000 : 0
+            grants[kind] = schedule(grants[kind], granted-budget, (performance.now()-began)*1000, gap, kind)
+            previousUpload = began
+          } else previousUpload = 0
         }
       }
     },

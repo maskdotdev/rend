@@ -1,0 +1,37 @@
+namespace image_stream
+
+// One word per transfer class in the presenter. Bits 0..4 grant 64 KiB
+// units, bits 5..8 count clean frames, the high bits track frame spacing
+// in microseconds. Zero starts at the existing ceiling. No game state.
+pub fn upload(state: u32, bytes: u32, busy: u32, gap: u32, blocks: u32) -> u32 {
+    let ceiling = if blocks == 0 { 4u32 } else { 16u32 }
+    let units = if state == 0 { ceiling } else { std.num.clamp(state & 31,1u32,ceiling) }
+    let clean = (state >> 5) & 15
+    let cadence = state >> 9
+    let late = false
+    // Only consecutive frames with work provide pacing feedback. Don't
+    // mistake a paused tab or a stable 30 Hz display for a slow upload.
+    if gap >= 4000 && gap <= 100000 {
+        if cadence == 0 { cadence = gap }
+        late = gap > cadence + cadence/2 + 1500
+        cadence = (cadence*7 + gap)/8
+    }
+    if bytes > 0 {
+        if busy > 1500 || late {
+            units = std.num.max(1u32,units/2)
+            if busy > 1500 {
+                let used = std.num.min(bytes,1048576u32)
+                let affordable = (used*1200/busy) >> 16
+                units = std.num.min(units,std.num.max(1u32,affordable))
+            }
+            clean = 0
+        } else if busy <= 750 && bytes >= units*32768 {
+            clean += 1
+            if clean >= 4 {
+                units = std.num.min(ceiling,units + std.num.max(1u32,units/4))
+                clean = 0
+            }
+        } else { clean = 0 }
+    }
+    (cadence << 9) | (clean << 5) | units
+}

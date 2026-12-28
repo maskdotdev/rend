@@ -50,6 +50,9 @@ typedef struct {
     wasm_function_inst_t entry;
 #ifdef REND_BLOCKS
     wasm_function_inst_t blocks;
+#ifdef SESSION_RESIDENCY
+    wasm_function_inst_t upload;
+#endif
 #endif
     uint32_t address;
     uint8_t code[sizeof stream_code];
@@ -68,6 +71,10 @@ static bool decoder_open(Decoder *d) {
 #ifdef REND_BLOCKS
     d->blocks = wasm_runtime_lookup_function(d->instance, "rend_blocks");
     if (!d->blocks) return false;
+#ifdef SESSION_RESIDENCY
+    d->upload = wasm_runtime_lookup_function(d->instance, "rend_upload");
+    if (!d->upload) return false;
+#endif
 #endif
     wasm_function_inst_t alloc = wasm_runtime_lookup_function(d->instance, "blood_alloc");
     const unsigned size = PACKED + HISTORY + OUTPUT * 4;
@@ -101,6 +108,19 @@ static const uint8_t *encode(Decoder *d, unsigned w, unsigned h, unsigned y, uns
 #endif
 
 #ifdef SESSION_RESIDENCY
+// Called on the decoder thread. This scalar entry cannot overwrite a
+// partially decoded strip, even when the worker is waiting for queue space.
+static uint32_t upload_plan(Decoder *d, uint32_t state, unsigned bytes, unsigned busy, unsigned gap, unsigned blocks) {
+#if defined(REND_COMPILED) || defined(REND_STREAM_LIBRARY)
+    (void)d;
+    return rend_upload(state, bytes, busy, gap, blocks);
+#else
+    uint32_t args[] = {state, bytes, busy, gap, blocks};
+    if (!wasm_runtime_call_wasm(d->env, d->upload, 5, args)) return 0;
+    return args[0];
+#endif
+}
+
 static const uint8_t *encode_detail(Decoder *d, unsigned w, unsigned h, unsigned y,
                                    unsigned format, unsigned base, unsigned bytes) {
 #if defined(REND_COMPILED) || defined(REND_STREAM_LIBRARY)

@@ -61,10 +61,26 @@ struct Pictures {
 #endif
 #ifdef SESSION_RESIDENCY
     uint32_t plan[128];
+    // Only the display thread touches previous. All grants and feedback
+    // are protected by the queue lock. Never call the worker VM from GL.
+    Uint64 previous;
+    uint32_t grants[2];
+    unsigned sent, busy, gap, kind;
+    bool schedule_error;
     bool dirty;
 #endif
     Decoder decoder;
 };
+
+#ifdef SESSION_RESIDENCY
+static void feedback(Pictures *s) {
+    if (!s->sent || s->schedule_error) return;
+    uint32_t *grant = &s->grants[s->kind];
+    *grant = upload_plan(&s->decoder, *grant, s->sent, s->busy, s->gap, s->kind);
+    if (!(*grant & 31)) s->schedule_error = true;
+    s->sent = 0;
+}
+#endif
 
 // The producer checks the ticket before each read and before publication.
 // A cancelled read, even one which failed, cannot affect a newer request.
@@ -92,7 +108,12 @@ static bool full(const Pictures *s, const Strip *b) {
 
 static bool room(Pictures *s, const Strip *b) {
     SDL_LockMutex(s->lock);
-    while (current(s, b) && full(s, b)) SDL_WaitCondition(s->changed, s->lock);
+    while (current(s, b) && full(s, b)) {
+        SDL_WaitCondition(s->changed, s->lock);
+#ifdef SESSION_RESIDENCY
+        feedback(s);
+#endif
+    }
     bool ok = current(s, b);
     SDL_UnlockMutex(s->lock);
     return ok;
@@ -375,8 +396,15 @@ static int SDLCALL loader(void *context) {
     bool started = decoder_open(&s->decoder);
     unsigned next = 0;
     SDL_LockMutex(s->lock);
+#ifdef SESSION_RESIDENCY
+    if (started) for (unsigned kind = 0; kind < 2; ++kind) {
+        s->grants[kind] = upload_plan(&s->decoder, 0, 0, 0, 0, kind);
+        if (!(s->grants[kind] & 31)) s->schedule_error = true;
+    }
+#endif
     while (!s->quit) {
 #ifdef SESSION_RESIDENCY
+        if (started) feedback(s);
         if (s->dirty) {
             if (started) started = replan(s, &next);
             s->dirty = false;
@@ -535,8 +563,7 @@ void pictures_follow(Pictures *s, const uint32_t *wanted) {
     }
 }
 
-bool pictures_upload(Pictures *s, char *error) {
-    if (!SDL_GetAtomicInt(&s->queued)) return true;
+static bool transfer(Pictures *s, char *error, Uint64 until, unsigned *sent, unsigned *kind) {
     unsigned budget = STRIP;
 #ifdef REND_BAKED
     bool first_band = true;
@@ -544,21 +571,39 @@ bool pictures_upload(Pictures *s, char *error) {
 #ifdef SESSION_MIP_FIRST
     bool presented = false;
 #endif
-    const Uint64 until = SDL_GetTicksNS() + 1500000;
+#ifndef SESSION_RESIDENCY
+    (void)sent;
+    (void)kind;
+#endif
     for (;;) {
         SDL_LockMutex(s->lock);
         if (!s->used) { SDL_UnlockMutex(s->lock); break; }
         Strip *b = &s->queue[s->first];
         bool valid = current(s, b);
+#ifdef SESSION_RESIDENCY
+        if (s->schedule_error) {
+            SDL_UnlockMutex(s->lock);
+            SDL_snprintf(error, REND_ERROR, "Cannot schedule picture uploads");
+            return false;
+        }
+        if (valid && first_band) {
+            *kind = !!b->format;
+            budget = (s->grants[*kind] & 31) * 65536;
+        }
+#endif
         SDL_UnlockMutex(s->lock);
 #ifdef REND_BAKED
 #ifdef SESSION_MIP_FIRST
         // Give a newly usable page a frame before spending time on detail.
         if (presented && b->early && b->level != 3) return true;
 #endif
+#ifdef SESSION_RESIDENCY
+        if (valid && *kind != (unsigned)!!b->format) return true;
+#else
         if (valid && b->format && first_band) budget = 4*STRIP;
         if (valid && !b->format && budget > STRIP) return true;
-        first_band = false;
+#endif
+        if (valid) first_band = false;
 #endif
         // The producer cannot reuse this slot until we retire it. Leave
         // partially uploaded bands at the front across frame boundaries.
@@ -569,7 +614,11 @@ bool pictures_upload(Pictures *s, char *error) {
             if (!left) { b->level++; continue; }
             unsigned rows = SDL_min(left, budget / pitch);
 #ifdef REND_BAKED
+#ifdef SESSION_RESIDENCY
+            rows = SDL_min(rows, 65536 / pitch);
+#else
             if (b->format) rows = SDL_min(rows, 65536 / pitch);
+#endif
 #endif
             if (b->format) rows &= ~3u;
             if (!rows) return true;
@@ -595,6 +644,9 @@ bool pictures_upload(Pictures *s, char *error) {
             if (last) s->slots[b->place].ready = true;
             b->offset += rows * pitch;
             budget -= rows * pitch;
+#ifdef SESSION_RESIDENCY
+            *sent += rows * pitch;
+#endif
             b->sent += rows;
             if (rows == left) { b->sent = 0; b->level++; }
             if (!budget || SDL_GetTicksNS() >= until) break;
@@ -615,6 +667,36 @@ bool pictures_upload(Pictures *s, char *error) {
         SDL_UnlockMutex(s->lock);
         if (!budget || SDL_GetTicksNS() >= until) break;
     }
+    return true;
+}
+
+bool pictures_upload(Pictures *s, char *error) {
+    if (!SDL_GetAtomicInt(&s->queued)) {
+#ifdef SESSION_RESIDENCY
+        s->previous = 0;
+#endif
+        return true;
+    }
+    unsigned sent = 0, kind = 0;
+    Uint64 start = SDL_GetTicksNS();
+    if (!transfer(s, error, start + 1500000, &sent, &kind)) return false;
+#ifdef SESSION_RESIDENCY
+    if (sent) {
+        Uint64 busy = (SDL_GetTicksNS() - start) / 1000;
+        Uint64 gap = s->previous ? (start - s->previous) / 1000 : 0;
+        s->previous = start;
+        SDL_LockMutex(s->lock);
+        // Coalesce while the producer is decoding. A slow frame wins.
+        if (!s->sent || busy >= s->busy) {
+            s->sent = sent;
+            s->busy = (unsigned)SDL_min(busy, 1000000);
+            s->gap = (unsigned)SDL_min(gap, 1000000);
+            s->kind = kind;
+        }
+        SDL_SignalCondition(s->changed);
+        SDL_UnlockMutex(s->lock);
+    }
+#endif
     return true;
 }
 
