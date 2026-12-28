@@ -1,5 +1,6 @@
-// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive | --startup]
+// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive | --startup] [--completion]
 // --startup isolates adaptive pages in a new browser process per sample.
+// --completion separately measures when title and sprite fences have signaled.
 // No network. Measure the actual exported player from a key press, including
 // the wait for the next game step. A WebGL submission isn't scan-out.
 import assert from "node:assert/strict"
@@ -19,18 +20,38 @@ function sample() {
   return encodePng({ width: 2048, height: 2048, data })
 }
 
-function installMeter() {
+function installMeter(completion) {
   const gl = WebGL2RenderingContext.prototype
   const set = gl.texParameteri, store = gl.texStorage2D
   window.meter = {}
+  function watch(context, key, origin) {
+    const fence = context.fenceSync(context.SYNC_GPU_COMMANDS_COMPLETE, 0)
+    if (!fence) throw Error("Cannot fence " + key)
+    context.flush()
+    function poll() {
+      const result = context.clientWaitSync(fence, 0, 0)
+      if (result === context.TIMEOUT_EXPIRED) return setTimeout(poll, 4)
+      context.deleteSync(fence)
+      if (result !== context.ALREADY_SIGNALED && result !== context.CONDITION_SATISFIED) {
+        meter.error = "Cannot confirm " + key
+        return
+      }
+      meter[key] = performance.now() - origin
+    }
+    setTimeout(poll, 4)
+  }
   const draw = gl.drawArraysInstanced
   gl.drawArraysInstanced = function () {
     const answer = draw.apply(this, arguments)
     // Walk submits two quads in one draw. Slot zero becomes a sprite as
     // soon as the recorded arrival is visible to the game. No gl.finish.
-    meter.title ??= performance.now()
+    if (meter.title === undefined) {
+      meter.title = performance.now()
+      if (completion) watch(this, "titleGpu", 0)
+    }
     if (window.begin && meter.sprite === undefined && window.rendTest?.snapshot()[3] === 1) {
       meter.sprite = performance.now() - begin
+      if (completion) watch(this, "spriteGpu", begin)
     }
     return answer
   }
@@ -71,26 +92,29 @@ function installMeter() {
   }
 }
 
-async function play({ progressive, delay }) {
+async function play({ progressive, delay, completion }) {
   // Report the title interval separately. Early input can overlap GPU startup.
   await new Promise(resolve => setTimeout(resolve, delay))
   meter.input = window.begin = performance.now()
   for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
   while (performance.now() - begin < 10000 && failure.hidden) {
     await new Promise(requestAnimationFrame)
+    if (meter.error) throw Error(meter.error)
     const state = rendTest.snapshot()
     if (state[1]) meter.room ??= performance.now() - begin
     if (state[3] === 1) meter.ready ??= performance.now() - begin
     if (state[2] === 2 && state[3] === 1 && state[4] === 2) {
       meter.arrival ??= performance.now() - begin
-      if (meter.sprite !== undefined && (!progressive || meter.lod0)) return meter
+      if (meter.sprite !== undefined && (!progressive || meter.lod0) &&
+          (!completion || (meter.titleGpu && meter.spriteGpu))) return meter
     }
   }
-  throw Error("Did not finish loading both places: " + failure.textContent)
+  throw Error("Did not finish loading both places: " + (failure.textContent || JSON.stringify(meter)))
 }
 
 const startup = process.argv.includes("--startup")
-const args = process.argv.slice(2).filter(x => !["--adaptive","--startup"].includes(x))
+const completion = process.argv.includes("--completion")
+const args = process.argv.slice(2).filter(x => !["--adaptive","--startup","--completion"].includes(x))
 const source = args[0], ext = source ? extname(source) : ".png"
 assert.match(ext, /^\.(png|webp)$/)
 const delay = Number(args[1] ?? 150)
@@ -134,7 +158,7 @@ try {
             const cdp = await page.context().newCDPSession(page)
             await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
           }
-          await page.addInitScript(installMeter)
+          await page.addInitScript(installMeter, completion)
           await page.goto(urls[kind])
           await page.waitForFunction(() => window.rendTest)
           if (!round && kind === variants[0]) console.log(name, await page.evaluate(() => {
@@ -142,8 +166,9 @@ try {
             const info = gl.getExtension("WEBGL_debug_renderer_info")
             return gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)
           }))
-          const times = await page.evaluate(play, {progressive:kind !== "whole", delay})
+          const times = await page.evaluate(play, {progressive:kind !== "whole", delay, completion})
           assert(times.title <= times.input && times.sprite >= times.storage)
+          if (completion) assert(times.titleGpu >= times.title && times.spriteGpu >= times.sprite)
           assert(times.format, "Supply a 2048 × 2048 picture")
           assert.equal(times.width, kind === "adaptive" ? (times.format === 0x83f3 ? 1024 : 512) : 2048)
           if (kind !== "whole") assert(times.preview > 0 && times.lod0 >= times.preview)
@@ -154,7 +179,7 @@ try {
         if (startup) { await browser.close(); browser = undefined }
       }
       for (const [kind, rows] of Object.entries(samples)) {
-        for (const metric of ["title", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "ready", "sprite", "arrival", "lod0"]) {
+        for (const metric of ["title", "titleGpu", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "ready", "sprite", "spriteGpu", "arrival", "lod0"]) {
           if (!(metric in rows[0])) continue
           const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
           console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), "ms")

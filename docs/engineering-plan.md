@@ -286,6 +286,16 @@ In a single cold native adaptive probe, SDL video initialization took 115.7 ms, 
 
 For six alternating macOS replays per build, median maximum RSS went from 114.77 to 114.45 MiB. Median peak footprint went from 197.81 to 196.94 MiB as reported by `/usr/bin/time -l`. The ranges overlap. All twelve runs verified 480 inputs with hash `412284216`. With the compact Walk fixture, package size changed by +1,000 bytes on macOS, +721 on Windows, +1,512 on iOS and zero on Android. The small adaptive web fixture grew by 598 bytes offline and its online index by 304 bytes. With residency disabled, those increases were 354 and 316 bytes. The nonadaptive decoder omits the Blood export, but the shared web host still carries the dispatch code.
 
+#### Cold initialization and shader specialization
+
+Open the WebGL context while unpacking the game. On both WebGL and native GL, defer the lighting composite until a frame actually needs it. Link the vertex and fragment shaders together before checking results. If linking fails, retain the individual compiler diagnostics.
+
+Blood packs one shared shader source with conditional sections for adaptive streamed projects using standard quads without clips or custom shaders. During packing it checks the visible quads for solids and sprites without outlines. A single scratch word tells the presenter which program can handle the frame. The presenter begins with the compact program only when the first list qualifies. An unsupported feature or a failed compact link selects the full program for the rest of that artwork's lifetime. The first complex frame can therefore incur a link cost. Test that transition as well as the first draw.
+
+No second scan, GPU readback or timer feeds into simulation. The hint stays out of the world, recorded inputs and published draw list. Rebinding a program must restore the mip of the texture currently on screen, even while a replacement uploads. Exercise this with `node tests/pixels/gpu.mjs --adaptive --gl --browser`. Run `--compact` in place of `--adaptive` to exercise the other compressed fixture.
+
+Add `--completion` to the startup probe to fence the first title and sprite draws. The probe flushes once after each draw and checks the fence without blocking, on a nominal 4 ms timer. This mode changes the workload. Keep it separate from submission-only runs. `titleGpu` is measured from navigation and `spriteGpu` from input. They include browser scheduling delay and bound the time by which the GPU finished the draw. Physical presentation still needs device evidence. Report the two intervals separately and count misses against 50 ms, even when the upload itself is fast.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.
