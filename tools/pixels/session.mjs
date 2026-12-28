@@ -8,7 +8,7 @@ import { spawn } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { streamSources, streamBridge } from "./stream.mjs"
+import { streamSources, streamBridge, blockBridge } from "./stream.mjs"
 import { natives } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
@@ -217,7 +217,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     main.deps = [...main.deps, library]
     homes.push(folder)
     files.set(join(folder, "package.blood"), manifest(library))
-    for (const [file, text] of streamSources()) files.set(join(folder, file), text)
+    for (const [file, text] of streamSources(stream.blocks)) files.set(join(folder, file), text)
   }
   if (developer === "press") {
     // Only this one file. The rest of the worker needs threads and a clock.
@@ -269,7 +269,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}` +
       (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
 
-    writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target) + (stream ? streamBridge : ""))
+    writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target) + (stream ? streamBridge : "") + (stream?.blocks ? blockBridge : ""))
 
     mkdirSync(out, { recursive: true })
     if (module) {

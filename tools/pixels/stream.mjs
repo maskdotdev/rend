@@ -14,9 +14,17 @@ pub fn rend_unstrip(data: [u8], mut state: [u8], mut out: [u32], w: u32, h: u32,
 }
 `
 
-export function streamSources() {
+export const blockFile = "platform/stream/src/blocks.blood"
+export const blockBridge = `
+@export("rend_blocks")
+pub fn rend_blocks(mut pixels: [u32], w: u32, h: u32, y: u32, format: u32) -> u32 {
+    image_stream.blocks(mut pixels,w,h,y,format)
+}
+`
+
+export function streamSources(blocks = false) {
   const files = new Map()
-  for (const source of streamFiles) {
+  for (const source of blocks ? [...streamFiles, blockFile] : streamFiles) {
     const text = readFileSync(join(root, source), "utf8").replace(/^namespace projects/, "namespace image_stream")
     files.set("src/" + source.split("/").at(-1), text)
   }
