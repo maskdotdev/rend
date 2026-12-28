@@ -254,16 +254,19 @@ priv fn panel_cell(edge: i32, shift: u32) -> u32 {
     std.num.min(31u32, std.num.max(edge, 0).to_u32() >> shift)
 }
 
-// A set bit means a panel might reach this cell. Keep old bits on replacement.
-// They only cost another exact test. A join covers precisely the two old spans.
+// A full cover contains the center. A quarter cut can miss it by at most
+// half the glow's radius on one axis. Expand the panel by half a cell so
+// one center lookup suffices for shapes with both half sizes below a cell.
+// Joins preserve the union. Stale bits on replacement only add exact tests.
 @inline
 @overflow(wrap)
 priv fn Panel.mark(p: Panel, mut rows: [u32], shift: u32) {
-    let left = panel_cell(p.left, shift)
-    let right = panel_cell(p.right, shift)
+    let margin: i32 = 1 << (shift.to_i32() - 1)
+    let left = panel_cell(p.left - margin, shift)
+    let right = panel_cell(p.right + margin, shift)
     let mask = (0xffffffffu32 << left) & (0xffffffffu32 >> (31 - right))
-    let end = panel_cell(p.bottom, shift).to_u64() + 1
-    for y in panel_cell(p.top, shift).to_u64()..end { rows[y] |= mask }
+    let end = panel_cell(p.bottom + margin, shift).to_u64() + 1
+    for y in panel_cell(p.top - margin, shift).to_u64()..end { rows[y] |= mask }
 }
 
 // Walk backwards so only later draws can hide a shape. Pack survivors
@@ -276,9 +279,8 @@ priv fn Canvas.occlude(mut c: Canvas) {
     // into 32 cells per side. Coordinates are in 256ths of a stage pixel.
     let panels = [Panel {}; 8]
     let rows = [0u32; 32]
-    let shift: u32 = 8
     let span = std.num.max(c.width, c.height) - 1
-    while span > 31 && shift < 24 { span >>= 1; shift += 1 }
+    let shift = 8 + std.num.min(16u32, 32 - (span >> 5).leading_zeros())
     let n: u64 = 0
     let full = false
     let lit = c.lit.to_u64()
@@ -294,14 +296,12 @@ priv fn Canvas.occlude(mut c: Canvas) {
         let cut: u32 = 0
         if !full && (q.kind == SOLID || q.kind == GLOW || q.kind == (GLOW | ADD)) {
             let b = q.bounds(0)
-            // A full cover or a cut must contain at least one corner. For small
-            // particles among many walls, four empty cells rule out every panel.
-            // Larger shapes and short searches are cheaper to check directly.
+            // An empty cell rules out every panel for a small particle.
+            // Larger shapes can reach past the margin. Check those directly.
             let candidates = n
             if n >= 5 && (q.across() | q.down()) < (1 << shift.to_i32()) {
-                let occupied = rows[panel_cell(b.top, shift).to_u64()] | rows[panel_cell(b.bottom, shift).to_u64()]
-                let ends = (1u32 << panel_cell(b.left, shift)) | (1u32 << panel_cell(b.right, shift))
-                if occupied & ends == 0 { candidates = 0 }
+                let row = rows[panel_cell(signed(q.y), shift).to_u64()]
+                if row == 0 || row & (1u32 << panel_cell(signed(q.x), shift)) == 0 { candidates = 0 }
             }
             let trim = kind == GLOW && c.count >= 128 && q.effect == 0
             for j in 0..candidates {

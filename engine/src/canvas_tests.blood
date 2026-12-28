@@ -586,6 +586,29 @@ test "an isolated wall joins the search even when it misses all the later walls"
     assert c.quads[3].color == 0x335577ff
 }
 
+test "the grid finds quarter cuts one cell beyond all four edges of a panel" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(128, 96, 5), 0x12345678) }
+    // Cells are 16 pixels across. Each small glow has a 15 pixel radius.
+    // Move the edge by the inset so exactly a quarter lies behind the wall.
+    c.stage(16)
+    c.glow(area(96 * 16 + 1 - 360, 75 * 16, 480, 480), 0x22334455)
+    c.glow(area(160 * 16 - 1 - 120, 75 * 16, 480, 480), 0x33445566, true)
+    c.glow(area(112 * 16, 64 * 16 + 1 - 360, 480, 480), 0x44556677)
+    c.glow(area(112 * 16, 128 * 16 - 1 - 120, 480, 480), 0x55667788, true)
+    // A wide glow can still qualify with its center two cells away.
+    c.glow(area(36 * 16 + 1, 80 * 16, 80 * 16, 20 * 16), 0x66778899)
+    c.stage()
+    c.solid(area(96, 64, 64, 64), 0x112233ff)
+    for i in 0..4 {
+        c.solid(area((i % 2).to_i32() * 270, (i / 2).to_i32() * 145, 40, 32), 0xaabbccff)
+    }
+    assert c.finish_list() && c.drawn() == 10
+    assert c.quads[0].from == 0xe000 && c.quads[1].from == 0x2000
+    assert c.quads[2].from == 0xe0000000 && c.quads[3].from == 0x20000000
+    assert c.quads[4].from == 0xe000
+}
+
 test "offstage corners and full width panels still cover tiny glows at both extremes" {
     let c = Canvas.open()
     c.begin(511, 319, 0)
