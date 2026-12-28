@@ -36,7 +36,8 @@ cp -R templates/lantern "$dir/catalog/examples/"
 cp -R "$dir/src/examples/sunskip" "$dir/catalog/examples/"
 cp examples/sunskip/*.json "$dir/catalog/examples/sunskip/"
 mkdir -p "$dir/catalog/examples/sunskip/assets"
-cp examples/sunskip/assets/atlas.png "$dir/catalog/examples/sunskip/assets/"
+cp examples/sunskip/assets/*.png "$dir/catalog/examples/sunskip/assets/"
+mkdir "$dir/drawn"
 cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
 cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
@@ -52,6 +53,10 @@ done
     cd "$dir/src"
     PATH=$dir/bin
     export PATH
+    ./rend blood build sunskip_art.main --release -o "$dir/sunskip-art"
+    "$dir/sunskip-art" --check "$dir/catalog/examples/sunskip/assets"
+    "$dir/sunskip-art" "$dir/drawn"
+    "$dir/sunskip-art" --check "$dir/drawn"
     (cd "$dir/catalog"
         # Two cold readers must see a complete binary. Then remove compiler access.
         ./rend games --json > games &
