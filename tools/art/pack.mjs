@@ -360,9 +360,13 @@ export async function pack(project, prepared, output) {
   }
   // The export host can hand the same plain file recipe to the native CLI.
   // Keep the canvas adapter available for authoring tools and external codecs.
-  if (output && !fonts.length && sprites.every(s => !s.smooth && s.path.endsWith(".png")) && existsSync(recipe)) {
+  if (output && !fonts.length && sprites.every(s => s.path.endsWith(".png") &&
+    (!s.smooth || (s.width <= 256 && s.height <= 256 && s.width === s.scaled[0] && s.height === s.scaled[1]))) && existsSync(recipe)) {
     const { packRecipe } = await import("../export/resolver.mjs")
-    return unpackReport(packRecipe(project))
+    try { return unpackReport(packRecipe(project)) }
+    catch (error) {
+      if (error.message !== "Sprite filter rounding needs the canvas host") throw error
+    }
   }
   const { tiles, type } = await cells(sprites, fonts)
 

@@ -8,6 +8,7 @@ import { delimiter, join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
+import { packRecipe } from "../tools/export/resolver.mjs"
 import { artInputs, pack, soundLayout } from "../tools/art/pack.mjs"
 import { packPlate } from "../tools/lib/plates.mjs"
 import { packTiles } from "../tools/lib/tiles.mjs"
@@ -243,6 +244,28 @@ const solid = (width, height, [r, g, b], inside = () => true) => ({ width, heigh
     const visible = inside((i >> 2) % width, Math.floor(i / 4 / width))
     return [r / 17, g / 17, b / 17, visible ? 15 : 0][i & 3]
   }) })
+
+test("Blood smooths at sheet boundaries and across cells like canvas", drawing, async () => {
+  const { createCanvas } = createRequire(join(root, "tools/art/package.json"))("@napi-rs/canvas")
+  const c = createCanvas(32, 24).getContext("2d")
+  c.fillStyle = "#ef7733"
+  c.fillRect(0, 0, 16, 24)
+  c.fillStyle = "#3399cc80"
+  c.fillRect(16, 0, 16, 24)
+  for (const png of [paint().png, c.canvas.toBuffer("image/png")]) {
+    const project = game({ sprites: [{ file: "a.png", width: 16, height: 12, count: 3, smooth: true }] }, { "a.png": png })
+    const expected = await pack(project)
+    assert.deepEqual(packRecipe(project).subarray(32), expected.bytes)
+    assert.deepEqual(await pack(project, undefined, true), expected)
+  }
+})
+
+test("ambiguous filter rounding keeps the canvas output", drawing, async () => {
+  const png = readFileSync(join(root, "examples/sunskip/assets/favicon.png"))
+  const project = game({ sprites: [{ file: "cell.png", width: 128, height: 128, smooth: true }] }, { "cell.png": png })
+  assert.throws(() => packRecipe(project), /Sprite filter rounding needs the canvas host/)
+  assert.deepEqual(await pack(project, undefined, true), await pack(project))
+})
 
 test("a different game gets its own layout, sizes and pixels", drawing, async () => {
   const { png, colors } = paint()

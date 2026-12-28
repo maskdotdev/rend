@@ -37,25 +37,26 @@ priv fn recipe_sound(mut data: std.bytes.Bytes, wav: [u8], rate: u64, name: str)
 
 // The canvas first stores premultiplied bytes and reads them through normalized
 // single-precision channels. Keep the rounding boundaries before quantizing to four bits.
-priv fn recipe_channel(channel: u32, alpha: u32, webp: bool) -> u8 {
+priv fn recipe_channel(channel: u32, alpha: u32, webp: bool, premultiplied: bool) -> u8 {
     if alpha < 9 { return 0 }
     if alpha == 255 { return ((channel+8)/17).to_u8() }
     // The WebP loader truncates during premultiplication. PNG rounds.
-    let stored = if webp { channel*alpha/255 } else { (channel*alpha + 127)/255 }
+    let stored = if premultiplied { channel } else if webp { channel*alpha/255 } else { (channel*alpha + 127)/255 }
     let scale = 1.0f32 / 255.0
     let inverse = 1.0f32 / (alpha.to_f32()*scale)
     let straight = (stored.to_f32()*scale*inverse*255.0).round_ties_even().to_u32()
     ((straight+8)/17).to_u8()
 }
 
-priv struct RecipeGrid { width: u64, height: u64, w: u64, h: u64, webp: bool }
+priv struct RecipeGrid { width: u64, height: u64, w: u64, h: u64, webp: bool, smooth: bool }
 
 // Nearest sampling selects the lower source coordinate at a center exactly on a boundary.
 priv fn recipe_tile(mut out: std.bytes.Bytes, image: Texture, index: u64, grid: RecipeGrid, radius: u64) fails { Invalid } {
     let w = grid.w
     let h = grid.h
-    let ox = index * grid.width % image.width
-    let oy = index * grid.width / image.width * grid.height
+    let cell = if grid.smooth { 0u64 } else { index }
+    let ox = cell * grid.width % image.width
+    let oy = cell * grid.width / image.width * grid.height
     let xs = [ox + ((2*x+1)*grid.width-1)/(2*w) for x in 0..w]
     let ys = [(oy + ((2*y+1)*grid.height-1)/(2*h))*image.width for y in 0..h]
     let left = w
@@ -81,7 +82,7 @@ priv fn recipe_tile(mut out: std.bytes.Bytes, image: Texture, index: u64, grid: 
             let p = image.pixels[ys[y]+xs[x]]
             let a = if recipe_visible(x,y,w,h,radius) { ((p >> 24)+8)/17 } else { 0u32 }
             if a != 0 { first = std.num.min(first, x); end = x+1 }
-            for shift in [0u32, 8, 16] { pixels.push_byte(recipe_channel((p >> shift) & 255, p >> 24, grid.webp)) }
+            for shift in [0u32, 8, 16] { pixels.push_byte(recipe_channel((p >> shift) & 255, p >> 24, grid.webp, grid.smooth)) }
             pixels.push_byte(a.to_u8())
         }
         if end > first { stored += end-first }
@@ -125,17 +126,19 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
             field(sheet,"smooth").as_bool() ?? fail packet_invalid("smooth must be true or false")
         } else { false }
         // Canvas filters transparent borders even when the dimensions match.
-        if smooth { fail packet_invalid("Smoothed sprites need the canvas host") }
         let name = explain_text(sheet, "file")
         let w = recipe_whole(sheet, "width", 1, 4096)?
         let h = recipe_whole(sheet, "height", 1, 4096)?
-        let grid = RecipeGrid { width: w, height: h, w, h, webp: name.ends_with(".webp") }
+        let grid = RecipeGrid { width: w, height: h, w, h, smooth, webp: name.ends_with(".webp") }
         if has(sheet,"scaled") {
             let sides = recipe_list(sheet,"scaled")?
             if sides.len() != 2 { fail packet_invalid("Expected two scaled dimensions") }
             grid.w = sides[0].as_u64() ?? 0
             grid.h = sides[1].as_u64() ?? 0
             if grid.w == 0 || grid.h == 0 || grid.w > 4096 || grid.h > 4096 { fail packet_invalid("Invalid scaled dimensions") }
+        }
+        if smooth && (grid.webp || grid.w != w || grid.h != h || w > 256 || h > 256) {
+            fail packet_invalid("Smoothed sprites need the canvas host")
         }
         let image = if name.ends_with(".webp") {
             recipe_webp(root, name, recipe_file(root, home, name, ".webp")?)?
@@ -148,7 +151,11 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
         let frame = if has(sheet,"diamond") { recipe_whole(diamond,"frame",0,n-1)? } else { n }
         let radius = if frame < n { recipe_whole(diamond,"radius",1,8192)? } else { 0u64 }
         for i in 0..n {
-            recipe_tile(mut tiles, image, i, grid, if i == frame { radius } else { 0u64 })?
+            let cut = if i == frame { radius } else { 0u64 }
+            if smooth {
+                let filtered = recipe_smooth(image, i, grid)?
+                recipe_tile(mut tiles, filtered, i, grid, cut)?
+            } else { recipe_tile(mut tiles, image, i, grid, cut)? }
             if tiles.len() > 32 << 20 { fail packet_invalid("Too many sprite pixels") }
         }
         count += n
