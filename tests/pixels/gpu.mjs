@@ -145,6 +145,20 @@ try {
     if (adaptive && !compact) {
       const plain = join(dir, "empty", "walk")
       cpSync(home, plain, { recursive:true })
+      // Cover a colored solid with each absent picture. A transparent
+      // texel, stale binding or missing draw must not look like black.
+      const drawing = join(plain, "src/walk.blood")
+      writeFileSync(drawing, readFileSync(drawing, "utf8").replace("    }\n\n    fn agent", `
+        if w.rooms == 0 {
+            c.sprite(rend.area(32,0,32,32), rend.Rect { x:0, y:0, w:8, h:8 }, 0xffffffff)
+        }
+        if w.rooms == 7 {
+            c.solid(rend.area(0,0,32,32), 0xff0000ff)
+            c.backdrop(rend.area(0,0,32,32), 0xffffffff)
+        }
+    }
+
+    fn agent`))
       const { presentation, ...withoutAtlas } = config
       writeFileSync(join(plain, "export.json"), JSON.stringify(withoutAtlas))
       emptyURL = pathToFileURL(await web(readGame(plain))).href + "?test"
@@ -397,13 +411,19 @@ async function rejectedOpening(browser, url, engine) {
     const result = await page.evaluate(() => {
       if (!window.rendTest) throw Error(failure.textContent)
       const gl = document.getElementById("game").getContext("webgl2")
+      const program = gl.getParameter(gl.CURRENT_PROGRAM)
+      const pixels = rendTest.pixels()
       return { early, devices, preserve:gl.getContextAttributes().preserveDrawingBuffer,
+        samplers:["uAtlas","uBack","uPage1"].map(name => !!gl.getUniformLocation(program,name)),
+        sprite:[...pixels.slice(40*4,41*4)],
         calls:opening, defaults, tick:rendTest.snapshot()[0], recorded:rendTest.stats().recorded,
-        pixel:[...rendTest.pixels().slice(0,4)] }
+        pixel:[...pixels.slice(0,4)] }
     })
     assert.equal(result.tick,0)
     assert.equal(result.recorded,0)
     assert.deepEqual(result.pixel,[16,32,48,255])
+    assert.deepEqual(result.sprite,[0,0,0,255])
+    assert.deepEqual(result.samplers,[false,false,true])
     assert.equal(result.early,true)
     assert.equal(result.devices,1)
     assert.equal(result.preserve,true)
@@ -414,7 +434,13 @@ async function rejectedOpening(browser, url, engine) {
     assert(result.calls.indexOf("linkProgram") < storage && storage < result.calls.indexOf("getProgramParameter"))
     assert.deepEqual(result.calls.filter(k => k !== "texStorage2D"),
       ["linkProgram","getProgramParameter","deleteProgram","linkProgram","getProgramParameter","drawArraysInstanced"])
-    console.log(engine,"overlapped first link, recovered the title without extra draws")
+    await page.evaluate(() => {
+      for (const type of ["keydown","keyup"]) for (const code of ["Space","Backspace"])
+        window.dispatchEvent(new KeyboardEvent(type,{code}))
+    })
+    await page.waitForFunction(() => rendTest.snapshot()[1] === 7)
+    assert.deepEqual(await page.evaluate(() => [...rendTest.pixels().slice(0,4)]),[0,0,0,255])
+    console.log(engine,"single-draw recovery, opaque defaults without GPU storage, live stream sampler")
   } finally { await page.close() }
 }
 
