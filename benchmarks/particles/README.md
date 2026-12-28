@@ -64,3 +64,17 @@ The two builds produced identical active draw lists and world states over 28,800
 A synthetic case puts 4,992 large glows behind the first of eight panels tested. Here the grid can cost more than a single successful comparison. In separate native trials, the median went from 20.1 to 21.5 µs. Interleaving the builds gave 12.6 → 11.8 µs of thread CPU time per list. Under heavy load that time went from 17.6 to 18.6 µs. In the eight-wall recording, at most two large glows in a row were completely hidden by the first wall tested.
 
 The eight-wall case took 30.8% less time to finish on a two-vCPU Android emulator after startup and 33.4% less in an iPhone SE simulator. All ten pairs on each virtual device were faster. Both ran on this Mac. Physical phone performance and energy use remain unmeasured.
+
+### Full recordings and visible playback
+
+We also drew each of the 3,600 ticks twice in the native releases, at interpolation weights 0 and 128 out of 256. All 21,600 comparisons per pass matched on the world, history, previous world, output and active list. Over four passes the median thread CPU time per whole draw fell by 5.3% for four walls, 2.0% for six joined walls and 13.5% for eight.
+
+The same two builds ran in the visible Mac player at 3024 × 1701 and 120 Hz. Each scene had four runs per build, alternating which build ran first in each pair. Each run had three seconds of warmup and twelve measured seconds. Rates use total submissions divided by measured time. The missed counts cover all four runs per build.
+
+| Scene | Submissions/s | Missed at 60 Hz | Missed at 120 Hz | Longest gap (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Four staggered walls | 118.74 → 120.01 | 3 → 0 | 61 → 0 | 25 → 8.33 |
+| Six joined walls | 119.92 → 119.94 | 0 → 1 | 4 → 3 | 16.67 → 25 |
+| Eight staggered walls | 117.97 → 119.49 | 1 → 1 | 98 → 25 | 25 → 33.33 |
+
+Every accepted run stayed visible and matched its replay. We discarded an interrupted series and repeated two hidden attempts at the same slot. The pause split one four-wall pair. The median of the four per-run draw medians rose from 195.5 to 269 µs in this scene, even though three of the four pairs drew faster. Other builds were running on the Mac. The eight-wall player missed fewer intervals but had a longer worst gap. These results measure submission timing, with no measurement of physical scanout.
