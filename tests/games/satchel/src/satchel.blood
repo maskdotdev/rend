@@ -31,6 +31,18 @@ impl rend.play.Game for World {
         w = World { seed, bag: fresh() }
         w.enter()
     }
+    // The bounded contract restores a bag before the first picture or decision.
+    fn restore(mut w: Self, words: [u32]) -> bool {
+        let .Some(bag) = load(words) else { return false }
+        w.bag = bag
+        w.start = STARTED
+        w.enter()
+        true
+    }
+    fn snapshot(w: Self, mut words: [u32]) -> u32 { w.bag.write(mut words) }
+    fn checkpoint(w: Self) -> bool { w.saved != 0 }
+
+    // The earlier message protocol remains a separate comparison fixture.
     fn receive(mut w: Self, kind: u32, words: [u32]) {
         if kind != START || w.tick != 0 || w.start != 0 { return }
         if load(words) is .Some(bag) {
@@ -89,10 +101,10 @@ impl rend.play.Game for World {
         for i in 0..pixels.len() {
             let x = (i % 64).to_u32()
             let y = i / 64
-            pixels[i] = if y >= 4 && y < 10 && x < w.hearts * 6 { 0xff5a45e8 }
-                else if y >= 13 && y < 19 && x < w.foe * 6 { 0xff83c02f }
-                else if y >= 22 && y < 28 && x < w.bag.gold { 0xff4ad2ff }
-                else { 0xff261d1a }
+            pixels[i] = if y >= 4 && y < 10 && x < w.hearts * 6 { rend.pixels.opaque(0xe8455a) }
+                else if y >= 13 && y < 19 && x < w.foe * 6 { rend.pixels.opaque(0x2fc083) }
+                else if y >= 22 && y < 28 && x < w.bag.gold { rend.pixels.opaque(0xffd24a) }
+                else { rend.pixels.opaque(0x1a1d26) }
         }
     }
 }

@@ -31,7 +31,7 @@ function mask(name, value, low) {
   return value
 }
 
-export function tapeFormat({ words, width, height, keys, tape, messages, screen, fingers, wheel, typing, pictures }) {
+export function tapeFormat({ words, width, height, keys, tape, save, messages, screen, fingers, wheel, typing, pictures }) {
   if (!tape || typeof tape !== "object") throw Error("Recordings need tape settings")
   for (const key of Object.keys(tape)) {
     if (!["magic", "profile", "extension", "retired"].includes(key)) throw Error(`Recordings have an unsupported setting '${key}'`)
@@ -49,6 +49,7 @@ export function tapeFormat({ words, width, height, keys, tape, messages, screen,
   // Keep the original ten bits per axis for existing recordings. Larger
   // surfaces borrow high bits from the run length, down to eight bits.
   const engine = screen ? { [screen.kind]: screen.words } : {}
+  if (save?.words) engine[6] = save.words
   if (fingers) engine[FINGERS] = fingers
   if (wheel) engine[WHEEL] = 4
   if (typing) engine[typing.kind] = typing.words
@@ -65,7 +66,7 @@ export function tapeFormat({ words, width, height, keys, tape, messages, screen,
     ...Object.fromEntries(header.map((name, i) => [name + "Word", i])),
     headerWords: header.length, yShift, runShift, ticks,
     ...messages && { messageWords: messages.words, queue: messages.queue, messageLimit,
-      engine, engineWords, first: screen?.kind ?? 0 },
+      engine, engineWords, first: save?.words ? 6 : screen?.kind ?? 0 },
     // Until a typed world is built its size is unknown. No world has 0 words, so nothing can be encoded yet.
     words: words === undefined ? 0 : integer("words", words, 1, 1 << 24),
     width, height,
@@ -110,6 +111,7 @@ export function tapeHeader(project) {
     TAPE_HEIGHT: format.height, TAPE_MAX_KEYS: format.keys, TAPE_MAX_PROFILE: format.profile,
     ...project.messages && { TAPE_MESSAGE_WORDS: format.messageWords, TAPE_QUEUE: format.queue, TAPE_MESSAGE_LIMIT: messageLimit },
     ...project.messages && { TAPE_ENGINE_WORDS: format.engineWords },
+    ...project.save?.words && { TAPE_BAG: format.first },
     ...project.screen && { TAPE_SCREEN: format.first },
     ...project.fingers && { TAPE_FINGERS: project.fingers },
     ...project.wheel && { TAPE_WHEEL: WHEEL },

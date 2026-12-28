@@ -140,6 +140,7 @@ function identity(code) {
 }
 
 export async function portable(project, platform, version, temp, run, native) {
+  if (project.save?.words) throw Error("Bounded saves need the web or native Apple silicon player.")
   if (project.typing) throw Error("The SDL player has no text fields yet. Use --target web.")
   const bundle = join(dirname(temp), "session"), game = join(bundle, "game")
   mkdirSync(game, { recursive: true })

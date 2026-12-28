@@ -1,23 +1,39 @@
 # Saves larger than a word
 
-**Experimental.** This prototype covers part of step 2C of the [engineering plan](engineering-plan.md#durable-saves). No player, installer or `save` setting uses it, and its files may change without an upgrade.
+Typed games on the web and native Apple silicon players can opt into [Phase 2C](engineering-plan.md#durable-saves). Games with just `mac` and `web` keep their single-word profile. To save an inventory like [Satchel](../tests/games/satchel/src/satchel.blood), use this setting in `export.json`.
 
-```sh
-node tests/games/saves.mjs            # everything
-node tests/games/saves.mjs crash      # or some of store, damage, crash and game
+```json
+"save": { "mac": "SatchelTrial", "web": "satchel.trial", "words": 16, "schema": 2 }
 ```
+
+Choose a stable game ID and keys. Reserve 1 to 1,023 unsigned words, including a positive schema in the first word. Set `tape.profile` to zero or omit it. This first implementation reserves the engine message buffer for the save. The project reader rejects combinations with a dynamic screen, fingers, wheel, text, downloadable pictures or a game message queue. SDL exports and Mac update trials cannot yet carry this slot.
 
 ## How a run starts from a save
 
-A save is up to 1,023 unsigned words. The first is the game's schema. The game's Blood code reads, checks and upgrades the rest. [Satchel](../tests/games/satchel/src/satchel.blood) shows both sides.
+Implement three callbacks on `rend.play.Game`. See [the bag](../tests/games/satchel/src/bag.blood) for range checks, inventory validation and a five-word to sixteen-word upgrade.
 
-1. The host sends the save as message 16 with input zero. The game loads it in `receive`, before the first `step`.
-2. The game answers in `send`. Request 1 is a save point and holds a new save. Request 2 returns the starting save in the current schema. Request 3 refuses it, with reason 1 for a newer schema and 2 for anything else it cannot read.
-3. The recording keeps message 16 like any other [message](worlds.md#hear-from-a-server). The tape format, the 32-bit profile and the session are unchanged. Replay and fork need no store.
+1. `restore(mut w: Self, words: [u32]) -> bool` reads a supported schema into the fresh world. Return false if data is invalid. Rend calls it after reset, before drawing, stepping or asking a bot. With no save, reset alone supplies the starting state.
+2. `snapshot(w: Self, mut words: [u32]) -> u32` writes the current schema and payload and returns their total length. At startup Rend reloads this result after reset and requires an identical second snapshot before a migration can be stored.
+3. `checkpoint(w: Self) -> bool` signals a safe save point such as clearing a room. Only live play can request a write. The player copies the words before the next tick. If a write is busy, the latest waiting checkpoint replaces the previous waiting one.
 
-The recording holds the whole starting save, so a game must put nothing private in it.
+**Recordings contain the original opening words.** Keep private data and credentials out of them. Engine message 6 is reserved for input zero. Opening the session applies it once. Replaying, forking or practicing uses the recording without reading or writing the local slot. A fresh run with no save needs no message. Keep the original build for recordings whose rules or world layout have changed.
 
-## How a save reaches the disk
+## Player storage
+
+The [web player](../platform/web/save-store.mjs) uses an IndexedDB transaction per commit. It keeps the two newest intact saves and one per other schema, up to eight generations. The [Mac player](../platform/native/macos/pixel_saves.h) keeps two files in Application Support under the game ID. A serial queue writes, syncs, reads back and renames the replacement. An earlier schema can age out after another checkpoint on Mac.
+
+Both check the game, slot, generation and contents. An intact newer schema blocks the old player. A damaged newest generation can fall back to an earlier intact one. An unreadable slot with no usable copy stops startup. A writer that lost a race cannot overwrite the winner.
+
+```sh
+node tests/games/bounded.mjs                 # startup, migration, replay and input-zero fork
+node tests/games/bounded.mjs --browser --mac # disposable Chromium and Mac players on Apple silicon
+node --test tests/pixels/save-store.mjs      # transaction failures and competing writers in a test store
+node tests/games/saves.mjs                   # the separate update-store prototype and process kills
+```
+
+## Update-store prototype
+
+The original experiment uses game message 16 with the first press. It tests an independent file store for update trials. Its request and reply protocol belongs to the experiment alone.
 
 [`saves.mjs`](../platform/updates/saves.mjs) keeps generations in the [store used for updates](../platform/updates/files.mjs), in a folder of its own. Each generation is written, synced and read back. It counts once `state.json` names it, which is a single rename.
 
@@ -28,14 +44,6 @@ The recording holds the whole starting save, so a game must put nothing private 
 - A damaged list of saves is refused as a whole, for every slot, and left as it is.
 - `upgrade` gives a copy to a headless machine of the new build and requires the result to read back unchanged. The caller commits it afterwards.
 
-## Old recordings
+## What remains
 
-A schema change also changes the world, so the game needs a new tape magic. Keep the released module to replay its tapes. The test replays one with the old module after deleting its source.
-
-## What is missing
-
-- The save arrives with the first input. The opening picture and a bot's first decision still show a fresh bag, and a rematch needs the message again. A real interface should pass it to `reset`.
-- `load` also falls back when the newest save merely fails to read for a moment. `skipped` says so, but a host that plays on starts a second line of progress, and a later commit without errors removes the save that was passed over. A real host should offer to try again first.
-- Only the test acts as a host. There are no web, SDL or Mac saves, and the native Mac player and `./rend devices` refuse games with messages.
-- Killing a process does not test a power cut. Browser storage, a full disk on real hardware and Windows are untested.
-- The old build and its save are not yet activated or rolled back as a pair by the [update trial](../tools/pixels/updates.mjs).
+The update-store test kills a process during writes. It does not establish power-loss safety for the players. Test quota and disk exhaustion, suspension and physical devices before claiming support there. Activating a build and its save together and rolling both back belong to the [update trial](../tools/pixels/updates.mjs).

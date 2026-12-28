@@ -32,6 +32,13 @@ done
 if "$full"; then
     node tests/games/switch.mjs "$@"
     node tests/games/saves.mjs
+    node --test tests/pixels/save-store.mjs
+    if "$live"; then
+        if [ "$(uname -sm)" = "Darwin arm64" ]; then node tests/games/bounded.mjs --browser --mac
+        else node tests/games/bounded.mjs --browser
+        fi
+    else node tests/games/bounded.mjs
+    fi
     if "$live"; then node tests/games/starter.mjs --browser
     else node tests/games/starter.mjs
     fi

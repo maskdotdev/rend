@@ -40,7 +40,7 @@ export function client(project) {
   if (project.screen) result.screen = project.screen
   if (project.fingers) result.fingers = project.fingers
   if (project.messages) result.messages = { words: project.messages.words, queue: project.messages.queue }
-  if (save) result.save = { web: save.web }
+  if (save) result.save = save.words ? { web: save.web, words: save.words, schema: save.schema, game: project.id } : { web: save.web }
   return result
 }
 
@@ -77,6 +77,7 @@ export function header(project) {
     KEYS: `{${keys.join(", ") || "0"}}`,
     TAPE_VERSION: game.tape.version, TAPE_EXTENSION: quote(game.tape.extension),
     SAVE: quote(project.save?.mac ?? ""),
+    ...project.save?.words && { GAME_ID: quote(project.id), SAVE_SCHEMA: project.save.schema + "u" },
   }
   for (const name of controls) defines[name.toUpperCase()] = game.controls[name] + "u"
   return ["#pragma once", ...Object.entries(defines).map(([name, value]) => `#define REND_${name} ${value}`), ""].join("\n")

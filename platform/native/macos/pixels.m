@@ -28,6 +28,9 @@ static alignas(16) uint32_t packets[REND_FRAME_WORDS];
 #endif
 #include "pixel_devices.h"
 #include "pixel_tape.h"
+#ifdef TAPE_BAG
+#include "pixel_saves.h"
+#endif
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the archive and pixels are little endian");
 
@@ -41,6 +44,11 @@ enum {
     FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16, // Busy refreshes in a row.
     BUTTONS_LINGER = 2 // Seconds with the pointer at rest beside the window's buttons.
 };
+#ifdef TAPE_MESSAGE_WORDS
+// Where a typed world keeps its messages in the history, after the notes of a bot. See engine/src/play.blood.
+enum { ARRIVED = 32, SENT, OUTBOX, INBOX = OUTBOX + TAPE_MESSAGE_WORDS }; // Two lengths, then their words.
+_Static_assert(HISTORY >= INBOX + TAPE_BATCH, "the messages of a tick must fit");
+#endif
 // What the game reports after every tick. The rest of its output is private.
 enum { FLAGS, KEYS, PROFILE, CUES, VISIBLE, ROUTE, HELD };
 enum { TAPS = 1, PACE };                    // rend.pacing keeps the clock and the presses no tick has seen.
@@ -98,7 +106,12 @@ static uint32_t route; // Names the screen the player is looking at, for hit tes
 static uint32_t no_art, *art = &no_art, art_words; // Kept until exit, because audio reads it too.
 static uint32_t seed, profile;
 static bool fixed_seed, demo, fullscreen, closed, dirty, watching, rematch;
+#ifdef TAPE_BAG
+static uint32_t opening[2 + TAPE_MESSAGE_WORDS], opening_words; // The message with the save that a run starts from.
+static bool opening_due; // The first recorded tick repeats it, so a recording needs no save.
+#else
 static NSString *const save_key = @REND_SAVE;
+#endif
 static bool persistent = sizeof REND_SAVE > 1; // A game without a key keeps nothing.
 static PixelTape recording, replay;
 static uint32_t played;
@@ -157,6 +170,9 @@ static _Noreturn void die(NSString *why) {
     closed = true; // An alert runs its own event loop. Keep the game out of it.
     display_link.paused = YES;
     NSLog(@"%s: %@", REND_NAME, why);
+#ifdef TAPE_BAG
+    bag_flush(); // Progress made before the failure still counts.
+#endif
 #ifdef REND_TRIAL
     if (trial_pending()) trial_fail(why, 1);
 #endif
@@ -448,14 +464,32 @@ static void release_inputs(bool leaving) {
     rend_cancel(REND_BLUR, leaving, pace, PACE);
 }
 
+#ifdef TAPE_BAG
+static uint32_t deliver_opening(void) {
+    memcpy(history + INBOX, opening, opening_words * sizeof *opening);
+    return history[ARRIVED] = opening_words;
+}
+#endif
+
 static void reset_game(void) {
     const uint32_t version = watching ? replay.version : REND_TAPE_VERSION;
     const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
 #ifdef TAPE_SCREEN
-    history[32] = watching ? tape_first(&replay, TAPE_SCREEN, history + 34) : 0;
+    history[ARRIVED] = watching ? tape_first(&replay, TAPE_SCREEN, history + INBOX) : 0;
     pointer_x = pointer_y = 0;
 #endif
+#ifdef TAPE_BAG
+    if (watching) opening_words = tape_first(&replay, TAPE_BAG, opening);
+    opening_due = deliver_opening() != 0;
+    if (rend_open(seed, profile, version, access, SESSION) != 1)
+        die(persistent && opening_words ? @"The game cannot read its save. Nothing was changed."
+                                        : @"The game refused to start this run.");
+    // Keep the original opening for the tape even if its migration reaches disk first.
+    if (persistent && opening_due && opening[2] != REND_SAVE_SCHEMA)
+        bag_save(history + OUTBOX, history[SENT]);
+#else
     must("rend_open", rend_open(seed, profile, version, access, SESSION));
+#endif
     tape_start(&recording, seed, rend_profile(run, WORLD));
     recording.version = version;
     read_flags();
@@ -470,6 +504,9 @@ static void take_over(bool home) {
     release_inputs(false);
     if (home) {
         profile = 0;
+#ifdef TAPE_BAG
+        opening_words = 0;
+#endif
         reset_game();
     }
 }
@@ -512,11 +549,65 @@ static void lose_focus(void) {
     if (!demo && !watching && !REND_BLUR) rend_rest(out, OUTPUTS);
 }
 
+#ifdef TAPE_BAG
+static NSString *const unsaved = @"Your progress is not being saved.";
+
+#ifndef REND_QA
+static NSAlert *bag_alert(NSString *title, NSString *text) {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = title;
+    alert.informativeText = text;
+    return alert;
+}
+#endif
+
+// A sheet leaves the main queue free. The window loses the focus to it, so the run waits.
+static void bag_tell(NSString *title, NSString *text) {
+    NSLog(@"%s: %@ %@", REND_NAME, title, text);
+#ifndef REND_QA
+    dispatch_async(dispatch_get_main_queue(), ^{ // At launch the window comes later.
+        if (!closed) [bag_alert(title, text) beginSheetModalForWindow:window completionHandler:nil];
+    });
+#endif
+}
+
+static void bag_failed(const char *why) {
+    NSString *text = @(why);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (closed || bag_told) return; // On the way out, bag_leave has the last word.
+        bag_told = true;
+        bag_tell(unsaved, text);
+    });
+}
+
+static void bag_leave(void) {
+    const char *why = bag_flush();
+    if (!why || bag_told) return;
+    NSLog(@"%s: %@ %s", REND_NAME, unsaved, why);
+#ifndef REND_QA
+    [bag_alert(unsaved, @(why)) runModal];
+#endif
+}
+
+// The next run starts from these words, whether or not the disk has them yet.
+static void save_profile(void) {
+    if (!persistent) return;
+    const uint32_t count = history[SENT], *words = history + OUTBOX;
+    if (!count || count > TAPE_MESSAGE_WORDS || words[0] != REND_SAVE_SCHEMA) die(@"The game made an invalid save.");
+    if (opening_words == 2 + count && !memcmp(opening + 2, words, count * sizeof *words)) return;
+    opening[0] = TAPE_BAG;
+    opening[1] = count;
+    memcpy(opening + 2, words, count * sizeof *words);
+    opening_words = 2 + count;
+    bag_save(words, count);
+}
+#else
 static void save_profile(void) {
     if (!persistent || out[PROFILE] == profile) return;
     profile = out[PROFILE];
     [preferences setInteger:profile forKey:save_key];
 }
+#endif
 
 // A held button keeps the meaning it was pressed with, even when that press changes the screen.
 static uint32_t pad_keys(void) {
@@ -586,7 +677,7 @@ static void practice_start(void) {
 #ifdef TAPE_MESSAGE_WORDS
     // A waiting tick leaves this batch ready for the first changed input.
     PixelTape batch = checkpoint_input;
-    history[32] = tape_messages(&batch, practice_at, history + 34);
+    history[ARRIVED] = tape_messages(&batch, practice_at, history + INBOX);
 #endif
     PixelTape input = checkpoint_input;
     uint32_t keys;
@@ -621,10 +712,12 @@ static void practice_rebuild(uint32_t at) {
         source.play_run = source.play_tick = 0;
 #ifdef TAPE_MESSAGE_WORDS
         source.cursor = 0;
-        history[32] = 0;
+        history[ARRIVED] = 0;
 #endif
 #ifdef TAPE_SCREEN
-        history[32] = tape_first(&source, TAPE_SCREEN, history + 34);
+        history[ARRIVED] = tape_first(&source, TAPE_SCREEN, history + INBOX);
+#elif defined TAPE_BAG
+        history[ARRIVED] = tape_first(&source, TAPE_BAG, history + INBOX);
 #endif
         must("rend_open", rend_open(source.seed, source.profile, source.version, REPLAY, SESSION));
     }
@@ -632,7 +725,7 @@ static void practice_rebuild(uint32_t at) {
         uint32_t keys, x, y;
         if (!tape_next(&source, &keys, &x, &y)) die(@"Unexpected end of the replay.");
 #ifdef TAPE_MESSAGE_WORDS
-        history[32] = tape_messages(&source, i, history + 34);
+        history[ARRIVED] = tape_messages(&source, i, history + INBOX);
 #endif
         must("rend_advance", rend_advance(keys, x, y, RECORDING, SESSION));
     }
@@ -653,7 +746,7 @@ static void practice_seek(uint32_t action) {
 // The stage of this moment can be smaller than the one last drawn, where the pointer was.
 static void practice_aim(uint32_t *x, uint32_t *y) {
     uint32_t width = out[7] & 65535, height = out[7] >> 16; // The last size the game accepted.
-    for (uint32_t i = 34; i < 34 + history[32]; i += 2 + history[i + 1]) {
+    for (uint32_t i = INBOX; i < INBOX + history[ARRIVED]; i += 2 + history[i + 1]) {
         if (history[i] != TAPE_SCREEN) continue;
         width = history[i + 2];
         height = history[i + 3];
@@ -702,9 +795,12 @@ static void tick(void) {
 #endif
 #if defined REND_TYPED_PRACTICE && defined TAPE_MESSAGE_WORDS
     uint32_t n = 0; // practice_start may have left messages for the first press.
-    if (!practice || watching) n = history[32] = watching ? tape_messages(&replay, played, history + 34) : 0;
+    if (!practice || watching) n = history[ARRIVED] = watching ? tape_messages(&replay, played, history + INBOX) : 0;
 #elif defined TAPE_MESSAGE_WORDS
-    uint32_t n = history[32] = watching ? tape_messages(&replay, played, history + 34) : 0;
+    uint32_t n = history[ARRIVED] = watching ? tape_messages(&replay, played, history + INBOX) : 0;
+#endif
+#ifdef TAPE_BAG
+    if (opening_due && !watching) n = deliver_opening(); // Again on every tick that waits for a press.
 #endif
     must("rend_advance", rend_advance(keys, px, py, source, SESSION));
     read_flags();
@@ -725,9 +821,12 @@ static void tick(void) {
     if (!practice) // Practice borrows the original file and never records a second tape.
 #endif
 #ifdef TAPE_MESSAGE_WORDS
-    if (flags & RECORD) tape_record(&recording, out[KEYS], px, py, history + 34, n);
+    if (flags & RECORD) tape_record(&recording, out[KEYS], px, py, history + INBOX, n);
 #else
     if (flags & RECORD) tape_append(&recording, out[KEYS], px, py);
+#endif
+#ifdef TAPE_BAG
+    if (flags & RECORD) opening_due = false;
 #endif
     if (watching && ++played == replay.length) {
         if (tape_hash(run, WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
@@ -1207,8 +1306,16 @@ static void load_art(void) {
 
 static void load_profile(void) {
     if (!persistent) return;
+#ifdef TAPE_BAG
+    bool recovered = false;
+    const char *problem = bag_load(opening, &opening_words, &recovered);
+    if (problem) die(@(problem));
+    if (recovered) bag_tell(@"One of the last two saves is damaged.",
+                            @"The game goes on from the other, so the latest progress may be missing.");
+#else
     const NSInteger saved = [preferences integerForKey:save_key];
     if (saved > 0 && saved <= UINT32_MAX) profile = (uint32_t)saved; // Blood checks the rest.
+#endif
 }
 
 #if defined(REND_QA) || defined(REND_PREVIEW)
@@ -1296,6 +1403,9 @@ static void show_test_window(void) {
     if (control_source) dispatch_source_cancel(control_source);
 #endif
     pixel_audio_stop();
+#ifdef TAPE_BAG
+    bag_leave();
+#endif
 #ifdef REND_PACKED
     packet_close();
 #endif

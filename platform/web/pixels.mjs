@@ -43,7 +43,7 @@ const seeded = /^\d+$/.test(seedText) && Number(seedText) <= 0xffffffff;
 let seed = seeded ? Number(seedText) : crypto.getRandomValues(new Uint32Array(1))[0];
 const testing = option("test") !== null;
 let demo = !@PLAYTEST@ && !!project.demo && (option("demo") !== null || "@DEMO@" === "1");
-const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording;
+const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording && !(@BOUNDED@ && @PLAYTEST@);
 let watch, capture, played = 0;
 let exhausted = false;
 const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"] : []), ...(@TYPED@ && !@CONTINUOUS@ ? ["Escape"] : [])]);
@@ -131,6 +131,7 @@ function load() {
   } catch { return 0; } // storage may be blocked, for example on file://
 }
 
+let checkpoints, opening;
 let saved = @SAVES@ ? load() : 0;
 
 // A blocked write leaves the old value, so the next change tries again.
@@ -395,10 +396,14 @@ function restart(profile, first, resizing = false) {
   if (@SCREEN@) {
     stage.open(watch ? watch.first ?? null : first);
     px = py = 0;
+  } else if (@BOUNDED@) {
+    opening = watch ? watch.first : first ?? checkpoints?.opening();
+    messages.before(false, opening);
   } else if (@MESSAGES@) messages.before(false);
   const version = watch?.version ?? project.tape.version;
   const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
   call("rend_open", seed, profile, version, access, ...session);
+  if (@BOUNDED@ && checkpoints && opening && !watch) checkpoints.record(new Uint32Array(buffer, historyAt, HISTORY));
   if (@PICTURES@) pictures.follow();
   accept();
   if (@READER@) {
@@ -467,6 +472,7 @@ function step(delay, input, restoring) {
   }
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
+    if (@BOUNDED@ && !input && !demo && !capture.length && opening) messages.add(opening, opening.length);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);
@@ -503,12 +509,13 @@ function step(delay, input, restoring) {
     reportRest();
     if (!@PRACTICE@) { // practice never reaches a live service
       messages.start(); // the first live tick after a replay or demo
-      messages.dispatch();
+      if (!@BOUNDED@) messages.dispatch();
     }
   }
   if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
   if (@PRACTICE@ && watch && played < watch.length) return; // skip effects while seeking or verifying
   if (@SAVES@ && flags & SAVE) save();
+  if (@BOUNDED@ && checkpoints && flags & SAVE) checkpoints.record(new Uint32Array(buffer, historyAt, HISTORY));
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
   if ((@SOUNDS@ || @VIBRATION@ && !watch && !demo) && flags & RECORD && !(@PREVIEW@ && input)) {
     call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
@@ -1142,6 +1149,7 @@ async function start() {
     seed = watch.seed;
     demo = false;
   }
+  if (@BOUNDED@ && persistent) checkpoints = await openCheckpoints(project.save, fail);
   restart(watch ? watch.profile : saved);
   if (@MESSAGES@ && !watch && !demo) messages.start();
   if (@PRACTICE@) await openPractice(original);

@@ -226,6 +226,8 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let engine = Vec.filled(16, 0u64)
     let screen = field(project, "screen")
     let typing = field(project, "typing")
+    let saved = single_number(field(project, "save"), "words")
+    if saved != 0 { engine[6] = saved }
     if !screen.is_null() { engine[1] = single_number(screen, "words") }
     engine[SCRIPT_FINGERS] = single_number(project, "fingers")
     if typed_flag(project, "wheel") { engine[SCRIPT_WHEEL] = 4 }
@@ -239,7 +241,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("BOUNDY", "${if stage.is_array() { single_side(stage, 1) } else { height }}")
     out.insert("QUEUE", "${single_number(messages, "queue")}")
     out.insert("MESSAGEWORDS", "${single_number(messages, "words")}")
-    out.insert("FIRST", "${single_number(screen, "kind")}")
+    out.insert("FIRST", if saved != 0 { "6" } else { "${single_number(screen, "kind")}" })
     out.insert("ENGINE", std.text.join(["${n}" for n in engine.view_of()], ", "))
     out.insert("POINT", "${single_number(field(project, "controls"), "point")}")
     out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" || args[2] == \"why\" { return question(t, args[2..])? }" } else { "" })

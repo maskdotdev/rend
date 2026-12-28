@@ -203,9 +203,10 @@ export function messageTape(base, format, opening) {
   const flag = 0x80000000;
   const engine = format.engine;
   // The tail grows by whole blocks. Copying megabytes of it to a larger array would cost a picture.
-  const room = 1 << 16;
+  const room = format.first === 6 ? size + 4 : 1 << 16;
 
-  function validate(data, start, end) {
+  function validate(data, start, end, tick) {
+    if (format.first === 6 && (tick !== 0 || !data[start + 1])) throw Error("A save belongs only at the start of a recording.");
     let count = 0, seen = 0, first;
     for (let at = start; at < end;) {
       const kind = data[at], n = data[at + 1];
@@ -241,7 +242,7 @@ export function messageTape(base, format, opening) {
         n = data.length;
       }
       if (n) {
-        validate(data, 0, n);
+        validate(data, 0, n, this.length);
         if (!this.fits(n)) return false;
       }
       if (!super.append(keys, x, y)) return false;
@@ -295,7 +296,7 @@ export function messageTape(base, format, opening) {
     for (let at = first; at < words.length - 1;) {
       const tick = words[at], n = words[at + 1];
       if (tick <= last || tick >= tape.length || !n || n > words.length - 3 - at) throw Error("Invalid replay message tick or length.");
-      const start = validate(words, at + 2, at + 2 + n);
+      const start = validate(words, at + 2, at + 2 + n, tick);
       if (format.first && !tick && start) initial = words.slice(start, start + 2 + words[start + 1]);
       offsets[tick] = at;
       last = tick;

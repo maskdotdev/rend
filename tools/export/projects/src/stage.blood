@@ -91,6 +91,8 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
     let first = stage_number(pictures, "first", 0)
     let play = "engine/src/play.blood"
     if files.contains(play) {
+        let schema = stage_number(field(project, "save"), "schema", 0)
+        if schema != 0 { stage_set(mut files, play, "SAVE_SCHEMA: u32 = ", "0", schema)? }
         let screen = field(project, "screen")
         if !core_empty(screen) { stage_set(mut files, play, "SCREEN: u32 = ", "0", stage_number(screen, "kind", 0))? }
         if !core_empty(field(project, "wheel")) { stage_set(mut files, play, "WHEEL: u32 = ", "0", STAGE_WHEEL)? }

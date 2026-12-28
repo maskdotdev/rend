@@ -20,7 +20,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
  *  keeps its test files and its own manifest, which declares what they may use. A package has its folder in `home`, and
  *  in `at` the one it gets in a build's workspace. They only differ for a game outside this repository, which is built
  *  in games/NAME. The files go by that second path, and so does `edits`, the text to build in place of some of them. */
-export function sources({ name, home, edits, presentation, reader, screen, fingers, wheel, typing, pictures }, mode = "game") {
+export function sources({ name, home, edits, presentation, reader, save, screen, fingers, wheel, typing, pictures }, mode = "game") {
   const { packages, adapter, worker } = projects("sources", [name, home, mode])
   const staged = path => outside(path) ? join("games", name, relative(resolve(root, home), resolve(root, path))) : path
   const files = new Map()
@@ -35,6 +35,7 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
     }
   }
   const play = "engine/src/play.blood"
+  if (save?.schema && files.has(play)) files.set(play, files.get(play).replace("SAVE_SCHEMA: u32 = 0", "SAVE_SCHEMA: u32 = " + save.schema))
   if (screen && files.has(play)) files.set(play, files.get(play).replace("SCREEN: u32 = 0", "SCREEN: u32 = " + screen.kind))
   if (wheel && files.has(play)) files.set(play, files.get(play).replace("WHEEL: u32 = 0", "WHEEL: u32 = " + WHEEL))
   const points = "engine/src/fingers.blood"

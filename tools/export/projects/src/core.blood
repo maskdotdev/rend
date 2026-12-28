@@ -82,7 +82,15 @@ pub fn core(raw: std.json.Value, config: str) -> std.json.Value fails { Invalid 
 
     if has(raw, "save") {
         let save = field(raw, "save")
-        core_record(save, "save setting", ["mac", "web"], config)?
+        core_record(save, "save setting", ["mac", "web", "words", "schema"], config)?
+        if has(save, "words") || has(save, "schema") {
+            require_typed(typed, "bounded saves", config)?
+            let _ = core_whole(field(save, "words"), "save.words", 1, 1023, config)?
+            let _ = core_whole(field(save, "schema"), "save.schema", 1, 4294967295, config)?
+            if (field(tape, "profile").as_u64() ?? 0) != 0 {
+                fail Invalid { message: "$config needs a zero tape.profile with bounded saves" }
+            }
+        }
         for key in ["mac", "web"] {
             if !core_word(core_coerced(field(save, key)), CORE_LETTER, CORE_LETTER | CORE_DIGIT | CORE_MARKS, 120) {
                 fail Invalid { message: "$config needs a $key save key" }
