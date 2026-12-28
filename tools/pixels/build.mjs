@@ -150,7 +150,7 @@ export async function prepared(project, recipe) {
   const code = () => {
     const files = modules(module)
     if (files.has("tools/art/pack.mjs")) {
-      for (const name of ["packet", "packet_cells", "packet_cue", "packet_rans", "packet_tiles", "packet_plate", "packet_prepared"]) {
+      for (const name of ["packet", "packet_fonts", "packet_recipe", "packet_smooth", "texture", "packet_cells", "packet_cue", "packet_rans", "packet_tiles", "packet_plate", "packet_prepared"]) {
         files.add(`tools/export/projects/src/${name}.blood`)
       }
     }
@@ -209,8 +209,7 @@ export async function artwork(project) {
   const atlas = project.presentation?.atlas?.from
     ? relative(root, (await prepared(project, project.presentation.atlas)).art) : undefined
   const key = () => digest([...(project.art ? artInputs(project, source) : []),
-    ...(project.art ? ["tools/export/projects/src/packet_recipe.blood", "tools/export/projects/src/packet_prepared.blood",
-      "tools/export/projects/src/texture.blood", "tools/export/resolver.mjs"] : []),
+    ...(project.art ? ["tools/export/projects/src/packet_prepared.blood", "tools/export/resolver.mjs"] : []),
     ...(packets ? [...modules("tools/pixels/packet-art.mjs"), ...packets.packingSources(), ...packets.packetFiles(project, atlas).inputs] : [])], JSON.stringify(project) + toolchain())
   const dir = await cached(project, "art", key, async dir => {
     const { bytes: original, report } = project.art ? await pack(project, source, join(dir, "game.rpk")) : {}

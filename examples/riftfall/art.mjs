@@ -6,7 +6,7 @@ import { dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
 import { packPlates } from "../../tools/export/resolver.mjs"
-import { loadCanvas, pack } from "../../tools/art/pack.mjs"
+import { fontInputs, loadCanvas, pack } from "../../tools/art/pack.mjs"
 import { packCast } from "./quads.mjs"
 
 const assets = fileURLToPath(new URL("./assets/", import.meta.url))
@@ -158,6 +158,7 @@ export async function buildAtlas(out, sources = root, classic = false, quads = f
   }
   const guardians = classic ? null : await guardianRows(out)
   writeFileSync(join(dest, "pack.json"), JSON.stringify(recipe))
+  inputs.push(...fontInputs(recipe.fonts))
   const packed = await pack(project)
   return { ...(classic ? packed : addChambers(packed, inputs, guardians)), inputs }
 }

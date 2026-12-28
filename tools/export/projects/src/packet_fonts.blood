@@ -1,0 +1,49 @@
+namespace projects
+
+// RFS1 stores the 125 supported sizes as independent zlib streams. Read
+// a family at most once per recipe and inflate only the requested sizes.
+priv fn recipe_fonts(root: str, fonts: [std.json.Value], mut data: std.bytes.Bytes) needs { std.sys.Fs } fails { Invalid } {
+    let fira: Vec<u8> = []
+    let cinzel: Vec<u8> = []
+    let start = data.len()
+    for font in fonts {
+        media_fields(font, "font", ["family", "size"], [])?
+        let size = recipe_whole(font,"size",4,128)?
+        let family = explain_text(font,"family")
+        if family == "fira-sans" {
+            if fira.is_empty() { fira = packet_read(root,"tools/art/strikes/fira-sans.rfs")? }
+            recipe_strike(fira, size, mut data)?
+        } else if family == "cinzel" {
+            if cinzel.is_empty() { cinzel = packet_read(root,"tools/art/strikes/cinzel.rfs")? }
+            recipe_strike(cinzel, size, mut data)?
+        } else { fail packet_invalid("Unknown font family: $family") }
+        if data.len()-start > 6291456 { fail packet_invalid("Fonts exceed the player's artwork limit") }
+    }
+}
+
+priv fn recipe_strike(font: [u8], size: u64, mut data: std.bytes.Bytes) fails { Invalid } {
+    let header = 4u64 + 126*4
+    if font.len() < header || !packet_has(font,0,"RFS1") || packet_u32(font,header-4) != font.len() {
+        fail packet_invalid("Invalid bitmap font header")
+    }
+    let offset = 4 + 4*(size-4)
+    let begin = packet_u32(font,offset)
+    let end = packet_u32(font,offset+4)
+    if begin < header || begin >= end || end > font.len() { fail packet_invalid("Invalid bitmap font offsets") }
+    let height = (size*29+19)/20
+    let limit = 95*(1+128*height)
+    let glyphs = std.compress.deflate.inflate_zlib(font[begin..end], std.compress.deflate.Options { max_out: limit }) ?? fail packet_invalid("Damaged bitmap font at size $size")
+    let at = 0u64
+    for _ in 0..95 {
+        if at >= glyphs.len() { fail packet_invalid("Incomplete bitmap font") }
+        let advance = glyphs[at].to_u64()
+        let width = advance+4
+        let bytes = (width*height+1)/2
+        at += 1
+        if width > 256 || bytes > glyphs.len()-at { fail packet_invalid("Invalid bitmap glyph") }
+        for n in [width,height,advance,bytes] { data.push_u32_le(n.to_u32()) }
+        data.push_bytes(glyphs.view_of()[at..at+bytes])
+        at += bytes
+    }
+    if at != glyphs.len() { fail packet_invalid("Trailing bitmap font data") }
+}

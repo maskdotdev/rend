@@ -38,6 +38,9 @@ cp examples/sunskip/*.json "$dir/catalog/examples/sunskip/"
 mkdir -p "$dir/catalog/examples/sunskip/assets"
 cp examples/sunskip/assets/*.png "$dir/catalog/examples/sunskip/assets/"
 mkdir "$dir/drawn"
+mkdir -p "$dir/catalog/tools/art/strikes"
+cp tools/art/strikes/*.rfs "$dir/catalog/tools/art/strikes/"
+cp examples/riftfall/assets/skitter.webp "$dir/skitter.webp"
 cp examples/riftfall/assets/audio/hit-a.wav "$dir/effect.wav"
 cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
 cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
@@ -46,7 +49,7 @@ cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
-for tool in sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
+for tool in dwebp sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
             xcrun xcode-select clang ld as ar dsymutil; do
     if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
 done
@@ -227,6 +230,21 @@ done
         test -s "$(./rend pack quiver)"
         sed 's/"width":128/"smooth":true,"scaled":[64,64],"width":128/' valid-recipe > "$recipe"
         test -s "$(./rend pack quiver)"
+        sed 's/"sprites"/"fonts":[{"family":"cinzel","size":19},{"family":"fira-sans","size":12}],"sprites"/' valid-recipe > "$recipe"
+        lettered=$(./rend pack quiver)
+        test -s "$lettered"
+        test "$lettered" != "$artwork"
+        mv tools/art/strikes/cinzel.rfs original-font
+        printf 'RFS1' > tools/art/strikes/cinzel.rfs
+        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        grep -qF 'Invalid bitmap font header' reason
+        mv original-font tools/art/strikes/cinzel.rfs
+        test "$(./rend pack quiver)" = "$lettered"
+        if command -v dwebp >/dev/null; then
+            cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
+            printf '%s\n' '{"sprites":[{"file":"cell.webp","width":64,"height":44,"smooth":true,"scaled":[24,16]}],"sounds":["effect.wav"]}' > "$recipe"
+            test -s "$(./rend pack quiver)"
+        fi
         mv valid-recipe "$recipe"
         test "$(./rend pack quiver)" = "$artwork"
         export BLOOD="$dir/no-compiler"

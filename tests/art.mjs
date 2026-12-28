@@ -9,7 +9,7 @@ import { after, test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
 import { packRecipe } from "../tools/export/resolver.mjs"
-import { artInputs, pack, soundLayout } from "../tools/art/pack.mjs"
+import { artInputs, pack, packCanvas, soundLayout } from "../tools/art/pack.mjs"
 import { packPlate } from "../tools/lib/plates.mjs"
 import { packTiles } from "../tools/lib/tiles.mjs"
 
@@ -67,9 +67,9 @@ for (const dir of ["tools/art", "tools/lib"]) {
 symlinkSync(join(root, "tools/export"), join(bare, "tools/export"))
 mkdirSync(join(bare, "bin"))
 writeFileSync(join(bare, "bin/npm"), `#!/bin/sh\necho "$@" >> "${bare}/npm.log"\nexit 1\n`, { mode: 0o755 })
-function packBare(project) {
+function packBare(project, reference = false) {
   rmSync(join(bare, "npm.log"), { force: true })
-  const script = `const { pack } = await import(process.argv[1])
+  const script = `const { ${reference ? "packCanvas" : "pack"}: pack } = await import(process.argv[1])
     process.stdout.write((await pack(JSON.parse(process.argv[2]))).bytes)`
   const run = () => execFileSync(process.execPath, ["--input-type=module", "-e", script,
     pathToFileURL(join(bare, "tools/art/pack.mjs")).href, JSON.stringify(project)],
@@ -101,14 +101,33 @@ test("a game without packed assets still gets a valid block", async () => {
   }
 })
 
-test("drawing installs the locked packages, but only for a valid recipe", () => {
+test("the canvas reference installs the locked packages, but only for a valid recipe", () => {
   const sheet = { file: "a.png", width: 8, height: 8 }
-  const good = packBare(game({ sprites: [sheet] }, { "a.png": "" }))
+  const good = packBare(game({ sprites: [sheet] }, { "a.png": "" }), true)
   assert.throws(good.run)
   assert.equal(good.log(), "ci --prefix tools/art --no-fund --no-audit")
   const bad = packBare(game({ sprites: [{ ...sheet, width: 0 }] }, { "a.png": "" }))
   assert.throws(bad.run, /width must be a whole number/)
   assert.equal(bad.log(), "")
+})
+
+test("native packing uses bitmap fonts and smoothing without installing canvas", () => {
+  const png = readFileSync(join(root, "examples/sunskip/assets/favicon.png"))
+  const project = game({ sprites: [{ file: "a.png", width: 128, height: 128, scaled: [59, 61], smooth: true }],
+    fonts: [{ family: "cinzel", size: 19 }, { family: "fira-sans", size: 16 }] }, { "a.png": png })
+  const { run, log } = packBare(project)
+  assert.deepEqual(run(), packRecipe(project).subarray(32))
+  assert.equal(log(), "")
+  assert.equal(artInputs(project).filter(name => name.endsWith(".rfs")).length, 2)
+})
+
+test("Blood font masks and metrics match canvas at both limits and in mixed order", drawing, async () => {
+  for (const family of ["fira-sans", "cinzel"]) {
+    const project = game({ fonts: [128, 4, 11, 30, 11].map(size => ({ family, size })) })
+    assert.deepEqual(await pack(project), await packCanvas(project))
+  }
+  assert.throws(() => packRecipe(game({ fonts: [{ family: "../cinzel", size: 16 }] })), /Unknown font family/)
+  assert.throws(() => packRecipe(game({ fonts: [{ family: "cinzel", size: 129 }] })), /Expected size/)
 })
 
 test("inputs list the recipe, every asset once and the packer", () => {
@@ -119,7 +138,7 @@ test("inputs list the recipe, every asset once and the packer", () => {
   assert.deepEqual(inputs.filter(path => path.startsWith(home)),
     ["pack.json", "a.png", "s.wav"].map(name => join(home, "assets", name)))
   const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-    "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
+    "export/projects/src/packet_fonts.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
     "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"]
   assert.deepEqual(inputs.filter(path => !path.startsWith(home)).sort(), tools.map(name => join(root, "tools", name)).sort())
   // A path from the repository root names the same files.
@@ -255,7 +274,7 @@ test("Blood smooths at sheet boundaries and across cells like canvas", drawing, 
   c.fillRect(16, 0, 16, 24)
   for (const png of [paint().png, c.canvas.toBuffer("image/png")]) {
     const project = game({ sprites: [{ file: "a.png", width: 16, height: 12, count: 3, smooth: true }] }, { "a.png": png })
-    const expected = await pack(project)
+    const expected = await packCanvas(project)
     assert.deepEqual(packRecipe(project).subarray(32), expected.bytes)
     assert.deepEqual(await pack(project, undefined, true), expected)
   }
@@ -268,7 +287,7 @@ test("Blood resolves filter half ties at original size and handles resized PNG c
     writeFileSync(join(project.home, "assets/pack.json"), JSON.stringify({
       sprites: [{ file: "cell.png", width: 128, height: 128, scaled, smooth: true }]
     }))
-    const reference = await pack(project)
+    const reference = await packCanvas(project)
     assert.deepEqual(packRecipe(project).subarray(32), reference.bytes)
     assert.deepEqual(await pack(project, undefined, true), reference)
   }
@@ -281,7 +300,7 @@ test("a different game gets its own layout, sizes and pixels", drawing, async ()
     sprites: [sheet, { ...sheet, count: 1, scaled: [32, 24] }, { ...sheet, diamond: { frame: 1, radius: 5 } }] }, { "a.png": png })
   execFileSync(process.execPath, ["tools/art/plate.mjs", join(project.home, "assets/a.png"),
     join(project.home, "assets/sky.mrl"), "--size", "320x180", "--quality", "60"], { cwd: root })
-  const { raw, words } = open((await pack(project)).bytes)
+  const { raw, words } = open((await packCanvas(project)).bytes)
 
   const plate = packPlate(inflateSync(readFileSync(join(project.home, "assets/sky.mrl"))), 320, 180)
   const images = 7 + 95, first = 64 + 4 * images
@@ -425,19 +444,19 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
   try {
     draw(0x112233ff)
     const file = build()
-    const viaHost = await pack(project)
+    const viaHost = await packCanvas(project)
     assert.deepEqual(readFileSync(file), viaHost.bytes)
     assert.deepEqual(await pack(project, undefined, join(home, "game.rpk")), viaHost)
     draw(0x445566ff)
     const changed = build()
     assert.notEqual(changed, file)
-    assert.deepEqual(readFileSync(changed), (await pack(project)).bytes)
+    assert.deepEqual(readFileSync(changed), (await packCanvas(project)).bytes)
     draw(0x112233ff)
     assert.equal(build(), file)
     sheet.scaled = [4, 5]
     const saveRecipe = () => writeFileSync(join(home, "assets/pack.json"), JSON.stringify(recipe))
     saveRecipe()
-    assert.deepEqual(readFileSync(build()), (await pack(project)).bytes)
+    assert.deepEqual(readFileSync(build()), (await packCanvas(project)).bytes)
     // Two cells together exercise every combination of a channel and alpha.
     delete sheet.scaled
     delete sheet.diamond
@@ -449,18 +468,18 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
     for (let i = 0; i < 65536; i++) data.writeUInt32BE((i % 256) * 0x1010100 + (i >> 8), 4 * i)
     writeFileSync(join(home, "assets/sheet.png"), encodePng({width:256,height:256,data}))
     saveRecipe()
-    assert.ok(readFileSync(build()).equals((await pack(project)).bytes), "all 65,536 color and alpha pairs")
+    assert.ok(readFileSync(build()).equals((await packCanvas(project)).bytes), "all 65,536 color and alpha pairs")
     if (["cwebp", "dwebp"].every(tool => spawnSync(tool, ["-version"]).status === 0)) {
       const path = join(home, "assets/sheet.png"), webp = join(home, "assets/sheet.webp")
       execFileSync("cwebp", ["-quiet", "-lossless", "-exact", path, "-o", webp])
       sheet.file = "sheet.webp"
       saveRecipe()
-      assert.ok(readFileSync(build()).equals((await pack(project)).bytes), "WebP and canvas decode agree")
+      assert.ok(readFileSync(build()).equals((await packCanvas(project)).bytes), "WebP and canvas decode agree")
       sheet.smooth = true
       for (const scaled of [[256, 128], [91, 65], [213, 141]]) {
         sheet.scaled = scaled
         saveRecipe()
-        const reference = await pack(project)
+        const reference = await packCanvas(project)
         assert.ok(readFileSync(build()).equals(reference.bytes), "smoothed WebP " + scaled)
         assert.deepEqual(await pack(project, undefined, true), reference)
       }
