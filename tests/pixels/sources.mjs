@@ -119,7 +119,7 @@ function discovery({ sources }) {
 /** A game's folder can hold this repository, for example as a submodule. Its own packages are welcome and others are not. */
 async function around() {
   const home = join(dir, "around"), inner = join(home, "vendor/rend")
-  for (const path of ["engine", "tools/pixels", "tools/export", "tools/lib", "tools/art/pack.mjs", "platform/web"]) cpSync(join(root, path), join(inner, path), { recursive: true })
+  for (const path of ["rend", "engine", "tools/pixels", "tools/export", "tools/lib", "tools/art/pack.mjs", "platform/web"]) cpSync(join(root, path), join(inner, path), { recursive: true })
   put("around/vendor/rend/workspace.blood", 'Workspace { members: ["engine"] }\n')
   for (const [folder, name] of [["around/vendor/luck", "luck"], ["far", "far"]]) {
     put(folder + "/package.blood", manifest(name))

@@ -26,6 +26,9 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let cwd = args[1].clone()
     let op = args[2].clone()
     if op == "games" { return games(root, cwd, args[3..])? }
+    if op == "sources" && args.len() == 6 {
+        return source_plan(root, Found { name: args[3].clone(), home: args[4].clone() }, args[5])?.encode()
+    }
     if op == "catalog" { return catalog(root, true, true)? }
     if (op == "settings" || op == "presentation") && args.len() == 6 {
         let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail Invalid { message: "Cannot read project settings" }

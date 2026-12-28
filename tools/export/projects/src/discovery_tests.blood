@@ -207,3 +207,31 @@ test "path: relative ways count from the repository" {
     assert path_resolve("/a/b", "../../../x/./y/") == "/x/y"
     assert path_join("", "package.blood") == "package.blood"
 }
+
+test "source plans isolate the game's tests, worker tests and cartridge adapter" {
+    provide { std.sys.MemFs } {
+        path_fixture()?
+        let game = Found { name: "ant", home: "examples/ant" }
+        path_put("/repo/examples/ant/src/spec.blood", "test")?
+        path_put("/repo/examples/ant/src/exports.blood", "never")?
+        path_put("/repo/examples/ant/session.blood", "adapter")?
+        path_put("/repo/engine/src/lib_tests.blood", "never")?
+        path_put("/repo/tools/pixels/worker/src/press.blood", "bot")?
+        path_put("/repo/tools/pixels/worker/src/press_tests.blood", "test")?
+        let build = source_plan("/repo", game, "game")?
+        let packages = field(build, "packages")
+        let first = packages.at(0) ?? .Null
+        assert field(first, "cartridge").as_bool() == .Some(true)
+        assert field(first, "deps").encode() == r#"[{"name":"rend"}]"#
+        assert field(first, "paths").encode() == r#"["examples/ant/src/ant.blood"]"#
+        assert field(build, "adapter").as_bool() == .Some(true)
+        assert !has(build, "worker")
+        let tests = field(source_plan("/repo", game, "tests")?, "packages")
+        assert field(tests.at(0) ?? .Null, "paths").len() == 2
+        assert field(tests.at(1) ?? .Null, "paths").len() == 1
+        assert !source_plan("/repo", game, "worker")?.encode().contains("tests.blood")
+        let worker = source_plan("/repo", game, "worker-tests")?
+        assert field(worker, "worker").len() == 2
+        assert field(worker, "packages").encode() == packages.encode()
+    }
+}

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { compilerStamp, tools } from "../lib/tools.mjs"
 import { policyNumber } from "./press.mjs"
-import { bloodFiles, sources, syncFiles, workspace, writeFiles } from "./sources.mjs"
+import { sources, syncFiles, workspace, writeFiles } from "./sources.mjs"
 
 export { writeFiles }
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -95,10 +95,10 @@ function entry({ name, typed, words, keys, width, height, policies, fields, obse
 
 /** Every file of the private workspace that builds this worker, by relative path. */
 export function workerFiles(project, { tests = false } = {}) {
-  const worker = readWorker(project), { packages, files } = sources(project)
+  const worker = readWorker(project), { packages, files, worker: paths } = sources(project, tests ? "worker-tests" : "worker")
   const settings = join(library, "package.blood")
   files.set(settings, readFileSync(join(root, settings), "utf8"))
-  for (const [path, text] of bloodFiles(library, tests)) files.set(path, text)
+  for (const path of paths) files.set(path, readFileSync(join(root, path), "utf8"))
   files.set("workspace.blood", workspace([library, ...packages.map(({ at }) => at), "worker_entry"]))
   files.set("worker_entry/package.blood", `Package { name: "worker_entry", entry: "worker_entry.main", ffi: Ffi {}, ` +
     `deps: [Dep { name: "trials" }, Dep { name: "${worker.name}" }${worker.typed ? `, Dep { name: "rend" }` : ""}] }\n`)

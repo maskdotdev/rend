@@ -343,14 +343,15 @@ priv fn path_empty_list(value: Option<PathValue>) -> bool {
 
 priv struct PathDep { name: str, source: Option<str> }
 
-priv struct PathPackage { name: str, home: str, deps: Vec<PathDep> }
+priv struct PathManifest { deps: Vec<PathDep>, cartridge: bool }
+priv struct PathPackage { name: str, home: str, manifest: PathManifest }
 
 /// What one command has already read. Most games share the engine, so each package is checked once.
 priv struct PathSpace {
     root: str,
     members: Option<Vec<str>> = .None,
     names: Map<str, str> = Map.new(),
-    opened: Map<str, Vec<PathDep>> = Map.new(),
+    opened: Map<str, PathManifest> = Map.new(),
     listed: Set<str> = Set.new(),
 }
 
@@ -366,7 +367,7 @@ priv fn path_inside(root: str, path: str, own: str) needs { std.sys.Fs } fails {
 }
 
 /// Reads a package that the game in the folder `own` may use. It gets no capabilities and no native code.
-priv fn path_open(root: str, package: Found, own: str) -> Vec<PathDep> needs { std.sys.Fs } fails { Invalid } {
+priv fn path_open(root: str, package: Found, own: str) -> PathManifest needs { std.sys.Fs } fails { Invalid } {
     let home = package.home.clone()
     let name = package.name.clone()
     let file = path_join(home, "package.blood")
@@ -374,7 +375,7 @@ priv fn path_open(root: str, package: Found, own: str) -> Vec<PathDep> needs { s
     path_package(file, name, home == own, path_record(root, file, "Package")?)?
 }
 
-priv fn path_package(file: str, name: str, main: bool, fields: [PathField]) -> Vec<PathDep> fails { Invalid } {
+priv fn path_package(file: str, name: str, main: bool, fields: [PathField]) -> PathManifest fails { Invalid } {
     let named = path_field(fields, "name")
     if !path_is_word(named, name) {
         fail Invalid { message: "$file must name its package '$name', not '${path_show(named)}'" }
@@ -396,7 +397,7 @@ priv fn path_package(file: str, name: str, main: bool, fields: [PathField]) -> V
         .Some(.List { items }) => for item in items { deps.push(path_dep(file, name, item)?) },
         _ => fail Invalid { message: "$file needs a list of deps" },
     }
-    deps
+    PathManifest { deps, cartridge }
 }
 
 priv fn path_preview_ffi(ffi: Option<PathValue>) -> bool {
@@ -486,15 +487,16 @@ priv fn path_skip_blank(bytes: [u8], from: u64) -> u64 {
     at
 }
 
-/// Checks the packages of a game and their source folders. Gives back the folders of all but the game.
-priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+// Traverse once in dependency order. Catalog checks share library entries across games.
+// Builds get a fresh graph and a checked list of source paths, never cached game data.
+priv fn path_graph(mut s: PathSpace, game: Found) -> Vec<PathPackage> needs { std.sys.Fs } fails { Invalid } {
     let packages: Vec<PathPackage> = [PathPackage {
-        name: game.name.clone(), home: game.home.clone(), deps: path_open(s.root, game, game.home)?
+        name: game.name.clone(), home: game.home.clone(), manifest: path_open(s.root, game, game.home)?
     }]
     let next = 0u64
     while next < packages.len() {
         let from = packages[next].home.clone()
-        let deps = packages[next].deps.clone()
+        let deps = packages[next].manifest.deps.clone()
         next = next + 1
         for dep in deps {
             let folder = match dep.source {
@@ -509,29 +511,41 @@ priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sy
                 }
                 continue
             }
-            packages.push(PathPackage { name: dep.name.clone(), home: folder.clone(), deps: s.open(dep.name, folder, game.home)? })
+            packages.push(PathPackage { name: dep.name.clone(), home: folder.clone(), manifest: s.open(dep.name, folder, game.home)? })
         }
     }
+    packages
+}
+
+/// Checks the packages of a game and their source folders. Gives back the folders of all but the game.
+priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let packages = path_graph(mut s, game)?
     let homes: Vec<str> = []
     for i in 0..packages.len() {
         let home = packages[i].home.clone()
         // Only the game itself can be outside this repository, so what holds for one game holds for all.
         if !s.listed.contains(home) {
-            path_sources(s.root, home, game.home)?
+            path_sources(s.root, home, game.home, false)?
             s.listed.insert(home.clone())
         }
         if i > 0 { homes.push(home) }
     }
-    let adapter = path_join(game.home, "session.blood")
-    let usual = path_join(game.home, "src/session.blood")
-    if path_exists(path_join(s.root, adapter)) {
-        path_inside(s.root, adapter, game.home)?
-        if path_exists(path_join(s.root, usual)) { fail Invalid { message: "Choose one of $adapter and $usual" } }
-    }
+    path_adapter(s.root, game)?
     homes
 }
 
-priv fn PathSpace.open(mut s: PathSpace, name: str, home: str, own: str) -> Vec<PathDep> needs { std.sys.Fs } fails { Invalid } {
+priv fn path_adapter(root: str, game: Found) -> bool needs { std.sys.Fs } fails { Invalid } {
+    let adapter = path_join(game.home, "session.blood")
+    let usual = path_join(game.home, "src/session.blood")
+    if path_exists(path_join(root, adapter)) {
+        path_inside(root, adapter, game.home)?
+        if path_exists(path_join(root, usual)) { fail Invalid { message: "Choose one of $adapter and $usual" } }
+        return true
+    }
+    false
+}
+
+priv fn PathSpace.open(mut s: PathSpace, name: str, home: str, own: str) -> PathManifest needs { std.sys.Fs } fails { Invalid } {
     // The game's own folder has more rights, so it never answers for a library.
     if home == own { return path_open(s.root, Found { name: name.clone(), home: home.clone() }, own)? }
     let key = "$name $home"
@@ -543,7 +557,7 @@ priv fn PathSpace.open(mut s: PathSpace, name: str, home: str, own: str) -> Vec<
 
 /// The Blood files that a build reads from a package's src folder. exports.blood is for private tools.
 /// Their text stays unread.
-priv fn path_sources(root: str, home: str, own: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+priv fn path_sources(root: str, home: str, own: str, include_tests: bool) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
     let src = path_join(home, "src")
     path_inside(root, src, own)?
     let paths: Vec<str> = []
@@ -563,7 +577,7 @@ priv fn path_sources(root: str, home: str, own: str) -> Vec<str> needs { std.sys
             if !path.ends_with(".blood") || entry.name.starts_with(".") || path == path_join(src, "exports.blood") { continue }
             let tests = path.ends_with("/tests.blood") || path.ends_with("_tests.blood") ||
                 path.ends_with("/spec.blood") || path.ends_with("_spec.blood")
-            if !tests { paths.push(path) }
+            if include_tests || !tests { paths.push(path) }
         }
     }
     paths.sort()
@@ -606,7 +620,7 @@ priv fn path_sets_entry(manifest: str) -> bool {
 }
 
 priv fn path_paints(root: str, home: str) -> bool needs { std.sys.Fs } fails { Invalid } {
-    for path in path_sources(root, home, home)? {
+    for path in path_sources(root, home, home, false)? {
         if path_has_paint(path_read(path_join(root, path))?) { return true }
     }
     false
