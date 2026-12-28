@@ -491,7 +491,7 @@ export async function metal({ vertex, fragment, atlas = [] }, files) {
 
 export async function native(project, { qa = false, version = 1, qaHeader, preview = false, updates = false } = {}) {
   if (project.typing) throw Error("The Mac player has no text fields yet. Use --target web.")
-  if (project.pictures) throw Error("The Mac player cannot load pictures during play yet. Use --target web.")
+  if (project.pictures) throw Error("The standalone Metal player cannot stream pictures. Export with --target macos for SDL or --target web.")
   if (project.messages?.queue) throw Error("The native Mac player cannot run games with messages yet. Use the web or portable player.")
   if (!silicon) throw Error(`${project.title} for Mac requires macOS 15 on Apple silicon. Build the web player here.`)
   if (qa !== Boolean(qaHeader)) throw Error("A QA build needs both qa and qaHeader")

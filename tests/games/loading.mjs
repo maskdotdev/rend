@@ -219,7 +219,7 @@ async function headless(readGame, machine, game, world) {
   assert.equal(replay(mixed, withText).hash, runWithText.hash)
   writeFileSync(path, JSON.stringify(raw))
   const build = await load("pixels/build")
-  await assert.rejects(build.native(game), /--target web/)
+  await assert.rejects(build.native(game), /--target macos/)
   assert((await build.wasm(game, false, true)).endsWith("game.wasm"))
   const { players } = await load("export/targets")
   for (const row of players(game)) {

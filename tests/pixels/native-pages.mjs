@@ -2,7 +2,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { crc32 } from "node:zlib"
-import { readFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { nativeEncoder } from "../../tools/pixels/lossless.mjs"
 import { nativePage, webColors } from "../../tools/export/resolver.mjs"
@@ -18,8 +21,10 @@ function compare(source, width, height, pixels, fonts) {
   else for (let i = 0; i < expected.length; i++) {
     if (i % 4 !== 3) expected[i] = (expected[i] * expected[i | 3] + 127) / 255 | 0
   }
+  const levels = []
   let at = 16
   for (let level = 0; level < channels; level++) {
+    levels.push(expected)
     const stride = width * channels
     for (let y = 0; y < height;) {
       const n = page.readUInt32LE(at), bytes = page.subarray(at + 8, at + 8 + n)
@@ -46,6 +51,9 @@ function compare(source, width, height, pixels, fonts) {
     height /= 2
   }
   assert.equal(at, page.length)
+  if (process.argv.includes("--sdl") && page.readUInt32LE(4) === 520) {
+    checkLoader(page, channels, Buffer.concat(levels))
+  }
 }
 
 test("native strips match all premultiplied levels and packed R8 including partial rows", () => {
@@ -58,3 +66,28 @@ test("native strips match all premultiplied levels and packed R8 including parti
   assert.throws(() => nativePage(source.subarray(0, 40), false))
   assert.throws(() => nativePage(encodePng({ width: 7, height: 8, data: Buffer.alloc(224) }), true), /multiples of 8/)
 })
+
+function checkLoader(page, channels, reference) {
+  const cwd = mkdtempSync(join(tmpdir(), "rend-strips-"))
+  try {
+    const flags = execFileSync("pkg-config", ["--cflags", "--libs", "sdl3"], { encoding: "utf8" })
+    writeFileSync(join(cwd, "cartridge.h"), `#define SESSION_FIRST 1u
+#define SESSION_PLACES 2u
+#define SESSION_PICTURES 2u
+#define SESSION_CHANNELS ${channels}u
+#define SESSION_ARRIVAL 4u
+`)
+    writeFileSync(join(cwd, "pixels"), reference)
+    writeFileSync(join(cwd, "p1.rpi"), page)
+    const damaged = Buffer.from(page)
+    damaged[24] ^= 1
+    writeFileSync(join(cwd, "p2.rpi"), damaged)
+    const program = join(cwd, "probe")
+    execFileSync("cc", ["-std=c11", "-Wall", "-Wextra", "-Werror", "-DREND_STREAM",
+      "-Iplatform/desktop", "-Iplatform/export", "-I" + cwd, "tests/pixels/native-stream.c",
+      "platform/export/pictures.c", ...flags.trim().split(/\s+/), "-o", program])
+    execFileSync(program, [], { cwd, stdio: "inherit", timeout: 15000 })
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+}
