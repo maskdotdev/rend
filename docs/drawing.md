@@ -285,6 +285,8 @@ Draw opaque scenery in front of any particles it hides. After the game finishes 
 
 This happens before upload and after the list has to fit. Budget room for every draw. `Canvas.drawn()` while drawing counts the accepted calls, and `./rend pace` measures the resulting list.
 
+Large glows have fully transparent corners. Metal, OpenGL and WebGL can leave those corners outside the triangles they draw. For lists of at least 128 quads, the renderer samples eight evenly spaced entries. If at least four are straight, unclipped glows at least 40 screen pixels across both ways, it uses an eight-vertex strip in the same draw call. Each eligible glow at least 32 screen pixels across becomes an octagon enclosing the entire falloff. Other quads keep their rectangles. This cuts about 13.5% of a large glow's area before pixel snapping. The area estimate in `./rend pace` still counts the full rectangle.
+
 A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
 
 **One number that nobody sees can keep the card awake.** A bar whose rim pulses only when health is low should pass 0 at any other time, not a pulse that its material then ignores. `./rend pace` says at how many moments nothing moved between two ticks.

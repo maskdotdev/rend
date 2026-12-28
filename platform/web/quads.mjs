@@ -30,6 +30,20 @@ function stageFill(words, at, width, height) {
     words[at + 2] === ((x & 65535) | y << 16) >>> 0 ? words[at + 5] : 0
 }
 
+// Same eight probes as quad_glows in quad_art.h. Sampling only chooses a strip
+// length. Each glow still has to pass the exact size, turn and clip tests in GLSL.
+export function denseGlows(words, count, width, height, w, h) {
+  if (count < 128) return false
+  let found = 0
+  for (let i = 1; i < 16; i += 2) {
+    const at = FIRST + Math.floor(i * count / 16) * WORDS
+    if ((words[at + KIND] & ~0x100) !== 3 || words[at + 6]) continue
+    const x = words[at + 2] & 65535 | words[at] >>> 24 << 16, y = words[at + 2] >>> 16 | words[at + 1] >>> 24 << 16
+    if (x * w >= width * 128 * 40 && y * h >= height * 128 * 40 && ++found === 4) return true
+  }
+  return false
+}
+
 /** Orders quads for the programs that draw them, since each change between two programs costs a draw call. Plates and the words
  *  on them take turns in most lists. A material moves in front of the words since the last one if it touches none of them, which
  *  leaves the picture as it is. `program(kind)` gives a number, 0 for sprites, letters and shapes. */
@@ -235,6 +249,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
     for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
     ;[program, ...own] = next
+    program.strips = vertex.startsWith("const int GLOW_STRIP = 4;")
     split = MATERIALS + parted
     program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
     backgrounds = pages
@@ -271,20 +286,20 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     }
   }
 
-  function quads(from, count) {
+  function quads(from, count, glows = false) {
     if (!count) return
     gl.vertexAttribIPointer(0, 4, gl.UNSIGNED_INT, BYTES, from * BYTES)
     gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_INT, BYTES, from * BYTES + 16)
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, glows ? 4 : 0, glows ? 8 : 4, count)
   }
 
   const plan = sorter(kind => kind < MATERIALS ? 0 : kind < split ? 1 : 2)
   /** Draws a part of the list, each run of quads with the program that knows them. `runs` says which of the plan's they are. */
-  function scene(from, count, runs, last) {
-    if (!own.length) return quads(from, count)
+  function scene(from, count, runs, last, glows) {
+    if (!own.length) return quads(from, count, glows)
     for (let i = runs; i < last; i += 2) {
       gl.useProgram((plan.runs[i] ? own[plan.runs[i] - 1] : program).program)
-      quads(from, plan.runs[i + 1])
+      quads(from, plan.runs[i + 1], glows && !plan.runs[i])
       from += plan.runs[i + 1]
     }
     gl.useProgram(program.program)
@@ -377,11 +392,12 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     // and look at the first quad in final draw order, after material sorting.
     const fill = count && w === across && h === down && stageFill(sorted ? plan.words : words, sorted ? 0 : FIRST, width, height)
     const start = fill ? 1 : 0
+    const glows = program.strips && denseGlows(words, count, width, height, w, h)
     gl.clearColor((fill >>> 24) / 255, (fill >>> 16 & 255) / 255, (fill >>> 8 & 255) / 255, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
     if (fill && own.length) plan.runs[1]--
     if (lit) {
-      scene(start, lit - start, 0, dark)
+      scene(start, lit - start, 0, dark, glows)
       gl.useProgram(cover.program)
       gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR) // twice the color times the light
       gl.drawArrays(gl.TRIANGLES, 0, 3)
@@ -389,7 +405,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
     const from = lit || start
-    scene(from, count - from, dark, plan.runs.length)
+    scene(from, count - from, dark, plan.runs.length, glows)
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */

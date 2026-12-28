@@ -1,6 +1,7 @@
+const int GLOW_STRIP = 4; // Keep first. Lets hosts recognize artwork with the longer strip.
 // Draws rend.Canvas, vertex half. Each host prepends its own language header.
 //
-// One instance is one rend.Quad and becomes a strip of 4 corners. docs/drawing.md has the rules that every
+// One instance is one rend.Quad and becomes a strip of 4 or 8 corners. docs/drawing.md has the rules that every
 // renderer follows. Places are in pixels of the screen from the top left, y down.
 uniform vec2 uStage;  // what the game calls its width and height
 uniform vec2 uScreen; // how many pixels of the screen that covers
@@ -24,7 +25,10 @@ const float LEVELS = 3.0; // the smallest copy of the atlas has an eighth of its
 vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
 
 void main() {
-    vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1); // top left, top right, bottom left, bottom right
+    // IDs 0..3 draw an ordinary rectangle. In a long strip, IDs 4..7 do the same
+    // and 8..11 repeat its last point unless the glow below uses all eight.
+    int point = gl_VertexID < 8 ? (gl_VertexID & 3) : 3;
+    vec2 corner = vec2(point & 1, point >> 1) * 2.0 - 1.0;
     vec2 scale = uScreen / uStage;
     vec2 middle = vec2(ivec2(aPlace.xy) << 8 >> 8) / 256.0 * scale;
     vec2 extent = vec2(uvec2(aPlace.z & 65535u, aPlace.z >> 16u) | aPlace.xy >> 24u << 16u) / 256.0 * scale;
@@ -44,16 +48,25 @@ void main() {
     bool straight = (turn & 16383u) == 0u;
     vec2 side = !straight ? vec2(cos(angle), sin(angle)) : (quarter & 1u) == 0u ? vec2(1.0 - float(quarter), 0.0) : vec2(0.0, 2.0 - float(quarter));
 
+    // Trim only the transparent corners of a straight, unclipped glow. Each diagonal
+    // stays outside the unit circle even after snapping both axes toward the center
+    // by 257/512 of a pixel: 1 + 0.48 - 2 * (257/512) / 16 > sqrt(2).
+    if (gl_VertexID >= GLOW_STRIP && kind == 3u && turn == 0u && (aStyle.z >> 24u) == 0u && min(extent.x, extent.y) >= 16.0) {
+        int row = (gl_VertexID - GLOW_STRIP) >> 1;
+        vec2 edge = row == 0 || row == 3 ? vec2(0.48, 1.0) : vec2(1.0, 0.48);
+        corner = vec2(float(gl_VertexID & 1) * 2.0 - 1.0, row < 2 ? -1.0 : 1.0) * edge;
+    }
+
     // A soft edge reaches half a pixel past the shape. A straight hard one begins with the first pixel whose middle
     // lies in it. Without the small part taken off here, cards would disagree about an edge right on such a middle.
-    vec2 at = (corner * 2.0 - 1.0) * (soft ? extent + 0.5 : extent), shown = vec2(at.x * side.x - at.y * side.y, at.x * side.y + at.y * side.x);
+    vec2 at = corner * (soft ? extent + 0.5 : extent), shown = vec2(at.x * side.x - at.y * side.y, at.x * side.y + at.y * side.x);
 #ifdef REND_SUBPIXEL_4
     // A coarse rasterizer rounds each corner before interpolation. Keep the texture anchored to the original
     // quad. Allow two grid steps for rounding and test the true coverage in the fragment.
     vMargin = soft ? 0.5 : straight ? -1.0 : 0.0;
     if (vMargin >= 0.0) {
         if (!straight) side = normalize(side);
-        at = (corner * 2.0 - 1.0) * (extent + (vMargin + 0.125));
+        at = corner * (extent + (vMargin + 0.125));
         shown = vec2(at.x * side.x - at.y * side.y, at.x * side.y + at.y * side.x);
         shown = floor((middle + shown) * 16.0 + 0.5) / 16.0 - middle;
         at = vec2(shown.x * side.x + shown.y * side.y, shown.y * side.x - shown.x * side.y);

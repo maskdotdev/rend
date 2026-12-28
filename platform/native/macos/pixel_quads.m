@@ -48,6 +48,7 @@ static id<MTLBuffer> lists[FRAMES];
 static dispatch_semaphore_t unread; // Counts the lists that the card no longer needs.
 static unsigned turn;
 static bool taken; // The game has the memory of this turn, and the card does not know it yet.
+static bool strips;
 static uint32_t away_width, away_height;
 static double sent; // Last submission to the display, for retiring the idle command queue.
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
@@ -262,6 +263,7 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
     }
     for (unsigned i = packed.count + 1; i <= pages; ++i) pictures[i] = nil;
     pages = packed.count;
+    strips = packed.strips;
     for (unsigned i = 0; i <= pages; i++) pictures[i] = next[i];
     backgrounds = bank;
     page = 0;
@@ -306,8 +308,9 @@ static void place(id<MTLRenderCommandEncoder> to, id<MTLRenderPipelineState> wit
     [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, pages + 1)];
 }
 
-static void draw(id<MTLRenderCommandEncoder> to, uint32_t from, uint32_t count) {
-    if (count) [to drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:count baseInstance:from];
+static void draw(id<MTLRenderCommandEncoder> to, uint32_t from, uint32_t count, bool glows) {
+    if (count) [to drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:(glows ? 4 : 0) vertexCount:(glows ? 8 : 4)
+                    instanceCount:count baseInstance:from];
 }
 
 // 0x80 leaves a color alone, which is half of what the light can hold.
@@ -332,7 +335,7 @@ static void shine(id<MTLCommandBuffer> work, Uniforms uniforms, uint32_t from, u
     id<MTLRenderCommandEncoder> to = onto(work, light, MTLClearColorMake(part(dusk, 24), part(dusk, 16), part(dusk, 8), 1));
     place(to, lights, &uniforms);
     [to setBlendColorRed:0.5 green:0.5 blue:0.5 alpha:0.5];
-    draw(to, from, count);
+    draw(to, from, count, false);
     [to endEncoding];
 }
 
@@ -374,12 +377,13 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
     const uint32_t fill = count && at[2] == target.width && at[3] == target.height ?
         quad_stage_fill(words + FIRST, width, height) : 0;
     const uint32_t start = fill ? 1 : 0;
+    const bool glows = strips && quad_glows(words + FIRST, count, width, height, at[2], at[3]);
     id<MTLRenderCommandEncoder> to = onto(work, target, MTLClearColorMake(
         (fill >> 24) / 255.0, (fill >> 16 & 255) / 255.0, (fill >> 8 & 255) / 255.0, 1));
     [to setViewport:(MTLViewport){at[0], at[1], at[2], at[3], 0, 1}];
     place(to, quads, &uniforms);
     if (lit) {
-        draw(to, start, lit - start);
+        draw(to, start, lit - start, glows);
         [to setRenderPipelineState:cover];
         [to setFragmentTexture:light atIndex:0];
         [to setFragmentSamplerState:samplers[1] atIndex:0];
@@ -387,7 +391,7 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
         place(to, quads, &uniforms);
     }
     const uint32_t from = lit ? lit : start;
-    draw(to, from, count - from);
+    draw(to, from, count - from, glows);
     [to endEncoding];
     dispatch_semaphore_t done = unread;
     [work addCompletedHandler:^(id<MTLCommandBuffer> finished) {

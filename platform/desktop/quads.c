@@ -79,6 +79,7 @@ struct Quads {
     int across, down; // The size of the light.
     struct { GLuint array, buffer, clips; uint64_t room; } lists[FRAMES];
     unsigned turn, background;
+    bool strips;
 };
 
 static bool fail(char *error, const char *why, const char *more) {
@@ -156,6 +157,7 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) 
         "void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }";
     QuadArt packed;
     if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
+    q->strips = packed.strips;
     const Part *parts = packed.parts;
     GLint limit = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
@@ -224,12 +226,12 @@ Quads *quads_open(const uint32_t *art, uint32_t words, char *error) {
     return q;
 }
 
-static void draw_quads(uint32_t from, uint32_t count) {
+static void draw_quads(uint32_t from, uint32_t count, bool glows) {
     if (!count) return;
     const uintptr_t at = (uintptr_t)from * BYTES;
     glVertexAttribIPointer(0, 4, GL_UNSIGNED_INT, BYTES, (const void *)at);
     glVertexAttribIPointer(1, 4, GL_UNSIGNED_INT, BYTES, (const void *)(at + BYTES / 2));
-    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)count);
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, glows ? 4 : 0, glows ? 8 : 4, (GLsizei)count);
 }
 
 // 0x80 leaves a color alone, which is half of what the light can hold.
@@ -256,7 +258,7 @@ static void shine(Quads *q, uint32_t from, uint32_t count, uint32_t dusk, StageR
     glUniform2f(q->screen, (float)across, (float)down);
     glBlendColor(0.5f, 0.5f, 0.5f, 0.5f);
     glBlendFunc(GL_CONSTANT_COLOR, GL_ONE);
-    draw_quads(from, count);
+    draw_quads(from, count, false);
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)q->shown);
 }
 
@@ -309,10 +311,11 @@ bool quads_draw(Quads *q, const uint32_t *art, uint32_t art_words, const uint32_
     // glClear also touches the bars outside the viewport. Keep those black.
     const uint32_t fill = count && view.w == width && view.h == height ? quad_stage_fill(list + FIRST, w, h) : 0;
     const uint32_t start = fill ? 1 : 0;
+    const bool glows = q->strips && quad_glows(list + FIRST, count, w, h, view.w, view.h);
     glClearColor((fill >> 24) / 255.0f, (fill >> 16 & 255) / 255.0f, (fill >> 8 & 255) / 255.0f, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     if (lit) {
-        draw_quads(start, lit - start);
+        draw_quads(start, lit - start, glows);
         glUseProgram(q->cover);
         glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR); // Twice the color times the light.
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -320,7 +323,7 @@ bool quads_draw(Quads *q, const uint32_t *art, uint32_t art_words, const uint32_
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
     const uint32_t from = lit ? lit : start;
-    draw_quads(from, count - from);
+    draw_quads(from, count - from, glows);
     return true;
 }
 

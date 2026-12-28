@@ -3,9 +3,40 @@
 // may change places.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { sorter } from "../../platform/web/quads.mjs"
+import { denseGlows, sorter } from "../../platform/web/quads.mjs"
 
 const FIRST = 40, plan = sorter(kind => kind < 128 ? 0 : kind < 228 ? 1 : 2)
+
+test("extra glow vertices require enough large particles at the actual screen size", () => {
+  const words = new Uint32Array(FIRST + 128 * 8)
+  const large = (w = 640, h = 360) => denseGlows(words, 128, 320, 180, w, h)
+  for (let i = 0; i < 128; i++) {
+    const at = FIRST + 8 * i
+    words[at + 2] = 20 * 128 | 20 * 128 << 16
+    words[at + 7] = i < 64 ? 3 : 3 | 0x100
+  }
+  assert.ok(large())
+  assert.ok(!large(639, 360) && !large(640, 359))
+  assert.ok(!denseGlows(words, 127, 320, 180, 640, 360))
+  for (let i = 0; i < 64; i++) words[FIRST + 8 * i + 7] = 1
+  assert.ok(large(), "additive glows count too")
+  for (let i = 64; i < 128; i++) words[FIRST + 8 * i + 6] = 1 << 24
+  assert.ok(!large(), "clips need all four corners")
+  for (let i = 64; i < 128; i++) {
+    const at = FIRST + 8 * i
+    words[at + 6] = 0
+    words[at + 7] |= 1 << 16
+  }
+  assert.ok(!large(), "turned quads keep their rectangle")
+  for (let i = 64; i < 128; i++) {
+    const at = FIRST + 8 * i
+    words[at] = words[at + 1] = 1 << 24
+    words[at + 2] = 0
+    words[at + 7] = 3
+  }
+  assert.ok(large(64, 36), "high size bytes count on a reduced surface")
+})
+
 /** Quads as [kind, x, y, width, height, turn], in pixels. The color word carries the place in the list. */
 function sorted(quads, parts = [quads.length]) {
   const words = new Uint32Array(FIRST + 8 * quads.length)

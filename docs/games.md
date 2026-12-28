@@ -195,7 +195,7 @@ Before it measures, a game with quads hears where its pixels go, from a playthro
 Its pictures paint their screen 2.6 times over: material 100 1.00, sprites 0.55, material 26 0.31, material 1 0.08, ...
 ```
 
-**A graphics card pays for every pixel of every quad**, also where the quad is empty or something else hides it later. The number says how large that bill is and what to look at first. What covers most of the screen should have the shortest material, in [the right program](drawing.md#a-shader-of-your-own). The command also says so when things move between two ticks but `describe` keeps a fast display from showing it.
+The estimate adds up quad rectangles on the stage after [occlusion culling](drawing.md#let-a-still-picture-rest). It includes transparent areas, even corners the GPU can trim. Use it to find expensive layers and measure their actual cost on the device. What covers most of the screen should have the shortest material, in [the right program](drawing.md#a-shader-of-your-own). The command also says so when things move between two ticks but `describe` keeps a fast display from showing it.
 
 **To see whether a change made the game faster, pass a recording.** A bot plays another run as soon as the rules change, and a game that waits for people or a server has no bot at all. With `--replay` every device and every version draws the same pictures. The recording keeps its stage, so take one in the shape of the screen you want to measure, and at least five seconds long.
 
