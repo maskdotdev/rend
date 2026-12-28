@@ -1,5 +1,6 @@
 // Checks how the Mac player waits for a free picture, with a planted display and no window: pacing ART LIST.
 #import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 #include "pixel_quads.h"
 #include <stdatomic.h>
 
@@ -25,7 +26,14 @@ static atomic_int taken; // How many pictures the display has set aside for a ca
 
 static Display *display;
 static NSData *list;
-static int wrong;
+static int wrong, built;
+static id<MTLSharedEvent> gate;
+
+// Keep the two submitted lists on the GPU until the test releases them. No sleep has to guess how fast the card is.
+static void hold(id<MTLCommandBuffer> work, id<CAMetalDrawable> next) {
+    (void)next;
+    [work encodeWaitForEvent:gate value:1];
+}
 
 static void expect(bool right, const char *what) {
     printf("%s %s\n", right ? "right " : "WRONG ", what);
@@ -34,12 +42,12 @@ static void expect(bool right, const char *what) {
 
 static bool show(double seconds) {
     char error[512] = "";
-    quads_ask(display);
-    uint32_t *words = quads_list(1);
-    if (words) memcpy(words, list.bytes, list.length);
-    const bool shown = words && quads_show(display, seconds, error);
-    if (!words || *error) { fprintf(stderr, "pacing: %s\n", words ? error : "the card does not answer"); exit(1); }
-    return shown;
+    uint32_t *words = quads_list(display, seconds);
+    if (!words) return false;
+    ++built;
+    memcpy(words, list.bytes, list.length);
+    if (!quads_show(error)) { fprintf(stderr, "pacing: %s\n", error); exit(1); }
+    return true;
 }
 
 int main(int argc, char **argv) {
@@ -80,18 +88,26 @@ int main(int argc, char **argv) {
         usleep(5000);
         expect(show(0), "a free picture is used even when the list took all the time");
 
+        const int before_stall = built;
+        quads_delays = (QuadDelays){0};
         const CFTimeInterval began = CACurrentMediaTime();
         const bool none = !show(0.004);
         expect(none && CACurrentMediaTime() - began < 0.5, "without a free picture the game goes on, long before the layer gives up");
+        for (int i = 0; i < 60; i++) show(0);
+        expect(built == before_stall, "a stalled display never asks the game to build an unusable list");
+        expect(quads_delays.picture_misses == 61 && !quads_delays.list_misses, "all attempts waited on the display");
+        expect(quads_list(nil, 0) != NULL, "a capture can still take the reserved list without waiting for a display");
         [display free];
-        expect(show(0.5), "the picture that is free later is used");
+        expect(show(0.5) && built == before_stall + 1, "one list is built when the picture arrives");
 
         const int before = taken;
         show(0);
         for (int i = 0; taken == before && i < 1000; i++) usleep(1000);
         display.drawableSize = CGSizeMake(128, 64);
         [display free];
+        const int before_resize = built;
         const bool old = show(0.5);
+        expect(built == before_resize, "a stale surface after a resize costs no new list");
         [display free];
         expect(!old && show(0.5), "a picture of the size before a resize is not");
 
@@ -103,6 +119,25 @@ int main(int argc, char **argv) {
         expect(display.maximumDrawableCount == 2, "neither does one long stall");
         for (int i = 0; i < 20; i++) { show(0); [display free]; show(0.5); }
         expect(display.maximumDrawableCount == 3, "a game that misses every other refresh gets one");
+
+        gate = [quads_card() newSharedEvent];
+        quads_watch = hold;
+        [display free];
+        expect(show(0.5), "one list can be in flight");
+        [display free];
+        expect(show(0.5), "the second list overlaps the first");
+        quads_watch = NULL;
+        quads_delays = (QuadDelays){0};
+        const int held = built;
+        expect(!quads_trim(true, CACurrentMediaTime()), "the queue stays alive with both lists in flight");
+        [display free];
+        for (int i = 0; i < 60; ++i) show(0);
+        expect(built == held && quads_delays.list_misses == 60 && !quads_delays.picture_misses,
+               "a late GPU never hands the game a list it still reads");
+        gate.signaledValue = 1;
+        expect(show(0.5) && built == held + 1, "a completed list is reusable with the pending surface");
+        for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+        expect(quads_trim(true, CACurrentMediaTime()), "all reservations return after both kinds of stall");
         return wrong != 0;
     }
 }

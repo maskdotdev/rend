@@ -21,9 +21,7 @@ static NSUserDefaults *const preferences = nil; // The demo has no save.
     sum += CACurrentMediaTime() - began_; status_; })
 #define rend_advance(...) PACE_TIMED(pace_tick, rend_advance(__VA_ARGS__))
 #define rend_draw(...) (++pace_draws, PACE_TIMED(pace_draw, rend_draw(__VA_ARGS__)))
-// Only subtract waits inside this call. A list buffer can have held up the game before it even started to draw.
-#define quads_show(...) ({ const double before_ = quads_waited; const bool ok_ = PACE_TIMED(pace_show, quads_show(__VA_ARGS__)); \
-    pace_show -= quads_waited - before_; ok_; })
+#define quads_show(...) PACE_TIMED(pace_show, quads_show(__VA_ARGS__))
 
 static _Noreturn void die(NSString *why);
 static void toggle_fullscreen(void);

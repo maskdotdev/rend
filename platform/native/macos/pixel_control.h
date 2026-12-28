@@ -47,10 +47,13 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
             if (!tape_input_valid(preview_keys, preview_x, preview_y)) return @"Invalid step.";
             for (unsigned i = 0; i < count; ++i) tick();
         }
+        if (preview_paused) {
+            CFTimeInterval until = CACurrentMediaTime();
 #ifdef REND_QUADS
-        leave = CACurrentMediaTime() + 0.1; // This is no refresh. Whoever steps or captures needs the picture.
+            until += 0.1; // A paused step or capture needs its picture even when the display is slow.
 #endif
-        if (preview_paused) dirty = !present(WHOLE, CACurrentMediaTime());
+            dirty = !present(WHOLE, until);
+        }
     }
     reply[@"seed"] = @(seed);
     reply[@"paused"] = @(preview_paused);

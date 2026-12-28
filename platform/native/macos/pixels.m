@@ -250,23 +250,17 @@ static void show_buttons(void) {
 #ifdef REND_QUADS
 static void trim_surfaces(unsigned keep) { (void)keep; } // The layer has its own.
 
-static CFTimeInterval leave; // When a refresh stops waiting for the display. Other work of the main thread needs the rest.
-
 // Returns false while the card or the display is behind. The last picture stays up, so try again next refresh.
-static bool present(uint32_t alpha, CFTimeInterval target) {
+static bool present(uint32_t alpha, CFTimeInterval until) {
     // Hidden, a window gives no pictures back, so do not ask for one. A capture still gets the list.
     const bool shown = !display_link.paused;
-    if (shown) quads_ask(picture);
-    uint32_t *list = quads_list(MAX(0, MIN(target + 0.001 - CACurrentMediaTime(), 0.0045)));
+    uint32_t *list = quads_list(shown ? picture : nil, until - CACurrentMediaTime());
     if (!list) return false;
     must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
                                 alpha, list, REND_FRAME_SPAN, out, OUTPUTS));
+    char error[512];
+    if (shown && !quads_show(error)) die(@(error));
     packets = list;
-    char error[512]; // Waiting comes after the list, so the time is not lost.
-    if (shown && !quads_show(picture, MAX(0, leave - CACurrentMediaTime()), error)) {
-        if (*error) die(@(error));
-        return false;
-    }
 #ifdef TAPE_SCREEN
     if (list[36] != stage_width || list[37] != stage_height) {
         stage_width = list[36];
@@ -879,9 +873,12 @@ static void practice_open(void) {
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
 #ifdef REND_QUADS
-    // Counted from here and not from now: while a game starts, its refreshes come so late that nothing would be left
-    // to wait with. Free pictures would then count as missed and bring the third one for nothing.
-    leave = CACurrentMediaTime() + 0.8 * (target - now);
+    // During animation the request has had a refresh to run. Leave most of this one for drawing and input.
+    // A late callback can still take a ready picture. The first frame after opening or resuming has no head start.
+    const CFTimeInterval arrived = CACurrentMediaTime(), period = target - now;
+    const CFTimeInterval until = last ? MIN(target, arrived + period / 6) : arrived + 0.8 * period;
+#else
+    const CFTimeInterval until = target;
 #endif
     show_buttons();
 #ifdef REND_TYPED_PRACTICE
@@ -892,13 +889,16 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 #ifdef REND_QUADS
         if (!dirty) quads_trim(false, now);
 #endif
-        if (dirty) present(WHOLE, target);
+        if (dirty) present(WHOLE, until);
         return;
     }
 #endif
 #ifdef REND_PREVIEW
     if (preview_paused) {
-        if (dirty) present(WHOLE, target);
+#ifdef REND_QUADS
+        if (!dirty) quads_trim(false, now);
+#endif
+        if (dirty) present(WHOLE, until);
         return;
     }
 #endif
@@ -938,10 +938,14 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 #ifdef REND_QUADS
     if (!dirty) quads_trim(false, now);
 #endif
-    if (!dirty || !present(alpha, target)) return;
+    if (!dirty || !present(alpha, until)) return;
 #ifdef REND_QA
     const double work = CACurrentMediaTime() - began;
     qa_frame(surfaces[0], alpha, work, target);
+#endif
+#ifdef REND_QUADS
+    // Overlap acquisition with the GPU. Only the empty surface is speculative. Input and drawing stay on the next tick.
+    if (!display_link.paused && (flags & (FAST | SMOOTH))) quads_ask(picture);
 #endif
 }
 
