@@ -99,6 +99,7 @@ pub fn Trail.mark(mut t: Trail, tick: u32, x: i32, y: i32) {
 pub fn Trail.draw(t: Trail, recipes: [Recipe], seed: u32, time: i64, mut c: Canvas) {
     for i in 0..recipes.len() {
         let recipe = recipes[i]
+        if recipe.transparent() { continue }
         let every = if recipe.every == 0 { 256 } else { recipe.every.to_i64() }
         let life = [std.num.min(recipe.life[0], TRAIL_LIFE), std.num.min(recipe.life[1], TRAIL_LIFE)]
         let own = roll(seed, i.to_u32())
@@ -118,14 +119,24 @@ pub fn Trail.draw(t: Trail, recipes: [Recipe], seed: u32, time: i64, mut c: Canv
     }
 }
 
+// Interpolation cannot introduce alpha when all four stops are transparent.
+@inline
+priv fn Recipe.transparent(r: Recipe) -> bool {
+    (r.colors[0] | r.colors[1] | r.colors[2] | r.colors[3]) & 255 == 0
+}
+
 priv fn Burst.part(b: Burst, recipe: Recipe, index: u64, time: i64, mut c: Canvas) {
     if index > 31 || (b.looks >> index.to_u32()) & 1 == 0 { return }
     let age = time - b.born.to_i64() * 256
     let end = (b.until.to_i64() - b.born.to_i64()) * 256
-    if age < 0 || end <= 0 { return }
+    if age < 0 || end <= 0 || recipe.transparent() { return }
     let seed = roll(roll(b.seed ^ index.to_u32(), b.born), low_bits(b.x) ^ roll(b.turn, low_bits(b.y)))
     let every = recipe.every.to_i64()
     if every == 0 {
+        // The ring keeps a burst until another takes its place. Once its longest possible
+        // particle has died, skip the whole recipe, including travel and per-particle rolls.
+        let longest = std.num.clamp(std.num.max(recipe.life[0], recipe.life[1]), 1, MOST_LIFE)
+        if age >= longest.to_i64() * 256 { return }
         // All of them have the same age, so they share the hard part.
         let way = travel(recipe.drag, age)
         for n in 0..std.num.min(recipe.count, MOST_COUNT).to_i64() { c.particle(recipe, recipe.life, seed, n, b.turn, b.x, b.y, age, way) }
