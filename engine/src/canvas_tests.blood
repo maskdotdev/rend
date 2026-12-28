@@ -510,6 +510,44 @@ test "a partly covering panel never masks a better full cover" {
     assert c.finish_list() && c.drawn() == 2
 }
 
+test "a glow across a gap keeps the first cut in the current search order" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(160, 10, 4), 0x11223344) }
+    c.glow(around(160, 90, 32), 0xaabbcc55)
+    c.glow(around(80, 90, 12), 0xff7711aa) // Full cover moves the left wall to the front.
+    c.glow(around(160, 90, 32), 0xddaa2266, true)
+    c.solid(area(20, 30, 132, 120), 0x334455ff)
+    c.solid(area(168, 30, 132, 120), 0x667788ff)
+    assert c.finish_list() && c.drawn() == 132
+    assert c.quads[128].color == 0xaabbcc55 && c.quads[128].from == 0x2fe0
+    assert c.quads[129].color == 0xddaa2266 && c.quads[129].from == 0xd020
+    assert c.quads[130].color == 0x334455ff && c.quads[131].color == 0x667788ff
+}
+
+test "a replacement can hide the whole glow after a disjoint set becomes overlapping" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(150, 90, 24), 0xff7711aa, true) }
+    c.solid(area(66, 20, 160, 140), 0x6688aaff)
+    for i in 0..7 { c.solid(area(i.to_i32() * 42, 0, 32, 32), 0x224466ff) }
+    c.solid(area(150, 40, 120, 100), 0x997755ff) // A safe cut, but no visible remainder.
+    assert c.finish_list() && c.drawn() == 9
+    assert c.quads[0].color == 0x6688aaff && c.quads[8].color == 0x997755ff
+}
+
+test "the inset must leave at least a quarter on either axis before trimming" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(30, 30, 4), 0x11223344) }
+    c.stage(16)
+    for i in 0..2 {
+        c.glow(area(76 * 16 + i.to_i32(), 78 * 16, 32 * 16, 24 * 16), 0x33445566)
+        c.glow(area(108 * 16, 16 * 16 + i.to_i32(), 24 * 16, 32 * 16), 0xff7711aa, true)
+    }
+    c.solid(area(100 * 16, 40 * 16, 120 * 16, 100 * 16), 0x334455ff)
+    assert c.finish_list() && c.drawn() == 133
+    assert c.quads[128].from == 0 && c.quads[129].from == 0
+    assert c.quads[130].from == 0xe000 && c.quads[131].from == 0xe0000000
+}
+
 test "a ninth panel can replace a smaller one without allocating or filling a gap" {
     let c = staged()
     for _ in 0..16 { c.glow(around(60, 90, 16), 0x77ccff77, true) }
