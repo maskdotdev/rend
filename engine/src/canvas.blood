@@ -87,7 +87,9 @@ pub struct Canvas {
     priv schema: u32 = LIST_SCHEMA, priv clock: u32 = 0, priv refused: u32 = 0,
     // Whether the plain stage is what a game draws on, and whether it ever drew on anything else. Packets need
     // whole pixels of the plain stage.
-    priv plain: u32 = 1, priv free: u32 = 0,
+    priv plain: u16 = 1, priv free: u16 = 0,
+    // Index of a large opaque rectangle in front of other draws. Zero never has anything behind it.
+    priv cover: u32 = 0,
     // The camera. What it looks at appears at `mid`, in 256ths of a pixel. `reach` is how many of those one unit
     // covers, in 2^32ths. A place further than `far` units from the eye is off every stage.
     priv turn: u32 = 0, priv cos: i32 = 65536, priv sin: i32 = 0,
@@ -119,6 +121,7 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.width = width
     c.height = height
     c.free = 0
+    c.cover = 0
     c.sheet = 0
     c.rest = [0; 2]
     c.stage()
@@ -152,6 +155,65 @@ pub fn Canvas.finish(mut c: Canvas) -> bool {
     c.refused == 0
 }
 
+// Only the session shortens a completed list. The game sees every accepted draw, packet
+// conversion keeps its order and limits, and a refused picture can never become valid.
+fn Canvas.finish_list(mut c: Canvas) -> bool {
+    if c.cover != 0 && c.refused == 0 {
+        c.occlude()
+        c.cover = 0
+    }
+    c.finish()
+}
+
+// Half sizes in the same 256ths of a stage pixel as the center. The top bytes of x
+// and y carry the high bits of sizes from 512 pixels up.
+@inline
+priv fn Quad.across(q: Quad) -> i32 { (q.size & 65535 | (q.x >> 24) << 16).to_i32() }
+@inline
+priv fn Quad.down(q: Quad) -> i32 { (q.size >> 16 | (q.y >> 24) << 16).to_i32() }
+@inline
+priv fn Quad.surface(q: Quad) -> u64 { q.across().to_u64() * q.down().to_u64() }
+
+// One pass, no scratch buffer. Keep the order of every surviving draw on either side
+// of dusk. Lights live at the other end of the list until finish moves them into place.
+priv fn Canvas.occlude(mut c: Canvas) {
+    let at = c.cover.to_u64()
+    let panel = c.quads[at]
+    let x = signed(panel.x)
+    let y = signed(panel.y)
+    let w = panel.across()
+    let h = panel.down()
+    let full = x <= w && y <= h && (x + w).to_i64() >= c.width.to_i64() * 256 && (y + h).to_i64() >= c.height.to_i64() * 256
+    let lit = c.lit.to_u64()
+    let keep: u64 = 0
+    for i in 0..at {
+        let q = c.quads[i]
+        let kind = q.kind & 255
+        // Leave all texture and material validation to the renderer. A soft edge reaches
+        // past its box by a screen-dependent amount, so only a full cover can hide it here.
+        let hidden = full && (kind == SOLID || kind == GLOW || kind == ELLIPSE || kind == RING)
+        if !full && (q.kind == SOLID || q.kind == GLOW || q.kind == (GLOW | ADD)) {
+            // Straight hard edges use the same snapping rule. Allow a sixteenth of a
+            // stage pixel for roundoff in the GPU's scaled centers and half sizes.
+            let dx = signed(q.x) - x
+            let dy = signed(q.y) - y
+            hidden = std.num.max(dx, -dx) + q.across() + 16 <= w && std.num.max(dy, -dy) + q.down() + 16 <= h
+        }
+        if hidden {
+            if i < lit { c.lit -= 1 }
+        } else {
+            if keep != i { c.quads[keep] = q }
+            keep += 1
+        }
+    }
+    if keep == at { return }
+    for i in at..c.count.to_u64() {
+        c.quads[keep] = c.quads[i]
+        keep += 1
+    }
+    c.count = keep.to_u32()
+}
+
 /// How many quads the picture has so far.
 pub fn Canvas.drawn(c: Canvas) -> u32 { c.count }
 
@@ -183,7 +245,19 @@ pub fn Canvas.stage(mut c: Canvas, unit: u32 = 1) {
     c.plain = if unit == 1 { 1 } else { 0 }
 }
 
-pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) { c.shape(SOLID, to, color, 0) }
+pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) {
+    let at = c.count
+    c.shape(SOLID, to, color, 0)
+    // Tiny decorations and short lists rarely repay a scan. A clip or a turn can expose
+    // what is behind the rectangle. Use the actual packed quad after camera and stage limits.
+    if at < 16 || at == c.count || color & 255 != 255 || c.width == 0 || c.turn != 0 { return }
+    let q = c.quads[at.to_u64()]
+    if q.effect != 0 { return }
+    // Widths are packed in 128ths. The threshold is 1/64 of the stage area.
+    let size = q.surface()
+    if size >> 8 >= c.width.to_u64() * c.height.to_u64() &&
+       (c.cover == 0 || size >= c.quads[c.cover.to_u64()].surface()) { c.cover = at }
+}
 
 /// Choose one image from the background list before drawing this picture.
 pub fn Canvas.background(mut c: Canvas, page: u32) {

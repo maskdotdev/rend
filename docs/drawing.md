@@ -281,6 +281,10 @@ A phone's graphics card reserves room for the longest way through a program, for
 
 For a flat background, start with a plain opaque solid exactly the size of the stage. When the stage fills the surface, Metal, OpenGL ES, OpenGL and WebGL can use its color to clear the surface and skip shading that rectangle. A clip, rotation, soft edge or letterbox bars keep the ordinary draw. The area estimate in `./rend pace` counts the original list, including that rectangle.
 
+Draw opaque scenery in front of any particles it hides. After the game finishes drawing, the session can remove straight glows and hard solids entirely inside a later opaque `solid`. It uses the largest unturned rectangle without a clip covering at least 1/64 of the stage after 16 earlier draws. A full stage cover can also hide soft and turned shapes. The order of the remaining draws stays the same. Even an alpha of 254 keeps the layers behind a panel.
+
+This happens before upload and after the list has to fit. Budget room for every draw. `Canvas.drawn()` while drawing counts the accepted calls, and `./rend pace` measures the resulting list.
+
 A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
 
 **One number that nobody sees can keep the card awake.** A bar whose rim pulses only when health is low should pass 0 at any other time, not a pulse that its material then ignores. `./rend pace` says at how many moments nothing moved between two ticks.
@@ -352,6 +356,8 @@ fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
 ```
 
 `Bursts` keeps the last eight. With `every` a recipe lets its particles out one after the other, and with a `count` of 0 it never stops, like the smoke of a chimney. Keep such a stream as a `rend.Burst` in a field of its own, draw it with its own `draw` and end it by setting `until` to a tick. A `Trail` remembers 64 places for what something leaves on its way. Its particles live at most 62 ticks, and in ticks without a `mark` it leaves a gap.
+
+The renderer skips a whole burst once every particle it started together has expired. A recipe with all four alpha values zero also skips the particle loop. Even the faintest nonzero alpha still goes through the usual blending rules.
 
 An explosion looks good when its parts differ. Let a large flash last a few ticks. Give fire and sparks a wide range of sizes and speeds, and much drag, so that they start fast and stop. Let colors go from white over orange to a dark red that is transparent. A few slow embers that outlive the rest hold it together.
 

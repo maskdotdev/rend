@@ -399,6 +399,71 @@ test "dusk covers what is drawn before it and lights follow the quads" {
     assert c.write(mut out) == 0
 }
 
+test "only a completed session removes hidden draws and rebases dusk, lights and boxes" {
+    let c = staged()
+    c.solid(DOT, 0x112233ff)
+    for _ in 0..16 { c.glow(around(160, 90, 24), 0x88442201, true) }
+    c.light(40, 40, 25, 0xffee77ff)
+    c.dusk(0x606060ff)
+    c.glow(around(160, 90, 25), 0xff446688)
+    c.glow(around(110, 90, 20), 0x337788ff) // partly visible
+    c.ellipse(around(160, 90, 12), 0xff773355) // soft
+    c.sprite(around(160, 90, 8), FOX, 0xffffffff)
+    c.material(2, around(160, 90, 20), 67)
+    c.solid(area(100, 40, 120, 100), 0x334455ff)
+    c.solid(area(140, 60, 40, 50), 0x99aabbff) // smaller
+    c.clip(area(120, 40, 70, 90))
+    c.glow(around(160, 90, 32), 0x44332288)
+    c.unclip()
+    assert c.drawn() == 25
+    let tail = c.quads[18]
+    assert c.finish_list()
+    assert c.drawn() == 8 && c.lit == 1 && c.lights == 1 && c.rest[BOXES] == 1
+    assert c.quads[0].color == 0x112233ff && c.quads[1] == tail
+    assert c.quads[2].kind == ELLIPSE && c.quads[3].kind == SPRITE && c.quads[4].kind == MATERIAL + 2
+    assert c.quads[5].color == 0x334455ff && c.quads[6].color == 0x99aabbff
+    assert c.quads[7].effect >> 24 == 1 && c.quads[8].color == 0xffee77ff && c.quads[9].x == 120 * 256
+}
+
+test "a barely translucent, clipped, turned or absent cover never hides particles" {
+    let c = staged()
+    for _ in 0..16 { c.glow(around(160, 90, 5), 0xffffff01, true) }
+    c.solid(area(0, 0, 320, 180), 0xfffffffe)
+    c.clip(area(0, 0, 40, 180))
+    c.solid(area(0, 0, 320, 180), 0xffffffff)
+    c.unclip()
+    c.look(Camera { x: 0, y: 0, turn: 1024 })
+    c.solid(area(-160, -90, 320, 180), 0xffffffff)
+    c.stage()
+    c.solid(area(420, 0, 320, 180), 0xffffffff)
+    assert c.finish_list() && c.drawn() == 19
+}
+
+test "a stage cover drops soft shapes too, preserves later draws and resets at begin" {
+    let c = Canvas.open()
+    c.begin(1280, 720, 1)
+    for _ in 0..16 { c.disc(160, 90, 2, 0x99774455, true) }
+    c.ring(around(0, 100, 12), 0xbb6655ff, 400)
+    c.dusk(0x808080ff)
+    c.solid(area(0, 0, 1280, 720), 0x224488ff)
+    c.glow(around(89, 300, 10), 0x443322ff, true)
+    assert c.finish_list() && c.lit == 0 && c.drawn() == 2
+    assert c.quads[0].color == 0x224488ff && c.quads[1].color == 0x443322ff
+    c.begin(1280, 720, 2)
+    c.glow(around(10, 80, 4), 0xffffffff)
+    assert c.finish_list() && c.drawn() == 1
+}
+
+test "occlusion cannot hide a refusal or change the packet interface" {
+    let c = staged()
+    for _ in 0..16 { c.glow(around(160, 90, 5), 0xffffffff) }
+    c.solid(area(0, 0, 320, 180), 0xffffffff)
+    let out = blank(17 * PACKET_WORDS)
+    assert c.finish() && c.write(mut out) == 17
+    c.solid(area(0, 0, 0, 1), 0xffffffff)
+    assert !c.finish_list() && c.drawn() == 17
+}
+
 test "quads and lights share the room and one too many refuses the picture" {
     let c = staged()
     for _ in 0..1000 { c.solid(DOT, 0xff) }
