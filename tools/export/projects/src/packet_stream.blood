@@ -1,0 +1,70 @@
+namespace projects
+
+// RPI1 stores independent PNG strips in level order. The four channels
+// are bytes of transport, including for a row of packed R8 distances.
+// Neither host needs a full decoded page or a driver-generated mip chain.
+priv fn stream_strip(pixels: [u32], width: u64, height: u64, mask: bool, mut out: std.bytes.Bytes) fails { Invalid } {
+    let w = if mask { width/4 } else { width }
+    let raw = std.bytes.Bytes.with_capacity(8+w*height*4)
+    raw.push_u32_le(w.to_u32())
+    raw.push_u32_le(height.to_u32())
+    for pixel in pixels {
+        if mask { raw.push_byte((pixel>>24).to_u8()) }
+        else { raw.push_u32_le(pixel) }
+    }
+    let rows = png_rows(raw.view_of())?
+    let data: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_zlib_level_into(rows,6,mut data)
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(w.to_u32())
+    head.push_u32_be(height.to_u32())
+    head.push_bytes([8,6,0,0,0])
+    let png = std.bytes.Bytes.new()
+    png.push_bytes([137,80,78,71,13,10,26,10])
+    packet_chunk("IHDR",head.view_of(),mut png)
+    packet_chunk("IDAT",data,mut png)
+    packet_chunk("IEND",[],mut png)
+    out.push_u32_le(png.view_of().len().to_u32())
+    out.push_u32_le(std.hash.crc32(png.view_of()))
+    out.push_bytes(png.view_of())
+}
+
+priv fn native_page(input: [u8], mask: bool) -> Vec<u8> fails { Invalid } {
+    let image = if input.len() >= 4 && packet_has(input,0,"RIFF") {
+        recipe_webp("Streamed picture",input)?
+    } else { texture_png(input,"Streamed picture")? }
+    let w = image.width
+    let h = image.height
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w%8 != 0 || h%8 != 0 {
+        fail packet_invalid("Picture dimensions must be multiples of 8 up to 4096")
+    }
+    let channels = if mask { 1u64 } else { 4u64 }
+    let out = std.bytes.Bytes.new()
+    out.push_str("RPI1")
+    out.push_u32_le(w.to_u32())
+    out.push_u32_le(h.to_u32())
+    out.push_u32_le(channels.to_u32())
+    if !mask {
+        for i in 0..w*h { image.pixels[i] = multiply(image.pixels[i]) }
+    }
+    for level in 0..channels {
+        let step = std.num.min(4096u64,262144/(channels*w))
+        let y = 0u64
+        while y < h {
+            let rows = std.num.min(step,h-y)
+            stream_strip(image.pixels[y*w..(y+rows)*w],w,rows,mask,mut out)?
+            y += rows
+        }
+        if level+1 == channels { break }
+        // The next level fits in the prefix of the current one.
+        for row in 0..h/2 {
+            for x in 0..w/2 {
+                let k = row*2*w+x*2
+                image.pixels[row*(w/2)+x] = box_four(image.pixels[k],image.pixels[k+1],image.pixels[k+w],image.pixels[k+w+1])
+            }
+        }
+        w /= 2
+        h /= 2
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

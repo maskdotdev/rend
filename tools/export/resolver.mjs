@@ -84,6 +84,7 @@ export const muralWords = input => packBinary("mural-words", input)
 export const paletteImage = input => packBinary("palette-png", input)
 export const fontGlyphs = input => packBinary("font-glyphs", input)
 export const fontDistances = input => packBinary("font-distances", input)
+export const nativePage = (input, mask) => packBinary(mask ? "native-mask" : "native-page", input)
 export const webMask = input => packBinary("web-mask", input)
 export const webPage = input => packBinary("web-page", input)
 export const webColors = input => packBinary("web-colors", input)
@@ -95,7 +96,7 @@ export function decodeWebP(input) {
 function packBinary(op, input) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   const args = [root, process.cwd(), op]
-  const maxBuffer = op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
+  const maxBuffer = op === "native-page" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
   return runArtBinary(binary, args, input, maxBuffer)
 }
 

@@ -7,16 +7,6 @@ priv fn color(p: u32, blue: bool) -> u32 {
     (p & 0xff00ff00) | ((p & 255)<<16) | ((p>>16)&255)
 }
 
-priv fn multiply(p: u32) -> u32 {
-    let alpha = p>>24
-    if alpha == 255 { return p }
-    if alpha == 0 { return 0 }
-    let r = ((p&255)*alpha+127)/255
-    let g = (((p>>8)&255)*alpha+127)/255
-    let b = (((p>>16)&255)*alpha+127)/255
-    r | (g<<8) | (b<<16) | (alpha<<24)
-}
-
 // The first pixel whose two interpretations differ, or none. An opaque
 // strip needs no calibration. Keep looking on subsequent strips.
 @export("probe")
@@ -64,10 +54,7 @@ pub fn convert(mut rgba: [u32], width: u32, height: u32, flags: u32) -> u32 {
                 let b = rgba[k+1]
                 let c = rgba[k+w]
                 let d = rgba[k+w+1]
-                let pair = 0x00ff00ffu32
-                let rb = ((a&pair)+(b&pair)+(c&pair)+(d&pair)+0x00020002)>>2
-                let ga = (((a>>8)&pair)+((b>>8)&pair)+((c>>8)&pair)+((d>>8)&pair)+0x00020002)>>2
-                rgba[at] = (rb&pair) | ((ga&pair)<<8)
+                rgba[at] = box_four(a,b,c,d)
                 at += 1
             }
         }

@@ -1,6 +1,6 @@
 // Only the browser download uses lossless WebP. The original PNG stays in
 // the native package. Blood verifies the smaller page before returning it.
-import { webColors, webPage, webMask } from "../export/resolver.mjs"
+import { webColors, webPage, webMask, nativePage } from "../export/resolver.mjs"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -37,6 +37,16 @@ function once(png, convert = smaller, key = encoder()) {
 export const maskEncoder = () => createHash("sha256").update(encoder())
   .update(readFileSync(new URL("../export/projects/src/packet_mask.blood", import.meta.url))).digest("hex")
 export const fontPage = (bytes, key = maskEncoder()) => once(bytes, webMask, key)
+
+// A native page travels independently of the always-resident packet.
+export function nativeEncoder(mask) {
+  const key = createHash("sha256").update(encoder()).update(mask ? "native-mask" : "native-page")
+  for (const name of ["packet_levels", "packet_stream", "packet_filter", "packet_recipe"]) {
+    key.update(readFileSync(new URL(`../export/projects/src/${name}.blood`, import.meta.url)))
+  }
+  const revision = key.digest("hex")
+  return bytes => once(bytes, input => nativePage(input, mask), revision)
+}
 
 function colors(page) {
   if (page[0] === 82) {

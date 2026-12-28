@@ -1,0 +1,19 @@
+namespace projects
+
+// Shared with the web worker. Each channel rounds independently.
+priv fn multiply(p: u32) -> u32 {
+    let alpha = p>>24
+    if alpha == 255 { return p }
+    if alpha == 0 { return 0 }
+    let r = ((p&255)*alpha+127)/255
+    let g = (((p>>8)&255)*alpha+127)/255
+    let b = (((p>>16)&255)*alpha+127)/255
+    r | (g<<8) | (b<<16) | (alpha<<24)
+}
+
+priv fn box_four(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let pair = 0x00ff00ffu32
+    let rb = ((a&pair)+(b&pair)+(c&pair)+(d&pair)+0x00020002)>>2
+    let ga = (((a>>8)&pair)+((b>>8)&pair)+((c>>8)&pair)+((d>>8)&pair)+0x00020002)>>2
+    (rb&pair) | ((ga&pair)<<8)
+}

@@ -149,9 +149,12 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
             std.sys.Stdio.write_out(distance_batch(input)?)?
             return 0
         }
-        if args.len() == 3 && core_among(["web-page", "web-colors", "web-mask"], args[2]) {
+        if args.len() == 3 && core_among(["web-page", "web-colors", "web-mask", "native-page", "native-mask"], args[2]) {
             let input = std.sys.Stdio.read_all_bytes(32 << 20)?
-            if args[2] == "web-mask" { std.sys.Stdio.write_out(mask_page(input)?)? }
+            if args[2] == "native-page" || args[2] == "native-mask" {
+                std.sys.Stdio.write_out(native_page(input,args[2] == "native-mask")?)?
+            }
+            else if args[2] == "web-mask" { std.sys.Stdio.write_out(mask_page(input)?)? }
             else if args[2] == "web-page" { std.sys.Stdio.write_out(page_smaller(input)?)? }
             else {
                 let texture = recipe_webp("Atlas page",input)?

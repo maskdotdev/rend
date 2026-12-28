@@ -153,7 +153,8 @@ export async function quadModule() {
 // The worker lives outside the game. Only streamed color pages need this kernel.
 async function stripModule() {
   const source = "platform/web/strip", ld = linker()
-  const key = () => digest(["rend", "tools/pixels/build.mjs", ...list(source, /\.blood$/)],
+  const shared = "tools/export/projects/src/packet_levels.blood"
+  const key = () => digest(["rend", "tools/pixels/build.mjs", shared, ...list(source, /\.blood$/)],
     toolchain("./rend blood-path", ld + " --version"))
   const dir = await cached({ name: "strips", title: "Picture strips" }, "web", key, dir => {
     const cwd = join(dir, "build")
@@ -162,6 +163,7 @@ async function stripModule() {
       mkdirSync(dirname(target), { recursive: true })
       copyFileSync(here(file), target)
     }
+    writeFileSync(join(cwd, "src/levels.blood"), read(shared).toString().replace("namespace projects", "namespace strip"))
     const compiler = execFileSync("./rend", ["blood-path"], { cwd: root, encoding: "utf8" }).trim()
     execFileSync(compiler, ["build", "strip.convert", "--release", "--target", "wasm32-unknown-unknown",
       "--emit", "cdylib", "-o", join(dir, "strip.wasm")], { cwd, stdio: ["ignore", 2, 2],
