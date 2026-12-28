@@ -27,6 +27,17 @@ function installMeter(completion) {
   // Observe only the player's own first link and status check. The driver
   // can still defer other work until the first draw or shader use.
   if (completion) {
+    // Include the initial context even when the HTML opens it before
+    // the player loads. Reacquiring that context must not reset the clock.
+    const open = HTMLCanvasElement.prototype.getContext
+    HTMLCanvasElement.prototype.getContext = function(kind) {
+      if (this.id !== "game" || kind !== "webgl2" || meter.contextStart !== undefined)
+        return open.apply(this, arguments)
+      meter.contextStart = performance.now()
+      const result = open.apply(this, arguments)
+      meter.contextCall = performance.now() - meter.contextStart
+      return result
+    }
     const link = gl.linkProgram, query = gl.getProgramParameter
     let first, linked
     gl.linkProgram = function(program) {
@@ -60,17 +71,25 @@ function installMeter(completion) {
         return
       }
       meter[key] = performance.now() - origin
+      if (key === "titleGpu") {
+        meter.contextGpu = meter.titleGpu - meter.contextStart
+        meter.afterDraw = meter.titleGpu - meter.title
+      }
     }
     setTimeout(poll, 4)
   }
   const draw = gl.drawArraysInstanced
   gl.drawArraysInstanced = function () {
+    const started = completion && meter.title === undefined ? performance.now() : 0
     const answer = draw.apply(this, arguments)
     // Walk submits two quads in one draw. Slot zero becomes a sprite as
     // soon as the recorded arrival is visible to the game. No gl.finish.
     if (meter.title === undefined) {
       meter.title = performance.now()
-      if (completion) watch(this, "titleGpu", 0)
+      if (completion) {
+        meter.drawCall = meter.title - started
+        watch(this, "titleGpu", 0)
+      }
     }
     if (window.begin && meter.sprite === undefined && window.rendTest?.snapshot()[3] === 1) {
       meter.sprite = performance.now() - begin
@@ -193,6 +212,8 @@ try {
           const times = await page.evaluate(play, {progressive:kind !== "whole", delay, completion})
           assert(times.title <= times.input && times.sprite >= times.storage)
           if (completion) {
+            assert(times.contextCall >= 0 && times.contextGpu >= times.contextCall)
+            assert(times.drawCall >= 0 && times.afterDraw >= 0)
             assert(times.linkGap >= 0 && times.linkWait >= 0)
             assert(times.titleGpu >= times.title && times.spriteGpu >= times.sprite)
           }
@@ -206,7 +227,7 @@ try {
         if (startup) { await browser.close(); browser = undefined }
       }
       for (const [kind, rows] of Object.entries(samples)) {
-        for (const metric of ["linkGap", "linkWait", "title", "titleGpu", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "afterPreview", "ready", "sprite", "spriteGpu", "arrival", "lod0"]) {
+        for (const metric of ["contextStart", "contextCall", "linkGap", "linkWait", "drawCall", "afterDraw", "contextGpu", "title", "titleGpu", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "afterPreview", "ready", "sprite", "spriteGpu", "arrival", "lod0"]) {
           if (!(metric in rows[0])) continue
           const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
           console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), "ms")
