@@ -71,3 +71,20 @@ test("the command prints its address and refuses what is no number", async () =>
   const wrong = spawn(process.execPath, [tool, at, "--delay", "soon"])
   assert.equal((await once(wrong, "exit"))[0], 1)
 })
+
+test("a line that goes still tells nobody, and the next one opens", async () => {
+  const { server, at } = await echo(), way = await line(at, { delay: 0, still: 0.2 }), socket = reach(way.address), told = []
+  server.on("connection", there => there.on("end", () => told.push("server")).on("close", () => told.push("server")))
+  for (const event of ["end", "close", "error"]) socket.on(event, () => told.push(event))
+  socket.write("a")
+  assert.equal(String((await once(socket, "data"))[0]), "a")
+  await new Promise(done => setTimeout(done, 300))
+  socket.on("data", () => told.push("data"))
+  socket.write("b")
+  await new Promise(done => setTimeout(done, 200))
+  assert.deepEqual(told, [])
+  const next = reach(way.address)
+  next.write("c")
+  assert.equal(String((await once(next, "data"))[0]), "c")
+  socket.destroy(); next.destroy(); way.close(); server.close()
+})
