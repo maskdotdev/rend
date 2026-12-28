@@ -5,10 +5,14 @@
 #include <stdint.h>
 #include <SDL3/SDL_opengl.h> // includes SDL_opengl_glext.h for the PFN types
 
-// SDL_opengl.h declares these two as imports, so the pointers need other names.
+// SDL_opengl.h declares these as imports, so the pointers need other names.
 typedef void (APIENTRY *ActiveTextureProc)(GLenum);
 #define glActiveTexture active_texture
 #define glBlendColor blend_color
+#ifdef REND_BLOCKS
+#define glCompressedTexImage2D compressed_tex_image
+#define glCompressedTexSubImage2D compressed_tex_sub_image
+#endif
 
 #ifndef GL_FUNCTIONS
 #define GL_FUNCTIONS(X) \

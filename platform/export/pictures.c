@@ -13,7 +13,7 @@ typedef struct {
 
 typedef struct {
     unsigned place, ticket, level, width, height, y, rows;
-    unsigned end, sent, offset, bytes;
+    unsigned end, sent, offset, bytes, format;
     uint8_t *pixels;
 } Strip;
 
@@ -26,7 +26,7 @@ struct Pictures {
     bool quit;
     Place slots[SESSION_PLACES];
     Strip queue[RING];
-    unsigned first, used;
+    unsigned first, used, format;
     SDL_AtomicInt queued; // Idle frames skip both the clock and the lock.
     Decoder decoder;
 };
@@ -65,11 +65,16 @@ static uint32_t read_record(SDL_IOStream *in, uint8_t *dst, unsigned limit) {
     return n;
 }
 
+// Only complete 4-row blocks leave the encoder. Delayed rows join
+// the following strip, even when an upload spans several frames.
+static unsigned line(unsigned y, unsigned level, unsigned format) {
+    return format ? (y >> level) & ~3u : y >> level;
+}
+
 // Keep all levels of a band together. A very wide VP8 macroblock row
 // can fill a slot on its own, in which case the mips take the next slot.
-static bool publish(Pictures *s, Strip b, const uint8_t *src) {
+static bool publish(Pictures *s, Strip b, const uint8_t *src, unsigned total) {
     unsigned base = b.width * b.rows * SESSION_CHANNELS;
-    unsigned total = SESSION_CHANNELS == 1 ? base : base / 64 * 85;
     for (unsigned offset = 0; offset < total;) {
         if (!room(s, &b)) return false;
         b.bytes = offset ? total - base : total > STRIP ? base : total;
@@ -92,6 +97,7 @@ static bool load(Pictures *s, Strip b, SDL_IOStream *in) {
     unsigned codec = header[3];
     if (!b.width || !b.height || b.width > 4096 || b.height > 4096 || b.width % 8 || b.height % 8 ||
         (SESSION_CHANNELS == 1 ? codec != 1 : (codec != 4 && codec != 8))) return false;
+    if (!(b.width % 32 || b.height % 32)) b.format = s->format;
     Decoder *d = &s->decoder;
     if (codec == 8) {
         uint8_t *state = history(d);
@@ -110,7 +116,18 @@ static bool load(Pictures *s, Strip b, SDL_IOStream *in) {
         if (!pixels) return false;
         if (codec == 8 && !row) continue; // The first row still needs its lower neighbour.
         if (b.y + b.rows == b.height && SDL_TellIO(in) != SDL_GetIOSize(in)) return false;
-        if (!publish(s, b, pixels)) return true;
+        unsigned bytes = b.width * b.rows * SESSION_CHANNELS;
+        if (SESSION_CHANNELS == 4) bytes = bytes / 64 * 85;
+#ifdef REND_BLOCKS
+        if (b.format) {
+            bytes = 0;
+            for (unsigned i = 0; i < 4; i++)
+                bytes += (b.width >> i) * (line(b.y + b.rows, i, b.format) - line(b.y, i, b.format));
+            pixels = encode(d, b.width, b.rows, b.y, b.format, bytes);
+            if (!pixels || bytes > STRIP) return false;
+        }
+#endif
+        if (!publish(s, b, pixels, bytes)) return true;
         b.y += b.rows;
     }
     return true;
@@ -171,6 +188,9 @@ Pictures *pictures_open(const char *folder, Quads *renderer, char *error) {
     if (s) {
         SDL_strlcpy(s->folder, folder, sizeof s->folder);
         s->renderer = renderer;
+#ifdef REND_BLOCKS
+        s->format = quads_blocks();
+#endif
         s->lock = SDL_CreateMutex();
         s->changed = SDL_CreateCondition();
         if (s->lock && s->changed) s->worker = SDL_CreateThread(loader, "Rend pictures", s);
@@ -210,13 +230,16 @@ bool pictures_upload(Pictures *s, char *error) {
         // The producer cannot reuse this slot until we retire it. Leave
         // partially uploaded bands at the front across frame boundaries.
         while (valid && b->level < b->end && b->pixels) {
-            unsigned pitch = (b->width >> b->level) * SESSION_CHANNELS;
-            unsigned left = (b->rows >> b->level) - b->sent;
+            unsigned pitch = (b->width >> b->level) * (b->format ? 1 : SESSION_CHANNELS);
+            unsigned y = line(b->y, b->level, b->format) + b->sent;
+            unsigned left = line(b->y + b->rows, b->level, b->format) - y;
+            if (!left) { b->level++; continue; }
             unsigned rows = SDL_min(left, budget / pitch);
+            if (b->format) rows &= ~3u;
             if (!rows) return true;
             bool last = b->level + 1 == SESSION_CHANNELS && rows == left && b->y + b->rows == b->height;
             if (!quads_strip(s->renderer, SESSION_FIRST + b->place, SESSION_CHANNELS, b->width, b->height,
-                             b->level, (b->y >> b->level) + b->sent, rows, b->pixels + b->offset, last, error)) return false;
+                             b->format, b->level, y, rows, b->pixels + b->offset, last, error)) return false;
             if (last) s->slots[b->place].ready = true;
             b->offset += rows * pitch;
             budget -= rows * pitch;

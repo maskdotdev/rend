@@ -144,11 +144,11 @@ export async function portable(project, platform, version, temp, run, native) {
   const host = `${platform.name}-${platform.arch}`
   const streamLibrary = !!project.pictures && !compiled && !platform.interpret && ["macos-x64", "windows-arm64"].includes(host)
   if (streamLibrary) {
-    const decoder = await streamModule(host)
+    const decoder = await streamModule(host, project.pictures.blocks)
     copyFileSync(decoder, join(bundle, platform.name === "windows" ? "stream.dll" : "stream.dylib"))
     copyFileSync(join(dirname(decoder), "game.h"), join(bundle, "stream_game.h"))
   } else if (project.pictures && !compiled) {
-    const bytes = readFileSync(await streamModule())
+    const bytes = readFileSync(await streamModule("scalar", project.pictures.blocks))
     writeFileSync(join(bundle, "stream_code.h"), "static const unsigned char stream_code[] = {\n" +
       bytes.toString("hex").replace(/../g, "0x$&,").replace(/(.{100})/g, "$1\n") + "\n};\n")
   }
@@ -160,6 +160,7 @@ export async function portable(project, platform, version, temp, run, native) {
     "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,
     `set(REND_QUADS ${project.presentation?.quads ? "ON" : "OFF"})`,
     `set(REND_STREAM ${project.pictures ? "ON" : "OFF"})`,
+    `set(REND_BLOCKS ${project.pictures?.blocks ? "ON" : "OFF"})`,
     `set(REND_AUDIO ${project.audio ? "ON" : "OFF"})`,
     ...compiled ? [`set(REND_COMPILED "${compiled}")`, `set(REND_COMPILED_FILE ${natives[target]?.file ?? "game.a"})`] : [],
     `set(REND_LARGE_ATLAS ${project.presentation?.largeAtlas ? "ON" : "OFF"})`, "",

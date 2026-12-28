@@ -98,7 +98,7 @@ if(APPLE)
 endif()
 
 if(REND_SESSION)
-    target_compile_definitions(${app} PRIVATE REND_SESSION=1 $<$<BOOL:${REND_STREAM}>:REND_STREAM=1> $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
+    target_compile_definitions(${app} PRIVATE REND_SESSION=1 $<$<BOOL:${REND_BLOCKS}>:REND_BLOCKS=1> $<$<BOOL:${REND_STREAM}>:REND_STREAM=1> $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
         $<$<BOOL:${REND_QUADS}>:REND_QUADS=1> $<$<BOOL:${REND_LARGE_ATLAS}>:REND_LARGE_ATLAS=1>)
 endif()
 target_compile_features(${app} PRIVATE c_std_11)

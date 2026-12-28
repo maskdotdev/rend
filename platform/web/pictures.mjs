@@ -80,7 +80,7 @@ function masks() {
 
 function colors(options) {
   let onPage = false, kernel, at, capacity = 0
-  return async ({ place, ticket, bytes, bitmap }) => {
+  return async ({ place, ticket, bytes, bitmap, format }) => {
     if (bitmap) onPage = true
     else {
       const type = new Uint8Array(bytes)[0] === 82 ? "image/webp" : "image/png"
@@ -90,7 +90,7 @@ function colors(options) {
       if (!onPage) {
         try { bitmap = await createImageBitmap(blob, options) } catch {}
       }
-      if (!bitmap) { self.postMessage({ place, ticket, blob }); return }
+      if (!bitmap) { self.postMessage({ place, ticket, blob, format }); return }
     }
     const { width, height } = bitmap
     let canvas, channel, frame
@@ -105,7 +105,11 @@ function colors(options) {
         kernel = module.instance.exports
       }
       // Up to 1 MiB of base pixels. Eight rows align every mip level.
-      const step = Math.min(height, Math.floor(262144 / width / 8) * 8)
+      // Align every mip to 4x4, including level 3. Smaller or odd pages
+      // retain the original upload path without padding their coordinates.
+      if (width % 32 || height % 32) format = 0
+      const align = format ? 32 : 8
+      const step = Math.min(height, Math.floor(262144 / width / align) * align)
       const needed = step * width / 64 * 85 * 4
       if (needed > capacity) {
         if (capacity) kernel.blood_free(at, capacity)
@@ -170,12 +174,15 @@ function colors(options) {
         if (!frame) view.set(read(0, y, width, rows))
         const flags = frame ? blue | (alpha & 2) : 0
         if (!kernel.convert(at, size, width, rows, flags)) throw Error("Invalid picture strip")
-        const buffer = recycled.pop() ?? new ArrayBuffer(view.length)
-        new Uint8Array(buffer, 0, view.length).set(view)
-        const levels = [new Uint8Array(buffer, 0, n * 4), new Uint8Array(buffer, n * 4, n),
-          new Uint8Array(buffer, n * 5, n / 4), new Uint8Array(buffer, n * 5 + n / 4, n / 16)]
+        const length = format ? size : view.length
+        if (format && kernel.blocks(at, size, width, rows, 0, format) !== length) throw Error("Invalid GPU blocks")
+        const buffer = recycled.pop() ?? new ArrayBuffer(length)
+        new Uint8Array(buffer, 0, length).set(view.subarray(0, length))
+        const base = n * (format ? 1 : 4)
+        const levels = [new Uint8Array(buffer, 0, base), new Uint8Array(buffer, base, base/4),
+          new Uint8Array(buffer, base*5/4, base/16), new Uint8Array(buffer, base*21/16, base/64)]
         const port = y === 0 ? channel?.port2 : undefined
-        self.postMessage({ place, ticket, width, height, y, rows, levels, port, more: y + rows < height },
+        self.postMessage({ place, ticket, width, height, y, rows, levels, port, format, more: y + rows < height },
           port ? [buffer, port] : [buffer])
       }
     } finally {
@@ -204,7 +211,7 @@ function pictures(project, listen, redraw, decoder) {
   const batch = new Uint32Array(2 + 2 * places)
   batch[0] = kind
   let opened = false // whether everything the game first asked for has been there
-  let paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
+  let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
   const options = { strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
   const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + decoder.toString() + ")"
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
@@ -225,7 +232,7 @@ function pictures(project, listen, redraw, decoder) {
       try {
         const bitmap = await createImageBitmap(blob, options)
         if (slot.ticket === ticket) {
-          worker.postMessage({ place, ticket, bitmap }, [bitmap])
+          worker.postMessage({ place, ticket, bitmap, format: data.format }, [bitmap])
           return
         }
         bitmap.close()
@@ -254,7 +261,7 @@ function pictures(project, listen, redraw, decoder) {
       slot.pending = false
       slot.bytes = null
       decoding = true
-      worker.postMessage({ place, ticket, file, bytes }, bytes ? [bytes] : [])
+      worker.postMessage({ place, ticket, file, bytes, format }, bytes ? [bytes] : [])
       return
     }
   }
@@ -338,6 +345,10 @@ function pictures(project, listen, redraw, decoder) {
       gl = context
       texture = make
       largest = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+      if (project.pictures.blocks) {
+        format = gl.getExtension("WEBGL_compressed_texture_s3tc") ? 1 :
+          gl.getExtension("WEBGL_compressed_texture_etc") ? 2 : 0
+      }
       if (!blank) {
         blank = texture(slots[0].unit, null, 0)
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1)
@@ -408,16 +419,23 @@ function pictures(project, listen, redraw, decoder) {
         if (!job.page) {
           const { levels, width, height } = job.queue[0]
           job.page = texture(slot.unit, null, levels.length - 1)
-          gl.texStorage2D(gl.TEXTURE_2D, levels.length, fonts ? gl.R8 : gl.RGBA8, width, height)
+          const mode = job.queue[0].format
+          job.compressed = mode === 1 ? 0x83f3 : mode === 2 ? 0x9278 : 0 // BC3 or ETC2 RGBA
+          gl.texStorage2D(gl.TEXTURE_2D, levels.length, job.compressed || (fonts ? gl.R8 : gl.RGBA8), width, height)
         } else bind(slot, job.page)
         while (job.queue.length) {
           const band = job.queue[0]
           const w = band.width >> band.level, h = (band.rows || band.height) >> band.level
           // Even on a slow device, only one small copy can overrun the time budget.
-          const stride = w * (fonts ? 1 : 4)
-          const rows = Math.min(h - band.row, Math.floor(Math.min(budget, 64 * 1024) / stride))
+          const stride = w * (fonts || job.compressed ? 1 : 4)
+          let rows = Math.min(h - band.row, Math.floor(Math.min(budget, 64 * 1024) / stride))
+          if (job.compressed) rows &= ~3
           if (!rows || performance.now() >= until) break
-          gl.texSubImage2D(gl.TEXTURE_2D, band.level, 0, (band.y >> band.level) + band.row, w, rows,
+          const y = (band.y >> band.level) + band.row
+          if (job.compressed) {
+            gl.compressedTexSubImage2D(gl.TEXTURE_2D, band.level, 0, y, w, rows, job.compressed,
+              band.levels[band.level], stride * band.row, stride * rows)
+          } else gl.texSubImage2D(gl.TEXTURE_2D, band.level, 0, y, w, rows,
             fonts ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, band.levels[band.level], stride * band.row)
           budget -= rows * stride
           band.row += rows
@@ -429,6 +447,13 @@ function pictures(project, listen, redraw, decoder) {
             const buffer = band.levels[0].buffer
             job.port.postMessage(buffer, [buffer])
           } else {
+            if (job.compressed && gl.getError() !== gl.NO_ERROR) {
+              // Only a fully accepted texture may generate an arrival.
+              format = 0
+              bind(slot, slot.page || blank)
+              request(slot)
+              return
+            }
             job.port?.close()
             if (slot.page) gl.deleteTexture(slot.page)
             slot.page = job.page

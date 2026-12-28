@@ -12,7 +12,15 @@
 #elif defined(__APPLE__)
 #include <OpenGL/gl3.h>
 #elif defined(_WIN32)
+#ifdef REND_BLOCKS
+#define BLOCK_FUNCTIONS(X) \
+    X(PFNGLCOMPRESSEDTEXIMAGE2DPROC, glCompressedTexImage2D) \
+    X(PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC, glCompressedTexSubImage2D)
+#else
+#define BLOCK_FUNCTIONS(X)
+#endif
 #define GL_FUNCTIONS(X) \
+    BLOCK_FUNCTIONS(X) \
     X(ActiveTextureProc, glActiveTexture) \
     X(PFNGLATTACHSHADERPROC, glAttachShader) \
     X(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation) \
@@ -251,15 +259,39 @@ void quads_drop(Quads *q, unsigned page) {
     q->atlas[page] = 0;
 }
 
+#ifdef REND_BLOCKS
+// ES 3 guarantees ETC2. Desktop GL may emulate it in RGBA memory,
+// so prefer BC3 and otherwise leave the original pixels alone.
+unsigned quads_blocks(void) {
+#ifdef REND_MOBILE
+    return 2;
+#else
+    return SDL_GL_ExtensionSupported("GL_EXT_texture_compression_s3tc") ? 1 : 0;
+#endif
+}
+#endif
+
 bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, unsigned height,
-                 unsigned level, unsigned y, unsigned rows, const void *pixels, bool last, char *error) {
+                 unsigned compression, unsigned level, unsigned y, unsigned rows, const void *pixels, bool last, char *error) {
     const GLenum unit = GL_TEXTURE0 + page + 2;
     GLenum format = channels == 1 ? GL_RED : GL_RGBA;
+#ifdef REND_BLOCKS
+    const GLenum compressed = compression == 1 ? 0x83F3 : 0x9278; // DXT5 or RGBA8_ETC2_EAC
+#else
+    (void)compression;
+#endif
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     if (!level && !y) {
         q->atlas[page] = new_texture(unit, channels == 1 ? GL_LINEAR : GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)channels - 1);
         for (unsigned i = 0; i < channels; ++i) {
+#ifdef REND_BLOCKS
+            if (compression) {
+                glCompressedTexImage2D(GL_TEXTURE_2D, i, compressed, width >> i, height >> i, 0,
+                                       (width >> i) * (height >> i), NULL);
+                continue;
+            }
+#endif
             glTexImage2D(GL_TEXTURE_2D, (GLint)i, channels == 1 ? GL_R8 : GL_RGBA8,
                          width >> i, height >> i, 0, format, GL_UNSIGNED_BYTE, NULL);
         }
@@ -267,6 +299,12 @@ bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, uns
         glActiveTexture(unit);
         glBindTexture(GL_TEXTURE_2D, q->atlas[page]);
     }
+#ifdef REND_BLOCKS
+    if (compression) {
+        glCompressedTexSubImage2D(GL_TEXTURE_2D, level, 0, y, width >> level, rows, compressed,
+                                  (width >> level) * rows, pixels);
+    } else
+#endif
     glTexSubImage2D(GL_TEXTURE_2D, level, 0, y, width >> level, rows, format, GL_UNSIGNED_BYTE, pixels);
     if (!last) glBindTexture(GL_TEXTURE_2D, q->blank);
     return (q->atlas[page] && glGetError() == GL_NO_ERROR) || fail(error, "The graphics card refused a picture strip", "");

@@ -1,7 +1,12 @@
 // One decoder per worker. Both backends execute the same Blood entry.
 // Its input, prediction history and output must never alias a game buffer.
 #pragma once
-enum { PACKED = 280000, HISTORY = 4100 + 717 * 256, OUTPUT = 4096 * 16 * 85 / 64 };
+#ifdef REND_BLOCKS
+enum { CARRY = 4608 };
+#else
+enum { CARRY = 0 };
+#endif
+enum { PACKED = 280000, HISTORY = 4100 + 717 * 256, OUTPUT = 4096 * 16 * 85 / 64 + CARRY };
 
 #if defined(REND_COMPILED) || defined(REND_STREAM_LIBRARY)
 #ifdef REND_STREAM_LIBRARY
@@ -27,6 +32,11 @@ static const uint8_t *unpack(Decoder *d, unsigned bytes, unsigned w, unsigned h,
     return rend_unstrip(d->input, bytes, d->history, HISTORY, d->output, OUTPUT, w, h, row, codec) == 1 ?
         (const uint8_t *)d->output : NULL;
 }
+#ifdef REND_BLOCKS
+static const uint8_t *encode(Decoder *d, unsigned w, unsigned h, unsigned y, unsigned format, unsigned bytes) {
+    return rend_blocks(d->output, OUTPUT, w, h, y, format) == bytes ? (const uint8_t *)d->output : NULL;
+}
+#endif
 #else
 #include "wasm_export.h"
 #include "stream_code.h"
@@ -38,6 +48,9 @@ typedef struct {
     wasm_module_inst_t instance;
     wasm_exec_env_t env;
     wasm_function_inst_t entry;
+#ifdef REND_BLOCKS
+    wasm_function_inst_t blocks;
+#endif
     uint32_t address;
     uint8_t code[sizeof stream_code];
 } Decoder;
@@ -52,6 +65,10 @@ static bool decoder_open(Decoder *d) {
     if (!d->instance) return false;
     d->env = wasm_runtime_create_exec_env(d->instance, 256 * 1024);
     d->entry = wasm_runtime_lookup_function(d->instance, "rend_unstrip");
+#ifdef REND_BLOCKS
+    d->blocks = wasm_runtime_lookup_function(d->instance, "rend_blocks");
+    if (!d->blocks) return false;
+#endif
     wasm_function_inst_t alloc = wasm_runtime_lookup_function(d->instance, "blood_alloc");
     const unsigned size = PACKED + HISTORY + OUTPUT * 4;
     uint32_t args[] = {size, 16};
@@ -74,4 +91,11 @@ static const uint8_t *unpack(Decoder *d, unsigned bytes, unsigned w, unsigned h,
     if (!wasm_runtime_call_wasm(d->env, d->entry, 10, args) || args[0] != 1) return NULL;
     return history(d) + HISTORY; // The guest allocator may have moved memory.
 }
+#ifdef REND_BLOCKS
+static const uint8_t *encode(Decoder *d, unsigned w, unsigned h, unsigned y, unsigned format, unsigned bytes) {
+    uint32_t args[] = {d->address + PACKED + HISTORY, OUTPUT, w, h, y, format};
+    if (!wasm_runtime_call_wasm(d->env, d->blocks, 6, args) || args[0] != bytes) return NULL;
+    return history(d) + HISTORY;
+}
+#endif
 #endif
