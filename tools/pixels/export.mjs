@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, root, wasm, web } from "./build.mjs"
-import { alike, encoder, lighter } from "./lossless.mjs"
+import { alike, lighter } from "./lossless.mjs"
 import { checkPictureFile } from "./packet-art.mjs"
 import { machine, pictureMessage, usedWords } from "./machine.mjs"
 import { playerFor, players } from "../export/targets.mjs"
@@ -56,7 +56,6 @@ export async function make(project, target, version, temp, run, nativeBundle) {
   if (browser) {
     const online = name === "online", source = await web(project, { online }), page = readFileSync(source, "utf8")
     need(page.split("<title>").length === 2, "The page needs one title")
-    if (project.presentation?.quads && !encoder()) console.error("The artwork travels as PNG. With FFmpeg and its libwebp on this computer it would take about a third less, without losing anything.")
     if (online) cpSync(join(dirname(source), "files"), join(temp, "files"), { recursive: true })
     writeFileSync(online ? join(temp, "index.html") : temp, page.replace("<title>", stamp(project, version) + "\n<title>"))
     files = [file("game.wasm", readFileSync(await wasm(project))), ...packed]

@@ -64,9 +64,12 @@ export function readPictureCells(project) {
 }
 export function packCells(input) { return packBinary("pack-cells", input) }
 
+export const webPage = input => packBinary("web-page", input)
+export const webColors = input => packBinary("web-colors", input)
+
 function packBinary(op, input) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
-  const result = spawnSync(binary, [root, process.cwd(), op], { input, maxBuffer: 32 << 20 })
+  const result = spawnSync(binary, [root, process.cwd(), op], { input, maxBuffer: op === "web-colors" ? (64 << 20) + 8 : 32 << 20 })
   if (result.error) throw result.error
   if (result.status !== 0) throw Error(result.stderr.toString().trim() || "Blood could not assemble the artwork")
   return result.stdout

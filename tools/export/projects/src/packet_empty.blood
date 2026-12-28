@@ -31,7 +31,7 @@ priv fn packet_chunk(kind: str, body: [u8], mut out: std.bytes.Bytes) {
 /// The lowest bit of each byte comes first.
 priv struct PacketBits { out: std.bytes.Bytes, bits: u64 = 0, count: u64 = 0 }
 
-priv fn PacketBits.put(mut b: PacketBits, value: u64, size: u64) {
+priv fn packet_put(mut b: PacketBits, value: u64, size: u64) {
     b.bits |= value << b.count
     b.count += size
     while b.count >= 8 {
@@ -42,10 +42,10 @@ priv fn PacketBits.put(mut b: PacketBits, value: u64, size: u64) {
 }
 
 /// Codes go out with their highest bit first.
-priv fn PacketBits.code(mut b: PacketBits, lengths: [u64], symbol: u64) {
+priv fn packet_write_code(mut b: PacketBits, lengths: [u64], symbol: u64) {
     let code = packet_canonical(lengths, symbol)
     let size = lengths[symbol]
-    for i in 0..size { b.put((code >> (size - 1 - i)) & 1, 1) }
+    for i in 0..size { packet_put(mut b,(code >> (size - 1 - i)) & 1, 1) }
 }
 
 /// The code of a symbol, from the lengths of all of them (RFC 1951, 3.2.2).
@@ -118,34 +118,34 @@ priv fn packet_zeros(size: u64) -> Vec<u8> {
 
     let b = PacketBits { out: std.bytes.Bytes.new() }
     b.out.push_bytes([0x78, 0xda])
-    b.put(1, 1)
-    b.put(if simple { 1 } else { 2 }, 2)
+    packet_put(mut b,1, 1)
+    packet_put(mut b,if simple { 1 } else { 2 }, 2)
     if !simple {
-        b.put(packet_used(own) - 257, 5)
-        b.put(packet_used(near) - 1, 5)
-        b.put(shown - 4, 4)
-        for i in 0..shown { b.put(short_at(short, std.compress.deflate.CL_ORDER[i].to_u64()), 3) }
+        packet_put(mut b,packet_used(own) - 257, 5)
+        packet_put(mut b,packet_used(near) - 1, 5)
+        packet_put(mut b,shown - 4, 4)
+        for i in 0..shown { packet_put(mut b,short_at(short, std.compress.deflate.CL_ORDER[i].to_u64()), 3) }
         for item in packed {
-            b.code(short, item.symbol)
-            b.put(item.value, item.size)
+            packet_write_code(mut b,short, item.symbol)
+            packet_put(mut b,item.value, item.size)
         }
     }
     let codes = if simple { usual } else { own }
     let places = if simple { flat } else { near }
     // A rest of one or two zeros follows the copies.
-    for _ in 0..std.num.min(run.single, 2) { b.code(codes, 0) }
+    for _ in 0..std.num.min(run.single, 2) { packet_write_code(mut b,codes, 0) }
     for _ in 0..run.full {
-        b.code(codes, 285)
-        b.code(places, 0)
+        packet_write_code(mut b,codes, 285)
+        packet_write_code(mut b,places, 0)
     }
     if run.rest > 0 {
-        b.code(codes, 257 + last)
-        b.put(above, extra)
-        b.code(places, 0)
+        packet_write_code(mut b,codes, 257 + last)
+        packet_put(mut b,above, extra)
+        packet_write_code(mut b,places, 0)
     }
-    for _ in 2..std.num.max(run.single, 2) { b.code(codes, 0) }
-    b.code(codes, 256)
-    if b.count > 0 { b.put(0, 8 - b.count) }
+    for _ in 2..std.num.max(run.single, 2) { packet_write_code(mut b,codes, 0) }
+    packet_write_code(mut b,codes, 256)
+    if b.count > 0 { packet_put(mut b,0, 8 - b.count) }
     // Adler-32 of zeros, whose lower half stays 1.
     b.out.push_u32_be(((size % 65521) << 16 | 1).to_u32())
     b.out.view_of().to_vec()

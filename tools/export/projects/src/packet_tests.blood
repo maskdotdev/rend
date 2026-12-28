@@ -385,3 +385,29 @@ test "prepared streams keep their bytes but always announce a byte length" {
     let wrong = packet_wrapped(raw, 3)
     assert (packet_prepared(mut wrong) ?? 0) == 0
 }
+
+test "lossless browser pages preserve every channel including clear colors" {
+    for w in [1u64,7,47,256] {
+        let pixels: Vec<u32> = []
+        for i in 0..w*23 {
+            let color = (i%41).to_u32()*0x030509
+            pixels.push(if i%3 == 0 { color } else { color|0x7f000000 })
+        }
+        let image = Texture { width: w, height: 23, pixels }
+        for mode in [0u32,12] {
+            let bytes = page_encode(image,mode)
+            let got = recipe_webp("page",bytes)?
+            assert got.width == w && got.height == 23 && got.pixels == image.pixels
+        }
+    }
+}
+
+test "lossless decoder rejects short headers and truncated code trees" {
+    let image = Texture { width: 7, height: 12, pixels: Vec.filled(84,0x5000aacdu32) }
+    let page = page_encode(image,12)
+    let n = packet_u32(page,16)
+    for size in 0..n {
+        let bad = web_lossless(page.view_of()[20..20+size]) ?? Texture { width: 0, height: 0, pixels: [] }
+        assert bad.width == 0
+    }
+}

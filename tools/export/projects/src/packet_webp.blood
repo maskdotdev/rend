@@ -190,7 +190,7 @@ priv fn WebBits.image(mut b: WebBits, w: u64, h: u64, main: bool) -> Vec<u32> fa
             let dist = b.expand(d)?
             if dist <= 120 {
                 let xy = WEB_NEAR[dist-1]
-                dist = std.num.max(1u64,(xy>>4)*w+8-(xy&15))
+                dist = std.num.max((xy&15)+1,(xy>>4)*w+8)-(xy&15)
             } else { dist -= 120 }
             if dist > at || at+len > out.len() { fail web_bad() }
             for _ in 0..len { out[at] = out[at-dist]; at += 1 }

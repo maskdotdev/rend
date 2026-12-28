@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { deflateSync, inflateSync } from "node:zlib"
 import { atlasPages } from "../../platform/web/quads.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
-import { alike, encoder, lighter, smaller } from "../../tools/pixels/lossless.mjs"
+import { alike, lighter, smaller } from "../../tools/pixels/lossless.mjs"
 import { packAtlas } from "../../tools/pixels/packet-art.mjs"
 
 const width = 64, height = 40
@@ -28,7 +28,7 @@ function packed(pages) {
 }
 const art = block => inflateSync(block.subarray(4))
 
-test("pages get smaller and show the same", { skip: !encoder() && "FFmpeg with libwebp is missing" }, () => {
+test("pages get smaller and show the same", () => {
   const [a, b] = [png(disk(250)), png(disk(40))], one = smaller(a)
   assert.ok(one.length < a.length && one.toString("latin1", 8, 12) === "WEBP")
   // A page that no pipe takes at once. Browsers refuse one that says another length than it has.
