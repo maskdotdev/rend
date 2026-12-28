@@ -354,14 +354,16 @@ pub fn between(before: i32, now: i32, blend: u32) -> i32 {
     (before.to_i64() + (((now.to_i64() - before.to_i64()) * blend.to_i64()) >> 8)).to_i32()
 }
 
-/// Transparent quads are dropped here, so callers can fade things out without checking. Two areas that share an edge
-/// share it on the screen too, because each edge is rounded for itself.
+/// Transparent quads and those without a width or height are dropped here, so callers can fade things out and empty a bar
+/// without checking. Two areas that share an edge share it on the screen too, because each edge is rounded for itself.
 priv fn Canvas.area(mut c: Canvas, to: Area, q: Quad, effect: u32, extra: u32) {
     if q.color & 255 == 0 { return }
-    if effect > MAX_EFFECT || extra > MAX_EFFECT || to.w < 1 || to.h < 1 || c.plain != 0 && !fits(to) {
+    let shows = to.w > 0 && to.h > 0
+    if effect > MAX_EFFECT || extra > MAX_EFFECT || to.w < 0 || to.h < 0 || shows && c.plain != 0 && !fits(to) {
         c.refuse(MALFORMED)
         return
     }
+    if !shows { return }
     let left = to.x.to_i64() - c.eye_x.to_i64()
     let top = to.y.to_i64() - c.eye_y.to_i64()
     let x = c.edge(left)

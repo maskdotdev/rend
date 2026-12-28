@@ -44,6 +44,8 @@ c.centered(FACE, "Night falls", 480, 200, 64, 0xffffffff)
 c.page(0)
 ```
 
+An area without a width or height draws nothing, such as a health bar at zero. One with a side below zero refuses the picture, and so does an effect above 1000 or a source outside its page.
+
 Every picture starts on page 0. `page` chooses the page for all sprites and letters that follow, including particles and turned poses. Changing the camera leaves it alone. A page outside the list refuses the picture. Older packet players can draw only from page 0.
 
 Mix pages freely in one draw call. Each page takes four bytes per pixel on the graphics card, plus about a third for its smaller copies. A small page costs only its own size.

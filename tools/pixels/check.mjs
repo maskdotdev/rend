@@ -1,8 +1,9 @@
 // ./rend check GAME. Looks for the ways a game can be broken and says nothing about whether it is good.
 //
 // Whole batches run in the native worker, with the game's own policies and the simple players of press.mjs. A
-// sample of those runs is played again in Wasm by probe.mjs, which also draws it. Each finding blocks. Anything that
-// could not be checked is listed as such, so a clear result only speaks for what it names.
+// sample of those runs is played again in Wasm by probe.mjs, which also draws it. Recordings of a game that hears messages
+// are played with those at other moments. Each finding blocks. Anything that could not be checked is listed as such, so a
+// clear result only speaks for what it names.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { dirname, join, relative } from "node:path"
@@ -24,6 +25,7 @@ const FRAMES = 1800 // drawn in a row, half a minute
 const CALM = 16 // ticks between two random presses in a drawn run. Faster than a hand, any menu flickers
 const RARE = 0.05 // how often play without thought may win
 const PAIRS = [24, 64] // seeds that one player plays under every profile
+const SHAKES = 24 // times that a recording is played with its messages moved
 
 const titles = {
   end: "It can end",
@@ -33,6 +35,7 @@ const titles = {
   odds: "The odds are honest",
   flash: "It does not flash dangerously",
   trap: "It never stops working",
+  order: "It takes its messages at any moment",
 }
 const meaning = "Passing means no check found it broken. It does not mean the game is good."
 
@@ -77,11 +80,11 @@ function crew(project, visual, judged) {
   }
 }
 
-export async function check(project, { seed = 1, full = false, folder = join(".rend/check", project.name) } = {}) {
+export async function check(project, { seed = 1, full = false, files = [], folder = join(".rend/check", project.name) } = {}) {
   const slow = full ? 10 : 1, span = full ? WATCHED : FRAMES
   const started = performance.now(), { name, policies, typed } = project, game = called(project)
-  const checks = Object.fromEntries(Object.entries(titles).map(([id, title]) => [id, { id, title, status: "", tried: [], findings: [], notes: [], unchecked: [] }]))
-  const { end, win, idle, same, odds, flash, trap } = checks
+  const checks = Object.fromEntries(Object.entries(titles).filter(([id]) => id !== "order" || project.messages).map(([id, title]) => [id, { id, title, status: "", tried: [], findings: [], notes: [], unchecked: [] }]))
+  const { end, win, idle, same, odds, flash, trap, order } = checks
   let rules
   const finish = () => {
     for (const check of Object.values(checks)) check.status = check.findings.length ? "broken" : check.tried.length ? "clear" : "not checked"
@@ -228,6 +231,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
       for (let n = 0; n < 6; n++) probe({ policy: "+random", ticks: WATCHED }, { seed: seed + n }, pace(seed + n) >= CALM ? 0 : undefined)
       for (const policy of ["+sweep", "+hold0"]) probe({ policy, ticks: WATCHED }, { seed }, 0)
     }
+    if (order) await shaken()
     for (const finish of await Promise.all(jobs)) await finish() // in the order they were asked for
   } finally {
     await Promise.allSettled(jobs)
@@ -249,6 +253,19 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     : `${plural(compared, "run")} ended in the same world when replayed in used memory.`)
   if (ticks || frames) trap.tried.push([ticks && `${plural(ticks, "native tick")} played.`, frames && `${plural(frames, "frame")} drawn in Wasm.`].filter(Boolean).join(" "))
   return finish()
+
+  /** What a server says comes sooner, later, twice or never. No player here says anything, so this needs recordings. */
+  async function shaken() {
+    if (!files.length) return order.unchecked.push(`Only a recording has messages. Add one or more: ./rend check ${game} FILE`)
+    const times = SHAKES * slow, runs = files.flatMap(({ name, bytes }) => Array.from({ length: times }, (_, i) => ({ name, bytes, seed: seed + i })))
+    const results = await Promise.all(runs.map(({ bytes, seed }) => threads.run({ bytes, seed, limit: bytes.length })))
+    results.forEach(({ error, tick, bytes }, i) => {
+      const { name, seed } = runs[i]
+      if (error) once("shaken", order, `With the messages of ${name} at other moments the game stopped at input ${tick}. ${error}.`, "certain", replay(keep(`moved-${seed}`, bytes)))
+    })
+    const drawn = results.reduce((sum, { frames = 0 }) => sum + frames, 0)
+    order.tried.push(`${plural(files.length, "recording")} played ${times} times${files.length > 1 ? " each" : ""}, with messages up to a second later, twice or never${drawn ? `, and ${plural(drawn, "frame")} drawn` : ""}.`)
+  }
 
   async function native() {
     const bots = [], stumbling = []

@@ -29,6 +29,8 @@ export function outlined(list) {
 
 // Word 2 of a refused list tells the author what to change.
 export const drawErrors = {
+  1: "Raise presentation.quads.",
+  2: "World.draw drew a side below 0 or an effect over 1000.",
   3: "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
   4: "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
   5: "Use at most 255 different clip boxes and open at most 255 at once.",

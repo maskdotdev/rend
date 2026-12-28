@@ -5,7 +5,7 @@ import { typedMessage } from "./typing.mjs"
 import { change, number } from "./input.mjs"
 import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { called, gameArgument, readGame } from "../export/project.mjs"
@@ -40,12 +40,13 @@ const usage = `Usage
   ./rend inspect GAME FILE --against OTHER [--fields NAMES] [--json]
   ./rend inspect GAME FILE --why --policy NAME [--seconds N] [--json]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] [--policy NAME|--recorded] [--ticks N] [--save FILE]
-  ./rend check GAME [--seed N] [--full] [--json]
+  ./rend check GAME [FILE...] [--seed N] [--full] [--json]
   ./rend tune GAME --goal 'POLICY MEASURE LOW..HIGH' --knob NAME:LOW..HIGH [--seed N] [--seconds N] [--json]
   ./rend tune GAME --plan FILE.json
   ./rend runs [GAME] [--last N] [--json]
 
-Check plays the game with its own agents and with simple ones, says what is broken and fails if anything is.
+Check plays the game with its own agents and with simple ones, says what is broken and fails if anything is. With
+recordings it also plays those with the game's messages later, twice or never.
 Tune looks for values of the constants you name that make the game as hard as you ask, and changes no file.
 Runs says what people did on the pages of ./rend share, and names the moments worth a look. Without a game it lists
 what was played.
@@ -340,8 +341,10 @@ async function runFork(project, file, o) {
   return { game: project.name, policy: project.policies[policy], ...result, saved: save(o.save, bytes) }
 }
 
-async function runCheck(project, { seed, full, json, patch }) {
-  const report = await check(project, { seed: number(seed ?? "1", "seed", 0, 0xffff0000), full })
+async function runCheck(project, paths, { seed, full, json, patch }) {
+  if (paths.length && !project.messages) throw Error(`${called(project)} has no messages, so check has no use for a recording`)
+  const files = paths.map(path => ({ name: basename(path), bytes: read(path, project) }))
+  const report = await check(project, { seed: number(seed ?? "1", "seed", 0, 0xffff0000), full, files })
   // A problem of a patched game only shows with the patch.
   const game = ` ${called(project)} `
   if (patch) for (const finding of report.checks.flatMap(({ findings }) => findings)) {
@@ -380,12 +383,12 @@ async function main() {
     const games = overview((await import("./catalog.mjs")).catalog())
     return console.log(o.json ? JSON.stringify(games) : describeAll(games))
   }
-  if (!game || files.length !== Number(["replay", "inspect", "fork"].includes(command))) {
+  if (!game || command !== "check" && files.length !== Number(["replay", "inspect", "fork"].includes(command))) {
     throw Error(`Check the arguments with ./rend ${command} ${game ?? "GAME"} --help`)
   }
 
   // Paths belong to the caller. Projects and builds belong to the checkout.
-  const [file] = files.map(path => resolve(path))
+  const paths = files.map(path => resolve(path)), [file] = paths
   if (o.inputs !== undefined) o.inputs = resolve(o.inputs)
   for (const name of ["save", "frame", "sheet"]) {
     if (o[name] === undefined) continue
@@ -408,7 +411,7 @@ async function main() {
   const own = readStage(chosen, o.screen)
   const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
-    : command === "check" ? await runCheck(project, o) : command === "tune" ? await runTune(project, o) : command === "runs" ? await runRuns(project, o)
+    : command === "check" ? await runCheck(project, paths, o) : command === "tune" ? await runTune(project, o) : command === "runs" ? await runRuns(project, o)
     : await ({ replay: runReplay, inspect: runInspect, fork: runFork })[command](project, file, o, typed)
   if (!report) return
   if (typeof report === "object" && project.recordedReplies) report.replies = "recorded"

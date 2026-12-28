@@ -186,6 +186,32 @@ const parts = {
     assert.ok(low === 0 && high > 0.018 && high < 0.02)
     assert.ok(range(20, 200)[0] > 0.05 && range(12, 200)[0] < 0.05)
   },
+  async order() {
+    // A server says numbers that rise, and the game subtracts the last one from each. In every recording they come in their order.
+    const hears = guard => moth(text => text.replace("    fn step(mut w: Self", `    fn receive(mut w: Self, kind: u32, words: [u32]) {
+        if kind != 16 || words.len() != 1 { return }
+        ${guard}
+        w.grew = words[0] - w.last
+        w.last = words[0]
+    }
+    fn step(mut w: Self`).replace(/pub struct World \{/, "pub struct World {\n    last: u32 = 0, grew: u32 = 0,"), { messages: { words: 4, queue: 4 } })
+    for (const [guard, broken] of [["", true], ["if words[0] < w.last { return }", false]]) {
+      const game = hears(guard), world = await machine(game), tape = new world.codec.Tape(7, 0)
+      world.reset(7)
+      for (let i = 0; i < 400; i++) { const input = [0, 0, 0, i % 20 ? undefined : Uint32Array.of(16, 1, i + 5)]; tape.append(...input); world.tick(...input) }
+      const bytes = tape.encode(world.s)
+      replay(world, world.codec.openTape(bytes))
+      forget(join(root, ".rend/check", game.name))
+      assert.deepEqual((await check(game)).checks.find(({ id }) => id === "order").unchecked.length, 1, "without a recording it says so")
+      const report = await check(game, { files: [{ name: "run.moth", bytes }] }), { findings, tried, status } = report.checks.find(({ id }) => id === "order")
+      assert.deepEqual([status, findings.length, tried.length], [broken ? "broken" : "clear", Number(broken), 1], explain(report))
+      if (!broken) continue
+      // The recording that it kept stops at the same place, and another round finds the same.
+      const [, file] = findings[0].commands[0].match(/^\.\/rend replay \S+ (\S+)$/), again = await machine(game)
+      assert.throws(() => replay(again, again.codec.openTape(readFileSync(file))), WebAssembly.RuntimeError)
+      assert.equal((await check(game, { files: [{ name: "run.moth", bytes }] })).checks.find(({ id }) => id === "order").findings[0].problem, findings[0].problem)
+    }
+  },
   command() {
     const run = (...args) => {
       try { return { code: 0, out: execFileSync("./rend", ["check", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) } }

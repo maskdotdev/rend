@@ -87,8 +87,21 @@ test "geometry outside the wire range refuses the frame" {
     assert accepts(Area { x: 0 - 4096, y: 4095, w: 4096, h: 4096 })
     assert !accepts(Area { x: 0 - 4097, ..DOT })
     assert !accepts(Area { y: 4096, ..DOT })
-    assert !accepts(Area { w: 0, ..DOT })
+    assert !accepts(Area { w: 0 - 1, ..DOT })
     assert !accepts(Area { h: 4097, ..DOT })
+}
+
+test "a bar that is empty draws nothing and keeps the picture" {
+    let c = Canvas.open()
+    for empty in [Area { w: 0, ..DOT }, Area { h: 0, ..DOT }] {
+        c.solid(empty, 0xffffffff)
+        c.glow(empty, 0xffffffff)
+        c.sprite(empty, Rect { x: 0, y: 0, w: 1, h: 1 }, 0xffffffff)
+        c.material(5, empty, 33)
+    }
+    assert c.drawn() == 0
+    c.solid(DOT, 0xffffffff)
+    assert c.drawn() == 1 && c.refused == 0
 }
 
 test "a sprite without a source refuses the frame" {
@@ -109,7 +122,7 @@ test "a refused frame stays refused and writes nothing" {
         let c = Canvas.open()
         c.solid(DOT, 0xffffffff)
         match bad {
-            0 => c.solid(Area { w: 0, ..DOT }, 0xffffffff),
+            0 => c.solid(Area { h: 0 - 1, ..DOT }, 0xffffffff),
             1 => c.ring(DOT, 0xffffffff, 1001),
             2 => c.sprite(DOT, tile, 0xffffffff, 1001),
             _ => c.sprite(DOT, tile, 0xffffffff, 0, 1001),
@@ -185,14 +198,16 @@ test "generated draw streams keep order, skip invisible shapes and commit whole"
         let start = t.at
         let x = t.pick(8192).to_u32()
         let y = t.pick(8192).to_u32()
-        let width = if t.pick(16) == 0 { 0u32 } else { t.pick(4096).to_u32() + 1 }
+        // Now and then nothing is wide, and more seldom a side is impossible.
+        let odd = t.pick(24)
+        let width = if odd < 2 { 0i32 } else if odd == 2 { 0 - 1 } else { t.pick(4096).to_i32() + 1 }
         let alpha = if t.bool() { 0u32 } else { t.pick(255).to_u32() + 1 }
         let color = 0x66442200u32 | alpha
-        let to = Area { x: x.to_i32() - 4096, y: y.to_i32() - 4096, w: width.to_i32(), h: 1 }
+        let to = Area { x: x.to_i32() - 4096, y: y.to_i32() - 4096, w: width, h: 1 }
         c.solid(to, color)
-        if alpha != 0 {
-            if width == 0 { valid = false }
-            for word in [0u32, x, y, width, 1, 0, 0, 0, 0, color, 0, 0] { expected.push(word) }
+        if alpha != 0 && width < 0 { valid = false }
+        if alpha != 0 && width != 0 {
+            for word in [0u32, x, y, if width > 0 { width.to_u32() } else { 0 }, 1, 0, 0, 0, 0, color, 0, 0] { expected.push(word) }
         }
         t.mark(slot, start)
     }
