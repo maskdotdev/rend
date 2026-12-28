@@ -1,0 +1,36 @@
+namespace projects
+
+// Pick the PNG predictor with the smallest sum of signed byte magnitudes.
+// Keep five candidates for only the current row, with ties in filter order.
+priv fn png_rows(src: [u8]) -> Vec<u8> fails { Invalid } {
+    if src.len() < 8 { fail packet_invalid("Missing PNG dimensions") }
+    let w = packet_u32(src,0)
+    let h = packet_u32(src,4)
+    if w == 0 || h == 0 || w > TEXTURE_SIDE || h > TEXTURE_SIDE || src.len() != 8+w*h*4 {
+        fail packet_invalid("Expected a complete RGBA image")
+    }
+    let stride = w*4
+    let rows = Vec.filled<u8>((stride+1)*h,0)
+    let trial = Vec.filled<u8>(stride*5,0)
+    for y in 0..h {
+        let score = [0u32;5]
+        for i in 0..stride {
+            let k = 8+y*stride+i
+            let a = if i >= 4 { src[k-4].to_u32() } else { 0 }
+            let b = if y > 0 { src[k-stride].to_u32() } else { 0 }
+            let c = if y > 0 && i >= 4 { src[k-stride-4].to_u32() } else { 0 }
+            let predictors = [0u32,a,b,(a+b)>>1,texture_paeth(a,b,c)]
+            for f in 0..5 {
+                let r = (256+src[k].to_u32()-predictors[f])&255
+                trial[f*stride+i] = r.to_u8()
+                score[f] += std.num.min(r,256-r)
+            }
+        }
+        let best = 0u64
+        for f in 1..5 { if score[f] < score[best] { best = f } }
+        let at = y*(stride+1)
+        rows[at] = best.to_u8()
+        for i in 0..stride { rows[at+1+i] = trial[best*stride+i] }
+    }
+    rows
+}

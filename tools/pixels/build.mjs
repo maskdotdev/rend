@@ -168,6 +168,12 @@ export async function prepared(project, recipe) {
     if (files.has("tools/art/woff.mjs")) {
       for (const name of ["woff", "ttf", "glyph", "kern", "distance", "letters", "bytes"]) files.add(`tools/export/projects/src/packet_${name}.blood`)
     }
+    if (files.has("tools/art/png.mjs")) {
+      for (const name of ["packet_filter", "packet_bytes", "texture"]) files.add(`tools/export/projects/src/${name}.blood`)
+    }
+    if (files.has("tools/art/squares.mjs")) {
+      for (const name of ["packet_empty", "packet_page", "packet_webp"]) files.add(`tools/export/projects/src/${name}.blood`)
+    }
     if (files.has("tools/art/pack.mjs")) {
       for (const name of ["packet", "packet_bytes", "packet_webp", "packet_vp", "packet_vp_tables", "packet_fonts", "packet_ttf", "packet_recipe", "packet_fit", "packet_smooth", "texture", "packet_cells", "packet_cue", "packet_rans", "packet_tiles", "packet_plate", "packet_prepared"]) {
         files.add(`tools/export/projects/src/${name}.blood`)

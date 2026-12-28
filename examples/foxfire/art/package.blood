@@ -1,0 +1,1 @@
+Package { name: "foxfire_art", caps: [.Stdio], entry: "foxfire_art.main" }

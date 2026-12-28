@@ -8,7 +8,8 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { pathToFileURL } from "node:url"
-import { decodePng, encodePng } from "../lib/png.mjs"
+import { artPng } from "./png.mjs"
+import { decodePng } from "../lib/png.mjs"
 import { paintGroups, subset } from "./woff.mjs"
 
 const require = createRequire(new URL("./package.json", import.meta.url))
@@ -52,5 +53,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!path || !area) throw Error("Usage: node tools/art/letters.mjs ATLAS.png '{\"x\":0,\"y\":0,\"w\":20,\"h\":27,\"columns\":18}'")
   const image = decodePng(readFileSync(path), path)
   console.log(stampLetters(image, JSON.parse(area)))
-  writeFileSync(path, encodePng(image))
+  writeFileSync(path, artPng(image))
 }
