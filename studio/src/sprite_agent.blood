@@ -1,0 +1,66 @@
+namespace studio
+
+@derive(std.Json)
+struct SpriteView {
+    revision: u64, sprite: Drawing, custom: bool,
+    settings: Option<Conversion>, source_width: u64, source_height: u64
+}
+
+fn sprite_view(revision: u64, art: Sprite, settings: Option<Conversion> = .None,
+    width: u64 = 0, height: u64 = 0) -> ToolReply fails { Refusal } {
+    let s = art.editable()
+    let view = SpriteView { revision, sprite: s.drawing(), custom: art.w != 0, settings,
+        source_width: width, source_height: height }
+    .Sprite(view, std.enc.base64_str(s.png()?.view_of(), .Standard))
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Convert {
+    file: Option<str>, data: Option<str>, size: Option<u64>, colors: Option<u64>,
+    remove_background: Option<bool>, trim: Option<bool>, outline: Option<bool>
+}
+
+fn image_name(name: str) -> bool {
+    let ext = std.path.extension(name) ?? return false
+    match std.text.ascii_lower_str(ext) {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "qoi" | "ppm" => true
+        _ => false
+    }
+}
+
+// The agent can supply a small encoded image or a single leaf name inside an
+// explicitly shared directory. Never resolve links or expose a general file reader.
+fn Convert.photo(c: Convert, images: str) -> Photo needs { std.sys.Fs } fails { Refusal } {
+    if c.file.is_some() == c.data.is_some() { fail Refusal { message: "Pass either file or base64 data." } }
+    if c.data is .Some(data) {
+        let bytes = std.enc.base64_decode_vec(data, .Standard) ?? fail Refusal { message: "Invalid base64 image data." }
+        return decode_photo(bytes.view_of())?
+    }
+    let file = c.file ?? ""
+    if images.is_empty() { fail Refusal { message: "Start Studio with --images DIR to share local images." } }
+    if file.starts_with(".") || file.contains("/") || file.contains("\\") || file.contains("\0") || !image_name(file) {
+        fail Refusal { message: "Use a visible image filename in the shared folder, without a path." }
+    }
+    open_photo(std.path.join(images, file))?
+}
+
+fn Convert.preview(c: Convert, images: str, revision: u64) -> ToolReply needs { std.sys.Fs } fails { Refusal } {
+    let photo = c.photo(images)?
+    let d = photo.defaults()
+    let remove = c.remove_background ?? d.remove_background
+    let edge = c.size ?? d.size
+    let cfg = Conversion { size: edge, colors: c.colors ?? d.colors, remove_background: remove,
+        trim: c.trim ?? d.trim, outline: c.outline ?? (d.outline && (photo.transparent || remove) && edge >= 3) }
+    sprite_view(revision, photo.convert(cfg)?, .Some(cfg), photo.width, photo.height)?
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct SetSprite { revision: u64, sprite: Option<Drawing>, reset: Option<bool> }
+
+fn SetSprite.art(change: SetSprite) -> Sprite fails { Refusal } {
+    if change.sprite is .Some(d) && change.reset.is_none() { return d.sprite()? }
+    if change.sprite.is_none() && (change.reset ?? false) { return Sprite {} }
+    fail Refusal { message: "Send a sprite or reset: true to restore the animated courier." }
+}

@@ -2,11 +2,11 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
-import { decodePng } from "../tools/lib/png.mjs"
+import { decodePng, encodePng } from "../tools/lib/png.mjs"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const rend = (...args) => execFileSync("./rend", args, { cwd: root, encoding: "utf8" }).trim()
@@ -16,7 +16,8 @@ const env = { ...process.env, BLOOD: rend("blood-path"), BLOOD_CC: cc, BLOOD_WAS
 mkdirSync(join(root, ".rend/qa"), { recursive: true })
 const dir = mkdtempSync(join(root, ".rend/qa/studio-"))
 const file = join(dir, "work/scene.json"), output = join(dir, "examples")
-const options = ["--mcp", "--project", file, "--output", output]
+const images = join(dir, "images")
+const options = ["--mcp", "--project", file, "--output", output, "--images", images]
 const game = (...args) => JSON.parse(execFileSync("./rend", args, { cwd: dir, env, encoding: "utf8" }))
 
 async function session(show, visit, protocolVersion = "2025-11-25") {
@@ -41,10 +42,16 @@ async function session(show, visit, protocolVersion = "2025-11-25") {
     const result = await rpc("tools/call", { name, arguments: args })
     assert.equal(result.isError, error, JSON.stringify(result))
     const part = result.content[0]
-    if (!error && protocolVersion >= "2025-06-18" && ["inspect_scene", "edit_scene", "control_scene"].includes(name)) {
+    const sprite = name === "inspect_sprite" || name === "convert_sprite"
+    if (!error && protocolVersion >= "2025-06-18" && (sprite || ["inspect_scene", "edit_scene", "control_scene", "set_sprite"].includes(name))) {
       assert.deepEqual(result.structuredContent, JSON.parse(part.text))
     } else {
       assert.equal(result.structuredContent, undefined)
+    }
+    if (!error && sprite) {
+      const png = result.content[1]
+      assert.equal(png.mimeType, "image/png")
+      return { ...JSON.parse(part.text), png: decodePng(Buffer.from(png.data, "base64")) }
     }
     if (part.type === "text") return part.text
     assert.equal(part.type, "image")
@@ -72,7 +79,7 @@ async function session(show, visit, protocolVersion = "2025-11-25") {
 }
 
 try {
-  for (const flag of ["--output", "--project"]) {
+  for (const flag of ["--output", "--project", "--image", "--images"]) {
     const bad = spawnSync(studio, [flag, "--mcp"], { cwd: dir, input: "", encoding: "utf8", timeout: 3000 })
     assert.equal(bad.status, 2)
     assert.match(bad.stderr, /Expected --project FILE or --output DIR/)
@@ -146,6 +153,74 @@ try {
   }
   assert.equal(game("playtest", name, "--policy", "climber", "--seed", "7").outcome, "win")
   console.log("Edited Blood export won, replay verified and all pixels matched at ticks 0 and 24")
+
+  // The border and the enclosed highlight use the same white. A global color key would erase both.
+  const data = Buffer.alloc(96 * 96 * 4, 255)
+  for (let y = 12; y < 84; y++) for (let x = 12; x < 84; x++) {
+    if (x < 60 || x >= 72 || y < 24 || y >= 36) data.writeUInt32BE(0x2088caff, (96*y+x)*4)
+  }
+  const picture = encodePng({ width: 96, height: 96, data })
+  mkdirSync(images)
+  writeFileSync(join(images, "bird.png"), picture)
+  symlinkSync("bird.png", join(images, "alias.png"))
+  const bird = "bluebird"
+  let sprite, standing, jumping
+  await session(process.argv.includes("--window"), async call => {
+    const starter = await call("inspect_sprite")
+    assert.equal(starter.custom, false)
+    assert.equal(starter.png.width, 24)
+    for (const bad of [{}, { file: "alias.png" }, { file: "../images/bird.png" }, { file: "/bird.png" },
+      { data: "%%%" }, { file: "bird.png", size: 65 }, { file: "bird.png", data: "AAAA" }]) {
+      await call("convert_sprite", bad, true)
+    }
+    const args = { size: 32, colors: 8 }
+    const preview = await call("convert_sprite", { ...args, file: "bird.png" })
+    assert.deepEqual(preview, await call("convert_sprite", { ...args, data: picture.toString("base64") }))
+    assert.equal(preview.png.width, 32)
+    assert.equal(preview.png.data.readUInt32BE(0), 0)
+    assert.equal(preview.png.data.readUInt32BE((8*32+23)*4), 0xffffffff)
+    assert.equal(preview.png.data.readUInt32BE((8*32+5)*4), 0x2088caff)
+    assert.deepEqual(await call("inspect_sprite"), starter)
+    sprite = preview.sprite
+    for (const bad of [{}, { reset: false }, { sprite, reset: true }, { sprite: { palette: ["#ffffff"], rows: ["B"] } }]) {
+      await call("set_sprite", { revision: 1, ...bad }, true)
+    }
+    const change = { revision: 1, sprite }
+    const result = JSON.parse(await call("set_sprite", change))
+    assert.equal(result.document.revision, 2)
+    assert.deepEqual(result.document.sprite, sprite)
+    assert.deepEqual((await call("inspect_sprite")).png, preview.png)
+    assert.match(await call("set_sprite", change, true), /Stale/)
+    standing = await call("render_scene")
+    assert(!standing.data.equals(initial.data))
+    const control = (action, extra = {}) => call("control_scene", { action, revision: 2, ...extra })
+    await control("play")
+    assert.match(await call("set_sprite", { revision: 2, reset: true }, true), /Stop play/)
+    for (const input of inputs) await control("step", input)
+    jumping = await call("render_scene")
+    await control("stop")
+    const request = { name: bird, revision: 2 }
+    const source = await call("preview_code", { ...request, part: "sprite" })
+    assert(source.includes(sprite.rows.join("\n")))
+    const folder = await call("export_game", request)
+    assert.equal(readFileSync(join(folder, "src/sprite.blood"), "utf8"), source)
+  })
+  rmSync(images, { recursive: true })
+  await session(false, async call => {
+    assert.deepEqual((await call("inspect_sprite")).sprite, sprite)
+    await call("set_sprite", { revision: 2, reset: true })
+    assert.deepEqual(await call("render_scene"), initial)
+    await call("control_scene", { revision: 3, action: "undo" })
+    assert.deepEqual(await call("render_scene"), standing)
+  }, "2024-11-05")
+  assert.equal(game("playtest", bird, "--inputs", "keys.json", "--save", "bird.ridge").inputs, 24)
+  for (const [tick, frame] of [[0, standing], [24, jumping]]) {
+    const file = "sprite" + tick + ".png"
+    assert(game("replay", bird, "bird.ridge", ...(tick ? [] : ["--at", "0"]), "--frame", file).verified)
+    assert.deepEqual(decodePng(readFileSync(join(dir, file))), frame)
+  }
+  assert.equal(game("playtest", bird, "--policy", "climber", "--seed", "7").outcome, "win")
+  console.log("Converted sprite preview, PNG, undo, offline game win and exact exported pixels at ticks 0 and 24 passed")
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

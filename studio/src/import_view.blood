@@ -1,0 +1,151 @@
+namespace studio
+
+fn choice(mut v: ui.View<Msg>, cfg: Conversion, size: bool) {
+    let values = if size { [16u64,24,32,48,64] } else { [4u64,8,12,16,0] }
+    let current = if size { cfg.size } else { cfg.colors }
+    v.row(if size { "sizes" } else { "colors" }, ui.Box { h: .Fixed(34.0), gap: 5.0 }) { mut v =>
+        for n in values {
+            if n == 0 { continue }
+            let next = if size { Conversion { size: n, ..cfg } } else { Conversion { colors: n, ..cfg } }
+            button(mut v, "$n", .None, "$n", if current == n { .Active } else { .Framed }, .Art(.Convert(next)), "", -1.0)
+        }
+    }
+}
+
+fn check_option(mut v: ui.View<Msg>, text: str, on: bool, next: Conversion, enabled: bool = true) {
+    let frame = v.style(ui.Style { radius: 5.0, hover_bg: .Some(ink(if enabled { SOFT } else { PANEL })) })
+    v.row(text, ui.Box { h: .Fixed(32.0), align: .Center, gap: 10.0, style: frame }) { mut v =>
+        if enabled { v.on_click(.Art(.Convert(next))) }
+        v.describe(if !enabled { ui.DISABLED } else if on { ui.SELECTED } else { 0 }, text)
+        let box = v.style(ui.Style { radius: 4.0, bg: .Some(ink(if on { MINT } else { INSET })),
+            border: .Some(ink(if on { MINT } else { 0x454a56 })), border_w: 1.0 })
+        v.row("check", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center, style: box }) { mut v =>
+            if on { icon(mut v, .Check, DARK) }
+        }
+        label(mut v, text, if enabled { SECONDARY } else { MUTED },13.0,1)
+    }
+}
+
+fn compare_image(mut v: ui.View<Msg>, title: str, id: ui.ImageId, w: u64, h: u64, room: f32, height: f32, pixel: bool) {
+    let fit = std.num.min(room/w.to_f32(), height/h.to_f32())
+    let scale = if pixel { std.num.max(1,fit.to_i32()).to_f32() } else { fit }
+    let size = ui.Size { w: w.to_f32()*scale, h: h.to_f32()*scale }
+    v.col(title, ui.Box { w: .Fixed(room), gap: 14.0 }) { mut v =>
+        v.row("label", ui.Box { h: .Fixed(22.0), align: .Center }) { mut v =>
+            label(mut v,title,if pixel { MINT } else { TEXT },14.0,2)
+            v.space()
+            label(mut v,"$w × $h px",MUTED,12.0,4)
+        }
+        let style = surface(mut v, SURFACE)
+        v.col("well", ui.Box { h: .Fixed(height), align: .Center, justify: .Center, style }) { mut v =>
+            v.image("image", size, id)
+        }
+    }
+}
+
+fn import_view(s: Studio, mut v: ui.View<Msg>, p: Import, w: f32, h: f32, side: f32) {
+    let art = p.result
+    let cfg = p.settings
+    let room = ((w - side - 81.0) * 0.5).to_i32().to_f32()
+    let height = std.num.min(room, h-258.0)
+    let compact = h < 700.0
+    v.row("conversion", ui.Box { h: .Fill }) { mut v =>
+        let bg = surface(mut v, BOARD)
+        v.col("preview", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 24.0, style: bg }) { mut v =>
+            v.row("pair", ui.Box { w: .Hug, gap: 24.0 }) { mut v =>
+                compare_image(mut v,"Original",s.art.source,p.photo.width,p.photo.height,room,height,false)
+                compare_image(mut v,"Pixel art",s.art.drawing,art.w,art.h,room,height,true)
+            }
+            v.row("inks", ui.Box { w: .Fixed(room*2.0+24.0), h: .Fixed(28.0), align: .Center, gap: 3.0 }) { mut v =>
+                for i in 0..art.count {
+                    let chip = v.style(ui.Style { bg: .Some(ink(art.inks[i])), radius: 3.0 })
+                    v.rect("color-$i", ui.Box { w: .Fill, h: .Fixed(24.0), style: chip })
+                }
+                v.spacer("pad",.Fixed(10.0),.Fixed(1.0))
+                label(mut v,"${art.count} colors",SECONDARY,12.0,4)
+            }
+            if !s.error.is_empty() { label(mut v,s.error,CORAL) }
+            else { label(mut v, short_name(p.name,48), MUTED,12.0,4) }
+        }
+        let edge = surface(mut v, DIVIDER)
+        v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+        let style = surface(mut v,PANEL)
+        v.col("options", ui.Box { w: .Fixed(side), h: .Fill, pad: ui.Insets.all(20.0), gap: if compact { 9.0 } else { 15.0 }, style }) { mut v =>
+            preview_crop(s, mut v, art,side-40.0)
+            line(mut v,"split")
+            v.row("edge-title", ui.Box { align: .Center }) { mut v =>
+                label(mut v,"Longest edge",TEXT,13.0,2)
+                v.space()
+                label(mut v,"${cfg.size} px",MUTED,12.0,4)
+            }
+            choice(mut v,cfg,true)
+            label(mut v,"Color limit",TEXT,13.0,2)
+            choice(mut v,cfg,false)
+            line(mut v,"tweaks")
+            v.col("checks", ui.Box { gap: if compact { 1.0 } else { 6.0 } }) { mut v =>
+                if !p.photo.cut.is_empty() {
+                    check_option(mut v,"Remove background",cfg.remove_background,Conversion { remove_background: !cfg.remove_background, ..cfg })
+                }
+                if p.photo.transparent || !p.photo.cut.is_empty() {
+                    check_option(mut v,"Trim empty space",cfg.trim,Conversion { trim: !cfg.trim, ..cfg },p.photo.transparent || cfg.remove_background)
+                }
+                check_option(mut v,"1 px outline",cfg.outline,Conversion { outline: !cfg.outline, ..cfg },cfg.size >= 3)
+            }
+            v.space()
+            if !compact {
+                wrapped(mut v,"note","Your original image stays unchanged. You can undo the import.",MUTED,0,50.0)
+            }
+        }
+    }
+}
+
+fn short_name(name: str, limit: u64) -> str {
+    if name.len() <= limit { return name.clone() }
+    let end = std.text.floor_char_boundary(name,limit)
+    "${name[0..end]}…"
+}
+
+fn browser_view(s: Studio, mut v: ui.View<Msg>, b: Browser, w: f32) {
+    let bg = surface(mut v,BOARD)
+    let pad = std.num.max(32.0f32,(w-900.0)*0.5)
+    v.col("files", ui.Box { h: .Fill, pad: ui.Insets.xy(pad,28.0), gap: 16.0, style: bg }) { mut v =>
+        label(mut v,if b.save { "Save a transparent PNG" } else { "Choose an image" },TEXT,20.0,3)
+        v.row("location",ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let parent = std.path.parent(s.art.folder) ?? "/"
+            button(mut v,"parent",.Back,"Up",.Framed,.Art(.Visit(parent)))
+            button(mut v,"home",.Folder,"Home",.Framed,.Art(.Visit(s.art.home.clone())))
+            let style = field_style(mut v,false)
+            v.field("path","Folder or image path",b.path,ui.FieldSpec { style },|move text| .Art(.Path(move text)))
+            button(mut v,"go",.None,"Go",.Framed,.Art(.Visit(b.path.clone())))
+        }
+        let list = v.style(ui.Style { bg: .Some(ink(PANEL)), radius: 7.0, clip_children: true })
+        let normal = button_style(mut v,.Plain)
+        v.scroll("folders-${s.art.folder}", ui.Box { h: .Fill, style: list, pad: ui.Insets.all(9.0) }) { mut v =>
+            if b.entries.is_empty() { label(mut v,"No images or folders here.",MUTED) }
+            for i in 0..b.entries.len() {
+                let item = b.entries[i]
+                let dir = item.kind == .Dir
+                v.row_at("file",i,ui.Box { h: .Fixed(36.0), align: .Center, style: normal, gap: 12.0, pad: ui.Insets.xy(12.0,0.0) }) { mut v =>
+                    if dir || !b.save { v.on_click(.Art(.Visit(std.path.join(s.art.folder,item.name)))) }
+                    icon(mut v,if dir { .Folder } else { .Photo },if dir { MINT } else { SECONDARY })
+                    label(mut v,short_name(item.name,60),if dir || !b.save { TEXT } else { MUTED })
+                    v.space()
+                    label(mut v,if dir { "Folder" } else { "Image" },MUTED,12.0)
+                }
+            }
+        }
+        if !s.error.is_empty() { label(mut v,s.error,CORAL) }
+        v.row("actions",ui.Box { gap: 14.0, align: .Center }) { mut v =>
+            if b.save {
+                label(mut v,"File name",TEXT,13.0,2)
+                let style = field_style(mut v,false)
+                v.field("file","New PNG filename",b.name,ui.FieldSpec { style },|move text| .Art(.FileName(move text)))
+                button(mut v,"save",.Download,"Save PNG",.Primary,.Art(.Go))
+            } else {
+                label(mut v,"PNG, JPEG, WebP, BMP, GIF, QOI or PPM    ·    Up to 16 MiB",MUTED,12.0)
+                v.space()
+                button(mut v,"open",.Import,"Open",.Primary,.Art(.Go))
+            }
+        }
+    }
+}

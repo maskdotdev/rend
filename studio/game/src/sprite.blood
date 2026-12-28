@@ -1,0 +1,6 @@
+namespace sunridge
+
+// Width zero keeps the original animated courier.
+pub const PLAYER_WIDTH: u64 = 0
+pub const PLAYER_INKS: [u32; 1] = [0]
+pub const PLAYER_ART: str = ""

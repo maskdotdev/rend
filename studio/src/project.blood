@@ -4,7 +4,7 @@ namespace studio
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 struct Document {
-    format: u32, revision: u64, next_id: u32, objects: Vec<Row>
+    format: u32, revision: u64, next_id: u32, objects: Vec<Row>, sprite: Option<Drawing>
 }
 
 @derive(std.Json)
@@ -17,14 +17,17 @@ fn document(e: Editor) -> Document {
         objects.push(Row { id: o.id, kind: std.text.ascii_lower_str(name_of(o.kind)),
             x: o.x, y: o.y, width: o.w(), height: o.h() })
     }
-    Document { format: 1, revision: e.revision, next_id: e.next_id, objects: move objects }
+    let custom = e.scene.sprite.w != 0
+    Document { format: if custom { 2 } else { 1 }, revision: e.revision, next_id: e.next_id,
+        objects: move objects, sprite: if custom { .Some(e.scene.sprite.drawing()) } else { .None } }
 }
 
 fn restore(doc: Document) -> Editor fails { Refusal } {
-    if doc.format != 1 || doc.objects.len() > sunridge.LIMIT || doc.revision > MAX_REVISION || doc.next_id > MAX_ID + 1 {
+    if doc.format != (if doc.sprite.is_some() { 2u32 } else { 1u32 }) || doc.objects.len() > sunridge.LIMIT || doc.revision > MAX_REVISION || doc.next_id > MAX_ID + 1 {
         fail Refusal { message: "Invalid or unsupported Studio document." }
     }
     let s = Scene { level: sunridge.Level {} }
+    if doc.sprite is .Some(d) { s.sprite = d.sprite()? }
     let player = false
     let flag = false
     for row in doc.objects {
@@ -76,6 +79,13 @@ fn Project.commit(mut p: Project, move next: Editor) needs { std.sys.Fs } fails 
 fn Project.edit(mut p: Project, edits: [Edit]) needs { std.sys.Fs } fails { Refusal } {
     let next = p.editor.clone()
     next.apply(edits)?
+    p.commit(move next)?
+}
+
+fn Project.paint(mut p: Project, sprite: Sprite) needs { std.sys.Fs } fails { Refusal } {
+    if sprite.w != 0 { sprite.require_visible()? }
+    let next = p.editor.clone()
+    next.record(Scene { sprite, ..next.scene }, next.next_id)?
     p.commit(move next)?
 }
 
@@ -136,7 +146,7 @@ fn title_of(name: str) -> str {
 }
 
 /// Never replace hand-edited code. The new directory belongs to this export only after create_dir_mode succeeds.
-fn export_game(level: sunridge.Level, output: str, name: str) -> str needs { std.sys.Fs } fails { Refusal } {
+fn export_game(scene: Scene, output: str, name: str) -> str needs { std.sys.Fs } fails { Refusal } {
     let error = name_error(name)
     if !error.is_empty() { fail Refusal { message: error } }
     let folder = std.path.join(output, name)
@@ -148,7 +158,8 @@ fn export_game(level: sunridge.Level, output: str, name: str) -> str needs { std
         errdefer { std.sys.Fs.remove_tree(folder) ?? () }
         std.sys.Fs.create_dir_mode(src, 493)?
         std.sys.write_text(std.path.join(folder, "package.blood"), PACKAGE_SOURCE.replace("sunridge", name))?
-        std.sys.write_text(std.path.join(src, "level.blood"), level_code(level, name))?
+        std.sys.write_text(std.path.join(src, "level.blood"), level_code(scene.level, name))?
+        std.sys.write_text(std.path.join(src, "sprite.blood"), sprite_code(scene.sprite, name))?
         std.sys.write_text(std.path.join(src, "world.blood"), WORLD_SOURCE.replace("namespace sunridge", "namespace $name"))?
         std.sys.write_text(std.path.join(src, "scene.blood"), SCENE_SOURCE.replace("namespace sunridge", "namespace $name"))?
         std.sys.write_text(std.path.join(folder, "export.json"), EXPORT_SOURCE.replace("sunridge", name).replace("Sunridge", title))?

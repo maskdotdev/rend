@@ -1,0 +1,74 @@
+namespace studio
+
+test "the editable courier is exactly the game's resting pose" {
+    let l = sunridge.level()
+    let w = sunridge.start(l)
+    let s = Sprite {}.editable()
+    assert s.w == 24 && s.h == 16 && s.count > 0 && s.count <= MAX_INKS
+    let a = Vec.filled<u32>(57600, 0)
+    let b = Vec.filled<u32>(57600, 0)
+    sunridge.picture(l, w, mut a.slice_mut(0, a.len()))
+    s.draw(l, w, mut b.slice_mut(0, b.len()))
+    assert a == b
+    assert s.drawing().sprite()? == s
+}
+
+test "sprite rows, palette and PNG round-trip with hard transparency and unmodified colors" {
+    let s = Drawing { palette: ["#ff0088", "abcdef"], rows: ["A.", ".B"] }.sprite()?
+    assert s.read(0, 0) == 'A' && s.inks[0] == 0xff0088 && s.inks[1] == 0xabcdef
+    assert s.drawing().palette[1] == "#ABCDEF"
+    let png = s.png()?
+    let decoded = image.decode(png.view_of(), image.Caps {})?
+    assert decoded.w == 2 && decoded.h == 2
+    assert decoded.pixels == [255u8,0,136,255, 0,0,0,0, 0,0,0,0, 171,205,239,255]
+    for bad in ["", "0", "##fffff", "#12xyz3", "1234567", "0x00aabb"] {
+        assert (try read_color(bad)).is_err()
+    }
+    for row in ["", "A", "AC", "Aa", "A\n", "A#", "AB."] {
+        assert (try Drawing { palette: ["ff0088","ABCDEF"], rows: ["AB", row.clone()] }.sprite()).is_err()
+    }
+    assert (try Drawing { palette: [], rows: ["."] }.sprite()).is_err()
+    assert (try Drawing { palette: ["123456"], rows: [] }.sprite()).is_err()
+}
+
+test "sprites share undo, revision checks and atomic save with the scene, including original projects" {
+    provide { std.sys.MemFs } {
+        let legacy = r#"{"format":1,"revision":2,"next_id":3,"objects":[{"id":1,"kind":"player","x":24,"y":128,"width":12,"height":16},{"id":2,"kind":"flag","x":284,"y":60,"width":16,"height":24}]}"#
+        std.sys.write_text("ridge.json", legacy)?
+        let p = open_project("ridge.json", "out")?
+        assert p.editor.revision == 2 && p.editor.scene.sprite.w == 0
+        let ink = courier_sprite()
+        p.paint(ink)?
+        assert p.editor.undo.len() == 1 && p.editor.revision == 3
+        let saved = open_project("ridge.json", "out")?
+        assert saved.editor.scene.sprite == ink && document(saved.editor).format == 2
+        p.edit([Edit.Set { id: 1, x: .Some(72), y: .None, width: .None }])?
+        p.send(.Undo)?
+        assert p.editor.scene.level.items[0].x == 24 && p.editor.scene.sprite == ink
+        p.send(.Undo)?
+        assert open_project("ridge.json", "out")?.editor.scene.sprite.w == 0
+        p.send(.Redo)?
+        assert p.editor.scene.sprite == ink && p.editor.revision == 7
+        p.send(.Play)?
+        assert (try p.paint(Sprite {})).is_err()
+        p.send(.Stop)?
+        let _ = export_game(p.editor.scene, p.output, "mesa")?
+        assert std.sys.Fs.read_text("out/mesa/src/sprite.blood")? == sprite_code(ink, "mesa")
+        p.file = "missing/scene.json"
+        assert (try p.paint(Sprite {})).is_err()
+        assert p.editor.scene.sprite == ink && p.editor.revision == 7
+    }
+}
+
+test "the player's feet anchor a drawing and turning left mirrors its pixels" {
+    let s = Drawing { palette: ["ff0000", "00ff00"], rows: ["AB"] }.sprite()?
+    let p = Vec.filled<u32>(57600, 0)
+    let w = sunridge.World { x: 10, y: 512 }
+    for dir in [1i32, -1] {
+        w.facing = dir
+        s.draw(sunridge.Level {}, w, mut p.slice_mut(0, p.len()))
+        let index = 320u64 * 17 + (if dir > 0 { 15u64 } else { 16u64 })
+        assert p[index] & 0xffffff == 0xff0000
+        assert p[320 * 17 + 31 - (index % 320)] & 0xffffff == 0x00ff00
+    }
+}

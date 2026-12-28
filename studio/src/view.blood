@@ -50,7 +50,7 @@ fn button(mut v: ui.View<Msg>, key: str, symbol: Icon, text: str, tone: Tone, mo
         if tone != .Disabled { v.on_click(move msg) }
         let flags = match tone { .Disabled => ui.DISABLED, .Active => ui.SELECTED, _ => 0u8 }
         v.describe(flags, if !description.is_empty() { description } else if text.is_empty() { key } else { text })
-        icon(mut v, symbol, color)
+        if symbol != .None { icon(mut v, symbol, color) }
         if !text.is_empty() { label(mut v, text, color, 13.0, 2) }
         if !hint.is_empty() { label(mut v, hint, if tone == .Active { MINT } else { MUTED }, 11.0, 4) }
     }
@@ -74,7 +74,7 @@ fn header(s: Studio, mut v: ui.View<Msg>, compact: bool) {
     let title = fitted_title(mut v, s.title, v.width() - if compact { 780.0 } else { 860.0 })
     v.row("header", ui.Box { h: .Fixed(64.0), gap: 10.0, pad: ui.Insets.xy(20.0,0.0), align: .Center, style }) { mut v =>
         brand(mut v)
-        label(mut v, "Rend Studio", TEXT, 17.0, 3)
+        if !compact || !s.art.active { label(mut v, "Rend Studio", TEXT, 17.0, 3) }
         v.spacer("brand-gap", .Fixed(5.0), .Fixed(1.0))
         line(mut v, "separator", 22.0)
         v.spacer("title-gap", .Fixed(5.0), .Fixed(1.0))
@@ -84,7 +84,7 @@ fn header(s: Studio, mut v: ui.View<Msg>, compact: bool) {
             label(mut v, "/", MUTED)
             label(mut v, "Export code", SECONDARY, 14.0, 1)
             v.space()
-            button(mut v, "return", .Back, "Back to scene", .Plain, .Back)
+            button(mut v, "return", .Back, if s.art.active { "Back to sprite" } else { "Back to scene" }, .Plain, .Back)
         } else if s.project.editor.preview is .Some(w) {
             label(mut v, if s.running() { "Playing" } else if w.result == 0 { "Paused" } else { "Finished" }, MINT)
             v.space()
@@ -97,6 +97,8 @@ fn header(s: Studio, mut v: ui.View<Msg>, compact: bool) {
             }
             button(mut v, "restart", .Restart, "Restart", .Plain, .Do(.Restart))
             button(mut v, "stop", .Stop, "Stop", .Framed, .Back)
+        } else if s.art.active {
+            paint_header(s, mut v, compact)
         } else {
             if s.project.saved {
                 v.row("saved", ui.Box { w: .Hug, align: .Center, gap: 3.0 }) { mut v =>
@@ -125,9 +127,11 @@ fn toolbar(s: Studio, mut v: ui.View<Msg>, compact: bool) {
         button(mut v, "select", .Select, "Select", toggle(s.tool == .Select), .Choose(.Select), if compact { "" } else { "V" })
         button(mut v, "platform", .Platform, "Platform", toggle(s.tool == .Place(.Platform)), .Choose(.Place(.Platform)), if compact { "" } else { "P" })
         button(mut v, "crystal", .Crystal, "Crystal", toggle(s.tool == .Place(.Crystal)), .Choose(.Place(.Crystal)), if compact { "" } else { "C" })
+        line(mut v, "paint-line", 18.0)
+        button(mut v, "sprite", .Pencil, "Sprite", .Plain, .Art(.Open), if compact { "" } else { "B" })
         v.space()
         button(mut v, "grid", .Grid, "Grid", toggle(s.grid), .Grid)
-        button(mut v, "snap", .Snap, "Snap 4 px", toggle(s.snap), .Snap)
+        button(mut v, "snap", .Snap, if compact { "Snap" } else { "Snap 4 px" }, toggle(s.snap), .Snap)
     }
     line(mut v, "toolbar-line")
 }
@@ -186,9 +190,13 @@ fn outlines(mut c: ui.canvas.Ctx, scene: Scene, scale: f32, grid: bool) {
         }
     }
     let .Some(o) = scene.selection() else { return }
-    let l = std.num.max(2.0f32, o.x.to_f32() * scale - 2.0)
-    let r = std.num.min(320.0 * scale - 2.0, (o.x + o.w()).to_f32() * scale + 2.0)
-    let t = std.num.max(2.0f32, o.y.to_f32() * scale - 2.0)
+    let art = o.kind == .Player && scene.sprite.w != 0
+    let width = if art { scene.sprite.w.to_i32() } else { o.w() }
+    let height = if art { scene.sprite.h.to_i32() } else { o.h() }
+    let left = o.x + o.w()/2 - width/2
+    let l = std.num.max(2.0f32, left.to_f32() * scale - 2.0)
+    let r = std.num.min(320.0 * scale - 2.0, (left + width).to_f32() * scale + 2.0)
+    let t = std.num.max(2.0f32, (o.y + o.h() - height).to_f32() * scale - 2.0)
     let b = std.num.min(180.0 * scale - 2.0, (o.y + o.h()).to_f32() * scale + 2.0)
     let outline = [l,t,r,t,r,b,l,b,l,t]
     path(mut c, ui.Color.from_rgb(0x111327, 0.68), 4.0, outline)
@@ -237,6 +245,7 @@ fn draw(s: Studio, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { h: .Fill }) { mut v =>
         header(s, mut v, compact)
         if s.exporting { export_view(s, mut v, w, h); return }
+        if s.art.active && !playing { paint_view(s, mut v, w, h); return }
         v.row("body", ui.Box { h: .Fill }) { mut v =>
             v.col("work", ui.Box { h: .Fill }) { mut v =>
                 if !playing { toolbar(s, mut v, compact) }

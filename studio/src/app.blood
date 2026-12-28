@@ -1,6 +1,7 @@
 namespace studio
 
 enum Msg {
+    Art(PaintAction), SpriteCode(bool),
     Do(Command), Choose(Tool), Point(Pointer), Nudge { axis: Axis, by: i32 },
     Begin(Axis), Type { axis: Axis, text: str }, End(Axis), Apply,
     Duplicate, Delete, Grid, Snap, Back, Save, ShowExport, Name(str), Export,
@@ -9,6 +10,8 @@ enum Msg {
 
 struct Studio {
     project: Project,
+    art: Painter = Painter {},
+    sprite_code: bool = false,
     image: ui.ImageId = ui.ImageId.none(),
     tool: Tool = .Select,
     drag: Option<Drag> = .None,
@@ -24,6 +27,7 @@ struct Studio {
     error: str = "",
     notice: str = "",
     agent: bool = false,
+    images: str = "",
     held: u32 = 0,
     sent: u32 = 0,
     pacing: [u32; 2] = [0, 0],
@@ -66,12 +70,18 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         if !focused {
             s.drag = .None
             s.hover = .None
+            s.art.stroke = .None
+            s.art.cursor = .None
             if s.running() { s.project.send(.Pause)? }
             s.release()
         }
         return
     }
     if msg is .Release { s.release(); return }
+    if msg is .Art(.Draw(point)) && (point.phase == .Move || point.phase == .Leave) {
+        s.paint_pointer(point)?
+        return
+    }
     if !(msg is .Point(_)) { s.hover = .None }
     if msg is .Point(point) && (point.phase == .Move || point.phase == .Leave) {
         s.pointer(point)?
@@ -79,11 +89,14 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
     }
     // Enter ends the field before the toolkit sends its blur. Keep a refusal visible
     // until the user starts another edit, including when tabbing between fields.
-    if !(msg is .End(_) | .Begin(_)) { s.error = "" }
+    if !(msg is .End(_) | .Begin(_) | .Art(.BeginColor) | .Art(.EndColor)) { s.error = "" }
     s.notice = ""
     if s.drag.is_some() && !(msg is .Point(_) | .Back) { return }
+    if s.art.stroke.is_some() && !(msg is .Art(.Draw(_)) | .Back) { return }
     let keys = msg is .Key { .. }
     match move msg {
+        .Art(action) => s.paint_action(move action, mut cmds)?
+        .SpriteCode(on) => s.sprite_code = on
         .Do(cmd) => {
             s.project.send(cmd)?
             s.tool = .Select
@@ -137,6 +150,7 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         }
         .ShowExport => {
             s.exporting = true
+            s.sprite_code = s.art.active
             cmds.focus(ui.key("root").child("export").child("options").child("name"))
             s.exported = ""
             s.tool = .Select
@@ -144,12 +158,13 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         .Name(name) => s.name = move name
         .Export => {
             if !s.exported.is_empty() { s.exporting = false; return }
-            s.exported = export_game(s.project.editor.scene.level, s.project.output, s.name)?
+            s.exported = export_game(s.project.editor.scene, s.project.output, s.name)?
         }
         .Back => {
             if s.number.is_some() { s.number = .None; cmds.focus(ui.Id.none()) }
             else if s.exporting { s.exporting = false }
             else if s.project.editor.preview.is_some() { s.project.send(.Stop)?; s.release() }
+            else if s.art.active { s.paint_back(mut cmds) }
             else if s.drag.is_some() { s.drag = .None }
             else if s.tool != .Select { s.tool = .Select }
             else { s.project.send(.Select(0))? }

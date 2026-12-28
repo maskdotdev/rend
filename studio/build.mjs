@@ -56,7 +56,7 @@ function prepare() {
   const stamp = digest([lock, read("studio/deps/package.blood"), read("studio/build.mjs"),
     read("studio/linux.patch"), process.platform, process.arch].join("\n"))
   const { files } = sources({ name: "sunridge", home: "studio/game" }, true)
-  const kit = ["package.blood", "export.json", "src/world.blood", "src/scene.blood"]
+  const kit = ["package.blood", "export.json", "src/world.blood", "src/scene.blood", "src/sprite.blood"]
   // Embed the exact game sources the desktop preview is built from. No template directory at runtime.
   const literal = text => JSON.stringify(text).replaceAll("$", () => "$$")
   const constants = kit.map(path => {

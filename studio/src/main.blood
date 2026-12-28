@@ -20,6 +20,8 @@ fn default_file() -> str needs { std.sys.Env } {
 fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, ui.WindowHost, std.os.Libc } fails { std.sys.IoError, Refusal } {
     let file = default_file()
     let output = "examples"
+    let images = ""
+    let input = ""
     let mcp = false
     let window = false
     let i = 0u64
@@ -32,10 +34,13 @@ fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std
             std.sys.Stdio.write_out(HELP)?
             return 0
         }
-        if (arg != "--project" && arg != "--output") || i == args.len() || args[i].is_empty() || args[i].starts_with("--") {
-            fail Refusal { message: "Expected --project FILE or --output DIR. See --help." }
+        if (arg != "--project" && arg != "--output" && arg != "--images" && arg != "--image") || i == args.len() || args[i].is_empty() || args[i].starts_with("--") {
+            fail Refusal { message: "Expected --project FILE or --output DIR. See --help for image options." }
         }
-        if arg == "--project" { file = args[i].clone() } else { output = args[i].clone() }
+        if arg == "--project" { file = args[i].clone() }
+        else if arg == "--image" { input = args[i].clone() }
+        else if arg == "--images" { images = args[i].clone() }
+        else { output = args[i].clone() }
         i += 1
     }
     let parent = std.path.parent(file) ?? fail Refusal { message: "Choose a project file." }
@@ -46,12 +51,16 @@ fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std
     let project = open_project(file, output)?
     let name = project_name(file)
     let title = title_of(name)
-    let state = Studio { project: move project, agent: mcp, title: move title, name: move name }
+    let state = Studio { project: move project, agent: mcp, title: move title, name: move name, images: move images }
     if mcp && !window {
+        if !input.is_empty() { fail Refusal { message: "Use --images DIR with convert_sprite in headless mode." } }
         let link = Connection {}
         while link.receive(mut state)? {}
         return 0
     }
+    state.art.home = std.sys.Env.var("HOME") ?? "."
+    state.art.folder = state.images.clone()
+    if !input.is_empty() { state.load_photo(std.sys.Fs.resolve(input) ?? input.clone())? }
     desktop(move state)?
 }
 
@@ -112,6 +121,9 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     let pixels = Vec.filled<u32>(57600, 0)
     let rgba = Vec.filled<u8>(57600 * scale * scale * 4, 0)
     let previous = sunridge.Level {}
+    let previous_sprite = Sprite {}
+    let was_painting = false
+    let crop = Vec.filled<u8>(120 * 72 * 4, 0)
     let last = sunridge.World {}
     loop {
         if s.agent {
@@ -122,10 +134,14 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
                 if s.redraw { r.invalidate_all(); s.redraw = false }
             }
         }
-        let level = s.canvas_scene().level
+        let scene = s.canvas_scene()
+        let painting = s.art.active && !s.exporting && s.project.editor.preview.is_none()
+        if painting { scene.sprite = s.artwork() }
+        let level = scene.level
         let world = s.project.editor.preview ?? sunridge.start(level)
-        if previous != level || world != last {
-            sunridge.picture(level, world, mut pixels.slice_mut(0, pixels.len()))
+        let changed = previous != level || world != last || scene.sprite != previous_sprite
+        if changed {
+            scene.sprite.draw(level, world, mut pixels.slice_mut(0, pixels.len()))
             texture(pixels.view_of(), mut rgba.slice_mut(0, rgba.len()), scale)
             let image = s.image
             let _ = r.with_window(ui.app.MAIN, |mut w| {
@@ -135,10 +151,46 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             s.image = image
             last = world
             previous = level
+            previous_sprite = scene.sprite
             r.invalidate_all()
+        }
+        // A scene edit while outside the painter can move the crop without
+        // changing the drawing. Refresh on entry as well as during a stroke.
+        if painting && (changed || !was_painting || s.art.upload) {
+            let art = scene.sprite.rgba(true)
+            let (cw,ch) = crop_size(scene.sprite)
+            let x = std.num.clamp(world.x + 6 - cw.to_i32()/2, 0, 320 - cw.to_i32()).to_u64()
+            let y = std.num.clamp(world.top() + 16 - (ch.to_i32()+scene.sprite.h.to_i32())/2, 0, 180 - ch.to_i32()).to_u64()
+            for row in 0..ch {
+                for i in 0..cw*4 {
+                    crop[row*cw*4+i] = rgba[((y+row)*320*scale*scale + (x+i/4)*scale)*4+i%4]
+                }
+            }
+            let _ = r.with_window(ui.app.MAIN, |mut w| {
+                s.art.drawing = w.replace_image(s.art.drawing, art.pixels.view_of(), scene.sprite.w, scene.sprite.h)
+                s.art.crop = w.replace_image(s.art.crop, crop.view_of()[0..cw*ch*4], cw, ch)
+                if s.art.upload && s.art.preview is .Some(p) {
+                    let src = p.photo.source
+                    s.art.source = w.replace_image(s.art.source, src.pixels.view_of(), src.w.to_u64(), src.h.to_u64())
+                    s.art.upload = false
+                }
+            })
+            if s.art.drawing.is_none() || s.art.crop.is_none() || (s.art.preview.is_some() && s.art.source.is_none()) {
+                fail Refusal { message: "Could not upload the sprite preview to the display." }
+            }
+            r.invalidate_all()
+        }
+        was_painting = painting
+        if s.art.preview.is_none() && !s.art.source.is_none() {
+            let _ = r.with_window(ui.app.MAIN, |mut w| w.release_image(s.art.source))
+            s.art.source = ui.ImageId.none()
         }
         if !r.next(mut s, shell, |_, state, mut v| draw(state, mut v),
             |mut state, move msg, mut cmds| update(mut state, move msg, mut cmds)) { break }
     }
     0
+}
+
+fn crop_size(art: Sprite) -> (u64,u64) {
+    if art.h <= 32 { (80, 48) } else { (120, 72) }
 }

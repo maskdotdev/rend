@@ -29,6 +29,11 @@ fn tool_result(id: str, reply: ToolReply, structured: bool) -> str {
     match reply {
         .Text(value) => tool_answer(id, value, false)
         .Png(data) => result(id, "{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"$data\"}],\"isError\":false}")
+        .Sprite(view, data) => {
+            let json = std.json.encode(view)
+            let extra = if structured { ",\"structuredContent\":$json" } else { "" }
+            result(id, "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(json)}},{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"$data\"}]$extra,\"isError\":false}")
+        }
         .Scene(scene) => {
             let json = std.json.encode(scene)
             if !structured { return tool_answer(id, json, false) }
@@ -40,20 +45,24 @@ fn tool_result(id: str, reply: ToolReply, structured: bool) -> str {
 
 fn invoke(mut s: Studio, id: str, params: std.json.Cursor, structured: bool) -> str needs { std.sys.Fs } fails { std.json.Bad } {
     let name = params.field("name")?.as_str()?
-    if name != "inspect_scene" && name != "render_scene" && name != "edit_scene" && name != "control_scene" && name != "preview_code" && name != "export_game" {
-        return rpc_error(id, -32602, "Unknown Studio tool.")
+    match name {
+        "inspect_scene" | "render_scene" | "edit_scene" | "control_scene" | "preview_code" | "export_game"
+        | "inspect_sprite" | "convert_sprite" | "set_sprite" => {}
+        _ => return rpc_error(id, -32602, "Unknown Studio tool.")
     }
     let args = params.get_field("arguments")? ?? std.json.Cursor.new("{}")
-    let busy = s.drag.is_some() || s.tool != .Select || s.number.is_some() || s.exporting
+    let busy = s.drag.is_some() || s.tool != .Select || s.number.is_some() || s.exporting || s.art.busy()
     try {
-        let answer = call_tool(mut s.project, busy, name, args)?
-        s.redraw = s.redraw || name == "edit_scene" || name == "control_scene" || name == "export_game"
-        if name == "edit_scene" || name == "control_scene" {
+        let answer = call_tool(mut s.project, busy, name, args, s.images)?
+        let changed = name == "edit_scene" || name == "control_scene" || name == "set_sprite"
+        s.redraw = s.redraw || changed || name == "export_game"
+        if changed {
             s.release()
             s.hover = .None
             s.tool = .Select
             s.error = ""
-            s.notice = if name == "edit_scene" { "Agent edited the scene" } else { "Agent controlled the scene" }
+            s.notice = if name == "edit_scene" { "Agent edited the scene" }
+                else if name == "set_sprite" { "Agent changed the player sprite" } else { "Agent controlled the scene" }
         }
         if name == "export_game" { s.notice = "Agent exported ${args.field("name")?.as_str()?}" }
         tool_result(id, answer, structured)
@@ -91,7 +100,7 @@ fn request(mut s: Studio, mut state: Handshake, frame: std.json.Cursor) -> str n
                 _ => "2025-11-25"
             }
             state = .Initialized(version != "2024-11-05" && version != "2025-03-26")
-            return result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rend-studio\",\"version\":\"0.1.0\"},\"instructions\":\"Inspect the scene first. Use document.revision for all changes and exports.\"}")
+            return result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rend-studio\",\"version\":\"0.2.0\"},\"instructions\":\"Inspect the scene first. Use document.revision for all changes and exports.\"}")
         }
         let .Ready(structured) = state else { return rpc_error(id, -32002, "Initialize the Studio connection first.") }
         match method {

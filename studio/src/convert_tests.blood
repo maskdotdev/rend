@@ -1,0 +1,84 @@
+namespace studio
+
+fn as_photo(s: Sprite) -> Photo fails { Refusal } { decode_photo(s.png()?.view_of())? }
+
+test "existing pixel art keeps its exact grid and RGBA even with a flat border" {
+    let s = Drawing { palette: ["ffffff", "031222", "ffc158"], rows: ["AAAAA","ABBBA","ABCBA","ABBBA","AAAAA"] }.sprite()?
+    let photo = as_photo(s)?
+    assert !photo.cut.is_empty() && !photo.defaults().remove_background
+    let imported = photo.convert(photo.defaults())?
+    assert imported.rgba(false).pixels == s.rgba(false).pixels
+    let courier = courier_sprite()
+    let clear = as_photo(courier)?
+    assert clear.transparent && clear.cut.is_empty()
+    assert clear.convert(clear.defaults())?.rgba(false).pixels == courier.rgba(false).pixels
+    let big = Drawing { palette: ["0088dd"], rows: ["A"] }.sprite()?
+    let single = as_photo(big)?
+    let enlarged = single.convert(Conversion { size: 64 })?
+    assert enlarged.w == 64 && enlarged.h == 64 && enlarged.count == 1
+    assert enlarged.read(63, 63) == 'A' && enlarged.inks[0] == 0x0088dd
+    assert enlarged.drawing().sprite()? == enlarged
+}
+
+test "only the border-connected background is removed, leaving white details and a one-cell outline" {
+    let s = Drawing { palette: ["ffffff", "ff3245"], rows: ["AAAAA","ABBBA","ABABA","ABBBA","AAAAA"] }.sprite()?
+    let photo = as_photo(s)?
+    let cfg = Conversion { size: 5, remove_background: true, trim: true, outline: true }
+    let result = photo.convert(cfg)?
+    assert result.w == 5 && result.h == 5 && result.count == 3
+    assert result.read(0, 0) == '.' && result.read(0, 2) == 'A' && result.read(1, 1) == 'B'
+    assert result.read(2, 2) == 'C' && result.inks[2] == 0xffffff
+    let removed = photo.convert(Conversion { trim: false, outline: false, ..cfg })?
+    assert removed.read(0, 2) == '.' && removed.read(2, 2) != '.'
+    let cropped = photo.convert(Conversion { size: 3, outline: false, ..cfg })?
+    assert cropped.read(0, 0) != '.' && cropped.count == 2
+    let solid = Drawing { palette: ["858585"], rows: ["AAA","AAA","AAA"] }.sprite()?
+    assert as_photo(solid)?.cut.is_empty()
+    assert (try as_photo(solid)?.convert(cfg)).is_err()
+}
+
+test "ignore hidden RGB, preserve the aspect ratio and threshold coverage to hard edges" {
+    let raw = image.Image { w: 4, h: 2, pixels: [
+        255,0,0,0, 0,0,255,255, 0,0,255,255, 255,0,0,0,
+        0,0,255,255, 255,0,0,0, 255,0,0,0, 255,0,0,0] }
+    let src = decode_photo(image.png_encode(raw)?.view_of())?
+    let result = src.convert(Conversion { size: 2 })?
+    assert result.w == 2 && result.h == 1 && result.count == 1
+    assert result.read(0, 0) == 'A' && result.read(1, 0) == '.' && result.inks[0] == 255
+    let tall = Drawing { palette: ["bb1841"], rows: [".A", ".A", ".A", ".A"] }.sprite()?
+    let one = as_photo(tall)?.convert(Conversion { size: 24, trim: true })?
+    assert one.w == 6 && one.h == 24
+    let empty = image.Image { w: 1, h: 1, pixels: [255,255,255,0] }
+    let invisible = decode_photo(image.png_encode(empty)?.view_of())?
+    assert (try invisible.convert(invisible.defaults())).is_err()
+}
+
+test "lossy photos get a repeatable palette and bounded dimensions" {
+    let raw = image.Image { w: 800, h: 40, pixels: [] }
+    for i in 0..32000u64 {
+        for c in [i % 255, (i/800)*5, 204-i%201, 255] { raw.pixels.push(c.to_u8()) }
+    }
+    let src = decode_photo(image.jpeg_encode(raw, 90)?.view_of())?
+    assert src.width == 800 && src.height == 40 && src.source.w == PREVIEW_EDGE.to_u32()
+    assert src.cut.is_empty()
+    let cfg = Conversion { size: 48, colors: 8 }
+    let s = src.convert(cfg)?
+    assert s.w == 48 && s.h == 2 && s.count == 8
+    assert src.convert(cfg)? == s
+    for invalid in [Conversion { size: 65 }, Conversion { size: 0 }, Conversion { size: 1, outline: true },
+        Conversion { colors: 1 }, Conversion { colors: 17 }] {
+        assert (try src.convert(invalid)).is_err()
+    }
+    assert (try decode_photo([137u8,80,78,71])).is_err()
+}
+
+test "read only the selected file and refuse folders, unknown data and missing images" {
+    provide { std.sys.MemFs } {
+        let art = courier_sprite()
+        std.sys.Fs.write("runner.png", art.png()?)?
+        let src = open_photo("runner.png")?
+        assert src.width == 24 && src.height == 16
+        std.sys.write_text("wrong.png", "missing pixels")?
+        for path in ["missing.png", "wrong.png", "."] { assert (try open_photo(path)).is_err() }
+    }
+}

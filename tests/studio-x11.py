@@ -1,4 +1,5 @@
 """Check real pointer and key events against Studio's MCP observations in a private X server."""
+import base64
 import ctypes
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 import time
 
 
-def check(studio, small):
+def check(studio, small, work):
     x = ctypes.CDLL("libX11.so.6")
     xt = ctypes.CDLL("libXtst.so.6")
     x.XOpenDisplay.restype = ctypes.c_void_p
@@ -161,6 +162,40 @@ def check(studio, small):
     assert undone["document"]["objects"][2]["width"] == 64
     print("Displayed Shift drag, real key presses, repeat, releases, play, stop and human undo of an agent edit passed")
 
+    # Round-trip the starter's PNG through the native picker. Read the model over
+    # MCP to check that no partial strokes or unaccepted conversions are exposed.
+    original = request("tools/call", dict(name="inspect_sprite", arguments={}), 3)
+    png = base64.b64decode(original["content"][1]["data"])
+    (work / "runner.png").write_bytes(png)
+    tap("b")
+    key("Control_L", True)
+    tap("o")
+    key("Control_L", False)
+    until(lambda s: s["busy"])
+    button(305, 208, True)
+    button(305, 208, False)
+    time.sleep(0.15)
+    assert call()["document"]["revision"] == 3
+    assert request("tools/call", dict(name="set_sprite", arguments=dict(revision=3, reset=True)), 4)["isError"]
+    tap("Return")
+    imported = until(lambda s: s["document"]["revision"] == 4 and not s["busy"])
+    assert imported["document"]["sprite"] == json.loads(original["content"][0]["text"])["sprite"]
+    button(77, 169, True)
+    pending = until(lambda s: s["busy"])
+    assert pending["document"] == imported["document"]
+    button(293, 169, False)
+    drawn = until(lambda s: s["document"]["revision"] == 5)
+    assert drawn["document"]["sprite"]["rows"][0].startswith("AAAAAAA")
+    call("control_scene", revision=5, action="undo")
+    key("Control_L", True)
+    tap("s")
+    key("Control_L", False)
+    until(lambda s: s["busy"])
+    tap("Return")
+    until(lambda s: not s["busy"])
+    assert (work / "ridge-player.png").read_bytes() == png
+    print("Native sprite import, deferred commit, stroke interpolation, agent undo and PNG save passed")
+
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
@@ -174,10 +209,10 @@ if __name__ == "__main__":
         env = dict(os.environ, XDG_RUNTIME_DIR=work)
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("WAYLAND_SOCKET", None)
-        with subprocess.Popen([sys.argv[1], "--mcp", "--window", "--project", "ridge.json"],
+        with subprocess.Popen([sys.argv[1], "--mcp", "--window", "--project", "ridge.json", "--images", work],
                               cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
             try:
-                check(process, "1024x768" in sys.argv)
+                check(process, "1024x768" in sys.argv, Path(work))
                 process.stdin.close()
                 assert process.wait(timeout=5) == 0
             finally:

@@ -4,6 +4,7 @@ namespace studio
 @derive(Copy, Eq)
 struct Scene {
     level: sunridge.Level,
+    sprite: Sprite = Sprite {},
     selected: u32 = 0
 }
 
@@ -128,7 +129,12 @@ fn Editor.apply(mut e: Editor, changes: [Edit]) fails { Refusal } {
     let next = e.scene
     let id = e.next_id
     for change in changes { next.edit(change, mut id)? }
-    if next.level != e.scene.level {
+    e.record(next, id)?
+}
+
+fn Editor.record(mut e: Editor, next: Scene, id: u32) fails { Refusal } {
+    if e.preview.is_some() { fail Refusal { message: "Stop play before editing." } }
+    if next.level != e.scene.level || next.sprite != e.scene.sprite {
         e.bump()?
         if e.undo.len() == HISTORY { e.undo = e.undo.slice(1, HISTORY) }
         e.undo.push(e.scene)

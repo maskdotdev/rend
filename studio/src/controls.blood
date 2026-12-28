@@ -41,9 +41,15 @@ fn addition(o: sunridge.Object) -> Edit {
 }
 
 /// Pick in reverse paint order. A player standing on a platform is still easy to pick up.
-fn hit(l: sunridge.Level, x: i32, y: i32) -> Option<sunridge.Object> {
+fn hit(l: sunridge.Level, x: i32, y: i32, sprite: Sprite = Sprite {}) -> Option<sunridge.Object> {
     let found: Option<sunridge.Object> = .None
     for o in l.objects() {
+        if o.kind == .Player && sprite.w != 0 {
+            let dx = x - o.x - 6 + (sprite.w/2).to_i32()
+            let dy = y - o.y - 16 + sprite.h.to_i32()
+            if dx >= 0 && dy >= 0 && dx < sprite.w.to_i32() && dy < sprite.h.to_i32()
+                && sprite.read(dx.to_u64(), dy.to_u64()) != '.' { return .Some(o) }
+        }
         if x < o.x || y < o.y || x >= o.x + o.w() || y >= o.y + o.h() { continue }
         if o.kind == .Player { return .Some(o) }
         if found is .Some(prev) && prev.kind != .Platform && o.kind == .Platform { continue }
@@ -116,7 +122,7 @@ fn Studio.pointer(mut s: Studio, point: Pointer) needs { std.sys.Fs } fails { Re
             return
         }
         let edge = handle(scene, point.x, point.y)
-        let object = if edge == 0 { hit(scene.level, point.x, point.y) } else { scene.selection() }
+        let object = if edge == 0 { hit(scene.level, point.x, point.y, scene.sprite) } else { scene.selection() }
         let .Some(o) = object else { s.project.send(.Select(0))?; return }
         s.project.send(.Select(o.id))?
         s.drag = .Some(Drag { origin: point, item: o, draft: o, edge })
@@ -206,6 +212,25 @@ fn shortcuts(s: Studio, mut v: ui.View<Msg>) {
         v.key(.Char(112), plain, .TogglePlay)
         return
     }
+    if s.art.active {
+        if s.art.browser.is_some() { v.key(.Enter, plain, .Art(.Go)); return }
+        if s.art.preview.is_some() { v.key(.Enter, plain, .Art(.Accept)); return }
+        if s.art.hex.is_some() { v.key(.Enter, plain, .Art(.EndColor)); return }
+        v.key(.Char(98), plain, .Art(.Brush(.Pencil)))
+        v.key(.Char(101), plain, .Art(.Brush(.Eraser)))
+        v.key(.Char(102), plain, .Art(.Brush(.Fill)))
+        v.key(.Char(105), plain, .Art(.Brush(.Pick)))
+        v.key(.Char(103), plain, .Art(.Grid))
+        v.key(.Char(111), cmd, .Art(.Browse(false)))
+        v.key(.Char(115), cmd, .Art(.Browse(true)))
+        v.key(.Char(101), cmd, .ShowExport)
+        v.key(.Char(122), cmd, .Do(.Undo))
+        v.key(.Char(122), ui.Mods { cmd: true, shift: true }, .Do(.Redo))
+        v.key(.Char(121), cmd, .Do(.Redo))
+        v.key(.Enter, plain, .TogglePlay)
+        return
+    }
+    v.key(.Char(98), plain, .Art(.Open))
     v.key(.Enter, plain, .TogglePlay)
     v.key(.Char(118), plain, .Choose(.Select))
     v.key(.Char(112), plain, .Choose(.Place(.Platform)))

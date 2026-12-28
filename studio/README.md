@@ -36,6 +36,20 @@ If you keep LLVM in the checkout, the Rend launcher uses `.rend/llvm/bin/clang` 
 
 The scene holds 16 objects, including the player and flag. Positions are the top left in whole game pixels, measured from the upper left of the picture. Platforms support the player from above. Width ranges from 12 px to the right edge of the scene. You can make an impossible jump, so play your edits.
 
+### Make a sprite
+
+Press **B** or click **Sprite**. You can paint over the courier's resting pose or choose **Import image**. Open an image directly with `./rend studio --image "$HOME/Pictures/bird.png"`.
+
+1. Compare the original with the pixel art. **In game** shows the result on your level. Try 24 or 32 px on the longest edge and a limit of 8 or 12 colors. A smaller palette makes broad areas of color easier to edit.
+2. When Studio finds a plain backdrop, **Remove background** clears matching pixels connected to the border. **Trim empty space** crops transparent margins. **1 px outline** adds a dark edge inside the size budget.
+3. **Use sprite** applies the preview as one undoable edit. **Esc** cancels it. The source image stays untouched.
+4. Pick a swatch, then use **B** for pencil, **E** for eraser, **F** to fill connected pixels, **I** to pick a color and **G** for the grid. Right-drag to erase. **Esc** during a stroke cancels it. Change a swatch by editing its hex value, or click **+** and type six hex digits to add one.
+5. Press **Enter** to play and **Esc** to return. **Export PNG** or **Ctrl + S** in the sprite editor saves a transparent, original-size PNG under a new name. **Ctrl + E** previews the sprite's Blood code. **Restore courier** brings back the animated starter.
+
+The player uses one right-facing frame, mirrored when moving left. Its feet stay centered on the 12 × 16 px hitbox. Large artwork can extend outside that box or past the screen edge. The project keeps the palette and rows, so the source is no longer needed. Reopening an older project preserves its animated courier.
+
+The importer runs locally in Blood. It accepts PNG, JPEG, WebP, BMP, GIF, QOI and PPM up to 16 MiB and 16,777,216 pixels. Animated files use the first frame. Orient photos before opening them. Studio samples the strongest color edges, thresholds alpha, and fits a palette of up to 16 colors across a maximum of 64 × 64 cells. Small images default to their native grid. Transparent cutouts and subjects against flat colors work best. A busy photograph keeps its background.
+
 ### Save and reopen
 
 The first edit saves the project. Each committed edit, undo and redo replaces that JSON file atomically. Play state, selection and history stay in memory. On Linux the default file is `$XDG_DATA_HOME/rend-studio/sunridge.json`, falling back to `~/.local/share/rend-studio/sunridge.json`. On macOS the path is `~/Library/Application Support/rend-studio/sunridge.json`.
@@ -57,7 +71,7 @@ With the launcher, exporting as `sunridge` creates `examples/sunridge/`. Run the
 ./rend check sunridge
 ```
 
-The exported package includes `package.blood`, `export.json`, the edited `src/level.blood`, [movement and a bot](game/src/world.blood) and [the painting](game/src/scene.blood). Play and export use the same simulation and drawing functions. The climber tries the crystals in scene order. It can miss a route that a person could play.
+The exported package includes `package.blood`, `export.json`, the edited `src/level.blood` and `src/sprite.blood`, [movement and a bot](game/src/world.blood) and [the painting](game/src/scene.blood). Play and export use the same simulation and drawing functions. In the sprite grid, a dot is transparent and letters A through P index the palette in order. The climber tries the crystals in scene order. It can miss a route that a person could play.
 
 An export is a snapshot. You can hand-edit it and keep using Rend without Studio. Studio opens its JSON projects and does not import changes from Blood. Each export needs a fresh folder to protect hand edits. Use a lowercase letter followed by lowercase letters or digits, up to 32 characters, avoiding reserved names. The standalone binary defaults to `examples/` in its working directory. Set `--output /path/to/games` to choose the parent directory. For a game [outside the checkout](../docs/games.md#keep-a-game-in-its-own-folder), use its full path in place of the name, for example `./rend run /path/to/games/sunridge --target web`.
 
@@ -78,7 +92,7 @@ Have your MCP client launch Studio. Close any existing Studio window on that pro
 
 Omit `--window` for headless operation. Omit `--project` and its value to use the default project. To run the standalone binary, point `command` at it, remove the initial `studio` argument and supply `--output` as needed. The client owns the [stdio connection](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Closing stdin ends the session. Studio opens no listening port.
 
-After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), the client can discover [six tools](tools.json) with [tools/list](https://modelcontextprotocol.io/specification/2025-11-25/server/tools). An agent can work entirely in game coordinates.
+After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), the client can discover [nine tools](tools.json) with [tools/list](https://modelcontextprotocol.io/specification/2025-11-25/server/tools). An agent can work entirely in game coordinates.
 
 | Tool | Result |
 | --- | --- |
@@ -86,12 +100,19 @@ After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/
 | `render_scene` | The current game picture as a PNG without editor overlays or pending drags. |
 | `edit_scene` | Apply 1–64 ordered `add`, `set` or `delete` operations together and save. A refused edit leaves the whole batch unapplied. |
 | `control_scene` | Select, undo, redo, play, pause, restart, step or stop. Agent play and restart pause for exact steps. A person can resume in the window. |
-| `preview_code` | Read the exact `src/level.blood` text for a name before exporting. |
+| `inspect_sprite` | Read the committed drawing, revision, and transparent PNG. The starter returns the idle frame and `custom: false`. |
+| `convert_sprite` | Return a preview PNG, conversion settings and drawing without editing the project. |
+| `set_sprite` | Apply a drawing or restore the animated player in one undoable edit. |
+| `preview_code` | Read the exact `src/level.blood` text for a name or pass `"part":"sprite"` for `src/sprite.blood`. |
 | `export_game` | Write the game once under the configured output directory and return the new path. |
 
-Successful `inspect_scene`, `edit_scene` and `control_scene` calls return the same observation as [structured content](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content) and JSON text. Clients negotiating 2024-11-05 or 2025-03-26 receive just the text. Check `isError` before using a result.
+Successful `inspect_scene`, `edit_scene`, `set_sprite` and `control_scene` calls return the same observation as [structured content](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content) and JSON text. Sprite previews also return an image block. Clients negotiating 2024-11-05 or 2025-03-26 receive the content blocks without structured content. Check `isError` before using a result.
 
-Read `document.revision` first and pass the latest value as `revision` on edits, controls and both code tools. Document changes advance it, including undo and redo. Playing and selecting keep the same revision. On a stale revision, inspect again and reconsider the change. When `busy` is true a person has a drag, placement, field or export open. Wait for it to finish before writing. No tool accepts an arbitrary path, source text or shell command.
+Read `document.revision` first and pass the latest value as `revision` on edits, controls and both code tools. Document changes advance it, including undo and redo. Playing and selecting keep the same revision. On a stale revision, inspect again and reconsider the change. When `busy` is true a person has a drag, stroke, placement, field, import or export open. Wait for it to finish before writing. No tool accepts an arbitrary path, source text or shell command.
+
+To let an agent convert local art, add `"--images", "/absolute/path/to/art"` to the launch arguments. Only share a folder whose images the agent may read. Pass a single visible filename like `{"file":"bird.png","size":32,"colors":12}` to `convert_sprite`. It accepts no subdirectories or symlinks. For small images you can send `data` as base64 instead, without sharing a folder. Each complete request fits on one line of up to 65,536 bytes.
+
+Inspect the preview, edit the returned `sprite.rows` or `sprite.palette` as needed and pass `revision` and `sprite` to `set_sprite`. For example, `{"revision":0,"sprite":{"palette":["#FE7048","#FFDC85"],"rows":[".A.","ABA",".A."]}}` makes a tiny diamond. To restore the original use `{"revision":1,"reset":true}` at the next revision.
 
 For example, on a fresh scene, send these arguments to `edit_scene` to widen the third platform and move the first crystal.
 
@@ -120,6 +141,6 @@ node tests/studio.mjs --window
 python3 tests/studio-x11.py
 ```
 
-The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, reopens it, builds the export through Rend and compares every pixel at ticks 0 and 24. The `--window` variant also opens a native window and needs a display.
+The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, converts an image, reopens the project, builds both exports through Rend and compares every pixel at ticks 0 and 24. The `--window` variant also opens a native window and needs a display.
 
 The [Linux input test](../tests/studio-x11.py) starts private X servers at two sizes. It checks the compact window's inspector and canvas, a Shift-drag on screen and over MCP, held keys, releases and undoing an agent edit with the keyboard. On Ubuntu install `xvfb`, `xauth`, `libxtst6` and `x11-utils` for `xwininfo`.

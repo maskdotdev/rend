@@ -10,8 +10,8 @@ fn code_view(s: Studio, mut v: ui.View<Msg>, width: f32) {
     let small = width < 1050.0
     v.col("code", ui.Box { h: .Fill, style: bg }) { mut v =>
         v.row("file", ui.Box { h: .Fixed(54.0), pad: ui.Insets.xy(22.0,0.0), gap: 10.0, align: .Center }) { mut v =>
-            icon(mut v, .Code, MINT)
-            label(mut v, "src/level.blood", TEXT, 13.0, 4)
+            button(mut v, "level", .Code, "src/level.blood", toggle(!s.sprite_code), .SpriteCode(false))
+            button(mut v, "sprite", .Pencil, "src/sprite.blood", toggle(s.sprite_code), .SpriteCode(true))
             v.space()
             label(mut v, if s.exported.is_empty() { "Source preview" } else { "Exported source" }, MUTED, 12.0)
         }
@@ -22,9 +22,10 @@ fn code_view(s: Studio, mut v: ui.View<Msg>, width: f32) {
             }
             return
         }
-        let source = level_code(s.project.editor.scene.level, s.name)
+        let source = if s.sprite_code { sprite_code(s.project.editor.scene.sprite, s.name) }
+            else { level_code(s.project.editor.scene.level, s.name) }
         let lines = source.lines()
-        v.scroll("listing", ui.Box { h: .Fill, pad: ui.Insets.xy(if small { 10.0 } else { 22.0 },20.0) }) { mut v =>
+        v.scroll(if s.sprite_code { "art" } else { "listing" }, ui.Box { h: .Fill, pad: ui.Insets.xy(if small { 10.0 } else { 22.0 },20.0) }) { mut v =>
             for i in 0..lines.len() {
                 let text = lines[i]
                 let color = if i == 0 { MINT } else if i == 2 { MUTED } else if i == 3 { 0xe7b3ffu32 } else { SECONDARY }
@@ -32,7 +33,7 @@ fn code_view(s: Studio, mut v: ui.View<Msg>, width: f32) {
                     v.col("n", ui.Box { w: .Fixed(20.0), align: .End }) { mut v =>
                         label(mut v, "${i+1}", 0x71798b, 11.0, 4)
                     }
-                    if !text.is_empty() { label(mut v, text, color, if small { 11.0 } else { 13.0 }, 4) }
+                    if !text.is_empty() { label(mut v, text, color, if s.sprite_code && text.len() > 74 { 8.5 } else if small { 11.0 } else { 13.0 }, 4) }
                 }
             }
         }

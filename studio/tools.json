@@ -64,11 +64,54 @@
     "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false }
   },
   {
+    "name": "inspect_sprite",
+    "description": "Read the committed player as an editable sprite and transparent PNG. The original animated player returns its idle frame with custom false.",
+    "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+    "annotations": { "readOnlyHint": true, "openWorldHint": false }
+  },
+  {
+    "name": "convert_sprite",
+    "description": "Preview an image as pixel art without changing the project. Pass one visible file name under --images DIR or inline base64 data (whole request at most 65536 bytes). Inspect the PNG and send the returned sprite to set_sprite to apply it. Size is the longest edge, including any outline.",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "oneOf": [{ "required": ["file"] }, { "required": ["data"] }],
+      "properties": {
+        "file": { "type": "string", "minLength": 1 }, "data": { "type": "string", "minLength": 1 },
+        "size": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "colors": { "type": "integer", "minimum": 2, "maximum": 16 },
+        "remove_background": { "type": "boolean", "description": "Remove a solid, border-connected backdrop." },
+        "trim": { "type": "boolean", "description": "Crop transparent margins before pixelating." },
+        "outline": { "type": "boolean", "description": "Add a one-pixel outline. Requires size 3 or larger." }
+      }
+    },
+    "annotations": { "readOnlyHint": true, "openWorldHint": false }
+  },
+  {
+    "name": "set_sprite",
+    "description": "Save the player as a single editable frame or reset to the animated courier. A through P index the palette, dots are transparent. Use equal length rows. Feet are centered on the same 12 by 16 player. Stop play before editing.",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false, "required": ["revision"],
+      "oneOf": [{ "required": ["sprite"] }, { "required": ["reset"] }],
+      "properties": {
+        "revision": { "type": "integer", "minimum": 0 },
+        "reset": { "const": true },
+        "sprite": {
+          "type": "object", "additionalProperties": false, "required": ["palette", "rows"],
+          "properties": {
+            "palette": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "string", "pattern": "^#?[0-9A-Fa-f]{6}$" } },
+            "rows": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "type": "string", "pattern": "^[.A-P]{1,64}$" } }
+          }
+        }
+      }
+    },
+    "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false }
+  },
+  {
     "name": "preview_code",
-    "description": "Read the exact src/level.blood source for the requested game name without creating files.",
+    "description": "Read the exact src/level.blood (default) or src/sprite.blood source for the requested game name without creating files.",
     "inputSchema": {
       "type": "object", "additionalProperties": false, "required": ["revision", "name"],
-      "properties": { "revision": { "type": "integer", "minimum": 0 }, "name": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,31}$" } }
+      "properties": { "revision": { "type": "integer", "minimum": 0 }, "name": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,31}$" }, "part": { "enum": ["level", "sprite"] } }
     },
     "annotations": { "readOnlyHint": true, "openWorldHint": false }
   },

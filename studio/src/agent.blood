@@ -43,6 +43,10 @@ struct Batch { revision: u64, edits: Vec<Edit> }
 @std.Json(deny_unknown_fields)
 struct Export { revision: u64, name: str }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Code { revision: u64, name: str, part: Option<str> }
+
 @derive(Copy, std.Json)
 @std.Json(tag: "action", rename_all: "snake_case", deny_unknown_fields)
 enum Control {
@@ -75,15 +79,25 @@ fn Project.expect(p: Project, revision: u64) fails { Refusal } {
     }
 }
 
-enum ToolReply { Scene(Observation), Text(str), Png(str) }
+enum ToolReply { Scene(Observation), Sprite(SpriteView, str), Text(str), Png(str) }
 
-fn call_tool(mut p: Project, busy: bool, name: str, args: std.json.Cursor) -> ToolReply needs { std.sys.Fs } fails { Refusal, std.json.Bad } {
-    if busy && name != "inspect_scene" && name != "render_scene" && name != "preview_code" {
-        fail Refusal { message: "The editor has an active drag, placement, field or export. Wait until it finishes." }
+fn call_tool(mut p: Project, busy: bool, name: str, args: std.json.Cursor, images: str = "") -> ToolReply needs { std.sys.Fs } fails { Refusal, std.json.Bad } {
+    if busy && (name == "edit_scene" || name == "control_scene" || name == "set_sprite" || name == "export_game") {
+        fail Refusal { message: "The editor has an active drag, placement, field, import or export. Wait until it finishes." }
     }
     match name {
         "inspect_scene" => { let _ = args.decode<Inspect>()? }
-        "render_scene" => { let _ = args.decode<Inspect>()?; return .Png(capture(p.editor)) }
+        "render_scene" => { let _ = args.decode<Inspect>()?; return .Png(capture(p.editor)?) }
+        "inspect_sprite" => {
+            let _ = args.decode<Inspect>()?
+            return sprite_view(p.editor.revision, p.editor.scene.sprite)?
+        }
+        "convert_sprite" => { return args.decode<Convert>()?.preview(images, p.editor.revision)? }
+        "set_sprite" => {
+            let change = args.decode<SetSprite>()?
+            p.expect(change.revision)?
+            p.paint(change.art()?)?
+        }
         "edit_scene" => {
             let batch = args.decode<Batch>()?
             p.expect(batch.revision)?
@@ -100,15 +114,21 @@ fn call_tool(mut p: Project, busy: bool, name: str, args: std.json.Cursor) -> To
             // A host clock must never insert extra input between an agent's steps.
             if cmd is .Play | .Restart { p.send(.Pause)? }
         }
-        "preview_code" | "export_game" => {
+        "preview_code" => {
+            let request = args.decode<Code>()?
+            p.expect(request.revision)?
+            let error = name_error(request.name)
+            if !error.is_empty() { fail Refusal { message: error } }
+            match request.part ?? "level" {
+                "level" => return .Text(level_code(p.editor.scene.level, request.name))
+                "sprite" => return .Text(sprite_code(p.editor.scene.sprite, request.name))
+                _ => fail Refusal { message: "Choose level or sprite." }
+            }
+        }
+        "export_game" => {
             let request = args.decode<Export>()?
             p.expect(request.revision)?
-            if name == "preview_code" {
-                let error = name_error(request.name)
-                if !error.is_empty() { fail Refusal { message: error } }
-                return .Text(level_code(p.editor.scene.level, request.name))
-            }
-            return .Text(export_game(p.editor.scene.level, p.output, request.name)?)
+            return .Text(export_game(p.editor.scene, p.output, request.name)?)
         }
         _ => fail Refusal { message: "Unknown Studio tool." }
     }

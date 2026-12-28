@@ -99,7 +99,7 @@ fn inspector(s: Studio, mut v: ui.View<Msg>, scene: Scene) {
             property(s, mut v, o, .Width, "Width")
         } else {
             v.row("size", ui.Box { h: .Fixed(34.0), gap: 6.0, align: .Center }) { mut v =>
-                v.row("label", ui.Box { w: .Fixed(58.0) }) { mut v => label(mut v, "Size", SECONDARY) }
+                v.row("label", ui.Box { w: .Fixed(58.0) }) { mut v => label(mut v, if o.kind == .Player { "Hitbox" } else { "Size" }, SECONDARY) }
                 label(mut v, "${o.w()} × ${o.h()} px", MUTED, 12.0, 4)
             }
         }
@@ -108,6 +108,9 @@ fn inspector(s: Studio, mut v: ui.View<Msg>, scene: Scene) {
                 button(mut v, "copy", .Duplicate, "Duplicate", .Framed, .Duplicate, "", -1.0)
                 button(mut v, "delete", .Delete, "Delete", .Danger, .Delete, "", 86.0)
             }
+        }
+        if o.kind == .Player {
+            button(mut v, "sprite", .Pencil, "Edit player sprite", .Framed, .Art(.Open), "B", -1.0)
         }
     }
 }
