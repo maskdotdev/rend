@@ -226,7 +226,13 @@ The benchmark marks completion as a win after 3,600 ticks regardless of input. E
 
 Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player and browsers can take any of the seven recordings. Omit `--replay` for the default policy.
 
-`mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
+`mac` opens the Mac player over the whole screen. It adds GPU time and process memory. Read these three measurements together.
+
+- `waiting` adds all waits since the previous submission, including failed refreshes. `stalls.list` measures time waiting to reuse a buffer and `stalls.drawable` time waiting for a display surface. `stalls.longest` is the largest **single** wait in milliseconds. The two miss counts include retries. `unusedLists` counts lists built and discarded before a successful submission.
+- `presented` counts images that Metal reported as displayed or dropped. Callbacks still outstanding at the end stay pending. The gap calculation spans a known drop and stops at an unknown result. `presented.latency` measures submission to reported presentation. Measuring a physical button press through to a change on the panel needs a separate test.
+- The file in `.rend/pace/GAME/` keeps the raw rows and a pair of timestamps per submission in `receipts`. Times are in milliseconds from the first measured submission. A second value of `-1` means dropped and `null` means pending.
+
+Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
 
 ## Control a live game
 

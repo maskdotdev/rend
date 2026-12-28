@@ -40,18 +40,39 @@ const browsers = ["chromium", "firefox", "webkit", "chrome", "edge"]
 const hooks = "tools/pixels/pace.h"
 const LIMIT = 8 << 20, PICTURE = 128 << 20
 
-/** What the rows of platform/web/pace.mjs say. Each holds the time since the picture before, the milliseconds of ticks,
- *  drawing and showing, and how many quads there were. */
-export function summarize({ rows, card = [], refresh }) {
+/** Each row holds a target interval, milliseconds of ticks, drawing and showing, and a quad count.
+ *  Mac rows add waits across retries. Metal presentation receipts have their own clock. */
+export function summarize({ rows, card = [], refresh, receipts }) {
   const at = (list, part) => list.length ? [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(part * list.length))] : null
   const column = i => rows.map(row => row[i]), gaps = column(0), all = gaps.reduce((a, b) => a + b, 0)
   // The median describes the observed rhythm. A consistently slow game can keep
   // that rhythm while missing a fixed target on every single frame.
   const beat = at(gaps, 0.5), work = rows.map(([, ...parts]) => parts.slice(0, 3).reduce((a, b) => a + b, 0))
   const of = list => ({ mean: list.reduce((a, b) => a + b, 0) / list.length, p99: at(list, 0.99), most: at(list, 1) })
-  const missed = every => gaps.reduce((sum, gap) => sum + Math.max(0, Math.round(gap / every) - 1), 0)
+  const missed = (every, intervals = gaps) => intervals.reduce((sum, gap) => sum + Math.max(0, Math.round(gap / every) - 1), 0)
+  const maximum = Number.isFinite(refresh) && refresh > 0
+  const sum = i => rows.reduce((total, row) => total + row[i], 0)
+  let presented
+  if (receipts) {
+    const intervals = [], latency = []
+    let last = null, pending = 0, dropped = 0
+    for (const [sent, seen] of receipts) {
+      if (seen === null) { pending++; last = null; continue }
+      if (seen === -1) { dropped++; continue }
+      latency.push(seen - sent)
+      if (last !== null) intervals.push(seen - last)
+      last = seen
+    }
+    presented = { count: latency.length, dropped, pending, intervals: intervals.length, longest: at(intervals, 1),
+      lateAt60: intervals.length ? missed(1000 / 60, intervals) : null,
+      ...(maximum && { lateAtMax: intervals.length ? missed(1000 / refresh, intervals) : null }),
+      latency: latency.length ? of(latency) : null }
+  }
   return { pictures: rows.length, seconds: all / 1000, rate: rows.length * 1000 / all, display: 1000 / beat, late: missed(beat), lateAt60: missed(1000 / 60),
-    ...(Number.isFinite(refresh) && refresh > 0 && { lateAtMax: missed(1000 / refresh) }),
+    ...(maximum && { lateAtMax: missed(1000 / refresh) }),
+    ...(presented && { presented }),
+    ...(rows[0]?.length >= 11 && { stalls: { list: of(column(6)), drawable: of(rows.map(row => row[5] - row[6])),
+      longest: at(column(7), 1), listMisses: sum(8), drawableMisses: sum(9), unusedLists: sum(10) } }),
     longest: at(gaps, 1), work: of(work), tick: of(column(1)), draw: of(column(2)), show: of(column(3)), card: card.length ? of(card) : null, waiting: rows[0]?.length > 5 ? of(column(5)) : null,
     quads: { least: Math.min(...column(4)), most: Math.max(...column(4)) } }
 }
@@ -63,7 +84,14 @@ export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
   `  ${s.pictures} pictures, ${s.late} missed intervals at the observed pace, ${s.lateAt60} at 60 Hz` +
     (s.lateAtMax === undefined ? "" : `, ${s.lateAtMax} at the ${s.refresh} Hz screen maximum`) + `, longest wait ${s.longest.toFixed(1)} ms`,
   `  work ${ms(s.work)}: ticks ${ms(s.tick)}, list ${ms(s.draw)}, showing ${ms(s.show)}`,
-  ...(s.card ? [`  graphics card ${ms(s.card)}`] : []), ...(s.waiting ? [`  waiting for the display ${ms(s.waiting)}, memory ${(s.footprint / 2 ** 20).toFixed(1)} MiB, most ${(s.peak / 2 ** 20).toFixed(1)}`] : []), `  ${gpu}`, ...(agent ? [`  ${agent}`] : []),
+  ...(s.card ? [`  graphics card ${ms(s.card)}`] : []),
+  ...(s.waiting ? [`  waiting per submission ${ms(s.waiting)}, memory ${(s.footprint / 2 ** 20).toFixed(1)} MiB, most ${(s.peak / 2 ** 20).toFixed(1)}`] : []),
+  ...(s.stalls ? [`  list buffer ${ms(s.stalls.list)}, display surface ${ms(s.stalls.drawable)}, longest single wait ${s.stalls.longest.toFixed(2)} ms`,
+    `  ${s.stalls.listMisses} buffer misses, ${s.stalls.drawableMisses} surface misses, ${s.stalls.unusedLists} unused lists`] : []),
+  ...(s.presented ? [`  Metal reported ${s.presented.count} presented, ${s.presented.dropped} dropped, ${s.presented.pending} unconfirmed` +
+    (s.presented.intervals ? `, ${s.presented.lateAt60} missed at 60 Hz, longest gap ${s.presented.longest.toFixed(2)} ms` : ""),
+    ...(s.presented.latency ? [`  submission to presentation ${ms(s.presented.latency)}`] : [])] : []),
+  `  ${gpu}`, ...(agent ? [`  ${agent}`] : []),
   ...(s.replay ? [`  Replay matched the headless world after ${s.replay.ticks} inputs (hash ${s.replay.hash}).`] : []),
   ...(hidden ? ["  It was in the background for a while, so do not trust this."] : [])].join("\n")
 
@@ -147,8 +175,8 @@ async function main(args) {
   mkdirSync(folder, { recursive: true })
   let answered
   const take = (on, found) => {
-    const { rows, card, ...about } = found, result = { on, ...about, load: loadavg(), ...summarize(found), ...(paint && { paint }) }
-    writeFileSync(join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(2).toString("hex")}.json`), JSON.stringify({ ...result, rows, card }) + "\n")
+    const { rows, card, receipts, ...about } = found, result = { on, ...about, load: loadavg(), ...summarize(found), ...(paint && { paint }) }
+    writeFileSync(join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(2).toString("hex")}.json`), JSON.stringify({ ...result, rows, card, receipts }) + "\n")
     results.push(result)
     if (!o.json) console.log(explain(result))
     return result

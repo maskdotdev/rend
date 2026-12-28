@@ -47,6 +47,38 @@ test("a steady slowdown cannot lower the fixed target of a 120 Hz screen", () =>
   }
 })
 
+test("the Mac separates time lost to the list and the display across retries", () => {
+  const rows = [[...row(25), 12, 4, 6, 1, 1, 1], [...row(8), 2, 0, 2, 0, 0, 0]]
+  const result = summarize({ rows })
+  assert.equal(result.waiting.mean, 7)
+  assert.equal(result.waiting.most, 12)
+  assert.equal(result.stalls.list.mean, 2)
+  assert.equal(result.stalls.drawable.mean, 5)
+  assert.equal(result.stalls.longest, 6)
+  assert.deepEqual([result.stalls.listMisses, result.stalls.drawableMisses, result.stalls.unusedLists], [1, 1, 1])
+  assert.equal(result.work.mean, 3.5)
+  const old = summarize({ rows: rows.map(r => r.slice(0, 6)) })
+  assert.equal(old.waiting.mean, 7)
+  assert.equal(old.stalls, undefined)
+  assert.equal(summarize({ rows: beats(12, 8) }).stalls, undefined)
+})
+
+test("reported presentation gaps include dropped images and leave pending callbacks unknown", () => {
+  const rows = beats(7, 8)
+  // Each pair is a submission and its Metal presentation time. A pending middle receipt breaks the series.
+  const receipts = [[0, 9], [8, -1], [17, 26], [25, null], [34, 60], [42, 68], [50, null]]
+  const r = summarize({ rows, receipts, refresh: 120 })
+  assert.equal(r.lateAtMax, 0)
+  assert.deepEqual([r.presented.count, r.presented.dropped, r.presented.pending], [4, 1, 2])
+  assert.deepEqual([r.presented.intervals, r.presented.longest, r.presented.lateAtMax, r.presented.lateAt60], [2, 17, 1, 0])
+  assert.equal(r.presented.latency.mean, 17.5)
+  const empty = summarize({ rows, receipts: rows.map(() => [0, null]) })
+  assert.equal(empty.presented.latency, null)
+  assert.equal(empty.presented.longest, null)
+  assert.equal(empty.presented.lateAt60, null)
+  assert.equal(summarize({ rows }).presented, undefined)
+})
+
 test("the difference of two pictures counts pixels and finds the one square that is wrong", () => {
   const wide = 100, picture = new Uint8Array(4 * wide * 100).fill(100), other = picture.slice(), set = (x, y, ...rgb) => other.set(rgb, 4 * (y * wide + x))
   assert.deepEqual(difference(picture, other, wide), { mean: 0, worst: 0, off: 0, square: 0, same: true })

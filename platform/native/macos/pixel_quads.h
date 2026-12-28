@@ -25,9 +25,15 @@ id<MTLDevice> quads_card(void);
 extern void (*quads_receipt)(const uint32_t *bgra, size_t count);
 #endif
 #ifdef REND_QA
-@protocol MTLTexture;
+@protocol MTLTexture, MTLCommandBuffer;
 // A completed logical-size BGRA picture. The caller controls its lifetime.
 id<MTLTexture> quads_snapshot(const uint32_t *frame, char error[512]);
 extern void (^quads_timed)(double seconds); // Hears how long the card worked on each picture, on a thread of its own.
+extern void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>); // Just before a display submission.
 extern double quads_waited; // Seconds spent waiting for the card or the display. The stopwatch sets it back.
+typedef struct {
+    double list, longest; // The longest single wait can be much shorter than the sum over several refreshes.
+    unsigned list_misses, picture_misses;
+} QuadDelays;
+extern QuadDelays quads_delays;
 #endif

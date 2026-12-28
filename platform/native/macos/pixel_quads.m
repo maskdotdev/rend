@@ -57,11 +57,23 @@ static id<CAMetalDrawable> drawable;
 static bool asked, fresh; // Whether a question is open, and whether this refresh asked it.
 #ifdef REND_QA
 void (^quads_timed)(double seconds);
+void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>);
 double quads_waited;
-#define WAITED(call) ({ const double began = CACurrentMediaTime(); __auto_type result = call; \
-    quads_waited += CACurrentMediaTime() - began; result; })
+QuadDelays quads_delays;
+static long waited(dispatch_semaphore_t resource, dispatch_time_t until) {
+    const double began = CACurrentMediaTime();
+    const long missed = dispatch_semaphore_wait(resource, until);
+    const double elapsed = CACurrentMediaTime() - began;
+    quads_waited += elapsed;
+    quads_delays.longest = MAX(quads_delays.longest, elapsed);
+    if (resource == unread) {
+        quads_delays.list += elapsed;
+        if (missed) ++quads_delays.list_misses;
+    } else if (missed) ++quads_delays.picture_misses;
+    return missed;
+}
 #else
-#define WAITED(call) call
+#define waited dispatch_semaphore_wait
 #endif
 
 static bool refuse(char *error, NSString *why) {
@@ -275,7 +287,7 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
 uint32_t *quads_list(double seconds) {
     if (!taken) {
         const dispatch_time_t latest = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC));
-        if (WAITED(dispatch_semaphore_wait(unread, latest))) return NULL;
+        if (waited(unread, latest)) return NULL;
         turn = (turn + 1) % FRAMES;
         taken = true;
     }
@@ -449,7 +461,7 @@ void quads_ask(CAMetalLayer *layer) {
 // picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
 static bool answer(CAMetalLayer *layer, double seconds) {
     static int missed;
-    if (WAITED(dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))))) {
+    if (waited(answered, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)))) {
         if (fresh) missed += 8;
         return false;
     }
@@ -477,6 +489,9 @@ bool quads_show(CAMetalLayer *layer, double seconds, char error[512]) {
         if (quads_receipt && !receipt(work, next, error)) return false;
 #endif
         sent = CACurrentMediaTime();
+#ifdef REND_QA
+        if (quads_watch) quads_watch(work, next);
+#endif
         [work presentDrawable:next];
         submit(work);
         return true;
