@@ -166,7 +166,7 @@ esac
 is_game() {
     case $1 in
         */*|.|..) [ -f "$1/export.json" ] ;;
-        *) [ -f "$root/examples/$1/export.json" ] ;;
+        *) [ -f "$root/examples/$1/export.json" ] || [ -f "$root/benchmarks/$1/export.json" ] ;;
     esac
 }
 recording_command=

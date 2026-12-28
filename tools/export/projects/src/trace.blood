@@ -6,6 +6,7 @@ struct Trace {
     child: std.sys.PipeChild,
     buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536), cursor: u64 = 0,
     seed: u32 = 0, profile: u32 = 0, length: u32 = 0, tick: u32 = 0,
+    used: Vec<u64> = [],
     words: Vec<u32> = [], input: Vec<u32> = [],
     detail: std.json.Value = .Null, end: std.json.Value = .Null,
     rules: str, old: bool,
@@ -39,7 +40,9 @@ priv fn Trace.word(mut t: Trace) -> u32 needs { std.sys.Process } fails { Invali
 
 fn Trace.start(mut t: Trace) needs { std.sys.Process } fails { Invalid } {
     t.child.close_stdin()
-    if t.word()? != 0x31544e52 { fail Invalid { message: "Incompatible inspection stream" } }
+    let version = t.word()?
+    if version == 0x31544e52 { t.used.clear() }
+    else if version != 0x32544e52 { fail Invalid { message: "Incompatible inspection stream" } }
     let seed = t.word()?
     let profile = t.word()?
     let length = t.word()?
@@ -73,9 +76,11 @@ fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { Invalid } 
     }
     if tick > t.length { fail Invalid { message: "Invalid inspection tick" } }
     t.tick = tick
-    for i in 0..t.words.len() {
+    let count_words = if t.used.is_empty() { t.words.len() } else { t.used.len() }
+    for i in 0..count_words {
+        let at = if t.used.is_empty() { i } else { t.used[i] }
         let word = t.word()?
-        t.words[i] = word
+        t.words[at] = word
     }
     t.input.clear()
     let count = t.word()?
@@ -87,13 +92,13 @@ fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { Invalid } 
     true
 }
 
-priv fn finish_trace(move t: Trace, report: Result<std.json.Value, Invalid>) -> std.json.Value
+priv fn finish_trace(move t: Trace, move report: Result<std.json.Value, Invalid>) -> std.json.Value
     needs { std.sys.Process } fails { Invalid } {
     let Trace { child, .. } = move t
     if report is .Err(problem) { child.abort(); fail Invalid { message: problem.message.clone() } }
     let status = child.close_exit() ?? fail Invalid { message: "Could not finish inspection" }
     if status != .Code(0) { fail Invalid { message: "Inspection worker stopped unexpectedly" } }
-    match report { .Ok(value) => value.clone(), .Err(problem) => fail Invalid { message: problem.message.clone() } }
+    match move report { .Ok(value) => value, .Err(problem) => fail Invalid { message: problem.message.clone() } }
 }
 
 priv fn without_keys(obj: std.json.Value, keys: [str]) -> std.json.Value {

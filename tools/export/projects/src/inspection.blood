@@ -36,7 +36,7 @@ priv fn inspect_changes(mut out: std.json.ObjectBuilder, fields: [Lens], before:
     let count = 0u64
     for f in fields {
         if f.same(before, after) { continue }
-        if count < limit { changed.push(f.path.clone(), media_list([f.value(before), f.value(after)])) }
+        if count < limit { changed.push(f.path, media_list([f.value(before), f.value(after)])) }
         count += 1
     }
     out.push("changed", changed.finish())
@@ -65,7 +65,7 @@ priv fn inspect_at(mut t: Trace, q: Query, fields: [Lens], types: Map<str, Typed
         else { inspect_changes(mut row, fields, before, t.words, 24) }
     }
     let values = std.json.object()
-    for f in view.fields { values.push(f.path.clone(), f.value(t.words)) }
+    for f in view.fields { values.push(f.path, f.value(t.words)) }
     row.push("world", values.finish())
     if view.left.len() > 0 { row.push("leftOut", view.left) }
     out.push("at", row.finish())
@@ -89,7 +89,7 @@ priv fn inspect_why(root: str, exe: str, rules: str, q: Query, fields: [Lens]) -
     let out = std.json.object()
     out.push("game", field(q.project, "name"))
     out.push("rules", string_value(rules))
-    for key in ["seed", "profile", "inputs"] { out.push(key.clone(), field(raw, key)) }
+    for key in ["seed", "profile", "inputs"] { out.push(key, field(raw, key)) }
     play_fields(mut out, field(raw, "end"))
     out.push("verified", .Bool { value: true })
     let why = std.json.object()
@@ -104,7 +104,7 @@ priv fn inspect_why(root: str, exe: str, rules: str, q: Query, fields: [Lens]) -
     if has(change, "fork") {
         let found = std.json.object()
         play_fields(mut found, without_keys(change, ["from", "to", "fork"]))
-        for key in ["from", "to"] { found.push(key.clone(), held(q.project, inspect_words(field(change, key))?)) }
+        for key in ["from", "to"] { found.push(key, held(q.project, inspect_words(field(change, key))?)) }
         found.push("fork", without_keys(field(change, "fork"), ["parent", "at"]))
         why.push("change", found.finish())
     } else { why.push("change", change) }
@@ -119,17 +119,18 @@ priv fn recorded_name(exe: str) -> str {
     parts[parts.len() - 1][..12].clone()
 }
 
-priv fn start_trace(exe: str, file: str, at: str, old: bool) -> Trace needs { std.sys.Process } fails { Invalid } {
+priv fn start_trace(exe: str, file: str, at: str, old: bool, used: Vec<u64>) -> Trace needs { std.sys.Process } fails { Invalid } {
     let cmd = std.sys.command(exe)
     for arg in ["recording", file.clone(), "trace", at.clone()] { std.sys.arg(mut cmd, arg) }
+    for word in used { std.sys.arg(mut cmd, "$word") }
     let child = std.sys.spawn_stdin(cmd) ?? fail Invalid { message: "Cannot start the inspection worker" }
-    Trace { child, rules: recorded_name(exe), old }
+    Trace { child, rules: recorded_name(exe), old, used: used.clone() }
 }
 
 priv fn inspect_pair(mut current: Trace, q: Query, fields: [Lens], world: str, other: str, recordings: bool, exe: str)
     -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
     let file = if recordings { other.clone() } else { q.file.clone() }
-    let second = start_trace(exe, file, "*", !recordings || current.old)?
+    let second = start_trace(exe, file, "*", !recordings || current.old, [])?
     let result = try {
         second.start()?
         if recordings { inspect_against(mut current, mut second, q.project, fields, fields, q.given.lookup("fields"), true)? }
@@ -139,7 +140,7 @@ priv fn inspect_pair(mut current: Trace, q: Query, fields: [Lens], world: str, o
             inspect_against(mut second, mut current, q.project, prior.fields, fields, q.given.lookup("fields"), false)?
         }
     }
-    finish_trace(move second, result)?
+    finish_trace(move second, move result)?
 }
 
 priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe: str) -> std.json.Value
@@ -150,21 +151,26 @@ priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe
     if mode == "why" { return inspect_why(root, exe, recorded_name(exe), q, all.fields)? }
     let at = if mode == "at" { q.given.lookup("at") ?? "-" } else { "*" }
     if q.given.contains("at") { play_whole(at, "at", 0, PLAY_MOST_TICKS)? }
-    let t = start_trace(exe, q.file, at, q.given.contains("rules"))?
+    let text = q.given.lookup(mode) ?? ""
+    let asked: Option<Condition> = if mode == "when" { .Some(condition(all.fields, text)?) } else { .None }
+    let chosen: Vec<Lens> = if mode == "track" { select_lenses(all.fields, text)? } else { [] }
+    let used = if asked is .Some(c) { series_words(c.fields) } else { series_words(chosen) }
+    // Never exceed the OS command-line budget for a very wide wildcard.
+    if used.len() > 1024 { used.clear() }
+    let t = start_trace(exe, q.file, at, q.given.contains("rules"), used)?
     let result = try {
         t.start()?
-        let text = q.given.lookup(mode) ?? ""
         if mode == "against" {
             let other = path_resolve(cwd, text)
             let recordings = path_exists(other)
             if recordings { recording_file(q.project, other)? }
             let second = if recordings { exe.clone() } else { recording_build(root, q.project, compiler, .Some(text))? }
             inspect_pair(mut t, q, all.fields, world, other, recordings, second)?
-        } else if mode == "when" { inspect_when(mut t, q.project, all.fields, text)? }
-        else if mode == "track" { inspect_track(mut t, q.project, all.fields, text)? }
+        } else if asked is .Some(c) { inspect_when(mut t, q.project, c, text)? }
+        else if mode == "track" { inspect_track(mut t, q.project, chosen, text)? }
         else { inspect_at(mut t, q, all.fields, types, world)? }
     }
-    finish_trace(move t, result)?
+    finish_trace(move t, move result)?
 }
 
 priv fn inspect_recording(root: str, cwd: str, q: Query, compiler: str) -> str
@@ -183,7 +189,9 @@ priv fn inspect_recording(root: str, cwd: str, q: Query, compiler: str) -> str
         fail Invalid { message: "${q.game} keeps its world in numbered words without names. Use ./rend replay ${q.game} FILE --at N for its metrics" }
     }
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
-    let report = inspect_run(root, cwd, q, compiler, mode, exe)?
+    let report = try { inspect_run(root, cwd, q, compiler, mode, exe)? } catch {
+        Invalid { message } => fail recording_advice(root, cwd, q, exe, message)
+    }
     if q.given.contains("json") { report.encode() }
     else { describe_inspection(report, q.game, q.shown, q.given.lookup("against") ?? "") }
 }

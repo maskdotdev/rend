@@ -41,8 +41,16 @@ fn question(t: Recording, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     }
     let run = RendRun.new()
     replay_open(mut run, t)?
+    // The inspector requests only the words its query reads. Keep offsets in the
+    // compiler's layout so packed fields and 64-bit values use the same reader.
+    let used: Vec<u64> = []
+    for i in 2..args.len() {
+        let index = std.num.parse_u64(args[i]) ?? fail bad
+        if index >= run.world.len() { fail bad }
+        used.push(index)
+    }
     let bytes = std.bytes.Bytes.with_capacity(65536)
-    bytes.push_u32_le(0x31544e52)
+    bytes.push_u32_le(0x32544e52)
     bytes.push_u32_le(t.seed)
     bytes.push_u32_le(t.profile)
     bytes.push_u32_le(t.length)
@@ -54,13 +62,20 @@ fn question(t: Recording, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         let show = all || tick == at || tick + 1 == at
         if show {
             bytes.push_u32_le(tick)
-            for word in run.world.view_of() { bytes.push_u32_le(word) }
+            if used.is_empty() {
+                for word in run.world.view_of() { bytes.push_u32_le(word) }
+            } else {
+                for i in used { bytes.push_u32_le(run.world[i]) }
+            }
             if !all && tick == at {
                 let state = run_state(run)?
                 detail = "{\"events\":${events_json(run)?},${state[1..]}"
             }
         }
-        if tick == t.length { if show { bytes.push_u32_le(0) }; break }
+        if tick == t.length {
+            if show { bytes.push_u32_le(0) }
+            break
+        }
         let p = t.input(tick)
         if show {
             bytes.push_u32_le((3 + p.end - p.start).to_u32())

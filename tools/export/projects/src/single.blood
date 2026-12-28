@@ -65,13 +65,13 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let magic = if rules == 0 { "" } else { (magics.at(rules - 1) ?? .Null).as_str() ?? "" }
     if magic.len() != 4 { fail Invalid { message: "Recordings need a different magic for each rule version, such as ABC1" } }
     let names = stage_strings(magics)
-    let codes = ["${recording_code(name)}" for name in names.view_of()]
+    let codes = ["${recording_code(tag)}" for tag in names.view_of()]
     let retired = field(tape, "retired")
     let removed = ""
-    for name in core_keys(retired) {
-        let reason = field(retired, name).as_str() ?? ""
-        let message = std.json.encode<str>("This is a ${name} recording. ${reason}")
-        removed.push("if magic == ${recording_code(name)} { fail Refused { message: ${message} } }\n    ")
+    for tag in core_keys(retired) {
+        let reason = field(retired, tag).as_str() ?? ""
+        let message = std.json.encode<str>("This is a ${tag} recording. ${reason}")
+        removed.push("if magic == ${recording_code(tag)} { fail Refused { message: ${message} } }\n    ")
     }
 
     let policies = field(project, "policies").len()

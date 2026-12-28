@@ -35,7 +35,7 @@ cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
-for tool in sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep find sha256sum shasum lockf flock \
+for tool in sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
             xcrun xcode-select clang ld as ar dsymutil; do
     if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
 done
@@ -64,6 +64,53 @@ done
         printf '%s\n' '[{"keys":"Space","ticks":2},{"keys":"none"}]' > script
         ./rend playtest lantern --inputs script --save scripted > report
         grep -qF '"inputs":3' report
+        # Replay, change history, inspect it and start a practice run with no JS on PATH.
+        ./rend replay lantern one --at 0 --target headless > verified
+        grep -qF '"hash":3160438426' verified
+        ./rend inspect lantern one --at 1 --fields tick --json > first
+        grep -qF '"changed":{"tick":[0,1]}' first
+        old=$(sed -n 's/.*"rules":"\([0-9a-f]*\)".*/\1/p' first)
+        [ "${#old}" = 12 ]
+        ./rend inspect lantern scripted --track tick --json > ticks
+        grep -qF '"values":[0,1,2,3]' ticks
+        ./rend inspect lantern scripted --when 'tick >= 2' --json > spans
+        grep -qF '"from":2' spans
+        grep -qF '"to":4' spans
+        ./rend fork lantern scripted --recorded --at 0 --keys Space --save repeat > branch
+        cmp scripted repeat
+        ./rend fork lantern one --at 3 --keys none --policy pilot --save forked > branch
+        ./rend replay lantern forked > verified
+        ./rend replay lantern one --at 3 --practice script --save lesson > practice
+        grep -qF '"practiced":3' practice
+        ./rend replay lantern lesson > verified
+        ./rend inspect lantern one --against forked --json > compared
+        grep -qF '"verified":true' compared
+        if ./rend fork lantern one --at 3 --keys none --recorded --save one > invalid 2> reason; then exit 1; fi
+        grep -qF 'already exists' reason
+        cmp one two
+        cp one damaged
+        printf '\000\000\000\000' >> damaged
+        if ./rend inspect lantern damaged --at 0 > invalid 2> reason; then exit 1; fi
+        [ ! -s invalid ]
+        grep -qF 'incomplete run' reason
+        if ./rend fork lantern damaged --at 0 --recorded --keys none --save bad > invalid 2> reason; then exit 1; fi
+        [ ! -s invalid ] && [ ! -e bad ] || exit 1
+        # A valid checksum cannot make an altered simulation trustworthy. Querying
+        # the unchanged first moment must still check the final world.
+        rules=examples/lantern/src/lantern.blood
+        cp "$rules" original
+        sed 's/w.score += 10 \* worth/w.score += 11 * worth/' original > "$rules"
+        if ./rend inspect lantern one --at 0 > invalid 2> reason; then exit 1; fi
+        [ ! -s invalid ]
+        grep -qF "Rules $old still reproduce it" reason
+        ./rend inspect lantern one --rules "$old" --fields score --json > prior
+        grep -qF '"hash":3160438426' prior
+        ./rend replay lantern one --rules "$old" > verified
+        ./rend inspect lantern one --against "$old" --fields score --json > difference
+        grep -qF '"recorded":false' difference
+        if ./rend fork lantern one --at 0 --recorded --keys none --save bad > invalid 2> reason; then exit 1; fi
+        [ ! -s invalid ] && [ ! -e bad ] || exit 1
+        mv original "$rules"
         ./rend playtest lantern --policy pilot --trials 4 --jobs 2 > campaign
         grep -qF '"runs":4' campaign
         grep -qF '"jobs":2' campaign
@@ -98,4 +145,4 @@ done
     grep -qF '"assertion_passed":true,' retry
 )
 cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
-echo "Blood played and recorded Lantern and Swarm without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
+echo "Blood played, verified, inspected and branched recordings without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

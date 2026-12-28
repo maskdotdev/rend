@@ -11,9 +11,8 @@ priv const SERIES_TRACKED: u64 = 64
 priv const SERIES_SHOWN: u64 = 8
 
 /// Every stretch of moments where a condition holds, as [from, to) in `spans`.
-priv fn inspect_when(mut t: Trace, project: std.json.Value, fields: [Lens], text: str) -> std.json.Value
+priv fn inspect_when(mut t: Trace, project: std.json.Value, asked: Condition, text: str) -> std.json.Value
     needs { std.sys.Process } fails { Invalid } {
-    let asked = condition(fields, text)?
     let shown = std.num.min(asked.fields.len(), SERIES_SHOWN)
     let ranges: Vec<SeriesRange> = []
     for i in 0..shown { ranges.push(series_range(asked.fields[i])) }
@@ -65,15 +64,14 @@ priv fn inspect_when(mut t: Trace, project: std.json.Value, fields: [Lens], text
     out.push("moments", std.json.Value.from_u64(moments))
     out.push("spans", .List { items: spans })
     let reach = std.json.object()
-    for range in ranges { reach.push(range.lens.path.clone(), draw_list([range.lens.value(range.low), range.lens.value(range.high)])) }
+    for range in ranges { reach.push(range.lens.path, draw_list([range.lens.value(range.low), range.lens.value(range.high)])) }
     out.push("ranges", reach.finish())
     out.finish()
 }
 
 /// How fields develop. `values` has one entry for each moment.
-priv fn inspect_track(mut t: Trace, project: std.json.Value, fields: [Lens], pattern: str) -> std.json.Value
+priv fn inspect_track(mut t: Trace, project: std.json.Value, chosen: [Lens], pattern: str) -> std.json.Value
     needs { std.sys.Process } fails { Invalid } {
-    let chosen = select_lenses(fields, pattern)?
     if chosen.len() > SERIES_TRACKED {
         fail Invalid { message: "'$pattern' names ${chosen.len()} numbers. Track at most $SERIES_TRACKED, such as ${chosen[0].path}" }
     }
@@ -86,7 +84,7 @@ priv fn inspect_track(mut t: Trace, project: std.json.Value, fields: [Lens], pat
     let out = inspected(t, project)?
     let track = std.json.object()
     let series: Vec<f64> = []
-    for lens in packed { track.push(lens.path.clone(), series_way(lens, rows, used.len(), mut series)) }
+    for lens in packed { track.push(lens.path, series_way(lens, rows, used.len(), mut series)) }
     out.push("track", track.finish())
     out.finish()
 }
