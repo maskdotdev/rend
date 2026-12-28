@@ -16,23 +16,30 @@ priv fn facts_at(box: Inbox, h: [u32]) -> (u64, u64) {
     (0, 0)
 }
 
-fn sound_facts<W: Game>(box: Inbox, mut w: W, mut h: [u32]) -> bool {
+// These take the slice with the world and not the world. The compiler keeps room for a whole one in the frame of whoever passes it, even
+// in a branch that never runs, and a world can have megabytes.
+fn sound_facts<W: Game>(box: Inbox, mut r: [W], mut h: [u32]) -> bool {
     let (at, end) = facts_at(box, h)
-    at == 0 || W.server(mut w, rend.PART_CHECK, mut h[at..end]) != 0
+    at == 0 || W.server(mut r[0], rend.PART_CHECK, mut h[at..end]) != 0
 }
 
 // Facts come before every other message of the tick, wherever they are in the batch, so what arrives with them can speak of them.
-fn hear<W: Game>(box: Inbox, mut w: W, mut h: [u32], mut o: [u32]) {
+fn hear<W: Game>(box: Inbox, mut r: [W], mut h: [u32], mut o: [u32]) {
     let (at, end) = facts_at(box, h)
     if at == 0 { return }
     o[rend.pixels.FLAGS] |= rend.pixels.DIRTY
-    let told = W.server(mut w, rend.PART_TAKE, mut h[at..end])
-    for fact in 0..32u32 { if told >> fact & 1 != 0 { W.told(mut w, fact) } }
+    let told = W.server(mut r[0], rend.PART_TAKE, mut h[at..end])
+    for fact in 0..32u32 { if told >> fact & 1 != 0 { W.told(mut r[0], fact) } }
 }
 
-fn leave<W: Game>(mut w: W, mut h: [u32]) -> bool {
+fn begin<W: Game>(mut r: [W], mut h: [u32]) {
     let at = server_part(h.len())
-    W.server(mut w, rend.PART_LEAVE, mut h[at..]) != 0
+    let _ = W.server(mut r[0], rend.PART_OPEN, mut h[at..])
+}
+
+fn leave<W: Game>(mut r: [W], mut h: [u32]) -> bool {
+    let at = server_part(h.len())
+    W.server(mut r[0], rend.PART_LEAVE, mut h[at..]) != 0
 }
 
 /// A campaign worker has no adapter. What a game asks for goes nowhere there, but too much is an error as everywhere.

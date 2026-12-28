@@ -145,10 +145,7 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
     W.reset(mut r[0], seed, profile)
     W.resize(mut r[0], size)
     for note in mut h { note = 0 }
-    if SERVER != 0 {
-        let at = server_part(h.len())
-        let _ = W.server(mut r[0], rend.PART_OPEN, mut h[at..])
-    }
+    if SERVER != 0 { begin<W>(mut r, mut h) }
 
     for i in 0..OUTPUT { o[i] = 0 }
     if SCREEN != 0 { remember(size, mut o) }
@@ -299,7 +296,7 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
     let size = if SCREEN != 0 { current(o) } else { Screen { width: rules.width.to_i32(), height: rules.height.to_i32() } }
     if (messages || p.len() != 0) && h.len() != history(box) { return 0 }
     if messages && !batch(box, h, mut size, o) { return 0 }
-    if SERVER != 0 && !sound_facts<W>(box, mut r[0], mut h) { return 0 }
+    if SERVER != 0 && !sound_facts<W>(box, mut r, mut h) { return 0 }
     let start = h.len() - PLACES
     if SCREEN != 0 {
         if x >= size.width.to_u32() || y >= size.height.to_u32() { return 0 }
@@ -307,12 +304,12 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
 
     if p.len() == 0 {
         if source != rend.pixels.SOURCE_SCRIPT { return 0 }
-        if SERVER != 0 { hear<W>(box, mut r[0], mut h, mut o) }
+        if SERVER != 0 { hear<W>(box, mut r, mut h, mut o) }
         if messages { receive<W>(box, size, mut r[0], mut h, mut o) }
         W.step(mut r[0], Input { keys, x, y })
         if PLACES != 0 && !pictures<W>(r[0], mut h[start..]) { return 0 }
         if box.queue != 0 && !send<W>(box.words, r[0], mut h) { return 0 }
-        if SERVER != 0 && !leave<W>(mut r[0], mut h) { return 0 }
+        if SERVER != 0 && !leave<W>(mut r, mut h) { return 0 }
         o[rend.pixels.FLAGS] = rend.pixels.RECORD | rend.pixels.DIRTY
         o[rend.pixels.KEYS] = keys
         o[rend.pixels.HELD] = keys
@@ -338,12 +335,12 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
     if player && was & (rend.pixels.WAIT | OVER) != 0 && !wake(rules.quiet, keys, was & OVER != 0, mut o) { return 1 }
 
     W.keep(r[0], mut p[0])
-    if SERVER != 0 { hear<W>(box, mut r[0], mut h, mut o) }
+    if SERVER != 0 { hear<W>(box, mut r, mut h, mut o) }
     if messages { receive<W>(box, size, mut r[0], mut h, mut o) }
     W.step(mut r[0], input)
     if PLACES != 0 && !pictures<W>(r[0], mut h[start..]) { return 0 }
     if box.queue != 0 && !send<W>(box.words, r[0], mut h) { return 0 }
-    if SERVER != 0 && !leave<W>(mut r[0], mut h) { return 0 }
+    if SERVER != 0 && !leave<W>(mut r, mut h) { return 0 }
     o[rend.pixels.KEYS] = input.keys
     o[rend.pixels.HELD] = input.keys
     let flags = o[rend.pixels.FLAGS] & rend.pixels.DIRTY | rend.pixels.RECORD

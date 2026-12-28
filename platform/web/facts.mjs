@@ -29,8 +29,9 @@ export function writeFact({ name, rows, wide }, value, data) {
     const row = rows ? value[i] : value;
     if (row?.length !== wide) bad(`${wide} words${rows ? ` in row ${i}` : ""}, got ${row?.length}`);
     for (let j = 0; j < wide; j++, at++) {
-      const word = data[at] = row[j];
-      if (data[at] !== word && (data[at] | 0) !== word) bad(`whole numbers from -2147483648 to 4294967295, got ${word}${rows ? ` in row ${i}` : ""}`);
+      const word = row[j], bits = word >>> 0;
+      data[at] = bits;
+      if (bits !== word && (bits | 0) !== word) bad(`whole numbers from -2147483648 to 4294967295, got ${word}${rows ? ` in row ${i}` : ""}`);
     }
   }
   return rows ? value.length : 1;

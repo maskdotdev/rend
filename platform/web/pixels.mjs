@@ -476,8 +476,9 @@ function step(delay, input, restoring) {
   }
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
-    // A run that waits goes on only with a key. Until then there is nothing to compare.
-    if (@SERVER@ && !demo && !input && (keys || !(flags & WAIT))) server.queue(messages);
+    // A run that is over takes nothing, and one that waits goes on only with a new press.
+    if (@SERVER@ && !demo && !input && !(flags & (WON | LOST)) &&
+        (!(flags & WAIT) || keys & ~(out[HELD] | POINT | BLUR))) server.queue(messages);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);

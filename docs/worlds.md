@@ -442,12 +442,12 @@ The list is part of the world, and a world is copied once a tick. 10,000 rows of
 
 | Rows of 8 words | A new sorting shows after | One changed row | A new sorting | Words that travel for it |
 | --- | --- | --- | --- | --- |
-| 160 | 1 tick | 0.01 ms | 0.04 ms | 85 |
-| 600 | 1 tick | 0.02 ms | 0.06 ms | 305 |
-| 2,000 | 1 tick | 0.11 ms | 0.16 ms | 1,005 |
-| 10,000 | 1 tick | 0.34 ms | 0.78 ms | 5,005 |
+| 160 | 1 tick | under 0.01 ms | 0.02 ms | 85 |
+| 600 | 1 tick | 0.01 ms | 0.04 ms | 305 |
+| 2,000 | 1 tick | 0.04 ms | 0.13 ms | 1,005 |
+| 10,000 | 1 tick | 0.19 ms | 0.73 ms | 5,005 |
 
-A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `node tests/games/facts.mjs --cost`.
+A row that comes, goes or changes sends itself and a few words. Two changes far apart in one tick also send the order between them, one word for two rows. A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `node tests/games/facts.mjs --cost`.
 
 **A card game** asks seldom and waits. The hand is a list, whose turn it is a fact, and `ask` returns the number that the answer brings back. **An arena** steers with `latest` in every tick and shoots with `ask`. The other players are a list that the adapter sets whenever the server speaks. When its line is slow, the adapter leaves out what is `latest`:
 

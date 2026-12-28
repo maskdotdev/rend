@@ -76,7 +76,7 @@ typedef struct {
 #ifdef TAPE_SCREEN
     int width, height;
 #endif
-    uint32_t pending[TAPE_BATCH], used, count;
+    uint32_t pending[(2 + TAPE_MESSAGE_WORDS) * TAPE_QUEUE + 1], used, count; // zero without a queue
     RendSend send;
     RendRest rest;
     bool resting;
@@ -87,9 +87,9 @@ typedef struct {
 #endif
 #ifdef SESSION_FACTS
     uint32_t wanted[SESSION_FACT_WORDS], totals[SESSION_FACTS];
-    bool told[SESSION_FACTS], fresh[SESSION_FACTS]; // ever, and since the last tick
+    uint32_t told, fresh; // one bit for each, ever and since the last tick
     bool known; // whether the world is the one that `turn` counts for
-    uint32_t turn, sent;
+    uint32_t turn, before, sent;
 #endif
     uint32_t played, saved;
     char error[REND_ERROR], folder[REND_PATH];
@@ -267,13 +267,14 @@ static bool dispatch(Player *p) {
 #ifdef SESSION_FACTS
 bool rend_fact(void *state, uint32_t fact, const uint32_t *words, uint32_t rows) {
     Player *p = state;
-    if (fact >= SESSION_FACTS || (rows && !words)) return problem(p, "Check the number of the fact against messages.facts.");
+    if (fact >= SESSION_FACTS || rows == UINT32_MAX || (rows && !words)) return problem(p, "Check the number of the fact against messages.facts.");
     if (!rows_of[fact] && rows != 1) return problem(p, "A fact that is no list has one row.");
     uint32_t at = 0, room = rows_of[fact] ? rows_of[fact] : 1;
     for (uint32_t i = 0; i < fact; i++) at += (rows_of[i] ? rows_of[i] : 1) * wide_of[i];
     if (rows) memcpy(p->wanted + at, words, SDL_min(rows, room) * wide_of[fact] * sizeof *words);
     p->totals[fact] = rows;
-    p->told[fact] = p->fresh[fact] = true;
+    p->told |= 1u << fact;
+    p->fresh |= 1u << fact;
     return true;
 }
 
@@ -281,19 +282,18 @@ bool rend_fact(void *state, uint32_t fact, const uint32_t *words, uint32_t rows)
 // world, such as after a restart or a replay.
 static uint32_t queue_facts(Player *p, uint32_t n) {
     uint32_t *h = vm_view(p->game, p->history), at = FACTS + SESSION_FACTS, from = 0;
-    bool all = !p->known || h[TURN] != p->turn, some = false;
     p->sent = 0;
-    p->turn = h[TURN];
+    p->before = h[TURN];
+    const uint32_t send = p->known && p->before == p->turn ? p->fresh : p->told;
+    if (!send) return n;
     for (uint32_t i = 0; i < SESSION_FACTS; i++) {
         uint32_t room = (rows_of[i] ? rows_of[i] : 1) * wide_of[i];
-        if (p->told[i] && (all || p->fresh[i])) {
+        if (send >> i & 1) {
             memcpy(h + at + from, p->wanted + from, SDL_min((uint64_t)p->totals[i] * wide_of[i], room) * sizeof *h);
             h[FACTS + i] = p->totals[i] + 1;
-            some = true;
         }
         from += room;
     }
-    if (!some) return n;
     h[NOTES] = n;
     p->sent = CALL(VM_FACTS, WORLD(p->run), PART(p->history));
     return n + p->sent;
@@ -515,8 +515,9 @@ static bool step(Player *p) {
     if (p->source == PLAYER) n += queue_wheel(p, h + INBOX + n);
 #endif
 #ifdef SESSION_FACTS
-    enum { WAITS = 1024 }; // A run that waits goes on only with a key. Until then there is nothing to compare.
-    if (p->source == PLAYER && (keys || !(p->out[FLAGS] & WAITS))) {
+    enum { WAITS = 1024, OVER = 16384 | 32768 }; // A run that is over takes nothing, and one that waits goes on only with a new press.
+    if (p->source == PLAYER && !(p->out[FLAGS] & OVER) &&
+        (!(p->out[FLAGS] & WAITS) || (keys & ~(p->out[HELD] | SESSION_POINT | SESSION_BLUR)))) {
         n = queue_facts(p, n);
         h = vm_view(p->game, p->history);
     }
@@ -552,8 +553,8 @@ static bool step(Player *p) {
             p->used = p->count = 0;
 #ifdef SESSION_FACTS
             p->known = true;
-            p->turn += p->sent != 0;
-            memset(p->fresh, 0, sizeof p->fresh);
+            p->turn = p->before + (p->sent != 0);
+            p->fresh = 0;
 #endif
             report_rest(p);
             if (h[NOTES + 1]) {

@@ -62,6 +62,15 @@ int main(void) {
     // A game that throws its world away gets everything again. So does a new run, and an answer to the old one is dropped.
     assert(tick(p, ANEW) && world(p, COUNTS) == 0);
     assert(tick(p, 0) && p->sent && world(p, COUNTS) == MANY);
+    // It throws its world away and then has to wait. What is missing still comes with the first tick after that.
+    assert(tick(p, ANEW) && world(p, COUNTS) == 0);
+    CALL(VM_REST, PART(p->output));
+    p->out[FLAGS] = vm_view(p->game, p->output)[FLAGS];
+    p->down[SDL_SCANCODE_SPACE] = true; // a new press that the world refuses to count as one: it was held before
+    vm_view(p->game, p->output)[HELD] = p->out[HELD] = STEERS;
+    for (int i = 0; i < 3; i++) assert(tick(p, 0) && !p->sent && world(p, COUNTS) == 0);
+    p->down[SDL_SCANCODE_SPACE] = false;
+    assert(tick(p, 0) && tick(p, STEERS) && p->sent && world(p, COUNTS) == MANY);
     assert(restart(p) && world(p, COUNTS) == 0);
     assert(!rend_answer(p, old.run, old.number, 20, tide, 1) && !p->count);
     assert(tick(p, STEERS) && world(p, COUNTS) == MANY && hears == 1 && heard[0].number == 1 && heard[0].run == old.run + 1);

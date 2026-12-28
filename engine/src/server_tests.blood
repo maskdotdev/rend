@@ -119,6 +119,21 @@ test "all facts of one tick travel together, and equal rows count as many" {
     assert n.send(mut s) != 0 && holds(s, rend.facts.FRIENDS, [8, 4, 3, 8, 3])
 }
 
+test "one row that comes or goes anywhere leaves the others where they are" {
+    let s = Server {}
+    let n = Wire {}
+    let rows: [u32; 18] = [0; 18]
+    for i in 0..18 { rows[i] = 100 + i.to_u32() }
+    n.want(G, 5, rows[..15])
+    assert n.send(mut s) != 0
+    n.want(G, 4, rows[3..15]) // the first one goes
+    assert n.send(mut s) == 2 + 3 && holds(s, G, rows[3..15])
+    n.want(G, 5, rows[..15]) // and is back, still in its slot
+    assert n.send(mut s) == 2 + 3 + 1 && holds(s, G, rows[..15])
+    n.want(G, 4, rows[..12])
+    assert n.send(mut s) == 2 + 3 && holds(s, G, rows[..12])
+}
+
 test "a fact of zeros is not the same as none" {
     let s = Server {}
     let n = Wire {}
