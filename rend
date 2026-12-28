@@ -421,11 +421,13 @@ projects_key() (
     if command -v sha256sum >/dev/null 2>&1; then hash=sha256sum; else hash='shasum -a 256'; fi
     sources=$($hash "$@") || exit 1
     # A built resolver stays usable when the build tools are offline (e.g. export check).
-    digest=$({ uname -sm; printf '%s\n' "$blood_version" "$sources"; } | $hash) || exit 1
+    digest=$({ printf '%s\n' "$project_platform" "$blood_version" "$sources"; } | $hash) || exit 1
     printf '%s\n' "${digest%% *}"
 )
 
 select_projects() {
+    # The resolver cache and worker target must describe the same host.
+    project_platform=$(uname -sm) || die 'could not identify host'
     key=$(projects_key "$root/tools/export/projects") || die 'could not read project tool sources'
     projects=$state/projects/$key/projects
 }
@@ -470,9 +472,13 @@ case $project_command in
         if [ "$project_command" = playtest ]; then
             [ -n "${blood:-}" ] || find_blood
             REND_BLOOD=$blood
-            case $(uname -s) in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; *) REND_OS=$(uname -s) ;; esac
-            case $(uname -m) in arm64|aarch64) REND_ARCH=arm64 ;; x86_64) REND_ARCH=x64 ;; *) REND_ARCH=$(uname -m) ;; esac
-            REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+            REND_OS=${project_platform% *}
+            case $REND_OS in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; esac
+            REND_ARCH=${project_platform##* }
+            case $REND_ARCH in arm64|aarch64) REND_ARCH=arm64 ;; x86_64) REND_ARCH=x64 ;; esac
+            if [ "$1" != render ]; then
+                REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+            fi
             export REND_BLOOD REND_OS REND_ARCH REND_PROCESSORS
         fi
         if [ "$1" = render ] && [ "${2:-}" != --help ] && [ "${2:-}" != -h ]; then

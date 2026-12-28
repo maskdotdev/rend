@@ -33,6 +33,12 @@ for (const name of ["sunskip", "wispwake"]) {
   invalid.writeUInt32LE(0xffffffff, 32 * 4)
   assert.throws(() => execFileSync("./rend", ["render", name], { input: invalid, timeout: 30000, stdio: "pipe" }),
     /no valid frame/)
+  // Repeated frames straddle the worker budget, interleaved with timestamp changes.
+  const order = [0, 0, 1, 2, 1, 2, 0, 0, 0, 1, 1]
+  const arranged = (buffer, stride) => Buffer.concat(order.map(i => buffer.subarray(i * stride, (i + 1) * stride)))
+  assert.deepEqual(execFileSync("./rend", ["render", name], {
+    input: arranged(input, frameWords * 4), maxBuffer: size * order.length + 1024
+  }), arranged(output, size))
   const stream = ["render", name, "--stream"]
   const command = Buffer.concat([Buffer.of(3), input])
   assert.deepEqual(execFileSync("./rend", stream, {

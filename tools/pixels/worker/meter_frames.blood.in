@@ -64,18 +64,31 @@ fn meter_batch(lens: MeterLens, input: [u8], stride: u64) needs { std.sys.Stdio,
     let budget = 3u64 * 1024 * 1024 / (METER_WIDTH * METER_HEIGHT)
     let limit = if budget == 0 { 1u64 } else if budget > 12 { 12u64 } else { budget }
     let count = input.len() / stride
+    // Within a request the lens is immutable. Compare every byte (including
+    // time and uniforms), and retain only run boundaries, never prior pictures.
+    let runs: Vec<u64> = [0u64]
+    for i in 1..count {
+        if input[(i-1)*stride..i*stride] != input[i*stride..(i+1)*stride] { runs.push(i) }
+    }
+    let distinct = runs.len()
+    runs.push(count)
     let start = 0u64
-    while start < count {
-        let end = if start + limit < count { start + limit } else { count }
+    while start < distinct {
+        let end = if start + limit < distinct { start + limit } else { distinct }
         let frames = end-start
         let bands = if METER_WIDTH * METER_HEIGHT < 65536 { 1u64 } else { std.num.min((METER_HEIGHT+1)/2, 12/frames) }
         let indices = [n for n in 0..frames*bands]
         let results = std.tasks.par_map_dynamic(indices, 1, { n =>
-            meter_picture(lens, input, (start+n/bands)*stride, n%bands, bands)
+            meter_picture(lens, input, runs[start+n/bands]*stride, n%bands, bands)
         })
-        for result in results {
-            if result.message != "" { fail Refused { message: result.message.clone() } }
-            std.sys.Stdio.write_out(result.bytes)?
+        for i in start..end {
+            for _ in runs[i]..runs[i+1] {
+                for band in 0..bands {
+                    let index = (i-start)*bands + band
+                    if results[index].message != "" { fail Refused { message: results[index].message.clone() } }
+                    std.sys.Stdio.write_out(results[index].bytes)?
+                }
+            }
         }
         start = end
     }
