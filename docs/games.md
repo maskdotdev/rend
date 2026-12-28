@@ -232,7 +232,7 @@ Use this computer's local address for `--host`, then open the printed page on th
 
 `mac` opens the Mac player over the whole screen. It adds GPU time and process memory. Read these three measurements together.
 
-- `waiting` adds all waits since the previous submission, including failed refreshes. `stalls.list` measures time waiting to reuse a buffer and `stalls.drawable` time waiting for a display surface. `stalls.longest` is the largest **single** wait in milliseconds. The two miss counts include retries. `unusedLists` counts lists built and discarded before a successful submission.
+- `waiting` adds all waits since the previous submission, including failed refreshes. `stalls.list` measures time spent checking or waiting for a reusable buffer. During animation a busy buffer only costs a poll. Time spent doing other work before a GPU completion calls back is excluded. `stalls.drawable` measures time waiting for a display surface. `stalls.longest` is the largest **single** wait in milliseconds. The two miss counts include retries. `unusedLists` counts lists built and discarded before a successful submission.
 - `presented` counts images that Metal reported as displayed or dropped. Callbacks still outstanding at the end stay pending. The gap calculation spans a known drop and stops at an unknown result. `presented.latency` measures submission to reported presentation. Measuring a physical button press through to a change on the panel needs a separate test.
 - The file in `.rend/pace/GAME/` keeps the raw rows and a pair of timestamps per submission in `receipts`. Times are in milliseconds from the first measured submission. A second value of `-1` means dropped and `null` means pending.
 

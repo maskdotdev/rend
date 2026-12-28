@@ -152,11 +152,29 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 60; ++i) show(0);
         expect(built == held && quads_delays.list_misses == 60 && !quads_delays.picture_misses,
                "a late GPU never hands the game a list it still reads");
+        quads_delays = (QuadDelays){0};
+        __block int draws = 0, newest = -1;
+        __block bool main_thread = false;
+        int deferred = 0;
+        for (int i = 0; i < 60; ++i) {
+            deferred += quads_defer(display, ^{
+                ++draws;
+                newest = i;
+                main_thread = [NSThread isMainThread];
+            });
+        }
+        expect(deferred == 60 && !draws && quads_delays.list_misses == 60 && !quads_delays.picture_misses,
+               "every refresh yields to a busy GPU without running a draw");
         expect(quads_deadline(0, 0.008, 0, false) == 0, "a busy list also exhausts the budget for this request");
         gate.signaledValue = 1;
-        expect(show(0.5) && built == held + 1, "a completed list is reusable with the pending surface");
+        for (int i = 0; i < 500 && !draws; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        expect(draws == 1 && newest == 59 && main_thread, "only the newest refresh can retry, on the main thread");
+        expect(!quads_defer(display, ^{ ++draws; }) && show(0.5) && built == held + 1,
+               "a completed list is reusable with the pending surface");
         for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
         expect(quads_trim(true, CACurrentMediaTime()), "all reservations return after both kinds of stall");
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+        expect(draws == 1, "a free list has no deferred draw and a second completion cannot retry twice");
         return wrong != 0;
     }
 }

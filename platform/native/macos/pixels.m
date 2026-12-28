@@ -870,6 +870,21 @@ static void practice_open(void) {
 }
 #endif
 
+static void send_frame(uint32_t alpha, double until, double target, double began) {
+    if (!present(alpha, until)) return;
+#ifdef REND_QA
+    const double work = CACurrentMediaTime() - began;
+    qa_frame(surfaces[0], alpha, work, target);
+#else
+    (void)target;
+    (void)began;
+#endif
+#ifdef REND_QUADS
+    // Overlap acquisition with the GPU. Only the empty surface is speculative. Input and drawing stay on the next tick.
+    if (!display_link.paused && (flags & (FAST | SMOOTH))) quads_ask(picture);
+#endif
+}
+
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
 #ifdef REND_QUADS
@@ -904,6 +919,8 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 #endif
 #ifdef REND_QA
     const CFTimeInterval began = CACurrentMediaTime();
+#else
+    const double began = 0;
 #endif
     // A transient ProMotion dip must never send the interpolated hero backwards.
     static unsigned slow;
@@ -935,15 +952,21 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 #ifdef REND_QUADS
     if (!dirty) quads_trim(false, now);
 #endif
-    if (!dirty || !present(alpha, until)) return;
-#ifdef REND_QA
-    const double work = CACurrentMediaTime() - began;
-    qa_frame(surfaces[0], alpha, work, target);
-#endif
+    if (!dirty) return;
 #ifdef REND_QUADS
-    // Overlap acquisition with the GPU. Only the empty surface is speculative. Input and drawing stay on the next tick.
-    if (!display_link.paused && (flags & (FAST | SMOOTH))) quads_ask(picture);
+#ifdef REND_QA
+    const double elapsed = CACurrentMediaTime() - began;
+#else
+    const double elapsed = 0;
 #endif
+    if (!display_link.paused && quads_defer(picture, ^{
+        // A new refresh, hide or reload invalidates the blend. Never sample input or repeat a tick here.
+        if (closed || display_link.paused || !dirty || last != now) return;
+        const double ready = CACurrentMediaTime();
+        if (ready < target - (target - now) / 8) send_frame(alpha, 0, target, ready - elapsed);
+    })) return;
+#endif
+    send_frame(alpha, until, target, began);
 }
 
 #ifdef REND_PREVIEW

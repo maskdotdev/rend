@@ -45,14 +45,14 @@ static unsigned pages;
 static NSArray<NSData *> *backgrounds; // Compressed views into the session's artwork.
 static uint32_t page;
 static id<MTLBuffer> lists[FRAMES];
-static dispatch_semaphore_t unread; // Counts the lists that the card no longer needs.
+static dispatch_group_t reading[FRAMES]; // Each list becomes writable when its own command completes.
 static unsigned turn;
 static bool taken; // The game has the memory of this turn, and the card does not know it yet.
 static bool strips;
 static uint32_t away_width, away_height;
 static double sent; // Last submission to the display, for retiring the idle command queue.
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
-static dispatch_semaphore_t answered; // Counts its answers. Until then `drawable` belongs to that thread.
+static dispatch_group_t answered; // The asking thread owns the drawable until its group finishes.
 static id<CAMetalDrawable> drawable;
 static enum { NO_REQUEST, ASKED, LATE } request; // A request can outlive several refreshes.
 #ifdef REND_QA
@@ -60,20 +60,20 @@ void (^quads_timed)(double seconds);
 void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>);
 double quads_waited;
 QuadDelays quads_delays;
-static long waited(dispatch_semaphore_t resource, dispatch_time_t until) {
+static long waited(dispatch_group_t resource, dispatch_time_t until) {
     const double began = CACurrentMediaTime();
-    const long missed = dispatch_semaphore_wait(resource, until);
+    const long missed = dispatch_group_wait(resource, until);
     const double elapsed = CACurrentMediaTime() - began;
     quads_waited += elapsed;
     quads_delays.longest = MAX(quads_delays.longest, elapsed);
-    if (resource == unread) {
+    if (resource != answered) {
         quads_delays.list += elapsed;
         if (missed) ++quads_delays.list_misses;
     } else if (missed) ++quads_delays.picture_misses;
     return missed;
 }
 #else
-#define waited dispatch_semaphore_wait
+#define waited dispatch_group_wait
 #endif
 
 static bool refuse(char *error, NSString *why) {
@@ -185,16 +185,12 @@ bool quads_trim(bool hidden, double now) {
     // A request may still own the layer, even before a trimmed queue has reopened.
     // Never detach the device under nextDrawable or keep an old picture through a hide.
     if (request) {
-        if (dispatch_semaphore_wait(answered, DISPATCH_TIME_NOW)) return false;
+        if (dispatch_group_wait(answered, DISPATCH_TIME_NOW)) return false;
         request = NO_REQUEST;
         drawable = nil;
     }
-    if (!queue || !unread) return true;
-    unsigned ready = 0;
-    const unsigned needed = FRAMES - (taken ? 1 : 0);
-    while (ready < needed && !dispatch_semaphore_wait(unread, DISPATCH_TIME_NOW)) ++ready;
-    for (unsigned i = 0; i < ready; ++i) dispatch_semaphore_signal(unread);
-    if (ready != needed) return false;
+    if (!queue || !answered) return true;
+    for (unsigned i = 0; i < FRAMES; ++i) if (dispatch_group_wait(reading[i], DISPATCH_TIME_NOW)) return false;
     queue = nil;
     light = nil;
     away = nil;
@@ -225,11 +221,11 @@ static bool setup(char *error) {
     }
     for (unsigned i = 2; i <= MAX_PAGES; i++) samplers[i] = samplers[0];
     for (unsigned i = 0; i < FRAMES; i++) {
+        reading[i] = dispatch_group_create();
         lists[i] = [card newBufferWithLength:REND_FRAME_WORDS * sizeof(uint32_t) options:MTLResourceStorageModeShared];
         if (!lists[i]) return refuse(error, @"not enough memory for the list of quads");
     }
-    unread = dispatch_semaphore_create(FRAMES);
-    answered = dispatch_semaphore_create(0);
+    answered = dispatch_group_create();
     asking = dispatch_queue_create("drawables", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0));
     return true;
 }
@@ -241,7 +237,7 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
     for (unsigned i = VERTEX; i <= FRAGMENT; i++) sum = crc32(sum, packed.parts[i].bytes, packed.parts[i].size);
     // The player holds the translated ones, so a reload cannot bring others.
     if (sum != REND_QUADS_SUM) return refuse(error, @"The shaders changed. Restart the preview to draw with them on the Mac.");
-    if (!unread && !setup(error)) return false;
+    if (!answered && !setup(error)) return false;
     if (!packed.sharp && !open_queue(error)) return false;
     // Each view borrows the immutable session art until reload or close.
     NSMutableArray<NSData *> *bank = [NSMutableArray arrayWithCapacity:packed.rooms];
@@ -404,19 +400,20 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
     const uint32_t from = lit ? lit : start;
     draw(to, from, count - from, glows);
     [to endEncoding];
-    dispatch_semaphore_t done = unread;
+    dispatch_group_t done = reading[turn];
     [work addCompletedHandler:^(id<MTLCommandBuffer> finished) {
         if (finished.error) NSLog(@"%s: %@", REND_NAME, finished.error);
 #ifdef REND_QA
         if (quads_timed) quads_timed(finished.GPUEndTime - finished.GPUStartTime);
 #endif
-        dispatch_semaphore_signal(done);
+        dispatch_group_leave(done);
     }];
     return work;
 }
 
 // A rejected trial never commits its work. Keep its list available for another attempt.
 static void submit(id<MTLCommandBuffer> work) {
+    dispatch_group_enter(reading[turn]);
     taken = false;
     [work commit];
 }
@@ -448,9 +445,8 @@ static bool receipt(id<MTLCommandBuffer> work, id<CAMetalDrawable> next, char *e
 void quads_ask(CAMetalLayer *layer) {
     if (request) return;
     request = ASKED;
-    dispatch_async(asking, ^{
+    dispatch_group_async(answered, asking, ^{
         @autoreleasepool { drawable = [layer nextDrawable]; }
-        dispatch_semaphore_signal(answered);
     });
 }
 
@@ -485,16 +481,39 @@ static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
     return drawable != nil;
 }
 
+static bool take_list(dispatch_time_t latest) {
+    if (taken) return true;
+    const unsigned next = (turn + 1) % FRAMES;
+    if (waited(reading[next], latest)) return false;
+    turn = next;
+    taken = true;
+    return true;
+}
+
+// Normal refreshes never wait for a busy GPU buffer. One notification serves even a long stall.
+// Keep just the latest refresh. The main thread alone replaces or invokes its pending draw.
+bool quads_defer(CAMetalLayer *layer, dispatch_block_t draw) {
+    static dispatch_block_t pending;
+    if (take_list(DISPATCH_TIME_NOW)) return false;
+    quads_ask(layer);
+    request = LATE; // An extra surface cannot free a list.
+    if (!pending) {
+        dispatch_group_notify(reading[(turn + 1) % FRAMES], dispatch_get_main_queue(), ^{
+            dispatch_block_t latest = pending;
+            pending = nil;
+            latest();
+        });
+    }
+    pending = draw;
+    return true;
+}
+
 uint32_t *quads_list(CAMetalLayer *layer, double seconds) {
     const dispatch_time_t latest = seconds > 0 ? dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)) : DISPATCH_TIME_NOW;
     if (layer) quads_ask(layer);
-    if (!taken) {
-        if (waited(unread, latest)) {
-            if (layer) request = LATE; // More display surfaces cannot free a busy list.
-            return NULL;
-        }
-        turn = (turn + 1) % FRAMES;
-        taken = true;
+    if (!take_list(latest)) {
+        if (layer) request = LATE;
+        return NULL;
     }
     // The other list stays on screen. If the layer is late, keep this reservation for the next refresh or a capture.
     if (layer && !answer(layer, latest)) return NULL;
