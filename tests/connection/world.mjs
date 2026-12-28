@@ -116,8 +116,8 @@ export function createNet(time, random, { up = 40, down = 40, uneven = 0, each =
 /** A server with one game: it does what it is asked, counts how often, and says a number to every player each second. */
 export function createServer(time, random, { remember } = {}) {
   const it = { shift: 0, slow: 0, late: 0, up: true, boots: 0, lines: 0, greetings: 0,
-    done: new Map(), order: new Map(), ages: [], wrong: 0, left: 0, // what outlives a restart: how often each thing was done, and in which order
-    memory: undefined, counts: new Map(), away: [], // whether a page said that it is out of sight
+    done: new Map(), order: new Map(), ages: [], words: [], wrong: 0, left: 0, // what outlives a restart: how often each thing was done, and in which order
+    memory: undefined, counts: new Map(), away: [], last: undefined, // whether a page said that it is out of sight, and what any page said last
     time: () => EPOCH + time.now + it.shift }
   let alive // of this start of the server, so that nothing of the one before goes on
   const cuts = new Set()
@@ -166,7 +166,9 @@ export function createServer(time, random, { remember } = {}) {
       hear(text) {
         if (alive !== mine) return
         if (text.startsWith('["hello"')) it.greetings++
-        if (text.startsWith('["away"')) it.away.push(JSON.parse(text)[1])
+        it.last = JSON.parse(text)[0]
+        if (it.last === "away") it.away.push(JSON.parse(text)[1])
+        if (it.last === "latest") it.words.push(JSON.parse(text)[2][0]) // also those that are too late for the game
         if (!it.slow && ready <= time.now) return hear(text)
         ready = Math.max(ready, time.now + it.slow * random.next()) // busy, and one thing after another
         time.after(ready - time.now, () => { if (alive === mine) hear(text) })
@@ -199,7 +201,7 @@ export function createPage({ open, time, random, net, server, player, store = cr
       let socket
       return socket = net.socket(hear, line => server.open(line, silent => socket.cut(silent)))
     },
-    onState(state) { page.told.push(state); page.since = time.now; },
+    onState(state) { page.told.push(state); page.since = time.now; page.hears?.(state); },
     onAnew() { page.anew++; page.said = undefined },
     onSaid([kind, count]) {
       if (kind === "all" ? page.said !== undefined : count !== page.said + 1) page.wrong.push([page.said, kind, count])

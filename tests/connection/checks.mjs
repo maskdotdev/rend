@@ -199,15 +199,21 @@ async function sleepIsNoSilence(open) {
 }
 
 async function diedInItsSleep(open) {
-  const w = world(open, 13), net = w.net(), page = w.page("ann", { net })
-  await w.pass(MINUTE)
-  page.hide(); page.freeze()
-  await w.pass(5000)
-  net.cut(true)
-  await w.pass(5000)
-  page.show()
-  await w.pass(5000)
-  assert.deepEqual([page.state, page.sockets], ["connected", 2], "soon, since it probably is")
+  let longest = 0
+  for (let seed = 0; seed < 30; seed++) {
+    const w = world(open, seed), net = w.net(), page = w.page("ann", { net })
+    await w.pass(MINUTE)
+    page.hide(); page.freeze()
+    await w.pass(5000)
+    net.cut(true)
+    await w.pass(5000)
+    page.show()
+    const from = w.time.now
+    await w.pass(3000) // it does not know yet that nobody is there
+    while ((page.sockets < 2 || page.state !== "connected") && w.time.now - from < MINUTE) await w.pass(50)
+    longest = Math.max(longest, w.time.now - from)
+  }
+  assert(longest < 4600, `${longest} ms`) // four seconds of silence, and no wait after them
 }
 
 // 4
@@ -529,12 +535,69 @@ async function saysWhoLooks(open) {
   page.show()
   await w.pass(5000)
   assert.deepEqual(w.server.away, [true, false])
-  w.server.away.length = 0
-  const late = w.page("bob")
-  await w.pass(300)
+  const other = world(open, 67, { up: 60, down: 60 }), late = other.page("bob")
+  await other.pass(300)
   late.hide()
-  await w.pass(5000)
-  assert.deepEqual([w.server.away, late.told], [[true], ["connecting", "connected"]])
+  await other.pass(5000)
+  assert.deepEqual([other.server.away, late.told, other.server.last], [[true], ["connecting", "connected"], "away"], "and that was its last word")
+  // Whoever is told twice that somebody looks does nothing the second time, also in the middle of a greeting.
+  const twice = w.page("cat")
+  await w.pass(250)
+  twice.link.rest(false)
+  await w.pass(3000)
+  twice.link.rest(false)
+  await w.pass(3000)
+  assert.deepEqual([twice.sockets, twice.told, w.server.away.length], [1, ["connecting", "connected"], 2])
+}
+
+async function brokenSpeech(open) {
+  // The translation fails once on something that the page wants to say. The page comes back, and nothing is lost or done twice.
+  for (const word of ["hello", "ping", "ask", "latest", "away"]) {
+    let fails = true
+    const w = world(open, 63), page = w.page("ann", { speak: (send, hear) => ({ got: data => hear(JSON.parse(data)),
+      tell(frame) { if (frame[0] === word && fails) { fails = false; throw Error("no word for it") } send(JSON.stringify(frame)) } }) })
+    counts(w, "ann")
+    await w.pass(3000)
+    page.ask()
+    page.steer()
+    page.hide(); page.show()
+    page.ask()
+    await w.pass(20_000)
+    once(w.server, page)
+    assert.deepEqual([fails, page.state, page.sockets, page.went + page.leftOut], [false, "connected", 2, 1], word)
+  }
+}
+
+async function saidTooEarly(open) {
+  // More than anybody needs comes before the greeting is over. The page begins anew instead of keeping all of it.
+  let first = true
+  const w = world(open, 64), page = w.page("ann", { speak: (send, hear) => ({ tell: frame => send(JSON.stringify(frame)),
+    got(data) { if (first) { first = false; for (let i = 0; i < 200_000; i++) hear(["say", ["count", i]]) } hear(JSON.parse(data)) } }) })
+  counts(w, "ann")
+  await w.pass(20_500)
+  assert.deepEqual([page.state, page.sockets, page.anew, page.wrong, page.said], ["connected", 2, 1, [], w.server.counts.get("ann")])
+}
+
+async function onlyTells(open) {
+  // This server tells its time sixty times a second and answers no question about it. The clock is behind by one way at most.
+  const w = world(open, 65, { up: 40, down: 40 }), page = w.page("ann", { speak: (send, hear) => ({ tell: frame => send(JSON.stringify(frame)),
+    got(data) { const [kind, first, ...rest] = JSON.parse(data); if (kind === "say") hear(["time", w.server.time() - 40]); else if (kind === "pong") hear([kind, first]); else hear([kind, kind === "welcome" ? { ...first, time: undefined } : first, ...rest]) } }) })
+  counts(w, "ann", 16)
+  await w.pass(1000)
+  const from = performance.now()
+  for (let i = 0; i < 90; i++) { await w.pass(1000); const off = page.link.time() - w.server.time(); assert(Math.abs(off) <= 45, `${off} ms off`) }
+  assert(performance.now() - from < 400, `a minute and a half took ${Math.round(performance.now() - from)} ms`)
+}
+
+async function againFromInside(open) {
+  // The player wants to go on in the same moment in which the page hears that another one has them.
+  const w = world(open, 66), first = w.page("ann")
+  await w.pass(3000)
+  first.hears = state => { if (state === "returning" && first.told.at(-2) === "connected") first.link.retry() }
+  const { sockets } = first
+  w.server.stop(); w.server.start()
+  await w.pass(10_000)
+  assert.deepEqual([first.state, first.sockets], ["connected", sockets + 1])
 }
 
 async function remembersLess(open) {
@@ -564,10 +627,16 @@ async function soonAgain(open) {
     net.cut()
     const from = w.time.now
     await w.pass(20)
-    while (page.state !== "connected") await w.pass(5)
+    while (page.state !== "connected" && w.time.now - from < MINUTE) await w.pass(5)
     longest = Math.max(longest, w.time.now - from)
   }
   assert(longest < 350, `${longest} ms`) // three ways there and back, and the wait
+  // Without any wait it does not hammer at a door that stays closed.
+  const w = world(open, 1), net = w.net(), page = w.page("ann", { net, spread: 0 })
+  await w.pass(15_000)
+  net.reachable = false; net.cut()
+  await w.pass(20_000)
+  assert(page.sockets < 16, `${page.sockets} attempts in 20 seconds`)
   return `at most ${longest} ms on a line of 40 ms`
 }
 
@@ -587,18 +656,40 @@ async function leftOut(open) {
   await w.pass(600)
   assert.deepEqual(order, [[0, false], [1, true], [2, true]])
   assert.equal(w.server.ages.length - before, 3)
-  // One that waited too long is left out, and so is one whose line dies.
+  // One that waited for a second is left out, whether its line comes back or dies, and wakes nobody in between.
   for (const act of [() => net.stall(5000), () => net.cut(true)]) {
     act()
     page.steer()
     await w.pass(600)
     let went
     page.steer().then(yes => { went = yes })
-    await w.pass(500)
-    assert.equal(went, undefined, "it still waits")
+    page.woken = 0
+    await w.pass(900)
+    assert.deepEqual([went, page.woken], [undefined, 0], "it still waits")
+    await w.pass(200)
+    assert.equal(went, false)
+    assert(page.woken <= 2, `${page.woken} timers`) // the first may ring a little early
     await w.pass(12_000)
-    assert.deepEqual([went, page.state], [false, "connected"])
+    assert.equal(page.state, "connected")
   }
+  // The network is back before the answer is. What waited goes out before what comes now.
+  net.stall(3000)
+  page.steer()
+  await w.pass(600)
+  const sent = w.server.words.length, all = [page.steer(3), page.steer(4)]
+  page.online()
+  all.push(page.steer(5))
+  await w.pass(5000)
+  assert.deepEqual([await Promise.all(all), w.server.words.slice(sent)], [[true, true, true], [2, 3, 4, 5]])
+  // And whoever closes the connection leaves nobody waiting.
+  net.stall(5000)
+  page.steer()
+  await w.pass(600)
+  let closed
+  page.steer().then(yes => { closed = yes })
+  page.link.close()
+  await new Promise(setImmediate)
+  assert.equal(closed, false)
 }
 
 async function patient(open) {
@@ -730,4 +821,4 @@ export async function hour(open, seed, length = HOUR) {
 }
 
 export const checks = { twoPages, tookWhileAsleep, otherPageIsGone, askedWhileItBreaks, lateFromTheOldLine, reloaded, doubled, forgetful, silence, sleepIsNoSilence, diedInItsSleep,
-  glance, hourAway, openedBehind, herd, seldom, withoutHttps, clock, steering, narrow, finger, longOutage, quiet, takesNothing, goesOn, otherSpeech, stepByStep, saysWhyItHangsUp, saysWhoLooks, remembersLess, soonAgain, leftOut, patient, refused, player }
+  glance, hourAway, openedBehind, herd, seldom, withoutHttps, clock, steering, narrow, finger, longOutage, quiet, takesNothing, goesOn, otherSpeech, stepByStep, saysWhyItHangsUp, saysWhoLooks, brokenSpeech, saidTooEarly, onlyTells, againFromInside, remembersLess, soonAgain, leftOut, patient, refused, player }

@@ -537,7 +537,7 @@ After a break the first attempt comes within two seconds and later ones within u
 
 What the server says waits outside while the game's own queue is half full, so a burst after a break stops nothing. One `onSaid` must not deliver more than the other half. When 10,000 messages wait outside, the page drops them and gets everything anew. While the game rests, facts still go in, but leave out what only happened: `onRest` says when.
 
-A page with it is 4,020 bytes larger and one without it stays the same. On a PC one steering takes 0.7 µs in the page and the server's rules together, and a request with its answer 1.9 µs. The sockets come on top. A page with nothing to do wakes its phone every five seconds. `node tests/connection/cost.mjs` measures both.
+A page with it is 4,216 bytes larger and one without it stays the same. On a PC one steering takes 0.7 µs in the page and the server's rules together, and a request with its answer 1.9 µs. The sockets come on top. A page with nothing to do wakes its phone every five seconds. `node tests/connection/cost.mjs` measures both.
 
 ### Try a bad connection
 
@@ -561,7 +561,7 @@ It prints an address that leads to your server: 200 ms longer there and back, up
 
 **What the connection cannot do for you:** choose between `ask` and `latest`, show the player what is going on, and follow the rules on the server. Try your own server with it at 0, 80 and 200 ms, with `--cut 3` and `--still 10`, and stop and start it in the middle of a purchase.
 
-The rules for coming back need no real server and no waiting. [The connection's own tests](../tests/connection/checks.mjs) let pages, lines and a server run in a world whose clock is a number. An hour in which everything breaks takes a twentieth of a second, and `node tests/connection/hours.mjs` plays 40 of them with new seeds each time. `real.mjs` beside it uses real sockets over this line, `pages.mjs` a browser, and `faults.mjs` breaks the connection in 34 ways to see whether the tests notice.
+The rules for coming back need no real server and no waiting. [The connection's own tests](../tests/connection/checks.mjs) let pages, lines and a server run in a world whose clock is a number. An hour in which everything breaks takes a twentieth of a second, and `node tests/connection/hours.mjs` plays 40 of them with new seeds each time. `real.mjs` beside it uses real sockets over this line, `pages.mjs` a browser, and `faults.mjs` breaks the connection in many ways to see whether the tests notice.
 
 ## Let someone type
 

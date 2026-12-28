@@ -87,7 +87,7 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
   let state = "connecting", line, last = 0, pings = 0, tries = 0;
   let take = true; // the player asked for this page
   let session, heard = 0, memory, old; // what the server says is one long row, the name of what it remembers and when that is too old
-  let away = false, over = false, apart = wall() - now(), woke = -Infinity;
+  let away, over = false, apart = wall() - now(), woke = -Infinity;
   let due, stop, cancel; // when it looks after itself next, what stops that, and what stops the next attempt
 
   function change(next, detail) {
@@ -112,7 +112,7 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
       if (line !== mine) return;
       const socket = mine.socket = typeof url === "function" ? url() : use.socket(url);
       const speech = speak(data => socket.send(data), frame => hear(mine, frame));
-      mine.tell = speech.tell;
+      mine.tell = frame => attempt(() => speech.tell(frame));
       socket.binaryType = "arraybuffer";
       socket.onopen = () => {
         if (line !== mine) return;
@@ -131,18 +131,23 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
     }
   }
 
-  function lose(mine, end, why) {
-    if (line !== mine) return;
+  function drop() {
+    const mine = line;
     line = undefined;
     watch();
-    mine.socket?.close();
+    mine?.socket?.close();
     for (const { done } of newest.values()) done(false);
     newest.clear();
+  }
+
+  function lose(mine, end, why) {
+    if (line !== mine) return;
+    drop();
     over = !!end;
     change(end ?? (state === "connecting" ? state : "returning"), why);
-    if (over || away) return;
+    if (over || away || line) return;
     // Pages that lost their line together do not come back together. One that somebody just looked at again is alone.
-    const wait = now() - woke < SOON ? 0 : use.random() * Math.min(SELDOM, spread * 2 ** tries);
+    const wait = now() - woke < SOON + NAP ? 0 : use.random() * Math.min(SELDOM, (tries ? Math.max(spread, BUSY) : spread) * 2 ** tries);
     woke = -Infinity;
     tries++;
     cancel = use.after(wait, connect);
@@ -161,11 +166,16 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
 
   // Frames
 
+  /** Says whether it went out. The translation may have failed on it, and then the line is gone. */
   function tell(frame) {
-    line.tell(frame);
-    if (line.busy) return;
-    line.busy = true;
-    watch();
+    const mine = line;
+    mine.tell(frame);
+    if (line !== mine) return false;
+    if (!mine.busy) {
+      mine.busy = true;
+      watch();
+    }
+    return true;
   }
 
   function ping() {
@@ -200,8 +210,10 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
       inbox.push(["anew"]);
     }
     // A greeting of several steps may bring news before it is over.
-    heard += mine.early.length;
-    inbox.push(...mine.early.splice(0));
+    for (const frame of mine.early.splice(0)) {
+      heard++;
+      inbox.push(frame);
+    }
     memory = given.memory;
     old = (given.keeps ?? DAY) / 2;
     take = false;
@@ -211,20 +223,21 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
       // It may have been done, and this server could not tell. Nobody knows, and the game has to look.
       if (one.sent && (!memory || one.memory !== memory || wall() - one.sent > old)) inbox.push(["answer", one.page, one.n]);
       else send(one);
+      if (line !== mine) return;
     }
     if (away) mine.tell(["away", true]);
-    ping();
-    change("connected");
+    else ping();
+    if (line === mine) change("connected");
   }
 
   function hear(mine, frame) {
     if (line !== mine) return;
     const at = now(), [kind, first, second] = frame;
     if (kind === "time") clock.note(first, second);
+    if (kind === "over") return lose(mine, first === "elsewhere" ? first : "refused", first);
     if (mine.since === undefined) {
       if (kind === "welcome") welcome(mine, first);
-      else if (kind === "over") return end(mine, first);
-      else if (kind === "say") mine.early.push(frame);
+      else if (kind === "say") put(mine.early, frame);
       return pump();
     }
     mine.limit = mine.ping ? at + patience() : Infinity;
@@ -237,15 +250,16 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
       mine.sure = true;
       release();
       watch();
-    } else if (kind === "over") end(mine, first);
-    else if (kind === "say" || kind === "answer") {
+    } else if (kind === "say" || kind === "answer") {
       if (kind === "say") heard++;
-      if (inbox.push(frame) > MOST) throw Error("The game takes too little of what the server says. It gets everything anew.");
+      put(inbox, frame);
       pump();
     }
   }
 
-  const end = (mine, why) => lose(mine, why === "elsewhere" ? why : "refused", why);
+  function put(list, frame) {
+    if (list.push(frame) > MOST) throw Error("The game takes too little of what the server says. It gets everything anew.");
+  }
 
   function pump() {
     while (inbox.length && ready()) {
@@ -261,14 +275,12 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
   const full = () => line.ping && now() - line.ping.at > 1.5 * clock.trip + 150;
 
   function release() {
-    if (!newest.size || full()) return;
-    const time = now();
-    for (const { what, at, since, done } of newest.values()) {
-      const went = time - since <= LATE;
-      if (went) tell(["latest", at, what]);
-      done(went);
+    for (const [word, { what, at, since, done }] of newest) {
+      const late = now() - since >= LATE;
+      if (!late && full()) return;
+      newest.delete(word);
+      done(!late && tell(["latest", at, what]));
     }
-    newest.clear();
   }
 
   /** Whatever waits from now on is the newest of its word, and goes out behind the others. */
@@ -299,13 +311,14 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
     stop = undefined;
     if (away || !line) return;
     const at = now();
-    due = Math.max(at, Math.min(line.limit, line.since === undefined ? Infinity : next(), newest.size ? at + BUSY : Infinity));
+    due = Math.max(at, Math.min(line.limit, line.since === undefined ? Infinity : next(), newest.size ? newest.values().next().value.since + LATE : Infinity));
     stop = use.after(Math.ceil(due - at), look); // a timer that rings early would only be wound again
   }
 
   function look() {
     const at = now();
     if (at - due > NAP || Math.abs(wall() - at - apart) > SET) wake();
+    if (!line) return;
     if (at >= line.limit) return lose(line);
     if (line.since !== undefined) {
       if (at >= next()) ping();
@@ -315,7 +328,7 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
   }
 
   function rest(value) {
-    if (over === "closed") return;
+    if (over === "closed" || value === away) return;
     away = value;
     if (line?.since !== undefined) line.tell(["away", away]);
     watch();
@@ -341,7 +354,7 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
      *  resolves with whether it went out. */
     ask(what, latest = false) {
       if (latest && line?.since === undefined) return LEFT;
-      if (ArrayBuffer.isView(what)) what = Array.from(what);
+      if (ArrayBuffer.isView(what)) what = [...what];
       if (!latest) return new Promise(done => {
         const one = { page, n: ++last, what, asked: wall(), done };
         waiting.add(one);
@@ -351,8 +364,8 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
       const at = Math.round(clock.time());
       replace(what[0]);
       if (!full()) {
-        tell(["latest", at, what]);
-        return WENT;
+        release();
+        return tell(["latest", at, what]) ? WENT : LEFT;
       }
       return new Promise(done => {
         newest.set(what[0], { what, at, since: now(), done });
@@ -377,20 +390,17 @@ export function open({ url, who, keep, spread = SPREAD, speak = json, onState, o
     /** Tells the connection that nobody looks, where there is no page to see it. */
     rest,
     close() {
-      const mine = line;
       over = "closed";
-      line = undefined;
-      watch();
+      drop();
       cancel?.();
       unfollow?.();
-      mine?.socket?.close();
     },
   };
 }
 
 /** Gives the adapter of a page `open`. While the game's own queue is half full, what the server says waits outside. */
 export const withConnection = adapter => link => {
-  const lines = [], { room } = link, all = room();
+  const lines = new Set(), { room } = link, all = room();
   let tick;
   link.onTick(() => {
     for (const line of lines) line.pump();
@@ -402,8 +412,9 @@ export const withConnection = adapter => link => {
       tick = handler;
     },
     open(options) {
-      const line = open({ ready: () => 2 * room() >= all, ...options });
-      lines.push(line);
+      const line = open({ ready: () => 2 * room() >= all, ...options }), { close } = line;
+      lines.add(line);
+      line.close = () => { lines.delete(line); close(); };
       return line;
     } });
 };

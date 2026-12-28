@@ -10,8 +10,13 @@ export function createClock(now) {
     /** The server's clock showed `server` some time after `asked` and before now. Without `asked` it only cannot be earlier, and
      *  without `server` the answer only says how long the way is. */
     note(server, asked = -Infinity) {
-      const at = now(), known = Number.isFinite(server);
+      const at = now(), known = Number.isFinite(server), last = seen.at(-1);
       const next = { at, low: known ? server - at : -Infinity, high: known ? server - asked : Infinity, trip: at - asked };
+      // Of those without a question the best of each second is enough, however often the server tells.
+      if (next.trip === Infinity && last?.trip === Infinity && at - last.at < 1000) {
+        if (next.low <= last.low) return;
+        seen.pop();
+      }
       // An older one that says no more than this one is of no use, so the list stays short however often the server tells.
       seen = seen.filter(one => at - one.at < KEEP && (one.low > next.low || one.high < next.high || one.trip < next.trip));
       seen.push(next);
@@ -34,7 +39,11 @@ export function createClock(now) {
     /** This device's clock stood still, so what it knows is no use. The old time goes on until the next answer. */
     forget() { seen = []; },
     /** In the server's milliseconds, or undefined as long as it never told. */
-    time: () => low > -Infinity ? now() + low + Math.min(high - low, trip) / 2 : undefined,
+    time() {
+      if (!(low > -Infinity)) return undefined;
+      const wide = Math.min(high - low, trip); // without a question nobody knows how wide it is
+      return now() + low + (wide < Infinity ? wide / 2 : 0);
+    },
     /** The shortest way there and back of the last minute. */
     get trip() { return trip; },
   };
