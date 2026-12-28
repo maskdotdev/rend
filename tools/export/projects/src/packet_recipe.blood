@@ -164,8 +164,7 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value) -> Vec<u8> needs
         recipe_sound(mut data, recipe_file(root,home,name,".wav")?,rate,name)?
     }
     let reader = CellInput { data: move data }
-    let block = cell_pack(mut reader)?
-    block.view_of()[32..].to_vec()
+    cell_pack(mut reader)?
 }
 
 // libwebp owns the codec. The host sees only a private copy of these input

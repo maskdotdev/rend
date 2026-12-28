@@ -209,7 +209,8 @@ export async function artwork(project) {
   const atlas = project.presentation?.atlas?.from
     ? relative(root, (await prepared(project, project.presentation.atlas)).art) : undefined
   const key = () => digest([...(project.art ? artInputs(project, source) : []),
-    ...(source ? ["tools/export/projects/src/packet_prepared.blood", "tools/export/projects/src/packet.blood"] : []),
+    ...(project.art ? ["tools/export/projects/src/packet_recipe.blood", "tools/export/projects/src/packet_prepared.blood",
+      "tools/export/projects/src/texture.blood", "tools/export/resolver.mjs"] : []),
     ...(packets ? [...modules("tools/pixels/packet-art.mjs"), ...packets.packingSources(), ...packets.packetFiles(project, atlas).inputs] : [])], JSON.stringify(project) + toolchain())
   const dir = await cached(project, "art", key, async dir => {
     const { bytes: original, report } = project.art ? await pack(project, source, join(dir, "game.rpk")) : {}

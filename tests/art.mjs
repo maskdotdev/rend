@@ -395,7 +395,9 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
   try {
     draw(0x112233ff)
     const file = build()
-    assert.deepEqual(readFileSync(file), (await pack(project)).bytes)
+    const viaHost = await pack(project)
+    assert.deepEqual(readFileSync(file), viaHost.bytes)
+    assert.deepEqual(await pack(project, undefined, join(home, "game.rpk")), viaHost)
     draw(0x445566ff)
     const changed = build()
     assert.notEqual(changed, file)

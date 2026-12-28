@@ -358,6 +358,12 @@ export async function pack(project, prepared, output) {
     check(prepared, recipe, "needs its prepared art")
     return reading(prepared, path => repack(path, output))
   }
+  // The export host can hand the same plain file recipe to the native CLI.
+  // Keep the canvas adapter available for authoring tools and external codecs.
+  if (output && !fonts.length && sprites.every(s => !s.smooth && s.path.endsWith(".png")) && existsSync(recipe)) {
+    const { packRecipe } = await import("../export/resolver.mjs")
+    return unpackReport(packRecipe(project))
+  }
   const { tiles, type } = await cells(sprites, fonts)
 
   const { packCells } = await import("../export/resolver.mjs")
@@ -382,6 +388,10 @@ export async function pack(project, prepared, output) {
     const why = error.message.replace(/^Clip (\d+) /, (_, i) => sounds[i] + " ")
     throw Error(`${recipe}: ${why.replace(/^Backdrop (\d+) /, (_, i) => "Cannot read " + backdrops[i] + ": ")}`, { cause: error })
   }
+  return unpackReport(packed)
+}
+
+function unpackReport(packed) {
   const report = {}
   for (const [i, name] of ["rooms", "fightersAndItems", "type", "effects"].entries()) {
     report[name] = { bytes: packed.readUInt32LE(i * 8), compressed: packed.readUInt32LE(i * 8 + 4) }

@@ -42,6 +42,7 @@ export function projects(op, args = [], settings) {
 
 
 // Plate streams, masks and PCM can be larger than command-line limits.
+export function packRecipe(project) { return packBinary("pack-recipe", JSON.stringify(project)) }
 export function packCells(input) { return packBinary("pack-cells", input) }
 
 function packBinary(op, input) {
