@@ -263,6 +263,8 @@ vec4 seen = atlas(vAt.zw, vSize.z); // the piece as a sprite would show it, at i
 
 In a browser the materials have a program of their own, so sprites and letters do not pay for a long one. Each change between the two in the list costs a draw call. Draw materials that do not overlap one after the other.
 
+If your game already groups its materials into layers, put `#define REND_ORDERED 1` on its own line in the shader. A fixed WebGL export can then upload the Blood list directly, without sorting it or allocating a second list. Each switch between a custom material and a built-in shape or sprite starts another draw call. Leave the line out when many materials alternate with text or sprites. The default player can batch those that do not overlap. Live previews and shaders with `REND_SPLIT` keep the full sorter.
+
 A phone's graphics card reserves room for the longest way through a program, for every pixel that the program draws. So when one short material covers the whole screen and others are long, part them. Give the short ones the higher numbers and name the first of them. The browser then builds two programs, and everything else keeps one with all of it.
 
 ```glsl

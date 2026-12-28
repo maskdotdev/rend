@@ -285,6 +285,16 @@ async function pages() {
   const preview = await built(single, { preview: true })
   assert.match(preview.script, /Invalid atlas page count/)
   assert.match(preview.script, /REND_ONLY_MATERIAL/)
+  const effect = moth(undefined, { presentation: { fragment: ["pond.frag"] } })
+  const shader = join(root, effect.home, "pond.frag")
+  const pond = readFileSync(join(root, "templates/materials/pond.frag"), "utf8")
+  writeFileSync(shader, pond)
+  const ordered = await built(effect)
+  assert.match(ordered.script, /REND_ONLY_MATERIAL/)
+  assert.doesNotMatch(ordered.script, /Invalid atlas page count|REND_SPLIT/)
+  assert.match((await built(effect, { preview: true })).script, /REND_SPLIT/)
+  writeFileSync(shader, "#define REND_SPLIT 1\n" + pond)
+  assert.match((await built(effect)).script, /REND_SPLIT/)
 }
 
 /** What a page carries, taken apart as its presenter does it. */

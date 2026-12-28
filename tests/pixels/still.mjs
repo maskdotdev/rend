@@ -31,7 +31,7 @@ for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["chromium"
       : route.fulfill({ contentType: "text/html", body: "<canvas width=320 height=180></canvas>" }))
     await page.goto("http://renderer.local/")
     const seen = await page.evaluate(async ({ list, arts }) => {
-      const canvas = document.querySelector("canvas"), { quadPresenter, plainQuadPresenter, singlePagePresenter } = await import("/quads.mjs")
+      const canvas = document.querySelector("canvas"), { quadPresenter, pagedPresenter, singlePagePresenter, orderedMaterials } = await import("/quads.mjs")
       const presenter = quadPresenter(canvas), gl = canvas.getContext("webgl2")
       const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0)), clear = gl.clear.bind(gl), found = {}
       let draws = 0
@@ -48,7 +48,7 @@ for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["chromium"
       const picture = presenter.read()
       // The smaller export has no material sorter. It must draw the same shapes
       // and retain its working program when given artwork for a different player.
-      for (const make of [plainQuadPresenter, singlePagePresenter]) {
+      for (const make of [pagedPresenter, singlePagePresenter]) {
         const small = make(canvas.cloneNode())
         ;(await small.prepare(bytes(arts[0]))).commit()
         small.draw(words)
@@ -78,6 +78,38 @@ for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["chromium"
       found.material = count(() => { presenter.draw(words); presenter.draw(later) })
       await load(arts[2])
       found.timed = count(() => { presenter.draw(words); presenter.draw(words); presenter.draw(later) })
+      // The lightweight path uses the Blood list directly. Interleave a moving
+      // material with shapes, cross dusk, and exercise both clearing and letterboxing.
+      // Preserve the buffer so reading it doesn't trigger a second draw from the still-frame cache.
+      const direct = canvas.cloneNode(), ordered = singlePagePresenter(direct, { preserve: true }, orderedMaterials)
+      ;(await ordered.prepare(bytes(arts[2]))).commit()
+      const gpu = direct.getContext("webgl2"), upload = gpu.bufferSubData.bind(gpu)
+      const layered = new Uint32Array(40 + 6 * 8)
+      layered.set(words)
+      layered[32] = 6
+      for (let i = 3; i < 6; i++) layered.set(words.subarray(48, 56), 40 + i * 8)
+      for (const i of [1, 3, 4]) layered[40 + i * 8 + 7] = 128
+      let uploads = 0
+      gpu.bufferSubData = (...args) => {
+        if (args[0] === gpu.ARRAY_BUFFER) {
+          if (args[2] !== layered) throw Error("Copied an ordered list")
+          uploads++
+        }
+        upload(...args)
+      }
+      for (const width of [640, 320]) {
+        direct.width = canvas.width = width
+        for (const lit of [0, 1, 4, 6]) {
+          layered[1]++
+          layered[34] = lit
+          layered[35] = lit ? 0x405060ff : 0
+          presenter.draw(layered)
+          ordered.draw(layered)
+          if (String(ordered.read()) !== String(presenter.read())) throw Error("Ordered material changed a picture")
+        }
+      }
+      if (uploads !== 8) throw Error("Expected a single list upload for each picture")
+      ordered.destroy()
       const gone = gl.getExtension("WEBGL_lose_context")
       if (gone) {
         const heard = type => new Promise(done => canvas.addEventListener(type, done, { once: true }))

@@ -3,6 +3,8 @@
 // scene.blood draws it once, over the strip below the shore, and says in `data` where everything is. Nothing here reads
 // a picture or loops, so a pixel costs a few waves and one tree.
 
+// The pond is one layer. The web player can submit the list in order.
+#define REND_ORDERED 1
 const vec2 POND = vec2(640.0, 50.0); // the size of the strip in pixels of the stage
 
 const vec3 MIST = vec3(0.17, 0.42, 0.42);   // the water at the shore, where it mirrors the mist

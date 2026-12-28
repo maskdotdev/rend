@@ -1116,7 +1116,7 @@ async function start() {
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
-    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
+    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, preserve: testing || @PREVIEW@ }, @MATERIALS@) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (@SCREEN@ || !testing) sharpen();
   }

@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync } from "node:zlib"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
+import { source } from "./presentation.mjs"
 import { embed } from "../lib/embed.mjs"
 import { natives } from "../lib/natives.mjs"
 import { compilerStamp, tools as find } from "../lib/tools.mjs"
@@ -334,8 +335,12 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   // A preview can gain pages or custom shaders while running. A fixed player
   // only needs the readers for the artwork bundled with it.
   const directories = Array.isArray(presentation?.atlas) || Array.isArray(presentation?.background)
-  const quads = preview || presentation?.fragment ? "{ quadPresenter }" :
-    directories ? "{ plainQuadPresenter as quadPresenter }" : "{ singlePagePresenter as quadPresenter }"
+  let arrange = preview ? "materials" : ""
+  if (!preview && presentation?.quads && presentation.fragment) {
+    const text = presentation.fragment.map(file => read(source(project.home, file)).toString()).join("\n")
+    arrange = /^#define REND_ORDERED 1$/m.test(text) && !/^#define REND_SPLIT /m.test(text) ? "orderedMaterials" : "materials"
+  }
+  const quads = `{ ${preview || directories ? "pagedPresenter" : "singlePagePresenter"} as quadPresenter${arrange && ", " + arrange} }`
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, quads, "platform/web/quads.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],
@@ -386,7 +391,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(relative(dir, here(file)).replaceAll("\\", "/"))}\n`).join("") +
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
-      QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
+      QUADS: String(!!presentation?.quads), MATERIALS: arrange || "undefined", SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
       WHEEL: String(!!project.wheel),
       FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
       SCREEN: String(!!screen), MESSAGES: String(!!messages), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.adapter ? "connectMessages" : "null",

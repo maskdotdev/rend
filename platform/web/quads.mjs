@@ -120,21 +120,44 @@ export function sorter(program) {
   return plan
 }
 
+function materialUniforms(gl, each, words, width, height, w, h) {
+  gl.useProgram(each.program)
+  gl.uniform2f(each.uStage, width, height)
+  gl.uniform2f(each.uScreen, w, h)
+  if (each.uTime) gl.uniform1f(each.uTime, words[CLOCK] / 60)
+}
+
+// A game that groups its own layers needs no overlap checks, sorted copy or run
+// buffer. Upload once, then submit every contiguous range in the author's order.
+export function orderedMaterials(gl, quads, programs) {
+  function upload(words, count, lit, lights, width, height, w, h) {
+    materialUniforms(gl, programs[1], words, width, height, w, h)
+  }
+  function scene(from, beforeDusk, glows, words, end) {
+    let own = 0 // Each layer begins and ends with the built-in program active.
+    for (let i = from; i < end; i++) {
+      const next = words[FIRST + i * WORDS + KIND] & MATERIALS
+      if (next === own) continue
+      quads(from, i - from, glows && !own)
+      gl.useProgram(programs[next ? 1 : 0].program)
+      from = i
+      own = next
+    }
+    quads(from, end - from, glows && !own)
+    if (own) gl.useProgram(programs[0].program)
+  }
+  return { ways: ["", ONLY], upload, scene }
+}
+
 // This entire path drops out of fixed pages without custom materials. Keep its
 // buffers with the programs they serve. A failed reload must leave both intact.
-function materials(gl, quads, programs, fragment) {
+export function materials(gl, quads, programs, fragment) {
   const split = Number(SPLIT.exec(fragment)?.[1] ?? Infinity)
   const ways = split < Infinity ? ["", ...HALVES.map(half => ONLY + half)] : ["", ONLY]
   const plan = sorter(kind => kind < MATERIALS ? 0 : kind < MATERIALS + split ? 1 : 2)
   let dark = 0
   function upload(words, count, lit, lights, width, height, w, h) {
-    for (let i = 1; i < programs.length; i++) {
-      const each = programs[i]
-      gl.useProgram(each.program)
-      gl.uniform2f(each.uStage, width, height)
-      gl.uniform2f(each.uScreen, w, h)
-      if (each.uTime) gl.uniform1f(each.uTime, words[CLOCK] / 60)
-    }
+    for (let i = 1; i < programs.length; i++) materialUniforms(gl, programs[i], words, width, height, w, h)
     dark = 0
     if (!lit && plan.direct(words, count)) return null
     plan.start(count, w / width)
@@ -410,9 +433,9 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     const glows = program.strips && denseGlows(words, count, width, height, w, h)
     gl.clearColor((fill >>> 24) / 255, (fill >>> 16 & 255) / 255, (fill >>> 8 & 255) / 255, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    if (fill && custom) custom.runs[1]--
+    if (fill && custom?.runs) custom.runs[1]--
     if (lit) {
-      if (custom) custom.scene(start, true, glows)
+      if (custom) custom.scene(start, true, glows, words, lit)
       else quads(start, lit - start, glows)
       gl.useProgram(cover.program)
       gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR) // twice the color times the light
@@ -421,7 +444,7 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
     const from = lit || start
-    if (custom) custom.scene(from, false, glows)
+    if (custom) custom.scene(from, false, glows, words, count)
     else quads(from, count - from, glows)
   }
 
@@ -449,14 +472,14 @@ export function quadPresenter(canvas, options) { return present(canvas, options,
 
 // Fixed exports with only the built-in shapes and sprites can leave the entire
 // material sorter out of the download. Previews may gain a material on reload.
-export function plainQuadPresenter(canvas, options) { return present(canvas, options, atlasPages, backgroundPages) }
+export function pagedPresenter(canvas, options, arrange) { return present(canvas, options, atlasPages, backgroundPages, arrange) }
 
 // A single PNG or WebP needs neither directory reader.
 function single(bytes) {
   if (bytes[0] !== 137 && bytes[0] !== 82) throw Error("Expected a single picture")
   return [bytes]
 }
-export function singlePagePresenter(canvas, options) { return present(canvas, options, single, single) }
+export function singlePagePresenter(canvas, options, arrange) { return present(canvas, options, single, single, arrange) }
 
 function present(canvas, { display, preserve, lost, restored, fail, pictures } = {}, sheetsOf, backgroundsOf, arrange) {
   const quads = renderer(canvas, { preserve, pictures }, arrange)
