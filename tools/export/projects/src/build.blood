@@ -20,7 +20,7 @@ priv fn build_worker(root: str, project: std.json.Value, compiler: str, single: 
     let by = build_with(compiler)?
     let parent = "${root}/.rend/${if single { "recorders" } else { "workers" }}/${name}"
     loop {
-        let room = build_room(root, name)?
+        let room = if single { 0u64 } else { build_room(root, name)? }
         let files = build_files(root, project, room, single)?
         let revision = build_fingerprint(by, files)
         let to = "${parent}/${revision}"
@@ -69,8 +69,8 @@ priv fn build_files(root: str, project: std.json.Value, room: u64, single: bool)
     files
 }
 
-// A typed world is hashed through a union, whose length Blood wants as a number. Both kinds of worker
-// hold the same world, so they share the number.
+// A typed campaign hashes through a union whose length Blood wants as a number.
+// A recorder reads a slice and needs no such guess.
 priv fn build_room_file(root: str, name: str) -> str { "${root}/.rend/workers/${name}/room" }
 
 priv fn build_room(root: str, name: str) -> u64 needs { std.sys.Fs } fails { Invalid } {
@@ -140,18 +140,19 @@ priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str
                 // including when the executable was supplied by another host.
                 let source = "${stage}/source"
                 let game = Map.new<str, str>()
-                let home = field(job.project, "home").as_str() ?? ""
-                let session = stage_path(job.root, job.name, home, path_join(home, "src/rend_session.blood"))
                 for path in files.keys_view() {
                     if path.starts_with("worker_entry/") || path.starts_with("tools/pixels/worker/") ||
-                        path == "workspace.blood" || (job.single && path == session) { continue }
+                        path == "workspace.blood" { continue }
                     game.insert(path.clone(), files.lookup(path) ?? "")
                 }
                 let proofs = "${job.root}/.rend/workers/${job.name}/.validated"
                 let proof = "${proofs}/${build_fingerprint(job.by, game)}-${check}"
                 if !path_exists(proof) {
-                    if cached { build_sync(source, files)? }
-                    validate_typed(job.root, job.project, job.by.compiler, source, job.room)?
+                    // A new recorder has already run the check as part of its build.
+                    if !job.single {
+                        if cached { build_sync(source, files)? }
+                        validate_typed(job.root, job.project, job.by.compiler, source, job.room)?
+                    }
                     build_make(proofs)?
                     build_write(proof, "")?
                 }
@@ -201,22 +202,27 @@ priv fn build_compile(job: BuildJob, files: Map<str, str>, stage: str, mut sound
         let reason = tools.err.trim()
         fail Invalid { message: if reason == "" { "./rend tools native failed" } else { reason.replace("rend: ", "") } }
     }
-    let args: Vec<str> = ["build", "worker_entry.main"]
-    for flag in build_flags(job.by.os) { args.push(flag.clone()) }
-    args.push("-o")
-    args.push(exe.clone())
-    let built = build_run(job.by.compiler, args, source)?
-    if built.killed { sound = false }
-    if built.killed || built.status != 0 {
-        let reason = if built.err != "" { built.err.clone() } else if built.killed { "The compiler was stopped" } else { "It ended with status ${built.status}" }
-        fail Invalid { message: "Blood build failed\n${built.out}${reason}" }
+    let recorder = job.single && (field(job.project, "typed").as_bool() ?? false)
+    if recorder {
+        validate_typed(job.root, job.project, job.by.compiler, source, job.room, exe, job.by.os)?
+    } else {
+        let args: Vec<str> = ["build", "worker_entry.main"]
+        for flag in build_flags(job.by.os) { args.push(flag.clone()) }
+        args.push("-o")
+        args.push(exe.clone())
+        let built = build_run(job.by.compiler, args, source)?
+        if built.killed { sound = false }
+        if built.killed || built.status != 0 {
+            let reason = if built.err != "" { built.err.clone() } else if built.killed { "The compiler was stopped" } else { "It ended with status ${built.status}" }
+            fail Invalid { message: "Blood build failed\n${built.out}${reason}" }
+        }
     }
     // Another build may have raised the room meanwhile, which is not an edit.
     if build_fingerprint(job.by, build_files(job.root, job.project, job.room, job.single)?) != job.revision {
         fail Invalid { message: "${job.name} changed during the build. Run it again." }
     }
     // Without arguments a worker only prints its usage, unless its world has outgrown the room.
-    if field(job.project, "typed").as_bool() ?? false {
+    if !job.single && (field(job.project, "typed").as_bool() ?? false) {
         let asked = build_run(exe, [], stage)?
         let words = if !asked.killed && asked.status == BUILD_OUTGROWN { build_number(asked.err) } else { 0 }
         if words > 0 {

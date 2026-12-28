@@ -6,7 +6,6 @@ namespace worker_entry
 const TICKS: u32 = 216000 // one hour at 60 ticks per second
 const POLICIES: u32 = @POLICIES@
 const METRICS: u64 = @METRICS@
-const OUTGROWN: u8 = 3
 
 // The recording. A run packs x, y and its length - 1 into its second word.
 const MAGIC: u32 = @MAGIC@
@@ -106,13 +105,13 @@ fn deliver(mut notes: [u32], batch: [u32], arrivals: bool) -> u64 fails { Refuse
     count
 }
 
-fn open(mut run: @GAME@.RendRun, seed: u32, profile: u32) fails { Refused } {
+fn open(mut run: @PREFIX@RendRun, seed: u32, profile: u32)@NEEDS@ fails { Refused } {
     let _ = deliver(mut run.notes, OPENING, false)?
     if !run.open(seed, profile) { fail Refused { message: "The game refused to open seed ${seed} with profile ${profile}." } }
     if profile > PROFILE { fail Refused { message: "Replay profile must be an integer from 0 to ${PROFILE}" } }
 }
 
-fn tick(mut run: @GAME@.RendRun, mut tape: Tape, keys: u32, x: u32, y: u32, batch: [u32]) fails { Refused } {
+fn tick(mut run: @PREFIX@RendRun, mut tape: Tape, keys: u32, x: u32, y: u32, batch: [u32])@NEEDS@ fails { Refused } {
     let count = deliver(mut run.notes, batch, true)?
     // The recording repeats the chosen stage with its first input, which leaves no room for another one.
     if OPENING.len() != 0 && tape.length == 0 && names(batch, OPENING[0]) { fail Refused { message: "Invalid engine message." } }
@@ -131,7 +130,7 @@ fn names(batch: [u32], kind: u32) -> bool {
     false
 }
 
-fn outcome(run: @GAME@.RendRun) -> u32 fails { Refused } {
+fn outcome(run: @PREFIX@RendRun) -> u32@NEEDS@ fails { Refused } {
     let result = run.read_outcome()
     if result > 2 { fail Refused { message: "The game returned the unknown outcome ${result}." } }
     result
@@ -158,10 +157,10 @@ fn steps(bytes: [u8]) -> Vec<u32> fails { Refused } {
 }
 
 fn play(seed: u32, policy: u32, limit: u32, script: Option<Vec<u32>>, save: str) -> str
-    needs { std.sys.Fs } fails { Refused } {
-    let run = @GAME@.RendRun.new()
+    needs { std.sys.Fs@SERVICE@ } fails { Refused } {
+    let run = @PREFIX@RendRun.new()
     let tape = Tape { keep: save != "-" }
-    let profile = if script.is_some() { 0 } else { @GAME@.RendRun.read_start_profile(policy) }
+    let profile = if script.is_some() { 0 } else { @PREFIX@RendRun.read_start_profile(policy) }
     open(mut run, seed, profile)?
     if script is .Some(words) {
         let at: u64 = 0
@@ -175,7 +174,7 @@ fn play(seed: u32, policy: u32, limit: u32, script: Option<Vec<u32>>, save: str)
         }
     } else {
         while tape.length < limit && outcome(run)? == 0 {
-            let keys = run.read_agent(policy)
+            let keys = run.read_agent(policy)@ERROR@
             tick(mut run, mut tape, keys, 0, 0, [])?
         }
     }
@@ -218,13 +217,8 @@ fn usage() -> u8 needs { std.sys.Stdio } {
     2
 }
 
-fn launch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
-    let needed = @GAME@.rend_outgrown()
-    if needed != 0 {
-        std.sys.Stdio.eprintln("${needed}")
-        return OUTGROWN
-    }
-    if args.len() != 5 { return usage() }
+fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio@SERVICE@ } {
+    @VALIDATE@if args.len() != 5 { return usage() }
     let .Some(seed) = whole(args[0], 0, 0xffffffff) else { return usage() }
     // A script chooses every input, so it needs neither a policy nor a limit.
     let scripted = args[3] != "-"
@@ -250,5 +244,5 @@ fn launch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { launch(std.os.args()) }
+    provide { std.sys.Host@SERVICE@ } { launch(std.os.args()) }
 }

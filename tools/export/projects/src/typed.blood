@@ -15,16 +15,19 @@ priv const TYPED_PADDING: str = "Padding can hold anything and is part of the ha
 priv const TYPED_LIMIT: u64 = 300_000_000_000
 
 /// Checks the world of the game staged in `source` and names the first problem. The worker's entry is back in place
-/// afterwards, whatever happened. `room` is how many words the worker's hash has space for.
-priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source: str, room: u64)
+/// afterwards, whatever happened. Only campaigns need a room. A recorder links this same
+/// session statically and hashes the checked world in place.
+priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source: str, room: u64, recorder: str = "", os: str = "")
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
-    let template = path_read(path_join(root, "tools/pixels/worker/validate.blood.in"))?
+    let check = if recorder == "" {
+        typed_entry(path_read(path_join(root, "tools/pixels/worker/validate.blood.in"))?, project)
+    } else { "" }
     let main = path_join(source, TYPED_ENTRY)
     let settings = path_join(source, TYPED_MANIFEST)
     let entry = path_read(main)?
     let manifest = path_read(settings)?
     let out = path_join(source, "worker_entry/$TYPED_OUT")
-    let checked = try { typed_check(project, compiler, source, out, room, typed_entry(template, project))? }
+    let checked = try { typed_check(project, compiler, source, out, room, check, recorder, os)? }
     // The compiler's cache in the same workspace stays sound. The next build sees the sources it knows.
     try {
         std.sys.write_text(main, entry)?
@@ -43,39 +46,43 @@ priv fn typed_manifest(name: str, linked: bool) -> str {
     "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi { symbols: [\"rend_check_*\"]$link }, deps: [Dep { name: \"$name\" }, Dep { name: \"rend\" }] }\n"
 }
 
-priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: str, room: u64, entry: str)
+priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: str, room: u64, entry: str, recorder: str, os: str)
     needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let name = field(project, "name").as_str() ?? ""
     let home = field(project, "home").as_str() ?? ""
     let header = path_join(out, "world.h")
-    let program = path_join(out, "check")
+    let program = if recorder == "" { path_join(out, "check") } else { recorder.clone() }
     let dirt = path_join(out, "dirt")
     try {
         std.sys.Fs.make_dir_all(out)?
-        std.sys.write_text(path_join(source, TYPED_ENTRY), entry)?
+        if recorder == "" { std.sys.write_text(path_join(source, TYPED_ENTRY), "${entry}\npub fn main() -> u8 { provide { std.sys.Host, Session } { validate() } }\n")? }
         std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, false))?
     } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
-    // Only a library gets a header and keeps its exports. A few thousand ticks run, so a quick build is the shorter wait.
-    let library = path_join(out, "${std.os.DLL_PREFIX}world${std.os.DLL_SUFFIX}")
-    typed_build(compiler, ["worker_entry.check_profile", "--release", "--opt", "1", "--lto", "off", "--emit", "cdylib",
+    // The compiler supplies the exact layout with a library. Keep the short-lived
+    // checker cheap, and optimize the session that will also play recordings.
+    let library = path_join(out, "libworld.a")
+    typed_build(compiler, ["worker_entry.check_profile", "--release", "--opt", if recorder == "" { "1" } else { "3" }, "--lto", "off", "--emit", "staticlib",
         "--rt-prefix", "rend_check", "--emit-header", header.clone(), "-o", library], source)?
     let text = path_read(header)?
     let types = typed_layouts(text)
     let world = "${name}_World"
     let size = typed_number(text, "sizeof", world) ?? 0
     if typed_padding(types, world, size) is .Some(message) { fail Invalid { message: "$home: $message" } }
-    if size / 4 > room { fail Invalid { message: "$home: World needs ${size / 4} words, but this worker has room for $room" } }
+    if recorder == "" && size / 4 > room { fail Invalid { message: "$home: World needs ${size / 4} words, but this worker has room for $room" } }
 
     try { std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, true))? }
     catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
-    typed_build(compiler, ["worker_entry.main", "--dev", "-o", program.clone()], source)?
+    let args: Vec<str> = ["worker_entry.main"]
+    if recorder == "" { args.push("--dev") }
+    else { for flag in build_flags(os) { args.push(flag.clone()) } }
+    args.push("-o")
+    args.push(program.clone())
+    typed_build(compiler, args, source)?
     let bytes: Vec<u8> = []
     for _ in 0..size { bytes.push(1) }
     typed_dirty(types, world, 0, mut bytes)
     try { std.sys.Fs.write(dirt, bytes)? } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
-    // The program finds its library here. A package cannot write the place into the program itself.
-    let env: Vec<str> = ["DYLD_LIBRARY_PATH=$out", "LD_LIBRARY_PATH=$out"]
-    let played = typed_run(program, [dirt], source, .Some(env))?
+    let played = typed_run(program, [dirt], source)?
     if played.status == .Code(0) && played.stdout == "sound\n" { return }
     if played.status == .Code(3) {
         fail Invalid { message: "$home: ${typed_problem(project, types, played.stdout)}" }
@@ -92,10 +99,9 @@ priv fn typed_build(compiler: str, args: [str], source: str) needs { std.sys.Pro
     }
 }
 
-priv fn typed_run(program: str, args: [str], cwd: str, env: Option<Vec<str>> = .None) -> std.sys.Output
+priv fn typed_run(program: str, args: [str], cwd: str) -> std.sys.Output
     needs { std.sys.Process } fails { Invalid } {
     let command = std.sys.command(program)
-    command.env = env.clone()
     for arg in args { std.sys.arg(mut command, arg) }
     std.sys.in_dir(mut command, cwd)
     std.sys.timeout(mut command, TYPED_LIMIT)

@@ -9,30 +9,36 @@ namespace worker_entry
 // leaves a record and returns zero.
 
 const RULES: rend.play.Rules = rend.play.Rules { @RULES@ }
-const INBOX: rend.play.Inbox = rend.play.Inbox { @INBOX@ }
+const CHECK_INBOX: rend.play.Inbox = rend.play.Inbox { @INBOX@ }
 const KEYS: u32 = @KEYS@
-const POLICIES: u32 = @POLICIES@
+const CHECK_POLICIES: u32 = @POLICIES@
 const HISTORY: u64 = @HISTORY@
-const PROFILE: u32 = @PROFILE@
-const TICKS: u32 = 240
+const CHECK_PROFILE: u32 = @PROFILE@
+const CHECK_TICKS: u32 = 240
 const WORLD: u64 = std.mem.size_of<@GAME@.World>()
 
 @export("rend_check_open")
 pub fn check_open(seed: u32, profile: u32, mut r: [@GAME@.World], mut h: [u32], mut o: [u32]) -> u32 {
     let none: [@GAME@.World; 0] = []
-    rend.play.open<@GAME@.World>(RULES, seed, profile, 1, 0, mut r, mut h, mut none, mut o, INBOX)
+    rend.play.open<@GAME@.World>(RULES, seed, profile, 1, 0, mut r, mut h, mut none, mut o, CHECK_INBOX)
 }
 
 @export("rend_check_advance")
-pub fn check_advance(keys: u32, mut r: [@GAME@.World], mut h: [u32], mut o: [u32]) -> u32 {
+pub fn check_advance(keys: u32, x: u32, y: u32, mut r: [@GAME@.World], mut h: [u32], mut o: [u32]) -> u32 {
     let none: [@GAME@.World; 0] = []
-    rend.play.advance<@GAME@.World>(RULES, keys, 0, 0, rend.pixels.SOURCE_SCRIPT, mut r, mut h, mut none, mut o, INBOX)
+    rend.play.advance<@GAME@.World>(RULES, keys, x, y, rend.pixels.SOURCE_SCRIPT, mut r, mut h, mut none, mut o, CHECK_INBOX)
 }
 
 @export("rend_check_agent")
 pub fn check_agent(policy: u32, r: [@GAME@.World], mut h: [u32]) -> u32 {
-    rend.play.agent<@GAME@.World>(RULES, r, policy, mut h, INBOX)
+    rend.play.agent<@GAME@.World>(RULES, r, policy, mut h, CHECK_INBOX)
 }
+
+@export("rend_check_observe")
+pub fn check_observe(r: [@GAME@.World], mut fields: [u32]) -> u32 { @GAME@.World.observe(r[0], mut fields) }
+
+@export("rend_check_outcome")
+pub fn check_outcome(r: [@GAME@.World]) -> u32 { @GAME@.World.outcome(r[0]) }
 
 @export("rend_check_profile")
 pub fn check_profile(r: [@GAME@.World]) -> u32 { rend.play.profile<@GAME@.World>(RULES, r) }
@@ -46,8 +52,10 @@ pub fn check_draw(r: [@GAME@.World], h: [u32], mut frame: [@PICTURE@], mut o: [u
 // The same functions, over words. `one` counts worlds and `pictures` what the renderer's frame is made of.
 extern service Session {
     fn open(seed: u32, profile: u32, @ptr mut r: [u32], one: std.ffi.CSize, mut h: [u32], mut o: [u32]) -> u32 = "rend_check_open"
-    fn advance(keys: u32, @ptr mut r: [u32], one: std.ffi.CSize, mut h: [u32], mut o: [u32]) -> u32 = "rend_check_advance"
+    fn advance(keys: u32, x: u32, y: u32, @ptr mut r: [u32], one: std.ffi.CSize, mut h: [u32], mut o: [u32]) -> u32 = "rend_check_advance"
     fn agent(policy: u32, @ptr r: [u32], one: std.ffi.CSize, mut h: [u32]) -> u32 = "rend_check_agent"
+    fn observe(@ptr r: [u32], one: std.ffi.CSize, mut fields: [u32]) -> u32 = "rend_check_observe"
+    fn outcome(@ptr r: [u32], one: std.ffi.CSize) -> u32 = "rend_check_outcome"
     fn profile(@ptr r: [u32], one: std.ffi.CSize) -> u32 = "rend_check_profile"
     fn draw(@ptr r: [u32], one: std.ffi.CSize, h: [u32], @ptr mut frame: [u32], pictures: std.ffi.CSize, mut o: [u32]) -> u32 = "rend_check_draw"
     fn trapped() -> i32 = "rend_check_cdylib_last_trap"
@@ -88,7 +96,7 @@ fn Side.play(mut side: Side, round: u32, tick: u32, given: u32) needs { Session 
         keys = Session.agent(round - 1, side.run, one(), mut side.notes)
         side.finished("agent ${round - 1} $tick")?
     }
-    let played = Session.advance(keys, mut side.run, one(), mut side.notes, mut side.output)
+    let played = Session.advance(keys, 0, 0, mut side.run, one(), mut side.notes, mut side.output)
     side.finished("tick $tick")?
     if played != 1 { fail Wrong { text: "refused $tick $round $keys" } }
 }
@@ -114,7 +122,7 @@ fn check(dirt: [u32]) needs { Session } fails { Wrong } {
     let ones = Side.new("ones")
     let random: u32 = 1
     // The first round has no policy. It holds each random set of keys for a few ticks.
-    for round in 0..POLICIES + 1 {
+    for round in 0..CHECK_POLICIES + 1 {
         for i in 0..dirt.len() {
             zeros.run[i] = 0
             ones.run[i] = dirt[i]
@@ -126,7 +134,7 @@ fn check(dirt: [u32]) needs { Session } fails { Wrong } {
         zeros.begin(0)?
         ones.begin(0)?
         if differs(zeros.run, ones.run) is .Some(byte) { fail Wrong { text: "reset $byte" } }
-        for tick in 0..TICKS {
+        for tick in 0..CHECK_TICKS {
             if round == 0 && tick % 6 == 0 { random = mash(random) }
             let keys = random >> 8 & KEYS
             zeros.play(round, tick, keys)?
@@ -136,13 +144,13 @@ fn check(dirt: [u32]) needs { Session } fails { Wrong } {
     }
     // What a player saves, and what a recording starts with, must lead back to the same world.
     for i in 0..33u32 {
-        let value = if i == 0 { PROFILE } else { 1u32 << (i - 1) }
-        if value == 0 || value > PROFILE { break }
+        let value = if i == 0 { CHECK_PROFILE } else { 1u32 << (i - 1) }
+        if value == 0 || value > CHECK_PROFILE { break }
         zeros.begin(value)?
         let first = zeros.run.clone()
         let kept = Session.profile(zeros.run, one())
         zeros.finished("profile")?
-        if kept > PROFILE { fail Wrong { text: "profile $kept $value" } }
+        if kept > CHECK_PROFILE { fail Wrong { text: "profile $kept $value" } }
         zeros.begin(kept)?
         if differs(zeros.run, first) is .Some(_) { fail Wrong { text: "profile $kept $value" } }
     }
@@ -166,14 +174,14 @@ fn picture(mut side: Side) needs { Session } fails { Wrong } {
 }
 
 /// Takes the file with the other legal values, one byte for each byte of the world.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+fn validate() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, Session } {
     let args = std.os.args()
     if args.len() == 0 { return 2 }
     let bytes = std.sys.Fs.read(args[0]) ?? []
     if bytes.len() != WORLD { return 2 }
     let dirt = filled(WORLD / 4, 0)
     for i in 0..bytes.len() { dirt[i / 4] = dirt[i / 4] | bytes[i].to_u32() << (i % 4 * 8).to_u32() }
-    let result = provide { Session } { try { check(dirt)? } }
+    let result = try { check(dirt)? }
     if result is .Err(wrong) {
         std.sys.Stdio.write_out("problem ${wrong.text}\n") ?? ()
         return 3

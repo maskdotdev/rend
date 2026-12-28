@@ -1,12 +1,12 @@
 namespace projects
 
 // One run needs no scheduler. Replace the campaign's entry with a small program around the session that every
-// player opens. The part that knows the game goes into its own namespace, as in tools/pixels/session.mjs.
+// player opens. A typed recorder links the checked session. A word game exposes its private functions from its own package.
 
 priv const SINGLE_FOLDER: str = "tools/pixels/worker"
 priv const SINGLE_NOTES: u64 = 32 // rend.play.NOTES
 
-priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Value, room: u64)
+priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Value)
     needs { std.sys.Fs } fails { Invalid } {
     let name = field(project, "name").as_str() ?? ""
     let home = field(project, "home").as_str() ?? ""
@@ -17,12 +17,18 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     let package = files.lookup("${at}/package.blood") ?? ""
     if !package.contains("Dep { name: \"rend\"") { fail Invalid { message: "${home}/package.blood needs Dep { name: \"rend\" }" } }
 
-    let values = single_values(files, project, name, at, typed, room)?
-    let game = if typed { "single_typed" } else { "single_words" }
-    files.insert(session, stage_fill(single_template(root, game)?, values)?)
+    let values = single_values(files, project, name, at, typed)?
+    files.insert("worker_entry/src/main.blood", stage_fill(single_template(root, "single")?, values)?)
+    if typed {
+        let check = typed_entry(single_template(root, "validate")?, project)
+        let run = single_template(root, "single_typed")?
+        files.insert("worker_entry/src/session.blood", "${check}${run}")
+        files.insert("worker_entry/package.blood", typed_manifest(name, false))
+        return
+    }
+    files.insert(session, stage_fill(single_template(root, "single_words")?, values)?)
     files.insert("worker_entry/package.blood",
         "Package { name: \"worker_entry\", entry: \"worker_entry.main\", deps: [Dep { name: \"${name}\" }] }\n")
-    files.insert("worker_entry/src/main.blood", stage_fill(single_template(root, "single")?, values)?)
 }
 
 priv fn single_template(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
@@ -41,7 +47,7 @@ priv fn single_bits(size: u64) -> u64 {
     bits
 }
 
-priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, at: str, typed: bool, room: u64)
+priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, at: str, typed: bool)
     -> Map<str, str> fails { Invalid } {
     let tape = field(project, "tape")
     let magics = field(tape, "magic")
@@ -70,25 +76,18 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let initial = field(project, "initial")
     for i in 0..initial.len() { opening.push("${single_side(initial, i)}") }
 
-    let limits = field(field(project, "screen"), "min")
-    let box = if !inbox { "" } else {
-        let text = "words: ${single_number(messages, "words")}, queue: ${single_number(messages, "queue")}, engine: ${single_number(messages, "engineWords")}"
-        if stage.is_array() {
-            text.push(", min_w: ${single_side(limits, 0)}, min_h: ${single_side(limits, 1)}, max_w: ${single_side(stage, 0)}, max_h: ${single_side(stage, 1)}")
-        }
-        text
-    }
-
     let out = Map.new<str, str>()
     out.insert("GAME", name.clone())
-    out.insert("ROOM", "${room}")
+    out.insert("PREFIX", if typed { "" } else { "${name}." })
+    out.insert("SERVICE", if typed { ", Session" } else { "" })
+    out.insert("NEEDS", if typed { " needs { Session }" } else { "" })
+    out.insert("ERROR", if typed { "?" } else { "" })
+    out.insert("VALIDATE", if typed { "if args.len() == 1 { return validate() }\n    " } else { "" })
     out.insert("WIDTH", "${width}")
     out.insert("HEIGHT", "${height}")
     out.insert("KEYS", "${single_number(project, "keys")}")
     out.insert("WORDS", "${single_number(project, "words")}")
     out.insert("VERSIONS", "${rules}")
-    out.insert("HISTORY", "${history}")
-    out.insert("INBOX", box)
     out.insert("POLICIES", "${policies}")
     out.insert("METRICS", "${metrics.len()}")
     out.insert("LABELS", std.text.join(labels, ", "))

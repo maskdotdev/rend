@@ -30,6 +30,8 @@ cp -R "$dir/src/tools/pixels/worker/src" "$dir/catalog/tools/pixels/worker/"
 cp tools/pixels/worker/package.blood tools/pixels/worker/*.blood.in "$dir/catalog/tools/pixels/worker/"
 cp -R "$dir/src/engine" "$dir/catalog/"
 cp -R templates/lantern "$dir/catalog/examples/"
+cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
+cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
@@ -65,6 +67,12 @@ done
         ./rend playtest lantern --policy pilot --trials 4 --jobs 2 > campaign
         grep -qF '"runs":4' campaign
         grep -qF '"jobs":2' campaign
+        # Swarm's 100,000 birds have no default initializer. Compare the entire
+        # six-tick recording to the independent WebAssembly player's bytes.
+        ./rend playtest ./swarm --policy leader --ticks 6 --save flight > large
+        grep -qF '"hash":2652451544' large
+        printf 'SWM1\001\000\000\000\000\000\000\000\006\000\000\000\330\062\031\236\216\354\121\016\011\000\000\000\000\000\120\000' > expected
+        cmp flight expected
         export BLOOD="$dir/no-compiler"
         (cd examples/lantern && ../../rend games . --json) > by-folder
         cmp by-name by-folder
@@ -90,4 +98,4 @@ done
     grep -qF '"assertion_passed":true,' retry
 )
 cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
-echo "Blood discovered, played and recorded Lantern without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
+echo "Blood played and recorded Lantern and Swarm without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

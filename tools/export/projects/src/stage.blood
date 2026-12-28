@@ -44,7 +44,7 @@ priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool
     members.push("worker_entry")
     files.insert("workspace.blood", "Workspace { members: ${core_list(members).encode()} }\n")
     if single {
-        single_files(mut files, root, project, room)?
+        single_files(mut files, root, project)?
         return files
     }
     let typed = field(project, "typed").as_bool() ?? false

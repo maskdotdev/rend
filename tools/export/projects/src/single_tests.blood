@@ -16,7 +16,7 @@ priv fn single_game(at: str) -> Map<str, str> {
 priv fn single_try(files: Map<str, str>, project: str) -> str needs { std.sys.Fs } {
     try {
         let made = files.clone()
-        single_files(mut made, std.sys.Fs.resolve(".")?, std.json.Value.parse(project)?, 64)?
+        single_files(mut made, std.sys.Fs.resolve(".")?, std.json.Value.parse(project)?)?
         "generated"
     } catch {
         Invalid { message } => message,
@@ -51,10 +51,9 @@ test "single run fills tokens once and keeps attributes" {
 
 test "single run knows a typed game's messages, stage and pictures" {
     let project = std.json.Value.parse(SINGLE_TYPED)?
-    let values = single_values(Map.new<str, str>(), project, "moth", "examples/moth", true, 128)?
+    let values = single_values(Map.new<str, str>(), project, "moth", "examples/moth", true)?
     single_expect(values, [
-        ("ROOM", "128"), ("HISTORY", "49"), ("INBOXAT", "38"), ("INBOXROOM", "8"), ("PLACES", "3"), ("PICTURES", "4"),
-        ("INBOX", "words: 4, queue: 2, engine: 16, min_w: 300, min_h: 200, max_w: 1920, max_h: 1080"),
+        ("INBOXAT", "38"), ("INBOXROOM", "8"), ("PLACES", "3"), ("PICTURES", "4"),
         // The recording has room for the largest stage, whatever --screen chose.
         ("YSHIFT", "11"), ("RUNSHIFT", "22"), ("OPENINGS", "8"), ("OPENING", "1, 6, 800, 600, 0, 0, 0, 0"),
         ("MAGIC", "826823757"), ("PROFILE", "255"), ("POLICIES", "2"), ("METRICS", "2"), ("LABELS", "\"hits\", \"far\""),
@@ -65,13 +64,13 @@ test "single run calls a word game's own functions" {
     let files = Map.new<str, str>()
     files.insert("games/old/src/old.blood", "namespace old\n\npub fn tick_version(v: u32, keys: u32) -> u32 { 1 }\n")
     let project = std.json.Value.parse(SINGLE_WORDED)?
-    single_expect(single_values(files, project, "old", "games/old", false, 64)?, [
+    single_expect(single_values(files, project, "old", "games/old", false)?, [
         ("TICK", "tick_version(version, keys, x, y, mut s)"), ("AGENT", "agent(s, policy)"), ("START", "start_profile(policy)"),
         ("OUTCOME", "outcome(g.world)"), ("OBSERVE", "observe(2, g.world, mut fields)"),
-        ("VERSIONS", "2"), ("HISTORY", "0"), ("INBOXROOM", "0"), ("YSHIFT", "10"), ("RUNSHIFT", "20"),
+        ("VERSIONS", "2"), ("INBOXROOM", "0"), ("YSHIFT", "10"), ("RUNSHIFT", "20"),
     ])
     // Without policies or metrics a game need not define any of them.
-    single_expect(single_values(files, std.json.Value.parse(SINGLE_BARE)?, "bare", "examples/bare", false, 64)?, [
+    single_expect(single_values(files, std.json.Value.parse(SINGLE_BARE)?, "bare", "examples/bare", false)?, [
         ("TICK", "tick(keys, x, y, mut s)"), ("AGENT", "0"), ("START", "0"), ("OUTCOME", "0"), ("OBSERVE", "0"),
         ("LABELS", ""), ("OPENINGS", "0"), ("OPENING", ""), ("YSHIFT", "11"), ("RUNSHIFT", "23"),
     ])
@@ -98,13 +97,23 @@ test "single run replaces the campaign's entry" {
         let root = std.sys.Fs.resolve(".")?
         for sample in [(SINGLE_TYPED, "examples/moth", "moth"), (SINGLE_WORDED, "games/old", "old"), (SINGLE_BARE, "examples/bare", "bare")] {
             let files = single_game(sample.1)
-            single_files(mut files, root, std.json.Value.parse(sample.0)?, 64)?
+            single_files(mut files, root, std.json.Value.parse(sample.0)?)?
             assert files.len() == 4
-            let session = files.lookup("${sample.1}/src/rend_session.blood") ?? ""
             let main = files.lookup("worker_entry/src/main.blood") ?? ""
-            assert session.starts_with("namespace ${sample.2}\n") && main.starts_with("namespace worker_entry\n")
-            assert !single_left(session) && !single_left(main)
-            assert (files.lookup("worker_entry/package.blood") ?? "").contains("deps: [Dep { name: \"${sample.2}\" }]")
+            let package = files.lookup("worker_entry/package.blood") ?? ""
+            assert main.starts_with("namespace worker_entry\n") && !single_left(main)
+            assert package.contains("Dep { name: \"${sample.2}\" }")
+            if sample.0 == SINGLE_TYPED {
+                let session = files.lookup("worker_entry/src/session.blood") ?? ""
+                assert session.contains("const HISTORY: u64 = 49") && !single_left(session)
+                assert session.contains("words: 4, queue: 2, engine: 16, continuous: false, min_w: 300, min_h: 200, max_w: 1920, max_h: 1080")
+                assert session.contains("Vec.filled(WORLD / 4, 0u32)") && !session.contains("World {}")
+                assert main.contains("return validate()") && package.contains("rend_check_*")
+            } else {
+                let session = files.lookup("${sample.1}/src/rend_session.blood") ?? ""
+                assert session.starts_with("namespace ${sample.2}\n") && !single_left(session)
+                assert !main.contains("return validate()") && !package.contains("rend_check_*")
+            }
         }
     }
 }

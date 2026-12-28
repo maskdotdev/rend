@@ -20,8 +20,6 @@ impl rend.pixels.Game for RendSession {
 /// One scripted run. A world of words has neither notes nor messages.
 pub struct RendRun { world: Vec<u32>, pub notes: Vec<u32>, output: Vec<u32> }
 
-pub fn rend_outgrown() -> u64 { 0 }
-
 pub fn RendRun.new() -> RendRun {
     RendRun { world: Vec.filled(@WORDS@, 0u32), notes: [], output: Vec.filled(rend.pixels.OUTPUT, 0u32) }
 }
