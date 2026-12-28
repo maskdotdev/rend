@@ -134,7 +134,7 @@ For cross-player evidence, run `./rend replay GAME FILE --target both --evidence
 ./rend runs driftline                     # what happened, and which moments to look at
 ```
 
-Open the address on a phone and play. **Runs come back as ordinary recordings**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key.
+Open the address on a phone and play. **Runs come back as ordinary recordings**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key, at the top left. If it covers something of the game there, choose `--flag top`, `bottom-left` or `bottom-right`. Buttons on the screen are usually at the bottom and a headline at the top.
 
 `runs` replays each recording under the rules that made it. It lists how long the run lasted, how it ended, whether another one followed and what the player said. A recording of a game with its own title screen can hold several rounds. Below that, it suggests up to five sheets: first the marked moments, then runs that someone left halfway, the last end before they stopped and the quickest loss. It has no score. `--json` gives an agent the same facts.
 

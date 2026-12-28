@@ -250,6 +250,19 @@ vec4 material(int which, vec2 uv, uint data, vec2 effects) {
 
 `c.material(0, area, data)` draws an area with it. `which` tells several materials of one game apart, `uv` runs from 0 to 1 over the area, and `data` and `effects` are what the call passed. Return a color multiplied by its alpha. `uTime` is the clock of the scene in seconds, so a paused or replayed tick looks the same. `uBack` is the background picture. The language is GLSL ES 3.00, and `./rend` translates it for Metal.
 
+**Take noise from whole numbers.** The usual `fract(sin(dot(p, k)) * 43758.5)` keeps only the last digits of a sine, and every graphics card rounds those in its own way. So grain, stars or cracks look different from one device to the next. Whole numbers are the same everywhere.
+
+```glsl
+/** A number from 0 up to 1 for a cell, such as uvec2(uv * 64.0). */
+float noise(uvec2 cell) {
+    uint n = (cell.x * 1597334677u) ^ (cell.y * 3812015801u);
+    n = (n ^ (n >> 15u)) * 2246822519u;
+    return float((n ^ (n >> 13u)) >> 8u) / 16777216.0;
+}
+```
+
+A cell counts from 0, so add an offset before `uvec2` if a place can be negative. When `./rend` packs a shader of yours with the usual form in it, it prints the file and the line. It knows only that spelling and builds the game all the same.
+
 To change how a picture looks, such as a map under a lantern, give the material a piece of the current page as its last argument.
 
 ```blood
@@ -365,7 +378,22 @@ fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
 }
 ```
 
-`Bursts` keeps the last eight. With `every` a recipe lets its particles out one after the other, and with a `count` of 0 it never stops, like the smoke of a chimney. Keep such a stream as a `rend.Burst` in a field of its own, draw it with its own `draw` and end it by setting `until` to a tick. A `Trail` remembers 64 places for what something leaves on its way. Its particles live at most 62 ticks, and in ticks without a `mark` it leaves a gap.
+`Bursts` keeps the last eight. With `every` a recipe lets its particles out one after the other, and with a `count` of 0 it never stops, like the smoke of a chimney. Keep such a stream as a `rend.Burst` in a field of its own, draw it with its own `draw` and end it by setting `until` to a tick.
+
+If more than eight can be in the air together, keep them in an array of your own. It draws one burst after the other, where `Bursts` puts the smoke of all of them under the fire of all of them.
+
+```blood
+sparks: [rend.Burst; 24] = [rend.Burst {}; 24], next: u32 = 0, // in the world
+
+w.sparks[(w.next % 24).to_u64()] = rend.Burst { looks: SPARKS, x: w.x, y: w.y, born: w.tick, seed: w.seed }
+w.next += 1
+
+for one in w.sparks { one.draw(LOOKS, time, mut c) } // in the drawing
+```
+
+**The seed of the run is enough.** Each burst already mixes in its place, its tick and its turn, so two of them differ. Only bursts with all three in common need seeds of their own.
+
+A `Trail` remembers 64 places for what something leaves on its way. Its particles live at most 62 ticks, and in ticks without a `mark` it leaves a gap.
 
 The renderer skips a whole burst once every particle it started together has expired. A recipe with all four alpha values zero also skips the particle loop. Even the faintest nonzero alpha still goes through the usual blending rules.
 

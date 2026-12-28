@@ -57,6 +57,9 @@ const head = "uniform sampler2D uLake; uniform sampler2D uAtlas; uniform float u
 /** A material of its own for a test. Its first line is line 4. */
 export const material = text => [{ file: "test.frag", text: head + text }]
 
+/** The noise that docs/drawing.md gives to games. */
+export const noise = read("docs/drawing.md").text.match(/^float noise\([^]*?^}$/m)[0]
+
 /** One small material for each part of the language that lanes could get wrong. `p` runs from 0 to 8 over the picture. */
 export const programs = Object.fromEntries(Object.entries({
   returns: ["vec3 f(vec2 p){ if(p.x<2.) return vec3(1.,0.,0.); if(p.y<3.){ if(p.x>5.) return vec3(0.,1.,0.); p.x+=1.; } return vec3(fract(p),.5); }", "c=f(p);"],
@@ -65,6 +68,7 @@ export const programs = Object.fromEntries(Object.entries({
   outs: ["void f(inout float a,out vec2 b,float d){ if(d>4.){ b=vec2(1.,0.); return; } a+=.5; b=vec2(d/8.,a); }", "float a=p.y/16.; vec2 b; f(a,b,p.x); c=vec3(a,b);"],
   swizzles: ["", "vec4 v=vec4(p,p*.5)/8.; v.xy=v.yx; v.zw+=v.xy*.2; v.wx*=vec2(.5,2.); c=v.wzx; c.r=c.b; vec3 k=vec3(0.); k[1]=.4; k[int(p.x)%3]=.9; c=mix(c,k,.5);"],
   integers: ["", "int a=int(p.x*4.)-16, b=int(p.y)-4; uint u=uint(p.x*31.)*2654435761u; c=vec3(float((a/3+8)&15)/15.,float(u>>24u)/255.,float((abs(a)%5+4)*(b<0?1:2))/18.); if(b!=0) c.x+=float(a/b)*.02; c.z+=float(1<<(int(p.y)&3))*.01+float(-9>>1)*.001;"],
+  noise: [noise, "c=vec3(noise(uvec2(p*4.)),noise(uvec2(p.yx*9.)+4000000000u),noise(uvec2(p.x*200.,0.)));"],
   choices: ["float g(float x){ float s=0.; for(int i=0;i<4;i++) if(x>float(i)) s+=.2; return s; }", "c.x=p.x>4.?g(p.y):g(p.x); bool t=p.x>2.&&g(p.y)>.3||p.y<1.; c.y=t?.8:.1; c.z=(p.x>4.^^p.y>4.)?.7:.2; if(!t) c=c.zyx; else if(p.x<3.) c.xy=vec2(.3);"],
   arrays: ["", "const vec3 k[4]=vec3[4](vec3(1.,0.,0.),vec3(0.,1.,0.),vec3(0.,0.,1.),vec3(1.)); float w[3]; for(int i=0;i<w.length();i++) w[i]=float(i)*.3; w[int(p.y)%3]+=.2; c=k[int(p.x*.5)]*w[int(p.x)%3]+w[1]*.3;"],
   matrices: ["", "mat2 m=mat2(cos(p.x),sin(p.x),-sin(p.x),cos(p.x)); vec2 v=m*(p/8.-.5), t=(p/8.-.5)*m; mat3 k=mat3(1.); k[1]=vec3(.2,.5,p.y/8.); c=k*vec3(v+.5,.5)*.6+vec3(t,0.)*.2; mat2 q=m*m*.5; c.x+=q[0].y*.2;"],

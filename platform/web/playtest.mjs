@@ -5,9 +5,8 @@ const LONGEST = 216000; // inputs of a full recording. The game goes on without 
 const CLOSING = 60000; // characters that a browser still sends for a page that is closing
 export const SAYS = ["Fun", "Dull", "Unfair", "Confusing"];
 
-const STYLE = `#mark { position: fixed; z-index: 3; top: max(6px, env(safe-area-inset-top)); left: max(6px, env(safe-area-inset-left));
-  width: 44px; height: 44px; border: 0; border-radius: 50%; background: #05091280; color: #ffedcc; font: 20px system-ui; opacity: .8;
-  touch-action: manipulation; -webkit-tap-highlight-color: transparent }
+const STYLE = `#mark { position: fixed; z-index: 3; left: calc(50% - 22px); width: 44px; height: 44px; border: 0; border-radius: 50%;
+  background: #05091280; color: #ffedcc; font: 20px system-ui; opacity: .8; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
 #over { position: fixed; z-index: 4; inset: 0; display: grid; place-items: center; background: #05091280 }
 #say { width: min(22em, 92vw); max-height: 96dvh; overflow: auto; padding: 1em; display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
   background: #100f17; border: 1px solid #ffedcc40; border-radius: .8em }
@@ -38,7 +37,7 @@ function player() {
  * sees a practice that no recording holds. `hold(on)` stops and starts the game's clock.
  */
 export function createWitness({ length, encode, practicing, hold }) {
-  const { game, rules, visit, pass } = JSON.parse(document.getElementById("playtest").textContent);
+  const { game, rules, visit, pass, flag } = JSON.parse(document.getElementById("playtest").textContent);
   const who = player(), touch = matchMedia("(any-pointer: coarse)").matches, now = () => Math.round(performance.now());
   let keeping = true, run = 0, began = 0, last = 0, over = false, marks = [], error, full, sent = "", copies = 0;
   const waiting = new Map(); // the newest copy of each run that has not arrived
@@ -70,6 +69,9 @@ export function createWitness({ length, encode, practicing, hold }) {
   mark.tabIndex = -1;
   mark.hidden = true;
   mark.ariaLabel = "Say something about this moment";
+  // "top", or a corner such as "bottom-left".
+  for (const side of flag.split("-")) mark.style[side] = `max(6px, env(safe-area-inset-${side}))`;
+  if (flag.endsWith("right")) mark.style.left = "auto";
   app.append(style, mark);
 
   mark.onclick = () => {
