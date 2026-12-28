@@ -143,6 +143,7 @@ try {
       try {
         if (adaptive) {
           await adaptiveProbe(client, url, engine.name())
+          if (!compact) await rejectedOpening(client, url, engine.name())
           if (engine === chromium) {
             await adaptiveProbe(client, url, engine.name(), true)
             if (!compact) {
@@ -335,6 +336,44 @@ async function networkProbe(browser, project, previewOnly = false) {
 
 // Observe storage and actual rendered pixels through a pressure cycle.
 // Reading sampler LOD alone would miss a retained full-size allocation.
+// Refuse just the compact shader. The real first list must still render
+// exactly once, without a synthetic frame, tick or recording entry.
+async function rejectedOpening(browser, url, engine) {
+  const page = await browser.newPage()
+  await page.addInitScript(() => {
+    const gl = WebGL2RenderingContext.prototype, source = gl.shaderSource
+    window.opening = []
+    gl.shaderSource = function(shader, text) {
+      if (text.includes("#define REND_SIMPLE 1")) text += "\n#error rejected_compact\n"
+      source.call(this, shader, text)
+    }
+    for (const key of ["linkProgram", "getProgramParameter", "texStorage2D", "drawArraysInstanced", "deleteProgram"]) {
+      const original = gl[key]
+      gl[key] = function(...args) {
+        if (key !== "getProgramParameter" || args[1] === this.LINK_STATUS) opening.push(key)
+        return original.apply(this,args)
+      }
+    }
+  })
+  try {
+    await page.goto(url)
+    await page.waitForFunction(() => window.rendTest || !failure.hidden)
+    const result = await page.evaluate(() => {
+      if (!window.rendTest) throw Error(failure.textContent)
+      return { calls:opening, tick:rendTest.snapshot()[0], recorded:rendTest.stats().recorded,
+        pixel:[...rendTest.pixels().slice(0,4)] }
+    })
+    assert.equal(result.tick,0)
+    assert.equal(result.recorded,0)
+    assert.deepEqual(result.pixel,[16,32,48,255])
+    const storage = result.calls.indexOf("texStorage2D")
+    assert(result.calls.indexOf("linkProgram") < storage && storage < result.calls.indexOf("getProgramParameter"))
+    assert.deepEqual(result.calls.filter(k => k !== "texStorage2D"),
+      ["linkProgram","getProgramParameter","deleteProgram","linkProgram","getProgramParameter","drawArraysInstanced"])
+    console.log(engine,"overlapped first link, recovered the title without extra draws")
+  } finally { await page.close() }
+}
+
 async function adaptiveProbe(browser, url, engine, fallback = false) {
   const page = await browser.newPage({ viewport:{ width:256, height:128 } })
   page.on("pageerror", err => console.error(err))

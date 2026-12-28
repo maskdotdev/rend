@@ -533,10 +533,18 @@ function step(delay, input, restoring) {
   if (@PACE@) stopwatch.mark("tick");
 }
 
-function draw(alpha) {
+function packFrame(alpha) {
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
     alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
   if (@PACE@) stopwatch.mark("draw");
+}
+
+function draw(alpha) {
+  packFrame(alpha);
+  showFrame(alpha);
+}
+
+function showFrame(alpha) {
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
   if (@SCREEN@) stage.show(picture);
@@ -915,7 +923,7 @@ async function start() {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
     presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, baked: @BAKED@, gl: graphics, preserve }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
-    (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
+    if (!@VARIANTS@) (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (@SCREEN@ || !testing) sharpen();
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads,
@@ -951,7 +959,13 @@ async function start() {
     while (watch) step(0);
     if (!(flags & REMATCH)) throw Error("The game offers no practice at the end of this replay.");
   }
-  draw(256);
+  if (@VARIANTS@) {
+    // The same first Blood list chooses the program and reaches the GPU.
+    // No warm-up draw, simulated tick or second traversal of the quads.
+    packFrame(256);
+    (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1)).commit();
+    showFrame(256);
+  } else draw(256);
   if (@READER@) reader.show(0);
   attach();
   if (testing) {

@@ -441,7 +441,8 @@ export async function yieldDetail(decide, slot, ticket, wanted) {
 }
 
 export function createAdaptive(project, listen, redraw, schedule, detailWait) {
-  return pictures(project, listen, redraw, colors, bakedBands, predictions, residency, schedule, yieldDetail.bind(null, detailWait))
+  return pictures(project, listen, redraw, colors, bakedBands, predictions, residency, schedule,
+    detailWait && yieldDetail.bind(null, detailWait))
 }
 
 export function createProgressive(project, listen, redraw) {
@@ -744,6 +745,9 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive, sc
       }
     },
     follow() {
+      // An adaptive player packs the first frame before attaching GL.
+      // attach() follows the final requests with the actual GPU format.
+      if (!gl) return
       let next, changed = false
       for (let i = 0; i < places; i++) {
         const file = wanted[i] & 0x3fffffff

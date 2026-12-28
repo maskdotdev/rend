@@ -10,6 +10,7 @@ const COARSE = 4 // the light has a pixel for this many of the screen, along eac
 // A game's own materials get a program of their own. A card reserves room for the largest way through a program, so in one with
 // everything each letter and sprite would pay for them. A game can part them once more for the same reason, with REND_SPLIT.
 const OWN = "#define REND_MATERIAL 1\n", ONLY = OWN + "#define REND_ONLY_MATERIAL 1\n", KIND = 7, MATERIALS = 128
+const VARIANTS = "#define REND_VARIANTS 1\n", SIMPLE = "#define REND_SIMPLE 1\n"
 const SPLIT = /^#define REND_SPLIT (\d+)$/m, HALVES = ["#define REND_BELOW 1\n", "#define REND_ABOVE 1\n"]
 
 const HEAD = "#version 300 es\nprecision highp float; precision highp int;\nprecision highp sampler2D;\n"
@@ -141,7 +142,7 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
   if (!gl) return null
   let specialize, program, own = [], split, cover, lists, textures, light, backgrounds, page, turn = 0 // `own` are the programs for materials, those from `split` on in the second
 
-  function link(vertex, fragment, inputs) {
+  function submit(vertex, fragment, inputs) {
     const made = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].map(([type, text]) => {
       const shader = gl.createShader(type)
       gl.shaderSource(shader, text)
@@ -152,6 +153,10 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
     })
     inputs.forEach((name, at) => gl.bindAttribLocation(made, at, name))
     gl.linkProgram(made)
+    return { made, shaders }
+  }
+
+  function finish({ made, shaders }) {
     if (!gl.getProgramParameter(made, gl.LINK_STATUS)) {
       if (gl.isContextLost()) throw Error("The browser took the graphics card away while the game was loading")
       const logs = [...shaders.map(shader => gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(made)].map(log => (log ?? "").replace(/\0/g, "").trim())
@@ -164,6 +169,24 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
       uniforms[name] = gl.getUniformLocation(made, name)
     }
     return { program: made, ...uniforms }
+  }
+
+  function link(vertex, fragment, inputs) {
+    return finish(submit(vertex, fragment, inputs))
+  }
+
+  const header = () => gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
+  let opening
+  function begin(vertex, fragment, simple) {
+    if (simple === undefined || !fragment.startsWith(VARIANTS) || gl.isContextLost()) return
+    const head = header()
+    opening = submit(head + vertex, head + (simple ? SIMPLE : "") + fragment, ["aPlace", "aStyle"])
+    opening.head = head
+    opening.simple = simple
+  }
+  function discard() {
+    if (opening) gl.deleteProgram(opening.made)
+    opening = undefined
   }
 
   function texture(unit, image, levels) {
@@ -194,10 +217,10 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
         throw Error(`This graphics card takes pictures of ${most} pixels a side at most, and the game has one of ${image.width} x ${image.height}`)
       }
     }
-    const head = gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
+    const head = opening?.head ?? header()
     const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment, parted = Number(SPLIT.exec(rest)?.[1] ?? Infinity)
     const ways = ["", ...(painted ? parted < Infinity ? HALVES.map(half => ONLY + half) : [ONLY] : [])]
-    const variants = fragment.startsWith("#define REND_VARIANTS 1\n")
+    const variants = fragment.startsWith(VARIANTS)
     const compile = way => link(head + vertex, head + way + rest, ["aPlace", "aStyle"])
     const next = []
     try {
@@ -225,13 +248,15 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
     // Blood certifies the first list. Once we need the full program it
     // stays active, even if the next frame is simple again.
     specialize = variants ? simple => {
+      const pending = opening
+      opening = undefined
       let made
       if (simple) {
-        try { made = compile("#define REND_SIMPLE 1\n") }
+        try { made = pending ? finish(pending) : compile(SIMPLE) }
         catch (error) { if (gl.isContextLost()) throw error }
       }
       if (!made) {
-        made = compile("")
+        made = pending && !simple ? finish(pending) : compile("")
         specialize = null
       }
       use(made, program)
@@ -258,6 +283,7 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
       gl.bindBuffer(gl.UNIFORM_BUFFER, list.clips)
       gl.bufferData(gl.UNIFORM_BUFFER, 255 * 16, gl.DYNAMIC_DRAW)
     }
+    if (opening) specialize(opening.simple)
   }
 
   function quads(from, count) {
@@ -380,9 +406,10 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { pictures?.lost(); specialize = program = cover = lists = textures = light = backgrounds = undefined; own = [] }
+  function forget() { pictures?.lost(); opening = specialize = program = cover = lists = textures = light = backgrounds = undefined; own = [] }
 
   function destroy() {
+    discard()
     for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
     if (cover) gl.deleteProgram(cover.program)
     for (const t of Object.values(textures ?? {})) gl.deleteTexture(t)
@@ -394,7 +421,7 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
   /** Whether a material of the game moves by itself. */
   const timed = () => own.some(each => each.uTime) || !!program?.uTime
 
-  return { gl, load, draw, timed, forget, destroy }
+  return { gl, begin, discard, load, draw, timed, forget, destroy }
 }
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
@@ -431,7 +458,7 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     art?.atlas.forEach(image => image.close())
     art?.back.forEach(image => image.close())
   }
-  async function prepare(bytes) {
+  async function prepare(bytes, simple) {
     if (bytes.length < 44) throw Error("Invalid artwork for quads")
     const info = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 44, 44)
     if (info.getUint32(0) !== 0x52504131 || info.getUint32(8, true) !== 3) throw Error("Invalid artwork for quads")
@@ -443,6 +470,10 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     if (sharp > 1) throw Error("Invalid atlas filter")
     const sheets = atlasPages(parts[2])
     const files = [...sheets, ...backgroundPages(parts[3])]
+    const vertex = text(parts[0]), fragment = text(parts[1])
+    // Submit the exact first program before decoding. Checking link
+    // status or uniforms here would serialize the GPU and image work.
+    if (!shown) quads.begin(vertex, fragment, simple)
     // Only one deflated atlas may occupy staging memory at a time.
     let previous = Promise.resolve()
     const decoded = await Promise.allSettled(files.map((file, i) => {
@@ -452,17 +483,19 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     }))
     const failed = decoded.find(result => result.status === "rejected")
     if (failed) {
+      quads.discard()
       for (const result of decoded) result.value?.close()
       throw failed.reason
     }
     const images = decoded.map(result => result.value)
     const atlas = images.slice(0, sheets.length), back = images.slice(sheets.length)
-    const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas, back, sharp }
-    return { abort() { close(next) }, commit() {
+    const next = { vertex, fragment, atlas, back, sharp }
+    return { abort() { quads.discard(); close(next) }, commit() {
       const old = shown
       length = 0
       // Without a card everything waits for `webglcontextrestored` below.
       try { quads.load(next); ready = true } catch (error) {
+        quads.discard()
         if (!quads.gl.isContextLost()) { close(next); throw error }
         ready = false
       }
