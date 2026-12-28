@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { basename, join } from "node:path"
 import { out } from "./build.mjs"
 
-const NAME = 12 // letters of a build's name
+export const NAME = 12 // letters of a build's name that reports show
 
 // ---- Builds of the rules ----
 

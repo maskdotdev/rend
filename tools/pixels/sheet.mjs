@@ -1,11 +1,14 @@
 // ./rend replay GAME FILE --sheet FILE.png. Puts a few labelled moments of one recording into one picture, so that a
 // person or an AI can see at a glance how a run went. The recording is played to its end before anything is written.
 import { keyNames } from "./fields.mjs"
+import { number } from "./input.mjs"
 
-const WIDE = 1568 // many viewers shrink anything wider
+const WIDE = 1568, TALL = 3136 // many viewers shrink anything wider
 const CELL = 512, GAP = 8, SIZE = 2, LINE = 10 * SIZE, STEP = 6 * SIZE // of the letters
 export const MOST = 24 // moments in one sheet
 const STORY = 9, TAIL = [120, 60, 30, 0] // ticks before the end
+const NARROW = 8 * STEP // a cell has room for a moment between two ticks, however small its picture is
+const SMOOTH = 16 // the first word a session puts out has it when a picture between two ticks makes sense
 const BACK = [22, 22, 28], INK = [236, 236, 240], DIM = [160, 160, 172]
 
 // The characters from space to ~ on 5 x 7 dots. Each letter here is one row of five, from 0 to v. Some hang lower.
@@ -32,20 +35,53 @@ export function spread(length, count) {
   return [...new Set(Array.from({ length: count }, (_, i) => Math.round(i * length / (count - 1))))]
 }
 
-/** Plays a recording and returns its report with `shots`, each { tick, input, outcome, metrics, pixels }. `see` gives the
- *  picture of the world as it is. */
-export function capture(world, tape, moments, see) {
-  const wanted = new Set(moments), shots = [], observe = () => ({ outcome: world.outcome(), metrics: world.observe() })
+/** The moments that --at names, such as '480-540/2,600', in order and each once. */
+export function moments(text, length) {
+  const list = text.split(",").flatMap(part => {
+    const range = part.trim().match(/^(\d+)-(\d+)(?:\/(\d+))?$/)
+    if (!range) return number(part.trim(), "at", 0, length)
+    const [from, to] = range.slice(1, 3).map(text => number(text, "at", 0, length)), step = Number(range[3] ?? 1)
+    if (from > to || !step) throw Error(`--at ${part.trim()} names no moments. Write FROM-TO or FROM-TO/STEP`)
+    return Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => from + i * step)
+  })
+  return [...new Set(list)].sort((a, b) => a - b)
+}
+
+/** Plays a recording, gives a shot of each moment and returns the report. `see` gives the picture of the world as it is, or
+ *  with a number up to 256 on the way there from the tick before. With `between` above 1 a moment also has that many
+ *  pictures on this way, as a fast display would show them. Where the players show nothing between two ticks, there is one
+ *  picture that is `whole`, or with `fill` the same one every time. */
+export function* shoot(world, tape, moments, see, { between = 1, fill = false } = {}) {
+  const wanted = new Set(moments), observe = () => ({ outcome: world.outcome(), metrics: world.observe() })
   world.reset(tape.seed, tape.profile, tape.version, tape.first)
   for (let tick = 0; ; tick++) {
     const input = tick < tape.length ? tape.at(tick) : undefined
-    if (wanted.has(tick)) shots.push({ tick, ...(input && { input }), ...observe(), pixels: Buffer.from(see()) })
+    if (wanted.has(tick)) {
+      const whole = between > 1 && (tick === 0 || !(world.output[0] & SMOOTH)) && { whole: true }
+      for (let i = 1; i < between; i++) {
+        const at = tick - 1 + i / between
+        if (!whole) yield { tick: at, pixels: Buffer.from(see(Math.round(256 * i / between))) }
+        else if (fill) yield { tick: at, ...whole, pixels: Buffer.from(see(256)) }
+      }
+      yield { tick, ...whole, ...(input && { input }), ...observe(), pixels: Buffer.from(see(256)) }
+    }
     if (!input) break
-    world.tick(...input)
+    const [keys, x, y, batch] = input
+    world.tick(keys, x, y, batch, false)
   }
   const hash = world.codec.worldHash(world.s)
   if (hash !== tape.finalHash) throw Error("Replay diverged from the recorded state.")
-  return { seed: tape.seed, inputs: tape.length, ...observe(), hash, shots }
+  return { seed: tape.seed, inputs: tape.length, ...observe(), hash }
+}
+
+/** Plays a recording and returns its report with `shots`, each { tick, input, outcome, metrics, pixels }. */
+export function capture(world, tape, moments, see) {
+  const play = shoot(world, tape, moments, see), shots = []
+  for (;;) {
+    const { value, done } = play.next()
+    if (done) return { ...value, shots }
+    shots.push(value)
+  }
 }
 
 /** Makes a picture smaller by averaging what falls into each new pixel, or larger by repeating pixels. */
@@ -77,33 +113,99 @@ const wrap = (words, width) => words.reduce((lines, word) => {
 }, [])
 const numbers = metrics => Object.entries(metrics).map(([name, value]) => `${name} ${value}`)
 
-/** Lays out the shots of `capture` as { width, height, data, channels } for encodePng. */
-export function layout(project, { shots, seed, inputs, outcome, metrics }, note = "") {
-  const { width: w, height: h } = project, scale = Math.max(1, Math.floor(CELL / w))
-  const columns = Math.min(Math.ceil(Math.sqrt(shots.length)), Math.max(1, Math.floor((WIDE - GAP) / (Math.min(CELL, w * scale) + GAP))))
-  const wide = Math.min(w * scale, Math.floor((WIDE - GAP) / columns) - GAP), high = Math.max(1, Math.round(h * wide / w))
-  const width = GAP + columns * (wide + GAP), inner = width - 2 * GAP
-  const ended = { win: "won", loss: "lost", running: "still running" }[outcome]
-  const head = wrap([`${project.name} seed ${seed}`, `${ended} after ${inputs} inputs`, `${(inputs / 60).toFixed(1)} s`, ...numbers(metrics), ...(note ? [note] : [])], inner)
-  const facts = shots.map(({ metrics }) => wrap(numbers(metrics), wide)), lines = 1 + Math.max(...facts.map(({ length }) => length))
-  const top = GAP + head.length * LINE + GAP, tall = high + lines * LINE + 2 * GAP, height = top + Math.ceil(shots.length / columns) * tall
+/** An empty page for encodePng. `write` puts letters on it and `place` a picture in RGB. */
+function page(width, height) {
   const data = Buffer.alloc(width * height * 3)
   for (let i = 0; i < data.length; i++) data[i] = BACK[i % 3]
+  return { width, height, data, channels: 3,
+    write(text, x, y, color) {
+      [...text].forEach((letter, n) => {
+        const low = LOW.has(letter) ? 2 * SIZE : 0, code = letter.charCodeAt(0), glyph = 7 * ((code < 32 || code > 126 ? 63 : code) - 32)
+        for (let row = 0; row < 7 * SIZE; row++) for (let column = 0; column < 5 * SIZE; column++) {
+          if (!(parseInt(FONT[glyph + Math.floor(row / SIZE)], 32) >> 4 - Math.floor(column / SIZE) & 1)) continue
+          data.set(color, 3 * ((y + low + row) * width + x + n * STEP + column))
+        }
+      })
+    },
+    place(picture, x, y, wide, high) {
+      for (let row = 0; row < high; row++) picture.copy(data, 3 * ((y + row) * width + x), 3 * row * wide, 3 * (row + 1) * wide)
+    } }
+}
+const ended = { win: "won", loss: "lost", running: "still running" }
+const heading = (project, { seed, inputs, outcome }) => [`${project.name} seed ${seed}`, `${ended[outcome]} after ${inputs} inputs`, `${(inputs / 60).toFixed(1)} s`]
 
-  const write = (text, x, y, color) => [...text].forEach((letter, n) => {
-    const low = LOW.has(letter) ? 2 * SIZE : 0, code = letter.charCodeAt(0), glyph = 7 * ((code < 32 || code > 126 ? 63 : code) - 32)
-    for (let row = 0; row < 7 * SIZE; row++) for (let column = 0; column < 5 * SIZE; column++) {
-      if (!(parseInt(FONT[glyph + Math.floor(row / SIZE)], 32) >> 4 - Math.floor(column / SIZE) & 1)) continue
-      data.set(color, 3 * ((y + low + row) * width + x + n * STEP + column))
-    }
-  })
-  head.forEach((line, i) => write(line, GAP, GAP + i * LINE, INK))
+/** The size of `count` pictures of the whole stage beside and below each other. */
+export function cells({ width: w, height: h }, count) {
+  const scale = Math.max(1, Math.floor(CELL / w))
+  const columns = Math.min(Math.ceil(Math.sqrt(count)), Math.max(1, Math.floor((WIDE - GAP) / (Math.min(CELL, w * scale) + GAP))))
+  const width = Math.min(w * scale, Math.floor((WIDE - GAP) / columns) - GAP)
+  return { columns, width, height: Math.max(1, Math.round(h * width / w)) }
+}
+
+/** Lays out the shots of `capture` as { width, height, data, channels } for encodePng. */
+export function layout(project, { shots, seed, inputs, outcome, metrics }, note = "") {
+  const { width: w, height: h } = project, { columns, width: wide, height: high } = cells(project, shots.length)
+  const width = GAP + columns * (wide + GAP), inner = width - 2 * GAP
+  const head = wrap([...heading(project, { seed, inputs, outcome }), ...numbers(metrics), ...(note ? [note] : [])], inner)
+  const facts = shots.map(({ metrics }) => wrap(numbers(metrics), wide)), lines = 1 + Math.max(...facts.map(({ length }) => length))
+  const top = GAP + head.length * LINE + GAP, tall = high + lines * LINE + 2 * GAP, height = top + Math.ceil(shots.length / columns) * tall
+  const sheet = page(width, height)
+  head.forEach((line, i) => sheet.write(line, GAP, GAP + i * LINE, INK))
   shots.forEach(({ tick, input, outcome, pixels }, i) => {
     const x = GAP + i % columns * (wide + GAP), y = top + Math.floor(i / columns) * tall, small = fit(pixels, w, h, wide, high)
-    for (let row = 0; row < high; row++) small.copy(data, 3 * ((y + row) * width + x), 3 * row * wide, 3 * (row + 1) * wide)
-    const state = input ? keyNames(project, input[0]) : outcome === "running" ? "the end" : `the end, ${ended}`
-    write(short(`${tick}  ${(tick / 60).toFixed(1)} s  ${state}`, wide), x, y + high + GAP / 2, INK)
-    facts[i].forEach((line, n) => write(line, x, y + high + GAP / 2 + (n + 1) * LINE, DIM))
+    sheet.place(small, x, y, wide, high)
+    const state = input ? keyNames(project, input[0]) : outcome === "running" ? "the end" : `the end, ${ended[outcome]}`
+    sheet.write(short(`${tick}  ${(tick / 60).toFixed(1)} s  ${state}`, wide), x, y + high + GAP / 2, INK)
+    facts[i].forEach((line, n) => sheet.write(line, x, y + high + GAP / 2 + (n + 1) * LINE, DIM))
   })
-  return { width, height, data, channels: 3 }
+  return sheet
+}
+
+/** How close-ups of this size stand on a sheet. `rows` is 2 when each picture has another one under it, and then every row has
+ *  a line above it for the name of its build. `most` is how many moments have room. */
+export function grid(count, width, height, rows = 1) {
+  const cell = Math.max(width, NARROW), across = Math.floor((WIDE - GAP) / (cell + GAP)), above = rows > 1 ? LINE : 0
+  const tall = above + height + 2 * LINE + 2 * GAP, down = Math.floor((TALL - 5 * LINE) / (rows * tall))
+  return { cell, above, tall, columns: Math.max(1, Math.min(count, across)), most: across * down }
+}
+
+function rgb(from) {
+  const to = Buffer.alloc(from.length / 4 * 3)
+  for (let i = 0, at = 0; i < from.length; i += 4) { to[at++] = from[i]; to[at++] = from[i + 1]; to[at++] = from[i + 2] }
+  return to
+}
+
+/** One moment: its picture, the tick below and under that the keys pressed next. The picture is a close-up of this size or
+ *  the whole stage. */
+function moment(sheet, project, { tick, whole, input, pixels }, x, y, { width, height, cell }) {
+  sheet.place(pixels.length === 4 * width * height ? rgb(pixels) : fit(pixels, project.width, project.height, width, height), x, y, width, height)
+  sheet.write(short(String(Number(tick.toFixed(3))), cell), x, y + height + GAP / 2, INK)
+  sheet.write(short(input?.[0] ? keyNames(project, input[0]) : whole ? "whole" : "", cell), x, y + height + GAP / 2 + LINE, DIM)
+}
+
+/** Close-ups in reading order. Each entry of `shots` is a list with one picture, or with one for each of the `names`, which then
+ *  stand below each other. */
+export function strip(project, report, shots, { width, height, names = [], notes = [] }) {
+  const rows = Math.max(1, names.length), { cell, above, tall, columns } = grid(shots.length, width, height, rows)
+  const wide = Math.max(GAP + columns * (cell + GAP), 40 * STEP), head = wrap([...heading(project, report), ...notes], wide - 2 * GAP)
+  const top = GAP + head.length * LINE + GAP, sheet = page(wide, top + Math.ceil(shots.length / columns) * rows * tall)
+  head.forEach((line, i) => sheet.write(line, GAP, GAP + i * LINE, INK))
+  shots.forEach((versions, i) => versions.forEach((shot, n) => {
+    const x = GAP + i % columns * (cell + GAP), y = top + (Math.floor(i / columns) * rows + n) * tall
+    if (above && i % columns === 0) sheet.write(short(names[n], wide - 2 * GAP), GAP, y, DIM)
+    moment(sheet, project, shot, x, y + above, { width, height, cell })
+  }))
+  return sheet
+}
+
+/** One picture of a video with the same labels, and two builds beside each other. Videos want even sides. */
+export function still(project, versions, { width, height, names = [], versions: count = versions.length }) {
+  const cell = Math.max(width, NARROW), above = names.length ? LINE : 0, even = n => n + n % 2
+  const sheet = page(even(GAP + count * (cell + GAP)), even(2 * GAP + above + height + 2 * LINE))
+  versions.forEach((shot, n) => {
+    const x = GAP + n * (cell + GAP)
+    if (above) sheet.write(short(names[n], cell), x, GAP, DIM)
+    moment(sheet, project, shot, x, GAP + above, { width, height, cell })
+  })
+  return sheet
 }

@@ -75,24 +75,77 @@ export async function camera(project, world, spots) {
   return () => draw(wordsOf(world.draw()))
 }
 
-/**
- * Turns copies of what a machine drew into RGBA. A shader that tools/shade refuses goes to Chromium, and `drawnBy` says so.
- */
-export async function develop(project, frames) {
-  if (!project.presentation) return { pictures: frames }
-  let draw
-  try { draw = await developer(project) } catch (error) {
-    if (!(error instanceof Refused)) throw error
-    const { pictures } = await import("./pictures.mjs")
-    try {
-      return { drawnBy: `Chromium. ${error.message}`, pictures: await pictures(project, async present => {
-        const drawn = []
-        for (const frame of frames) drawn.push(await present(frame))
-        return drawn
-      }) }
-    } catch (cause) { throw Error(`${error.message}. Chromium could not draw it either. ${cause.message}`, { cause }) }
+const LARGEST = 8192 // the longest side that every renderer can draw
+
+/** A piece of a picture of this size in RGBA, with every pixel repeated `zoom` times to each side. */
+function cut(from, width, { x, y, w, h }, zoom) {
+  const to = Buffer.alloc(w * h * zoom * zoom * 4), row = w * zoom * 4
+  for (let line = 0; line < h; line++) {
+    const at = line * zoom * row, start = ((y + line) * width + x) * 4
+    if (zoom === 1) to.set(from.subarray(start, start + row), at)
+    else for (let i = 0; i < w * zoom; i++) for (let c = 0; c < 4; c++) to[at + 4 * i + c] = from[start + 4 * Math.floor(i / zoom) + c]
+    for (let n = 1; n < zoom; n++) to.copyWithin(at + n * row, at, at + row)
   }
-  const pictures = []
-  for (const frame of frames) pictures.push(Buffer.from(await draw(wordsOf(frame))))
-  return { pictures }
+  return to
+}
+
+/** Whether a stage of this size has the piece, and room for it at this zoom. */
+function holds({ x, y, w, h, zoom }, width, height) {
+  if (x + w > width || y + h > height) throw Error(`--crop ${[x, y, w, h].join()} reaches outside the stage, which has ${width} x ${height} pixels here`)
+  const most = Math.floor(LARGEST / Math.max(width, height))
+  if (zoom > most) throw Error(`--zoom goes up to ${most} on a stage of ${width} x ${height}`)
+}
+
+/**
+ * Opens what can turn copies of what a machine drew into RGBA, gives `use` that function and closes it again. A shader that
+ * tools/shade refuses goes to Chromium, and the second argument of `use` says so. With `view`, { x, y, w, h, zoom }, a picture
+ * is only that piece of the stage. Quads are really drawn larger. Other games have no more pixels, so each is repeated.
+ */
+export async function darkroom(project, view, use) {
+  const { width, height } = project, quads = !!project.presentation?.quads
+  const stage = frame => quads ? [...wordsOf(frame).subarray(36, 38)] : [width, height]
+  const piece = draw => !view || quads ? draw : async frame => {
+    holds(view, width, height)
+    return cut(await draw(frame), width, view, view.zoom)
+  }
+  if (!project.presentation) return use(piece(frame => frame))
+  let draw
+  try {
+    if (view && quads) {
+      const { zoom } = view, big = { x: view.x * zoom, y: view.y * zoom, w: view.w * zoom, h: view.h * zoom }
+      const spots = { xs: Array.from({ length: big.w }, (_, i) => big.x + i), ys: Array.from({ length: big.h }, (_, i) => big.y + i) }
+      const camera = await quadCamera(project)
+      draw = async frame => {
+        const [across, down] = stage(frame)
+        holds(view, across, down)
+        return cut(await camera(wordsOf(frame), across * zoom, down * zoom, spots), across * zoom, big, 1)
+      }
+    } else {
+      const camera = await developer(project)
+      draw = frame => camera(wordsOf(frame))
+    }
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error
+    const { pictures } = await import("./pictures.mjs"), failed = cause => Error(`${error.message}. Chromium could not draw it either. ${cause.message}`, { cause })
+    let open = false
+    try {
+      return await pictures(project, present => {
+        open = true
+        return use(piece(async frame => {
+          if (view && quads) holds(view, ...stage(frame))
+          try { return await present(frame, quads ? view : undefined) } catch (cause) { throw failed(cause) }
+        }), `Chromium. ${error.message}`)
+      })
+    } catch (cause) { throw open ? cause : failed(cause) }
+  }
+  return use(piece(draw))
+}
+
+/** Turns copies of what a machine drew into RGBA. `drawnBy` names a renderer other than the CPU. */
+export function develop(project, frames) {
+  return darkroom(project, undefined, async (draw, drawnBy) => {
+    const pictures = []
+    for (const frame of frames) pictures.push(Buffer.from(await draw(frame)))
+    return { ...(drawnBy && { drawnBy }), pictures }
+  })
 }

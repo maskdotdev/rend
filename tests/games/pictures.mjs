@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { playtest } from "../../tools/pixels/agent.mjs"
 import { artwork } from "../../tools/pixels/build.mjs"
-import { develop } from "../../tools/pixels/camera.mjs"
+import { darkroom, develop } from "../../tools/pixels/camera.mjs"
 import { catalog } from "../../tools/pixels/catalog.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { difference, pictures } from "../../tools/pixels/pictures.mjs"
@@ -51,6 +51,14 @@ try {
           else console.log(`FAIL ${name} with ${policies[policy]} at ${shots[i].tick}: average ${by.mean.toFixed(4)}, ${(100 * by.off).toFixed(3)}% off by more than 1, ${(100 * by.moved).toFixed(3)}% one pixel over`)
           for (const [side, data] of Object.entries({ terminal: ours[i], chromium: theirs })) writeFileSync(join(folder, `${name}-${shots[i].tick}-${side}.png`), encodePng({ width, height, data }))
         }
+        // A close-up is a larger canvas in the browser and a larger picture here.
+        if (!quads) return
+        const view = { x: width >> 2, y: height >> 2, w: width >> 1, h: height >> 1, zoom: 2 }, middle = shots.length >> 1
+        const near = await darkroom(game, view, async draw => Buffer.from(await draw(frames[middle]))), by = difference(near, await present(frames[middle], view), view.w * view.zoom)
+        found.push(by)
+        if (by.same) return
+        process.exitCode = 1
+        console.log(`FAIL ${name} close up at ${shots[middle].tick}: average ${by.mean.toFixed(4)}, ${(100 * by.off).toFixed(3)}% off by more than 8, worst square ${by.square.toFixed(4)}`)
       })
     }
     const most = key => Math.max(...found.map(by => by[key]))

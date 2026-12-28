@@ -115,7 +115,7 @@ For a game with [text fields](worlds.md#let-someone-type), add `"typed"` to a st
 ./rend replay foxfire "$run/trail.fox" --sheet "$run/sheet.png"
 ```
 
-`--frame` saves one moment and `--sheet` puts nine labelled ones of a run into one picture, with [other ways to choose them](pixels.md#see-a-whole-run-at-once). Both work for every renderer and need no browser, window or GPU. **Look at a sheet after every change to the drawing.** It takes about a second.
+`--frame` saves one moment and `--sheet` puts nine labelled ones of a run into one picture, with [other ways to choose them](pixels.md#see-a-whole-run-at-once). Both work for every renderer and need no browser, window or GPU. **Look at a sheet after every change to the drawing.** It takes about a second. For something that moves, [look closer](pixels.md#look-closely-at-a-movement): every tick of a range, a part of the stage, the pictures between two ticks, two builds or a video.
 
 For sprites and stages, [the painter](../tools/shade/painter.mjs) runs the game's own shaders on the processor. It covers the usual GLSL, with functions, loops, arrays, matrices, `discard` and `fwidth`. It refuses the rest with its file and line, such as `struct`, `switch`, `#if` and variables outside functions. Then Chromium draws the picture, which needs Playwright, and `drawnBy` in the report says so. WebGL has the last word on what is valid, since the painter accepts a few things that it does not.
 

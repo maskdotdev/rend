@@ -85,9 +85,28 @@ async function studio(project, spots, args = []) {
         if (pages.length) await Promise.all(pages.map(load => load(list)))
         renderer.draw(list, ctx)
       }
+      const resize = (width, height) => {
+        if (canvas.width !== width) canvas.width = width
+        if (canvas.height !== height) canvas.height = height
+      }
       window.present = async block => {
+        resize(width, height)
         await draw(block)
         return text(quads ? renderer.read() : ctx.getImageData(0, 0, width, height).data)
+      }
+      // A piece of the stage, drawn on a canvas that is `zoom` times as large.
+      window.enlarge = async (block, { x, y, w, h, zoom }) => {
+        const [across, down] = new Uint32Array(bytes(block).buffer).subarray(36, 38), gl = canvas.getContext("webgl2")
+        resize(across * zoom, down * zoom)
+        renderer.wake() // the canvas keeps no picture without `preserve`
+        await draw(block)
+        if (gl.drawingBufferWidth !== canvas.width || gl.drawingBufferHeight !== canvas.height) throw Error(`WebGL has no room for ${canvas.width} x ${canvas.height} pixels`)
+        const row = w * zoom * 4, high = h * zoom, found = new Uint8Array(row * high), turned = new Uint8Array(row * high)
+        gl.readPixels(x * zoom, canvas.height - (y + h) * zoom, w * zoom, high, gl.RGBA, gl.UNSIGNED_BYTE, found)
+        for (let line = 0; line < high; line++) turned.set(found.subarray(line * row, (line + 1) * row), (high - 1 - line) * row)
+        const error = gl.getError()
+        if (error || gl.isContextLost()) throw Error(`WebGL could not draw or read the picture (error ${error})`)
+        return text(turned)
       }
       if (!spots) return ""
       const gl = canvas.getContext("webgl2"), { xs, ys } = spots
@@ -135,12 +154,13 @@ async function studio(project, spots, args = []) {
   }
 }
 
+/** Gives `use` a function that draws a frame. A game with quads also takes a piece of the stage, { x, y, w, h, zoom }. */
 export async function pictures(project, use) {
   if (!project.presentation) return use(null)
   const { page, close } = await studio(project)
   try {
-    return await use(async frame => Buffer.from(await page.evaluate(data => window.present(data),
-      commands(frame).toString("base64")), "base64"))
+    return await use(async (frame, view) => Buffer.from(await page.evaluate(([data, view]) => view ? window.enlarge(data, view) : window.present(data),
+      [commands(frame).toString("base64"), view]), "base64"))
   } finally {
     await close()
   }
