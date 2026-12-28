@@ -308,7 +308,6 @@ priv fn Canvas.occlude(mut c: Canvas) {
                 rows[panel_cell(b.bottom, shift).to_u64()] & (1u32 << panel_cell(b.right, shift)) == 0 {
                 candidates = 0
             }
-            let trim = kind == GLOW && c.count >= 128 && q.effect == 0
             // A burst often hits the same panel repeatedly. Keep the first
             // test at a fixed address and index the rest only on a miss.
             let front = panels[0]
@@ -331,7 +330,7 @@ priv fn Canvas.occlude(mut c: Canvas) {
                 }
                 // A panel hiding the entire glow must also cover the cut.
                 // Only overlapping panels can improve on the first safe edge.
-                if trim && cut == 0 {
+                if cut == 0 && kind == GLOW && c.count >= 128 && q.effect == 0 {
                     if y >= 0 { cut = glow_cut(left, right, b.right - b.left) }
                     else { cut = glow_cut(top, bottom, b.bottom - b.top) << 16 }
                     if cut != 0 && separate { break }

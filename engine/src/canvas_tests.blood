@@ -534,6 +534,22 @@ test "a replacement can hide the whole glow after a disjoint set becomes overlap
     assert c.quads[0].color == 0x6688aaff && c.quads[8].color == 0x997755ff
 }
 
+test "trim eligibility uses the original list length and leaves clipped glows whole" {
+    for count in 127..129u32 {
+        let c = staged()
+        c.glow(around(100, 90, 32), 0xcc883377, true)
+        c.clip(area(90, 40, 90, 100))
+        c.glow(around(100, 90, 32), 0x11223344)
+        c.unclip()
+        // The backwards scan removes these before reaching the two edge glows.
+        for _ in 0..(count - 3) { c.glow(around(150, 90, 8), 0x6688aa55) }
+        c.solid(area(100, 40, 120, 100), 0x112233ff)
+        assert c.drawn() == count && c.finish_list() && c.drawn() == 3
+        assert c.quads[0].from == (if count == 128 { 0xc020 } else { 0 })
+        assert c.quads[1].from == 0 && c.quads[1].effect >> 24 == 1
+    }
+}
+
 test "the inset must leave at least a quarter on either axis before trimming" {
     let c = staged()
     for _ in 0..128 { c.glow(around(30, 30, 4), 0x11223344) }
