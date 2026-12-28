@@ -296,6 +296,20 @@ No second scan, GPU readback or timer feeds into simulation. The hint stays out 
 
 Add `--completion` to the startup probe to fence the first title and sprite draws. The probe flushes once after each draw and checks the fence without blocking, on a nominal 4 ms timer. This mode changes the workload. Keep it separate from submission-only runs. `titleGpu` is measured from navigation and `spriteGpu` from input. They include browser scheduling delay and bound the time by which the GPU finished the draw. Physical presentation still needs device evidence. Report the two intervals separately and count misses against 50 ms, even when the upload itself is fast.
 
+On the M5 Pro, alternate frozen exports from `fec7786` and `9737069` in fresh processes, reversing order each pair. Walk used a local 2048² WebP, 4 MiB budget, 150 ms title interval, 800 × 400 viewport and the completion probe above. Each row gives medians over six launches per build, in milliseconds, from samples rounded to the nearest millisecond. The machine was under heavy concurrent build load. Fresh processes can still share driver caches.
+
+| Backend | Navigation to title GPU, before → after | Input to preview, before → after | Input to sprite GPU, before → after | Sprite under 50 ms, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium Metal | 106 → 88 | 18.5 → 15.5 | 35.5 → 31.5 | 5/6 → 6/6 |
+| WebKit | 141 → 146.5 | 16 → 11 | 35.5 → 71.5 | 4/6 → 0/6 |
+| Chromium SwiftShader, 4× CPU slowdown | 501.5 → 367 | 647 → 465 | 737 → 511.5 | 0/6 → 0/6 |
+
+Walk linked one compact program instead of the full and lighting programs. In a separate WebKit repeat, run all six orderings of the baseline, initialization alone (`2480f89`) and complete change. The respective title medians were 100.5, 100 and 108.5 ms. Sprite medians were 67, 66.5 and 65 ms. WebKit shows no reliable improvement. In an earlier separate run a throttled launch reached the 10 s timeout. The five-launch completion probe subsequently passed on all three backends. No backend met 50 ms from navigation to first title consistently. These tests establish neither physical older-device latency nor input-to-display latency.
+
+The separate native GL cold probe took 111.3 ms for video initialization, 54.1 for the window, 16.3 for the context and 1.1 for preparation. Time through first readback was 208.2 ms, including 25.4 ms from the texture request. This timed probe uses its own small shader. The program-switch regression test uses the exported shaders.
+
+Six alternating macOS replays per build verified hash `412284216` on 480 inputs. Median maximum RSS went from 103.03 to 103.28 MiB and median peak footprint from 191.27 to 174.34 MiB. The compact fixture grew by 1,608 bytes on macOS, 1,418 on Windows, 2,317 on iOS and zero on Android. The small adaptive web export grew by 422 bytes offline and the online index by 292 bytes.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.
