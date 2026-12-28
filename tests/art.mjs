@@ -138,7 +138,7 @@ test("inputs list the recipe, every asset once and the packer", () => {
   assert.deepEqual(inputs.filter(path => path.startsWith(home)),
     ["pack.json", "a.png", "s.wav"].map(name => join(home, "assets", name)))
   const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-    "export/projects/src/packet_webp.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
+    "export/projects/src/packet_webp.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_ttf.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
     "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"]
   assert.deepEqual(inputs.filter(path => !path.startsWith(home)).sort(), tools.map(name => join(root, "tools", name)).sort())
   // A path from the repository root names the same files.
@@ -507,4 +507,58 @@ test("rend pack builds a PNG sheet and a WAV without a recipe host and observes 
     writeFileSync(join(home, "assets/pack.json"), JSON.stringify(recipe))
     assert.throws(build, /inside assets/)
   } finally { rmSync(join(root, ".rend/pixels", name), { recursive: true, force: true }) }
+})
+
+// Synthetic, unhinted "O", followed by a composite that moves it one pixel.
+// All distances are design units, one per pixel at 16 px.
+function outlineFixture() {
+  const words = (...values) => {
+    const buf = Buffer.alloc(2 * values.length)
+    values.forEach((v, i) => buf.writeUInt16BE(v & 65535, i * 2))
+    return buf
+  }
+  const simple = Buffer.concat([words(2, 0, 0, 8, 8, 3, 7, 0), Buffer.alloc(8, 1),
+    words(0, 8, 0, -8, 2, 0, 4, 0), words(0, 0, 8, 0, -6, 4, 0, -4)])
+  const composite = words(-1, 1, 0, 9, 8, 3, 1, 1, 0)
+  const tables = {
+    head: Buffer.alloc(54), maxp: words(1, 0, 3), hhea: Buffer.alloc(36), hmtx: words(10, 0, 0, 1),
+    cmap: words(0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 78, 65535, 0, 77, 65535, -76, 1, 0, 0),
+    loca: words(0, 0, simple.length / 2, (simple.length + composite.length) / 2),
+    glyf: Buffer.concat([simple, composite])
+  }
+  tables.head.writeUInt16BE(16, 18)
+  tables.hhea.writeUInt16BE(1, 34)
+  const directory = Buffer.alloc(12 + 16 * Object.keys(tables).length)
+  directory.writeUInt32BE(65536)
+  directory.writeUInt16BE(Object.keys(tables).length, 4)
+  let at = directory.length, i = 12
+  for (const [tag, table] of Object.entries(tables)) {
+    directory.write(tag, i)
+    directory.writeUInt32BE(at, i + 8)
+    directory.writeUInt32BE(table.length, i + 12)
+    at += table.length
+    i += 16
+  }
+  return Buffer.concat([directory, ...Object.values(tables)])
+}
+
+test("native TrueType rasterization preserves holes, metrics and composite offsets", async () => {
+  const font = outlineFixture(), recipe = { fonts: [{ file: "face.ttf", size: 16 }] }
+  const project = game(recipe, { "face.ttf": font })
+  const { type } = await pictureCells(project)
+  assert.equal(type.length, 95)
+  for (const offset of [0, 1]) {
+    const { width, height, advance, mask } = type[77 - 32 + offset]
+    assert.deepEqual([width, height, advance], [14, 24, 10])
+    for (let i = 0; i < width * height; i++) {
+      const x = i % width - 2 - offset, y = Math.floor(i / width) - 8
+      const ink = x >= 0 && x < 8 && y >= 0 && y < 8 && (x < 2 || x >= 6 || y < 2 || y >= 6)
+      assert.equal(mask[i >> 1] >> (i % 2 * 4) & 15, ink ? 15 : 0)
+    }
+  }
+  assert.deepEqual(artInputs(project).filter(p => /\.(ttf|rfs)$/.test(p)), [join(project.home, "assets/face.ttf")])
+  assert.deepEqual(packBare(project).run(), packRecipe(project).subarray(32))
+  for (const end of [0, 12, font.length - 1]) {
+    assert.throws(() => packRecipe(game(recipe, { "face.ttf": font.subarray(0, end) })), /TrueType/)
+  }
 })

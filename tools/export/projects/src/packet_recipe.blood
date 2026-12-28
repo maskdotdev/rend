@@ -175,7 +175,7 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value, pictures_only: b
         data.push_u32_le(count.to_u32())
         data.push_u32_le((95*fonts.len()).to_u32())
         data.push_bytes(tiles.view_of())
-        recipe_fonts(root, fonts, mut data)?
+        recipe_fonts(root, home, fonts, mut data)?
         if data.len() > 32 << 20 { fail packet_invalid("Picture cells exceed 32 MiB") }
         return data.view_of().to_vec()
     }
@@ -186,7 +186,7 @@ priv fn recipe_pack(root: str, home: str, game: std.json.Value, pictures_only: b
         data.push_bytes(bytes)
     }
     data.push_bytes(tiles.view_of())
-    recipe_fonts(root, fonts, mut data)?
+    recipe_fonts(root, home, fonts, mut data)?
     for sound in sounds {
         let rate = recipe_whole(audio,"rate",8000,48000)?
         let _ = recipe_whole(audio,"table",24,24)?

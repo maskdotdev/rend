@@ -45,7 +45,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url))
 const here = fileURLToPath(new URL("./", import.meta.url))
 const require = createRequire(new URL("./package.json", import.meta.url))
 const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-  "export/projects/src/packet_webp.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
+  "export/projects/src/packet_webp.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_ttf.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
   "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"].map(name => join(root, "tools", name))
 
 const VERSION = 6
@@ -170,6 +170,11 @@ function load({ home, width, height, audio } = {}) {
     return { where, path: file(entry.file, where + ".file", ".webp", ".png"), width, height, count, scaled, smooth, diamond }
   })
   list("fonts", Infinity, (entry, where) => {
+    if (entry?.file !== undefined) {
+      object(entry, where, ["file", "size"])
+      whole(entry.size, where + ".size", 4, 128)
+      return { where, path: file(entry.file, where + ".file", ".ttf"), size: entry.size }
+    }
     object(entry, where, ["family", "size"])
     const { family, size } = entry
     check(typeof family === "string" && ["cinzel", "fira-sans"].includes(family), where + ".family",
@@ -198,7 +203,7 @@ export function artInputs(project, prepared) {
 }
 
 export function fontInputs(fonts) {
-  return [...new Set(fonts.map(({ family }) => join(here, "strikes", family + ".rfs")))]
+  return [...new Set(fonts.filter(font => font.family).map(({ family }) => join(here, "strikes", family + ".rfs")))]
 }
 
 // Games without sprites or letters never need the canvas library.
