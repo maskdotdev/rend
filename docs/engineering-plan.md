@@ -350,6 +350,33 @@ On WebKit the median interval from preview confirmation to sprite submission fel
 
 In a separate six-pair Chromium Metal run, the median of the highest renderer RSS samples per launch was 143.70 → 143.62 MiB, sampled approximately every 30 ms. This excludes the GPU process and can miss transient peaks. The game module used 1,114,112 bytes of linear memory in every run. The small adaptive web fixture grew 491 bytes offline and 460 bytes in the online index. The compact macOS zip grew 11 bytes.
 
+#### Cold WebGL setup and the first draw
+
+An adaptive export starts the browser context on the game canvas while decompressing the host, before the parser reaches the embedded pictures. The player waits for the document, reuses that context and submits the first real Blood draw list. Preview pages keep their previous startup path. Opening the context early changes when the driver works. It adds no draw or tick.
+
+For an adaptive stock shader without clips, the Blood packer replaces a missing atlas or backdrop lookup with opaque black. Each replacement preserves shader line numbers. The packer leaves the sampler alone if another read remains. Authored and prepared pages, custom shaders and streamed slots keep their samplers. On the initial web load, Blood also compares the entire PNG against the packer's default bytes. Only the combination of a match and a marked shader lets WebGL skip decoding and allocation. The empty Walk fixture now needs just one transparent texture shared by the streaming slots. The native GL player gets the shader simplification but retains its own context and texture setup.
+
+Use `node tests/pixels/gpu.mjs --adaptive --gl --browser` to check authored pages and both missing pictures, including an intentionally rejected compact shader. The browser test checks the active samplers, actual pixels over colored solids and the absence of duplicate contexts or draws. The Wasm classifier test in `node --test tests/pixels/upload.mjs` mutates every byte of each default. Any change must take the normal decode path.
+
+Run `node tests/pixels/mip-time.mjs FILE.webp 150 --startup --completion` with a local 2048² image. Add `--slow-cpu` to run Chromium alone with a 4× CPU slowdown and its regular GPU backend. Check the reported renderer. The regular throttled run uses SwiftShader. Neither setting represents a particular phone.
+
+`contextStart` is time from navigation to the first WebGL request. `contextCall` and `drawCall` measure synchronous browser calls. `contextGpu` starts at the first context request, while `titleGpu` includes navigation and parsing. Both end when the probe observes the first draw fence. `afterDraw` includes driver work and the delay before the next poll. It cannot isolate pipeline compilation or display scan-out. Each launch starts a new browser process. The OS and driver may retain shader caches between launches.
+
+On an M5 Pro we alternated fresh launches of frozen Walk exports from `b55b72a` and `d5eac96`, reversing the order each round. Each used the same local WebP, 4 MiB budget, 800 × 400 viewport and 150 ms title interval. Each set ran eight pairs per backend. We added CPU-throttled Metal after the first set. The last set included a third experimental HTML decoder between builds that was excluded from both columns. The table pools the baseline and changed launches from the four comparisons. Median CPU idle time in the four sets was 0.5%, 0%, 18% and 1.5%. Small differences can move with load.
+
+| Backend | Launches per build | Navigation to title GPU | Context request to title GPU | Input to sprite GPU | Sprites under 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| WebKit | 32 | 92.5 → 89.5 | 37.5 → 47 | 28.5 → 31 | 31 → 30 |
+| Chromium Metal | 32 | 83.9 → 79.6 | 45 → 44.3 | 31.5 → 29.8 | 32 → 32 |
+| Chromium Metal, 4× CPU slowdown | 24 | 233.8 → 230.7 | 108.3 → 151.9 | 31.5 → 29.5 | 24 → 24 |
+| SwiftShader, 4× CPU slowdown | 32 | 428.4 → 386.6 | 294 → 297.4 | 553.1 → 617.8 | 0 → 0 |
+
+Times are medians in milliseconds before → after. No cold title finished within 50 ms. An earlier context request overlaps more work but can increase the measured interval from that request to the first completed draw. WebKit and SwiftShader had slower median sprites in all four sets. In the set with the most spare CPU, Metal's title regressed from 69.5 to 76.9 ms while WebKit's improved from 74 to 71 ms. The experimental decoder improved some startup times but produced inconsistent sprite results, so the player keeps its existing byte conversion.
+
+Removing bitmap decoding also exposed more link wait. The first changed launches in the initial WebKit and Metal comparisons took 381 and 239.9 ms respectively, with 245 and 131 ms inside the link check. Both observations count. These runs cannot separate cold driver compilation from contention. Test a physical older device before making a support claim.
+
+The small adaptive fixture gained 1,046 bytes offline, 636 bytes in the online index and 4 bytes in the macOS zip. Six other pairs on Chromium Metal used 1,114,112 bytes of Wasm memory each. Median peak renderer RSS was 143.72 → 143.40 MiB. Sampling began at player readiness and continued every 30 ms through image loading, excluding the GPU process and earlier startup allocations.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.
