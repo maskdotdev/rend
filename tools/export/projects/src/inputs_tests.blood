@@ -20,6 +20,10 @@ test "the inbox accounts for every engine and game message and picture place" {
             "game needs true or false for pictures.fonts"
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"bake":true}}"#)? ==
             "game needs pictures.blocks for pictures.bake"
+        let compact = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":true,"bake":"smaller"}}"#)?
+        assert field(field(std.json.Value.parse(compact)?,"pictures"),"bake").as_str() == .Some("smaller")
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":true,"bake":"anything"}}"#)? ==
+            "game needs true, false or smaller for pictures.bake"
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":1}}"#)? ==
             "game needs true or false for pictures.blocks"
         assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":true,"blocks":true}}"#)? ==

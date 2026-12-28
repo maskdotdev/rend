@@ -88,3 +88,24 @@ test("unaligned pages retain the source atlas and the ordinary native codec", ()
   assert.deepEqual(gpuEncoder(1, 0)(page), page)
   assert.deepEqual(gpuEncoder(3, 1)(page), nativeEncoder(false)(page))
 })
+
+test("smaller compares complete target payloads per page, including VP8 row records", () => {
+  const dense = Buffer.alloc(256 * 128 * 4)
+  for (let i = 0, state = 42; i < dense.length; i++) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    dense[i] = state >>> 24
+  }
+  const noise = encodePng({ width: 256, height: 128, data: dense })
+  const solid = encodePng({ width: 32, height: 32, data: Buffer.alloc(32 * 32 * 4) })
+  const smaller = (a, b) => a.length <= b.length ? a : b
+  for (const source of [noise, solid, readFileSync("tests/games/walk/four.webp")]) {
+    const plain = nativeEncoder(false)(source)
+    for (const format of [1, 3]) {
+      const baked = gpuEncoder(format, 1)(source)
+      assert.deepEqual(gpuEncoder(format, 3)(source), smaller(plain, baked))
+      if (format === 1) assert.deepEqual(gpuEncoder(format, 4)(source), smaller(source, baked))
+    }
+  }
+  assert.equal(gpuEncoder(1, 3)(noise).readUInt32LE(12), 17)
+  assert.deepEqual(gpuEncoder(1, 4)(solid), solid)
+})

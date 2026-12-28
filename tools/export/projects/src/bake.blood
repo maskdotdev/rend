@@ -3,15 +3,21 @@ namespace projects
 // Pack only for an explicit export target. Keep the same premultiplication,
 // box filters and block writer as the runtime worker. A band starts on a
 // 32-row boundary, so no block in any level crosses a band boundary.
-priv fn bake_gpu(input: [u8], format: u32, stream: bool, sharp: bool) -> Vec<u8> fails { Invalid } {
+// 0 and 2 are permanent filtered and sharp pages. 1 requests blocks
+// unconditionally. 3 and 4 compare native and browser payloads respectively.
+priv fn bake_gpu(input: [u8], format: u32, layout: u8) -> Vec<u8> fails { Invalid } {
+    let sharp = layout == 2
+    let stream = layout == 1 || layout >= 3
+    let chunks: Vec<Vec<u8>> = []
     if format < 1 || format > 3 || (stream && (sharp || format == 2)) { fail packet_invalid("Invalid GPU page format") }
     let image = if input.len() >= 4 && packet_has(input,0,"RIFF") {
-        recipe_webp("GPU picture",input)?
+        web_chunks("GPU picture",input,layout == 3,mut chunks)?
     } else { texture_png(input,"GPU picture")? }
     let w = image.width
     let h = image.height
     if w == 0 || h == 0 || w > 4096 || h > 4096 || w%32 != 0 || h%32 != 0 {
-        return if stream { native_page(input,false)? } else { input.to_vec() }
+        if stream && layout != 4 { return native_page(input,false)? }
+        return input.to_vec()
     }
     let step = std.num.min(h,196608/w/32*32)
     let rgba = Vec.filled<u32>(w*step/64*85,0)
@@ -60,10 +66,17 @@ priv fn bake_gpu(input: [u8], format: u32, stream: bool, sharp: bool) -> Vec<u8>
         let crc = std.hash.crc32(out.view_of())
         out.push_u32_le(crc)
     }
+    // Compare complete records including their headers. Reuse the decoded
+    // pixels and VP8 row boundaries. Keep the original on a tie.
+    if layout == 3 {
+        let plain = stream_image(image,chunks,false)?
+        if plain.len() <= out.view_of().len() { return move plain }
+    }
+    if layout == 4 && input.len() <= out.view_of().len() { return input.to_vec() }
     std.bytes.Bytes.into_vec(move out)
 }
 
 priv fn bake_request(input: [u8]) -> Vec<u8> fails { Invalid } {
-    if input.len() < 3 || input[1] > 2 { fail packet_invalid("Missing GPU page") }
-    bake_gpu(input[2..],input[0].to_u32(),input[1] == 1,input[1] == 2)?
+    if input.len() < 3 || input[1] > 4 { fail packet_invalid("Missing GPU page") }
+    bake_gpu(input[2..],input[0].to_u32(),input[1])?
 }

@@ -133,7 +133,7 @@ export function alike(one, two) {
 }
 
 // A browser can still open unaligned PNG and WebP directly.
-export function webGpuPage(source) {
-  const result = gpuEncoder(1, 1)(source)
-  return result.readUInt32LE(12) === 17 ? result : source
+export function webGpuPage(source, mode) {
+  const result = gpuEncoder(1, mode === "smaller" ? 4 : 1)(source)
+  return result.toString("ascii", 0, 4) === "RPI2" && result.readUInt32LE(12) === 17 ? result : source
 }

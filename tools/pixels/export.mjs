@@ -46,7 +46,7 @@ export async function firstPictures(project) {
   let bytes = 0
   for (const id of asked) {
     const file = project.pictures.files[id - 1]
-    bytes += project.pictures.bake ? webGpuPage(pictureBytes(file)).length : project.pictures.fonts ? fontPage(pictureBytes(file)).length : statSync(join(root, file)).size
+    bytes += project.pictures.bake ? webGpuPage(pictureBytes(file), project.pictures.bake).length : project.pictures.fonts ? fontPage(pictureBytes(file)).length : statSync(join(root, file)).size
   }
   return { count: asked.size, bytes }
 }

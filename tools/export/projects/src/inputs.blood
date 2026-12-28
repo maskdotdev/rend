@@ -106,9 +106,15 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         }
         let pictures = std.json.object()
         let blocks = draw_switch(p, "blocks", config, "pictures.blocks")?
-        if draw_switch(p, "bake", config, "pictures.bake")? {
-            if !blocks { fail Invalid { message: "${config} needs pictures.blocks for pictures.bake" } }
-            pictures.push("bake", .Bool { value: true })
+        if p.get_view("bake") is .Some(mode) {
+            let smaller = (mode.as_str() ?? "") == "smaller"
+            if !smaller && !(mode.as_bool() is .Some(_)) {
+                fail Invalid { message: "${config} needs true, false or smaller for pictures.bake" }
+            }
+            if smaller || (mode.as_bool() ?? false) {
+                if !blocks { fail Invalid { message: "${config} needs pictures.blocks for pictures.bake" } }
+                pictures.push("bake", mode.clone())
+            }
         }
         if blocks { pictures.push("blocks", .Bool { value: true }) }
         if draw_switch(p, "fonts", config, "pictures.fonts")? {

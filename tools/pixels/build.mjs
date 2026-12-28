@@ -423,7 +423,7 @@ export async function picturePaths(project, beside = besidePage(out(project))) {
   if (project.pictures.bake) {
     const { webGpuPage } = await load("tools/pixels/lossless.mjs")
     return files.map(file => {
-      const bytes = webGpuPage(pictureBytes(file))
+      const bytes = webGpuPage(pictureBytes(file), project.pictures.bake)
       return beside(bytes, bytes.readUInt32LE(0) === 0x32495052 ? ".rpi" : extname(file))
     })
   }

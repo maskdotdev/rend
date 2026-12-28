@@ -142,7 +142,7 @@ export async function portable(project, platform, version, temp, run, native) {
   }
   const pages = []
   if (project.pictures) {
-    const encode = project.pictures.bake ? gpuEncoder(format, 1) : nativeEncoder(project.pictures.fonts)
+    const encode = project.pictures.bake ? gpuEncoder(format, project.pictures.bake === "smaller" ? 3 : 1) : nativeEncoder(project.pictures.fonts)
     for (const source of project.pictures.files) {
       const page = encode(pictureBytes(source))
       writeFileSync(join(game, `p${pages.length + 1}.rpi`), page)
