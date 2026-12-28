@@ -1,0 +1,110 @@
+namespace projects
+
+// The image host sends six little-endian words, then length-prefixed plates,
+// tile descriptors and their entropy stream, glyphs with masks, and PCM clips.
+// Only this writer decides offsets in the player's version-six atlas.
+priv struct CellInput { data: std.bytes.Bytes, pos: u64 = 0 }
+priv fn CellInput.word(mut r: CellInput) -> u64 fails { Invalid } {
+    if r.data.len() - r.pos < 4 { fail packet_invalid("Incomplete art descriptor") }
+    r.pos += 4
+    packet_u32(r.data.view_of(), r.pos - 4)
+}
+priv fn CellInput.blob(mut r: CellInput) -> [u8] fails { Invalid } {
+    let n = r.word()?
+    if n > r.data.len() - r.pos { fail packet_invalid("Incomplete art data") }
+    r.pos += n
+    r.data.view_of()[r.pos-n..r.pos]
+}
+priv fn cell_append(mut body: std.bytes.Bytes, data: [u8], length: u64) fails { Invalid } {
+    if data.len() > length || body.len() + length > 6291456 { fail packet_invalid("Artwork exceeds the player's limit of 6291456 bytes") }
+    body.push_bytes(data)
+    for _ in data.len()..length { body.push_byte(0) }
+    while body.len() % 4 != 0 { body.push_byte(0) }
+}
+priv fn cell_image(mut header: Vec<u8>, index: u64, offset: u64, w: u64, h: u64, advance: u64) fails { Invalid } {
+    if w == 0 || w > 256 || h == 0 || h > 256 || advance > w { fail packet_invalid("Invalid art cell dimensions") }
+    let at = 256 + index * 16
+    header.put_u32_le(at, offset.to_u32())
+    header.put_u32_le(at+4, w.to_u32())
+    header.put_u32_le(at+8, h.to_u32())
+    header.put_u32_le(at+12, advance.to_u32())
+}
+priv fn cell_pack(mut r: CellInput) -> Vec<u8> fails { Invalid } {
+    let w = r.word()?
+    let h = r.word()?
+    let plates = r.word()?
+    let tiles = r.word()?
+    let glyphs = r.word()?
+    let sounds = r.word()?
+    if w == 0 || w > 4096 || h == 0 || h > 4096 || plates > 6 || sounds > 12 || tiles + glyphs > 393200 {
+        fail packet_invalid("Invalid artwork dimensions or counts")
+    }
+    let header = Vec.filled(256 + 16 * (tiles + glyphs), 0u8)
+    header.put_u32_le(0, 0x31544652)
+    header.put_u32_le(8, 6)
+    let base = header.len() / 4
+    let body = std.bytes.Bytes.new()
+    for i in 0..plates {
+        let data = r.blob()?
+        if data.len() % 4 != 0 { fail packet_invalid("Misaligned plate") }
+        header.put_u32_le(16+i*8, (base + body.len()/4).to_u32())
+        header.put_u32_le(20+i*8, (data.len()/4).to_u32())
+        cell_append(mut body, data, data.len())?
+    }
+    let rooms = body.len()
+    let origin = base + rooms/4
+    let stored = 0u64
+    let decoded = 0u64
+    for i in 0..tiles {
+        let width = r.word()?
+        let height = r.word()?
+        let words = r.word()?
+        cell_image(mut header, i, origin + stored, width, height, 0)?
+        if words < height || words > 65535 { fail packet_invalid("Invalid sprite row storage") }
+        decoded += width * height
+        stored += words
+    }
+    if decoded > w*h { fail packet_invalid("sprites have ${decoded} texels. The player's ${w} × ${h} scratch frame holds ${w*h}. Use fewer or smaller sprites.") }
+    let stream = r.blob()?
+    if stream.len() % 4 != 0 { fail packet_invalid("Misaligned sprite stream") }
+    header.put_u32_le(64, origin.to_u32())
+    header.put_u32_le(68, (stream.len()/4).to_u32())
+    header.put_u32_le(72, stored.to_u32())
+    cell_append(mut body, stream, std.num.max(stored * 4, stream.len()))?
+    let sprites = body.len()
+    for i in 0..glyphs {
+        let width = r.word()?
+        let height = r.word()?
+        let advance = r.word()?
+        cell_image(mut header, tiles+i, base+body.len()/4, width, height, advance)?
+        let mask = r.blob()?
+        if mask.len() != (width*height+1)/2 { fail packet_invalid("Invalid glyph mask") }
+        cell_append(mut body, mask, mask.len())?
+    }
+    let letters = body.len()
+    for i in 0..sounds {
+        let pcm = r.blob()?
+        if pcm.len() == 0 || pcm.len() % 2 != 0 || pcm.len() > 192000 { fail packet_invalid("Invalid PCM clip") }
+        let (data, bits) = packet_cue(pcm)
+        if bits != 0 && (data.len()+3)/4 > w*h { fail packet_invalid("Clip $i is too long to unpack in the player's $w × $h scratch frame.") }
+        header.put_u32_le(96+i*8, (base + body.len()/4).to_u32())
+        header.put_u32_le(100+i*8, (pcm.len()/2).to_u32())
+        header.put_u32_le(192+i*4, bits.to_u32())
+        cell_append(mut body, data, pcm.len())?
+    }
+    if r.pos != r.data.len() { fail packet_invalid("Unexpected data after the artwork") }
+    if header.len()+body.len() > 6291456 { fail packet_invalid("Artwork exceeds the player's limit of 6291456 bytes") }
+    header.put_u32_le(4, (base+body.len()/4).to_u32())
+    let out = std.bytes.Bytes.new()
+    let start = 0u64
+    for end in [rooms, sprites, letters, body.len()] {
+        out.push_u32_le((end-start).to_u32())
+        out.push_u32_le(if start == end { 0u32 } else { std.compress.deflate.deflate_zlib_level(body.view_of()[start..end], 9).len().to_u32() })
+        start = end
+    }
+    let raw = std.bytes.Bytes.new()
+    raw.push_bytes(header)
+    raw.push_bytes(body.view_of())
+    out.push_bytes(packet_compress(raw.view_of()))
+    out.view_of().to_vec()
+}

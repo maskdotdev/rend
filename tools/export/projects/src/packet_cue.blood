@@ -1,0 +1,162 @@
+namespace projects
+
+// Adaptive differential PCM for short mono sound cues. This writes the same bytes as encodeCue in tools/lib/cue.mjs
+// and checks the decoded peak error and signal energy before picking a width. Every quantity is an exact integer below 2^53, so
+// the sums that JavaScript keeps in doubles are the same here.
+
+priv const CUE_BEAM: u64 = 16
+priv const CUE_HEADER: u64 = 4
+priv const CUE_STEP_MAX: i64 = 65535
+
+// Step multipliers in 1/256ths: gentle decay, fast attack for impact transients.
+priv const CUE_SCALE: [i64; 16] = [242, 242, 243, 244, 246, 248, 251, 254, 264, 274, 290, 320, 360, 430, 510, 620]
+
+// The first steps of the beam, round(half * 2^(12 * j / 15)) up to the largest step, for 5, 6 and 7 bits.
+priv const CUE_SEEDS: [i64; 48] = [
+    16, 28, 49, 84, 147, 256, 446, 776, 1351, 2353, 4096, 7132, 12417, 21619, 37641, 65535,
+    32, 56, 97, 169, 294, 512, 891, 1552, 2702, 4705, 8192, 14263, 24834, 43238, 65535, 65535,
+    64, 111, 194, 338, 588, 1024, 1783, 3104, 5405, 9410, 16384, 28526, 49667, 65535, 65535, 65535,
+]
+
+/// The narrowest stream that keeps a cue close enough and its bits per sample, or the PCM itself and zero.
+priv fn packet_cue(pcm: [u8]) -> (Vec<u8>, u64) {
+    let samples = Vec.with_capacity<i64>(pcm.len() / 2)
+    for i in 0..pcm.len() / 2 { samples.push(cue_i16(pcm[2 * i].to_i64() | pcm[2 * i + 1].to_i64() << 8)) }
+    for width in 5..8u64 {
+        if CUE_HEADER + ((samples.len() - 1) * width + 7) / 8 >= pcm.len() { break }
+        let stream = cue_encode(samples, width)
+        if cue_close(samples, stream, width) { return (stream, width) }
+    }
+    let raw = Vec.with_capacity<u8>(pcm.len())
+    for byte in pcm { raw.push(byte) }
+    (raw, 0)
+}
+
+priv fn cue_i16(word: i64) -> i64 { if word >= 32768 { word - 65536 } else { word } }
+
+priv fn cue_clamp(n: i64, low: i64, high: i64) -> i64 { if n < low { low } else if n > high { high } else { n } }
+
+priv fn cue_step(step: i64, mag: i64, width: u64, half: i64) -> i64 {
+    cue_clamp((step * CUE_SCALE[(mag >> (width - 5).to_i64()).to_u64()] + 128) >> 8, half, CUE_STEP_MAX)
+}
+
+/// Beam search for the least squared error. The beam starts from a spread of steps, so the best one falls out of the
+/// same search.
+priv fn cue_encode(samples: [i64], width: u64) -> Vec<u8> {
+    let half = 1i64 << (width - 1).to_i64()
+    let codes = samples.len() - 1
+    let out = Vec.filled<u8>(CUE_HEADER + (codes * width + 7) / 8, 0u8)
+    let seeds = (width - 5) * CUE_BEAM
+
+    // Two beams share each list. `from` holds the paths so far and `to` the ones being built.
+    let preds = Vec.filled<i64>(2 * CUE_BEAM, samples[0])
+    let steps = Vec.filled<i64>(2 * CUE_BEAM, 0i64)
+    let costs = Vec.filled<i64>(2 * CUE_BEAM, 0i64)
+    for j in 0..CUE_BEAM { steps[j] = CUE_SEEDS[seeds + j] }
+    // The parent's slot above the code.
+    let trace = Vec.filled<u16>(codes * CUE_BEAM, 0u16)
+
+    let from = 0u64
+    let to = CUE_BEAM
+    let live = CUE_BEAM
+    for i in 0..codes {
+        let x = samples[i + 1]
+        let row = i * CUE_BEAM
+        let kept = 0u64
+        for s in 0..live {
+            let p = preds[from + s]
+            let step = steps[from + s]
+            let base = costs[from + s]
+            // Check the nearest three difference levels per surviving path. Division has to round down.
+            let far = (x - p) * half
+            let level = if far >= 0 { far / step } else { 0 - (step - 1 - far) / step }
+            let q = cue_clamp(level, 0 - half, half - 1)
+            let k = std.num.max(0 - half, q - 1)
+            let last = std.num.min(half - 1, q + 1)
+            while k <= last {
+                let mag = if k < 0 { 0 - k - 1 } else { k }
+                let code = if k < 0 { half | mag } else { mag }
+                let delta = ((2 * mag + 1) * step) >> width.to_i64()
+                let pred = cue_clamp(if k < 0 { p - delta } else { p + delta }, -32768, 32767)
+                k += 1
+                let cost = base + (x - pred) * (x - pred)
+                if kept == CUE_BEAM && cost >= costs[to + CUE_BEAM - 1] { continue }
+                let next = cue_step(step, mag, width, half)
+
+                // Merge paths that reach an identical decoder state and keep the cheaper one.
+                let at = 0u64
+                while at < kept && (preds[to + at] != pred || steps[to + at] != next) { at += 1 }
+                if at < kept {
+                    if costs[to + at] <= cost { continue }
+                } else if kept < CUE_BEAM { kept += 1 } else { at = CUE_BEAM - 1 }
+                // Insertion keeps the beam sorted, cheapest path first.
+                while at > 0 && costs[to + at - 1] > cost {
+                    preds[to + at] = preds[to + at - 1]
+                    steps[to + at] = steps[to + at - 1]
+                    costs[to + at] = costs[to + at - 1]
+                    trace[row + at] = trace[row + at - 1]
+                    at -= 1
+                }
+                preds[to + at] = pred
+                steps[to + at] = next
+                costs[to + at] = cost
+                trace[row + at] = (s << width | code.to_u64()).to_u16()
+            }
+        }
+        live = kept
+        let old = from
+        from = to
+        to = old
+    }
+
+    // Walk back from the cheapest path, writing each code at its bit offset.
+    let slot = 0u64
+    let i = codes
+    while i > 0 {
+        i -= 1
+        let entry = trace[i * CUE_BEAM + slot].to_u64()
+        let bit = i * width
+        let at = CUE_HEADER + bit / 8
+        let packed = (entry & ((1u64 << width) - 1)) << (bit & 7)
+        out[at] = out[at] | (packed & 255).to_u8()
+        if packed > 255 { out[at + 1] = out[at + 1] | (packed >> 8).to_u8() }
+        slot = entry >> width
+    }
+    let first = (samples[0] & 65535).to_u64()
+    let start = CUE_SEEDS[seeds + slot].to_u64()
+    out[0] = (first & 255).to_u8()
+    out[1] = (first >> 8).to_u8()
+    out[2] = (start & 255).to_u8()
+    out[3] = (start >> 8).to_u8()
+    out
+}
+
+/// Whether the decoded stream stays within 1000 of every sample and 32 dB below the cue as a whole.
+priv fn cue_close(samples: [i64], stream: [u8], width: u64) -> bool {
+    let half = 1i64 << (width - 1).to_i64()
+    let pred = cue_i16(stream[0].to_i64() | stream[1].to_i64() << 8)
+    let step = stream[2].to_i64() | stream[3].to_i64() << 8
+    let pos = CUE_HEADER
+    let acc = 0i64
+    let bits = 0u64
+    let noise = 0i64
+    let energy = samples[0] * samples[0]
+    for i in 1..samples.len() {
+        if bits < width {
+            acc = acc | stream[pos].to_i64() << bits.to_i64()
+            pos += 1
+            bits += 8
+        }
+        let mag = acc & (half - 1)
+        let delta = ((2 * mag + 1) * step) >> width.to_i64()
+        pred = cue_clamp(if acc & half != 0 { pred - delta } else { pred + delta }, -32768, 32767)
+        step = cue_step(step, mag, width, half)
+        acc = acc >> width.to_i64()
+        bits -= width
+        let error = samples[i] - pred
+        if error >= 1000 || error <= -1000 { return false }
+        noise += error * error
+        energy += samples[i] * samples[i]
+    }
+    noise * 1585 <= energy
+}

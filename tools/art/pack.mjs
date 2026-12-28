@@ -40,8 +40,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { createRequire } from "node:module"
 import { extname, isAbsolute, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { deflateSync, inflateSync } from "node:zlib"
-import { decodeCue, encodeCue } from "../lib/cue.mjs"
+import { inflateSync } from "node:zlib"
 import { packPlate } from "../lib/plates.mjs"
 import { packTiles } from "../lib/tiles.mjs"
 
@@ -49,11 +48,11 @@ const root = fileURLToPath(new URL("../../", import.meta.url))
 const here = fileURLToPath(new URL("./", import.meta.url))
 const require = createRequire(new URL("./package.json", import.meta.url))
 const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-  "lib/cue.mjs", "lib/plates.mjs", "lib/rans.mjs", "lib/tiles.mjs"].map(name => join(root, "tools", name))
+  "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "lib/plates.mjs", "lib/rans.mjs", "lib/tiles.mjs"].map(name => join(root, "tools", name))
 
-const MAGIC = 0x31544652, VERSION = 6
-const PLATES = 4, SPRITES = 16, SOUNDS = 24, WIDTHS = 48, IMAGES = 64
-const MAX_PLATES = 6, MAX_SOUNDS = 12, MAX_SIDE = 256, MAX_BYTES = 6 * 1024 * 1024
+const VERSION = 6
+const SOUNDS = 24
+const MAX_PLATES = 6, MAX_SOUNDS = 12, MAX_SIDE = 256
 
 function check(ok, where, why) {
   if (!ok) throw Error(where + " " + why)
@@ -233,26 +232,6 @@ export function wavSamples(wav, rate) {
   return wav.subarray(44)
 }
 
-// Keep the original PCM whenever the predictor misses a sharp transient.
-// Test every clip against the actual 16-bit signal before including it.
-function soundBlock(pcm) {
-  for (const width of [5, 6, 7]) {
-    const stream = encodeCue(pcm, width)
-    if (stream.length >= pcm.length) break
-    const decoded = decodeCue(stream, pcm.length / 2, width)
-    let noise = 0, energy = 0, peak = 0
-    for (let at = 0; at < pcm.length; at += 2) {
-      const x = pcm.readInt16LE(at)
-      const error = x - decoded.readInt16LE(at)
-      peak = Math.max(peak, Math.abs(error))
-      noise += error * error
-      energy += x * x
-    }
-    if (peak < 1000 && noise * 1585 <= energy) return { stream, width }
-  }
-  return { stream: pcm, width: 0 }
-}
-
 function sized(image, where) {
   check(image.width <= MAX_SIDE && image.height <= MAX_SIDE, where,
     `makes a ${image.width} × ${image.height} image. The limit is ${MAX_SIDE} × ${MAX_SIDE}.`)
@@ -384,81 +363,32 @@ export async function pack(project, prepared, output) {
   }
   const { tiles, type } = await cells(sprites, fonts)
 
-  const words = new Uint32Array(IMAGES + 4 * (tiles.length + type.length))
-  words[0] = MAGIC
-  words[2] = VERSION
-  const parts = [Buffer.from(words.buffer)]
-  let next = words.length, image = IMAGES
-  function push(data) {
-    const offset = next, pad = -data.length & 3
-    parts.push(data)
-    if (pad) parts.push(Buffer.alloc(pad))
-    next += (data.length + pad) / 4
-    return offset
+  const { packCells } = await import("../export/resolver.mjs")
+  const parts = []
+  const words = (...values) => {
+    const bytes = Buffer.alloc(values.length * 4)
+    values.forEach((value, index) => bytes.writeUInt32LE(value, index * 4))
+    parts.push(bytes)
   }
-  function add(offset, { width, height, advance = 0 }) {
-    words.set([offset, width, height, advance], image)
-    image += 4
+  const blob = bytes => { words(bytes.length); parts.push(bytes) }
+  words(width, height, backdrops.length, tiles.length, type.length, sounds.length)
+  for (const path of backdrops) blob(await reading(path, () => packPlate(inflateSync(readFileSync(path)), width, height)))
+  for (const tile of tiles) words(tile.width, tile.height, tile.stored)
+  blob(tiles.length ? packTiles(tiles) : Buffer.alloc(0))
+  for (const letter of type) {
+    words(letter.width, letter.height, letter.advance)
+    blob(letter.mask)
   }
-  // Smaller deflate blocks adapt to the different distributions of the
-  // entropy-coded plates, sprites, type masks and sound samples.
-  const compress = bytes => deflateSync(bytes, { level: 9, memLevel: 6 })
+  for (const path of sounds) blob(await reading(path, () => wavSamples(readFileSync(path), rate)))
+  let packed
+  try { packed = packCells(Buffer.concat(parts)) }
+  catch (error) {
+    const why = error.message.replace(/^Clip (\d+) /, (_, i) => sounds[i] + " ")
+    throw Error(`${recipe}: ${why}`, { cause: error })
+  }
   const report = {}
-  let part = 1
-  function measured(name) {
-    const bytes = Buffer.concat(parts.slice(part))
-    report[name] = { bytes: bytes.length, compressed: bytes.length && compress(bytes).length }
-    part = parts.length
+  for (const [i, name] of ["rooms", "fightersAndItems", "type", "effects"].entries()) {
+    report[name] = { bytes: packed.readUInt32LE(i * 8), compressed: packed.readUInt32LE(i * 8 + 4) }
   }
-
-  for (const [i, path] of backdrops.entries()) {
-    const bytes = await reading(path, () => packPlate(inflateSync(readFileSync(path)), width, height))
-    words.set([push(bytes), bytes.length / 4], PLATES + i * 2)
-  }
-  measured("rooms")
-
-  let decoded = 0, stored = 0
-  for (const tile of tiles) {
-    add(next + stored, tile)
-    decoded += tile.width * tile.height
-    stored += tile.stored
-  }
-  if (decoded > width * height) {
-    throw Error(`${recipe}: sprites have ${decoded} texels. The player's ${width} × ${height} scratch frame holds ` +
-      `${width * height}. Use fewer or smaller sprites.`)
-  }
-  const stream = tiles.length ? packTiles(tiles) : Buffer.alloc(0)
-  // The player expands the entropy-coded stream in its scratch frame, then
-  // writes the trimmed rows over this region once. The code tables alone take
-  // 772 bytes, so the stream of a tiny sprite is longer than its rows. Deflate
-  // represents the empty tail at ~1 byte per KiB.
-  words.set([next, stream.length / 4, stored], SPRITES)
-  push(stream)
-  push(Buffer.alloc(Math.max(0, stored * 4 - stream.length)))
-  measured("fightersAndItems")
-
-  for (const letter of type) add(push(letter.mask), letter)
-  measured("type")
-
-  for (const [i, path] of sounds.entries()) {
-    const pcm = await reading(path, () => wavSamples(readFileSync(path), rate))
-    const { stream, width: bits } = soundBlock(pcm)
-    if (bits && Math.ceil(stream.length / 4) > width * height) {
-      throw Error(`${path} is too long to unpack in the player's ${width} × ${height} scratch frame.`)
-    }
-    const region = Buffer.alloc(pcm.length)
-    stream.copy(region)
-    words.set([push(region), pcm.length / 2], SOUNDS + 2 * i)
-    words[WIDTHS + i] = bits
-  }
-  measured("effects")
-
-  words[1] = next
-  const raw = Buffer.concat(parts)
-  if (raw.length > MAX_BYTES) {
-    throw Error(`${recipe}: assets take ${raw.length} bytes unpacked. The player's limit is ${MAX_BYTES}. Use fewer or smaller ones.`)
-  }
-  const size = Buffer.alloc(4)
-  size.writeUInt32LE(raw.length)
-  return { bytes: Buffer.concat([size, compress(raw)]), report }
+  return { bytes: packed.subarray(32), report }
 }

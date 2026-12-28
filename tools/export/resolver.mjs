@@ -39,3 +39,13 @@ export function projects(op, args = [], settings) {
   binary ??= cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   return JSON.parse(run(binary, [root, process.cwd(), op, ...args], JSON.stringify(settings)))
 }
+
+
+// Plate streams, masks and PCM can be larger than command-line limits.
+export function packCells(input) {
+  binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
+  const result = spawnSync(binary, [root, process.cwd(), "pack-cells"], { input, maxBuffer: 32 << 20 })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw Error(result.stderr.toString().trim() || "Blood could not assemble the artwork")
+  return result.stdout
+}

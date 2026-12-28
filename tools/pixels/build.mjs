@@ -147,7 +147,15 @@ export async function prepared(project, recipe) {
   if (!existsSync(here(module)) || realpathSync(here(module)) !== join(realpathSync(root), module)) {
     throw Error(`${project.home}/assets/pack.json needs ${module}, in this repository and without links`)
   }
-  const code = () => [...modules(module), runner, "tools/art/package-lock.json"]
+  const code = () => {
+    const files = modules(module)
+    if (files.has("tools/art/pack.mjs")) {
+      for (const name of ["packet", "packet_cells", "packet_cue", "packet_prepared"]) {
+        files.add(`tools/export/projects/src/${name}.blood`)
+      }
+    }
+    return [...files, runner, "tools/art/package-lock.json"]
+  }
   const variables = () => [...new Set(code().flatMap(file =>
     [...read(file).toString().matchAll(/\bprocess\.env\.(\w+)/g)].map(([, name]) => name)))].sort()
   const version = () => digest(code(), JSON.stringify([project.renderer, variables().map(name => [name, process.env[name]])]) + toolchain())

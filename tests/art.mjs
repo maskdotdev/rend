@@ -63,6 +63,7 @@ const bare = join(scratch, "bare")
 for (const dir of ["tools/art", "tools/lib"]) {
   cpSync(join(root, dir), join(bare, dir), { recursive: true, filter: path => !path.includes("node_modules") })
 }
+symlinkSync(join(root, "tools/export"), join(bare, "tools/export"))
 mkdirSync(join(bare, "bin"))
 writeFileSync(join(bare, "bin/npm"), `#!/bin/sh\necho "$@" >> "${bare}/npm.log"\nexit 1\n`, { mode: 0o755 })
 function packBare(project) {
@@ -117,7 +118,7 @@ test("inputs list the recipe, every asset once and the packer", () => {
   assert.deepEqual(inputs.filter(path => path.startsWith(home)),
     ["pack.json", "a.png", "s.wav"].map(name => join(home, "assets", name)))
   const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-    "lib/cue.mjs", "lib/plates.mjs", "lib/rans.mjs", "lib/tiles.mjs"]
+    "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "lib/plates.mjs", "lib/rans.mjs", "lib/tiles.mjs"]
   assert.deepEqual(inputs.filter(path => !path.startsWith(home)).sort(), tools.map(name => join(root, "tools", name)).sort())
   // A path from the repository root names the same files.
   assert.deepEqual(artInputs({ home: home.slice(root.length), ...rest }), inputs)
@@ -337,4 +338,38 @@ test("sheets must fit their grid and the player", drawing, async () => {
   await refuse({ scaled: [800, 600] }, /The limit is 256 × 256/)
   await refuse({ scaled: [160, 120] }, /pack\.json: sprites have .* 32 × 32 scratch frame holds 1024\. Use fewer/, { width: 32, height: 32 })
   await assert.rejects(pack(game({ sprites: [sheet] }, { "a.png": "not a picture" })), /Cannot read .*a\.png/)
+})
+
+test("Blood emits the same cue widths and bytes as the independent PCM reference", async () => {
+  const { packCells } = await import("../tools/export/resolver.mjs")
+  const { encodeCue, decodeCue } = await import("../tools/lib/cue.mjs")
+  const word = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }
+  const clips = [Buffer.alloc(2), Buffer.alloc(4), Buffer.alloc(400), wav(tone(400)).subarray(44),
+    ...["fallen", "room-door", "sword-swing-a", "hit-a", "ui-deny"].map(name =>
+      readFileSync(join(root, "examples/riftfall/assets/audio", name + ".wav")).subarray(44))]
+  const input = Buffer.concat([...[960, 540, 0, 0, 0, clips.length, 0].map(word),
+    ...clips.flatMap(pcm => [word(pcm.length), pcm])])
+  const { words, raw } = open(packCells(input).subarray(32))
+  clips.forEach((pcm, i) => {
+    let expected = pcm, bits = 0
+    for (const width of [5, 6, 7]) {
+      const coded = encodeCue(pcm, width)
+      if (coded.length >= pcm.length) break
+      const decoded = decodeCue(coded, pcm.length / 2, width)
+      let peak = 0, noise = 0, energy = 0
+      for (let at = 0; at < pcm.length; at += 2) {
+        const sample = pcm.readInt16LE(at), error = sample - decoded.readInt16LE(at)
+        peak = Math.max(peak, Math.abs(error))
+        noise += error * error
+        energy += sample * sample
+      }
+      if (peak < 1000 && noise * 1585 <= energy) { expected = coded; bits = width; break }
+    }
+    const at = words[24 + 2 * i] * 4
+    assert.equal(words[48 + i], bits)
+    assert.ok(raw.subarray(at, at + expected.length).equals(expected))
+    assert.ok(raw.subarray(at + expected.length, at + pcm.length).every(x => !x))
+  })
+  assert.throws(() => packCells(input.subarray(0, -1)), /Incomplete art data/)
+  assert.throws(() => packCells(Buffer.concat([input, word(0)])), /Unexpected data/)
 })
