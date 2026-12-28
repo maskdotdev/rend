@@ -318,7 +318,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const stage = (reader ? ", #reader" : "") + (typing ? ", #fields" : "")
   const styles = [...(overlay ? [cover + ".css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
     ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : [])]
-  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
+  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [presentation?.quads, `{ followDisplay }`, "platform/web/display.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
     [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],

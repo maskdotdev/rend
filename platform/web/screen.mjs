@@ -1,7 +1,7 @@
 // Only the message sent to Blood can change the stage. A new window can always show the old list.
 import { fit } from "./quads.mjs"
 
-export function followScreen(project, app, canvas, listen, route) {
+export function followScreen(project, app, canvas, surface, listen, route) {
   const { min, max, pixel, kind, words } = project.screen
   const view = window.visualViewport
   const safe = document.getElementById("safe"), layers = app.querySelectorAll(".stage")
@@ -94,11 +94,11 @@ export function followScreen(project, app, canvas, listen, route) {
     // A replay keeps its stage until the first live press.
     resume() { changed() },
     show(list) {
-      if (this.width === list[36] && this.height === list[37] && across === canvas.width && down === canvas.height) return
+      if (this.width === list[36] && this.height === list[37] && across === surface.width && down === surface.height) return
       this.width = list[36]
       this.height = list[37]
-      across = canvas.width
-      down = canvas.height
+      across = surface.width
+      down = surface.height
       place = fit(across, down, this.width, this.height)
       if (layers.length) {
         const [x, y, w, h] = place

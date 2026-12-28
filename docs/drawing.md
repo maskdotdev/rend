@@ -285,6 +285,18 @@ A list like the one before it draws nothing in a browser. The canvas keeps its p
 
 **One number that nobody sees can keep the card awake.** A bar whose rim pulses only when health is low should pass 0 at any other time, not a pulse that its material then ignores. `./rend pace` says at how many moments nothing moved between two ticks.
 
+## A fast display on Android
+
+**Chrome on Android gives a page at most 60 pictures a second on a display of 120 Hz, except while a finger moves.** Chrome does not hold back a worker, so there Rend lets [a worker listen to the display](../platform/web/display.mjs) and draws into a canvas that was handed over. Every game with quads gets this, and a game has nothing to do for it.
+
+- A device that misses more than 8 of 240 pictures goes back to an even 60 for 20 seconds and then tries again, each time after twice as long. A picture that stays the same for 60 refreshes needs no more than 60 either, until something moves.
+- A site has to allow workers from `data:` if it sends a `Content-Security-Policy`, with `worker-src data:`. Otherwise the game runs at 60.
+- An adapter or a page around the game must not draw into the canvas `#game` or change its size. In this browser it only shows what the game drew.
+
+**The phone itself may still slow its screen down.** A Galaxy Fold shows 120 pictures a second for three seconds after each touch and then 60, whatever the page draws. So the first seconds after a tap are twice as smooth with this, and a long look without a finger is not.
+
+Other browsers keep their own pace. `./rend pace` says when a display changed its rhythm in the middle and whether a worker kept the time.
+
 ## Sparks, smoke and trails
 
 Particles need no room in the world. It keeps where a burst is, when it began and what it is made of, and [`rend.Recipe`](../engine/src/burst.blood) says how that looks. `draw` works out every particle from its number and its age. Effects therefore run backwards, fork and fill the pictures between two ticks without any code of their own.

@@ -389,16 +389,18 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
     for (let i = 0; i < length; i++) if (words[i] !== still[i] && (i !== CLOCK || quads.timed())) return false
     return true
   }
+  /** Says whether the graphics card got something to do. */
   function draw(words) {
-    if (!ready || again(words)) return
+    if (!ready || again(words)) return false
     length = 0
     quads.draw(words)
     const used = FIRST + (words[COUNT] + words[LIGHTS]) * WORDS + words[BOXES] * 4
-    if (used > STILL) return
+    if (used > STILL) return true
     still.set(words.subarray(0, used))
     length = used
     across = canvas.width
     down = canvas.height
+    return true
   }
   const picture = bytes => createImageBitmap(new Blob([bytes], { type: bytes[0] === 82 ? "image/webp" : "image/png" }),
     { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" })

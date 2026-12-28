@@ -48,15 +48,28 @@ export function summarize({ rows, card = [] }) {
   const beat = at(gaps, 0.5), work = rows.map(([, ...parts]) => parts.slice(0, 3).reduce((a, b) => a + b, 0))
   const of = list => ({ mean: list.reduce((a, b) => a + b, 0) / list.length, p99: at(list, 0.99), most: at(list, 1) })
   const missed = every => gaps.reduce((sum, gap) => sum + Math.max(0, Math.round(gap / every) - 1), 0)
-  return { pictures: rows.length, seconds: all / 1000, rate: rows.length * 1000 / all, display: 1000 / beat, late: missed(beat), lateAt60: missed(1000 / 60),
+  // A browser or a phone can change its mind in the middle, and then no single number is true. A late picture is no other rhythm.
+  const paces = [24, 30, 48, 60, 72, 80, 90, 100, 120, 144, 165, 240], long = new Map()
+  let run = [], pace
+  const close = () => { if (run.length >= 12) long.set(pace, (long.get(pace) ?? 0) + run.reduce((a, b) => a + b, 0) / 1000); run = [] }
+  for (const gap of gaps) {
+    const next = paces.reduce((best, hz) => Math.abs(gap - 1000 / hz) < Math.abs(gap - 1000 / best) ? hz : best)
+    if (next !== pace) { close(); pace = next }
+    run.push(gap)
+  }
+  close()
+  const rhythms = [...long].map(([hz, seconds]) => ({ hz, seconds })).sort((a, b) => b.hz - a.hz)
+  return { pictures: rows.length, seconds: all / 1000, rate: rows.length * 1000 / all, display: 1000 / beat, rhythms, late: missed(beat), lateAt60: missed(1000 / 60),
     longest: at(gaps, 1), work: of(work), tick: of(column(1)), draw: of(column(2)), show: of(column(3)), card: card.length ? of(card) : null, waiting: rows[0]?.length > 5 ? of(column(5)) : null,
     quads: { least: Math.min(...column(4)), most: Math.max(...column(4)) } }
 }
 
 const ms = ({ mean, p99 }) => `${mean.toFixed(2)} ms (99% under ${p99.toFixed(2)})`
-export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
+export const explain = ({ on, size, gpu, hidden, agent, quick, ...s }) => [
   `${on}: ${s.rate.toFixed(1)} pictures a second at ${size.join(" x ")} on a display of about ${s.display.toFixed(0)} Hz, ${s.quads.least === s.quads.most ? s.quads.most.toLocaleString("en")
     : s.quads.least.toLocaleString("en") + " to " + s.quads.most.toLocaleString("en")} quads`,
+  ...(s.rhythms.length > 1 ? [`  It changed its rhythm: ${s.rhythms.map(({ hz, seconds }) => `${hz} pictures a second for ${seconds.toFixed(1)} s`).join(", ")}`] : []),
+  ...(quick ? ["  A worker listened to the display, because this browser holds a page at 60"] : []),
   `  ${s.late} of ${s.pictures} late for this display, ${s.lateAt60} for 60 Hz, longest wait ${s.longest.toFixed(1)} ms`,
   `  work ${ms(s.work)}: ticks ${ms(s.tick)}, list ${ms(s.draw)}, showing ${ms(s.show)}`,
   ...(s.card ? [`  graphics card ${ms(s.card)}`] : []), ...(s.waiting ? [`  waiting for the display ${ms(s.waiting)}, memory ${(s.footprint / 2 ** 20).toFixed(1)} MiB, most ${(s.peak / 2 ** 20).toFixed(1)}`] : []), `  ${gpu}`, ...(agent ? [`  ${agent}`] : []),
@@ -84,10 +97,10 @@ export async function serve(project, take, see, { host = "127.0.0.1", port = 0, 
       if (pathname !== "/result" || req.method !== "POST") return send("text/plain", "Not found.", 404)
       let body = ""
       for await (const chunk of req) if ((body += chunk).length > LIMIT) return send("text/plain", "Too large.", 413)
-      const { rows, card, size, gpu, hidden, pictured, ...rest } = JSON.parse(body), plain = text => String(text).replace(/[^\x20-\x7e]/g, "").slice(0, 200)
+      const { rows, card, size, gpu, hidden, pictured, quick, ...rest } = JSON.parse(body), plain = text => String(text).replace(/[^\x20-\x7e]/g, "").slice(0, 200)
       const numbers = list => Array.isArray(list) && list.every(Number.isFinite)
       if (!Array.isArray(rows) || !rows.length || !rows.every(row => numbers(row) && row.length === 5) || !numbers(card) || !numbers(size)) throw Error("bad answer")
-      send("text/plain", take({ rows, card, size, gpu: plain(gpu), hidden: !!hidden, pictured: !!pictured, screen: rest.screen, ratio: rest.ratio, agent: plain(req.headers["user-agent"]) }))
+      send("text/plain", take({ rows, card, size, gpu: plain(gpu), hidden: !!hidden, pictured: !!pictured, quick: !!quick, screen: rest.screen, ratio: rest.ratio, agent: plain(req.headers["user-agent"]) }))
     } catch { if (!res.headersSent) send("text/plain", "Refused.", 400) }
   })
   server.listen(port, host)
@@ -158,6 +171,10 @@ async function main(args) {
       if (!same) process.exitCode = 1
       const said = `The picture of ${size.join(" x ")} is ${same ? "the same as the CPU's within the limits" : "NOT the same as the CPU's"}: ` +
         `${mean.toFixed(3)} of 255 apart on average, ${(off * 100).toFixed(3)}% of the pixels by more than 8, the worst square of 8 x 8 by ${square.toFixed(1)}.`
+      if (!o.json) console.log("  " + said)
+      return said + " You can close this page."
+    } catch (error) {
+      const said = `Nothing here draws the same list to compare it. ${error.message}.`
       if (!o.json) console.log("  " + said)
       return said + " You can close this page."
     } finally { answered?.resolve() }

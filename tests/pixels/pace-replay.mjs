@@ -1,5 +1,5 @@
 // node tests/pixels/pace-replay.mjs
-// The page of ./rend pace with a recording: it asks for the right side of a phone, draws the recorded run and sends its rows.
+// The page of ./rend pace with a recording: it asks for the right side of a phone and of nothing else, draws the recorded run and sends its rows.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, rmSync } from "node:fs"
@@ -28,5 +28,11 @@ try {
   await page.setViewportSize({ width: 780, height: 390 })
   await page.getByText("Thank you").waitFor({ timeout: 60_000 })
   assert.ok(summarize(found).pictures > 0 && found.size[0] > found.size[1], JSON.stringify(found.size))
+  // Nobody turns the screen of a computer, whatever the shape of its window.
+  found = undefined
+  const desk = await browser.newPage({ viewport: { width: 390, height: 780 } })
+  await desk.goto(server.url)
+  await desk.getByText("Thank you").waitFor({ timeout: 60_000 })
+  assert.ok(summarize(found).pictures > 0)
 } finally { await browser.close(); server.close(); rmSync(dir, { recursive: true, force: true }) }
 console.log("The recorded run was measured on a phone's page")

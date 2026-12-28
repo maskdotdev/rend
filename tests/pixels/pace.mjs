@@ -2,7 +2,7 @@
 // The counting of ./rend pace, on rows whose answer is known. A browser measures nothing here.
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { summarize } from "../../tools/pixels/pace.mjs"
+import { explain, summarize } from "../../tools/pixels/pace.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 
 const row = (gap, tick = 1, draw = 2, show = 0.5, quads = 100000) => [gap, tick, draw, show, quads]
@@ -35,6 +35,16 @@ test("a display that always shows every second picture is late for 60 Hz and not
   const { late, lateAt60, rate } = summarize({ rows: beats(300, 1000 / 30) })
   assert.deepEqual([late, lateAt60], [0, 300])
   assert.ok(Math.abs(rate - 30) < 0.1)
+})
+
+test("a display that changes its rhythm is told apart from one that misses a picture", () => {
+  const rows = [...beats(480, 1000 / 120), ...beats(600, 1000 / 60)], found = summarize({ rows }), text = extra => explain({ on: "page", size: [1, 1], gpu: "", hidden: false, ...found, ...extra })
+  assert.deepEqual(found.rhythms.map(({ hz, seconds }) => [hz, Math.round(seconds)]), [[120, 4], [60, 10]])
+  assert.match(text(), /changed its rhythm: 120 pictures a second for 4\.0 s, 60 pictures a second for 10\.0 s/)
+  assert.match(text({ quick: true }), /A worker listened/)
+  const steady = beats(1200, 1000 / 120)
+  for (let i = 10; i < 1200; i += 100) steady[i] = row(2000 / 120)
+  assert.deepEqual(summarize({ rows: steady }).rhythms.map(({ hz }) => hz), [120])
 })
 
 test("the difference of two pictures counts pixels and finds the one square that is wrong", () => {

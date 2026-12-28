@@ -164,7 +164,7 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ./rend pace foxfire --replay run.fox             # the same run on every device and after every change
 ```
 
-The game plays itself at the full resolution of the screen. After three seconds of warming up, every picture of the next twenty is measured: when the display asked for it, and how long the ticks, the drawing and the showing took. The report counts **every late picture** and never only an average. It says so if the page was in the background for a moment.
+The game plays itself at the full resolution of the screen. After three seconds of warming up, every picture of the next twenty is measured: when the display asked for it, and how long the ticks, the drawing and the showing took. The report counts **every late picture** and never only an average. It says so if the page was in the background for a moment, and for how long it got how many pictures when the display changed its rhythm. **Do not touch the phone while it measures.** A touch makes many phones faster for a few seconds, and then the number is not that of a game that is only watched. A phone that shows 60 this way can still show 120 right after a tap.
 
 Before it measures, a game with quads hears where its pixels go, from a playthrough on this computer:
 
@@ -176,7 +176,7 @@ Its pictures paint their screen 2.6 times over: material 100 1.00, sprites 0.55,
 
 **To see whether a change made the game faster, pass a recording.** A bot plays another run as soon as the rules change, and a game that waits for people or a server has no bot at all. With `--replay` every device and every version draws the same pictures. The recording keeps its stage, so take one in the shape of the screen you want to measure, and at least five seconds long.
 
-A game with [quads](drawing.md) also sends the last list with the pixels that the device made of it, and this computer draws the same list on the CPU at the same size. So one visit of a phone answers both questions, whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device.
+A game with [quads](drawing.md) also sends the last list with the pixels that the device made of it, and this computer draws the same list on the CPU at the same size. So one visit of a phone answers both questions, whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device. The CPU does not know [a game's own materials](drawing.md#a-shader-of-your-own), so such a game hears that nobody compared its picture.
 
 `swarm` is no game to win. It is [a flock of 100,000 birds](../benchmarks/swarm), each with its own place, speed, turn and color, and it exists for this measurement. A browser without a window has no display to keep up with. Its milliseconds mean something and its lateness little.
 
