@@ -32,6 +32,7 @@ cp -R "$dir/src/engine" "$dir/catalog/"
 mkdir -p "$dir/catalog/platform"
 cp -R "$dir/src/platform/quads" "$dir/catalog/platform/"
 cp -R templates/lantern "$dir/catalog/examples/"
+cp -R templates "$dir/catalog/"
 cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
 cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
@@ -54,6 +55,10 @@ done
         ./rend games lantern --json > by-name
         wait "$reader"
         grep -qF '"name":"lantern"' games
+        ./rend new "../my game" --quality light --json > created
+        grep -qF '"name":"mygame"' created
+        ./rend games "../my game" --json > fresh
+        grep -qF 'org.example.mygame' fresh
         # No JS runtime, player module or cached worker. Concurrent recorders must agree,
         # and an existing recording must survive another attempt to use its name.
         ./rend playtest lantern --policy pilot --seed 27 --save one > single &

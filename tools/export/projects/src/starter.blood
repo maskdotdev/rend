@@ -1,0 +1,95 @@
+namespace projects
+
+priv const STARTER_USAGE: str = "Usage: ./rend new DIR [--name NAME] [--quality standard|light|shader] [--json]"
+
+// Creation is the only command that writes into the author's directory. Read and
+// adapt the entire template before reserving a new directory with exclusive mkdir.
+priv fn starter(root: str, cwd: str, args: [str]) -> (str, u8) needs { std.sys.Fs } fails { Invalid } {
+    if args.len() == 1 && core_among(["-h", "--help"], args[0]) {
+        return ("$STARTER_USAGE\nCreate a playable Blood game in a new directory. Use light for fewer effects or shader for a custom pond.", 0)
+    }
+    let json = core_among(args, "--json")
+    let folder = if args.len() > 0 && args[0] != "" && !args[0].starts_with("-") { path_resolve(cwd, args[0]) } else { "" }
+    let out = std.json.object()
+    out.push("feature", string_value("new"))
+    out.push("target", string_value(folder))
+    try {
+        if folder == "" { fail Invalid { message: STARTER_USAGE } }
+        let given = Map.new<str, str>()
+        let i = 1u64
+        while i < args.len() {
+            let flag = args[i].clone()
+            i += 1
+            if flag == "--json" { continue }
+            if !core_among(["--name", "--quality"], flag) || given.contains(flag) || i == args.len() || args[i].starts_with("-") {
+                fail Invalid { message: STARTER_USAGE }
+            }
+            given.insert(flag, args[i].clone())
+            i += 1
+        }
+        let parts = folder.split("/")
+        let name = given.lookup("--name") ?? std.text.lower(parts[parts.len() - 1]).replace("-", "").replace(" ", "").replace("_", "")
+        let quality = given.lookup("--quality") ?? "standard"
+        if !core_among(["standard", "light", "shader"], quality) { fail Invalid { message: STARTER_USAGE } }
+        if !core_word(name, CORE_LOWER, CORE_LOWER | CORE_DIGIT, 40) {
+            fail Invalid { message: "Choose --name followed by up to 40 lowercase letters and digits, starting with a letter." }
+        }
+        // Session and worker sources both refer to the namespace as a bare identifier.
+        if core_among(["rend", "std", "break", "const", "continue", "else", "enum", "false", "fn", "for", "if",
+            "let", "loop", "match", "move", "mut", "namespace", "priv", "recur", "region", "return", "self",
+            "struct", "test", "true", "while"], name) {
+            fail Invalid { message: "$name is reserved. Choose another name with --name." }
+        }
+        if path_exists(path_join(root, path_named(root, name)?.home)) {
+            fail Invalid { message: "The name $name is taken. Choose another with --name." }
+        }
+        let game = Found { name: name.clone(), home: path_relative(root, folder) }
+        let next = "./rend dev ${called(root, game)?}"
+        starter_write(root, game, quality)?
+        if !json { return ("Created $name ($quality). Play with $next", 0) }
+        out.push("ok", .Bool { value: true })
+        out.push("name", string_value(name))
+        out.push("quality", string_value(quality))
+        out.push("next", string_value(next))
+        (out.finish().encode(), 0)
+    } catch {
+        Invalid { message } => {
+            if !json { fail Invalid { message } }
+            out.push("ok", .Bool { value: false })
+            out.push("error", string_value(message))
+            out.push("next", string_value(STARTER_USAGE))
+            (out.finish().encode(), 1)
+        },
+    }
+}
+
+priv fn starter_write(root: str, game: Found, quality: str) needs { std.sys.Fs } fails { Invalid } {
+    let name = game.name.clone()
+    let folder = path_resolve(root, game.home)
+    let source = path_join(root, "templates/lantern")
+    let files: Vec<(str, str)> = []
+    let title = "${std.text.upper(name[0..1])}${name[1..]}"
+    let config = path_read("$source/export.json")?.replace("org.example.lantern", "org.example.$name").replace("Lantern", title)
+    let detail = if quality == "light" { "0" } else if quality == "shader" { "2" } else { "1" }
+    if quality == "shader" {
+        files.push(("pond.frag", path_read("$root/templates/materials/pond.frag")?))
+        config = config.replace(r#""quads": 2048"#, r#""quads": 2048, "fragment": ["pond.frag"]"#)
+    }
+    files.push(("export.json", config))
+    files.push(("sound.json", path_read("$source/sound.json")?))
+    for file in ["lantern", "lantern_tests", "lettering", "scene"] {
+        let path = "src/$file.blood"
+        let text = path_read("$source/$path")?.replace("namespace lantern", "namespace $name")
+        if file == "scene" { text = text.replace("const DETAIL: u32 = 1", "const DETAIL: u32 = $detail") }
+        files.push((path, text))
+    }
+    files.push(("package.blood", path_read("$source/package.blood")?.replace("lantern", name)))
+    try { std.sys.Fs.create_dir_mode(folder, 448)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .Exists { fail Invalid { message: "$folder already exists. Choose a new directory." } }
+            fail path_failure(kind, "mkdir", folder)
+        },
+    }
+    build_make("$folder/src")?
+    for file in files { build_write("$folder/${file.0}", file.1)? }
+}

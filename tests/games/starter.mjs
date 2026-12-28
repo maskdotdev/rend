@@ -1,9 +1,9 @@
-// node tests/games/starter.mjs
-// Follows docs/first-game.md. Copies templates/lantern out of this repository, gives it a name of its own and uses the
-// copy as a newcomer would. Needs no browser. Nothing may be written into the copy.
+// node tests/games/starter.mjs [--browser]
+// Follows docs/first-game.md outside the repository. Only creation and our edits can write into the game.
+// --browser also exercises the custom material in a real Chromium replay.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
@@ -15,8 +15,8 @@ import { findKnobs, withValues, writePatch } from "../pixels/knobs-reference.mjs
 import { survey } from "../../tools/pixels/paint.mjs"
 import { forget, tidy, unique } from "../pixels/moth.mjs"
 
-const name = unique("lantern"), outside = realpathSync(mkdtempSync(join(tmpdir(), "rend-starter-"))), home = join(outside, "my game")
-const template = join(root, "templates/lantern"), launcher = join(root, "rend"), kept = file => join(outside, file)
+const name = unique("lantern").replace("_", ""), outside = realpathSync(mkdtempSync(join(tmpdir(), "rend-starter-"))), home = join(outside, "my game")
+const launcher = join(root, "rend"), kept = file => join(outside, file)
 forget(outside, ...["pixels", "workers", "tests", "check", "exports"].map(kind => join(root, ".rend", kind, name)))
 
 const run = promisify(execFile)
@@ -32,18 +32,26 @@ function edit(file, from, to) {
   writeFileSync(path, text.replaceAll(from, to))
 }
 
-/** The step "Make it yours". */
-function rename() {
-  edit("package.blood", '"lantern"', `"${name}"`)
-  for (const file of files(join(home, "src"))) edit(join("src", file), "namespace lantern", "namespace " + name)
-  edit("export.json", "org.example.lantern", "org.example.mygame")
-  edit("export.json", '"display": "Lantern"', '"display": "My Game"')
-  edit("export.json", '"Lantern"', '"MyGame"')
-  edit("export.json", '"LAN1"', '"MYG1"')
-  edit("export.json", '"extension": "lantern"', '"extension": "mygame"')
+async function create() {
+  const make = (...args) => run(launcher, ["new", ...args, "--json"], { cwd: outside })
+  const created = JSON.parse((await make("my game", "--name", name)).stdout)
+  assert.deepEqual([created.ok, created.target, created.name, created.quality], [true, home, name, "standard"])
+  assert.ok(created.next.endsWith("'" + home + "'"))
+  const config = JSON.parse(readFileSync(join(home, "export.json")))
+  assert.deepEqual([config.id, config.save.web, config.save.mac], ["org.example." + name, config.id + ".best", config.title])
+  const before = contents()
+  for (const [dir, ...flags] of [["my game"], ["new", "--name", "quiver"], ["new", "--name", "X!"], ["new", "--name", "fn"], ["new", "--quality", "ultra"]]) {
+    await assert.rejects(make(dir, ...flags), error => {
+      const problem = JSON.parse(error.stdout)
+      assert.deepEqual([error.code, problem.ok, problem.target], [1, false, kept(dir)])
+      return !!problem.error && !!problem.next
+    })
+  }
+  assert.equal(existsSync(kept("new")), false)
+  assert.deepEqual(contents(), before)
 }
 
-/** The four edits of "Change something". */
+/** The five edits of "Change something". */
 function change() {
   edit("src/lantern.blood", "GLIDE: i32 = 1180", "GLIDE: i32 = 1500")
   edit("src/scene.blood", "0x2b8583ff", "0x7a4a8cff")
@@ -100,7 +108,7 @@ async function recording(tape, played) {
     report("replay", ".", tape, "--sheet", sheet),
     report("replay", ".", tape, ...at, frame),
     report("replay", ".", tape, "--patch", patch, ...at, light),
-    report("fork", ".", tape, "--at", 200, "--keys", "ArrowLeft", "--policy", "pilot", "--save", kept("other.mygame")),
+    report("fork", ".", tape, "--at", 200, "--keys", "ArrowLeft", "--policy", "pilot", "--save", kept("other.lantern")),
   ])
   // Fewer shapes change the picture and nothing else.
   for (const each of [whole, full, cheap]) assert.equal(each.hash, played.hash)
@@ -125,13 +133,43 @@ async function checked() {
   assert.ok(passed, JSON.stringify(checks))
 }
 
-async function download() {
-  const { exports: [made] } = await report("export", ".", "--version", 1, "--json")
-  await report("export", "check", ".", "--version", 1, "--json")
+async function download(folder = ".") {
+  const { exports: [made] } = await report("export", folder, "--version", 1, "--json")
+  await report("export", "check", folder, "--version", 1, "--json")
   const page = readFileSync(made.artifact)
   assert.ok(page.length < 100_000, `the page has ${page.length} bytes`)
   assert.match(script(made.artifact), /tone:\[587\]/)
-  return page.length
+  assert.equal(made.downloadBytes, page.length)
+  assert.ok(made.compressedBytes > 0 && made.compressedBytes < 50_000)
+  return [page.length, made.compressedBytes]
+}
+
+async function variants(tape, played, standard, cheap) {
+  for (const tier of ["light", "shader"]) {
+    const other = name + tier, folder = kept(other)
+    forget(...["pixels", "workers", "exports"].map(kind => join(root, ".rend", kind, other)))
+    const made = await report("new", folder, "--quality", tier, "--json")
+    assert.deepEqual([made.name, made.quality], [other, tier])
+    const game = readGame(folder), shader = tier === "shader"
+    assert.deepEqual(game.presentation.fragment, shader ? ["pond.frag"] : undefined)
+    const again = kept(tier + ".lantern")
+    const run = await report("playtest", folder, "--policy", "pilot", "--seed", 1, "--save", again)
+    assert.equal(run.hash, played.hash)
+    assert.deepEqual(readFileSync(again), readFileSync(tape))
+    const { times, parts } = await survey(game, readFileSync(tape))
+    if (shader) {
+      const material = parts.filter(([kind]) => kind.startsWith("material"))
+      assert.equal(material.length, 1)
+      assert.ok(Math.abs(material[0][1] - 50 / 360) < 1e-6)
+      if (process.argv.includes("--browser")) {
+        const replay = await report("replay", folder, tape, "--target", "web", "--browser", "chromium", "--evidence", kept("proof"))
+        assert.equal(replay.evidence.chromium.recording, "identical")
+      }
+    } else assert.equal(times.toFixed(1), cheap)
+    const [size, gzip] = await download(folder)
+    assert.ok(gzip <= standard[1] + 2048, tier + " adds over 2 KiB compressed")
+    console.log(tier, { size, gzip, screens: times.toFixed(2) })
+  }
 }
 
 /** The edited game has its new sound and controls in both forms of the player. */
@@ -146,11 +184,10 @@ async function editedPages() {
 }
 
 try {
-  cpSync(template, home, { recursive: true })
-  rename()
+  await create()
   sounds()
   const before = [files(home), contents()]
-  const tape = kept("first.mygame")
+  const tape = kept("first.lantern")
   // The first command builds the game for all that follow.
   const played = await report("playtest", ".", "--policy", "pilot", "--seed", 1, "--save", tape)
   assert.deepEqual([played.game, played.outcome, played.inputs], [name, "win", 1800])
@@ -158,12 +195,13 @@ try {
   const [bytes, tests, [much, little]] = await Promise.all([download(), rend("test", ".", "--format=compact"), recording(tape, played), players(), checked()])
   assert.match(tests, /passed=[1-9]\d* failed=0 skipped=0 refused=0/)
   assert.deepEqual([files(home), contents()], before, "a command wrote into the game's folder")
+  await variants(tape, played, bytes, little)
   change()
-  const edited = kept("changed.mygame")
+  const edited = kept("changed.lantern")
   const [changed] = await Promise.all([report("playtest", ".", "--policy", "pilot", "--seed", 1, "--save", edited), editedPages()])
   assert.notEqual(changed.hash, played.hash)
   const end = await report("inspect", ".", edited, "--json")
   assert.deepEqual([end.hash, end.at.tick, end.at.world.score], [changed.hash, changed.inputs, changed.metrics.score])
-  console.log(`Copied, renamed, tested, played, drew, checked and exported the starter, a page of ${bytes.toLocaleString("en")} bytes.
+  console.log(`Created, tested, played, drew, checked and exported the starter, ${bytes[0]} bytes (${bytes[1]} with gzip).
 A picture paints its screen ${much} times over, and ${little} times with DETAIL at 0.`)
 } finally { tidy() }

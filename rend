@@ -3,6 +3,7 @@
 #
 #   ./rend ARGS...         run the CLI
 #   ./rend build           print the path to the current release binary
+#   ./rend new DIR         create a standalone playable Blood game
 #   ./rend games           list projects and their recording formats
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
@@ -128,6 +129,14 @@ need_wasm() {
 # Prints what a build would use, or stops with one line that says what to install.
 if [ "${1:-}" = tools ]; then
     case "$#:${2:-}" in
+        2:starter)
+            need_wasm
+            node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' 2>/dev/null ||
+                die 'Install Node.js 20 or newer and put node on PATH.'
+            "$root/rend" tools bun >/dev/null
+            "$root/rend" blood-path --prepare >/dev/null
+            printf 'Ready for ./rend new, dev and web export (Blood %s, %s, %s, Node %s, Bun %s)\n' \
+                "$blood_version" "$clang" "$wasm_ld" "$(node --version)" "$(bun --version)" ;;
         2:native) need_clang 16 'Native builds'; printf '%s\n' "$clang" ;;
         # The checks also build code that Clang 16 and 17 reject.
         2:check) need_clang 18 'The checks'; printf '%s\n' "$clang" ;;
@@ -135,7 +144,7 @@ if [ "${1:-}" = tools ]; then
         # Quick when the linker exists. An old Clang is the first thing to fix when it does not.
         2:wasm-ld) select_wasm_ld || need_wasm; printf '%s\n' "$wasm_ld" ;;
         2:bun) command -v bun || die 'Web pages need Bun. Install it from https://bun.sh and put bun on PATH.' ;;
-        *) die 'Usage: ./rend tools native|check|wasm|wasm-ld|bun' ;;
+        *) die 'Usage: ./rend tools native|check|wasm|wasm-ld|bun|starter' ;;
     esac
     exit
 fi
@@ -160,7 +169,7 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/games|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/runs) shift; set -- "$1" --help ;;
+    help/new|help/games|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/runs) shift; set -- "$1" --help ;;
 esac
 # Tells a game from a file or a command that older tools take in the same place.
 is_game() {
@@ -458,7 +467,7 @@ build_projects() {
 project_command=${1:-}
 if [ -n "$recording_command" ]; then project_command=playtest; fi
 case $project_command in
-    games|playtest|projects-path)
+    new|games|playtest|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood
