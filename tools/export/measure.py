@@ -159,7 +159,7 @@ def measure_picture(file, source):
         return chunk
 
     magic, width, height, codec = struct.unpack("<4sIII", take(16))
-    require(magic == b"RPI2" and codec in (1, 4, 8) and 0 < width <= 4096 and 0 < height <= 4096
+    require(magic == b"RPI2" and codec in (1, 4, 8, 17, 19) and 0 < width <= 4096 and 0 < height <= 4096
             and not (width % 8 or height % 8), f"invalid picture {file}")
     channels = 1 if codec == 1 else 4
 
@@ -170,17 +170,51 @@ def measure_picture(file, source):
         require(zlib.crc32(data) == crc, f"damaged picture strip in {file}")
         return data
 
-    if codec == 8:
-        record(4096)
-    step = 16 if codec == 8 else 262144 // width if codec == 1 else 49152 // width // 8 * 8
-    for _ in range(0, height, step):
-        part = record(280000)
+    if codec >= 17:
+        require(not (width % 32 or height % 32), f"unaligned GPU picture {file}")
+        for level in range(4):
+            w, h = width >> level, height >> level
+            step = 65536 // w // 4 * 4
+            for y in range(0, h, step):
+                packed = record(70000)
+                size = w * min(step, h-y)
+                decoder = zlib.decompressobj()
+                require(len(decoder.decompress(packed, size+1)) == size and decoder.eof and not decoder.unused_data,
+                        f"invalid GPU strip in {file}")
+    else:
         if codec == 8:
-            a = int.from_bytes(part[:4], "little")
-            require(a + 28 <= len(part) and a + 28 + int.from_bytes(part[a+24:a+28], "little") <= len(part),
-                    f"invalid VP8 row in {file}")
+            record(4096)
+        step = 16 if codec == 8 else 262144 // width if codec == 1 else 49152 // width // 8 * 8
+        for _ in range(0, height, step):
+            part = record(280000)
+            if codec == 8:
+                a = int.from_bytes(part[:4], "little")
+                require(a + 28 <= len(part) and a + 28 + int.from_bytes(part[a+24:a+28], "little") <= len(part),
+                        f"invalid VP8 row in {file}")
     require(not source.read(1), f"trailing data in {file}")
     return {"name": file, "bytes": source.tell(), "sha256": digest.hexdigest(), "channels": channels}
+
+
+def measure_gpu(file, source):
+    header = source.read(24)
+    require(len(header) == 24, f"truncated GPU atlas {file}")
+    magic, w, h, mode, levels, original = struct.unpack("<4sIIIII", header)
+    require(magic == b"RGT1" and 0 < w <= 4096 and 0 < h <= 4096 and not (w % 32 or h % 32)
+            and mode in (1, 2, 3) and levels in (1, 4), f"invalid GPU atlas {file}")
+    digest = hashlib.sha256(header)
+    crc = zlib.crc32(header)
+    left = w*h if levels == 1 else w*h//64*85
+    while left:
+        chunk = source.read(min(left, 65536))
+        require(chunk, f"short GPU atlas {file}")
+        crc = zlib.crc32(chunk, crc)
+        digest.update(chunk)
+        left -= len(chunk)
+    tail = source.read(5)
+    require(tail == struct.pack("<I", crc), f"damaged GPU atlas {file}")
+    digest.update(tail)
+    return {"name": file, "bytes": source.tell(), "sha256": digest.hexdigest(), "format": mode,
+            "levels": levels, "sourceCRC": original, "width": w, "height": h}
 
 
 def measure_archive(target, data, payload_out=None, player=None):
@@ -193,7 +227,7 @@ def measure_archive(target, data, payload_out=None, player=None):
     if session:
         required, names = ("game.wasm",), ("game.wasm", "game.bin")
     seen, folders, contents = set(), set(), {}
-    pictures = []
+    pictures, atlases = [], []
     expanded = content = 0
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for entry in archive.infolist():
@@ -210,6 +244,12 @@ def measure_archive(target, data, payload_out=None, player=None):
                 continue
             folders.add(inside[1])
             file = name[inside.end():]
+            if session and re.fullmatch(r"a(?:[1-9]|1[0-4])\.rgt", file):
+                with archive.open(entry) as source:
+                    atlases.append(measure_gpu(file, source))
+                expanded += atlases[-1]["bytes"]
+                content += entry.compress_size
+                continue
             if session and re.fullmatch(r"p[1-9][0-9]{0,9}\.rpi", file):
                 with archive.open(entry) as source:
                     pictures.append(measure_picture(file, source))
@@ -242,6 +282,7 @@ def measure_archive(target, data, payload_out=None, player=None):
     require(re.fullmatch(LAYOUTS[target], folder), f"the {target} player does not read its game from {folder!r}")
     files = identify(contents, required, names)
     files.extend(sorted(pictures, key=lambda f: int(f["name"][1:-4])))
+    files.extend(sorted(atlases, key=lambda f: int(f["name"][1:-4])))
     if payload_out is not None:
         payload_out.update(contents)
 

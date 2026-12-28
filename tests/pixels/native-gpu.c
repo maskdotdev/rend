@@ -23,6 +23,32 @@ int main(int argc, char **argv) {
     Pictures *s = pictures_open(argv[1], &q, error);
     assert(s);
     const unsigned file = (unsigned)atoi(argv[2]);
+#ifdef REND_ATLAS_BLOCKS
+    if (argc == 4 && s->format == 1) {
+        char source[REND_PATH];
+        SDL_snprintf(source, sizeof source, "%swalk/one.png", argv[1]);
+        size_t n;
+        void *png = SDL_LoadFile(source, &n);
+        assert(png && !load_blocks(argv[1], 0, GL_TEXTURE0, (Part){png, n-1}, 3));
+        GLuint tex = load_blocks(argv[1], 0, GL_TEXTURE0, (Part){png, n}, 3);
+        assert(tex && glIsTexture(tex));
+        FILE *expected = fopen(argv[3], "rb");
+        assert(expected);
+        for (unsigned i = 0; i < 4; i++) {
+            GLint bytes = 0;
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, i, GL_TEXTURE_COMPRESSED_IMAGE_SIZE, &bytes);
+            assert(bytes == ((1024*544) >> (i*2)));
+            uint8_t *raw = malloc(2*bytes);
+            assert(raw && fread(raw, 1, bytes, expected) == (size_t)bytes);
+            glGetCompressedTexImage(GL_TEXTURE_2D, i, raw+bytes);
+            assert(!memcmp(raw, raw+bytes, bytes));
+            free(raw);
+        }
+        fclose(expected);
+        glDeleteTextures(1, &tex);
+        SDL_free(png);
+    }
+#endif
     const uint32_t waiting[SESSION_PLACES] = {0x80000000u | file}, empty[SESSION_PLACES] = {0};
     uint32_t inbox[2+2*SESSION_PLACES];
     unsigned passes = 0;
@@ -37,8 +63,13 @@ int main(int argc, char **argv) {
             SDL_LockMutex(s->lock);
             const unsigned bytes = s->bytes, count = s->used;
             SDL_UnlockMutex(s->lock);
+#ifdef REND_BAKED
+            if (bytes == 739840) {
+                assert(count > 2 && bytes <= 4*STRIP);
+#else
             if (bytes >= STRIP) {
                 assert(count > 2 && bytes <= 2*STRIP);
+#endif
                 break;
             }
             assert(SDL_GetTicksNS()-start < 10000000000ull);

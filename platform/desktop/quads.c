@@ -12,7 +12,7 @@
 #elif defined(__APPLE__)
 #include <OpenGL/gl3.h>
 #elif defined(_WIN32)
-#ifdef REND_BLOCKS
+#if defined(REND_BLOCKS) || defined(REND_ATLAS_BLOCKS)
 #define BLOCK_FUNCTIONS(X) \
     X(PFNGLCOMPRESSEDTEXIMAGE2DPROC, glCompressedTexImage2D) \
     X(PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC, glCompressedTexSubImage2D)
@@ -134,7 +134,7 @@ static GLuint new_texture(GLenum unit, GLint smaller) {
     return made;
 }
 
-#ifdef REND_BLOCKS
+#if defined(REND_BLOCKS) || defined(REND_ATLAS_BLOCKS)
 // ES 3 guarantees ETC2. Desktop GL may emulate it in RGBA memory,
 // so prefer BC3 and otherwise leave the original pixels alone.
 unsigned quads_blocks(void) {
@@ -147,6 +147,54 @@ unsigned quads_blocks(void) {
 
 static GLenum block_format(unsigned mode) {
     return mode == 3 ? 0x93B0 : mode == 2 ? 0x9278 : 0x83F3; // ASTC 4x4, ETC2 RGBA or BC3
+}
+#endif
+
+#ifdef REND_ATLAS_BLOCKS
+// The original packet is still the reference for simulations and updates.
+// Read just a band at a time and discard the texture if either CRC fails.
+static GLuint load_blocks(const char *folder, unsigned page, GLenum unit, Part png, unsigned levels) {
+    const unsigned mode = quads_blocks();
+    char name[REND_PATH];
+    if (!folder || !mode || SDL_snprintf(name, sizeof name, "%sa%u.rgt", folder, page+1) >= REND_PATH) return 0;
+    SDL_IOStream *in = SDL_IOFromFile(name, "rb");
+    if (!in) return 0;
+    GLuint made = 0;
+    uint32_t header[6], checksum;
+    uint8_t *band = NULL;
+    if (SDL_ReadIO(in, header, sizeof header) != sizeof header || SDL_memcmp(header, "RGT1", 4) ||
+        header[3] != mode || header[4] != levels+1 || header[5] != SDL_crc32(0, png.bytes, png.size)) goto done;
+    const unsigned w = header[1], h = header[2];
+    if (!w || !h || w > 4096 || h > 4096 || w%32 || h%32 ||
+        SDL_GetIOSize(in) != 28 + (levels ? w*h/64*85 : w*h)) goto done;
+    band = SDL_malloc(SDL_min(65536u, w*h));
+    if (!band) goto done;
+    uint32_t crc = SDL_crc32(0, header, sizeof header);
+    made = new_texture(unit, levels ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    const GLenum format = block_format(mode);
+    for (unsigned i = 0; i <= levels; ++i) {
+        const unsigned width = w>>i, height = h>>i;
+        glCompressedTexImage2D(GL_TEXTURE_2D, i, format, width, height, 0, width*height, NULL);
+        for (unsigned y = 0; y < height;) {
+            unsigned rows = SDL_min(height-y, (65536 / width) & ~3u);
+            unsigned bytes = rows*width;
+            if (SDL_ReadIO(in, band, bytes) != bytes) goto reject;
+            crc = SDL_crc32(crc, band, bytes);
+            glCompressedTexSubImage2D(GL_TEXTURE_2D, i, 0, y, width, rows, format, bytes, band);
+            y += rows;
+        }
+        if (glGetError() != GL_NO_ERROR) goto reject;
+    }
+    if (SDL_ReadU32LE(in, &checksum) && checksum == crc) goto done;
+reject:
+    glDeleteTextures(1, &made);
+    made = 0;
+done:
+    SDL_free(band);
+    SDL_CloseIO(in);
+    return made;
 }
 #endif
 
@@ -175,7 +223,10 @@ static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
     return made;
 }
 
-static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) {
+static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *folder, char *error) {
+#ifndef REND_ATLAS_BLOCKS
+    (void)folder;
+#endif
     // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
     static const char cover[] = "out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); "
         "gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }";
@@ -205,7 +256,11 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) 
     glUseProgram(q->program);
     for (unsigned i = 0; i < q->pages; i++) {
         const unsigned unit = i ? i + 2 : 0;
-        q->atlas[i] = load_picture(GL_TEXTURE0 + unit, packed.pages[i], packed.sharp ? 0 : LEVELS, error);
+        const unsigned levels = packed.sharp ? 0 : LEVELS;
+#ifdef REND_ATLAS_BLOCKS
+        q->atlas[i] = load_blocks(folder, i, GL_TEXTURE0 + unit, packed.pages[i], levels);
+#endif
+        if (!q->atlas[i]) q->atlas[i] = load_picture(GL_TEXTURE0 + unit, packed.pages[i], levels, error);
         if (!q->atlas[i]) return false;
         char name[24] = "uAtlas";
         if (i) snprintf(name, sizeof name, "uPage%u", i);
@@ -234,7 +289,7 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) 
     return glGetError() == GL_NO_ERROR || fail(error, "The graphics card refused the artwork", "");
 }
 
-Quads *quads_open(const uint32_t *art, uint32_t words, char *error) {
+Quads *quads_open(const uint32_t *art, uint32_t words, const char *folder, char *error) {
 #if defined(_WIN32) && !defined(REND_MOBILE)
     const char *missing = load_gl();
     if (missing) {
@@ -244,7 +299,7 @@ Quads *quads_open(const uint32_t *art, uint32_t words, char *error) {
 #endif
     Quads *q = calloc(1, sizeof *q);
     if (!q) fail(error, "Out of memory for the renderer", "");
-    else if (!prepare(q, art, words, error)) {
+    else if (!prepare(q, art, words, folder, error)) {
         quads_close(q);
         q = NULL;
     }

@@ -43,7 +43,7 @@ static Quads *start(SDL_Window *window, SDL_GLContext *context, const uint32_t *
     void (APIENTRY *unit)(GLenum) = (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glActiveTexture");
     unit(GL_TEXTURE0 + 16); // The renderer has the ones before it.
     open_screen();
-    Quads *quads = quads_open(art, words, error);
+    Quads *quads = quads_open(art, words, NULL, error);
     if (!quads) stop(error);
     unit(GL_TEXTURE0 + 16);
     return quads;

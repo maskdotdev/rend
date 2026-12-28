@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url"
 import { readGame } from "../../tools/export/project.mjs"
 import { sessionHeader } from "../../tools/export/portable.mjs"
 import { root, streamModule, stripModule, web } from "../../tools/pixels/build.mjs"
-import { nativeEncoder } from "../../tools/pixels/lossless.mjs"
+import { nativeEncoder, gpuEncoder } from "../../tools/pixels/lossless.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
 
@@ -53,8 +53,12 @@ try {
     writeFileSync(reference, Buffer.from(api.memory.buffer, at, bytes))
     const flags = execFileSync("pkg-config", ["--cflags", "--libs", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
     const openGL = process.platform === "darwin" ? ["-framework", "OpenGL"] : ["-lGL"]
-    for (const blocks of [true, false]) {
-      const library = await streamModule("native", blocks)
+    for (const [blocks, baked] of [[true, false], [false, false], [true, true]]) {
+      const library = await streamModule("native", blocks, baked)
+      if (baked) {
+        writeFileSync(join(dir,"p1.rpi"),gpuEncoder(1,1)(source))
+        writeFileSync(join(dir,"a1.rgt"),gpuEncoder(1,0)(source))
+      }
       const probe = join(dir, "probe")
       execFileSync("cc", [
         "-O2",
@@ -66,6 +70,7 @@ try {
         "-DREND_STREAM",
         "-DREND_COMPILED",
         ...(blocks ? ["-DREND_BLOCKS"] : []),
+        ...(baked ? ["-DREND_BAKED", "-DREND_ATLAS_BLOCKS"] : []),
         "-I" + dirname(library),
         "-I" + dir,
         "-Iplatform/desktop",

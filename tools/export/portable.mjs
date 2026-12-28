@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { dirname, join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { backgroundPages } from "../../platform/web/quads.mjs"
-import { nativeEncoder } from "../pixels/lossless.mjs"
+import { nativeEncoder, gpuEncoder, gpuAtlases } from "../pixels/lossless.mjs"
 import { backgroundBytes, pictureBytes } from "../pixels/packet-art.mjs"
 import { decodeWebP, iconRgb } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
@@ -130,9 +130,19 @@ export async function portable(project, platform, version, temp, run, native) {
   const art = packed && await portableArt(project, inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: limit }))
   writeFileSync(join(game, "game.wasm"), code)
   if (art) writeFileSync(join(game, "game.bin"), art)
+  const format = ["ios", "ios-simulator", "android"].includes(platform.name) ? 3 : 1
+  const atlases = new Map()
+  if (project.presentation?.blocks) {
+    gpuAtlases(art, format).forEach((bytes, i) => {
+      if (!bytes) return
+      const name = `a${i + 1}.rgt`
+      writeFileSync(join(game, name), bytes)
+      atlases.set(name, sha256(bytes))
+    })
+  }
   const pages = []
   if (project.pictures) {
-    const encode = nativeEncoder(project.pictures.fonts)
+    const encode = project.pictures.bake ? gpuEncoder(format, 1) : nativeEncoder(project.pictures.fonts)
     for (const source of project.pictures.files) {
       const page = encode(pictureBytes(source))
       writeFileSync(join(game, `p${pages.length + 1}.rpi`), page)
@@ -144,11 +154,11 @@ export async function portable(project, platform, version, temp, run, native) {
   const host = `${platform.name}-${platform.arch}`
   const streamLibrary = !!project.pictures && !compiled && !platform.interpret && ["macos-x64", "windows-arm64"].includes(host)
   if (streamLibrary) {
-    const decoder = await streamModule(host, project.pictures.blocks)
+    const decoder = await streamModule(host, project.pictures.blocks, project.pictures.bake)
     copyFileSync(decoder, join(bundle, platform.name === "windows" ? "stream.dll" : "stream.dylib"))
     copyFileSync(join(dirname(decoder), "game.h"), join(bundle, "stream_game.h"))
   } else if (project.pictures && !compiled) {
-    const bytes = readFileSync(await streamModule("scalar", project.pictures.blocks))
+    const bytes = readFileSync(await streamModule("scalar", project.pictures.blocks, project.pictures.bake))
     writeFileSync(join(bundle, "stream_code.h"), "static const unsigned char stream_code[] = {\n" +
       bytes.toString("hex").replace(/../g, "0x$&,").replace(/(.{100})/g, "$1\n") + "\n};\n")
   }
@@ -161,6 +171,8 @@ export async function portable(project, platform, version, temp, run, native) {
     `set(REND_QUADS ${project.presentation?.quads ? "ON" : "OFF"})`,
     `set(REND_STREAM ${project.pictures ? "ON" : "OFF"})`,
     `set(REND_BLOCKS ${project.pictures?.blocks ? "ON" : "OFF"})`,
+    `set(REND_ATLAS_BLOCKS ${atlases.size ? "ON" : "OFF"})`,
+    `set(REND_BAKED ${project.pictures?.bake ? "ON" : "OFF"})`,
     `set(REND_AUDIO ${project.audio ? "ON" : "OFF"})`,
     ...compiled ? [`set(REND_COMPILED "${compiled}")`, `set(REND_COMPILED_FILE ${natives[target]?.file ?? "game.a"})`] : [],
     `set(REND_LARGE_ATLAS ${project.presentation?.largeAtlas ? "ON" : "OFF"})`, "",
@@ -168,6 +180,9 @@ export async function portable(project, platform, version, temp, run, native) {
   if (platform.name !== "windows" && platform.name !== "linux") await icon(project, join(bundle, "icon.png"))
   native({ ...project, bundle, sprites: project.renderer === "sprites" }, { ...platform, player: "sdl" }, version, dirname(temp), temp)
   const { sizes, module, art: delivered } = inspectPortable(project, { ...platform, target: platform.name, artifact: temp, compiled: !!compiled, streamLibrary }, run)
+  const deliveredAtlases = sizes.files.filter(f => f.name.endsWith(".rgt"))
+  if (deliveredAtlases.length !== atlases.size || deliveredAtlases.some(f => atlases.get(f.name) !== f.sha256))
+    throw Error("The package changed a permanent GPU page")
   if (pages.some((hash, i) => hash !== sizes.files[i + 2]?.sha256)) throw Error("The package changed a streamed picture")
   if (!module.equals(code) || (art ? !delivered?.equals(art) : delivered)) throw Error("The package changed the game files")
   return { ...sizes, compiled: !!compiled }

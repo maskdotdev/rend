@@ -2,7 +2,9 @@
 #include "cartridge.h"
 #include "stream.h"
 
-#ifdef REND_BLOCKS
+#if defined(REND_BAKED)
+enum { RING = 16 };
+#elif defined(REND_BLOCKS)
 enum { RING = 8 };
 #else
 enum { RING = 2 };
@@ -19,6 +21,9 @@ typedef struct {
 typedef struct {
     unsigned place, ticket, level, width, height, y, rows;
     unsigned end, sent, offset, bytes, format;
+#ifdef REND_BAKED
+    bool baked;
+#endif
     uint8_t *pixels;
 } Strip;
 
@@ -50,6 +55,11 @@ static bool current(Pictures *s, const Strip *b) {
 // can take it to at most two frames, including a partially sent front.
 static bool full(const Pictures *s, const Strip *b) {
 #ifdef REND_BLOCKS
+#ifdef REND_BAKED
+    // Only fast-path records may prefetch up to one MiB. Leave room
+    // for the next complete strip before the producer allocates it.
+    if (b->baked) return s->used == RING || s->bytes > 4*STRIP-65536;
+#endif
     if (s->used >= 2 && (!b->format || s->bytes >= STRIP)) return true;
 #else
     (void)b;
@@ -118,6 +128,36 @@ static bool load(Pictures *s, Strip b, SDL_IOStream *in) {
     b.width = header[1];
     b.height = header[2];
     unsigned codec = header[3];
+#ifdef REND_BAKED
+    if (codec == 17 || codec == 19) {
+        if (SESSION_CHANNELS != 4 || !b.width || !b.height || b.width > 4096 || b.height > 4096 ||
+            b.width % 32 || b.height % 32) return false;
+        b.baked = s->format == codec-16;
+        b.format = b.baked ? s->format : 0;
+        for (unsigned level = 0; level < 4; level++) {
+            const unsigned w = b.width >> level, h = b.height >> level;
+            const unsigned step = (65536 / w) & ~3u;
+            for (unsigned y = 0; y < h; y += step) {
+                if (!room(s, &b)) return true;
+                const unsigned rows = SDL_min(step, h-y);
+                const unsigned n = read_record(in, input(&s->decoder), 70000);
+                if (!n || (level == 3 && y+rows == h && SDL_TellIO(in) != SDL_GetIOSize(in))) return false;
+                const uint8_t *data = unpack(&s->decoder, n, w, rows, !b.baked, codec);
+                if (!data) return false;
+                b.level = level;
+                b.end = level+1;
+                b.y = y << level;
+                b.rows = rows << level;
+                b.bytes = w*rows*(b.baked ? 1 : 4);
+                b.pixels = SDL_malloc(b.bytes);
+                if (!b.pixels) return false;
+                SDL_memcpy(b.pixels, data, b.bytes);
+                if (!push(s, b)) return true;
+            }
+        }
+        return true;
+    }
+#endif
     if (!b.width || !b.height || b.width > 4096 || b.height > 4096 || b.width % 8 || b.height % 8 ||
         (SESSION_CHANNELS == 1 ? codec != 1 : (codec != 4 && codec != 8))) return false;
     if (!(b.width % 32 || b.height % 32)) b.format = s->format;
@@ -243,6 +283,9 @@ void pictures_follow(Pictures *s, const uint32_t *wanted) {
 bool pictures_upload(Pictures *s, char *error) {
     if (!SDL_GetAtomicInt(&s->queued)) return true;
     unsigned budget = STRIP;
+#ifdef REND_BAKED
+    bool first_band = true;
+#endif
     const Uint64 until = SDL_GetTicksNS() + 1500000;
     for (;;) {
         SDL_LockMutex(s->lock);
@@ -250,6 +293,11 @@ bool pictures_upload(Pictures *s, char *error) {
         Strip *b = &s->queue[s->first];
         bool valid = current(s, b);
         SDL_UnlockMutex(s->lock);
+#ifdef REND_BAKED
+        if (valid && b->baked && budget == STRIP && first_band) budget = 4*STRIP;
+        if (valid && !b->baked && budget > STRIP) return true;
+        first_band = false;
+#endif
         // The producer cannot reuse this slot until we retire it. Leave
         // partially uploaded bands at the front across frame boundaries.
         while (valid && b->level < b->end && b->pixels) {
@@ -258,6 +306,9 @@ bool pictures_upload(Pictures *s, char *error) {
             unsigned left = line(b->y + b->rows, b->level, b->format) - y;
             if (!left) { b->level++; continue; }
             unsigned rows = SDL_min(left, budget / pitch);
+#ifdef REND_BAKED
+            if (b->baked) rows = SDL_min(rows, 65536 / pitch);
+#endif
             if (b->format) rows &= ~3u;
             if (!rows) return true;
             bool last = b->level + 1 == SESSION_CHANNELS && rows == left && b->y + b->rows == b->height;

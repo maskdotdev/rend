@@ -6,7 +6,7 @@
 typedef struct Quads Quads;
 // Takes the artwork that tools/pixels/packet-art.mjs packs and borrows it only until this returns. Pictures go to the
 // framebuffer that is bound now.
-Quads *quads_open(const uint32_t *art, uint32_t words, char *error);
+Quads *quads_open(const uint32_t *art, uint32_t words, const char *folder, char *error);
 // Draws one list over a framebuffer of this many pixels. Borrow fresh views for this call only.
 // The VM may have moved the artwork since the last call. A room change reads one compressed page.
 bool quads_draw(Quads *quads, const uint32_t *art, uint32_t art_words, const uint32_t *list, uint32_t words, int width, int height, char *error);

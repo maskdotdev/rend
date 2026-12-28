@@ -653,11 +653,15 @@ static void touch(Player *p, const SDL_TouchFingerEvent *event) {
 
 static bool display(Player *p) {
 #if defined(REND_QUADS)
-    p->renderer = quads_open(vm_view(p->game, p->art), p->art.words, p->error);
-    if (!p->renderer) return false;
-#ifdef REND_STREAM
+#if defined(REND_STREAM) || defined(REND_ATLAS_BLOCKS)
     char folder[REND_PATH];
     if (!path(folder, "")) return problem(p, "Cannot locate pictures");
+#else
+    const char *folder = NULL;
+#endif
+    p->renderer = quads_open(vm_view(p->game, p->art), p->art.words, folder, p->error);
+    if (!p->renderer) return false;
+#ifdef REND_STREAM
     p->pictures = pictures_open(folder, p->renderer, p->error);
     if (!p->pictures) return false;
     pictures_follow(p->pictures, wanted(p));
