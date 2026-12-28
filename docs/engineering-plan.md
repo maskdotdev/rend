@@ -135,11 +135,25 @@ The offline page grew from 567,983 to 572,927 bytes. Across seven alternating la
 
 #### Native streaming budgets
 
-Run `node --test tests/pixels/native-pages.mjs` for Blood packing and independent pixel comparisons. With a C compiler and SDL 3.4 available through pkg-config, run `node tests/pixels/native-pages.mjs --sdl` for exact upload bytes, cancellation, corrupt input and shutdown with a full queue. Run `node tests/games/portable.mjs walk` on a Mac or Linux display for the packaged game, recorded arrivals, damage rejection and interpreter fallback after a module change.
+[Blood packs](../tools/export/projects/src/packet_stream.blood) RPI2 pages and [decodes](../platform/stream/src/decode.blood) them on a worker. The native game library includes the decoder. Intel Mac and ARM64 Windows exports use a separate machine-code decoder beside the interpreted game. Explicit `--interpret` exports and hosts without a native decoder use a private Blood Wasm instance. The [SDL host](../platform/export/pictures.c) owns file reads, length and CRC checks, cancellation, queueing and upload. A picture enters a replay only through the existing recorded arrival. A slower worker waits at that input without changing the simulation.
 
-Keep at most two 256 KiB decoded strips in the queue and one in the consumer. The loader reuses a 280,000-byte input buffer. Count SDL scratch, file buffers, thread stack, driver staging and GPU residency separately. The render thread checks its 1.5 ms budget between submissions, so a single slow driver call can still overrun it. A frame must never submit more than 256 KiB of streamed pixels. Games without `pictures` omit the loader.
+Each VP8 record carries the compressed partitions and arithmetic decoder state for one macroblock row. Keep unfiltered prediction samples separate from the filtered row awaiting its lower neighbour. Alpha uses lossless horizontal deltas. If the probability header exceeds 4,096 bytes or any row exceeds 280,000 bytes, use the lossless filtered strip path for the page. That path also handles PNG, lossless WebP and single-channel font masks. Color pages ship only the base level.
 
-On Apple silicon, five fresh runs of the SDL probe gave median peak process RSS of 9.41 MiB for an 8 × 8 color page, 11.63 MiB for 2048 × 2048 color and 10.67 MiB for a 992 × 992 font mask. The 2048 × 2048 page supplied 21.25 MiB in 85 strips. The probe replaces GL with a byte sink and runs without frame pacing. Its RSS and timings do not establish foreground device memory or time to first display. Track source bytes and native download bytes alongside RAM. A 398,752-byte WebP in this test expanded to about 6.9 MiB of native strips before archive compression.
+Keep two queue slots of at most 256 KiB each, including any partially uploaded strip. The decoder reserves 280,000 bytes for input, 187,652 for history and 348,160 for output. Count transient codec buffers, the interpreter, thread stack, driver staging and GPU residency separately. Cap uploads at 256 KiB per frame and check 1.5 ms between submissions. A single driver call can overrun that time. A 2048 × 2048 color page still uploads 21.25 MiB across four levels. Games without `pictures` omit the decoder.
+
+Run `node --test tests/pixels/native-pages.mjs` for packing and independent pixel comparisons. With SDL 3.4 through pkg-config, run `node tests/pixels/native-pages.mjs --sdl` for exact upload bytes, cancellation, damage and shutdown with a full queue. The small VP8 alpha fixture always runs. Install `cwebp` and `dwebp` for the wider matrix. Run `node tests/games/portable.mjs walk` on a Mac or Linux display for recorded arrivals, damaged data and interpreter fallback after an update.
+
+Seven alternating pairs of fresh Apple silicon processes compared RPI1 and RPI2. The SDL probe reads from disk, checks records and submits to a byte sink without GL or frame pacing. Times and process peak RSS are medians. Page bytes precede archive compression.
+
+| Input | Page bytes, old → new | Time, ms | Peak RSS, MiB |
+| --- | ---: | ---: | ---: |
+| 2048 × 2048 lossy WebP | 7,260,130 → 402,869 | 187.1 → 132.9 | 11.80 → 10.89 |
+| 2048 × 2048 transparent PNG | 3,507,188 → 2,348,516 | 115.6 → 63.4 | 12.14 → 11.38 |
+| 992 × 992 font mask | 151,442 → 151,214 | 4.98 → 3.84 | 10.39 → 10.48 |
+
+For the two large pictures, the macOS ARM64 ZIP fell from 11,421,348 bytes to 3,499,439. The baseline repacked the previous player with the same game and its RPI1 pages. The compressed shell grew by 88,156 bytes. Check small games separately. These measurements establish neither foreground GPU memory nor time to first display on a device.
+
+When measuring a player that interprets game code, check how it decodes pictures too. On the same Apple silicon Mac under Rosetta, the 480-input replay with the current pages took 27.25 seconds with `--interpret` and 14.23 seconds with the standalone decoder. The game used the interpreter in both runs. In three further pairs against the previous RPI1 player the median fell from 11.16 to 9.83 seconds. All runs ended at hash `412284216`. Compare paired runs under similar load. Rosetta cannot establish performance on Intel hardware or Windows.
 
 #### Artwork measurements
 
