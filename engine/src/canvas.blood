@@ -249,6 +249,7 @@ priv fn glow_cut(near: i32, far: i32, length: i32) -> u32 {
 
 // Map even offstage corners into the grid without wrapping to the opposite edge.
 @inline
+@overflow(wrap)
 priv fn panel_cell(edge: i32, shift: u32) -> u32 {
     std.num.min(31u32, std.num.max(edge, 0).to_u32() >> shift)
 }
