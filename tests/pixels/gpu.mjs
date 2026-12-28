@@ -1,0 +1,164 @@
+// node tests/pixels/gpu.mjs --browser [--gl]
+// Real WebGL 2 and desktop GL probes. Use a disposable game with
+// one multi-band page, one unaligned page, and the original Walk rules.
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { readGame } from "../../tools/export/project.mjs"
+import { sessionHeader } from "../../tools/export/portable.mjs"
+import { root, streamModule, stripModule, web } from "../../tools/pixels/build.mjs"
+import { nativeEncoder } from "../../tools/pixels/lossless.mjs"
+import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
+import { encodePng } from "../../tools/lib/png.mjs"
+
+process.chdir(root)
+mkdirSync(".rend/qa", { recursive: true })
+const dir = mkdtempSync(join(root, ".rend/qa/texture-")),
+  home = join(dir, "walk")
+const width = 1024,
+  height = 544,
+  bytes = (width * height * 85) / 64
+try {
+  cpSync("tests/games/walk", home, { recursive: true })
+  const manifest = join(home, "export.json"),
+    config = JSON.parse(readFileSync(manifest))
+  config.pictures.blocks = true
+  writeFileSync(manifest, JSON.stringify(config))
+  const data = Buffer.alloc(width * height * 4)
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      data.set([x >> 2, y >> 2, 140, (x + y) & 255], 4 * (y * width + x))
+    }
+  const source = encodePng({ width, height, data })
+  writeFileSync(join(home, "one.png"), source)
+  const project = readGame(home)
+  assert.equal(project.pictures.blocks, true)
+  if (process.argv.includes("--gl")) {
+    writeFileSync(join(dir, "p1.rpi"), nativeEncoder(false)(source))
+    writeFileSync(join(dir, "p2.rpi"), nativeEncoder(false)(readFileSync(join(home, "two.webp"))))
+    writeFileSync(join(dir, "cartridge.h"), sessionHeader(project))
+    // Compare the GL driver's four compressed levels with a single
+    // whole-page call in the independent browser build of the kernel.
+    const {
+      instance: { exports: api },
+    } = await WebAssembly.instantiate(readFileSync(await stripModule(true)))
+    api.__wasm_call_ctors()
+    const at = api.blood_alloc(bytes * 4, 16)
+    new Uint8Array(api.memory.buffer, at, data.length).set(data)
+    assert.equal(api.convert(at, bytes, width, height, 0), 1)
+    assert.equal(api.blocks(at, bytes, width, height, 0, 1), bytes)
+    const reference = join(dir, "bc3.bin")
+    writeFileSync(reference, Buffer.from(api.memory.buffer, at, bytes))
+    const flags = execFileSync("pkg-config", ["--cflags", "--libs", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
+    const openGL = process.platform === "darwin" ? ["-framework", "OpenGL"] : ["-lGL"]
+    for (const blocks of [true, false]) {
+      const library = await streamModule("native", blocks)
+      const probe = join(dir, "probe")
+      execFileSync("cc", [
+        "-O2",
+        "-DGL_SILENCE_DEPRECATION",
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-DREND_STREAM",
+        "-DREND_COMPILED",
+        ...(blocks ? ["-DREND_BLOCKS"] : []),
+        "-I" + dirname(library),
+        "-I" + dir,
+        "-Iplatform/desktop",
+        "-Iplatform/export",
+        "tests/pixels/native-gpu.c",
+        "platform/export/pictures.c",
+        library,
+        ...flags,
+        ...openGL,
+        "-o",
+        probe,
+      ])
+      for (const file of ["1", "2"]) {
+        const result = execFileSync(probe, [dir + "/", file, ...(blocks && file === "1" ? [reference] : [])], {
+          encoding: "utf8",
+        }).trim()
+        console.log("GL format, file, bytes, wall ms, submission ms, worst call ms, polls", result)
+        if (file === "2" || !blocks) assert.match(result, /^plain /)
+      }
+    }
+  }
+  if (process.argv.includes("--browser")) {
+    const url = pathToFileURL(await web(project)).href + "?test"
+    const { chromium, webkit } = await loadPlaywright()
+    for (const engine of [chromium, webkit]) {
+      const client = await engine.launch(
+        engine === chromium ? { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] } : {},
+      )
+      try {
+        for (const mode of engine === chromium ? ["auto", "etc", "off", "reject"] : ["auto"]) {
+          const page = await client.newPage({ viewport: { width: 256, height: 128 } })
+          await page.addInitScript((mode) => {
+            const gl = WebGL2RenderingContext.prototype,
+              ext = gl.getExtension,
+              store = gl.texStorage2D
+            const put = gl.compressedTexSubImage2D,
+              remove = gl.deleteTexture
+            const textures = new Set()
+            window.probe = { formats: [], uploads: 0, deleted: 0, invalid: 0, expected: 0 }
+            gl.getExtension = function (key) {
+              if (key.includes("compressed_texture") && (mode === "off" || (mode === "etc" && key.endsWith("s3tc")))) return null
+              const answer = ext.call(this, key)
+              if (answer && key === "WEBGL_compressed_texture_s3tc") probe.expected = 0x83f3
+              if (answer && key === "WEBGL_compressed_texture_etc") probe.expected = 0x9278
+              return answer
+            }
+            gl.texStorage2D = function (t, n, f, w, h) {
+              if (w === 1024 && h === 544) {
+                textures.add(this.getParameter(this.TEXTURE_BINDING_2D))
+                probe.formats.push(f)
+              }
+              return store.apply(this, arguments)
+            }
+            gl.compressedTexSubImage2D = function (t, l, x, y, w, h, f, p, o, n) {
+              if ((x | y | w | h) % 4 || w * h !== n || n > 65536) probe.invalid++
+              probe.uploads += n
+              if (mode === "reject" && probe.uploads === n) return put.call(this, t, l, x, y, w, h, 0, p, o, n)
+              return put.apply(this, arguments)
+            }
+            gl.deleteTexture = function (tex) {
+              if (textures.delete(tex)) probe.deleted++
+              return remove.call(this, tex)
+            }
+          }, mode)
+          await page.goto(url)
+          await page.waitForFunction(() => window.rendTest)
+          const tap = (code) =>
+            page.evaluate((code) => {
+              for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code }))
+            }, code)
+          await tap("Space")
+          await page.waitForFunction(() => rendTest.snapshot()[2] === 2 || !failure.hidden)
+          const result = await page.evaluate(() => ({
+            ...probe,
+            ready: Array.from(rendTest.snapshot().slice(3)),
+            error: game.getContext("webgl2").getError(),
+          }))
+          assert.deepEqual(result.ready, [1, 2])
+          assert.equal(result.error, 0)
+          assert.equal(result.invalid, 0)
+          assert.equal(result.uploads, result.expected ? bytes : 0)
+          const retry = mode === "reject" && result.expected
+          assert.deepEqual(result.formats, retry ? [result.expected, 0x8058] : [result.expected || 0x8058])
+          await tap("Backspace")
+          await page.waitForFunction(() => probe.deleted === probe.formats.length)
+          console.log(engine.name(), mode, result.formats, result.uploads, "bytes in blocks, released on exit")
+          await page.close()
+        }
+      } finally {
+        await client.close()
+      }
+    }
+  }
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+}
