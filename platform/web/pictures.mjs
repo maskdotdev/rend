@@ -8,7 +8,7 @@ function decodePictures(options, start, baked) {
     const { place, ticket, file, bitmap } = data
     if (place === undefined) { files[file] = data.bytes; return }
     try {
-      if (!bitmap && !data.bytes) {
+      if (!bitmap && !data.bytes && !data.plan) {
         const encoded = files[file]
         if (Uint8Array.fromBase64) data.bytes = Uint8Array.fromBase64(encoded).buffer
         else {
@@ -79,7 +79,7 @@ function masks() {
 }
 
 function colors(options, baked) {
-  let onPage = false, boot, mip, at, capacity = 0
+  let onPage = false, boot, mip, state, at, capacity = 0
   async function compile() {
     const code = Uint8Array.from(atob(options.strips), c => c.charCodeAt(0))
     const stream = new Response(code).body.pipeThrough(new DecompressionStream("deflate"))
@@ -95,10 +95,24 @@ function colors(options, baked) {
     // A prediction can arrive while the decoder is awaiting a bitmap copy.
     // Reserve its scratch before handing any views of memory to the browser.
     if (options.early) mip = api.blood_alloc(70000 + 262144,16)
+    if (options.adaptive) state = api.blood_alloc(512,16)
     return api
   }
-  return async ({ place, ticket, bytes, bitmap, format }) => {
+  return async ({ place, ticket, bytes, bitmap, format, plan, base = 0 }) => {
     const kernel = await (boot ??= start())
+    if (plan) {
+      // Preserve the history in the worker. Never view game memory here.
+      const words = new Uint32Array(kernel.memory.buffer, state, 128)
+      words.set(plan.subarray(0,6))
+      for (let i = 0; i < plan[0]; i++) {
+        words[8+4*i] = plan[6+2*i]
+        words[9+4*i] = plan[7+2*i]
+      }
+      const guess = kernel.rend_residency(state,128)
+      const bases = Array.from({ length:plan[0] }, (_, i) => words[10+4*i])
+      self.postMessage({ place, ticket, bases, guess })
+      return
+    }
     if (place === -1) return baked(kernel,mip,place,ticket,bytes,format)
     if (baked && bytes && new DataView(bytes).getUint32(0,true) === 0x32495052) {
       const needed = 70000 + 262144
@@ -107,7 +121,7 @@ function colors(options, baked) {
         at = kernel.blood_alloc(needed,16)
         capacity = needed
       }
-      return baked(kernel,at,place,ticket,bytes,format)
+      return baked(kernel,at,place,ticket,bytes,format,base)
     }
     if (bitmap) onPage = true
     else {
@@ -218,7 +232,7 @@ function colors(options, baked) {
 
 // RPI2 carries either all four levels or the three finer levels. A message holds one
 // bounded record. Credits return with the transferred storage.
-async function bakedBands(kernel, at, place, ticket, bytes, format) {
+async function bakedBands(kernel, at, place, ticket, bytes, format, base = 0) {
   const view = new DataView(bytes)
   const u32 = offset => view.getUint32(offset, true)
   const width = u32(4), height = u32(8)
@@ -241,7 +255,7 @@ async function bakedBands(kernel, at, place, ticket, bytes, format) {
     wake = null
   }
   try {
-    for (const level of early ? [3] : reverse ? [2,1,0] : [0,1,2,3]) {
+    for (const level of early ? [3] : reverse ? [2,1,0].slice(0,3-base) : [0,1,2,3]) {
       const w = width >> level, h = height >> level, step = (65536/w) & ~3
       for (let y = 0; y < h; y += step) {
         if (!early && !free) await new Promise(resolve => { wake = resolve })
@@ -253,8 +267,8 @@ async function bakedBands(kernel, at, place, ticket, bytes, format) {
         if (!kernel.unbake(at,n,at+70000,65536,w,rows,+!packed,crc)) throw Error("Damaged GPU record")
         const port = offset === 16 ? channel.port2 : undefined
         offset += 8+n
-        const more = level !== (reverse ? 0 : 3) || y+rows !== h
-        if (!more && offset !== bytes.byteLength) throw Error("Trailing bytes in GPU picture")
+        const more = level !== (reverse ? base : 3) || y+rows !== h
+        if (!more && !base && offset !== bytes.byteLength) throw Error("Trailing bytes in GPU picture")
         if (early) {
           const stride = w*(packed ? 1 : 4)
           preview.set(new Uint8Array(kernel.memory.buffer,at+70000,stride*rows),y*stride)
@@ -324,10 +338,10 @@ function predictions({ paths, previews, forecast }, worker) {
       }
       return load(file, format, false, retries)
     },
-    follow(from, slots, format) {
-      if (!forecast || (started && !from)) return
+    follow(from, slots, format, guess) {
+      if (guess === undefined && (!forecast || (started && !from))) return
       started = true
-      const file = forecast[from || 0]
+      const file = guess ?? forecast[from || 0]
       warm?.controller.abort()
       warm = null
       if (!previews[file-1] || slots.some(slot => slot.file === file)) return
@@ -336,6 +350,72 @@ function predictions({ paths, previews, forecast }, worker) {
     },
     clear() { warm?.controller.abort(); warm = null; started = false },
   }
+}
+
+// Only adaptive exports include the viewport and residency controller.
+function residency({ areas, residencyMiB, forecast }, slots, worker, listen, apply) {
+  let serial = 0, timer, pressure = false, ready = false, hint = forecast?.[0] || 0
+  function submit(from) {
+    if (from) hint = forecast?.[from] || 0
+    const pixels = Math.min(33554432, innerWidth * innerHeight * devicePixelRatio ** 2)
+    const plan = new Uint32Array(6+2*slots.length)
+    plan.set([slots.length,residencyMiB,pixels,+pressure,+(apply.format() === 1),hint])
+    for (const { place, file } of slots) {
+      plan[6+2*place] = file
+      plan[7+2*place] = areas[file-1] || 0
+    }
+    worker.postMessage({ place:-2, ticket:++serial, plan }, [plan.buffer])
+  }
+  listen(window, "resize", () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => { if (ready) submit() }, 100)
+  })
+  // Hidden tabs can stop receiving frames. Never start replacement I/O
+  // just because a tab is suspended. A driver refusal can lower the budget.
+  function reduce() {
+    if (pressure || !ready) return false
+    pressure = true
+    submit()
+    return true
+  }
+  listen(window, "memorypressure", reduce)
+  listen(window, "pageshow", () => {
+    if (pressure && ready) { pressure = false; submit() }
+  })
+  const programs = []
+  return {
+    reduce,
+    sample(program) { programs.push(program) },
+    publish(gl, name, base) {
+      for (const each of programs) if (each[name]) {
+        gl.useProgram(each.program)
+        gl.uniform2f(each[name], (1 << base)-1, base)
+      }
+    },
+    lost() { ready = false; serial++; programs.length = 0 },
+    follow(changed, from) {
+      if (!ready || changed) submit(from)
+      ready = true
+    },
+    receive({ ticket, bases, guess, error }) {
+      if (ticket !== serial) return
+      if (error) throw Error(error)
+      hint = 0
+      // Release detail before promoting other slots.
+      for (const reduce of [true,false]) for (const slot of slots) {
+        const base = bases[slot.place]
+        if (slot.file && slot.base !== base && (base > slot.base) === reduce) {
+          slot.base = base
+          apply.request(slot)
+        }
+      }
+      apply.predict(guess)
+    },
+  }
+}
+
+export function createAdaptive(project, listen, redraw) {
+  return pictures(project, listen, redraw, colors, bakedBands, predictions, residency)
 }
 
 export function createProgressive(project, listen, redraw) {
@@ -354,7 +434,7 @@ export function createMasks(project, listen, redraw) {
   return pictures(project, listen, redraw, masks)
 }
 
-function pictures(project, listen, redraw, decoder, baked, predict) {
+function pictures(project, listen, redraw, decoder, baked, predict, adaptive) {
   const { places, first, kind, fonts } = project.pictures
   const slots = Array.from({ length: places }, (_, place) => ({
     place, unit: first + place + 2, file: 0, ticket: 0, failures: 0,
@@ -365,7 +445,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
   let idleUpload, confirming
   let opened = false // whether everything the game first asked for has been there
   let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
-  const options = { early: !!predict, strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
+  const options = { adaptive:!!adaptive, early: !!predict, strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
   const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + decoder.toString() + (baked ? "," + baked.toString() : "") + ")"
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   const worker = new Worker(url)
@@ -380,8 +460,12 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
     }
   }
   const mips = predict?.(project.pictures, worker)
+  const policy = adaptive?.(project.pictures, slots, worker, listen, {
+    request, format: () => format, predict: guess => mips.follow(0,slots,format,guess),
+  })
   worker.onmessage = async ({ data }) => {
     const { place, ticket, blob } = data, slot = slots[place]
+    if (place === -2) return policy.receive(data)
     if (place === -1) return mips.receive(data)
     if (blob && slot.ticket === ticket) {
       try {
@@ -408,7 +492,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
       if (data.port) slot.upload.port = data.port
       slot.upload.detail = true
       if (slot.upload.early && !data.baked) data.levels.length = 3
-      slot.upload.queue.push({ level: 0, ...data, row: 0 })
+      slot.upload.queue.push({ level: slot.base || 0, ...data, row: 0 })
     }
     decode()
   }
@@ -422,7 +506,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
       slot.pending = false
       slot.bytes = null
       decoding = true
-      worker.postMessage({ place, ticket, file, bytes, format: slot.upload?.format ?? format }, bytes ? [bytes] : [])
+      worker.postMessage({ place, ticket, file, bytes, base:slot.base, format: slot.upload?.format ?? format }, bytes ? [bytes] : [])
       return
     }
   }
@@ -452,6 +536,13 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
   // A synchronous error query during shader startup can stall the game.
   // Poll only one fence at a time so uploads cannot consume each other's
   // errors. Cancellation retires the fence along with its texture.
+  function publish(slot, job) {
+    if (slot.page && slot.page !== job.page) gl.deleteTexture(slot.page)
+    slot.page = job.page
+    policy?.publish(gl, "uMip"+(first+slot.place), job.base)
+    if (job.base === 3) slot.upload = null
+  }
+
   function confirmMip() {
     const { slot, fence } = confirming
     const state = gl.clientWaitSync(fence, 0, 0)
@@ -459,22 +550,33 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
     confirming = null
     gl.deleteSync(fence)
     const job = slot.upload
-    if (gl.getError() !== gl.NO_ERROR || state === gl.WAIT_FAILED) {
-      rejected(slot, job)
+    const error = gl.getError()
+    if (error !== gl.NO_ERROR || state === gl.WAIT_FAILED) {
+      rejected(slot, job, error)
       return false
     }
-    if (slot.page) gl.deleteTexture(slot.page)
-    slot.page = job.page
-    job.lod = 3
+    publish(slot, job)
+    job.lod = 3-job.base
     bind(slot, slot.page)
     redraw()
     return true
   }
 
-  function rejected(slot, job) {
+  function rejected(slot, job, error) {
     if (job.page === slot.page) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, job.lod)
     bind(slot, slot.page || blank)
-    if (job.compressed) { format = 0; request(slot) }
+    if (policy && error === gl.OUT_OF_MEMORY) {
+      cancel(slot)
+      if (policy.reduce()) slot.base = undefined
+      else failed(slot, "Texture memory exhausted")
+    } else if (job.compressed) {
+      format = 0
+      if (policy) {
+        cancel(slot)
+        slot.base = undefined
+        policy.follow(true)
+      } else request(slot)
+    }
     else { cancel(slot); failed(slot, "Texture upload refused") }
   }
 
@@ -511,6 +613,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
           if (slot.ticket !== ticket) return
         }
         redraw()
+        if (slot.base === 3) return
       }
       if (paths) {
         const controller = slot.controller = new AbortController()
@@ -535,7 +638,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
   listen(document, "visibilitychange", () => { if (!document.hidden) retry() })
 
   function change(slot, file) {
-    if (!file) cancel(slot)
+    if (!file || policy) cancel(slot)
     if (slot.page) {
       bind(slot, blank)
       if (slot.upload?.page === slot.page) slot.upload.page = null
@@ -544,7 +647,8 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
     }
     slot.file = file
     slot.failures = 0
-    if (file) request(slot)
+    if (policy) slot.base = undefined
+    else if (file) request(slot)
   }
 
   return {
@@ -553,6 +657,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
     },
     /** Tells a program where each place is. It has to be the current one. */
     sample(gl, program) {
+      policy?.sample(program)
       for (const slot of slots) gl.uniform1i(program["uPage" + (first + slot.place)] ?? null, slot.unit)
     },
     attach(context, make) {
@@ -573,6 +678,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
     },
     lost() {
       idleUpload = null
+      policy?.lost()
       mips?.clear()
       blank = null
       for (const slot of slots) {
@@ -590,15 +696,17 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
       }
     },
     follow() {
-      let next
+      let next, changed = false
       for (let i = 0; i < places; i++) {
         const file = wanted[i] & 0x3fffffff
         if (file !== slots[i].file) {
+          changed = true
           change(slots[i], file)
           if (file) next = file
         }
       }
-      mips?.follow(next, slots, format)
+      if (policy) policy.follow(changed, next)
+      else mips?.follow(next, slots, format)
     },
     queue(messages) {
       let n = 0
@@ -651,11 +759,12 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
         if (opened && !job.queue[0].format && budget > 256 * 1024) return
         if (!job.page) {
           const { levels, width, height, baked } = job.queue[0]
-          const count = baked ? 4 : levels.length
+          job.base = slot.base || 0
+          const count = (baked ? 4 : levels.length) - job.base
           job.page = texture(slot.unit, null, count - 1)
           const mode = job.queue[0].format
           job.compressed = mode === 1 ? 0x83f3 : mode === 2 ? 0x9278 : mode === 3 ? 0x93b0 : 0
-          gl.texStorage2D(gl.TEXTURE_2D, count, job.compressed || (fonts ? gl.R8 : gl.RGBA8), width, height)
+          gl.texStorage2D(gl.TEXTURE_2D, count, job.compressed || (fonts ? gl.R8 : gl.RGBA8), width >> job.base, height >> job.base)
         } else bind(slot, job.page)
         while (job.queue.length) {
           const band = job.queue[0]
@@ -667,9 +776,9 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
           if (!rows || performance.now() >= until) break
           const y = (band.y >> band.level) + band.row
           if (job.compressed) {
-            gl.compressedTexSubImage2D(gl.TEXTURE_2D, band.level, 0, y, w, rows, job.compressed,
+            gl.compressedTexSubImage2D(gl.TEXTURE_2D, band.level-job.base, 0, y, w, rows, job.compressed,
               band.levels[band.level], stride * band.row, stride * rows)
-          } else gl.texSubImage2D(gl.TEXTURE_2D, band.level, 0, y, w, rows,
+          } else gl.texSubImage2D(gl.TEXTURE_2D, band.level-job.base, 0, y, w, rows,
             fonts ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, band.levels[band.level], stride * band.row)
           budget -= rows * stride
           band.row += rows
@@ -677,11 +786,10 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
           band.row = 0
           if (++band.level !== band.levels.length) continue
           job.queue.shift()
-          // Keep the original dimensions for textureSize(...,0). Only expose
-          // a level once every row has made it to the driver.
+          // Expose only complete levels, numbered from the physical base.
           const promote = band.coarse || (band.reverse && band.y+band.rows === band.height) || (job.early && !band.more)
           // A rejected refinement must leave the last complete mip usable.
-          const lod = band.coarse ? 3 : band.reverse ? band.level-1 : 0
+          const lod = band.coarse ? 3-job.base : band.reverse ? band.level-1-job.base : 0
           if (promote) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, lod)
           if (band.coarse) {
             const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
@@ -697,11 +805,13 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
               return
             }
           }
-          if ((promote || (!band.more && job.compressed)) && gl.getError() !== gl.NO_ERROR) return rejected(slot, job)
+          if (promote || (!band.more && job.compressed)) {
+            const error = gl.getError()
+            if (error !== gl.NO_ERROR) return rejected(slot, job, error)
+          }
           if (promote && band.more) {
             job.lod = lod
-            if (slot.page && slot.page !== job.page) gl.deleteTexture(slot.page)
-            slot.page = job.page
+            if (slot.page !== job.page) publish(slot, job)
             redraw()
             if (band.coarse) break
           }
@@ -710,8 +820,7 @@ function pictures(project, listen, redraw, decoder, baked, predict) {
             job.port.postMessage(buffer, [buffer])
           } else {
             job.port?.close()
-            if (slot.page && slot.page !== job.page) gl.deleteTexture(slot.page)
-            slot.page = job.page
+            if (slot.page !== job.page) publish(slot, job)
             slot.upload = slot.controller = null
             decode()
             redraw()

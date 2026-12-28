@@ -379,7 +379,7 @@ async function cost(readGame, { createCanvas, loadImage }) {
       "$&; window.cost.page[place] = [sent - begin, ready - sent, performance.now() - ready]")
     .replace("    upload() {", "    upload() { let work = false; const t = performance.now(); try {")
     .replace("if (!job?.queue.length) continue", "$&; work = true")
-    .replace("    },\n  }\n}", "    } finally { if (work) window.cost.upload.push(performance.now() - t) } },\n  }\n}"))
+    .replace(/    \},\n  \}\n\}\s*$/, "    } finally { if (work) window.cost.upload.push(performance.now() - t) } },\n  }\n}"))
   const canvas = createCanvas(2048, 2048), image = await loadImage("examples/foxfire/assets/shrine.webp")
   canvas.getContext("2d").drawImage(image, 0, 0, 2048, 2048)
   const bytes = canvas.toBuffer("image/webp", 85)

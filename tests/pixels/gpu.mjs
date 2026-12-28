@@ -126,6 +126,11 @@ try {
         engine === chromium ? { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] } : {},
       )
       try {
+        if (adaptive) {
+          await adaptiveProbe(client, url, engine.name())
+          if (engine === chromium) await networkProbe(client, project)
+          continue
+        }
         for (const mode of engine === chromium ? ["auto", "astc", "etc", "off", "reject"] : ["auto"]) {
           const page = await client.newPage({ viewport: { width: 256, height: 128 } })
           await page.addInitScript((mode) => {
@@ -292,4 +297,57 @@ async function networkProbe(browser, project) {
     release()
     await page.close()
   }
+}
+
+// Observe storage and actual rendered pixels through a pressure cycle.
+// Reading sampler LOD alone would miss a retained full-size allocation.
+async function adaptiveProbe(browser, url, engine) {
+  const page = await browser.newPage({ viewport:{ width:256, height:128 } })
+  page.on("pageerror", err => console.error(err))
+  page.on("console", msg => { if (/Cannot load|error/i.test(msg.text())) console.error(msg.text()) })
+  await page.addInitScript(() => {
+    const gl = WebGL2RenderingContext.prototype, store = gl.texStorage2D
+    const parameter = gl.texParameteri, remove = gl.deleteTexture
+    const textures = new Set()
+    window.probe = { storage:[], done:0, deleted:0 }
+    gl.texStorage2D = function(t,n,f,w,h) {
+      if (w === h && w >= 256 && w <= 2048 && w === 128*(1 << n)) {
+        textures.add(this.getParameter(this.TEXTURE_BINDING_2D))
+        probe.storage.push([w,n,f])
+      }
+      return store.apply(this,arguments)
+    }
+    gl.texParameteri = function(t,k,v) {
+      if (k === this.TEXTURE_MIN_LOD && !v && textures.has(this.getParameter(this.TEXTURE_BINDING_2D))) probe.done++
+      return parameter.apply(this,arguments)
+    }
+    gl.deleteTexture = function(tex) {
+      if (textures.delete(tex)) probe.deleted++
+      return remove.apply(this,arguments)
+    }
+  })
+  await page.goto(url)
+  await page.waitForFunction(() => window.rendTest || !failure.hidden)
+  await page.evaluate(() => {
+    if (!window.rendTest) throw Error(failure.textContent)
+    for (const type of ["keydown","keyup"]) window.dispatchEvent(new KeyboardEvent(type,{code:"Space"}))
+  })
+  for (let i=0; i<4; i++) {
+    if (i===1 || i===2) await page.evaluate(type => window.dispatchEvent(new Event(type)),
+      i===1 ? "memorypressure" : "pageshow")
+    if (i===3) await page.setViewportSize({ width:1024,height:768 })
+    await page.waitForFunction(i => probe.done > i && probe.deleted >= i && rendTest.snapshot()[2]===2,i,{timeout:12000})
+    const shot = decodePng(await page.locator("#game").screenshot())
+    const at = 4*((shot.height>>1)*shot.width+(shot.width>>2))
+    const [r,g,b] = shot.data.subarray(at,at+3)
+    assert(r>210 && g<40 && b<40,"Wrong sprite coordinates: "+[r,g,b])
+    const result = await page.evaluate(() => ({...probe,err:game.getContext("webgl2").getError()}))
+    assert.equal(result.err,0)
+    assert.equal(result.storage.length,i+1)
+    const [w,n,f] = result.storage[i]
+    const base = [1,2,1,0][i] + (f === 0x83f3 ? 0 : 1)
+    assert.deepEqual([w,n],[2048>>base,4-base])
+    console.log(engine, w, n, f, "resident, arrivals unchanged")
+  }
+  await page.close()
 }
