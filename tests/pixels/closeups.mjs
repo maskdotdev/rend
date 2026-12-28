@@ -61,15 +61,19 @@ const part = (data, width, { x, y, w, h }) => Buffer.concat(Array.from({ length:
 
 test("a close-up is that part of the whole picture, really drawn larger", async () => {
   const [frame, later] = [await listAt(30), await listAt(60)], camera = await quadCamera(game)
-  for (const view of [{ x: 0, y: 0, w: 320, h: 180, zoom: 1 }, { x: 301, y: 7, w: 19, h: 173, zoom: 1 }, { x: 120, y: 90, w: 80, h: 75, zoom: 3 }, { x: 319, y: 179, w: 1, h: 1, zoom: 8 }]) {
+  for (const view of [{ x: 0, y: 0, w: 320, h: 180, zoom: 1 }, { x: 301, y: 7, w: 19, h: 173, zoom: 1 }, { x: 120, y: 90, w: 80, h: 75, zoom: 3 }, { x: 40, y: 61, w: 201, h: 30, zoom: 2 }, { x: 319, y: 179, w: 1, h: 1, zoom: 8 }]) {
     const { x, y, w, h, zoom } = view, wholes = [frame, later].map(list => Buffer.from(camera(words(list), 320 * zoom, 180 * zoom)))
     // Both are asked for at once, and the painter has one memory for all of its pictures.
     const near = await darkroom(game, view, draw => Promise.all([draw(frame), draw(later)]))
     for (const [i, whole] of wholes.entries()) assert.ok(near[i].equals(part(whole, 320 * zoom, { x: x * zoom, y: y * zoom, w: w * zoom, h: h * zoom })), `${JSON.stringify(view)} ${i}`)
     if (w === 320) assert.ok(!near[0].equals(near[1]), "the moth has moved")
   }
-  const { pictures } = await develop(game, [frame, later, frame])
-  assert.ok(pictures[0].equals(pictures[2]) && !pictures[0].equals(pictures[1]), "whole pictures have memory of their own too")
+  // The same goes for whole pictures and for others who draw this game meanwhile, in another size.
+  const large = { x: 0, y: 0, w: 320, h: 180, zoom: 3 }
+  const [{ pictures }, others] = await Promise.all([develop(game, [frame, later, frame]), darkroom(game, large, draw => Promise.all([draw(later), draw(frame)]))])
+  for (const [i, list] of [frame, later, frame].entries()) assert.ok(pictures[i].equals(Buffer.from(camera(words(list), 320, 180))), `whole picture ${i}`)
+  for (const [i, list] of [later, frame].entries()) assert.ok(others[i].equals(Buffer.from(camera(words(list), 960, 540))), `large picture ${i}`)
+  for (const [width, part] of [[320, { first: 170, rows: 11 }], [320, { first: -1, rows: 9 }], [300, { first: 0, rows: 9 }]]) assert.throws(() => camera(words(frame), width, 180, part), /Invalid rows/)
   for (const [view, message] of [[{ x: 300, y: 0, w: 21, h: 9, zoom: 1 }, /outside the stage, which has 320 x 180/], [{ x: 0, y: 172, w: 9, h: 9, zoom: 1 }, /outside/],
     [{ x: 0, y: 0, w: 9, h: 9, zoom: 13 }, /--zoom goes up to 12 on a stage of 320 x 180/]]) {
     await assert.rejects(darkroom(game, view, draw => draw(frame)), message)
@@ -157,6 +161,17 @@ test("a missing or failing ffmpeg says so", async () => {
     writeFileSync(join(bin, "ffmpeg"), "#!/bin/sh\necho 'Unknown encoder libx264' >&2\nexit 1\n")
     chmodSync(join(bin, "ffmpeg"), 0o755)
     await assert.rejects(film("60/1", async add => { for (let i = 0; i < 99; i++) await add({ width: 512, height: 512, data: Buffer.alloc(512 * 512 * 3) }) }), /Check ffmpeg with libx264. Unknown encoder/)
-    await assert.rejects(film("60/1", async add => { await add(picture); throw Error("no picture") }), /no picture/)
+    // One that is killed gives no exit code. One that goes on writing must not get its folder back.
+    writeFileSync(join(bin, "ffmpeg"), "#!/bin/sh\n/bin/cat > /dev/null\nkill -9 $$\n")
+    await assert.rejects(film("60/1", add => add(picture)), /Check ffmpeg with libx264. It ended with SIGKILL/)
+    writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh\nfor file; do :; done\necho "$file" > "${join(bin, "where")}"\ntrap '' TERM\nwhile :; do echo x >> "$file"; done\n`)
+    await assert.rejects(film("60/1", async add => {
+      await add(picture)
+      while (!existsSync(join(bin, "where"))) await new Promise(resolve => setTimeout(resolve, 10))
+      throw Error("no picture")
+    }), /no picture/)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.ok(!existsSync(dirname(readFileSync(join(bin, "where"), "utf8").trim())), "the folder of a video that failed is still there")
+    await assert.rejects(film("60/1", async () => {}), /needs a picture/)
   } finally { process.env.PATH = path }
 })

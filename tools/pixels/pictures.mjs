@@ -91,6 +91,13 @@ async function studio(project, spots, args = []) {
         if (canvas.height !== height) canvas.height = height
       }
       const gl = quads && canvas.getContext("webgl2")
+      // A card that is gone draws nothing, which must never pass for a picture.
+      const check = () => {
+        if (lost || gl.isContextLost()) throw Error("The browser took the graphics card away")
+        if (gl.drawingBufferWidth !== canvas.width || gl.drawingBufferHeight !== canvas.height) throw Error(`WebGL has no room for ${canvas.width} x ${canvas.height} pixels`)
+        const error = gl.getError()
+        if (error) throw Error(`WebGL could not draw or read the picture (error ${error})`)
+      }
       let piece = "" // of the stage, when the canvas holds nothing else
       // Pictures may be asked for before the last one is there. They still share one canvas.
       let turn = Promise.resolve()
@@ -107,7 +114,10 @@ async function studio(project, spots, args = []) {
         }
         resize(width, height)
         await draw(block)
-        return text(quads ? renderer.read() : ctx.getImageData(0, 0, width, height).data)
+        if (!gl) return text(ctx.getImageData(0, 0, width, height).data)
+        const pixels = renderer.read()
+        check()
+        return text(pixels)
       })
       // The light is a small picture of its own, which a piece of the stage needs whole.
       if (gl) {
@@ -132,18 +142,16 @@ async function studio(project, spots, args = []) {
         }
         resize(across * zoom, down * zoom)
         await show(list)
-        if (gl.drawingBufferWidth !== canvas.width || gl.drawingBufferHeight !== canvas.height) throw Error(`WebGL has no room for ${canvas.width} x ${canvas.height} pixels`)
         gl.readPixels(...place, gl.RGBA, gl.UNSIGNED_BYTE, found)
         for (let line = 0; line < high; line++) turned.set(found.subarray(line * row, (line + 1) * row), (high - 1 - line) * row)
-        const error = gl.getError()
-        if (error || gl.isContextLost()) throw Error(`WebGL could not draw or read the picture (error ${error})`)
+        check()
         return text(turned)
       })
       if (!gl) return ""
       const info = gl.getExtension("WEBGL_debug_renderer_info"), gpu = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))
       if (!spots) return gpu
       const { xs, ys } = spots
-      if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) throw Error(`WebGL has no room for ${width} x ${height} pixels`)
+      check()
       // Queue a few reads before waiting for the GPU. Cap staging at 4 MiB on
       // each side. A large picture keeps the original single-buffer path.
       const area = width * height, capacity = Math.max(1, Math.min(8, Math.floor((1 << 20) / area)))
@@ -168,12 +176,7 @@ async function studio(project, spots, args = []) {
             for (let x = 0; x < xs.length; x++) out[to++] = screen[row + xs[x]]
           }
         }
-        // A card that is gone draws nothing, which must never pass for a calm picture.
-        if (lost || gl.isContextLost()) throw Error("The browser took the graphics card away")
-        const error = gl.getError()
-        if (error !== gl.NO_ERROR) throw Error(`WebGL could not draw or read the samples (error ${error})`)
-        const wrong = gl.getError()
-        if (wrong) throw Error("WebGL reports error " + wrong)
+        check()
         return text(out)
       }
       return gpu

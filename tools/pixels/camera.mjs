@@ -37,8 +37,18 @@ export async function packetPainter(project, spots) {
     material })
 }
 
+const inTurn = work => {
+  let turn = Promise.resolve()
+  return (...args) => {
+    const next = turn.then(() => work(...args))
+    turn = next.catch(() => {})
+    return next
+  }
+}
+
 const quadCameras = new Map()
-/** The CPU's camera for a game that draws quads. It gives the RGBA of a list at any size, borrowed until the next call. */
+/** The CPU's camera for a game that draws quads. It gives the RGBA of a list at any size, borrowed until the next call. Whoever
+ *  shares it with others draws and copies in one piece of work for its `inTurn`. See quads.mjs for a part of a picture. */
 export function quadCamera(project) {
   if (project.presentation.fragment) return Promise.reject(new Refused("The CPU does not know the game's own material"))
   if (!quadCameras.has(project)) quadCameras.set(project, (async () => {
@@ -53,7 +63,7 @@ export function quadCamera(project) {
     const names = [project.presentation.background].flat()
     const painter = await quadPainter({ atlas: pages, pictures,
       back: await Promise.all(walls.map((bytes, i) => decode(bytes, names[i] ?? "The background"))) })
-    return (list, width, height, spots) => painter.draw(list, width, height, spots)
+    return Object.assign((list, width, height, part) => painter.draw(list, width, height, part), { inTurn: inTurn(work => work()) })
   })())
   return quadCameras.get(project)
 }
@@ -97,15 +107,6 @@ function holds({ x, y, w, h, zoom }, width, height, largest = LARGEST) {
   if (zoom > most) throw Error(`--zoom goes up to ${most} on a stage of ${width} x ${height}`)
 }
 
-const inTurn = work => {
-  let turn = Promise.resolve()
-  return (...args) => {
-    const next = turn.then(() => work(...args))
-    turn = next.catch(() => {})
-    return next
-  }
-}
-
 /** Runs `work` for every item with a few of them on their way at once, and gives `take` the results in order. */
 export async function ahead(count, work, take, most = 4) {
   const waiting = []
@@ -134,22 +135,25 @@ export async function darkroom(project, view, use) {
   if (!project.presentation) return use(piece(frame => frame))
   let draw
   try {
+    // A camera lends its memory only until it draws again.
     if (view && quads) {
       const { zoom } = view, big = { x: view.x * zoom, y: view.y * zoom, w: view.w * zoom, h: view.h * zoom }
       const spots = { xs: Array.from({ length: big.w }, (_, i) => big.x + i), ys: Array.from({ length: big.h }, (_, i) => big.y + i) }
       const camera = await quadCamera(project)
-      draw = async frame => {
+      draw = frame => camera.inTurn(async () => {
         const [across, down] = stage(frame)
         holds(view, across, down, DRAWN)
-        // Chosen pixels cost several times as much each as a whole picture, so they pay only for a small part of one.
-        const small = 8 * view.w * view.h < across * down
-        return cut(await camera(wordsOf(frame), across * zoom, down * zoom, small ? spots : undefined), across * zoom, big, 1)
-      }
+        // Chosen pixels cost several times as much each as whole rows, so they pay only for a narrow piece.
+        const narrow = 4 * view.w <= across, part = narrow ? spots : { first: big.y, rows: big.h }
+        return cut(await camera(wordsOf(frame), across * zoom, down * zoom, part), across * zoom, narrow ? big : { ...big, y: 0 }, 1)
+      })
+    } else if (quads) {
+      const camera = await quadCamera(project)
+      draw = frame => camera.inTurn(async () => Buffer.from(await camera(wordsOf(frame), width, height)))
     } else {
-      const camera = await developer(project)
-      draw = async frame => Buffer.from(await camera(wordsOf(frame)))
+      const camera = await packetPainter(project)
+      draw = inTurn(async frame => Buffer.from(await camera(wordsOf(frame))))
     }
-    draw = inTurn(draw) // since a camera lends its memory only until it draws again
   } catch (error) {
     if (!(error instanceof Refused)) throw error
     const { pictures } = await import("./pictures.mjs"), failed = cause => Error(`${error.message}. Chromium could not draw it either. ${cause.message}`, { cause })

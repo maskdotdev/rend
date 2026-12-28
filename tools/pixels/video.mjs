@@ -19,7 +19,8 @@ export async function film(rate, use) {
     encoder.stdin.on("error", () => {}) // the end of the process says why
     ended = new Promise((resolve, reject) => {
       encoder.on("error", error => reject(error.code === "ENOENT" ? Error("Install ffmpeg to write a video, or give --sheet a name that ends in .png") : error))
-      encoder.on("close", code => code ? reject(Error(`Could not write the video. Check ffmpeg with libx264. ${said.trim()}`)) : resolve())
+      encoder.on("close", (code, signal) => code === 0 ? resolve()
+        : reject(Error(`Could not write the video. Check ffmpeg with libx264. ${said.trim() || `It ended with ${signal ?? code}.`}`)))
     })
     ended.catch(error => { failure = error })
   }
@@ -29,11 +30,14 @@ export async function film(rate, use) {
       if (!encoder.stdin.write(data)) await Promise.race([new Promise(resolve => encoder.stdin.once("drain", resolve)), ended])
       if (failure) throw failure
     })
+    if (!encoder) throw Error("A video needs a picture")
     encoder.stdin.end()
     await ended
     return readFileSync(file)
   } finally {
-    encoder?.kill()
+    // It may still write, so the folder goes after it.
+    encoder?.kill("SIGKILL")
+    await ended?.catch(() => {})
     rmSync(dir, { recursive: true, force: true })
   }
 }

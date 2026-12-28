@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { darkroom } from "../../tools/pixels/camera.mjs"
-import { pictures, sampler } from "../../tools/pixels/pictures.mjs"
+import { loadPlaywright, pictures, sampler } from "../../tools/pixels/pictures.mjs"
 import { moth, tidy } from "./moth.mjs"
 import { list, quad } from "./quads.mjs"
 
@@ -66,6 +66,17 @@ try {
       present(frames[0], { ...crop, zoom: 1 }), present(frames[3], { ...corner, zoom: 1 }), present(frames[3])])
     assert.ok(piece.equals(part(first, width, crop)) && small.equals(part(later, width, corner)) && again.equals(later), "a close-up left something behind")
   })
+  // A card that is gone reads as an empty picture. Nobody may take it for one of the game.
+  const { chromium } = await loadPlaywright(), { launch } = chromium
+  let browser
+  chromium.launch = async (...how) => browser = await launch.apply(chromium, how)
+  try {
+    for (const view of [undefined, { ...crop, zoom: 1 }]) await pictures(project, async present => {
+      await present(frames[0], view)
+      await browser.contexts()[0].pages()[0].evaluate(() => document.querySelector("canvas").getContext("webgl2").getExtension("WEBGL_lose_context").loseContext())
+      await assert.rejects(present(frames[3], view), /took the graphics card away/)
+    })
+  } finally { chromium.launch = launch }
   await assert.rejects(darkroom(project, { x: 300, y: 0, w: 21, h: 9, zoom: 1 }, draw => draw(frames[0])), /outside the stage/)
-  console.log("ok: close-ups in Chromium are that part of the whole picture, with light and one after the other")
+  console.log("ok: close-ups in Chromium are that part of the whole picture, with light, one after the other and never without a card")
 } finally { tidy() }

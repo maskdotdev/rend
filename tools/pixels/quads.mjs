@@ -19,7 +19,8 @@ function premultiplied(data) {
  *  `atlas` may also be a list of such pictures in page order.
  *  A list of backgrounds can have a different size per page.
  *  `draw` returns the RGBA bytes of a picture, borrowed until the next one. In another shape than that of the stage it
- *  has black around it. With spots, only the intersections of the chosen columns and rows are defined. */
+ *  has black around it. A `part` is { xs, ys }, and then only the intersections of these columns and rows are defined,
+ *  or { first, rows }, which gives just these rows of a picture in the shape of the stage. */
 export async function quadPainter({ atlas, back, pictures } = {}) {
   const { instance: { exports: renderer } } = await WebAssembly.instantiate(readFileSync(await quadModule()), {})
   renderer.__wasm_call_ctors?.()
@@ -83,7 +84,7 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
       at += size * 4
     }
   }
-  function draw(list, width, height, spots) {
+  function draw(list, width, height, part) {
     if (list.length < 40) throw Error("Incomplete quad list")
     const index = list[17] & 0xffff
     if (index >= walls.length) throw Error("Missing background page")
@@ -96,20 +97,22 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
     const [stageWidth, stageHeight] = list.subarray(36, 38), flat = width * stageHeight > height * stageWidth
     const w = flat ? Math.floor(height * stageWidth / stageHeight) : width
     const h = flat ? height : Math.floor(width * stageHeight / stageWidth)
-    const words = reuse("list", list.length), stage = reuse("stage", w * h)
+    const bars = w !== width || h !== height, { first = 0, rows = h } = part ?? {}
+    if (!(first >= 0 && rows > 0 && first + rows <= h) || rows < h && bars) throw Error("Invalid rows of a picture")
+    const words = reuse("list", list.length), stage = reuse("stage", w * rows)
     const light = reuse("light", Math.ceil(w / 4) * Math.ceil(h / 4))
     new Uint32Array(renderer.memory.buffer, ...words).set(list)
     // A fitted picture with bars is uncommon in the meter. Draw it whole so positions stay in screen space.
-    const selected = spots && w === width && h === height
-    const flags = selected ? reuse("mask", w + h) : [0]
+    const selected = part?.xs && !bars
+    const flags = selected ? reuse("mask", w + h) : [first]
     if (selected) {
       const mask = new Uint32Array(renderer.memory.buffer, ...flags)
       mask.fill(0)
-      for (const x of spots.xs) {
+      for (const x of part.xs) {
         if (!Number.isInteger(x) || x < 0 || x >= w) throw Error("Invalid sample column")
         mask[x] = 1
       }
-      for (const y of spots.ys) {
+      for (const y of part.ys) {
         if (!Number.isInteger(y) || y < 0 || y >= h) throw Error("Invalid sample row")
         mask[w + y] = 1
       }
@@ -118,8 +121,8 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
     if (render(...words, ...sprites, count === 1 ? pages[0].width : 0, ...wall, back?.width ?? 0, w, h, ...flags, ...light, ...stage) !== 1) {
       throw Error("The renderer refused the list. Check the quad kinds, pages and source rectangles.")
     }
-    const drawn = new Uint8Array(renderer.memory.buffer, stage[0], w * h * 4)
-    if (w === width && h === height) return drawn
+    const drawn = new Uint8Array(renderer.memory.buffer, stage[0], w * rows * 4)
+    if (!bars) return drawn
     const picture = new Uint8Array(width * height * 4), left = width - w >> 1, top = height - h >> 1
     for (let i = 3; i < picture.length; i += 4) picture[i] = 255
     for (let y = 0; y < h; y++) picture.set(drawn.subarray(y * w * 4, (y + 1) * w * 4), ((top + y) * width + left) * 4)
@@ -129,8 +132,8 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
     prepare()
     return { draw }
   }
-  return { async draw(list, width, height, spots) {
+  return { async draw(list, width, height, part) {
     await load(list)
-    return draw(list, width, height, spots)
+    return draw(list, width, height, part)
   } }
 }

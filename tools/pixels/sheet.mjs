@@ -21,6 +21,7 @@ const FONT = "0000000" + "4444404" + "aaa0000" + "aavavaa" + "4fke5u4" + "op248j
   "e88888e" + "0g84210" + "e22222e" + "4ah0000" + "000000v" + "8420000" + "00e1fhf" + "ggmphhu" + "00egghe" + "11djhhf" + "00ehvge" + "698s888" +
   "fhhhf1e" + "ggmphhh" + "40c444e" + "20622ic" + "ggikoki" + "c44444e" + "00qllhh" + "00mphhh" + "00ehhhe" + "uhhhugg" + "fhhhf11" + "00mpggg" +
   "00ege1u" + "88s8896" + "00hhhjd" + "00hhha4" + "00hhlla" + "00ha4ah" + "hhhhf1e" + "00v248v" + "2448442" + "4444444" + "8442448" + "008l200"
+const DOTS = Uint8Array.from(FONT, row => parseInt(row, 32))
 
 /** Moments that tell how a run went: a few over its whole length and then closer ones up to the end. */
 export function story(length) {
@@ -84,10 +85,10 @@ export function capture(world, tape, moments, see) {
   }
 }
 
-/** Makes a picture smaller by averaging what falls into each new pixel, or larger by repeating pixels. */
-function fit(from, width, height, to, high) {
-  if (to === width && high === height) return rgb(from)
-  const xs = parts(width, to), ys = parts(height, high), row = new Float64Array(to * 3), out = Buffer.allocUnsafe(to * high * 3)
+/** Makes a picture in RGBA smaller by averaging what falls into each new pixel, or larger by repeating pixels. `take` gets
+ *  one row of RGB after the other, not rounded yet and borrowed. */
+function fit(from, width, height, to, high, take) {
+  const xs = parts(width, to), ys = parts(height, high), row = new Float64Array(to * 3)
   for (let y = 0, n = 0; y < high; y++) {
     row.fill(0)
     for (; n < ys.ends[y]; n++) {
@@ -105,9 +106,8 @@ function fit(from, width, height, to, high) {
         row[to + 2] = blue
       }
     }
-    for (let i = 0; i < row.length; i++) out[y * to * 3 + i] = Math.round(row[i])
+    take(row, y)
   }
-  return out
 }
 
 /** Which of `size` pixels fall into each of `count` new ones, one after the other, with their shares. The entries of new
@@ -125,12 +125,6 @@ function parts(size, count) {
   return { from: Uint32Array.from(from), share: Float64Array.from(share), ends }
 }
 
-function rgb(from) {
-  const to = Buffer.allocUnsafe(from.length / 4 * 3)
-  for (let i = 0, at = 0; i < from.length; i += 4) { to[at++] = from[i]; to[at++] = from[i + 1]; to[at++] = from[i + 2] }
-  return to
-}
-
 /** How many letters fit into this many pixels. */
 const room = width => Math.floor(width / STEP)
 const short = (text, width) => text.length <= room(width) ? text : text.slice(0, room(width) - 2) + ".."
@@ -142,7 +136,7 @@ const wrap = (words, width) => words.reduce((lines, word) => {
 }, [])
 const numbers = metrics => Object.entries(metrics).map(([name, value]) => `${name} ${value}`)
 
-/** An empty page for encodePng. `write` puts letters on it and `place` a picture in RGB. */
+/** An empty page for encodePng in RGB. `write` puts letters on it and `place` fills a `space` with a picture in RGBA. */
 function page(width, height) {
   const data = Buffer.alloc(width * height * 3, Buffer.from(BACK))
   return { width, height, data, channels: 3,
@@ -150,13 +144,23 @@ function page(width, height) {
       [...text].forEach((letter, n) => {
         const low = LOW.has(letter) ? 2 * SIZE : 0, code = letter.charCodeAt(0), glyph = 7 * ((code < 32 || code > 126 ? 63 : code) - 32)
         for (let row = 0; row < 7 * SIZE; row++) for (let column = 0; column < 5 * SIZE; column++) {
-          if (!(parseInt(FONT[glyph + Math.floor(row / SIZE)], 32) >> 4 - Math.floor(column / SIZE) & 1)) continue
+          if (!(DOTS[glyph + Math.floor(row / SIZE)] >> 4 - Math.floor(column / SIZE) & 1)) continue
           data.set(color, 3 * ((y + low + row) * width + x + n * STEP + column))
         }
       })
     },
-    place(picture, x, y, wide, high) {
-      for (let row = 0; row < high; row++) picture.copy(data, 3 * ((y + row) * width + x), 3 * row * wide, 3 * (row + 1) * wide)
+    place(pixels, size, x, y, space) {
+      const start = row => 3 * ((y + row) * width + x)
+      if (size.width !== space.width || size.height !== space.height) {
+        return fit(pixels, size.width, size.height, space.width, space.height, (sums, row) => {
+          for (let i = 0, to = start(row); i < sums.length;) data[to++] = Math.round(sums[i++])
+        })
+      }
+      for (let row = 0, from = 0; row < size.height; row++) for (let i = 0, to = start(row); i < size.width; i++, from++) {
+        data[to++] = pixels[from++]
+        data[to++] = pixels[from++]
+        data[to++] = pixels[from++]
+      }
     } }
 }
 const ended = { win: "won", loss: "lost", running: "still running" }
@@ -172,7 +176,7 @@ export function cells({ width: w, height: h }, count) {
 
 /** Lays out the shots of `capture` as { width, height, data, channels } for encodePng. */
 export function layout(project, { shots, seed, inputs, outcome, metrics }, note = "") {
-  const { width: w, height: h } = project, { columns, width: wide, height: high } = cells(project, shots.length)
+  const { columns, width: wide, height: high } = cells(project, shots.length)
   const width = GAP + columns * (wide + GAP), inner = width - 2 * GAP
   const head = wrap([...heading(project, { seed, inputs, outcome }), ...numbers(metrics), ...(note ? [note] : [])], inner)
   const facts = shots.map(({ metrics }) => wrap(numbers(metrics), wide)), lines = 1 + Math.max(...facts.map(({ length }) => length))
@@ -180,8 +184,8 @@ export function layout(project, { shots, seed, inputs, outcome, metrics }, note 
   const sheet = page(width, height)
   head.forEach((line, i) => sheet.write(line, GAP, GAP + i * LINE, INK))
   shots.forEach(({ tick, input, outcome, pixels }, i) => {
-    const x = GAP + i % columns * (wide + GAP), y = top + Math.floor(i / columns) * tall, small = fit(pixels, w, h, wide, high)
-    sheet.place(small, x, y, wide, high)
+    const x = GAP + i % columns * (wide + GAP), y = top + Math.floor(i / columns) * tall
+    sheet.place(pixels, project, x, y, { width: wide, height: high })
     const state = input ? keyNames(project, input[0]) : outcome === "running" ? "the end" : `the end, ${ended[outcome]}`
     sheet.write(short(`${tick}  ${(tick / 60).toFixed(1)} s  ${state}`, wide), x, y + high + GAP / 2, INK)
     facts[i].forEach((line, n) => sheet.write(line, x, y + high + GAP / 2 + (n + 1) * LINE, DIM))
@@ -200,7 +204,8 @@ export function grid(count, width, height, rows = 1) {
 /** One moment: its picture, the tick below and under that the keys pressed next. The picture is a close-up of this size or
  *  the whole stage. */
 function moment(sheet, project, { tick, whole, input, pixels }, x, y, { width, height, cell }) {
-  sheet.place(pixels.length === 4 * width * height ? rgb(pixels) : fit(pixels, project.width, project.height, width, height), x, y, width, height)
+  const size = { width, height }
+  sheet.place(pixels, pixels.length === 4 * width * height ? size : project, x, y, size)
   sheet.write(short(String(Number(tick.toFixed(3))), cell), x, y + height + GAP / 2, INK)
   sheet.write(short(input?.[0] ? keyNames(project, input[0]) : whole ? "whole" : "", cell), x, y + height + GAP / 2 + LINE, DIM)
 }

@@ -114,7 +114,7 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 | `material` | An area that the game's [own shader](#a-shader-of-your-own) fills |
 | `look`, `stage` | Where the following calls count from |
 
-A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in the list. Colors are `0xRRGGBBAA`. Angles are in 65536ths of a circle, clockwise. `rend.sin`, `rend.cos`, `rend.bearing` and `rend.distance` use whole numbers and give the same result on every device, so rules may use them too.
+A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in the list. Colors are `0xRRGGBBAA`. Angles are in 65536ths of a circle, clockwise. `rend.sin`, `rend.cos`, `rend.bearing` and `rend.distance` take and give whole numbers, the same on every device, so rules may use them too.
 
 For a pixel art atlas, `"sharp": true` in the quads presentation sets `sharp` on every `put`. The GPU then needs only the original atlas. Leave it off for smoothly filtered sprites or a custom fragment shader, which can sample smaller copies.
 
