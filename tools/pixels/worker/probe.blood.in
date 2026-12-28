@@ -1,0 +1,226 @@
+namespace worker_entry
+
+// Plays one run for ./rend check, replays it at once in the memory it left behind and, in a typed world, plays on after
+// its end. The report has the fields of `play` in tools/pixels/probe.mjs, with files in place of bytes. Nothing is
+// drawn here. The players come from press.blood, which the builder puts beside this file in a namespace of its own.
+
+const PROBE_AFTER: u32 = 60 // ticks played once a run is over
+const PROBE_TYPED: bool = @TYPED@
+
+struct ProbeOrder { policy: u32, seed: u32, profile: Option<u32>, limit: u32, save: str }
+
+/// `traced` tells every input and hash on standard output, for the parent of a run that is known to trap.
+struct Probe { tape: Tape, profile: u32, traced: bool }
+
+/// The probe itself failed, which says nothing about the game.
+struct ProbeBroken { message: str }
+@TRAPS@
+fn probe_usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: probe POLICY SEED PROFILE|- LIMIT(1..${TICKS}) ABSOLUTE_FILE")
+    2
+}
+
+fn probe(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process@SERVICE@@TRAPPING@ } {
+    let policy = whole(args[1], 0, 0xffffffff) ?? return probe_usage()
+    let seed = whole(args[2], 0, 0xffffffff) ?? return probe_usage()
+    let limit = whole(args[4], 1, TICKS) ?? return probe_usage()
+    let profile: Option<u32> = .None
+    if args[3] != "-" { profile = .Some(whole(args[3], 0, 0xffffffff) ?? return probe_usage()) }
+    if !worker_entry.players.playable(policy, POLICIES) || !args[5].starts_with("/") { return probe_usage() }
+    let order = ProbeOrder { policy, seed, profile, limit, save: args[5].clone() }
+    try {
+        // A trap in a world of words ends its process, so another one has to be left to tell of it.
+        let report = if !PROBE_TYPED && args[0] == "probe" { probe_watch(args, order)? }
+            else { probe_run(order, args[0] == "probe-trace")? }
+        std.sys.Stdio.write_out(report)?
+        0
+    } catch {
+        ProbeBroken { message } => { std.sys.Stdio.eprintln(message); 1 },
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot write the result."); 1 },
+    }
+}
+
+fn probe_run(order: ProbeOrder, traced: bool) -> str needs { std.sys.Fs, std.sys.Stdio@SERVICE@@TRAPPING@ } fails { ProbeBroken } {
+    let run = @PREFIX@RendRun.new()
+    let start = if worker_entry.players.own(order.policy) is .Some(own) { @PREFIX@RendRun.read_start_profile(own) } else { 0 }
+    let g = Probe { tape: Tape { keep: true }, profile: order.profile ?? start, traced }
+    if g.profile > PROFILE { fail ProbeBroken { message: "Replay profile must be an integer from 0 to ${PROFILE}" } }
+    try { let _ = deliver(mut run.notes, OPENING, false)? } catch { Refused { message } => fail ProbeBroken { message } }
+    // A game may refuse a profile that no run of it can save.
+    if !run.open(order.seed, g.profile) {
+        if probe_trapped() { fail ProbeBroken { message: probe_reason() } }
+        return "{\"refused\":true}\n"
+    }
+    if traced { probe_tell("${g.profile} ${run.hash()}") }
+    try { probe_play(mut g, mut run, order)? } catch {
+        Refused { message } => probe_failed(g.tape, order, g.profile, run.hash(), if probe_trapped() { probe_reason() } else { message })?,
+        ProbeBroken { message } => fail ProbeBroken { message },
+    }
+}
+
+fn probe_play(mut g: Probe, mut run: @PREFIX@RendRun, order: ProbeOrder) -> str
+    needs { std.sys.Fs, std.sys.Stdio@SERVICE@ } fails { Refused, ProbeBroken } {
+    let own = worker_entry.players.own(order.policy) ?? 0
+    while g.tape.length < order.limit && outcome(run)? == 0 {
+        if probe_press(order.policy, order.seed, g.tape.length) is .Some(p) {
+            g.step(mut run, p.keys, p.x, p.y, false)?
+        } else {
+            let keys = run.read_agent(own)@ERROR@
+            g.step(mut run, keys, 0, 0, false)?
+        }
+    }
+    let ended = outcome(run)?
+    let inputs = g.tape.length
+    let state = members(run_state(run)?).replace("\"outcome\":\"running\",", "\"outcome\":\"unfinished\",")
+    let counted = state.replace(",\"metrics\":{", ",\"inputs\":${inputs},\"metrics\":{")
+    if inputs == 0 { return "{${counted}}\n" }
+    let report = "{${counted}"
+    let bytes = g.tape.encode(order.seed, g.profile, run.hash())
+    probe_save(order.save, bytes)?
+    report.push(",\"bytes\":${std.json.encode<str>(order.save)},\"frames\":0")
+
+    let same = try {
+        let t = decode(bytes)?
+        let _ = verify(mut run, t, .None, false)?
+        let _ = run_state(run)?
+        true
+    } catch { Refused { message } => {
+        if probe_trapped() { fail Refused { message } }
+        false
+    } }
+    if !same { return "${report},\"differs\":true}\n" }
+    if PROBE_TYPED && ended != 0 { report.push(probe_after(mut g, mut run, order)?) }
+    "${report}}\n"
+}
+
+/// A finished typed world must not change any more, whatever is pressed. The recording ends with the first change.
+fn probe_after(mut g: Probe, mut run: @PREFIX@RendRun, order: ProbeOrder) -> str
+    needs { std.sys.Fs, std.sys.Stdio@SERVICE@ } fails { Refused, ProbeBroken } {
+    let end = run.world.clone()
+    for i in 0..PROBE_AFTER {
+        let keys = 0u32
+        let x = 0u32
+        let y = 0u32
+        if i >= PROBE_AFTER / 3 {
+            if probe_press(worker_entry.players.SWEEP, order.seed, i) is .Some(p) {
+                keys = p.keys
+                x = p.x
+                y = p.y
+            }
+        }
+        g.step(mut run, keys, x, y, true)?
+        let .Some(word) = probe_changed(end, run.world) else { continue }
+        let moved = "${order.save}.moved"
+        let bytes = g.tape.encode(order.seed, g.profile, run.hash())
+        let after = run.world.clone()
+        g.step(mut run, keys, x, y, true)?
+        probe_save(moved, bytes)?
+        let rests = probe_changed(after, run.world).is_none()
+        return ",\"moved\":{\"word\":${word},\"input\":[${keys},${x},${y}],\"bytes\":${std.json.encode<str>(moved)},\"rests\":${rests}}"
+    }
+    ""
+}
+
+/// One tick, recorded before it is played, so an input that is refused or traps is in the recording that shows it.
+/// Once the run is `over` a full recording ends without ending the check, as in JavaScript.
+fn Probe.step(mut g: Probe, mut run: @PREFIX@RendRun, keys: u32, x: u32, y: u32, over: bool)
+    needs { std.sys.Stdio@SERVICE@ } fails { Refused } {
+    let count = deliver(mut run.notes, [], true)?
+    // No recording can hold these keys.
+    if keys > DECODE_KEYS { fail Refused { message: "Replay keys must be an integer from 0 to ${DECODE_KEYS}" } }
+    if (keys | DECODE_KEYS) != DECODE_KEYS { fail Refused { message: "Replay reserved key bits" } }
+    try { g.tape.append(keys, x, y, run.notes.view_of()[INBOX..INBOX + count])? } catch {
+        Refused { message } => { if !over { fail Refused { message } } },
+    }
+    if g.traced { probe_tell("${keys} ${x} ${y}") }
+    if !run.advance(keys, x, y) { fail Refused { message: "The game refused keys ${keys} at ${x},${y}" } }
+    if g.traced { probe_tell("${run.hash()}") }
+}
+
+fn probe_press(policy: u32, seed: u32, tick: u32) -> Option<worker_entry.players.Press> {
+    worker_entry.players.press(policy, seed, tick, DECODE_KEYS, @WIDTH@, @HEIGHT@)
+}
+
+fn probe_changed(before: [u32], now: [u32]) -> Option<u64> {
+    for i in 0..before.len() { if before[i] != now[i] { return .Some(i) } }
+    .None
+}
+
+fn probe_save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { ProbeBroken } {
+    try { std.sys.Fs.write(path, bytes)? } catch {
+        std.sys.IoError { .. } => fail ProbeBroken { message: "Cannot write the recording to ${path}." },
+    }
+}
+
+/// The report of a run that could not go on. Without any input there is nothing to save.
+fn probe_failed(tape: Tape, order: ProbeOrder, profile: u32, hash: u32, reason: str) -> str
+    needs { std.sys.Fs } fails { ProbeBroken } {
+    let error = std.json.encode<str>(if reason.ends_with(".") { reason[..reason.len() - 1].clone() } else { reason.clone() })
+    let report = "{\"error\":${error},\"tick\":${tape.length.to_i64() - 1},\"frames\":0"
+    if tape.length != 0 {
+        probe_save(order.save, tape.encode(order.seed, profile, hash))?
+        report.push(",\"bytes\":${std.json.encode<str>(order.save)}")
+    }
+    "${report}}\n"
+}
+
+// ---- A world of words ----
+
+/// Every line leaves at once. A trap would take anything that waits with it.
+fn probe_tell(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("${line}\n") ?? () }
+
+/// Plays in a second process. Only if that one traps, a third repeats the run and tells every input on the way.
+fn probe_watch(args: [str], order: ProbeOrder) -> str needs { std.sys.Fs, std.sys.Process } fails { ProbeBroken } {
+    let first = probe_child("probe-run", args)?
+    if first.status == .Code(0) { return first.stdout.clone() }
+    if !probe_died(first.status) { fail ProbeBroken { message: first.stderr.trim().clone() } }
+    let again = probe_child("probe-trace", args)?
+    let reason = probe_stopped(again)
+    if !probe_died(again.status) { fail ProbeBroken { message: "${probe_stopped(first)}, but not when repeated" } }
+
+    // The first line comes from an opened run. Then each input has a line, and another with the hash after it.
+    let lines = again.stdout.split("\n")
+    let opened = lines[0].split(" ")
+    if opened.len() != 2 { fail ProbeBroken { message: reason } }
+    let profile = probe_number(opened[0])?
+    let hash = probe_number(opened[1])?
+    let tape = Tape { keep: true }
+    for i in 1..lines.len() {
+        let words = lines[i].split(" ")
+        if words.len() == 3 {
+            let (keys, x, y) = (probe_number(words[0])?, probe_number(words[1])?, probe_number(words[2])?)
+            try { tape.append(keys, x, y, [])? } catch { Refused { message } => fail ProbeBroken { message } }
+        } else if lines[i] != "" { hash = probe_number(lines[i])? }
+    }
+    probe_failed(tape, order, profile, hash, reason)?
+}
+
+fn probe_child(mode: str, args: [str]) -> std.sys.Output needs { std.sys.Process } fails { ProbeBroken } {
+    try {
+        let command = std.sys.command(std.sys.Process.self_path()?)
+        std.sys.arg(mut command, mode)
+        for arg in args[1..] { std.sys.arg(mut command, arg) }
+        std.sys.Process.run_status(command)?
+    } catch { std.sys.IoError { kind, .. } => fail ProbeBroken { message: "Cannot start the probe: ${kind.message()}" } }
+}
+
+/// Blood ends a trapped program with status 101. The signals are those of a crash, such as too deep a recursion.
+fn probe_died(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code } => code == 101,
+        .Signal { number } => number == 4 || number == 6 || number == 7 || number == 8 || number == 10 || number == 11,
+        .Unknown => false,
+    }
+}
+
+fn probe_stopped(output: std.sys.Output) -> str {
+    for line in output.stderr.lines() {
+        if line.starts_with("blood trap: ") { return line.replace("blood trap: ", "") }
+    }
+    if output.status is .Signal { number } { return "The process ended with signal ${number}" }
+    "unknown trap"
+}
+
+fn probe_number(text: str) -> u32 fails { ProbeBroken } {
+    whole(text, 0, 0xffffffff) ?? fail ProbeBroken { message: "The trace of the trapped run is damaged." }
+}

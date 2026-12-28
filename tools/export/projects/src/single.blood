@@ -18,11 +18,12 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     if !package.contains("Dep { name: \"rend\"") { fail Invalid { message: "${home}/package.blood needs Dep { name: \"rend\" }" } }
 
     let values = single_values(files, project, name, at, typed)?
-    for template in ["single", "decode", "replay", "branch", "trace", "why"] {
+    for template in ["single", "decode", "replay", "branch", "probe", "trace", "why"] {
         if !typed && (template == "trace" || template == "why") { continue }
         let file = if template == "single" { "main" } else { template.clone() }
         files.insert("worker_entry/src/${file}.blood", stage_fill(single_template(root, template)?, values)?)
     }
+    files.insert("worker_entry/src/press.blood", single_players(root)?)
     if typed {
         let check = typed_entry(single_template(root, "validate")?, project)
         let run = single_template(root, "single_typed")?
@@ -39,6 +40,29 @@ priv fn single_template(root: str, name: str) -> str needs { std.sys.Fs } fails 
     let path = "${root}/${SINGLE_FOLDER}/${name}.blood.in"
     std.sys.Fs.read_text(path) ?? fail Invalid { message: "Cannot read ${path}" }
 }
+
+// The simple players of the campaign worker. The recorder has a Press and other names of its own, so they get a
+// namespace below its entry.
+priv fn single_players(root: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let path = "${root}/${SINGLE_FOLDER}/src/press.blood"
+    let text = std.sys.Fs.read_text(path) ?? fail Invalid { message: "Cannot read ${path}" }
+    if !text.starts_with("namespace trials\n") { fail Invalid { message: "${path} must begin with namespace trials" } }
+    stage_first(text, "namespace trials\n", "namespace worker_entry.players\n")
+}
+
+// A typed session is a library that survives a trap and remembers it. A world of words traps with its process.
+priv const SINGLE_TRAPS: str = r#"
+extern service ProbeTrap { fn message() -> std.ffi.CStr = "rend_check_last_trap_msg" }
+
+fn probe_trapped() -> bool needs { Session } { Session.trapped() != 0 }
+
+fn probe_reason() -> str needs { ProbeTrap } { (ProbeTrap.message().to_str() ?? "unknown trap").replace("trap: ", "") }
+"#
+priv const SINGLE_NO_TRAPS: str = r#"
+fn probe_trapped() -> bool { false }
+
+fn probe_reason() -> str { "unknown trap" }
+"#
 
 priv fn single_number(obj: std.json.Value, key: str) -> u64 { field(obj, key).as_u64() ?? 0 }
 
@@ -100,6 +124,9 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("NEEDS", if typed { " needs { Session }" } else { "" })
     out.insert("ERROR", if typed { "?" } else { "" })
     out.insert("VALIDATE", if typed { "if args.len() == 1 { return validate() }\n    " } else { "" })
+    out.insert("TYPED", "${typed}")
+    out.insert("TRAPPING", if typed { ", ProbeTrap" } else { "" })
+    out.insert("TRAPS", if typed { SINGLE_TRAPS.clone() } else { SINGLE_NO_TRAPS.clone() })
     out.insert("WIDTH", "${width}")
     out.insert("HEIGHT", "${height}")
     out.insert("KEYS", "${single_number(project, "keys")}")
