@@ -19,9 +19,3 @@ export function playerFor(project, { name, arch }, choice) {
   if (project.messages?.queue) throw Error("The native Mac player cannot run games with messages yet. Use --player portable or --target web.")
   return "session"
 }
-
-/** The answer for every target, as data. */
-export const deliveries = project => Object.entries(targets).flatMap(([target, archs]) => archs.map(arch => {
-  try { return { target, arch, player: playerFor(project, { name: target, arch }) } }
-  catch ({ message }) { return { target, arch, refused: message } }
-}))

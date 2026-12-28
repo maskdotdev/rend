@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the native fixture CLI from source with no JavaScript files, runtime or cached CLI.
+# Build both native CLIs from source with no JavaScript files, runtime or cached CLI.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 
@@ -22,8 +22,16 @@ find engine examples tools platform benchmarks \
 tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
 tar -xf "$dir/src.tar" -C "$dir/src"
 
+# A project outside the workspace and a catalog with only Blood sources and game data.
+mkdir -p "$dir/catalog/tools/export" "$dir/catalog/examples"
+cp "$dir/src/rend" "$dir/catalog/"
+cp -R "$dir/src/tools/export/projects" "$dir/catalog/tools/export/"
+cp -R "$dir/src/engine" "$dir/catalog/"
+cp -R templates/lantern "$dir/catalog/examples/"
+printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
+
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
-for tool in sh uname mkdir mktemp mv rm ls tail sort grep find sha256sum shasum lockf flock \
+for tool in sh cp cat cmp uname mkdir mktemp mv rm ls tail sort grep find sha256sum shasum lockf flock \
             xcrun xcode-select clang ld as ar dsymutil; do
     if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
 done
@@ -31,6 +39,15 @@ done
     cd "$dir/src"
     PATH=$dir/bin
     export PATH
+    (cd "$dir/catalog"
+        ./rend games --json > games
+        grep -qF '"name":"lantern"' games
+        ./rend games lantern --json > by-name
+        (cd examples/lantern && ../../rend games . --json) > by-folder
+        cmp by-name by-folder
+        grep -qF '"recording":{"ticks":216000,' by-name
+        grep -qF '"typed":true' by-name
+    )
     ./rend build
     ./rend test
     ./rend explore --seed 42 --trials 10000 --rule working --json > trials
@@ -42,4 +59,4 @@ done
     grep -qF '"assertion_passed":true,' retry
 )
 cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
-echo "The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
+echo "Blood discovered and described Lantern. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

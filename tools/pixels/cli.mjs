@@ -1,4 +1,4 @@
-// ./rend games, run, playtest, replay, inspect, fork, check, tune and runs for every game.
+// ./rend run, playtest, replay, inspect, fork, check, tune and runs for every game.
 import { wheelMessage } from "./wheel.mjs"
 import { fingerSteps } from "./fingers.mjs"
 import { typedMessage } from "./typing.mjs"
@@ -388,7 +388,6 @@ async function runRuns(project, { last, json }) {
 }
 
 async function main() {
-  if (process.argv[2] === "games") return (await import("./catalog.mjs")).list(process.argv.slice(3))
   const names = [...new Set(Object.values(allowed).flat())]
   const { positionals: [command, game, ...files], values: o } = parseArgs({
     allowPositionals: true,

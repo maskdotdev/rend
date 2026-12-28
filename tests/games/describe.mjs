@@ -9,6 +9,7 @@ import { join } from "node:path"
 import test, { after } from "node:test"
 import { fileURLToPath } from "node:url"
 import { packageKey } from "../../tools/export/verify.mjs"
+import { readGame } from "../../tools/export/project.mjs"
 import { catalog, resolved } from "../../tools/pixels/catalog.mjs"
 import { accept } from "../../tools/pixels/export.mjs"
 import { targets } from "../../tools/pixels/targets.mjs"
@@ -76,6 +77,21 @@ test("a game elsewhere, with its defaults", () => {
   assert.deepEqual([game.project.typed, game.project.pad, game.project.downloadLimit], [true, true, 1_000_000])
   assert.ok(!Object.hasOwn(game.project, "words"))
   assert.ok(game.targets.every(({ refused }) => !refused))
+})
+
+test("the host and native command read fresh settings, including same-size edits", () => {
+  const { home } = moth({ width: 320 })
+  const file = join(home, "export.json"), text = readFileSync(file, "utf8")
+  const read = () => readGame(home).width
+  assert.equal(read(), 320)
+  writeFileSync(file, text.replace('"width":320', '"width":640'))
+  assert.equal(read(), 640)
+  assert.equal(describe(".", home).project.width, 640)
+  writeFileSync(file, '{\n  "width": }')
+  assert.throws(read, /export\.json — .*line 2 column \d+/)
+  refuses(["games", home, "--json"], /export\.json — .*line 2 column \d+/)
+  writeFileSync(file, text)
+  assert.equal(read(), 320)
 })
 
 test("a compact cartridge is described by its session", () => {

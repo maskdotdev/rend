@@ -171,7 +171,7 @@ is_game() {
 }
 game_command=
 case ${1:-} in
-    games|run|playtest|inspect|fork|check|tune|runs) game_command=1 ;;
+    run|playtest|inspect|fork|check|tune|runs) game_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay) [ -f "${2:-}" ] || ! is_game "${2:-}" || game_command=1 ;;
 esac
@@ -393,6 +393,64 @@ test_game() {
     shift
     run_blood_compiler test "$@"
 }
+
+# The resolver has no dependencies. Hash only its production sources, never game data.
+# Compile in isolation so even an invalid workspace can be diagnosed by "games".
+projects_key() (
+    cd "$1" || exit 1
+    set -- package.blood
+    for file in src/*.blood; do
+        case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
+    done
+    if command -v sha256sum >/dev/null 2>&1; then hash=sha256sum; else hash='shasum -a 256'; fi
+    sources=$($hash "$@") || exit 1
+    digest=$({ uname -sm; printf '%s\n' "$blood_version" "${BLOOD:-}" "${BLOOD_CC:-}" "${BLOOD_CPU:-}" "$sources"; } | $hash) || exit 1
+    printf '%s\n' "${digest%% *}"
+)
+
+select_projects() {
+    key=$(projects_key "$root/tools/export/projects") || die 'could not read project tool sources'
+    projects=$state/projects/$key/projects
+}
+
+build_projects() {
+    select_projects
+    [ ! -x "$projects" ] || return 0
+    need_clang 16 'Native builds'
+    mkdir -p "$state/tmp"
+    stage=$(mktemp -d "$state/tmp/projects.XXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    printf '%s\n' 'Workspace { members: ["projects"] }' > "$stage/workspace.blood"
+    mkdir -p "$stage/projects/src"
+    cp "$root/tools/export/projects/package.blood" "$stage/projects/"
+    for file in "$root"/tools/export/projects/src/*.blood; do
+        case $file in *_tests.blood) ;; *) cp "$file" "$stage/projects/src/" ;; esac
+    done
+    built=$(projects_key "$stage/projects")
+    (cd "$stage" && "$blood" build projects.main --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
+        { cat "$stage/log" >&2; die 'project tool build failed'; }
+    select_projects
+    [ "$key" = "$built" ] || die 'project tool sources changed during the build. Try again.'
+    mkdir -p "$state/projects/$key"
+    mv -f "$stage/resolver" "$projects"
+    rm -rf "$stage"
+    trap - EXIT INT TERM HUP
+}
+
+case ${1:-} in
+    games|projects-path)
+        select_projects
+        if [ ! -x "$projects" ]; then
+            find_blood
+            with_lock projects build_projects
+        fi
+        if [ "$1" = projects-path ]; then printf '%s\n' "$projects"; exit; fi
+        shift
+        exec "$projects" "$root" "$(pwd -P)" games "$@"
+        ;;
+esac
 
 find_blood
 if [ "${1:-}" = test ] && is_game "${2:-}"; then

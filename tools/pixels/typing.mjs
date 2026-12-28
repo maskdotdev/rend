@@ -1,11 +1,3 @@
-export function typingSettings(project, game, record, whole, fail) {
-  if (!game.typed) fail("needs a typed world for typing")
-  const { fields, bytes } = record(project.typing, "typing setting", ["fields", "bytes"])
-  whole(fields, "typing.fields", 1, 64)
-  whole(bytes, "typing.bytes", 1, 4096)
-  return { fields, bytes, kind: 3, words: 3 + Math.ceil(bytes / 4) }
-}
-
 // As in rend.play.valid_line, the last word is padded with zeroes.
 export function typedMessage({ typing }, edit) {
   if (!typing) throw Error("Add typing to export.json before sending typed text.")

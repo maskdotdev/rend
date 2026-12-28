@@ -7,11 +7,8 @@ priv struct Resolved { project: std.json.Value, renderers: std.json.Value }
 priv fn read_settings(root: str, config: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
     let path = path_resolve(root, config)
     let text = path_read(path)?
-    try { canonical(std.json.Value.parse(text)?) } catch {
-        std.json.Bad { at, field, expected, found } => {
-            let error = std.json.Bad { at, field, expected, found }
-            fail Invalid { message: "${config} — ${error.format_in(text)}" }
-        },
+    try { parse_settings(text)? } catch {
+        Invalid { message } => fail Invalid { message: "${config} — ${message}" },
     }
 }
 

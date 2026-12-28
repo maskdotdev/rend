@@ -13,3 +13,12 @@ priv fn has(obj: std.json.Value, name: str) -> bool {
 }
 
 priv fn string_value(text: str) -> std.json.Value { .Str { value: text.clone() } }
+
+priv fn parse_settings(text: str) -> std.json.Value fails { Invalid } {
+    try { canonical(std.json.Value.parse(text)?) } catch {
+        bad => {
+            let at = bad.location(text)
+            fail Invalid { message: "${bad.format()} (line ${at.line} column ${at.column})" }
+        },
+    }
+}

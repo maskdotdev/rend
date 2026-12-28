@@ -49,7 +49,7 @@ fn media_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid 
         std.sys.IoError { kind, .. } => fail Invalid { message: media_unread(kind, path) }
     }
     let text = std.text.from_utf8_lossy(bytes)
-    try { canonical(std.json.Value.parse(text)?) } catch { bad => fail Invalid { message: bad.format_in(text) } }
+    parse_settings(text)?
 }
 
 priv fn media_unread(kind: std.sys.IoKind, path: str) -> str {
