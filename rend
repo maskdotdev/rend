@@ -169,11 +169,23 @@ is_game() {
         *) [ -f "$root/examples/$1/export.json" ] ;;
     esac
 }
+recording_command=
 game_command=
 case ${1:-} in
-    run|inspect|fork|check|tune|runs) game_command=1 ;;
+    inspect|fork) recording_command=1 ;;
+    run|check|tune|runs) game_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
-    replay) [ -f "${2:-}" ] || ! is_game "${2:-}" || game_command=1 ;;
+    replay)
+        if [ ! -f "${2:-}" ] && is_game "${2:-}"; then
+            recording_command=1
+            previous=
+            for arg in "$@"; do
+                case "$previous/$arg" in
+                    */--frame|*/--frame=*|*/--sheet|*/--sheet=*|*/--rematch|*/--evidence|*/--browser|*/--target=web|*/--target=macos|*/--target=both|--target/web|--target/macos|--target/both) game_command=1 ;;
+                esac
+                previous=$arg
+            done
+        fi ;;
 esac
 if [ -n "$game_command" ]; then
     command -v node >/dev/null 2>&1 || die 'Game commands require Node.js 20 or newer.'
@@ -442,7 +454,9 @@ build_projects() {
     trap - EXIT INT TERM HUP
 }
 
-case ${1:-} in
+project_command=${1:-}
+if [ -n "$recording_command" ]; then project_command=playtest; fi
+case $project_command in
     games|playtest|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
@@ -450,7 +464,7 @@ case ${1:-} in
             with_lock projects build_projects
         fi
         if [ "$1" = projects-path ]; then printf '%s\n' "$projects"; exit; fi
-        if [ "$1" = playtest ]; then
+        if [ "$project_command" = playtest ]; then
             [ -n "${blood:-}" ] || find_blood
             REND_BLOOD=$blood
             case $(uname -s) in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; *) REND_OS=$(uname -s) ;; esac

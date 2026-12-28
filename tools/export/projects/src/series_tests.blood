@@ -1,0 +1,80 @@
+namespace projects
+
+priv fn series_lens(kind: str, at: u64) -> Lens { Lens { path: "f$at", kind: kind.clone(), at } }
+
+priv fn series_told(numbers: [u32]) -> str {
+    let series: Vec<f64> = []
+    series_way(series_lens("uint32_t", 0), numbers, 1, mut series).encode()
+}
+
+test "few changes are steps" {
+    assert series_told([7]) == r#"{"min":[0,7],"max":[0,7],"changes":0,"steps":[[0,7]],"values":[7]}"#
+    assert series_told([3, 3, 5, 5, 2]) == r#"{"min":[4,2],"max":[2,5],"changes":2,"steps":[[0,3],[2,5],[4,2]],"values":[3,3,5,5,2]}"#
+    // Eleven changes are twelve steps.
+    let numbers: Vec<u32> = []
+    for i in 0u32..12 { numbers.push(i) }
+    assert series_told(numbers).contains(r#""changes":11,"steps":[[0,0],"#)
+    numbers.push(12)
+    assert series_told(numbers).contains(r#""changes":12,"turns":[[0,0],[12,12]],"values""#)
+}
+
+test "a long way keeps its turns" {
+    let numbers: Vec<u32> = []
+    for i in 0u32..20 { numbers.push(i) }
+    for i in 0u32..15 { numbers.push(18 - i) }
+    for _ in 0..5 { numbers.push(4) }
+    // It has been 4 since the last turn, so the end adds nothing.
+    assert series_told(numbers).contains(r#""min":[0,0],"max":[19,19],"changes":34,"turns":[[0,0],[19,19],[34,4]],"values""#)
+}
+
+test "small turns are left out before the way becomes ranges" {
+    let numbers: Vec<u32> = []
+    for i in 0u32..60 { numbers.push(i * 10 + (i % 2) * 20) }
+    // Each second step goes down by 10. The reach is 610, and 610 / 64 is still too little to ignore that.
+    assert series_told(numbers).contains(r#""max":[59,610],"changes":59,"turns":[[0,0],[59,610]],"least":19.1,"values""#)
+    let restless: Vec<u32> = []
+    for i in 0u32..30 { restless.push((i % 2) * 9 + 1) }
+    let told = series_told(restless)
+    assert told.contains(r#""changes":29,"ranges":[[0,1,10],[3,1,10],[5,1,10],[8,1,10],[10,1,10],[13,1,10],[15,1,10],[18,1,10],[20,1,10],[23,1,10],[25,1,10],[28,1,10]],"values""#)
+    assert !told.contains("least")
+}
+
+test "turns stop counting when there are too many" {
+    let series: Vec<f64> = []
+    for i in 0u64..1000 { series.push((i % 2).to_f64()) }
+    assert series_turns(series, 0.0).len() == SERIES_TURNS + 2
+    assert series_turns(series, 1.0) == [0, 999]
+    assert series_turns([1.0], 0.0) == [0]
+    assert series_turns([1.0, 1.0], 0.0) == [0, 1]
+    assert series_turns([1.0, 2.0, 1.0], 0.0) == [0, 1, 2]
+}
+
+test "the smallest turn has three digits, with a tie away from zero" {
+    for (value, text) in [(2.125f64, "2.13"), (2.375f64, "2.38"), (1.0625f64, "1.06"), (999.5f64, "1000"), (12345.0f64, "12300"),
+        (100.5f64, "101"), (0.5f64, "0.5"), (4.0f64, "4")] {
+        assert series_short(value).encode() == text
+    }
+    assert series_short(std.f64.INFINITY).is_null()
+}
+
+test "a row holds only the words of its fields" {
+    let fields = [series_lens("uint8_t", 5), series_lens("bool", 6), series_lens("double", 16), series_lens("int16_t", 26)]
+    let used = series_words(fields)
+    assert used == [1, 4, 5, 6]
+    let places: Vec<u64> = []
+    for lens in series_packed(fields, used) { places.push(lens.at) }
+    assert places == [1, 2, 4, 14]
+}
+
+test "ranges compare large integers exactly" {
+    // 2^53 and 2^53 + 1 are the same f64.
+    let wide = series_range(series_lens("uint64_t", 8))
+    for (i, low) in [(0u64, 1u32), (1u64, 0u32), (2u64, 2u32)] { series_see(mut wide, [9, 9, low, 2097152], i == 0) }
+    assert wide.low == [0, 2097152]
+    assert wide.high == [2, 2097152]
+    let signed = series_range(series_lens("int64_t", 0))
+    series_see(mut signed, [1, 0], true)
+    series_see(mut signed, [0xffffffff, 0xffffffff], false)
+    assert signed.low == [0xffffffff, 0xffffffff]
+    assert signed.high == [1, 0]
+}
