@@ -614,7 +614,10 @@ const frame = guard((now) => {
     return;
   }
   const begun = performance.now();
-  if (@PACE@) stopwatch.picture(now, @QUADS@ ? picture[32] : 0);
+  if (@PACE@ && stopwatch.picture(now, @QUADS@ ? picture[32] : 0) === false) {
+    raf = requestAnimationFrame(frame);
+    return;
+  }
   const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
   last = now;
   // A one-off decode counts towards simulation time. Leave it out of the
@@ -1134,7 +1137,8 @@ async function start() {
     screenPad = createButtons({ keys: {}, change: guard(press) });
     createPads(project, screenPad);
   }
-  if (@PACE@) stopwatch = createPace(canvas, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() });
+  if (@PACE@) stopwatch = createPace(canvas, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() },
+    () => watch && { ticks: played, hash: worldHash(run) });
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);

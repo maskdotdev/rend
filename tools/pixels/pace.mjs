@@ -95,9 +95,20 @@ export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
   ...(s.replay ? [`  Replay matched the headless world after ${s.replay.ticks} inputs (hash ${s.replay.hash}).`] : []),
   ...(hidden ? ["  It was in the background for a while, so do not trust this."] : [])].join("\n")
 
+// Run outside the measured interval. Each device can stop at a different input, in any order.
+async function checkedReplay(project, recording, proof, device) {
+  const { ticks, hash } = proof ?? {}
+  if (!Number.isInteger(ticks) || ticks <= 0 || ticks >= recording.length || !Number.isInteger(hash) || hash < 0 || hash > 0xffffffff)
+    throw Error(`Missing or incomplete ${device} replay measurement`)
+  const world = (await reference(project, recording))(ticks)
+  if (world.codec.worldHash(world.s) !== hash) throw Error(`The ${device} replay diverged after ${ticks} inputs.`)
+  return { ticks, hash }
+}
+
 /** Serves the page of one game and gives every answer to `take`, whose text the page shows. `see` gets the list and the
  *  pixels of one picture in the same way. */
-export async function serve(project, take, see, { host = "127.0.0.1", port = 0, seconds = 20, tape = null } = {}) {
+export async function serve(project, take, see, { host = "127.0.0.1", port = 0, seconds = 20, tape = null, recording, refused } = {}) {
+  if (tape) recording ??= (await machine(project)).codec.openTape(tape)
   const html = readFileSync(await web(project, { demo: !tape, tape, pace: true })), start = tape ? `/?seconds=${seconds}` : `/?seed=1&demo&seconds=${seconds}`
   const server = createServer(async (req, res) => {
     const send = (type, body, status = 200) => res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }).end(body)
@@ -120,7 +131,15 @@ export async function serve(project, take, see, { host = "127.0.0.1", port = 0, 
       const { rows, card, size, gpu, hidden, pictured, ...rest } = JSON.parse(body), plain = text => String(text).replace(/[^\x20-\x7e]/g, "").slice(0, 200)
       const numbers = list => Array.isArray(list) && list.every(Number.isFinite)
       if (!Array.isArray(rows) || !rows.length || !rows.every(row => numbers(row) && row.length === 5) || !numbers(card) || !numbers(size)) throw Error("bad answer")
-      send("text/plain", take({ rows, card, size, gpu: plain(gpu), hidden: !!hidden, pictured: !!pictured, screen: rest.screen, ratio: rest.ratio, agent: plain(req.headers["user-agent"]) }))
+      const answer = { rows, card, size, gpu: plain(gpu), hidden: !!hidden, pictured: !!pictured, screen: rest.screen, ratio: rest.ratio, agent: plain(req.headers["user-agent"]) }
+      if (tape) {
+        try { answer.replay = await checkedReplay(project, recording, rest.replay, "browser") }
+        catch (error) {
+          refused?.(error)
+          return send("text/plain", "Could not verify the recording. Restart the measurement.", 400)
+        }
+      }
+      send("text/plain", take(answer))
     } catch { if (!res.headersSent) send("text/plain", "Refused.", 400) }
   })
   server.listen(port, host)
@@ -183,12 +202,7 @@ async function main(args) {
   }
   if (on.includes("mac")) {
     const report = await mac(project, seconds, tape)
-    if (recording) {
-      const { ticks, hash } = report.replay ?? {}
-      if (!Number.isInteger(ticks) || ticks <= 0 || ticks >= recording.length) throw Error("Missing or incomplete Mac replay measurement")
-      const world = (await reference(project, recording))(ticks)
-      if (world.codec.worldHash(world.s) !== hash) throw Error(`The Mac replay diverged after ${ticks} inputs.`)
-    }
+    if (recording) await checkedReplay(project, recording, report.replay, "Mac")
     take("mac", report)
   }
   if (on.every(name => name === "mac")) { if (o.json) console.log(JSON.stringify(results, null, 2)); return }
@@ -206,7 +220,10 @@ async function main(args) {
       if (!o.json) console.log("  " + said)
       return said + " You can close this page."
     } finally { answered?.resolve() }
-  }, { host: o.host, port, seconds, tape })
+  }, { host: o.host, port, seconds, tape, recording, refused: error => {
+    if (answered) answered.reject(error)
+    else console.error(error.message)
+  } })
   // One after another, because two browsers at once would measure each other.
   for (const name of on.filter(name => browsers.includes(name))) {
     let close
@@ -214,7 +231,7 @@ async function main(args) {
       const open = ["chrome", "edge"].includes(name) ? installedBrowser(name, ["--window-size=1920,1080", "--hide-scrollbars"])
         : await playwrightBrowser(name, { context: { viewport: { width: 1920, height: 1080 } } })
       await new Promise((resolve, reject) => {
-        answered = { on: name, resolve }
+        answered = { on: name, resolve, reject }
         setTimeout(() => reject(Error(`${name} gave no answer`)), seconds * 1000 + 60e3).unref()
         open(server.url).then(found => { close = found }, reject)
       })

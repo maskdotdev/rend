@@ -5,9 +5,9 @@
 const { warm, seconds } = Object.fromEntries(new URLSearchParams(location.search)), WARM = Number(warm ?? 3) * 1000, LONG = Number(seconds ?? 20) * 1000
 
 /** `stage` has the width and height of the game's own picture. `look()` gives the list and the pixels of the picture that was just drawn, or nothing. */
-export function createPace(canvas, stage, look) {
+export function createPace(canvas, stage, look, replay) {
   const names = ["tick", "draw", "show"], rows = [], spent = { tick: 0, draw: 0, show: 0 }, note = document.createElement("output")
-  let first = -1, last = 0, from = 0, hidden = false, done = false, shown
+  let first = -1, measured = -1, last = 0, from = 0, hidden = false, done = false, shown
   document.getElementById("app").append(note)
   note.style.cssText = "top:0;left:0;padding:.5em;background:#0009"
   // A phone shows a wide picture whole only sideways, a tall one only upright, and either without the bars of its browser, which
@@ -41,7 +41,7 @@ export function createPace(canvas, stage, look) {
 
   async function finish() {
     const name = gl?.getExtension("WEBGL_debug_renderer_info")
-    const result = { rows, card, hidden, pictured: !!shown, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
+    const result = { rows, card, hidden, replay: replay(), pictured: !!shown, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
       gpu: name ? gl.getParameter(name.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER) }
     try {
       const reply = await fetch("result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(result) })
@@ -63,18 +63,24 @@ export function createPace(canvas, stage, look) {
         return
       }
       const turn = shape(innerWidth, innerHeight) * wide() < 0
-      if (first < 0 && (turn || !asked)) return say(!asked ? "This takes about half a minute." : wide() > 0 ? "Please hold the phone sideways." : "Please hold the phone upright.")
+      if (first < 0 && (turn || !asked)) {
+        say(!asked ? "This takes about half a minute." : wide() > 0 ? "Please hold the phone sideways." : "Please hold the phone upright.")
+        return false // Do not consume a recording while the player is getting ready.
+      }
       if (first < 0) say("Measuring. Please keep this page open.")
       if (query) { gl.endQuery(timer.TIME_ELAPSED_EXT); gl.deleteQuery(query); query = undefined } // nothing was shown
       if (timer) read()
       if (first < 0) first = now
-      else if (last - first >= WARM) rows.push([now - last, ...names.map(name => spent[name]), quads].map(n => Math.round(n * 1000) / 1000))
-      if (now - first >= WARM + LONG) { done = true; return }
+      // A slow callback can overshoot warm-up. Start the clock at the actual first measured picture.
+      if (measured >= 0) {
+        rows.push([now - last, ...names.map(name => spent[name]), quads].map(n => Math.round(n * 1000) / 1000))
+        if (now - measured >= LONG) { done = true; return }
+      } else if (now - first >= WARM) measured = now
       last = now
       for (const name of names) spent[name] = 0
       from = performance.now()
       // It has to end with this picture's last command, or it would count the wait for the next one.
-      if (timer && last - first >= WARM && waiting.length < 4) gl.beginQuery(timer.TIME_ELAPSED_EXT, query = gl.createQuery())
+      if (timer && measured >= 0 && waiting.length < 4) gl.beginQuery(timer.TIME_ELAPSED_EXT, query = gl.createQuery())
     },
     /** The page finished one step of its work. */
     mark(name) {
