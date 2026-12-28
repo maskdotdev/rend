@@ -14,12 +14,13 @@ fn replay_step(mut run: @PREFIX@RendRun, t: Recording, p: Press)@NEEDS@ fails { 
 fn press_json(t: Recording, p: Press) -> str {
     let out = "[${p.keys},${p.x},${p.y}"
     if p.end != p.start {
-        out.push(",[")
+        // Preserve the JSON representation of the player's Uint32Array.
+        out.push(",{")
         for i in p.start..p.end {
             if i != p.start { out.push(",") }
-            out.push("${t.data[i]}")
+            out.push("\"${i - p.start}\":${t.data[i]}")
         }
-        out.push("]")
+        out.push("}")
     }
     out.push("]")
     out

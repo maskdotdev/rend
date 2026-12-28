@@ -47,7 +47,8 @@ priv fn inspect_when(mut t: Trace, project: std.json.Value, asked: Condition, te
             span = std.json.object()
         }
         if before.is_empty() { before = Vec.filled<u32>(t.words.len(), 0) }
-        for word in used { before[word] = t.words[word] }
+        if used.len() >= t.words.len() / 2 { let _ = std.slice.copy_from(mut before, t.words) }
+        else { for word in used { before[word] = t.words[word] } }
         by.clear()
         by.append_copy(t.input)
     }

@@ -276,7 +276,7 @@ priv const LENS_GRAMMAR: str = "Compare a field with a number or a field using =
 /// A condition such as "hearts < 3 and speed changed", with the fields it compares. It holds when every test in one
 /// of the groups does.
 struct Condition { fields: Vec<Lens>, groups: Vec<Vec<LensTest>> }
-priv enum LensTest { Changed { list: Vec<Lens> }, Compare { left: LensSide, sign: str, right: LensSide } }
+priv enum LensTest { Words { first: u64, end: u64 }, Changed { list: Vec<Lens> }, Compare { left: LensSide, sign: str, right: LensSide } }
 priv enum LensSide { Field { lens: Lens }, Fixed { number: LensNumber } }
 
 @derive(Copy, Eq)
@@ -289,7 +289,7 @@ priv enum LensOperand { Fields { name: str, list: Vec<Lens> }, Number { text: st
 priv fn condition(fields: [Lens], text: str) -> Condition fails { Invalid } {
     let tokens = lens_tokens(text)?
     let next: u64 = 0
-    let used: Vec<Lens> = []
+    let used = LensSelection { fields: [], seen: Set.new<u64>() }
     let groups: Vec<Vec<LensTest>> = []
     loop {
         let group: Vec<LensTest> = []
@@ -301,7 +301,7 @@ priv fn condition(fields: [Lens], text: str) -> Condition fails { Invalid } {
         if !lens_joint(tokens, mut next, "or") { break }
     }
     if next < tokens.len() { fail lens_unreadable(text) }
-    Condition { fields: used, groups }
+    Condition { fields: used.fields, groups }
 }
 
 /// `before` holds the words of the tick before and is empty at the start, where nothing has changed yet.
@@ -321,6 +321,7 @@ fn Condition.holds(c: Condition, now: [u32], before: [u32]) -> bool {
 
 priv fn lens_holds(one: LensTest, now: [u32], before: [u32]) -> bool {
     match one {
+        .Words { first, end } => before.len() != 0 && now[first..end] != before[first..end],
         .Changed { list } => {
             if before.len() == 0 { return false }
             for f in list { if !f.same(now, before) { return true } }
@@ -442,12 +443,21 @@ priv fn lens_operand(fields: [Lens], text: str, tokens: [LensToken], mut next: u
     }
 }
 
-priv fn lens_test(fields: [Lens], text: str, tokens: [LensToken], mut next: u64, mut used: Vec<Lens>)
+priv fn lens_test(fields: [Lens], text: str, tokens: [LensToken], mut next: u64, mut used: LensSelection)
     -> LensTest fails { Invalid } {
     let a = lens_operand(fields, text, tokens, mut next)?
     if a is .Fields { list, .. } {
         if lens_joint(tokens, mut next, "changed") {
-            for f in list { lens_use(mut used, f) }
+            // A dense integer array can be compared in one go. Packed values
+            // and floats keep the semantics of the individual field reader.
+            let first = list[0].at / 4
+            let dense = true
+            for i in 0..list.len() {
+                let f = list[i]
+                lens_use(mut used, f)
+                if f.at != (first + i) * 4 || (f.kind != "int32_t" && f.kind != "uint32_t") { dense = false }
+            }
+            if dense { return .Words { first, end: first + list.len() } }
             return .Changed { list: list.clone() }
         }
     }
@@ -463,13 +473,14 @@ priv fn lens_test(fields: [Lens], text: str, tokens: [LensToken], mut next: u64,
     .Compare { left, sign, right }
 }
 
-priv fn lens_use(mut used: Vec<Lens>, f: Lens) {
-    for known in used { if known.at == f.at { return } }
-    used.push(f.clone())
+priv struct LensSelection { fields: Vec<Lens>, seen: Set<u64> }
+
+priv fn lens_use(mut used: LensSelection, f: Lens) {
+    if used.seen.insert(f.at) { used.fields.push(f.clone()) }
 }
 
 /// The one field that an operand names, or nothing for a number.
-priv fn lens_single(operand: LensOperand, mut used: Vec<Lens>) -> Option<Lens> fails { Invalid } {
+priv fn lens_single(operand: LensOperand, mut used: LensSelection) -> Option<Lens> fails { Invalid } {
     let .Fields { name, list } = operand else { return .None }
     if list.len() > 1 {
         fail Invalid { message: "$name holds ${list.len()} numbers. Compare one of them, such as ${list[0].path}" }

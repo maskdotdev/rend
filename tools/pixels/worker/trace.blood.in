@@ -23,6 +23,23 @@ fn flush_trace(mut bytes: std.bytes.Bytes) needs { std.sys.Stdio } fails { Refus
     bytes.clear()
 }
 
+// A wide trace starts at zero on both ends. Separate each frame into blocks
+// of 32 words, then send the offset and contents of only those that changed.
+// Compare exact words, including every bit of a float.
+fn trace_changes(mut bytes: std.bytes.Bytes, mut last: [u32], now: [u32]) {
+    let first = 0u64
+    while first < now.len() {
+        let end = std.num.min(first + 32, now.len())
+        if last[first..end] != now[first..end] {
+            bytes.push_u32_le(first.to_u32())
+            for i in first..end { bytes.push_u32_le(now[i]) }
+            let _ = std.slice.copy_from(mut last[first..end], now[first..end])
+        }
+        first = end
+    }
+    bytes.push_u32_le(0xffffffff)
+}
+
 fn question(t: Recording, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Session } fails { Refused } {
     let bad = Refused { message: "Invalid inspection request" }
     if args[0] == "why" {
@@ -50,7 +67,9 @@ fn question(t: Recording, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         used.push(index)
     }
     let bytes = std.bytes.Bytes.with_capacity(65536)
-    bytes.push_u32_le(0x32544e52)
+    let delta = all && used.is_empty() && run.world.len() >= 256
+    let last = Vec.filled(if delta { run.world.len() } else { 0 }, 0u32)
+    bytes.push_u32_le(if delta { 0x33544e52 } else { 0x32544e52 })
     bytes.push_u32_le(t.seed)
     bytes.push_u32_le(t.profile)
     bytes.push_u32_le(t.length)
@@ -62,7 +81,9 @@ fn question(t: Recording, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
         let show = all || tick == at || tick + 1 == at
         if show {
             bytes.push_u32_le(tick)
-            if used.is_empty() {
+            if delta {
+                trace_changes(mut bytes, mut last, run.world)
+            } else if used.is_empty() {
                 for word in run.world.view_of() { bytes.push_u32_le(word) }
             } else {
                 for i in used { bytes.push_u32_le(run.world[i]) }
@@ -96,10 +117,10 @@ fn question(t: Recording, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, 
     let state = if trapped { "{\"outcome\":\"trapped\"}" } else { run_state(run)? }
     let recorded = !trapped && run.hash() == t.final_hash
     let end = "{\"inputs\":${tick},\"recorded\":${recorded},${state[1..]}"
-    let last = "{\"detail\":${detail},\"end\":${end}}"
+    let trailer = "{\"detail\":${detail},\"end\":${end}}"
     bytes.push_u32_le(0xffffffff)
-    bytes.push_u32_le(last.len().to_u32())
-    bytes.push_str(last)
+    bytes.push_u32_le(trailer.len().to_u32())
+    bytes.push_str(trailer)
     flush_trace(mut bytes)?
     0
 }
