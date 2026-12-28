@@ -28,6 +28,11 @@ export const policyFile = "platform/stream/src/residency.blood"
 export const policyBridge = `
 @export("rend_residency")
 pub fn rend_residency(mut plan: [u32]) -> u32 { image_stream.residency(mut plan) }
+
+@export("rend_detail")
+pub fn rend_detail(mut pixels: [u32], w: u32, h: u32, row: u32, format: u32, base: u32) -> u32 {
+    image_stream.detail(mut pixels,w,h,row,format,base)
+}
 `
 
 export function streamSources(blocks = false, baked = false, adaptive = false) {

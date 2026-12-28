@@ -195,6 +195,14 @@ priv fn gpu_astc(p: [u32;16], low: u32) -> [u32;4] {
 // a 4-row block at levels 2 and 3. Keep those rows in the final 4608 words.
 // Web workers supply aligned bands and need no trailing space.
 pub fn blocks(mut pixels: [u32], width: u32, height: u32, start: u32, format: u32) -> u32 {
+    blocks_between(mut pixels,width,height,start,format,0,4)
+}
+
+// A progressive upload already has level 3. Compact sources still need
+// all preceding colors for downsampling, but only encode the retained band.
+pub fn blocks_between(mut pixels: [u32], width: u32, height: u32, start: u32,
+        format: u32, first: u32, end: u32) -> u32 {
+    if first >= end || end > 4 { return 0 }
     let w = width.to_u64()
     let h = height.to_u64()
     let y = start.to_u64()
@@ -204,9 +212,10 @@ pub fn blocks(mut pixels: [u32], width: u32, height: u32, start: u32, format: u3
     if pixels.len() < need || ((h|y)%32 != 0 && pixels.len() < need+4608) { return 0 }
     let dst = 0u64
     let src = 0u64
-    for level in 0..4 {
+    for level in 0..end.to_u64() {
         let stride = w>>level
         let count = h>>level
+        if level < first.to_u64() { src += count*stride; continue }
         let prior = (y>>level)%4
         let lines = count+prior
         let tail = if level < 2 || (h|y)%32 == 0 { 0u64 } else if level == 2 { pixels.len()-4608 } else { pixels.len()-1536 }

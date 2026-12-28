@@ -52,3 +52,31 @@ for (const [name, build] of [
     assert.equal(plan([1],{hint:8}).guess,8)
   })
 }
+
+for (const [name, build] of [
+  ["portable", () => streamModule("scalar",true,true,true)],
+  ["web", () => stripModule(true,true,true)],
+]) {
+  const path = await build()
+  test(name+" compact refinements equal the retained bytes of a full BC3, ETC2 or ASTC encode", async () => {
+    const {instance:{exports:api}} = await WebAssembly.instantiate(readFileSync(path))
+    const width=128, capacity=width*64*85/64+4608, size=4*capacity
+    const full=api.blood_alloc(size,16), part=api.blood_alloc(size,16)
+    const blocks=api.rend_blocks ?? api.blocks
+    for (const format of [1,2,3]) for (const base of [0,1,2]) {
+      for (const step of [8,16,24,32]) for (let y=0; y<96; y+=step) {
+        const rows=Math.min(step,96-y)
+        const pixels = new Uint32Array(api.memory.buffer,full,width*rows*85/64)
+        for (let i=0;i<pixels.length;i++) pixels[i]=Math.imul(1+y*width+i,0x92f71953)
+        new Uint32Array(api.memory.buffer,part,pixels.length).set(pixels)
+        const lengths = [0,1,2,3].map(l => (width>>l)*(((y+rows)>>l&~3)-(y>>l&~3)))
+        const sum = a => a.reduce((n,x) => n+x,0)
+        assert.equal(blocks(full,capacity,width,rows,y,format),sum(lengths))
+        const n = api.rend_detail(part,capacity,width,rows,y,format,base)
+        assert.equal(n,sum(lengths.slice(base,3)))
+        assert.deepEqual(new Uint8Array(api.memory.buffer,part,n),
+          new Uint8Array(api.memory.buffer,full+sum(lengths.slice(0,base)),n))
+      }
+    }
+  })
+}

@@ -75,3 +75,8 @@ pub fn residency(mut plan: [u32]) -> u32 {
     if changed == 0 && plan[5] == 0 { return 0 }
     successor(mut plan,changed)
 }
+
+// Encode only the refinement. The preview is already resident.
+pub fn detail(mut pixels: [u32], w: u32, h: u32, row: u32, format: u32, base: u32) -> u32 {
+    blocks_between(mut pixels,w,h,row,format,base,3)
+}

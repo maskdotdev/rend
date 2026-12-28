@@ -293,6 +293,33 @@ static bool load(Pictures *s, Strip b, SDL_IOStream *in) {
         unsigned bytes = b.width * b.rows * SESSION_CHANNELS;
         if (SESSION_CHANNELS == 4) bytes = bytes / 64 * 85;
 #ifdef REND_BLOCKS
+#ifdef SESSION_RESIDENCY
+        // Drop unused levels before the queue copy. A partial block can
+        // produce no bytes yet, but the encoder must still retain its rows.
+        if (b.early && (b.format || b.base)) {
+            unsigned skip = 0;
+            b.bytes = 0;
+            b.level = b.base;
+            b.end = 3;
+            for (unsigned i = 0; i < 3; i++) {
+                unsigned n = (b.width >> i) * (line(b.y+b.rows,i,b.format)-line(b.y,i,b.format)) * (b.format ? 1 : 4);
+                if (i < b.base) skip += n;
+                else b.bytes += n;
+            }
+            if (b.bytes > STRIP) return false;
+            if (b.format) pixels = encode_detail(d,b.width,b.rows,b.y,b.format,b.base,b.bytes);
+            else pixels += skip;
+            if (!pixels) return false;
+            if (b.bytes) {
+                b.pixels = SDL_malloc(b.bytes);
+                if (!b.pixels) return false;
+                SDL_memcpy(b.pixels,pixels,b.bytes);
+                if (!push(s,b)) return true;
+            }
+            b.y += b.rows;
+            continue;
+        }
+#endif
         if (b.format) {
             bytes = 0;
             for (unsigned i = 0; i < 4; i++)
@@ -539,13 +566,6 @@ bool pictures_upload(Pictures *s, char *error) {
             unsigned pitch = (b->width >> b->level) * (b->format ? 1 : SESSION_CHANNELS);
             unsigned y = line(b->y, b->level, b->format) + b->sent;
             unsigned left = line(b->y + b->rows, b->level, b->format) - y;
-#ifdef SESSION_RESIDENCY
-            if (b->level < b->base) {
-                b->offset += left*pitch;
-                b->level++;
-                continue;
-            }
-#endif
             if (!left) { b->level++; continue; }
             unsigned rows = SDL_min(left, budget / pitch);
 #ifdef REND_BAKED

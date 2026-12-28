@@ -101,6 +101,18 @@ static const uint8_t *encode(Decoder *d, unsigned w, unsigned h, unsigned y, uns
 #endif
 
 #ifdef SESSION_RESIDENCY
+static const uint8_t *encode_detail(Decoder *d, unsigned w, unsigned h, unsigned y,
+                                   unsigned format, unsigned base, unsigned bytes) {
+#if defined(REND_COMPILED) || defined(REND_STREAM_LIBRARY)
+    return rend_detail(d->output, OUTPUT, w, h, y, format, base) == bytes ? (const uint8_t *)d->output : NULL;
+#else
+    wasm_function_inst_t fn = wasm_runtime_lookup_function(d->instance, "rend_detail");
+    uint32_t args[] = {d->address + PACKED + HISTORY, OUTPUT, w, h, y, format, base};
+    if (!fn || !wasm_runtime_call_wasm(d->env, fn, 7, args) || args[0] != bytes) return NULL;
+    return history(d) + HISTORY;
+#endif
+}
+
 // The worker calls this only between jobs. Reuse the decoder input buffer.
 static bool choose(Decoder *d, uint32_t *plan, uint32_t *guess) {
 #if defined(REND_COMPILED) || defined(REND_STREAM_LIBRARY)

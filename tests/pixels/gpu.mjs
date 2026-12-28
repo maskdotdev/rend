@@ -18,7 +18,8 @@ process.chdir(root)
 mkdirSync(".rend/qa", { recursive: true })
 const dir = mkdtempSync(join(root, ".rend/qa/texture-")),
   home = join(dir, "walk")
-const adaptive = process.argv.includes("--adaptive")
+const compact = process.argv.includes("--compact")
+const adaptive = compact || process.argv.includes("--adaptive")
 const width = adaptive ? 2048 : 1024,
   height = adaptive ? 2048 : 544,
   bytes = (width * height * 85) / 64
@@ -30,7 +31,7 @@ try {
   const bake = mips || process.argv.includes("--baked")
   config.pictures.blocks = true
   if (bake) {
-    config.pictures.bake = true
+    config.pictures.bake = compact ? "smaller" : true
     config.presentation = { atlas: "atlas.png", blocks: true }
   }
   if (adaptive) config.pictures.residencyMiB = 8
@@ -39,7 +40,7 @@ try {
   const data = Buffer.alloc(width * height * 4)
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
-      data.set([x >> 2, y >> 2, 140, (x + y) & 255], 4 * (y * width + x))
+      data.set(compact ? [10, 20, 140, 255] : [x >> 2, y >> 2, 140, (x + y) & 255], 4 * (y * width + x))
     }
   if (mips) for (let y = 64; y < 144; y++) for (let x = 64; x < 144; x++)
     data.set([240, 10, 10, 255], 4*(y*width+x))
@@ -73,7 +74,7 @@ try {
     for (const [blocks, baked] of mips ? [[true,true]] : [[true, false], [false, false], [true, true]]) {
       const library = await streamModule("native", blocks, baked, adaptive)
       if (baked) {
-        writeFileSync(join(dir,"p1.rpi"),gpuEncoder(1,mips ? 9 : 1)(source))
+        writeFileSync(join(dir,"p1.rpi"),gpuEncoder(1,compact ? 11 : mips ? 9 : 1)(source))
         writeFileSync(join(dir,"a1.rgt"),gpuEncoder(1,0)(source))
       }
       const probe = join(dir, "probe")
@@ -128,7 +129,10 @@ try {
       try {
         if (adaptive) {
           await adaptiveProbe(client, url, engine.name())
-          if (engine === chromium) await networkProbe(client, project)
+          if (engine === chromium) {
+            await adaptiveProbe(client, url, engine.name(), true)
+            if (!compact) await networkProbe(client, project)
+          }
           continue
         }
         for (const mode of engine === chromium ? ["auto", "astc", "etc", "off", "reject"] : ["auto"]) {
@@ -301,12 +305,18 @@ async function networkProbe(browser, project) {
 
 // Observe storage and actual rendered pixels through a pressure cycle.
 // Reading sampler LOD alone would miss a retained full-size allocation.
-async function adaptiveProbe(browser, url, engine) {
+async function adaptiveProbe(browser, url, engine, fallback = false) {
   const page = await browser.newPage({ viewport:{ width:256, height:128 } })
   page.on("pageerror", err => console.error(err))
   page.on("console", msg => { if (/Cannot load|error/i.test(msg.text())) console.error(msg.text()) })
-  await page.addInitScript(() => {
+  await page.addInitScript(fallback => {
     const gl = WebGL2RenderingContext.prototype, store = gl.texStorage2D
+    if (fallback) {
+      const extension = gl.getExtension
+      gl.getExtension = function(name) {
+        return name.includes("compressed_texture") ? null : extension.apply(this,arguments)
+      }
+    }
     const parameter = gl.texParameteri, remove = gl.deleteTexture
     const textures = new Set()
     window.probe = { storage:[], done:0, deleted:0 }
@@ -325,7 +335,7 @@ async function adaptiveProbe(browser, url, engine) {
       if (textures.delete(tex)) probe.deleted++
       return remove.apply(this,arguments)
     }
-  })
+  },fallback)
   await page.goto(url)
   await page.waitForFunction(() => window.rendTest || !failure.hidden)
   await page.evaluate(() => {
@@ -345,6 +355,7 @@ async function adaptiveProbe(browser, url, engine) {
     assert.equal(result.err,0)
     assert.equal(result.storage.length,i+1)
     const [w,n,f] = result.storage[i]
+    if (fallback) assert.equal(f,0x8058)
     const base = [1,2,1,0][i] + (f === 0x83f3 ? 0 : 1)
     assert.deepEqual([w,n],[2048>>base,4-base])
     console.log(engine, w, n, f, "resident, arrivals unchanged")

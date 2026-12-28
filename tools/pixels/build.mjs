@@ -169,6 +169,7 @@ export async function streamModule(target = "scalar", blocks = false, baked = fa
     writeFileSync(join(cwd, "package.blood"), 'Package { name: "image_stream", caps: [], entry: "image_stream.unpack", ffi: Ffi { symbols: ["rend_*"] } }')
     for (const [name, source] of streamSources(blocks, baked, adaptive)) {
       writeFileSync(join(cwd, name), source.replace(/^pub fn residency\(/m, '@export("rend_residency")\npub fn residency(')
+        .replace(/^pub fn detail\(/m, '@export("rend_detail")\npub fn detail(')
         .replace(/^pub fn unpack\(/m, '@export("rend_unstrip")\npub fn unpack(')
         .replace(/^pub fn blocks\(/m, '@export("rend_blocks")\npub fn blocks('))
     }
@@ -203,7 +204,8 @@ export async function stripModule(blocks = false, baked = false, adaptive = fals
     }
     if (adaptive) {
       writeFileSync(join(cwd, "src/residency.blood"), read(policyFile).toString().replace("namespace image_stream", "namespace strip")
-        .replace(/^pub fn residency\(/m, '@export("rend_residency")\npub fn residency('))
+        .replace(/^pub fn residency\(/m, '@export("rend_residency")\npub fn residency(')
+        .replace(/^pub fn detail\(/m, '@export("rend_detail")\npub fn detail('))
     }
     if (blocks) {
       writeFileSync(join(cwd, "src/blocks.blood"), read(blockFile).toString().replace("namespace projects", "namespace strip")

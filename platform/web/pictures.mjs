@@ -98,7 +98,7 @@ function colors(options, baked) {
     if (options.adaptive) state = api.blood_alloc(512,16)
     return api
   }
-  return async ({ place, ticket, bytes, bitmap, format, plan, base = 0 }) => {
+  return async ({ place, ticket, bytes, bitmap, format, plan, base = 0, refine }) => {
     const kernel = await (boot ??= start())
     if (plan) {
       // Preserve the history in the worker. Never view game memory here.
@@ -210,13 +210,24 @@ function colors(options, baked) {
         if (!frame) view.set(read(0, y, width, rows))
         const flags = frame ? blue | (alpha & 2) : 0
         if (!kernel.convert(at, size, width, rows, flags)) throw Error("Invalid picture strip")
-        const length = format ? size : view.length
-        if (format && kernel.blocks(at, size, width, rows, 0, format) !== length) throw Error("Invalid GPU blocks")
+        const stride = n * (format ? 1 : 4)
+        const end = refine ? 3 : 4
+        const skip = base === 2 ? stride*5/4 : base ? stride : 0
+        const length = stride*(refine ? 84 : 85)/64 - skip
+        if (format) {
+          const written = refine ? kernel.rend_detail(at,size,width,rows,0,format,base) :
+            kernel.blocks(at,size,width,rows,0,format)
+          if (written !== length) throw Error("Invalid GPU blocks")
+        }
         const buffer = recycled.pop() ?? new ArrayBuffer(length)
-        new Uint8Array(buffer, 0, length).set(view.subarray(0, length))
-        const base = n * (format ? 1 : 4)
-        const levels = [new Uint8Array(buffer, 0, base), new Uint8Array(buffer, base, base/4),
-          new Uint8Array(buffer, base*5/4, base/16), new Uint8Array(buffer, base*21/16, base/64)]
+        const from = format ? 0 : skip
+        new Uint8Array(buffer,0,length).set(view.subarray(from,from+length))
+        const levels = []
+        for (let level=base, offset=0; level<end; level++) {
+          const bytes = stride >> (2*level)
+          levels[level] = new Uint8Array(buffer,offset,bytes)
+          offset += bytes
+        }
         const port = y === 0 ? channel?.port2 : undefined
         self.postMessage({ place, ticket, width, height, y, rows, levels, port, format, more: y + rows < height },
           port ? [buffer, port] : [buffer])
@@ -471,7 +482,7 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive) {
       try {
         const bitmap = await createImageBitmap(blob, options)
         if (slot.ticket === ticket) {
-          worker.postMessage({ place, ticket, bitmap, format: data.format }, [bitmap])
+          worker.postMessage({ place, ticket, bitmap, format: data.format, base:slot.base, refine:!!policy && !!slot.upload?.early }, [bitmap])
           return
         }
         bitmap.close()
@@ -491,7 +502,7 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive) {
       slot.upload ||= { queue: [] }
       if (data.port) slot.upload.port = data.port
       slot.upload.detail = true
-      if (slot.upload.early && !data.baked) data.levels.length = 3
+      if (!policy && slot.upload.early && !data.baked) data.levels.length = 3
       slot.upload.queue.push({ level: slot.base || 0, ...data, row: 0 })
     }
     decode()
@@ -506,7 +517,7 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive) {
       slot.pending = false
       slot.bytes = null
       decoding = true
-      worker.postMessage({ place, ticket, file, bytes, base:slot.base, format: slot.upload?.format ?? format }, bytes ? [bytes] : [])
+      worker.postMessage({ place, ticket, file, bytes, base:slot.base, refine:!!policy && !!slot.upload?.early, format: slot.upload?.format ?? format }, bytes ? [bytes] : [])
       return
     }
   }
