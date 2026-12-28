@@ -1,0 +1,322 @@
+// Selects how the output of paint or draw is presented and checks every renderer a project declares.
+// The session, campaign worker and recording format never select a renderer.
+namespace projects
+
+const DRAW_PACKET_WORDS: u64 = 40 + 1024 * 12
+const DRAW_CLIP_SLOTS: u64 = 255
+const DRAW_USUAL_QUADS: u64 = 1024
+const DRAW_MOST_QUADS: u64 = 1_048_576
+
+/// `selected` holds what the requested renderer adds to a project and `renderers` describes each variant.
+pub struct Views { pub selected: std.json.Value, pub renderers: std.json.Value }
+
+/// What one renderer needs. The pixel renderer needs neither.
+priv struct DrawShown { words: Option<u64>, span: bool, settings: Option<std.json.Value> }
+
+priv struct DrawFile { role: str, path: std.json.Value }
+
+/// A path in a manifest starts at the game's folder, or with @ at the repository. Returns it from the repository.
+pub fn source_path(home: str, file: str) -> str {
+    if file.starts_with("@") { return file[1..file.len()].clone() }
+    std.path.normalize(if home.is_empty() { file.clone() } else { "${home}/${file}" })
+}
+
+/// Whether this is such a path to a file of one of these kinds.
+pub fn is_file(file: str, kinds: [str]) -> bool {
+    let parts = file.split("/")
+    let first: u64 = 0
+    if file.starts_with("@") {
+        if parts.len() < 3 { return false }
+        let known = parts[0] == "@examples" && draw_word(parts[1], false) ||
+            parts[0] == "@engine" && parts[1] == "shaders" || parts[0] == "@site" && parts[1] == "public"
+        if !known { return false }
+        first = 2
+    }
+    let last = parts.len() - 1
+    for i in first..last { if !draw_word(parts[i], true) { return false } }
+    let name = parts[last].split(".")
+    if name.len() != 2 || !draw_word(name[0], true) { return false }
+    for kind in kinds { if name[1] == kind { return true } }
+    false
+}
+
+/// Whether the game's folder holds this regular file with no link on the way to it.
+pub fn local_file(root: str, home: str, file: str) -> bool needs { std.sys.Fs } {
+    // The game's folder may itself be a link.
+    let path = try { std.path.resolve(draw_folder(root, home))? } catch { std.sys.IoError { .. } => return false }
+    let parts = file.split("/")
+    for i in 0..parts.len() {
+        if parts[i].is_empty() || parts[i] == "." || parts[i] == ".." { return false }
+        path = "${path}/${parts[i]}"
+        let kind = try { std.sys.Fs.lstat(path)?.kind } catch { std.sys.IoError { .. } => return false }
+        let wanted: std.sys.FileKind = if i + 1 == parts.len() { .File } else { .Dir }
+        if kind != wanted { return false }
+    }
+    true
+}
+
+/// All variants have the same rules, tape, saves and controls. Only the presenter is selected.
+pub fn presentations(project: std.json.Value, config: str, location: Location, requested: str) -> Views
+    needs { std.sys.Fs } fails { Invalid } {
+    let typed = project.get_view("words").is_none()
+    let usual = project.get("backdrop") ?? .Null
+    let backdrop = if usual.is_null() { false } else { draw_flag(usual, config, "backdrop")? }
+    let renderer = (project.get("renderer") ?? .Null).as_str() ?? ""
+    let folder = draw_folder(location.root, location.home)
+    let pictures = draw_truthy(project.get("pictures") ?? .Null)
+    let rows: Vec<std.json.Value> = []
+
+    let .Some(choices) = project.get_view("presentations") else {
+        if requested != renderer { fail draw_bad(config, "does not declare a '${requested}' presentation") }
+        let settings = project.get("presentation") ?? std.json.object().finish()
+        let shown = draw_shown(renderer, settings, pictures, config, folder)?
+        rows.push(draw_row(renderer, true, backdrop, shown))
+        return Views { selected: draw_selected(shown, .None), renderers: draw_list(rows) }
+    }
+    if !choices.is_object() { fail draw_bad(config, "needs an object for presentations") }
+    if project.get_view("presentation").is_some() { fail draw_bad(config, "cannot set both presentation and presentations") }
+    if choices.get_view(renderer).is_none() { fail draw_bad(config, "needs settings for its default renderer in presentations") }
+    let selected: Option<std.json.Value> = .None
+    for name in core_keys(choices) {
+        let value = choices.get(name) ?? .Null
+        if !value.is_object() { fail draw_bad(config, "needs an object for ${name} presentation") }
+        let own = backdrop
+        if value.get_view("backdrop") is .Some(asked) {
+            let .Some(yes) = asked.as_bool() else { fail draw_bad(config, "needs a world of words and a boolean for backdrop") }
+            if typed { fail draw_bad(config, "needs a world of words and a boolean for backdrop") }
+            own = yes
+        }
+        let settings = std.json.object()
+        for key in core_keys(value) {
+            if key != "backdrop" { settings.push(key, value.get(key) ?? .Null) }
+        }
+        let shown = draw_shown(name, settings.finish(), pictures, config, folder)?
+        if name == requested { selected = .Some(draw_selected(shown, .Some(own))) }
+        rows.push(draw_row(name, name == renderer, own, shown))
+    }
+    let .Some(chosen) = selected else { fail draw_bad(config, "does not declare a '${requested}' presentation") }
+    Views { selected: chosen, renderers: draw_list(rows) }
+}
+
+priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, config: str, folder: str) -> DrawShown
+    needs { std.sys.Fs } fails { Invalid } {
+    let quads = renderer == "quads"
+    let stage = renderer == "stage"
+    if !quads && !stage && renderer != "pixels" && renderer != "sprites" {
+        fail draw_bad(config, "needs a renderer (quads, pixels, sprites or stage)")
+    }
+    if !given.is_object() { fail draw_bad(config, "needs presentation settings") }
+    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "squares", "sharp"] }
+        else if stage { ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] }
+        else if renderer == "sprites" { ["atlas"] } else { [] }
+    for name in core_keys(given) {
+        if !allowed.contains(name) { fail draw_bad(config, "has an unsupported presentation setting '${name}'") }
+    }
+    if renderer == "pixels" { return DrawShown { words: .None, span: false, settings: .None } }
+
+    let squares = draw_switch(given, "squares", config, "presentation.squares")?
+    if squares && !pictures { fail draw_bad(config, "needs pictures for presentation.squares") }
+    let clips = draw_switch(given, "clips", config, "clips")?
+    let sharp = draw_switch(given, "sharp", config, "sharp")?
+    if sharp && draw_truthy(given.get("fragment") ?? .Null) {
+        fail draw_bad(config, "cannot use a custom shader with a sharp atlas")
+    }
+    let most = draw_quads(given, config)?
+
+    // A game without pictures draws with shapes alone.
+    let atlas = draw_usual(given, "atlas", folder, "assets/atlas.png")
+    let background = draw_usual(given, "background", folder, "assets/lake.png")
+    let vertex = draw_own(given, "vertex")
+    let large = draw_switch(given, "largeAtlas", config, "largeAtlas")?
+    let bare = background.is_none()
+    // What a stage without a background is shaded with.
+    let material = draw_own(given, "material")
+    if material.is_none() && bare { material = .Some(draw_numbers([0.0, 1.0, 1.0, 0.0])) }
+    let fragment = draw_own(given, "fragment")
+    if fragment.is_none() && bare && !quads {
+        fragment = .Some(draw_list([
+            .Str { value: "@engine/shaders/draw.frag" }, .Str { value: "@engine/shaders/plain.frag" }
+        ]))
+    }
+    if material is .Some(asked) { material = .Some(draw_material(asked, config)?) }
+
+    let files: Vec<DrawFile> = []
+    if fragment is .Some(asked) {
+        if !asked.is_array() || asked.len() < 1 || asked.len() > 8 {
+            fail draw_bad(config, "needs a list of fragment shader files")
+        }
+        draw_each(asked, "fragment", mut files)
+    }
+    if background is .Some(asked) {
+        if asked.is_array() {
+            if !quads || asked.len() < 1 || asked.len() > 64 {
+                fail draw_bad(config, "needs 1 to 64 background files for quads")
+            }
+            draw_each(asked, "background", mut files)
+        } else { files.push(DrawFile { role: "background", path: asked.clone() }) }
+    }
+    if vertex is .Some(asked) { files.push(DrawFile { role: "vertex", path: asked.clone() }) }
+    if atlas is .Some(asked) {
+        if asked.is_str() { files.push(DrawFile { role: "atlas", path: asked.clone() }) }
+        else if quads && asked.is_array() {
+            if asked.len() < 1 || asked.len() > 14 { fail draw_bad(config, "needs 1 to 14 PNG files for the atlas") }
+            draw_each(asked, "atlas", mut files)
+        } else if !draw_prepared(asked) {
+            fail draw_bad(config, "needs an atlas file or a prepared atlas with from and art")
+        }
+    }
+    for file in files { draw_checked(file, config)? }
+
+    let out = std.json.object()
+    if atlas is .Some(asked) {
+        let alone = quads && asked.is_array() && asked.len() == 1
+        out.push("atlas", if alone { asked.at(0) ?? .Null } else { asked.clone() })
+    }
+    if quads {
+        draw_put(mut out, "background", background)
+        draw_put(mut out, "fragment", fragment)
+        out.push("quads", std.json.Value.from_u64(most))
+        if sharp { out.push("sharp", .Bool { value: true }) }
+        if clips { out.push("clips", .Bool { value: true }) }
+        if squares { out.push("squares", .Bool { value: true }) }
+        // The list of rend.Canvas, a header and then the quads.
+        let slots = if clips { DRAW_CLIP_SLOTS } else { 0 }
+        return DrawShown { words: .Some(40 + 8 * (most + slots)), span: true, settings: .Some(out.finish()) }
+    }
+    if stage {
+        draw_put(mut out, "background", background)
+        draw_put(mut out, "vertex", vertex)
+        draw_put(mut out, "fragment", fragment)
+        draw_put(mut out, "material", material)
+        out.push("largeAtlas", .Bool { value: large })
+    }
+    DrawShown { words: .Some(DRAW_PACKET_WORDS), span: false, settings: .Some(out.finish()) }
+}
+
+priv fn draw_selected(shown: DrawShown, backdrop: Option<bool>) -> std.json.Value {
+    let out = std.json.object()
+    if shown.words is .Some(words) { out.push("frameWords", std.json.Value.from_u64(words)) }
+    if shown.span { out.push("frameSpan", std.json.Value.from_u64(1)) }
+    draw_put(mut out, "presentation", shown.settings)
+    if backdrop is .Some(value) { out.push("backdrop", .Bool { value }) }
+    out.finish()
+}
+
+priv fn draw_row(name: str, usual: bool, backdrop: bool, shown: DrawShown) -> std.json.Value {
+    let out = std.json.object()
+    out.push("name", .Str { value: name.clone() })
+    out.push("default", .Bool { value: usual })
+    out.push("backdrop", .Bool { value: backdrop })
+    if shown.words is .Some(words) { out.push("frameWords", std.json.Value.from_u64(words)) }
+    draw_put(mut out, "presentation", shown.settings)
+    out.finish()
+}
+
+priv fn draw_bad(config: str, message: str) -> Invalid { Invalid { message: "${config} ${message}" } }
+
+priv fn draw_folder(root: str, home: str) -> str { std.path.normalize("${root}/${home}") }
+
+priv fn draw_word(text: str, wide: bool) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95
+        if !plain && !(wide && (c >= 65 && c <= 90 || c == 45)) { return false }
+    }
+    !text.is_empty()
+}
+
+priv fn draw_truthy(value: std.json.Value) -> bool {
+    match value {
+        .Null => false,
+        .Bool { value: yes } => yes,
+        .Number { .. } => (value.as_f64() ?? 0.0) != 0.0,
+        .Str { value: text } => !text.is_empty(),
+        _ => true,
+    }
+}
+
+priv fn draw_own(given: std.json.Value, name: str) -> Option<std.json.Value> {
+    if given.get_view(name).is_none() { return .None }
+    .Some(given.get(name) ?? .Null)
+}
+
+priv fn draw_usual(given: std.json.Value, name: str, folder: str, file: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    if given.get_view(name).is_some() { return draw_own(given, name) }
+    // A link counts only when it leads somewhere.
+    let found = try { std.sys.Fs.exists(std.path.resolve("${folder}/${file}")?)? } catch { std.sys.IoError { .. } => false }
+    if found { .Some(.Str { value: file.clone() }) } else { .None }
+}
+
+priv fn draw_flag(value: std.json.Value, config: str, name: str) -> bool fails { Invalid } {
+    let .Some(yes) = value.as_bool() else { fail draw_bad(config, "needs true or false for ${name}") }
+    yes
+}
+
+priv fn draw_switch(given: std.json.Value, key: str, config: str, name: str) -> bool fails { Invalid } {
+    let .Some(value) = given.get_view(key) else { return false }
+    draw_flag(value, config, name)?
+}
+
+priv fn draw_quads(given: std.json.Value, config: str) -> u64 fails { Invalid } {
+    let .Some(value) = given.get_view("quads") else { return DRAW_USUAL_QUADS }
+    let most = value.as_f64() ?? 0.0
+    if !(most >= 16.0 && most <= DRAW_MOST_QUADS.to_f64()) || most.to_u64().to_f64() != most {
+        fail draw_bad(config, "needs quads from 16 to ${DRAW_MOST_QUADS}, the most that one picture may hold")
+    }
+    most.to_u64()
+}
+
+priv fn draw_material(asked: std.json.Value, config: str) -> std.json.Value fails { Invalid } {
+    let values: Vec<f64> = []
+    if asked is .List { items } {
+        for item in items.view_of() {
+            if item.as_f64() is .Some(x) { if std.f32.is_finite(x.to_f32()) { values.push(x) } }
+        }
+    }
+    if !asked.is_array() || asked.len() != 4 || values.len() != 4 {
+        fail draw_bad(config, "needs four finite material values")
+    }
+    draw_numbers(values)
+}
+
+/// Writes whole numbers without a fraction, as JavaScript does.
+priv fn draw_numbers(values: [f64]) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for x in values {
+        let small = x > -9007199254740992.0 && x < 9007199254740992.0
+        out.push(if small && x.to_i64().to_f64() == x { std.json.Value.from_i64(x.to_i64()) } else { std.json.Value.from_f64(x) })
+    }
+    draw_list(out)
+}
+
+priv fn draw_list(items: [std.json.Value]) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for item in items { out.push(item.clone()) }
+    .List { items: out }
+}
+
+priv fn draw_put(mut out: std.json.ObjectBuilder, name: str, value: Option<std.json.Value>) {
+    if value is .Some(x) { out.push(name, x) }
+}
+
+priv fn draw_each(list: std.json.Value, role: str, mut files: Vec<DrawFile>) {
+    if list is .List { items } {
+        for item in items.view_of() { files.push(DrawFile { role: role.clone(), path: item.clone() }) }
+    }
+}
+
+priv fn draw_checked(file: DrawFile, config: str) fails { Invalid } {
+    let kinds: Vec<str> = if file.role == "fragment" { ["frag"] } else if file.role == "vertex" { ["vert"] }
+        else if file.role == "atlas" { ["png"] } else { ["png", "webp"] }
+    let good = if file.path.as_str() is .Some(path) { is_file(path, kinds) } else { false }
+    if !good { fail draw_bad(config, "needs a project-relative ${file.role} file") }
+}
+
+/// Whether this names art that a tool packs, such as { "from": "cast", "art": "cast.png" }.
+priv fn draw_prepared(atlas: std.json.Value) -> bool {
+    if !atlas.is_object() || core_keys(atlas).len() != 2 { return false }
+    let from = (atlas.get("from") ?? .Null).as_str() ?? ""
+    let art = (atlas.get("art") ?? .Null).as_str() ?? ""
+    if !draw_word(from, false) || from.len() > 48 || from.byte(0) < 97 { return false }
+    !art.contains("/") && is_file(art, ["png"])
+}

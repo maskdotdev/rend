@@ -1,0 +1,135 @@
+namespace projects
+
+// The part of assets/pack.json that says how many sounds a game packs. This follows soundLayout in
+// tools/art/pack.mjs and names the same mistakes. The clips it lists need not exist yet.
+
+/// How many clips the recipe of the game in `folder` holds. A game without an assets folder has none.
+fn media_sound_count(folder: str) -> u64 needs { std.sys.Fs } fails { Invalid } {
+    if !media_exists(folder) { fail media_invalid_recipe("project.home", "cannot be found: ${folder}") }
+    let assets = std.path.join(folder, "assets")
+    if !media_exists(assets) { return 0 }
+    let path = std.path.join(assets, "pack.json")
+    if !media_exists(path) { fail media_invalid_recipe(path, "is missing. Use {} for a game without packed assets.") }
+    media_locate_recipe(assets, path)?
+    let recipe = try { media_json(path)? } catch {
+        Invalid { message } => fail media_invalid_recipe(path, "is not valid JSON: ${message}")
+    }
+    let .Some(prepared) = recipe.get_view("prepared") else {
+        media_fields(recipe, path, [], ["backdrops", "sprites", "fonts", "sounds"])?
+        return media_listed(recipe, path)?
+    }
+    media_fields(recipe, path, [], ["prepared"])?
+    media_prepared(prepared, "${path}: prepared")?
+}
+
+priv fn media_invalid_recipe(where: str, why: str) -> Invalid { Invalid { message: "${where} ${why}" } }
+
+/// Whether something stands at the end of `path` after following its links.
+priv fn media_exists(path: str) -> bool needs { std.sys.Fs } { media_kind(path).is_some() }
+
+priv fn media_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Links may point anywhere, so check where the recipe really is as well as its name.
+priv fn media_locate_recipe(assets: str, path: str) needs { std.sys.Fs } fails { Invalid } {
+    let inside = try {
+        let real = std.sys.Fs.resolve(path)?
+        let base = std.sys.Fs.resolve(assets)?
+        real.starts_with("${base}/")
+    } catch { std.sys.IoError { .. } => fail media_invalid_recipe(path, "cannot be found: ${path}") }
+    if !inside { fail media_invalid_recipe(path, "must stay inside assets: pack.json") }
+    let regular = match media_kind(path) { .Some(.File) => true, _ => false }
+    if !regular { fail media_invalid_recipe(path, "is not a file: ${path}") }
+}
+
+/// Reads and parses a JSON file. The message says only what went wrong, without the file's name in front.
+fn media_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Invalid { message: media_unread(kind, path) }
+    }
+    let text = std.text.from_utf8_lossy(bytes)
+    try { canonical(std.json.Value.parse(text)?) } catch { bad => fail Invalid { message: bad.format_in(text) } }
+}
+
+priv fn media_unread(kind: std.sys.IoKind, path: str) -> str {
+    match kind {
+        .NotFound => "ENOENT: no such file or directory, open '${path}'",
+        .Denied => "EACCES: permission denied, open '${path}'",
+        .NotDir => "ENOTDIR: not a directory, open '${path}'",
+        .IsDir => "EISDIR: illegal operation on a directory, read",
+        _ => "cannot read '${path}'",
+    }
+}
+
+priv fn media_fields(value: std.json.Value, where: str, required: [str], optional: [str]) fails { Invalid } {
+    if !value.is_object() { fail media_invalid_recipe(where, "must be an object") }
+    for key in required {
+        if value.get_view(key).is_none() { fail media_invalid_recipe(where, "needs \"${key}\"") }
+    }
+    for key in core_keys(value) {
+        if !core_among(required, key) && !core_among(optional, key) {
+            fail media_invalid_recipe(where, "has an unknown field \"${key}\"")
+        }
+    }
+}
+
+/// A game with its own art format says itself how many clips it packs.
+priv fn media_prepared(prepared: std.json.Value, where: str) -> u64 fails { Invalid } {
+    media_fields(prepared, where, ["from", "art"], ["icon", "cues"])?
+    let count = 0u64
+    if prepared.get_view("cues") is .Some(cues) {
+        let .Some(number) = media_integer(cues, 1, MEDIA_MAX_SOUNDS) else {
+            fail media_invalid_recipe("${where}.cues", "must be a whole number from 1 to ${MEDIA_MAX_SOUNDS}")
+        }
+        count = number
+    }
+    let from = (prepared.get("from") ?? .Null).as_str() ?? ""
+    if from.len() > 48 || !media_name(from, "_") {
+        fail media_invalid_recipe("${where}.from", "must be the name of a folder under examples/")
+    }
+    media_output(prepared.get("art") ?? .Null, "${where}.art", ".rpk")?
+    if prepared.get_view("icon") is .Some(icon) { media_output(icon, "${where}.icon", ".icns")? }
+    count
+}
+
+priv fn media_output(value: std.json.Value, where: str, kind: str) fails { Invalid } {
+    let name = value.as_str() ?? ""
+    let valid = name.len() > kind.len() && name.ends_with(kind) && std.text.is_ascii_alnum(name.byte(0))
+    if valid {
+        for i in 0..name.len() - kind.len() {
+            let c = name.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != 95 && c != 45 { valid = false }
+        }
+    }
+    if !valid { fail media_invalid_recipe(where, "must be a plain ${kind} file name") }
+}
+
+priv fn media_listed(recipe: std.json.Value, path: str) -> u64 fails { Invalid } {
+    let .Some(sounds) = recipe.get_view("sounds") else { return 0 }
+    let where = "${path}: sounds"
+    if !sounds.is_array() { fail media_invalid_recipe(where, "must be a list") }
+    let count = sounds.len()
+    if count > MEDIA_MAX_SOUNDS {
+        fail media_invalid_recipe(where, "has ${count} entries. The limit is ${MEDIA_MAX_SOUNDS}.")
+    }
+    for i in 0..count {
+        let name = (sounds.at(i) ?? .Null).as_str() ?? ""
+        let entry = "${where}[${i}]"
+        if name.is_empty() { fail media_invalid_recipe(entry, "must be a file name") }
+        if name.starts_with("/") || name.replace("\\", "/").split("/").contains("..") {
+            fail media_invalid_recipe(entry, "must stay inside assets: ${name}")
+        }
+        if media_extension(name) != ".wav" { fail media_invalid_recipe(entry, "must be a .wav file: ${name}") }
+    }
+    count
+}
+
+/// The end of the last part of a path from its last dot. A name that only starts with a dot has none.
+priv fn media_extension(path: str) -> str {
+    let last = ""
+    for part in path.split("/") { if !part.is_empty() { last = part.clone() } }
+    let dot = last.rfind(".") ?? 0
+    if dot == 0 || last == ".." { return "" }
+    last[dot..last.len()].clone()
+}

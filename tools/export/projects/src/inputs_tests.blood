@@ -1,0 +1,29 @@
+namespace projects
+
+priv fn configured(source: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let raw = canonical(std.json.Value.parse(source)?)
+    let base = std.json.Value.parse(r#"{"typed":true,"width":320,"height":200,"history":32}"#)?
+    try { inputs(raw, base, "game", "/work", "games/x")?.encode() } catch { Invalid { message } => message }
+}
+
+test "the inbox accounts for every engine and game message and picture place" {
+    provide { std.sys.MemFs } {
+        let answer = configured(r#"{"renderer":"quads","messages":{"words":4,"queue":2},"screen":{"min":[16,20],"max":[640,400]},"fingers":3,"wheel":true,"typing":{"fields":2,"bytes":9},"pictures":{"places":2,"files":["a.png"]}}"#)?
+        let got = std.json.Value.parse(answer)?
+        assert field(got,"history").as_u64() == .Some(85)
+        assert field(got,"messages").encode() == r#"{"words":4,"queue":2,"continuous":false,"engineWords":33}"#
+        assert field(got,"typing").encode() == r#"{"fields":2,"bytes":9,"kind":3,"words":6}"#
+        assert field(got,"pictures").encode() == r#"{"places":2,"first":1,"kind":4,"files":["games/x/a.png"]}"#
+        assert configured(r#"{"wheel":false}"#)? == r#"{"history":32}"#
+    }
+}
+
+test "refuse overfull inputs and settings the selected renderer cannot use" {
+    provide { std.sys.MemFs } {
+        assert configured(r#"{"renderer":"pixels","screen":{}}"#)? == "game needs a typed world and the quads renderer for screen"
+        assert configured(r#"{"fingers":11}"#)? == "game needs fingers from 1 to 10"
+        assert configured(r#"{"messages":{"queue":65,"words":4}}"#)? == "game needs messages.queue from 1 to 64"
+        assert configured(r#"{"typing":{"bytes":1.1,"fields":2}}"#)? == "game needs typing.bytes from 1 to 4096"
+        assert configured(r#"{"renderer":"quads","presentation":{"atlas":["a.png","b.png"]},"pictures":{"places":13}}"#)? == "game needs at most 14 atlas pages and picture places together"
+    }
+}

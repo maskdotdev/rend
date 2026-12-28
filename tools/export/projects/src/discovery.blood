@@ -1,0 +1,626 @@
+namespace projects
+
+// Finds projects by name or folder, and checks that every folder under examples/ is a game or a library of one.
+// Paths in messages count from the repository, as they do in the settings that authors write.
+
+/// A game's name and its folder, seen from the repository.
+pub struct Found { pub name: str, pub home: str }
+
+/// Finds the game that a command names. Only a folder has a slash or is all dots.
+pub fn find_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } fails { Invalid } {
+    if !path_is_folder(asked) { return path_named(root, asked)? }
+    let folder = path_resolve(cwd, asked)
+    let file = path_join(folder, "package.blood")
+    if !path_exists(file) {
+        fail Invalid { message: "There is no game at $folder. Use the name of a game under examples/ or a folder with package.blood and export.json" }
+    }
+    let real = try { std.sys.Fs.resolve(folder)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", folder)
+    }
+    let home = path_relative(root, real)
+    let fields = path_record(root, path_join(home, "package.blood"), "Package")?
+    let name = match path_field(fields, "name") {
+        .Some(.Word { text }) => text.clone(),
+        _ => "",
+    }
+    if !path_valid_name(name) { fail Invalid { message: "$file needs a lowercase name" } }
+    // Builds, recordings and previews are kept by name.
+    let known = path_named(root, name)?
+    if known.home != home && path_exists(path_join(root, known.home)) {
+        fail Invalid { message: "$file has the name of ${known.home}. Rename one" }
+    }
+    Found { name, home }
+}
+
+/// What to type for this game in a command.
+pub fn called(root: str, game: Found) -> str needs { std.sys.Fs } fails { Invalid } {
+    if game.home == "" || find_game(root, root, game.name)?.home == game.home { return game.name.clone() }
+    let folder = path_resolve(root, game.home)
+    let bytes: [u8] = folder
+    for byte in bytes {
+        if !path_word(byte) && byte != '.' && byte != '/' && byte != '-' {
+            return "'${folder.replace("'", "'\\''")}'"
+        }
+    }
+    folder
+}
+
+/// The names of all games under examples/, sorted. A folder there without export.json must be a library that a game
+/// uses. The settings in export.json are not read here.
+pub fn discover(root: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let games: Vec<Found> = []
+    let others: Vec<str> = []
+    for entry in path_list(path_join(root, "examples"))? {
+        let home = path_join("examples", entry.name)
+        if path_exists(path_join(root, path_join(home, "export.json"))) {
+            games.push(path_named(root, entry.name)?)
+        } else if path_exists(path_join(root, path_join(home, "package.blood"))) {
+            others.push(home)
+        }
+    }
+    let space = PathSpace { root: root.clone() }
+    let libraries: Set<str> = Set.new()
+    for game in games {
+        for home in path_libraries(mut space, game)? { libraries.insert(home.clone()) }
+    }
+    for home in others {
+        let file = path_join(home, "package.blood")
+        if !libraries.contains(home) || path_exists(path_join(root, path_join(home, "session.blood"))) ||
+            path_exists(path_join(root, path_join(home, "session.json"))) ||
+            path_sets_entry(path_uncomment(path_read(path_join(root, file))?)) || path_paints(root, home)? {
+            fail Invalid { message: "$home needs export.json and a game session. See docs/games.md." }
+        }
+    }
+    let names: Vec<str> = []
+    for game in games { names.push(game.name.clone()) }
+    names
+}
+
+priv fn path_is_folder(asked: str) -> bool { asked.contains("/") || asked == "." || asked == ".." }
+
+priv fn path_valid_name(name: str) -> bool {
+    let bytes: [u8] = name
+    if bytes.len() == 0 || bytes.len() > 48 || bytes[0] < 'a' || bytes[0] > 'z' { return false }
+    for byte in bytes {
+        if !(byte >= 'a' && byte <= 'z') && !(byte >= '0' && byte <= '9') && byte != '_' { return false }
+    }
+    true
+}
+
+// A game made for a measurement is found by its name too, but no list of games has it.
+priv fn path_named(root: str, name: str) -> Found needs { std.sys.Fs } fails { Invalid } {
+    if !path_valid_name(name) {
+        fail Invalid { message: "Use the name of a game under examples/ or the path of a game's folder" }
+    }
+    let measured = path_exists(path_join(root, "benchmarks/$name/export.json"))
+    Found { name: name.clone(), home: if measured { "benchmarks/$name" } else { "examples/$name" } }
+}
+
+// Paths, as text. Nothing here follows a link.
+
+priv fn path_normal(path: str) -> str {
+    let absolute = path.starts_with("/")
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part == "" || part == "." { continue }
+        if part != ".." {
+            parts.push(part.clone())
+        } else if parts.len() > 0 && parts[parts.len() - 1] != ".." {
+            parts.pop() ?? ""
+        } else if !absolute {
+            parts.push("..")
+        }
+    }
+    let text = std.text.join(parts, "/")
+    if absolute { "/$text" } else if text == "" { "." } else { text }
+}
+
+priv fn path_join(folder: str, child: str) -> str { path_normal(if folder == "" { child.clone() } else { "$folder/$child" }) }
+
+priv fn path_resolve(folder: str, path: str) -> str {
+    if path.starts_with("/") { path_normal(path) } else { path_join(folder, path) }
+}
+
+/// The way from one absolute folder to another. It is empty when they are the same.
+priv fn path_relative(from: str, to: str) -> str {
+    let a = path_parts(from)
+    let b = path_parts(to)
+    let same = 0u64
+    while same < a.len() && same < b.len() && a[same] == b[same] { same = same + 1 }
+    let out: Vec<str> = []
+    for _ in same..a.len() { out.push("..") }
+    for i in same..b.len() { out.push(b[i].clone()) }
+    std.text.join(out, "/")
+}
+
+priv fn path_parts(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path_normal(path).split("/") { if part != "" { out.push(part.clone()) } }
+    out
+}
+
+priv fn path_outside(path: str) -> bool { path == ".." || path.starts_with("../") }
+
+// The disk
+
+priv fn path_failure(kind: std.sys.IoKind, call: str, path: str) -> Invalid {
+    let message = match kind {
+        .NotFound => "ENOENT: no such file or directory, $call '$path'",
+        .NotDir => "ENOTDIR: not a directory, $call '$path'",
+        .Denied => "EACCES: permission denied, $call '$path'",
+        .IsDir => "EISDIR: illegal operation on a directory, read",
+        _ => "Could not $call '$path'",
+    }
+    Invalid { message }
+}
+
+/// Follows links, so one that leads nowhere does not count.
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?.kind is .Dir } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn path_list(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Invalid } {
+    // Not every file system lists a folder through a link, or in order.
+    let entries = try { std.sys.Fs.list(std.sys.Fs.resolve(path)?)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "scandir", path)
+    }
+    entries.sort_by_key(|entry| entry.name.clone())
+    entries
+}
+
+priv fn path_read(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path)
+    }
+}
+
+// Blood manifests
+
+priv enum PathValue {
+    Word { text: str },
+    List { items: Vec<PathValue> },
+    Record { kind: str, fields: Vec<PathField> },
+}
+
+priv struct PathField { key: str, value: PathValue }
+
+priv struct PathReader { file: str, kind: str, tokens: Vec<str>, at: u64 = 0 }
+
+priv fn path_word(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_'
+}
+
+/// How many bytes of white space start here, by the rules of the manifests already written.
+priv fn path_blank(bytes: [u8], at: u64) -> u64 {
+    if at >= bytes.len() { return 0 }
+    let a = bytes[at]
+    if a == 32 || (a >= 9 && a <= 13) { return 1 }
+    if a < 128 || at + 1 >= bytes.len() { return 0 }
+    let b = bytes[at + 1]
+    if a == 0xc2 && b == 0xa0 { return 2 }
+    if at + 2 >= bytes.len() { return 0 }
+    let c = bytes[at + 2]
+    let wide = (a == 0xe1 && b == 0x9a && c == 0x80) || (a == 0xe3 && b == 0x80 && c == 0x80) ||
+        (a == 0xef && b == 0xbb && c == 0xbf) || (a == 0xe2 && b == 0x81 && c == 0x9f) ||
+        (a == 0xe2 && b == 0x80 && ((c >= 0x80 && c <= 0x8a) || c == 0xa8 || c == 0xa9 || c == 0xaf))
+    if wide { 3 } else { 0 }
+}
+
+/// Whether a line ends here. U+2028 and U+2029 end one too.
+priv fn path_line_end(bytes: [u8], at: u64) -> bool {
+    bytes[at] == 10 || bytes[at] == 13 ||
+        (at + 2 < bytes.len() && bytes[at] == 0xe2 && bytes[at + 1] == 0x80 && (bytes[at + 2] == 0xa8 || bytes[at + 2] == 0xa9))
+}
+
+priv fn path_tokens(text: str) -> Vec<str> {
+    let bytes: [u8] = text
+    let out: Vec<str> = []
+    let at = 0u64
+    while at < bytes.len() {
+        let blank = path_blank(bytes, at)
+        if blank > 0 {
+            at = at + blank
+            continue
+        }
+        if bytes[at] == '/' && at + 1 < bytes.len() && bytes[at + 1] == '/' {
+            while at < bytes.len() && !path_line_end(bytes, at) { at = at + 1 }
+            continue
+        }
+        let end = at + 1
+        if bytes[at] == '"' {
+            while end < bytes.len() && bytes[end] != '"' && bytes[end] != '\\' && bytes[end] != 10 { end = end + 1 }
+            end = if end < bytes.len() && bytes[end] == '"' { end + 1 } else { at + 1 }
+        } else if path_word(bytes[at]) || (bytes[at] == '.' && end < bytes.len() && path_word(bytes[end])) {
+            while end < bytes.len() && path_word(bytes[end]) { end = end + 1 }
+        } else {
+            while end < bytes.len() && bytes[end] >= 128 && bytes[end] < 192 { end = end + 1 }
+        }
+        out.push(std.text.from_utf8_lossy(bytes[at..end]))
+        at = end
+    }
+    out
+}
+
+/// Reads the one record in a Blood manifest, such as Package { name: "game" }.
+priv fn path_record(root: str, file: str, kind: str) -> Vec<PathField> needs { std.sys.Fs } fails { Invalid } {
+    path_parse(file, kind, path_read(path_join(root, file))?)?
+}
+
+priv fn path_parse(file: str, kind: str, text: str) -> Vec<PathField> fails { Invalid } {
+    let r = PathReader { file: file.clone(), kind: kind.clone(), tokens: path_tokens(text) }
+    let found = r.value()?
+    if r.at == r.tokens.len() {
+        if found is .Record { kind: name, fields } {
+            if name == kind { return fields.clone() }
+        }
+    }
+    fail r.refusal()
+}
+
+priv fn PathReader.refusal(r: PathReader) -> Invalid {
+    let near = if r.at > 0 && r.at <= r.tokens.len() { r.tokens[r.at - 1].clone() } else { "the end" }
+    Invalid { message: "${r.file} is not a valid ${r.kind} near '$near'" }
+}
+
+priv fn PathReader.take(mut r: PathReader, token: str) -> bool {
+    if r.at >= r.tokens.len() || r.tokens[r.at] != token { return false }
+    r.at = r.at + 1
+    true
+}
+
+priv fn PathReader.next(mut r: PathReader) -> str fails { Invalid } {
+    r.at = r.at + 1
+    if r.at > r.tokens.len() { fail r.refusal() }
+    r.tokens[r.at - 1].clone()
+}
+
+priv fn PathReader.value(mut r: PathReader) -> PathValue fails { Invalid } {
+    let token = r.next()?
+    let bytes: [u8] = token
+    if bytes.len() > 1 && bytes[0] == '"' {
+        return .Word { text: std.text.from_utf8_lossy(bytes[1..bytes.len() - 1]) }
+    }
+    if token == "[" {
+        let items: Vec<PathValue> = []
+        while !r.take("]") {
+            items.push(r.value()?)
+            r.take(",")
+        }
+        return .List { items }
+    }
+    if !path_word(bytes[bytes.len() - 1]) { fail r.refusal() }
+    if !r.take("{") { return .Word { text: token } }
+    let fields: Vec<PathField> = []
+    while !r.take("}") {
+        let key = r.next()?
+        let first: [u8] = key
+        if !path_word(first[0]) || key == "type" || path_field(fields, key) is .Some(_) || !r.take(":") {
+            fail r.refusal()
+        }
+        fields.push(PathField { key, value: r.value()? })
+        r.take(",")
+    }
+    .Record { kind: token, fields }
+}
+
+priv fn path_field(fields: [PathField], key: str) -> Option<PathValue> {
+    for field in fields { if field.key == key { return .Some(field.value.clone()) } }
+    .None
+}
+
+/// A value inside a message.
+priv fn path_show(value: Option<PathValue>) -> str {
+    match value {
+        .None => "undefined",
+        .Some(.Word { text }) => text.clone(),
+        .Some(.Record { .. }) => "[object Object]",
+        .Some(.List { items }) => {
+            let parts: Vec<str> = []
+            for item in items { parts.push(path_show(.Some(item.clone()))) }
+            std.text.join(parts, ",")
+        },
+    }
+}
+
+priv fn path_is_word(value: Option<PathValue>, wanted: str) -> bool {
+    match value { .Some(.Word { text }) => text == wanted, _ => false }
+}
+
+priv fn path_empty_list(value: Option<PathValue>) -> bool {
+    match value { .Some(.List { items }) => items.len() == 0, _ => false }
+}
+
+// The packages of a game
+
+priv struct PathDep { name: str, source: Option<str> }
+
+priv struct PathPackage { name: str, home: str, deps: Vec<PathDep> }
+
+/// What one command has already read. Most games share the engine, so each package is checked once.
+priv struct PathSpace {
+    root: str,
+    members: Option<Vec<str>> = .None,
+    names: Map<str, str> = Map.new(),
+    opened: Map<str, Vec<PathDep>> = Map.new(),
+    listed: Set<str> = Set.new(),
+}
+
+/// Refuses a path that leaves the repository and the game's own folder, directly or through a link.
+priv fn path_inside(root: str, path: str, own: str) needs { std.sys.Fs } fails { Invalid } {
+    let full = path_join(root, path)
+    let real = try { std.sys.Fs.resolve(full)? } catch { std.sys.IoError { .. } => fail Invalid { message: "There is no $path" } }
+    if !path_exists(full) { fail Invalid { message: "There is no $path" } }
+    let away = path_outside(path) && path_outside(path_relative(path_resolve(root, own), full))
+    if away || real != full {
+        fail Invalid { message: "$path must be in this repository or the game's folder, without links" }
+    }
+}
+
+/// Reads a package that the game in the folder `own` may use. It gets no capabilities and no native code.
+priv fn path_open(root: str, package: Found, own: str) -> Vec<PathDep> needs { std.sys.Fs } fails { Invalid } {
+    let home = package.home.clone()
+    let name = package.name.clone()
+    let file = path_join(home, "package.blood")
+    path_inside(root, file, own)?
+    path_package(file, name, home == own, path_record(root, file, "Package")?)?
+}
+
+priv fn path_package(file: str, name: str, main: bool, fields: [PathField]) -> Vec<PathDep> fails { Invalid } {
+    let named = path_field(fields, "name")
+    if !path_is_word(named, name) {
+        fail Invalid { message: "$file must name its package '$name', not '${path_show(named)}'" }
+    }
+    // A legacy cartridge may also expose its two pure preview functions.
+    let cartridge = main && path_is_word(path_field(fields, "entry"), "$name.frame") && path_preview_ffi(path_field(fields, "ffi"))
+    let settings: Vec<str> = ["name", "caps", "deps", "entry", "version", "test_caps", "test_deps"]
+    for field in fields {
+        if !settings.contains(field.key) && !(cartridge && field.key == "ffi") {
+            fail Invalid { message: "$file sets '${field.key}', which games do not support" }
+        }
+    }
+    if !path_empty_list(path_field(fields, "caps")) {
+        fail Invalid { message: "$file must set caps: []. Games get no capabilities" }
+    }
+    let deps: Vec<PathDep> = []
+    match path_field(fields, "deps") {
+        .None => (),
+        .Some(.List { items }) => for item in items { deps.push(path_dep(file, name, item)?) },
+        _ => fail Invalid { message: "$file needs a list of deps" },
+    }
+    deps
+}
+
+priv fn path_preview_ffi(ffi: Option<PathValue>) -> bool {
+    let .Some(.Record { kind, fields }) = ffi else { return false }
+    if kind != "Ffi" || fields.len() != 1 { return false }
+    let .Some(.List { items }) = path_field(fields, "symbols") else { return false }
+    items.len() == 2 && path_is_word(.Some(items[0].clone()), "rend_frame") && path_is_word(.Some(items[1].clone()), "rend_step")
+}
+
+priv fn path_dep(file: str, name: str, item: PathValue) -> PathDep fails { Invalid } {
+    let nameless = Invalid { message: "$file needs a name for every Dep" }
+    let .Record { kind, fields } = item else { fail nameless }
+    let .Some(.Word { text: dep }) = path_field(fields, "name") else { fail nameless }
+    if kind != "Dep" { fail nameless }
+    if dep == name { fail Invalid { message: "$file depends on itself" } }
+    let caps = path_field(fields, "caps")
+    let plain = caps is .None || path_empty_list(caps)
+    for field in fields {
+        if field.key != "name" && field.key != "source" && field.key != "caps" { plain = false }
+    }
+    if !plain { fail Invalid { message: "$file must not grant '$dep' capabilities or native code" } }
+    let source: Option<str> = match path_field(fields, "source") {
+        .None => .None,
+        .Some(.Record { kind: from, fields: inner }) => {
+            match path_field(inner, "path") {
+                .Some(.Word { text }) if from == ".Path" => .Some(text.clone()),
+                _ => fail Invalid { message: "$file depends on '$dep', which is not in this repository" },
+            }
+        },
+        .Some(.Word { text }) if text == "" => .None,
+        _ => fail Invalid { message: "$file depends on '$dep', which is not in this repository" },
+    }
+    PathDep { name: dep.clone(), source }
+}
+
+/// The folder of a workspace member. Other manifests are only searched for their names.
+priv fn PathSpace.member(mut s: PathSpace, name: str, from: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    if s.members is .None {
+        let homes: Vec<str> = []
+        if path_field(path_record(s.root, "workspace.blood", "Workspace")?, "members") is .Some(.List { items }) {
+            for item in items { if item is .Word { text } { homes.push(text.clone()) } }
+        }
+        s.members = .Some(homes)
+    }
+    let found = ""
+    for home in s.members ?? [] {
+        if !s.names.contains(home) {
+            let file = path_join(s.root, path_join(home, "package.blood"))
+            // An empty name is never asked for, so it can stand for a missing manifest.
+            let text = try { std.text.from_utf8_lossy(std.sys.Fs.read(file)?) } catch {
+                std.sys.IoError { kind, .. } => if kind == .NotFound { "" } else { fail path_failure(kind, "open", file) }
+            }
+            s.names.insert(home.clone(), path_first_name(text) ?? "")
+        }
+        if name != "" && s.names.lookup(home) == .Some(name.clone()) {
+            found = home.clone()
+            break
+        }
+    }
+    if found == "" {
+        fail Invalid { message: "${path_join(from, "package.blood")} depends on '$name', which is not in workspace.blood" }
+    }
+    found
+}
+
+/// The first name: "..." in a manifest, wherever it is.
+priv fn path_first_name(text: str) -> Option<str> {
+    let bytes: [u8] = text
+    let from = 0u64
+    while from < bytes.len() {
+        let at = text.find_from("name:", from) ?? bytes.len()
+        if at == bytes.len() { return .None }
+        from = at + 1
+        if at > 0 && path_word(bytes[at - 1]) { continue }
+        let start = path_skip_blank(bytes, at + 5)
+        if start >= bytes.len() || bytes[start] != '"' { continue }
+        let end = start + 1
+        while end < bytes.len() && bytes[end] != '"' { end = end + 1 }
+        if end < bytes.len() { return .Some(std.text.from_utf8_lossy(bytes[start + 1..end])) }
+    }
+    .None
+}
+
+priv fn path_skip_blank(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while path_blank(bytes, at) > 0 { at = at + path_blank(bytes, at) }
+    at
+}
+
+/// Checks the packages of a game and their source folders. Gives back the folders of all but the game.
+priv fn path_libraries(mut s: PathSpace, game: Found) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let packages: Vec<PathPackage> = [PathPackage {
+        name: game.name.clone(), home: game.home.clone(), deps: path_open(s.root, game, game.home)?
+    }]
+    let next = 0u64
+    while next < packages.len() {
+        let from = packages[next].home.clone()
+        let deps = packages[next].deps.clone()
+        next = next + 1
+        for dep in deps {
+            let folder = match dep.source {
+                .Some(path) => path_relative(s.root, path_resolve(path_resolve(s.root, from), path)),
+                .None => s.member(dep.name, from)?,
+            }
+            let known: Option<str> = .None
+            for found in packages { if found.name == dep.name { known = .Some(found.home.clone()) } }
+            if known is .Some(home) {
+                if home != folder {
+                    fail Invalid { message: "$from and another package disagree about '${dep.name}': $folder or $home" }
+                }
+                continue
+            }
+            packages.push(PathPackage { name: dep.name.clone(), home: folder.clone(), deps: s.open(dep.name, folder, game.home)? })
+        }
+    }
+    let homes: Vec<str> = []
+    for i in 0..packages.len() {
+        let home = packages[i].home.clone()
+        // Only the game itself can be outside this repository, so what holds for one game holds for all.
+        if !s.listed.contains(home) {
+            path_sources(s.root, home, game.home)?
+            s.listed.insert(home.clone())
+        }
+        if i > 0 { homes.push(home) }
+    }
+    let adapter = path_join(game.home, "session.blood")
+    let usual = path_join(game.home, "src/session.blood")
+    if path_exists(path_join(s.root, adapter)) {
+        path_inside(s.root, adapter, game.home)?
+        if path_exists(path_join(s.root, usual)) { fail Invalid { message: "Choose one of $adapter and $usual" } }
+    }
+    homes
+}
+
+priv fn PathSpace.open(mut s: PathSpace, name: str, home: str, own: str) -> Vec<PathDep> needs { std.sys.Fs } fails { Invalid } {
+    // The game's own folder has more rights, so it never answers for a library.
+    if home == own { return path_open(s.root, Found { name: name.clone(), home: home.clone() }, own)? }
+    let key = "$name $home"
+    if s.opened.lookup(key) is .Some(deps) { return deps }
+    let deps = path_open(s.root, Found { name: name.clone(), home: home.clone() }, own)?
+    s.opened.insert(key, deps.clone())
+    deps
+}
+
+/// The Blood files that a build reads from a package's src folder. exports.blood is for private tools.
+/// Their text stays unread.
+priv fn path_sources(root: str, home: str, own: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let src = path_join(home, "src")
+    path_inside(root, src, own)?
+    let paths: Vec<str> = []
+    let folders: Vec<str> = [src.clone()]
+    let links: Set<str> = Set.new()
+    let next = 0u64
+    while next < folders.len() {
+        let folder = folders[next].clone()
+        next = next + 1
+        for entry in path_list(path_join(root, folder))? {
+            let path = path_join(folder, entry.name)
+            // A linked folder is searched so that its files are refused below, but only once since it can lead back here.
+            let linked = entry.kind is .Symlink && path_is_dir(path_join(root, path))
+            if entry.kind is .Dir || (linked && links.insert(std.sys.Fs.resolve(path_join(root, path)) ?? "")) {
+                folders.push(path.clone())
+            }
+            if !path.ends_with(".blood") || entry.name.starts_with(".") || path == path_join(src, "exports.blood") { continue }
+            let tests = path.ends_with("/tests.blood") || path.ends_with("_tests.blood") ||
+                path.ends_with("/spec.blood") || path.ends_with("_spec.blood")
+            if !tests { paths.push(path) }
+        }
+    }
+    paths.sort()
+    for path in paths {
+        path_inside(root, path, own)?
+        if path_is_dir(path_join(root, path)) { fail path_failure(.IsDir, "read", path) }
+    }
+    paths
+}
+
+// What shows that a folder without export.json is a game after all
+
+priv fn path_uncomment(text: str) -> str {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    let at = 0u64
+    while at < bytes.len() {
+        if bytes[at] == '/' && at + 1 < bytes.len() && bytes[at + 1] == '/' {
+            while at < bytes.len() && bytes[at] != 10 { at = at + 1 }
+        } else {
+            out.push(bytes[at])
+            at = at + 1
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn path_sets_entry(manifest: str) -> bool {
+    let bytes: [u8] = manifest
+    let from = 0u64
+    while from < bytes.len() {
+        let at = manifest.find_from("entry", from) ?? bytes.len()
+        if at == bytes.len() { return false }
+        from = at + 1
+        if at > 0 && path_word(bytes[at - 1]) { continue }
+        let end = path_skip_blank(bytes, at + 5)
+        if end < bytes.len() && bytes[end] == ':' { return true }
+    }
+    false
+}
+
+priv fn path_paints(root: str, home: str) -> bool needs { std.sys.Fs } fails { Invalid } {
+    for path in path_sources(root, home, home)? {
+        if path_has_paint(path_read(path_join(root, path))?) { return true }
+    }
+    false
+}
+
+/// Whether a line starts with the function that every game draws with.
+priv fn path_has_paint(text: str) -> bool {
+    let bytes: [u8] = text
+    let from = 0u64
+    while from < bytes.len() {
+        let at = text.find_from("pub fn paint(", from) ?? bytes.len()
+        if at == bytes.len() { return false }
+        if at == 0 || path_line_end(bytes, at - 1) || (at >= 3 && path_line_end(bytes, at - 3) && bytes[at - 3] == 0xe2) { return true }
+        from = at + 1
+    }
+    false
+}
