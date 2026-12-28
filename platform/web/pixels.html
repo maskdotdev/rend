@@ -6,13 +6,11 @@
 @PRELOAD@<title>@DISPLAY@</title>
 <link rel="icon" href="data:,">
 <style>
-  * { box-sizing: border-box }
-  body { margin: 0; background: #050912; color: #ffedcc; font: 16px system-ui }
-  #app { position: fixed; inset: 0; display: grid; place-items: center; background: #050912; touch-action: none;
-    overscroll-behavior: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
-  canvas@STAGE@ { display: block; width: min(100vw, @ASPECT@vh); width: min(100vw, @ASPECT@dvh);
-    aspect-ratio: @WIDTH@/@HEIGHT@; height: auto; touch-action: none; -webkit-tap-highlight-color: transparent }
-  output { position: absolute; padding: 2em; max-width: 34em; background: #100f17; line-height: 1.6 }@STYLE@
+  *{box-sizing:border-box}
+  body{margin:0;background:#050912;color:#ffedcc;font:16px system-ui}
+  #app{position:fixed;inset:0;display:grid;place-items:center;background:#050912;touch-action:none;overscroll-behavior:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  canvas@STAGE@{display:block;width:min(100vw,@ASPECT@vh);width:min(100vw,@ASPECT@dvh);aspect-ratio:@WIDTH@/@HEIGHT@;height:auto;touch-action:none;-webkit-tap-highlight-color:transparent}
+  output{position:absolute;padding:2em;max-width:34em;background:#100f17;line-height:1.6}@STYLE@
 </style>
 <main id="app">
   <canvas id="game" width="@WIDTH@" height="@HEIGHT@" aria-label="@DISPLAY@. @DESCRIPTION@"></canvas>@COVER@

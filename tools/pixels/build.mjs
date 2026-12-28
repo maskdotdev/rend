@@ -238,10 +238,11 @@ function fill(file, values) {
 
 // Only the host goes through the bundler. The large binary block stays
 // outside the JavaScript parser, both here and in the browser.
-function minify(dir, source) {
+function minify(dir, source, flags) {
   const entry = join(dir, "host.mjs"), result = join(dir, "host.min.mjs")
   writeFileSync(entry, source)
-  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=esm", "--minify", "--outfile", result])
+  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=esm", "--minify",
+    ...Object.entries(flags).flatMap(([key, value]) => ["--define", "import.meta." + key + "=" + value]), "--outfile", result])
   const script = readFileSync(result, "utf8").replace(/<\/script/gi, "<\\/script")
   rmSync(entry)
   rmSync(result)
@@ -341,6 +342,12 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     arrange = /^#define REND_ORDERED 1$/m.test(text) && !/^#define REND_SPLIT /m.test(text) ? "orderedMaterials" : "materials"
   }
   const quads = `{ ${preview || directories ? "pagedPresenter" : "singlePagePresenter"} as quadPresenter${arrange && ", " + arrange} }`
+  // Only a fixed single-page export can assume exactly one decoded background.
+  // The preview may replace the whole renderer recipe while a game is running.
+  const flags = presentation?.quads ? {
+    rendBackgrounds: !!preview || directories, rendClips: !!preview || !!presentation.clips,
+    rendMaterials: !!arrange, rendPictures: !!pictures,
+  } : {}
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, quads, "platform/web/quads.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],
@@ -375,7 +382,13 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const beside = online ? besidePage(dir) : (preview || playtest) && besidePage(out(project))
     const first = online ? pieces.map(bytes => [beside(bytes, ".bin"), bytes.length]) : []
     const settings = { ...client(project), vibration, settings: project.settings, ...((typed || pads || sounds) && extras(project, sounds && !data ? (await load(sounds.table)).reads : undefined)) }
-    if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
+    if (presentation?.quads) {
+      // Keep the missing-capability diagnostics. These two require an enabled feature.
+      const { drawErrors } = await load("tools/pixels/machine.mjs")
+      settings.drawErrors = { ...drawErrors }
+      if (!preview && !pictures) delete settings.drawErrors[6] // empty picture place
+      if (!preview && !presentation.clips) delete settings.drawErrors[5] // clip box limit
+    }
     let inline = ""
     if (pictures) {
       const { files, ...options } = pictures
@@ -404,11 +417,12 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       DISPLAY: escape(project.display), DESCRIPTION: escape(project.description),
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
-      HOST: bootstrap(minify(dir, script)), GAME: online ? JSON.stringify(first) : embed(payload),
+      HOST: bootstrap(minify(dir, script, flags)), GAME: online ? JSON.stringify(first) : embed(payload),
       PRELOAD: first.slice(0, sounds ? -1 : undefined).map(([path]) => `<link rel="preload" href="${path}" as="fetch">\n`).join(""), STAGE: stage,
       STYLE: styles.map(file => {
         const css = fill(file, file === "platform/web/pads.css" ? { STAGE: stage + (typed ? ", #note:not(.small)" : "") } : {})
-        return "\n  " + css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()
+        // Our fixed sheets have no strings. Keep descendant selectors and spaces inside calc().
+        return css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").replace(/ *([};,]) */g, "$1").replace(/([{:]) /g, "$1").trim()
       }).join(""),
       MUSIC: (score?.html ?? "") + inline,
       COVER: (screen ? `<div id="safe"></div>` : "") + (typed ? `\n  <p id="note" role="status" hidden></p>` : "") +

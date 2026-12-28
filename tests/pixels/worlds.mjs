@@ -476,10 +476,18 @@ async function browse({ html, script }, { coarse = true } = {}) {
 async function page() {
   const project = moth(), files = await built(project)
   assert.doesNotMatch(files.script, /vibrate|playEffect|hapticActuators|Vibration/)
-  const { stats, snapshot, waiting, note, pads, key, ticks, finger, saved, drawn } = await browse(files)
+  // Live reload can add a second background, a material or a clip. The fixed page
+  // still checks each list, but needs none of those upload paths.
+  const preview = await built(project, { preview: true })
+  for (const feature of [/Invalid background list/, /getUniformBlockIndex/, /UNIFORM_BUFFER/, /\.upload\(/]) {
+    assert.doesNotMatch(files.script, feature)
+    assert.match(preview.script, feature)
+  }
+  const { stats, snapshot, waiting, note, pads, key, ticks, finger, saved, drawn, packets } = await browse(files)
   ticks(30)
   assert.deepEqual([stats().recorded, waiting(), note.textContent.split("\n")[0]], [0, true, "Moth"])
   assert.ok(drawn() > 0, "the waiting run is on screen")
+  assert.equal(drawn(), packets()[32] - 1, "the opaque floor became the clear and the still list drew only once")
 
   // One button for each thumb. Each says its own key and nothing else.
   const [left, right] = pads.children.map(group => group.children[0])

@@ -1,6 +1,10 @@
 // Draws the list of rend.Canvas with WebGL 2, at the size of its canvas. docs/drawing.md describes the list and the
 // rules for every pixel. engine/shaders/quads.vert and quads.frag come with the game's artwork.
 
+// Fixed exports omit unused paths. A direct import keeps the full renderer.
+const BACKGROUNDS = import.meta.rendBackgrounds !== false, CLIPS = import.meta.rendClips !== false
+const CUSTOM = import.meta.rendMaterials !== false, PICTURES = import.meta.rendPictures !== false
+
 const SCHEMA = 5, CLOCK = 1, WALL = 17, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37, BOXES = 38
 const FIRST = 40, WORDS = 8, BYTES = WORDS * 4
 const FRAMES = 3 // the card may still read the list of an earlier picture, so every picture in a row has its own
@@ -290,7 +294,7 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     // Check every page before replacing a live program. Avoid a synchronous driver
     // query on the first frame of each room.
     if (!Array.isArray(atlas)) atlas = [atlas]
-    const pages = backgroundImages(back)
+    const pages = BACKGROUNDS ? backgroundImages(back) : back
     const most = gl.getParameter(gl.MAX_TEXTURE_SIZE)
     if (gl.isContextLost()) throw Error("The browser took the graphics card away while the game was loading")
     for (const image of [...atlas, ...pages]) {
@@ -301,7 +305,7 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     const head = gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
     const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment
     if (painted && !arrange) throw Error("Rebuild the player for custom materials.")
-    const next = [], paint = painted ? arrange(gl, quads, next, rest) : null
+    const next = [], paint = CUSTOM && painted ? arrange(gl, quads, next, rest) : null
     try {
       for (const way of paint?.ways ?? [""]) next.push(link(head + vertex, head + way + rest, ["aPlace", "aStyle"]))
       cover ??= link(COVER, LAY, [])
@@ -315,7 +319,7 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     program = next[0]
     custom = paint
     program.strips = vertex.startsWith("const int GLOW_STRIP = 4;")
-    program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
+    program.clips = CLIPS && gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
     backgrounds = pages
     page = 0
     textures = { back: texture(1, backgrounds[0], 0) }
@@ -323,10 +327,10 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     for (const each of next) {
       gl.useProgram(each.program)
       for (let i = 0; i < atlas.length; i++) gl.uniform1i((i ? each["uPage" + i] : each.uAtlas) ?? null, i ? i + 2 : 0)
-      pictures?.sample(gl, each)
+      if (PICTURES) pictures?.sample(gl, each)
       gl.uniform1i(each.uBack ?? null, 1)
     }
-    pictures?.attach(gl, texture)
+    if (PICTURES) pictures?.attach(gl, texture)
     gl.useProgram(cover.program)
     gl.uniform1i(cover.uLight, 2)
     gl.disable(gl.DITHER)
@@ -342,7 +346,7 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
       return { vao, buffer, room: 0 }
     })
     // WebGL needs the whole block bound even for a picture without clips. Its default binding is zero.
-    if (program.clips) for (const list of lists) {
+    if (CLIPS && program.clips) for (const list of lists) {
       if (list.clips) continue
       list.clips = gl.createBuffer()
       gl.bindBuffer(gl.UNIFORM_BUFFER, list.clips)
@@ -390,8 +394,8 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     const boxes = words[BOXES], end = FIRST + all * WORDS
     if (boxes > 255 || end + 4 * boxes > words.length || boxes && !program.clips) throw Error("Check the clip boxes and enable presentation.clips.")
     const index = words[WALL] & 0xffff
-    if (index !== page) {
-      if (index >= backgrounds.length) throw Error("Missing background page")
+    if (index >= backgrounds.length) throw Error("Missing background page")
+    if (BACKGROUNDS && index !== page) {
       const next = backgrounds[index], last = backgrounds[page]
       if (next.width === last.width && next.height === last.height) {
         gl.activeTexture(gl.TEXTURE1)
@@ -413,9 +417,9 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
       gl.bufferData(gl.ARRAY_BUFFER, list.room * BYTES, gl.DYNAMIC_DRAW)
     }
     const dusk = words[DUSK], lit = dusk ? Math.min(words[LIT], count) : 0
-    const sorted = custom?.upload(words, count, lit, lights, width, height, w, h)
+    const sorted = CUSTOM ? custom?.upload(words, count, lit, lights, width, height, w, h) : null
     if (!sorted && all) gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
-    if (program.clips) {
+    if (CLIPS && program.clips) {
       gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, list.clips)
       if (boxes) gl.bufferSubData(gl.UNIFORM_BUFFER, 0, words, end, boxes * 4)
     }
@@ -433,9 +437,9 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     const glows = program.strips && denseGlows(words, count, width, height, w, h)
     gl.clearColor((fill >>> 24) / 255, (fill >>> 16 & 255) / 255, (fill >>> 8 & 255) / 255, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    if (fill && custom?.runs) custom.runs[1]--
+    if (CUSTOM && fill && custom?.runs) custom.runs[1]--
     if (lit) {
-      if (custom) custom.scene(start, true, glows, words, lit)
+      if (CUSTOM && custom) custom.scene(start, true, glows, words, lit)
       else quads(start, lit - start, glows)
       gl.useProgram(cover.program)
       gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR) // twice the color times the light
@@ -444,19 +448,27 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
     const from = lit || start
-    if (custom) custom.scene(from, false, glows, words, count)
+    if (CUSTOM && custom) custom.scene(from, false, glows, words, count)
     else quads(from, count - from, glows)
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { pictures?.lost(); program = custom = cover = lists = textures = light = backgrounds = undefined; programs = [] }
+  function forget() {
+    if (PICTURES) pictures?.lost()
+    program = custom = cover = lists = textures = light = backgrounds = undefined
+    programs = []
+  }
 
   function destroy() {
     for (const old of programs) gl.deleteProgram(old.program)
     if (cover) gl.deleteProgram(cover.program)
     for (const t of Object.values(textures ?? {})) gl.deleteTexture(t)
     if (light) { gl.deleteTexture(light.made); gl.deleteFramebuffer(light.target) }
-    for (const { vao, buffer, clips } of lists ?? []) { gl.deleteVertexArray(vao); gl.deleteBuffer(buffer); if (clips) gl.deleteBuffer(clips) }
+    for (const { vao, buffer, clips } of lists ?? []) {
+      gl.deleteVertexArray(vao)
+      gl.deleteBuffer(buffer)
+      if (CLIPS && clips) gl.deleteBuffer(clips)
+    }
     forget()
   }
 
