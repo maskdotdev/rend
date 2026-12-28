@@ -7,22 +7,29 @@ import { basename, join, relative } from "node:path"
 import test from "node:test"
 import { inflateSync } from "node:zlib"
 import { artwork, root } from "../../tools/pixels/build.mjs"
-import { packPackets } from "../../tools/pixels/packet-art.mjs"
+import { opened, packPackets, quadShader } from "../../tools/pixels/packet-art.mjs"
 
 const fixture = renderer => ({ home: "templates/lantern", renderer, width: 640, height: 360,
   presentation: renderer === "quads" ? { quads: 2048 } : { material: [0, 1, 1, 0] } })
 
-test("the three packet formats match the original uncompressed packages", t => {
+test("the three packet formats match the independent packer's uncompressed packages", t => {
   const dir = mkdtempSync(join(root, ".rend/pack-"))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   for (const [renderer, expected] of Object.entries({
-    quads: "0a2a51128d9fc835e19be1ba770e03851f017dec0c942557d6636e1c38b73899",
+    // Packer 07a98ef with quads.frag from 111ba18, omitting the new
+    // @FONTS@ directive for this single page without a font atlas.
+    quads: "068d4b3bd7ac501300764b36c9eb14dcabb90d990dc4af65c88ae08c416a2c13",
     sprites: "a97b767c0f5c417a17d98f3bb59ceeb7a876920a6cc0f5d7fc4701719a54a821",
     stage: "c0fa4411a4a2e93012d53ab7cea3f743bd535aecc7717b96c70a403f58fd5470",
   })) {
     const block = packPackets(fixture(renderer), undefined, undefined, dir)
     const raw = inflateSync(block.subarray(4))
     assert.equal(raw.length, block.readUInt32LE())
+    if (renderer === "quads") {
+      const source = readFileSync(join(root, "engine/shaders/quads.frag"), "utf8")
+      const fragment = quadShader(source, 1).replace(/[ \t]*\/\/.*$/gm, "")
+      assert.equal(opened(block).fragment.toString(), fragment)
+    }
     assert.equal(createHash("sha256").update(raw).digest("hex"), expected, renderer)
   }
 })
