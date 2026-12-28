@@ -9,7 +9,7 @@
 enum { PACE_ROWS = 1 << 17 };
 static uint32_t calls, stop_at = UINT32_MAX, pace_rows;
 static const bool qa_finished = false, qa_controls = true;
-static bool pace_hidden;
+static bool pace_hidden, pace_replay;
 static double pace_warm, pace_long, pace_first = -1, pace_last, pace_tick, pace_draw, pace_show; // Seconds.
 static float pace_kept[PACE_ROWS][6], pace_card[PACE_ROWS];
 static atomic_uint pace_carded;
@@ -27,7 +27,8 @@ static void toggle_fullscreen(void);
 static void qa_start(void) {
     pace_warm = atof(getenv("REND_WARM") ?: "3");
     pace_long = atof(getenv("REND_SECONDS") ?: "20");
-    if (!demo || !getenv("REND_PACE")) die(@"This build only measures a demo.");
+    if ((!demo && !watching) || rematch || !getenv("REND_PACE")) die(@"This build only measures a demo or a replay.");
+    pace_replay = watching;
     quads_timed = ^(double seconds) {
         const unsigned i = atomic_load(&pace_carded);
         if (i < PACE_ROWS) { pace_card[i] = (float)(seconds * 1000); atomic_store(&pace_carded, i + 1); }
@@ -58,7 +59,10 @@ static void pace_finish(void) {
     fputs("],\"card\":[", f);
     const unsigned carded = atomic_load(&pace_carded);
     for (unsigned i = 0; i < carded; i++) fprintf(f, "%s%.3f", i ? "," : "", pace_card[i]);
-    fputs("]}\n", f);
+    fputc(']', f);
+    // Outside the timing window. The host checks this exact prefix against the headless session.
+    if (pace_replay) fprintf(f, ",\"replay\":{\"ticks\":%u,\"hash\":%u}", played, tape_hash(run, WORDS));
+    fputs("}\n", f);
     if (fclose(f)) die(@"could not write the measurements");
     [NSApp terminate:nil];
 }
@@ -67,6 +71,7 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
     (void)surface;
     (void)alpha;
     (void)work; // It leaves out the ticks of a refresh that showed nothing.
+    if (pace_replay && !watching) die(@"The replay stopped before the measurement ended.");
     if (pace_first < 0) pace_first = target;
     else if (target - pace_first < pace_warm) atomic_store(&pace_carded, 0);
     else if (pace_rows < PACE_ROWS) {

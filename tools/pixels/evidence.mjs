@@ -42,7 +42,7 @@ export async function together(players, seconds) {
 }
 
 /** Moves a headless session with the players' inputs forward to any later input. */
-async function reference(project, tape) {
+export async function reference(project, tape) {
   const world = await machine(project, true, true)
   world.reset(tape.seed, tape.profile, tape.version, tape.first)
   let tick = 0

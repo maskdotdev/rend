@@ -62,6 +62,14 @@ test("the particle benchmark culls behind an opaque gate and keeps every glow be
   assert.ok(glows(tiny) > 0 && glows(tiny) < 1 && glows(overload) > 30)
 })
 
+test("a timing survey rejects a readable tape with a different final world", async () => {
+  const game = readGame("particles"), world = await machine(game)
+  world.reset(1)
+  const tape = new world.codec.Tape(1, 0)
+  for (let i = 0; i < 360; i++) tape.append(8, 0, 0)
+  await assert.rejects(survey(game, tape.encode(world.s)), /Replay diverged/)
+})
+
 test("a clock that stands still is named, and one that runs is not", async () => {
   const swarm = readGame("swarm"), file = "benchmarks/swarm/src/swarm.blood", source = readFileSync(join(root, file), "utf8")
   const still = { ...swarm, edits: new Map([[file, source.replace("clock: w.tick", "clock: 0")]]) }

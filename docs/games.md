@@ -197,9 +197,9 @@ Its pictures paint their screen 2.6 times over: material 100 1.00, sprites 0.55,
 
 The estimate adds up quad rectangles on the stage after [occlusion culling](drawing.md#let-a-still-picture-rest). It includes transparent areas, even corners the GPU can trim. Use it to find expensive layers and measure their actual cost on the device. What covers most of the screen should have the shortest material, in [the right program](drawing.md#a-shader-of-your-own). The command also says so when things move between two ticks but `describe` keeps a fast display from showing it.
 
-**To see whether a change made the game faster, pass a recording.** A bot plays another run as soon as the rules change, and a game that waits for people or a server has no bot at all. With `--replay` every device and every version draws the same pictures. The recording keeps its stage, so take one in the shape of the screen you want to measure, and at least five seconds long.
+**To see whether a change made the game faster, pass a recording.** A bot can play another run as soon as the rules change, and a game that waits for people or a server may have no bot. With `--replay` each player gets the same inputs. The recording keeps its stage, so take one in the shape of the screen you want to measure, at least five seconds long. Three seconds warm up the player and the last second keeps it from running past the recording.
 
-A game with [quads](drawing.md) also sends the last list with the pixels that the device made of it, and this computer draws the same list on the CPU at the same size. So one visit of a phone answers both questions, whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device.
+For a game with [quads](drawing.md), the headless survey checks the complete recording against its final world before timing. The Mac player also reports how many inputs it played and the hash of its world at the end of the measurement. Rend checks that exact point against a headless replay before saving the result. A browser sends the last list with the pixels it drew, and this computer draws the same list on the CPU at the same size. One visit from a phone tells you whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device.
 
 `swarm` is no game to win. It is [a flock of 100,000 birds](../benchmarks/swarm), each with its own place, speed, turn and color, and it exists for this measurement. A browser without a window has no display to keep up with. Its milliseconds mean something and its lateness little.
 
@@ -212,13 +212,13 @@ The benchmark marks completion as a win after 3,600 ticks regardless of input. E
 ```sh
 ./rend pace particles --on mac
 ./rend playtest particles --policy overload --seed 1 --save overload.sparks
-./rend pace particles --replay overload.sparks --on chrome
+./rend pace particles --replay overload.sparks --on mac,chrome
 ./rend playtest particles --policy veil --seed 1 --save veil.sparks
 ./rend pace particles --replay veil.sparks --on chrome
 ./rend pace particles --replay veil.sparks --on page --host 100.64.0.7
 ```
 
-Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player measures the default policy. Browsers can take any of the five recordings.
+Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player and browsers can take any of the five recordings. Omit `--replay` for the default policy.
 
 `mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
 

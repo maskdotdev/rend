@@ -13,6 +13,7 @@ import { gameArgument, readGame } from "../export/project.mjs"
 import { installedBrowser, playwrightBrowser, Skip } from "../lib/browsers.mjs"
 import { native, root, web } from "./build.mjs"
 import { quadCamera } from "./camera.mjs"
+import { reference } from "./evidence.mjs"
 import { number } from "./input.mjs"
 import { difference } from "./pictures.mjs"
 import { machine, usedWords } from "./machine.mjs"
@@ -63,6 +64,7 @@ export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
     (s.lateAtMax === undefined ? "" : `, ${s.lateAtMax} at the ${s.refresh} Hz screen maximum`) + `, longest wait ${s.longest.toFixed(1)} ms`,
   `  work ${ms(s.work)}: ticks ${ms(s.tick)}, list ${ms(s.draw)}, showing ${ms(s.show)}`,
   ...(s.card ? [`  graphics card ${ms(s.card)}`] : []), ...(s.waiting ? [`  waiting for the display ${ms(s.waiting)}, memory ${(s.footprint / 2 ** 20).toFixed(1)} MiB, most ${(s.peak / 2 ** 20).toFixed(1)}`] : []), `  ${gpu}`, ...(agent ? [`  ${agent}`] : []),
+  ...(s.replay ? [`  Replay matched the headless world after ${s.replay.ticks} inputs (hash ${s.replay.hash}).`] : []),
   ...(hidden ? ["  It was in the background for a while, so do not trust this."] : [])].join("\n")
 
 /** Serves the page of one game and gives every answer to `take`, whose text the page shows. `see` gets the list and the
@@ -105,13 +107,16 @@ export async function compare(project, { width, height, list, pixels }) {
 }
 
 /** Opens the Mac player with a stopwatch and returns what a page would have sent. */
-async function mac(project, seconds) {
-  if (!project.presentation?.quads || !project.demo) throw Error("The Mac player measures games that draw quads and play by themselves")
+async function mac(project, seconds, tape) {
+  if (!project.presentation?.quads) throw Error("The Mac player measures games that draw quads")
   const app = await native(project, { qa: true, qaHeader: hooks }), dir = mkdtempSync(join(tmpdir(), "rend-pace-")), file = join(dir, "rows.json")
   try {
     // The system reads these settings only when it opens an app itself. Without them the memory looks larger than it is.
     const { stdout } = await promisify(execFile)("plutil", ["-extract", "LSEnvironment", "json", "-o", "-", join(app, "Contents/Info.plist")])
-    await promisify(execFile)(join(app, "Contents/MacOS", project.title), ["--demo", "--seed", "1"],
+    // Use the exact bytes the survey checked, even if the original file changes during the build.
+    const copy = join(dir, "recording")
+    if (tape) writeFileSync(copy, tape)
+    await promisify(execFile)(join(app, "Contents/MacOS", project.title), tape ? ["--replay", copy] : ["--demo", "--seed", "1"],
       { env: { ...process.env, ...JSON.parse(stdout), REND_PACE: file, REND_SECONDS: String(seconds) }, timeout: seconds * 1000 + 30e3, killSignal: "SIGKILL" })
     return JSON.parse(readFileSync(file, "utf8"))
   } finally { rmSync(dir, { recursive: true, force: true }) }
@@ -127,10 +132,10 @@ async function main(args) {
   process.chdir(root)
   const project = readGame(game), on = o.on.split(","), port = number(o.port, "port", 0, 65535)
   let seconds = number(o.seconds, "seconds", 1, 600)
-  if (tape) {
-    if (on.includes("mac")) throw Error("The Mac player measures the game's own bot. Leave out --replay or name a browser")
-    // The page warms up for 3 seconds, and the last one belongs to nobody.
-    const { length } = (await machine(project)).codec.openTape(tape), room = Math.floor(length / 60) - 4
+  const recording = tape && (await machine(project)).codec.openTape(tape)
+  if (recording) {
+    // Both players warm up for 3 seconds. Leave a second before the recording hands control back.
+    const { length } = recording, room = Math.floor(length / 60) - 4
     if (room < 1) throw Error(`${o.replay} is ${(length / 60).toFixed(1)} seconds long, and measuring takes at least 5`)
     if (seconds > room) console.error(`The recording is short, so this measures ${seconds = room} seconds.`)
   } else if (!project.demo) throw Error(`${project.title} has no bot that plays it. Pass a recording with --replay`)
@@ -148,7 +153,16 @@ async function main(args) {
     if (!o.json) console.log(explain(result))
     return result
   }
-  if (on.includes("mac")) take("mac", await mac(project, seconds))
+  if (on.includes("mac")) {
+    const report = await mac(project, seconds, tape)
+    if (recording) {
+      const { ticks, hash } = report.replay ?? {}
+      if (!Number.isInteger(ticks) || ticks <= 0 || ticks >= recording.length) throw Error("Missing or incomplete Mac replay measurement")
+      const world = (await reference(project, recording))(ticks)
+      if (world.codec.worldHash(world.s) !== hash) throw Error(`The Mac replay diverged after ${ticks} inputs.`)
+    }
+    take("mac", report)
+  }
   if (on.every(name => name === "mac")) { if (o.json) console.log(JSON.stringify(results, null, 2)); return }
   const server = await serve(project, found => {
     const result = take(answered?.on ?? "page", found)
