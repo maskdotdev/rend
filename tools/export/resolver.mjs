@@ -77,6 +77,8 @@ export function fitRow(files, { width, height, count = files.length, cellWidth =
   return packBinary("fit-row", input)
 }
 
+export const iconRgb = input => packBinary("icon-rgb", input)
+export const paintPlate = input => packBinary("paint-plate", input)
 export const muralWords = input => packBinary("mural-words", input)
 export const paletteImage = input => packBinary("palette-png", input)
 export const fontPage = input => packBinary("font-page", input)
@@ -92,7 +94,7 @@ export function decodeWebP(input) {
 function packBinary(op, input) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   const args = [root, process.cwd(), op]
-  const maxBuffer = op === "web-colors" ? (64 << 20) + 8 : op === "mural-words" ? 76 << 20 : 32 << 20
+  const maxBuffer = op === "web-colors" ? (64 << 20) + 8 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
   return runArtBinary(binary, args, input, maxBuffer)
 }
 

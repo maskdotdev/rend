@@ -123,6 +123,16 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
             else { std.sys.Stdio.write_out(palette_png(input)?)? }
             return 0
         }
+        if args.len() == 3 && args[2] == "icon-rgb" {
+            let input = std.sys.Stdio.read_all_bytes(16 << 20)?
+            std.sys.Stdio.write_out(icon_rgb(input)?)?
+            return 0
+        }
+        if args.len() == 3 && args[2] == "paint-plate" {
+            let input = std.sys.Stdio.read_all_bytes(72 << 20)?
+            std.sys.Stdio.write_out(paint_plate(input)?)?
+            return 0
+        }
         if args.len() == 3 && args[2] == "fit-row" {
             let input = std.sys.Stdio.read_all_bytes(64 << 20)?
             std.sys.Stdio.write_out(fit_row(input)?)?

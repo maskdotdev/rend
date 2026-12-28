@@ -1,12 +1,11 @@
 // Portable session packages use the same Wasm entry points and art as the browser.
 // WAMR uses scalar code, and SDL decodes PNG. Neither limitation changes a game.
-import { createRequire } from "node:module"
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { backgroundPages } from "../../platform/web/quads.mjs"
 import { backgroundBytes } from "../pixels/packet-art.mjs"
-import { decodeWebP } from "./resolver.mjs"
+import { decodeWebP, iconRgb } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
 import { tapeHeader } from "../pixels/tape.mjs"
@@ -14,7 +13,6 @@ import { artwork, library, prepared, sized, wasm } from "../pixels/build.mjs"
 import { natives, own } from "../lib/natives.mjs"
 import { sha256 } from "./project.mjs"
 
-const canvasTools = () => createRequire(new URL("../art/package.json", import.meta.url))("@napi-rs/canvas")
 const limit = 16 << 20
 const special = {
   Backquote: "GRAVE", BracketLeft: "LEFTBRACKET", BracketRight: "RIGHTBRACKET", Quote: "APOSTROPHE",
@@ -94,31 +92,13 @@ function largestPng(icns) {
 async function icon(project, out) {
   const file = join(project.home, "assets/icon.png")
   if (existsSync(file)) return copyFileSync(file, out)
-  const size = 1024, data = Buffer.alloc(size * size * 3)
+  let png
   if (project.icon) {
     const path = (await prepared(project))?.icon ?? join(project.home, "assets/icon.icns")
-    const png = largestPng(readFileSync(path))
-    if (png) {
-      const { createCanvas, loadImage } = canvasTools()
-      const context = createCanvas(size, size).getContext("2d")
-      context.fillStyle = "#19182e"
-      context.fillRect(0, 0, size, size)
-      context.imageSmoothingEnabled = false
-      context.drawImage(await loadImage(png), 0, 0, size, size)
-      const rgba = context.getImageData(0, 0, size, size).data
-      for (let i = 0; i < data.length; i++) data[i] = rgba[i + Math.floor(i / 3)]
-      return writeFileSync(out, encodePng({ width: size, height: size, data, channels: 3 }))
-    }
+    png = largestPng(readFileSync(path))
   }
-  const glyph = ["11110", "10001", "10001", "11110", "10100", "10010", "10001"]
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const ink = glyph[Math.floor((y - 176) / 96)]?.[Math.floor((x - 272) / 96)] === "1"
-    const at = (y * size + x) * 3
-    data[at] = ink ? 255 : 25
-    data[at + 1] = ink ? 188 : 24
-    data[at + 2] = ink ? 81 : 46
-  }
-  writeFileSync(out, encodePng({ width: size, height: size, data, channels: 3 }))
+  const data = iconRgb(png ?? Buffer.alloc(0))
+  writeFileSync(out, encodePng({ width: 1024, height: 1024, data, channels: 3 }))
 }
 
 /** The name of the machine code that this computer can make for a package, or nothing. Blood builds a library only for the
