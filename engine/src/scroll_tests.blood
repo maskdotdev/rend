@@ -1,0 +1,84 @@
+namespace rend
+
+priv const MOST: i32 = 1000 * 64
+
+test "a list follows the finger and stops at both ends" {
+    let s = Scroll {}
+    assert !s.hold()
+    s.drag(-30, MOST)
+    assert s.at == 30 * 64
+    s.drag(50, MOST)
+    assert s.at == 0
+    s.drag(-5000, MOST)
+    assert s.at == MOST
+    s.drag(-10, 0)
+    assert s.at == 0
+}
+
+test "a flick goes on and slows down, and the next finger stops it" {
+    let s = Scroll {}
+    let _ = s.hold()
+    for _ in 0..5 { s.drag(-10, MOST); s.tick(MOST) }
+    s.let_go()
+    let from = s.at
+    let last: i32 = 11 * 64
+    for _ in 0..10 {
+        let old = s.at
+        s.tick(MOST)
+        assert s.at > old && s.at - old < last
+        last = s.at - old
+    }
+    assert s.at > from + 60 * 64
+    assert s.hold()
+    let held = s.at
+    s.tick(MOST)
+    assert s.at == held && s.speed == 0
+    s.let_go()
+    for _ in 0..3 { s.tick(MOST) }
+    assert s.at == held && !s.hold()
+}
+
+test "a finger that rests before it leaves gives no speed" {
+    let s = Scroll {}
+    let _ = s.hold()
+    for _ in 0..5 { s.drag(-10, MOST); s.tick(MOST) }
+    for _ in 0..12 { s.tick(MOST) }
+    s.let_go()
+    let from = s.at
+    for _ in 0..60 { s.tick(MOST) }
+    assert s.at - from < 64
+}
+
+test "it comes to rest, inside its list and also when the list gets shorter" {
+    let s = Scroll { at: 900 * 64, speed: FAST }
+    for _ in 0..400 { s.tick(MOST); assert s.at >= 0 && s.at <= MOST }
+    assert s.at == MOST && s.speed == 0
+    s.tick(100 * 64)
+    assert s.at == 100 * 64
+    s.tick(-5)
+    assert s.at == 0
+    let long = Scroll { speed: 20 * 64 }
+    let ticks: u32 = 0
+    while long.speed != 0 { long.tick(100000 * 64); ticks += 1 }
+    assert ticks < 200
+}
+
+test "what is asked for comes into the window without a detour" {
+    let s = Scroll { at: 100 * 64 }
+    s.reveal(120 * 64, 180 * 64, 200 * 64, MOST)
+    assert s.at == 100 * 64
+    s.reveal(280 * 64, 340 * 64, 200 * 64, MOST)
+    assert s.at == 140 * 64
+    s.reveal(20 * 64, 80 * 64, 200 * 64, MOST)
+    assert s.at == 20 * 64
+    s.reveal(990 * 64, 1300 * 64, 200 * 64, MOST)
+    assert s.at == 990 * 64 // of what is higher than the window it shows the beginning
+    s.reveal(1150 * 64, 1250 * 64, 200 * 64, MOST)
+    assert s.at == MOST
+}
+
+test "a picture between two ticks lies between them" {
+    let old = Scroll { at: 100 }
+    let now = Scroll { at: 356 }
+    assert now.between(old, 0) == 100 && now.between(old, 128) == 228 && now.between(old, 256) == 356
+}

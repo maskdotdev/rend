@@ -149,6 +149,29 @@ A picture can have 255 different boxes and as many open at once. Equal intersect
 
 `light` and `dusk` still light the whole scene. Their small picture is smoothed over the stage, so it cannot give a hard edge. For a light that stops at the window use `glow` with `add` after dusk.
 
+### Scroll it with a finger
+
+[`rend.Scroll`](../engine/src/scroll.blood) is a list that follows a finger, goes on after a flick and stops at both ends. Keep one in the world for each window. All its lengths are 64ths of a stage pixel, apart from how far a finger went.
+
+```blood
+fn fingers(mut w: Self, list: [rend.play.Finger]) {
+    for f in list {
+        match f.phase {
+            .Landed => { w.stopped = if w.scroll.hold() { 1 } else { 0 }; w.last = f.y },
+            .Down => { w.scroll.drag(f.y - w.last, most(w)); w.last = f.y },
+            _ => w.scroll.let_go()
+        }
+    }
+}
+fn step(mut w: Self, input: rend.play.Input) { w.scroll.tick(most(w)) }
+fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+    let top = w.scroll.between(before.scroll, blend)
+    ...
+}
+```
+
+`most` is the height of the list without that of its window. **Draw only the rows inside the window**, and let a press count only while the finger stayed within a few pixels of where it landed. `hold` says whether the finger stopped a list that was moving, and such a touch should press nothing. `reveal` brings one row into the window, for a keyboard or a controller.
+
 ## Text
 
 Letters are sharp at every size and turn, and come from the atlas like any sprite. Put a font into free space there once:

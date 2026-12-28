@@ -1,0 +1,53 @@
+namespace rend
+
+const KEPT: i32 = 246 // of its speed, what a flicked list keeps with each tick, in 256ths
+const SLOW: i32 = 16 // a quarter of a pixel a tick, below which it stops
+const FAST: i32 = 96 * 64
+
+/// A list that a finger moves. `at` is how much of it lies above its window, in 64ths of a stage pixel. It follows the
+/// finger, goes on after a flick and stops at both ends. Every function that moves it takes `most`, how far it can go: the
+/// height of the list without that of its window, or 0 while all of it fits.
+@derive(Copy, Eq) @repr(C)
+pub struct Scroll { at: i32 = 0, speed: i32 = 0, moved: i32 = 0, held: u32 = 0 }
+
+/// A finger lands on it. A list that was moving stops, and says so: that touch presses nothing.
+pub fn Scroll.hold(mut s: Scroll) -> bool {
+    let rolls = s.speed.abs() > 4 * SLOW
+    s = Scroll { at: s.at, held: 1 }
+    rolls
+}
+
+/// The finger went `down` stage pixels.
+pub fn Scroll.drag(mut s: Scroll, down: i32, most: i32) {
+    let by = std.num.clamp(down, -4096, 4096) * 64
+    s.moved += by
+    s.at = std.num.clamp(s.at - by, 0, std.num.max(most, 0))
+}
+
+/// The finger left. The list goes on as fast as it last went.
+pub fn Scroll.let_go(mut s: Scroll) { s.held = 0 }
+
+/// Once a tick, also while a finger is on it. A finger that rests before it leaves gives no speed.
+pub fn Scroll.tick(mut s: Scroll, most: i32) {
+    if s.held != 0 {
+        s.speed = std.num.clamp((s.speed * 2 - s.moved * 3) / 5, -FAST, FAST)
+        s.moved = 0
+    } else {
+        s.at += s.speed
+        s.speed = s.speed * KEPT / 256
+        if s.speed.abs() < SLOW { s.speed = 0 }
+    }
+    let end = std.num.max(most, 0)
+    if s.at < 0 || s.at > end { s.at = std.num.clamp(s.at, 0, end); s.speed = 0 }
+}
+
+/// Moves it no further than needed to show what lies from `top` to `bottom` in a window that is `high`.
+pub fn Scroll.reveal(mut s: Scroll, top: i32, bottom: i32, high: i32, most: i32) {
+    s.speed = 0
+    if bottom > s.at + high { s.at = bottom - high }
+    if top < s.at { s.at = top }
+    s.at = std.num.clamp(s.at, 0, std.num.max(most, 0))
+}
+
+/// Where it is between two ticks, `blend` 256ths of the way, for `draw`.
+pub fn Scroll.between(s: Scroll, before: Scroll, blend: u32) -> i32 { before.at + ((s.at - before.at).to_i64() * blend.to_i64() / 256).to_i32() }
