@@ -24,9 +24,15 @@ pub fn rend_blocks(mut pixels: [u32], w: u32, h: u32, y: u32, format: u32) -> u3
 }
 `
 
-export function streamSources(blocks = false, baked = false) {
+export const policyFile = "platform/stream/src/residency.blood"
+export const policyBridge = `
+@export("rend_residency")
+pub fn rend_residency(mut plan: [u32]) -> u32 { image_stream.residency(mut plan) }
+`
+
+export function streamSources(blocks = false, baked = false, adaptive = false) {
   const files = new Map()
-  for (const source of [...streamFiles, ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])]) {
+  for (const source of [...streamFiles, ...(adaptive ? [policyFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])]) {
     const text = readFileSync(join(root, source), "utf8").replace(/^namespace projects/, "namespace image_stream")
     const load = "if codec == 17 || codec == 19 { return baked_strip(data,mut out,w,h,index,codec) }"
     files.set("src/" + source.split("/").at(-1), text.replace("// @BAKED@", baked ? load : ""))

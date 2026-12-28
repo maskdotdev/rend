@@ -5,7 +5,7 @@ import { dirname, join } from "node:path"
 import { crc32, inflateSync } from "node:zlib"
 import { backgroundPages } from "../../platform/web/quads.mjs"
 import { nativeEncoder, gpuEncoder, gpuAtlases, openAtlas } from "../pixels/lossless.mjs"
-import { backgroundBytes, pictureBytes } from "../pixels/packet-art.mjs"
+import { backgroundBytes, pictureBytes, pictureArea } from "../pixels/packet-art.mjs"
 import { decodeWebP, iconRgb } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
@@ -26,7 +26,7 @@ function key(code) {
   return "SDL_SCANCODE_" + (special[code] ?? code.replace(/^(Key|Digit|Arrow)/, "").replace(/^Numpad/, "KP_").toUpperCase())
 }
 
-export function sessionHeader(project) {
+export function sessionHeader(project, areas) {
   const pictures = project.pictures
   const bindings = Object.entries(project.bindings).map(([code, mask]) => `[${key(code)}] = ${mask}u`)
   // The SDL preview ABI also defines REND_WORDS, so keep the session constants separate.
@@ -36,6 +36,7 @@ export function sessionHeader(project) {
       `#define SESSION_PICTURES ${pictures.files.length}u\n#define SESSION_CHANNELS ${pictures.fonts ? 1 : 4}u\n` +
       `#define SESSION_ARRIVAL ${pictures.kind}u\n` : "") +
     (pictures?.mipFirst ? "#define SESSION_MIP_FIRST 1\n" : "") +
+    (pictures?.residencyMiB ? `#define SESSION_RESIDENCY ${pictures.residencyMiB}u\n#define SESSION_AREAS {0,${(areas ?? pictures.files.map(file => pictureArea(file))).join(",")}}\n` : "") +
     (pictures?.forecast ? `#define SESSION_FORECAST {${pictures.forecast.join(",")}}\n` : "") +
     `#define SESSION_CONTINUOUS ${Number(!!project.messages?.continuous)}\n` +
     `#define SESSION_TOUCH ${Number(project.touch)}\n#define SESSION_ID "${project.id}"\n`
@@ -142,11 +143,13 @@ export async function portable(project, platform, version, temp, run, native) {
       atlases.set(name, sha256(bytes))
     })
   }
-  const pages = []
+  const pages = [], areas = []
   if (project.pictures) {
     const encode = project.pictures.bake ? gpuEncoder(format, (project.pictures.mipFirst ? 8 : 0) + (project.pictures.bake === "smaller" ? 3 : 1)) : nativeEncoder(project.pictures.fonts)
     for (const source of project.pictures.files) {
-      const page = encode(pictureBytes(source))
+      const bytes = pictureBytes(source)
+      if (project.pictures.residencyMiB) areas.push(pictureArea(source, bytes))
+      const page = encode(bytes)
       writeFileSync(join(game, `p${pages.length + 1}.rpi`), page)
       pages.push(sha256(page))
     }
@@ -156,17 +159,17 @@ export async function portable(project, platform, version, temp, run, native) {
   const host = `${platform.name}-${platform.arch}`
   const streamLibrary = !!project.pictures && !compiled && !platform.interpret && ["macos-x64", "windows-arm64"].includes(host)
   if (streamLibrary) {
-    const decoder = await streamModule(host, project.pictures.blocks, project.pictures.bake)
+    const decoder = await streamModule(host, project.pictures.blocks, project.pictures.bake, project.pictures.residencyMiB)
     copyFileSync(decoder, join(bundle, platform.name === "windows" ? "stream.dll" : "stream.dylib"))
     copyFileSync(join(dirname(decoder), "game.h"), join(bundle, "stream_game.h"))
   } else if (project.pictures && !compiled) {
-    const bytes = readFileSync(await streamModule("scalar", project.pictures.blocks, project.pictures.bake))
+    const bytes = readFileSync(await streamModule("scalar", project.pictures.blocks, project.pictures.bake, project.pictures.residencyMiB))
     writeFileSync(join(bundle, "stream_code.h"), "static const unsigned char stream_code[] = {\n" +
       bytes.toString("hex").replace(/../g, "0x$&,").replace(/(.{100})/g, "$1\n") + "\n};\n")
   }
   // An edit between the two builds would pair a module with other rules.
   if (built !== await wasm(source, false, true)) throw Error(`${project.title} changed during the export. Run it again.`)
-  writeFileSync(join(bundle, "cartridge.h"), sessionHeader(project) + identity(code))
+  writeFileSync(join(bundle, "cartridge.h"), sessionHeader(project, areas) + identity(code))
   writeFileSync(join(bundle, "pixel_tape_format.h"), tapeHeader(project))
   writeFileSync(join(bundle, "session.cmake"), [
     "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,

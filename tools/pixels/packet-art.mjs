@@ -100,6 +100,16 @@ export function checkPictureFile(file, bytes) {
   if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
     throw Error(`Make both sides of ${file} multiples of 8 up to 4096.`)
   }
+  return { width, height }
+}
+
+// Same eligibility as Blood's progressive encoder. The policy receives only
+// area, block alignment and whether a separately loadable mip exists.
+export function pictureArea(file, bytes = pictureBytes(file)) {
+  const { width, height } = checkPictureFile(file, bytes)
+  const area = width * height
+  if (width % 32 || height % 32) return area
+  return area + (area >= 65536 ? 0xc0000000 : 0x40000000)
 }
 
 export function pictureBytes(file) {

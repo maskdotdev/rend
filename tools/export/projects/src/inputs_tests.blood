@@ -54,3 +54,12 @@ test "prefetch compiles a bounded route without changing the history" {
             "game repeats a file in pictures.prefetch"
     }
 }
+
+test "residency budgets only apply to mip-first color pages" {
+    provide { std.sys.MemFs } {
+        let data = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"blocks":true,"bake":true,"mipFirst":true,"residencyMiB":16}}"#)?
+        assert field(field(std.json.Value.parse(data)?,"pictures"),"residencyMiB").as_u64() == .Some(16)
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"residencyMiB":8}}"#)? ==
+            "game needs pictures.mipFirst for pictures.residencyMiB"
+    }
+}

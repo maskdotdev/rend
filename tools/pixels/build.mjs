@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { streamFiles, streamSources, blockFile, restoreFile, inflateFile } from "./stream.mjs"
+import { streamFiles, streamSources, policyFile, blockFile, restoreFile, inflateFile } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
@@ -113,7 +113,7 @@ async function blood(project, target, files, tools, developer = false, outside =
   const session = "tools/pixels/session.mjs", { compile, sources, players } = await load(session)
   const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
   const stream = project.pictures && !["portable", "web"].includes(target)
-  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session), ...(stream ? streamFiles : []), ...(stream && project.pictures.blocks ? [blockFile] : []), ...(stream && project.pictures.bake ? [restoreFile] : []), ...(developer === "press" ? [players] : [])],
+  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session), ...(stream ? streamFiles : []), ...(stream && project.pictures.residencyMiB ? [policyFile] : []), ...(stream && project.pictures.blocks ? [blockFile] : []), ...(stream && project.pictures.bake ? [restoreFile] : []), ...(developer === "press" ? [players] : [])],
     JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood-path", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)
@@ -153,13 +153,13 @@ export async function quadModule() {
 
 // The scalar variant runs on hosts without a Blood machine-code target.
 // The standalone native variant is for the SDL verification harness.
-export async function streamModule(target = "scalar", blocks = false, baked = false) {
+export async function streamModule(target = "scalar", blocks = false, baked = false, adaptive = false) {
   const intel = target === "macos-x64", win = target === "windows-arm64", native = target !== "scalar"
   const ld = native ? null : linker()
   const tools = intel ? ["xcrun clang --version", "xcrun --show-sdk-path"] : native ? [] : [ld + " --version"]
   const env = win ? windows("aarch64") : {}
   const inputs = win ? ["tools/lib/natives.mjs", "tools/lib/mingw.sh"] : []
-  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...inputs, ...streamFiles, ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])],
+  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...inputs, ...streamFiles, ...(adaptive ? [policyFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])],
     toolchain("./rend blood-path", ...tools) + (env.LIB ?? ""))
   const file = intel ? "stream.dylib" : win ? "stream.dll" : native ? "decode.a" : "decode.wasm"
   const dir = await cached({ name: "image_stream", title: "Stream decoder" }, target, key, dir => {
@@ -167,8 +167,9 @@ export async function streamModule(target = "scalar", blocks = false, baked = fa
     mkdirSync(join(cwd, "src"), { recursive: true })
     writeFileSync(join(cwd, "workspace.blood"), 'Workspace { members: ["."] }')
     writeFileSync(join(cwd, "package.blood"), 'Package { name: "image_stream", caps: [], entry: "image_stream.unpack", ffi: Ffi { symbols: ["rend_*"] } }')
-    for (const [name, source] of streamSources(blocks, baked)) {
-      writeFileSync(join(cwd, name), source.replace(/^pub fn unpack\(/m, '@export("rend_unstrip")\npub fn unpack(')
+    for (const [name, source] of streamSources(blocks, baked, adaptive)) {
+      writeFileSync(join(cwd, name), source.replace(/^pub fn residency\(/m, '@export("rend_residency")\npub fn residency(')
+        .replace(/^pub fn unpack\(/m, '@export("rend_unstrip")\npub fn unpack(')
         .replace(/^pub fn blocks\(/m, '@export("rend_blocks")\npub fn blocks('))
     }
     const compiler = execFileSync("./rend", ["blood-path"], { cwd: root, encoding: "utf8" }).trim()
@@ -188,10 +189,10 @@ export async function streamModule(target = "scalar", blocks = false, baked = fa
 }
 
 // The worker lives outside the game. Only streamed color pages need this kernel.
-export async function stripModule(blocks = false, baked = false) {
+export async function stripModule(blocks = false, baked = false, adaptive = false) {
   const source = "platform/web/strip", ld = linker()
   const shared = "tools/export/projects/src/packet_levels.blood"
-  const key = () => digest(["rend", "tools/pixels/build.mjs", shared, ...(blocks ? [blockFile] : []), ...(baked ? [inflateFile, restoreFile] : []), ...list(source, /\.blood$/)],
+  const key = () => digest(["rend", "tools/pixels/build.mjs", shared, ...(adaptive ? [policyFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [inflateFile, restoreFile] : []), ...list(source, /\.blood$/)],
     toolchain("./rend blood-path", ld + " --version"))
   const dir = await cached({ name: "strips", title: "Picture strips" }, "web", key, dir => {
     const cwd = join(dir, "build")
@@ -199,6 +200,10 @@ export async function stripModule(blocks = false, baked = false) {
       const target = join(cwd, relative(source, file))
       mkdirSync(dirname(target), { recursive: true })
       copyFileSync(here(file), target)
+    }
+    if (adaptive) {
+      writeFileSync(join(cwd, "src/residency.blood"), read(policyFile).toString().replace("namespace image_stream", "namespace strip")
+        .replace(/^pub fn residency\(/m, '@export("rend_residency")\npub fn residency('))
     }
     if (blocks) {
       writeFileSync(join(cwd, "src/blocks.blood"), read(blockFile).toString().replace("namespace projects", "namespace strip")
@@ -417,13 +422,15 @@ function besidePage(folder) {
   }
 }
 
-export async function picturePaths(project, beside = besidePage(out(project)), previews) {
-  const { pictureBytes } = await load("tools/pixels/packet-art.mjs")
+export async function picturePaths(project, beside = besidePage(out(project)), previews, areas) {
+  const { pictureBytes, pictureArea } = await load("tools/pixels/packet-art.mjs")
   const { files, fonts } = project.pictures
   if (project.pictures.bake) {
     const { webGpuPage } = await load("tools/pixels/lossless.mjs")
     return files.map((file, i) => {
-      let bytes = webGpuPage(pictureBytes(file), project.pictures.bake, !!previews)
+      const raw = pictureBytes(file)
+      if (areas) areas.push(pictureArea(file, raw))
+      let bytes = webGpuPage(raw, project.pictures.bake, !!previews)
       if (previews && bytes.toString("ascii", 0, 4) === "RMP1") {
         const end = 24 + bytes.readUInt32LE(16)
         previews[i] = beside(bytes.subarray(0, end), ".mip", i)
@@ -483,7 +490,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   const pages = presentation?.quads && await load("tools/pixels/lossless.mjs")
   if (pages) parts.push("tools/pixels/machine.mjs", "tools/pixels/lossless.mjs")
-  const strips = pictures && !pictures.fonts && await stripModule(pictures.blocks, pictures.bake)
+  const strips = pictures && !pictures.fonts && await stripModule(pictures.blocks, pictures.bake, progressive && pictures.residencyMiB)
   if (strips) parts.push(strips)
   if (pictures) parts.push(...pictures.files)
   if (music) {
@@ -510,14 +517,15 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       const { files, ...options } = pictures
       if (strips) options.strips = pack(read(strips))
       const previews = progressive ? Array(files.length).fill(null) : null
-      if (beside) options.paths = await picturePaths(project, beside, previews)
+      const areas = progressive && pictures.residencyMiB ? (options.areas = []) : null
+      if (beside) options.paths = await picturePaths(project, beside, previews, areas)
       else {
         let i = 0
         await picturePaths(project, (bytes, ext, index) => {
           const id = ext === ".mip" ? "mip" + (index+1) : "picture" + (++i)
           inline += `<script type="application/octet-stream" id="${id}">${bytes.toString("base64")}</script>\n`
           return id
-        }, previews)
+        }, previews, areas)
       }
       if (previews) options.previews = previews
       settings.pictures = options

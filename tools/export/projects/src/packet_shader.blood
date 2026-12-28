@@ -109,14 +109,28 @@ priv fn packet_code(root: str, file: str, pages: u64, clips: bool) -> Vec<u8> ne
 }
 
 /// The web renderer adds three lines of its own and counts errors from the line after them.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, font_first: u64) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, font_first: u64, adaptive_first: u64) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let out = std.bytes.Bytes.new()
     for i in 0..files.len() {
         if i > 0 { out.push_str("\n${PACKET_NEXT}") }
         // Only the first file is shared and has marks.
-        if i == 0 && font_first > 0 {
+        if i == 0 && (font_first > 0 || adaptive_first > 0) {
             let text = std.text.from_utf8_lossy(packet_read(root,files[i])?)
-            out.push_bytes(packet_lean(packet_pages(text,pages,clips,font_first)))
+            let shader = packet_pages(text,pages,clips,font_first)
+            // Defaults (0,0) keep a full texture and the ordinary preview.
+            // Only streamed samplers pay for the rebased physical texture.
+            if adaptive_first > 0 {
+                for page in adaptive_first..pages {
+                    let decl = "uniform sampler2D uPage${page};"
+                    let pick = "return textureLod(uPage${page}, place / vec2(textureSize(uPage${page}, 0)), level);"
+                    let mip = "uMip${page}"
+                    let sample = "{ float s = 1.0 + ${mip}.x; vec2 r = min(vec2(0.5*s),0.5*part); return textureLod(uPage${page}, clamp(place,from+r,from+part-r) / (s*vec2(textureSize(uPage${page},0))), level-${mip}.y); }"
+                    let next = shader.replace(decl,"${decl} uniform vec2 ${mip};").replace(pick,sample)
+                    if !next.contains(sample) { fail packet_invalid("Missing streamed page sampler") }
+                    shader = next
+                }
+            }
+            out.push_bytes(packet_lean(shader))
         } else { out.push_bytes(packet_code(root, files[i], if i == 0 { pages } else { 0 }, clips)?) }
     }
     std.bytes.Bytes.into_vec(move out)
