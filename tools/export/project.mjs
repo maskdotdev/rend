@@ -20,16 +20,12 @@ export const gameArgument = game => isFolder(game) ? resolve(game) : game
 /** The name of a game and its folder, seen from this repository. A game elsewhere is called like its Blood package. */
 export const findGame = game => projects("find", [game])
 
-/** Reads several games and gives each back by its name, as the command named it. */
+/** One native request checks all names and folders, including duplicate names. */
+export const readGames = asked => projects("select", asked)
+
+/** Sharing keeps the original arguments so later builds see edits. */
 export function chooseGames(asked) {
-  const games = new Map(), homes = new Map()
-  for (const game of asked) {
-    const { name, home } = readGame(game), other = games.get(name)
-    if (other !== undefined && homes.get(name) !== home) throw Error(`${other} and ${game} are both called ${name}. Rename one`)
-    homes.set(name, home)
-    games.set(name, game)
-  }
-  return games
+  return new Map(readGames(asked).map(({ name }, i) => [name, asked[i]]))
 }
 
 /** What to type for this game in a command. */

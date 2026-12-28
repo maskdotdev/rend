@@ -263,7 +263,7 @@ async function main() {
   const session = !compact || (opts.player ? ["session", "portable"].includes(opts.player) :
     existing ? existing === "session" : existsSync(join(project.home, "session.json")))
   if (session) {
-    const game = readGame(opts.name), player = await import("../pixels/export.mjs")
+    const game = compact ? readGame(opts.name) : project, player = await import("../pixels/export.mjs")
     if (opts.check) return player.verify(game, opts, run)
     player.accept(game, opts)
     return report(game, opts, () => game, (game, target, version, temp, run) =>

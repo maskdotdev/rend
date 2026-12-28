@@ -18,6 +18,31 @@ priv fn games(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs } fail
     fail Invalid { message: USAGE }
 }
 
+priv fn renderer_for(root: str, game: Found) -> Option<str> needs { std.sys.Env } {
+    let target = std.os.env("REND_RENDERER_GAME") ?? ""
+    if target == game.name || target == path_resolve(root, game.home) { return .Some(std.os.env("REND_RENDERER") ?? "") }
+    .None
+}
+
+// A device comparison can ask for many projects, including folders outside the checkout.
+// Preserve argument order and report both paths when two different games share a name.
+priv fn selection(root: str, cwd: str, asked: [str]) -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let rows: Vec<str> = []
+    let known = Map.new<str, (str, str)>()
+    for arg in asked {
+        let found = find_game(root, cwd, arg)?
+        let game = resolve_game(root, found, renderer_for(root, found), false, true)?
+        if known.lookup(found.name) is .Some(previous) {
+            if previous.0 != found.home {
+                fail Invalid { message: "${previous.1} and ${arg} are both called ${found.name}. Rename one" }
+            }
+        }
+        known.insert(found.name, (found.home, arg.clone()))
+        rows.push(game.project.encode())
+    }
+    "[${std.text.join(rows, ",")}]"
+}
+
 // Private operations let the remaining hosts consume the same resolved project. The root and the
 // caller's directory are separate so that ./rend games . works in a project outside the checkout.
 priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Invalid } {
@@ -26,6 +51,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let cwd = args[1].clone()
     let op = args[2].clone()
     if op == "games" { return games(root, cwd, args[3..])? }
+    if op == "select" { return selection(root, cwd, args[3..])? }
     if op == "sources" && args.len() == 6 {
         return source_plan(root, Found { name: args[3].clone(), home: args[4].clone() }, args[5])?.encode()
     }
@@ -47,10 +73,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         return out.finish().encode()
     }
     if op != "game" && op != "project" { fail Invalid { message: USAGE } }
-    let target = std.os.env("REND_RENDERER_GAME") ?? ""
-    let override: Option<str> = if args.len() == 5 { .Some(args[4].clone()) }
-        else if target == found.name || target == path_resolve(root, found.home) { .Some(std.os.env("REND_RENDERER") ?? "") }
-        else { .None }
+    let override: Option<str> = if args.len() == 5 { .Some(args[4].clone()) } else { renderer_for(root, found) }
     resolve_game(root, found, override, op == "project", true)?.project.encode()
 }
 

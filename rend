@@ -404,7 +404,8 @@ projects_key() (
     done
     if command -v sha256sum >/dev/null 2>&1; then hash=sha256sum; else hash='shasum -a 256'; fi
     sources=$($hash "$@") || exit 1
-    digest=$({ uname -sm; printf '%s\n' "$blood_version" "${BLOOD:-}" "${BLOOD_CC:-}" "${BLOOD_CPU:-}" "$sources"; } | $hash) || exit 1
+    # A built resolver stays usable when the build tools are offline (e.g. export check).
+    digest=$({ uname -sm; printf '%s\n' "$blood_version" "$sources"; } | $hash) || exit 1
     printf '%s\n' "${digest%% *}"
 )
 
