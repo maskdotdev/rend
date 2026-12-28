@@ -6,10 +6,41 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join } from "node:path"
 import { readGame } from "../../tools/export/project.mjs"
 import { root, wasm, streamModule } from "../../tools/pixels/build.mjs"
+import { yieldDetail } from "../../platform/web/pictures.mjs"
 
 const {instance:{exports:api}} = await WebAssembly.instantiate(readFileSync(await streamModule("scalar",true,true,true)))
 const step = api.rend_upload
 const unit = 65536
+test("a page bitmap yields to the preview without waiting on a replay forever", async t => {
+  const wait = api.rend_detail_wait
+  const slot = { place: 1, ticket: 7 }, wanted = new Uint32Array([0, 0x80000001])
+  const frames = []
+  const original = globalThis.requestAnimationFrame
+  t.after(() => {
+    if (original) globalThis.requestAnimationFrame = original
+    else delete globalThis.requestAnimationFrame
+  })
+  globalThis.requestAnimationFrame = callback => frames.push(callback)
+  const refresh = async () => {
+    assert.equal(frames.length, 1)
+    frames.shift()(0)
+    await Promise.resolve()
+  }
+  const first = yieldDetail(wait,slot,7,wanted)
+  wanted[1] = 1 // The normal game loop recorded the arrival this refresh.
+  await refresh()
+  await refresh()
+  assert.equal(await first, true)
+  wanted[1] = 0x80000002
+  const blocked = yieldDetail(wait,slot,7,wanted)
+  for (let i=0; i<3; i++) await refresh()
+  assert.equal(await blocked, true)
+  const cancelled = yieldDetail(wait,slot,7,wanted)
+  slot.ticket++
+  await refresh()
+  assert.equal(await cancelled, false)
+  assert.equal(frames.length, 0)
+})
 test("an expensive submit backs off immediately and short tails never earn a larger grant", () => {
   let state = step(0,0,0,0,1)
   assert.equal(state&31,16)
@@ -41,7 +72,7 @@ test("a missed frame backs off, idle gaps and steady 30/60/120 Hz do not", () =>
 })
 test("the default stream ships without the optional scheduler", async () => {
   const module = await WebAssembly.compile(readFileSync(await streamModule("scalar",true,true)))
-  assert(!WebAssembly.Module.exports(module).some(e=>e.name==="rend_upload"))
+  assert(!WebAssembly.Module.exports(module).some(e=>["rend_upload","rend_detail_wait"].includes(e.name)))
 })
 
 test("the exported browser presenter and standalone scalar decoder choose identical grants", async t => {
@@ -54,6 +85,9 @@ test("the exported browser presenter and standalone scalar decoder choose identi
   writeFileSync(manifest,JSON.stringify(config))
   const project = readGame(home)
   const {instance:{exports:game}} = await WebAssembly.instantiate(readFileSync(await wasm(project)))
+  for (const pending of [0,1]) for (const frames of [0,1,2,3,0xffffffff]) {
+    assert.equal(game.rend_detail_wait(pending,frames),api.rend_detail_wait(pending,frames))
+  }
   for (const kind of [0,1]) {
     let state = 0
     for (let i=0; i<1000; i++) {

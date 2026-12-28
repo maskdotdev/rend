@@ -29,6 +29,7 @@ export const uploadFile = "platform/stream/src/upload.blood"
 // It has no pointers into the world or the decoder's private memory.
 export function uploadSource() {
   return readFileSync(join(root, uploadFile), "utf8").replace("namespace image_stream", "")
+    .replace("pub fn detail_wait(", '@export("rend_detail_wait")\npub fn rend_detail_wait(')
     .replace("pub fn upload(", '@export("rend_upload")\npub fn rend_upload(')
 }
 

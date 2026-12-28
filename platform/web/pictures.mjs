@@ -428,8 +428,20 @@ function residency({ areas, residencyMiB, forecast }, slots, worker, listen, app
   }
 }
 
-export function createAdaptive(project, listen, redraw, schedule) {
-  return pictures(project, listen, redraw, colors, bakedBands, predictions, residency, schedule)
+// Leave the worker's single decode slot occupied while the preview draws.
+// A cancellation retires that slot without opening the obsolete bitmap.
+export async function yieldDetail(decide, slot, ticket, wanted) {
+  let frames = 0, wait
+  while ((wait = decide(wanted[slot.place] >>> 31, frames++))) {
+    await new Promise(requestAnimationFrame)
+    if (slot.ticket !== ticket) return false
+    if (wait === 1) break
+  }
+  return true
+}
+
+export function createAdaptive(project, listen, redraw, schedule, detailWait) {
+  return pictures(project, listen, redraw, colors, bakedBands, predictions, residency, schedule, yieldDetail.bind(null, detailWait))
 }
 
 export function createProgressive(project, listen, redraw) {
@@ -448,7 +460,7 @@ export function createMasks(project, listen, redraw) {
   return pictures(project, listen, redraw, masks)
 }
 
-function pictures(project, listen, redraw, decoder, baked, predict, adaptive, schedule) {
+function pictures(project, listen, redraw, decoder, baked, predict, adaptive, schedule, detailWait) {
   // The presenter keeps the feedback words. The Blood call has scalar
   // arguments only and never sees the game, the tape or a decoder buffer.
   const grants = schedule && [schedule(0,0,0,0,0), schedule(0,0,0,0,1)]
@@ -487,6 +499,14 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive, sc
     if (place === -1) return mips.receive(data)
     if (blob && slot.ticket === ticket) {
       try {
+        // A page-side bitmap decode can monopolize the next refresh.
+        // Only yield for detail with a preview. The normal game loop
+        // alone advances the clock and records picture arrivals.
+        if (detailWait && slot.upload?.early && !await detailWait(slot, ticket, wanted)) {
+          decoding = false
+          decode()
+          return
+        }
         const bitmap = await createImageBitmap(blob, options)
         if (slot.ticket === ticket) {
           worker.postMessage({ place, ticket, bitmap, format: data.format, base:slot.base, refine:!!policy && !!slot.upload?.early }, [bitmap])

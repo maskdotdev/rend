@@ -1,5 +1,14 @@
 namespace image_stream
 
+// A worker can ask the presenter to decode a full bitmap on the page.
+// Give the coarse mip a chance to reach the screen before that blocking
+// call. Two means check again after a refresh, one yields a final refresh.
+// A replay may need another file from the same worker before it can tick.
+// Never wait indefinitely for the recorded arrival in that case.
+pub fn detail_wait(pending: u32, frames: u32) -> u32 {
+    if frames >= 3 { 0 } else if pending != 0 && frames < 2 { 2 } else { 1 }
+}
+
 // One word per transfer class in the presenter. Bits 0..4 grant 64 KiB
 // units, bits 5..8 count clean frames, the high bits track frame spacing
 // in microseconds. Zero starts at the existing ceiling. No game state.

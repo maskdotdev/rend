@@ -906,7 +906,7 @@ async function start() {
     form = createForm(project, stage, canvas, listen, () => { down.clear(); release(); });
     formAt = allocate(form.size);
   }
-  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); }, game.rend_upload);
+  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); }, game.rend_upload, @VARIANTS@ && game.rend_detail_wait);
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, listen, route));
   if (project.art) await unpackArt(await images);
   else artAt = allocate(1);
