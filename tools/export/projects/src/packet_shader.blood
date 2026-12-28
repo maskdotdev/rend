@@ -9,6 +9,10 @@ priv const PACKET_NEXT: str = "#line 4\n"
 /// literal sampler at each read. CLIPS and PAGES are lines for all of them, PAGE is one for each page and
 /// PICK chooses the one to run.
 priv fn packet_quads(text: str, pages: u64, clips: bool) -> str {
+    packet_pages(text,pages,clips,0)
+}
+
+priv fn packet_pages(text: str, pages: u64, clips: bool, font_first: u64) -> str {
     let bytes: [u8] = text
     let out = std.bytes.Bytes.with_capacity(bytes.len())
     let at = 0u64
@@ -16,7 +20,7 @@ priv fn packet_quads(text: str, pages: u64, clips: bool) -> str {
         let end = packet_line(bytes, at)
         let next = end + packet_break(bytes, end)
         // Only a plain line feed ends a marked line.
-        let marked = end < bytes.len() && bytes[end] == 10 && packet_marked(text[at..end], pages, clips, mut out)
+        let marked = end < bytes.len() && bytes[end] == 10 && packet_marked(text[at..end], pages, clips, font_first, mut out)
         if !marked { out.push_bytes(bytes[at..next]) }
         at = next
     }
@@ -24,16 +28,18 @@ priv fn packet_quads(text: str, pages: u64, clips: bool) -> str {
 }
 
 /// Writes what stands in place of a marked line. Any other line is left to the caller.
-priv fn packet_marked(line: str, pages: u64, clips: bool, mut out: std.bytes.Bytes) -> bool {
+priv fn packet_marked(line: str, pages: u64, clips: bool, font_first: u64, mut out: std.bytes.Bytes) -> bool {
     let spaces = 0u64
     while spaces < line.len() && line.byte(spaces) == 32 { spaces += 1 }
     let indent = line[0..spaces]
     let rest = line[spaces..line.len()]
-    for name in ["PAGES", "PAGE", "PICK", "CLIPS"] {
+    for name in ["PAGES", "PAGE", "PICK", "CLIPS", "FONTS"] {
         let mark = "// @${name}@ "
         if !rest.starts_with(mark) { continue }
         let code = rest[mark.len()..rest.len()]
-        if name == "CLIPS" {
+        if name == "FONTS" {
+            if font_first > 0 { packet_own(indent,code,font_first,mut out) }
+        } else if name == "CLIPS" {
             if clips { out.push_str("${indent}${code}\n") }
         } else if pages > 1 {
             if name == "PAGES" { out.push_str("${indent}${code}\n") }
@@ -103,12 +109,15 @@ priv fn packet_code(root: str, file: str, pages: u64, clips: bool) -> Vec<u8> ne
 }
 
 /// The web renderer adds three lines of its own and counts errors from the line after them.
-priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+priv fn packet_fragment(root: str, files: [str], pages: u64, clips: bool, font_first: u64) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let out = std.bytes.Bytes.new()
     for i in 0..files.len() {
         if i > 0 { out.push_str("\n${PACKET_NEXT}") }
         // Only the first file is shared and has marks.
-        out.push_bytes(packet_code(root, files[i], if i == 0 { pages } else { 0 }, clips)?)
+        if i == 0 && font_first > 0 {
+            let text = std.text.from_utf8_lossy(packet_read(root,files[i])?)
+            out.push_bytes(packet_lean(packet_pages(text,pages,clips,font_first)))
+        } else { out.push_bytes(packet_code(root, files[i], if i == 0 { pages } else { 0 }, clips)?) }
     }
     std.bytes.Bytes.into_vec(move out)
 }

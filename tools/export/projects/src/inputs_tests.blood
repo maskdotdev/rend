@@ -14,6 +14,10 @@ test "the inbox accounts for every engine and game message and picture place" {
         assert field(got,"messages").encode() == r#"{"words":4,"queue":2,"continuous":false,"engineWords":33}"#
         assert field(got,"typing").encode() == r#"{"fields":2,"bytes":9,"kind":3,"words":6}"#
         assert field(got,"pictures").encode() == r#"{"places":2,"first":1,"kind":4,"files":["games/x/a.png"]}"#
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":true}}"#)? ==
+            "game needs presentation.squares for pictures.fonts"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":1}}"#)? ==
+            "game needs true or false for pictures.fonts"
         assert configured(r#"{"wheel":false}"#)? == r#"{"history":32}"#
     }
 }

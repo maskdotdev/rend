@@ -1,5 +1,5 @@
-// Decode one file at a time, then transfer all four levels without copying their bytes.
-function decodePictures(options) {
+// Decode one file at a time, then transfer its levels without copying their bytes.
+function decodePictures(options, fonts) {
   const files = []
   let onPage = false
   self.onmessage = async ({ data: { place, ticket, file, bytes, bitmap } }) => {
@@ -29,6 +29,19 @@ function decodePictures(options) {
       const context = canvas.getContext("2d", { willReadFrequently: true })
       context.drawImage(bitmap, 0, 0)
       bitmap.close()
+      if (fonts) {
+        // The letter shader always samples level zero. Read in strips so
+        // converting alpha never needs another full RGBA page.
+        const mask = new Uint8Array(width * height)
+        const step = Math.max(1, Math.floor(65536 / width))
+        for (let y = 0; y < height; y += step) {
+          const strip = context.getImageData(0, y, width, Math.min(height - y, step)).data
+          for (let at = y * width, i = 3; i < strip.length; i += 4) mask[at++] = strip[i]
+        }
+        canvas.width = 0
+        self.postMessage({ place, ticket, width, height, levels: [mask] }, [mask.buffer])
+        return
+      }
       const pixels = new Uint8Array(context.getImageData(0, 0, width, height).data.buffer)
       canvas.width = 0
       // Premultiply before taking the mean of four neighbors.
@@ -58,7 +71,7 @@ function decodePictures(options) {
 }
 
 export function createPictures(project, listen, redraw) {
-  const { places, first, kind } = project.pictures
+  const { places, first, kind, fonts } = project.pictures
   const slots = Array.from({ length: places }, (_, place) => ({
     place, unit: first + place + 2, file: 0, ticket: 0, failures: 0,
   }))
@@ -68,7 +81,7 @@ export function createPictures(project, listen, redraw) {
   let opened = false // whether everything the game first asked for has been there
   let paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
   const options = { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
-  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + ")"
+  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + !!fonts + ")"
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   const worker = new Worker(url)
   // WebKit can still be reading the script when the constructor returns.
@@ -262,20 +275,21 @@ export function createPictures(project, listen, redraw) {
         if (!until) until = performance.now() + (opened ? 1.5 : 4)
         else if (!budget || performance.now() >= until) return
         if (!job.page) {
-          job.page = texture(slot.unit, null, 3)
-          gl.texStorage2D(gl.TEXTURE_2D, 4, gl.RGBA8, job.width, job.height)
+          job.page = texture(slot.unit, null, job.levels.length - 1)
+          gl.texStorage2D(gl.TEXTURE_2D, job.levels.length, fonts ? gl.R8 : gl.RGBA8, job.width, job.height)
         } else bind(slot, job.page)
-        while (job.level < 4) {
+        while (job.level < job.levels.length) {
           const w = job.width >> job.level, h = job.height >> job.level
           // Even on a slow device, only one small copy can overrun the time budget.
-          const rows = Math.min(h - job.row, Math.floor(Math.min(budget, 64 * 1024) / (4 * w)))
+          const stride = w * (fonts ? 1 : 4) // font widths are multiples of eight
+          const rows = Math.min(h - job.row, Math.floor(Math.min(budget, 64 * 1024) / stride))
           if (!rows || performance.now() >= until) {
             bind(slot, slot.page || blank)
             return
           }
-          gl.texSubImage2D(gl.TEXTURE_2D, job.level, 0, job.row, w, rows, gl.RGBA, gl.UNSIGNED_BYTE,
-            job.levels[job.level], 4 * w * job.row)
-          budget -= rows * w * 4
+          gl.texSubImage2D(gl.TEXTURE_2D, job.level, 0, job.row, w, rows, fonts ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE,
+            job.levels[job.level], stride * job.row)
+          budget -= rows * stride
           job.row += rows
           if (job.row === h) { job.levels[job.level++] = null; job.row = 0 }
         }

@@ -78,6 +78,7 @@ float letter(float weight, float blur) {
     float soft = min(max(0.125 / min(grown.x, grown.y), blur), 1.0);
     // Far outside is always empty and far inside always full, however bold or thin.
     float edge = clamp(1.0 - weight, 0.5 * soft, 1.0 - 0.5 * soft);
+    // @FONTS@ if (vPage >= @N@u) return clamp((atlas(vAt.zw, 0.0).r - edge) / soft + 0.5, 0.0, 1.0);
     return clamp((atlas(vAt.zw, 0.0).a - edge) / soft + 0.5, 0.0, 1.0);
 }
 

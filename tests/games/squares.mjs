@@ -91,6 +91,18 @@ async function browser(engine, game, world, replay) {
       pending.push(route)
     })
     await page.addInitScript(() => {
+      const proto = WebGL2RenderingContext.prototype
+      const storage = proto.texStorage2D, upload = proto.texSubImage2D
+      window.fontStorage = []
+      window.fontBytes = 0
+      proto.texStorage2D = function (target, levels, format, w, h) {
+        if (format === this.R8) fontStorage.push([levels, w, h])
+        return storage.apply(this, arguments)
+      }
+      proto.texSubImage2D = function (target, level, x, y, w, h, format) {
+        if (format === this.RED) fontBytes += w * h
+        return upload.apply(this, arguments)
+      }
       let frame, now = 0
       window.requestAnimationFrame = fn => { frame = fn; return 1 }
       window.advance = (ticks = 1) => {
@@ -137,6 +149,11 @@ async function browser(engine, game, world, replay) {
       assert(!difference(expected, waiting, game.width).same)
       assert(!difference(expected, empty, game.width).same)
     }
+    const { pages, bytes } = await page.evaluate(() => ({ pages: fontStorage, bytes: fontBytes }))
+    assert.equal(pages.length, 8)
+    assert.ok(pages.every(([levels]) => levels === 1))
+    assert.equal(bytes, pages.reduce((n, [, w, h]) => n + w * h, 0))
+    console.log(engine.name(), bytes, "bytes in eight single-channel uploads")
     console.log(engine.name(), "slow menus, rare typed letters, eight requests, CPU pixels and replay passed")
   } finally { await client.close() }
 }

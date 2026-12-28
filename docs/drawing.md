@@ -191,8 +191,10 @@ Use your package name for `namespace`. The second command writes numbered WebP f
 
 ```json
 "presentation": { "squares": true },
-"pictures": { "places": 2, "files": ["art/jp-1.webp"] }
+"pictures": { "places": 2, "fonts": true, "files": ["art/jp-1.webp"] }
 ```
+
+Set `pictures.fonts` only when every streamed file is a square-letter page. WebGL then stores the alpha mask in one R8 level. The letter shader reads that level at every size. A full page at the default settings is 992 × 992 and uses 984,064 bytes of texture storage. Static atlases keep their colors. Leave the flag out when a streamed page can also supply a sprite or a material. These settings leave the picture numbers and the recording protocol unchanged.
 
 - Choose `jp`, `kr`, `sc` or `tc` for Noto Sans Japanese, Korean, simplified Chinese or traditional Chinese. The default `weight` is 500. `name` changes the constant's name.
 - List just the square characters in `letters`, including punctuation. The tool names any it cannot paint. For chat, replace `letters` with `"set":"all"` for all the square letters in that font, or `"set":"hangul"` for the 11,172 Korean syllables. Use precomposed letters.

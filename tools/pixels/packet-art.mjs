@@ -52,8 +52,9 @@ export function shaderParts(text, files) {
 // GLSL ES 3 needs a literal sampler at each read. Expand the marked lines of the two shared shaders
 // for just the pages and clips in this game. CLIPS and PAGES are lines for all of them, PAGE one for each page and
 // PICK the one to run.
-export function quadShader(text, pages, clips = false) {
-  return text.replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS)@ (.*)\n/gm, (_, indent, which, line) => {
+export function quadShader(text, pages, clips = false, fontFirst = 0) {
+  return text.replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS|FONTS)@ (.*)\n/gm, (_, indent, which, line) => {
+    if (which === "FONTS") return fontFirst ? indent + line.replaceAll("@N@", String(fontFirst)) + "\n" : ""
     if (which === "CLIPS") return clips ? indent + line + "\n" : ""
     if (pages <= 1) return ""
     if (which === "PAGES") return indent + line + "\n"

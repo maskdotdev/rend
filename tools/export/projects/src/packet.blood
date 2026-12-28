@@ -127,7 +127,8 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
     vertex.push_bytes(packet_code(root, files.vertex, count, clips)?)
     let fragment = std.bytes.Bytes.new()
     if quads && draw_truthy(field(p, "fragment")) { fragment.push_str("${PACKET_MATERIAL}${PACKET_NEXT}") }
-    fragment.push_bytes(packet_fragment(root, files.fragment, count, clips)?)
+    let fonts = quads && draw_truthy(field(field(project, "pictures"), "fonts"))
+    fragment.push_bytes(packet_fragment(root, files.fragment, count, clips, if fonts { pages.len() } else { 0 })?)
     for code in [vertex.view_of(), fragment.view_of()] {
         let valid = code.len() > 0 && code.len() <= PACKET_SHADER_LIMIT
         if valid { for byte in code { if byte == 0 { valid = false } } }
