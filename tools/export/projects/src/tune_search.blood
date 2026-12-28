@@ -165,7 +165,7 @@ priv fn tune_search_play(mut s: TuneSearch, values: [i64], policy: str, from: u6
 
 /// Lets a setting play up to this number of seeds, each of them once. One that stops the game keeps what it had.
 priv fn tune_search_extend(mut s: TuneSearch, at: u64, count: u64)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     let had = s.spots[at].runs
     if s.spots[at].broken != "" || had >= count { return }
     let values = s.spots[at].values.clone()
@@ -189,7 +189,7 @@ priv fn tune_search_extend(mut s: TuneSearch, at: u64, count: u64)
 
 /// Plays the fresh seeds. A trap there rules a setting out like a missed goal.
 priv fn tune_search_verify(mut s: TuneSearch, at: u64, from: u64, count: u64)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     if s.spots[at].checked { return }
     s.spots[at].checked = true
     let values = s.spots[at].values.clone()
@@ -211,6 +211,7 @@ priv fn tune_search_run(mut s: TuneSearch, seconds: u64)
     let first = tune_search_first(mut s)
     for at in first { tune_search_extend(mut s, at, TUNE_SEARCH_FEW)? }
     tune_search_idle(mut s, first)
+    let announced = 0u64
     for turn in 0..TUNE_SEARCH_ROUNDS {
         let parents = tune_search_spread(s, tune_search_rank(s), 6)
         let wanted: Vec<(u64, u64)> = []
@@ -231,7 +232,10 @@ priv fn tune_search_run(mut s: TuneSearch, seconds: u64)
             s.notes.push("The search stopped after $seconds seconds. Give it more with --seconds.")
             break
         }
-        std.sys.Stdio.eprintln("Searching, ${tune_search_plural(s.spots.len(), "setting")} and ${tune_search_plural(s.runs, "run")} so far.")
+        if announced != s.runs {
+            announced = s.runs
+            std.sys.Stdio.eprintln("Searching, ${tune_search_plural(s.spots.len(), "setting")} and ${tune_search_plural(s.runs, "run")} so far.")
+        }
         for (at, count) in wanted { tune_search_extend(mut s, at, count)? }
         // Three clear choices are enough at once. After half of the rounds two are, and one near the end.
         let settled: Vec<u64> = []

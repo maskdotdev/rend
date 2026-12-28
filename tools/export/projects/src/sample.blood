@@ -33,7 +33,7 @@ priv fn SampleStream.json(mut p: SampleStream, n: u64) -> std.json.Value needs {
 }
 
 priv fn sample_player(mut s: CheckState, samples: [Sample], node: str, adapter: str)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
     let cmd = std.sys.command(node)
     std.sys.arg(mut cmd, adapter)
     std.sys.in_dir(mut cmd, s.root)
@@ -46,7 +46,7 @@ priv fn sample_player(mut s: CheckState, samples: [Sample], node: str, adapter: 
 }
 
 priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, samples: [Sample])
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
     let width = typed_whole(s.project, "width")
     let height = typed_whole(s.project, "height")
     let meter = flash_new(width, height)

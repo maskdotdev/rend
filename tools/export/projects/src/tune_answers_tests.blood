@@ -19,6 +19,8 @@ test "runs that differ in one fact are no proof" {
     tune_answer_same("coin", [one.clone(), one.clone()], [one.clone()])?
     assert (try { tune_answer_same("coin", [one.clone()], [two.clone()])? }) is .Err(_)
     assert (try { tune_answer_same("coin", [one.clone()], [])? }) is .Err(_)
+    let other = std.json.Value.parse(r#"{"outcome":"win","inputs":5,"hash":7,"metrics":{"hits":2}}"#)?
+    assert (try { tune_answer_same("coin", [one.clone()], [other])? }) is .Err(_)
 }
 
 test "a table that the compiler left out names its knob" {

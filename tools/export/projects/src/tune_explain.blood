@@ -75,6 +75,7 @@ priv fn tune_answer(knobs: std.json.Value, answer: std.json.Value, number: u64, 
     }
     if !titles.is_empty() { lines.push("  ./rend check still fails \"${std.text.join(titles, "\", \"")}\", as it does now.") }
     if problems.len() == 0 && titles.is_empty() { lines.push("  ./rend check finds nothing broken.") }
+    for reason in check_strings(field(answer, "unchecked")) { lines.push("  Not checked: $reason") }
     let commands = field(answer, "commands")
     lines.push("  Play     ${explain_text(commands, "play")}")
     if explain_known(answer, "recording") {

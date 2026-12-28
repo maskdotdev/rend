@@ -84,7 +84,7 @@ priv fn check_against(value: u64, base: u64, rows: [CheckRow], usual: [CheckRow]
 
 /// Plays a profile once and returns its place in `results`.
 priv fn check_under(mut s: CheckState, mut results: Vec<CheckUnder>, players: [CheckPlayer], value: u64) -> u64
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     for i in 0..results.len() { if results[i].value == value { return i } }
     let rows: Vec<CheckRow> = []
     let whole = for player in players {
@@ -98,7 +98,7 @@ priv fn check_under(mut s: CheckState, mut results: Vec<CheckUnder>, players: [C
 }
 
 priv fn check_profiles(mut s: CheckState, runs: [CheckRun])
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     let mask = typed_whole(field(s.project, "tape"), "profile")
     let odds = field(s.project, "odds")
     if s.typed { s.parts[CHECK_ODDS].tried.push("The build played four seconds of every policy in memory filled with ones and with zeros, and no old byte reached the world.") }

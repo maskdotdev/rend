@@ -1,6 +1,6 @@
 namespace projects
 
-// Repeats a sample of the native runs of ./rend check in Wasm and judges what check_probe saw there.
+// Compares replay evidence from the recorder and optional Wasm host with native campaign results.
 
 /// What two builds must agree on, written the same way for both.
 priv fn check_facts(run: std.json.Value) -> str {
@@ -33,9 +33,9 @@ priv fn check_alone(s: CheckState, policy: str, seed: u64, limit: u64) -> CheckR
     check_row(alone.rows[0])
 }
 
-/// Repeats one native run in Wasm, or plays one there when there is no native worker.
+/// Judge a sample, comparing it with the campaign when one ran.
 priv fn check_repeat(mut s: CheckState, job: CheckJob, row: CheckRow, result: std.json.Value)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
     let limit = std.num.min(job.ticks, CHECK_WATCHED)
     let seed = job.row.seed
     if check_unsure(mut s, result) { return }
@@ -50,7 +50,7 @@ priv fn check_repeat(mut s: CheckState, job: CheckJob, row: CheckRow, result: st
     check_differs(mut s, job.policy, seed, limit, alone, result)
 }
 
-/// Judges what one run in Wasm shows by itself. Returns false if it cannot be compared with another build.
+/// Judges the findings of one run. Returns false if it cannot be compared with another build.
 priv fn check_judge(mut s: CheckState, policy: str, seed: u64, draw: bool, result: std.json.Value) -> bool {
     s.frames += explain_count(result, "frames")
     let who = "$policy on seed $seed"
@@ -95,7 +95,7 @@ priv fn check_judge(mut s: CheckState, policy: str, seed: u64, draw: bool, resul
     true
 }
 
-/// Explains why a native run and its repetition in Wasm ended differently.
+/// Explains why a campaign and an independent run ended differently.
 priv fn check_differs(mut s: CheckState, policy: str, seed: u64, limit: u64, alone: CheckRow, result: std.json.Value) {
     let who = "$policy on seed $seed"
     let commands: Vec<str> = [check_replay(s, explain_text(result, "bytes"))]

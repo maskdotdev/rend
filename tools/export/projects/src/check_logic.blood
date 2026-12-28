@@ -3,7 +3,7 @@ namespace projects
 // ./rend check GAME. Looks for the ways a game can be broken and says nothing about whether it is good.
 //
 // Whole batches run in the native worker, with the game's own policies and the simple players of press.blood. A
-// sample of those runs is played again in Wasm, which also draws it. check_judge.blood compares the two.
+// sample plays again in the native recorder and, where available, in Wasm. check_judge.blood compares the results.
 
 priv const CHECK_MANY: u64 = 200 // runs of each player. A slow one plays only as many as fit
 priv const CHECK_FEW: u64 = 8
@@ -48,7 +48,7 @@ priv fn check_state(root: str, project: std.json.Value, compiler: str, folder: s
 
 /// `folder` is relative to the repository and receives the recordings that show a problem.
 priv fn check_game(root: str, project: std.json.Value, compiler: str, folder: str, seed: u64, full: bool) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
     let started = std.sys.Clock.now()
     let s = check_state(root, project, compiler, folder, seed, full)
     s.paint = typed_flag(project, "measure")
@@ -87,7 +87,7 @@ priv fn check_unbuilt(mut s: CheckState, problem: str) {
 }
 
 priv fn check_run(mut s: CheckState)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
     if s.policies.is_empty() { check_bare(mut s) } else { check_native(mut s)? }
     // In the order they were asked for.
     check_samples(mut s)?
@@ -200,7 +200,7 @@ priv fn check_fit(slow: f64, patience: f64, few: u64, more: u64, wall: f64) -> u
 /// Plays consecutive seeds in the native worker. A trap or a refusal becomes a finding and gives nothing.
 /// Without a limit on `patience` all runs are played at once.
 priv fn check_play(mut s: CheckState, policy: str, runs: u64, ticks: u64, profile: Option<u64>, patience: Option<f64>) -> Option<CheckRun>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     let few = if patience.is_none() { runs } else { std.num.min(CHECK_FEW, runs) }
     let rows: Vec<CheckRow> = []
     let first = assess_runs(s.exe, s.project, policy, s.seed, few, ticks, profile)?
@@ -291,7 +291,7 @@ priv fn check_show(mut s: CheckState, what: str, policy: str, ticks: u64, profil
 // The native checks
 
 priv fn check_native(mut s: CheckState)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     let bots: Vec<CheckRun> = []
     let stumbling: Vec<CheckRun> = []
     let policies = s.policies.clone()
@@ -349,7 +349,7 @@ priv fn check_sample(rows: [CheckRow]) -> Vec<u64> {
 }
 
 priv fn check_sweep(mut s: CheckState)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     let bits = std.u64.popcount(typed_whole(s.project, "keys") & 0x7fffffff)
     let all = 1u64 << bits
     let runs = std.num.min(4096, std.num.max(100, all / CHECK_STRIDE))
@@ -398,7 +398,7 @@ priv fn check_shared(bots: [CheckRun]) -> u64 {
 }
 
 priv fn check_ends(mut s: CheckState, bots: [CheckRun], nothing: Option<CheckRun>)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let long = "${check_minutes(CHECK_LONG)} of play"
     if !bots.is_empty() {
         let all = check_shared(bots)
@@ -460,7 +460,7 @@ priv fn check_key(project: std.json.Value, mask: u64) -> str {
 priv struct CheckIdle { what: str, key: str, run: Option<CheckRun> }
 
 priv fn check_thoughtless(mut s: CheckState, nothing: Option<CheckRun>, random: Option<CheckRun>)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     let tries: Vec<CheckIdle> = [CheckIdle { what: "Doing nothing", key: "", run: nothing.clone() }]
     let keys = typed_whole(s.project, "keys")
     for bit in 0u64..31 {
@@ -504,7 +504,7 @@ priv fn check_thoughtless(mut s: CheckState, nothing: Option<CheckRun>, random: 
 }
 
 priv fn check_winnable(mut s: CheckState, bots: [CheckRun])
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let total = s.total
     if total.runs == total.unfinished {
         s.parts[CHECK_WIN].unchecked.push("No run ended at all.")

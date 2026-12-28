@@ -206,7 +206,7 @@ priv fn tune_answer_table(task: TuneTask, patch: str) -> str
 
 /// Up to three settings that meet the goals on the fresh seeds, the smallest change first.
 priv fn tune_answer_choose(mut s: TuneSearch, fresh: u64) -> Vec<u64>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     let met: Vec<u64> = []
     for _ in 0..4u64 {
         if met.len() >= TUNE_SEARCH_ANSWERS { break }
@@ -245,7 +245,7 @@ priv fn tune_answer_choose(mut s: TuneSearch, fresh: u64) -> Vec<u64>
 /// The best that the ranges allow, and which limits are in the way. A limit counts when stepping back from it is
 /// worse. Null when there is no such setting, which a note explains.
 priv fn tune_answer_closest(mut s: TuneSearch, fresh: u64) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
     // The fresh seeds decide between settings that already failed there and the best of the others.
     let ranked = tune_search_rank(s)
     if ranked.is_empty() {
@@ -316,7 +316,7 @@ priv fn tune_answer_tried(s: TuneSearch) -> std.json.Value {
 
 /// Builds each answer from source, plays everyone on it and checks it.
 priv fn tune_answer_all(task: TuneTask, s: TuneSearch, met: [u64], exe: str, mut now: Map<str, Vec<std.json.Value>>) -> Vec<std.json.Value>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
     for policy in task.everyone {
         if core_among(task.players, policy) { continue }
         let played = tune_answer_batch(exe, task.project, policy, task.fresh, TUNE_ANSWER_OTHERS)?
@@ -375,7 +375,7 @@ priv fn tune_answer_problems(checked: std.json.Value) -> Vec<TuneProblem> {
 
 /// The author's own source with other numbers in it. `now` holds everyone's runs under the current rules.
 priv fn tune_answer_one(task: TuneTask, spot: TuneSpot, number: u64, now: Map<str, Vec<std.json.Value>>) -> TuneAnswer
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
     let patch = "${task.folder}/$number.patch"
     let file = "${task.root}/$patch"
     assess_write(file, tune_patch(task.root, task.project, task.knobs, spot.values, false)?)?
@@ -398,6 +398,17 @@ priv fn tune_answer_one(task: TuneTask, spot: TuneSpot, number: u64, now: Map<st
     if !recording.is_null() { changed = assess_with(changed, "proofTape", field(recording, "file")) }
     let checked = check_game(task.root, changed, task.compiler, "${task.folder}/check-$number", 1, false)?
     let out = std.json.object()
+    // An answer checked offline must say which comparisons were unavailable.
+    let unchecked: Vec<str> = []
+    let checks = field(checked, "checks")
+    for i in 0..checks.len() {
+        let part = checks.at(i) ?? .Null
+        if !core_among(["same", "flash"], explain_text(part, "id")) { continue }
+        for reason in check_strings(field(part, "unchecked")) {
+            if !core_among(unchecked, reason) { unchecked.push(reason.clone()) }
+        }
+    }
+    if !unchecked.is_empty() { out.push("unchecked", core_list(unchecked)) }
     out.push("values", tune_answer_values(task.knobs, spot.values))
     out.push("rules", rules)
     if spot.proof is .Some(proof) {
