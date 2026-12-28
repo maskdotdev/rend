@@ -2,8 +2,10 @@
 // Adds a game to a private copy of the tools without listing it in workspace.blood, then tests, plays,
 // replays and exports it. Checks which edits start a new build. The compiler runs one job at a time.
 import assert from "node:assert/strict"
-import { execFile, execFileSync } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
+import { once } from "node:events"
+import { createInterface } from "node:readline"
+import { execFile, execFileSync, spawn } from "node:child_process"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
@@ -187,18 +189,57 @@ test "verified" { verify.property(seed: 1, trials: 20) { mut t => t.draw<u32>() 
   rmSync(join(dir, "package.lock"))
 }
 
+// A failed edit must never become the reference for the next comparison. Replace a
+// dependency by rename, as an editor would, and restore the exact original rules.
+async function watch(rules) {
+  const original = readFileSync(join(dir, dust), "utf8")
+  const child = spawn("./rend", ["playtest", "comet", "--trials", "3", "--jobs", "1", "--watch", "--json"],
+    { cwd: dir, stdio: ["ignore", "pipe", "inherit"] })
+  const closed = once(child, "close")
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const timer = setTimeout(() => child.kill(), 120000)
+  const next = async edit => {
+    if (edit) {
+      put(dust + ".new", edit)
+      renameSync(join(dir, dust + ".new"), join(dir, dust))
+    }
+    const line = await lines.next()
+    assert.ok(!line.done, "watch stopped before reporting an edit")
+    return JSON.parse(line.value)
+  }
+  try {
+    const initial = await next()
+    assert.deepEqual([initial.rules, initial.wins, initial.runs], [rules, 3, 3])
+    assert.ok(!("rows" in initial || "wallNs" in initial || "cpuNs" in initial))
+    const broken = await next(original + "\ninvalid syntax\n")
+    assert.match(broken.error, /Blood build failed/)
+    const changed = await next(original.replace("{ 2 }", "{ 0 }"))
+    assert.deepEqual([changed.against, changed.start, changed.dropped, changed.identical], [rules, 3, 3, 0])
+    const restored = await next(original)
+    assert.deepEqual([restored.against, restored.rules, restored.gained], [changed.rules, rules, 3])
+  } finally {
+    clearTimeout(timer)
+    child.kill()
+    await closed
+    put(dust, original)
+  }
+}
+
 async function commands({ wasm, headless }, { trials, workerFiles }) {
   const { readProject } = await load("tools/export/project.mjs"), project = readProject("comet")
   const tape = join(dir, "run.tape")
   const played = await report("playtest", "comet", "--save", tape)
   assert.deepEqual([played.outcome, played.inputs, played.metrics], ["win", 50, { distance: 100 }])
+  assert.ok(!existsSync(join(dir, ".rend/pixels/comet/web")))
   assert.equal((await report("replay", "comet", tape)).hash, played.hash)
-  // An edit followed by playtest, replay and a check needs only one local module.
+  // Only replay builds a WebAssembly module. The recorder never needs one.
   const local = await headless(project)
   const web = join(dir, ".rend/pixels/comet/web")
   assert.deepEqual(readdirSync(web), [basename(dirname(local))])
   const batch = await report("playtest", "comet", "--trials", 3, "--jobs", 1)
   assert.deepEqual([batch.wins, batch.metrics], [3, { distance: 300 }])
+  assert.equal(batch.rules, basename(dirname(await trials(project))).slice(0, 12))
+  await watch(batch.rules)
   await rend("export", "comet", "--version", 1, "--targets", "web")
   await rend("export", "check", "comet", "--version", 1, "--runs", 10)
 

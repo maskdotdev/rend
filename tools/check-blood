@@ -23,15 +23,17 @@ tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
 tar -xf "$dir/src.tar" -C "$dir/src"
 
 # A project outside the workspace and a catalog with only Blood sources and game data.
-mkdir -p "$dir/catalog/tools/export" "$dir/catalog/examples"
+mkdir -p "$dir/catalog/tools/export" "$dir/catalog/tools/pixels/worker" "$dir/catalog/examples"
 cp "$dir/src/rend" "$dir/catalog/"
 cp -R "$dir/src/tools/export/projects" "$dir/catalog/tools/export/"
+cp -R "$dir/src/tools/pixels/worker/src" "$dir/catalog/tools/pixels/worker/"
+cp tools/pixels/worker/package.blood tools/pixels/worker/*.blood.in "$dir/catalog/tools/pixels/worker/"
 cp -R "$dir/src/engine" "$dir/catalog/"
 cp -R templates/lantern "$dir/catalog/examples/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
-for tool in sh cp cat cmp uname mkdir mktemp mv rm ls tail sort grep find sha256sum shasum lockf flock \
+for tool in sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep find sha256sum shasum lockf flock \
             xcrun xcode-select clang ld as ar dsymutil; do
     if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
 done
@@ -46,6 +48,23 @@ done
         ./rend games lantern --json > by-name
         wait "$reader"
         grep -qF '"name":"lantern"' games
+        # No JS runtime, player module or cached worker. Concurrent recorders must agree,
+        # and an existing recording must survive another attempt to use its name.
+        ./rend playtest lantern --policy pilot --seed 27 --save one > single &
+        first=$!
+        (cd examples/lantern && ../../rend playtest . --policy pilot --seed 27 --save ../../two) > again
+        wait "$first"
+        cmp one two
+        grep -qF '"hash":3160438426' single
+        if ./rend playtest lantern --policy still --save one > invalid 2> reason; then exit 1; fi
+        grep -qF 'already exists' reason
+        cmp one two
+        printf '%s\n' '[{"keys":"Space","ticks":2},{"keys":"none"}]' > script
+        ./rend playtest lantern --inputs script --save scripted > report
+        grep -qF '"inputs":3' report
+        ./rend playtest lantern --policy pilot --trials 4 --jobs 2 > campaign
+        grep -qF '"runs":4' campaign
+        grep -qF '"jobs":2' campaign
         export BLOOD="$dir/no-compiler"
         (cd examples/lantern && ../../rend games . --json) > by-folder
         cmp by-name by-folder
@@ -71,4 +90,4 @@ done
     grep -qF '"assertion_passed":true,' retry
 )
 cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
-echo "Blood discovered and described Lantern. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
+echo "Blood discovered, played and recorded Lantern without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
