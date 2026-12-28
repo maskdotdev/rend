@@ -103,3 +103,20 @@ test("alpha ramps use all selector lanes and empty blocks remain transparent bla
     }
   }
 })
+test("transparent pixels between saturated colors stay transparent black in mixed blocks", () => {
+  for (const format of [1, 2]) {
+    const raw = Buffer.from(worker.memory.buffer, a, 32*32/64*85*4)
+    raw.fill(0)
+    for (let block = 0; block < 64; block++) {
+      for (let i = 0; i < 16; i++) {
+        const x = block%8*4 + i%4, y = (block>>3)*4 + (i>>2)
+        const alpha = block < 32 ? 255 : (block-31)*7
+        if (i !== block%16) raw.set([i%2 ? alpha : 0, i%2 ? 0 : alpha, alpha, alpha], 4*(y*32+x))
+      }
+    }
+    assert.equal(worker.blocks(a,raw.length/4,32,32,0,format),1360)
+    for (let block = 0; block < 64; block++) {
+      assert.deepEqual(decode(raw,block*16,block%4,(block>>2)%4,format),[0,0,0,0])
+    }
+  }
+})
