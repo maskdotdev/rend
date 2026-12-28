@@ -44,6 +44,12 @@ static void pacing(void) {
     assert(fast_display(&p, 1.0 / 75));
     assert(!fast_display(&p, 0.25));
     assert(!fast_display(&p, tick));
+    // A variable-rate display can settle just above the simulation rate.
+    // Drawing only whole steps at 64 Hz would repeat one position in sixteen.
+    for (int i = 0; i < 6; ++i) fast_display(&p, 1.0 / 64);
+    for (int i = 0; i < 32; ++i) assert(fast_display(&p, 1.0 / 64));
+    for (int i = 0; i < 4; ++i) fast_display(&p, 1.0 / 59.94);
+    assert(!fast_display(&p, 1.0 / 59.94));
 
     SDL_Event moved = {.type = SDL_EVENT_WINDOW_DISPLAY_CHANGED};
     SDL_Event changed = {.type = SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED};

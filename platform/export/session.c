@@ -902,7 +902,8 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
 }
 
 // A late refresh and its catch-up can make one pair of intervals look fast even at 60 Hz.
-// Enter immediately at 80 Hz or faster. Near the threshold require three consecutive fast pairs.
+// Enter immediately at 80 Hz or faster. Near 60 Hz require four pairs under 32 ms, so even a
+// 64 Hz display can blend without toggling on ordinary 60 Hz jitter.
 // A missed refresh spoils two pairs, so wait for a third slow pair before dropping interpolation.
 static bool fast_display(Player *p, double elapsed) {
     if (elapsed <= 0 || elapsed >= 0.1) {
@@ -912,8 +913,8 @@ static bool fast_display(Player *p, double elapsed) {
     }
     const double pair = p->interval + elapsed;
     if (!p->interval) p->fast_left = elapsed < 0.015;
-    else if (pair < 0.030) {
-        if (p->fast_left || pair <= 2.0 / 80 || ++p->fast_pairs == 3) p->fast_left = 3;
+    else if (pair < 0.032) {
+        if (p->fast_left || pair <= 2.0 / 80 || ++p->fast_pairs == 4) p->fast_left = 3;
     } else {
         p->fast_pairs = 0;
         if (p->fast_left) --p->fast_left;
