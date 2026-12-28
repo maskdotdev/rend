@@ -1,7 +1,7 @@
 // node --test tests/pixels/motion.mjs
-// Plays tests/games/bell, which uses every part of engine/src/motion.blood, and reads what it draws. A hammer has to be down
-// in the tick that counts the blow and must not tremble while the hit-stop holds it. engine/src/motion_tests.blood has the
-// numbers.
+// Plays tests/games/bell, which uses every part of engine/motion, and reads what it draws. A hammer has to be down
+// in the tick that counts the blow and must not tremble while the hit-stop holds it. engine/motion/src/motion_tests.blood
+// has the numbers.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
@@ -114,10 +114,10 @@ test("a hit-stop holds the hammer and the bell in every picture while the sparks
 })
 
 test("the old mistake is found: an age that goes on while its clock stands still", async () => {
-  const before = "let age = rend.age(before.now, w.now, blend, w.struck)"
+  const before = "let age = motion.age(before.now, w.now, blend, w.struck)"
   const wrong = bell(text => {
     assert.equal(text.split(before).length, 2)
-    return text.replace(before, "let age = rend.age(w.now - 1, w.now, blend, w.struck)")
+    return text.replace(before, "let age = motion.age(w.now - 1, w.now, blend, w.struck)")
   })
   const { hammer, bell: tower } = await hitStop(wrong)
   assert.deepEqual({ hammer, tower }, { hammer: true, tower: false })

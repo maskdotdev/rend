@@ -1,10 +1,10 @@
-namespace rend
+namespace motion
 
 priv const HIT: u32 = 11
 priv const SWING: [Key; 4] = [Key { at: 0, to: 0 }, Key { at: 7, to: -9000, ease: .Out }, Key { at: HIT, to: 24000, ease: .In }, Key { at: 26, to: 0, ease: .Both }]
-priv const ONE: Rect = Rect { x: 0, y: 0, w: 16, h: 16 }
-priv const TWO: Rect = Rect { x: 16, y: 0, w: 16, h: 16 }
-priv const THREE: Rect = Rect { x: 32, y: 0, w: 16, h: 16 }
+priv const ONE: rend.Rect = rend.Rect { x: 0, y: 0, w: 16, h: 16 }
+priv const TWO: rend.Rect = rend.Rect { x: 16, y: 0, w: 16, h: 16 }
+priv const THREE: rend.Rect = rend.Rect { x: 32, y: 0, w: 16, h: 16 }
 priv const WALK: [Cel; 3] = [Cel { from: ONE, ticks: 3 }, Cel { from: TWO, ticks: 1 }, Cel { from: THREE, ticks: 6 }]
 
 priv fn apart(a: i64, b: i64) -> i64 { if a < b { b - a } else { a - b } }
@@ -53,14 +53,15 @@ test "short tables and extreme ages are fine" {
         assert track(jump, time) == if time < ticks(5) { 1 } else { 2 }
         assert apart(track(late, time).to_i64(), 0) == 7
         assert cycle([Cel { from: TWO, ticks: 0 }], time) == TWO && cycle(WALK, time).w == 16
+        assert cel(WALK, time) == if time < ticks(3) { ONE } else { THREE }
         assert wobble(time, 0, 0) == wobble(time, 1, 1)
     }
     assert track(jump, ticks(5) - 1) == 1 && track(jump, ticks(5)) == 2
     // Without a picture there is nothing to draw, so the canvas refuses it.
     let empty: [Cel; 0] = []
-    let c = Canvas.open()
+    let c = rend.Canvas.open()
     c.begin(320, 180, 0)
-    c.put(cycle(empty, 0), Put { x: 0, y: 0 })
+    c.put(cycle(empty, 0), rend.Put { x: 0, y: 0 })
     assert !c.finish()
 }
 
@@ -90,30 +91,40 @@ test "a wobble starts at rest, swings and dies away" {
 test "a stretch keeps the area and the foot" {
     for (scale, wide, turn) in [(256u32, 256u32, 0u32), (700u32, 256u32, 5000u32), (1024u32, 130u32, 40000u32), (3000u32, 400u32, 0xc001u32)] {
         for foot in [32i32 * 256, -20 * 256, 0] {
-            let still = Put { x: 9000, y: -4000, scale, wide, turn, mirror: true, flash: 7 }
+            let still = rend.Put { x: 9000, y: -4000, scale, wide, turn, mirror: true, flash: 7 }
             let area = scale.to_i64() * scale.to_i64() * wide.to_i64()
             // The foot in 65536ths of a unit.
-            let fx = still.x.to_i64() * 65536 - foot.to_i64() * sin(turn).to_i64()
-            let fy = still.y.to_i64() * 65536 + foot.to_i64() * cos(turn).to_i64()
+            let fx = still.x.to_i64() * 65536 - foot.to_i64() * rend.sin(turn).to_i64()
+            let fy = still.y.to_i64() * 65536 + foot.to_i64() * rend.cos(turn).to_i64()
             for step in -40..200i32 {
-                let p = still.stretch(step * 1000, foot)
+                let p = stretch(still, step * 1000, foot)
                 assert p.mirror && p.flash == 7 && p.turn == turn && if step > 0 { p.scale > scale && p.wide < wide } else { p.scale <= scale && p.wide >= wide }
                 // `wide` has steps too, so the area is right to half of one.
                 assert apart(p.scale.to_i64() * p.scale.to_i64() * p.wide.to_i64(), area) * 2 <= p.scale.to_i64() * p.scale.to_i64()
                 let far = foot.to_i64() * p.scale.to_i64() / scale.to_i64()
-                assert apart(p.x.to_i64() * 65536 - far * sin(turn).to_i64(), fx) <= 3 * 65536 && apart(p.y.to_i64() * 65536 + far * cos(turn).to_i64(), fy) <= 3 * 65536
+                assert apart(p.x.to_i64() * 65536 - far * rend.sin(turn).to_i64(), fx) <= 3 * 65536 && apart(p.y.to_i64() * 65536 + far * rend.cos(turn).to_i64(), fy) <= 3 * 65536
             }
         }
     }
-    let same = Put { x: 5, y: 6, scale: 300, wide: 200, turn: 77 }
-    assert same.stretch(0, 9000) == same
+    let same = rend.Put { x: 5, y: 6, scale: 300, wide: 200, turn: 77 }
+    assert stretch(same, 0, 9000) == same
     // Far too much stops at four times and at a quarter. What `put` refuses stays as it is.
-    assert same.stretch(0x7fffffff).scale == 1200 && same.stretch(-0x7fffffff).scale == 75
-    assert Put { scale: 0, ..same }.stretch(9999, 9999).scale == 0 && Put { scale: 0xffffffff, ..same }.stretch(1).scale == 0xffffffff
+    assert stretch(same, 0x7fffffff).scale == 1200 && stretch(same, -0x7fffffff).scale == 75
+    assert stretch(rend.Put { scale: 0, ..same }, 9999, 9999).scale == 0 && stretch(rend.Put { scale: 0xffffffff, ..same }, 1).scale == 0xffffffff
 }
 
 test "an angle below 0 is a turn" {
     assert turned(0) == 0 && turned(-1) == 0xffff && turned(65536) == 0 && turned(-9000) == 56536 && turned(-0x7fffffff) == 1
+}
+
+test "a stretch that nothing shows leaves everything" {
+    let p = rend.Put { x: -0x7fffffff - 1, y: 0x7fffffff, scale: 300, wide: 200, turn: 77 }
+    for by in [0i32, 1, -1, 100, -100] { assert stretch(p, by, 9000) == p }
+    // Without a foot the middle stays, whatever the turn.
+    for by in [-49152i32, -3000, 3000, 196608] {
+        let q = stretch(p, by)
+        assert q.x == p.x && q.y == p.y && q.scale != p.scale && q.wide != p.wide
+    }
 }
 
 /// The ticks until it rests at its target, after which it has to stay there. 0 if it never does.
@@ -136,37 +147,43 @@ test "every spring arrives exactly, rests and never runs away" {
         for brake in [2u32, 5, 20, 50, 150, 300, 500, 700, 999, 1000] {
             for from in [-1i32, 1, 3, 1000, -256000] {
                 let far: i64 = 0
-                assert rests(Pull { swing, brake }, from, 0, 0, mut far) != 0
+                assert rests(pull(swing, brake), from, 0, 0, mut far) != 0
                 assert far * 4 <= apart(from.to_i64(), 0) * 5 + 4
             }
         }
     }
+    // At rest nothing moves it, not even at the end of the numbers.
+    let end = -0x7fffffffi32 - 1
+    let last = Spring { at: end }
+    last.follow(pull(), end)
+    assert last == Spring { at: end }
     // Settings out of bounds count as the closest ones.
+    assert pull(0, 0) == pull(4, 1) && pull(0xffffffff, 0xffffffff) == pull(500, 1000) && pull() == pull(24, 300)
     let far: i64 = 0
     let quick = Spring { at: 900 }
-    quick.follow(Pull { swing: 0, brake: 0xffffffff }, -900)
-    assert quick.at == -900 && rests(Pull { swing: 0, brake: 0xffffffff }, 900, -900, 0, mut far) == 2
-    assert rests(Pull { swing: 0xffffffff, brake: 500 }, 900, -900, 77, mut far) != 0
+    quick.follow(pull(0, 0xffffffff), -900)
+    assert quick.at == -900 && rests(pull(0, 0xffffffff), 900, -900, 0, mut far) == 2
+    assert rests(pull(0xffffffff, 500), 900, -900, 77, mut far) != 0
 }
 
 test "a spring survives the farthest targets and the hardest kicks" {
-    for how in [Pull { swing: 4, brake: 1 }, Pull {}, Pull { swing: 500, brake: 1000 }] {
+    for how in [pull(4, 1), pull(), pull(500, 1000)] {
         let s = Spring {}
         for tick in 0..2000u32 {
             let far = if tick / 7 % 2 == 0 { -0x7fffffffi32 - 1 } else { 0x7fffffff }
             if tick % 5 == 0 { s.kick(far) }
-            if tick % 3 == 0 { s.aim(how, roll(1, tick)) } else { s.follow(how, far) }
+            if tick % 3 == 0 { s.aim(how, rend.roll(1, tick)) } else { s.follow(how, far) }
             let _ = s.show(Spring { at: far }, 77)
             assert s.rest >= 0 && s.rest < 4096
         }
         // And it still finds home.
-        for _ in 0..20000 { s.follow(Pull {}, 500) }
+        for _ in 0..20000 { s.follow(pull(), 500) }
         assert s == Spring { at: 500 }
     }
 }
 
 test "a spring swings and brakes as it says" {
-    let how = Pull { swing: 24, brake: 60 }
+    let how = pull(24, 60)
     let s = Spring { at: 100000 }
     let turns: [u32; 4] = [0; 4]
     let peaks: [i64; 4] = [0; 4]
@@ -189,7 +206,7 @@ test "a spring swings and brakes as it says" {
 
 test "a spring goes as far past its target as docs/drawing.md says" {
     for (swing, brake, past, rest) in [(24u32, 60u32, 69i64, 321u32), (24u32, 150u32, 38i64, 123u32), (24u32, 300u32, 12i64, 58u32), (24u32, 500u32, 2i64, 32u32), (60u32, 150u32, 9i64, 128u32)] {
-        let how = Pull { swing, brake }
+        let how = pull(swing, brake)
         let s = Spring { at: -25600 }
         let far: i64 = 0
         for _ in 0..rest {
@@ -202,7 +219,7 @@ test "a spring goes as far past its target as docs/drawing.md says" {
 }
 
 test "a turn takes the shorter way around" {
-    let how = Pull { swing: 30, brake: 400 }
+    let how = pull(30, 400)
     let s = Spring { at: 65000 }
     let before = s
     for _ in 0..200 {

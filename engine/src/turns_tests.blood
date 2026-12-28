@@ -51,5 +51,12 @@ test "roots round down" {
         let r = root(n).to_u64()
         assert r * r <= n && (r + 1) * (r + 1) > n
     }
+    // On both sides of squares of every size, where one too many would show.
+    for shift in 0..32u64 {
+        for n in 0..2000u32 {
+            let r = std.num.max((roll(shift.to_u32(), n) | 0x80000000).to_u64() >> shift, 1)
+            assert root(r * r) == r.to_u32() && root(r * r - 1) == (r - 1).to_u32() && root(r * r + 2 * r) == r.to_u32()
+        }
+    }
     assert root(0xffffffffffffffff) == 0xffffffff && root(0xfffffffe00000001) == 0xffffffff && root(0xfffffffe00000000) == 0xfffffffe
 }

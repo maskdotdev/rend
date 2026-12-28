@@ -54,19 +54,13 @@ pub fn distance(x: i32, y: i32) -> u32 {
 }
 
 /// The whole square root.
+@overflow(wrap)
 pub fn root(n: u64) -> u32 {
-    let rest = n
-    let found: u64 = 0
-    let bit: u64 = 0x4000000000000000
-    while bit > rest { bit = bit >> 2 }
-    while bit != 0 {
-        if rest >= found + bit {
-            rest -= found + bit
-            found = (found >> 1) + bit
-        } else {
-            found = found >> 1
-        }
-        bit = bit >> 2
-    }
-    found.to_u32()
+    if n == 0 { return 0 }
+    // Newton's steps from the power of 2 above it, which is at most twice as large. Each one doubles the digits that
+    // are right, so after five it is at most 1 too large.
+    let x: u64 = 1u64 << (((63 - n.leading_zeros()) >> 1) + 1)
+    for _ in 0..5 { x = (x + n / x) >> 1 }
+    if x > n / x { x -= 1 }
+    x.to_u32()
 }

@@ -403,23 +403,23 @@ An explosion looks good when its parts differ. Let a large flash last a few tick
 
 ## Swings, bounces and drawn movements
 
-Most movements follow from when they began. Keep that tick in the world, and [`engine/src/motion.blood`](../engine/src/motion.blood) says how things stand at any moment. A replay, a fork and the pictures between two ticks need nothing more.
+Most movements follow from when they began. Keep that tick in the world, and the package [`motion`](../engine/motion/src/motion.blood) says how things stand at any moment. A replay, a fork and the pictures between two ticks need nothing more. A game names it in its `package.blood`, as `deps: [Dep { name: "rend" }, Dep { name: "motion" }]`. One that does not is built without it.
 
 ```blood
 const HIT: u32 = 11 // the rule lands the blow in this tick, and the table reads it too
-const SWING: [rend.Key; 4] = [
-    rend.Key { at: 0, to: 0 }, rend.Key { at: 7, to: -6000, ease: .Out },
-    rend.Key { at: HIT, to: 16000, ease: .In }, rend.Key { at: 30, to: 0, ease: .Both }
+const SWING: [motion.Key; 4] = [
+    motion.Key { at: 0, to: 0 }, motion.Key { at: 7, to: -6000, ease: .Out },
+    motion.Key { at: HIT, to: 16000, ease: .In }, motion.Key { at: 30, to: 0, ease: .Both }
 ]
-const WALK: [rend.Cel; 2] = [
-    rend.Cel { from: rend.Rect { x: 0, y: 0, w: 48, h: 48 }, ticks: 6 }, rend.Cel { from: rend.Rect { x: 48, y: 0, w: 48, h: 48 }, ticks: 9 }
+const WALK: [motion.Cel; 2] = [
+    motion.Cel { from: rend.Rect { x: 0, y: 0, w: 48, h: 48 }, ticks: 6 }, motion.Cel { from: rend.Rect { x: 48, y: 0, w: 48, h: 48 }, ticks: 9 }
 ]
-const TAIL: rend.Pull = rend.Pull { swing: 24, brake: 150 }
+const TAIL: motion.Pull = motion.pull(24, 150) // swing and brake
 
 @derive(Copy) @repr(C)
 pub struct World {
     // `now` stands still in a hit-stop and `tick` does not.
-    tick: u32 = 0, now: u32 = 1000, still: u32 = 0, struck: u32 = 0, x: i32 = 0, y: i32 = 0, tail: rend.Spring = rend.Spring {}
+    tick: u32 = 0, now: u32 = 1000, still: u32 = 0, struck: u32 = 0, x: i32 = 0, y: i32 = 0, tail: motion.Spring = motion.Spring {}
 }
 
 fn World.advance(mut w: World, strike: bool) {
@@ -435,11 +435,11 @@ fn World.advance(mut w: World, strike: bool) {
 }
 
 fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
-    let age = rend.age(before.now, w.now, blend, w.struck)
-    let turn = rend.turned(rend.track(SWING, age))
+    let age = motion.age(before.now, w.now, blend, w.struck)
+    let turn = motion.turned(motion.track(SWING, age))
     // The feet are 24 pixels below the middle and stay where they are.
-    let put = rend.Put { x: w.x, y: w.y, turn }.stretch(rend.wobble(age, 14, 9) / 6, 24 * 256)
-    c.put(rend.cycle(WALK, rend.moment(before.tick, w.tick, blend)), put)
+    let put = motion.stretch(rend.Put { x: w.x, y: w.y, turn }, motion.wobble(age, 14, 9) / 6, 24 * 256)
+    c.put(motion.cycle(WALK, rend.moment(before.tick, w.tick, blend)), put)
     c.disc(w.tail.show(before.tail, blend), w.y, 4 * 256, 0xffd27aff)
 }
 ```
@@ -450,14 +450,14 @@ fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
 | `track(keys, age)` | A value on its way through a table. `ease` says how it comes to a key: `.Line`, `.In` starts slowly, `.Out` ends slowly, `.Both` does both and `.Step` jumps when the time has come. For a wind-up or a follow-through, add a key past the goal |
 | `cel(cels, age)`, `cycle(cels, age)` | The picture of a drawn movement, each with its own number of ticks. `cel` stays on the last one and `cycle` begins again |
 | `wobble(age, period, half)` | A swing between -65536 and 65536 that starts at 0. One swing there and back takes `period` ticks, and every `half` ticks it becomes half as wide |
-| `Put.stretch(by, foot)` | Taller and thinner by a part in 65536ths, or flatter and wider below 0. The area stays the same, and so does the foot, `foot` units below the middle. Give a number below 0 for something that hangs |
+| `stretch(put, by, foot)` | Taller and thinner by a part in 65536ths, or flatter and wider below 0. The area stays the same, and so does the foot, `foot` units below the middle. Give a number below 0 for something that hangs |
 | `turned(angle)` | An angle that may be below 0, as a turn |
 
 **Put what stands still in a hit-stop on a clock that stands still.** An `age` on that clock gives the same picture for every `blend`. An age on a clock that goes on makes a stopped figure tremble on a fast display, even if the rules hold it. Sparks and smoke belong on the clock that goes on. Give `describe` that one too, or fast displays show only 60 pictures a second until the stop is over.
 
 A table begins when `began` is the current tick, so start `now` late enough that nothing seems to have begun at tick 0. When a movement begins during another, its value jumps to the first key. Take the tick of a hit from the same constant as the table, as `HIT` above. Then the picture cannot show the blow before or after the rule counts it. Draw a flash or a splash only from an age of 0 on, or a fast display shows it while the blow is still on its way.
 
-A `Spring` is for something that follows a target nobody knows in advance, like a tail, a rope or a needle. It is a field of three words that steps once per tick. `follow` goes to a place, `aim` to a turn by the shorter way, `kick` pushes it and `show` gives the place between two ticks. `swing` is how many ticks it takes to the other side and back, from 4 to 500, and `brake` how many thousandths of its speed it loses in a tick. It always arrives and then rests. Begin it with `at` where its target is, or it comes flying from 0.
+A `Spring` is for something that follows a target nobody knows in advance, like a tail, a rope or a needle. It is a field of three words that steps once per tick. `follow` goes to a place, `aim` to a turn by the shorter way, `kick` pushes it and `show` gives the place between two ticks. `pull(swing, brake)` says how it moves: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and `brake` how many thousandths of its speed it loses in a tick. Write it as a constant, as `TAIL` above. Then the compiler works out the roots and sines in it, and a tick is a few multiplications. It always arrives and then rests. Begin it with `at` where its target is, or it comes flying from 0.
 
 | `swing` | `brake` | Goes past its target by | Rests after moving 100 pixels |
 | ---: | ---: | ---: | ---: |
