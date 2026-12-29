@@ -1,0 +1,85 @@
+namespace studio
+
+fn wrapped(mut v: ui.View<Msg>, key: str, value: str, color: u32, face: u8 = 0, height: f32 = 48.0) {
+    let style = v.style(ui.Style { color: .Some(ink(color)), font: ui.Font.sized(12.0, face), clip_children: true })
+    v.text_box(key, value, .Fill, .Fixed(height), style)
+}
+
+fn code_view(s: Studio, mut v: ui.View<Msg>, width: f32) {
+    let bg = surface(mut v, BOARD)
+    let small = width < 1050.0
+    v.col("code", ui.Box { h: .Fill, style: bg }) { mut v =>
+        v.row("file", ui.Box { h: .Fixed(54.0), pad: ui.Insets.xy(22.0,0.0), gap: 10.0, align: .Center }) { mut v =>
+            button(mut v, "level", .Code, "src/level.blood", toggle(!s.sprite_code), .SpriteCode(false))
+            button(mut v, "sprite", .Pencil, "src/sprite.blood", toggle(s.sprite_code), .SpriteCode(true))
+            v.space()
+            label(mut v, if s.exported.is_empty() { "Source preview" } else { "Exported source" }, MUTED, 12.0)
+        }
+        line(mut v, "source-line")
+        if !package_name(s.name) {
+            v.col("invalid", ui.Box { pad: ui.Insets.all(24.0) }) { mut v =>
+                label(mut v, "Choose a valid game name to preview the source.", SECONDARY)
+            }
+            return
+        }
+        let source = if s.sprite_code { sprite_code(s.project.editor.player, s.name) }
+            else { level_code(s.project.editor.scene.level, s.name) }
+        let lines = source.lines()
+        v.scroll(if s.sprite_code { "art" } else { "listing" }, ui.Box { h: .Fill, pad: ui.Insets.xy(if small { 10.0 } else { 22.0 },20.0) }) { mut v =>
+            for i in 0..lines.len() {
+                let text = lines[i]
+                let color = if i == 0 { MINT } else if i == 2 { MUTED } else if i == 3 { 0xe7b3ffu32 } else { SECONDARY }
+                v.row_at("line", i, ui.Box { h: .Fixed(if small { 19.0 } else { 23.0 }), align: .Center, gap: 12.0 }) { mut v =>
+                    v.col("n", ui.Box { w: .Fixed(20.0), align: .End }) { mut v =>
+                        label(mut v, "${i+1}", 0x71798b, 11.0, 4)
+                    }
+                    if !text.is_empty() { label(mut v, text, color, if s.sprite_code && text.len() > 74 { 8.5 } else if small { 11.0 } else { 13.0 }, 4) }
+                }
+            }
+        }
+    }
+}
+
+fn export_view(s: Studio, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let side = if w < 1050.0 { 324.0f32 } else { 376.0 }
+    let pad = if w < 1050.0 { 20.0f32 } else { 28.0 }
+    let done = !s.exported.is_empty()
+    v.row("export", ui.Box { h: .Fill }) { mut v =>
+        code_view(s, mut v, w)
+        let border = surface(mut v, DIVIDER)
+        v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: border })
+        let panel = surface(mut v, PANEL)
+        v.col("options", ui.Box { w: .Fixed(side), h: .Fill, pad: ui.Insets.all(pad), gap: 12.0, style: panel }) { mut v =>
+            if h >= 716.0 {
+                let size = side - 2.0 * pad
+                v.image("thumbnail", ui.Size { w: size, h: size * 0.5625 }, s.image)
+                v.spacer("breath", .Fill, .Fixed(4.0))
+            }
+            label(mut v, if done { "Game exported" } else { "Blood project" }, TEXT, 20.0, 3)
+            if done {
+                wrapped(mut v, "where", s.exported, MINT, 4, 65.0)
+                label(mut v, "Run from your Rend checkout", SECONDARY, 13.0, 2)
+                wrapped(mut v, "run", "./rend run ${s.name} --target web", TEXT, 4)
+                wrapped(mut v, "note", "For a game outside examples/, replace the game name in this command with the full folder path above.", SECONDARY, 0, 74.0)
+                v.space()
+                button(mut v, "done", .Check, "Done", .Primary, .Back, "", -1.0, 40.0)
+            } else {
+                wrapped(mut v, "detail", "Includes the level, artwork, movement, controls and a player bot. Edit the exported files directly in Rend.", SECONDARY, 0, 58.0)
+                label(mut v, "Game name", TEXT, 13.0, 2)
+                let style = field_style(mut v, false)
+                v.field("name", "Game name", s.name, ui.FieldSpec { style, h: .Fixed(38.0) }, |move text| .Name(move text))
+                label(mut v, "Lowercase letters and digits, up to 32.", MUTED, 12.0)
+                v.spacer("break", .Fill, .Fixed(6.0))
+                label(mut v, "New folder", TEXT, 13.0, 2)
+                let problem = name_error(s.name)
+                let folder = if problem.is_empty() { std.path.join(s.project.output, s.name) } else { s.project.output.clone() }
+                wrapped(mut v, "folder", folder, SECONDARY, 4, 62.0)
+                v.space()
+                if !s.error.is_empty() { wrapped(mut v, "message", s.error, CORAL, 0, 42.0) }
+                else if !problem.is_empty() { wrapped(mut v, "invalid", problem, CORAL, 0, 42.0) }
+                else { label(mut v, "Existing folders are never replaced.", MUTED, 12.0) }
+                button(mut v, "write", .Code, "Export game", if problem.is_empty() { .Primary } else { .Disabled }, .Export, "", -1.0, 40.0)
+            }
+        }
+    }
+}

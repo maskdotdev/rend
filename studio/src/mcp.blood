@@ -1,0 +1,169 @@
+namespace studio
+
+// MCP over stdio. A single connection owns the project and may show its live, shared window.
+@derive(Copy, Eq)
+enum Handshake { New, Initialized(bool), Ready(bool) } // structured results since 2025-06-18
+
+struct Connection {
+    state: Handshake = .New,
+    input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    discarding: bool = false
+}
+
+const MAX_LINE: u64 = 65536
+
+fn rpc_error(id: str, code: i32, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+fn result(id: str, json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$json}"
+}
+
+fn tool_answer(id: str, value: str, error: bool) -> str {
+    let text = std.json.encode(value)
+    result(id, "{\"content\":[{\"type\":\"text\",\"text\":$text}],\"isError\":$error}")
+}
+
+fn data_result(id: str, json: str, data: str, structured: bool) -> str {
+    let extra = if structured { ",\"structuredContent\":$json" } else { "" }
+    let image = if data.is_empty() { "" } else { ",{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"$data\"}" }
+    result(id, "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(json)}}$image]$extra,\"isError\":false}")
+}
+
+fn tool_result(id: str, reply: ToolReply, structured: bool) -> str {
+    match reply {
+        .Text(value) => tool_answer(id, value, false)
+        .Png(data) => result(id, "{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"$data\"}],\"isError\":false}")
+        .Sprite(view, data) => data_result(id, std.json.encode(view), data, structured)
+        .Animation(info, data) => data_result(id, std.json.encode(info), data, structured)
+        .Compact(json, data) => data_result(id, json, data, false)
+        .Scene(scene) => data_result(id, std.json.encode(scene), "", structured)
+    }
+}
+
+fn invoke(mut s: Studio, id: str, params: std.json.Cursor, structured: bool) -> str needs { std.sys.Fs, LuaHost } fails { std.json.Bad } {
+    let name = params.field("name")?.as_str()?
+    let offered = match name {
+        "studio_code" => s.code_mode
+        "inspect_scene" | "render_scene" | "edit_scene" | "control_scene" | "preview_code" | "export_game"
+        | "inspect_sprite" | "convert_sprite" | "set_sprite" | "inspect_animation" | "import_sheet" | "edit_animation" => !s.code_mode
+        _ => false
+    }
+    if !offered { return rpc_error(id, -32602, "Unknown Studio tool.") }
+    let args = params.get_field("arguments")? ?? std.json.Cursor.new("{}")
+    let busy = s.drag.is_some() || s.tool != .Select || s.number.is_some() || s.exporting || s.art.busy()
+    try {
+        let before = s.project.editor.revision
+        let selected = s.project.editor.scene.selected
+        let previous = s.project.editor.preview
+        let paused = s.project.editor.paused
+        let answer = if s.code_mode { s.scripts.run(mut s.project, busy, s.images, args.decode<Script>()?)? }
+            else { call_tool(mut s.project, busy, name, args, s.images)? }
+        let changed = before != s.project.editor.revision || previous != s.project.editor.preview || paused != s.project.editor.paused ||
+            selected != s.project.editor.scene.selected || name == "control_scene" || name == "edit_scene"
+        s.redraw = s.redraw || changed || name == "export_game"
+        if changed {
+            s.release()
+            s.pause_animation()
+            if name == "import_sheet" || name == "set_sprite" { s.art.time.seek(0) }
+            s.hover = .None
+            s.art.cursor = .None
+            s.tool = .Select
+            s.error = ""
+            s.notice = if name == "studio_code" { "Agent applied a script" }
+                else if name == "edit_scene" { "Agent edited the scene" }
+                else if name == "set_sprite" { "Agent changed the player sprite" }
+                else if name == "import_sheet" || name == "edit_animation" { "Agent changed the animation" }
+                else { "Agent controlled the scene" }
+        }
+        if name == "export_game" { s.notice = "Agent exported ${args.field("name")?.as_str()?}" }
+        tool_result(id, answer, structured)
+    } catch {
+        Refusal { message } => tool_answer(id, short_name(message, 480), true)
+        std.json.Bad { at, field, expected, found } => {
+            let why = std.json.Bad { at, field, expected, found }.format()
+            tool_answer(id, short_name("Invalid arguments. $why", 480), true)
+        }
+    }
+}
+
+fn request(mut s: Studio, mut state: Handshake, frame: std.json.Cursor) -> str needs { std.sys.Fs, LuaHost } fails { std.json.Bad } {
+    let bad = rpc_error("null", -32600, "Invalid JSON-RPC request.")
+    if frame.kind()? != .Object || frame.field("jsonrpc")?.as_str()? != "2.0" { return bad }
+    let method = frame.field("method")?.as_str()?
+    let .Some(key) = frame.get_field("id")? else {
+        // A notification cannot invoke a tool, even when it happens to have a request method.
+        if method == "notifications/initialized" && state is .Initialized(structured) { state = .Ready(structured) }
+        return ""
+    }
+    let id = match key.kind()? {
+        .Str => std.json.encode(key.as_str()?)
+        .Number => "${key.as_i64()?}"
+        _ => return bad
+    }
+    if method == "ping" { return result(id, "{}") }
+    try {
+        if method == "initialize" {
+            if state != .New { return rpc_error(id, -32600, "Already initialized.") }
+            let params = frame.field("params")?
+            let requested = params.field("protocolVersion")?.as_str()?
+            let version = match requested {
+                "2024-11-05" | "2025-03-26" | "2025-06-18" => requested
+                _ => "2025-11-25"
+            }
+            state = .Initialized(version != "2024-11-05" && version != "2025-03-26")
+            let instructions = if s.code_mode { "Call studio_code with {} for status. Scripts preview by default." }
+                else { "Inspect the scene first. Use document.revision for all changes and exports." }
+            return result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rend-studio\",\"version\":\"0.5.0\"},\"instructions\":\"$instructions\"}")
+        }
+        let .Ready(structured) = state else { return rpc_error(id, -32002, "Initialize the Studio connection first.") }
+        match method {
+            "tools/list" => result(id, if s.code_mode { CODE_TOOLS } else { TOOLS })
+            "tools/call" => invoke(mut s, id, frame.field("params")?, structured)?
+            _ => rpc_error(id, -32601, "Method not found.")
+        }
+    } catch {
+        std.json.Bad { .. } => rpc_error(id, -32602, "Invalid method parameters.")
+    }
+}
+
+fn answer(mut s: Studio, mut state: Handshake, line: [u8]) -> str needs { std.sys.Fs, LuaHost } {
+    let parse_error = rpc_error("null", -32700, "Expected one JSON request per line.")
+    let scanner = std.json.Cursor.new(line)
+    if (scanner.next_doc() ?? return parse_error).is_none() { return parse_error }
+    let tail = scanner.next_doc() ?? return parse_error
+    if tail.is_some() { return parse_error }
+    request(mut s, mut state, std.json.Cursor.new(line)) ?? rpc_error("null", -32600, "Invalid JSON-RPC request.")
+}
+
+fn emit(move text: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if text.is_empty() { return true }
+    text.push("\n")
+    std.sys.Stdio.write_out_or_broken_pipe(text)?
+}
+
+/// Read at most one chunk per desktop turn. A partial request must not stall the presenter.
+fn Connection.receive(mut link: Connection, mut s: Studio) -> bool needs { std.sys.Stdio, std.sys.Fs, LuaHost } fails { std.sys.IoError } {
+    let start = 0u64
+    let scan = link.input.len()
+    let count = std.sys.Stdio.read_in_max(mut link.input, 8192)?
+    if count == 0 { return false }
+    loop {
+        let end = link.input.view_of().find_byte(scan, link.input.len(), '\n')
+        if !link.discarding && end - start > MAX_LINE {
+            if !emit(rpc_error("null", -32600, "A Studio request may contain up to 65536 bytes."))? { return false }
+            link.discarding = true
+        }
+        if end == link.input.len() { break }
+        if !link.discarding {
+            let reply = answer(mut s, mut link.state, link.input.view_of()[start..end])
+            if !emit(move reply)? { return false }
+        }
+        link.discarding = false
+        start = end + 1
+        scan = start
+    }
+    if link.discarding { link.input.clear() } else { link.input.consume(start) }
+    true
+}

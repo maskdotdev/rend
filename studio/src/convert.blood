@@ -1,0 +1,266 @@
+namespace studio
+
+@derive(Copy, Eq, std.Json)
+struct Conversion {
+    size: u64 = 32, colors: u64 = 12,
+    remove_background: bool = false, trim: bool = false, outline: bool = false
+}
+
+fn Photo.defaults(photo: Photo) -> Conversion {
+    let edge = std.num.max(photo.width, photo.height)
+    // Import existing pixel art without shifting the grid, taking away its border or reducing its colors.
+    if edge <= MAX_SIDE { return Conversion { size: edge, colors: MAX_INKS } }
+    let flat = !photo.cut.is_empty()
+    Conversion { remove_background: flat, trim: flat || photo.transparent, outline: flat || photo.transparent }
+}
+
+@derive(Copy)
+struct Area { x: u64, y: u64, w: u64, h: u64 }
+
+fn Photo.bounds(photo: Photo, settings: Conversion) -> Area fails { Refusal } {
+    let w = photo.source.w.to_u64()
+    let h = photo.source.h.to_u64()
+    if !settings.trim { return Area { x: 0, y: 0, w, h } }
+    let left = w
+    let right = 0u64
+    let top = h
+    let bottom = 0u64
+    for y in 0..h {
+        for x in 0..w {
+            let i = y*w+x
+            if settings.remove_background && photo.cut[i] != 0 { continue }
+            if photo.source.pixels[i*4+3] < 128 { continue }
+            left = std.num.min(x, left)
+            right = std.num.max(x+1, right)
+            top = std.num.min(y, top)
+            bottom = std.num.max(y+1, bottom)
+        }
+    }
+    if right == 0 { fail Refusal { message: "No visible pixels. Try keeping the background." } }
+    Area { x: left, y: top, w: right - left, h: bottom - top }
+}
+
+@derive(Copy)
+struct Mean { r: u64 = 0, g: u64 = 0, b: u64 = 0, weight: u64 = 0 }
+
+fn Mean.add(mut m: Mean, c: u32, a: u64) {
+    m.r += (c >> 16).to_u64() * a
+    m.g += (c >> 8 & 255).to_u64() * a
+    m.b += (c & 255).to_u64() * a
+    m.weight += a
+}
+
+fn Mean.rgb(m: Mean) -> u32 {
+    let n = m.weight
+    (((m.r + n/2) / n) << 16 | ((m.g + n/2) / n) << 8 | (m.b + n/2) / n).to_u32()
+}
+
+fn light(c: u32) -> u32 { (3 * (c >> 16) + 6 * (c >> 8 & 255) + (c & 255)) / 10 }
+
+fn distance(a: u32, b: u32) -> i32 {
+    let r = (a >> 16).to_i32() - (b >> 16).to_i32()
+    let g = (a >> 8 & 255).to_i32() - (b >> 8 & 255).to_i32()
+    let z = (a & 255).to_i32() - (b & 255).to_i32()
+    2*r*r + 3*g*g + 2*z*z
+}
+
+const CLEAR: u32 = 0x1000000
+
+// Split a mixed cell on its strongest color edge. A small stroke crossing a light cell
+// can then keep its own ink instead of becoming a band of muddy intermediate shades.
+fn Photo.sample(photo: Photo, area_box: Area, cut: bool) -> u32 {
+    let p = photo.source.pixels.view_of()
+    let pitch = photo.source.w.to_u64()
+    let all = Mean {}
+    let highlights = Mean {}
+    let shadows = 0u64
+    let lo = [255u32; 3]
+    let hi = [0u32; 3]
+    for y in area_box.y..area_box.y + area_box.h {
+        for i in y*pitch + area_box.x..y*pitch + area_box.x + area_box.w {
+            if cut && photo.cut[i] != 0 { continue }
+            let a = p[4*i+3].to_u64()
+            if a == 0 { continue }
+            let c = rgb_at(p, i)
+            all.add(c, a)
+            if light(c) >= 240 { highlights.add(c, a) }
+            if light(c) < 65 { shadows += a }
+            for j in 0..3u64 {
+                let v = p[4*i+j].to_u32()
+                lo[j] = std.num.min(lo[j], v)
+                hi[j] = std.num.max(hi[j], v)
+            }
+        }
+    }
+    let area = area_box.w * area_box.h
+    if all.weight < area * (if area == 1 { 128u64 } else { 108u64 }) { return CLEAR }
+    // Preserve a small, bright glint on a dark surface even if it loses the majority vote.
+    if highlights.weight * 5 >= all.weight && shadows * 5 >= all.weight * 2 { return highlights.rgb() }
+    let rgb = all.rgb()
+    let axis = 0u64
+    for j in 1..3u64 { if hi[j]-lo[j] > hi[axis]-lo[axis] { axis = j } }
+    if hi[axis]-lo[axis] < 68 { return rgb }
+    let edge = (rgb >> (16 - 8 * axis.to_u32())) & 255
+    let low = Mean {}
+    let high = Mean {}
+    for y in area_box.y..area_box.y + area_box.h {
+        for i in y*pitch + area_box.x..y*pitch + area_box.x + area_box.w {
+            if cut && photo.cut[i] != 0 { continue }
+            let a = p[4*i+3].to_u64()
+            if p[4*i+axis].to_u32() < edge { low.add(rgb_at(p, i), a) }
+            else { high.add(rgb_at(p, i), a) }
+        }
+    }
+    if low.weight == 0 || high.weight == 0 { return rgb }
+    let a = low.rgb()
+    let b = high.rgb()
+    if distance(a,b) < 12000 { return rgb }
+    if low.weight * 4 >= all.weight && light(a) + 85 < light(b) && light(a) < 70 { return a }
+    if high.weight * 4 >= all.weight && light(b) + 85 < light(a) && light(b) < 70 { return b }
+    if low.weight >= high.weight { a } else { b }
+}
+
+fn nearest(palette: [u32], c: u32) -> u64 {
+    let best = 0u64
+    let d = distance(palette[0], c)
+    for i in 1..palette.len() {
+        let diff = distance(palette[i], c)
+        if diff < d { best = i; d = diff }
+    }
+    best
+}
+
+// Seed from dark to distant colors so tiny accents can win a slot. Then fit to
+// the output cells, with stable tie breaks and no dependence on a random seed.
+fn inks(cells: [u32], limit: u64) -> Vec<u32> fails { Refusal } {
+    let dark = CLEAR
+    for c in cells { if c != CLEAR && (dark == CLEAR || light(c) < light(dark)) { dark = c } }
+    if dark == CLEAR { fail Refusal { message: "No visible pixels. Increase the size or trim empty space." } }
+    let colors = Vec.new<u32>()
+    colors.push(dark)
+    let distances = Vec.filled<i32>(cells.len(), 1000000)
+    while colors.len() < limit {
+        let far = 0i32
+        let next = 0u32
+        let last = colors[colors.len()-1]
+        for i in 0..cells.len() {
+            let c = cells[i]
+            if c == CLEAR { continue }
+            distances[i] = std.num.min(distances[i], distance(c, last))
+            if distances[i] > far { next = c; far = distances[i] }
+        }
+        if far == 0 { break }
+        colors.push(next)
+    }
+    for _ in 0..8u64 {
+        let sums = [Mean {}; 16]
+        for c in cells {
+            if c != CLEAR { sums[nearest(colors.view_of(), c)].add(c, 1) }
+        }
+        let stable = true
+        for i in 0..colors.len() {
+            if sums[i].weight == 0 { continue }
+            let rgb = sums[i].rgb()
+            if rgb != colors[i] { stable = false; colors[i] = rgb }
+        }
+        if stable { break }
+    }
+    colors
+}
+
+// Round boundaries, rather than the size of a block. The last sample always
+// includes the last source pixel. Use the center for an enlarged cell.
+fn span(at: u64, from: u64, to: u64) -> (u64, u64) {
+    if from <= to { return ((2*at+1)*from/(2*to), 1) }
+    let left = (at * from + to/2) / to
+    (left, ((at+1) * from + to/2) / to - left)
+}
+
+fn Conversion.dimensions(settings: Conversion, bounds: Area) -> (u64,u64) fails { Refusal } {
+    if settings.size == 0 || settings.size > MAX_SIDE || settings.colors < 2 || settings.colors > MAX_INKS {
+        fail Refusal { message: "Use an edge of 1 to 64 pixels and 2 to 16 colors." }
+    }
+    if settings.outline && settings.size < 3 { fail Refusal { message: "An outline needs at least 3 pixels." } }
+    fit(bounds.w, bounds.h, settings.size - (if settings.outline { 2u64 } else { 0 }))
+}
+
+fn Photo.sample_frame(photo: Photo, bounds: Area, w: u64, h: u64, cut: bool, mut cells: Vec<u32>) {
+    for y in 0..h {
+        let (top, height) = span(y, bounds.h, h)
+        for x in 0..w {
+            let (left, width) = span(x, bounds.w, w)
+            let area_box = Area { x: bounds.x + left, y: bounds.y + top, w: width, h: height }
+            cells.push(photo.sample(area_box, cut))
+        }
+    }
+}
+
+fn Photo.convert(photo: Photo, settings: Conversion) -> Sprite fails { Refusal } {
+    if settings.remove_background && photo.cut.is_empty() {
+        fail Refusal { message: "No solid background found along the edges." }
+    }
+    let bounds = photo.bounds(settings)?
+    let (w,h) = settings.dimensions(bounds)?
+    let cells = Vec.new<u32>()
+    photo.sample_frame(bounds, w, h, settings.remove_background, mut cells)
+    let exact = w == photo.width && h == photo.height && !settings.remove_background
+    colorize(cells.view_of(), w, h, settings, exact)?.frame(0)
+}
+
+// A sheet has one palette. Preserve exact first-use order for existing pixel
+// art, and fit larger photographs to all the cells of all frames at once.
+fn choose_palette(cells: [u32], limit: u64, exact: bool) -> Vec<u32> fails { Refusal } {
+    if exact {
+        let flat = Sprite {}
+        for c in cells {
+            if c == CLEAR { continue }
+            if flat.slot(c) == '.' || flat.count > limit { return fitted_palette(cells, limit)? }
+        }
+        if flat.count > 0 {
+            let colors = Vec.new<u32>()
+            for i in 0..flat.count { colors.push(flat.inks[i]) }
+            return colors
+        }
+    }
+    fitted_palette(cells, limit)?
+}
+
+fn fitted_palette(cells: [u32], limit: u64) -> Vec<u32> fails { Refusal } {
+    let colors = inks(cells, limit)?
+    for i in 0..colors.len() {
+        let c = colors[i]
+        let j = i
+        while j > 0 && light(colors[j-1]) > light(c) { colors[j] = colors[j-1]; j -= 1 }
+        colors[j] = c
+    }
+    colors
+}
+
+fn colorize(cells: [u32], w: u64, h: u64, settings: Conversion, exact: bool) -> Animation fails { Refusal } {
+    let pad = if settings.outline { 1u64 } else { 0u64 }
+    let colors = choose_palette(cells, settings.colors - pad, exact && pad == 0)?
+    let base = blank(w + 2*pad, h + 2*pad)
+    if settings.outline { let _ = base.slot(0x13152c) }
+    let marks = [0u8; 16]
+    for i in 0..colors.len() { marks[i] = base.slot(colors[i]) }
+    let result = Animation {}
+    for frame in 0..cells.len() / (w*h) {
+        let s = base
+        for y in 0..h {
+            for x in 0..w {
+                let c = cells[(frame*h+y)*w+x]
+                if c == CLEAR { continue }
+                let at = s.at(x+pad, y+pad)
+                s.cells[at] = marks[nearest(colors.view_of(), c)]
+                if settings.outline {
+                    let stride = s.w + 1
+                    for i in [at-1, at+1, at-stride, at+stride] {
+                        if s.cells[i] == '.' { s.cells[i] = 'A' }
+                    }
+                }
+            }
+        }
+        result.frames.push(s)
+    }
+    result
+}

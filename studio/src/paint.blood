@@ -1,0 +1,241 @@
+namespace studio
+
+@derive(Copy, Eq)
+enum Brush { Pencil, Eraser, Fill, Pick }
+
+@derive(Copy)
+struct Stroke {
+    draft: Sprite, mark: u8,
+    last: Option<Pointer> = .None
+}
+
+struct Painter {
+    active: bool = false,
+    time: Timeline = Timeline {},
+    thumbs: [ui.ImageId; 64] = [ui.ImageId.none(); 64],
+    brush: Brush = .Pencil, ink: u64 = 0, grid: bool = false,
+    cursor: Option<Pointer> = .None, stroke: Option<Stroke> = .None,
+    hex: Option<str> = .None, adding: bool = false,
+    starter: Sprite = courier_sprite(),
+    preview: Option<Import> = .None, browser: Option<Browser> = .None,
+    folder: str = "", home: str = "",
+    drawing: ui.ImageId = ui.ImageId.none(), crop: ui.ImageId = ui.ImageId.none(),
+    source: ui.ImageId = ui.ImageId.none(), upload: bool = false
+}
+
+enum PaintAction {
+    Open, Restore, Brush(Brush), Grid, Draw(Pointer), Swatch(u64),
+    BeginColor, AddColor, Color(str), EndColor,
+    Browse(bool), Visit(str), Path(str), FileName(str), Go,
+    Convert(Conversion), Slice(Option<Grid>), Time(Transport), OneFrame(bool), Accept
+}
+
+fn Painter.busy(a: Painter) -> bool {
+    a.stroke.is_some() || a.hex.is_some() || a.preview.is_some() || a.browser.is_some()
+}
+
+fn Studio.original(s: Studio) -> Sprite {
+    let player = s.project.editor.player
+    let saved = player.frame(std.num.min(s.art.time.index, player.len()-1))
+    if saved.w == 0 { s.art.starter } else { saved }
+}
+
+fn Studio.artwork(s: Studio) -> Sprite {
+    if s.art.preview is .Some(p) { return p.result.frame(s.active_frame()) }
+    if s.art.stroke is .Some(stroke) { return stroke.draft }
+    s.original()
+}
+
+fn Painter.index(a: Painter, art: Sprite) -> u64 { std.num.min(a.ink, art.count - 1) }
+
+fn Sprite.inside(s: Sprite, p: Pointer) -> bool {
+    p.x >= 0 && p.y >= 0 && p.x < s.w.to_i32() && p.y < s.h.to_i32()
+}
+
+// The drag owns a private drawing until release. Interpolate sparse input
+// events and break the line on leaving the canvas so re-entry never cuts across it.
+fn Stroke.extend(mut stroke: Stroke, p: Pointer) {
+    if !stroke.draft.inside(p) { stroke.last = .None; return }
+    let start = stroke.last ?? p
+    let x = start.x
+    let y = start.y
+    let dx = (p.x-x).abs()
+    let dy = 0 - (p.y-y).abs()
+    let error = dx+dy
+    loop {
+        let i = stroke.draft.at(x.to_u64(), y.to_u64())
+        stroke.draft.cells[i] = stroke.mark
+        if x == p.x && y == p.y { break }
+        let twice = error * 2
+        if twice >= dy { error += dy; x += if x < p.x { 1 } else { -1 } }
+        if twice <= dx { error += dx; y += if y < p.y { 1 } else { -1 } }
+    }
+    stroke.last = .Some(p)
+}
+
+fn Sprite.flood(mut art: Sprite, at: u64, mark: u8) {
+    let old = art.cells[at]
+    if old == mark { return }
+    let todo = Vec.new<u64>()
+    let stride = art.w + 1
+    art.cells[at] = mark
+    todo.push(at)
+    while !todo.is_empty() {
+        let i = todo.pop() ?? break
+        for j in [if i > 0 { i-1 } else { i }, i+1, if i >= stride { i-stride } else { i },
+            if i+stride < stride*art.h { i+stride } else { i }] {
+            // Newlines also keep the fill from crossing the end of a row.
+            if art.cells[j] == old { art.cells[j] = mark; todo.push(j) }
+        }
+    }
+}
+
+fn Studio.paint_pointer(mut s: Studio, p: Pointer) needs { std.sys.Fs } fails { Refusal } {
+    if p.phase == .Cancel || p.phase == .Leave {
+        if p.phase == .Cancel { s.art.stroke = .None }
+        s.art.cursor = .None
+        return
+    }
+    let art = s.original()
+    s.art.cursor = if art.inside(p) { .Some(p) } else { .None }
+    if p.phase == .Down && s.art.cursor.is_some() {
+        s.pause_animation()
+        let at = art.at(p.x.to_u64(), p.y.to_u64())
+        let tool = if p.free { Brush.Eraser } else { s.art.brush }
+        let mark = if tool == .Eraser { '.' } else { 'A' + s.art.index(art).to_u8() }
+        if tool == .Pick {
+            if art.cells[at] != '.' {
+                s.art.ink = (art.cells[at] - 'A').to_u64()
+                s.art.brush = .Pencil
+            } else { s.art.brush = .Eraser }
+            return
+        }
+        if tool == .Fill {
+            if art.cells[at] == mark { return }
+            art.flood(at, mark)
+            s.draw_frame(art)?
+            return
+        }
+        s.art.stroke = .Some(Stroke { draft: art, mark })
+    }
+    if s.art.stroke is .Some(active) {
+        let stroke = active
+        stroke.extend(p)
+        if p.phase == .Up {
+            s.art.stroke = .None
+            if stroke.draft != art { s.draw_frame(stroke.draft)? }
+        } else { s.art.stroke = .Some(stroke) }
+    }
+}
+
+fn Studio.finish_color(mut s: Studio) needs { std.sys.Fs } fails { Refusal } {
+    let .Some(text) = s.art.hex else { return }
+    let value = text.clone()
+    let add = s.art.adding
+    s.art.hex = .None
+    s.art.adding = false
+    if add && value.is_empty() { return }
+    let rgb = read_color(value)?
+    let art = s.original()
+    let i = s.art.index(art)
+    if add {
+        let mark = art.slot(rgb)
+        if mark == '.' { fail Refusal { message: "The palette holds 16 colors." } }
+        if art.count != s.original().count { s.draw_frame(art)? }
+        s.art.ink = (mark - 'A').to_u64()
+        s.art.brush = .Pencil
+    } else if art.inks[i] != rgb {
+        art.inks[i] = rgb
+        s.draw_frame(art)?
+    }
+}
+
+fn Studio.paint_back(mut s: Studio, mut cmds: ui.Cmds<Msg>) {
+    s.art.cursor = .None
+    if s.art.stroke.is_some() { s.art.stroke = .None }
+    else if s.art.hex.is_some() {
+        s.art.hex = .None
+        s.art.adding = false
+        cmds.focus(ui.Id.none())
+    } else if s.art.browser.is_some() { s.art.browser = .None }
+    else if s.art.preview.take() is .Some(p) { s.art.time.seek(p.prior) }
+    else { s.pause_animation(); s.art.active = false }
+}
+
+fn Studio.paint_action(mut s: Studio, move msg: PaintAction, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } fails { Refusal } {
+    if s.art.stroke.is_some() && !(msg is .Draw(_)) { return }
+    if !(msg is .Draw(_)) { s.art.cursor = .None }
+    match move msg {
+        .Open => { s.tool = .Select; s.art.active = true }
+        .Restore => { s.project.paint(Sprite {})?; s.art.time.seek(0); s.art.ink = 0; s.art.brush = .Pencil }
+        .Time(action) => s.transport(action)?
+        .Slice(grid) => s.reslice(grid, .None)
+        .OneFrame(on) => {
+            if s.art.browser.take() is .Some(b) {
+                b.one_frame = on
+                b.name = if on { "${s.name}-frame-${s.active_frame()+1}.png" } else { "${s.name}-sheet.png" }
+                s.art.browser = .Some(move b)
+            }
+        }
+        .Brush(b) => s.art.brush = b
+        .Grid => s.art.grid = !s.art.grid
+        .Draw(p) => s.paint_pointer(p)?
+        .Swatch(i) => {
+            s.art.ink = i
+            if s.art.brush != .Fill { s.art.brush = .Pencil }
+        }
+        .BeginColor => {
+            s.pause_animation()
+            if s.art.hex.is_none() {
+                let art = s.original()
+                s.art.hex = .Some(hex_color(art.inks[s.art.index(art)]))
+            }
+        }
+        .AddColor => {
+            s.pause_animation()
+            s.art.adding = true
+            s.art.hex = .Some("")
+            cmds.focus(ui.key("root").child("paint").child("palette").child("color").child("hex"))
+        }
+        .Color(text) => s.art.hex = .Some(move text)
+        .EndColor => { cmds.focus(ui.Id.none()); s.finish_color()? }
+        .Browse(save) => s.browse(save)?
+        .Visit(path) => s.visit(path)?
+        .Path(path) => { if s.art.browser.take() is .Some(b) { b.path = move path; s.art.browser = .Some(move b) } }
+        .FileName(name) => { if s.art.browser.take() is .Some(b) { b.name = move name; s.art.browser = .Some(move b) } }
+        .Go => s.open_or_save()?
+        .Convert(settings) => {
+            if s.art.preview is .Some(old) {
+                let grid = old.grid
+                s.reslice(grid, .Some(settings))
+            }
+        }
+        .Accept => {
+            let .Some(p) = s.art.preview else { return }
+            if !p.problem.is_empty() { return }
+            let n = p.result.len()
+            s.project.animate(p.result.clone())?
+            s.art.preview = .None
+            s.art.time.seek(0)
+            s.art.brush = .Pencil
+            s.art.ink = 0
+            s.notice = if n > 1 { "Imported $n frames" } else { "Player sprite saved" }
+        }
+    }
+}
+
+fn brush_input(move e: ui.InputEvent, w: u64, h: u64) -> ui.Reply<Msg> {
+    let phase: Phase = match e.kind {
+        .Down { button: .Left, .. } | .Down { button: .Right, .. } => .Down
+        .Move => .Move
+        .Up { .. } => .Up
+        .Leave => .Leave
+        .Cancel => .Cancel
+        _ => return .Pass
+    }
+    let free = e.kind is .Down { button: .Right, .. }
+    let inside = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
+    let x = if inside { (e.x * w.to_f32() / e.rect.w).to_i32() } else { -1 }
+    let y = if inside { (e.y * h.to_f32() / e.rect.h).to_i32() } else { -1 }
+    .Send(.Art(.Draw(Pointer { phase, x, y, free })))
+}

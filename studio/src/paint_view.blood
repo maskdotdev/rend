@@ -1,0 +1,192 @@
+namespace studio
+
+fn paint_header(s: Studio, mut v: ui.View<Msg>, compact: bool) {
+    label(mut v, "/", MUTED)
+    let browser = s.art.browser.is_some()
+    let preview = s.art.preview.is_some()
+    let title = if s.art.browser is .Some(b) && b.save { "Export PNG" }
+        else if preview || browser { "Import image" } else { "Player sprite" }
+    label(mut v, title, SECONDARY, 14.0, 2)
+    v.space()
+    if browser || preview {
+        button(mut v, "cancel", .Back, "Cancel", .Plain, .Back)
+        if preview && !browser {
+            button(mut v, "another", .Folder, "Choose image", .Framed, .Art(.Browse(false)))
+            if s.art.preview is .Some(p) {
+                button(mut v, "use", .Check, if p.grid.is_some() { "Use animation" } else { "Use sprite" },
+                    if p.problem.is_empty() { .Primary } else { .Disabled }, .Art(.Accept))
+            }
+        }
+        return
+    }
+    button(mut v, "scene", .Back, "Scene", .Plain, .Back)
+    line(mut v, "first", 18.0)
+    button(mut v, "undo", .Undo, "", if s.project.editor.undo.is_empty() { .Disabled } else { .Plain }, .Do(.Undo))
+    button(mut v, "redo", .Redo, "", if s.project.editor.redo.is_empty() { .Disabled } else { .Plain }, .Do(.Redo))
+    line(mut v, "second", 18.0)
+    if !compact { button(mut v, "try", .Play, "Play", .Plain, .TogglePlay) }
+    button(mut v, "png", .Download, if s.clip().len() > 1 { "Export sheet" } else { "Export PNG" }, .Framed, .Art(.Browse(true)))
+    button(mut v, "import", .Import, "Import image", .Primary, .Art(.Browse(false)))
+}
+
+fn paint_toolbar(s: Studio, mut v: ui.View<Msg>, compact: bool) {
+    let style = surface(mut v, PANEL)
+    v.row("tools", ui.Box { h: .Fixed(54.0), gap: 5.0, align: .Center, pad: ui.Insets.xy(16.0,0.0), style }) { mut v =>
+        for (tool, symbol, title, key) in [(Brush.Pencil, Icon.Pencil, "Pencil", "B"), (.Eraser, .Eraser, "Eraser", "E"),
+            (.Fill, .Bucket, "Fill", "F"), (.Pick, .Picker, "Pick", "I")] {
+            button(mut v, title, symbol, title, toggle(s.art.brush == tool), .Art(.Brush(tool)), if compact { "" } else { key })
+        }
+        v.space()
+        if s.clip().len() == 1 {
+            button(mut v, "animate", .Film, "Animate", .Framed, .Art(.Time(.Duplicate)), "", 109.0)
+        }
+        button(mut v, "grid", .Grid, "Grid", toggle(s.art.grid), .Art(.Grid), if compact { "" } else { "G" })
+    }
+    line(mut v, "toolbar-line")
+}
+
+fn paint_marks(mut c: ui.canvas.Ctx, art: Sprite, step: f32, grid: bool, cursor: Option<Pointer>) {
+    if grid {
+        let col = ui.Color.from_rgb(0x080b15, 0.28)
+        for x in 1..art.w {
+            let dx = x.to_f32()*step
+            path(mut c,col,1.0,[dx,0.0,dx,art.h.to_f32()*step])
+        }
+        for y in 1..art.h {
+            let dy = y.to_f32()*step
+            path(mut c,col,1.0,[0.0,dy,art.w.to_f32()*step,dy])
+        }
+    }
+    if cursor is .Some(p) {
+        let x = p.x.to_f32()*step
+        let y = p.y.to_f32()*step
+        let border = [x,y,x+step,y,x+step,y+step,x,y+step,x,y]
+        path(mut c,ink(BOARD),3.0,border)
+        path(mut c,ink(0xffffff),1.5,border)
+    }
+}
+
+fn preview_crop(s: Studio, mut v: ui.View<Msg>, art: Sprite, room: f32) {
+    let (w,h) = crop_size(art)
+    let scale = std.num.max(1, (room / w.to_f32()).to_i32()).to_f32()
+    let size = ui.Size { w: w.to_f32()*scale, h: h.to_f32()*scale }
+    v.row("crop-title", ui.Box { h: .Fixed(24.0), align: .Center }) { mut v =>
+        label(mut v, "In game", TEXT, 14.0, 2)
+        v.space()
+        label(mut v, "${scale.to_i32()}×", MUTED, 12.0, 4)
+    }
+    v.row("crop", ui.Box { h: .Fixed(size.h), justify: .Center }) { mut v =>
+        v.image("stage", size, s.art.crop)
+    }
+}
+
+fn palette(s: Studio, mut v: ui.View<Msg>, art: Sprite, side: f32) {
+    let style = surface(mut v, PANEL)
+    let current = s.art.index(art)
+    let hex = hex_color(art.inks[current])
+    v.col("palette", ui.Box { h: .Fill, w: .Fixed(side), style, gap: if v.height() < 660.0 { 8.0 } else { 12.0 }, pad: ui.Insets.all(20.0) }) { mut v =>
+        preview_crop(s, mut v, art, side-40.0)
+        line(mut v, "divider")
+        v.row("palette-title", ui.Box { h: .Fixed(24.0), align: .Center }) { mut v =>
+            label(mut v, if s.clip().len() > 1 { "Shared palette" } else { "Palette" }, TEXT, 14.0, 2)
+            v.space()
+            label(mut v, "${art.count} / 16", MUTED, 12.0, 4)
+        }
+        let n = std.num.min(art.count+1, MAX_INKS)
+        v.col("chips", ui.Box { gap: 6.0 }) { mut v =>
+            for row in 0..(n+5)/6 {
+                v.row_at("row", row, ui.Box { h: .Fixed(35.0), gap: 7.0 }) { mut v =>
+                    for i in row*6..std.num.min(n, row*6+6) {
+                        if i == art.count {
+                            button(mut v, "add", .Plus, "", .Framed, .Art(.AddColor), "", 35.0, 35.0, "Add a color")
+                            continue
+                        }
+                        let active = current == i && !s.art.adding
+                        let frame = v.style(ui.Style { border: .Some(ink(if active { MINT } else { PANEL })),
+                            border_w: 2.0, radius: 7.0, hover_border: .Some(ink(TEXT)) })
+                        let chip = v.style(ui.Style { bg: .Some(ink(art.inks[i])), radius: 4.0 })
+                        v.row_at("chip", i, ui.Box { w: .Fixed(35.0), h: .Fixed(35.0), style: frame, align: .Center, justify: .Center }) { mut v =>
+                            v.on_click(.Art(.Swatch(i)))
+                            v.describe(if active { ui.SELECTED } else { 0 }, hex_color(art.inks[i]))
+                            v.rect("ink", ui.Box { w: .Fixed(27.0), h: .Fixed(27.0), style: chip })
+                        }
+                    }
+                }
+            }
+        }
+        v.row("color", ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0 }) { mut v =>
+            label(mut v, if s.art.adding { "New color" } else { "Hex color" }, SECONDARY)
+            let field = field_style(mut v, s.art.hex.is_some())
+            let value = if s.art.hex is .Some(text) { text.clone() } else { hex.clone() }
+            v.field("hex", "Hex color", value, ui.FieldSpec { style: field }, |move text| .Art(.Color(move text)))
+            v.on_input(|move e| match e.kind {
+                .Focus => .Send(.Art(.BeginColor))
+                .Blur => .Send(.Art(.EndColor))
+                _ => .Pass
+            })
+        }
+        v.space()
+        if v.height() > 670.0 {
+            wrapped(mut v, "info", if s.clip().len() > 1 {
+                "Paint one frame at a time. Palette edits change every frame."
+            } else if s.project.editor.player.frame(0).w == 0 {
+                "Animate makes two editable copies of the courier’s resting pose."
+            } else { "The sprite faces right. It flips left in play and keeps the 12 × 16 px hitbox." }, MUTED,0,46.0)
+        }
+        if s.project.editor.player.frame(0).w != 0 {
+            button(mut v, "reset", .Restart, "Restore courier", .Plain, .Art(.Restore), "", -1.0)
+        }
+        button(mut v, "code", .Code, "Export code", .Framed, .ShowExport, "", -1.0, 36.0)
+    }
+}
+
+fn paint_view(s: Studio, mut v: ui.View<Msg>, w: f32, h: f32) {
+    if s.art.browser is .Some(b) { browser_view(s, mut v, b, w); return }
+    let art = s.artwork()
+    let side = 297.0f32
+    if s.art.preview is .Some(p) { import_view(s, mut v, p, w, h, side); return }
+    let animated = s.clip().len() > 1
+    let height = h - if animated { 330.0 } else { 210.0 }
+    let scale = std.num.max(1, std.num.min((w-side-49.0)/art.w.to_f32(), height/art.h.to_f32()).to_i32()).to_f32()
+    let size = ui.Size { w: scale*art.w.to_f32(), h: scale*art.h.to_f32() }
+    v.row("paint", ui.Box { h: .Fill }) { mut v =>
+        v.col("work", ui.Box { h: .Fill }) { mut v =>
+            paint_toolbar(s, mut v, w < 1060.0)
+            let bg = surface(mut v, BOARD)
+            v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center, style: bg }) { mut v =>
+                v.stack("paper", ui.Box.fixed(size.w,size.h)) { mut v =>
+                    v.image("cells", size, s.art.drawing)
+                    v.canvas_static("hover", size, |mut c| paint_marks(mut c, art, scale, s.art.grid, s.art.cursor))
+                }
+                v.on_input(|move e| brush_input(move e, art.w, art.h))
+            }
+            if animated { timeline(s, mut v, w-side-1.0) }
+            line(mut v, "foot-line")
+            let foot = surface(mut v, PANEL)
+            v.row("foot", ui.Box { h: .Fixed(41.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(18.0,0.0), style: foot }) { mut v =>
+                if !s.error.is_empty() { label(mut v, s.error, CORAL); return }
+                if !s.notice.is_empty() { label(mut v, s.notice, MINT, 12.0); return }
+                if s.art.cursor is .Some(p) { label(mut v, "X ${p.x}   Y ${p.y}", MINT, 12.0,4) }
+                else if s.art.adding { label(mut v, "Type six hex digits, then press Enter", MINT, 12.0) }
+                else if animated {
+                    let action = if s.art.time.playing { "pause" } else { "play" }
+                    let more = if w >= 1040.0 { "    ·    Enter to try in game" } else { "" }
+                    label(mut v, "Space to $action    ·    ← → to step$more", SECONDARY,12.0)
+                }
+                else { label(mut v, "Right-click to erase    ·    Enter to play", SECONDARY,12.0) }
+                v.space()
+                if animated && !s.art.time.playing {
+                    let fps = s.clip().fps
+                    let ms = (art.hold.to_u64() * 1000 + fps/2) / fps
+                    label(mut v, "$ms ms", TEXT,12.0,4)
+                    line(mut v,"time-div",14.0)
+                }
+                label(mut v, "${art.w} × ${art.h} px", TEXT,12.0,4)
+                line(mut v,"div",14.0)
+                label(mut v, "${scale.to_i32()}×", MUTED,12.0,4)
+            }
+        }
+        v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fill, style: surface(mut v, DIVIDER) })
+        palette(s, mut v, art, side)
+    }
+}

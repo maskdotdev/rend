@@ -1,0 +1,146 @@
+namespace studio
+
+fn script(code: str, revision: Option<u64> = .None) -> Script {
+    Script { help: .None, draft: .None, code: .Some(code.clone()), revision, commit: .Some(revision.is_some()) }
+}
+
+test "MCP defaults to one small code tool with topic help and no duplicate structured content" {
+    provide { std.sys.MemFs, LuaHost } {
+        let s = fresh_studio()
+        let h = Handshake.Ready(true)
+        let list = answer(mut s, mut h, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        assert list.contains("studio_code") && !list.contains("edit_scene") && list.len() < 1000
+        assert CODE_TOOLS.len() * 10 < TOOLS.len()
+        let invalid = answer(mut s, mut h, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"inspect_scene"}}"#)
+        assert invalid.contains("-32602")
+        let req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"studio_code","arguments":{"code":"return #objects()"}}}"#
+        let answer1 = answer(mut s, mut h, req)
+        assert answer1.contains(r#"\"result\":10"#) && !answer1.contains("structuredContent") && answer1.len() < 180
+        for topic in ["scene","sprite","animation","play","export"] { assert code_help(topic)?.len() < 650 }
+        s.code_mode = false
+        assert answer(mut s, mut h, req).contains("-32602")
+    }
+}
+
+test "scripts can filter locally, preview changes and apply multiple tools as one undo" {
+    provide { std.sys.MemFs, LuaHost } {
+        let scripts = CodeSession {}
+        let p = open_project("scene.json","out")?
+        let _ = save_png(little_loop()?, "", "loop.png")?
+        let code = r#"
+            sheet{file='loop.png',columns=2,rows=2}
+            fps(12)
+            for i=1,animation().frames do pixel(i,i-1,0,'A') end
+            local crystals={}
+            for _,o in ipairs(objects()) do
+                if o.kind=='crystal' then crystals[#crystals+1]=o.id end
+            end
+            edit{op='set',id=5,x=136,width=48}
+            show('sheet')
+            return animation().frames, animation().fps, crystals
+        "#
+        let .Compact(summary,png) = scripts.run(mut p, false, ".", script(code))? else { assert false; return }
+        assert summary == r#"{"revision":0,"committed":false,"result":[3,12,[8,9,10]],"draft":1}"#
+        assert !png.is_empty() && !p.saved && p.editor.player.frames.is_empty()
+        assert !std.sys.Fs.exists("scene.json")?
+        let .Compact(saved,after) = scripts.run(mut p,false,".",script(code,.Some(0)))? else { assert false; return }
+        assert saved.contains(r#""revision":1"#) && png == after
+        assert p.editor.undo.len() == 1 && p.editor.player.fps == 12
+        assert p.editor.scene.level.items[4].width == 48 && p.editor.player.frame(2).read(2,0) == 'A'
+        let undo = "undo() local s=status() return s.revision,s.can_undo,s.can_redo"
+        let .Compact(view,_) = scripts.run(mut p,false,".",script(undo))? else { assert false; return }
+        assert view.contains("[2,false,true]") && p.editor.revision == 1
+        let _ = scripts.run(mut p,false,".",script("undo()",.Some(1)))?
+        assert p.editor.player.frames.is_empty() && p.editor.scene.level == sunridge.level()
+        assert p.editor.revision == 2 && p.editor.undo.is_empty() && p.editor.redo.len() == 1
+        let _ = scripts.run(mut p,false,".",script("redo()",.Some(2)))?
+        assert open_project("scene.json","out")?.editor.player == p.editor.player
+    }
+}
+
+fn apply_draft(id: u64, revision: u64) -> Script {
+    Script { draft: .Some(id), revision: .Some(revision), commit: .Some(true), help: .None, code: .None }
+}
+
+test "only the current preview can be applied and only at its original revision" {
+    provide { std.sys.MemFs, LuaHost } {
+        let scripts = CodeSession {}
+        let p = open_project("scene.json","out")?
+        let _ = scripts.run(mut p,false,"",script("duplicate(1)"))?
+        let _ = scripts.run(mut p,false,"",script("edit{op='delete',id=8}"))?
+        let superseded: Option<ToolReply> = try scripts.run(mut p,false,"",apply_draft(1,0))
+        assert superseded.is_none()
+        let busy: Option<ToolReply> = try scripts.run(mut p,true,"",apply_draft(2,0))
+        assert busy.is_none()
+        let stale: Option<ToolReply> = try scripts.run(mut p,false,"",apply_draft(2,1))
+        assert stale.is_none()
+        assert !p.saved && p.editor.undo.is_empty()
+        p.file = "missing/file.json"
+        let unsaved: Option<ToolReply> = try scripts.run(mut p,false,"",apply_draft(2,0))
+        assert unsaved.is_none()
+        p.file = "scene.json"
+        let _ = scripts.run(mut p,false,"",apply_draft(2,0))?
+        assert p.editor.scene.find(8).is_none() && p.editor.undo.len() == 1 && p.editor.player.len() == 1
+        let consumed: Option<ToolReply> = try scripts.run(mut p,false,"",apply_draft(2,1))
+        assert consumed.is_none()
+        let _ = scripts.run(mut p,false,"",script("duplicate(1)"))?
+        p.send(.Undo)?
+        let expired: Option<ToolReply> = try scripts.run(mut p,false,"",apply_draft(3,2))
+        assert expired.is_none()
+        assert p.editor.revision == 2 && p.editor.scene.level == sunridge.level()
+    }
+}
+
+test "script failures, active input, stale revisions and invalid previews leave no side effects" {
+    provide { std.sys.MemFs, LuaHost } {
+        let scripts = CodeSession {}
+        let p = open_project("scene.json","out")?
+        let edit = "edit{op='delete',id=5}"
+        let busy: Option<ToolReply> = try scripts.run(mut p,true,"",script(edit,.Some(0)))
+        let stale: Option<ToolReply> = try scripts.run(mut p,false,"",script(edit,.Some(1)))
+        assert busy.is_none() && stale.is_none()
+        for code in [
+            "edit{op='delete',id=5} error('stop')",
+            "edit{op='add',kind='crystal',x=8,y=4} edit{op='delete',id=1}",
+            "duplicate(1) pixel(2,64,0,'A')",
+            "duplicate(1) show(3)",
+            "duplicate(1) return function() end",
+            "duplicate(1) local t={} t[1]=t return t",
+            "duplicate(1) while true do end",
+            "export('mesa') error('cancel')",
+            "edit{op='delete',id=5} export('mesa')",
+            "sheet{file='../bird.png',rows=2,columns=3}",
+            "sprite{palette={'#112233'},rows={'A'}} pixel(1,0,0,'.')",
+            "edit{op='delete',id=5} local t={} for i=1,5000 do t[i]=i end return t",
+        ] {
+            let answer: Option<ToolReply> = try scripts.run(mut p,false,".",script(code,.Some(0)))
+            assert answer.is_none()
+            assert !p.saved && p.editor.next_id == 11 && p.editor.scene.level == sunridge.level()
+            assert p.editor.player.frames.is_empty() && p.editor.undo.is_empty()
+        }
+        assert !std.sys.Fs.exists("scene.json")? && !std.sys.Fs.exists("out")?
+        let .Compact(reply,data) = scripts.run(mut p,false,"",script("return status().revision"))? else { assert false; return }
+        assert reply.contains(r#""result":0"#) && data.is_empty()
+    }
+}
+
+test "script play is disposable by default and uses the same game clock if shared" {
+    provide { std.sys.MemFs, LuaHost } {
+        let scripts = CodeSession {}
+        let p = open_project("scene.json","out")?
+        let play = "play() step(2,16) local w=step(6,1) show('scene') return w.tick,w.x,w.y"
+        let .Compact(text,data) = scripts.run(mut p,false,"",script(play))? else { assert false; return }
+        assert text.contains("[17,58,123]") && p.editor.preview.is_none()
+        let _ = scripts.run(mut p,false,"",script("select_object(8)",.Some(0)))?
+        assert p.editor.scene.selected == 8 && !p.saved
+        let _ = scripts.run(mut p,false,"",script(play,.Some(0)))?
+        assert p.editor.paused && capture(p.editor)? == data
+        p.send(.Play)?
+        let _ = scripts.run(mut p,false,"",script("pause() step(0,1)",.Some(0)))?
+        assert p.editor.paused && p.editor.revision == 0
+        let _ = scripts.run(mut p,false,"",script("stop()",.Some(0)))?
+        assert p.editor.preview.is_none() && !p.saved
+        let .Compact(path,_) = scripts.run(mut p,false,"",script("export('mesa')",.Some(0)))? else { assert false; return }
+        assert path.contains("out/mesa") && std.sys.Fs.exists("out/mesa/src/world.blood")?
+    }
+}

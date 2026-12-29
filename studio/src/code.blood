@@ -1,0 +1,241 @@
+namespace studio
+
+// The VM only passes messages. The editor owns the scene, validation,
+// rendering and all file access. No mutable editor or window crosses FFI.
+extern service LuaHost {
+    fn open(api: [u8]) -> u64 = "rend_studio_lua_open"
+    fn step(vm: u64, input: [u8], mut output: [u8]) -> u64 = "rend_studio_lua_step"
+    fn close(vm: u64) = "rend_studio_lua_close"
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Script {
+    help: Option<str>, code: Option<str>, revision: Option<u64>, commit: Option<bool>, draft: Option<u64>
+}
+
+// One pending edit per connection. Applying a reviewed draft neither reruns
+// the script nor reads a possibly changed image a second time.
+struct CodeSession { serial: u64 = 0, pending: Option<Editor> = .None }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+struct RunStep { keys: u32, ticks: u32 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct SourcePart { name: Option<str>, part: Option<str> }
+
+@derive(std.Json)
+struct Status {
+    revision: u64, busy: bool, objects: u64, selected: u32, frames: u64, fps: u64,
+    can_undo: bool, can_redo: bool, preview: Option<Preview>
+}
+
+fn code_status(e: Editor, history: Editor, busy: bool, action: Option<Command> = .None) -> str {
+    let undo = action == .Some(.Undo)
+    let redo = action == .Some(.Redo)
+    std.json.encode(Status { revision: e.revision, busy, objects: e.scene.level.count, selected: e.scene.selected,
+        frames: e.player.len(), fps: if e.player.len() > 1 { e.player.fps } else { 0 },
+        can_undo: redo || history.undo.len() > (if undo { 1 } else { 0 }),
+        can_redo: undo || history.redo.len() > (if redo { 1 } else { 0 }), preview: e.play_info() })
+}
+
+fn code_help(topic: str) -> str fails { Refusal } {
+    match topic {
+        "scene" => "status() → revision, busy, objects (count), selected, frames, fps, can_undo, can_redo, preview. objects() → list of {id,kind,x,y,width,height}. 320×180 px, origin top left. edit{op='set',id=5,width=48} or edit{op='add',kind='crystal',x=80,y=96} or edit{op='delete',id=8}. Returns selected ID. select_object(id) selects, 0 clears. Add platforms or crystals. Only platforms have adjustable width (12–320). undo() or redo() alone. Writes require commit=true and revision."
+        "sprite" => "frame(i) → {palette,rows}. Frames start at 1 (default), pixels at (0,0). A–P index shared hex colors. Dot erases. pixel(i,x,y,'A'), color('A','#45D396'), replace(i,rows). sprite{palette={'#FF3456'},rows={'.A.','AAA'}} replaces all frames. image{file='a.png',size=32,colors=12} converts a single image. reset() restores courier. show(1) for frame PNG. Use help animation for sheets."
+        "animation" => "animation() → frames, fps, width, height, columns, rows, colors, custom, revision, optional holds. sheet{file='run.png',columns=4,rows=2,fps=10} imports left to right from --images. Optional count, gap, margin, size, colors, remove_background, trim, outline. 2–64 frames, up to 64×64 px. duplicate(i), move(i,to), delete(i), columns(n), fps(1–60). Frames start at 1. hold(i,n) shows frame i for n intervals (1–60, default 1). At 10 fps hold(2,3) lasts 300 ms. show('sheet') or show(i) returns one PNG."
+        "play" => "play() restarts paused. pause() pauses an active run. step(keys,ticks) advances 1–600 ticks at 60 Hz. Each returns {tick,frame,x,y,keys,can_jump,remaining,outcome,...}. Keys left=1 right=2 jump=4. Add to combine. stop() returns to editing. show('scene') returns one final PNG. Example: play() step(2,16) local p=step(6,1) return p.x,p.y. Runs are private unless committed."
+        "export" => "source('level' or 'sprite',name) returns Blood inside the script. Return just a slice, e.g. return source('sprite','mesa'):sub(1,180). export('mesa') alone with commit=true and revision writes a new game under --output. Choose a fresh lowercase name. Export and history commands cannot be combined with edits."
+        _ => fail Refusal { message: "Choose scene, sprite, animation, play or export." }
+    }
+}
+
+struct ScriptRun {
+    next: Editor,
+    editing: bool = false, controlling: bool = false, imported: bool = false,
+    ticks: u64 = 0, sources: u64 = 0,
+    history: Option<Command> = .None, export_name: str = ""
+}
+
+fn ScriptRun.exclusive(run: ScriptRun) -> bool {
+    run.history.is_some() || !run.export_name.is_empty()
+}
+
+// Validation happens during the script, but side effects wait until after a
+// successful return and a bounded result, including any requested preview.
+fn ScriptRun.dispatch(mut run: ScriptRun, p: Project, images: str, busy: bool,
+    request: std.json.Cursor) -> str needs { std.sys.Fs } fails { Refusal, std.json.Bad } {
+    let op = request.field("op")?.as_str()?
+    let arg = request.get_field("arg")? ?? std.json.Cursor.new("null")
+    match op {
+        "status" => return code_status(run.next, p.editor, busy, run.history)
+        "objects" => return std.json.encode(run.next.objects())
+        "animation" => return std.json.encode(run.next.player.info(run.next.revision))
+        "frame" => {
+            let index = run.next.player.index(arg.as_u64()?)?
+            return std.json.encode(run.next.player.frame(index).editable().drawing())
+        }
+        "source" => {
+            if run.sources >= 4 { fail Refusal { message: "Read up to four source files per call." } }
+            run.sources += 1
+            let part = arg.decode<SourcePart>()?
+            let name = part.name ?? "sunridge"
+            if !package_name(name) { fail Refusal { message: name_error(name) } }
+            match part.part ?? "level" {
+                "level" => return level_code(run.next.scene.level, name)
+                "sprite" => return sprite_code(run.next.player, name)
+                _ => fail Refusal { message: "Choose level or sprite." }
+            }
+        }
+        _ => {}
+    }
+    let alone = Refusal { message: "Use undo, redo or export separately from other changes." }
+    if run.exclusive() { fail alone }
+    if op == "undo" || op == "redo" || op == "export" {
+        if run.editing || run.controlling { fail alone }
+        if op == "export" {
+            let name = arg.as_str()?
+            if !package_name(name) { fail Refusal { message: name_error(name) } }
+            run.export_name = move name
+        } else {
+            let cmd = if op == "undo" { Command.Undo } else { Command.Redo }
+            run.next = p.editor.history_draft(cmd)?
+            run.history = .Some(cmd)
+        }
+        return "true"
+    }
+    if op == "select" {
+        run.controlling = true
+        run.next.command(.Select(arg.decode<u32>()?))?
+        return "${run.next.scene.selected}"
+    }
+    if op == "play" || op == "step" || op == "stop" || op == "pause" {
+        run.controlling = true
+        if op == "play" { run.next.command(.Restart)?; run.next.command(.Pause)? }
+        if op == "pause" { run.next.command(.Pause)? }
+        if op == "stop" { run.next.command(.Stop)? }
+        if op == "step" {
+            let step = arg.decode<RunStep>()?
+            if !run.next.paused { fail Refusal { message: "Call play() to start a paused run." } }
+            if step.ticks.to_u64() > 36000 - run.ticks { fail Refusal { message: "Step up to 36000 ticks per script." } }
+            run.next.command(.Step { keys: step.keys, ticks: step.ticks })?
+            run.ticks += step.ticks.to_u64()
+        }
+        return std.json.encode(run.next.play_info())
+    }
+    if run.next.preview.is_some() || p.editor.preview.is_some() { fail Refusal { message: "Stop play before editing." } }
+    run.editing = true
+    match op {
+        "edit" => {
+            let change = arg.decode<Edit>()?
+            run.next.batch([change])?
+            return "${run.next.scene.selected}"
+        }
+        "change" => { run.next.player.edit(arg.decode<FrameEdit>()?)?; return "true" }
+        "sprite" => run.next.player = still(arg.decode<Drawing>()?.sprite()?)
+        "reset" => run.next.player = Animation {}
+        "sheet" | "image" => {
+            if run.imported { fail Refusal { message: "Import one image or sheet per script." } }
+            run.imported = true
+            if op == "sheet" { run.next.player = arg.decode<SheetSpec>()?.load(images)? }
+            else {
+                let c = arg.decode<Convert>()?
+                let photo = shared_photo(c.file, c.data, images)?
+                run.next.player = still(photo.convert(c.settings(photo))?)
+            }
+        }
+        _ => fail Refusal { message: "Unknown Studio operation." }
+    }
+    std.json.encode(run.next.player.info(run.next.revision))
+}
+
+fn Editor.picture(e: Editor, what: std.json.Cursor) -> str fails { Refusal, std.json.Bad } {
+    if what.kind()? == .Number {
+        let i = e.player.index(what.as_u64()?)?
+        return std.enc.base64_str(e.player.frame(i).editable().png()?.view_of(), .Standard)
+    }
+    match what.as_str()? {
+        "scene" => capture(e)?
+        "sheet" => std.enc.base64_str(e.player.png()?.view_of(), .Standard)
+        _ => fail Refusal { message: "Show 'scene', 'sheet' or a frame number." }
+    }
+}
+
+fn ScriptRun.execute(mut run: ScriptRun, p: Project, busy: bool, images: str, code: str) -> str needs { std.sys.Fs, LuaHost } fails { Refusal, std.json.Bad } {
+    let vm = LuaHost.open(CODE_API)
+    if vm == 0 { fail Refusal { message: "Could not start Studio code mode." } }
+    defer LuaHost.close(vm)
+    let buffer = Vec.filled<u8>(8193, 0)
+    let input = code.clone()
+    for i in 0..2049 {
+        let n = LuaHost.step(vm, input, mut buffer.slice_mut(0, buffer.len()))
+        if n == 0 { fail Refusal { message: "Keep each Studio command and result within 8192 bytes." } }
+        let payload = buffer.view_of()[1..n]
+        if buffer[0] == '!' { fail Refusal { message: std.text.from_utf8_lossy(payload) } }
+        let text = std.text.from_utf8_slice(payload) ?? fail Refusal { message: "Return valid UTF-8 text." }
+        if buffer[0] == '=' { return text }
+        if i == 2048 { break }
+        input = run.dispatch(p, images, busy, std.json.Cursor.new(text))?
+    }
+    fail Refusal { message: "Too many Studio operations in one script." }
+}
+
+fn CodeSession.run(mut session: CodeSession, mut p: Project, busy: bool, images: str, request: Script) -> ToolReply needs { std.sys.Fs, LuaHost } fails { Refusal, std.json.Bad } {
+    let commit = request.commit ?? false
+    if request.revision is .Some(rev) { p.expect(rev)? }
+    if request.help is .Some(topic) {
+        if request.code.is_some() || request.draft.is_some() || commit { fail Refusal { message: "Request help separately." } }
+        return .Text(code_help(topic)?)
+    }
+    if commit {
+        if request.revision.is_none() { fail Refusal { message: "Call {} to read the revision before committing." } }
+        if busy { fail busy_error() }
+    }
+    if request.draft is .Some(id) {
+        if !commit || request.code.is_some() { fail Refusal { message: "Send draft with commit:true and revision only." } }
+        let expired = Refusal { message: "That draft expired. Preview the edit again." }
+        let .Some(draft) = session.pending else { fail expired }
+        if id != session.serial || draft.revision != p.editor.revision { fail expired }
+        p.commit(draft.draft())?
+        session.pending = .None
+        return .Compact("{\"revision\":${p.editor.revision},\"committed\":true,\"result\":null}", "")
+    }
+    let .Some(code) = request.code else {
+        if commit { fail Refusal { message: "Provide code to commit." } }
+        return .Text(code_status(p.editor, p.editor, busy))
+    }
+    if code.is_empty() || code.len() > 8192 { fail Refusal { message: "Send 1 to 8192 bytes of Lua." } }
+    let run = ScriptRun { next: p.editor.draft() }
+    let json = run.execute(p, busy, images, code)?
+    let envelope = std.json.Cursor.new(json)
+    let value = if envelope.get_field("result")? is .Some(item) {
+        std.text.from_utf8_lossy(item.raw()?)
+    } else { "null" }
+    if run.editing { run.next.player.validate()? }
+    let image = if envelope.get_field("picture")? is .Some(what) { run.next.picture(what)? } else { "" }
+    let extra = ""
+    if commit {
+        if run.history is .Some(cmd) { p.send(cmd)? }
+        else if !run.export_name.is_empty() {
+            let folder = export_game(p.editor, p.output, run.export_name)?
+            extra = ",\"exported\":${std.json.encode(folder)}"
+        } else {
+            let preview = run.next.preview
+            let paused = run.next.paused
+            let selected = run.next.scene.selected
+            if run.editing { p.commit(move run.next)? }
+            if run.controlling {
+                p.editor.scene.selected = selected
+                p.editor.preview = preview
+                p.editor.paused = paused
+            }
+        }
+    } else if run.editing && !run.controlling {
+        session.serial += 1
+        session.pending = .Some(move run.next)
+        extra = ",\"draft\":${session.serial}"
+    }
+    .Compact("{\"revision\":${p.editor.revision},\"committed\":$commit,\"result\":$value$extra}", move image)
+}

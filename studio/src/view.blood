@@ -1,0 +1,262 @@
+namespace studio
+
+const SURFACE: u32 = 0x1a1c22
+const PANEL: u32 = 0x17191f
+const BOARD: u32 = 0x0f1116
+const DIVIDER: u32 = 0x30333d
+const INSET: u32 = 0x111319
+const SOFT: u32 = 0x252831
+const TEXT: u32 = 0xf3f4fa
+const SECONDARY: u32 = 0xc3c7d3
+const MUTED: u32 = 0x989fad
+const MINT: u32 = 0x71edc3
+const DARK: u32 = 0x10281f
+const ACTIVE: u32 = 0x203b38
+const CORAL: u32 = 0xff9197
+
+fn surface(mut v: ui.View<Msg>, rgb: u32) -> ui.StyleId { v.style(ui.Style { bg: .Some(ink(rgb)) }) }
+
+fn label(mut v: ui.View<Msg>, value: str, color: u32, size: f32 = 13.0, face: u8 = 0) {
+    let style = v.style(ui.Style { color: .Some(ink(color)), font: ui.Font.sized(size, face) })
+    v.label_styled(value, style)
+}
+
+fn line(mut v: ui.View<Msg>, key: str, length: f32 = 0.0) {
+    let style = surface(mut v, DIVIDER)
+    if length > 0.0 { v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(length), style }) }
+    else { v.rect(key, ui.Box { h: .Fixed(1.0), style }) }
+}
+
+@derive(Copy, Eq)
+enum Tone { Plain, Framed, Primary, Active, Danger, Disabled }
+
+fn button_style(mut v: ui.View<Msg>, tone: Tone) -> ui.StyleId {
+    let bg = match tone { .Primary => MINT, .Active => ACTIVE, .Framed => SOFT, _ => 0 }
+    let hover = match tone { .Primary => 0x97f6d4u32, .Danger => 0x482931, .Active => 0x2a4944, _ => 0x30333d }
+    v.style(ui.Style { radius: 6.0, bg: if bg == 0 { .None } else { .Some(ink(bg)) },
+        border_w: if tone == .Framed { 1.0 } else { 0.0 }, border: .Some(ink(0x393d49)),
+        hover_bg: .Some(ink(hover)), pressed_bg: .Some(ink(if tone == .Primary { 0x4bd4a5 } else { 0x404452 })) })
+}
+
+fn button(mut v: ui.View<Msg>, key: str, symbol: Icon, text: str, tone: Tone, move msg: Msg,
+    hint: str = "", width: f32 = 0.0, height: f32 = 34.0, description: str = "") {
+    let style = button_style(mut v, tone)
+    let color = match tone {
+        .Primary => DARK, .Danger => CORAL, .Active => MINT, .Disabled => 0x606673, .Plain => SECONDARY, .Framed => TEXT
+    }
+    let w: ui.Sizing = if width > 0.0 { .Fixed(width) } else if width < 0.0 { .Fill } else { .Hug }
+    let pad = if width != 0.0 { 0.0f32 } else if text.is_empty() { 8.0 } else { 12.0 }
+    v.row(key, ui.Box { w, h: .Fixed(height), pad: ui.Insets.xy(pad, 0.0), gap: 7.0, justify: .Center, align: .Center, style }) { mut v =>
+        if tone != .Disabled { v.on_click(move msg) }
+        let flags = match tone { .Disabled => ui.DISABLED, .Active => ui.SELECTED, _ => 0u8 }
+        v.describe(flags, if !description.is_empty() { description } else if text.is_empty() { key } else { text })
+        if symbol != .None { icon(mut v, symbol, color) }
+        if !text.is_empty() { label(mut v, text, color, 13.0, 2) }
+        if !hint.is_empty() { label(mut v, hint, if tone == .Active { MINT } else { MUTED }, 11.0, 4) }
+    }
+}
+
+// Project titles use the ASCII package name. Keep space for the controls at every window size.
+fn fitted_title(mut v: ui.View<Msg>, title: str, width: f32) -> str {
+    let font = ui.Font.sized(14.0, 2)
+    if v.measure_text(title, font) <= width { return title.clone() }
+    let budget = width - v.measure_text("…", font)
+    let end = 0u64
+    // Queue all prefixes together so the host resolves them on the same layout pass.
+    for i in 1..title.len() {
+        if v.measure_bytes(title[0..i], font) <= budget { end = i }
+    }
+    "${title[0..end]}…"
+}
+
+fn header(s: Studio, mut v: ui.View<Msg>, compact: bool) {
+    let style = surface(mut v, SURFACE)
+    let title = fitted_title(mut v, s.title, v.width() - if compact { 780.0 } else { 860.0 })
+    v.row("header", ui.Box { h: .Fixed(64.0), gap: 10.0, pad: ui.Insets.xy(20.0,0.0), align: .Center, style }) { mut v =>
+        brand(mut v)
+        if !compact || !s.art.active { label(mut v, "Rend Studio", TEXT, 17.0, 3) }
+        v.spacer("brand-gap", .Fixed(5.0), .Fixed(1.0))
+        line(mut v, "separator", 22.0)
+        v.spacer("title-gap", .Fixed(5.0), .Fixed(1.0))
+        label(mut v, title, TEXT, 14.0, 2)
+        if s.agent { label(mut v, "MCP", MINT, 12.0, 4) }
+        if s.exporting {
+            label(mut v, "/", MUTED)
+            label(mut v, "Export code", SECONDARY, 14.0, 1)
+            v.space()
+            button(mut v, "return", .Back, if s.art.active { "Back to sprite" } else { "Back to scene" }, .Plain, .Back)
+        } else if s.project.editor.preview is .Some(w) {
+            label(mut v, if s.running() { "Playing" } else if w.result == 0 { "Paused" } else { "Finished" }, MINT)
+            v.space()
+            icon(mut v, .Crystal, TEXT)
+            label(mut v, "${w.crystals} / ${w.needed}", TEXT, 13.0, 4)
+            line(mut v, "sep", 20.0)
+            if w.result == 0 {
+                if s.running() { button(mut v, "pause", .Pause, "Pause", .Plain, .TogglePlay) }
+                else { button(mut v, "resume", .Play, "Resume", .Primary, .TogglePlay) }
+            }
+            button(mut v, "restart", .Restart, "Restart", .Plain, .Do(.Restart))
+            button(mut v, "stop", .Stop, "Stop", .Framed, .Back)
+        } else if s.art.active {
+            paint_header(s, mut v, compact)
+        } else {
+            if s.project.saved {
+                v.row("saved", ui.Box { w: .Hug, align: .Center, gap: 3.0 }) { mut v =>
+                    icon(mut v, .Check, MINT)
+                    label(mut v, "Saved", MUTED, 12.0)
+                }
+            } else { label(mut v, "Starter scene", MUTED, 12.0) }
+            v.space()
+            let undo: Tone = if s.project.editor.undo.is_empty() { .Disabled } else { .Plain }
+            let redo: Tone = if s.project.editor.redo.is_empty() { .Disabled } else { .Plain }
+            button(mut v, "undo", .Undo, if compact { "" } else { "Undo" }, undo, .Do(.Undo))
+            button(mut v, "redo", .Redo, if compact { "" } else { "Redo" }, redo, .Do(.Redo))
+            line(mut v, "separator-actions", 22.0)
+            button(mut v, "play", .Play, "Play", .Primary, .TogglePlay, "", 94.0, 36.0)
+            button(mut v, "export", .Code, "Export code", .Framed, .ShowExport, "", 136.0, 36.0)
+        }
+    }
+    line(mut v, "header-line")
+}
+
+fn toggle(on: bool) -> Tone { if on { .Active } else { .Plain } }
+
+fn toolbar(s: Studio, mut v: ui.View<Msg>, compact: bool) {
+    let style = surface(mut v, PANEL)
+    v.row("tools", ui.Box { h: .Fixed(54.0), align: .Center, pad: ui.Insets.xy(16.0,0.0), gap: 5.0, style }) { mut v =>
+        button(mut v, "select", .Select, "Select", toggle(s.tool == .Select), .Choose(.Select), if compact { "" } else { "V" })
+        button(mut v, "platform", .Platform, "Platform", toggle(s.tool == .Place(.Platform)), .Choose(.Place(.Platform)), if compact { "" } else { "P" })
+        button(mut v, "crystal", .Crystal, "Crystal", toggle(s.tool == .Place(.Crystal)), .Choose(.Place(.Crystal)), if compact { "" } else { "C" })
+        line(mut v, "paint-line", 18.0)
+        button(mut v, "sprite", .Pencil, "Sprite", .Plain, .Art(.Open), if compact { "" } else { "B" })
+        v.space()
+        button(mut v, "grid", .Grid, "Grid", toggle(s.grid), .Grid)
+        button(mut v, "snap", .Snap, if compact { "Snap" } else { "Snap 4 px" }, toggle(s.snap), .Snap)
+    }
+    line(mut v, "toolbar-line")
+}
+
+fn footer(s: Studio, mut v: ui.View<Msg>, scale: f32, compact: bool) {
+    let bg = surface(mut v, PANEL)
+    line(mut v, "foot-line")
+    v.row("foot", ui.Box { h: .Fixed(41.0), align: .Center, pad: ui.Insets.xy(20.0,0.0), gap: 9.0, style: bg }) { mut v =>
+        if !s.error.is_empty() { label(mut v, s.error, CORAL); return }
+        if s.project.editor.preview is .Some(w) {
+            label(mut v, "A / D", TEXT, 12.0, 4)
+            label(mut v, "Move", MUTED)
+            label(mut v, "Space", TEXT, 12.0, 4)
+            label(mut v, "Jump", MUTED)
+            label(mut v, "R", TEXT, 12.0, 4)
+            label(mut v, "Restart", MUTED)
+            label(mut v, "Esc", TEXT, 12.0, 4)
+            label(mut v, "Stop", MUTED)
+            if s.project.editor.paused {
+                line(mut v, "tick-line", 14.0)
+                label(mut v, "Tick ${w.tick}", MINT, 12.0, 4)
+            } else if !compact && w.result == 0 {
+                line(mut v, "goal-line", 14.0)
+                label(mut v, if w.crystals == w.needed { "Reach the flag" } else { "Collect every crystal, then reach the flag" }, SECONDARY, 12.0)
+            }
+        } else if !s.notice.is_empty() {
+            label(mut v, s.notice, MINT, 12.0)
+        } else if s.tool is .Place(piece) {
+            label(mut v, if piece == .Platform { "Click to place a platform" } else { "Click to place a crystal" }, MINT)
+            if s.canvas_scene().selection() is .Some(o) { label(mut v, "${o.x}, ${o.y}", SECONDARY, 12.0, 4) }
+            label(mut v, "·    Esc to cancel", MUTED)
+        } else if s.drag.is_some() {
+            label(mut v, "Release to apply    ·    Esc to cancel", MINT)
+        } else {
+            label(mut v, if s.project.editor.scene.selected == 0 { "Select an object in the scene" } else { "Drag to move    ·    Arrows to nudge" }, SECONDARY, 12.0)
+            if !compact && s.snap { label(mut v, "·    Hold Shift to ignore snap", MUTED, 12.0) }
+        }
+        v.space()
+        label(mut v, "320 × 180", SECONDARY, 12.0, 4)
+        line(mut v, "info-line", 14.0)
+        label(mut v, "${(scale * 100.0 + 0.5).to_i32()}%", MUTED, 12.0, 4)
+    }
+}
+
+fn outlines(mut c: ui.canvas.Ctx, scene: Scene, sprite: Sprite, scale: f32, grid: bool) {
+    if grid {
+        let light = ui.Color.from_rgb(0xffffff, 0.10)
+        let strong = ui.Color.from_rgb(0xffffff, 0.18)
+        for i in 1..80i32 {
+            let x = (i * 4).to_f32() * scale
+            path(mut c, if i % 4 == 0 { strong } else { light }, 0.75, [x,0.0,x,180.0*scale])
+        }
+        for i in 1..45i32 {
+            let y = (i * 4).to_f32() * scale
+            path(mut c, if i % 4 == 0 { strong } else { light }, 0.75, [0.0,y,320.0*scale,y])
+        }
+    }
+    let .Some(o) = scene.selection() else { return }
+    let art = o.kind == .Player && sprite.w != 0
+    let width = if art { sprite.w.to_i32() } else { o.w() }
+    let height = if art { sprite.h.to_i32() } else { o.h() }
+    let left = o.x + o.w()/2 - width/2
+    let l = std.num.max(2.0f32, left.to_f32() * scale - 2.0)
+    let r = std.num.min(320.0 * scale - 2.0, (left + width).to_f32() * scale + 2.0)
+    let t = std.num.max(2.0f32, (o.y + o.h() - height).to_f32() * scale - 2.0)
+    let b = std.num.min(180.0 * scale - 2.0, (o.y + o.h()).to_f32() * scale + 2.0)
+    let outline = [l,t,r,t,r,b,l,b,l,t]
+    path(mut c, ui.Color.from_rgb(0x111327, 0.68), 4.0, outline)
+    path(mut c, ink(MINT), 2.0, outline)
+    if o.kind == .Platform {
+        let y = (t + b) * 0.5
+        for x in [l,r] {
+            fill(mut c, ink(0x112c2b), x-5.0,y-6.0,10.0,12.0)
+            fill(mut c, ink(MINT), x-4.0,y-5.0,8.0,10.0)
+        }
+    }
+}
+
+fn viewport(s: Studio, mut v: ui.View<Msg>, scale: f32) {
+    let size = ui.Size { w: 320.0 * scale, h: 180.0 * scale }
+    let playing = s.project.editor.preview.is_some()
+    let mode: StageMode = if playing { .Playing } else if s.drag.is_some() { .Dragging }
+        else if s.tool != .Select { .Placing } else { .Edit }
+    // The game is opaque. Fill just the margins to avoid shading the entire canvas twice.
+    let margin = ui.Box { w: .Fill, h: .Fill, style: surface(mut v, BOARD) }
+    v.col("center", ui.Box { h: .Fill }) { mut v =>
+        v.rect("top", margin)
+        v.row("strip", ui.Box { h: .Fixed(size.h) }) { mut v =>
+            v.rect("left", margin)
+            v.stack("stage", ui.Box.fixed(size.w, size.h)) { mut v =>
+                v.image("picture", size, s.image)
+                if !playing { v.canvas_static("marks", size, |mut c| outlines(mut c, s.canvas_scene(), s.project.editor.player.frame(0), scale, s.grid)) }
+            }
+            v.on_input(|move event| stage_input(move event, mode))
+            v.rect("right", margin)
+        }
+        v.rect("bottom", margin)
+    }
+}
+
+fn draw(s: Studio, mut v: ui.View<Msg>) {
+    let w = v.width()
+    let h = v.height()
+    let compact = w < 1040.0
+    let side: f32 = if compact { 244.0 } else { 271.0 }
+    let playing = s.project.editor.preview.is_some()
+    let available = w - if playing { 0.0 } else { side + 1.0 }
+    let usable = h - if playing { 107.0 } else { 162.0 }
+    let scale = std.num.max(0.5f32, std.num.min((available - 48.0) / 320.0, (usable - 36.0) / 180.0))
+    shortcuts(s, mut v)
+    v.col("root", ui.Box { h: .Fill }) { mut v =>
+        header(s, mut v, compact)
+        if s.exporting { export_view(s, mut v, w, h); return }
+        if s.art.active && !playing { paint_view(s, mut v, w, h); return }
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            v.col("work", ui.Box { h: .Fill }) { mut v =>
+                if !playing { toolbar(s, mut v, compact) }
+                viewport(s, mut v, scale)
+                footer(s, mut v, scale, compact)
+            }
+            if !playing {
+                let border = surface(mut v, DIVIDER)
+                v.rect("partition", ui.Box { w: .Fixed(1.0), h: .Fill, style: border })
+                sidebar(s, mut v, side)
+            }
+        }
+    }
+}

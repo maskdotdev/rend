@@ -8,6 +8,7 @@
 #   ./rend render GAME     render packet frames on stdin to RGBA on stdout
 #   ./rend pack GAME       pack a file-based presentation and print its path
 #   ./rend font TYPE PATH OPTIONS   generate an atlas or square pages and print the Blood table
+#   ./rend studio          edit, play and export a scene in the native Blood app
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
 #   ./rend run GAME        play a game on this computer
@@ -49,6 +50,15 @@ case $entry in
     *) root=$PWD ;;
 esac
 state=$root/.rend
+
+# A checkout can keep LLVM alongside Blood. The same tools must be visible to
+# Studio and to the isolated game builds that run its exports.
+if [ -z "${BLOOD_CC:-}" ] && [ -x "$state/llvm/bin/clang" ]; then
+    export BLOOD_CC="$state/llvm/bin/clang"
+    if [ -z "${BLOOD_WASM_LD:-}" ] && [ -x "$state/llvm/bin/wasm-ld" ]; then
+        export BLOOD_WASM_LD="$state/llvm/bin/wasm-ld"
+    fi
+fi
 
 die() {
     printf 'rend: %s\n' "$*" >&2
@@ -173,7 +183,10 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/new|help/games|help/pack|help/render|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/line|help/runs) shift; set -- "$1" --help ;;
+    help/new|help/games|help/pack|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/line|help/runs) shift; set -- "$1" --help ;;
+esac
+case ${1:-}/${2:-} in
+    studio/--help|studio/-h|studio/help) cat "$root/studio/help.txt"; exit ;;
 esac
 # Tells a game from a file or a command that older tools take in the same place.
 is_game() {
@@ -537,6 +550,18 @@ case $project_command in
 esac
 
 find_blood
+if [ "${1:-}" = studio ]; then
+    shift
+    command -v node >/dev/null 2>&1 || die 'Building Studio needs Node.js 22.16 or newer.'
+    case ${1:-} in
+        build|test) with_build_lock node "$root/studio/build.mjs" "$blood" "$@"; exit ;;
+    esac
+    with_build_lock node "$root/studio/build.mjs" "$blood" build >/dev/null
+    if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ -S /mnt/wslg/.X11-unix/X0 ]; then
+        export DISPLAY=:0
+    fi
+    exec "$state/studio/rend-studio" --output "$root/examples" "$@"
+fi
 if [ "${1:-}" = test ] && is_game "${2:-}"; then
     command -v node >/dev/null 2>&1 || die 'Game tests require Node.js 20 or newer.'
     case " $* " in

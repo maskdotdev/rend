@@ -1,0 +1,86 @@
+namespace studio
+
+test "fast strokes have no gaps, Escape cancels and a drag is one revision" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        s.paint_action(.Open, mut cmds)?
+        s.paint_pointer(Pointer { phase: .Down })?
+        s.paint_pointer(Pointer { phase: .Move, x: 22 })?
+        assert s.art.busy() && s.project.editor.revision == 0 && !s.project.saved
+        assert s.artwork().read(1,0) == 'A'
+        s.paint_back(mut cmds)
+        assert !s.art.busy() && s.artwork().read(1,0) == '.'
+        s.paint_pointer(Pointer { phase: .Down })?
+        s.paint_pointer(Pointer { phase: .Move, x: 7 })?
+        s.paint_pointer(Pointer { phase: .Move, x: -1 })?
+        s.paint_pointer(Pointer { phase: .Up, x: 23 })?
+        let art = s.artwork()
+        for x in 0..8u64 { assert art.read(x,0) == 'A' }
+        assert art.read(21,0) == '.' && art.read(23,0) == 'A'
+        assert s.project.editor.revision == 1 && s.project.editor.undo.len() == 1
+        s.project.send(.Undo)?
+        assert s.project.editor.player.frame(0).w == 0
+    }
+}
+
+test "fill stays in a connected region, pick switches to pencil and right drag erases" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        let art = Drawing { palette: ["112233", "ddaa22"], rows: ["..B", "BB.", "A.."] }.sprite()?
+        s.project.paint(art)?
+        s.art.brush = .Fill
+        s.paint_pointer(Pointer { phase: .Down })?
+        assert s.artwork().drawing().rows == ["AAB", "BB.", "A.."]
+        s.art.brush = .Pick
+        s.paint_pointer(Pointer { phase: .Down, x: 2 })?
+        assert s.art.ink == 1 && s.art.brush == .Pencil
+        s.paint_pointer(Pointer { phase: .Down, x: 2, free: true })?
+        s.paint_pointer(Pointer { phase: .Up, x: 0 })?
+        assert s.artwork().drawing().rows == ["...", "BB.", "A.."]
+        assert s.project.editor.revision == 3
+        s.art.hex = .Some("012abc")
+        s.finish_color()?
+        assert s.artwork().inks[1] == 0x012abc
+        s.art.hex = .Some("oops")
+        assert (try s.finish_color()).is_err()
+        assert s.project.editor.revision == 4
+    }
+}
+
+test "the file picker previews without writing and exported PNGs never replace a file" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        let name = save_png(still(s.original()), "", "runner")?
+        let bytes = std.sys.Fs.read(name)?
+        assert name == "runner.png"
+        assert (try save_png(still(s.original()), "", name)).is_err()
+        assert (try save_png(still(s.original()), "", "../runner")).is_err()
+        assert std.sys.Fs.read(name)? == bytes
+        s.load_photo(name)?
+        assert s.art.preview.is_some() && !s.project.saved
+        s.paint_action(.Convert(Conversion { size: 32, colors: 4 }), mut cmds)?
+        assert s.artwork().w == 32 && s.artwork().count <= 4
+        s.paint_back(mut cmds)
+        assert s.artwork().w == 24 && !s.project.saved && s.art.preview.is_none()
+        s.load_photo(name)?
+        s.paint_action(.Accept, mut cmds)?
+        assert s.project.saved && s.project.editor.revision == 1 && s.art.preview.is_none()
+    }
+}
+
+test "visible parts outside the player hitbox are selectable" {
+    let level = sunridge.level()
+    let sprite = blank(32,32)
+    sprite.cells[0] = sprite.slot(0xfafafa)
+    let .Some(o) = hit(level,14,112,sprite) else { assert false; return }
+    assert o.id == 1
+    assert hit(level,15,112,sprite).is_none()
+}
+
+test "preserve a tiny highlight against a dark area" {
+    let art = Drawing { palette: ["ffffff","010114"], rows: ["ABBB","BBBB","BBBB","BBBB"] }.sprite()?
+    let result = as_photo(art)?.convert(Conversion { size: 2 })?
+    assert result.count == 2 && result.read(0,0) != result.read(1,1)
+}

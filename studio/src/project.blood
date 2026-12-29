@@ -1,0 +1,194 @@
+namespace studio
+
+/// This is the editable document on disk. It carries no session, selection, undo stack or preview.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Document {
+    format: u32, revision: u64, next_id: u32, objects: Vec<Row>, sprite: Option<Drawing>,
+    animation: Option<Strip>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Row { id: u32, kind: str, x: i32, y: i32, width: i32, height: i32 }
+
+fn Editor.objects(e: Editor) -> Vec<Row> {
+    let objects = Vec.new<Row>()
+    for o in e.scene.level.objects() {
+        objects.push(Row { id: o.id, kind: std.text.ascii_lower_str(name_of(o.kind)),
+            x: o.x, y: o.y, width: o.w(), height: o.h() })
+    }
+    objects
+}
+
+fn document(e: Editor, full: bool = true) -> Document {
+    let n = e.player.frames.len()
+    let format: u32 = if n == 0 { 1 } else if n == 1 { 2 } else if e.player.timed() { 4 } else { 3 }
+    Document { format, revision: e.revision, next_id: e.next_id,
+        objects: e.objects(), sprite: if n == 1 { .Some(e.player.frame(0).drawing()) } else { .None },
+        animation: if full && n > 1 { .Some(e.player.strip()) } else { .None } }
+}
+
+fn restore(doc: Document) -> Editor fails { Refusal } {
+    let version: u32 = if doc.animation is .Some(strip) { if strip.holds.is_some() { 4 } else { 3 } }
+        else if doc.sprite.is_some() { 2 } else { 1 }
+    if doc.format != version || (version >= 3 && doc.sprite.is_some()) || doc.objects.len() > sunridge.LIMIT || doc.revision > MAX_REVISION || doc.next_id > MAX_ID + 1 {
+        fail Refusal { message: "Invalid or unsupported Studio document." }
+    }
+    let s = Scene { level: sunridge.Level {} }
+    let art = if doc.sprite is .Some(d) { still(d.sprite()?) }
+        else if doc.animation is .Some(strip) { strip.animation()? } else { Animation {} }
+    let player = false
+    let flag = false
+    for row in doc.objects {
+        if row.id == 0 || row.id >= doc.next_id || s.find(row.id).is_some() {
+            fail Refusal { message: "Invalid or repeated object ID." }
+        }
+        let kind: sunridge.Kind = match row.kind {
+            "player" if !player => { player = true; .Player }
+            "flag" if !flag => { flag = true; .Flag }
+            "platform" => .Platform
+            "crystal" => .Crystal
+            _ => fail Refusal { message: "Unknown object or a second player or flag." }
+        }
+        let o = sunridge.Object { id: row.id, kind, x: row.x, y: row.y, width: if kind == .Platform { row.width } else { 0 } }
+        validate(o)?
+        if row.width != o.w() || row.height != o.h() { fail Refusal { message: "Invalid object size." } }
+        s.level.items[s.level.count] = o
+        s.level.count += 1
+    }
+    if !player || !flag { fail Refusal { message: "A scene needs a player and a flag." } }
+    Editor { scene: s, player: move art, next_id: doc.next_id, revision: doc.revision }
+}
+
+struct Project {
+    editor: Editor,
+    file: str, output: str,
+    saved: bool = false
+}
+
+fn open_project(file: str, output: str) -> Project needs { std.sys.Fs } fails { Refusal, std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? {
+        return Project { editor: starter(), file: file.clone(), output: output.clone() }
+    }
+    let stat = std.sys.Fs.stat(file)?
+    if stat.kind != .File || stat.len > 512*1024 { fail Refusal { message: "Expected a Studio file of at most 512 KiB." } }
+    let doc = std.json.decode_bytes<Document>(std.sys.Fs.read(file)?) ?? fail Refusal { message: "Invalid Studio JSON." }
+    Project { editor: restore(doc)?, file: file.clone(), output: output.clone(), saved: true }
+}
+
+/// Write the candidate first, so a failed save cannot consume a revision or an ID.
+fn Project.save(mut p: Project, next: Editor) needs { std.sys.Fs } fails { Refusal } {
+    if next.revision != p.editor.revision || !p.saved {
+        std.sys.Fs.write_atomic(p.file, std.json.encode(document(next))) ?? fail Refusal { message: "Could not save the project. Check the folder." }
+        p.saved = true
+    }
+}
+
+fn Project.commit(mut p: Project, move next: Editor) needs { std.sys.Fs } fails { Refusal } {
+    next.prepare(p.editor)?
+    p.save(next)?
+    p.editor.record(move next)
+}
+
+fn Project.edit(mut p: Project, edits: [Edit]) needs { std.sys.Fs } fails { Refusal } {
+    let next = p.editor.draft()
+    next.batch(edits)?
+    p.commit(move next)?
+}
+
+fn Project.paint(mut p: Project, sprite: Sprite) needs { std.sys.Fs } fails { Refusal } {
+    p.animate(still(sprite))?
+}
+
+fn Project.animate(mut p: Project, move animation: Animation) needs { std.sys.Fs } fails { Refusal } {
+    let next = Editor { scene: p.editor.scene, player: move animation, next_id: p.editor.next_id }
+    p.commit(move next)?
+}
+
+fn Editor.history_draft(e: Editor, cmd: Command) -> Editor fails { Refusal } {
+    let next = e.draft()
+    if cmd == .Undo && !e.undo.is_empty() { next.undo.push(e.undo[e.undo.len()-1].clone()) }
+    if cmd == .Redo && !e.redo.is_empty() { next.redo.push(e.redo[e.redo.len()-1].clone()) }
+    next.command(cmd)?
+    next
+}
+
+fn Project.send(mut p: Project, cmd: Command) needs { std.sys.Fs } fails { Refusal } {
+    if cmd is .Undo | .Redo {
+        let next = p.editor.history_draft(cmd)?
+        p.save(next)?
+    }
+    p.editor.command(cmd)?
+}
+
+/// Source for the editable part. The rest of the game is the same Blood that drives the preview.
+fn level_code(l: sunridge.Level, name: str) -> str {
+    let code = "namespace $name\n\n// Positions are the top left in game pixels. Platforms are one-way.\n"
+    code.push("pub fn level() -> Level {\n    layout([\n")
+    for o in l.objects() {
+        code.push("        Object { id: ${o.id}, kind: .${name_of(o.kind)}")
+        code.push(", x: ${o.x}, y: ${o.y}")
+        if o.kind == .Platform { code.push(", width: ${o.width}") }
+        code.push(" },\n")
+    }
+    code.push("    ])\n}\n")
+    code
+}
+
+fn name_error(name: str) -> str {
+    if name.len() == 0 || name.len() > 32 { return "Use a name between 1 and 32 characters." }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 'a' && c <= 'z') && !(i > 0 && c >= '0' && c <= '9') {
+            return "Start with a lowercase letter. Use only lowercase letters and digits."
+        }
+    }
+    // Blood 0.0.19 needs a namespace that works on both sides of a declaration.
+    // The typed worker also refers to game.World beside its own parameters and locals.
+    let keywords = " break const continue else ensures enum false fn for if is let loop match move mut namespace priv provide recur region requires return self struct test true try while "
+    let occupied = " std rend motion swarm trials g p keys press seed policy profile version fields "
+    if keywords.contains(" $name ") || occupied.contains(" $name ") { return "That name is reserved. Try ${name}2." }
+    ""
+}
+
+fn package_name(name: str) -> bool { name_error(name).is_empty() }
+
+fn project_name(file: str) -> str {
+    let leaf = std.path.file_name(file) ?? return "sunridge"
+    let end = 0u64
+    while end < leaf.len() && leaf.byte(end) != '.' { end += 1 }
+    let candidate = std.text.ascii_lower_str(leaf[0..end].clone())
+    if package_name(candidate) { candidate } else { "sunridge" }
+}
+
+fn title_of(name: str) -> str {
+    let title = std.text.ascii_upper_str(name[0..1].clone())
+    title.push(name[1..name.len()])
+    title
+}
+
+/// Never replace hand-edited code. The new directory belongs to this export only after create_dir_mode succeeds.
+fn export_game(editor: Editor, output: str, name: str) -> str needs { std.sys.Fs } fails { Refusal } {
+    let error = name_error(name)
+    if !error.is_empty() { fail Refusal { message: error } }
+    let folder = std.path.join(output, name)
+    let src = std.path.join(folder, "src")
+    let title = title_of(name)
+    try {
+        std.sys.Fs.make_dir_all(output)?
+        std.sys.Fs.create_dir_mode(folder, 493)?
+        errdefer { std.sys.Fs.remove_tree(folder) ?? () }
+        std.sys.Fs.create_dir_mode(src, 493)?
+        std.sys.write_text(std.path.join(folder, "package.blood"), PACKAGE_SOURCE.replace("sunridge", name))?
+        std.sys.write_text(std.path.join(src, "level.blood"), level_code(editor.scene.level, name))?
+        std.sys.write_text(std.path.join(src, "sprite.blood"), sprite_code(editor.player, name))?
+        std.sys.write_text(std.path.join(src, "world.blood"), WORLD_SOURCE.replace("namespace sunridge", "namespace $name"))?
+        std.sys.write_text(std.path.join(src, "scene.blood"), SCENE_SOURCE.replace("namespace sunridge", "namespace $name"))?
+        std.sys.write_text(std.path.join(folder, "export.json"), EXPORT_SOURCE.replace("sunridge", name).replace("Sunridge", title))?
+    } catch {
+        std.sys.IoError { kind: .Exists, .. } => fail Refusal { message: "That folder exists. Choose a new name." }
+        std.sys.IoError { .. } => fail Refusal { message: "Could not write the exported project." }
+    }
+    folder
+}

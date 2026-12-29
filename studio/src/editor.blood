@@ -1,0 +1,217 @@
+namespace studio
+
+/// Canvas gestures copy the layout without copying the animation.
+@derive(Copy, Eq)
+struct Scene {
+    level: sunridge.Level,
+    selected: u32 = 0
+}
+
+struct Snapshot { scene: Scene, player: Animation }
+
+struct Editor {
+    scene: Scene,
+    player: Animation = Animation {},
+    next_id: u32,
+    revision: u64 = 0,
+    undo: Vec<Snapshot> = [],
+    redo: Vec<Snapshot> = [],
+    preview: Option<sunridge.World> = .None,
+    paused: bool = false
+}
+
+struct Refusal { message: str }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
+enum Piece { Platform, Crystal }
+
+@derive(Copy, Eq, std.Json)
+@std.Json(tag: "op", rename_all: "snake_case", deny_unknown_fields)
+enum Edit {
+    Add { kind: Piece, x: i32, y: i32, width: Option<i32> },
+    Set { id: u32, x: Option<i32>, y: Option<i32>, width: Option<i32> },
+    Delete { id: u32 }
+}
+
+@derive(Copy, Eq)
+enum Command {
+    Select(u32), Undo, Redo,
+    Play, Pause, Stop, Restart,
+    Step { keys: u32, ticks: u32 }
+}
+
+const MAX_REVISION: u64 = 9007199254740991
+const MAX_ID: u32 = 999999
+const MIN_WIDTH: i32 = 12
+const HISTORY: u64 = 64
+
+fn starter() -> Editor {
+    Editor { scene: Scene { level: sunridge.level(), selected: 5 }, next_id: 11 }
+}
+
+fn name_of(kind: sunridge.Kind) -> str {
+    match kind { .Player => "Player", .Flag => "Flag", .Crystal => "Crystal", .Platform => "Platform" }
+}
+
+fn removable(kind: sunridge.Kind) -> bool { kind == .Crystal || kind == .Platform }
+
+fn Scene.find(s: Scene, id: u32) -> Option<u64> {
+    for i in 0..s.level.count { if s.level.items[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Scene.selection(s: Scene) -> Option<sunridge.Object> {
+    if s.find(s.selected) is .Some(i) { return .Some(s.level.items[i]) }
+    .None
+}
+
+fn validate(o: sunridge.Object) fails { Refusal } {
+    if o.kind == .Platform {
+        if o.width < MIN_WIDTH || o.width > sunridge.WIDTH { fail Refusal { message: "Platform width must be 12 to 320 px." } }
+    } else if o.width != 0 {
+        fail Refusal { message: "Only platforms have an adjustable width." }
+    }
+    if o.x < 0 || o.x > sunridge.WIDTH - o.w() || o.y < 0 || o.y > sunridge.HEIGHT - o.h() {
+        fail Refusal { message: "Keep the whole object inside 320 × 180 px." }
+    }
+}
+
+fn Scene.index(s: Scene, id: u32) -> u64 fails { Refusal } {
+    let .Some(i) = s.find(id) else { fail Refusal { message: "No object with that ID." } }
+    i
+}
+
+fn Scene.edit(mut s: Scene, change: Edit, mut next_id: u32) fails { Refusal } {
+    match change {
+        .Add { kind, x, y, width } => {
+            if s.level.count == sunridge.LIMIT { fail Refusal { message: "The scene holds up to 16 objects." } }
+            if next_id > MAX_ID { fail Refusal { message: "No more object IDs available." } }
+            let platform = kind == .Platform
+            if !platform && width.is_some() { fail Refusal { message: "Only platforms have an adjustable width." } }
+            let item = sunridge.Object { id: next_id, kind: if platform { .Platform } else { .Crystal },
+                x, y, width: width ?? if platform { 40 } else { 0 } }
+            validate(item)?
+            s.level.items[s.level.count] = item
+            s.level.count += 1
+            s.selected = next_id
+            next_id += 1
+        }
+        .Set { id, x, y, width } => {
+            let i = s.index(id)?
+            let old = s.level.items[i]
+            if width.is_some() && old.kind != .Platform { fail Refusal { message: "Only platforms have an adjustable width." } }
+            if x.is_none() && y.is_none() && width.is_none() { fail Refusal { message: "Set at least one of x, y or width." } }
+            let item = sunridge.Object { x: x ?? old.x, y: y ?? old.y, width: width ?? old.width, ..old }
+            validate(item)?
+            s.level.items[i] = item
+            s.selected = id
+        }
+        .Delete { id } => {
+            let i = s.index(id)?
+            if !removable(s.level.items[i].kind) { fail Refusal { message: "The player and flag must stay in the scene." } }
+            s.level.count -= 1
+            for j in i..s.level.count { s.level.items[j] = s.level.items[j + 1] }
+            s.level.items[s.level.count] = sunridge.Object {}
+            if s.selected == id { s.selected = 0 }
+        }
+    }
+}
+
+/// Revisions cross JSON-RPC clients that store integers in a double.
+fn Editor.bump(mut e: Editor) fails { Refusal } {
+    if e.revision >= MAX_REVISION { fail Refusal { message: "The project has reached its maximum revision." } }
+    e.revision += 1
+}
+
+/// A draft contains only the current state. Editing it costs the same
+/// whether the undo stack is empty or holds 64 long animations.
+fn Editor.draft(e: Editor) -> Editor {
+    Editor { scene: e.scene, player: e.player.clone(), next_id: e.next_id, revision: e.revision,
+        preview: e.preview, paused: e.paused }
+}
+
+fn Editor.batch(mut e: Editor, changes: [Edit]) fails { Refusal } {
+    if e.preview.is_some() { fail Refusal { message: "Stop play before editing." } }
+    if changes.len() == 0 || changes.len() > 64 { fail Refusal { message: "Send 1 to 64 edits." } }
+    let next = e.scene
+    let id = e.next_id
+    for change in changes { next.edit(change, mut id)? }
+    e.scene = next
+    e.next_id = id
+}
+
+fn Editor.snapshot(e: Editor) -> Snapshot { Snapshot { scene: e.scene, player: e.player.clone() } }
+
+fn Editor.restore(mut e: Editor, move saved: Snapshot) {
+    e.scene = saved.scene
+    e.player = move saved.player
+}
+
+fn Editor.prepare(mut next: Editor, current: Editor) fails { Refusal } {
+    if current.preview.is_some() { fail Refusal { message: "Stop play before editing." } }
+    next.player.validate()?
+    next.revision = current.revision
+    if next.scene.level != current.scene.level || next.player != current.player { next.bump()? }
+}
+
+fn Editor.record(mut e: Editor, move next: Editor) {
+    if next.revision != e.revision {
+        if e.undo.len() == HISTORY { let _ = e.undo.remove(0) ?? return }
+        let previous = std.mem.replace(mut e.player, move next.player)
+        e.undo.push(Snapshot { scene: e.scene, player: move previous })
+        e.redo.clear()
+        e.next_id = next.next_id
+        e.revision = next.revision
+    }
+    e.scene = next.scene
+}
+
+fn Editor.command(mut e: Editor, cmd: Command) fails { Refusal } {
+    if e.preview.is_some() && cmd is .Select(_) | .Undo | .Redo {
+        fail Refusal { message: "Stop play before editing." }
+    }
+    match cmd {
+        .Select(id) => {
+            if id != 0 { let _ = e.scene.index(id)? }
+            e.scene.selected = id
+        }
+        .Undo => {
+            if e.undo.is_empty() { fail Refusal { message: "Nothing to undo." } }
+            e.bump()?
+            e.redo.push(e.snapshot())
+            let saved = e.undo.pop() ?? return
+            e.restore(move saved)
+        }
+        .Redo => {
+            if e.redo.is_empty() { fail Refusal { message: "Nothing to redo." } }
+            e.bump()?
+            e.undo.push(e.snapshot())
+            let saved = e.redo.pop() ?? return
+            e.restore(move saved)
+        }
+        .Play | .Restart => {
+            let ended = if e.preview is .Some(w) { w.result != 0 } else { true }
+            if ended || cmd == .Restart { e.preview = .Some(sunridge.start(e.scene.level)) }
+            e.paused = false
+        }
+        .Pause => {
+            if e.preview.is_none() { fail Refusal { message: "Start play before pausing." } }
+            e.paused = true
+        }
+        .Stop => {
+            e.preview = .None
+            e.paused = false
+        }
+        .Step { keys, ticks } => {
+            if keys > 7 || ticks == 0 || ticks > 600 { fail Refusal { message: "Use keys 0 to 7 and 1 to 600 ticks." } }
+            let .Some(world) = e.preview else { fail Refusal { message: "Start play before stepping." } }
+            let next = world
+            for _ in 0..ticks {
+                if next.result != 0 { break }
+                next.advance(e.scene.level, keys)
+            }
+            e.preview = .Some(next)
+        }
+    }
+}

@@ -30,11 +30,12 @@ function host(t, programs, system = "Linux") {
     const path = ["/usr/bin/", "/bin/"].map(dir => dir + name).find(path => spawnSync("test", ["-x", path]).status === 0)
     if (path) symlinkSync(path, join(bin, name))
   }
-  return (args, env = {}) => {
+  const run = (args, env = {}) => {
     const { status, stdout, stderr } = spawnSync("/bin/sh", [join(root, "rend"), ...args],
       { encoding: "utf8", env: { PATH: bin, BLOOD: "blood", ...env } })
     return { status, stdout: stdout.trim(), stderr: stderr.trim() }
   }
+  return Object.assign(run, { root })
 }
 
 function refuses(result, ...parts) {
@@ -83,6 +84,18 @@ test("the check judges the compiler Blood would pick", t => {
   const rend = host(t, { clang: old, mine: fine })
   prints(rend(["tools", "native"], { BLOOD_CC: "mine" }), "mine")
   refuses(rend(["tools", "native"], { BLOOD_CLANG: "mine" }), /version 14/)
+})
+
+test("a checkout's Clang uses its matching linker and respects explicit choices", t => {
+  const run = host(t, { clang: ubuntu("14.0.0"), modern: ubuntu("19.1.0"), "wasm-ld": "LLD" })
+  const local = join(run.root, ".rend/llvm/bin")
+  mkdirSync(local, { recursive: true })
+  symlinkSync(join(run.root, "bin/wasm-ld"), join(local, "wasm-ld"))
+  prints(run(["tools", "wasm-ld"]), "wasm-ld")
+  symlinkSync(join(run.root, "bin/modern"), join(local, "clang"))
+  prints(run(["tools", "wasm"]), local + "/clang\n" + local + "/wasm-ld")
+  prints(run(["tools", "wasm"], { BLOOD_WASM_LD: "wasm-ld" }), local + "/clang\nwasm-ld")
+  prints(run(["tools", "wasm"], { BLOOD_CC: "modern" }), "modern\nwasm-ld")
 })
 
 test("a compiler with its own version numbers is accepted", t => {
