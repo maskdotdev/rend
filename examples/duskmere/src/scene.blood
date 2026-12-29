@@ -77,16 +77,16 @@ fn World.show(w: World, before: World, blend_: u32, mut c: rend.Canvas) {
     c.look(camera)
     l.sky(mut c)
     l.lake(mut c)
-    l.shore(mut c)
+    // A reflection is a material and what stands is not. All of the ones and then all of the others makes few draw calls.
+    l.shore(true, mut c)
+    l.shore(false, mut c)
     l.water.lamp(mut c, l.left + 478 * PX, 200, 0xe8f6d838)
     l.water.surface(mut c, rend.area(0, SHORE, LAKE, 210 * PX), 0xb8ece048)
     l.floating(mut c)
     l.gate(w, woken, mut c)
     l.wake(w, mut c)
-    for t in w.things {
-        if t.kind == BRIAR { l.briar_below(t, t.between(before.tick, w.tick, blend_), mut c) }
-        if t.kind == FIREFLY { l.firefly_below(t, mut c) }
-    }
+    for t in w.things { if t.kind == BRIAR { l.briar_below(t, t.between(before.tick, w.tick, blend_), mut c) } }
+    for t in w.things { if t.kind == FIREFLY { l.firefly_below(t, mut c) } }
     l.boat_below(x, y, w.lanterns, mut c)
 
     // From here on everything keeps its own colors, so nobody has to guess what is a hazard.
@@ -139,48 +139,46 @@ fn Look.lake(l: Look, mut c: rend.Canvas) {
     c.glow(rend.area(l.left - 300 * PX, SHORE - 110 * PX, 1240 * PX, 220 * PX), 0x2f7f88c0)
 }
 
-/// The rows of the forest from the far one to the near one, each with its picture in the water.
-fn Look.shore(l: Look, mut c: rend.Canvas) {
-    if l.tier != .Low { l.ridge(28, 170, 146 * PX, 0x3b8088ff, mut c) }
-    l.ridge(64, 236, 150 * PX, 0x246069ff, mut c)
-    l.mist(130, 60, 0x7fd0c848, 0, mut c)
-    l.pines(110, 66, 72, 41, 0x17495aff, mut c)
-    l.mist(142, 44, 0x6fc4c048, 1, mut c)
-    l.pines(176, 92, 150, 83, 0x0c3040ff, mut c)
+/// The rows of the forest from the far one to the near one, or `below` for their pictures in the water.
+fn Look.shore(l: Look, below: bool, mut c: rend.Canvas) {
+    if l.tier != .Low { l.ridge(28, 170, 146 * PX, 0x3b8088ff, below, mut c) }
+    l.ridge(64, 236, 150 * PX, 0x246069ff, below, mut c)
+    if !below { l.mist(130, 60, 0x7fd0c848, 0, mut c) }
+    l.pines(110, 66, 72, 41, 0x17495aff, below, mut c)
+    if !below { l.mist(142, 44, 0x6fc4c048, 1, mut c) }
+    l.pines(176, 92, 150, 83, 0x0c3040ff, below, mut c)
     for i in l.left / (512 * PX)..l.left / (512 * PX) + 3 {
         let at = stand(BANK, i * 512 * PX + 256 * PX, SHORE + 2 * PX, 129, 0x2a5a58ff)
-        c.put(BANK, at)
-        l.water.mirror(mut c, BANK, at)
+        l.either(BANK, at, below, mut c)
     }
     // Dead trees and reeds stand on the bank itself.
     for i in l.left / (300 * PX) - 1..l.left / (300 * PX) + 4 {
         if i < 0 { continue }
         let n = i.to_u32()
         let x = (i * 300 + rend.below(12, n, 150).to_i32()) * PX
-        if n % 3 == 1 { l.both(SNAG, stand(SNAG, x, SHORE - 3 * PX, 84, 0x3c5c66ff, n % 2 == 0), mut c) }
+        if n % 3 == 1 { l.either(SNAG, stand(SNAG, x, SHORE - 3 * PX, 84, 0x3c5c66ff, n % 2 == 0), below, mut c) }
         let reeds = REEDS[(n % 2).to_u64()]
-        l.both(reeds, stand(reeds, x + 90 * PX, SHORE + 3 * PX, 92, 0x5c9a7cff), mut c)
-        l.both(reeds, stand(reeds, x + 124 * PX, SHORE + 5 * PX, 74, 0x7cb48cff, true), mut c)
+        l.either(reeds, stand(reeds, x + 90 * PX, SHORE + 3 * PX, 92, 0x5c9a7cff), below, mut c)
+        l.either(reeds, stand(reeds, x + 124 * PX, SHORE + 5 * PX, 74, 0x7cb48cff, true), below, mut c)
     }
 }
 
-fn Look.both(l: Look, from: rend.Rect, at: rend.Put, mut c: rend.Canvas) {
-    c.put(from, at)
-    l.water.mirror(mut c, from, at)
+fn Look.either(l: Look, from: rend.Rect, at: rend.Put, below: bool, mut c: rend.Canvas) {
+    if below { l.water.mirror(mut c, from, at) } else { c.put(from, at) }
 }
 
 /// The place of a thing in a row that moves slower than the lake.
 fn Look.aside(l: Look, pace: i32) -> i32 { (l.left.to_i64() * (256 - pace).to_i64() / 256).to_i32() }
 
-fn Look.ridge(l: Look, pace: i32, scale: u32, base: i32, color: u32, mut c: rend.Canvas) {
+fn Look.ridge(l: Look, pace: i32, scale: u32, base: i32, color: u32, below: bool, mut c: rend.Canvas) {
     let long = (RIDGE.w * scale).to_i32()
     let aside = l.aside(pace)
     let first = (l.left - aside) / long
-    for i in first..first + 640 * PX / long + 2 { l.both(RIDGE, stand(RIDGE, aside + i * long + long / 2, base, scale + 1, color), mut c) }
+    for i in first..first + 640 * PX / long + 2 { l.either(RIDGE, stand(RIDGE, aside + i * long + long / 2, base, scale + 1, color), below, mut c) }
 }
 
 /// One row of pines. `gap` is in pixels. No two trees are alike.
-fn Look.pines(l: Look, pace: i32, scale: u32, gap: i32, seed: u32, color: u32, mut c: rend.Canvas) {
+fn Look.pines(l: Look, pace: i32, scale: u32, gap: i32, seed: u32, color: u32, below: bool, mut c: rend.Canvas) {
     let aside = l.aside(pace)
     let first = (l.left - aside) / (gap * PX) - 1
     for i in first..first + 640 / gap + 4 {
@@ -188,7 +186,7 @@ fn Look.pines(l: Look, pace: i32, scale: u32, gap: i32, seed: u32, color: u32, m
         let n = i.to_u32() * 3
         let from = PINES[rend.below(seed, n, 3).to_u64()]
         let x = aside + (i * gap + rend.below(seed, n + 1, (gap * 3 / 4).to_u32()).to_i32()) * PX
-        l.both(from, stand(from, x, SHORE, scale * (76 + rend.below(seed, n + 2, 40)) / 100, color, n % 2 == 1), mut c)
+        l.either(from, stand(from, x, SHORE, scale * (76 + rend.below(seed, n + 2, 40)) / 100, color, n % 2 == 1), below, mut c)
     }
 }
 
