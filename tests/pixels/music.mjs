@@ -3,6 +3,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -13,7 +14,8 @@ import { inspect, make } from "../../tools/pixels/export.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { cut, pulse } from "../../tools/pixels/music.mjs"
 import { share } from "../../tools/pixels/share.mjs"
-import { moth, tidy } from "./moth.mjs"
+import { adaptiveWalk } from "./adaptive-walk.mjs"
+import { forget, moth, tidy } from "./moth.mjs"
 
 process.chdir(root)
 const require = createRequire(import.meta.url)
@@ -453,6 +455,50 @@ async function runs(browser, project) {
   await page.close()
 }
 
+// An adaptive game plays before its page has been read. Hold the music back after the first press.
+async function arriving(browser) {
+  const { dir, project } = adaptiveWalk({ after() {} })
+  forget(dir)
+  tone(join(dir, "walk/line.wav"), 4, t => Math.cos(2 * Math.PI * t * 240))
+  const rules = join(dir, "walk/src/walk.blood")
+  writeFileSync(rules, readFileSync(rules, "utf8").replace("    fn outcome(", "    fn music(w: Self) -> u32 { if w.rooms == 0 { 0 } else { 1 } }\n    fn outcome("))
+  const html = readFileSync(await web({ ...project, music: { fade: 0.12, tracks: [{ file: join(dir, "walk/line.wav"), volume: 1 }] } })), cut = html.indexOf('id="music0"') + 100
+  assert.ok(cut > 100 && html.indexOf("decoder.open()") < cut)
+  let body
+  const server = createServer((request, response) => {
+    if (!request.url.startsWith("/?")) return response.writeHead(404).end()
+    response.writeHead(200, { "Content-Type": "text/html" })
+    response.write(html.subarray(0, cut))
+    body = response
+  })
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve))
+  const page = await browser.newPage(), warnings = []
+  page.on("console", msg => { if (/Cannot play music/.test(msg.text())) warnings.push(msg.text()) })
+  await page.addInitScript(() => {
+    const start = AudioBufferSourceNode.prototype.start
+    window.started = 0
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      if (this.buffer.duration > 1) started++
+      return start.apply(this, args)
+    }
+  })
+  try {
+    await page.goto(`http://127.0.0.1:${server.address().port}/?test`, { waitUntil: "commit" })
+    await page.waitForFunction(() => window.rendTest)
+    await page.keyboard.press("Space")
+    await page.waitForFunction(() => rendTest.stats().recorded >= 20)
+    await sleep(200)
+    assert.deepEqual(await page.evaluate(() => [document.readyState, started]), ["loading", 0])
+    body.end(html.subarray(cut))
+    await page.waitForFunction(() => started > 0, null, { timeout: 5000 })
+    assert.deepEqual(warnings, [])
+  } finally {
+    await page.close()
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+}
+
 const browser = await chromium.launch()
 try {
   const project = fixture(), file = join(project.home, "game.html"), target = { name: "web", arch: "wasm32" }
@@ -488,8 +534,9 @@ try {
   await owned(browser)
   await exercise(browser, file)
   await failures(browser, project)
+  await arriving(browser)
   await runs(browser, project)
-  console.log("Music, event sounds, pauses, settings, missing tracks, device failures and silent replays passed")
+  console.log("Music, event sounds, pauses, settings, missing tracks, a slow page, device failures and silent replays passed")
 } finally {
   await browser.close()
   tidy()
