@@ -1,5 +1,6 @@
 // ./rend export: makes the packages of a release, writes their receipts and says how large they are. Pages and
-// Mac apps are made and opened here. The portable player and compact cartridges go through tools/export/players.mjs.
+// Mac apps are made and opened here, and export_portable.blood packs the other players. Compact cartridges go through
+// tools/export/players.mjs.
 namespace projects
 
 priv const EXPORT_FORMAT: str = "rend.export.1"
@@ -114,7 +115,7 @@ priv fn export_ask(root: str, op: str, ask: std.json.Value, folder: str, aloud: 
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
     let node = art_node()
     if node == "" {
-        fail Invalid { message: "Only web, online and Apple silicon exports of a session work without Node.js. Install version 22.16 or newer for this one." }
+        fail Invalid { message: "Exports of compact cartridges still need Node.js. Install version 22.16 or newer, or use --player session." }
     }
     let file = "$folder/$op.json"
     build_write(file, ask.encode())?
@@ -224,8 +225,9 @@ priv fn export_pack(job: ExportJob, target: ExportTarget, kind: str) -> std.json
     build_make(stage)?
     defer { let _ = try build_clear(stage) }
     let temp = "$stage/$name"
-    let sizes = if kind == "session" && target.player != "portable" { export_plain(job.root, job.project, target.name, job.options.version, temp)? }
-        else { export_native(job, target, stage, temp)? }
+    let sizes = if kind != "session" { export_cartridge(job, target, stage, temp)? }
+        else if target.player == "portable" { export_portable(job, target, stage, temp)? }
+        else { export_plain(job.root, job.project, target.name, job.options.version, temp)? }
 
     let out = std.json.object()
     out.push("format", string_value(EXPORT_FORMAT))
@@ -289,7 +291,7 @@ priv fn export_same(one: std.json.Value, two: std.json.Value) -> bool {
     one.encode() == two.encode()
 }
 
-/// Makes a package that needs no adapter.
+/// Makes a page, a site or a signed Mac app.
 priv fn export_plain(root: str, project: std.json.Value, target: str, version: u64, temp: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     if target == "macos" { export_app(root, project, version, temp)? } else { export_page(root, project, target, version, temp)? }
@@ -338,20 +340,19 @@ priv fn export_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
     }
 }
 
-/// Has the adapter pack for a platform, in the stage of this package.
-priv fn export_native(job: ExportJob, target: ExportTarget, stage: str, temp: str) -> std.json.Value
+/// Has the adapter pack a compact cartridge for a platform, in the stage of this package.
+priv fn export_cartridge(job: ExportJob, target: ExportTarget, stage: str, temp: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
     let place = std.json.object()
     place.push("name", string_value(target.name))
     place.push("arch", string_value(target.arch))
     if target.player != "" { place.push("player", string_value(target.player)) }
     place.push("key", string_value(target.key))
-    if job.options.interpret { place.push("interpret", .Bool { value: true }) }
     let ask = export_asked_for(job)
     ask.push("target", (move place).finish())
     ask.push("temp", string_value(temp))
-    if job.bundle != "" { ask.push("bundle", string_value(job.bundle)) }
-    export_ask(job.root, if job.bundle == "" { "session" } else { "cartridge" }, (move ask).finish(), stage, false)?
+    ask.push("bundle", string_value(job.bundle))
+    export_ask(job.root, "cartridge", (move ask).finish(), stage, false)?
 }
 
 /// What the site and the tests ask for: one page or Mac app without a release around it. `page-export TARGET VERSION FILE`

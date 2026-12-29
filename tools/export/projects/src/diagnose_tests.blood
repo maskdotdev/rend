@@ -123,9 +123,10 @@ test "diagnose: evidence without Node.js says to install it" {
     }
 }
 
-test "diagnose: a missing tool is checked with the starter unless it is Node.js" {
+test "diagnose: a missing tool is checked with the starter unless the starter works without it" {
     for (message, next) in [
         ("Only web, online and Apple silicon exports of a session work without Node.js. Install version 22.16 or newer for this one.", "Install Node.js, then run the same command again"),
+        ("./tools/export/native failed with 1: export: install CMake 3.21 or newer", "Install CMake, then run the same command again"),
         ("WebAssembly builds need wasm-ld, but wasm-ld is missing. Run: brew install llvm lld, or set BLOOD_WASM_LD to its path.", "Install the missing tool, then check with ./rend tools starter"),
         ("Install ffmpeg to build a web page with music.", "Install the missing tool, then check with ./rend tools starter"),
     ] {

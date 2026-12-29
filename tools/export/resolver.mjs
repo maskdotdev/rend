@@ -119,6 +119,11 @@ export function decodeWebP(input) {
   return { width: raw.readUInt32LE(0), height: raw.readUInt32LE(4), data: raw.subarray(8) }
 }
 
+/** cartridge.h of the portable player, for the checks that compile one by hand. */
+export const sessionHeader = async project => await building("session-header", [], project) + "\n"
+/** The artwork of a game with sprites as a package with the portable player carries it, which reads no WebP. */
+export const portableArt = raw => packBinary("portable-art", raw)
+
 /** A page of artwork as one player reads it. html_pages.blood names the conversions and keeps their results. */
 export const convertPage = (input, ...what) => packBinary("page-convert", input, what)
 

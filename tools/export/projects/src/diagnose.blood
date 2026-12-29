@@ -190,8 +190,9 @@ priv fn diagnose(root: str, cwd: str, feature: str, asked: str, said: str) -> Di
     let stale = message.contains(DIAGNOSE_STALE)
     let first = diagnose_first(message)
     let next = if stale { "Undo the last edit to the rules, or record this version with ./rend playtest ${if asked == "" { "GAME" } else { explain_shell(asked) }} --policy NAME --save NEW_FILE" }
-        // The starter needs no Node.js, so its check would say nothing about it.
+        // The starter needs neither of these two, so its check would say nothing about them.
         else if message.contains("needs Node.js") || message.contains("without Node.js. Install ") { "Install Node.js, then run the same command again" }
+        else if message.contains("install CMake ") { "Install CMake, then run the same command again" }
         else if message.contains("Run: ") || message.contains("Install ") { "Install the missing tool, then check with ./rend tools starter" }
         else if message.starts_with("There is no game at ") { "./rend games" }
         else if message.starts_with("Usage") || message.contains(" --help") { "./rend help $feature" }

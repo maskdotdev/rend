@@ -68,10 +68,10 @@ priv fn missing_tools(b: Bench, folder: str) needs { std.sys.Fs, std.sys.Process
     let linker = b.explained(["export", folder.clone(), "--json"], ["BLOOD_WASM_LD=/nowhere/wasm-ld"])?
     need(text(linker, "cause")?.contains("wasm-ld"), linker.encode())?
     same(text(linker, "next")?, "Install the missing tool, then check with ./rend tools starter", "The next step without a linker")?
-    // Windows has the portable player, which Node still packs.
-    let node = b.explained(["export", folder.clone(), "--target", "windows", "--json"], [STARTER_BARE.clone()])?
-    need(text(node, "cause")?.contains("without Node.js"), node.encode())?
-    same(text(node, "next")?, "Install Node.js, then run the same command again", "The next step without Node.js")?
+    // Windows has the portable player, which CMake builds.
+    let cmake = b.explained(["export", folder.clone(), "--target", "windows", "--json"], [STARTER_BARE.clone()])?
+    need(text(cmake, "cause")?.contains("install CMake"), cmake.encode())?
+    same(text(cmake, "next")?, "Install CMake, then run the same command again", "The next step without CMake")?
     // A page needs neither Node nor Bun. tools/check-blood exports and checks the Mac app of a new game without them.
     let page = ran("${b.root}/rend", ["export", folder.clone(), "--json"], b.outside, [STARTER_BARE.clone()])?
     need(page.code == 0, "A page needs more than Blood: ${page.err}")?
