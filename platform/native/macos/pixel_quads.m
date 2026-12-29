@@ -15,6 +15,8 @@
 
 enum { SCHEMA, CLOCK, WALL = 17, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT, BOXES, FIRST = 40, QUAD = 8, QUAD_BYTES = QUAD * 4 };
 enum {
+    MASK_AT = 1024,
+    MASK_FITS = REND_FRAME_WORDS >= FIRST + QUAD * MASK_AT, // Omit the pipeline in players with shorter lists.
     FRAMES = 2, // The card may still read the list of the picture before.
     LEVELS = 3, // Smaller copies of the atlas.
     COARSE = 4, // The light has a pixel for this many of the screen, along each side.
@@ -194,7 +196,7 @@ static id<MTLRenderPipelineState> pipeline(id<MTLLibrary> places, id<MTLLibrary>
         form.vertexDescriptor = quad;
     }
     id<MTLRenderPipelineState> state = [card newRenderPipelineStateWithDescriptor:form error:error];
-    if (state && [name isEqual:@"rend"] && format == MTLPixelFormatBGRA8Unorm && [card supportsFamily:MTLGPUFamilyApple1]) {
+    if (MASK_FITS && state && [name isEqual:@"rend"] && format == MTLPixelFormatBGRA8Unorm && [card supportsFamily:MTLGPUFamilyApple1]) {
         // Optional, with exactly the same shaders and blend. A device without tile storage uses the ordinary pass.
         form.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
         masked = [card newRenderPipelineStateWithDescriptor:form error:NULL];
@@ -226,7 +228,7 @@ bool quads_trim(bool hidden, double now) {
     for (unsigned i = 0; i < FRAMES; ++i) if (dispatch_group_wait(reading[i], DISPATCH_TIME_NOW)) return false;
     queue = nil;
     light = nil;
-    stencil = nil;
+    if (MASK_FITS) stencil = nil;
     away = nil;
     return true;
 }
@@ -506,7 +508,7 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
     // The extra draw rarely pays on short lists. A smaller screen can still have a dense crowd
     // even when the extra glow vertices would cost too much. Never cross the lighting pass.
     Panels front = {count, 0};
-    if (!lit && strips && count >= 1024 && (glows ||
+    if (MASK_FITS && !lit && strips && count >= MASK_AT && (glows ||
         (at[2] < width && quad_glows(words + FIRST, count, width, height, width, height)))) {
         front = panels(words, count, target);
     }

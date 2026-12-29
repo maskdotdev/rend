@@ -46,12 +46,12 @@ const shaders = ({ metal, vertex, fragment }) => `#define REND_QUADS_SUM ${crc32
 
 let builds = 0
 /** Builds a program of this folder with the player's renderer. `edit` may change the translated shaders. */
-async function program(name, code, edit) {
+async function program(name, code, edit, frameWords = project.frameWords) {
   const folder = join(dir, String(builds++)), exe = join(folder, name)
   mkdirSync(folder)
   const found = await metal(code, { vertex: "engine/shaders/quads.vert", fragment: ["engine/shaders/quads.frag", "water.frag"] }), text = edit ? edit(found) : found
   if (edit) assert.notEqual(text, found, "the fault changes nothing")
-  writeFileSync(join(folder, "project.h"), header(project))
+  writeFileSync(join(folder, "project.h"), header({ ...project, frameWords }))
   writeFileSync(join(folder, "quads_metal.h"), shaders({ ...code, metal: text }))
   execFileSync("xcrun", ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
     ...(name === "pacing" || name === "masks" ? ["-DREND_QA"] : []), ...(code.vertex.includes("uBoxes") ? ["-DREND_CLIPS"] : []),
@@ -164,6 +164,12 @@ if (wanted("faults")) {
 }
 if (wanted("masks")) {
   const { folder, exe } = await program("masks", plain), file = name => join(folder, name)
+  // A player with room for fewer than 1,024 quads can never use the mask. It need not even build the pipeline.
+  const short = await program("masks", plain, undefined, 40 + 1023 * 8)
+  for (const selector of ["newDepthStencilStateWithDescriptor:", "setStencilReferenceValue:"]) {
+    assert.ok(readFileSync(exe).includes(selector), selector)
+    assert.ok(!readFileSync(short.exe).includes(selector), "small player still includes " + selector)
+  }
   writeFileSync(file("art"), block(plain, ...small))
   const stage = { width: 320, height: 180 }, args = [file("art")]
   const burst = Array.from({ length: 1024 }, (_, i) => quad({ kind: GLOW, flags: i % 3 ? ADD : 0, x: i * 71 % 320, y: i * 41 % 180,
