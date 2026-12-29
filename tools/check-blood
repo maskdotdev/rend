@@ -370,7 +370,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp tools/pixels/worker/*.in "$dir/src/tools/pixels/worker/"
     cp tools/pixels/painter/*.in "$dir/src/tools/pixels/painter/"
     cp tools/export/help.txt "$dir/src/tools/export/"
-    cp platform/native/macos/pixels.plist "$dir/src/platform/native/macos/"
+    cp platform/native/macos/pixels.plist platform/native/macos/pixel_cover.metal "$dir/src/platform/native/macos/"
     (
         cd "$dir/src"
         PATH=$dir/bin
@@ -483,7 +483,10 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
         printf '{"project":%s,"options":{"preview":true}}' "$("$tool" "$PWD" "$PWD" game ../moth)" > sent
         app=$("$tool" "$PWD" "$PWD" app-build < sent)
         codesign --verify --strict "$app"
-        test -x "$app/Contents/MacOS/$(ls "$app/Contents/MacOS")"
+        exe=$app/Contents/MacOS/$(ls "$app/Contents/MacOS")
+        test -x "$exe"
+        # Its shaders are compiled if this Mac has Apple's compiler for them.
+        if xcrun -sdk macosx metal --version > version 2>&1; then grep -q __rend_quads "$exe"; fi
     )
     pages="$pages It also became a signed Mac app."
 fi
