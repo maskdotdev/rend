@@ -2,6 +2,9 @@
 // opens this page for ./rend replay --sheet and --frame when only a browser knows the game's shader, and tools/pixels/pictures.mjs
 // does it for checks that compare the renderers.
 
+import { packetPresenter } from "./packet-presenter.mjs"
+import { quadPresenter } from "./quads.mjs"
+
 const PART = 16 << 20 // bytes that ./rend takes in one request
 
 /** `assets` is the packed block of the game. `picture/N` beside the page has a picture that arrives during a run. */
@@ -33,8 +36,8 @@ export async function darkroom(canvas, { width, height, quads, sprites, large, a
   } }
   // The presenter draws nothing for a list like the last one, so between two pictures the canvas has to keep the first.
   let lost = false
-  const renderer = quads ? (await import("./quads.mjs")).quadPresenter(canvas, { pictures, preserve: true, lost() { lost = true } })
-    : (await import("./packet-presenter.mjs")).packetPresenter(width, height, sprites, large)
+  const renderer = quads ? quadPresenter(canvas, { pictures, preserve: true, lost() { lost = true } })
+    : packetPresenter(width, height, sprites, large)
   const context = quads ? null : canvas.getContext("2d", { alpha: false, willReadFrequently: true })
   ;(await renderer.prepare(assets)).commit()
   async function draw(list) {
