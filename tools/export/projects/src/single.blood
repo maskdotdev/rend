@@ -190,6 +190,8 @@ priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Valu
     // The library of the session exports its own functions and no others.
     for name in ["rq_prepare", "rq_draw", "rq_sample"] { quads = single_change(quads, "@export(\"${name}\")\n", "")? }
     files.insert("worker_entry/src/quads.blood", quads)
+    let plain = path_read("${root}/platform/quads/src/material.blood")?
+    files.insert("worker_entry/src/quads_material.blood", single_change(plain, "namespace quads\n", "namespace worker_entry.quads\n")?)
 }
 
 priv fn single_picture(template: str, project: std.json.Value) -> str {
