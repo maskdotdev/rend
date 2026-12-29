@@ -17,9 +17,9 @@ export const forget = (...folders) => made.push(...folders)
 export const tidy = () => { for (const folder of made) rmSync(folder, { recursive: true, force: true }) }
 
 /** The game under its own name, after `edit` changed its rules. `settings` add to its export.json. */
-export function moth(edit = text => text, settings = {}) {
+export function moth(edit = text => text, settings = {}, name = unique("moth")) {
   mkdirSync(join(root, ".rend/qa"), { recursive: true })
-  const home = mkdtempSync(join(root, ".rend/qa/world-")), name = unique("moth")
+  const home = mkdtempSync(join(root, ".rend/qa/world-"))
   forget(home, join(root, ".rend/recorders", name), join(root, ".rend/workers", name), join(root, ".rend/pixels", name))
   mkdirSync(join(home, "src"))
   writeFileSync(join(home, "package.blood"), block("package.blood").replace("moth", name))

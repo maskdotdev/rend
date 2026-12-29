@@ -4,7 +4,7 @@
 import { assess } from "./assess.mjs"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { fromModule, machine } from "../../tools/pixels/machine.mjs"
@@ -14,7 +14,7 @@ import { checkText as explain, range } from "./assessment-reference.mjs"
 import { flashes } from "./flash-reference.mjs"
 import { policyNumber } from "../../tools/pixels/press.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
-import { forget, moth, tidy, unique } from "./moth.mjs"
+import { forget, moth as example, tidy, unique } from "./moth.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 process.chdir(root)
@@ -23,9 +23,15 @@ const change = (...edits) => text => edits.reduce((text, [before, after]) => {
   return text.replace(before, after)
 }, text)
 
+// Run successive edits in one private compiler cache per game. Each
+// fixture still has its own source folder and each check runs afresh.
+// No other process can reuse or remove this run's worker directories.
+const mothName = unique("moth"), lampName = unique("lamp")
+const moth = (edit, settings) => example(edit, settings, mothName)
+
 function lamp(edit = text => text, settings = {}) {
   mkdirSync(join(root, ".rend/qa"), { recursive: true })
-  const home = mkdtempSync(join(root, ".rend/qa/lamp-")), name = unique("lamp")
+  const home = mkdtempSync(join(root, ".rend/qa/lamp-")), name = lampName
   forget(home, join(root, ".rend/workers", name), join(root, ".rend/pixels", name))
   mkdirSync(join(home, "src"))
   writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
@@ -40,7 +46,10 @@ function lamp(edit = text => text, settings = {}) {
 
 /** Every finding must come from this check, and its recordings must replay unless they show a trap. */
 async function expect(project, id, message, { stops = false, count = 1 } = {}) {
-  forget(join(root, ".rend/check", project.name))
+  // A replay must open a recording produced by this case.
+  const output = join(root, ".rend/check", project.name)
+  forget(output)
+  rmSync(output, { recursive: true, force: true })
   const report = assess("check", project), text = explain(report)
   const broken = report.checks.filter(({ status }) => status === "broken").map(({ id }) => id)
   assert.deepEqual(broken, id ? [id] : [], text)
