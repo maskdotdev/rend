@@ -64,8 +64,9 @@ dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
 for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
-            xcrun xcode-select clang ld as ar dsymutil; do
-    if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
+            xcrun xcode-select clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
+            objcopy llvm-objcopy "llvm-objcopy${compiler##*clang}"; do
+    if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
 done
 (
     cd "$dir/src"
