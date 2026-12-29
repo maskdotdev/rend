@@ -1,0 +1,132 @@
+namespace projects
+
+priv fn devices_told(args: [str]) -> str {
+    try {
+        let a = devices_args(args, "/here")?
+        let draw: Vec<str> = ["$one" for one in a.draw]
+        "${std.text.join(a.games, "+")} on ${std.text.join(a.on, "+")} ${a.ticks ?? 0} ${std.text.join(a.recordings, "+")} draw ${std.text.join(draw, "+")} at ${a.host}:${a.port} ${a.json} ${a.help}"
+    } catch { Invalid { message } => message.clone() }
+}
+
+test "devices: the arguments say what plays where" {
+    assert devices_told([]) == " on  0  draw 10 at :0 false false"
+    assert devices_told(["quiver", "--on", "native,chrome", "--ticks=2000", "moth", "--json"]) == "quiver+moth on native+chrome 2000  draw 10 at :0 true false"
+    assert devices_told(["a", "--recording", "run.a", "--recording=/b/c.a", "--draw", "10,0,1"]) == "a on  0 /here/run.a+/b/c.a draw 10+0+1 at :0 false false"
+    assert devices_told(["--host", "10.0.0.1", "--port", "80", "--", "--on"]) == "--on on  0  draw 10 at 10.0.0.1:80 false false"
+    assert devices_told(["--help", "--nonsense"]).ends_with("true")
+    let refused: Vec<(Vec<str>, str)> = [
+        (["--nonsense"], "devices has no --nonsense option. See ./rend devices --help"), (["--on"], "--on needs a value"),
+        (["--draw", "10,10"], "--draw takes up to 8 different numbers"), (["--draw", "0,1,2,3,4,5,6,7,8"], "--draw takes up to 8 different numbers"),
+        (["--recording", "a"], "--recording takes one game and plays its whole length, so leave out --ticks"),
+        (["a", "b", "--recording", "a"], "--recording takes one game and plays its whole length, so leave out --ticks"),
+        (["a", "--ticks", "1000", "--recording", "a"], "--recording takes one game and plays its whole length, so leave out --ticks"),
+    ]
+    for (args, reason) in refused { assert devices_told(args) == reason }
+    assert devices_told(["--on", "toaster"]).starts_with("--on takes native, interpreter, windows, ")
+    for args in [["--ticks", "999"], ["--ticks", "1e3"], ["--port", "65536"], ["--draw", ""], ["--draw", "-1"]] { assert !devices_told(args).contains(" on ") }
+}
+
+/// A run of one part, whose digests are `world`.
+priv fn devices_ran(world: u32) -> CourseFound {
+    CourseFound { marks: [CourseMark { tick: 1000, worlds: world, pictures: 2, screens: 3 }], ends: [CourseEnd { hash: world, worlds: 4, screens: 5 }], ticks: 1000, frames: 100, ticking: 0.0015, slowest: 1.0, drawing: 0.25 }
+}
+
+priv fn devices_job(root: str, name: str) -> DeviceJob fails { Invalid } {
+    let made = CourseMade { legs: [CourseLeg { seed: 7, profile: 0, version: 1, every: 10, runs: [CourseRun { keys: 0, x: 0, y: 0, ticks: 1000 }] }], from: [CourseFrom { source: 0, every: 10 }] }
+    let legs = made.legs.clone()
+    let project = std.json.Value.parse(r#"{"words":4,"width":2,"height":2,"history":4}"#) ?? .Null
+    DeviceJob {
+        root: root.clone(), name: name.clone(), called: "../$name", title: "<$name>", game: .Null, project, folder: "", module: [0, 97, 115, 109], art: [5, 6], made,
+        plan: CoursePlan { ticks: 1000, report: 1000, words: 4, legs }, words: [1, 2, 3], dir: "", expected: devices_ran(1),
+    }
+}
+
+test "devices: a command passes only when every device that ran agrees" {
+    let same = DeviceEntry { game: "a", device: "native", found: .Some(devices_ran(1)) }
+    let other = DeviceEntry { game: "a", device: "native", found: .Some(devices_ran(2)), differs: .Some(CourseParting { parts: ["world"], after: 0, before: 1000 }) }
+    let (skipped, stopped) = (DeviceEntry { game: "a", device: "ios", skipped: "no phone" }, DeviceEntry { game: "a", device: "ios", error: "stopped" })
+    for (results, wants) in [
+        ([same.clone(), skipped.clone()], true), ([same.clone(), same.clone()], true), ([skipped.clone(), skipped.clone()], false),
+        ([same.clone(), other], false), ([same.clone(), stopped], false),
+    ] { assert devices_passed(results, 0, true) == wants }
+    assert !devices_passed([], 0, false)
+    // A game that nobody named may need artwork that is not here.
+    let one = [same]
+    assert devices_passed(one, 1, false)
+    assert !devices_passed(one, 1, true)
+}
+
+test "devices: a line says what a person has to know" {
+    let job = devices_job("/r", "moth")?
+    assert devices_line(devices_entry(job, [10], "native", devices_ran(1), .None)) == "moth        native        the same, 1.5 µs a tick, 0.25 ms a picture"
+    let first = DeviceFirst { tick: 41, field: "points", word: .None, here: std.json.Value.from_u64(3), there: std.json.Value.from_u64(4) }
+    let entry = devices_entry(job, [10], "native", devices_ran(9), .Some(first))
+    let line = devices_line(entry)
+    assert line.contains("DIFFERENT world between ticks 0 and 1000. After tick 41 points is 4 there and 3 in the reference, made by input 40 (none) of ")
+    assert line.ends_with("\nRepeat it with ./rend devices ../moth --on native --ticks 1000")
+    assert devices_entry(job, [10, 0], "native", devices_ran(9), .None).command.ends_with(" --ticks 1000 --draw 10,0")
+    assert devices_line(DeviceEntry { game: "moth", device: "ios", skipped: "no phone" }) == "moth        ios           not run, no phone"
+    assert devices_line(DeviceEntry { game: "moth", device: "page", error: "it broke", agent: "phone" }) == "moth        page          FAILED, it broke, phone"
+}
+
+priv fn devices_ask(mut host: DeviceHost, desk: DeviceDesk, more: ServeRequest) -> str needs { std.sys.Fs, std.sys.Env } {
+    let ServeReply { status, body, .. } = visit_route(mut host, desk, more)
+    "$status ${body.to_str() ?? "bytes"}"
+}
+
+test "devices: two phones on the page both count, and the first that played everything ends it" {
+    provide { std.sys.Host } {
+        let desk = DeviceDesk { root: "/r", jobs: [devices_job("/r", "moth")?, devices_job("/r", "wasp")?], draw: [10], door: .None }
+        let host = visit_open("", 0, [9u8, 9])?
+        defer visit_shut(move host)
+        assert devices_ask(mut host, desk, devices_get("/")) == "404 Not found."
+        visit_begin(mut host, DeviceVisit { visitor: "page", device: "page", path: "any", chosen: ["moth", "wasp"], limit: 100 })
+        visit_begin(mut host, DeviceVisit { visitor: "chrome", device: "chrome", path: "secret-chrome", chosen: ["moth"], limit: 100 })
+        assert devices_ask(mut host, desk, devices_get("/")).starts_with("302 ")
+        let page = devices_ask(mut host, desk, devices_get("/any/"))
+        // Nothing that a game calls itself becomes a part of the page.
+        assert page.starts_with("200 ") && page.contains(r#"[["moth","\u003cmoth>"],["wasp","\u003cwasp>"]]"#) && !page.contains("<moth")
+        assert devices_ask(mut host, desk, devices_get("/any/play.js")).starts_with("200 onmessage")
+        for path in ["/any/course.wasm", "/any/moth/game.wasm", "/any/wasp/course", "/secret-chrome/moth/course"] { assert devices_ask(mut host, desk, devices_get(path)).starts_with("200 ") }
+        for path in ["//", "/any", "/other/", "/any/../x", "/any/bee/course", "/any/moth/", "/any/moth/result", "/any/moth/course/", "/any/moth/course.apk", "/secret-chrome/wasp/course", "/chrome/"] {
+            assert devices_ask(mut host, desk, devices_get(path)) == "404 Not found."
+        }
+        let say = devices_answer("/any/moth/result", "phone 1", "one", devices_ran(1))
+        let bad = say.clone()
+        for text in ["", "[]", r#"{"ticks":1000,"visit":"one"}"#, "{\"tick"] {
+            bad.body = devices_body(text)
+            assert devices_ask(mut host, desk, bad) == "400 Refused."
+        }
+        assert host.heard.is_empty()
+        assert devices_ask(mut host, desk, say) == "200 the same in every tick"
+        assert devices_ask(mut host, desk, devices_answer("/any/moth/result", "phone\n2", "two", devices_ran(8))) == "200 not the same"
+        assert host.ended.is_empty() && host.visits.len() == 2
+        assert devices_ask(mut host, desk, devices_answer("/any/wasp/result", "phone 1", "one", devices_ran(1))) == "200 the same in every tick"
+        assert host.ended == ["page"] && host.visits.len() == 1
+        assert devices_ask(mut host, desk, devices_get("/any/")) == "404 Not found."
+        let told: Vec<str> = ["${entry.game} ${devices_same(entry)} ${entry.agent}" for entry in host.heard]
+        assert told == ["moth true phone 1", "moth false phone 2", "wasp true phone 1"]
+        visit_fail(mut host, desk, "chrome", "it went away")
+        assert host.heard[3].error == "it went away" && host.heard.len() == 4 && host.visits.is_empty()
+    }
+}
+
+priv fn devices_get(path: str) -> ServeRequest { ServeRequest { method: "GET", path: path.clone() } }
+
+priv fn devices_body(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+priv fn devices_answer(move path: str, move agent: str, visit: str, found: CourseFound) -> ServeRequest {
+    let text = course_text(found)
+    ServeRequest { method: "POST", path, agent, kind: "application/json", body: devices_body("${text[..text.len() - 1]},\"visit\":\"$visit\"}") }
+}
+
+test "devices: the newest installation is found by its numbers" {
+    assert device_numbers("29.0.14206865") == [29, 0, 14206865]
+    for wrong in ["", "29.", "r27", "29.0-beta1"] { assert device_numbers(wrong).is_empty() }
+    provide { std.sys.MemFs } {
+        for name in ["9.0.1", "29.0.14206865", "27.3.1", "30.0.1-rc1", ".DS_Store"] { std.sys.Fs.make_dir_all("/sdk/ndk/$name")? }
+        assert device_newest("/sdk/ndk", "") == .Some("29.0.14206865")
+        assert device_newest("/sdk/none", "") == .None
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/me"), ("ANDROID_HOME", "/sdk")])?) } { assert device_ndk()? == "/sdk/ndk/29.0.14206865" }
+    }
+}

@@ -4,7 +4,6 @@ import { mkdirSync, readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { building, projects } from "../export/resolver.mjs"
-import { natives, windows } from "../lib/natives.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
 export const out = project => join(root, ".rend/pixels", project.name)
@@ -12,7 +11,7 @@ const read = file => readFileSync(resolve(root, file))
 
 /** Runs the build in Blood. `developer` is true for inspection in the browser and "press" for local tools. */
 function player(op, project, target, developer, ...places) {
-  return building(op, [target, developer === true ? "yes" : developer || "", ...places], edited(project), natives[target]?.env())
+  return building(op, [target, developer === true ? "yes" : developer || "", ...places], edited(project))
 }
 
 const edited = project => project.edits ? { ...project, edits: Object.fromEntries(project.edits) } : project
@@ -24,7 +23,7 @@ export async function compile(project, dir, target, developer = false, room = ou
   await player("player-compile", project, target, developer, dir, room)
 }
 
-/** The folder with game.h and the game in machine code, as game.a for this computer or for a device in natives.mjs. */
+/** The folder with game.h and the game in machine code, as game.a for this computer or for a device that player_build.blood names. */
 export const library = (project, target = "native") => player("player-build", project, target)
 
 /** The path of game.wasm. `developer` is true for inspection in the browser. Use headless for local tools. */
@@ -36,8 +35,8 @@ export const wasm = async (project, developer = false, portable = false) =>
 export const headless = project => wasm(project, "press")
 
 // The small programs beside a game, which kernel.blood builds and keeps. Each answer is the path of a file.
-const kernel = (name, { blocks, baked, adaptive } = {}, env) => building("art-kernel",
-  [name, Object.entries({ blocks, baked, adaptive }).flatMap(([flag, on]) => on ? [flag] : []).join()], null, env)
+const kernel = (name, { blocks, baked, adaptive } = {}) => building("art-kernel",
+  [name, Object.entries({ blocks, baked, adaptive }).flatMap(([flag, on]) => on ? [flag] : []).join()], null)
 
 /** The CPU renderer of the quad list as a Wasm module. No game goes into it, so all of them share one. */
 export const quadModule = () => kernel("quads")
@@ -45,7 +44,7 @@ export const quadModule = () => kernel("quads")
 /** The decoder of streamed pictures for hosts without a Blood machine-code target, or as a "native" library for the SDL
  *  checks and for a device. */
 export const streamModule = (target = "scalar", blocks = false, baked = false, adaptive = false) =>
-  kernel(target, { blocks, baked, adaptive }, target === "windows-arm64" ? windows("aarch64") : {})
+  kernel(target, { blocks, baked, adaptive })
 
 /** What the worker of a page converts pictures with. Only streamed color pages need it. */
 export const stripModule = (blocks = false, baked = false, adaptive = false) => kernel("strips", { blocks, baked, adaptive })

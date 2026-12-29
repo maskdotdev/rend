@@ -38,13 +38,13 @@ export function projects(op, args = [], settings) {
   return JSON.parse(run(binary, [root, process.cwd(), op, ...args], JSON.stringify(settings)))
 }
 
-/** Runs a long command of the same tool without holding up this process, so several can run at once. `env` adds to the
- *  environment. Its output comes back without the last line break. */
-export function building(op, args, settings, env = {}) {
+/** Runs a long command of the same tool without holding up this process, so several can run at once. Its output
+ *  comes back without the last line break. */
+export function building(op, args, settings) {
   // Never publish a build under a new source digest with an earlier tool from this process.
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   return new Promise((done, failed) => {
-    const child = spawn(binary, [root, process.cwd(), op, ...args], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] })
+    const child = spawn(binary, [root, process.cwd(), op, ...args], { stdio: ["pipe", "pipe", "pipe"] })
     const said = { stdout: "", stderr: "" }
     for (const name of ["stdout", "stderr"]) child[name].setEncoding("utf8").on("data", part => { said[name] += part })
     child.on("error", failed)

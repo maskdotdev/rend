@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- tools/pixels/course-apps.mjs sets the application ID and the names. The network is there to send one result to the
+<!-- devices_apps.blood sets the application ID and the names. The network is there to send one result to the
      computer that made the course. It speaks plain HTTP, so CourseActivity refuses any address that is not private. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.rend.course">

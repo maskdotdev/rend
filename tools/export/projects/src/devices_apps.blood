@@ -1,0 +1,159 @@
+namespace projects
+
+// Packs the course of `./rend devices` into small apps for phones, without SDL, Gradle or an Xcode project.
+
+priv const DEVICE_HOME: str = "platform/course"
+
+/// Who signs for a real iPhone, and the provisioning profile that allows it.
+priv struct DeviceSigning { identity: str, profile: str }
+
+/// An Android application ID takes no hyphen and an iPhone's takes no underscore.
+priv fn device_android_id(name: str) -> str { "org.rend.course.$name" }
+priv fn device_apple_id(name: str) -> str { "org.rend.course.${name.replace("_", "-")}" }
+
+/// The scheme of the links that start the Android app of a game.
+priv fn device_scheme(name: str) -> str { "rend-course-${name.replace("_", "-")}" }
+
+/// An app knows the last digests, so it can say how it went without a computer.
+priv fn device_app_flags(job: DeviceJob) -> Vec<str> {
+    ["-DREND_COURSE_APP", "-DCOURSE_LAST=${string_value(course_mark(job.expected.marks[job.expected.marks.len() - 1])).encode()}"]
+}
+
+/// The folder of an iPhone app.
+priv fn device_iphone(job: DeviceJob, simulator: bool, signing: Option<DeviceSigning>) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let extra = device_app_flags(job)
+    for flag in ["-target", "arm64-apple-ios17.4${if simulator { "-simulator" } else { "" }}", "-fobjc-arc", "${job.root}/$DEVICE_HOME/ios/main.m", "-framework", "UIKit"] { extra.push(flag.clone()) }
+    let dir = device_link(job, if simulator { "ios-simulator-arm64" } else { "ios-arm64" }, ["xcrun", "--sdk", if simulator { "iphonesimulator" } else { "iphoneos" }, "clang"], extra)?
+    let key = if signing is .Some(by) { "-${kept_hash([by.identity.clone(), build_hex(std.crypto.sha256(player_bytes(by.profile)?))])[..16]}" } else { "" }
+    kept_folder(job.dir, job.title, || "${path_name(dir)}$key.app", { app => device_pack_iphone(job, dir, app, simulator, signing)? })?
+}
+
+/// Fills the folder of an iPhone app from the folder of its program.
+priv fn device_pack_iphone(job: DeviceJob, dir: str, app: str, simulator: bool, signing: Option<DeviceSigning>)
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    for entry in path_list(dir)? { device_copy("$dir/${entry.name}", "$app/${entry.name}")? }
+    let plist = "$app/Info.plist"
+    device_copy("${job.root}/$DEVICE_HOME/ios/Info.plist", plist)?
+    let id = device_apple_id(job.name)
+    for (key, value) in [("CFBundleIdentifier", id.clone()), ("CFBundleName", job.title.clone()), ("CFBundleDisplayName", job.title.clone())] {
+        let _ = device_do("plutil", ["-replace", key.clone(), "-string", value.clone(), plist.clone()], job.root)?
+    }
+    let platform = if simulator { "[\"iPhoneSimulator\"]" } else { "[\"iPhoneOS\"]" }
+    let _ = device_do("plutil", ["-replace", "CFBundleSupportedPlatforms", "-json", platform.clone(), plist.clone()], job.root)?
+    if simulator { let _ = device_do("codesign", ["--force", "--sign", "-", "--timestamp=none", app.clone()], job.root)?; return }
+    let .Some(by) = signing else { return }
+    // The profile says what the app may do, and codesign wants to hear it again.
+    device_copy(by.profile, "$app/embedded.mobileprovision")?
+    let stage = "$app-rights"
+    build_make(stage)?
+    defer { let _ = try build_clear(stage) }
+    let (profile, rights) = ("$stage/profile.plist", "$stage/rights.plist")
+    build_write(profile, device_do("security", ["cms", "-D", "-i", by.profile.clone()], job.root)?)?
+    let _ = device_do("plutil", ["-extract", "Entitlements", "xml1", "-o", rights.clone(), profile.clone()], job.root)?
+    let team = device_do("plutil", ["-extract", "TeamIdentifier.0", "raw", profile.clone()], job.root)?.trim().clone()
+    let _ = device_do("plutil", ["-replace", "application-identifier", "-string", "$team.$id", rights.clone()], job.root)?
+    let _ = device_do("codesign", ["--force", "--sign", by.identity.clone(), "--entitlements", rights.clone(), app.clone()], job.root)?
+}
+
+/// The Android SDK that has the NDK, or the one the environment names.
+priv struct DeviceAndroid { jar: str, tools: str, java: str, env: Vec<str> }
+
+priv fn device_android_tools() -> DeviceAndroid needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let wrong = Invalid { message: "No Android SDK with platform 35 and build-tools 35 or newer found. Set ANDROID_HOME." }
+    let sdk = ""
+    for folder in [device_named("ANDROID_HOME") ?? "", device_named("ANDROID_SDK_ROOT") ?? "", "$home/Library/Android/sdk", "$home/Android/Sdk", path_normal("${device_ndk()?}/../..")] {
+        if sdk == "" && folder != "" && path_exists("$folder/platforms") { sdk = folder.clone() }
+    }
+    if sdk == "" { fail wrong }
+    let platform = device_newest("$sdk/platforms", "android-") ?? fail wrong
+    let tools = device_newest("$sdk/build-tools", "") ?? fail wrong
+    // Older tools cannot align libraries for 16 KB pages.
+    if device_later([35], device_numbers(platform)) || device_later([35], device_numbers(tools)) { fail wrong }
+    let java = device_named("JAVA_HOME") ?? "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+    if !path_exists("$java/bin/javac") { fail Invalid { message: "No JDK in $java. Set JAVA_HOME." } }
+    let env: Vec<str> = ["$name=$value" for (name, value) in device_env([("JAVA_HOME", java.clone()), ("PATH", "$java/bin:${std.sys.Env.var("PATH") ?? ""}")])]
+    DeviceAndroid { jar: "$sdk/platforms/android-$platform/android.jar", tools: "$sdk/build-tools/$tools", java: "$java/bin", env }
+}
+
+/// The local test key of tools/export/android, made here when no export has made it yet.
+priv fn device_test_key(root: str, java: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let keys = "$root/.rend/export/keys"
+    let key = "$keys/android.keystore"
+    if path_exists(key) { return key }
+    build_make(keys)?
+    let stage = "$keys/new.${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    build_make(stage)?
+    defer { let _ = try build_clear(stage) }
+    let _ = device_do("chmod", ["700", keys.clone(), stage.clone()], root)?
+    let _ = device_do("$java/keytool", ["-genkeypair", "-keystore", "$stage/key", "-storetype", "PKCS12", "-storepass", "android", "-alias", "rend",
+        "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-dname", "CN=Rend Local Export"], root)?
+    let _ = device_do("chmod", ["600", "$stage/key"], root)?
+    // Linking never overwrites. When two builds race, both go on with the first key.
+    try { std.sys.Fs.link_os(std.path.OsPath.from_bytes("$stage/key"), std.path.OsPath.from_bytes(key))? } catch {
+        std.sys.IoError { kind, .. } => if kind != .Exists { fail path_failure(kind, "link", key) }
+    }
+    key
+}
+
+/// The path of an Android package.
+priv fn device_android(job: DeviceJob) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let extra = device_app_flags(job)
+    for flag in ["-shared", "-fPIC", "-Wl,-soname,libcourse.so", "${job.root}/$DEVICE_HOME/android/course.c"] { extra.push(flag.clone()) }
+    let dir = device_link(job, "android-arm64", device_android_compiler()?, extra)?
+    let app = kept_folder(job.dir, job.title, || "${path_name(dir)}-app", { stage => device_pack_android(job, dir, stage)? })?
+    "$app/course.apk"
+}
+
+/// What Android reads as this text from a resource.
+priv fn device_resource(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c == '&' { out.push("&#38;"); continue }
+        if c == '<' { out.push("&#60;"); continue }
+        if c == '\'' || c == '"' || c == '\\' || c == '@' || c == '?' { out.push("\\") }
+        out.push_char(c)
+    }
+    out
+}
+
+/// Leaves course.apk in the folder `stage`, from the folder of its two libraries.
+priv fn device_pack_android(job: DeviceJob, dir: str, stage: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let by = device_android_tools()?
+    let (root, tools, env) = (job.root.clone(), by.tools.clone(), by.env.clone())
+    let from = "$root/$DEVICE_HOME/android"
+    let work = "$stage/work"
+    let libraries = "$work/apk/lib/arm64-v8a"
+    for folder in [libraries.clone(), "$work/assets", "$work/classes", "$work/java", "$work/res/values"] { build_make(folder)? }
+    let ndk = device_ndk_tools()?
+    for (file, to) in [("course.exe", "libcourse.so"), ("libgame.so", "libgame.so")] {
+        let loads = 0u64
+        for line in device_do("$ndk/llvm-readelf", ["-lW", "$dir/$file"], root)?.split("\n") {
+            if !line.trim().starts_with("LOAD ") { continue }
+            loads += 1
+            if !line.trim().ends_with("0x4000") && !line.trim().ends_with("0x10000") { loads = 0; break }
+        }
+        if loads == 0 { fail Invalid { message: "$to is not aligned for 16 KB pages. Use NDK 27 or newer." } }
+        let _ = device_do("$ndk/llvm-strip", ["--strip-unneeded", "-o", "$libraries/$to", "$dir/$file"], root)?
+    }
+    for file in ["course.bin", "art.bin"] { device_copy("$dir/$file", "$work/assets/$file")? }
+    let id = device_android_id(job.name)
+    build_write("$work/res/values/names.xml", "<resources><string name=\"title\">${device_resource(job.title)}</string><string name=\"game\">${job.name}</string><string name=\"link\">${device_scheme(job.name)}</string></resources>\n")?
+    let _ = device_do("$tools/aapt2", ["compile", "--dir", "$work/res", "-o", "$work/res.zip"], root)?
+    // From 37 on, an app must ask a person before it may talk to a computer nearby. An app that targets 35 need not.
+    let _ = device_do("$tools/aapt2", ["link", "-o", "$work/app.apk", "-I", by.jar.clone(), "--manifest", "$from/AndroidManifest.xml", "-A", "$work/assets", "--java", "$work/java",
+        "--rename-manifest-package", id, "--version-code", "1", "--version-name", "1.0", "--min-sdk-version", "28", "--target-sdk-version", "35", "$work/res.zip"], root)?
+    let _ = device_do("${by.java}/javac", ["--release", "11", "-encoding", "UTF-8", "-Xlint:-options", "-classpath", by.jar.clone(), "-d", "$work/classes", "$work/java/org/rend/course/R.java", "$from/CourseActivity.java"], root, .Some(env.clone()))?
+    let _ = device_do("${by.java}/jar", ["cf", "$work/classes.jar", "-C", "$work/classes", "org"], root, .Some(env.clone()))?
+    let _ = device_do("$tools/d8", ["--release", "--min-api", "28", "--lib", by.jar.clone(), "--output", "$work/apk", "$work/classes.jar"], root, .Some(env.clone()))?
+    // Android maps uncompressed libraries straight from the package.
+    let _ = device_do("zip", ["-q", "-9", "-X", "-D", "../app.apk", "classes.dex"], "$work/apk")?
+    let _ = device_do("zip", ["-q", "-0", "-X", "-D", "-r", "../app.apk", "lib"], "$work/apk")?
+    let _ = device_do("$tools/zipalign", ["-P", "16", "4", "$work/app.apk", "$work/aligned.apk"], root)?
+    let _ = device_do("$tools/apksigner", ["sign", "--ks", device_test_key(root, by.java)?, "--ks-key-alias", "rend", "--ks-pass", "pass:android", "--v4-signing-enabled", "false",
+        "--out", "$stage/course.apk", "$work/aligned.apk"], root, .Some(env.clone()))?
+    let _ = device_do("$tools/zipalign", ["-c", "-P", "16", "4", "$stage/course.apk"], root)?
+    build_clear(work)?
+}

@@ -11,7 +11,6 @@ import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
 import { tapeHeader } from "../pixels/tape.mjs"
 import { artwork, icon, library, sized, streamModule, wasm } from "../pixels/build.mjs"
-import { natives, own } from "../lib/natives.mjs"
 import { sha256 } from "./project.mjs"
 
 const limit = 16 << 20
@@ -114,8 +113,12 @@ async function writeIcon(project, out) {
   writeFileSync(out, encodePng({ width: 1024, height: 1024, data, channels: 3 }))
 }
 
+// The devices that player_build.blood compiles a game for besides this computer, with the file that it writes.
+const natives = { "windows-x64": "game.dll", "android-arm64": "libgame.so", "ios-arm64": "game.a", "ios-simulator-arm64": "game.a" }
+const own = { "linux-x64": "linux-x64", "linux-arm64": "linux-arm64", "darwin-arm64": "macos-arm64" }[`${process.platform}-${process.arch}`]
+
 /** The name of the machine code that this computer can make for a package, or nothing. Blood builds a library only for the
- *  processor it runs on, besides the devices in natives.mjs. */
+ *  processor it runs on, besides those devices. */
 function compiledFor({ name, arch }) {
   const target = `${name}-${arch}`
   return target === own ? "native" : Object.hasOwn(natives, target) ? target : undefined
@@ -187,7 +190,7 @@ export async function portable(project, platform, version, temp, run, native) {
     `set(REND_BAKED ${project.pictures?.bake ? "ON" : "OFF"})`,
     `set(REND_AUDIO ${project.audio ? "ON" : "OFF"})`,
     ...project.messages?.server?.facts.length ? ["set(REND_FACTS ON)"] : [],
-    ...compiled ? [`set(REND_COMPILED "${compiled}")`, `set(REND_COMPILED_FILE ${natives[target]?.file ?? "game.a"})`] : [],
+    ...compiled ? [`set(REND_COMPILED "${compiled}")`, `set(REND_COMPILED_FILE ${natives[target] ?? "game.a"})`] : [],
     `set(REND_LARGE_ATLAS ${project.presentation?.largeAtlas ? "ON" : "OFF"})`, "",
   ].join("\n"))
   if (platform.name !== "windows" && platform.name !== "linux") await writeIcon(project, join(bundle, "icon.png"))

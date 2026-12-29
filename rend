@@ -197,7 +197,7 @@ is_game() {
 recording_command=
 game_command=
 case ${1:-} in
-    inspect|fork|check|tune|render|runs|share) recording_command=1 ;;
+    inspect|fork|check|tune|render|runs|share|devices) recording_command=1 ;;
     run) game_command=1 ;;
     # Without a game these open and drive the shell and its page.
     dev|live)
@@ -231,11 +231,6 @@ if [ -n "$game_command" ]; then
     exec node "$root/tools/pixels/cli.mjs" "$@"
 fi
 case ${1:-} in
-    devices)
-        command -v node >/dev/null 2>&1 || die 'Comparing devices requires Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/pixels/devices.mjs" "$@"
-        ;;
     pace)
         command -v node >/dev/null 2>&1 || die 'Measuring a game requires Node.js 20 or newer.'
         shift

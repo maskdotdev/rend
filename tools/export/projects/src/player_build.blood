@@ -107,11 +107,17 @@ priv fn player_away(mut stage: PlayerStage) {
     stage.members = members
 }
 
-/// Finds the compiler and gives it the linker of this checkout. A caller sets what a device needs from outside.
-priv fn player_tools(root: str, target: str) -> PlayerTools needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+/// Finds the compiler and gives it the linker of this checkout and what a device needs from outside.
+priv fn player_tools(root: str, target: str) -> PlayerTools needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let env: Vec<str> = []
     let known: Vec<str> = []
-    for (name, value) in std.sys.Env.vars() {
+    let own: Vec<(str, str)> = []
+    if target == "android-arm64" { own = [("ANDROID_NDK_HOME", device_ndk()?)] }
+    if target.starts_with("windows-") {
+        let folder = device_windows(root, if target == "windows-arm64" { "aarch64" } else { "x86_64" })?
+        own = [("LIB", folder.clone()), ("PATH", "${std.sys.Env.var("PATH") ?? ""}:$folder/bin")]
+    }
+    for (name, value) in device_env(own) {
         if name == "BLOOD_CPU" && player_module(target) { continue }
         if !name.is_empty() { env.push("$name=$value") }
         if !value.is_empty() { known.push(name.clone()) }

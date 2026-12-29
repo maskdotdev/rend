@@ -1,0 +1,213 @@
+namespace devicecheck
+
+// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/devices --engine native
+//
+// ./rend devices must notice when a device plays another game. Every test here uses only that command and the files of a game.
+// The faults exist only in machine code, where rend.pixels.bgra() is true, so the reference plays the right game and the device a
+// wrong one. REND_DEVICES=native,windows,chromium chooses the devices. The parts that need none are beside the command, in
+// course_tests.blood and devices_tests.blood.
+
+struct Broken { message: str }
+
+/// Devices with machine code that also say where it went wrong.
+const PLANTED: [str; 4] = ["native", "windows", "android", "ios-simulator"]
+
+fn among(all: [str], one: str) -> bool {
+    for other in all { if other == one { return true } }
+    false
+}
+
+struct Said { code: u8, out: str, err: str }
+
+fn run(exe: str, args: [str]) -> Said needs { std.sys.Process } fails { Broken } {
+    let command = std.sys.command(exe)
+    for arg in args { std.sys.arg(mut command, arg) }
+    let done = std.sys.Process.run_status(command) ?? fail Broken { message: "cannot start $exe" }
+    let code: u8 = match done.status { .Code { code } => code, _ => 255 }
+    Said { code, out: std.text.from_utf8_lossy(done.stdout), err: std.text.from_utf8_lossy(done.stderr) }
+}
+
+/// This repository, which is the folder of the test or one above it.
+fn home() -> str needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    let at = run("/bin/pwd", ["-P"])?.out.trim().clone()
+    while (try { std.sys.Fs.read("$at/tools/export/projects/package.blood")? }) is .Err(_) {
+        at = at[..at.rfind("/") ?? fail Broken { message: "run this in the repository" }].clone()
+    }
+    at
+}
+
+/// A folder of this test alone.
+fn scratch(root: str, name: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    let dir = "$root/.rend/qa/devices-${std.sys.Process.pid()}-${std.sys.Clock.now()}-$name"
+    if run("/bin/mkdir", ["-p", dir.clone()])?.code != 0 { fail Broken { message: "cannot make $dir" } }
+    dir
+}
+
+fn read(file: str) -> str needs { std.sys.Fs } fails { Broken } { std.text.from_utf8_lossy(std.sys.Fs.read(file) ?? fail Broken { message: "cannot read $file" }) }
+fn write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Broken } { std.sys.Fs.write_atomic(file, bytes) ?? fail Broken { message: "cannot write $file" } }
+
+fn edit(file: str, from: str, to: str) needs { std.sys.Fs } fails { Broken } {
+    let text = read(file)?
+    if text.split(from).len() != 2 { fail Broken { message: "the edit must fit $file once: $from" } }
+    write(file, std.bytes.of_str(text.replace(from, to)))?
+}
+
+/// A copy of a game under a name of its own.
+fn copy(root: str, dir: str, from: str, name: str, files: [str]) -> str needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    let (to, old) = ("$dir/$name", from[(from.rfind("/") ?? 0) + 1..].clone())
+    if run("/bin/cp", ["-R", "$root/$from", to.clone()])?.code != 0 { fail Broken { message: "cannot copy $from" } }
+    edit("$to/package.blood", "name: \"$old\"", "name: \"$name\"")?
+    for file in files { edit("$to/src/$file.blood", "namespace $old\n", "namespace $name\n")? }
+    to
+}
+
+fn chosen(planted: bool) -> Vec<str> needs { std.sys.Env } {
+    let all = (std.sys.Env.var("REND_DEVICES") ?? "native,interpreter").split(",")
+    [one.clone() for one in all if !planted || among(PLANTED, one)]
+}
+
+/// What `./rend devices` finds, and whether it was content.
+fn devices(root: str, on: [str], args: [str]) -> (std.json.Value, bool) needs { std.sys.Process } fails { Broken } {
+    let all: Vec<str> = ["devices", "--json", "--on", std.text.join(on.to_vec(), ",")]
+    for arg in args { all.push(arg.clone()) }
+    let said = run("$root/rend", all)?
+    (std.json.Value.parse(said.out) ?? fail Broken { message: "no report: ${said.err}" }, said.code == 0)
+}
+
+fn at(value: std.json.Value, path: str) -> std.json.Value {
+    let now = value.clone()
+    for part in path.split(".") {
+        let next: std.json.Value = .Null
+        if now is .List { items } {
+            for i in 0..items.len() { if "$i" == part { next = items[i].clone() } }
+        } else if now is .Object { .. } { next = now.get(part) ?? .Null }
+        now = next
+    }
+    now
+}
+fn text(value: std.json.Value, path: str) -> str { let found = at(value, path); if found.as_str() is .Some(own) { own.clone() } else { found.encode() } }
+fn count(value: std.json.Value, path: str) -> u64 { if at(value, path) is .List { items } { items.len() } else { 0 } }
+
+test "two unchanged games agree everywhere, on a course that is the same every time" {
+    provide { std.sys.Host } {
+        let (root, on) = (home()?, chosen(false))
+        let (said, content) = devices(root, on, ["quiver", "foxfire", "--ticks", "3000"])?
+        assert content && count(said, "broken") == 0 && count(said, "results") == 2 * on.len()
+        for i in 0..2 * on.len() { assert text(said, "results.$i.same") == "true" }
+        // The usual length holds more runs than the game has policies.
+        let (whole, _) = devices(root, on[..1], ["foxfire"])?
+        assert text(whole, "ticks") == "10000" && count(whole, "games.0.legs") > 3
+        let (again, _) = devices(root, on[..1], ["quiver", "foxfire", "--ticks", "3000"])?
+        assert text(again, "games") == text(said, "games")
+    }
+}
+
+test "one wrong number is found, with its tick, its field and its input" {
+    provide { std.sys.Host } {
+        let on = chosen(true)
+        if on.is_empty() { return }
+        let root = home()?
+        let dir = scratch(root, "number")?
+        defer { let _ = try { run("/bin/rm", ["-rf", dir.clone()])? } }
+        let words = copy(root, dir, "examples/quiver", "arrow", ["quiver", "view", "quiver_tests"])?
+        edit("$words/src/quiver.blood", "s[AGE] += 1\n", "s[AGE] += if rend.pixels.bgra() && s[AGE] == 40 { 2 } else { 1 }\n")?
+        let typed = copy(root, dir, "examples/foxfire", "ember", ["trail", "scene", "trail_tests", "world_tests"])?
+        let clamp = "w.points = std.num.min(w.points, MOST)\n"
+        edit("$typed/src/trail.blood", clamp, "$clamp        if rend.pixels.bgra() && w.distance > 5000 && w.points < MOST { w.points += 1 }\n")?
+        let (said, content) = devices(root, on, [words.clone(), typed, "--ticks", "2000"])?
+        assert !content && count(said, "results") == 2 * on.len()
+        for i in 0..2 * on.len() {
+            let one = at(said, "results.$i")
+            assert text(one, "same") == "false" && text(one, "differs.parts").contains("world")
+            if text(one, "game") == "arrow" {
+                assert text(one, "first.tick") == "41" && text(one, "input.tick") == "40" && text(one, "first.there") == "42" && text(one, "first.here") == "41"
+                assert text(one, "command") == "./rend devices $words --on ${text(one, "device")} --ticks 1000"
+            } else { assert among(["points", "record"], text(one, "first.field")) }
+        }
+    }
+}
+
+test "a wrong picture is found although the world is right, and a game that stops says why" {
+    provide { std.sys.Host } {
+        let on = chosen(true)
+        if on.is_empty() { return }
+        let root = home()?
+        let dir = scratch(root, "picture")?
+        defer { let _ = try { run("/bin/rm", ["-rf", dir.clone()])? } }
+        let picture = copy(root, dir, "examples/quiver", "smear", ["quiver", "view", "quiver_tests"])?
+        edit("$picture/src/view.blood", "    hud(s, mut pixels)\n", "    hud(s, mut pixels)\n    if rend.pixels.bgra() { pixels[7] = pixels[7] ^ 0x80000000 }\n")?
+        let stops = copy(root, dir, "examples/quiver", "halt", ["quiver", "view", "quiver_tests"])?
+        edit("$stops/src/quiver.blood", "s[AGE] += 1\n", "s[AGE] += if rend.pixels.bgra() && s[AGE] == 40 { 1 / (s[AGE] - 40) } else { 1 }\n")?
+        let (said, content) = devices(root, on, [picture, stops, "--ticks", "1000"])?
+        assert !content && count(said, "results") == 2 * on.len()
+        for i in 0..2 * on.len() {
+            let one = at(said, "results.$i")
+            if text(one, "game") == "smear" { assert text(one, "same") == "false" && text(one, "differs.parts") == "[\"picture\"]" && text(one, "error") == "null" }
+            else { assert text(one, "same") == "null" && text(one, "error").starts_with("game trapped: ") && text(one, "error").contains("zero") }
+        }
+    }
+}
+
+/// A recording of the game below: Space every 80 ticks, a first screen of 200 by 100, and at four ticks two pictures that arrive
+/// together with one fact.
+fn tape(hash: u32) -> Vec<u8> {
+    let words: Vec<u32> = [0x314b4c57, 5, 0, 300 | 0x80000000, hash, 0]
+    // Runs of one tick with the key and 79 without, and x in the lowest 8 bits and y in the next 7.
+    for i in 0..4u32 { for word in [1u32, 0, 0, if i < 3 { 78 << 20 } else { 58 << 20 }] { words.push(word) } }
+    let mail: Vec<u32> = [0, 8, 1, 6, 200, 100, 0, 0, 0, 0]
+    for i in 0..4u32 { for word in [80 * i + 2, 10, 6, 2, 0, 80 * i + 9, 4, 4, 0, i + 1, 1, i + 2] { mail.push(word) } }
+    for word in mail { words.push(word) }
+    words.push(mail.len().to_u32())
+    let sum = 2166136261u32
+    for word in words { sum = (sum ^ word).wrapping_mul(16777619) }
+    words[5] = sum
+    let out: Vec<u8> = []
+    for word in words { for shift in [0u32, 8, 16, 24] { out.push((word >> shift & 255).to_u8()) } }
+    out
+}
+
+test "a recording with its screen, pictures and facts plays the same everywhere, however often it is drawn" {
+    provide { std.sys.Host } {
+        let (root, on) = (home()?, chosen(false))
+        let dir = scratch(root, "tape")?
+        defer { let _ = try { run("/bin/rm", ["-rf", dir.clone()])? } }
+        let dock = copy(root, dir, "tests/games/walk", "dock", ["walk"])?
+        edit("$dock/export.json", "\"width\": 128, \"height\": 64,", "\"width\": 128, \"height\": 64, \"screen\": { \"min\": [128, 64], \"max\": [256, 128] }, \"messages\": { \"words\": 4, \"queue\": 2, \"requests\": 2, \"facts\": { \"wind\": { \"words\": 1 } } },")?
+        let rules = "$dock/src/walk.blood"
+        edit(rules, "ready: [u32; 2] = [0; 2]\n}", "ready: [u32; 2] = [0; 2],\n    blown: u32 = 0,\n    server: rend.Server = rend.Server.new()\n}")?
+        edit(rules, "    fn picture(", "    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { w.server.pass(part, mut words) }\n    fn told(mut w: Self, fact: u32) { w.blown = w.blown * 31 + w.server.fact(fact)[0] + w.arrivals }\n    fn picture(")?
+        edit(rules, "        w.tick += 1\n", "        w.tick += 1\n        if w.tick % 80 == 5 { let _ = w.server.ask([w.tick, w.blown]) }\n")?
+        let (file, lying) = ("$dir/dock.walk", "$dir/lying.walk")
+        // The hash of the last world, as tools/pixels recorded it when it was written in JavaScript.
+        let hash = 3169008179u32
+        write(file, tape(hash))?
+        write(lying, tape(hash ^ 1))?
+
+        let (said, content) = devices(root, on, [dock.clone(), "--recording", file.clone(), "--draw", "10,0,1,7"])?
+        assert content && count(said, "broken") == 0 && count(said, "results") == on.len() && count(said, "games.0.legs") == 4
+        for i in 0..4u64 {
+            assert text(said, "games.0.legs.$i.every") == ["10", "0", "1", "7"][i]
+            assert text(said, "games.0.legs.$i.hash") == "$hash"
+        }
+
+        let (none, _) = devices(root, on, [dock.clone()])?
+        assert text(none, "broken.0.error").contains("only a recording has some. Add --recording FILE")
+        // The checksum of this file is right, but no run ends in that world.
+        let (refused, passed) = devices(root, on, [dock.clone(), "--recording", lying])?
+        assert !passed && count(refused, "results") == 0
+        assert text(refused, "broken.0.error").contains("lying.walk ends in world hash $hash, and the recording names ${hash ^ 1}")
+
+        // Machine code that hears one of the facts wrong is caught at the input that carried it.
+        let machines = chosen(true)
+        if machines.is_empty() { return }
+        edit(rules, "w.blown * 31 +", "w.blown * (if rend.pixels.bgra() && w.tick > 100 { 30 } else { 31 }) +")?
+        let (bad, _) = devices(root, machines, [dock.clone(), "--recording", file.clone(), "--draw", "0,7"])?
+        assert count(bad, "results") == machines.len()
+        for i in 0..machines.len() {
+            let one = at(bad, "results.$i")
+            assert text(one, "same") == "false" && text(one, "first.tick") == "163" && text(one, "first.field") == "blown"
+            assert text(one, "input.tick") == "162" && text(one, "input.names") == "none"
+            assert text(one, "command") == "./rend devices $dock --on ${text(one, "device")} --recording $file --draw 0"
+        }
+    }
+}

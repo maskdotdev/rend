@@ -207,6 +207,11 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out("${runs_command(args[0], args[1], args[3..])?.trim_end()}\n")?
             return 0
         }
+        if args.len() >= 3 && args[2] == "devices" {
+            let result = devices_command(args[0], args[1], args[3..])?
+            std.sys.Stdio.write_out("${result.0.trim_end()}\n")?
+            return result.1
+        }
         if args.len() >= 3 && args[2] == "share" { share_command(args[0], args[1], args[3..])?; return 0 }
         if args.len() >= 3 && args[2] == "dev" { dev_command(args[0], args[1], args[3..])?; return 0 }
         if args.len() >= 3 && args[2] == "live" {
@@ -218,7 +223,7 @@ priv fn run(args: [str]) -> u8
         0
     } catch {
         Invalid { message } => {
-            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune", "test", "runs", "share", "dev", "live"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
+            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune", "test", "runs", "share", "dev", "live", "devices"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
             else { std.sys.Stdio.eprintln(message) }
             1
         },
