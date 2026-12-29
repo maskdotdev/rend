@@ -10,7 +10,7 @@ import { deflateSync, inflateSync } from "node:zlib"
 import { streamFiles, streamSources, policyFile, detailFile, presenterFiles, uploadFile, blockFile, restoreFile, inflateFile } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
-import { embed, OPEN } from "../lib/embed.mjs"
+import { dense, embed, OPEN } from "../lib/embed.mjs"
 import { natives, windows } from "../lib/natives.mjs"
 import { compilerStamp, tools as find } from "../lib/tools.mjs"
 
@@ -353,7 +353,7 @@ function recorded({ sounds }) {
   const parts = Object.entries(sounds.recordings).map(([name, file]) => [name, read(file)])
   const list = Buffer.from(JSON.stringify(parts.map(([name, data]) => [name, data.length]))), head = Buffer.alloc(4)
   head.writeUInt32LE(list.length)
-  return deflateSync(Buffer.concat([head, list, ...parts.map(([, data]) => data)]), { level: 9 })
+  return dense(Buffer.concat([head, list, ...parts.map(([, data]) => data)]))
 }
 
 const pack = data => deflateSync(data, { level: 9 }).toString("base64")
@@ -556,7 +556,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     JSON.stringify([project, demo, rematch, ...(practice ? [at] : []), tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : []), ...(pages ? [pictures?.fonts ? pages.maskEncoder() : pages.encoder()] : []), ...(pictures?.bake || presentation?.blocks ? [pages.bakeKey()] : [])]) + toolchain("bun --version"))
   const name = project.title + ".html"
   const dir = await cached(project, "page", key, async dir => {
-    const code = deflateSync(read(module), { level: 9 }), images = !art ? Buffer.alloc(0) : pages ? pages.lighter(read(art)) : read(art)
+    const code = dense(read(module)), images = !art ? Buffer.alloc(0) : pages ? pages.lighter(read(art)) : read(art)
     const pieces = [code, ...(art ? [images] : []), ...(sounds ? [recorded(project)] : [])], payload = Buffer.concat(pieces)
     const beside = online ? besidePage(dir) : (preview || playtest) && besidePage(out(project))
     const first = online ? pieces.map(bytes => [beside(bytes, ".bin"), bytes.length]) : []
@@ -590,7 +590,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     if (baked) {
       const raw = inflateSync(images.subarray(4), {maxOutputLength:16<<20})
       pages.gpuAtlases(raw,1).forEach((bytes,i)=>{
-        if (bytes) inline += `<script type="application/octet-stream" id="atlas${i}" data-bytes="${bytes.length}">${deflateSync(bytes,{level:9}).toString("base64")}</script>\n`
+        if (bytes) inline += `<script type="application/octet-stream" id="atlas${i}" data-bytes="${bytes.length}">${dense(bytes).toString("base64")}</script>\n`
       })
     }
     const score = music && await musicFor(project, beside)
@@ -608,7 +608,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       ONLINE: String(online), CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
     })
-    const program = deflateSync(minify(dir, script, flags), { level: 9 })
+    const program = dense(Buffer.from(minify(dir, script, flags)))
     const opening = adaptive && {
       workerDisplay: (await load("platform/web/display.mjs")).workerDisplay,
       context: (await load("platform/web/quads.mjs")).quadContext,

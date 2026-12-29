@@ -5,8 +5,9 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { deflateSync, inflateSync } from "node:zlib"
+import { inflateSync } from "node:zlib"
 import { atlasPages } from "../../platform/web/quads.mjs"
+import { dense } from "../lib/embed.mjs"
 import { decodePng } from "../lib/png.mjs"
 import { packAtlas } from "./packet-art.mjs"
 
@@ -115,12 +116,11 @@ export function openAtlas(art) {
 export function lighter(packed) {
   const { info, before, pages, after } = openAtlas(inflateSync(packed.subarray(4)))
   const optimized = pages.map(page => once(page))
-  if (optimized.every((page, i) => page.length === pages[i].length)) return packed
   const atlas = packAtlas(optimized), size = Buffer.alloc(4)
   info.writeUInt32LE(atlas.length, 20)
   const bytes = Buffer.concat([before, atlas, after]), block = Buffer.concat([bytes, Buffer.alloc(-bytes.length & 3), info])
   size.writeUInt32LE(block.length)
-  const result = Buffer.concat([size, deflateSync(block, { level: 9 })])
+  const result = Buffer.concat([size, dense(block)])
   return result.length < packed.length ? result : packed
 }
 /** Whether two unpacked blocks show the same, however their pages are written. */

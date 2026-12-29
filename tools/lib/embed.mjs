@@ -1,5 +1,19 @@
-import { inflateSync } from "node:zlib"
+import { execFileSync } from "node:child_process"
+import { deflateSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
+
+/** Deflates what a page unpacks. Every page build needs Bun, and Bun has libdeflate, which looks longer than zlib for the
+ *  shortest code. Any browser reads both. */
+export function dense(data) {
+  const plain = deflateSync(data, { level: 9 })
+  const code = execFileSync("bun", ["--no-env-file", "-e",
+    `process.stdout.write(Bun.deflateSync(await Bun.stdin.bytes(), { library: "libdeflate", level: 12 }))`],
+    { input: data, maxBuffer: 64 << 20, stdio: ["pipe", "pipe", "inherit"] })
+  if (code.length + 6 >= plain.length) return plain
+  const result = Buffer.concat([plain.subarray(0, 2), code, plain.subarray(-4)]) // zlib's header and checksum
+  if (!inflateSync(result).equals(data)) throw Error("Bun compressed a page into something else.")
+  return result
+}
 
 // Pack arbitrary bytes as UTF-8 text in a non-executable HTML script element.
 // Six bytes become seven base-116 digits (116^7 is just above 2^48), and a character
