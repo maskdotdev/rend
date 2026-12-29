@@ -51,7 +51,7 @@ function stageHost() {
     for (const name of ["foxfire", "driftline"]) copyFileSync(join(root, `examples/${name}/sound.mjs`), join(dir, name + "-sound.mjs"))
     for (const name of ["game", "renderer", "buttons", "sound"]) copyFileSync(join(root, `platform/web/${name}.mjs`), join(dir, name + ".mjs"))
     copyFileSync(here("stage.mjs"), join(dir, "stage.mjs"))
-    execFileSync("bun", ["--no-env-file", "build", join(dir, "stage.mjs"), "--target=browser", "--minify", "--outfile", join(dir, "host.js")], { stdio: "ignore" })
+    execFileSync(join(root, "rend"), ["bundle", join(dir, "stage.mjs"), "--out", join(dir, "host.js")], { stdio: "ignore" })
     return host = readFileSync(join(dir, "host.js"), "utf8").replace(/<\/script/gi, "<\\/script")
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }

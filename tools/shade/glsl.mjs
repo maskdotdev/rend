@@ -1,6 +1,5 @@
-// Reads the part of GLSL ES 3.00 that a game's shaders may use and gives it types. compile.mjs turns the result into
-// WebAssembly and metal.mjs into Metal's language. Anything else is refused with its file and line, so a picture is
-// never drawn from a guess.
+// Reads the part of GLSL ES 3.00 that a game's packet shaders may use and gives it types. compile.mjs turns the result
+// into WebAssembly. Anything else is refused with its file and line, so a picture is never drawn from a guess.
 //
 // The rules are those of WebGL 2. There are no implicit conversions, so 1 + 1. is an error here as it is there.
 
@@ -17,8 +16,6 @@ const named = new Map([["void", VOID], ["sampler2D", SAMPLER]])
 // A matrix holds its columns one after another.
 for (const side of [2, 3, 4]) named.set("mat" + side, { base: "mat", n: side * side, side, count: 0, name: "mat" + side })
 for (const base of Object.keys(BASES)) for (const n of [1, 2, 3, 4]) named.set(typeOf(base, n).name, typeOf(base, n))
-/** The type that a shader calls by this name. */
-export const typeNamed = name => named.get(name)
 
 const PRECISION = new Set(["highp", "mediump", "lowp"])
 // Words of the language that this does not read, with what an author could do instead.
@@ -91,11 +88,10 @@ function scan(parts) {
 
 /**
  * Reads a shader made of `parts`, each { file, text }. `host` maps the uniforms, inputs and outputs that the host
- * supplies to their types, such as { uTime: "float" }. Returns { main, globals, functions }, a tree in which every name
- * is resolved and every expression has a type. With `levels` the pictures have smaller copies that textureLod may read,
- * and with `open` the shader may have outputs that the host does not know.
+ * supplies to their types, such as { uTime: "float" }. Returns { main, globals }, a tree in which every name is
+ * resolved and every expression has a type.
  */
-export function readShader(parts, host, { levels = false, open = false, block: uniformBlock } = {}) {
+export function readShader(parts, host) {
   const tokens = scan(parts), functions = new Map(), globals = []
   const end = { at: tokens.at(-1)?.at ?? parts[0].file, kind: "end", text: "the end" }
   let next = 0, scopes = [new Map()], inside = null, loops = 0
@@ -308,7 +304,6 @@ export function readShader(parts, host, { levels = false, open = false, block: u
     const takes = { texture: "vec2", textureLod: "vec2, float", texelFetch: "ivec2, int", textureSize: "int" }[name]
     if (!takes) refuse(at, `Rend cannot draw ${name} outside a browser`)
     if (from?.k !== "sampler" || given !== takes) refuse(at, `${name} takes a sampler2D and (${takes})`)
-    if (levels && name === "textureLod") return { k: "sample", type: typeOf("float", 4), at, name, of: from.of, a: args[0], b: args[1] }
     if (name !== "texture" && !(args.at(-1).k === "number" && !args.at(-1).value)) refuse(at, "the pictures have no level but 0")
     return { k: "sample", type: name === "textureSize" ? typeOf("int", 2) : typeOf("float", 4), at, name: name === "textureLod" ? "texture" : name, of: from.of, a: args[0] }
   }
@@ -511,23 +506,13 @@ export function readShader(parts, host, { levels = false, open = false, block: u
     if (accept(";")) continue
     if (accept("precision")) { next++; type(true); expect(";"); continue }
     if (is("const")) { globals.push(...declaration().map(one => { one.of.global = true; return one })); continue }
-    // A vertex buffer of four-word records. This layout has the same stride in std140 and Metal.
-    if (uniformBlock && accept("layout")) {
-      expect("("); expect("std140"); expect(")"); expect("uniform"); expect(uniformBlock.name); expect("{")
-      expect("uvec4"); expect(uniformBlock.member); expect("[")
-      if (constant(expression()) !== uniformBlock.count) refuse(at, `${uniformBlock.member} needs ${uniformBlock.count} entries`)
-      expect("]"); expect(";"); expect("}"); expect(";")
-      const of = declare(uniformBlock.member, typeOf("uint", 4, uniformBlock.count), { fixed: true, global: true, host: true, buffer: true }, at)
-      globals.push({ s: "host", of })
-      continue
-    }
     const flat = accept("flat") || accept("smooth")
     if (is("uniform") || is("in") || is("out")) {
       const way = take().text, of = type(true)
       do {
         const { text: name, at: place } = take()
-        if (host[name] !== of.name && !(open && way === "out" && !host[name]) || is("[")) refuse(place, host[name] ? `${name} must be ${host[name]}` : `the host has no ${way === "uniform" ? "uniform" : "value"} called ${name}`)
-        const variable = declare(name, of, { fixed: way !== "out", out: way === "out", global: true, host: true, flat: text === "flat" }, place)
+        if (host[name] !== of.name || is("[")) refuse(place, host[name] ? `${name} must be ${host[name]}` : `the host has no ${way === "uniform" ? "uniform" : "value"} called ${name}`)
+        const variable = declare(name, of, { fixed: way !== "out", global: true, host: true, flat: text === "flat" }, place)
         globals.push({ s: "host", of: variable })
       } while (accept(","))
       expect(";")
@@ -540,7 +525,6 @@ export function readShader(parts, host, { levels = false, open = false, block: u
   }
   const main = functions.get("main")?.[0]
   if (!main || main.params.length || main.type !== VOID) refuse(end.at, "there is no void main()")
-  const all = [...functions.values()].flat().filter(({ body }) => body)
-  all.forEach(own => settle(own))
-  return { main, globals, functions: all }
+  for (const own of [...functions.values()].flat()) if (own.body) settle(own)
+  return { main, globals }
 }

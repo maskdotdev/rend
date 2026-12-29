@@ -5,10 +5,9 @@ import { homedir } from "node:os"
 import { dirname, extname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { fitRow, packPlates, pictureStream, runArtBinary } from "../../tools/export/resolver.mjs"
+import { artGenerator, fitRow, packPlates, pictureStream, runArtBinary } from "../../tools/export/resolver.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { fontInputs, pack } from "../../tools/art/pack.mjs"
-import { artGenerator } from "../../tools/pixels/build.mjs"
 import { palettePng } from "../../tools/art/palette.mjs"
 
 const assets = fileURLToPath(new URL("./assets/", import.meta.url))

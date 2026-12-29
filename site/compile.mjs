@@ -3,10 +3,10 @@
 // checked-in zero-capability manifest. Preview executes only Wasm. Packaging
 // checks the Apple silicon app and its signature without launching the app.
 import { writeFileSync } from "node:fs"
-import { make } from "../tools/pixels/export.mjs"
+import { packApp } from "../tools/pixels/app.mjs"
 import { join, resolve } from "node:path"
 import { execFileSync } from "node:child_process"
-import { compile } from "../tools/pixels/session.mjs"
+import { compile, exportPage } from "../tools/pixels/build.mjs"
 import { readGame } from "../tools/export/project.mjs"
 import { sources, workspace, writeFiles } from "../tools/pixels/sources.mjs"
 const home = process.argv[2]
@@ -20,7 +20,8 @@ try {
     const file = target === "web" ? "index.html" : "Quiver.zip"
     const run = (cmd, args, options) => execFileSync(cmd, args, { encoding: "utf8", ...options })
     const version = 2
-    const info = await make(project, { name: target, arch }, version, resolve(home, file), run)
+    const path = resolve(home, file)
+    const info = target === "web" ? exportPage(project, target, version, path) : await packApp(project, version, path, run)
     const receipt = {
       format: "rend.export.1",
       id: project.id,

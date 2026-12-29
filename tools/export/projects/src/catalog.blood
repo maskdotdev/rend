@@ -38,14 +38,9 @@ priv fn report(root: str, found: Found, resolved: Resolved) -> std.json.Value ne
     out.push("folder", string_value(path_resolve(root, found.home)))
     out.push("project", resolved.project)
     out.push("renderers", resolved.renderers)
-    // Six header words, two per tick and at most 2 Mi words of messages plus one length.
-    let ticks = 60u64 * 60 * 60
-    let extra = if has(resolved.project, "messages") { 2097153u64 } else { 0u64 }
-    let bytes = (6 + 2 * ticks + extra) * 4
-    let unit = 1048576u64
     let size = std.json.object()
-    size.push("ticks", std.json.Value.from_u64(ticks))
-    size.push("bytes", std.json.Value.from_u64((bytes + unit - 1) / unit * unit))
+    size.push("ticks", std.json.Value.from_u64(HTML_TICKS))
+    size.push("bytes", std.json.Value.from_u64(tape_room(resolved.project)))
     out.push("recording", size.finish())
     out.push("targets", targets(resolved.project, false))
     out.finish()

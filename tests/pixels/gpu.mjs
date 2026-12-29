@@ -7,11 +7,10 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
-import { packPackets } from "../../tools/pixels/packet-art.mjs"
-import { firstPictures } from "../../tools/pixels/export.mjs"
+import { packPackets } from "../../tools/export/resolver.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { sessionHeader } from "../../tools/export/portable.mjs"
-import { library as gameLibrary, root, sized, streamModule, stripModule, web } from "../../tools/pixels/build.mjs"
+import { exportPage, library as gameLibrary, root, sized, streamModule, stripModule, web } from "../../tools/pixels/build.mjs"
 import { nativeEncoder, gpuEncoder } from "../../tools/pixels/lossless.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
@@ -77,7 +76,7 @@ try {
     const native = adaptive && await gameLibrary(project)
     const schema = native ? await sized(project, native) : project
     writeFileSync(join(dir, "cartridge.h"), sessionHeader(schema))
-    if (adaptive) writeFileSync(join(dir, "quad.art"), inflateSync(packPackets(project, null, null, dir).subarray(4)))
+    if (adaptive) writeFileSync(join(dir, "quad.art"), inflateSync(packPackets(project).subarray(4)))
     // Compare the GL driver's four compressed levels with a single
     // whole-page call in the independent browser build of the kernel.
     const {
@@ -314,7 +313,9 @@ try {
 // an evicted place when the detail finally arrives.
 async function networkProbe(browser, project, previewOnly = false) {
   const index = await web(project, { online: true })
-  const opening = await firstPictures(project)
+  const scratch = mkdtempSync(join(root, ".rend/qa/opening-"))
+  const { firstPictures: opening } = exportPage(project, "online", 1, join(scratch, "site"))
+  rmSync(scratch, { recursive: true })
   assert.equal(opening.count, 0)
   assert.equal(opening.bytes, opening.prefetchBytes)
   assert(opening.prefetchBytes > 0)

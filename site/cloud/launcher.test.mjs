@@ -22,7 +22,7 @@ function fixture(t) {
   const tool = (name, code) => writeFileSync(join(root, name), "#!/bin/sh\n" + code + "\n", { mode: 0o755 })
   // Exercise discovery in a clean shell, even on a contributor's configured Mac.
   tool("uname", 'case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; *) echo Linux x86_64 ;; esac')
-  for (const name of ["bun", "flock", "npm", "curl", "git", "tar", "sha256sum"]) tool(name, "exit 1")
+  for (const name of ["flock", "npm", "curl", "git", "tar", "sha256sum"]) tool(name, "exit 1")
   for (const name of ["clang-20", "wasm-ld-20", "clang", "wasm-ld"]) {
     const flag = name.startsWith("clang") ? "--target=wasm32-unknown-unknown" : "--version"
     tool(

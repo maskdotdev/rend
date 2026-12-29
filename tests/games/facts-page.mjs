@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { replay } from "../../tools/pixels/agent.mjs"
 import { root, web } from "../../tools/pixels/build.mjs"
-import { line } from "../../tools/pixels/line.mjs"
+import { line } from "../connection/line.mjs"
 import { preview } from "../../tools/pixels/preview.mjs"
 
 const STEERS = "Space", ANEW = "KeyN"
