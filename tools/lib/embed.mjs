@@ -2,10 +2,13 @@ import { execFileSync } from "node:child_process"
 import { deflateSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 
-/** Deflates what a page unpacks. Every page build needs Bun, and Bun has libdeflate, which looks longer than zlib for the
- *  shortest code. Any browser reads both. */
+/** Deflates what a page unpacks while somebody waits for an edit to appear. */
+export const quick = data => deflateSync(data, { level: 9 })
+
+/** Deflates it for a download. Every page build needs Bun, and Bun has libdeflate, which looks longer than zlib for the
+ *  shortest code, and takes ten times as long. Any browser reads both. */
 export function dense(data) {
-  const plain = deflateSync(data, { level: 9 })
+  const plain = quick(data)
   const code = execFileSync("bun", ["--no-env-file", "-e",
     `process.stdout.write(Bun.deflateSync(await Bun.stdin.bytes(), { library: "libdeflate", level: 12 }))`],
     { input: data, maxBuffer: 64 << 20, stdio: ["pipe", "pipe", "inherit"] })

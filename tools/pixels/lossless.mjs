@@ -113,14 +113,14 @@ export function openAtlas(art) {
   return { info, before: art.subarray(0, from), pages: atlasPages(art.subarray(from, to)).map(page => Buffer.from(page)), after: art.subarray(to, to + size(24)) }
 }
 /** The packed artwork of a game for quads, with every page as small as it gets. */
-export function lighter(packed) {
+export function lighter(packed, squeeze = dense) {
   const { info, before, pages, after } = openAtlas(inflateSync(packed.subarray(4)))
   const optimized = pages.map(page => once(page))
   const atlas = packAtlas(optimized), size = Buffer.alloc(4)
   info.writeUInt32LE(atlas.length, 20)
   const bytes = Buffer.concat([before, atlas, after]), block = Buffer.concat([bytes, Buffer.alloc(-bytes.length & 3), info])
   size.writeUInt32LE(block.length)
-  const result = Buffer.concat([size, dense(block)])
+  const result = Buffer.concat([size, squeeze(block)])
   return result.length < packed.length ? result : packed
 }
 /** Whether two unpacked blocks show the same, however their pages are written. */
