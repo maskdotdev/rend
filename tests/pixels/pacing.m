@@ -187,6 +187,26 @@ static void quiet_display(void) {
     expect(display.maximumDrawableCount == 2, "after recovery the player returns to two surfaces on its own");
 }
 
+// A compositor can still need three surfaces just as the player tries two.
+// Hold the first request across many callbacks. Only a second distinct late
+// surface should cut the trial short. Keep the layer active between draws.
+static void crowded_again(void) {
+    quads_watch = remember;
+    const int before = built;
+    bool held = true;
+    for (int i = 0; i < 2; ++i) {
+        for (int j = 0; j < (i ? 1 : 24); ++j) held &= !show(0);
+        [display free];
+        expect(show(0.5), "the released surface can carry the next picture");
+        [finishing waitUntilCompleted];
+        finishing = nil;
+        if (!i) expect(display.maximumDrawableCount == 2, "one late request cannot undo the return to two");
+    }
+    quads_watch = NULL;
+    expect(held && built == before + 2, "exactly one picture per released surface");
+    expect(display.maximumDrawableCount == 3, "two consecutive late surfaces end a failed reduction promptly");
+}
+
 static void both_late(bool surface_first) {
     gate = [quads_card() newSharedEvent];
     quads_watch = hold;
@@ -322,6 +342,8 @@ int main(int argc, char **argv) {
         list_then_surface(true);
         quiet_display();
         expired_surfaces();
+        quiet_display();
+        crowded_again();
         // Return to a quiet two-surface display for the independent blocking path.
         quiet_display();
         for (int i = 0; i < 20; i++) { show(0); [display free]; show(0.5); }

@@ -60,7 +60,7 @@ static id<CAMetalDrawable> drawable;
 static enum { NO_REQUEST, ASKED, WAITING_FOR_LIST, DEFERRED, LATE } request; // A request can outlive several refreshes.
 static bool surface_ready; // Acquiring a surface and using it before the deadline are separate events.
 static unsigned surface_pressure, quiet_left, quiet_goal;
-static double reduced; // Last attempt to run with one fewer drawable.
+static double reduced; // Last reduction on this active layer. Growth and trimming clear it.
 static dispatch_block_t pending_draw;
 static double pending_deadline;
 static bool listening_for_frame;
@@ -215,6 +215,7 @@ static bool open_queue(char *error) {
 // rotation before opening another queue. Completion order across queues is not guaranteed.
 bool quads_trim(bool hidden, double now) {
     if (!hidden && now - sent < 2) return false;
+    reduced = 0; // A hidden or idle layer gets a fresh assessment on its return.
     pending_draw = nil;
     // A request may still own the layer, even before a trimmed queue has reopened.
     // Never detach the device under nextDrawable or keep an old picture through a hide.
@@ -598,12 +599,17 @@ QuadWindow quads_window(double timestamp, double target, bool first) {
 // picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
 static void size_pool(CAMetalLayer *layer) {
     if (surface_pressure) surface_pressure--;
-    if (surface_pressure > 80) {
+    // A ready third surface can hide a compositor that still needs it. On a
+    // recent reduction, two consecutive misses (8 - 1 each) are enough to
+    // restore it. One stalled request still counts once, however long it lasts.
+    const bool trial = reduced > 0 && sent - reduced <= 2;
+    if (surface_pressure > 80 || (trial && surface_pressure >= 14)) {
         surface_pressure = 80;
         if (layer.maximumDrawableCount < 3) {
             layer.maximumDrawableCount = 3;
             // If the smaller pool immediately fell behind, back off before trying again.
-            quiet_goal = !quiet_goal || sent - reduced > 2 ? 120 : MIN(quiet_goal * 4, 1920u);
+            quiet_goal = trial ? MIN(quiet_goal * 4, 1920u) : 120;
+            reduced = 0;
             quiet_left = quiet_goal;
         }
     }
