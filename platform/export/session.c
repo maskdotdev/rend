@@ -74,6 +74,9 @@ typedef struct {
 #endif
     uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
     bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done, use_timer;
+#if defined(SDL_PLATFORM_ANDROID) && defined(REND_PACKED)
+    bool repost;
+#endif
     Finger fingers[10];
 #ifdef TAPE_FINGERS
     Contact contacts[TAPE_FINGERS];
@@ -784,6 +787,15 @@ static void picture_budget(Player *p, int pressure) {
 }
 #endif
 
+static void new_surface(Player *p) {
+    p->dirty = true;
+#if defined(SDL_PLATFORM_ANDROID) && defined(REND_PACKED)
+    // Android can drop the first swap on a new EGL surface. A paused world might
+    // never draw again. Coalesce lifecycle events and post once more on the next callback.
+    p->repost = true;
+#endif
+}
+
 static bool display(Player *p) {
 #if defined(REND_QUADS)
 #if defined(REND_STREAM) || defined(REND_ATLAS_BLOCKS)
@@ -811,7 +823,7 @@ static bool display(Player *p) {
     if (!p->texture || !SDL_SetTextureScaleMode(p->texture, SDL_SCALEMODE_NEAREST) ||
         !SDL_SetTextureBlendMode(p->texture, SDL_BLENDMODE_NONE)) return problem(p, SDL_GetError());
 #endif
-    p->dirty = true;
+    new_surface(p);
     return true;
 }
 
@@ -962,7 +974,12 @@ static bool present(Player *p, uint32_t alpha) {
     p->height = (int)pixels[37];
 #endif
     p->route = vm_view(p->game, p->output)[ROUTE];
+#if defined(SDL_PLATFORM_ANDROID) && defined(REND_PACKED)
+    p->dirty = p->repost;
+    p->repost = false;
+#else
     p->dirty = false;
+#endif
     p->shown = alpha;
     return true;
 }
@@ -1044,7 +1061,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
 #ifdef SESSION_RESIDENCY
             picture_budget(p, -1);
 #endif
-            p->dirty = true; break;
+            new_surface(p); break;
         case SDL_EVENT_WINDOW_EXPOSED: p->dirty = true; break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: follow_display(p); break;
@@ -1059,7 +1076,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             p->suspended = false;
             follow_display(p);
             p->last = 0;
-            p->dirty = true;
+            new_surface(p);
 #ifdef TAPE_MESSAGE_WORDS
             report_rest(p);
 #endif

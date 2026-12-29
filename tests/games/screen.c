@@ -21,6 +21,19 @@ static SDL_Window *surface(int w, int h) {
     SDL_SetError("No surface");
     return NULL;
 }
+// Exercise Android's surface lifecycle. The dummy driver accepts swaps without a real GL device.
+#include "quads.h"
+static unsigned swaps;
+static bool draw_list(Quads *q, const uint32_t *art, uint32_t length, const uint32_t *list,
+                      uint32_t words, int w, int h, char *error) {
+    assert(!q && art && length && list && words && w && h && !*error);
+    return true;
+}
+#ifdef TEST_ANDROID_SURFACE
+#define SDL_PLATFORM_ANDROID 1
+#endif
+#define quads_draw draw_list
+#define SDL_GL_SwapWindow(window) ((window) && ++swaps)
 #define REND_QUAD_STENCIL 1
 #define SDL_GL_SetAttribute(key, value) do { if ((key) == SDL_GL_STENCIL_SIZE) stencil = (value); } while (0)
 #define SDL_CreateWindow(name, w, h, flags) ((void)(flags), surface(w, h))
@@ -41,6 +54,36 @@ static void fallback(void) {
         SDL_free(SDL_GetWindows(&count));
         assert(count == 0);
     }
+}
+
+static void restore(Player *p) {
+#ifdef TEST_ANDROID_SURFACE
+    const unsigned posts = 2;
+#else
+    const unsigned posts = 1;
+#endif
+    p->window = SDL_CreateWindow("Restored", 360, 640, SDL_WINDOW_HIDDEN);
+    assert(p->window);
+    SDL_Event background = {.type = SDL_EVENT_WILL_ENTER_BACKGROUND};
+    SDL_Event foreground = {.type = SDL_EVENT_DID_ENTER_FOREGROUND};
+    SDL_Event restored = {.type = SDL_EVENT_WINDOW_RESTORED};
+    SDL_Event resized = {.type = SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED};
+    assert(SDL_AppEvent(p, &background) == SDL_APP_CONTINUE && p->suspended);
+    assert(SDL_AppEvent(p, &foreground) == SDL_APP_CONTINUE && !p->suspended);
+    assert(SDL_AppEvent(p, &restored) == SDL_APP_CONTINUE);
+    // Coalesce notifications. Only the Android surface needs a second post before going idle.
+    for (int i = 0; i < 2; ++i) {
+        if (i) assert(SDL_AppEvent(p, &resized) == SDL_APP_CONTINUE);
+        swaps = 0;
+        for (int callback = 1; callback <= 4; ++callback) {
+            p->last = 0; // No elapsed time, step or input.
+            assert(SDL_AppIterate(p) == SDL_APP_CONTINUE);
+            assert(swaps == (callback == 1 ? 1u : posts));
+            assert(p->played == 0 && !p->capture.length);
+        }
+    }
+    SDL_DestroyWindow(p->window);
+    p->window = NULL;
 }
 
 static void pacing(void) {
@@ -197,6 +240,7 @@ int main(void) {
     p->source = RECORDING;
     p->seed = p->watch.seed;
     assert(load_game(p) && restart(p));
+    restore(p);
     assert(p->width == 390 && p->height == 844);
     while (p->source == RECORDING) assert(step(p));
     const uint32_t *data = tape_bytes(&p->capture, vm_view(p->game, p->run), &bytes);
