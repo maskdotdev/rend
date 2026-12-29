@@ -60,7 +60,7 @@ const rule = (from, to) => text => String(text).replace(from, to)
 let shipped
 before(() => {
   mkdirSync(cwd)
-  for (const name of ["rend", "workspace.blood", "package.lock", "engine", "examples", "platform", "tools", "benchmarks"]) {
+  for (const name of ["rend", "workspace.blood", "package.lock", "engine", "examples", "platform", "tools", "benchmarks", "tests/commands"]) {
     cpSync(join(source, name), join(root, name), {
       recursive: true, filter: path => !["node_modules", ".blood", ".rend"].includes(basename(path)),
     })
