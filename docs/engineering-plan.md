@@ -393,7 +393,7 @@ In a separate six-pair Chromium Metal run, the median of the highest renderer RS
 
 #### Cold WebGL setup and the first draw
 
-An adaptive export starts the browser context on the game canvas while decompressing the host, before the parser reaches the embedded pictures. The player waits for the document, reuses that context and submits the first real Blood draw list. Preview pages keep their previous startup path. Opening the context early changes when the driver works. It adds no draw or tick.
+The measurements in this section describe the page of that time. It opened the browser context on the game canvas while decompressing the host, then waited for the whole document. [Play during the download](#play-during-the-download) replaced both steps. Preview pages keep their own startup path.
 
 For an adaptive stock shader without clips, the Blood packer replaces a missing atlas or backdrop lookup with opaque black. Each replacement preserves shader line numbers. The packer leaves the sampler alone if another read remains. Authored and prepared pages, custom shaders and streamed slots keep their samplers. On the initial web load, Blood also compares the entire PNG against the packer's default bytes. Only the combination of a match and a marked shader lets WebGL skip decoding and allocation. The empty Walk fixture now needs just one transparent texture shared by the streaming slots. The native GL player gets the shader simplification but retains its own context and texture setup.
 
@@ -572,6 +572,38 @@ WebKit finished all six additional local-file pairs. A trace confirmed that the 
 Run `node tests/pixels/opening.mjs` for controlled refreshes with two taps and a withheld decode. Run `node tests/pixels/gpu.mjs --adaptive --browser` for early request order, startup cancellation, stalled detail, pressure and eviction. The compact variant checks fresh browser tapes in native Blood and independent Wasm.
 
 Next, compare fresh and repeated driver launches, including cache invalidation after shader changes. Measure SDL video startup and window creation independently from first draw. One separate compact macOS probe spent 78.6 ms starting video and 41.0 ms opening the window before the GL context, with first readback at 158.5 ms. For support claims, run the offline probes and the native player on physical older devices, record refresh rate, power mode and GPU format, and report cold and resumed results separately.
+
+#### Play during the download
+
+An adaptive offline page used to start after the browser had read all of it. [`html_opening`](../tools/export/projects/src/html_page.blood) now arranges the document in the order of its use:
+
+1. The atlases and the first predicted preview.
+2. A call to `decoder.open()`. The player starts here or at `DOMContentLoaded`, whichever comes first.
+3. Every other mip and picture from the smallest to the largest. A small preview never waits behind a large detail file.
+4. The music.
+
+[The start of the page](../platform/web/boot-early.html) unpacks the host while the rest arrives. The player decompresses the game module and begins compiling it before it asks for WebGL. In a new browser process that request can block the page until the graphics process is up. An online page still asks for WebGL at once so that its first preview does not wait for the code. A picture that the browser has not read yet stays on its way, and the world receives `loaded` when its element is complete. A track waits for the end of the document. The arrival is recorded like any other, so a replay ends in the same world.
+
+Pages without `residencyMiB` keep their order and their start. They contain neither the wait for music nor the second order in the verifier. `./rend export check` accepts any order only for an adaptive page and still requires every picture exactly once with the exact bytes. It refuses a missing, repeated, changed or wrongly numbered picture.
+
+The document has the same elements as before, so its size hardly changes. A Walk page with a 2048² WebP built with Blood 0.0.26 went from 1,804,722 to 1,804,549 bytes. Quiver kept its size, Foxfire lost 1 byte and Driftline gained 7.
+
+A cut connection has limits. Chromium reports no event when a local or streamed document ends early, so a picture that never arrives leaves its place empty. A picture without a preview needs all of its bytes before it can appear. Neither stops the game.
+
+[`benchmarks/opening/`](../benchmarks/opening/src/opening.blood) compares two builds and PixiJS clients. Every launch uses a new browser process, from a local file or through a line of a chosen speed.
+
+```sh
+export REND_OS=darwin # or linux
+./rend blood run opening.main -- page . .rend/qa/new.html
+./rend blood run opening.main -- compare old=.rend/qa/old.html new=.rend/qa/new.html --from file,http,8
+./rend blood run opening.main -- quality old=.rend/qa/old.html new=.rend/qa/new.html
+```
+
+`page` also takes the folder of another checkout, whose own `./rend export` makes the page to compare with. `quality` works outside any timing. `pixi` writes the PixiJS clients. The tools are written in Blood and drive the installed browsers themselves. Both builds showed the same final picture in Chromium and WebKit, 39.75 dB against the source averaged by area.
+
+There is no accepted timing table yet. The machine was busy in every run so far. In a single WebKit launch at 8 Mbit/s the title finished after 181 ms instead of 1,319 ms, which matches the bytes that it no longer waits for. The finest picture finished at about the same time after navigation. From a local file the median time to both pictures stayed near 90 ms with either build, so do not expect a gain there. We dropped three variants without a reliable gain: opening the context first on an offline page, opening it when the player begins but before it compiles the game, and a decoder worker from a data URL.
+
+Run `node tests/pixels/opening.mjs` for a page that a server holds back after the opening, `node tests/pixels/music.mjs` for a late track and `./rend blood test tools/export/projects` for the order and the verifier.
 
 #### Artwork measurements
 

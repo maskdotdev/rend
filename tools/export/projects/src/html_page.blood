@@ -6,8 +6,9 @@ namespace projects
 /// but the last enters the program.
 priv struct HtmlParts { code: Vec<u8>, images: Vec<u8>, sounds: Vec<u8>, shown: bool, heard: bool }
 
-/// Scripts without a program that hold files, and what the settings say about them.
-priv struct HtmlFiles { text: str, settings: std.json.Value }
+/// Scripts without a program that hold files, and what the settings say about them. An adaptive page starts before its
+/// browser has read the ones in `late`.
+priv struct HtmlFiles { text: str, late: Vec<str>, settings: std.json.Value }
 
 priv fn html_boot(early: bool) -> str { if early { "platform/web/boot-early.html" } else { "platform/web/boot.html" } }
 
@@ -40,9 +41,11 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     if plan.quads { settings.push("drawErrors", html_draw_errors(project, ask.preview)) }
     if draw_truthy(field(field(project, "messages"), "server")) { settings.push("askErrors", html_ask_errors()) }
     let inline = std.bytes.Bytes.new()
+    let late: Vec<str> = []
     if plan.pictures {
         let shown = html_pictures(root, plan, pages, if strips == "" { "" } else { html_pack(player_bytes(strips)?) }, beside)?
         inline.push_str(shown.text)
+        late = shown.late.clone()
         settings.push("pictures", shown.settings)
     }
     if plan.baked { inline.push_str(html_atlases(pages, parts.images)?) }
@@ -86,12 +89,27 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
         style = "$style${html_css(html_fill(file, path_read("$root/$file")?, own)?)}"
     }
     values.insert("STYLE", style)
-    values.insert("MUSIC", "$score${std.text.from_utf8_lossy(inline.view_of())}")
+    let files = std.text.from_utf8_lossy(inline.view_of())
+    values.insert("MUSIC", if plan.adaptive { html_opening(files, late, score) } else { "$score$files" })
     let safe = if draw_truthy(field(project, "screen")) { "<div id=\"safe\"></div>" } else { "" }
     let note = if plan.typed { "\n  <p id=\"note\" role=\"status\" hidden></p>" } else { "" }
     let pads = if plan.pads { "\n  <div id=\"pads\" hidden></div>" } else { "" }
     values.insert("COVER", "$safe$note$pads")
     html_fill(HTML_PAGE, path_read("$root/$HTML_PAGE")?, values)?
+}
+
+/// The files of an adaptive page. Its player starts at the call to open(), so everything that it shows first stands
+/// before. Behind it the smallest file comes first. Then each place gets its preview or its small picture ahead of any
+/// large detail.
+priv fn html_opening(first: str, late: Vec<str>, score: str) -> str {
+    let order: Vec<(u64, u64)> = [(late[i].len(), i) for i in 0..late.len()]
+    order.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } })
+    let out = std.bytes.Bytes.new()
+    out.push_str(first)
+    out.push_str("<script>decoder.open()</script>\n")
+    for one in order { out.push_str(late[one.1]) }
+    out.push_str(score)
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 priv fn html_parts(root: str, plan: HtmlPlan, pages: Pages, module: str, art: str) -> HtmlParts needs { std.sys.Fs } fails { Invalid } {
@@ -129,6 +147,9 @@ priv fn html_pictures(root: str, plan: HtmlPlan, pages: Pages, strips: str, besi
     if strips != "" && !plan.adaptive { settings.push("strips", string_value(strips)) }
     let made = html_picture_list(root, plan.project, pages, plan.progressive)?
     let text = std.bytes.Bytes.new()
+    let late: Vec<str> = []
+    // The prediction that the page makes at its start. File numbers count from 1.
+    let first = typed_at(field(pictures, "forecast"), 0)
     let paths: Vec<std.json.Value> = []
     let previews: Vec<std.json.Value> = []
     let areas: Vec<std.json.Value> = []
@@ -139,14 +160,19 @@ priv fn html_pictures(root: str, plan: HtmlPlan, pages: Pages, strips: str, besi
             let early = extension == ".mip"
             if early && bytes.is_empty() { previews.push(.Null); continue }
             let name = id.clone()
-            if beside == "" { html_element(mut text, "application/octet-stream", id, "", bytes) } else { name = html_beside(beside, bytes, extension)? }
+            if beside != "" { name = html_beside(beside, bytes, extension)? }
+            else if plan.adaptive && !(early && i + 1 == first) {
+                let one = std.bytes.Bytes.new()
+                html_element(mut one, "application/octet-stream", id, "", bytes)
+                late.push(std.text.from_utf8_lossy(one.view_of()))
+            } else { html_element(mut text, "application/octet-stream", id, "", bytes) }
             if early { previews.push(string_value(name)) } else { paths.push(string_value(name)) }
         }
     }
     if plan.adaptive { settings.push("areas", media_list(move areas)) }
     if beside != "" { settings.push("paths", media_list(move paths)) }
     if plan.progressive { settings.push("previews", media_list(move previews)) }
-    HtmlFiles { text: std.text.from_utf8_lossy(text.view_of()), settings: (move settings).finish() }
+    HtmlFiles { text: std.text.from_utf8_lossy(text.view_of()), late, settings: (move settings).finish() }
 }
 
 /// A picture as a page reads it. `preview` has its small levels where the page shows those first.
@@ -222,7 +248,7 @@ priv fn html_music(root: str, project: std.json.Value, beside: str) -> HtmlFiles
     settings.push("fade", field(music, "fade"))
     settings.push("tracks", media_list(move tracks))
     settings.push("pulse", string_value(pulse))
-    HtmlFiles { text: std.text.from_utf8_lossy(text.view_of()), settings: (move settings).finish() }
+    HtmlFiles { text: std.text.from_utf8_lossy(text.view_of()), late: [], settings: (move settings).finish() }
 }
 
 /// What platform/web/pixels.mjs has to know, by its names there.
@@ -265,8 +291,8 @@ priv fn html_values(plan: HtmlPlan, parts: HtmlParts, settings: str, payload: u6
     out
 }
 
-/// What unpacks and starts the program. A page that keeps only some pictures starts their decoder and the canvas before
-/// the program is there. Its player gets the same context back from getContext.
+/// What unpacks and starts the program. A page that keeps only some pictures starts their decoder before the program is
+/// there, and its player as soon as the page says that everything for the first picture has arrived.
 priv fn html_start(root: str, dir: str, plan: HtmlPlan, program: [u8], strips: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let file = html_boot(plan.adaptive)
     let values = Map.new<str, str>()
@@ -275,10 +301,7 @@ priv fn html_start(root: str, dir: str, plan: HtmlPlan, program: [u8], strips: s
     values.insert("OPEN", html_export(HTML_OPEN, path_read("$root/$HTML_OPEN")?, "open")?)
     let text = path_read("$root/$file")?
     if !plan.adaptive { return html_fill(file, text, values)?.trim().clone() }
-    for (name, from, function) in [("WORKER", "display.mjs", "workerDisplay"), ("CONTEXT", "quads.mjs", "quadContext"), ("START", "opening.mjs", "startDecoder")] {
-        let module = "platform/web/$from"
-        values.insert(name.clone(), html_export(module, path_read("$root/$module")?, function)?)
-    }
+    values.insert("START", html_export(HTML_OPENING, path_read("$root/$HTML_OPENING")?, "startDecoder")?)
     let decoder = string_value(path_relative(dir, "$root/platform/web/pictures.mjs")).encode()
     let packed = html_pack(player_bytes(strips)?)
     values.insert("DECODER", html_bundle(root, dir, "import { adaptiveDecoder } from $decoder\nadaptiveDecoder(\"$packed\")", [])?)

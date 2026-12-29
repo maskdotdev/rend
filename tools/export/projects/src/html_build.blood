@@ -5,6 +5,7 @@ priv const HTML_HOST: str = "platform/web/pixels.mjs"
 priv const HTML_PAGE: str = "platform/web/pixels.html"
 priv const HTML_UNPACK: str = "platform/web/unpack.mjs"
 priv const HTML_OPEN: str = "platform/web/open.mjs"
+priv const HTML_OPENING: str = "platform/web/opening.mjs"
 priv const HTML_BUNDLER: str = "tools/bundle"
 /// The code here, besides that for artwork, that decides what a page contains.
 priv const HTML_CODE: [str; 4] = ["html_", "kept.", "stage.", "typed."]

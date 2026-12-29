@@ -138,7 +138,8 @@ priv fn html_recordings(project: std.json.Value) -> Vec<str> {
 
 /// What the bundler can settle before it reads the presenter for quads, so that the parts for anything else fall away.
 priv fn html_flags(plan: HtmlPlan) -> Vec<(str, bool)> {
-    if !plan.quads { return [] }
+    // Music has a part for pages that start before they have been read. No other page needs it.
+    if !plan.quads { return if draw_truthy(field(plan.project, "music")) { [("rendVariants", false)] } else { [] } }
     [("rendBackgrounds", plan.lists), ("rendClips", plan.clips), ("rendMaterials", plan.arrange != ""),
         ("rendPictures", plan.pictures), ("rendVariants", plan.adaptive), ("rendBaked", plan.baked)]
 }

@@ -283,12 +283,48 @@ async function bakedBands(kernel, at, place, ticket, bytes, format, base = 0) {
   } finally { if (channel) channel.port1.close() }
 }
 
+// An adaptive page plays while the browser still reads the pictures below
+// its player. Hand each one to the worker once, as soon as all of it is here.
+// The parser adds whatever follows an element only after closing it.
+function inlineArrivals({ areas, previews }, worker, signal) {
+  const waiting = new Map()
+  previews.forEach((id, i) => { if (id) waiting.set(-i-1, { id }) })
+  areas.forEach((_, i) => waiting.set(i+1, { id:"picture" + (i+1) }))
+  const observer = new MutationObserver(take)
+  function take() {
+    const parsed = document.readyState !== "loading"
+    for (const [file, entry] of waiting) {
+      const tag = document.getElementById(entry.id)
+      if (!parsed && !tag?.nextSibling) continue
+      waiting.delete(file)
+      if (tag) {
+        worker.postMessage({ file, bytes:tag.textContent })
+        tag.remove()
+      }
+      entry.arrived?.()
+    }
+    if (!waiting.size) observer.disconnect()
+  }
+  if (document.readyState === "loading") {
+    observer.observe(document.body, { childList:true })
+    document.addEventListener("DOMContentLoaded", take, { once:true, signal })
+    signal.addEventListener("abort", () => observer.disconnect(), { once:true })
+  }
+  take()
+  // Nothing to wait for once a file is with the worker. A damaged page ends
+  // every wait when it has been read, and the worker reports what is missing.
+  return file => {
+    const entry = waiting.get(file)
+    return entry && (entry.wait ??= new Promise(resolve => { entry.arrived = resolve }))
+  }
+}
+
 // Only one undemanded prefix. It never owns a texture, slot or arrival.
 // Tickets for these messages are independent of the game's place tickets.
-function predictions({ paths, previews, forecast }, worker) {
+function predictions({ paths, previews, forecast }, worker, late) {
   let warm, serial = 0, started = false
   const pending = new Map()
-  if (!paths) previews.forEach((id, i) => {
+  if (!paths && !late) previews.forEach((id, i) => {
     if (!id) return
     const tag = document.getElementById(id)
     worker.postMessage({ file: -i-1, bytes: tag.textContent })
@@ -298,10 +334,14 @@ function predictions({ paths, previews, forecast }, worker) {
   function load(file, format, guess, reload) {
     const controller = new AbortController(), ticket = ++serial
     const { signal } = controller
-    const timer = setTimeout(() => controller.abort(), 30000)
+    let timer
     const result = (async () => {
       try {
         let bytes
+        // The rest of the page has as long as its download takes.
+        const wait = late?.(-file)
+        if (wait) await wait
+        timer = setTimeout(() => controller.abort(), 30000)
         if (paths) {
           const response = await fetch(previews[file-1], { signal, priority: guess ? "low" : "auto", cache: reload ? "reload" : "default" })
           if (!response.ok) throw Error("Cannot fetch mip " + file)
@@ -326,6 +366,7 @@ function predictions({ paths, previews, forecast }, worker) {
     return { controller, result, file, format }
   }
   return {
+    late,
     receive(data) { pending.get(data.ticket)?.(data) },
     demand(file, format, retries) {
       if (warm?.file === file && warm.format === format && !retries) {
@@ -473,7 +514,8 @@ function blockFormat(gl) {
 // The first Blood plan adopts or cancels it. Like later predictions it
 // cannot create a texture or send an arrival before a real demand.
 export function primePictures(config, worker, gl, signal) {
-  const mips = predictions(config, worker)
+  const late = config.paths ? undefined : inlineArrivals(config, worker, signal)
+  const mips = predictions(config, worker, late)
   if (config.forecast?.[0] && gl && !document.hidden && !gl.isContextLost()) {
     worker.onmessage = ({ data }) => mips.receive(data)
     signal.addEventListener("abort", mips.clear, { once:true })
@@ -532,7 +574,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
     return slots.every(slot => slot.page || !slot.file) && slots.some(slot => slot.page)
   }
   let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
-  if (!paths) {
+  if (!paths && !mips?.late) {
     // Move the packed text once at startup. Copying several MB to the worker at a room change
     // would block the main thread. Only the worker unpacks it, on demand.
     for (let file = 1, tag; (tag = document.getElementById("picture" + file)); file++) {
@@ -743,6 +785,11 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
         if (slot.ticket !== ticket) return
         clearTimeout(slot.timeout)
         slot.controller = null
+      }
+      const wait = mips?.late?.(file)
+      if (wait) {
+        await wait
+        if (slot.ticket !== ticket) return
       }
       slot.pending = true
       slot.bytes = bytes

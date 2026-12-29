@@ -71,7 +71,7 @@ test "a page repeats a function of a module" {
     assert html_exported(module, "third2") == "() => {\n  if (1) { 2 }\n}"
     assert html_exported(module, "third") == "m.mjs does not export third as a page can repeat it"
     provide { std.sys.Host } {
-        for (file, name) in [("open", "open"), ("display", "workerDisplay"), ("quads", "quadContext"), ("opening", "startDecoder")] {
+        for (file, name) in [("open", "open"), ("opening", "startDecoder")] {
             let path = "platform/web/$file.mjs"
             assert html_export(path, path_read(path)?, name)?.len() > 100
         }
@@ -162,6 +162,7 @@ test "only what a game asks for enters its page" {
         assert html_needed(plain) == ""
         assert html_styles(plain).is_empty()
         assert html_flags(plain).is_empty()
+        assert html_flags(html_planned(r#"{"music":{"tracks":[]},"presentation":{}}"#, "{}")?) == [("rendVariants", false)]
         let typed = html_planned(r#"{"typed":true,"buttons":[1],"presentation":{"quads":64},"screen":{"max":[1,1]}}"#, "{}")?
         assert html_needed(typed) == "quads.mjs display.mjs overlay.mjs overlay.mjs buttons.mjs screen.mjs"
         assert html_imports(typed)[0].names == "{ singlePagePresenter as quadPresenter, quadContext }"
@@ -190,6 +191,49 @@ test "only what a game asks for enters its page" {
             assert [one.names.clone() for one in list if one.file == "platform/web/pictures.mjs"] == [wanted.clone()]
         }
     }
+}
+
+test "an adaptive page starts between what it shows first and the rest" {
+    let start = "<script>decoder.open()</script>\n"
+    assert html_opening("", [], "") == start
+    assert html_opening("atlas,mip1,", ["largest,", "mip2,", "small,", "mip3,"], "music") == "atlas,mip1,${start}mip2,mip3,small,largest,music"
+    provide { std.sys.Host } {
+        // The start waits for this call, or for the end of a page that broke off before it.
+        let boot = path_read(html_boot(true))?
+        assert boot.contains("tag.open=r;document.addEventListener(\"DOMContentLoaded\",r,{once:true})")
+        assert boot.contains("await opened\ndocument.body.append(child)")
+        assert !path_read(html_boot(false))?.contains("opened")
+    }
+}
+
+test "only the predicted preview of an adaptive page stands before its start" {
+    provide { std.sys.MemFs } {
+        let pages = Pages { folder: "/work/.rend/pages", code: "one" }
+        build_make("/work")?
+        std.sys.Fs.write("/work/a.png", export_noise(256, 256, 9))?
+        std.sys.Fs.write("/work/b.png", export_noise(256, 256, 90))?
+        for (more, first, late) in [("", "mip1 picture1 mip2 picture2", ""), (",\"residencyMiB\":64", "", "mip1 picture1 mip2 picture2"),
+            (",\"residencyMiB\":64,\"forecast\":[2,1,0]", "mip2", "mip1 picture1 picture2")] {
+            let plan = html_planned("{\"presentation\":{\"quads\":64},\"pictures\":{\"files\":[\"a.png\",\"b.png\"],\"bake\":true,\"mipFirst\":true$more}}", "{}")?
+            let made = html_pictures("/work", plan, pages, "", "")?
+            assert html_ids(made.text) == first
+            assert html_ids(std.text.join(made.late, "")) == late
+            assert field(made.settings, "previews").encode() == "[\"mip1\",\"mip2\"]"
+            // A site has them as files and nothing to order.
+            let site = html_pictures("/work", plan, pages, "", "/work/out")?
+            assert site.text == "" && site.late.is_empty() && field(site.settings, "paths").len() == 2
+        }
+    }
+}
+
+/// The names of the elements in a text, in its order.
+priv fn html_ids(text: str) -> str {
+    let ids: Vec<str> = []
+    for one in export_elements(text) {
+        let from = export_find(one.tag, "id=\"", 0) + 4
+        ids.push(one.tag[from..export_find(one.tag, "\"", from)].clone())
+    }
+    std.text.join(ids, " ")
 }
 
 test "an ordered shader needs less to sort its materials" {

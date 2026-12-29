@@ -341,6 +341,49 @@ test "the copies of an atlas for a graphics card belong to it" {
     }
 }
 
+/// A picture of a page as its player finds it.
+priv fn export_shown(id: str, bytes: [u8]) -> str { "<script type=\"application/octet-stream\" id=\"$id\">${html_base64(bytes)}</script>" }
+
+/// What a page with these elements is, without its length.
+priv fn export_drawn(project: std.json.Value, module: [u8], more: str) -> str needs { std.sys.Fs } {
+    let page = export_wrap(module, more)
+    export_seen(project, "web", page, "").replace(" ${page.len()}", "")
+}
+
+test "an adaptive page holds every picture once, in the order of its download" {
+    provide { std.sys.MemFs } {
+        let module = html_deflate(html_noise(3000))
+        let halves: Vec<(str, str)> = []
+        for (i, high) in [(1u64, 256u64), (2, 320)] {
+            let both = bake_gpu(export_noise(256, high, 9), 1, 1, true)?
+            let cut = 24 + packet_u32(both, 16)
+            halves.push((export_shown("mip$i", both[0..cut]), export_shown("picture$i", both[cut..])))
+        }
+        let (mip1, one) = halves[0].clone()
+        let (mip2, two) = halves[1].clone()
+        let settings = r#","pictures":{"files":["a.png","b.png"],"bake":true,"mipFirst":true"#
+        let adaptive = export_moth("$settings,\"residencyMiB\":64}")
+        let plain = export_moth("$settings}")
+        let start = "<script>decoder.open()</script>"
+        let invalid = "the page has a missing or invalid picture"
+        let missing = "the page is missing pictures"
+        assert export_drawn(adaptive, module, "$mip2$start$mip1$two$one") == "3000 0 1"
+        assert export_drawn(adaptive, module, "$mip1$one$mip2$two") == "3000 0 1"
+        assert export_drawn(plain, module, "$mip1$one$mip2$two") == "3000 0 1"
+        assert export_drawn(plain, module, "$mip2$start$mip1$two$one") == invalid
+        for wrong in ["$one$one", "$one$two$two", "$one${two.replace("picture2", "picture02")}", "$one${two.replace("picture2", "picture3")}",
+            "${one.replace("picture1", "picture0")}$two", "$one$two${two.replace("picture2", "picture02")}"] {
+            assert export_drawn(adaptive, module, "$mip1$mip2$start$wrong") == invalid
+        }
+        assert export_drawn(adaptive, module, "$mip1$mip2$start$two") == missing
+        assert export_drawn(adaptive, module, "$mip1$start$one$two") == "missing mip preview"
+        assert export_drawn(adaptive, module, "$mip2$mip2$start$one$two") == "duplicate mip preview"
+        // A picture under the number of another one does not fit the preview there.
+        let swapped = "${one.replace("picture1", "picture2")}${two.replace("picture2", "picture1")}"
+        assert export_drawn(adaptive, module, "$mip1$mip2$start$swapped") == "mismatched preview"
+    }
+}
+
 /// Puts a file into the site and returns its name there.
 priv fn export_beside_page(bytes: [u8], extension: str) -> str needs { std.sys.Fs } fails { Invalid } {
     let name = "files/${export_sha(bytes)[0..24]}.$extension"

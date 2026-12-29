@@ -1,10 +1,13 @@
-// node tests/pixels/opening.mjs
+// node tests/pixels/opening.mjs [arriving]
+// "arriving" runs only the page that is still being downloaded.
 // Real browser surfaces, an independently rendered Blood reference, and
 // a private game. Never edit the Walk fixture or the shared artwork.
 import assert from "node:assert/strict"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { createServer } from "node:http"
 import { pathToFileURL } from "node:url"
+import { encodePng } from "../../tools/lib/png.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { root, web } from "../../tools/pixels/build.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
@@ -328,6 +331,72 @@ async function firstTap(browser, url, files) {
   } finally { await page.close() }
 }
 
+// Send a real response in pieces. The title, its input and the clock need
+// only the game and the first preview. Both places show something while the
+// large picture is still under way, because the page has the small ones first.
+async function arriving(browser, file, mode) {
+  const html = readFileSync(file), at = text => {
+    const i = html.indexOf(text)
+    assert(i > 0,text)
+    return i
+  }
+  const open = at("decoder.open()"), inside = at('id="picture1">')+24
+  assert(at('id="bundle"') < at('id="mip1"') && at('id="mip1"') < open && open < at('id="picture2"') && at('id="picture2"') < inside)
+  let body
+  const server = createServer((request,response) => {
+    if (!request.url.startsWith("/?")) return response.writeHead(404).end()
+    response.writeHead(200,{ "Content-Type":"text/html" })
+    response.write(html.subarray(0,open))
+    body = response
+  })
+  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve))
+  const page = await browser.newPage(), warnings = []
+  page.setDefaultTimeout(5000)
+  page.on("console",message => { if (/Cannot load picture/.test(message.text())) warnings.push(message.text()) })
+  await page.addInitScript(() => {
+    const set = WebGL2RenderingContext.prototype.texParameteri
+    window.finest = 9
+    WebGL2RenderingContext.prototype.texParameteri = function(target,key,level) {
+      if (key === this.TEXTURE_MIN_LOD) finest = level
+      return set.apply(this,arguments)
+    }
+  })
+  try {
+    await page.goto(`http://127.0.0.1:${server.address().port}/?test`,{ waitUntil:"commit" })
+    await page.waitForFunction(() => window.bundle && document.getElementById("decoder")?.open)
+    // Give a player that ignores the marker time to open too early.
+    await page.waitForTimeout(100)
+    assert.equal(await page.evaluate(() => !!window.rendTest || !failure.hidden),false)
+    body.write(html.subarray(open,inside))
+    await page.waitForFunction(() => !failure.hidden || window.rendTest,undefined,{ timeout:5000 })
+    await page.keyboard.press("Space")
+    await page.waitForFunction(() => !failure.hidden || (rendTest.snapshot()[0] >= 5 && rendTest.snapshot()[2] === 2))
+    const early = await page.evaluate(() => [failure.textContent,document.readyState,rendTest.snapshot()[1],finest > 0])
+    assert.deepEqual(early,["","loading",1,true])
+    if (mode === "break") {
+      // A file that ends inside a picture. The game goes on with the preview
+      // and says which picture it lacks. A connection that only breaks tells Chromium's page
+      // nothing, so such a player waits like it does for a slow download.
+      body.end()
+      await page.waitForFunction(() => document.readyState !== "loading")
+      const tick = await page.evaluate(() => rendTest.snapshot()[0])
+      await page.waitForFunction(from => !failure.hidden || rendTest.snapshot()[0] > from+10,tick)
+      assert.deepEqual(await page.evaluate(() => [failure.textContent,rendTest.snapshot()[2],finest > 0]),["",2,true])
+      assert(warnings.some(text => text.includes("picture 1")),warnings.join("\n"))
+      return
+    }
+    body.end(html.subarray(inside))
+    await page.waitForFunction(() => !failure.hidden || finest === 0)
+    assert.deepEqual(await page.evaluate(() => [failure.textContent,game.getContext("webgl2").getError(),
+      document.querySelectorAll('[id^="picture"],[id^="mip"],#decoder,#host,#bundle').length]),["",0,0])
+    assert.deepEqual(warnings,[])
+  } finally {
+    await page.close()
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+}
+
 process.chdir(root)
 mkdirSync(".rend/qa",{ recursive:true })
 const dir = mkdtempSync(join(root,".rend/qa/opening-"))
@@ -347,12 +416,22 @@ try {
         }
         for i in 0..2 {`))
   const url = pathToFileURL(await web(readGame(home))).href+"?test"
+  // One large picture with a preview, next to small ones without.
+  const large = join(dir,"large/walk"), side = 1024, data = Buffer.alloc(side*side*4)
+  cpSync(home,large,{ recursive:true })
+  for (let i = 0; i < side*side; i++) data.writeUInt32BE((Math.imul(i,2654435761) | 255) >>> 0,i*4)
+  writeFileSync(join(large,"one.png"),encodePng({ width:side,height:side,data }))
+  config.pictures.prefetch = [1,2]
+  writeFileSync(join(large,"export.json"),JSON.stringify(config))
+  const adaptive = await web(readGame(large))
   const ref = await quadPainter()
   const { chromium, webkit } = await loadPlaywright()
   for (const engine of [chromium,webkit]) {
     const browser = await engine.launch(engine === chromium ?
       { args:["--use-angle=swiftshader","--enable-unsafe-swiftshader"] } : {})
     try {
+      for (const mode of ["whole","break"]) await arriving(browser,adaptive,mode)
+      if (process.argv[2] === "arriving") { console.log(engine.name(),"plays during the download"); continue }
       for (const files of [0,1,2]) await firstTap(browser,url,files)
       for (const mode of ["decode","reject","restore"]) await decodeOverlap(browser,plain,mode)
       for (const mode of ["serial","serial-lose","serial-refuse"]) await verify(browser,url,ref,128,71,mode)
@@ -361,7 +440,7 @@ try {
       await verify(browser,url,ref,128,64,"error")
       await resize(browser,url)
       for (const mode of ["play","module","constructor"]) await decoderOverlap(browser,url,mode)
-      console.log(engine.name(),"image and shader overlap, exact clear, scissor, letterbox and shader pixels, lost and rejected links")
+      console.log(engine.name(),"image and shader overlap, exact clear, scissor, letterbox and shader pixels, lost and rejected links, play during the download")
     } finally { await browser.close() }
   }
 } finally { rmSync(dir,{ recursive:true,force:true }) }

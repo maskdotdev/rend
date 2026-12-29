@@ -798,6 +798,8 @@ The same setting enables [adaptive uploads](engineering-plan.md#adaptive-uploads
 
 With this setting, the loader also learns repeated file transitions. It can predict one preview even without a `prefetch` list. A route supplies a starting guess and a fallback. On the web, the loader can prepare the first preview while the game module opens. The first memory plan can reuse or cancel that work. [Measure when the first pictures and their finer versions finish drawing](engineering-plan.md#time-to-both-opening-pictures). Pressure suppresses new predictions. The prediction history lives in the presenter and never enters a recording.
 
+An offline page with this setting holds its files in the order of their use. The game, its atlas and the first predicted preview come first, and the player opens as soon as the browser has read them. The other pictures follow from the smallest to the largest, then the music. A visitor on a slow line can play while they arrive. Expect `loaded` for a large picture without a preview only when all of it is there. Draw something useful for an empty place. [This changes the first visit](engineering-plan.md#play-during-the-download) and not the size of the page.
+
 #### Show the opening frame during shader compilation
 
 Packaged quad games with `pictures.residencyMiB` can show their first picture while the graphics driver links the shader. Keep the opening list to at most eight opaque, axis-aligned `solid` rectangles if that suits the scene. Their visible edges must land on whole pixels at the actual display size. A single solid covering the stage works at any normal window size.
