@@ -25,6 +25,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   squares [--browser]    menus in Japanese, Korean and Chinese, whose letters arrive while the game runs
   typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
   starter [--browser]    a new game from ./rend new
+  tune-refusals          constants that ./rend tune refuses, in JSON and as text
   wheel [--browser] [--portable]
                          the mouse wheel from a browser or SDL to the rules"
 
@@ -74,6 +75,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "squares" if known => squares(root, browser)?,
         "typing" if known => typing(root, browser)?,
         "starter" if known => starter(root, browser)?,
+        "tune-refusals" if options.is_empty() => tune_refusals(root)?,
         "wheel" if players => wheel(root, browser, portable)?,
         _ => return false,
     }

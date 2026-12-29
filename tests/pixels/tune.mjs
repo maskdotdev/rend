@@ -42,7 +42,6 @@ function coin(extra = {}) {
   return { name, home: relative(root, home), renderer: "pixels", ...gameProject(raw, "export.json", home) }
 }
 
-const source = project => readFileSync(join(root, project.home, "src/coin.blood"), "utf8")
 /** Tunes a game, which must stay as it was, and requires the report to be readable. */
 async function ask(project, goals, knobs) {
   const before = [...sources(project).files], report = assess("tune", project, [
@@ -173,12 +172,6 @@ const parts = {
       assert.ok(problems.some(({ id, problem }) => id === "idle" && /Doing nothing wins/.test(problem)), report.text)
     }
     assert.match(report.text, /\.\/rend check would now fail "Play without thought does not win"/)
-  },
-  async refusals() {
-    const project = coin()
-    await assert.rejects(ask(project, ["steady wins 1..2%"], ["ASLEEP:1..9"]), /ASLEEP cannot be tuned\. Blood needs a fixed number/)
-    await assert.rejects(ask(project, ["steady wins 1..2%"], ["TINT:1..9"]), /No rule reads TINT/)
-    assert.equal(source(project), source(coin()).replace(/namespace \w+/, "namespace " + project.name))
   },
   async typed() {
     // A typed world with a signed knob. The answers are built from source and must repeat the search exactly.
