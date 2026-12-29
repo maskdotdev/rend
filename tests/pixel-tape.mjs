@@ -8,7 +8,8 @@ import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import vm from "node:vm"
-import { tapeCodec, tapeHeader, tapeScript } from "../tools/pixels/tape.mjs"
+import { tapeScript } from "../tools/pixels/build.mjs"
+import { tapeCodec, tapeHeader } from "../tools/pixels/tape.mjs"
 import { tools } from "../tools/lib/tools.mjs"
 import * as reference from "./riftfall/reference-tape.mjs"
 
@@ -236,8 +237,8 @@ function checkDivergence(project, codecs, native) {
 }
 
 // The bundled copy must behave like the module, with nothing left to look up in the page.
-function bundled(project) {
-  const script = tapeScript(project)
+async function bundled(project) {
+  const script = await tapeScript(project)
   assert.doesNotMatch(script, /\bformat\.|\bexport\b|\bimport\b/)
   const code = script + "return { Tape, openTape, worldHash }"
   // An array from another realm still counts as a Uint32Array.
@@ -267,7 +268,7 @@ function checkSettings() {
     [{ tape: { magic: ["TINY"], profile: 0, ticks: 9 } }, /unsupported setting 'ticks'/],
   ]
   for (const [change, message] of broken) {
-    for (const make of [tapeCodec, tapeHeader, tapeScript]) assert.throws(() => make({ ...small, ...change }), message)
+    for (const make of [tapeCodec, tapeHeader]) assert.throws(() => make({ ...small, ...change }), message)
   }
   for (const file of ["tools/pixels/tape.mjs", "platform/web/pixel-tape.mjs", "platform/native/macos/pixel_tape.h"]) {
     assert.doesNotMatch(readFileSync(join(root, file), "utf8"), /\brift|RFR|16384|\b960\b|\b540\b|0x3ffff\b/i, file)
@@ -277,7 +278,7 @@ function checkSettings() {
 async function checkProject(dir, name, project) {
   const native = await build(dir, name, project)
   native("limits")
-  const codecs = [tapeCodec(project), bundled(project)]
+  const codecs = [tapeCodec(project), await bundled(project)]
   if (project === legacy) codecs.push(reference)
   const runs = makeRuns(project)
   const files = runs.map(run => expected(project, run))

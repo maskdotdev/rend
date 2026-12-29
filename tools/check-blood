@@ -101,10 +101,9 @@ done
         # Use the Blood-generated page, never a game's source asset.
         packer=$(./rend projects-path)
         for mode in 1 3; do
-            # printf reads octal. 11, 13 and 14 are mip-first layouts 9, 11 and 12.
-            for layout in 0 1 3 11 13 14; do
-                { printf '%b' "\\00$mode\\00$layout"; cat "$dir/drawn/atlas.png"; } |
-                    "$packer" "$PWD" "$PWD" bake-gpu > "$dir/gpu"
+            for layout in 0 1 3 "1 early" "3 early" "4 early"; do
+                # shellcheck disable=SC2086
+                "$packer" "$PWD" "$PWD" page-convert gpu "$mode" $layout < "$dir/drawn/atlas.png" > "$dir/gpu"
                 case "$layout" in
                     0) printf RGT1 ;;
                     1|3) printf RPI2 ;;

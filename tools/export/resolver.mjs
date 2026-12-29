@@ -106,19 +106,19 @@ export const muralWords = input => packBinary("mural-words", input)
 export const paletteImage = input => packBinary("palette-png", input)
 export const fontGlyphs = input => packBinary("font-glyphs", input)
 export const fontDistances = input => packBinary("font-distances", input)
-export const nativePage = (input, mask) => packBinary(mask ? "native-mask" : "native-page", input)
-export const webMask = input => packBinary("web-mask", input)
-export const webPage = input => packBinary("web-page", input)
 export const webColors = input => packBinary("web-colors", input)
 export function decodeWebP(input) {
   const raw = webColors(input)
   return { width: raw.readUInt32LE(0), height: raw.readUInt32LE(4), data: raw.subarray(8) }
 }
 
-function packBinary(op, input) {
+/** A page of artwork as one player reads it. html_pages.blood names the conversions and keeps their results. */
+export const convertPage = (input, ...what) => packBinary("page-convert", input, what)
+
+function packBinary(op, input, more = []) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
-  const args = [root, process.cwd(), op]
-  const maxBuffer = op === "bake-gpu" || op === "native-page" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
+  const args = [root, process.cwd(), op, ...more]
+  const maxBuffer = op === "page-convert" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
   return runArtBinary(binary, args, input, maxBuffer)
 }
 
@@ -158,6 +158,3 @@ export function packPlates(files, width, height) {
   if (at !== output.length) throw Error("Incomplete Blood plate batch")
   return plates
 }
-
-// One-byte texture family and layout, followed by an untouched PNG or WebP.
-export const bakeGpu = (input, format, layout) => packBinary("bake-gpu", Buffer.concat([Buffer.from([format, layout]), input]))

@@ -238,6 +238,14 @@ priv fn player_built(job: PlayerJob) -> str needs { std.sys.Fs, std.sys.Env, std
     }, { dir => player_compile(job, stage, by, dir, home)? })?
 }
 
+/// The folder of a finished build whose module is not larger than a player accepts.
+priv fn player_checked(root: str, project: std.json.Value, target: str, developer: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let to = player_built(player_job(root, project, target, developer))?
+    if player_module(target) && player_size("$to/game.wasm") > PLAYER_LIMIT { fail Invalid { message: "game.wasm exceeds 8 MiB" } }
+    to
+}
+
 /// Names everything that decides what a build becomes, and the code here that writes and checks it.
 priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     let rows: Vec<str> = [job.target.clone(), job.developer.clone(), job.project.encode()]

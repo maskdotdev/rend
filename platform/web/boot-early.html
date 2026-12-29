@@ -1,0 +1,18 @@
+<script type="application/octet-stream" id="host">@HOST@</script>
+<script type="application/octet-stream" id="decoder">@DECODER@</script>
+<script>(async()=>{const tag=document.getElementById("decoder")
+try{
+(@START@)(tag)
+const host=document.getElementById("host")
+const bytes=(@OPEN@)(host.textContent).slice(0,@LENGTH@)
+host.remove()
+const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))
+const child=document.createElement("script")
+child.type="module"
+const decoded=new Response(stream).text();
+const canvas=document.getElementById("game")
+if(!(@WORKER@)(canvas))(@CONTEXT@)(canvas,[location.search,location.hash].some(s=>new URLSearchParams(s.slice(1)).has("test")))
+child.textContent=await decoded
+if(document.readyState==="loading")await new Promise(r=>document.addEventListener("DOMContentLoaded",r,{once:true}))
+document.body.append(child)
+}catch(e){tag.close?.();const o=document.getElementById("failure");o.hidden=false;o.textContent=String(e)}})()</script>

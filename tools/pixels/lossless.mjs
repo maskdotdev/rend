@@ -1,67 +1,21 @@
-// Only the browser download uses lossless WebP. The original PNG stays in
-// the native package. Blood verifies the smaller page before returning it.
-import { webColors, webPage, webMask, nativePage, bakeGpu } from "../export/resolver.mjs"
-import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { fileURLToPath } from "node:url"
-import { deflateSync, inflateSync } from "node:zlib"
+// Pages of artwork as each player reads them. html_pages.blood converts them and keeps the results in .rend/pages.
+// The original PNG stays in the native package.
+import { convertPage, webColors } from "../export/resolver.mjs"
 import { atlasPages } from "../../platform/web/quads.mjs"
 import { decodePng } from "../lib/png.mjs"
-import { packAtlas } from "./packet-art.mjs"
 
-// Both the built game and the per-page cache must change with the codec.
-export const encoder = () => {
-  const digest = createHash("sha256")
-  for (const name of ["packet_bytes", "packet_webp", "packet_vp", "packet_vp_kernel", "packet_rows", "packet_vp_tables", "packet_page", "packet_empty", "texture"]) {
-    digest.update(readFileSync(new URL(`../export/projects/src/${name}.blood`, import.meta.url)))
-  }
-  return digest.digest("hex")
-}
-const kept = fileURLToPath(new URL("../../.rend/pages", import.meta.url))
-/** As `smaller`, but every page is encoded once and not again with each change of the code. */
-function once(png, convert = smaller, key = encoder()) {
-  const file = join(kept, createHash("sha256").update(key).update(png).digest("hex").slice(0, 32))
-  if (existsSync(file)) {
-    const saved = readFileSync(file), data = saved.subarray(32)
-    if (data.length && saved.subarray(0, 32).equals(createHash("sha256").update(data).digest())) return data
-  }
-  const page = convert(png)
-  mkdirSync(kept, { recursive: true })
-  writeFileSync(file + "." + process.pid, Buffer.concat([createHash("sha256").update(page).digest(), page]))
-  renameSync(file + "." + process.pid, file)
-  return page
-}
-
-// A font conversion shares the verified cache, never its color key.
-export const maskEncoder = () => createHash("sha256").update(encoder())
-  .update(readFileSync(new URL("../export/projects/src/packet_mask.blood", import.meta.url))).digest("hex")
-export const fontPage = (bytes, key = maskEncoder()) => once(bytes, webMask, key)
-
-// A native page travels independently of the always-resident packet.
-export function nativeEncoder(mask) {
-  const key = createHash("sha256").update(encoder()).update(mask ? "native-mask" : "native-page")
-  for (const name of ["packet_levels", "packet_stream", "packet_filter", "packet_recipe"]) {
-    key.update(readFileSync(new URL(`../export/projects/src/${name}.blood`, import.meta.url)))
-  }
-  const revision = key.digest("hex")
-  return bytes => once(bytes, input => nativePage(input, mask), revision)
-}
-
-// Baked bytes and original pages have independent cache identities.
-// A fallback page is never a substitute for a new encoder revision.
-export function bakeKey() {
-  const hash = createHash("sha256").update(encoder())
-  for (const name of ["bake", "blocks", "packet_stream", "packet_levels", "packet_filter", "packet_recipe"]) {
-    hash.update(readFileSync(new URL(`../export/projects/src/${name}.blood`, import.meta.url)))
-  }
-  return hash.digest("hex")
-}
-
-export function gpuEncoder(format, layout) {
-  const key = bakeKey() + ":" + format + ":" + layout
-  return bytes => once(bytes, input => bakeGpu(input, format, layout), key)
-}
+/** The smaller of a PNG and its lossless WebP, which counts only when it gives back the same colors. */
+export const smaller = png => convertPage(png, "smaller")
+export const fontPage = bytes => convertPage(bytes, "mask")
+/** A page for a player with machine code. It travels independently of the artwork that always stays in memory. */
+export const nativeEncoder = mask => bytes => convertPage(bytes, mask ? "native-mask" : "native")
+/** A page in blocks for the graphics card. See bake.blood for the formats and layouts. */
+export const gpuEncoder = (format, layout) => bytes => convertPage(bytes, "gpu", String(format), String(layout & 7), ...(layout & 8 ? ["early"] : []))
+/** A baked page for a browser, or the source where it opens that directly. */
+export const webGpuPage = (source, mode, early = false) =>
+  convertPage(source, "web", ...(mode === "smaller" ? ["small"] : []), ...(early ? ["early"] : []))
+/** The packed artwork of a game for quads, with every page as small as it gets. */
+export const lighter = packed => convertPage(packed, "package")
 
 // Only pages with a whole number of blocks at every level get a companion.
 // Leave the packet and the simulation's copy of it alone.
@@ -101,27 +55,10 @@ function same(a, b) {
   return true
 }
 
-/** The smaller of a PNG and its lossless WebP, which counts only when it gives back the same colors. */
-export function smaller(png) {
-  return webPage(png)
-}
-
 // An unpacked block of artwork: what comes before the atlas, its pages, what follows and the sizes at the end.
 export function openAtlas(art) {
   const info = Buffer.from(art.subarray(-44)), size = at => info.readUInt32LE(at), from = size(4) + size(12) + size(16), to = from + size(20)
   return { info, before: art.subarray(0, from), pages: atlasPages(art.subarray(from, to)).map(page => Buffer.from(page)), after: art.subarray(to, to + size(24)) }
-}
-/** The packed artwork of a game for quads, with every page as small as it gets. */
-export function lighter(packed) {
-  const { info, before, pages, after } = openAtlas(inflateSync(packed.subarray(4)))
-  const optimized = pages.map(page => once(page))
-  if (optimized.every((page, i) => page.length === pages[i].length)) return packed
-  const atlas = packAtlas(optimized), size = Buffer.alloc(4)
-  info.writeUInt32LE(atlas.length, 20)
-  const bytes = Buffer.concat([before, atlas, after]), block = Buffer.concat([bytes, Buffer.alloc(-bytes.length & 3), info])
-  size.writeUInt32LE(block.length)
-  const result = Buffer.concat([size, deflateSync(block, { level: 9 })])
-  return result.length < packed.length ? result : packed
 }
 /** Whether two unpacked blocks show the same, however their pages are written. */
 export function alike(one, two) {
@@ -130,11 +67,4 @@ export function alike(one, two) {
   for (const { info } of [a, b]) info.writeUInt32LE(0, 20)
   return a.info.equals(b.info) && a.before.equals(b.before) && a.after.equals(b.after) && a.pages.length === b.pages.length &&
     a.pages.every((page, i) => page.equals(b.pages[i]) || same(colors(page), colors(b.pages[i])))
-}
-
-// A browser can still open unaligned PNG and WebP directly.
-export function webGpuPage(source, mode, early = false) {
-  const result = gpuEncoder(1, (early ? 8 : 0) + (mode === "smaller" ? 4 : 1))(source)
-  if (early && result.toString("ascii", 0, 4) === "RMP1") return result
-  return result.toString("ascii", 0, 4) === "RPI2" && result.readUInt32LE(12) === 17 ? result : source
 }

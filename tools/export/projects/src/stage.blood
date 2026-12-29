@@ -239,23 +239,35 @@ priv fn stage_entry(root: str, project: std.json.Value, name: str, typed: bool, 
 
 /// Replaces every @NAME@ of capital letters once. A value that has one itself stays as it is.
 priv fn stage_fill(text: str, values: Map<str, str>) -> str fails { Invalid } {
+    let parts = stage_parts(text)
+    for i in 0..parts.len() / 2 {
+        let name = parts[2 * i + 1].clone()
+        parts[2 * i + 1] = values.lookup(name) ?? fail Invalid { message: "The worker has no value for @$name@" }
+    }
+    std.text.join(parts, "")
+}
+
+/// A template as a text, a name, the next text and so on. It starts and ends with a text, which may be empty.
+priv fn stage_parts(text: str) -> Vec<str> {
     let parts = text.split("@")
-    let out: Vec<str> = [parts[0].clone()]
+    let out: Vec<str> = []
+    let plain: Vec<str> = [parts[0].clone()]
     let i: u64 = 1
     while i < parts.len() {
         // The last part has no @ behind it, so it is never a name.
         if i + 1 < parts.len() && stage_capitals(parts[i]) {
-            let .Some(value) = values.lookup(parts[i]) else { fail Invalid { message: "The worker has no value for @${parts[i]}@" } }
-            out.push(value.clone())
-            out.push(parts[i + 1].clone())
+            out.push(std.text.join(plain, ""))
+            out.push(parts[i].clone())
+            plain = [parts[i + 1].clone()]
             i += 2
         } else {
-            out.push("@")
-            out.push(parts[i].clone())
+            plain.push("@")
+            plain.push(parts[i].clone())
             i += 1
         }
     }
-    std.text.join(out, "")
+    out.push(std.text.join(plain, ""))
+    out
 }
 
 priv fn stage_capitals(text: str) -> bool {

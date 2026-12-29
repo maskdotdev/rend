@@ -8,8 +8,8 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { sessionHeader } from "../../tools/export/portable.mjs"
 import { createMessages } from "../../platform/web/messages.mjs"
-import { tapeCodec, tapeScript } from "../../tools/pixels/tape.mjs"
-import { root } from "../../tools/pixels/build.mjs"
+import { tapeCodec } from "../../tools/pixels/tape.mjs"
+import { root, tapeScript } from "../../tools/pixels/build.mjs"
 import { tools } from "../../tools/lib/tools.mjs"
 
 process.chdir(root)
@@ -31,10 +31,14 @@ async function check() {
   cpSync("tests/games/relay", join(dir, "examples/relay"), { recursive: true })
   const config = join(dir, "examples/relay/export.json"), raw = JSON.parse(readFileSync(config))
   // Exercise both recording limits on real hosts without an hour of pictures.
-  const format = join(dir, "tools/pixels/tape.mjs")
-  writeFileSync(format, readFileSync(format, "utf8")
-    .replace("const ticks = 60 * 60 * 60", "const ticks = 8192")
-    .replace("const messageLimit = 2 << 20", "const messageLimit = 30000"))
+  for (const [file, ticks, words] of [
+    ["tools/pixels/tape.mjs", "const ticks = 60 * 60 * 60", "const messageLimit = 2 << 20"],
+    ["tools/export/projects/src/html_tape.blood", "const HTML_TICKS: u64 = 216000", "const HTML_MESSAGES: u64 = 2 << 20"],
+  ]) {
+    const path = join(dir, file), text = readFileSync(path, "utf8")
+    assert(text.includes(ticks) && text.includes(words), `${file} keeps its limits elsewhere`)
+    writeFileSync(path, text.replace(ticks, ticks.replace(/= .*/, "= 8192")).replace(words, words.replace(/= .*/, "= 30000")))
+  }
   const { tapeHeader } = await load("tools/pixels/tape.mjs")
   const { readGame } = await load("tools/export/project.mjs")
   const { machine } = await load("tools/pixels/machine.mjs")
@@ -360,7 +364,7 @@ async function browser(game, online, bytes, world, web) {
 // Alternate keys so that every tick needs a new run as well as a request, a reply and a recording.
 async function steady(chrome, game) {
   const page = await chrome.newPage()
-  await page.addScriptTag({ content: tapeScript(game) + String(createMessages) +
+  await page.addScriptTag({ content: await tapeScript(game) + String(createMessages) +
     readFileSync(join(dir, game.messages.adapter), "utf8").replace("export ", "") + `
     const queue = createMessages(${JSON.stringify(game.messages)}, connect, error => { throw error })
     const historyWords = new Uint32Array(${game.history}), tape = new Tape(7, 0)

@@ -71,15 +71,16 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     }
     if op == "catalog" { return catalog(root, true, true)? }
     if op == "player-build" && args.len() == 5 {
-        let to = player_built(player_job(root, player_settings()?, args[3], args[4]))?
-        if player_module(args[3]) && player_size("$to/game.wasm") > PLAYER_LIMIT { fail Invalid { message: "game.wasm exceeds 8 MiB" } }
-        return to
+        return player_checked(root, player_settings()?, args[3], args[4])?
     }
     if op == "player-compile" && args.len() == 7 {
         let job = player_job(root, player_settings()?, args[3], args[4])
         player_compile(job, player_files(job)?, player_tools(root, job.target)?, path_resolve(args[1], args[5]), path_resolve(args[1], args[6]))?
         return ""
     }
+    if op == "page-build" && args.len() == 3 { return html_command(root)? }
+    if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, path_read(path_join(root, HTML_TAPE))?)? }
+    if op == "page-pictures" && args.len() == 3 { return html_served(root)? }
     if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
     if op == "art-icon" && args.len() == 3 { return art_icon(root, player_settings()?)? }
     if op == "art-generator" && args.len() == 4 { return art_generator(root, args[3])? }
@@ -160,26 +161,19 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
             std.sys.Stdio.write_out(distance_batch(input)?)?
             return 0
         }
-        if args.len() == 3 && args[2] == "bake-gpu" {
+        if args.len() > 3 && args[2] == "page-convert" {
             let input = std.sys.Stdio.read_all_bytes(32 << 20)?
-            std.sys.Stdio.write_out(bake_request(input)?)?
+            std.sys.Stdio.write_out(pages_convert(args[0], args[3..], input)?)?
             return 0
         }
-        if args.len() == 3 && core_among(["web-page", "web-colors", "web-mask", "native-page", "native-mask"], args[2]) {
+        if args.len() == 3 && args[2] == "web-colors" {
             let input = std.sys.Stdio.read_all_bytes(32 << 20)?
-            if args[2] == "native-page" || args[2] == "native-mask" {
-                std.sys.Stdio.write_out(native_page(input,args[2] == "native-mask")?)?
-            }
-            else if args[2] == "web-mask" { std.sys.Stdio.write_out(mask_page(input)?)? }
-            else if args[2] == "web-page" { std.sys.Stdio.write_out(page_smaller(input)?)? }
-            else {
-                let texture = recipe_webp("Atlas page",input)?
-                let out = std.bytes.Bytes.new()
-                out.push_u32_le(texture.width.to_u32())
-                out.push_u32_le(texture.height.to_u32())
-                for pixel in texture.pixels { out.push_u32_le(pixel) }
-                std.sys.Stdio.write_out(out.view_of())?
-            }
+            let texture = recipe_webp("Atlas page", input)?
+            let out = std.bytes.Bytes.new()
+            out.push_u32_le(texture.width.to_u32())
+            out.push_u32_le(texture.height.to_u32())
+            for pixel in texture.pixels { out.push_u32_le(pixel) }
+            std.sys.Stdio.write_out(out.view_of())?
             return 0
         }
         if args.len() == 3 && core_among(["pack-recipe", "picture-cells"], args[2]) {

@@ -48,18 +48,6 @@ export function client(project) {
   return result
 }
 
-/** What the words, buttons and sounds of a page need besides. `reads` names the fields of World that never-ending
- *  sounds follow. */
-export function extras(project, reads = []) {
-  const fields = Object.fromEntries(reads.map(field => {
-    if (!project.fields?.[field]) throw Error(`${project.sounds.table} reads '${field}', which is no u32, i32 or f32 at the top of a typed World`)
-    return [field, project.fields[field]]
-  }))
-  const { typed, display, description, buttons, reader } = project
-  return { display, ...(typed && { description }), ...(reader && { reader }), ...(buttons && { buttons }),
-    ...(reads.length && { reads: fields }) }
-}
-
 const quote = value => `"${value.replace(/["\\]/g, "\\$&")}"`
 
 /** Generates quads_metal.h for the Mac player. The sum tells whether a block of artwork still has these shaders. */

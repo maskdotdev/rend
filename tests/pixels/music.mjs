@@ -2,16 +2,16 @@
 // records real samples. Only the display clock is ours, so a tick can happen at any point in a fade.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 import { scripted } from "../../tools/pixels/agent.mjs"
+import { pageHost } from "../../tools/lib/embed.mjs"
 import { root, wasm, web } from "../../tools/pixels/build.mjs"
 import { inspect, make } from "../../tools/pixels/export.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { cut, pulse } from "../../tools/pixels/music.mjs"
 import { share } from "../../tools/pixels/share.mjs"
 import { moth, tidy } from "./moth.mjs"
 
@@ -140,7 +140,7 @@ async function joins(browser, files) {
     return Math.max(...(await context.startRendering()).getChannelData(0))
   }, { url: moduleURL("music"), rate })
   assert.ok(Math.abs(peak - 0.25) < 0.0001, `the join doubled a sample to ${peak}`)
-  for (const { sweep, parts } of files) {
+  for (const { sweep, parts, pulse } of files) {
     const result = await page.evaluate(async ({ url, sweep, parts, rate, pulse }) => {
       const { musicOffset, schedule } = await import(url)
       const frames = 4 * rate, context = new OfflineAudioContext(2, frames * 2, rate)
@@ -168,7 +168,7 @@ async function joins(browser, files) {
       let jump = 0
       for (let i = frames - 2; i <= frames + 242; i++) jump = Math.max(jump, Math.abs(out[i] - out[i - 1]))
       return { delays, skipped: Math.round((offset - 0.1) * rate), bytes, jump, first: out[0], join: out[frames] }
-    }, { url: moduleURL("music"), sweep, parts, rate, pulse: pulse() })
+    }, { url: moduleURL("music"), sweep, parts, rate, pulse })
     console.log(browser.browserType().name(), sweep ? "sweep" : "tone", result)
     const delay = sweep ? result.skipped : result.skipped % 200
     assert.deepEqual(result.delays, [delay, delay])
@@ -466,19 +466,15 @@ try {
   const broken = track => web({ ...project, music: { ...project.music, tracks: [track] } })
   await assert.rejects(broken({ file: join(project.home, "absent.wav") }), /Supply a music file/)
   await assert.rejects(broken({ ...project.music.tracks[0], loopEnd: 10 }), /Set the loop inside/)
-  const files = [false, true].map(sweep => {
+  const files = []
+  for (const sweep of [false, true]) {
     const file = join(project.home, "join.wav")
     tone(file, 8, t => Math.cos(2 * Math.PI * t * (sweep ? 120 + 15 * t : 240)))
-    const { lengths } = cut({ file, loopStart: 0 }, project.home)
-    assert.deepEqual(lengths, [rate * 4, rate * 4])
-    const parts = lengths.map((_, i) => {
-      const path = join(project.home, i + ".mp3")
-      const bytes = readFileSync(path)
-      unlinkSync(path)
-      return bytes.toString("base64")
-    })
-    return { sweep, parts }
-  })
+    const page = readFileSync(await web({ ...project, music: { ...project.music, tracks: [{ file, volume: 1, loopStart: 0 }] } }), "utf8")
+    const settings = pageHost(page).match(/pulse:"([^"]+)"/), lengths = pageHost(page).match(/parts:(\[\[[\de,[\]]+\]\])/)
+    assert.deepEqual(JSON.parse(lengths[1]), [[0, rate * 4], [1, rate * 4]])
+    files.push({ sweep, pulse: settings[1], parts: [...page.matchAll(/id="music\d+">([^<]+)</g)].map(([, data]) => data) })
+  }
   await joins(browser, files)
   for (const engine of [webkit, firefox]) {
     const other = await engine.launch()

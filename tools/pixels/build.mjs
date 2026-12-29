@@ -2,14 +2,10 @@
 // readGame. Each output lands in .rend/pixels/NAME under a hash of everything that went into it.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
-  renameSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
+  writeFileSync } from "node:fs"
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { deflateSync, inflateSync } from "node:zlib"
-import { tapeScript } from "./tape.mjs"
-import { client, extras } from "./host.mjs"
-import { embed, OPEN } from "../lib/embed.mjs"
 import { building } from "../export/resolver.mjs"
 import { natives, windows } from "../lib/natives.mjs"
 import { compilerStamp } from "../lib/tools.mjs"
@@ -95,9 +91,10 @@ async function cached(project, kind, key, write) {
 
 /** Runs the build in Blood. `developer` is true for inspection in the browser and "press" for local tools. */
 function player(op, project, target, developer, ...places) {
-  const settings = project.edits ? { ...project, edits: Object.fromEntries(project.edits) } : project
-  return building(op, [target, developer === true ? "yes" : developer || "", ...places], settings, natives[target]?.env())
+  return building(op, [target, developer === true ? "yes" : developer || "", ...places], edited(project), natives[target]?.env())
 }
+
+const edited = project => project.edits ? { ...project, edits: Object.fromEntries(project.edits) } : project
 
 /** Compiles a session into `dir` without keeping it. The sources are staged in `room`, which a caller who may have to
  *  stop this can remove. */
@@ -145,15 +142,6 @@ export const artwork = async project => await building("art-build", [], project)
 /** The .icns file for the apps of a game, which its art.mjs can make as well. */
 export const icon = project => building("art-icon", [], project)
 
-/** The recordings that a table of sounds plays, as a list of names and sizes before their bytes. */
-function recorded({ sounds }) {
-  const parts = Object.entries(sounds.recordings).map(([name, file]) => [name, read(file)])
-  const list = Buffer.from(JSON.stringify(parts.map(([name, data]) => [name, data.length]))), head = Buffer.alloc(4)
-  head.writeUInt32LE(list.length)
-  return deflateSync(Buffer.concat([head, list, ...parts.map(([, data]) => data)]), { level: 9 })
-}
-
-const pack = data => deflateSync(data, { level: 9 }).toString("base64")
 const escape = text => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`)
 
 /** One pass, so an inserted value can never be read as another token. */
@@ -168,106 +156,8 @@ function fill(file, values) {
   return text
 }
 
-// A page is built again after an edit of what put it together.
-const bundler = () => readdirSync(here("tools/bundle/src")).filter(file => file.endsWith(".blood") && !file.endsWith("_tests.blood")).sort()
-  .map(file => "tools/bundle/src/" + file)
-
-// Only the host goes through the bundler. The large binary block stays
-// outside the JavaScript parser, both here and in the browser.
-function minify(dir, source, flags = {}) {
-  const entry = join(dir, "host.mjs"), result = join(dir, "host.min.mjs")
-  writeFileSync(entry, source)
-  run("./rend", ["bundle", entry, "--out", result, ...Object.entries(flags).flatMap(([key, value]) => ["--define", "import.meta." + key + "=" + value])])
-  const script = readFileSync(result, "utf8").replace(/<\/script/gi, "<\\/script")
-  rmSync(entry)
-  rmSync(result)
-  return script
-}
-
-// The two offline payloads are independent. A verifier can unpack the code
-// and assets without running any page script. See pageHost in tools/lib/embed.mjs.
-function bootstrap(program, opening) {
-  // Start decompressing before the parser reaches inline pictures. Open
-  // the real canvas in parallel. The player gets this same context back
-  // from getContext, with the same readback policy for tests.
-  const launch = opening ? `const decoded=new Response(stream).text();
-const canvas=document.getElementById("game")
-if(!(${opening.workerDisplay})(canvas))(${opening.context})(canvas,[location.search,location.hash].some(s=>new URLSearchParams(s.slice(1)).has("test")))
-child.textContent=await decoded
-if(document.readyState==="loading")await new Promise(r=>document.addEventListener("DOMContentLoaded",r,{once:true}))` :
-    "child.textContent=await new Response(stream).text()"
-  const start = opening ? `const tag=document.getElementById("decoder")
-try{
-(${opening.start})(tag)` : "try{"
-  const body = `${start}
-const host=document.getElementById("host")
-const bytes=(${OPEN})(host.textContent).slice(0,${program.length})
-host.remove()
-const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))
-const child=document.createElement("script")
-child.type="module"
-${launch}
-document.body.append(child)
-}catch(e){${opening ? "tag.close?.();" : ""}const o=document.getElementById("failure");o.hidden=false;o.textContent=String(e)}`
-  const host = `<script type="application/octet-stream" id="host">${embed(program)}</script>\n`
-  return host + (opening ? `<script type="application/octet-stream" id="decoder">${opening.code}</script>\n<script>(async()=>{${body}})()</script>\n` : `<script type="module">\n${body}\n</script>`)
-}
-
-// A served page gets paths. An offline page has one non-executable element per piece, read only when needed.
-async function musicFor(project, beside) {
-  const recipe = "tools/pixels/music.mjs", { cut, pulse } = await load(recipe)
-  const tracks = [], inline = []
-  for (const track of project.music.tracks) {
-    const { file, volume, loopStart, loopEnd } = track
-    const key = () => digest([recipe, file], JSON.stringify([loopStart, loopEnd]))
-    const folder = await cached(project, "music", key, async dir => {
-      writeFileSync(join(dir, "track.json"), JSON.stringify(cut({ ...track, file: here(file) }, dir)))
-    })
-    const { repeat, lengths } = JSON.parse(read(join(folder, "track.json")))
-    tracks.push({ volume, repeat, parts: lengths.map((frames, i) => {
-      const path = join(folder, i + ".mp3")
-      if (beside) return [beside(read(path), ".mp3"), frames]
-      const id = inline.length
-      inline.push(`<script type="audio/mpeg" id="music${id}">${read(path).toString("base64")}</script>\n`)
-      return [id, frames]
-    }) })
-  }
-  return { settings: { fade: project.music.fade, tracks, pulse: pulse() }, html: inline.join("") }
-}
-
-// Puts files next to a page under names that change with their contents. A page that stays open across an edit can
-// still ask for its old ones.
-function besidePage(folder) {
-  mkdirSync(join(folder, "files"), { recursive: true })
-  return (bytes, extension) => {
-    const path = "files/" + createHash("sha256").update(bytes).digest("hex").slice(0, 24) + extension
-    if (!existsSync(join(folder, path))) writeFileSync(join(folder, path), bytes)
-    return path
-  }
-}
-
-export async function picturePaths(project, beside = besidePage(out(project)), previews, areas) {
-  const { pictureBytes, pictureArea } = await load("tools/pixels/packet-art.mjs")
-  const { files, fonts } = project.pictures
-  if (project.pictures.bake) {
-    const { webGpuPage } = await load("tools/pixels/lossless.mjs")
-    return files.map((file, i) => {
-      const raw = pictureBytes(file)
-      if (areas) areas.push(pictureArea(file, raw))
-      let bytes = webGpuPage(raw, project.pictures.bake, !!previews)
-      if (previews && bytes.toString("ascii", 0, 4) === "RMP1") {
-        const end = 24 + bytes.readUInt32LE(16)
-        previews[i] = beside(bytes.subarray(0, end), ".mip", i)
-        bytes = bytes.subarray(end)
-      }
-      return beside(bytes, bytes.readUInt32LE(0) === 0x32495052 ? ".rpi" : extname(file))
-    })
-  }
-  if (!fonts) return files.map(file => beside(pictureBytes(file), extname(file)))
-  const { fontPage, maskEncoder } = await load("tools/pixels/lossless.mjs")
-  const key = maskEncoder()
-  return files.map(file => beside(fontPage(pictureBytes(file), key), ".r8"))
-}
+/** The files that a page asks for while a preview runs, as paths under `out(project)`. */
+export const picturePaths = async project => JSON.parse(await building("page-pictures", [], project))
 
 export function serveFile(project, path, res) {
   if (!project || !/^files\/[a-f0-9]{24}\.(png|webp|mp3|r8|rpi|mip)$/.test(path)) return false
@@ -278,161 +168,14 @@ export function serveFile(project, path, res) {
   return true
 }
 
-export async function web(project, { demo = false, tape = null, rematch = false, at, preview = false, playtest = false,
-  pace = false, online = false } = {}) {
-  if (demo && !project.demo) throw Error(`${project.title} has no demo`)
-  const practice = !!(project.typed && rematch)
-  if (practice && (!tape || demo || preview || playtest || pace || online)) throw Error("Practice needs a standalone recording")
-  if (practice && at !== undefined && (!Number.isSafeInteger(at) || at < 0 || at >= 0xffffffff)) throw Error("Invalid practice index")
-  const module = await wasm(practice ? { ...project, typedPractice: true } : project)
-  const art = await artwork(project), { typed, sounds, music, vibration, buttons, presentation, reader } = project
-  project = await sized(project, dirname(module))
-  const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
-  const helpers = ["platform/web/unpack.mjs"], pads = Object.keys(buttons ?? {}).length > 0
-  // Only what a game asks for enters its page. The bundler finds these by their paths from the build folder.
-  const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
-  const { messages, screen, fingers, typing, pictures } = project
-  const settingsPanel = !!(music || vibration)
-  const data = sounds?.table.endsWith(".json") // the bundler reads it, and nothing in it runs
-  const stage = (reader ? ", #reader" : "") + (typing ? ", #fields" : "")
-  const styles = [...(typed || pads ? [cover + ".css"] : []), ...(typed ? ["platform/web/hints.css"] : []),
-    ...(pads ? ["platform/web/pads.css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
-    ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : []),
-    ...(screen && pads ? ["platform/web/screen-pads.css"] : [])]
-  const progressive = pictures?.mipFirst && !preview
-  const adaptive = !!(progressive && pictures.residencyMiB)
-  const baked = presentation?.blocks && !preview
-  // A preview can gain pages or custom shaders while running. A fixed player
-  // only needs the readers for the artwork bundled with it.
-  const directories = Array.isArray(presentation?.atlas) || Array.isArray(presentation?.background)
-  let arrange = preview ? "materials" : ""
-  if (!preview && presentation?.quads && presentation.fragment) {
-    const { source } = await load("tools/pixels/presentation.mjs")
-    const text = presentation.fragment.map(file => read(source(project.home, file)).toString()).join("\n")
-    arrange = /^#define REND_ORDERED 1$/m.test(text) && !/^#define REND_SPLIT /m.test(text) ? "orderedMaterials" : "materials"
-  }
-  const quads = `{ ${preview || directories ? "pagedPresenter" : "singlePagePresenter"} as quadPresenter, quadContext${arrange && ", " + arrange} }`
-  // Only a fixed single-page export can assume exactly one decoded background.
-  // The preview may replace the whole renderer recipe while a game is running.
-  const flags = presentation?.quads ? {
-    rendBackgrounds: !!preview || directories, rendClips: !!preview || !!presentation.clips,
-    rendMaterials: !!arrange, rendPictures: !!pictures,
-    rendVariants: adaptive, rendBaked: !!baked,
-  } : {}
-  const imports = [[baked, "{ bakedAtlas }", "platform/web/baked.mjs"], [presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, quads, "platform/web/quads.mjs"], [presentation?.quads, `{ followDisplay }`, "platform/web/display.mjs"],
-    [adaptive, "{ firstFrame }", "platform/web/opening.mjs"],
-    [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
-    [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],
-    [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
-    [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],
-    [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
-    [project.wheel, `{ trackWheel }`, "platform/web/wheel.mjs"],
-    [typing, `{ createForm }`, "platform/web/typing.mjs"],
-    [pictures, pictures?.fonts ? "{ createMasks as createPictures }" : adaptive ? "{ createAdaptive as createPictures, primePictures }" : progressive ? "{ createProgressive as createPictures }" : pictures?.bake ? "{ createBaked as createPictures }" : "{ createPictures }", "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
-    [screen, `{ followScreen }`, "platform/web/screen.mjs"],
-    [project.save?.words, `{ openCheckpoints }`, "platform/web/checkpoints.mjs"],
-    [messages?.server, `{ createServer }`, "platform/web/facts.mjs"],
-    [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter],
-    [messages?.connection, `{ withConnection }`, "platform/web/connection.mjs"]].filter(([asked]) => asked)
-  const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
-  const pages = presentation?.quads && await load("tools/pixels/lossless.mjs")
-  if (pages) parts.push("tools/pixels/machine.mjs", "tools/pixels/lossless.mjs")
-  else if (messages?.server) parts.push("tools/pixels/machine.mjs")
-  const strips = pictures && !pictures.fonts && await stripModule(pictures.blocks, pictures.bake, adaptive)
-  if (strips) parts.push(strips)
-  if (pictures) parts.push(...pictures.files)
-  if (music) {
-    parts.push("tools/pixels/music.mjs")
-    for (const { file } of music.tracks) {
-      if (!existsSync(here(file)) || !lstatSync(here(file)).isFile() || realpathSync(here(file)) !== here(file)) {
-        throw Error(`Supply a music file at ${file} without links.`)
-      }
-      parts.push(file)
-    }
-  }
-  const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", ...bundler(), module, ...(art ? [art] : [])],
-    JSON.stringify([project, demo, rematch, ...(practice ? [at] : []), tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : []), ...(pages ? [pictures?.fonts ? pages.maskEncoder() : pages.encoder()] : []), ...(pictures?.bake || presentation?.blocks ? [pages.bakeKey()] : [])]) + toolchain())
-  const name = project.title + ".html"
-  const dir = await cached(project, "page", key, async dir => {
-    const code = deflateSync(read(module), { level: 9 }), images = !art ? Buffer.alloc(0) : pages ? pages.lighter(read(art)) : read(art)
-    const pieces = [code, ...(art ? [images] : []), ...(sounds ? [recorded(project)] : [])], payload = Buffer.concat(pieces)
-    const beside = online ? besidePage(dir) : (preview || playtest) && besidePage(out(project))
-    const first = online ? pieces.map(bytes => [beside(bytes, ".bin"), bytes.length]) : []
-    const settings = { ...client(project), vibration, settings: project.settings, ...((typed || pads || sounds) && extras(project, sounds && !data ? (await load(sounds.table)).reads : undefined)) }
-    if (presentation?.quads) {
-      // Keep the missing-capability diagnostics. These two require an enabled feature.
-      const { drawErrors } = await load("tools/pixels/machine.mjs")
-      settings.drawErrors = { ...drawErrors }
-      if (!preview && !pictures) delete settings.drawErrors[6] // empty picture place
-      if (!preview && !presentation.clips) delete settings.drawErrors[5] // clip box limit
-    }
-    if (messages?.server) settings.askErrors = (await load("tools/pixels/machine.mjs")).askErrors
-    let inline = ""
-    if (pictures) {
-      const { files, ...options } = pictures
-      if (strips && !adaptive) options.strips = pack(read(strips))
-      const previews = progressive ? Array(files.length).fill(null) : null
-      const areas = adaptive ? (options.areas = []) : null
-      if (beside) options.paths = await picturePaths(project, beside, previews, areas)
-      else {
-        let i = 0
-        await picturePaths(project, (bytes, ext, index) => {
-          const id = ext === ".mip" ? "mip" + (index+1) : "picture" + (++i)
-          inline += `<script type="application/octet-stream" id="${id}">${bytes.toString("base64")}</script>\n`
-          return id
-        }, previews, areas)
-      }
-      if (previews) options.previews = previews
-      settings.pictures = options
-    }
-    if (baked) {
-      const raw = inflateSync(images.subarray(4), {maxOutputLength:16<<20})
-      pages.gpuAtlases(raw,1).forEach((bytes,i)=>{
-        if (bytes) inline += `<script type="application/octet-stream" id="atlas${i}" data-bytes="${bytes.length}">${deflateSync(bytes,{level:9}).toString("base64")}</script>\n`
-      })
-    }
-    const score = music && await musicFor(project, beside)
-    if (score) settings.music = score.settings
-    const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(relative(dir, here(file)).replaceAll("\\", "/"))}\n`).join("") +
-      tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
-      PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
-      VARIANTS: String(adaptive),
-      BAKED: baked ? "bakedAtlas(inflate)" : "null", MATERIALS: arrange || "undefined", QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
-      WHEEL: String(!!project.wheel),
-      FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
-      SCREEN: String(!!screen), MESSAGES: String(!!messages), SERVER: String(!!messages?.server), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.connection ? "withConnection(connectMessages)" : messages?.adapter ? "connectMessages" : "null",
-      PRACTICE: String(practice), PRACTICEAT: String(at ?? 0xffffffff), TYPED: String(typed), BUTTONS: String(pads), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
-      PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save && !project.save.words), BOUNDED: String(!!project.save?.words), PAD: String(project.pad), TOUCH: String(project.touch),
-      PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
-      ONLINE: String(online), CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
-    })
-    const program = deflateSync(minify(dir, script, flags), { level: 9 })
-    const opening = adaptive && {
-      workerDisplay: (await load("platform/web/display.mjs")).workerDisplay,
-      context: (await load("platform/web/quads.mjs")).quadContext,
-      start: (await load("platform/web/opening.mjs")).startDecoder,
-      code: minify(dir, `import { adaptiveDecoder } from ${JSON.stringify(relative(dir, here("platform/web/pictures.mjs")).replaceAll("\\", "/"))}
-adaptiveDecoder("${pack(read(strips))}")`),
-    }
-    const boot = bootstrap(program, opening)
-    writeFileSync(join(dir, name), fill(page, {
-      DISPLAY: escape(project.display), DESCRIPTION: escape(project.description),
-      WIDTH: String(project.width), HEIGHT: String(project.height),
-      ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
-      EARLY: opening ? boot : "", HOST: opening ? "" : boot, GAME: online ? JSON.stringify(first) : embed(payload),
-      PRELOAD: first.slice(0, sounds ? -1 : undefined).map(([path]) => `<link rel="preload" href="${path}" as="fetch">\n`).join(""), STAGE: stage,
-      STYLE: styles.map(file => {
-        const css = fill(file, file === "platform/web/pads.css" ? { STAGE: stage + (typed ? ", #note:not(.small)" : "") } : {})
-        // Our fixed sheets have no strings. Keep descendant selectors and spaces inside calc().
-        return css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").replace(/ *([};,]) */g, "$1").replace(/([{:]) /g, "$1").trim()
-      }).join(""),
-      MUSIC: (score?.html ?? "") + inline,
-      COVER: (screen ? `<div id="safe"></div>` : "") + (typed ? `\n  <p id="note" role="status" hidden></p>` : "") +
-        (pads ? `\n  <div id="pads" hidden></div>` : ""),
-    }))
-  })
-  return join(dir, name)
-}
+/** The path of a finished page, which html_build.blood puts together. A page can play a recording by itself, let a player
+ *  take that over from tick `at`, or show a game that is being edited, tested or measured. An `online` page loads its
+ *  large parts from files beside it. */
+export const web = (project, { tape, ...options } = {}) => building("page-build", [], { project: edited(project),
+  options: { ...options, ...(tape && { tape: Buffer.from(tape).toString("base64") }) } })
+
+/** The recording format of a project as the text that its page contains. It declares Tape, openTape and worldHash. */
+export const tapeScript = project => building("page-tape", [], project)
 
 /** The shaders for quads of an opened block of artwork, in Metal's language. `files` names them for errors. */
 export async function metal({ vertex, fragment, atlas = [] }, files) {
