@@ -1,0 +1,158 @@
+namespace projects
+
+// Builds Rend Studio in a private workspace. The game tools need no desktop libraries, so Studio and its
+// packages stay out of workspace.blood. The launcher holds Rend's build lock while this runs.
+
+priv struct Studio { root: str, home: str, blood: str, system: str, arch: str }
+
+/// The files of a build by their path in its workspace, and the packages of the game in it.
+priv struct StudioFiles { files: Map<str, str>, game: Vec<str> }
+
+/// Prints the results on stdout and everything else on stderr.
+priv fn studio(root: str, cwd: str, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    try {
+        if args.len() == 0 || !core_among(["build", "test", "app"], args[0]) { fail Invalid { message: "Use ./rend studio build, test or app." } }
+        let system = match std.os.target() { .MacOs => "darwin", .Linux => "linux", _ => "" }
+        let arch = match std.os.uname_arch() { .Some(.Aarch64) => "arm64", .Some(.X86_64) => "x64", _ => "" }
+        if system == "" || arch == "" { fail Invalid { message: "Studio builds on a Mac and on Linux, for arm64 and x64." } }
+        let blood = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend studio to select the compiler." }
+        let s = Studio { root: root.clone(), home: "$root/.rend/studio", blood, system, arch }
+        // Refuse a wrong option before the long build and not after it.
+        let app: Option<StudioApp> = if args[0] == "app" { .Some(studio_app_options(s, cwd, args[1..])?) } else { .None }
+        build_make(s.home)?
+        if args[0] == "test" {
+            studio_test(s, args[1..])?
+            return 0
+        }
+        let binary = studio_build(s)?
+        let made: Vec<str> = match app {
+            .Some(options) => studio_app(s, binary, options)?,
+            .None => [binary],
+        }
+        std.sys.Stdio.write_out("${std.text.join(made, "\n")}\n")?
+        0
+    } catch {
+        Invalid { message } => {
+            std.sys.Stdio.eprintln("rend studio: $message")
+            1
+        },
+        std.sys.IoError { .. } => 2,
+    }
+}
+
+priv fn studio_test(s: Studio, args: [str])
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    studio_stage(s, studio_kit_stamp(s)?, studio_files(s.root, true)?)?
+    let command: Vec<str> = ["test", "studio", "studio/game"]
+    for arg in args { command.push(arg.clone()) }
+    studio_run("${s.home}/build", s.blood, command)?
+}
+
+/// The executable for the current sources. It is only built again after a change.
+priv fn studio_build(s: Studio) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let binary = "${s.home}/rend-studio"
+    let made = studio_files(s.root, false)?
+    let kit = studio_kit_stamp(s)?
+    let by = Builder {
+        compiler: s.blood.clone(), stamp: "$kit ${build_stamp(s.blood)?}", os: s.system.clone(), arch: s.arch.clone(),
+        cpu: std.os.env("BLOOD_CPU") ?? "", cc: std.os.env("BLOOD_CC") ?? "",
+    }
+    let version = build_fingerprint(by, made.files)
+    if path_exists(binary) && (build_kept_text("${s.home}/version")? ?? "") == version { return binary }
+    studio_stage(s, kit, made)?
+    studio_run("${s.home}/build", s.blood, ["build", "studio.main", "--release", "-o", "$binary.new"])?
+    build_rename("$binary.new", binary)?
+    build_write("${s.home}/version", version)?
+    binary
+}
+
+/// Writes the workspace. The compiler's cache and the UI packages stay in it between builds.
+priv fn studio_stage(s: Studio, kit: str, made: StudioFiles)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let build = "${s.home}/build"
+    let members: Vec<str> = ["studio"]
+    for package in made.game { members.push(package.clone()) }
+    for package in studio_packages(s, kit)? { members.push(package.clone()) }
+    studio_lua(s)?
+    for folder in ["engine", "studio"] {
+        let own = Map.new<str, str>()
+        for path in made.files.keys_view() {
+            if path.starts_with("$folder/") { own.insert(path[folder.len() + 1..].clone(), made.files.lookup(path) ?? "") }
+        }
+        build_sync("$build/$folder", own)?
+    }
+    build_write("$build/workspace.blood", studio_workspace(members))?
+}
+
+priv fn studio_workspace(members: [str]) -> str { "Workspace { members: ${core_list(members).encode()} }\n" }
+
+/// Studio is a native host with C in it. Only its game goes through the game resolver.
+priv fn studio_files(root: str, tests: bool) -> StudioFiles needs { std.sys.Fs } fails { Invalid } {
+    let files = Map.new<str, str>()
+    let game: Vec<str> = []
+    let home = "studio/game"
+    let plan = source_plan(root, Found { name: "sunridge", home: home.clone() }, if tests { "tests" } else { "game" })?
+    if field(plan, "packages") is .List { items } {
+        for package in items.view_of() {
+            let from = field(package, "home").as_str() ?? ""
+            let settings = path_join(from, "package.blood")
+            // Its tests may need what the game itself may not use, so they keep the manifest as written.
+            files.insert(settings.clone(), if tests && from == home { path_read("$root/$settings")? } else { stage_manifest(package) })
+            for path in stage_strings(field(package, "paths")) { files.insert(path.clone(), path_read("$root/$path")?) }
+            game.push(from)
+        }
+    }
+    stage_sizes(mut files, .Null)?
+    for path in ["studio/package.blood", "studio/code.c", "studio/alert.c"] { files.insert(path.clone(), path_read("$root/$path")?) }
+    for path in path_sources(root, "studio", "studio", tests)? { files.insert(path.clone(), path_read("$root/$path")?) }
+    files.insert("studio/src/sources.blood", studio_embedded(root)?)
+    StudioFiles { files, game }
+}
+
+/// Everything Studio reads at run time is in the executable. That includes the exact source of the game that
+/// its preview was built from, so an exported game needs no template folder.
+priv fn studio_embedded(root: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let lines: Vec<str> = []
+    for (name, path) in [("PACKAGE_SOURCE", "game/package.blood"), ("EXPORT_SOURCE", "game/export.json"),
+        ("WORLD_SOURCE", "game/src/world.blood"), ("SCENE_SOURCE", "game/src/scene.blood"), ("SPRITE_SOURCE", "game/src/sprite.blood")] {
+        lines.push(studio_constant(name, path_read("$root/studio/$path")?))
+    }
+    for (name, path) in [("TOOLS", "tools.json"), ("CODE_TOOLS", "code-tools.json")] {
+        let list = std.json.object()
+        list.push("tools", parse_settings(path_read("$root/studio/$path")?)?)
+        lines.push(studio_constant(name, list.finish().encode()))
+    }
+    for (name, path) in [("CODE_API", "code.lua"), ("LUA_LICENSE", "deps/LUA-LICENSE.txt"), ("HELP", "help.txt")] {
+        lines.push(studio_constant(name, path_read("$root/studio/$path")?))
+    }
+    "namespace studio\n\n${std.text.join(lines, "\n")}\n"
+}
+
+/// JSON writes a string as Blood does, except that a dollar sign begins a value in Blood.
+priv fn studio_constant(name: str, text: str) -> str {
+    "const $name: str = ${string_value(text).encode().replace("$$", "$$$$")}"
+}
+
+/// Runs a program without input. What it prints goes to stderr, because stdout has the result.
+priv fn studio_run(cwd: str, program: str, args: Vec<str>) needs { std.sys.Process } fails { Invalid } {
+    let command = std.sys.command("/bin/sh")
+    for arg in ["-c", "exec \"$$@\" >&2 </dev/null", "$program", "$program"] { std.sys.arg(mut command, arg) }
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, cwd)
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    let output = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", program)
+    }
+    if output.status is .Code { code } && code == 0 { return }
+    fail Invalid { message: "$program ${std.text.join(args, " ")} failed" }
+}
+
+/// What a program prints.
+priv fn studio_ask(cwd: str, program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Invalid } {
+    let result = build_run(program, args, cwd)?
+    if result.killed || result.status != 0 { fail Invalid { message: "$program failed. ${result.err.trim()}" } }
+    result.out
+}

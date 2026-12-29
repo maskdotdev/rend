@@ -1,0 +1,102 @@
+#!/bin/sh
+# Build, test and use Rend Studio in a clean copy with no JavaScript runtime. On a Mac this also packs the app
+# and uses it from another folder. Add --open to start that app as Finder does. Nothing here contacts Apple.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+case "$#:${1:-}" in 0:|1:--open) ;; *) printf '%s\n' 'Usage: ./tools/check-studio [--open]' >&2; exit 2 ;; esac
+
+BLOOD=$(./rend blood-path)
+compiler=$(./rend tools native)
+BLOOD_CC=$(command -v "$compiler")
+case $BLOOD_CC in /*) ;; *) BLOOD_CC=$PWD/$BLOOD_CC ;; esac
+export BLOOD BLOOD_CC
+unset REND_MAC_IDENTITY REND_NOTARY_PROFILE
+mkdir -p .rend/qa
+dir=$(mktemp -d "$PWD/.rend/qa/studio-only.XXXXXX")
+pid=
+trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || :; rm -rf "$dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Everything a build reads. A file that is missing here is a dependency nobody declared.
+src=$dir/src
+mkdir -p "$src/tools/export" "$src/.rend/studio" "$dir/bin" "$dir/another folder" "$dir/home"
+cp rend "$src/"
+cp -R engine studio "$src/"
+cp -R tools/export/projects "$src/tools/export/"
+printf '%s\n' 'Workspace { members: ["engine", "engine/motion"] }' > "$src/workspace.blood"
+# Earlier downloads save the network. Studio checks each against its hash before use.
+[ ! -d .rend/studio/deps ] || cp -R .rend/studio/deps "$src/.rend/studio/"
+
+# Linux may have node in /usr/bin alongside the linker. Include just the build tools.
+for tool in sh env dirname basename cp cat cmp uname mkdir mktemp mv rm ls tail head sort grep sed find sha256sum shasum lockf flock \
+            curl tar gzip unzip git pkg-config xcrun xcode-select clang ld as ar dsymutil \
+            otool vtool plutil iconutil strip codesign ditto; do
+    if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
+done
+
+use() { (cd "$src" && PATH=$dir/bin && export PATH && "$@"); }
+refused() {
+    expected=$1
+    shift
+    if use "$@" > "$dir/out" 2> "$dir/reason"; then printf 'Not refused: %s\n' "$*" >&2; exit 1; fi
+    if [ -s "$dir/out" ] || ! grep -qF -- "$expected" "$dir/reason"; then
+        printf 'Expected "%s" from: %s\n' "$expected" "$*" >&2
+        cat "$dir/out" "$dir/reason" >&2
+        exit 1
+    fi
+}
+for runtime in node bun; do
+    if use sh -c "command -v $runtime"; then printf '%s\n' "$runtime is still in reach" >&2; exit 1; fi
+done
+
+program=$(use ./rend studio build)
+[ "$program" = "$src/.rend/studio/rend-studio" ]
+[ "$(use ./rend studio build 2> "$dir/again")" = "$program" ]
+[ ! -s "$dir/again" ]
+use ./rend studio test --format=compact
+refused 'rend studio: ' ./rend studio test --no-such-option
+
+if [ "$(uname -s)" = Darwin ]; then
+    refused '--version must' ./rend studio app --version 0
+    refused '[--version N]' ./rend studio app --sign
+    refused 'REND_MAC_IDENTITY' env REND_NOTARY_PROFILE=nobody ./rend studio app
+    use ./rend studio app --version 7 --out "$dir/made" > "$dir/paths"
+    printf '%s\n' "$dir/made/Rend Studio.app" "$dir/made/Rend-Studio-Mac.zip" | cmp - "$dir/paths"
+    [ "$(ls -A "$dir/made" | wc -l)" -eq 2 ]
+    ditto -x -k "$dir/made/Rend-Studio-Mac.zip" "$dir/another folder"
+    bundle="$dir/another folder/Rend Studio.app"
+    printf '%s\n' ./Contents/Info.plist ./Contents/MacOS/rend-studio ./Contents/Resources/Studio.icns \
+        ./Contents/_CodeSignature/CodeResources > "$dir/expected"
+    (cd "$bundle" && find . -type f | LC_ALL=C sort) | cmp - "$dir/expected"
+    codesign --verify --strict --deep "$bundle"
+    program=$bundle/Contents/MacOS/rend-studio
+    fact() { plutil -extract "$1" raw -o - "$bundle/Contents/Info.plist"; }
+    [ "$(fact CFBundleShortVersionString)" = 1.0.7 ]
+    [ "$(fact LSMinimumSystemVersion)" = "$(vtool -show-build "$program" | sed -n 's/^ *minos //p')" ]
+    if LC_ALL=C grep -qF "$dir" "$program"; then printf '%s\n' 'The app names a folder of this computer' >&2; exit 1; fi
+fi
+
+# Export a game from the root folder, where Finder starts apps, for someone who has never opened Studio.
+cat > "$dir/calls" <<'CALLS'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"studio_code","arguments":{"commit":true,"revision":0,"code":"export('mesa')"}}}
+CALLS
+(cd / && env -i HOME="$dir/home" PATH=/usr/bin:/bin "$program" --mcp) < "$dir/calls" > "$dir/replies"
+tail -n 1 "$dir/replies" | grep -qF '"isError":false'
+[ "$(head -n 1 "$dir/home/rend-games/mesa/src/level.blood")" = 'namespace mesa' ]
+
+if [ "${1:-}" = --open ]; then
+    [ "$(uname -s)" = Darwin ] || { printf '%s\n' 'Only a Mac can open the app.' >&2; exit 2; }
+    open -n -g --env "HOME=$dir/home" "$bundle"
+    tries=0
+    until pid=$(pgrep -f "$program"); do
+        tries=$((tries + 1))
+        [ "$tries" -lt 100 ] || { pid=; printf '%s\n' 'The app did not start' >&2; exit 1; }
+        sleep 0.1
+    done
+    sleep 2
+    kill -0 "$pid" || { pid=; printf '%s\n' 'The app ended by itself' >&2; exit 1; }
+fi
+printf '%s\n' 'Studio builds, passes its tests and exports a game without a JavaScript runtime.'

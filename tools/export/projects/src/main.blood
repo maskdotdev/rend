@@ -116,6 +116,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
 }
 
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    if args.len() >= 3 && args[2] == "studio" { return studio(args[0], args[1], args[3..]) }
     try {
         if args.len() == 3 && core_among(["palette-png","mural-words","png-rows"],args[2]) {
             let input = std.sys.Stdio.read_all_bytes((64 << 20)+40)?
