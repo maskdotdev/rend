@@ -8,7 +8,7 @@ namespace commands
 /// Opens ./rend line to a door here. Answers where it leads from.
 struct Way { it: Serving, port: u16, said: str }
 fn way(root: str, door: std.os.Fd, options: [str]) -> Way needs { std.sys.Net, std.sys.Process, std.sys.Clock } fails { Broken } {
-    let it = serving(root, joined(["$root/rend", "line", "http://127.0.0.1:${door_port(door)?}"], options))?
+    let it = serving(root, joined(["/usr/bin/env"], started(root, joined(["line", "http://127.0.0.1:${door_port(door)?}"], options))))?
     errdefer serving_end(move it)
     let said = it.says("http://127.0.0.1:")?
     let port = whole(between(said, "http://127.0.0.1:", "/ leads to ")?)?.to_u16()

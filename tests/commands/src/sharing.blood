@@ -33,7 +33,7 @@ struct Sharing { it: Serving, home: str, url: str, port: u16, key: str, offered:
 
 /// Serves these games once every one was tried. Their runs go to `home`.
 fn shared(root: str, home: str, games: [str]) -> Sharing needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
-    let it = serving(root, joined(joined(["/usr/bin/env", "REND_SHARE_DIR=$home", "$root/rend", "share"], games), ["--port", "0"]))?
+    let it = serving(root, joined(["/usr/bin/env"], started(root, joined(joined(["share"], games), ["--port", "0"]), ["REND_SHARE_DIR=$home"])))?
     errdefer serving_end(move it)
     let url = it.says("http://")?
     let port = whole(url["http://127.0.0.1:".len()..])?.to_u16()
@@ -165,7 +165,7 @@ fn files(folder: str) -> Vec<str> needs { std.sys.Process } fails { Broken } { [
 
 /// What ./rend runs prints about the runs in `home`.
 fn runs(root: str, home: str, args: [str]) -> str needs { std.sys.Process } fails { Broken } {
-    let said = run("/usr/bin/env", joined(["REND_SHARE_DIR=$home", "$root/rend", "runs"], args), root)?
+    let said = run("/usr/bin/env", started(root, joined(["runs"], args), ["REND_SHARE_DIR=$home"]), root)?
     if said.code != 0 { fail broken("runs ${std.text.join(args.to_vec(), " ")} failed: ${said.err}") }
     said.out
 }

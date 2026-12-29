@@ -54,7 +54,12 @@ fn edit(file: str, from: str, to: str) needs { std.sys.Fs } fails { Broken } { w
 
 // ---- The command ----
 
-fn rend(root: str, args: [str]) -> Said needs { std.sys.Process } fails { Broken } { run("$root/rend", args, root)? }
+/// What /usr/bin/env gets to start ./rend, with `more` in its environment. ./tools/check --full runs these tests with guards, which every program they start would inherit.
+/// A guarded test has its own memory checked, and so do the tests of the packages behind the commands. A command would
+/// take up to seventeen times as long and miss the time that a test gives it.
+fn started(root: str, args: [str], more: [str] = []) -> Vec<str> { joined(joined(["-u", "BLOOD_RT_GUARD", "-u", "BLOOD_RT_SCRUB"], more), joined(["$root/rend"], args)) }
+
+fn rend(root: str, args: [str]) -> Said needs { std.sys.Process } fails { Broken } { run("/usr/bin/env", started(root, args), root)? }
 
 /// What a command prints that has to succeed.
 fn told(root: str, args: [str]) -> str needs { std.sys.Process } fails { Broken } {
