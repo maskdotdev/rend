@@ -1,0 +1,77 @@
+namespace map_bench
+
+// Paints one piece of a real map tile again and again and says how long that takes.
+//
+//   map_bench TILE RULES SIDE DEEPER X Y ROUNDS [OUT]
+//
+// RULES is JSON: { "layers": "water roads", "ground": 0xRRGGBBAA, "rules": [map.Rule] }. OUT gets the RGBA bytes.
+
+@derive(std.Json)
+struct Look { layers: str = "", ground: u32, rules: Vec<map.Rule> }
+
+struct Wrong { why: str }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try { run()? } catch {
+        Wrong { why } => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Cannot read or write a file.")
+            return 1
+        }
+    }
+    0
+}
+
+fn run() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Wrong, std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() < 7 { fail Wrong { why: "Usage: map_bench TILE RULES SIDE DEEPER X Y ROUNDS [OUT]" } }
+    let bytes = std.sys.Fs.read(args[0])?
+    let look = read(std.sys.Fs.read(args[1])?)?
+    let n = Vec.with_capacity(5)
+    for i in 2..7u64 { n.push((std.num.parse_u64(args[i]) catch { _ => fail Wrong { why: "Give whole numbers." } }).to_u32()) }
+    let side = n[0]
+    let out = Vec.filled(side.to_u64() * side.to_u64(), 0u32)
+    let painter = map.painter(side)
+    let tile = map.tile()
+    let reads = Vec.with_capacity(64)
+    let paints = Vec.with_capacity(64)
+    for _ in 0..std.num.max(n[4], 1) {
+        let begun = std.perf.now_ns()
+        tile.read(bytes, look.layers) catch { map.Damaged { at } => fail Wrong { why: "The tile is damaged at byte $at." } }
+        let read = std.perf.now_ns()
+        painter.paint(tile, bytes, map.Piece { deeper: n[1], x: n[2], y: n[3] }, look.ground, look.rules, [], mut out)
+        reads.push(read - begun)
+        paints.push(std.perf.now_ns() - read)
+    }
+    reads.sort()
+    paints.sort()
+    let sum = 2166136261u32
+    for p in out { sum = (sum ^ p).wrapping_mul(16777619) }
+    let half = reads.len() / 2
+    std.sys.Stdio.write_out("{\"features\":${tile.features()},\"readUs\":${reads[half] / 1000},\"paintUs\":${paints[half] / 1000},\"worstUs\":${paints[paints.len() - 1] / 1000},\"hash\":$sum}\n")?
+    if args.len() > 7 {
+        let raw = std.bytes.Bytes.with_capacity(out.len() * 4)
+        for p in out { raw.push_u32_le(p) }
+        std.sys.Fs.write(args[7], raw.into_vec())?
+    }
+}
+
+fn read(json: Vec<u8>) -> Look fails { Wrong } {
+    let text = std.text.from_utf8(json) catch { _ => fail Wrong { why: "The rules are no text." } }
+    std.json.decode<Look>(text) catch { _ => fail Wrong { why: "Cannot read the rules." } }
+}
+
+/// The same for a page or a worker. Returns 0 if the tile or the rules are damaged.
+@export("map_paint")
+pub fn paint(bytes: [u8], json: [u8], side: u32, deeper: u32, x: u32, y: u32, mut out: [u32]) -> u32 {
+    let text = std.text.from_utf8_slice(json) catch { std.Malformed { .. } => return 0 }
+    let look = std.json.decode<Look>(text) catch { std.json.Bad { .. } => return 0 }
+    let tile = map.tile()
+    tile.read(bytes, look.layers) catch { map.Damaged { .. } => return 0 }
+    let painter = map.painter(side)
+    painter.paint(tile, bytes, map.Piece { deeper, x, y }, look.ground, look.rules, [], mut out)
+    1
+}

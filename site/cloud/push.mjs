@@ -85,6 +85,7 @@ else if (action === "pre-push" && stage === "origin" && target.test(url)) {
       "site",
       "examples",
       "engine",
+      "packages",
       "tools",
       "platform",
       "docs/rend.svg",

@@ -1,0 +1,83 @@
+namespace map
+
+// What a shape is filled with. A color goes on first and a picture over it, which repeats across the world. Pixels are
+// written as RGBA bytes and the ground under them is always opaque.
+
+/// A picture that repeats without a seam, premultiplied RGBA in rows of `width`.
+@derive(Copy)
+pub struct Picture { pixels: [u32], width: u32 }
+
+@derive(Copy)
+struct Ink {
+    color: u32, strength: u32, // of the color, up to 256
+    picture: [u32], width: u64, share: u32, // of the picture, up to 256
+    left: u64, top: u64 // the pixel of the world at the upper left of what is painted
+}
+
+const OPAQUE: u32 = 0xff000000
+
+/// 0xRRGGBBAA as the bytes of an opaque pixel.
+@inline
+fn solid(color: u32) -> u32 { OPAQUE | (color >> 24) | ((color >> 8) & 0xff00) | ((color << 8) & 0xff0000) }
+
+/// The row of the picture that lies under a row of what is painted.
+fn Ink.row(i: Ink, y: u64) -> [u32] {
+    if i.width == 0 { return i.picture[..0] }
+    let at = (i.top + y) % (i.picture.len() / i.width) * i.width
+    i.picture[at..at + i.width]
+}
+
+@inline
+@overflow(wrap)
+fn Ink.over(i: Ink, texels: [u32], x: u64, much: u32, under: u32) -> u32 {
+    let out = blend(i.color, much * i.strength >> 8, under)
+    if texels.len() == 0 { return out }
+    lay(texels[(i.left + x) % texels.len()], much * i.share >> 8, out)
+}
+
+/// Fills a stretch that is covered alike, beginning at `from`.
+@overflow(wrap)
+fn Ink.stretch(i: Ink, texels: [u32], from: u64, much: u32, mut row: [u32]) {
+    let k = much * i.strength >> 8
+    if k == 256 {
+        for pixel in mut row { pixel = i.color }
+    } else if k != 0 {
+        for pixel in mut row { pixel = blend(i.color, k, pixel) }
+    }
+    if texels.len() == 0 { return }
+    let share = much * i.share >> 8
+    let at = (i.left + from) % texels.len()
+    let done = 0u64
+    while done < row.len() {
+        let len = std.num.min(texels.len() - at, row.len() - done)
+        lay_row(texels[at..at + len], share, mut row[done..done + len])
+        done += len
+        at = 0
+    }
+}
+
+/// `k` 256ths of an opaque color over an opaque pixel. Red and blue share a word, 16 bits each, and nothing carries.
+@inline
+@overflow(wrap)
+fn blend(color: u32, k: u32, under: u32) -> u32 {
+    let rest = 256 - k
+    let rb = ((color & 0xff00ff) * k + (under & 0xff00ff) * rest + 0x800080) >> 8
+    let g = ((color >> 8 & 0xff) * k + (under >> 8 & 0xff) * rest + 0x80) & 0xff00
+    OPAQUE | rb & 0xff00ff | g
+}
+
+/// `k` 256ths of a premultiplied pixel over an opaque one.
+@inline
+@overflow(wrap)
+fn lay(over: u32, k: u32, under: u32) -> u32 {
+    let a = over >> 24
+    let rest = 256 - ((a + (a >> 7)) * k + 255 >> 8)
+    let rb = ((over & 0xff00ff) * k + (under & 0xff00ff) * rest + 0x800080) >> 8
+    let g = ((over >> 8 & 0xff) * k + (under >> 8 & 0xff) * rest + 0x80) & 0xff00
+    OPAQUE | rb & 0xff00ff | g
+}
+
+@overflow(wrap)
+fn lay_row(texels: [u32], k: u32, mut row: [u32]) {
+    for n in 0..std.num.min(row.len(), texels.len()) { row[n] = lay(texels[n], k, row[n]) }
+}

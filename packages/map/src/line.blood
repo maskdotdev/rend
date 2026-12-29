@@ -1,0 +1,131 @@
+namespace map
+
+// Lines with a width, such as roads. Each stretch is a box, and round pieces fill the corners between them and the ends.
+// They all run the same way around, so where they overlap the cover adds up to more than one and stays full.
+//
+// Points are whole numbers, and only the way from the middle of a line to its edge is worked out in floats and then
+// rounded. So a line looks the same in two pieces that share it. Square roots and divisions of floats give the same bits
+// on every device, and no sine or cosine is needed.
+
+const ROUND: f64 = 25.6 // a round piece may miss the circle by a tenth of a pixel
+
+@derive(Copy, Eq)
+struct Spot { x: i64, y: i64 }
+
+/// A way to the side.
+@derive(Copy)
+struct Way { x: f64, y: f64 }
+
+@derive(Copy)
+struct Pen { half: f64, round: bool, far: i64, reach: i64 }
+
+fn near(v: f64) -> i64 { if v < 0.0 { 0 - (0.5 - v).to_i64() } else { (v + 0.5).to_i64() } }
+
+@inline
+fn Spot.go(s: Spot, w: Way) -> Spot { Spot { x: s.x + near(w.x), y: s.y + near(w.y) } }
+
+@inline
+fn Way.back(w: Way) -> Way { Way { x: 0.0 - w.x, y: 0.0 - w.y } }
+
+/// Draws along the points. A dash takes `on` of the way and the gap after it `off`.
+fn Cover.line(mut c: Cover, points: [Point], to: Scale, pen: Pen, on: f64, off: f64) {
+    if on <= 0.0 || off <= 0.0 { return c.stroke(points, to, pen) }
+    let turn = on + off
+    let come = 0.0f64 // since the last dash began
+    let from = to.spot(points[0])
+    for i in 1..points.len() {
+        let next = to.spot(points[i])
+        let dx = (next.x - from.x).to_f64()
+        let dy = (next.y - from.y).to_f64()
+        let long = (dx * dx + dy * dy).sqrt()
+        if long == 0.0 { continue }
+        if !pen.misses(from, next) {
+            // The dash that began before this stretch, then each that begins on it.
+            let begin = 0.0 - come
+            while begin < long {
+                let a = std.num.max(begin, 0.0) / long
+                let b = std.num.min(begin + on, long) / long
+                if b > a { let _ = c.box(from.go(Way { x: dx * a, y: dy * a }), from.go(Way { x: dx * b, y: dy * b }), pen) }
+                begin += turn
+            }
+        }
+        come += long
+        come -= (come / turn).floor() * turn
+        from = next
+    }
+}
+
+fn Cover.stroke(mut c: Cover, points: [Point], to: Scale, pen: Pen) {
+    let from = to.spot(points[0])
+    let side = Way { x: 0.0, y: 0.0 } // from the middle of the last box to its edge
+    let begun = false
+    for i in 1..points.len() {
+        let next = to.spot(points[i])
+        if next == from { continue }
+        if pen.misses(from, next) {
+            // The next stretch in sight begins with an end of its own, which lies outside too.
+            if begun { c.end(from, side, pen) }
+            begun = false
+            from = next
+            continue
+        }
+        let across = c.box(from, next, pen)
+        if begun { c.corner(from, side, across, pen) } else { c.end(from, across.back(), pen) }
+        begun = true
+        side = across
+        from = next
+    }
+    if begun { c.end(from, side, pen) }
+}
+
+/// Whether nothing of a stretch can show.
+@inline
+fn Pen.misses(p: Pen, a: Spot, b: Spot) -> bool {
+    let low = 0 - p.reach
+    let high = p.far + p.reach
+    a.x < low && b.x < low || a.y < low && b.y < low || a.x > high && b.x > high || a.y > high && b.y > high
+}
+
+/// Draws a stretch and gives the way from its middle to its edge.
+fn Cover.box(mut c: Cover, a: Spot, b: Spot, pen: Pen) -> Way {
+    let dx = (b.x - a.x).to_f64()
+    let dy = (b.y - a.y).to_f64()
+    let long = (dx * dx + dy * dy).sqrt()
+    if long == 0.0 { return Way { x: 0.0, y: 0.0 } }
+    let by = pen.half / long
+    let n = Way { x: 0.0 - dy * by, y: dx * by }
+    let ox = near(n.x)
+    let oy = near(n.y)
+    c.edge(a.x + ox, a.y + oy, b.x + ox, b.y + oy)
+    c.edge(b.x + ox, b.y + oy, b.x - ox, b.y - oy)
+    c.edge(b.x - ox, b.y - oy, a.x - ox, a.y - oy)
+    c.edge(a.x - ox, a.y - oy, a.x + ox, a.y + oy)
+    n
+}
+
+/// The wedge that is open on the outer side of a corner.
+fn Cover.corner(mut c: Cover, at: Spot, m: Way, n: Way, pen: Pen) {
+    let turn = m.x * n.y - m.y * n.x
+    if turn < 0.0 { c.fan(at, m, n, pen, 0) } else if turn > 0.0 { c.fan(at, n.back(), m.back(), pen, 0) }
+}
+
+fn Cover.end(mut c: Cover, at: Spot, n: Way, pen: Pen) { if pen.round { c.fan(at, n, n.back(), pen, 0) } }
+
+/// Fills from one edge of a line around to another, with a straight side where that is close enough to the circle.
+fn Cover.fan(mut c: Cover, at: Spot, p: Way, q: Way, pen: Pen, deep: u32) {
+    let x = p.x + q.x
+    let y = p.y + q.y
+    let long = (x * x + y * y).sqrt()
+    if pen.half - long / 2.0 > ROUND && deep < 6 {
+        // Straight back has no middle, so it goes around the end.
+        let middle = if long < pen.half / 64.0 { Way { x: p.y, y: 0.0 - p.x } } else { Way { x: x * pen.half / long, y: y * pen.half / long } }
+        c.fan(at, p, middle, pen, deep + 1)
+        c.fan(at, middle, q, pen, deep + 1)
+        return
+    }
+    let a = at.go(p)
+    let b = at.go(q)
+    c.edge(at.x, at.y, a.x, a.y)
+    c.edge(a.x, a.y, b.x, b.y)
+    c.edge(b.x, b.y, at.x, at.y)
+}

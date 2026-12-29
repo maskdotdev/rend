@@ -1,0 +1,73 @@
+{
+ "layers": "earth landuse water roads buildings",
+ "ground": 2630607103,
+ "rules": [
+  {
+   "layer": "earth",
+   "color": 3974551295
+  },
+  {
+   "layer": "landuse",
+   "only": "kind=park|forest|wood|grass|cemetery|garden|golf_course|nature_reserve",
+   "color": 3487610111
+  },
+  {
+   "layer": "landuse",
+   "only": "kind=sand|beach",
+   "color": 4058165503
+  },
+  {
+   "layer": "water",
+   "color": 2630607103
+  },
+  {
+   "layer": "water",
+   "only": "kind=river|stream",
+   "color": 2630607103,
+   "width": 1536
+  },
+  {
+   "layer": "buildings",
+   "color": 3553212159
+  },
+  {
+   "layer": "roads",
+   "only": "kind=path|other",
+   "color": 4294967295,
+   "width": 768
+  },
+  {
+   "layer": "roads",
+   "only": "kind=minor_road",
+   "color": 3182665727,
+   "width": 3584
+  },
+  {
+   "layer": "roads",
+   "only": "kind=major_road|highway",
+   "color": 3182665727,
+   "width": 5632
+  },
+  {
+   "layer": "roads",
+   "only": "kind=minor_road",
+   "color": 4294967295,
+   "width": 2816
+  },
+  {
+   "layer": "roads",
+   "only": "kind=major_road|highway",
+   "color": 4226000639,
+   "width": 4608
+  },
+  {
+   "layer": "roads",
+   "only": "kind=rail",
+   "color": 2104780543,
+   "width": 1024,
+   "dash": 1536,
+   "gap": 1536,
+   "round": false
+  }
+ ]
+}

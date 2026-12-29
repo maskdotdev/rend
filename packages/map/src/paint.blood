@@ -1,0 +1,197 @@
+namespace map
+
+// Paints a piece of the world from a vector tile and a list of rules. It knows no server, no style and no game: whoever
+// calls it brings the bytes and says how each kind of thing looks.
+
+/// How one kind of thing looks. Later rules paint over earlier ones.
+@derive(std.Json)
+pub struct Rule {
+    layer: str, // of the tile, such as water
+    /// What a thing has to say of itself, with a space between two demands and | between two answers, as in
+    /// "kind=park|wood kind_detail!=garden". Numbers also take <= and >=, and true is 1.
+    only: str = "",
+    color: u32 = 0, // 0xRRGGBBAA
+    width: u32 = 0, // of a line, in 256ths of a pixel. Without one the rule fills areas
+    dash: u32 = 0, gap: u32 = 0, // along a line, in 256ths of a pixel. Without them it is whole
+    round: bool = true, // the ends of a line
+    picture: u32 = 0, // the number of a picture over the color, counted from 1
+    share: u32 = 256 // how much of that picture shows, up to 256
+}
+
+/// Which part of a tile. `deeper` cuts it into 2, 4, 8 parts a side, and `x` and `y` count them from the upper left.
+@derive(Copy)
+pub struct Piece {
+    deeper: u32 = 0, x: u32 = 0, y: u32 = 0,
+    tile_x: u32 = 0, tile_y: u32 = 0 // where the tile lies in the world, so that pictures go on from one to the next
+}
+
+/// Paints pictures of one size. It keeps its memory from one to the next.
+pub struct Painter { priv cover: Cover }
+
+/// `side` is that of a picture in pixels, up to 4096.
+pub fn painter(side: u32) -> Painter {
+    assert side > 0 && side.to_u64() <= LARGEST
+    Painter { cover: cover(side.to_u64()) }
+}
+
+/// From the units of a layer to 256ths of a pixel of the piece.
+@derive(Copy)
+struct Scale { by: i64, extent: i64, shift: i64, left: i64, top: i64 }
+
+@inline
+@overflow(wrap)
+fn Scale.at(s: Scale, v: i32) -> i64 {
+    // Rounding down gives a point that two pieces share the same place in both.
+    if s.shift != 0 { return v.to_i64() * s.by >> s.shift }
+    let n = v.to_i64() * s.by
+    let q = n / s.extent
+    if n % s.extent < 0 { q - 1 } else { q }
+}
+
+@inline
+fn Scale.spot(s: Scale, p: Point) -> Spot { Spot { x: s.at(p.x) - s.left, y: s.at(p.y) - s.top } }
+
+/// Fills `out`, as many pixels as the picture has, with `ground` and then with what the rules find in the tile. `bytes`
+/// are those that the tile was read from.
+pub fn Painter.paint(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u32, rules: [Rule], pictures: [Picture], mut out: [u32]) {
+    let side = p.cover.side
+    assert out.len() == side * side && piece.deeper < 16 && side << piece.deeper <= 65536
+    for pixel in mut out { pixel = solid(ground) }
+    let left = ((piece.tile_x.to_u64() << piece.deeper) + piece.x.to_u64()) * side
+    let top = ((piece.tile_y.to_u64() << piece.deeper) + piece.y.to_u64()) * side
+    for rule in rules {
+        let ink = Ink { color: solid(rule.color), strength: (rule.color & 255) + (rule.color >> 7 & 1), picture: [], width: 0,
+            share: std.num.min(rule.share, 256), left, top }
+        if rule.picture != 0 && rule.picture.to_u64() <= pictures.len() {
+            let from = pictures[rule.picture.to_u64() - 1]
+            let width = from.width.to_u64()
+            if width != 0 && from.pixels.len() != 0 && from.pixels.len() % width == 0 {
+                ink.picture = from.pixels
+                ink.width = width
+            }
+        }
+        if ink.strength == 0 && ink.width == 0 { continue }
+        for layer in tile.layers {
+            if same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { p.cover.shapes(tile, layer, bytes, piece, rule) }
+        }
+        p.cover.paint(ink, mut out)
+    }
+}
+
+fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piece, rule: Rule) {
+    let side = c.side.to_i64() * 256
+    let extent = layer.extent.to_i64()
+    let whole = layer.extent & (layer.extent - 1) == 0 && layer.extent > 1
+    let to = Scale { by: side << piece.deeper.to_i64(), extent, shift: if whole { layer.extent.trailing_zeros().to_i64() } else { 0 },
+        left: side * piece.x.to_i64(), top: side * piece.y.to_i64() }
+    let shape = if rule.width == 0 { AREAS } else { LINES }
+    let more = if rule.width == 0 { 0i64 } else { rule.width.to_i64() / 2 + 256 } // how far a line reaches to its side
+    let pen = Pen { half: rule.width.to_f64() / 2.0, round: rule.round && rule.width > 2 * PIXEL, far: side, reach: more }
+    let asked = demands(rule.only, bytes, layer)
+    let points = tile.points.view_of()
+    for f in tile.features.view_of()[layer.first..layer.last] {
+        if f.shape != shape { continue }
+        if to.at(f.right) - to.left < 0 - more || to.at(f.bottom) - to.top < 0 - more ||
+            to.at(f.left) - to.left > side + more || to.at(f.top) - to.top > side + more { continue }
+        if !asked.met(rule.only, tile.tags.view_of()[f.tag.to_u64()..(f.tag + f.tags).to_u64()], bytes, layer) { continue }
+        let from = if f.ring == 0 { 0u64 } else { tile.ends[f.ring.to_u64() - 1].to_u64() }
+        for r in f.ring.to_u64()..(f.ring + f.rings).to_u64() {
+            let end = tile.ends[r].to_u64()
+            if shape == LINES {
+                if end > from + 1 { c.line(points[from..end], to, pen, rule.dash.to_f64(), rule.gap.to_f64()) }
+            } else { c.ring(points[from..end], to, f.turned) }
+            from = end
+        }
+    }
+}
+
+@overflow(wrap)
+fn Cover.ring(mut c: Cover, points: [Point], to: Scale, turned: bool) {
+    if points.len() < 3 { return }
+    let a = to.spot(points[points.len() - 1])
+    for p in points {
+        let b = to.spot(p)
+        if turned { c.edge(b.x, b.y, a.x, a.y) } else { c.edge(a.x, a.y, b.x, b.y) }
+        a = b
+    }
+}
+
+const MOST: u64 = 6 // demands of a rule
+
+/// One demand. Its answers are a part of the rule's text.
+@derive(Copy)
+struct Demand { key: u32 = 0, known: bool = false, sign: u8 = 0, from: u64 = 0, to: u64 = 0 }
+
+struct Demands { list: [Demand; 6], count: u64 }
+
+/// Finds the keys of a layer that a rule asks for, once for all its things.
+fn demands(only: str, bytes: [u8], layer: Layer) -> Demands {
+    let out = Demands { list: [Demand {}; 6], count: 0 }
+    let at = 0u64
+    while at < only.len() {
+        if only.byte(at) == ' ' {
+            at += 1
+            continue
+        }
+        let from = at
+        while at < only.len() && !(only.byte(at) == '=' || only.byte(at) == '!' || only.byte(at) == '<' || only.byte(at) == '>') { at += 1 }
+        let key = at
+        assert key < only.len() && out.count < MOST // a rule needs = after a key, and has at most six demands
+        let one = Demand { sign: only.byte(at) }
+        at += if one.sign == '=' { 1 } else { 2 }
+        one.from = at
+        while at < only.len() && only.byte(at) != ' ' { at += 1 }
+        one.to = at
+        for i in 0..layer.keys.len() {
+            if same(only, from, key, bytes, layer.keys[i]) {
+                one.key = i.to_u32()
+                one.known = true
+            }
+        }
+        out.list[out.count] = one
+        out.count += 1
+    }
+    out
+}
+
+fn Demands.met(d: Demands, only: str, tags: [u32], bytes: [u8], layer: Layer) -> bool {
+    for one in d.list[..d.count] {
+        let found = false
+        let at = 0u64
+        while one.known && at + 1 < tags.len() {
+            if tags[at] == one.key {
+                if layer.values.get_view(tags[at + 1].to_u64()) is .Some(v) { found = one.fits(only, bytes, v) }
+                break
+            }
+            at += 2
+        }
+        if found == (one.sign == '!') { return false }
+    }
+    true
+}
+
+fn Demand.fits(d: Demand, only: str, bytes: [u8], v: Value) -> bool {
+    let from = d.from
+    for i in d.from..d.to + 1 {
+        if i < d.to && only.byte(i) != '|' { continue }
+        if v.is_text {
+            if d.sign != '<' && d.sign != '>' && same(only, from, i, bytes, v.text) { return true }
+        } else if whole(only, from, i) is .Some(n) {
+            if d.sign == '<' { if v.number <= n { return true } } else if d.sign == '>' { if v.number >= n { return true } } else if v.number == n { return true }
+        }
+        from = i + 1
+    }
+    false
+}
+
+fn whole(text: str, from: u64, to: u64) -> Option<f64> {
+    if from >= to { return .None }
+    let minus = text.byte(from) == '-'
+    let out = 0.0f64
+    for i in (if minus { from + 1 } else { from })..to {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return .None }
+        out = out * 10.0 + (c - '0').to_f64()
+    }
+    .Some(if minus { 0.0 - out } else { out })
+}
