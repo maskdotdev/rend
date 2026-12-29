@@ -54,7 +54,10 @@ static double sent; // Last submission to the display, for retiring the idle com
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
 static dispatch_group_t answered; // The asking thread owns the drawable until its group finishes.
 static id<CAMetalDrawable> drawable;
-static enum { NO_REQUEST, ASKED, LATE } request; // A request can outlive several refreshes.
+static enum { NO_REQUEST, ASKED, DEFERRED, LATE } request; // A request can outlive several refreshes.
+static unsigned surface_pressure;
+static dispatch_block_t pending_draw;
+static bool needs_surface, listening_for_frame;
 #ifdef REND_QA
 void (^quads_timed)(double seconds);
 void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>);
@@ -182,6 +185,7 @@ static bool open_queue(char *error) {
 // rotation before opening another queue. Completion order across queues is not guaranteed.
 bool quads_trim(bool hidden, double now) {
     if (!hidden && now - sent < 2) return false;
+    pending_draw = nil;
     // A request may still own the layer, even before a trimmed queue has reopened.
     // Never detach the device under nextDrawable or keep an old picture through a hide.
     if (request) {
@@ -451,7 +455,7 @@ void quads_ask(CAMetalLayer *layer) {
 }
 
 double quads_deadline(double timestamp, double target, double arrived, bool first) {
-    if (request == LATE) return arrived;
+    if (request == LATE || request == DEFERRED) return arrived;
     const double period = MIN(target - timestamp, 1.0 / 60.0); // A display slowdown must not lengthen the stall.
     // Opening or resuming has no prefetch. Give the first picture its usual startup allowance.
     if (first) return arrived + 0.8 * period;
@@ -463,15 +467,14 @@ double quads_deadline(double timestamp, double target, double arrived, bool firs
 // the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
 // picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
 static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
-    static int missed;
     if (waited(answered, latest)) {
-        if (request == ASKED) missed += 8;
+        if (request == ASKED) surface_pressure += 8;
         request = LATE;
         return false;
     }
     request = NO_REQUEST;
-    if (missed) missed--;
-    if (missed > 80 && layer.maximumDrawableCount < 3) layer.maximumDrawableCount = 3;
+    if (surface_pressure) surface_pressure--;
+    if (surface_pressure > 80 && layer.maximumDrawableCount < 3) layer.maximumDrawableCount = 3;
     const CGSize size = layer.drawableSize; // After a resize the first answer can still have the old one.
     if (drawable.texture.width != size.width || drawable.texture.height != size.height) drawable = nil;
 #ifdef REND_TRIAL
@@ -490,21 +493,42 @@ static bool take_list(dispatch_time_t latest) {
     return true;
 }
 
-// Normal refreshes never wait for a busy GPU buffer. One notification serves even a long stall.
-// Keep just the latest refresh. The main thread alone replaces or invokes its pending draw.
-bool quads_defer(CAMetalLayer *layer, dispatch_block_t draw) {
-    static dispatch_block_t pending;
-    if (take_list(DISPATCH_TIME_NOW)) return false;
-    quads_ask(layer);
-    request = LATE; // An extra surface cannot free a list.
-    if (!pending) {
-        dispatch_group_notify(reading[(turn + 1) % FRAMES], dispatch_get_main_queue(), ^{
-            dispatch_block_t latest = pending;
-            pending = nil;
-            latest();
-        });
+static dispatch_group_t needed_resource(bool surface) {
+    if (!take_list(DISPATCH_TIME_NOW)) return reading[(turn + 1) % FRAMES];
+    if (surface && request && waited(answered, DISPATCH_TIME_NOW)) return answered;
+    return nil;
+}
+
+// A capture or a newer refresh can change which resource we need while the notification is queued.
+// Recheck on the main thread. There is at most one listener, even when both resources are late.
+static void listen_for_frame(dispatch_group_t resource) {
+    listening_for_frame = true;
+    dispatch_group_notify(resource, dispatch_get_main_queue(), ^{
+        listening_for_frame = false;
+        if (!pending_draw) return;
+        dispatch_group_t next = needed_resource(needs_surface);
+        if (next) { listen_for_frame(next); return; }
+        dispatch_block_t latest = pending_draw;
+        pending_draw = nil;
+        latest();
+    });
+}
+
+bool quads_defer(CAMetalLayer *layer, bool fast, dispatch_block_t draw) {
+    // A request recovered within its own refresh costs no miss. Count a longer delay just once.
+    if (request == DEFERRED) { surface_pressure += 8; request = LATE; }
+    if (fast) quads_ask(layer);
+    dispatch_group_t resource = needed_resource(fast);
+    if (!resource) { pending_draw = nil; return false; }
+    if (resource == answered) {
+        if (request == ASKED) request = DEFERRED;
+    } else {
+        quads_ask(layer);
+        request = LATE; // An extra surface cannot free a list.
     }
-    pending = draw;
+    pending_draw = draw;
+    needs_surface = fast;
+    if (!listening_for_frame) listen_for_frame(resource);
     return true;
 }
 

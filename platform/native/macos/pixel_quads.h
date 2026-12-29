@@ -8,8 +8,9 @@
 void quads_ask(CAMetalLayer *layer);
 // One budget for both resources. If the last refresh already waited for this request, only poll.
 double quads_deadline(double timestamp, double target, double arrived, bool first);
-// Reserve the next list without waiting. If it is busy, call the latest draw on the main thread when it is free.
-bool quads_defer(CAMetalLayer *layer, dispatch_block_t draw);
+// Reserve a free list. On fast displays also wait asynchronously for the surface. The main thread gets only the
+// latest draw when both resources are ready. A false return means the caller should try the picture immediately.
+bool quads_defer(CAMetalLayer *layer, bool fast, dispatch_block_t draw);
 // Reserve a writable list and a matching surface together. Both share the same timeout. A null return leaves the
 // previous picture intact. Pass nil for a capture, which needs only a list. Finish a screen list with quads_show.
 uint32_t *quads_list(CAMetalLayer *layer, double seconds);

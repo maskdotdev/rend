@@ -50,6 +50,70 @@ static bool show(double seconds) {
     return true;
 }
 
+// The compositor can release a surface in the middle of a refresh. No second display callback drives this test.
+static void late_surfaces(void) {
+    for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+    expect(quads_trim(true, CACurrentMediaTime()), "the high refresh test starts with two idle lists");
+    const int before = built;
+    __block int retried = 0, newest = -1;
+    __block bool main_thread = true;
+    int deferred = 0;
+    for (int i = 0; i < 16; ++i) {
+        quads_ask(display);
+        // One surface takes several refreshes. The others all become ready in the refresh that requested them.
+        const int frames = i ? 1 : 60;
+        for (int j = 0; j < frames; ++j) {
+            deferred += quads_defer(display, true, ^{
+                main_thread &= [NSThread isMainThread];
+                newest = j;
+                ++retried;
+                show(0);
+            });
+        }
+        [display free];
+        if (!deferred) { show(0.5); break; }
+        for (int k = 0; k < 500 && retried == i; ++k) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        if (!i) expect(newest == 59, "only the latest picture can use a long-delayed surface");
+    }
+    expect(deferred == 75 && retried == 16 && main_thread, "each delayed surface wakes just its latest refresh on the main thread");
+    expect(built == before + 16, "each recovered surface produces one draw without waiting for the next refresh");
+    expect(display.maximumDrawableCount == 2, "recoveries in the same refresh do not demand another surface");
+
+    for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+    __block bool stale = false;
+    quads_ask(display);
+    expect(!quads_defer(display, false, ^{ stale = true; }), "a 60 Hz refresh keeps its original surface budget");
+    [display free];
+    expect(show(0.5), "the slower refresh consumes the same request");
+    expect(quads_defer(display, true, ^{ stale = true; }), "a new fast request can yield even without prefetch");
+    [display free];
+    for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    expect(!stale && quads_trim(true, CACurrentMediaTime()), "hiding before delivery cancels the pending picture");
+}
+
+static void both_late(void) {
+    gate = [quads_card() newSharedEvent];
+    quads_watch = hold;
+    [display free];
+    expect(show(0.5), "the combined stall holds one list");
+    [display free];
+    expect(show(0.5), "the combined stall holds the other list");
+    quads_watch = NULL;
+    quads_delays = (QuadDelays){0};
+    const int before = built;
+    __block int calls = 0;
+    expect(quads_defer(display, true, ^{ ++calls; show(0); }), "a fast refresh yields to both resources");
+    gate.signaledValue = 1;
+    for (int i = 0; i < 500 && !calls && !quads_delays.picture_misses; ++i)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+    expect(!calls && quads_delays.picture_misses && quads_delays.list_misses,
+           "the GPU finishing alone cannot spend a refresh waiting for the display");
+    [display free];
+    for (int i = 0; i < 500 && !calls; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+    expect(calls == 1 && built == before + 1, "the second resource delivers a single complete picture");
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         char error[512] = "expected artwork and a list";
@@ -135,6 +199,7 @@ int main(int argc, char **argv) {
         [display free];
         show(0.5);
         expect(display.maximumDrawableCount == 2, "neither does one long stall");
+        late_surfaces();
         for (int i = 0; i < 20; i++) { show(0); [display free]; show(0.5); }
         expect(display.maximumDrawableCount == 3, "a game that misses every other refresh gets one");
 
@@ -157,7 +222,7 @@ int main(int argc, char **argv) {
         __block bool main_thread = false;
         int deferred = 0;
         for (int i = 0; i < 60; ++i) {
-            deferred += quads_defer(display, ^{
+            deferred += quads_defer(display, false, ^{
                 ++draws;
                 newest = i;
                 main_thread = [NSThread isMainThread];
@@ -169,12 +234,13 @@ int main(int argc, char **argv) {
         gate.signaledValue = 1;
         for (int i = 0; i < 500 && !draws; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
         expect(draws == 1 && newest == 59 && main_thread, "only the newest refresh can retry, on the main thread");
-        expect(!quads_defer(display, ^{ ++draws; }) && show(0.5) && built == held + 1,
+        expect(!quads_defer(display, false, ^{ ++draws; }) && show(0.5) && built == held + 1,
                "a completed list is reusable with the pending surface");
         for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
         expect(quads_trim(true, CACurrentMediaTime()), "all reservations return after both kinds of stall");
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
         expect(draws == 1, "a free list has no deferred draw and a second completion cannot retry twice");
+        both_late();
         return wrong != 0;
     }
 }

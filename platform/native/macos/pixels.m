@@ -888,6 +888,7 @@ static void send_frame(uint32_t alpha, double until, double target, double began
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
 #ifdef REND_QUADS
+    const bool fast_refresh = last && target > now && target - now < 1.0 / 80;
     const CFTimeInterval until = quads_deadline(now, target, CACurrentMediaTime(), !last);
 #else
     const CFTimeInterval until = target;
@@ -959,7 +960,7 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 #else
     const double elapsed = 0;
 #endif
-    if (!display_link.paused && quads_defer(picture, ^{
+    if (!display_link.paused && quads_defer(picture, fast_refresh, ^{
         // A new refresh, hide or reload invalidates the blend. Never sample input or repeat a tick here.
         if (closed || display_link.paused || !dirty || last != now) return;
         const double ready = CACurrentMediaTime();
