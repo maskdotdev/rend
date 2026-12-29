@@ -19,7 +19,7 @@ export function cachedResolver() {
   const files = readdirSync(join(folder, "src")).filter(name =>
     !name.startsWith(".") && name.endsWith(".blood") && !name.endsWith("_tests.blood")).sort()
   const hash = data => createHash("sha256").update(data).digest("hex")
-  const sources = ["package.blood", ...files.map(name => "src/" + name)]
+  const sources = ["package.blood", ...files.map(name => "src/" + name), "entry.blood.in"]
     .map(file => hash(readFileSync(join(folder, file))) + "  " + file).join("\n")
   const key = hash(`${type()} ${machine()}\n${version}\n${sources}\n`)
   const file = join(root, ".rend/projects", key, "projects")

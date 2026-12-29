@@ -88,8 +88,8 @@ fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std
     desktop(move state)?
 }
 
-const INITIAL: ui.app.Size = ui.app.Size { w: 1280.0, h: 800.0 }
-const MINIMUM: ui.app.Size = ui.app.Size { w: 900.0, h: 600.0 }
+const INITIAL: ui.Size = ui.Size { w: 1280.0, h: 800.0 }
+const MINIMUM: ui.Size = ui.Size { w: 900.0, h: 600.0 }
 
 fn shell(s: Studio, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, "Rend Studio", ui.app.WindowSpec {

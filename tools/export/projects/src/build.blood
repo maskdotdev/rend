@@ -212,7 +212,7 @@ priv fn build_compile(job: BuildJob, files: Map<str, str>, stage: str, mut sound
         for flag in build_flags(job.by.os) { args.push(flag.clone()) }
         args.push("-o")
         args.push(exe.clone())
-        let built = build_run(job.by.compiler, args, source)?
+        let built = build_blood(job.by.compiler, args, source)?
         if built.killed { sound = false }
         if built.killed || built.status != 0 {
             let reason = if built.err != "" { built.err.clone() } else if built.killed { "The compiler was stopped" } else { "It ended with status ${built.status}" }
