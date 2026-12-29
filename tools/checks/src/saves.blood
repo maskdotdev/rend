@@ -426,14 +426,10 @@ priv fn saves_killed(root: str, home: str) -> str needs { std.sys.Fs, std.sys.Pr
 
 /// Whether the writer was killed. Otherwise it has to end well.
 priv fn saves_child(root: str, dir: str, stop: u64, when: str) -> bool needs { std.sys.Process } fails { Wrong } {
-    let cmd = std.sys.command(try { std.sys.Process.self_path()? } catch { e => fail file_trouble(e) })
-    for word in ["$root", "saves", "--write", "$dir", "$stop", "$when"] { std.sys.arg(mut cmd, word) }
-    let done = try { std.sys.Process.run_status(cmd)? } catch { e => fail file_trouble(e) }
-    match done.status {
-        .Signal { number: 9 } => true,
-        .Code { code: 0 } => false,
-        other => fail Wrong { message: "The writer that stops $when write $stop ended with $other. ${done.stderr}" },
-    }
+    let own = try { std.sys.Process.self_path()? } catch { e => fail file_trouble(e) }
+    let done = ran(own, ["$root", "saves", "--write", "$dir", "$stop", "$when"], root, [])?
+    need(done.code == 0 || done.signal == 9, "The writer that stops $when write $stop ended with ${done.code}. ${done.err}")?
+    done.signal == 9
 }
 
 priv fn saves_stopped(root: str, home: str, stop: u64, when: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {

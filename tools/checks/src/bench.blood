@@ -120,7 +120,8 @@ priv fn parsed(said: str) -> std.json.Value fails { Wrong } {
 
 priv fn spoken(args: [str]) -> str { std.text.join(args.to_vec(), " ") }
 
-pub struct Ran { code: u64, out: str, err: str }
+/// `code` is 256 and `signal` its number for a program that a signal ended.
+pub struct Ran { code: u64, signal: u64, out: str, err: str }
 
 /// Runs a program to its end. `env` holds NAME=VALUE for this one alone.
 priv fn ran(program: str, args: [str], cwd: str, env: [str]) -> Ran needs { std.sys.Process } fails { Wrong } {
@@ -130,8 +131,8 @@ priv fn ran(program: str, args: [str], cwd: str, env: [str]) -> Ran needs { std.
     for word in args { std.sys.arg(mut cmd, word) }
     std.sys.in_dir(mut cmd, cwd)
     let done = try { std.sys.Process.run_status(cmd)? } catch { e => fail file_trouble(e) }
-    let code = match done.status { .Code { code } => code.to_u64(), _ => 256 }
-    Ran { code, out: done.stdout, err: done.stderr }
+    let (code, signal) = match done.status { .Code { code } => (code.to_u64(), 0u64), .Signal { number } => (256u64, number.to_u64()), _ => (256u64, 0u64) }
+    Ran { code, signal, out: done.stdout, err: done.stderr }
 }
 
 /// Copies a folder with all that is in it to a place that does not exist yet.

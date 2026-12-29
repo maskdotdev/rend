@@ -8,6 +8,8 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   switch [--live]        one game with every renderer
   fingers [--browser] [--portable]
                          touches from a browser or SDL to the rules
+  bounded [--browser] [--mac]
+                         larger saves in the slots of a page and of a Mac window, with killed writers
   saves [store] [damage] [crash] [game]
                          a store for larger saves of update trials, with writers killed at every write
   screen [--browser] [--portable]
@@ -48,6 +50,8 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
     let portable = has(options, "--portable")
     let players = options.len() == (if browser { 1 } else { 0 }) + (if portable { 1 } else { 0 })
     let costs = options.len() == 1 && has(options, "--cost")
+    let mac = has(options, "--mac")
+    let slots = options.len() == (if browser { 1 } else { 0 }) + (if mac { 1 } else { 0 })
     let parts = options.all({ one => has(["store", "damage", "crash", "game"], one) })
     match name {
         "contract" => return contract(root, options)?,
@@ -55,6 +59,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "elsewhere" if options.is_empty() => elsewhere(root)?,
         "switch" if alone => renderers(root, live)?,
         "fingers" if players => fingers(root, browser, portable)?,
+        "bounded" if slots => bounded(root, browser, mac)?,
         "saves" if parts => saves(root, options)?,
         "saves" if options.len() == 4 && options[0] == "--write" => saves_writer(options[1], options[2], options[3])?,
         "screen" if players => screen(root, browser, portable)?,

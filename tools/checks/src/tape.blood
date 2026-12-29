@@ -91,7 +91,7 @@ priv fn mail_checked(format: Format, mail: [u32], tick: u64) -> Vec<u32> fails {
         if kind == format.first { opening = mail[from..from + 2 + size].to_vec() }
         from += 2 + size
     }
-    if format.first == 7 { need(tick == 0 && opening.len() > 2, "A save belongs only at the start of a recording")? }
+    if format.first == 7 && !mail.is_empty() { need(tick == 0 && opening.len() > 2, "A save belongs only at the start of a recording")? }
     opening
 }
 

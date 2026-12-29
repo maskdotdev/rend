@@ -41,10 +41,10 @@ if "$full"; then
     ./tools/checks/run saves
     node --test tests/pixels/save-store.mjs
     if "$live"; then
-        if [ "$(uname -sm)" = "Darwin arm64" ]; then node tests/games/bounded.mjs --browser --mac
-        else node tests/games/bounded.mjs --browser
+        if [ "$(uname -sm)" = "Darwin arm64" ]; then ./tools/checks/run bounded --browser --mac
+        else ./tools/checks/run bounded --browser
         fi
-    else node tests/games/bounded.mjs
+    else ./tools/checks/run bounded
     fi
     if "$live"; then ./tools/checks/run starter --browser
     else ./tools/checks/run starter

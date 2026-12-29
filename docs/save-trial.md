@@ -25,8 +25,8 @@ The [web player](../platform/web/save-store.mjs) uses an IndexedDB transaction p
 Both check the game, slot, generation and contents. An intact newer schema blocks the old player. A damaged newest generation can fall back to an earlier intact one. An unreadable slot with no usable copy stops startup. A writer that lost a race cannot overwrite the winner.
 
 ```sh
-node tests/games/bounded.mjs                 # startup, migration, replay and input-zero fork
-node tests/games/bounded.mjs --browser --mac # disposable Chromium and Mac players on Apple silicon
+./tools/checks/run bounded                   # startup, migration, replay and input-zero fork
+./tools/checks/run bounded --browser --mac   # disposable Chromium, WebKit and Mac players on Apple silicon
 node --test tests/pixels/save-store.mjs      # transaction failures and competing writers in a test store
 ./tools/checks/run saves                     # the separate update-store prototype and process kills
 ```
