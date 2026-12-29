@@ -24,7 +24,7 @@ priv fn build_stamp(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
 /// Runs the compiler in a private stage and keeps its cache there, so that both go together. On its own Blood keeps one
 /// cache for each folder in the user's home, and nothing there notices that a stage is gone.
 priv fn build_blood(compiler: str, args: [str], cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { Invalid } {
-    build_run(compiler, build_cached(args), cwd, env.clone())?
+    build_run(compiler, build_cached(args), cwd, env)?
 }
 
 /// The arguments of a command of the compiler, with its cache in the folder where it runs.

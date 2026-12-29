@@ -120,5 +120,9 @@ test "a failed check leaves the workspace as it was" {
         assert path_read("/work/worker_entry/src/main.blood")? == "campaign"
         assert path_read("/work/worker_entry/package.blood")? == "manifest"
         assert !path_exists("/work/worker_entry/$TYPED_OUT")
+        path_put("/work/worker_entry/src/session.blood", "session")?
+        assert try { validate_typed("/repo", typed_game(), "/blood", "/work", 65536, "/work/trials")? } is .Err(_)
+        assert path_read("/work/worker_entry/src/session.blood")? == "session"
+        assert path_read("/work/worker_entry/src/main.blood")? == "campaign"
     }
 }

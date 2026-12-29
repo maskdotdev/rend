@@ -8,6 +8,8 @@ namespace projects
 
 priv const TYPED_ENTRY: str = "worker_entry/src/main.blood"
 priv const TYPED_MANIFEST: str = "worker_entry/package.blood"
+/// Where a recorder keeps the session that its library exports.
+priv const TYPED_SESSION: str = "worker_entry/src/session.blood"
 /// Inside the package, because Blood links nothing from outside it.
 priv const TYPED_OUT: str = ".rend-check"
 priv const TYPED_PADDING: str = "Padding can hold anything and is part of the hash. Store the smaller field as u32, or put fields of the same size next to each other."
@@ -27,7 +29,7 @@ priv const TYPED_DRAW: [str; 7] = [
 /// A session that never returns must not hang a playtest without a word.
 priv const TYPED_LIMIT: u64 = 300_000_000_000
 
-/// Checks the world of the game staged in `source` and names the first problem. The worker's entry is back in place
+/// Checks the world of the game staged in `source` and names the first problem. The worker's sources are back in place
 /// afterwards, whatever happened. Only campaigns need a room. A recorder links this same
 /// session statically and hashes the checked world in place.
 priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source: str, room: u64, recorder: str = "")
@@ -35,7 +37,7 @@ priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source
     let check = if recorder == "" {
         typed_entry(path_read(path_join(root, "tools/pixels/worker/validate.blood.in"))?, project)
     } else { "" }
-    let main = path_join(source, TYPED_ENTRY)
+    let main = path_join(source, typed_exporter(recorder))
     let settings = path_join(source, TYPED_MANIFEST)
     let entry = path_read(main)?
     let manifest = path_read(settings)?
@@ -59,7 +61,11 @@ priv fn typed_manifest(name: str, linked: bool) -> str {
     "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi { symbols: [\"rend_check_*\"]$link }, deps: [Dep { name: \"$name\" }, Dep { name: \"rend\" }] }\n"
 }
 
-/// The program calls the session in the library. Exporting the same functions once more would give the linker two of each.
+/// The file with the session's exports.
+priv fn typed_exporter(recorder: str) -> str { if recorder == "" { TYPED_ENTRY } else { TYPED_SESSION } }
+
+/// The program calls the session in the library. If it exported the same functions, it would call its own copies. They
+/// are optimized less, and a trap in one ends the whole program instead of being remembered.
 priv fn typed_program(main: str) -> str {
     let kept: Vec<str> = []
     for line in main.split("\n") { if !line.starts_with("@export(") { kept.push(line.clone()) } }
@@ -73,10 +79,12 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     let header = path_join(out, "world.h")
     let program = if recorder == "" { path_join(out, "check") } else { recorder.clone() }
     let dirt = path_join(out, "dirt")
-    let main = "${entry}\npub fn main() -> u8 { provide { std.sys.Host, Session } { validate() } }\n"
+    let exporter = path_join(source, typed_exporter(recorder))
+    let main = if recorder != "" { path_read(exporter)? }
+        else { "${entry}\npub fn main() -> u8 { provide { std.sys.Host, Session } { validate() } }\n" }
     try {
         std.sys.Fs.make_dir_all(out)?
-        if recorder == "" { std.sys.write_text(path_join(source, TYPED_ENTRY), main)? }
+        if recorder == "" { std.sys.write_text(exporter, main)? }
         std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, false))?
     } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
     // The compiler supplies the exact layout with a library. Keep the short-lived
@@ -103,7 +111,7 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
     if recorder == "" && size / 4 > room { fail Invalid { message: "$home: World needs ${size / 4} words, but this worker has room for $room" } }
 
     try {
-        if recorder == "" { std.sys.write_text(path_join(source, TYPED_ENTRY), typed_program(main))? }
+        std.sys.write_text(exporter, typed_program(main))?
         std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, true))?
     }
     catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
