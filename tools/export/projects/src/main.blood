@@ -125,6 +125,7 @@ priv fn run(args: [str]) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
     if args.len() >= 3 && args[2] == "studio" { return studio(args[0], args[1], args[3..]) }
     if args.len() >= 3 && args[2] == "export" { return export_command(args[0], args[1], args[3..]) }
+    if args.len() >= 3 && args[2] == "riftfall" { return riftfall_command(args[0], args[1], args[3..]) }
     // Before the command stands `game`, or `pixels` in the older spelling.
     if args.len() >= 4 && args[2] == "ota" { return updates_command(args[0], args[1], args[4..]) }
     try {

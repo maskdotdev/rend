@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { readFileSync, readdirSync } from "node:fs"
 import { readGame } from "../../tools/export/project.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { openTape, play, worldHash } from "../../tools/riftfall/world.mjs"
+import { openTape, play, worldHash } from "./world.mjs"
 import { journey } from "./dungeons.mjs"
 import { fixture } from "./last-light.mjs"
 

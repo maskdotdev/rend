@@ -1,0 +1,79 @@
+namespace projects
+
+// The options and new files of ./rend riftfall. ./tools/check-blood runs its searches without JavaScript, and
+// tests/riftfall/contracts.mjs compares every command with the WebAssembly player.
+
+/// The words and options of a command line, or why it was refused.
+priv fn rift_said(args: [str]) -> str {
+    let ask = try { rift_asked(args)? } catch { Invalid { message } => { return message } }
+    let out: Vec<str> = [word.clone() for word in ask.words]
+    for name in ask.given { out.push("$name=${ask.text(name)}") }
+    if ask.help { out.push("help") }
+    std.text.join(out, " ")
+}
+
+test "riftfall: options stand anywhere and the last of a name counts" {
+    assert rift_said([]) == ""
+    assert rift_said(["fork", "--card", "2", "a.rfr", "--draft=1"]) == "fork a.rfr card=2 draft=1"
+    assert rift_said(["replay", "--rematch", "a.rfr"]) == "replay a.rfr rematch="
+    assert rift_said(["web", "--seed", "1", "--seed=2"]) == "web seed=2"
+    assert rift_said(["web", "--seed="]) == "web seed="
+    assert rift_said(["explore", "-", "-h"]) == "explore - help"
+}
+
+test "riftfall: an option that it does not know or cannot read is refused" {
+    assert rift_said(["web", "--nonsense", "3"]) == "Unexpected --nonsense"
+    assert rift_said(["web", "--nonsense=3"]) == "Unexpected --nonsense"
+    assert rift_said(["web", "-s", "3"]) == "Unexpected -s"
+    assert rift_said(["web", "--"]) == "Unexpected --"
+    assert rift_said(["web", "--seed"]) == "--seed needs a value"
+    assert rift_said(["web", "--seed", "-3"]) == "--seed needs a value"
+    assert rift_said(["replay", "a.rfr", "--rematch=yes"]) == "--rematch takes no value"
+}
+
+test "riftfall: numbers name their range" {
+    let ask = rift_asked(["fork", "a.rfr", "--draft", "8", "--card", "x"])?
+    let draft = try { "${ask.number("draft", "1", 1, 7)?}" } catch { Invalid { message } => message }
+    let card = try { "${ask.number("card", "", 1, 3)?}" } catch { Invalid { message } => message }
+    let ticks = try { "${ask.number("ticks", "300", 8, 3600)?}" } catch { Invalid { message } => message }
+    assert draft == "--draft must be a whole number from 1 to 7"
+    assert card == "--card must be a whole number from 1 to 3"
+    assert ticks == "300"
+}
+
+/// The path without the folder of the test, or why it is no place for a new file.
+priv fn rift_place(home: str, name: str) -> str needs { std.sys.Fs } {
+    (try { rift_free(home, name)? } catch { Invalid { message } => message }).replace(home, "HOME")
+}
+
+/// What happens to names that are free, taken, in a missing folder or taken while a run is written.
+priv fn rift_places(home: str)
+    -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process }
+    fails { Invalid, std.sys.IoError, std.Malformed } {
+    build_write("$home/taken", "old")?
+    let out: Vec<str> = [rift_place(home, name) for name in ["", "new.rfr", "taken", "no/new.rfr"]]
+    let dir = rift_draft("$home/late")?
+    build_write("$dir/new", "mine")?
+    build_write("$home/late", "theirs")?
+    let why = try { rift_publish(dir, "$home/late")?; "" } catch { Invalid { message } => message }
+    out.push(if why.contains("EEXIST") { "refused" } else { "replaced" })
+    out.push(std.sys.Fs.read_text("$home/late")?)
+    rift_publish(dir, "$home/mine")?
+    build_clear(dir)?
+    out.push(std.sys.Fs.read_text("$home/mine")?)
+    out.push("${rift_bytes(home)?}")
+    out
+}
+
+test "riftfall: a new file never takes the place of another" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-rift")?
+        let tried: Option<Vec<str>> = try rift_places(temp.path().clone())
+        (move temp).close()?
+        let places = tried ?? []
+        assert std.text.join(places, "\n") == std.text.join([
+            "", "HOME/new.rfr", "EEXIST: file already exists, open 'taken'",
+            "ENOENT: no such file or directory, open 'no/new.rfr'", "refused", "theirs", "mine", "13"
+        ], "\n")
+    }
+}
