@@ -66,7 +66,7 @@ dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
 for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls sleep tail sort grep sed find sha256sum shasum lockf flock \
-            curl base64 tr xcrun xcode-select codesign clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
+            curl base64 tr zip ditto plutil xcrun xcode-select codesign clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
             objcopy llvm-objcopy "llvm-objcopy${compiler##*clang}"; do
     if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
 done
@@ -382,6 +382,12 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp tools/pixels/painter/*.in "$dir/src/tools/pixels/painter/"
     cp tools/export/help.txt "$dir/src/tools/export/"
     cp platform/native/macos/pixels.plist "$dir/src/platform/native/macos/"
+    # This stands in for the program that opens a page or an app, and keeps what it was given.
+    printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$OPENED"' > "$dir/bin/open"
+    chmod +x "$dir/bin/open"
+    ln -s open "$dir/bin/xdg-open"
+    OPENED=$dir/opened
+    export OPENED
     (
         cd "$dir/src"
         PATH=$dir/bin
@@ -419,6 +425,30 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         { dd if=flown bs=1 count=60 2>/dev/null; printf '\377'; dd if=flown bs=1 skip=61 2>/dev/null; } > damaged
         if ./rend replay ../moth damaged --sheet none.png > invalid 2> reason; then exit 1; fi
         [ ! -s invalid ] && [ ! -e none.png ] || exit 1
+        # Open the game, its recording and practice of a loss. shown is the page that was opened last.
+        shown() { sed -n '$s|^file://\([^?]*\).*$|\1|p' "$OPENED"; }
+        ./rend run ../moth --target web > ran
+        grep -qF '{"game":"moth","opened":{"web":"file:///' ran
+        [ "$(shown)" = "$PWD/.rend/pixels/moth/Moth.html" ]
+        ./rend run ../moth --target web --seed 5 > ran
+        tail -n 1 "$OPENED" | grep -qE '/page/[0-9a-f]+/Moth\.html\?seed=5$'
+        ./rend replay ../moth flown --target web > ran
+        grep -qF '"hash":3160438426,"verified":true,"opened":{"web":"file:///' ran
+        first=$(shown)
+        test -s "$first"
+        ./rend playtest ../moth --policy still --seed 27 --save lost > flight
+        ./rend replay ../moth lost --rematch --at 100 --target web > ran
+        grep -qF '"outcome":"loss"' ran
+        # A page holds its recording, so another one needs another page.
+        test -s "$(shown)"
+        [ "$first" != "$(shown)" ]
+        cp "$OPENED" kept
+        if ./rend replay ../moth flown --rematch --target web > invalid 2> reason; then exit 1; fi
+        grep -qF 'needs a recording that ends in a loss' reason
+        if ./rend replay ../moth damaged --target web > invalid 2> reason; then exit 1; fi
+        if ./rend replay ../moth flown --target web --evidence proof > invalid 2> reason; then exit 1; fi
+        grep -qF 'needs Node.js' reason
+        [ ! -s invalid ] && [ ! -e proof ] && cmp kept "$OPENED" || exit 1
         ./rend share ../moth --port 0 > said &
         server=$!
         trap 'kill "$server"' EXIT
@@ -480,7 +510,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         if ./rend export ../moth --target windows --version 3 2> reason; then exit 1; fi
         grep -qF 'without Node.js' reason
     )
-    pages='A new game became a page and a site that passed their checks. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command.'
+    pages='A new game became a page and a site that passed their checks. The game, a recording and practice opened. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command.'
 else
     pages='Skipped web exports. Install wasm-ld, as docs/preview.md describes.'
 fi
@@ -495,8 +525,21 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
         app=$("$tool" "$PWD" "$PWD" app-build < sent)
         codesign --verify --strict "$app"
         test -x "$app/Contents/MacOS/$(ls "$app/Contents/MacOS")"
+        ./rend replay ../moth lost --rematch --at 100 > ran
+        grep -qF '"opened":{"macos":"' ran
+        tail -n 1 "$OPENED" | grep -qE "^-n .*/Moth\.app --args --rematch $PWD/lost --at 100$"
+
+        # A release of it, which plays inside its own program. One other byte in there has to be noticed.
+        ./rend export ../moth --target macos --version 5 --json > exported
+        grep -qF '"target":"macos","arch":"arm64"' exported
+        ./rend export check ../moth --version 5 --runs 3 > checked
+        grep -qE '^macos-arm64 passed in ' checked
+        packed=$PWD/.rend/exports/moth/v5/macos-arm64/Moth.zip
+        printf x | dd of="$packed" bs=1 seek=20000 conv=notrunc 2>/dev/null
+        if ./rend export check ../moth --version 5 2> reason; then exit 1; fi
+        grep -qF 'Download changed after export' reason
     )
-    pages="$pages It also became a signed Mac app."
+    pages="$pages It also became a signed Mac app and a release that was checked."
 fi
 # A stage keeps the cache itself, or every edit of a game would leave one behind for good.
 left=$(caches | while IFS= read -r origin; do grep -LF "\"$dir/src\"" "$origin" || :; done)

@@ -1,5 +1,5 @@
-// Reads the steps of `./rend playtest GAME --inputs FILE`. Keep it in step with script() in tools/pixels/cli.mjs
-// and with input.mjs, fingers.mjs, wheel.mjs and typing.mjs beside it.
+// Reads the steps of `./rend playtest GAME --inputs FILE`. Keep its messages in step with fingers.mjs, wheel.mjs and typing.mjs
+// in tools/pixels.
 namespace projects
 
 priv const SCRIPT_FILE: u64 = 2097152 // more than an hour that changes input on every tick

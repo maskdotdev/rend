@@ -15,7 +15,7 @@ priv fn shade_run(name: str, parts: [(str, str)], checks: str) -> str needs { st
         defer { temp.close() ?? () }
         let file = "$dir/$name.blood"
         std.sys.write_text(file, "$made$SHADE_HARNESS$checks")?
-        let ran = build_run(std.os.env("REND_BLOOD") ?? ".rend/toolchain/blood", ["run", "--release", file], ".")?
+        let ran = build_blood(std.os.env("REND_BLOOD") ?? ".rend/toolchain/blood", ["run", "--release", file], ".")?
         if ran.status == 0 && !ran.killed { "ok" } else { "${ran.status} ${ran.err}" }
     } catch {
         Invalid { message } => message,

@@ -1,0 +1,209 @@
+// ./rend run GAME, and ./rend replay GAME FILE with a player. Builds a game for its players, opens them and says what it opened.
+// Every command that shows a window or a page comes through here. ./rend dev has players of its own, which it goes on talking to.
+namespace projects
+
+priv const RUN_USAGE: str = "Usage: ./rend run GAME [options]
+
+Open a game in its players and print one JSON report of what it opened. Ordinary play goes on with the player's save.
+GAME is a name from ./rend games or the path of a game's folder anywhere, such as ../moth.
+
+  --target NAME   open the Mac player with macos, a web page with web, or both. Without a choice it is macos on
+                  Apple silicon and web elsewhere
+  --seed N        start from this seed and leave the player's save alone
+  --demo          watch the game play itself, in games that offer a demo
+  --patch FILE    use the game as it would be with a patch from tune, without applying it
+  -h, --help      show this help
+
+./rend replay GAME FILE --target NAME opens a recording, and --rematch practices a loss. See ./rend replay GAME --help.
+"
+priv const LAUNCH_PLAYERS: [str; 3] = ["macos", "web", "both"]
+priv const LAUNCH_EVIDENCE: str = "tools/pixels/evidence.mjs"
+/// The session offers practice at the end of a lost recording. This is REMATCH in engine/src/pixels.blood.
+priv const LAUNCH_REMATCH: u32 = 256
+/// What stays as it is in the address of a file, besides letters and digits.
+priv const LAUNCH_PLAIN: str = "!$&'()*+,-./:;=@_"
+
+/// What to open a game for. Without anything it is ordinary play with the player's save. Whoever gives a recording has
+/// verified it. `file` is where the Mac player reads it and `tape` what the page holds.
+priv struct Launch { seed: Option<u64> = .None, demo: bool = false, file: str = "", tape: Vec<u8> = [], rematch: bool = false, at: Option<u64> = .None }
+
+/// The players that a command opens when nobody chose one.
+priv fn launch_usual(root: str) -> str needs { std.sys.Process } fails { Invalid } { if app_silicon(root)? { "macos" } else { "web" } }
+
+priv fn launch_target(choice: str) -> str fails { Invalid } {
+    if !core_among(LAUNCH_PLAYERS, choice) { fail Invalid { message: "--target must be macos, web or both" } }
+    choice.clone()
+}
+
+/// The address of a file as browsers and Node write it.
+priv fn launch_address(path: str) -> str {
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    let plain = std.bytes.of_str(LAUNCH_PLAIN)
+    let out = std.bytes.Bytes.new()
+    out.push_str("file://")
+    for c in std.bytes.of_str(path) {
+        let kind = core_kind(c)
+        if kind == CORE_DIGIT || c >= 65 && c <= 90 || c >= 97 && c <= 122 || plain.contains(c) { out.push_byte(c); continue }
+        out.push_byte(37)
+        out.push_byte(digits[(c >> 4).to_u64()])
+        out.push_byte(digits[(c & 15).to_u64()])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Builds the players, then opens them. The answer has the path of the app as `macos` and the address of the page as `web`.
+priv fn launch_players(root: str, project: std.json.Value, target: str, ask: Launch) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if ask.demo && !draw_truthy(field(project, "demo")) { fail Invalid { message: "${explain_text(project, "title")} has no demo" } }
+    let app = ""
+    let address = ""
+    if target != "web" {
+        let options = std.json.object()
+        if ask.rematch { options.push("rematch", .Bool { value: true }) }
+        app = app_build(root, project, options.finish())?
+    }
+    if target != "macos" {
+        let options = std.json.object()
+        if ask.demo { options.push("demo", .Bool { value: true }) }
+        if ask.file != "" { options.push("tape", string_value(html_base64(ask.tape))) }
+        if ask.rematch { options.push("rematch", .Bool { value: true }) }
+        if ask.at is .Some(at) { options.push("at", std.json.Value.from_u64(at)) }
+        let page = path_resolve(root, html_build(root, project, options.finish())?)
+        // A browser may tie the save to the address of the page, so ordinary play keeps one while the sources change. A game
+        // with a patch that nobody applied gets its own.
+        if !ask.demo && ask.file == "" && ask.seed.is_none() && !has(project, "patch") && !has(project, "edits") {
+            let stable = "$root/.rend/pixels/${explain_text(project, "name")}/${std.path.file_name(page) ?? "game.html"}"
+            packet_publish(stable, player_bytes(page)?)?
+            page = stable
+        }
+        address = launch_address(page)
+        if ask.seed is .Some(seed) { address = "$address?seed=$seed" }
+    }
+    let opened = std.json.object()
+    if app != "" {
+        let args: Vec<str> = ["-n", app.clone(), "--args"]
+        if ask.demo { args.push("--demo") }
+        if ask.seed is .Some(seed) { args.push("--seed"); args.push("$seed") }
+        if ask.file != "" { args.push(if ask.rematch { "--rematch" } else { "--replay" }); args.push(ask.file.clone()) }
+        if ask.at is .Some(at) { args.push("--at"); args.push("$at") }
+        app_run("open", args, root)?
+        opened.push("macos", string_value(app))
+    }
+    if address != "" {
+        app_run(if player_mac() { "open" } else { "xdg-open" }, [address.clone()], root)?
+        opened.push("web", string_value(address))
+    }
+    opened.finish()
+}
+
+/// ./rend run GAME
+priv fn launch_command(root: str, cwd: str, args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let given = dev_given("run", args, ["--target", "--seed", "--patch"], ["--demo"])?
+    if given.values.contains("--help") { return RUN_USAGE }
+    if given.words.len() != 1 { fail Invalid { message: "Check the arguments with ./rend run GAME --help" } }
+    let chosen = given.values.lookup("--target")
+    if chosen is .Some(name) { let _ = launch_target(name)? }
+    let seed: Option<u64> = if given.values.lookup("--seed") is .Some(text) { .Some(play_whole(text, "seed", 0, PLAY_SEEDS)?) } else { .None }
+    let patch = given.values.lookup("--patch") ?? ""
+    if given.values.contains("--patch") && patch == "" { fail Invalid { message: "--patch needs a file name" } }
+    let found = find_game(root, cwd, given.words[0])?
+    let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let project = play_project(own, .None, if patch == "" { "" } else { path_resolve(cwd, patch) })?
+    let target = (chosen ?? launch_usual(root)?).clone()
+    let out = std.json.object()
+    out.push("game", field(project, "name"))
+    if seed is .Some(number) { out.push("seed", std.json.Value.from_u64(number)) }
+    out.push("opened", launch_players(root, project, target, Launch { seed, demo: given.values.contains("--demo") })?)
+    if typed_flag(project, "recordedReplies") { out.push("replies", string_value("recorded")) }
+    out.finish().encode()
+}
+
+/// What tools/pixels/launch.mjs asks for the commands of a single game: its project, the target and what to open it for.
+priv fn launch_request(root: str, asked: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let replay = field(asked, "replay")
+    let tape = html_unbase64(explain_text(replay, "tape")) ?? fail Invalid { message: "The recording for the page is no base64" }
+    let ask = Launch { seed: field(asked, "seed").as_u64(), demo: typed_flag(asked, "demo"), file: explain_text(replay, "file"), tape, rematch: typed_flag(replay, "rematch"), at: field(replay, "at").as_u64() }
+    launch_players(root, field(asked, "project"), launch_target(explain_text(asked, "target"))?, ask)?.encode()
+}
+
+// ---- Recordings ----
+
+/// Whether a replay opens a player. Checks what goes together before anything is read or built.
+priv fn launch_asked(given: Map<str, str>, project: std.json.Value) -> bool needs { std.sys.Fs } fails { Invalid } {
+    let target = given.lookup("target") ?? ""
+    let rematch = given.contains("rematch")
+    let evidence = given.lookup("evidence") ?? ""
+    let named = target != "" && target != "headless"
+    if rematch && target == "headless" { fail Invalid { message: "--rematch opens a player. Use --target macos, web or both" } }
+    if given.contains("evidence") {
+        if rematch { fail Invalid { message: "--evidence replays the recording to the end. Use --rematch separately for interactive practice." } }
+        if !named { fail Invalid { message: "--evidence needs --target macos, web or both" } }
+    }
+    if given.lookup("browser") is .Some(name) {
+        if !given.contains("evidence") || target == "macos" { fail Invalid { message: "--browser goes with --evidence and --target web or both" } }
+        if !core_among(["chromium", "webkit"], name) { fail Invalid { message: "--browser must be chromium or webkit" } }
+    }
+    if given.contains("target") && target != "headless" && !core_among(LAUNCH_PLAYERS, target) {
+        fail Invalid { message: "--target must be macos, web or both, or headless for the report alone" }
+    }
+    if evidence != "" && (evidence == (given.lookup("frame") ?? "") || path_exists(evidence) && !path_is_dir(evidence)) {
+        fail Invalid { message: "--evidence needs a folder separate from the frame file" }
+    }
+    if rematch && !typed_flag(project, "typed") && !draw_truthy(field(project, "history")) {
+        fail Invalid { message: "${explain_text(project, "title")} offers no practice" }
+    }
+    named || rematch
+}
+
+/// Refuses practice that the player would not offer. `report` is that of the verified recording.
+priv fn launch_practice(root: str, q: Query, report: std.json.Value)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    if explain_text(report, "outcome") != "loss" { fail Invalid { message: "--rematch needs a recording that ends in a loss" } }
+    if typed_flag(q.project, "typed") {
+        if has(report, "at") && explain_text(field(report, "at"), "outcome") != "running" {
+            fail Invalid { message: "The run was already over before this input. Choose an earlier --at N" }
+        }
+        return
+    }
+    // The recorder plays only the rules. Whether there is practice is known to the session around them.
+    let tape = tape_open(tape_format(q.project), player_bytes(q.file)?)?
+    let builds = [shots_build(player_checked(root, q.project, "web", "press")?, true)?]
+    let end = shots_play(root, q.project, builds, tape, [], PicturePace {}, true, { move _ => () })?
+    if end.flags & LAUNCH_REMATCH == 0 { fail Invalid { message: "${explain_text(q.project, "title")} offers no practice at the end of this recording" } }
+}
+
+/// Opens a verified recording in its players, or has them watched while they play it. `report` is what the command found.
+priv fn launch_replay(root: str, q: Query, report: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let target = (q.given.lookup("target") ?? launch_usual(root)?).clone()
+    if q.given.lookup("evidence") is .Some(folder) {
+        let told = launch_evidence(root, q, target, folder)?
+        let whole = assess_with(report, "evidence", told)
+        let text = whole.encode()
+        let file = "${explain_text(told, "folder")}/report.json"
+        if play_taken(file) { fail Invalid { message: "$file already exists" } }
+        live_write(file, std.bytes.of_str("${std.json.format_pretty(text) ?? text}\n"))?
+        return whole
+    }
+    let rematch = q.given.contains("rematch")
+    // Only typed games can go back to any input.
+    let at: Option<u64> = .None
+    if rematch && typed_flag(q.project, "typed") { if q.given.lookup("at") is .Some(text) { at = .Some(play_whole(text, "at", 0, PLAY_MOST_TICKS - 1)?) } }
+    let opened = launch_players(root, q.project, target, Launch { file: q.file.clone(), tape: player_bytes(q.file)?, rematch, at })?
+    assess_with(report, "opened", opened)
+}
+
+/// Has the players watched by Playwright and the hooks of the Mac app, which stay outside of Blood as independent witnesses.
+/// They end with this command, whose silence they hear.
+priv fn launch_evidence(root: str, q: Query, target: str, folder: str) -> std.json.Value needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
+    let node = std.sys.which("node", .BinaryOnly) ?? fail Invalid { message: "--evidence watches the players with Playwright, which needs Node.js 20 or newer. Everything else works without it" }
+    let order = std.json.object()
+    order.push("project", q.project)
+    order.push("file", string_value(q.file))
+    order.push("target", string_value(target))
+    order.push("folder", string_value(folder))
+    if q.given.lookup("browser") is .Some(name) { order.push("browser", string_value(name)) }
+    picture_asked(root, node, [LAUNCH_EVIDENCE], "The witness of the players", order.finish())?
+}

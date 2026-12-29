@@ -3,7 +3,6 @@
 // checked-in zero-capability manifest. Preview executes only Wasm. Packaging
 // checks the Apple silicon app and its signature without launching the app.
 import { writeFileSync } from "node:fs"
-import { packApp } from "../tools/pixels/app.mjs"
 import { join, resolve } from "node:path"
 import { execFileSync } from "node:child_process"
 import { compile, exportPage } from "../tools/pixels/build.mjs"
@@ -18,10 +17,8 @@ try {
     if (target !== "web" && target !== "macos") throw Error("Unknown package")
     const arch = target === "web" ? "wasm32" : "arm64"
     const file = target === "web" ? "index.html" : "Quiver.zip"
-    const run = (cmd, args, options) => execFileSync(cmd, args, { encoding: "utf8", ...options })
     const version = 2
-    const path = resolve(home, file)
-    const info = target === "web" ? exportPage(project, target, version, path) : await packApp(project, version, path, run)
+    const info = exportPage(project, target, version, resolve(home, file))
     const receipt = {
       format: "rend.export.1",
       id: project.id,
