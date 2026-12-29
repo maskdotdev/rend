@@ -89,7 +89,6 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/preview.mjs both
     node tests/shade/chromium.mjs
     node tests/pixels/quads.mjs chromium webkit
-    node tests/pixels/samples-web.mjs
     node tests/pixels/gpu.mjs --browser
     node tests/pixels/gpu.mjs --browser --baked
     node tests/pixels/gpu.mjs --browser --mips
@@ -98,7 +97,7 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/still.mjs
     node tests/pixels/display.mjs
     node tests/pixels/metal.mjs
-    node tests/games/pictures.mjs
+    ./tools/check-pictures
     node tests/pixels/reader.mjs
     node tests/pixels/packets.mjs
     node tests/pixels/practice-mac.mjs

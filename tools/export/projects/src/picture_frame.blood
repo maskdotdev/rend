@@ -1,0 +1,16 @@
+namespace projects
+
+/// Draws one frame that a player showed, from its packets or its list of quads, and writes the RGBA. The comparisons with
+/// real players use this, so what they compare with is the picture that ./rend replay --frame makes.
+priv fn frame_command(root: str, cwd: str, project: std.json.Value, from: str, to: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let frame = player_bytes(path_resolve(cwd, from))?
+    if frame.len() < 160 || frame.len() % 4 != 0 { fail Invalid { message: "$from holds no frame" } }
+    if core_empty(field(project, "presentation")) { fail Invalid { message: "This game draws its own pixels" } }
+    let easel = easel_new(root, project, .None)
+    let made = try { easel_develop(mut easel, [move frame])? }
+    easel_leave(move easel, made is .Ok(_))
+    let pictures = made?
+    std.sys.Fs.write_atomic(path_resolve(cwd, to), pictures[0].view_of()) ?? fail Invalid { message: "Cannot write $to" }
+    ""
+}

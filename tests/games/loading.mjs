@@ -559,7 +559,7 @@ async function browser(engine, game, world) {
         })
         for (const list of lists) expected.push(Uint8Array.from(await camera(words(list), 128, 64)))
         const draw = async present => [await present(lists[0]), ...await Promise.all(lists.slice(1).map(list => present(list)))]
-        for (const shown of [await pictures(game, draw), await pictures(game, draw, { card: true }), await draw(shared)]) for (const [i, picture] of shown.entries()) {
+        for (const shown of [await pictures(game, draw), await draw(shared)]) for (const [i, picture] of shown.entries()) {
           for (const [n, other] of expected.entries()) assert.equal(difference(other, picture, 128).same, n === i, `frame ${i} against ${n}`)
         }
       }

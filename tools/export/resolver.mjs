@@ -81,6 +81,8 @@ export function readPictureCells(project) {
   return { tiles, type }
 }
 
+/** Draws a frame of a project in Blood, from one file to another. */
+export const drawFrame = (project, from, to) => building("draw-frame", [from, to], project)
 /** The program that examples/NAME/art compiles to, for that folder's art.mjs. */
 export const artGenerator = name => building("art-generator", [name])
 /** A finished game.rpk with nothing but the presentation of a project. */
