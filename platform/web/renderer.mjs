@@ -115,7 +115,9 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
     return piece;
   }
 
-  function release(pieces) {
+  function release(pieces, epoch = generation) {
+    // Context loss already freed these handles, including pending links.
+    if (epoch !== generation) return;
     for (const piece of Object.values(pieces)) if (--piece.refs === 0) piece.free();
   }
 
@@ -135,10 +137,11 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
     return { object: program, uniforms: null, refs: 1, free: () => gl.deleteProgram(program) };
   }
 
-  async function compilationFinished(program) {
+  async function compilationFinished(program, epoch) {
     if (!parallelCompile) return;
-    while (!gl.isContextLost() && !gl.getProgramParameter(program, parallelCompile.COMPLETION_STATUS_KHR)) {
+    while (!gl.getProgramParameter(program, parallelCompile.COMPLETION_STATUS_KHR)) {
       await new Promise((resolve) => setTimeout(resolve, 4));
+      assertUsable(epoch);
     }
   }
 
@@ -222,13 +225,19 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
     downloads.add(controller);
     let sources = {};
     try {
-      sources = await loadAssets(changed, urls, profile.atlas, maxSide, controller);
+      // Submit as soon as both stages exist. A slow atlas or background can
+      // overlap the link. Keep the active revision until every asset succeeds.
+      sources = await loadAssets(changed, urls, profile.atlas, maxSide, controller, (name, source) => {
+        assertUsable(epoch);
+        pieces[name] = compileShader(name === "vert" ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER, urls[name], source);
+        if (pieces.vert && pieces.frag) {
+          pieces.program = linkProgram(pieces.vert, pieces.frag);
+          gl.flush();
+        }
+      });
       assertUsable(epoch);
-      if (sources.vert !== undefined) pieces.vert = compileShader(gl.VERTEX_SHADER, urls.vert, sources.vert);
-      if (sources.frag !== undefined) pieces.frag = compileShader(gl.FRAGMENT_SHADER, urls.frag, sources.frag);
-      if (!pieces.program) {
-        pieces.program = linkProgram(pieces.vert, pieces.frag);
-        await compilationFinished(pieces.program.object);
+      if (!pieces.program.uniforms) {
+        await compilationFinished(pieces.program.object, epoch);
         assertUsable(epoch);
         validateProgram(pieces.vert, pieces.frag, pieces.program);
       }
@@ -252,7 +261,7 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
       if (sources.atlas) pieces.atlas = uploadTexture("atlas", urls.atlas, sources.atlas);
       assertUsable(epoch);
     } catch (error) {
-      release(pieces);
+      release(pieces, epoch);
       throw error;
     } finally {
       downloads.delete(controller);
@@ -269,7 +278,7 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
           assertUsable(epoch);
           if (order < committedOrder) throw new Error("a newer renderer revision is already active");
         } catch (error) {
-          release(pieces);
+          release(pieces, epoch);
           throw error;
         }
         committedOrder = order;
@@ -278,7 +287,7 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
       abort() {
         if (!open) return;
         open = false;
-        release(pieces);
+        release(pieces, epoch);
       },
     };
   }
@@ -371,9 +380,13 @@ function readManifest(manifest, installed, profile) {
   return { urls, material: new Float32Array(material) };
 }
 
-async function loadAssets(names, urls, atlas, maxSide, controller) {
+async function loadAssets(names, urls, atlas, maxSide, controller, shader) {
   const timer = setTimeout(() => controller.abort(new Error("asset download timed out")), LOAD_TIMEOUT_MS);
-  const jobs = names.map((name) => loadAsset(name, urls[name], atlas, maxSide, controller.signal));
+  const jobs = names.map(async (name) => {
+    const value = await loadAsset(name, urls[name], atlas, maxSide, controller.signal);
+    if (name === "vert" || name === "frag") shader(name, value);
+    return value;
+  });
   try {
     const values = await Promise.all(jobs);
     return Object.fromEntries(names.map((name, index) => [name, values[index]]));
