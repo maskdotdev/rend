@@ -66,8 +66,8 @@ if [ ! -d tools/art/noto/node_modules ]; then
 else
     python3 tests/font_memory.py --full
     node --test tests/pixels/squares.mjs
-    if [ "${1:-}" = --live ]; then node tests/games/squares.mjs --browser
-    else node tests/games/squares.mjs
+    if [ "${1:-}" = --live ]; then ./tools/checks/run squares --browser
+    else ./tools/checks/run squares
     fi
 fi
 node tests/pixels/quads.mjs cpu

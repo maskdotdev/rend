@@ -38,6 +38,10 @@ priv fn key_of(code: str) -> Key fails { Wrong } {
         let letter = code[3..].lower()
         return Key { code: code.clone(), key: letter.clone(), number: std.bytes.of_str(code)[3].to_u64(), text: letter }
     }
+    if code.starts_with("Digit") && code.len() == 6 {
+        let digit = code[5..].clone()
+        return Key { code: code.clone(), key: digit.clone(), number: std.bytes.of_str(code)[5].to_u64(), text: digit }
+    }
     fail Wrong { message: "key_of does not know $code yet" }
 }
 

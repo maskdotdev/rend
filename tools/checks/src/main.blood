@@ -16,6 +16,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          what a game asks of a server and what it knows from it. --cost only measures
   online [--browser] [--cost]
                          a page with its files beside it, its updates and broken downloads. --cost only measures
+  squares [--browser]    menus in Japanese, Korean and Chinese, whose letters arrive while the game runs
   typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
   starter [--browser]    a new game from ./rend new
   wheel [--browser] [--portable]
@@ -57,6 +58,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "facts" if costs => facts(root, true, false, true)?,
         "online" if known => online(root, browser, false)?,
         "online" if costs => online(root, false, true)?,
+        "squares" if known => squares(root, browser)?,
         "typing" if known => typing(root, browser)?,
         "starter" if known => starter(root, browser)?,
         "wheel" if players => wheel(root, browser, portable)?,
