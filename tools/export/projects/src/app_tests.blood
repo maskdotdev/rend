@@ -73,6 +73,9 @@ test "each kind of app gets its own flags and name" {
     let sprites = std.text.join(app_flags("/r", app_changed(r#"{"renderer":"sprites","pad":true,"audio":{"count":1},"presentation":{"largeAtlas":true}}"#), tested, "/i", "/g", "/x"), " ")
     for part in [" -O3 ", " -DREND_QA ", " -DREND_TYPED_PRACTICE ", " -DREND_SPRITES -DREND_LARGE_ATLAS ", "/draw.c ", " -framework OpenGL ", "IOKit", "AudioToolbox"] { assert sprites.contains(part) }
     let bare = std.text.join(app_flags("/r", app_changed(r#"{"presentation":null}"#), AppAsk { updates: true, ..plain.clone() }, "/i", "/g", "/x"), " ")
+    assert !flags.contains("REND_DETAIL")
+    let choice = app_flags("/r", app_changed(r#"{"presentation":{"quads":64,"detail":true}}"#), plain, "/i", "/g", "/x")
+    assert core_among(choice, "-DREND_DETAIL") && !core_among(choice, "-DREND_CLIPS")
     assert bare.contains(" -DREND_TRIAL ") && !bare.contains("REND_PACKED") && !bare.contains("ImageIO")
 }
 

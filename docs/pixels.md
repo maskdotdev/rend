@@ -53,6 +53,8 @@ A sheet is one PNG with a few moments of a recording. Under each stand the input
 
 A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end.
 
+A game that [lets a device choose how much to draw](drawing.md#let-a-device-choose-how-much-to-draw) also takes `--detail high`, `balanced` or `low`, and `--calm`, with either of them.
+
 ## Look closely at a movement
 
 A swing that is drawn after its hit has landed passes every test. Look at it tick by tick.

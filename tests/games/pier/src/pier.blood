@@ -1,0 +1,106 @@
+namespace pier
+
+// A float lies on a pond. Pull while it dips. It is the smallest game that uses engine/water with a stage of any shape,
+// whole pixels as units, a camera, a window onto the same water and a material of its own beside the two of the water.
+
+const DIP: u32 = 40 // ticks to pull in
+const LONG: u32 = 3600
+
+const BELL: rend.Rect = rend.Rect { x: 0, y: 0, w: 48, h: 48 }
+const POST: rend.Rect = rend.Rect { x: 48, y: 0, w: 24, h: 64 }
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    stage: rend.play.Screen = rend.play.Screen {},
+    tick: u32 = 0, seed: u32 = 0, held: u32 = 0,
+    next: u32 = 90, // when the float dips
+    caught: u32 = 0, missed: u32 = 0
+}
+
+fn World.dips(w: World) -> bool { w.tick >= w.next && w.tick < w.next + DIP }
+fn World.over(w: World) -> bool { w.caught >= 3 || w.missed >= 3 || w.tick >= LONG }
+fn World.again(mut w: World) { w.next = w.tick + 70 + rend.below(w.seed, w.tick, 90) }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn resize(mut w: Self, screen: rend.play.Screen) { w.stage = screen }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over() { return }
+        w.tick += 1
+        if input.keys & ~w.held != 0 {
+            if w.dips() { w.caught += 1 } else { w.missed += 1 }
+            w.again()
+        } else if w.tick == w.next + DIP {
+            w.missed += 1
+            w.again()
+        }
+        w.held = input.keys
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.held != 0 { return 0 }
+        if policy == 1 && w.tick % 30 == 20 || w.dips() && w.tick > w.next + 12 { 1 } else { 0 }
+    }
+
+    fn outcome(w: Self) -> u32 { if w.caught >= 3 { 1 } else if w.over() { 2 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.caught
+        fields[1] = w.missed
+        fields[2] = w.tick
+        3
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        let time = rend.moment(before.tick, w.tick, blend)
+        let s = w.stage
+        w.pond(time, mut c)
+        // The same water from near, through a window in the corner.
+        let side = std.num.min(s.width, s.height) / 3
+        let window = rend.area(s.width - side - 12, s.height - side - 12, side, side)
+        c.solid(rend.area(window.x - 2, window.y - 2, side + 4, side + 4), 0xf0e6c8ff)
+        c.clip(window)
+        // The camera looks at the middle of the stage, so the float has to come to the window from there.
+        c.look(rend.Camera { x: s.width / 2 - (window.x + side / 2 - s.width / 2) / 3, y: s.height / 2 - (window.y + side / 2 - s.height / 2) / 3, zoom: 768 })
+        w.pond(time, mut c)
+        c.stage()
+        c.unclip()
+        for i in 0..3u32 {
+            c.disc(s.left + 20 + i.to_i32() * 18, s.top + 20, 6, if i < w.caught { 0xffd27aff } else { 0x20303cff })
+            c.disc(s.left + 20 + i.to_i32() * 18, s.top + 40, 6, if i < w.missed { 0xe0604cff } else { 0x20303cff })
+        }
+    }
+}
+
+fn World.pond(w: World, time: i64, mut c: rend.Canvas) {
+    let s = w.stage
+    let shore = s.height / 2 - 20
+    c.solid(rend.area(0, 0, s.width, shore), 0x7a5a78ff)
+    c.solid(rend.area(0, shore, s.width, s.height - shore), 0x283c58ff)
+    let pond = water.Water { level: shore, time, tint: 0xd8c8e0e0, first: 1 }
+    // A row of posts along the far shore.
+    for i in 0..s.width / 90 + 1 {
+        let at = rend.Put { x: i * 90 + 20, y: shore - 32, color: 0xc8a890ff, mirror: i % 2 == 1 }
+        c.put(POST, at)
+        pond.mirror(mut c, POST, at)
+    }
+    pond.lamp(mut c, s.width / 4, 150, 0xffd09040)
+    pond.surface(mut c, rend.area(0, shore, s.width, s.height - shore), 0xf0d8e050)
+
+    // The float hangs in the water at the middle of the stage. It is upright in the picture, dipping or not.
+    let deep = if w.dips() { 14 } else { 0 }
+    let here = water.Water { level: s.height / 2 + 16, reach: 64, ..pond }
+    let at = rend.Put { x: s.width / 2, y: s.height / 2 + deep, color: if w.dips() { 0xffb060ff } else { 0xffffffff } }
+    here.mirror(mut c, BELL, at)
+    c.sprite(rend.area(at.x - 24, at.y - 24, 48, 40 - deep), rend.Rect { h: (40 - deep).to_u32(), ..BELL }, at.color)
+
+    // The pier itself.
+    let planks = rend.area(0, s.height - 34, s.width / 2, 34)
+    if c.detail() is .High { c.material(0, planks, 14) } else { c.solid(planks, 0x5c4634ff) }
+}

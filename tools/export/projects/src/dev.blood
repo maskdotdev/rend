@@ -120,7 +120,7 @@ priv fn dev_route(mut s: Dev, request: ServeRequest) -> Option<ServeReply> needs
         let reply = std.json.Value.parse_bytes(request.body.view_of()) ?? return .Some(serve_plain(400, "Expected JSON."))
         let revision = ""
         for c in explain_text(reply, "revision").chars() { if c >= '0' && c <= '9' || c >= 'a' && c <= 'f' { revision.push_char(c) } }
-        dev_report(mut s, "web", revision, share_line(explain_text(reply, "error"), DEV_RECEIPT))
+        dev_report(mut s, "web", revision, share_line(draw_named(explain_text(reply, "error"), s.current.project), DEV_RECEIPT))
         return .Some(serve_plain(200, ""))
     }
     if request.method != "GET" { return .Some(serve_plain(405, "Not allowed.")) }

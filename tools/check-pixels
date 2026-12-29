@@ -96,7 +96,14 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/gpu.mjs --browser --baked
     node tests/pixels/gpu.mjs --browser --mips
     opening
-    check_phase 'Live play and updates'
+    # The Metal test finds a browser like ./rend does, which tells its programs the system.
+    REND_OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+    export REND_OS
+    if [ "$REND_OS" = darwin ]; then
+        check_phase 'Water with Metal in Blood'
+        ./rend blood test tools/export/projects --tag metal --format=compact
+    fi
+    check_phase 'Live play'
     node tests/pixels/still.mjs
     node tests/pixels/display.mjs
     node tests/pixels/metal.mjs
@@ -107,6 +114,9 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/music.mjs
     node tests/pixels/share.mjs
     node tests/pixels/pace-replay.mjs
+    check_phase 'Water, detail, pages and signed updates in Blood'
+    # This runs every test tagged browser, also those of water, detail and pages, and on
+    # Apple silicon those tagged app. It prepares the checkout that the update tests need.
     ./tools/check-updates
 fi
 check_phase

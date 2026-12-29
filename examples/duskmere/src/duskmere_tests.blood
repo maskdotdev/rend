@@ -1,0 +1,162 @@
+namespace duskmere
+
+/// Goes on from `w` with one of the policies.
+fn World.sail_on(mut w: World, mut notes: [u32], ticks: u32, policy: u32 = 0) {
+    for _ in 0..ticks {
+        let keys = World.agent(w, policy, mut notes)
+        World.step(mut w, rend.play.Input { keys })
+    }
+}
+
+fn started(seed: u32) -> World {
+    let w = World {}
+    World.reset(mut w, seed, 0)
+    w
+}
+
+/// Open water with one thing right ahead of the boat.
+fn facing(kind: u32) -> World {
+    let w = started(1)
+    w.things = [Thing {}; 40]
+    w.lay(kind, w.boat.x + 90 * PX, w.boat.y)
+    w
+}
+
+fn World.press(mut w: World, keys: u32, ticks: u32 = 1) {
+    for _ in 0..ticks { World.step(mut w, rend.play.Input { keys }) }
+}
+
+fn pictured(w: World, before: World, detail: rend.Detail, calm: bool) -> rend.Canvas {
+    let c = rend.Canvas.open()
+    c.begin(640, 360, w.tick)
+    c.choose(detail, calm)
+    w.show(before, 128, mut c)
+    assert c.finish()
+    c
+}
+
+/// Every hundredth tick of a run, one moment after the other.
+fn drawn_throughout(detail: rend.Detail) {
+    let w = started(7)
+    let notes: [u32; 32] = [0; 32]
+    for _ in 0..29 {
+        let before = w
+        w.sail_on(mut notes, 1)
+        for calm in [false, true] {
+            let c = pictured(w, before, detail, calm)
+            assert c.drawn() > 100
+        }
+        w.sail_on(mut notes, 99)
+    }
+    assert w.outcome == 1
+}
+
+test "every moment can be drawn with high detail" { drawn_throughout(.High) }
+test "every moment can be drawn with balanced detail" { drawn_throughout(.Balanced) }
+test "every moment can be drawn with low detail" { drawn_throughout(.Low) }
+
+test "a firefly is gathered once" {
+    let w = facing(FIREFLY)
+    w.press(0, 120)
+    assert w.fireflies == 1 && w.best == 1 && w.lanterns == LANTERNS
+    assert w.things[0].kind == 0
+}
+
+test "a briar takes one lantern and then lets the boat go for a while" {
+    let w = facing(BRIAR)
+    w.lay(BRIAR, w.boat.x + 96 * PX, w.boat.y)
+    while w.hurt == 0 { w.press(0) }
+    assert w.lanterns == LANTERNS - 1 && w.hurt == REST
+    w.press(0, 30)
+    assert w.lanterns == LANTERNS - 1
+}
+
+test "the third briar ends the run" {
+    let w = facing(BRIAR)
+    w.lanterns = 1
+    w.press(0, 200)
+    assert w.lanterns == 0 && w.outcome == 2
+    let over = w
+    w.press(RIGHT, 10)
+    assert w == over
+}
+
+test "a pause holds the lake still and one press ends it" {
+    let w = started(3)
+    w.press(0, 50)
+    w.press(PAUSE)
+    assert w.paused == 1
+    let still = w
+    w.press(PAUSE | RIGHT, 40) // still held
+    assert w.tick == still.tick && w.boat == still.boat && w.paused == 1
+    w.press(0)
+    w.press(PAUSE)
+    assert w.paused == 0 && w.tick == still.tick + 1
+}
+
+test "the gate wakes for enough light only" {
+    for (light, outcome) in [(NEED, 1u32), (NEED - 1, 2)] {
+        let w = started(5)
+        w.things = [Thing {}; 40]
+        w.fireflies = light
+        w.boat.x = GATE_X - 60 * PX
+        let ticks: u32 = 0
+        while w.outcome == 0 && ticks < 400 {
+            w.press(0)
+            ticks += 1
+        }
+        assert w.outcome == outcome && w.landed == LANDING
+    }
+}
+
+/// What a player has to see: every piece, ring and bar that is drawn after the dark, without the reeds in front.
+/// Glows only decorate it.
+fn told(c: rend.Canvas) -> (u32, u32) {
+    let count: u32 = 0
+    let sum: u32 = 2166136261
+    for q in c.shown()[c.dimmed().to_u64()..] {
+        let shape = q.kind & 255
+        let reeds = shape == 1 && q.from >> 16 == REEDS[0].y && q.from & 0xffff < BOAT.x
+        if shape == 3 || reeds { continue }
+        count += 1
+        for word in [q.x, q.y, q.size, q.from, q.part, q.color, q.effect, q.kind] { sum = mixed(sum, word) }
+    }
+    (count, sum)
+}
+
+@overflow(wrap)
+fn mixed(sum: u32, word: u32) -> u32 { (sum ^ word) * 16777619 }
+
+test "hazards, lights, the boat and the words are the same on every device" {
+    let w = started(7)
+    let notes: [u32; 32] = [0; 32]
+    let most: u32 = 0
+    for _ in 0..13 {
+        w.sail_on(mut notes, 200)
+        let before = w
+        w.sail_on(mut notes, 1)
+        let high = told(pictured(w, before, .High, false))
+        assert high.0 > 10
+        assert told(pictured(w, before, .Balanced, false)) == high
+        assert told(pictured(w, before, .Low, false)) == high
+        most = std.num.max(most, high.0)
+        // Calm moves what bobs. It leaves nothing out.
+        assert told(pictured(w, before, .Low, true)).0 == high.0
+    }
+    assert most > 30
+}
+
+test "low draws less than balanced, and balanced needs no material" {
+    let w = started(7)
+    let notes: [u32; 32] = [0; 32]
+    w.sail_on(mut notes, 1500)
+    let high = pictured(w, w, .High, false)
+    let balanced = pictured(w, w, .Balanced, false)
+    let low = pictured(w, w, .Low, false)
+    let materials: u32 = 0
+    for q in high.shown() { if q.kind & 255 >= 128 { materials += 1 } }
+    assert materials > 10
+    for q in balanced.shown() { assert q.kind & 255 < 128 }
+    for q in low.shown() { assert q.kind & 255 < 128 }
+    assert low.drawn() < balanced.drawn()
+}

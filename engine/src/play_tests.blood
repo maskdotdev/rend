@@ -351,3 +351,39 @@ test "a checkpoint forgets bot notes and held keys only in a full replay" {
     assert !has(t.o[0], rend.pixels.SAVE)
     assert t.tick(SINK) == 1 && rend.play.practice(mut t.h, mut t.o) == 0
 }
+
+/// Draws what the host chose, so that a test can read it from the list.
+@derive(Copy, Eq) @repr(C)
+struct Mirror { tick: u32 = 0 }
+
+impl rend.play.Game for Mirror {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = Mirror {} }
+    fn step(mut w: Self, input: rend.play.Input) { w.tick += 1 }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        let tier: u32 = match c.detail() { .High => 1, .Balanced => 2, .Low => 3 }
+        c.solid(rend.Area { x: 0, y: 0, w: 1, h: 1 }, blend << 16 | tier << 12 | if c.calm() { 0x1ff } else { 0xff })
+    }
+    fn keep(from: Self, mut to: Self) { to = from }
+}
+
+test "a host chooses detail and calm for one picture, and no world learns of it" {
+    let t = Table { r: [Mirror {}], p: [Mirror {}] }
+    let lists = [rend.Canvas.open()]
+    assert rend.play.open<Mirror>(RULES, 1, 0, 1, 0, mut t.r, mut t.h, mut t.p, mut t.o) == 1
+    let world = t.r[0]
+    for part in [0u32, 128, 256] {
+        for tier in 0..3u32 {
+            for calm in 0..2u32 {
+                assert rend.play.list<Mirror>(RULES, t.r, t.p, part | tier << 16 | calm << 18, mut lists, mut t.o, t.h) == 1
+                assert lists[0].quads[0].color == part << 16 | (tier + 1) << 12 | calm << 8 | 0xff
+            }
+        }
+    }
+    assert t.r[0] == world
+    // The next picture starts from what its own call says.
+    assert rend.play.list<Mirror>(RULES, t.r, t.p, 64, mut lists, mut t.o, t.h) == 1
+    assert lists[0].quads[0].color == 64 << 16 | 1 << 12 | 0xff
+    for bad in [3u32 << 16, 7 << 16, 8 << 16, 1 << 31, 257, 1 << 16 | 300] {
+        assert rend.play.list<Mirror>(RULES, t.r, t.p, bad, mut lists, mut t.o, t.h) == 0
+    }
+}

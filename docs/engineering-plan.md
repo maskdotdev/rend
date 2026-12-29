@@ -121,6 +121,12 @@ Measure progress by the work a developer can finish with Blood and the dependenc
 - Run `node tests/pixels/check.mjs` and `node tests/pixels/tune.mjs` for planted faults, independent replay, difficulty goals and patches. Add `--native` to the Rend commands to isolate the native implementation.
 - Run `./rend blood test tools/export/projects --skip-tag browser,app --format=compact` for the resolver, playtesting, replay, inspection, check, tune and update commands. Run [`./tools/check-updates`](../tools/check-updates) for signed updates of real games in browsers and Mac windows. The launcher keeps the compiler cache under `.rend/projects/.workspace` between source edits. It replaces staged sources under a writer lock and rechecks their content before publishing an executable. Run `node tests/pixels/compare.mjs` to test watched edits against per-seed results and `node --test tests/games/describe.mjs` for the public command and export decisions. The [host bridge](../tools/export/resolver.mjs) retains the path to the executable for one process. Batch related requests to avoid repeated process launches. Always read fresh project data when a preview rebuilds.
 
+#### No new JavaScript
+
+Write no new JavaScript or TypeScript, also not in tests, pictures, tools or servers. The one exception is the connection to a browser, which runs only JavaScript and WebAssembly. Keep that connection in `platform/web/`, limit it to calls that WebAssembly cannot make and put every decision in Blood. An independent check can be a second implementation in Blood, or a real browser that Blood drives, as [the page tests](../tools/export/projects/src/page_tests.blood) do.
+
+[`./tools/check-javascript`](../tools/check-javascript) enforces this at the start of `./tools/check`. It compares the names of the files with [the list of what is left](../tools/javascript.txt) and refuses any other, including one that is not in Git yet. It does not see code added to a listed file. After removing a file run it with `--trim`, which shortens the list. Only the owner of the project decides that a line may be added.
+
 #### Font memory budgets
 
 Run `python3 tests/font_memory.py --full` with the two font installs above. The [check](../tests/font_memory.py) launches the release executable in a new process for each build. It measures peak resident memory with `wait4`, including file I/O, decoding, rendering, compression and writing the output. Compilation and any JS adapter are outside that process. Use `--latin-only` without Noto.

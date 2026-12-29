@@ -68,9 +68,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "pack" { return packet_command(root, cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }
-    if op == "sources" && args.len() == 6 {
-        return source_plan(root, Found { name: args[3].clone(), home: args[4].clone() }, args[5])?.encode()
-    }
+    if op == "staged" && args.len() == 4 { return stage_answer(root, player_settings()?, args[3])? }
     if op == "catalog" { return catalog(root, true, true)? }
     if op == "player-build" && args.len() == 5 {
         return player_checked(root, player_settings()?, args[3], args[4])?

@@ -10,7 +10,7 @@ priv const PAGE_ANSWER: u64 = 30 * SERVE_SECOND // for the page to load, and for
 priv const PAGE_FRAMES: u64 = 30 // how long a game draws before its receipt
 /// Runs the browser with its files in the folder $1. It takes orders from the third pipe and answers on the fourth, and it ends when
 /// the third closes, which happens with this program, however that ends. The folder goes last. Only an unusual end says something.
-priv const PAGE_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log" || tail -n 1 "$dir/log" >&2; rm -rf "$dir""#
+priv const TRIAL_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log" || tail -n 1 "$dir/log" >&2; rm -rf "$dir""#
 /// All but files. An offline WebKit would not open files either, so there each request is refused by itself.
 priv const PAGE_FAR: str = "^(?!file:|data:|blob:|about:)"
 /// Copies the canvas after some frames. Only the game can choose its context, and the buffer of a WebGL one may be gone as soon as
@@ -62,8 +62,7 @@ priv struct TrialPage {
 priv fn page_browser(kind: str, windowed: bool) -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
     if kind == "chromium" && !windowed { return browser_find()? }
     if kind == "chromium" && std.sys.Env.var("REND_BROWSER") is .Some(file) { if file != "" { return file } }
-    let mac = std.sys.Env.var("REND_OS") == .Some("darwin")
-    let folder = browser_folder(mac)
+    let folder = browser_folder()
     let best = (0u64, "")
     for entry in std.sys.Fs.list(folder) ?? [] {
         if !entry.name.starts_with("$kind-") { continue }
@@ -111,7 +110,7 @@ priv fn page_start(kind: str, file: str, windowed: bool, ask: TrialAsk) -> Trial
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Unshown } {
     let dir = std.path.join(std.sys.temp_dir(), "rend-trial-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
     try { std.sys.Fs.create_dir_mode(dir, STORE_FOLDER)? } catch { std.sys.IoError { kind, .. } => fail Unshown { message: path_failure(kind, "mkdir", dir).message } }
-    let words: Vec<str> = ["-c", PAGE_SHELL.clone(), "sh", dir.clone(), file.clone()]
+    let words: Vec<str> = ["-c", TRIAL_SHELL.clone(), "sh", dir.clone(), file.clone()]
     if kind == "webkit" { words.append_move(["--inspector-pipe", "--no-startup-window"]) } else {
         words.append_move(["--remote-debugging-pipe", "--user-data-dir=$dir/data", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
             "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-sync", "--use-mock-keychain",
@@ -309,7 +308,7 @@ priv fn page_look(mut p: TrialPage, function: str, within: u64) -> std.json.Valu
     let said = page_order(mut p, "Runtime.callFunctionOn",
         "{\"objectId\":$object,\"functionDeclaration\":${string_value(function).encode()},\"returnByValue\":true,\"awaitPromise\":true}", within)?
     let result = field(said, "result")
-    if has(said, "exceptionDetails") || field(said, "wasThrown").as_bool() == .Some(true) { fail Invalid { message: "the page cannot be read: ${page_line(explain_text(result, "description"))}" } }
+    if has(said, "exceptionDetails") || field(said, "wasThrown").as_bool() == .Some(true) { fail Invalid { message: "the page cannot be read: ${trial_line(explain_text(result, "description"))}" } }
     field(result, "value")
 }
 
@@ -410,13 +409,13 @@ priv fn page_note(mut p: TrialPage, of: str, said: std.json.Value) fails { Inval
             let details = field(params, "exceptionDetails")
             let thrown = field(details, "exception")
             let text = explain_text(thrown, "description")
-            p.problems.push(page_line(if text != "" { text } else if has(thrown, "value") { field(thrown, "value").encode() } else { explain_text(details, "text") }))
+            p.problems.push(trial_line(if text != "" { text } else if has(thrown, "value") { field(thrown, "value").encode() } else { explain_text(details, "text") }))
         }
         "Runtime.consoleAPICalled" => if explain_text(params, "type") == "error" {
-            p.problems.push(std.text.join([if has(one, "value") { explain_text(one, "value") } else { page_line(explain_text(one, "description")) } for one in player_items(params, "args")], " "))
+            p.problems.push(std.text.join([if has(one, "value") { explain_text(one, "value") } else { trial_line(explain_text(one, "description")) } for one in player_items(params, "args")], " "))
         }
         "Log.entryAdded" => if explain_text(field(params, "entry"), "level") == "error" { p.problems.push(explain_text(field(params, "entry"), "text")) }
-        "Console.messageAdded" => if explain_text(field(params, "message"), "level") == "error" { p.problems.push(page_line(explain_text(field(params, "message"), "text"))) }
+        "Console.messageAdded" => if explain_text(field(params, "message"), "level") == "error" { p.problems.push(trial_line(explain_text(field(params, "message"), "text"))) }
         "Network.requestWillBeSent" => if !p.webkit { page_asked(mut p, explain_text(field(params, "request"), "url")) }
         "Network.webSocketCreated" => page_asked(mut p, explain_text(params, "url"))
         "Network.requestIntercepted" => {
@@ -441,4 +440,4 @@ priv fn page_asked(mut p: TrialPage, url: str) {
 }
 
 /// The first line, without the place in the program.
-priv fn page_line(text: str) -> str { text.split("\n")[0].trim().clone() }
+priv fn trial_line(text: str) -> str { text.split("\n")[0].trim().clone() }

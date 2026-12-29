@@ -1,0 +1,295 @@
+// Plays pages in a browser without a window, with nothing else but page_drive.blood for that:
+//
+//     REND_OS=darwin ./rend blood test tools/export/projects -k "page: "
+//
+// A page only understands JavaScript, so a question to one is a line of it. What an answer means is decided here.
+namespace projects
+
+/// A clock of our own in place of the one of the screen.
+priv const PAGE_CLOCK: str = r#"{ let next, now = 100
+window.requestAnimationFrame = call => { next = call; return 1 }
+window.cancelAnimationFrame = () => { next = null }
+window.advance = (ticks, ms = 1000 / 60) => { for (; ticks > 0; ticks--) next(now += ms) } }"#
+
+priv const PAGE_CHOSEN: str = r#"[...settings.querySelectorAll("label")].map(one => { const input = one.querySelector("input"); return one.textContent + "=" + (input.type === "checkbox" ? input.checked : input.value) + ";" }).join("")"#
+priv const PAGE_READY: str = r#"window.old ? "" : window.rendTest ? "ready" : document.getElementById("failure")?.hidden === false ? document.getElementById("failure").textContent : "" "#
+priv const PAGE_CARD: str = r#"document.getElementById("game").getContext("webgl2")"#
+
+/// Opens an address as somebody who was never there, and waits until its game can start.
+priv fn Chrome.visit(mut c: Chrome, url: str, size: [u64], clock: bool, still: bool = false) -> str needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let tab = c.open(size, if clock { PAGE_CLOCK } else { "" }, still)?
+    c.go(tab, url)?
+    c.until(tab, PAGE_READY, "ready")?
+    tab
+}
+
+priv fn Chrome.hold(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } {
+    let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"rawKeyDown\",\"code\":\"$code\",\"key\":\"$code\"}")?
+}
+
+/// The picture that the page shows, in RGBA.
+priv fn Chrome.look(mut c: Chrome, tab: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+    html_unbase64(c.say(tab, "new Uint8Array(rendTest.pixels()).toBase64()")?) ?? fail Invalid { message: "The page shows nothing" }
+}
+
+// ---- The settings of a game with detail ----
+
+priv const PAGE_SEED: u64 = 5
+priv const PAGE_WIDE: [u64; 2] = [960, 540]
+
+/// The world that Duskmere has after so many ticks to the right.
+priv fn page_world(p: Pond, ticks: u64) -> u32 fails { Invalid } {
+    let reel = picture_reel(p.module, p.bytes, p.project, [], pond_seed(PAGE_SEED), true)?
+    for _ in 0..ticks { runs_step(p.module, mut reel.seat, Press { keys: 2, x: 0, y: 0, start: 0, end: 0 }, [])? }
+    runs_hash(reel.seat)
+}
+
+/// The words that a list expression of the page gives, as bytes.
+priv fn Chrome.words(mut c: Chrome, tab: str, text: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+    let list = c.ask(tab, "Array.from($text)")?
+    let words: Vec<u32> = [(explain_item(list, i).as_u64() ?? 0).to_u32() for i in 0..list.len()]
+    picture_bytes(words)
+}
+
+/// Moves one of the settings as its slider or its switch would.
+priv fn Chrome.choose(mut c: Chrome, tab: str, name: str, value: str) needs { std.sys.Process } fails { Invalid } {
+    let found = "[...settings.querySelectorAll(\"label\")].find(one => one.textContent === \"$name\").querySelector(\"input\")"
+    let _ = c.ask(tab, "(input => { input[input.type === \"checkbox\" ? \"checked\" : \"value\"] = $value; input.dispatchEvent(new Event(\"input\")) })($found)")?
+}
+
+priv fn Chrome.settings(mut c: Chrome, tab: str, wanted: [str], what: str) needs { std.sys.Process } fails { Invalid } {
+    let chosen = c.say(tab, PAGE_CHOSEN)?
+    for one in wanted { if !chosen.contains("$one;") { fail Invalid { message: "$what: $chosen" } } }
+}
+
+/// Loses the graphics card and gives it back.
+priv fn Chrome.lose(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let _ = c.ask(tab, "(window.lost = $PAGE_CARD.getExtension(\"WEBGL_lose_context\")).loseContext()")?
+    c.until(tab, "String($PAGE_CARD.isContextLost())", "true")?
+    std.sys.Clock.sleep(std.time.millis(100))
+    let _ = c.ask(tab, "window.lost.restoreContext()")?
+    c.until(tab, "String($PAGE_CARD.isContextLost())", "false")?
+}
+
+/// Plays Duskmere on one tier, chosen in the middle of the run, and returns what it shows in the end.
+priv fn page_tier(mut c: Chrome, url: str, tier: u64, world: u32) -> Vec<u8> needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let name = POND_TIERS[tier]
+    let tab = c.visit(url, PAGE_WIDE, true)?
+    let _ = c.ask(tab, "advance(1)")?
+    c.settings(tab, ["Detail=100", "Less motion=false"], "the settings of a new player")?
+    if c.ask(tab, "document.getElementById(\"settings\").checkVisibility()")?.as_bool() != .Some(true) { fail Invalid { message: "The settings are out of sight before a run" } }
+    c.hold(tab, "ArrowRight")?
+    let _ = c.ask(tab, "advance(100)")?
+    c.choose(tab, "Detail", ["100", "50", "0"][tier])?
+    let _ = c.ask(tab, "advance(100)")?
+    let ended = c.words(tab, "rendTest.snapshot()")?
+    if module_fold_words(2166136261, ended, 0, ended.len() / 4) != world { fail Invalid { message: "$name changed the run" } }
+    let own = false
+    for kind in pond_kinds(c.words(tab, "rendTest.packets()")?) { if kind >= 128 { own = true } }
+    if own != (tier == 0) { fail Invalid { message: "$name has the wrong materials" } }
+    // Losing the graphics card loses the shaders and the pictures. The same moment has to come back, byte for byte.
+    c.hold(tab, "KeyP")?
+    let _ = c.ask(tab, "advance(2)")?
+    let before = c.look(tab)?
+    let light = 0u64
+    for i in 0..before.len() { if i % 4 < 3 && before[i] > 200 { light += 1 } }
+    if light == 0 { fail Invalid { message: "$name drew nothing" } }
+    c.lose(tab)?
+    let end = std.sys.Clock.now() + 10 * SERVE_SECOND
+    loop {
+        let _ = c.ask(tab, "advance(1, 0)")?
+        if c.look(tab)? == before { break }
+        if std.sys.Clock.now() > end { fail Invalid { message: "$name came back changed" } }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    if tier == 2 {
+        c.choose(tab, "Less motion", "true")?
+        let _ = c.ask(tab, "window.old = true")?
+        let _ = c.order(tab, "Page.reload")?
+        c.until(tab, PAGE_READY, "ready")?
+        c.settings(tab, ["Detail=0", "Less motion=true"], "a refresh forgot the settings")?
+    }
+    before
+}
+
+priv fn page_detail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let p = pond_game(root, "duskmere")?
+    let url = "file://${html_build(root, p.project, std.json.object().finish())?}?seed=$PAGE_SEED&test"
+    let world = page_world(p, 200)?
+    let shown: Vec<Vec<u8>> = []
+    for tier in 0..3u64 { shown.push(page_tier(mut c, url, tier, world)?) }
+    for tier in 0..2u64 {
+        let by = pond_apart(shown[tier], shown[tier + 1], PAGE_WIDE[0])
+        std.sys.Stdio.eprintln("${POND_TIERS[tier]} and ${POND_TIERS[tier + 1]} differ in ${by.off} pixels")
+        if by.off == 0 { fail Invalid { message: "Two tiers drew the same picture" } }
+    }
+    let calm = c.visit(url, PAGE_WIDE, true, true)?
+    c.settings(calm, ["Less motion=true"], "the page ignores what the system says about motion")?
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "page: detail and calm change the picture at once, survive a refresh and never reach the run" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let c = chrome_open()?
+        let done = try { page_detail(root, mut c)? }
+        let thrown = chrome_close(move c)
+        assert pond_said(done) == ""
+        assert thrown == ""
+    }
+}
+
+test "page: only a game with detail ships its settings" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        for (name, wanted) in [("bell", false), ("pier", true)] {
+            let project = resolve_game(root, Found { name: name.clone(), home: "tests/games/$name" }, .None, false, true)?.project.clone()
+            let host = export_host(path_read(html_build(root, project, std.json.object().finish())?)?)?
+            for text in ["Less motion", "prefers-reduced-motion"] { assert host.contains(text) == wanted }
+        }
+    }
+}
+
+// ---- Water while somebody edits its shader ----
+
+/// The next line that `./rend dev` prints.
+priv fn page_line(mut h: PictureHost) -> str needs { std.sys.Process } fails { Invalid } {
+    loop {
+        let rest = h.got.view_of()[h.cursor..]
+        for i in 0..rest.len() {
+            if rest[i] != 10 { continue }
+            let line = std.text.from_utf8_lossy(rest[..i]).clone()
+            h.cursor += i + 1
+            return line
+        }
+        if (h.child.read_stdout_some(mut h.got) ?? 0) == 0 { fail Invalid { message: "./rend dev ended by itself" } }
+    }
+}
+
+/// Saves a shader and returns what the page said about it, or nothing if it took it.
+priv fn page_edit(mut h: PictureHost, file: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    build_write(file, text)?
+    loop {
+        let line = page_line(mut h)?
+        if line.ends_with(" running") { return "" }
+        if line.contains("kept the running game. ") { return line.split("kept the running game. ")[1].clone() }
+    }
+}
+
+/// Waits until the page shows the whole pond in this size.
+priv fn page_pond(mut c: Chrome, tab: str, size: [u64], what: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let end = std.sys.Clock.now() + 10 * SERVE_SECOND
+    loop {
+        let now = c.say(tab, "[game.width, game.height].join(' ')")?
+        let wrong = if now != "${size[0]} ${size[1]}" { "the canvas has $now pixels" } else { pond_wrong(c.look(tab)?, size) }
+        if wrong == "" { return }
+        if std.sys.Clock.now() > end { fail Invalid { message: "$what: $wrong" } }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+priv fn page_water(mut c: Chrome, mut dev: PictureHost, file: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let url = page_line(mut dev)?
+    while !url.starts_with("http://") { url = page_line(mut dev)? }
+    let tab = c.visit("$url&test", POND_WIDE, false)?
+    page_pond(mut c, tab, POND_WIDE, "at first")?
+    for size in [POND_TALL, [900u64, 500], POND_WIDE] {
+        c.size(tab, size)?
+        page_pond(mut c, tab, size, "after a new size")?
+    }
+    let good = path_read(file)?
+    let at = good.find("vec4 material(") ?? fail Invalid { message: "planks.frag has no material" }
+    let brace = at + (good[at..].find("{") ?? 0) + 1
+    let broken = page_edit(mut dev, file, "${good[..brace]} nothing;${good[brace..]}")?
+    let line = good[..brace].clone().split("\n").len()
+    if !broken.contains("line $line of planks.frag") { fail Invalid { message: "A broken shader said '$broken'" } }
+    page_pond(mut c, tab, POND_WIDE, "after a broken shader")?
+    c.lose(tab)?
+    page_pond(mut c, tab, POND_WIDE, "after losing the card with a broken shader on disk")?
+    let mended = page_edit(mut dev, file, "$good\n// mended\n")?
+    if mended != "" { fail Invalid { message: "The mended shader was refused. $mended" } }
+    page_pond(mut c, tab, POND_WIDE, "after the mended shader")?
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "page: water keeps its reflections through new sizes, a broken shader and a lost card" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        // Its shader changes, so it is a copy with a name of its own.
+        let name = "pier${std.sys.Process.pid()}"
+        let home = ".rend/qa/$name"
+        build_make("$root/$home/src")?
+        for file in ["atlas.png", "export.json", "own.frag", "package.blood", "planks.frag", "src/pier.blood"] {
+            packet_publish("$root/$home/$file", player_bytes("$root/tests/games/pier/$file")?)?
+        }
+        build_write("$root/$home/package.blood", path_read("$root/$home/package.blood")?.replace("\"pier\"", "\"$name\""))?
+        build_write("$root/$home/src/pier.blood", path_read("$root/$home/src/pier.blood")?.replace("namespace pier", "namespace $name"))?
+        let dev = picture_host(root, "$root/rend", ["dev", "./$home", "--target", "web", "--seed", "5", "--no-open"], "The preview")?
+        let said = match try { chrome_open()? } {
+            .Err(Invalid { message }) => message,
+            .Ok(c) => {
+                let done = try { page_water(mut c, mut dev, "$root/$home/planks.frag")? }
+                let thrown = chrome_close(move c)
+                "${pond_said(done)}$thrown"
+            },
+        }
+        std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
+        picture_leave(move dev)
+        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
+        assert said == ""
+    }
+}
+
+// ---- The driver ----
+
+priv const PAGE_SMALL: str = r#"<!doctype html><title>x</title><body style="margin:0;background:#1a3c5e"><canvas id="game"></canvas><script>window.seen = [window.early, innerWidth, innerHeight, !!document.getElementById("game").getContext("webgl2")].join()
+addEventListener("keydown", event => { window.key = [event.code, event.key, event.isTrusted].join(); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["saved"])); a.download = "x.txt"; a.click() })
+if (location.search) setTimeout(() => { throw Error("on purpose") })</script>"#
+
+priv fn page_want(what: str, got: str, good: str) fails { Invalid } { if got != good { fail Invalid { message: "$what is $got and not $good" } } }
+
+/// Everything that page_drive.blood can do with one browser.
+priv fn page_driven(mut c: Chrome, url: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let tab = c.open([320, 200], "window.early = 7")?
+    for address in [url.clone(), ""] {
+        c.go(tab, address)?
+        c.until(tab, "document.readyState", "complete")?
+        page_want("the page", c.say(tab, "seen")?, "7,320,200,true")?
+    }
+    page_want("a list", c.ask(tab, "[1, {a: 2}]")?.encode(), "[1,{\"a\":2}]")?
+    page_want("a promise", c.ask(tab, "new Promise(done => setTimeout(() => done({b: 3}), 20))")?.encode(), "{\"b\":3}")?
+    page_want("nothing", c.say(tab, "undefined")?, "")?
+    if (try { c.ask(tab, "missing()")? }) is .Ok(_) { fail Invalid { message: "An error went unheard" } }
+    if (try { c.ask(tab, "new Promise((_, no) => setTimeout(() => no(Error('no')), 50))")? }) is .Ok(_) { fail Invalid { message: "A broken promise went unheard" } }
+    c.press(tab, "v")?
+    page_want("the key", c.say(tab, "key")?, "KeyV,v,true")?
+    page_want("the file", std.text.from_utf8_lossy(c.save()?).clone(), "saved")?
+    let shown = texture_png(c.shot(tab, [320, 200])?, "the page")?
+    page_want("the picture", "${shown.width} ${shown.height} ${shown.pixels[0] & 0xffffff}", "320 200 ${0x5e3c1au32}")?
+    c.size(tab, [200, 100])?
+    c.until(tab, "[innerWidth, innerHeight].join()", "200,100")?
+    // Another page of the same browser keeps its own script.
+    let other = c.open([100, 100])?
+    c.go(other, "$url?wrong")?
+    c.until(other, "document.readyState", "complete")?
+    page_want("the other page", c.say(other, "seen")?, ",100,100,true")?
+    let _ = c.ask(other, "new Promise(done => setTimeout(done, 50))")?
+    page_want("the first page", c.say(tab, "seen")?, "7,320,200,true")?
+}
+
+@tag("browser") @timeout(ms: 60000)
+test "page: both browsers take orders and tell what went wrong" {
+    provide { std.sys.Host } {
+        let file = std.path.join(std.sys.temp_dir(), "rend-drive-${std.sys.Process.pid()}.html")
+        build_write(file, PAGE_SMALL)?
+        for kind in ["chromium", "webkit"] {
+            let c = chrome_open(kind)?
+            let done = try { page_driven(mut c, "file://$file")? }
+            let errors = c.wrong.len()
+            let thrown = chrome_close(move c)
+            assert "$kind ${pond_said(done)}" == "$kind "
+            assert errors == 1 && thrown.contains("on purpose")
+        }
+        std.sys.Fs.remove(file) ?? ()
+    }
+}

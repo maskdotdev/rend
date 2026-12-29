@@ -34,6 +34,26 @@ priv fn shots_close(given: Map<str, str>) -> Option<CloseUp> fails { Invalid } {
     .Some(CloseUp { video, between, slow, view })
 }
 
+/// The detail and calm of a device as `rend_draw` takes them. docs/drawing.md has the bits.
+priv fn shots_look(given: Map<str, str>) -> u64 fails { Invalid } {
+    let calm: u64 = if given.contains("calm") { 1 << 18 } else { 0 }
+    let name = given.lookup("detail") ?? "high"
+    for (tier, bits) in [("high", 0u64), ("balanced", 1 << 16), ("low", 2 << 16)] { if name == tier { return bits | calm } }
+    fail Invalid { message: "--detail must be high, balanced or low" }
+}
+
+/// Whether this command and this game can draw like another device.
+priv fn shots_offered(given: Map<str, str>, project: std.json.Value) fails { Invalid } {
+    if !given.contains("frame") && !given.contains("sheet") { fail Invalid { message: "--detail and --calm go with --frame or --sheet" } }
+    if !draw_truthy(field(field(project, "presentation"), "detail")) {
+        fail Invalid { message: "${explain_text(project, "title")} draws the same everywhere. Set presentation.detail in its export.json to offer a choice" }
+    }
+    let _ = shots_look(given)?
+    if (given.lookup("target") ?? "headless") != "headless" { fail Invalid { message: "--detail and --calm draw without a player. Leave out --target" } }
+    // A player takes the choice from its own settings. --rematch opens one even without a target.
+    for key in PLAYER_OPTIONS { if given.contains(key) { fail Invalid { message: "--detail and --calm draw without a player. Leave out --$key" } } }
+}
+
 /// How many pictures these moments make when every tick has all of its own.
 priv fn shots_count(moments: [u64], between: u64) -> u64 {
     // Nothing comes before the start.
@@ -244,7 +264,7 @@ priv fn shots_frame(root: str, q: Query) -> std.json.Value
     let length = tape.length.to_u64()
     let at = if q.given.lookup("at") is .Some(text) { play_whole(text, "at", 0, length.saturating_sub(1))? } else { length }
     let shots: Vec<PictureShot> = []
-    let end = shots_play(root, q.project, [shots_build(dir, !q.given.contains("rules"))?], tape, [at], PicturePace {}, false, { move row => shots.append_move(move row) })?
+    let end = shots_play(root, q.project, [shots_build(dir, !q.given.contains("rules"))?], tape, [at], PicturePace { look: shots_look(q.given)? }, false, { move row => shots.append_move(move row) })?
     let shot = shots.pop() ?? fail Invalid { message: "The recording has no such moment" }
     let easel = easel_new(root, q.project, .None)
     let made = try { easel_develop(mut easel, [std.mem.take(mut shot.frame)])? }
@@ -307,7 +327,7 @@ priv fn shots_sheet(root: str, cwd: str, q: Query, compiler: str) -> str
     let width = typed_whole(project, "width")
     let height = typed_whole(project, "height")
     if close.view is .Some(v) { width = v.w * v.zoom; height = v.h * v.zoom }
-    let pace = PicturePace { between: close.between, fill: close.video || builds.len() > 1 }
+    let pace = PicturePace { between: close.between, fill: close.video || builds.len() > 1, look: shots_look(given)? }
     let known = close.between == 1 || pace.fill
     let pictures = shots_count(moments, close.between)
     let room = if close.video { SHOTS_FILM } else if close.view.is_none() { SHEET_MOST / builds.len() } else { sheet_grid(pictures, width, height, builds.len()).most }
