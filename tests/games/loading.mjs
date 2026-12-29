@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { mock } from "node:test"
 import { inflateSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
 import { pageHost } from "../../tools/lib/embed.mjs"
@@ -93,11 +94,17 @@ async function opening() {
   const { createPictures } = await import("../../platform/web/pictures.mjs")
   const asked = [], history = new Uint32Array(100), side = 1024
   const real = { Worker: globalThis.Worker, fetch: globalThis.fetch, window: globalThis.window, document: globalThis.document }
-  let worker, sent = 0
+  // Byte limits and cancellation must not depend on the host getting a full 1.5 ms slice.
+  let worker, sent = 0, elapsed = 0, copyTime = 0
+  const clock = mock.method(performance, "now", () => elapsed)
   globalThis.Worker = class { constructor() { worker = this } addEventListener() {} postMessage(job) { asked.push(job) } }
   Object.assign(globalThis, { window: {}, document: {}, fetch: async () => new Response(new Uint8Array(8)) })
   try {
-    const gl = new Proxy({}, { get: (_, name) => name === "getParameter" ? () => 4096 : name === "texSubImage2D" ? (...a) => { sent += a[4] * a[5] * 4 } : /^[A-Z]/.test(name) ? 0 : () => {} })
+    const gl = new Proxy({}, { get(_, name) {
+      if (name === "getParameter") return () => 4096
+      if (name === "texSubImage2D") return (...a) => { sent += a[4] * a[5] * 4; elapsed += copyTime }
+      return /^[A-Z]/.test(name) ? 0 : () => {}
+    } })
     const pictures = createPictures({ history: 100, messages: { words: 0 }, pictures: { places: 1, first: 1, kind: 4, paths: ["a", "b"] } }, () => {}, () => {})
     pictures.bind(history.buffer, 0)
     const frames = async file => {
@@ -127,8 +134,18 @@ async function opening() {
     const band = { place, ticket, width: 8, height: 32, rows: 8, y: 0, port, more: true,
       levels: [8, 4, 2, 1].map(n => new Uint8Array(4 * n * n)) }
     await worker.onmessage({ data: band })
+    // The first copy exhausts this frame. Keep the buffer until all four levels are on the card.
+    sent = 0
+    copyTime = 2
     pictures.upload()
+    assert.equal(sent, 8 * 8 * 4)
+    assert.equal(replies.length, 0)
     assert.equal(pictures.waiting(words(4, 2, 0, 1)), true)
+    copyTime = 0
+    pictures.upload()
+    assert.equal(sent, (64 + 16 + 4 + 1) * 4)
+    assert.equal(pictures.waiting(words(4, 2, 0, 1)), true)
+    assert.equal(replies.length, 1)
     assert(replies[0] instanceof ArrayBuffer)
     history[99] = 0x80000002
     pictures.follow()
@@ -139,7 +156,10 @@ async function opening() {
     assert.equal(asked.at(-1).file, 2)
     assert.notEqual(asked.at(-1).ticket, ticket)
     assert.equal(pictures.waiting(words(4, 2, 0, 2)), true)
-  } finally { Object.assign(globalThis, real) }
+  } finally {
+    clock.mock.restore()
+    Object.assign(globalThis, real)
+  }
 }
 
 // Compare the shipped module with a byte-at-a-time implementation. Use a
@@ -534,9 +554,11 @@ async function browser(engine, game, world) {
     replay(world, tape)
     assert.deepEqual(world.s, state)
     await compare(page)
-    if (engine.name() === "chromium") { // what --evidence and a shader that tools/shade refuses ask for
+    if (engine.name() === "chromium") { // Exercise overlapping requests against both painters.
       const { pictures } = await load("pixels/pictures"), { buffer, byteOffset, byteLength } = world.frame(256).slice()
-      const { darkroom } = await load("pixels/camera"), frame = Buffer.from(buffer, byteOffset, byteLength), at = 4 * (18 + game.pictures.first)
+      const frame = Buffer.from(buffer, byteOffset, byteLength), at = 4 * (18 + game.pictures.first)
+      // The camera lends its pixels until the next draw. Copy them inside the same turn.
+      const paint = async list => Uint8Array.from(await camera(new Uint32Array(Uint8Array.from(list).buffer), game.width, game.height))
       const [one, two] = [at, at + 4].map(at => frame.readUInt32LE(at))
       // The third frame needs a picture in the first place that the second is just replacing. One file is a PNG and the other a
       // WebP, so either may be there first.
@@ -546,9 +568,10 @@ async function browser(engine, game, world) {
           ids.forEach((id, i) => list.writeUInt32LE(id, at + 4 * i))
           return list
         })
-        for (const list of lists) expected.push(Uint8Array.from(await camera(new Uint32Array(Uint8Array.from(list).buffer), 128, 64)))
+        for (const list of lists) expected.push(await paint(list))
         const draw = async present => [await present(lists[0]), ...await Promise.all(lists.slice(1).map(list => present(list)))]
-        for (const shown of [await pictures(game, draw), await darkroom(game, undefined, draw)]) for (const [i, picture] of shown.entries()) {
+        const queued = await draw(list => camera.inTurn(() => paint(list)))
+        for (const shown of [await pictures(game, draw), queued]) for (const [i, picture] of shown.entries()) {
           for (const [n, other] of expected.entries()) assert.equal(difference(other, picture, 128).same, n === i, `frame ${i} against ${n}`)
         }
       }
