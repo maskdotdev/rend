@@ -319,6 +319,19 @@ done
         grep -qF "examples/lantern/export.json" reason
         grep -qF "line 1 column" reason
     )
+    ./rend blood test tools/bundle --format=compact > tested
+    grep -qE '^ok .* executed=[1-9][0-9]* .* failed=0 ' tested
+    mkdir page
+    printf '%s\n' 'import { twice, unused } from "./b.mjs"' 'console.log(twice(4))' > page/a.mjs
+    printf '%s\n' 'const one = 1' 'export const twice = n => n * (one + one), unused = 5' > page/b.mjs
+    ./rend bundle page/a.mjs --out page/one.mjs
+    grep -qxF 'let o=$=>$*2;console.log(o(4))' page/one.mjs
+    echo 'const one = 2' >> page/b.mjs
+    if ./rend bundle page/a.mjs --out page/one.mjs 2> reason; then
+        echo "The bundler accepted a name declared twice" >&2
+        exit 1
+    fi
+    grep -qF "page/b.mjs:3:7: 'one' is declared twice" reason
     ./rend blood test tools/line --format=compact > tested
     grep -qE '^ok .* executed=[1-9][0-9]* .* failed=0 ' tested
     ./rend line --help > help
@@ -346,4 +359,4 @@ for x in 28 140 252; do
     dd if="$dir/crows.rgba" bs=4 skip=$((286 * 1024 + x)) count=1 2>/dev/null | cmp "$dir/eye.rgba" -
 done
 cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
-echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
+echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. A web program became one file. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

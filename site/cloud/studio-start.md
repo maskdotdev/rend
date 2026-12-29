@@ -16,7 +16,7 @@ The first start installs the project's npm dependencies, headless Chromium for u
 
 ## Install missing tools
 
-Studio needs Node.js 22.16 or newer with npm, Bun, Git, Clang with WebAssembly support and the LLVM WebAssembly linker. If you already have these tools, the check above will find them on your PATH. You can also set `BLOOD_CLANG` and `BLOOD_WASM_LD` to the full paths of your compiler and linker.
+Studio needs Node.js 22.16 or newer with npm, Git, Clang with WebAssembly support and the LLVM WebAssembly linker. If you already have these tools, the check above will find them on your PATH. You can also set `BLOOD_CLANG` and `BLOOD_WASM_LD` to the full paths of your compiler and linker.
 
 ### Mac
 
@@ -26,11 +26,10 @@ Use an Apple silicon Mac with macOS 15 or later. Install the [Xcode Command Line
 xcode-select --install
 ```
 
-After the installer finishes, [Homebrew](https://brew.sh/) can install [Node.js](https://formulae.brew.sh/formula/node), [Bun](https://bun.sh/docs/installation) and [LLD](https://formulae.brew.sh/formula/lld), which provides `wasm-ld`. Skip anything you already have.
+After the installer finishes, [Homebrew](https://brew.sh/) can install [Node.js](https://formulae.brew.sh/formula/node) and [LLD](https://formulae.brew.sh/formula/lld), which provides `wasm-ld`. Skip anything you already have.
 
 ```sh
 brew install node lld
-brew install oven-sh/bun/bun
 ./studio --check
 ```
 
@@ -43,17 +42,15 @@ brew install llvm
 
 ### Linux
 
-Use x86-64 or arm64. On Ubuntu 26.04 you can install the build tools with the commands below. The [Bun](https://bun.sh/docs/installation) command installs it for your user account. Keep this terminal open while you start Studio.
+Use x86-64 or arm64. On Ubuntu 26.04 you can install the build tools with the commands below.
 
 ```sh
 sudo apt-get update
 sudo apt-get install nodejs npm git curl ca-certificates build-essential clang-20 lld-20 tar util-linux
-npm install --global --prefix "$HOME/.local" bun
-export PATH="$HOME/.local/bin:$PATH"
 ./studio --check
 ```
 
-If Bun is missing in a new terminal, run the `export PATH` line again. For other distributions, use [Node.js with npm](https://nodejs.org/en/download) and [LLVM 20](https://apt.llvm.org/) or newer.
+For other distributions, use [Node.js with npm](https://nodejs.org/en/download) and [LLVM 20](https://apt.llvm.org/) or newer.
 
 For signed update trials, Chromium needs system libraries. If they are missing, stop Studio and run this command after the first launch. Review the requested packages before installing them.
 

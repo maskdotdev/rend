@@ -22,7 +22,7 @@ const opening = html => [...html.split("<script")[0].matchAll(/<link rel="preloa
 const hash = data => createHash("sha256").update(data).digest("hex")
 
 try {
-  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib",
+  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib",
     "tools/shade", "platform/course", "tools/preview", "tools/art/pack.mjs", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }

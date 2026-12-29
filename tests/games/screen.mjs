@@ -21,7 +21,7 @@ const words = (...data) => new Uint32Array(data)
 const phone = words(1, 6, 390, 844, 40, 12, 20, 8), desk = words(1, 6, 1440, 900, 0, 0, 0, 0)
 
 async function check() {
-  const files = ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib", "tools/shade",
+  const files = ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
     "platform/course", "platform/quads", "tools/preview", "tools/art/pack.mjs", "tools/art/prepare.mjs", "platform/web", "platform/updates"]
   for (const file of files) {
     cpSync(file, join(dir, file), { recursive: true })

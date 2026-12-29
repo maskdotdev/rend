@@ -24,6 +24,7 @@
 #   ./rend devices GAME    play the same 10,000 ticks on every device and compare every bit
 #   ./rend pace GAME       measure how smoothly a device shows a game at its full resolution
 #   ./rend line SERVER     put a slow, uneven or breaking line between your page and its server
+#   ./rend bundle FILE     put a web module and all that it imports into one short file
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play Fractara on Mac and web, or search from the terminal
@@ -33,7 +34,7 @@
 #   ./rend ota game ...    sign and activate a game update
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
-#   ./rend tools native    check the Clang that Blood would use and print it. Try wasm or bun too
+#   ./rend tools native    check the Clang that Blood would use and print it. Try wasm too
 #
 # GAME is a name from ./rend games, or the path of a game's folder anywhere. A path has a slash or is just "." or "..".
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
@@ -147,18 +148,16 @@ if [ "${1:-}" = tools ]; then
             need_wasm
             node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' 2>/dev/null ||
                 die 'Install Node.js 20 or newer and put node on PATH.'
-            "$root/rend" tools bun >/dev/null
             "$root/rend" blood-path --prepare >/dev/null
-            printf 'Ready for ./rend new, dev and web export (Blood %s, %s, %s, Node %s, Bun %s)\n' \
-                "$blood_version" "$clang" "$wasm_ld" "$(node --version)" "$(bun --version)" ;;
+            printf 'Ready for ./rend new, dev and web export (Blood %s, %s, %s, Node %s)\n' \
+                "$blood_version" "$clang" "$wasm_ld" "$(node --version)" ;;
         2:native) need_clang 16 'Native builds'; printf '%s\n' "$clang" ;;
         # The checks also build code that Clang 16 and 17 reject.
         2:check) need_clang 18 'The checks'; printf '%s\n' "$clang" ;;
         2:wasm) need_wasm; printf '%s\n%s\n' "$clang" "$wasm_ld" ;;
         # Quick when the linker exists. An old Clang is the first thing to fix when it does not.
         2:wasm-ld) select_wasm_ld || need_wasm; printf '%s\n' "$wasm_ld" ;;
-        2:bun) command -v bun || die 'Web pages need Bun. Install it from https://bun.sh and put bun on PATH.' ;;
-        *) die 'Usage: ./rend tools native|check|wasm|wasm-ld|bun|starter' ;;
+        *) die 'Usage: ./rend tools native|check|wasm|wasm-ld|starter' ;;
     esac
     exit
 fi
@@ -525,6 +524,15 @@ if [ "${1:-}" = line ]; then
     fi
     # Every visitor takes two sockets, and a Mac's terminal allows 256.
     case $(ulimit -S -n) in unlimited|[0-9][0-9][0-9][0-9]*) ;; *) ulimit -S -n 4096 2>/dev/null || : ;; esac
+    exec "$tool" "$@"
+fi
+if [ "${1:-}" = bundle ]; then
+    shift
+    select_tool bundle tools/bundle
+    if [ ! -x "$tool" ]; then
+        find_blood
+        with_lock bundle build_tool bundle tools/bundle
+    fi
     exec "$tool" "$@"
 fi
 project_command=${1:-}

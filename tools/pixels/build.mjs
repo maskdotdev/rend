@@ -371,13 +371,16 @@ function fill(file, values) {
   return text
 }
 
+// A page is built again after an edit of what put it together.
+const bundler = () => readdirSync(here("tools/bundle/src")).filter(file => file.endsWith(".blood") && !file.endsWith("_tests.blood")).sort()
+  .map(file => "tools/bundle/src/" + file)
+
 // Only the host goes through the bundler. The large binary block stays
 // outside the JavaScript parser, both here and in the browser.
 function minify(dir, source, flags = {}) {
   const entry = join(dir, "host.mjs"), result = join(dir, "host.min.mjs")
   writeFileSync(entry, source)
-  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=esm", "--minify",
-    ...Object.entries(flags).flatMap(([key, value]) => ["--define", "import.meta." + key + "=" + value]), "--outfile", result])
+  run("./rend", ["bundle", entry, "--out", result, ...Object.entries(flags).flatMap(([key, value]) => ["--define", "import.meta." + key + "=" + value])])
   const script = readFileSync(result, "utf8").replace(/<\/script/gi, "<\\/script")
   rmSync(entry)
   rmSync(result)
@@ -481,7 +484,6 @@ export function serveFile(project, path, res) {
 export async function web(project, { demo = false, tape = null, rematch = false, at, preview = false, playtest = false,
   pace = false, online = false } = {}) {
   if (demo && !project.demo) throw Error(`${project.title} has no demo`)
-  find("bun")
   const practice = !!(project.typed && rematch)
   if (practice && (!tape || demo || preview || playtest || pace || online)) throw Error("Practice needs a standalone recording")
   if (practice && at !== undefined && (!Number.isSafeInteger(at) || at < 0 || at >= 0xffffffff)) throw Error("Invalid practice index")
@@ -490,8 +492,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   project = await sized(project, dirname(module))
   const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
   const helpers = ["platform/web/unpack.mjs"], pads = Object.keys(buttons ?? {}).length > 0
-  // Only what a game asks for enters its page. The bundler finds these by their paths from the build folder, because
-  // it counts the letters of a path when it shortens names. A full path would put the checkout into the page's bytes.
+  // Only what a game asks for enters its page. The bundler finds these by their paths from the build folder.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
   const { messages, screen, fingers, typing, pictures } = project
   const settingsPanel = !!(music || vibration)
@@ -552,8 +553,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       parts.push(file)
     }
   }
-  const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
-    JSON.stringify([project, demo, rematch, ...(practice ? [at] : []), tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : []), ...(pages ? [pictures?.fonts ? pages.maskEncoder() : pages.encoder()] : []), ...(pictures?.bake || presentation?.blocks ? [pages.bakeKey()] : [])]) + toolchain("bun --version"))
+  const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", ...bundler(), module, ...(art ? [art] : [])],
+    JSON.stringify([project, demo, rematch, ...(practice ? [at] : []), tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : []), ...(pages ? [pictures?.fonts ? pages.maskEncoder() : pages.encoder()] : []), ...(pictures?.bake || presentation?.blocks ? [pages.bakeKey()] : [])]) + toolchain())
   const name = project.title + ".html"
   const dir = await cached(project, "page", key, async dir => {
     const code = deflateSync(read(module), { level: 9 }), images = !art ? Buffer.alloc(0) : pages ? pages.lighter(read(art)) : read(art)

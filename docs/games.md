@@ -366,7 +366,7 @@ The first visit fetches the page, code and packed art. Together they must fit `d
 - `node tests/games/pictures.mjs` compares pictures from the terminal with Chromium, for every game that draws packets.
 - `./tools/check-games --live` exercises recordings in Mac, Chromium and WebKit, live commands in Mac and Chromium, hidden Mac previews and downloaded portable Mac apps. It requires an unlocked Apple silicon Mac, Playwright, local assets and the [portable build tools](milestone-6.md). Keep the windows visible.
 - `./tools/check-games --packages android,ios-simulator,windows` builds every game for the requested targets in a temporary folder and verifies the code inside the downloads. Use any comma-separated list your workstation can build. This check does not start device windows.
-- On Linux, `xvfb-run -a node tests/games/portable.mjs` checks the packaged SDL applications with a virtual display. On either Linux or Mac, append game names to select a subset. The check also builds the matching web downloads and needs Bun.
+- On Linux, `xvfb-run -a node tests/games/portable.mjs` checks the packaged SDL applications with a virtual display. On either Linux or Mac, append game names to select a subset. The check also builds the matching web downloads.
 - `./tools/check-games --full --live` also installs a signed release of the unlisted game, changes its renderer twice and confirms that Mac and web clients keep the same saved profile.
 - `./tools/check-pixels --live` edits running games, tests invalid builds and checks signed updates and recovery across renderers. For actual server outcomes use `./tools/check-fractara --live --duo --evidence .rend/qa/runs`.
 

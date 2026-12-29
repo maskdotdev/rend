@@ -280,7 +280,6 @@ async function main() {
     throw Error(`The ${blood ? "Blood" : "light"} player needs a one-button sprite game, and ${project.title} is not one`)
   }
   tools("wasm")
-  if (opts.targets.some(t => t.name === "web")) tools("bun")
   mkdirSync(state, { recursive: true })
   const bundle = mkdtempSync(join(state, "game-"))
   try {
