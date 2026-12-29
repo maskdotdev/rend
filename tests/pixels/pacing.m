@@ -156,9 +156,35 @@ static void list_then_surface(bool in_time) {
     else expect(display.maximumDrawableCount == 2, "a list returned after the cutoff cannot be helped by a third surface");
 }
 
+static id<MTLCommandBuffer> finishing;
+static void remember(id<MTLCommandBuffer> work, id<CAMetalDrawable> next) {
+    (void)next;
+    finishing = work;
+}
+
 static void quiet_display(void) {
-    for (int i = 0; i < 128; ++i) { [display free]; show(0.5); }
-    display.maximumDrawableCount = 2;
+    // Real completions, independent of machine speed. Recover an occasional slow offer
+    // within its refresh. A single late answer must not restart the whole recovery.
+    quads_watch = remember;
+    int n = 0;
+    while (n < 800 && display.maximumDrawableCount == 3) {
+        if (n % 48 == 42) {
+            __block bool used = false;
+            if (!quads_defer(display, DBL_MAX, ^{ used = show(0); })) break;
+            [display free];
+            for (int j = 0; j < 500 && !used; ++j) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+            if (!used) break;
+        } else {
+            [display free];
+            if (!show(0.5)) break;
+        }
+        [finishing waitUntilCompleted];
+        finishing = nil;
+        ++n;
+    }
+    quads_watch = NULL;
+    expect(n >= 120, "a short lull does not retire the extra surface");
+    expect(display.maximumDrawableCount == 2, "after recovery the player returns to two surfaces on its own");
 }
 
 static void both_late(bool surface_first) {

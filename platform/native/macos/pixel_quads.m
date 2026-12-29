@@ -58,7 +58,8 @@ static dispatch_group_t answered; // The asking thread owns the drawable until i
 static id<CAMetalDrawable> drawable;
 static enum { NO_REQUEST, ASKED, WAITING_FOR_LIST, DEFERRED, LATE } request; // A request can outlive several refreshes.
 static bool surface_ready; // Acquiring a surface and using it before the deadline are separate events.
-static unsigned surface_pressure;
+static unsigned surface_pressure, quiet_left, quiet_goal;
+static double reduced; // Last attempt to run with one fewer drawable.
 static dispatch_block_t pending_draw;
 static double pending_deadline;
 static bool listening_for_frame;
@@ -606,24 +607,47 @@ double quads_earliest(double timestamp, double target) {
     return MAX(timestamp, MIN(sent + period * 9 / 16, timestamp + period / 3));
 }
 
-// Waits for the answer. Two pictures show a key sooner than three and take less memory. A game that draws for long needs
+// Two pictures show a key sooner than three and take less memory. A game that draws for long needs
 // the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
 // picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
+static void size_pool(CAMetalLayer *layer) {
+    if (surface_pressure) surface_pressure--;
+    if (surface_pressure > 80) {
+        surface_pressure = 80;
+        if (layer.maximumDrawableCount < 3) {
+            layer.maximumDrawableCount = 3;
+            // If the smaller pool immediately fell behind, back off before trying again.
+            quiet_goal = !quiet_goal || sent - reduced > 2 ? 120 : MIN(quiet_goal * 4, 1920u);
+            quiet_left = quiet_goal;
+        }
+    }
+    if (quiet_left) {
+        // Only count a ready surface with both lists free. The current list is already
+        // ours. Poll the other without waiting, after nextDrawable has returned.
+        if (surface_pressure || !drawable) quiet_left = quiet_goal;
+        else if (request != ASKED || dispatch_group_wait(reading[(turn + 1) % FRAMES], DISPATCH_TIME_NOW))
+            quiet_left = MIN(quiet_goal, quiet_left + 8); // A recovery within this refresh cancels eight good answers.
+        else if (!--quiet_left) {
+            layer.maximumDrawableCount = 2;
+            reduced = sent;
+        }
+    }
+}
+
 static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
     if (!surface_ready && waited(answered, latest)) {
         if (request == ASKED) surface_pressure += 8;
         request = LATE;
         return false;
     }
-    request = NO_REQUEST;
-    if (surface_pressure) surface_pressure--;
-    if (surface_pressure > 80 && layer.maximumDrawableCount < 3) layer.maximumDrawableCount = 3;
     const CGSize size = layer.drawableSize; // After a resize the first answer can still have the old one.
     if (drawable.texture.width != size.width || drawable.texture.height != size.height) drawable = nil;
 #ifdef REND_TRIAL
     // A request from before the trial started can still return a display-only texture.
     if (quads_receipt && drawable.texture.framebufferOnly) drawable = nil;
 #endif
+    if (surface_pressure || quiet_left) size_pool(layer);
+    request = NO_REQUEST;
     return drawable != nil;
 }
 
