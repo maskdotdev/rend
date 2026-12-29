@@ -97,9 +97,12 @@ fn Cover.box(mut c: Cover, a: Spot, b: Spot, pen: Pen) -> Way {
     let ox = near(n.x)
     let oy = near(n.y)
     c.edge(a.x + ox, a.y + oy, b.x + ox, b.y + oy)
-    c.edge(b.x + ox, b.y + oy, b.x - ox, b.y - oy)
     c.edge(b.x - ox, b.y - oy, a.x - ox, a.y - oy)
-    c.edge(a.x - ox, a.y - oy, a.x + ox, a.y + oy)
+    // The ends go through the point itself, so that the round pieces have exactly these edges too.
+    c.edge(b.x + ox, b.y + oy, b.x, b.y)
+    c.edge(b.x, b.y, b.x - ox, b.y - oy)
+    c.edge(a.x - ox, a.y - oy, a.x, a.y)
+    c.edge(a.x, a.y, a.x + ox, a.y + oy)
     n
 }
 

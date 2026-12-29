@@ -249,6 +249,78 @@ test "lines have their width, and corners and ends are round" {
     assert (area.to_f64() - want).abs() < want * 0.005
 }
 
+/// How far a point is from a line through `way`, squared.
+priv fn away(way: Vec<i64>, px: i64, py: i64) -> f64 {
+    let best = 1000000000000.0f64
+    for i in 0..way.len() / 2 - 1 {
+        let ax = way[2 * i].to_f64()
+        let ay = way[2 * i + 1].to_f64()
+        let dx = way[2 * i + 2].to_f64() - ax
+        let dy = way[2 * i + 3].to_f64() - ay
+        let x = px.to_f64() - ax
+        let y = py.to_f64() - ay
+        let t = std.num.clamp((x * dx + y * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+        best = std.num.min(best, (x - t * dx) * (x - t * dx) + (y - t * dy) * (y - t * dy))
+    }
+    best
+}
+
+test "a line covers all that is near it and nothing else" (seed: u64) {
+    let dice = seed * 104729 + 3
+    let way: Vec<i64> = []
+    for _ in 0..12u64 {
+        dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        way.push(((dice >> 33) % 4600).to_i64() - 250)
+    }
+    let s = sketch("roads")
+    draw(mut s, 2, [way.clone()], "")
+    // 128 pixels of 32 units each, and a line 16 pixels wide.
+    let out = show(one(s), 128, Piece {}, [Rule { layer: "roads", color: RED, width: 16 * 256 }], [])?
+    let near = 7.2 * 32.0f64
+    let far = 8.8 * 32.0f64
+    for y in 0..128i64 {
+        for x in 0..128i64 {
+            let d = away(way, x * 32 + 16, y * 32 + 16)
+            let it = red(out[(y * 128 + x).to_u64()])
+            if d < near * near { assert it == 255 } else if d > far * far { assert it == 0 }
+        }
+    }
+}
+
+test "shapes that run opposite ways still add up" {
+    let s = sketch("houses")
+    let back: Vec<i64> = [1000, 1000, 1000, 3000, 3000, 3000, 3000, 1000]
+    draw(mut s, 3, [square(500, 500, 2000)], "")
+    draw(mut s, 3, [back], "")
+    let out = show(one(s), 32, Piece {}, [Rule { layer: "houses", color: RED }], [])?
+    assert red(out[12 * 32 + 12]) == 255 // where both are
+    assert red(out[6 * 32 + 6]) == 255 && red(out[21 * 32 + 21]) == 255 && red(out[6 * 32 + 26]) == 0
+}
+
+test "pieces of any shape and any size fit" (seed: u64) {
+    let dice = seed * 31337 + 11
+    let s = sketch("land")
+    for _ in 0..12u64 {
+        let ring: Vec<i64> = []
+        for _ in 0..10u64 {
+            dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            ring.push(((dice >> 33) % 12000).to_i64() - 4000)
+        }
+        draw(mut s, 3, [ring.clone()], "")
+        draw(mut s, 2, [ring], "")
+    }
+    let rules = [Rule { layer: "land", color: 0xff000090 }, Rule { layer: "land", color: 0x00ff00b0, width: 1234, dash: 9000, gap: 5000 },
+        Rule { layer: "land", color: 0x0000ff70, width: 3000 }]
+    let bytes = one(s)
+    let whole = show(bytes, 512, Piece {}, rules, [])?
+    for py in 0..8u32 {
+        for px in 0..8u32 {
+            let some = show(bytes, 64, Piece { deeper: 3, x: px, y: py }, rules, [])?
+            for y in 0..64u32 { for x in 0..64u32 { assert some[(y * 64 + x).to_u64()] == whole[((py * 64 + y) * 512 + px * 64 + x).to_u64()] } }
+        }
+    }
+}
+
 test "dashes take their share of a line" {
     let s = sketch("rail")
     draw(mut s, 2, [[0, 2048, 1000, 2048, 1001, 2048, 4096, 2048]], "")
