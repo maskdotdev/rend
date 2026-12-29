@@ -3,7 +3,7 @@ namespace projects
 
 priv const ART_LIMIT: u32 = 16 << 20
 /// The code that decides what a package contains.
-priv const ART_CODE: [str; 6] = ["packet", "texture", "media_recipe", "art_build", "kept", "core"]
+priv const ART_CODE: [str; 6] = ["packet", "texture", "media_recipe", "art_build", "kept", "common"]
 
 /// The path of game.rpk, or an empty text for a game without art.
 priv fn art_build(root: str, project: std.json.Value) -> str
@@ -42,7 +42,7 @@ priv fn art_build(root: str, project: std.json.Value) -> str
             if prepared != "" {
                 bytes = recipe_read(prepared)?
                 let _ = try { packet_prepared(mut bytes)? } catch { Invalid { message } => fail packet_invalid("Cannot read $prepared: $message") }
-            } else if parts is .Some(recipe) { bytes = recipe_block(root, recipe, project, false)?[32..].to_vec() }
+            } else if parts is .Some(recipe) { bytes = cell_packed(recipe_raw(root, recipe)?)[32..].to_vec() }
             if shown {
                 art_warn(root, project, atlas)?
                 bytes = packet_pack(root, project, bytes, atlas)?

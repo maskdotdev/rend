@@ -174,7 +174,7 @@ priv fn siege_batch(root: str, size: SiegeSize) -> std.json.Value
     let header = "${std.path.parent(world) ?? "."}/game.h"
     let home = "$root/platform/agents"
     let name = if player_mac() { "worlds.dylib" } else { "worlds.so" }
-    let cc = std.os.env("CC") ?? "cc"
+    let cc = std.os.env("CC") ?? player_ask("$root/rend", ["tools", "native"], root, player_tools(root, "native")?.env)?.trim().clone()
     let settings = kept_hash([name.clone(), kept_hash(kept_code(root, SIEGE_CODE)?), app_run(cc, ["--version"], root)?])
     let inputs: Vec<str> = [world.clone(), header.clone(), "$home/worlds.c", "$home/worlds.h"]
     let dir = kept_folder("$root/.rend/siege/batch", "The training library", || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]), { dir =>

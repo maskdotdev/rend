@@ -1,0 +1,99 @@
+namespace riftfall_art
+
+// Everything that goes into Riftfall's one atlas. The creatures come from a Fractara checkout and are never copied into
+// this repository. Without one the original cast plays every role.
+
+priv const APPROVED: str = "assets/runtime-source/mob-atlases/source/approved/dungeon"
+priv const DRAGONS: str = "apps/fractara-marketing/public/images/claim/boss"
+priv const BLOOM: str = "packages/client/public/sprites/mobs/bloom"
+priv const CHAMBERS: u64 = 11
+
+/// One sheet with a creature for each map, in the order of the maps. `stand_in` is the sheet of the original cast that
+/// fills it without a checkout.
+priv struct Row { width: u64, height: u64, stand_in: u64, names: Vec<str> }
+
+/// The third row has the guardians, which are drawn one at a time. The fourth scout uses the animated original in combat.
+priv fn rows() -> Vec<Row> {
+    [
+        Row { width: 54, height: 50, stand_in: 1, names: ["$APPROVED/pit_guardian.png", "$APPROVED/dire_rat.png", "$APPROVED/skeletal_warrior.png",
+            "$APPROVED/phase_lord.png", "$APPROVED/dryad.png", "$APPROVED/dire_beast.png", "$APPROVED/deep_one.png",
+            "$DRAGONS/wyrmling.webp", "$APPROVED/anchor_sentinel.png", "$BLOOM/sproutling-v1.png"] },
+        Row { width: 74, height: 72, stand_in: 3, names: ["$APPROVED/ancestor_shaman.png", "$APPROVED/sludge_golem.png",
+            "$APPROVED/spectral_guardian.png", "$APPROVED/rift_aberration.png", "$APPROVED/treant.png", "$APPROVED/chimera.png",
+            "assets/runtime-source/mobs/siren-v1/siren-idle-alpha-master-v1.png", "$DRAGONS/cinder_drake.webp",
+            "$APPROVED/riftforged_construct.png", "$BLOOM/rose-knight-v1.png"] },
+        Row { width: 134, height: 120, stand_in: 4, names: ["$APPROVED/krogar.png", "$APPROVED/the_rat_king.png", "$APPROVED/grandmaster_shin.png",
+            "$APPROVED/phase_lord.png", "$APPROVED/mother_tree_guardian.png", "$APPROVED/chimera_king.png",
+            "$APPROVED/leviathans_avatar.png", "$DRAGONS/ancient_dragon.webp", "$APPROVED/aethyron.png",
+            "assets/runtime-source/bosses/bloom-queen-v1/bloom-queen-open-sun.png"] },
+        Row { width: 84, height: 80, stand_in: 3, names: ["$APPROVED/fractured_smith.png", "$APPROVED/living_keystone.png", "$BLOOM/thorn-seneschal-v1.png"] },
+        Row { width: 52, height: 42, stand_in: 2, names: ["$BLOOM/pollen-moth-v1.png"] },
+    ]
+}
+priv const GUARDIANS: u64 = 2
+
+priv fn recipe(root: str) -> projects.Recipe needs { std.sys.Fs } fails { projects.Invalid } {
+    projects.Recipe.open(root, "$root/examples/riftfall/assets/classic.json", 960, 540, 22050)?
+}
+
+/// Trims the transparent margin of each creature and fits its silhouette to its role. The player draws from the center
+/// of a frame, including during a turn.
+priv fn creatures(mut job: easel.Job, original: projects.Recipe, row: Row, source: str) -> projects.Texture
+    needs { std.sys.Fs } fails { projects.Invalid } {
+    let count = row.names.len()
+    if source != "" {
+        let files: Vec<Vec<u8>> = []
+        for name in row.names { files.push(job.read("$source/$name")?) }
+        return projects.fit_row(projects.FitRow { width: row.width, height: row.height, count, mirror: true }, files)?
+    }
+    let (file, cell_w, cell_h) = original.sheet(row.stand_in)?
+    projects.fit_row(projects.FitRow { width: row.width, height: row.height, count, cell_w, cell_h, percent: 90 }, [job.read(file)?])?
+}
+
+/// The recipe with the whole cast, and the guardians by themselves.
+priv fn cast_of(mut job: easel.Job, source: str, quads: bool) -> (projects.Recipe, projects.Texture) needs { std.sys.Fs } fails { projects.Invalid } {
+    let original = recipe(job.root)?
+    let all = recipe(job.root)?
+    if quads { all.backdrops([])? } else { all.backdrops(["cover.mrl"])? }
+    let guardians: Option<projects.Texture> = .None
+    let sheets = rows()
+    for i in 0..sheets.len() {
+        let image = creatures(mut job, original, sheets[i], source)?
+        if i == GUARDIANS { guardians = .Some(image) } else { all.paint("roster-$i", image, sheets[i].width, sheets[i].height) }
+    }
+    let landmarks = "${job.root}/examples/riftfall/assets/landmarks.png"
+    all.paint("landmarks.png", projects.texture_png(job.read(landmarks)?, "landmarks.png")?, 44, 50)
+    job.watch(all.files())?
+    (all, guardians ?? fail projects.Invalid { message: "The cast has no guardians" })
+}
+
+/// The atlas of the players that draw pixels on the processor, with eleven chambers behind it.
+priv fn pixels(mut job: easel.Job, source: str) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+    let (all, guardians) = cast_of(mut job, source, false)?
+    let alone = projects.Recipe.blank(job.root, 960, 540)
+    alone.paint("guardians", guardians, rows()[GUARDIANS].width, rows()[GUARDIANS].height)
+    let plates: Vec<Vec<u8>> = []
+    for i in 1..CHAMBERS + 1 {
+        plates.push(projects.cell_plate(job.read("${job.root}/examples/riftfall/assets/chambers/$i.mrl")?, 480, 270, i)?)
+    }
+    scene(all.block()?, alone.block()?, plates)?
+}
+
+/// The sheet of the players with a graphics card, which have the guardians on it too and draw no chambers from here.
+priv fn quads(mut job: easel.Job, source: str) -> Quads needs { std.sys.Fs } fails { projects.Invalid } {
+    let (all, guardians) = cast_of(mut job, source, true)?
+    all.paint("guardians", guardians, rows()[GUARDIANS].width, rows()[GUARDIANS].height)
+    quad_bank(all.heard().block()?, all.cells()?)?
+}
+
+/// Paints the art for a renderer.
+priv fn draw() needs { std.sys.Fs, std.sys.Env } fails { projects.Invalid } {
+    let job = easel.Job.open()?
+    let source = job.checkout(job.variable("FRACTARA_ROOT"), "code/games/fractara", "assets/runtime-source/mob-atlases")
+    if job.renderer == "quads" {
+        let sheet = quads(mut job, source)?
+        job.write("riftfall.rpk", projects.packet_compress(sheet.block))?
+        job.write("cast.png", projects.palette_png(sheet.picture)?)?
+    } else { job.write("riftfall.rpk", projects.packet_compress(pixels(mut job, source)?))? }
+    (move job).finish()?
+}

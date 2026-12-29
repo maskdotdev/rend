@@ -128,7 +128,7 @@ priv fn player_tools(root: str, target: str) -> PlayerTools
         env = [row.clone() for row in env if !row.starts_with("$name=")]
         env.push("$name=$value")
     }
-    let compiler = std.os.env("REND_BLOOD") ?? ""
+    let compiler = std.sys.Env.var("REND_BLOOD") ?? ""
     if compiler == "" { compiler = player_ask("$root/rend", ["blood-path"], root, env)? }
     PlayerTools { compiler, env }
 }

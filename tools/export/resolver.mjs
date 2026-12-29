@@ -87,18 +87,6 @@ export const artGenerator = name => building("art-generator", [name])
 export const packPackets = project => packBinary("pack-packets", JSON.stringify(project))
 export function packCells(input) { return packBinary("pack-cells", input) }
 
-export function fitRow(files, { width, height, count = files.length, cellWidth = 0, cellHeight = 0, percent = 100, mirror = false, threshold = 32 }) {
-  if (files.length !== 1 && files.length !== count) throw Error("Expected one picture or a picture for each sprite")
-  function words(...values) {
-    const bytes = Buffer.alloc(4 * values.length)
-    values.forEach((v, i) => bytes.writeUInt32LE(v, 4 * i))
-    return bytes
-  }
-  const header = words(width, height, count, cellWidth, cellHeight, percent, Number(mirror), threshold)
-  const input = Buffer.concat([header, ...files.flatMap(file => [words(file.length), file])])
-  return packBinary("fit-row", input)
-}
-
 export const pngRows = input => packBinary("png-rows", input)
 export const iconRgb = input => packBinary("icon-rgb", input)
 export const paintPlate = input => packBinary("paint-plate", input)
@@ -144,22 +132,4 @@ export function runArtBinary(binary, args, input, maxBuffer = 32 << 20) {
   if (result.error) throw result.error
   if (result.status !== 0) throw Error(result.stderr.toString().trim() || "Blood could not assemble the artwork")
   return result.stdout
-}
-
-export function packPlates(files, width, height) {
-  const word = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }
-  const input = [word(width), word(height)]
-  for (const file of files) {
-    const data = readFileSync(file)
-    input.push(word(data.length), data)
-  }
-  const output = packBinary("pack-plates", Buffer.concat(input))
-  let at = 0
-  const plates = files.map(() => {
-    const n = output.readUInt32LE(at)
-    at += 4 + n
-    return output.subarray(at - n, at)
-  })
-  if (at !== output.length) throw Error("Incomplete Blood plate batch")
-  return plates
 }

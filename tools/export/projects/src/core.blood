@@ -313,61 +313,6 @@ priv fn core_text(value: std.json.Value, name: str, max: u64, config: str) -> st
     fail Invalid { message: "$config needs $name of 1 to $max printable characters" }
 }
 
-// Reads a value the way JavaScript does.
-
-/// An object as JSON.parse leaves it. The last of two equal keys counts, array indexes come first in ascending
-/// order, and a number is written without a needless fraction or exponent.
-priv fn canonical(value: std.json.Value) -> std.json.Value {
-    match value {
-        .Number { .. } => core_number(value),
-        .List { items } => {
-            let out = std.buf.new<std.json.Value>()
-            for i in 0..items.len() { out.push(canonical(items.get(i))) }
-            .List { items: out }
-        },
-        .Object { keys, values } => {
-            let last = Map.new<str, u64>()
-            for i in 0..keys.len() { last.insert(keys.get(i).clone(), i) }
-            let indexes: Vec<(u64, u64)> = []
-            let names: Vec<u64> = []
-            for key in last.keys_view() {
-                let at = last.lookup(key) ?? 0
-                if core_index(key) is .Some(n) { indexes.push((n, at)) } else { names.push(at) }
-            }
-            indexes.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => a.0.cmp(b.0) })
-            let out = std.json.object()
-            for pair in indexes { out.push(keys.get(pair.1), canonical(values.get(pair.1))) }
-            for at in names { out.push(keys.get(at), canonical(values.get(at))) }
-            out.finish()
-        },
-        _ => value.clone(),
-    }
-}
-
-priv fn core_number(value: std.json.Value) -> std.json.Value {
-    let .Some(n) = value.as_f64() else { return value.clone() }
-    if n > -9007199254740992.0 && n < 9007199254740992.0 && std.f64.floor(n) == n {
-        return std.json.Value.from_i64(n.to_i64())
-    }
-    std.json.Value.from_f64(n)
-}
-
-/// The number in a property name that JavaScript treats as an array index.
-priv fn core_index(key: str) -> Option<u64> {
-    if key == "0" { return .Some(0) }
-    if key.len() > 10 || !core_digits(key) { return .None }
-    let n: u64 = 0
-    for i in 0..key.len() { n = n * 10 + (key.byte(i) - 48).to_u64() }
-    if n < 4294967295 { .Some(n) } else { .None }
-}
-
-// Digits without a zero in front.
-priv fn core_digits(text: str) -> bool {
-    if text.is_empty() || text.byte(0) == 48 { return false }
-    for i in 0..text.len() { if text.byte(i) < 48 || text.byte(i) > 57 { return false } }
-    true
-}
-
 priv fn core_integer(value: std.json.Value) -> Option<u64> {
     let .Some(n) = value.as_f64() else { return .None }
     if n >= 0.0 && n < 9007199254740992.0 && std.f64.floor(n) == n { .Some(n.to_u64()) } else { .None }
@@ -403,12 +348,6 @@ priv fn core_empty(value: std.json.Value) -> bool {
 priv fn core_or_empty(value: std.json.Value, key: str) -> std.json.Value {
     let found = field(value, key)
     if found.is_null() { std.json.object().finish() } else { found }
-}
-
-priv fn core_keys(value: std.json.Value) -> Vec<str> {
-    let out: Vec<str> = []
-    if value is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
-    out
 }
 
 priv fn core_list(names: [str]) -> std.json.Value {
@@ -454,11 +393,6 @@ priv fn core_different(list: std.json.Value, most: u64, first: u64, rest: u64, l
         if !seen.insert(name.clone()) { return false }
     }
     true
-}
-
-priv fn core_among(names: [str], name: str) -> bool {
-    for known in names { if known == name { return true } }
-    false
 }
 
 priv fn core_lists(list: std.json.Value, name: str) -> bool {

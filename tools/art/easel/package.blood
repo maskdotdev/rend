@@ -1,0 +1,2 @@
+Package { name: "easel", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
+    deps: [Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }

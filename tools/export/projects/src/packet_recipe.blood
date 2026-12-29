@@ -85,29 +85,41 @@ priv fn recipe_visible(x: u64, y: u64, w: u64, h: u64, radius: u64) -> bool {
 /// The packed block of the game in `folder`, an absolute path. Its first 32 bytes count what the four parts take
 /// before and after compression. `pictures_only` gives the trimmed sprites and glyphs instead.
 priv fn recipe_pack(root: str, folder: str, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    recipe_block(root, recipe_parts(folder, game)?, game, pictures_only)?
+    let parts = recipe_parts(folder, game)?
+    if pictures_only { recipe_cells(root, parts)? } else { cell_packed(recipe_raw(root, parts)?) }
 }
 
-priv fn recipe_block(root: str, parts: RecipeParts, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    let config = parts.path.clone()
-    if parts.prepared { fail packet_invalid("$config needs its prepared art") }
-    let tiles = std.bytes.Bytes.new()
+/// The frames of every sheet, one after another, and how many there are.
+priv fn recipe_frames(parts: RecipeParts, mut tiles: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { Invalid } {
+    if parts.prepared { fail packet_invalid("${parts.path} needs its prepared art") }
     let count = 0u64
     for sheet in parts.sprites { count += recipe_tiles(parts.assets, sheet, mut tiles)? }
+    count
+}
+
+/// Quad presenters place the same trimmed cells in their own atlas. These are just counts and descriptors, and
+/// nothing here touches audio or backdrops.
+priv fn recipe_cells(root: str, parts: RecipeParts) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    let tiles = std.bytes.Bytes.new()
+    let count = recipe_frames(parts, mut tiles)?
+    let data = std.bytes.Bytes.new()
+    data.push_u32_le(count.to_u32())
+    data.push_u32_le((95 * parts.fonts.len()).to_u32())
+    data.push_bytes(tiles.view_of())
+    recipe_fonts(root, parts, mut data)?
+    if data.len() > 32 << 20 { fail packet_invalid("Picture cells exceed 32 MiB") }
+    std.bytes.Bytes.into_vec(move data)
+}
+
+/// The block before it is compressed.
+priv fn recipe_raw(root: str, parts: RecipeParts) -> CellBlock needs { std.sys.Fs } fails { Invalid } {
+    let config = parts.path.clone()
+    let tiles = std.bytes.Bytes.new()
+    let count = recipe_frames(parts, mut tiles)?
     let glyphs = 95*parts.fonts.len()
     let data = std.bytes.Bytes.new()
-    // Quad presenters place the same trimmed cells in their own atlas. Send
-    // just counts and descriptors, without touching audio or backdrops.
-    if pictures_only {
-        data.push_u32_le(count.to_u32())
-        data.push_u32_le(glyphs.to_u32())
-        data.push_bytes(tiles.view_of())
-        recipe_fonts(root, parts, mut data)?
-        if data.len() > 32 << 20 { fail packet_invalid("Picture cells exceed 32 MiB") }
-        return data.view_of().to_vec()
-    }
     let plates = parts.backdrops.len()
-    for n in [single_number(game,"width"),single_number(game,"height"),plates,count,glyphs,parts.sounds.len()] { data.push_u32_le(n.to_u32()) }
+    for n in [parts.width,parts.height,plates,count,glyphs,parts.sounds.len()] { data.push_u32_le(n.to_u32()) }
     for name in parts.backdrops {
         let bytes = recipe_read(path_join(parts.assets, name))?
         data.push_u32_le(bytes.len().to_u32())
@@ -117,7 +129,7 @@ priv fn recipe_block(root: str, parts: RecipeParts, game: std.json.Value, pictur
     recipe_fonts(root, parts, mut data)?
     for name in parts.sounds { recipe_sound(mut data, recipe_read(path_join(parts.assets, name))?, parts.rate, name)? }
     let reader = CellInput { data: move data }
-    try { cell_pack(mut reader)? } catch {
+    try { cell_block(mut reader)? } catch {
         Invalid { message } => {
             for i in 0..parts.sounds.len() {
                 let prefix = "Clip $i "
@@ -138,10 +150,12 @@ priv fn recipe_tiles(assets: str, sheet: RecipeSheet, mut tiles: std.bytes.Bytes
     let name = sheet.file.clone()
     let w = sheet.width
     let h = sheet.height
-    let webp = name.ends_with(".webp")
-    let bytes = recipe_read(path_join(assets, name))?
-    let image = if webp { recipe_webp(name, bytes)? } else {
-        try { texture_png(bytes, name)? } catch { Invalid { message } => fail packet_invalid("Cannot read $name: $message") }
+    let webp = sheet.made is .None && name.ends_with(".webp")
+    let image = if sheet.made is .Some(made) { made.clone() } else {
+        let bytes = recipe_read(path_join(assets, name))?
+        if webp { recipe_webp(name, bytes)? } else {
+            try { texture_png(bytes, name)? } catch { Invalid { message } => fail packet_invalid("Cannot read $name: $message") }
+        }
     }
     if image.width % w != 0 || image.height % h != 0 {
         fail packet_invalid("$where has $w × $h frames, which do not divide the ${image.width} × ${image.height} sheet $name")

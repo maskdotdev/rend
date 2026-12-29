@@ -34,7 +34,7 @@ fi
 
 # A project outside the workspace and a catalog with only Blood sources and game data.
 mkdir -p "$dir/catalog/tools/export" "$dir/catalog/tools/pixels/worker" "$dir/catalog/examples"
-cp "$dir/src/rend" "$dir/catalog/"
+cp "$dir/src/rend" "$dir/src/package.lock" "$dir/catalog/"
 cp -R "$dir/src/tools/export/projects" "$dir/catalog/tools/export/"
 cp -R "$dir/src/tools/pixels/worker/src" "$dir/catalog/tools/pixels/worker/"
 cp tools/pixels/worker/package.blood tools/pixels/worker/*.blood.in "$dir/catalog/tools/pixels/worker/"
@@ -62,14 +62,17 @@ cp -R "$dir/src/examples/riftfall/src" "$dir/src/examples/riftfall/package.blood
 cp examples/riftfall/assets/pack.json "$dir/catalog/examples/riftfall/assets/"
 cp tools/riftfall/*.blood.in "$dir/catalog/tools/riftfall/"
 cp tests/riftfall/cases/46-win.rfr tests/riftfall/cases/46-loss.rfr "$dir/catalog/"
-# The rules of the siege with the program that searches them. Its artwork stays behind too, so no page is built.
+# The rules of the siege with the program that searches them, and Emberfall, the game that makes them a library.
+# Their artwork stays behind too, so no page is built.
 mkdir -p "$dir/catalog/tools/siege"
 cp -R "$dir/src/tools/siege/worker" "$dir/src/tools/siege/lab" "$dir/src/tools/siege/bridge" "$dir/catalog/tools/siege/"
-cp -R "$dir/src/examples/siege" "$dir/catalog/examples/"
+cp -R platform/agents "$dir/catalog/platform/"
+cp -R "$dir/src/examples/siege" "$dir/src/examples/emberfall" "$dir/catalog/examples/"
+cp examples/emberfall/export.json "$dir/catalog/examples/emberfall/"
 cp examples/siege/cases/last-stand.json "$dir/catalog/siege-stand.json"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
 cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
-printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
+printf '%s\n' 'Workspace { members: ["engine", "examples/siege"] }' > "$dir/catalog/workspace.blood"
 
 # Blank atlas and bough for the native Foxfire generator. The three on-frame
 # eyes must come from the generator itself.
@@ -299,7 +302,6 @@ done
         test "$(tail -n 1 answers | grep -cF '"ok":false')" = 1
         ./rend siege convert siege-short.json --save siege-short.emb > converted
         test -s siege-short.emb
-        ./rend siege build --target module > built
         ./rend siege batch > library
         # A name that is taken, a changed result and options that mean nothing leave nothing behind.
         sed 's/a09d75701ae50685/a09d75701ae50686/' siege-short.json > siege-wrong.json
@@ -448,6 +450,9 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp platform/export/*.mjs "$dir/src/platform/export/"
     cp tools/build-wasm "$dir/src/tools/"
     cp -R examples/sunskip examples/wispwake "$dir/src/examples/"
+    cp -R examples/riftfall/assets examples/riftfall/export.json "$dir/src/examples/riftfall/"
+    mkdir -p "$dir/src/tools/art/strikes"
+    cp tools/art/strikes/*.rfs "$dir/src/tools/art/strikes/"
     cp platform/native/macos/pixels.plist "$dir/src/platform/native/macos/"
     # This stands in for the program that opens a page or an app, and keeps what it was given.
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$OPENED"' > "$dir/bin/open"
@@ -455,6 +460,12 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     ln -s open "$dir/bin/xdg-open"
     OPENED=$dir/opened
     export OPENED
+    (
+        cd "$dir/catalog"
+        PATH=$dir/bin BLOOD_WASM_LD=$wasm_ld
+        export PATH BLOOD_WASM_LD
+        ./rend siege build --target module > built
+    )
     (
         cd "$dir/src"
         PATH=$dir/bin
@@ -473,6 +484,14 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         grep -qF 'online passed' checked
         grep -qF '10800 ticks per package' checked
         grep -qF 'Play hash 473b7576c53333a2.' checked
+        # Riftfall's art comes from a program of its own. Without the private paintings it draws the enemies itself.
+        FRACTARA_ROOT= ./rend export riftfall --targets web --version 2 --json > exported
+        FRACTARA_ROOT= ./rend export riftfall --targets web --version 2 --json > again
+        cmp exported again
+        ./rend export check riftfall --version 2 --runs 2 > checked
+        grep -qF 'web passed' checked
+        set -- .rend/art/riftfall/*/*/cast.png
+        [ $# = 1 ] && [ -s "$1" ]
         # Serve the game, send back a run as its page would, and replay it.
         REND_SHARE_DIR=$dir/runs
         export REND_SHARE_DIR

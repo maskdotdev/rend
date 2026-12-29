@@ -157,11 +157,6 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out(paint_plate(input)?)?
             return 0
         }
-        if args.len() == 3 && args[2] == "fit-row" {
-            let input = std.sys.Stdio.read_all_bytes(64 << 20)?
-            std.sys.Stdio.write_out(fit_row(input)?)?
-            return 0
-        }
         if args.len() == 3 && args[2] == "font-glyphs" {
             let input = std.sys.Stdio.read_all_bytes(32 << 20)?
             std.sys.Stdio.write_out(glyph_batch(input)?)?
@@ -205,11 +200,10 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out(packet_pack(args[0], player_settings()?, [], "")?)?
             return 0
         }
-        if args.len() == 3 && core_among(["pack-cells", "pack-plates"], args[2]) {
+        if args.len() == 3 && args[2] == "pack-cells" {
             let data = std.sys.Stdio.read_all_bytes(32 << 20)?
             let reader = CellInput { data: move data }
-            let packed = if args[2] == "pack-cells" { cell_pack(mut reader)? } else { cell_plates(mut reader)? }
-            std.sys.Stdio.write_out(packed)?
+            std.sys.Stdio.write_out(cell_pack(mut reader)?)?
             return 0
         }
         if args.len() >= 3 && core_among(["new", "check", "tune"], args[2]) {

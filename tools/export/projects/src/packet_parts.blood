@@ -13,8 +13,7 @@
 //
 // A game with its own art format lists "prepared" instead of these four:
 //
-//   from       a folder under examples/ whose art.mjs exports packArt(out, options). It writes files to that folder
-//              and returns every path it read. options.renderer names the presenter being built.
+//   from       a folder NAME under examples/ whose package NAME_art in art/ makes the files. art_program.blood runs it.
 //   art        the .rpk file it writes. A length in bytes or words, then one zlib stream, which the game receives
 //              unchanged.
 //   icon       an optional .icns file it writes, used when export.json has "icon"
@@ -32,12 +31,14 @@ namespace projects
 
 priv const RECIPE_PLATES: u64 = 6
 
+/// A sheet of equal frames. `made` holds the picture when a program painted it, and `file` is then only its name.
 priv struct RecipeSheet {
     where: str, file: str, width: u64, height: u64, w: u64, h: u64, count: u64, smooth: bool, frame: u64, radius: u64,
+    made: Option<Texture> = .None,
 }
 priv struct RecipeFont { family: str, file: str, size: u64 }
 priv struct RecipeParts {
-    assets: str, path: str, prepared: bool, rate: u64,
+    assets: str, path: str, prepared: bool, width: u64, height: u64, rate: u64,
     backdrops: Vec<str>, sprites: Vec<RecipeSheet>, fonts: Vec<RecipeFont>, sounds: Vec<str>,
 }
 
@@ -45,9 +46,28 @@ priv struct RecipeParts {
 /// diamond has a radius of 0. A game without an assets folder has an empty recipe.
 priv fn recipe_parts(folder: str, game: std.json.Value) -> RecipeParts needs { std.sys.Fs } fails { Invalid } {
     let source = media_recipe(folder)?
+    let width = recipe_number(field(game, "width"), "project.width", 1, 4096)?
+    let height = recipe_number(field(game, "height"), "project.height", 1, 4096)?
+    let parts = recipe_checked(source, width, height)?
+
+    // The host plays a fixed number of sounds, so the list has to match it.
+    let audio = field(game, "audio")
+    let count = if source.prepared { source.cues } else { parts.sounds.len() }
+    let played = field(audio, "count").as_u64() ?? 0
+    if count != played { fail media_invalid_recipe("${source.path}: sounds", "has $count entries but project.audio.count is $played") }
+    if count > 0 {
+        if field(audio, "table").as_u64() != .Some(MEDIA_SOUND_TABLE) {
+            fail media_invalid_recipe("project.audio.table", "must be $MEDIA_SOUND_TABLE for version 6 art")
+        }
+        parts.rate = recipe_number(field(audio, "rate"), "project.audio.rate", 8000, 48000)?
+    }
+    parts
+}
+
+/// The lists of a recipe, without the rate of its sounds.
+priv fn recipe_checked(source: MediaRecipe, width: u64, height: u64) -> RecipeParts needs { std.sys.Fs } fails { Invalid } {
     let path = source.path.clone()
     let assets = source.assets.clone()
-    for side in ["width", "height"] { let _ = recipe_number(field(game, side), "project.$side", 1, 4096)? }
 
     let plates = recipe_entries(source, "backdrops", RECIPE_PLATES)?
     let backdrops = [recipe_named(assets, plates[i], "$path: backdrops[$i]", [".mrl"])? for i in 0..plates.len()]
@@ -57,26 +77,13 @@ priv fn recipe_parts(folder: str, game: std.json.Value) -> RecipeParts needs { s
     let fonts = [recipe_font(assets, types[i], "$path: fonts[$i]")? for i in 0..types.len()]
     let clips = recipe_entries(source, "sounds", MEDIA_MAX_SOUNDS)?
     let sounds = [recipe_named(assets, clips[i], "$path: sounds[$i]", [".wav"])? for i in 0..clips.len()]
-
-    // The host plays a fixed number of sounds, so the list has to match it.
-    let audio = field(game, "audio")
-    let count = if source.prepared { source.cues } else { sounds.len() }
-    let played = field(audio, "count").as_u64() ?? 0
-    if count != played { fail media_invalid_recipe("$path: sounds", "has $count entries but project.audio.count is $played") }
-    let rate = 0u64
-    if count > 0 {
-        if field(audio, "table").as_u64() != .Some(MEDIA_SOUND_TABLE) {
-            fail media_invalid_recipe("project.audio.table", "must be $MEDIA_SOUND_TABLE for version 6 art")
-        }
-        rate = recipe_number(field(audio, "rate"), "project.audio.rate", 8000, 48000)?
-    }
-    RecipeParts { assets, path, prepared: source.prepared, rate, backdrops, sprites, fonts, sounds }
+    RecipeParts { assets, path, prepared: source.prepared, width, height, rate: 0, backdrops, sprites, fonts, sounds }
 }
 
 /// The files of a recipe that can change the packed bytes, as absolute paths.
 priv fn recipe_inputs(root: str, parts: RecipeParts) -> Vec<str> {
     let files: Vec<str> = []
-    for list in [parts.backdrops.clone(), [sheet.file.clone() for sheet in parts.sprites], parts.sounds.clone()] {
+    for list in [parts.backdrops.clone(), [sheet.file.clone() for sheet in parts.sprites if sheet.made is .None], parts.sounds.clone()] {
         for name in list { files.push(path_join(parts.assets, name)) }
     }
     for font in parts.fonts {
@@ -143,7 +150,8 @@ priv fn recipe_font(assets: str, entry: std.json.Value, where: str) -> RecipeFon
         return RecipeFont { family: "", file: recipe_named(assets, field(entry, "file"), "$where.file", [".ttf"])?, size }
     }
     media_fields(entry, where, ["family", "size"], [])?
-    let family = explain_text(entry, "family")
+    let given = field(entry, "family")
+    let family = if given is .Str { value } { value.clone() } else { given.encode() }
     if !core_among(["cinzel", "fira-sans"], family) {
         fail media_invalid_recipe("$where.family", "is not a font in tools/art/package.json: $family")
     }

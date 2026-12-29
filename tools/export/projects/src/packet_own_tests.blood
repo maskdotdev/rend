@@ -1,0 +1,76 @@
+namespace projects
+
+priv fn own_clip(samples: u64, rate: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("RIFF")
+    out.push_u32_le((36 + 2 * samples).to_u32())
+    out.push_str("WAVEfmt ")
+    for value in [16u32, 65537, rate, 2 * rate, 1048578] { out.push_u32_le(value) }
+    out.push_str("data")
+    out.push_u32_le((2 * samples).to_u32())
+    for i in 0..samples { out.push_bytes([(i * 7 % 256).to_u8(), 1]) }
+    (move out).into_vec()
+}
+
+priv fn own_heard(clip: [u8], rate: u64) -> str {
+    let data = std.bytes.Bytes.new()
+    try { recipe_sound(mut data, clip, rate, "a.wav")?; if data.len() == clip.len() - 40 { "" } else { "short" } } catch { Invalid { message } => message }
+}
+
+test "a sound is a plain mono file of up to two seconds" {
+    let clip = own_clip(100, 22050)
+    let refused = "Cannot read a.wav: Expected a plain mono 16-bit PCM WAV at 22050 Hz of up to two seconds"
+    assert own_heard(clip, 22050) == ""
+    assert own_heard(clip, 44100) == refused.replace("22050", "44100")
+    // One changed byte in any field of the header.
+    for at in 0..44 {
+        let bad = clip.clone()
+        bad[at] ^= 1
+        assert own_heard(bad, 22050) == refused
+    }
+    for size in [0u64, 43, 44, 45, clip.len() - 1, clip.len() - 2] { assert own_heard(clip[0..size], 22050) == refused }
+    let more = clip.clone()
+    more.push_bytes([0, 0])
+    assert own_heard(more, 22050) == refused
+    // Two seconds are fine and one sample more is not.
+    assert own_heard(own_clip(44100, 22050), 22050) == ""
+    assert own_heard(own_clip(44101, 22050), 22050) == refused
+}
+
+priv fn own_fit(row: FitRow, files: [Vec<u8>]) -> str {
+    try { let _ = fit_row(row, files)?; "" } catch { Invalid { message } => message }
+}
+
+test "fitting refuses bad sizes and empty silhouettes" {
+    let empty = sheet_png(3, 3, Vec.filled(36, 0u8), 4)
+    assert own_fit(FitRow { width: 28, height: 30, count: 1 }, [empty.clone()]) == "Empty sprite in cell 0"
+    assert own_fit(FitRow { width: 28, height: 30, count: 1, cell_w: 4 }, [empty.clone()]) == "Sprite cell exceeds its picture"
+    assert own_fit(FitRow { width: 28, height: 30, count: 4096 }, [empty.clone()]) == "Invalid sprite row"
+    assert own_fit(FitRow { width: 28, height: 30, count: 3 }, [empty.clone(), empty.clone()]) == "Expected one picture or a picture for each sprite"
+    assert own_fit(FitRow { width: 28, height: 30, count: 1 }, [empty[0..7].to_vec()]).starts_with("Sprite ")
+}
+
+test "mirrored sprites match a canvas at half pixels" {
+    let data = Vec.filled(127 * 153 * 4, 0u8)
+    for y in 5..151u64 {
+        for x in 3..120u64 {
+            let at = (y * 127 + x) * 4
+            data[at] = ((x * 13 + y) % 256).to_u8()
+            data[at + 1] = (y * 5 % 256).to_u8()
+            data[at + 2] = (x * y * 7 % 256).to_u8()
+            data[at + 3] = ((x * 7 + y * 5) % 256).to_u8()
+        }
+    }
+    let file = sheet_png(127, 153, data, 4)
+    let row = fit_row(FitRow { width: 134, height: 120, count: 3, mirror: true }, [file.clone(), file.clone(), file.clone()])?
+    assert row.width == 402 && row.height == 120
+    // The sum is of the same row that Skia drew with drawImage at high quality, scaled by -1. Colors that differ only
+    // behind their own transparency are the same, so both were multiplied by it.
+    let hash = std.crypto.Sha256.new()
+    for pixel in row.pixels {
+        let a = pixel >> 24
+        for i in 0..3u32 { hash.update([((2 * (pixel >> (8 * i) & 255) * a + 255) / 510).to_u8()]) }
+        hash.update([a.to_u8()])
+    }
+    assert std.text.to_hex(hash.finish().to_vec()) == "d1b056bbb8d20b87a4aac4028a638053737d29161e02542506b6884b5b8aaaf1"
+}

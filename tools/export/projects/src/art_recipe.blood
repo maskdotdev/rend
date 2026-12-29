@@ -5,12 +5,9 @@ namespace projects
 priv const ART_RUNNER: str = "tools/art/prepare.mjs"
 priv const ART_HOST: str = "tools/export/resolver.mjs"
 
-/// The folder with everything that a recipe made, and the recipe for messages.
-priv struct ArtMade { dir: str, module: str }
-
 /// Runs examples/FROM/art.mjs once for each version of it, the renderer, the environment variables it names and the
 /// contents of the files that it read. `project` only names the game and its renderer.
-priv fn art_made(root: str, project: std.json.Value, from: str) -> ArtMade
+priv fn art_script(root: str, project: std.json.Value, from: str) -> ArtMade
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let module = "examples/$from/art.mjs"
     if from.len() > 48 || !media_name(from, "_") || !path_exists("$root/$module") || !art_plain(root, module) {
@@ -39,17 +36,6 @@ priv fn art_made(root: str, project: std.json.Value, from: str) -> ArtMade
     ArtMade { dir, module }
 }
 
-/// A file that the recipe made.
-priv fn art_file(made: ArtMade, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
-    for entry in path_list(made.dir)? { if entry.name == name && entry.kind is .File { return "${made.dir}/$name" } }
-    fail Invalid { message: "${made.module} made no $name" }
-}
-
-/// Whether a file of the repository is where its name says.
-priv fn art_plain(root: str, file: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.resolve("$root/$file")? == "${std.sys.Fs.resolve(root)?}/$file" } catch { std.sys.IoError { .. } => false }
-}
-
 /// The first `node` on PATH, or an empty text. A link stays as it is, because a version manager behind one learns from
 /// the name it was started by that it should be Node.
 priv fn art_node() -> str needs { std.sys.Fs, std.sys.Env } {
@@ -58,30 +44,6 @@ priv fn art_node() -> str needs { std.sys.Fs, std.sys.Env } {
         if folder.starts_with("/") && media_kind(file) is .Some(.File) { return file }
     }
     ""
-}
-
-/// Runs the recipe in the repository. What it says goes to the error output, since ours has the answer of the command.
-priv fn art_run(root: str, node: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } fails { Invalid } {
-    let command = std.sys.command(node)
-    for arg in args { std.sys.arg(mut command, arg) }
-    std.sys.in_dir(mut command, root)
-    command.stderr = .Inherit
-    let done = try { std.sys.Process.run_status(command)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", node)
-    }
-    let said = done.stdout.trim_end()
-    if said != "" { std.sys.Stdio.eprintln(said) }
-    match done.status { .Code { code } => code == 0, _ => false }
-}
-
-/// The folder of the art made from the files as they are now, or none if this version never ran or a file is gone.
-priv fn art_found(home: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
-    let list = "$home/inputs.json"
-    if !path_exists(list) { return .None }
-    let read = std.json.Value.parse(path_read(list)?) ?? fail Invalid { message: "Cannot read $list. Delete its folder." }
-    let files = [(read.at(i) ?? .Null).as_str() ?? "" for i in 0..read.len()]
-    let .Some(contents) = kept_contents(files)? else { return .None }
-    .Some("$home/${contents[0..24]}")
 }
 
 priv fn art_revision(root: str, module: str, from: str, renderer: str, node: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {

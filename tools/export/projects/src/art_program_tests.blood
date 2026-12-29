@@ -1,0 +1,245 @@
+namespace projects
+
+// These build a small art program with the real compiler, from the root of the repository, in a private copy of what
+// such a program needs.
+
+priv const PAINTER: str = r#"namespace painter_art
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { draw()?; 0 } catch { projects.Invalid { message } => easel.stop(message) }
+    }
+}
+
+/// Copies its one input and counts its runs. The first letters of the input can ask for a mistake.
+priv fn draw() needs { std.sys.Fs, std.sys.Env } fails { projects.Invalid } {
+    let job = easel.Job.open()?
+    let folder = job.checkout(job.variable("PAINTS"), "paints", "field")
+    let input = if folder == "" { "${job.root}/spare" } else { "$folder/field" }
+    let bytes = job.read(input)?
+    let runs = "${job.root}/runs"
+    std.sys.Fs.write_atomic(runs, "${std.text.from_utf8_lossy(std.sys.Fs.read(runs) ?? [])}.") ?? ()
+    job.write(NAME, bytes)?
+    job.write("Game.icns", "icon of ${job.renderer}")?
+    if std.text.from_utf8_lossy(bytes).starts_with("edit") { std.sys.Fs.write_atomic(input, "other") ?? () }
+    if !std.text.from_utf8_lossy(bytes).starts_with("quit") { (move job).finish()? }
+}
+"#
+priv const PAINTER_NAME: str = "namespace painter_art\npriv const NAME: str = \"field.rpk\"\n"
+priv const PAINTER_PACKAGE: str = r#"Package { name: "painter_art", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random],
+    deps: [Dep { name: "easel", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] },
+        Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }] }
+"#
+priv const PAINTER_RECIPE: str = r#"{"prepared":{"from":"painter","art":"field.rpk","icon":"Game.icns"}}"#
+
+priv fn paint_put(file: str, text: str) needs { std.sys.Fs } fails { Invalid } {
+    build_make(path_folder(file))?
+    build_write(file, text)?
+}
+
+/// Copies the packages of the checkout and writes the program beside them.
+priv fn paint_tree(dir: str) needs { std.sys.Fs } fails { Invalid } {
+    for name in ART_PACKER { paint_put("$dir/$ART_TOOL/src/$name.blood", path_read("$ART_TOOL/src/$name.blood")?)? }
+    paint_put("$dir/$ART_TOOL/package.blood", path_read("$ART_TOOL/package.blood")?)?
+    for file in ["package.blood", "src/job.blood"] { paint_put("$dir/tools/art/easel/$file", path_read("tools/art/easel/$file")?)? }
+    paint_put("$dir/package.lock", path_read("package.lock")?)?
+    export_copy("rend", "$dir/rend")?
+    paint_put("$dir/workspace.blood", stage_workspace(["examples/painter/art", "tools/art/easel", ART_TOOL.clone()]))?
+    paint_put("$dir/examples/painter/art/package.blood", PAINTER_PACKAGE)?
+    paint_put("$dir/examples/painter/art/src/main.blood", PAINTER)?
+    paint_put("$dir/examples/painter/art/src/name.blood", PAINTER_NAME)?
+}
+
+/// A game with this recipe.
+priv fn paint_game(dir: str, name: str, recipe: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    paint_put("$dir/examples/$name/assets/pack.json", recipe)?
+    std.json.Value.parse("{\"name\":\"$name\",\"title\":\"$name\",\"home\":\"examples/$name\",\"width\":32,\"height\":18,\"art\":true,\"renderer\":\"stage\"}") ?? .Null
+}
+
+/// What a player gets, or why it gets nothing.
+priv fn paint_art(dir: str, project: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let bytes = recipe_read(art_build(dir, project)?)?
+        "${packet_u32(bytes, 0)} ${std.text.from_utf8_lossy(std.compress.deflate.inflate_zlib(bytes[4..], std.compress.deflate.Options { max_out: 100 }) ?? [])}"
+    } catch { Invalid { message } => message }
+}
+
+priv fn paint_runs(dir: str) -> u64 needs { std.sys.Fs } { (path_read("$dir/runs") ?? "").len() }
+
+/// What builds of the art left unfinished.
+priv fn paint_left(dir: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let left: Vec<str> = []
+    for entry in path_list("$dir/.rend/art/painter")? {
+        for one in path_list("$dir/.rend/art/painter/${entry.name}")? { if one.name.contains(".build-") { left.push(one.name.clone()) } }
+    }
+    std.text.join(left, " ")
+}
+
+/// Text as an art package, whose length can count bytes or words.
+priv fn paint_block(length: u32, text: str) -> Vec<u8> {
+    let packed: Vec<u8> = []
+    std.compress.deflate.deflate_zlib_level_into(std.bytes.of_str(text), 9, mut packed)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(length)
+    out.push_bytes(packed)
+    (move out).into_vec()
+}
+
+priv fn paint_input(file: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(file, bytes)? }
+
+/// The variables of a run: the compiler of these tests and a home folder of their own.
+priv fn paint_env(dir: str, paints: str) -> std.sys.EnvPatch needs { std.sys.Env, std.sys.Fs } fails { std.Malformed } {
+    let compiler = std.sys.Env.var_non_empty("REND_BLOOD") ?? std.sys.Fs.resolve(".rend/toolchain/blood") ?? ""
+    let patch = std.sys.EnvPatch.new().set("REND_BLOOD", compiler)?.set("HOME", dir)?.set("BLOOD_HOME", std.sys.Env.var("BLOOD_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.blood")?
+    if paints == "" { patch } else { patch.set("PAINTS", paints)? }
+}
+
+test "art is made once for each version of its program and of what that reads" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-art")?
+        defer { temp.close() ?? () }
+        let dir = std.sys.Fs.resolve(temp.path())?
+        paint_tree(dir)?
+        build_make("$dir/other")?
+        let input = "$dir/paints/field"
+        paint_input("$dir/spare", paint_block(8, "no paint"))?
+        provide { std.sys.Env.Overlay(paint_env(dir, "")?) } {
+            let one = paint_game(dir, "one", PAINTER_RECIPE)?
+            assert paint_art(dir, one) == "8 no paint"
+            // Another build that began at the same time comes last. Both agree, and nothing of its work stays behind.
+            build_clear("$dir/.rend/art/painter/${art_program(dir, "painter", "stage")?.revision}/inputs.json")?
+            assert paint_art(dir, one) == "8 no paint"
+            assert paint_runs(dir) == 2
+            assert paint_left(dir)? == ""
+        }
+        build_clear("$dir/runs")?
+        // A folder that would have been used is there now, so the art is made again.
+        build_make("$dir/paints")?
+        provide { std.sys.Env.Overlay(paint_env(dir, "")?) } {
+            // Two games share the art. Its length is always in bytes for them.
+            let one = paint_game(dir, "one", PAINTER_RECIPE)?
+            let two = paint_game(dir, "two", PAINTER_RECIPE)?
+            paint_input(input, paint_block(2, "8 bytes."))?
+            assert paint_art(dir, one) == "8 8 bytes."
+            assert paint_art(dir, two) == "8 8 bytes."
+            assert paint_art(dir, one) == "8 8 bytes."
+            assert paint_runs(dir) == 1
+            assert path_read(art_icon(dir, one)?)? == "icon of stage"
+            assert paint_runs(dir) == 1
+
+            paint_input(input, paint_block(8, "new text"))?
+            assert paint_art(dir, one) == "8 new text"
+            assert paint_runs(dir) == 2
+            let made = art_program(dir, "painter", "stage")?
+            assert made.names == ["PAINTS"]
+            for (file, again) in [("examples/painter/art/src/name.blood", true), ("$ART_TOOL/src/packet_vp.blood", true), ("tools/art/easel/src/job.blood", true),
+                ("$ART_TOOL/src/main.blood", false), ("examples/painter/other.blood", false)] {
+                let old = path_read("$dir/$file") ?? ""
+                paint_put("$dir/$file", "$old\n// edited\n")?
+                assert (art_program(dir, "painter", "stage")?.revision != made.revision) == again
+                paint_put("$dir/$file", old)?
+            }
+            assert art_program(dir, "painter", "stage")?.revision == made.revision
+            assert art_program(dir, "painter", "quads")?.revision != made.revision
+        }
+        // Another choice of sources, and both stay.
+        paint_input("$dir/other/field", paint_block(8, "elsewher"))?
+        provide { std.sys.Env.Overlay(paint_env(dir, "$dir/other")?) } {
+            assert paint_art(dir, paint_game(dir, "one", PAINTER_RECIPE)?) == "8 elsewher"
+            assert paint_runs(dir) == 3
+        }
+        provide { std.sys.Env.Overlay(paint_env(dir, "")?) } {
+            assert paint_art(dir, paint_game(dir, "one", PAINTER_RECIPE)?) == "8 new text"
+            assert paint_runs(dir) == 3
+        }
+    }
+}
+
+test "an art program that fails or makes bad art is refused, and the next good run works" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-art")?
+        defer { temp.close() ?? () }
+        let dir = std.sys.Fs.resolve(temp.path())?
+        paint_tree(dir)?
+        build_make("$dir/paints")?
+        let input = "$dir/paints/field"
+        provide { std.sys.Env.Overlay(paint_env(dir, "")?) } {
+            let good = paint_block(2, "8 bytes.")
+            let long = good.clone()
+            long.push_bytes(std.bytes.of_str("more"))
+            let short = good.clone()
+            short.truncate(9)
+            let tiny = good.clone()
+            tiny.truncate(2)
+            for (bytes, said) in [(paint_block(3, "8 bytes."), "length is wrong"), (paint_block(1, "7 bytes"), "length is wrong"), (paint_block(0, ""), "length is wrong"),
+                (long, "it has data after the art"), (short, "/field.rpk: "), (tiny, "/field.rpk: ")] {
+                paint_input(input, bytes)?
+                let heard = paint_art(dir, paint_game(dir, "bad", PAINTER_RECIPE)?)
+                assert "$heard has $said: ${heard.contains(said)}" == "$heard has $said: true"
+            }
+            build_clear(input)?
+            let failed = "examples/painter/art could not make the art for bad. It reads PAINTS from the environment."
+            let game = paint_game(dir, "bad", PAINTER_RECIPE)?
+            assert paint_art(dir, game) == failed
+            paint_input(input, "edited while it is read")?
+            assert paint_art(dir, game) == failed
+            paint_input(input, "quits")?
+            assert paint_art(dir, game) == "examples/painter/art did not finish its job, so nothing says what it read"
+            paint_input(input, good)?
+            assert paint_art(dir, paint_game(dir, "bad", PAINTER_RECIPE.replace("field.rpk", "other.rpk"))?) == "examples/painter/art made no other.rpk"
+            assert paint_art(dir, paint_game(dir, "bad", PAINTER_RECIPE)?) == "8 8 bytes."
+            assert paint_left(dir)? == ""
+        }
+    }
+}
+
+test "a recipe names an art folder, never a path, a command or other assets" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-art")?
+        defer { temp.close() ?? () }
+        let dir = std.sys.Fs.resolve(temp.path())?
+        paint_tree(dir)?
+        build_make("$dir/examples/linked")?
+        std.sys.Fs.symlink("../painter/art", "$dir/examples/linked/art")?
+        std.sys.Fs.symlink("painter", "$dir/examples/alias")?
+        for from in [r#""../painter""#, r#""painter/../painter""#, r#""/tmp/painter""#, r#""painter; true""#, r#""$(true)""#, r#""Painter""#, r#""""#, "7", r#"["painter"]"#, "null"] {
+            let said = paint_art(dir, paint_game(dir, "odd", PAINTER_RECIPE.replace(r#""painter""#, from))?)
+            assert "$from ${said.contains("prepared.from must be the name of a folder")}" == "$from true"
+        }
+        for from in ["missing", "linked", "alias"] {
+            assert paint_art(dir, paint_game(dir, "odd", PAINTER_RECIPE.replace("painter", from))?) ==
+                "examples/odd/assets/pack.json needs examples/$from/art/package.blood, in this repository and without links"
+        }
+        for (recipe, said) in [
+            (r#"{"prepared":{"from":"painter","art":"../field.rpk"}}"#, "art must be a plain .rpk file name"),
+            (r#"{"prepared":{"from":"painter","art":"field.png"}}"#, "art must be a plain .rpk file name"),
+            (r#"{"prepared":{"from":"painter","art":"field.rpk","icon":"a/Game.icns"}}"#, "icon must be a plain .icns file name"),
+            (r#"{"prepared":{"from":"painter","art":"field.rpk","cues":13}}"#, "cues must be a whole number"),
+            (r#"{"prepared":{"from":"painter","art":"field.rpk","command":"true"}}"#, "unknown field \"command\""),
+            (r#"{"prepared":{"from":"painter"}}"#, "needs \"art\""), (r#"{"prepared":null}"#, "must be an object"),
+            (r#"{"prepared":{"from":"painter","art":"field.rpk"},"sounds":[]}"#, "unknown field \"sounds\""),
+        ] {
+            let heard = paint_art(dir, paint_game(dir, "odd", recipe)?)
+            assert "$recipe $said ${heard.contains(said)}" == "$recipe $said true"
+        }
+        for (recipe, icon) in [(r#"{"prepared":{"from":"painter","art":"field.rpk"}}"#, "icon.icns"), ("{}", "icon.icns")] {
+            assert art_icon(dir, paint_game(dir, "plain", recipe)?)? == "$dir/examples/plain/assets/$icon"
+        }
+        let silent = std.json.Value.parse(r#"{"name":"odd","home":"examples/odd","art":false}"#)?
+        assert art_build(dir, silent)? == ""
+        assert paint_runs(dir) == 0
+    }
+}
+
+priv fn paint_uses(text: str) -> str {
+    try { std.text.join(art_uses("a/package.blood", path_parse("a/package.blood", "Package", text)?)?, " ") } catch { Invalid { message } => message }
+}
+
+test "an art program uses packages of this repository only" {
+    assert paint_uses(PAINTER_PACKAGE) == "easel projects"
+    assert paint_uses("Package { name: \"a\" }") == ""
+    assert paint_uses("Package { name: \"a\", deps: [Dep { caps: [] }] }") == "a/package.blood needs a name for every Dep"
+    assert paint_uses("Package { name: \"a\", deps: [Dep { name: \"b\", source: .Git { url: \"x\" } }] }") == "a/package.blood depends on 'b', which is not in this repository"
+    assert art_reads("job.variable(\"ONE\") + job.variable(name) + \"variable\" job.variable(\"TWO\")") == ["ONE", "TWO"]
+}

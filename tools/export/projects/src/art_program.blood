@@ -1,0 +1,147 @@
+// The art that a game's own program makes. examples/FROM/art is a Blood package with the function FROM_art.main, and
+// tools/art/easel/src/job.blood says how that runs. All around it is here: which version of it ran, what it read, and
+// where its files are.
+namespace projects
+
+/// The files of this tool that an art program can use. They are a library of their own, so a change elsewhere in the tool
+/// makes no art again.
+priv const ART_PACKER: [str; 24] = ["common", "media_recipe", "packet_bytes", "packet_cells", "packet_cue", "packet_empty", "packet_filter",
+    "packet_fit", "packet_fonts", "packet_own", "packet_palette", "packet_parts", "packet_plate", "packet_rans", "packet_recipe", "packet_rows",
+    "packet_smooth", "packet_tiles", "packet_ttf", "packet_vp", "packet_vp_kernel", "packet_vp_tables", "packet_webp", "texture"]
+priv const ART_TOOL: str = "tools/export/projects"
+
+/// The folder with everything that a program made, and the program for messages.
+priv struct ArtMade { dir: str, module: str }
+
+/// What to build. `names` has the environment variables that the program reads, and `revision` changes with everything
+/// that is known before it runs.
+priv struct ArtProgram { kernel: Kernel, names: Vec<str>, revision: str }
+
+/// Runs examples/FROM/art once for each version of it, the renderer, the environment variables it names and the contents
+/// of the files that it read. `project` only names the game and its renderer.
+priv fn art_made(root: str, project: std.json.Value, from: str) -> ArtMade
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if path_exists("$root/examples/$from/art.mjs") { return art_script(root, project, from)? }
+    let module = "examples/$from/art"
+    let package = "$module/package.blood"
+    if from.len() > 48 || !media_name(from, "_") || !path_exists("$root/$package") || !art_plain(root, package) {
+        fail Invalid { message: "${explain_text(project, "home")}/assets/pack.json needs $package, in this repository and without links" }
+    }
+    let title = explain_text(project, "title")
+    let renderer = explain_text(project, "renderer")
+    let program = art_program(root, from, renderer)?
+    let home = "$root/.rend/art/$from/${program.revision}"
+    if art_found(home)? is .Some(dir) { if path_exists(dir) { return ArtMade { dir, module } } }
+
+    let draw = kernel_built(root, program.kernel)?
+    let stage = "$home/.build-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    build_make(stage)?
+    defer { let _ = try build_clear(stage) }
+    if !art_run(root, draw, [root.clone(), stage.clone(), renderer.clone()])? {
+        let more = if program.names.is_empty() { "" } else { " It reads ${std.text.join(program.names, ", ")} from the environment." }
+        fail Invalid { message: "$module could not make the art for $title.$more" }
+    }
+    if art_program(root, from, renderer)?.revision != program.revision { fail Invalid { message: "$module changed during the build. Run it again." } }
+    if !build_rename("$stage/inputs.json", "$home/inputs.json")? { fail Invalid { message: "$module did not finish its job, so nothing says what it read" } }
+    let .Some(dir) = art_found(home)? else { fail Invalid { message: "What $module read has changed. Run it again." } }
+    kept_publish(stage, dir)?
+    ArtMade { dir, module }
+}
+
+/// A file that the program made.
+priv fn art_file(made: ArtMade, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    for entry in path_list(made.dir)? { if entry.name == name && entry.kind is .File { return "${made.dir}/$name" } }
+    fail Invalid { message: "${made.module} made no $name" }
+}
+
+/// Whether a file of the repository is where its name says.
+priv fn art_plain(root: str, file: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve("$root/$file")? == "${std.sys.Fs.resolve(root)?}/$file" } catch { std.sys.IoError { .. } => false }
+}
+
+/// Runs a program in the repository, with the variables that art_program read. What it says goes to the error output,
+/// since ours has the answer of the command.
+priv fn art_run(root: str, program: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { Invalid } {
+    let command = std.sys.command(program)
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, root)
+    command.stderr = .Inherit
+    command.env = .Some(["$name=$value" for (name, value) in std.sys.Env.vars()])
+    let done = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", program)
+    }
+    let said = done.stdout.trim_end()
+    if said != "" { std.sys.Stdio.eprintln(said) }
+    match done.status { .Code { code } => code == 0, _ => false }
+}
+
+/// The folder of the art made from the files as they are now. There is none if this version never ran, a file is gone or
+/// one appeared that the program would have used.
+priv fn art_found(home: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
+    let list = "$home/inputs.json"
+    if !path_exists(list) { return .None }
+    let read = std.json.Value.parse(path_read(list)?) ?? fail Invalid { message: "Cannot read $list. Delete its folder." }
+    for file in stage_strings(field(read, "absent")) { if path_exists(file) { return .None } }
+    let files = stage_strings(if read.is_object() { field(read, "files") } else { read })
+    let .Some(contents) = kept_contents(files)? else { return .None }
+    .Some("$home/${contents[0..24]}")
+}
+
+priv fn art_program(root: str, from: str, renderer: str) -> ArtProgram
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let files = art_files(root, "examples/$from/art")?
+    let sources = build_names(files)
+    let names: Vec<str> = []
+    for file in sources { if !file.starts_with("$ART_TOOL/") { names.append_cloned(art_reads(files.lookup(file) ?? "")) } }
+    names.sort()
+    names.dedup()
+    let rows: Vec<str> = [renderer.clone(), build_stamp(player_tools(root, "program")?.compiler)?]
+    for name in names { rows.push(if std.sys.Env.var(name) is .Some(value) { "$name=$value" } else { name.clone() }) }
+    for file in sources { rows.push(file.clone()); rows.push(files.lookup(file) ?? "") }
+    let kernel = Kernel { home: "$from/generator", title: "examples/$from/art", files, entry: "${from}_art.main", target: "program", args: [], output: "draw" }
+    ArtProgram { kernel, names, revision: kept_hash(rows)[0..24].clone() }
+}
+
+/// The package in `home` and every package of this repository that it needs, as a workspace of their own.
+priv fn art_files(root: str, home: str) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
+    let space = PathSpace { root: root.clone() }
+    let homes: Vec<str> = [home.clone()]
+    let next = 0u64
+    while next < homes.len() {
+        let file = "${homes[next]}/package.blood"
+        next += 1
+        for name in art_uses(file, path_record(root, file, "Package")?)? {
+            let found = path_member(mut space, name, file)?
+            if !core_among(homes, found) { homes.push(found) }
+        }
+    }
+    let files = kernel_packages(root, [one.clone() for one in homes if one != ART_TOOL])?
+    if core_among(homes, ART_TOOL) {
+        for name in ART_PACKER { files.insert("$ART_TOOL/src/$name.blood", path_read("$root/$ART_TOOL/src/$name.blood")?) }
+        files.insert("$ART_TOOL/package.blood", path_read("$root/$ART_TOOL/package.blood")?)
+        files.insert("workspace.blood", stage_workspace(homes))
+    }
+    files
+}
+
+/// The packages that a manifest depends on.
+priv fn art_uses(file: str, fields: [PathField]) -> Vec<str> fails { Invalid } {
+    let .Some(.List { items }) = path_field(fields, "deps") else { return [] }
+    let names: Vec<str> = []
+    for item in items {
+        let own: Vec<PathField> = if item is .Record { fields: given, .. } { given.clone() } else { [] }
+        let .Some(.Word { text }) = path_field(own, "name") else { fail Invalid { message: "$file needs a name for every Dep" } }
+        if path_field(own, "source") is .Some(_) { fail Invalid { message: "$file depends on '$text', which is not in this repository" } }
+        names.push(text.clone())
+    }
+    names
+}
+
+/// The environment variables that a source reads as job.variable("NAME").
+priv fn art_reads(source: str) -> Vec<str> {
+    let word = ".variable(\""
+    let out: Vec<str> = []
+    let parts = source.split(word)
+    for i in 1..parts.len() { out.push(parts[i][0..parts[i].find("\"") ?? 0].clone()) }
+    out
+}

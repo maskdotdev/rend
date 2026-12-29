@@ -1,0 +1,70 @@
+// What the art program of a game calls to pack its pictures, letters and sounds. docs/pixels.md has the whole way from
+// such a program to a game.
+namespace projects
+
+/// A recipe in the form of assets/pack.json that a program holds and changes. Frames count from the first sheet on.
+pub struct Recipe { priv root: str, priv parts: RecipeParts }
+
+/// Reads and checks the recipe in `file`, whose names are relative to its folder. The stage has `width` by `height`
+/// pixels, and the sounds have `rate` samples in a second. `root` is the repository, which has the letters.
+pub fn Recipe.open(root: str, file: str, width: u64, height: u64, rate: u64) -> Recipe needs { std.sys.Fs } fails { Invalid } {
+    let value = try { media_json(file)? } catch {
+        Invalid { message } => fail media_invalid_recipe(file, "is not valid JSON: $message")
+    }
+    media_fields(value, file, [], ["backdrops", "sprites", "fonts", "sounds"])?
+    let assets = file[0..file.rfind("/") ?? 0].clone()
+    let parts = recipe_checked(MediaRecipe { assets, path: file.clone(), value, prepared: false, cues: 0 }, width, height)?
+    if rate < 8000 || rate > 48000 { fail packet_invalid("Sounds need a rate from 8000 to 48000") }
+    parts.rate = rate
+    Recipe { root: root.clone(), parts }
+}
+
+/// A recipe without anything.
+pub fn Recipe.blank(root: str, width: u64, height: u64) -> Recipe {
+    Recipe { root: root.clone(), parts: RecipeParts { assets: root.clone(), path: "", prepared: false, width, height, rate: 0,
+        backdrops: [], sprites: [], fonts: [], sounds: [] } }
+}
+
+/// Every file that the result depends on.
+pub fn Recipe.files(r: Recipe) -> Vec<str> {
+    let files: Vec<str> = if r.parts.path == "" { [] } else { [r.parts.path.clone()] }
+    files.append_cloned(recipe_inputs(r.root, r.parts))
+    files
+}
+
+/// The same recipe with other backdrops, named like in the file.
+pub fn Recipe.backdrops(mut r: Recipe, names: [str]) needs { std.sys.Fs } fails { Invalid } {
+    if names.len() > RECIPE_PLATES { fail packet_invalid("A recipe has at most $RECIPE_PLATES backdrops") }
+    for name in names { recipe_named(r.parts.assets, .Str { value: name.clone() }, "backdrops", [".mrl"])? }
+    r.parts.backdrops = names.to_vec()
+}
+
+/// Adds a sheet that the program painted. Its frames have `width` by `height` pixels.
+pub fn Recipe.paint(mut r: Recipe, name: str, move image: Texture, width: u64, height: u64) {
+    r.parts.sprites.push(RecipeSheet { where: name.clone(), file: name.clone(), width, height, w: width, h: height,
+        count: 0, smooth: false, frame: 0, radius: 0, made: .Some(image) })
+}
+
+/// Sheet `index` of the recipe: its file, and the width and height of a frame.
+pub fn Recipe.sheet(r: Recipe, index: u64) -> (str, u64, u64) fails { Invalid } {
+    if index >= r.parts.sprites.len() { fail packet_invalid("The recipe has no sheet $index") }
+    let sheet = r.parts.sprites[index]
+    (path_join(r.parts.assets, sheet.file), sheet.width, sheet.height)
+}
+
+/// Only its sounds.
+pub fn Recipe.heard(r: Recipe) -> Recipe {
+    let only = r.clone()
+    only.parts.backdrops = []
+    only.parts.sprites = []
+    only.parts.fonts = []
+    only
+}
+
+/// The block that players read, before it is compressed. packet_parts.blood describes it.
+pub fn Recipe.block(r: Recipe) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } { recipe_raw(r.root, r.parts)?.raw.clone() }
+
+/// The trimmed pictures alone, for a program that arranges them itself. Two words count the frames of all sheets and
+/// the letters. Then each has its width, height, advance and length in bytes, and its pixels: four bits for each part
+/// of a color in a word, or four bits of coverage for a letter.
+pub fn Recipe.cells(r: Recipe) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } { recipe_cells(r.root, r.parts)? }

@@ -1,8 +1,5 @@
 namespace projects
 
-const MEDIA_MAX_SOUNDS: u64 = 12
-// The word of a packed block where its table of sounds starts. tools/art/pack.mjs writes it.
-const MEDIA_SOUND_TABLE: u64 = 24
 priv const MEDIA_EXACT: f64 = 9007199254740992.0
 
 /// Checks the settings for sound, music, vibration, the screen reader and the development server.
@@ -54,27 +51,9 @@ pub fn media(project: std.json.Value, config: str, root: str, home: str) -> std.
 
 priv fn media_invalid(where: str, why: str) -> Invalid { Invalid { message: "${where} ${why}" } }
 
-/// A JSON number that is whole and within the limits. 20, 20.0 and 2e1 are the same number.
-priv fn media_integer(value: std.json.Value, min: u64, max: u64) -> Option<u64> {
-    let .Some(number) = value.as_f64() else { return .None }
-    if number.trunc() != number || number < min.to_f64() || number > max.to_f64() { return .None }
-    .Some(number.to_u64())
-}
-
 priv fn media_number(number: f64) -> std.json.Value {
     if number.trunc() == number && number.abs() <= MEDIA_EXACT { std.json.Value.from_i64(number.to_i64()) }
     else { std.json.Value.from_f64(number) }
-}
-
-/// Whether `text` starts with a lowercase letter and holds only those, digits and `extra`.
-priv fn media_name(text: str, extra: str) -> bool {
-    if text.is_empty() || !std.text.is_ascii_lower(text.byte(0)) { return false }
-    for i in 0..text.len() {
-        let c = text.byte(i)
-        let known = std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c)
-        if !known && (c >= 128 || !extra.contains(std.text.from_scalar(c.to_u32()))) { return false }
-    }
-    true
 }
 
 /// Events have ids from 1 to 31, written without a leading zero.

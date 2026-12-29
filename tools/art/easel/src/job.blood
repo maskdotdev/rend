@@ -1,0 +1,98 @@
+// What the art program of a game needs around its painting. `./rend` starts examples/NAME/art as
+//
+//   draw ROOT OUT RENDERER
+//
+// in the repository ROOT. The program writes its files into the folder OUT, and also the list of everything it read.
+// They are made again when one of these files, the program or a variable that it names changes.
+namespace easel
+
+/// One run of an art program. `renderer` names the player that the art is for.
+pub struct Job {
+    pub root: str, pub renderer: str,
+    priv out: str, priv files: Map<str, str>, priv absent: Vec<str>,
+}
+
+pub fn Job.open() -> Job needs { std.sys.Env } fails { projects.Invalid } {
+    let args = std.os.args()
+    if args.len() != 3 { fail projects.Invalid { message: "Usage: draw REPOSITORY FOLDER RENDERER" } }
+    Job.at(args[0], args[1], args[2])
+}
+
+/// The same with arguments from a test.
+pub fn Job.at(root: str, out: str, renderer: str) -> Job {
+    Job { root: root.clone(), out: out.clone(), renderer: renderer.clone(), files: Map.new<str, str>(), absent: [] }
+}
+
+/// The contents of a file, an absolute path.
+pub fn Job.read(mut job: Job, file: str) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+    let bytes = job_bytes(file)?
+    job.files.insert(file.clone(), job_sum(bytes))
+    bytes
+}
+
+/// Remembers files that something else is about to read.
+pub fn Job.watch(mut job: Job, files: [str]) needs { std.sys.Fs } fails { projects.Invalid } {
+    for file in files { if !job.files.contains(file) { job.files.insert(file.clone(), job_sum(job_bytes(file)?)) } }
+}
+
+/// An environment variable. Write its name in quotes in the call itself. `./rend` looks for these calls in the source, so
+/// that another value makes the art again.
+pub fn Job.variable(job: Job, name: str) -> Option<str> needs { std.sys.Env } { std.sys.Env.var(name) }
+
+/// Another repository with source art: the folder `chosen`, or else `usual` in the home folder if `proof` is in there.
+/// An empty text means that there is none, and the art is made again once there is one.
+pub fn Job.checkout(mut job: Job, chosen: Option<str>, usual: str, proof: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if chosen is .Some(folder) { return folder.clone() }
+    let folder = "${std.sys.Env.var("HOME") ?? ""}/$usual"
+    if job_exists("$folder/$proof") { return folder }
+    job.absent.push("$folder/$proof")
+    ""
+}
+
+/// Keeps a finished file of the art.
+pub fn Job.write(job: Job, name: str, bytes: [u8]) needs { std.sys.Fs } fails { projects.Invalid } {
+    try { std.sys.Fs.write_atomic("${job.out}/$name", bytes)? } catch {
+        std.sys.IoError { .. } => fail projects.Invalid { message: "Cannot write ${job.out}/$name" }
+    }
+}
+
+/// Lists what the program read. Art made from files that changed in the meantime is of no use.
+pub fn Job.finish(move job: Job) needs { std.sys.Fs } fails { projects.Invalid } {
+    let files = [name.clone() for name in job.files.keys_view()]
+    files.sort()
+    for file in files {
+        if job.files.lookup(file) != .Some(job_sum(job_bytes(file)?)) {
+            fail projects.Invalid { message: "$file changed while it was read. Run the command again." }
+        }
+    }
+    let list = std.json.object()
+    list.push("files", job_list(files))
+    list.push("absent", job_list(job.absent))
+    job.write("inputs.json", (move list).finish().encode())?
+}
+
+/// Says why a program ends without art.
+pub fn stop(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
+priv fn job_bytes(file: str) -> Vec<u8> needs { std.sys.Fs } fails { projects.Invalid } {
+    try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => fail projects.Invalid { message: "Cannot read $file" } }
+}
+
+priv fn job_list(names: [str]) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for name in names { std.buf.push(mut items, .Str { value: name.clone() }) }
+    .List { items }
+}
+
+priv fn job_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(std.sys.Fs.resolve(path)?)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn job_sum(bytes: [u8]) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(bytes)
+    std.text.to_hex(hash.finish().to_vec())
+}

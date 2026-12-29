@@ -95,7 +95,7 @@ priv fn palette_fit(mut spots: Vec<PaletteSpot>, mut centers: Vec<[f64;4]>) {
     }
 }
 
-priv fn palette_png(src: [u8]) -> Vec<u8> fails { Invalid } {
+pub fn palette_png(src: [u8]) -> Vec<u8> fails { Invalid } {
     if src.len() < 8 { fail packet_invalid("Missing palette dimensions") }
     let width = packet_u32(src,0)
     let height = packet_u32(src,4)

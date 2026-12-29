@@ -1,5 +1,109 @@
 namespace riftfall_art
 
+// The sums below are of blocks that the first recipe made, which was JavaScript and shared no code with this one. They
+// are taken before compression, so a better packer keeps them.
+
+priv fn sum(bytes: [u8]) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(bytes)
+    std.text.to_hex(hash.finish().to_vec())
+}
+
+priv fn repository() -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.resolve(".")? }
+
+test "the original six rooms, cast, letters and sounds are what they were" {
+    provide { std.sys.Host } {
+        let block = recipe(repository()?)?.block()?
+        assert block.len() == 1451052
+        assert sum(block) == "0f4e93c6b3449a8d587754da26f6c2e06b8fcb448be2a0e16331ebc786d04c94"
+        assert projects.packet_compress(block).len() < 740000
+    }
+}
+
+test "each arena can be decoded by itself, with all ten rosters in budget" {
+    provide { std.sys.Host } {
+        let root = repository()?
+        let job = easel.Job.at(root, "", "")
+        let raw = pixels(mut job, "")?
+        assert sum(raw) == "55799a807e801ed03042f08e05caa2904b7f1071e6359005ccf8ce72de81ef8f"
+        let end = raw.len() / 4
+        let directory = end - 12
+        assert word(raw, 4) == end
+        assert word(raw, 4 * (directory + 11)) == directory // the last plate ends at its directory
+        for i in 0..11 {
+            let from = word(raw, 4 * (directory + i))
+            let to = word(raw, 4 * (directory + i + 1))
+            assert from >= 64 && from + 128 < to
+            let plate = projects.cell_plate(std.sys.Fs.read("$root/examples/riftfall/assets/chambers/${i + 1}.mrl")?, 480, 270, i)?
+            assert raw[from * 4..to * 4] == plate[..]
+            // The first words divide the frequencies.
+            for k in 0..128 { assert word(raw, 4 * (from + k)) >= 1 && word(raw, 4 * (from + k)) <= 255 }
+        }
+        let bank = word(raw, 76)
+        assert bank == word(raw, 184) + (word(raw, 188) + 1) / 2 // after all sounds
+        let next = bank + 40
+        for i in 0..10 {
+            let entry = 4 * (bank + 4 * i)
+            let w = word(raw, entry + 4)
+            let h = word(raw, entry + 8)
+            let count = word(raw, entry + 12)
+            assert bank + word(raw, entry) == next
+            assert w > 0 && w <= 134 && h > 0 && h <= 120 && count > 0 && count <= w * h
+            next += h + (count + 1) / 2
+        }
+        assert next == word(raw, 4 * directory) // the guardians precede the first chamber
+        assert bank + 40 + word(raw, 80) <= next
+        // Leave room for the replay history of a live game inside 7 MiB.
+        assert raw.len() <= 1720000
+        assert projects.packet_compress(raw).len() < 690000
+    }
+}
+
+test "the sheet of the quads fits each frame, keeps clear pixels and uses the same sounds" {
+    provide { std.sys.Host } {
+        let root = repository()?
+        let job = easel.Job.at(root, "", "quads")
+        let sheet = quads(mut job, "")?
+        let gpu = sheet.block.clone()
+        let picture = sheet.picture.clone()
+        assert sum(gpu) == "865e56a133e7a69a612f97ea7eeaf2aa5290138637faab681c120a9274ea0c73"
+        // What a player sees, with the 256 colors of the finished file.
+        let shown = projects.texture_png(projects.palette_png(picture)?, "cast.png")?
+        let seen = std.bytes.Bytes.with_capacity(4 * shown.pixels.len())
+        for pixel in shown.pixels { seen.push_u32_le(pixel) }
+        assert sum((move seen).into_vec()) == "9347ace1d82650dfe8453369b424bd83f3b51f3cb0d2b8755ce4cd8e7cf2f69f"
+        let cells = word(gpu, 84)
+        let width = word(gpu, 88)
+        let height = word(gpu, 92)
+        assert word(gpu, 4) * 4 == gpu.len() && word(gpu, 80) == 0x32714652
+        assert cells == 621 + 72 + 4 && word(gpu, 64) == 64 + 4 * cells
+        assert width == word(picture, 0) && height == word(picture, 4) && width * height <= 1024 * 1280
+        assert picture[8 + 3] == 0 // the edge of the first flame
+        let cpu = pixels(mut job, "")?
+        let used = Vec.filled(width * height, false)
+        // The three fire masks have fixed places and no rows in the table.
+        for y in 0..100 { for x in 0..480 { used[y * width + x] = true } }
+        for i in 0..cells {
+            let at = 256 + 16 * i
+            let x = word(gpu, at) & 65535
+            let y = word(gpu, at) >> 16
+            let w = word(gpu, at + 4)
+            let h = word(gpu, at + 8)
+            assert w > 0 && x + w <= width && h > 0 && y + h <= height
+            for row in y..y + h { for k in x..x + w { assert !used[row * width + k]; used[row * width + k] = true } }
+            if i >= 621 && i < 693 { assert h == 44 && word(gpu, at + 12) + w <= 196 } // half a carpet
+            if i >= 100 && i < 575 { assert word(gpu, at + 12) == word(cpu, at + 12) } // how far a letter moves
+        }
+        for cue in 12..24 {
+            let from = 4 * word(gpu, 8 * cue)
+            let source = 4 * word(cpu, 8 * cue)
+            let length = 2 * word(gpu, 8 * cue + 4)
+            assert length == 2 * word(cpu, 8 * cue + 4)
+            assert gpu[from..from + length] == cpu[source..source + length]
+        }
+    }
+}
+
 test "a centered actor keeps equal margins and its echo keeps alpha" {
     let source = blank(16,12)
     source.pixels[6*16+7] = 0x88aa11cc
