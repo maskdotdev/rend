@@ -7,7 +7,7 @@ priv fn export_told(line: str, system: str, arch: str) -> str {
         let read = export_options("/repo", "/games", play_split(line), ExportHost { system: system.clone(), arch: arch.clone() })?
         let .Some(o) = read else { return "help" }
         let keys = std.text.join([one.key.clone() for one in o.targets], " ")
-        let flags = std.text.join([word.1.clone() for word in [(o.check, "check"), (o.interpret, "interpret"), (o.json, "json"), (o.verbose, "verbose")] if word.0], " ")
+        let flags = std.text.join([word.1.clone() for word in [(o.check, "check"), (o.interpret, "interpret"), (o.pace > 0, "pace ${o.pace}"), (o.json, "json"), (o.verbose, "verbose")] if word.0], " ")
         "${o.game} [$keys] [${o.player}] runs ${o.runs} v${o.version} ${o.out} [$flags]"
     } catch { Invalid { message } => message }
 }
@@ -35,6 +35,8 @@ test "export: targets, players and folders" {
         ("check moth --runs 100 --version=3 --out /tmp/x", "moth [] [] runs 100 v3 /tmp/x [check]"),
         ("--out=-odd -- moth", "moth [web] [] runs 1 v1 /games/-odd []"),
         ("moth --out=", "moth [web] [] $rest"),
+        ("moth --pace --target macos", "moth [macos-arm64] [portable] runs 1 v1 /repo/.rend/measure [pace 1200]"),
+        ("moth --targets windows,ios --seconds 20 --version 2 --pace --interpret", "moth [windows-x64 ios-arm64] [portable] runs 1 v2 /repo/.rend/measure [interpret pace 20]"),
     ])
     for line in ["help", "--help", "moth -h", "check --help", "help moth"] { assert export_told(line, "darwin", "arm64") == "help" }
     export_expect("linux", "x64", [
@@ -58,6 +60,14 @@ test "export: what it refuses before it builds anything" {
         ("moth --runs 3", "--runs is only available with export check"),
         ("check moth --target web", "Remove --target. export check reads every target and player in the game’s version folder"),
         ("check moth --interpret", "Remove --interpret. export check reads every target and player in the game’s version folder"),
+        ("check moth --pace", "Remove --pace. export check reads every target and player in the game’s version folder"),
+        ("moth --target macos --seconds 20", "--seconds goes with --pace"),
+        ("moth --pace", "A page has a stopwatch of its own. Use ./rend pace GAME --on page"),
+        ("moth --pace --targets macos,online", "A page has a stopwatch of its own. Use ./rend pace GAME --on page"),
+        ("moth --pace --target macos --player session", "--pace measures the portable player and always goes to .rend/measure"),
+        ("moth --pace --target macos --out x", "--pace measures the portable player and always goes to .rend/measure"),
+        ("moth --pace --target macos --seconds 0", "--seconds must be an integer from 1 to 1800"),
+        ("moth --pace --target macos --seconds 1801", "--seconds must be an integer from 1 to 1800"),
         ("check moth --runs 0", "--runs must be an integer from 1 to 999999"),
         ("check moth --runs 01", "--runs must be an integer from 1 to 999999"),
         ("moth --version 100000000", "--version must be an integer from 1 to 99999999"),

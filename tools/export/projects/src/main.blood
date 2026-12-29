@@ -83,6 +83,9 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "light-budget" && args.len() == 4 { return light_budget(path_resolve(root, args[3]), player_settings()?)?.encode() }
     if op == "share-page" && args.len() == 5 { return share_page(root, args[3], args[4])? }
     if op == "dev-build" && args.len() == 8 { return dev_build(root, args[3], args[4], args[5] == "native", args[6], args[7])? }
+    if op == "content" && args.len() == 3 { return content_digest(root, player_settings()?)? }
+    if op == "computer" && args.len() == 3 { return computer_here().encode() }
+    if op == "revision" && args.len() == 3 { return computer_revision(root).encode() }
     if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, path_read(path_join(root, HTML_TAPE))?)? }
     if op == "session-header" && args.len() == 3 { return portable_headed(args[0], player_settings()?)? }
     if op == "page-pictures" && args.len() == 3 { return html_picture_paths(root, player_settings()?)?.encode() }
@@ -210,9 +213,10 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out(packed)?
             return 0
         }
-        if args.len() >= 3 && core_among(["new", "check", "tune", "fork", "replay", "inspect"], args[2]) {
+        if args.len() >= 3 && core_among(["new", "check", "tune", "proof", "fork", "replay", "inspect"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
                 else if core_among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], args[3..])? }
+                else if args[2] == "proof" { proof_command(args[0], args[1], args[3..])? }
                 else { assessment_command(args[0], args[1], args[2], args[3..])? }
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
             return result.1
@@ -237,7 +241,7 @@ priv fn run(args: [str]) -> u8
         0
     } catch {
         Invalid { message } => {
-            if args.len() > 2 && core_among(["new", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "test", "runs", "share", "dev", "live", "devices"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
+            if args.len() > 2 && core_among(["new", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "proof", "test", "runs", "share", "dev", "live", "devices"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
             else { std.sys.Stdio.eprintln(message) }
             1
         },

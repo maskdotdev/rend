@@ -5,10 +5,11 @@ namespace projects
 priv const EXPORT_FORMAT: str = "rend.export.1"
 
 /// One game on its way into a release. `bundle` holds the built files of a compact cartridge and is empty for a session.
-priv struct ExportJob { root: str, project: std.json.Value, options: ExportOptions, release: str, bundle: str }
+/// `project` is what gets packed. With a stopwatch it has another name than `source`, the game as its folder has it.
+priv struct ExportJob { root: str, project: std.json.Value, source: std.json.Value, called: str, options: ExportOptions, release: str, bundle: str }
 
 priv fn export_command(root: str, cwd: str, args: [str]) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     try {
         if export_options(root, cwd, args, export_here())? is .Some(options) { export_run(root, cwd, options)? }
         else { std.sys.Stdio.write_out(path_read("$root/$EXPORT_HELP")?)? }
@@ -20,7 +21,7 @@ priv fn export_command(root: str, cwd: str, args: [str]) -> u8
 }
 
 priv fn export_run(root: str, cwd: str, options: ExportOptions)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
     let found = find_game(root, cwd, options.game)?
     let renderer = renderer_for(root, found)
     let project = resolve_game(root, found, renderer, true, true)?.project
@@ -37,23 +38,34 @@ priv fn export_run(root: str, cwd: str, options: ExportOptions)
             else { path_exists("${path_resolve(root, found.home)}/session.json") }
         if session { project = resolve_game(root, found, renderer, false, true)?.project }
     }
-    let job = ExportJob { root: root.clone(), project, options: options.clone(), release, bundle: "" }
+    let job = ExportJob { root: root.clone(), project: project.clone(), source: project, called: called(root, found)?, options: options.clone(), release, bundle: "" }
     if options.check {
-        if session { export_verify(job, called(root, found)?)? } else { export_cartridges(job, called(root, found)?)? }
+        if session { export_verify(job)? } else { export_cartridges(job, job.called)? }
         return
     }
     if session {
         if compact { rows = targets(job.project, options.player == "portable" || options.player == "sdl") }
         job.options.targets = export_accept(job.project, options, rows)?
+        if options.pace > 0 { job.project = export_timed(job.project)? }
         export_report(job)?
         return
     }
     export_compact(job)?
 }
 
+/// The game as a package that measures itself. An identity of its own keeps the installed game and its saves out of this.
+priv fn export_timed(project: std.json.Value) -> std.json.Value fails { Invalid } {
+    if !draw_truthy(field(project, "demo")) {
+        fail Invalid { message: "${explain_text(project, "title")} has no bot that plays it, so nothing could be measured" }
+    }
+    let out = assess_with(project, "id", string_value("${explain_text(project, "id")}.pace"))
+    for name in ["title", "display"] { out = assess_with(out, name, string_value("${explain_text(project, name)} Pace")) }
+    out
+}
+
 /// Builds a compact cartridge once and passes the same files to each packager.
 priv fn export_compact(job: ExportJob)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid, std.sys.IoError } {
     let targets = job.options.targets
     let blood = std.slice.any(targets, { one => one.player == "blood" })
     let light = std.slice.any(targets, { one => one.player == "light" })
@@ -85,13 +97,13 @@ priv fn export_scratch(root: str, name: str) -> str needs { std.sys.Fs, std.sys.
 
 /// Packs each target and prints its path and size, or one JSON object at the end.
 priv fn export_report(job: ExportJob)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid, std.sys.IoError } {
     let made: Vec<std.json.Value> = []
     let kind = if job.bundle == "" { "session" } else { "cartridge" }
     for one in job.options.targets {
         std.sys.Stdio.eprintln("Exporting ${explain_text(job.project, "title")} for ${one.key}…")
         let result = export_pack(job, one, kind)?
-        if !job.options.json { std.sys.Stdio.write_out(export_words(job.project, one, result))? }
+        if !job.options.json { std.sys.Stdio.write_out("${export_words(job.project, one, result)}${export_next(job, one)}")? }
         made.push(result)
     }
     if !job.options.json { return }
@@ -126,6 +138,13 @@ priv fn export_words(project: std.json.Value, target: ExportTarget, result: std.
     "${std.text.join(out, "\n")}\n"
 }
 
+/// How to hand in what a package with a stopwatch measured.
+priv fn export_next(job: ExportJob, target: ExportTarget) -> str {
+    if job.options.pace == 0 { return "" }
+    let how = if target.name == "ios-simulator" { "simulator" } else { "physical --power battery" }
+    "  It plays by itself for ${job.options.pace} seconds and leaves pace.json. Then run ./rend pace ${job.called} --from pace.json --hardware $how\n"
+}
+
 priv fn export_size(value: std.json.Value, name: str) -> str { typed_commas(typed_whole(value, name)) }
 
 /// Whether a release holds sessions or compact cartridges, or nothing yet. A corrupt or mixed folder must fail before
@@ -155,7 +174,11 @@ priv fn export_receipt(file: str) -> std.json.Value needs { std.sys.Fs } fails {
 /// Makes one package beside the release, then moves it into place. A failure must leave the last good one alone, and
 /// the other players in this release checkable.
 priv fn export_pack(job: ExportJob, target: ExportTarget, kind: str) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid } {
+    // Any other player would pack an ordinary game, and its receipt would claim a stopwatch.
+    if job.options.pace > 0 && (kind != "session" || target.player != "portable") {
+        fail Invalid { message: "Only the portable player has a stopwatch. ${target.key} cannot be exported with --pace." }
+    }
     let before = export_kind(job.release)?
     if before != "" && before != kind {
         fail Invalid { message: "A session export and a legacy cartridge need separate versions or output directories" }
@@ -172,9 +195,15 @@ priv fn export_pack(job: ExportJob, target: ExportTarget, kind: str) -> std.json
     build_make(stage)?
     defer { let _ = try build_clear(stage) }
     let temp = "$stage/$name"
+    let content = if kind == "session" { content_digest(job.root, job.source)? } else { "" }
+    let pace: Option<std.json.Value> = if job.options.pace > 0 { .Some(export_stopwatch(job.options.pace, content)?) } else { .None }
     let sizes = if kind != "session" { export_cartridge(job, target, stage, temp)? }
-        else if target.player == "portable" { export_portable(job, target, stage, temp)? }
+        else if target.player == "portable" { export_portable(job, target, pace, stage, temp)? }
         else { export_plain(job.root, job.project, target.name, job.options.version, temp)? }
+    // Somebody may have saved a file while this packed. Then the receipt would vouch for another game.
+    if content != "" && content_digest(job.root, job.source)? != content {
+        fail Invalid { message: "${explain_text(job.source, "title")} changed during the export. Run it again." }
+    }
 
     let out = std.json.object()
     out.push("format", string_value(EXPORT_FORMAT))
@@ -186,6 +215,12 @@ priv fn export_pack(job: ExportJob, target: ExportTarget, kind: str) -> std.json
     out.push("renderer", field(job.project, "renderer"))
     out.push("controls", field(job.project, "controls"))
     out.push("file", string_value(name))
+    if content != "" { out.push("content", string_value(content)) }
+    if pace is .Some(known) {
+        let one = std.json.object()
+        for name in ["id", "seconds"] { one.push(name.clone(), field(known, name)) }
+        out.push("pace", (move one).finish())
+    }
     let result = export_joined(move out, sizes)
     let text = std.json.format_pretty(result.encode()) ?? result.encode()
     build_write("$stage/receipt.json", "$text\n")?
@@ -198,6 +233,16 @@ priv fn export_pack(job: ExportJob, target: ExportTarget, kind: str) -> std.json
     places.push("artifact", string_value(artifact))
     places.push("receipt", string_value(receipt))
     export_joined(move places, result)
+}
+
+/// What a stopwatch writes over its measurement. The id is random, so that a measurement belongs to one package.
+priv fn export_stopwatch(seconds: u64, content: str) -> std.json.Value needs { std.sys.Random } fails { Invalid } {
+    let id = std.sys.Random.bytes(16) ?? fail Invalid { message: "This computer gave no random numbers" }
+    let out = std.json.object()
+    out.push("id", string_value(std.enc.hex_str(id)))
+    out.push("seconds", std.json.Value.from_u64(seconds))
+    out.push("content", string_value(content))
+    (move out).finish()
 }
 
 /// Adds the fields of an object to another one.

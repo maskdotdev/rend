@@ -4,9 +4,11 @@
 #import <Metal/Metal.h>
 #include <libproc.h>
 #include <stdatomic.h>
+#include <mach/mach_time.h>
 #include <sys/resource.h>
+#include <sys/time.h>
 
-enum { PACE_ROWS = 1 << 17 };
+enum { PACE_ROWS = 1 << 18, PACE_SAMPLES = 1 << 12 }; // Half an hour at 120 Hz, and a sample a second.
 static uint32_t calls, stop_at = UINT32_MAX, pace_rows;
 static const bool qa_finished = false, qa_controls = true;
 static bool pace_hidden, pace_replay;
@@ -15,6 +17,10 @@ static float pace_kept[PACE_ROWS][12];
 static unsigned pace_draws, pace_sent;
 static double pace_submitted[PACE_ROWS];
 static _Atomic double pace_seen[PACE_ROWS], pace_card[PACE_ROWS];
+static uint32_t pace_ticks, pace_before; // Ticks up to the last picture and up to the first row.
+static double pace_opened, pace_measured; // When the process began and the first row did.
+static double pace_sample[PACE_SAMPLES][5];
+static unsigned pace_samples;
 static NSUserDefaults *const preferences = nil; // The demo has no save.
 
 #define PACE_TIMED(sum, call) ({ const double began_ = CACurrentMediaTime(); const uint32_t status_ = call; \
@@ -40,7 +46,32 @@ static void pace_watch(id<MTLCommandBuffer> work, id<CAMetalDrawable> next) {
     pace_submitted[i] = CACurrentMediaTime();
 }
 
+static struct rusage_info_v6 pace_use(void) {
+    struct rusage_info_v6 use;
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *)&use)) die(@"could not read its own use");
+    return use;
+}
+
+// Once a second: time, processor time, memory, energy as the system bills it to this process, and thermal state.
+static void pace_look(double target) {
+    if (pace_samples == PACE_SAMPLES || (pace_samples && target - pace_measured < pace_samples)) return;
+    static mach_timebase_info_data_t base;
+    if (!base.denom) mach_timebase_info(&base);
+    const struct rusage_info_v6 use = pace_use();
+    double *sample = pace_sample[pace_samples++];
+    sample[0] = (target - pace_measured) * 1000;
+    sample[1] = (double)(use.ri_user_time + use.ri_system_time) * base.numer / base.denom / 1e6;
+    sample[2] = (double)use.ri_phys_footprint;
+    sample[3] = (double)use.ri_energy_nj / 1e6;
+    sample[4] = NSProcessInfo.processInfo.thermalState;
+}
+
 static void qa_start(void) {
+    struct proc_bsdinfo self;
+    if (proc_pidinfo(getpid(), PROC_PIDTBSDINFO, 0, &self, sizeof self) != sizeof self) die(@"could not read when it began");
+    struct timeval wall;
+    gettimeofday(&wall, NULL);
+    pace_opened = CACurrentMediaTime() - ((double)wall.tv_sec - (double)self.pbi_start_tvsec + ((double)wall.tv_usec - (double)self.pbi_start_tvusec) / 1e6);
     pace_warm = atof(getenv("REND_WARM") ?: "3");
     pace_long = atof(getenv("REND_SECONDS") ?: "20");
     if ((!demo && !watching) || rematch || !getenv("REND_PACE")) die(@"This build only measures a demo or a replay.");
@@ -58,8 +89,7 @@ static void qa_ticked(uint32_t keys, uint32_t x, uint32_t y) { (void)keys; (void
 static void qa_hidden(void) { pace_hidden = true; }
 
 static void pace_finish(void) {
-    struct rusage_info_v4 use;
-    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&use)) die(@"could not read its memory");
+    const struct rusage_info_v6 use = pace_use();
     FILE *f = fopen(getenv("REND_PACE"), "wx");
     if (!f) die(@"could not write the measurements");
     fprintf(f, "{\"gpu\":\"%s\",\"hidden\":%s,\"size\":[%.0f,%.0f],\"refresh\":%ld,\"surfaceLimit\":%lu,\"footprint\":%llu,\"peak\":%llu,\"rows\":[",
@@ -70,9 +100,21 @@ static void pace_finish(void) {
         fprintf(f, "%s[%.3f,%.3f,%.3f,%.3f,%.0f,%.3f,%.3f,%.3f,%.0f,%.0f,%.0f,%.0f]", i ? "," : "",
             row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10], row[11]);
     }
+    fputs("],\"samples\":[", f);
+    for (unsigned i = 0; i < pace_samples; i++) {
+        const double *sample = pace_sample[i];
+        fprintf(f, "%s[%.0f,%.1f,%.0f,%.1f,%.0f]", i ? "," : "", sample[0], sample[1], sample[2], sample[3], sample[4]);
+    }
+    fprintf(f, "],\"ticks\":%u", pace_ticks - pace_before);
+    for (unsigned i = 0; i < pace_sent; i++) {
+        const double seen = pace_seen[i];
+        if (seen <= 0) continue;
+        fprintf(f, ",\"startup\":{\"firstPicture\":%.1f,\"clock\":\"process start to the first presentation\"}", (seen - pace_opened) * 1000);
+        break;
+    }
     const unsigned first = pace_sent - pace_rows;
     const double origin = pace_submitted[first];
-    fputs("],\"receipts\":[", f);
+    fputs(",\"receipts\":[", f);
     for (unsigned i = first; i < pace_sent; ++i) {
         const double seen = pace_seen[i];
         fprintf(f, "%s[%.3f,", i == first ? "" : ",", (pace_submitted[i] - origin) * 1000);
@@ -100,6 +142,8 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
     if (pace_replay && !watching) die(@"The replay stopped before the measurement ended.");
     if (pace_first < 0) pace_first = target;
     else if (target - pace_first >= pace_warm && pace_rows < PACE_ROWS) {
+        if (!pace_rows) { pace_before = pace_ticks; pace_measured = pace_last; }
+        pace_look(target);
         float *row = pace_kept[pace_rows++];
         const double parts[] = {target - pace_last, pace_tick, pace_draw, MAX(0, pace_show), 0, quads_waited,
             quads_delays.list, quads_delays.longest};
@@ -111,6 +155,7 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
         row[11] = quads_delays.resumed;
     }
     pace_last = target;
+    pace_ticks = calls;
     pace_tick = pace_draw = pace_show = quads_waited = 0;
     quads_delays = (QuadDelays){0};
     pace_draws = 0;

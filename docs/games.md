@@ -191,7 +191,7 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ./rend pace foxfire --replay run.fox             # the same run on every device and after every change
 ```
 
-The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background. If the display changed its rhythm, it says how many pictures it got for how long.
+The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds (`--seconds` up to 1800) measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background. If the display changed its rhythm, it says how many pictures it got for how long.
 
 **Do not touch the phone while it measures.** A touch makes many phones faster for a few seconds, and then the number is not that of a game that is only watched. A phone that shows 60 this way can still show 120 right after a tap.
 
@@ -240,13 +240,80 @@ The benchmark marks completion as a win after 3,600 ticks regardless of input. E
 
 Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player and browsers can take any of the seven recordings. Omit `--replay` for the default policy.
 
-`mac` opens the Mac player over the whole screen. It adds GPU time and process memory. Read these three measurements together.
+`--on chrome --window` opens a visible window over the whole screen, which follows the display. Without it Chrome has none.
+
+`mac` opens the Mac player over the whole screen. It adds GPU time, the time from process start to the first presentation, and once a second the process's memory, processor time, energy as macOS estimates it and the thermal state. Read these three measurements together.
 
 - `waiting` adds all waits since the previous submission, including failed refreshes. `stalls.list` measures time spent checking or waiting for a reusable buffer. `stalls.drawable` measures the same for a display surface. Time spent doing other work before a resource calls back is excluded. `stalls.longest` is the largest **single** wait in milliseconds. The two miss counts include unsuccessful polls. A picture can miss both resources and still go out in the same refresh. `stalls.resumed` counts each such submission once, including recoveries from just one late resource. `unusedLists` counts lists built and discarded before a successful submission.
 - `presented` counts images that Metal reported as displayed or dropped. Callbacks still outstanding at the end stay pending. The gap calculation spans a known drop and stops at an unknown result. `presented.latency` measures submission to reported presentation. Measuring a physical button press through to a change on the panel needs a separate test.
 - The file in `.rend/pace/GAME/` keeps the raw rows and a pair of timestamps per submission in `receipts`. Times are in milliseconds from the first measured submission. A second value of `-1` means dropped and `null` means pending.
 
 Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
+
+## Prove it on real devices
+
+```sh
+./rend export lantern --targets macos,web --version 3
+./rend export check lantern --version 3 --runs 100
+./rend devices lantern --on native,chrome
+./rend pace lantern --on mac --seconds 1200
+./rend proof lantern                                       # what version 3 has shown, and the next command for the rest
+./rend proof lantern --require macos:sustained,web:played  # ends with 1 while one of them is open
+```
+
+`./rend proof` reads what the other commands left in `.rend` and says how far one exported version has come on each target. It starts no game and installs nothing.
+
+| Stage | What it takes |
+| --- | --- |
+| `built` | The package on the disk matches its receipt and has the same content as the others of its version |
+| `replayed` | `./rend devices` agreed on that target, or `./rend export check` played the package here |
+| `launched` | Somebody saw the package open on physical hardware |
+| `played` | A person finished a round with the real controls and heard it, and the recording from the device replays here |
+| `sustained` | 20 minutes at 60 Hz with less than 1% missed intervals and no wait over 100 ms |
+| `sustained30` | A steady 30 pictures a second with 60 ticks. It never repairs a failure at 60 Hz |
+| `recovered` | Focus, interruption, background, termination and save |
+| `updated` | A signed test update and its rollback |
+
+- **Evidence belongs to one build.** Every receipt names the digest of the game's rules, art and sound. An edit makes the old receipts `stale`. A note from a device names the digest of the package it used. A damaged or incomplete receipt is listed with the reason and counts for nothing.
+- **A simulator is no phone.** `ios-simulator` never fills the row of `ios`, and an emulator never counts as launched or played. A script can show that a game launches and recovers, but never that somebody played it.
+- **A failure stands** until the same device passes. Another device that passes does not repair it, and a waiver cannot hide it.
+- **`contested`** means that the computer was busy with other work, with a load above half its processors, or that a desktop did not note it. The stopwatch of the portable package notes it on Windows, Linux and the Mac. Measure again.
+
+**The judge counts every interval again** from the raw rows and compares the first two minutes with the last two. On the Mac it uses the times at which Metal reported each picture as presented. A browser and any other player only know when the display asked for a picture, so their intervals are an estimate, and the report says so. The time from a press to its picture is an estimate everywhere. `pace` builds a player with a stopwatch around the same content. It is not the package itself, and its receipt names the digest of what it ran.
+
+A page does not know what it runs on. Name it, or its answer stays `incomplete`. Turn off automatic locking of the screen for twenty minutes:
+
+```sh
+./rend pace lantern --on page --host 100.64.0.7 --seconds 1200 --hardware physical --device "iPhone 12" --os "iOS 18.5" --power "battery, normal"
+```
+
+Windows, Linux, iOS and Android play the portable package, and `--pace` puts a stopwatch into it. The result has a name and an identity of its own, so it installs beside the game and never touches its save. Open it on the device and leave it alone. The game's bot plays for 20 minutes and the player closes. Then fetch `pace.json` and hand it in where you exported:
+
+```sh
+./rend export lantern --target android --pace --version 3   # into .rend/measure, which export check and proof never take for a release
+adb pull /sdcard/Android/data/ID.pace/files/pace.json
+./rend pace lantern --from pace.json --hardware physical --power "battery, normal"
+```
+
+On iOS copy it from `Library/Application Support/Rend/` of the app's container with `xcrun devicectl device copy from`. Windows has it in `%APPDATA%\Rend\ID.pace` and Linux in `~/.local/share/Rend/ID.pace`. `--from` finds the package by a number that only this one has, and refuses a file that is cut off, too short or from other content. The device says its model and system itself, and also when it is an emulator, which `--hardware physical` cannot overrule. This player counts a picture when the swap returns, so its intervals are an estimate. It knows its processor time and memory, the thermal state on iOS and Android, and nothing about energy or the graphics card. Its own rows take up to 6 MB of the memory it reports.
+
+**Write down what you saw on a device** right after the session. Install the package only on a test device, with a save you can lose. The command checks the package and replays the recording before it keeps the note:
+
+```sh
+./rend proof note lantern --target ios-arm64 --hardware physical --input person --device "iPhone 12" --os "iOS 18.5" \
+  --renderer "OpenGL ES 3" --screen 2532x1170@60 --power "battery, normal" --by NAME \
+  --saw launched,controls,audio,round --failed resume --recording run.lantern
+```
+
+**A waiver** lets a release pass without one piece of evidence, and only until a day. Give a list of them to `--waivers`. The cell shows `waived`, the report prints all of it, and the next candidate needs a new one. It cannot cover a failure, a package or a replay.
+
+```json
+[{ "format": "rend.waiver.1", "game": "lantern", "version": 3, "content": "THE DIGEST FROM --json", "target": "ios", "stage": "sustained",
+   "scope": "iPhones older than the 12", "reason": "The test phone is away", "owner": "NAME", "risk": "It may run warm and slow down",
+   "until": "2027-01-15", "next": "Measure it for 20 minutes" }]
+```
+
+Consoles always show as blocked. Each one needs approved access and its own proof on approved hardware. Receipts name models and system versions, so they stay in `.rend` and out of Git.
 
 ## Control a live game
 

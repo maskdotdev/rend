@@ -3,8 +3,8 @@
 namespace projects
 
 priv const EXPORT_HELP: str = "tools/export/help.txt"
-priv const EXPORT_VALUES: [str; 7] = ["target", "targets", "arch", "player", "runs", "out", "version"]
-priv const EXPORT_SWITCHES: [str; 4] = ["help", "json", "verbose", "interpret"]
+priv const EXPORT_VALUES: [str; 8] = ["target", "targets", "arch", "player", "runs", "out", "version", "seconds"]
+priv const EXPORT_SWITCHES: [str; 5] = ["help", "json", "verbose", "interpret", "pace"]
 
 /// One package that an export makes. `key` is its folder in a release. `player` is empty for the usual one.
 priv struct ExportTarget { name: str, arch: str, player: str, key: str }
@@ -12,13 +12,15 @@ priv struct ExportTarget { name: str, arch: str, player: str, key: str }
 /// The computer that packs, since not every target can be built everywhere.
 priv struct ExportHost { system: str, arch: str }
 
-/// `player` is empty when nobody asked for one. A check reads every package, so it has no targets.
+/// `player` is empty when nobody asked for one. A check reads every package, so it has no targets. `pace` is how many
+/// seconds a stopwatch in the portable player measures, or 0 for the game itself.
 priv struct ExportOptions {
     game: str,
     check: bool,
     targets: Vec<ExportTarget>,
     player: str,
     interpret: bool,
+    pace: u64,
     runs: u64,
     version: u64,
     out: str,
@@ -102,7 +104,7 @@ priv fn export_options(root: str, cwd: str, args: [str], host: ExportHost) -> Op
     let words = asked.words[(if check { 1u64 } else { 0 })..]
     if !check && given.contains("runs") { fail Invalid { message: "--runs is only available with export check" } }
     if check {
-        for flag in ["target", "targets", "arch", "player", "interpret"] {
+        for flag in ["target", "targets", "arch", "player", "interpret", "pace"] {
             if given.contains(flag) {
                 fail Invalid { message: "Remove --$flag. export check reads every target and player in the game’s version folder" }
             }
@@ -120,20 +122,37 @@ priv fn export_options(root: str, cwd: str, args: [str], host: ExportHost) -> Op
         if std.slice.any(targets, { other => other.key == target.key }) { fail Invalid { message: "Remove the repeated target" } }
         targets.push(target)
     }
+    let pace = export_paced(given, targets)?
     if given.lookup("player") is .Some(player) { targets = export_players(targets, player, host)? }
     let out = given.lookup("out") ?? ""
     .Some(ExportOptions {
         game: words[0].clone(),
         check,
         targets: if check { [] } else { targets },
-        player: given.lookup("player") ?? "",
+        player: if pace > 0 { "portable" } else { given.lookup("player") ?? "" },
         interpret: given.contains("interpret"),
+        pace,
         runs,
         version,
-        out: if out == "" { "$root/.rend/exports" } else { path_resolve(cwd, out) },
+        out: if pace > 0 { "$root/.rend/measure" } else if out == "" { "$root/.rend/exports" } else { path_resolve(cwd, out) },
         json: given.contains("json"),
         verbose: given.contains("verbose"),
     })
+}
+
+/// How long to measure, or 0 without --pace. A package with a stopwatch is no release, so it stays away from them.
+priv fn export_paced(given: Map<str, str>, targets: [ExportTarget]) -> u64 fails { Invalid } {
+    if !given.contains("pace") {
+        if given.contains("seconds") { fail Invalid { message: "--seconds goes with --pace" } }
+        return 0
+    }
+    if given.contains("out") || given.contains("player") {
+        fail Invalid { message: "--pace measures the portable player and always goes to .rend/measure" }
+    }
+    if std.slice.any(targets, { one => one.arch == "wasm32" }) {
+        fail Invalid { message: "A page has a stopwatch of its own. Use ./rend pace GAME --on page" }
+    }
+    export_whole(given.lookup("seconds") ?? "1200", 1800) ?? fail Invalid { message: "--seconds must be an integer from 1 to 1800" }
 }
 
 /// A whole number from 1, written as people write one.

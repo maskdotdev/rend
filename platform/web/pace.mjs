@@ -5,10 +5,11 @@
 const { warm, seconds } = Object.fromEntries(new URLSearchParams(location.search)), WARM = Number(warm ?? 3) * 1000, LONG = Number(seconds ?? 20) * 1000
 
 /** `stage` has the width and height of the game's own picture. `look()` gives the list and the pixels of the picture that was
- *  just drawn, or nothing. `replay()` says how far a recording came, and `quick()` whether a worker keeps the time. */
-export function createPace(canvas, stage, look, replay, quick = () => false) {
+ *  just drawn, or nothing. `replay()` says how far a recording came, `ticks()` how many ticks the page has run, and
+ *  `quick()` whether a worker keeps the time. */
+export function createPace(canvas, stage, look, replay, ticks, quick = () => false) {
   const names = ["tick", "draw", "show"], rows = [], spent = { tick: 0, draw: 0, show: 0 }, note = document.createElement("output")
-  let first = -1, measured = -1, last = 0, from = 0, hidden = false, done = false, shown
+  let first = -1, measured = -1, last = 0, from = 0, hidden = false, done = false, shown, before = 0, simulated = 0, opened
   document.getElementById("app").append(note)
   note.style.cssText = "top:0;left:0;padding:.5em;background:#0009"
   // A phone shows a wide picture whole only sideways, a tall one only upright, and either without the bars of its browser, which
@@ -43,7 +44,7 @@ export function createPace(canvas, stage, look, replay, quick = () => false) {
 
   async function finish() {
     const name = gl?.getExtension("WEBGL_debug_renderer_info")
-    const result = { rows, card, hidden, quick: quick(), replay: replay(), pictured: !!shown, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
+    const result = { rows, card, hidden, ticks: simulated, ...!handheld && { startup: { firstPicture: opened, clock: "navigation to the end of the first draw" } }, quick: quick(), replay: replay(), pictured: !!shown, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
       gpu: name ? gl.getParameter(name.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER) }
     try {
       const reply = await fetch("result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(result) })
@@ -66,7 +67,7 @@ export function createPace(canvas, stage, look, replay, quick = () => false) {
       }
       const turn = handheld && shape(innerWidth, innerHeight) * wide() < 0
       if (first < 0 && (turn || !asked)) {
-        say(!asked ? "This takes about half a minute." : wide() > 0 ? "Please hold the phone sideways." : "Please hold the phone upright.")
+        say(!asked ? `This takes about ${Math.ceil((WARM + LONG) / 60000)} min.` : wide() > 0 ? "Please hold the phone sideways." : "Please hold the phone upright.")
         return false // Do not consume a recording while the player is getting ready.
       }
       if (first < 0) say("Measuring. Please keep this page open.")
@@ -76,8 +77,8 @@ export function createPace(canvas, stage, look, replay, quick = () => false) {
       // A slow callback can overshoot warm-up. Start the clock at the actual first measured picture.
       if (measured >= 0) {
         rows.push([now - last, ...names.map(name => spent[name]), quads].map(n => Math.round(n * 1000) / 1000))
-        if (now - measured >= LONG) { done = true; return }
-      } else if (now - first >= WARM) measured = now
+        if (now - measured >= LONG) { done = true; simulated = ticks() - before; return }
+      } else if (now - first >= WARM) { measured = now; before = ticks() }
       last = now
       for (const name of names) spent[name] = 0
       from = performance.now()
@@ -92,6 +93,7 @@ export function createPace(canvas, stage, look, replay, quick = () => false) {
         return void finish()
       }
       const now = performance.now()
+      if (name === "show") opened ??= Math.round(now * 10) / 10
       spent[name] += now - from
       from = now
       if (name === "show" && query) { gl.endQuery(timer.TIME_ELAPSED_EXT); waiting.push(query); query = undefined }

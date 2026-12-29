@@ -69,6 +69,40 @@ test "devices: a line says what a person has to know" {
     assert devices_line(DeviceEntry { game: "moth", device: "page", error: "it broke", agent: "phone" }) == "moth        page          FAILED, it broke, phone"
 }
 
+test "devices: a receipt names the content and the hardware, and keeps what differs" {
+    let jobs = [devices_job("/r", "a")?, devices_job("/r", "edited")?, devices_job("/r", "b")?]
+    jobs[0].content = "d1"
+    jobs[2].content = "d2"
+    let results = [
+        DeviceEntry { game: "a", device: "native", agent: "Mac17,9, macOS 26", physical: .Some(true), found: .Some(devices_ran(1)) },
+        devices_entry(jobs[0], [10], "chrome", devices_ran(2), .None), DeviceEntry { game: "a", device: "ios", skipped: "no iPhone is connected" },
+        DeviceEntry { game: "a", device: "webkit", error: "it broke" },
+        DeviceEntry { game: "edited", device: "native", found: .Some(devices_ran(1)) }, DeviceEntry { game: "b", device: "ios", skipped: "no iPhone is connected" },
+    ]
+    let kept = devices_receipts(1000, jobs, results, "2026-12-29T10:00:00.000Z", html_json(r#"{"platform":"darwin"}"#), html_json(r#"{"commit":"c","edited":false}"#))
+    // A game that changed meanwhile and one that nothing played leave no receipt.
+    assert kept.len() == 1 && kept[0].0 == "a"
+    let ran = r#""digests":["00000001","00000002","00000003"],"tickMs":0.0015,"slowestMs":1,"drawMs":0.25"#
+    let (native, chrome, rest) = (devices_ran(1), devices_ran(2), r#"{"device":"webkit","agent":"webkit","error":"it broke"}"#)
+    let ran = r#""tickMs":0.0015,"slowestMs":1,"drawMs":0.25"#
+    let rows: Vec<str> = [
+        "{\"device\":\"native\",\"agent\":\"Mac17,9, macOS 26\",\"physical\":true,\"same\":true,\"digests\":${devices_digests(native).encode()},$ran}",
+        "{\"device\":\"chrome\",\"agent\":\"chrome\",\"same\":false,\"differs\":\"world between ticks 0 and 1000\",\"digests\":${devices_digests(chrome).encode()},$ran,\"leg\":\"${results[1].leg}\"}", rest,
+    ]
+    let head = r#"{"schema":"rend.devices.1","game":"a","at":"2026-12-29T10:00:00.000Z","content":"d1","revision":{"commit":"c","edited":false},"ticks":1000,"host":{"platform":"darwin"}"#
+    assert kept[0].1.encode() == "$head,\"digests\":${devices_digests(native).encode()},\"results\":[${std.text.join(rows, ",")}]}"
+}
+
+test "devices: only a paired iPhone of this computer counts, and it says what it is" {
+    let phone = r#"{"hardwareProperties":{"reality":"physical","platform":"iOS","udid":"@ID@","marketingName":"iPhone 17","productType":"iPhone18,3"},"connectionProperties":{"pairingState":"paired","tunnelState":"disconnected"},"deviceProperties":{"osVersionNumber":"26.2"}}"#
+    let bare = phone.replace("@ID@", "bare").replace(r#""marketingName":"iPhone 17","#, "").replace(r#""osVersionNumber":"26.2""#, "")
+    let others: Vec<str> = [phone.replace(from, to) for (from, to) in [(r#""physical""#, r#""virtual""#), (r#""iOS""#, r#""watchOS""#), (r#""paired""#, r#""unpaired""#), (r#""disconnected""#, r#""unavailable""#)]]
+    let found = device_iphones_in(html_json("{\"result\":{\"devices\":[${phone.replace("@ID@", "whole")},$bare,${std.text.join(others, ",")}]}}"))
+    assert found.len() == 2
+    let (whole, less) = (found.lookup("whole") ?? DeviceKind { agent: "", physical: false }, found.lookup("bare") ?? DeviceKind { agent: "", physical: false })
+    assert whole.agent == "iPhone 17 (iPhone18,3), iOS 26.2" && whole.physical && less.agent == "iPhone18,3 (iPhone18,3), iOS unknown"
+}
+
 priv fn devices_ask(mut host: DeviceHost, desk: DeviceDesk, more: ServeRequest) -> str needs { std.sys.Fs, std.sys.Env } {
     let ServeReply { status, body, .. } = visit_route(mut host, desk, more)
     "$status ${body.to_str() ?? "bytes"}"

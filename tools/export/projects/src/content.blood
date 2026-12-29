@@ -1,0 +1,36 @@
+// One digest for what a game consists of, whichever player shows it: its rules as the browser module, its unpacked art
+// and every file of sound, music and pictures. A package, a measurement and a course of one candidate share it, and an
+// edit to any of them ends it. It says nothing about the player around the game.
+namespace projects
+
+priv fn content_digest(root: str, project: std.json.Value) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let module = player_bytes("${player_checked(root, project, "web", "")?}/game.wasm")?
+    let packed = art_build(root, project)?
+    let art: Option<Vec<u8>> = if packed == "" { .None } else { .Some(packet_prefix(player_bytes(packed)?)?) }
+    content_hash(root, project, module, art)?
+}
+
+priv fn content_hash(root: str, project: std.json.Value, module: [u8], art: Option<Vec<u8>>) -> str needs { std.sys.Fs } fails { Invalid } {
+    let hash = std.crypto.Sha256.new()
+    content_add(mut hash, "game.wasm", module)
+    if art is .Some(bytes) { content_add(mut hash, "art", bytes) }
+    let sounds = field(project, "sounds")
+    let files: Vec<str> = [explain_text(sounds, "table")]
+    let recordings = field(sounds, "recordings")
+    for name in core_keys(recordings) { files.push(explain_text(recordings, name)) }
+    for file in files { if file != "" { content_add(mut hash, file, player_bytes(path_resolve(root, file))?) } }
+    for track in player_items(field(project, "music"), "tracks") {
+        // A host may write the same number in another way.
+        let how = std.json.object()
+        for name in core_keys(track) { if name != "file" { how.push(name, core_number(field(track, name))) } }
+        content_add(mut hash, (move how).finish().encode(), player_bytes(path_resolve(root, explain_text(track, "file")))?)
+    }
+    for file in stage_strings(field(field(project, "pictures"), "files")) { content_add(mut hash, file, player_bytes(path_resolve(root, file))?) }
+    let digest = hash.finish()
+    std.text.to_hex([digest[i] for i in 0..32u64])
+}
+
+priv fn content_add(mut hash: std.crypto.Sha256, name: str, bytes: [u8]) {
+    hash.update("$name\0${bytes.len()}\0")
+    hash.update(bytes)
+}

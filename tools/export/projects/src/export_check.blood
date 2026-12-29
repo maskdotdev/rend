@@ -1,5 +1,6 @@
 // ./rend export check: opens every package of a release, compares it with its receipt and plays them all. It never
-// compiles a game. The packages of one version must reach the same states and pixels.
+// compiles a game. The packages of one version must reach the same states and pixels. A check that passed leaves a receipt
+// for ./rend proof, which binds the replay to the exact packages by their digests.
 namespace projects
 
 /// The package that the others have to agree with.
@@ -8,12 +9,12 @@ priv struct ExportFirst { name: str, art: Vec<u8>, play: Vec<str> }
 /// An opened package. Either `module` or `exe`, the program of a signed Mac app, can be played.
 priv struct ExportOpened { sizes: std.json.Value, module: Vec<u8>, art: Vec<u8>, exe: str }
 
-priv fn export_verify(job: ExportJob, called: str)
+priv fn export_verify(job: ExportJob)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
     let options = job.options
     let names = export_folders(job.release)?
     if names.is_empty() {
-        fail Invalid { message: "No exports in ${job.release}. Run ./rend export $called --version ${options.version} first." }
+        fail Invalid { message: "No exports in ${job.release}. Run ./rend export ${job.called} --version ${options.version} first." }
     }
     let policies = field(job.project, "policies").len()
     let lines = 1 + (policies + 1) * options.runs * (MODULE_TICKS / MODULE_MARK)
@@ -21,6 +22,7 @@ priv fn export_verify(job: ExportJob, called: str)
     defer { let _ = try build_clear(folder) }
     let first: Option<ExportFirst> = .None
     let results: Vec<std.json.Value> = []
+    let packages: Vec<std.json.Value> = []
     for name in names {
         let dir = "${job.release}/$name"
         let info = export_receipt("$dir/receipt.json")?
@@ -38,6 +40,10 @@ priv fn export_verify(job: ExportJob, called: str)
                     "$name and ${known.name} contain different art")?
                 export_agrees(job.project, known, play)?
             } else { first = .Some(ExportFirst { name: name.clone(), art: opened.art, play }) }
+            let own = std.json.object()
+            own.push("target", string_value(name))
+            own.push("sha256", field(info, "sha256"))
+            packages.push((move own).finish())
             if options.json { results.push(export_result(name, artifact, info, spent)) }
             else { std.sys.Stdio.write_out("$name passed in $spent ms of play\n")? }
         } catch {
@@ -49,21 +55,40 @@ priv fn export_verify(job: ExportJob, called: str)
     let ticks = (policies + 1) * options.runs * MODULE_TICKS
     let rules = std.text.split_whitespace(known.play[0])[1].clone()
     let hash = export_sha(std.bytes.of_str(std.text.join(known.play, "\n")))[0..16].clone()
-    if !options.json {
-        std.sys.Stdio.write_out("$ticks ticks per package under rules $rules. Play hash $hash.\n")?
-        return
-    }
     let play = std.json.object()
     play.push("runs", std.json.Value.from_u64(options.runs))
     play.push("ticks", std.json.Value.from_u64(ticks))
     play.push("rules", std.json.Value.parse(rules) ?? .Null)
     play.push("hash", string_value(hash))
+    let played = (move play).finish()
+    let game = explain_text(job.project, "name")
+    let at = std.time.format_rfc3339(std.sys.Clock.wall())
+    let _ = computer_keep(job.root, game, at, export_replayed(job, at, played, media_list(move packages)), [])?
+    if !options.json {
+        std.sys.Stdio.write_out("$ticks ticks per package under rules $rules. Play hash $hash.\n")?
+        return
+    }
     let out = std.json.object()
     out.push("game", field(job.project, "name"))
     out.push("version", std.json.Value.from_u64(options.version))
     out.push("results", media_list(move results))
-    out.push("play", (move play).finish())
+    out.push("play", played)
     std.sys.Stdio.write_out("${(move out).finish().encode()}\n")?
+}
+
+/// What ./rend proof reads about this replay.
+priv fn export_replayed(job: ExportJob, at: str, play: std.json.Value, packages: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let out = std.json.object()
+    out.push("schema", string_value("rend.replay.1"))
+    out.push("game", field(job.project, "name"))
+    out.push("version", std.json.Value.from_u64(job.options.version))
+    out.push("at", string_value(at))
+    out.push("host", computer_here())
+    out.push("revision", computer_revision(job.root))
+    out.push("play", play)
+    out.push("results", packages)
+    (move out).finish()
 }
 
 priv fn export_result(name: str, artifact: str, info: std.json.Value, spent: str) -> std.json.Value {

@@ -21,6 +21,7 @@ priv struct DeviceJob {
     folder: str, // of the module and its header
     module: Vec<u8>, art: Vec<u32>, made: CourseMade, plan: CoursePlan, words: Vec<u32>,
     dir: str, // with project.h, course.bin and art.bin
+    content: str = "", // the digest that a package of the same game has
     expected: CourseFound = CourseFound {},
 }
 
@@ -65,6 +66,8 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
     if draw_truthy(field(game, "messages")) && recordings.is_empty() { fail Invalid { message: "This game hears messages, and only a recording has some. Add --recording FILE." } }
     let name = explain_text(game, "name")
     let title = explain_text(game, "title")
+    // Before anything is built, so that an edit from here on shows in the end.
+    let content = content_digest(root, game)?
     let folder = player_checked(root, game, "web", "")?
     let project = html_sized(game, folder)?
     let art = course_unpacked(picture_art(root, game)?)
@@ -86,7 +89,7 @@ priv fn device_prepare(root: str, game: std.json.Value, called: str, ticks: u64,
         packet_publish("$stage/course.bin", bytes)?
         packet_publish("$stage/art.bin", painted)?
     })?
-    DeviceJob { root: root.clone(), name, called: called.clone(), title, game: game.clone(), project, folder: folder.clone(), module: player_bytes("$folder/game.wasm")?, art, made, plan, words, dir }
+    DeviceJob { root: root.clone(), name, called: called.clone(), title, game: game.clone(), project, folder: folder.clone(), module: player_bytes("$folder/game.wasm")?, art, made, plan, words, dir, content }
 }
 
 /// A program and what it reads, in a folder for this compiler and the files in `inputs`.

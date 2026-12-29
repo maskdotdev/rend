@@ -18,7 +18,7 @@ priv struct DeviceDoor { url: str, port: u16, near: bool, token: str }
 /// One device that asks for the course of the games in `chosen`. `path` is its part of the address. Any number of people may
 /// open the page, and all of their answers count. The first who has played every game ends it.
 priv struct DeviceVisit {
-    visitor: str, device: str, path: str, chosen: Vec<str>, limit: u64, app: str = "",
+    visitor: str, device: str, path: str, chosen: Vec<str>, limit: u64, app: str = "", physical: Option<bool> = .None,
     until: u64 = 0, heard: Vec<str> = [], people: Vec<(str, Vec<str>)> = [],
 }
 
@@ -157,6 +157,7 @@ priv fn visit_heard(mut host: DeviceHost, at: u64, desk: DeviceDesk, job: Device
     let entry = if field(said, "error").as_str() is .Some(why) { DeviceEntry { game: job.name.clone(), device: device.clone(), error: if why == "" { "it gave no reason" } else { share_line(why, 400) } } }
         else { devices_entry(job, desk.draw, device, course_said(said.encode())?, .None) }
     entry.agent = share_line(request.agent)
+    entry.physical = host.visits[at].physical
     let verdict = if entry.error != "" { "it stopped. ${entry.error}" } else if entry.differs.is_some() { "not the same" } else { "the same in every tick" }
     let person = field(said, "visit").as_str() ?? ""
     let visit = host.visits[at].clone()
@@ -443,6 +444,7 @@ priv fn visit_phone(desk: DeviceDesk, job: DeviceJob, door: DeviceDoor, news: st
         return
     }
     device_need_phone()?
+    visit.physical = .Some(device_android_kind()?.physical)
     let id = device_android_id(job.name)
     let _ = device_do("adb", ["install", "-r", app.clone()], "/")?
     defer { let _ = try build_run("adb", ["uninstall", id.clone()], "/") }

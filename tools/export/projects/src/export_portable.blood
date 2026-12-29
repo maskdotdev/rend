@@ -14,11 +14,12 @@ priv const PORTABLE_KEYS: [(str, str); 16] = [("Backquote", "GRAVE"), ("BracketL
 /// The files that a package gets, as they are on this computer. `code` names the target of its machine code or is empty.
 priv struct Portable { module: Vec<u8>, art: Vec<u8>, pages: Vec<ExportFile>, atlases: Vec<ExportFile>, code: str, stream: bool }
 
-/// Writes a package to `temp`, opens it again and returns its measurements. `stage` is a private folder.
-priv fn export_portable(job: ExportJob, target: ExportTarget, stage: str, temp: str) -> std.json.Value
+/// Writes a package to `temp`, opens it again and returns its measurements. `stage` is a private folder. Only a package
+/// that times itself has `pace`, from export_stopwatch.
+priv fn export_portable(job: ExportJob, target: ExportTarget, pace: Option<std.json.Value>, stage: str, temp: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let bundle = "$stage/session"
-    let made = portable_bundle(job, target, bundle)?
+    let made = portable_bundle(job, target, pace, bundle)?
     portable_player(job, target, bundle, "$stage/app", temp, [])?
     let opened = export_inside(job.project, target, temp, "", made.code != "", made.stream, true)?
     let files: Vec<ExportFile> = [export_file("game.wasm", made.module)]
@@ -41,7 +42,7 @@ priv fn export_portable(job: ExportJob, target: ExportTarget, stage: str, temp: 
 }
 
 /// Fills `bundle` with the game and with everything that its player is compiled from.
-priv fn portable_bundle(job: ExportJob, target: ExportTarget, bundle: str) -> Portable
+priv fn portable_bundle(job: ExportJob, target: ExportTarget, pace: Option<std.json.Value>, bundle: str) -> Portable
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let root = job.root
     if draw_truthy(field(field(job.project, "save"), "words")) { fail Invalid { message: "Bounded saves need the web or native Apple silicon player." } }
@@ -105,11 +106,22 @@ priv fn portable_bundle(job: ExportJob, target: ExportTarget, bundle: str) -> Po
     if player_checked(root, job.project, "portable", "")? != folder {
         fail Invalid { message: "${explain_text(project, "title")} changed during the export. Run it again." }
     }
-    build_write("$bundle/cartridge.h", "${portable_header(project, areas)?}${portable_identity(module)}")?
+    let timed = portable_timed(pace)
+    build_write("$bundle/cartridge.h", "${portable_header(project, areas)?}${portable_identity(module)}${timed.0}")?
     build_write("$bundle/pixel_tape_format.h", app_tape(project))?
-    build_write("$bundle/session.cmake", portable_cmake(project, !atlases.is_empty(), library, player_output(code)))?
+    build_write("$bundle/session.cmake", "${portable_cmake(project, !atlases.is_empty(), library, player_output(code))}${timed.1}")?
     if !core_among(["windows", "linux"], target.name) { portable_icon(root, project, "$bundle/icon.png")? }
     Portable { module, art, pages, atlases, code, stream }
+}
+
+/// What a stopwatch adds to cartridge.h and to session.cmake. An ordinary package gets nothing, so its player stays the same.
+priv fn portable_timed(pace: Option<std.json.Value>) -> (str, str) {
+    if pace is .Some(known) {
+        let id = app_quoted(explain_text(known, "id"))
+        let content = app_quoted(explain_text(known, "content"))
+        return ("#define PACE_ID $id\n#define PACE_CONTENT $content\n#define PACE_SECONDS ${typed_whole(known, "seconds")}.0\n", "set(REND_PACE ON)\n")
+    }
+    ("", "")
 }
 
 /// The target of the machine code that this computer can make for a package, or "". Blood builds a library only for the

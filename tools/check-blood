@@ -449,6 +449,10 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         # Plan a course, compile it for this computer and compare what became of it.
         ./rend devices ../moth --on native --ticks 1000 --json > compared
         grep -qF '"same": true' compared
+        # The receipt for ./rend proof names the same content as the packages above.
+        content=$(sed -n 's/.*"content":"\([0-9a-f]\{64\}\)".*/\1/p' exported)
+        [ -n "$content" ]
+        grep -F '"schema":"rend.devices.1"' .rend/proof/moth/*.json | grep -qF "\"content\":\"$content\""
         # Serve the game, send back a run as its page would, and replay it.
         REND_SHARE_DIR=$dir/runs
         export REND_SHARE_DIR
@@ -615,7 +619,9 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
     (
         cd "$dir/src"
         PATH=$dir/bin
-        export PATH
+        # A release names its rules by the browser module, also when it is only for a Mac.
+        BLOOD_WASM_LD=$wasm_ld
+        export PATH BLOOD_WASM_LD
         tool=$(./rend projects-path)
         printf '{"project":%s,"options":{"preview":true}}' "$("$tool" "$PWD" "$PWD" game ../moth)" > sent
         app=$("$tool" "$PWD" "$PWD" app-build < sent)
@@ -637,6 +643,14 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
         grep -qF '"target":"macos","arch":"arm64"' exported
         ./rend export check ../moth --version 5 --runs 3 > checked
         grep -qE '^macos-arm64 passed in ' checked
+        # That check proves the replay of this package. A note replays its recording, and a script on a simulator proves no launch.
+        ./rend proof ../moth --version 5 --require macos:built,macos:replayed > proven
+        grep -qF 'Gate: open' proven
+        ./rend proof note ../moth --version 5 --target macos-arm64 --hardware simulator --input automated --device test --os test \
+            --renderer Metal --screen 640x360@60 --power none --by check-blood --saw launched --recording flown > noted
+        grep -qF 'Kept .rend/proof/moth/' noted
+        if ./rend proof ../moth --version 5 --require macos:launched > proven; then exit 1; fi
+        grep -qF 'macos:launched incomplete' proven
         packed=$PWD/.rend/exports/moth/v5/macos-arm64/Moth.zip
         # The download has to bring the compiled shaders along.
         mkdir released
@@ -645,6 +659,8 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
         printf x | dd of="$packed" bs=1 seek=20000 conv=notrunc 2>/dev/null
         if ./rend export check ../moth --version 5 2> reason; then exit 1; fi
         grep -qF 'Download changed after export' reason
+        if ./rend proof ../moth --version 5 --require macos:built > proven; then exit 1; fi
+        grep -qF 'macos:built failed' proven
     )
     pages="$pages It also became a signed Mac app and a release that was checked."
 fi
@@ -674,8 +690,19 @@ if [ -d "$dir/moth" ] && [ -d "$sdl" ] && [ -d "$wamr" ] && command -v cmake >/d
         grep -qF "\"target\":\"$target\"" exported
         ./rend export check ../moth --version 6 --runs 3 > checked
         grep -qE "^$target-[a-z0-9-]+ passed in " checked
+
+        # Only --pace compiles the stopwatch. The program holds the same id and content as its receipt, and the content is
+        # that of the ordinary release.
+        if grep -qF rend.stopwatch.1 .rend/export/build/"$target"-*/Player; then exit 1; fi
+        ./rend export ../moth --target "$target" --pace --seconds 1 --version 6 --json > timed
+        id=$(sed -n 's/.*"pace":{"id":"\([0-9a-f]\{32\}\)","seconds":1}.*/\1/p' timed)
+        content=$(sed -n 's/.*"content":"\([0-9a-f]\{64\}\)".*/\1/p' timed)
+        [ -n "$id" ] && [ -n "$content" ]
+        grep -qF "\"content\":\"$content\"" exported
+        grep -qF "\"id\":\"$id\",\"content\":\"$content\"" .rend/export/build/"$target"-*/Player
+        grep -qF "$id" .rend/measure/moth/v6/"$target"-*/receipt.json
     )
-    pages="$pages The player for other computers was packed and checked."
+    pages="$pages The player for other computers was packed and checked, also with a stopwatch."
 else
     pages="$pages Skipped its release with the portable player. It needs CMake and the sources that a first export fetches."
 fi

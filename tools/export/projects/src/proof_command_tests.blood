@@ -1,0 +1,111 @@
+namespace projects
+
+priv fn proof_test_write(file: str, text: str) -> () needs { std.sys.Fs } fails { Invalid } {
+    build_make(std.path.parent(file) ?? "/")?
+    build_write(file, text)?
+}
+
+// One package that is what its receipt says, with content c...
+priv fn proof_test_release() -> () needs { std.sys.Fs } fails { Invalid } {
+    let bytes: [u8] = "game"
+    proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/Coin.zip", "game")?
+    proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/receipt.json", "{\"file\":\"Coin.zip\",\"sha256\":\"${export_sha(bytes)}\",\"content\":\"$PROOF_C\"}")?
+}
+
+priv fn proof_test_open(required: str, waivers: [ProofWaiver]) -> (std.json.Value, bool) needs { std.sys.Fs } fails { Invalid } {
+    let candidate = proof_candidate("coin", "coin", "/r/.rend/exports", .None)?
+    proof_report(proof_gather("/r", candidate)?, proof_required(required)?, waivers, [], "2026-12-29")
+}
+
+priv fn proof_test_state(report: std.json.Value, stage: str) -> str {
+    proof_text(field(field(report, "targets").at(0) ?? .Null, stage), "state")
+}
+
+test "the gate opens for a real sustained run and closes when the build changes" {
+    provide { std.sys.MemFs } {
+        proof_test_release()?
+        let run = proof_test_pace(proof_test_beats(72100, 16.667), 72101, "").replace("\"c1\"", "\"$PROOF_C\"")
+        proof_test_write("/r/.rend/pace/coin/a.json", run)?
+        let (report, open) = proof_test_open("macos:built,macos:sustained", [])?
+        assert open && proof_test_state(report, "built") == "proven" && proof_test_state(report, "sustained") == "proven"
+        assert proof_text(field(report, "weakest"), "device") == "Mac17,9, macOS 26.7.2"
+        // The heading names the game and never its folder, since a report is passed on.
+        assert proof_print(report).contains("Gate: open") && proof_print(report).starts_with("coin version 3")
+        // A run says nothing about a launch, a round or another target.
+        assert !(proof_test_open("macos:played", [])?).1 && !(proof_test_open("ios:sustained", [])?).1
+        // The same receipt beside other content.
+        proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/receipt.json",
+            path_read("/r/.rend/exports/coin/v3/macos-arm64/receipt.json")?.replace(PROOF_C, PROOF_A))?
+        let (later, still) = proof_test_open("macos:sustained", [])?
+        assert !still && proof_test_state(later, "sustained") == "stale" && field(later, "weakest").is_null()
+    }
+}
+
+test "a package that changed on the disk is no build" {
+    provide { std.sys.MemFs } {
+        proof_test_release()?
+        proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/Coin.zip", "gamf")?
+        let (report, open) = proof_test_open("macos:built", [])?
+        assert !open && proof_test_state(report, "built") == "failed"
+        proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/receipt.json", "{\"file\":\"../Coin.zip\",\"sha256\":\"$PROOF_A\"}")?
+        assert (try { proof_test_open("", [])?; "" } catch { Invalid { message } => message }) != ""
+    }
+}
+
+test "evidence that cannot be used is named and counts for nothing" {
+    provide { std.sys.MemFs } {
+        proof_test_release()?
+        let run = proof_test_pace(proof_test_beats(72100, 16.667), 72101, "").replace("\"c1\"", "\"$PROOF_C\"")
+        proof_test_write("/r/.rend/pace/coin/cut.json", run[..run.len() - 9].clone())?
+        proof_test_write("/r/.rend/pace/coin/old.json", "{\"rows\":[[16.6,1,1,1,1]]}")?
+        proof_test_write("/r/.rend/pace/coin/other.json", run.replace("\"coin\"", "\"swarm\""))?
+        proof_test_write("/r/.rend/proof/coin/odd.json", "{\"schema\":\"rend.session.9\",\"game\":\"coin\"}")?
+        proof_test_write("/r/.rend/proof/coin/bare.json", "{\"schema\":\"rend.session.1\",\"game\":\"coin\",\"target\":\"macos-arm64\"}")?
+        let (report, open) = proof_test_open("macos:sustained", [])?
+        assert !open && proof_test_state(report, "sustained") == "missing"
+        assert field(report, "rejected").len() == 5
+        let text = proof_print(report)
+        for file in ["cut.json", "old.json", "other.json", "odd.json", "bare.json"] { assert text.contains(file) }
+    }
+}
+
+test "a waiver opens the gate by name and shows as waived" {
+    provide { std.sys.MemFs } {
+        proof_test_release()?
+        let raw = r#"{"format":"rend.waiver.1","game":"coin","version":3,"content":"@C@","target":"macos","stage":"sustained","scope":"all Macs","reason":"no time",
+            "owner":"tester","risk":"it may stutter","until":"2026-12-30","next":"measure it"}"#.replace("@C@", PROOF_C)
+        let candidate = proof_candidate("coin", "coin", "/r/.rend/exports", .None)?
+        let waiver = proof_waiver(parse_settings(raw)?, candidate, "2026-12-29")?
+        let (report, open) = proof_test_open("macos:sustained", [waiver.clone()])?
+        assert open && proof_test_state(report, "sustained") == "waived" && field(report, "weakest").is_null()
+        let text = proof_print(report)
+        assert text.contains("Waived, unverified") && text.contains("macos:sustained waived") && text.contains("it may stutter")
+        assert (try { proof_waiver(parse_settings(raw)?, candidate, "2026-12-31")?; "" } catch { Invalid { message } => message }).contains("expired")
+        // A run that failed stays failed, whoever signs.
+        let gaps = proof_test_beats(72100, 16.667)
+        gaps[9] = 500.0
+        proof_test_write("/r/.rend/pace/coin/a.json", proof_test_pace(gaps, 72130, "").replace("\"c1\"", "\"$PROOF_C\""))?
+        let (failed, closed) = proof_test_open("macos:sustained", [waiver])?
+        assert !closed && proof_test_state(failed, "sustained") == "failed"
+    }
+}
+
+test "a name that no game has is refused" {
+    provide { std.sys.MemFs } {
+        build_make("/r/examples")?
+        assert (try { proof_game("/r", "/r", "nothing")?; "" } catch { Invalid { message } => message }) != ""
+    }
+}
+
+test "each next command is one that works for this game" {
+    provide { std.sys.MemFs } {
+        proof_test_release()?
+        let candidate = proof_candidate("coin", "coin", "/r/.rend/exports", .None)?
+        assert proof_next(candidate, "macos", "sustained") == "./rend pace coin --on mac --seconds 1200"
+        assert proof_next(candidate, "linux", "built").ends_with(" # on a Linux computer")
+        let receipt = "/r/.rend/exports/coin/v3/macos-arm64/receipt.json"
+        proof_test_write(receipt, std.sys.Fs.read_text(receipt)?.replace("{\"file\"", "{\"renderer\":\"pixels\",\"file\""))?
+        let pixels = proof_candidate("coin", "coin", "/r/.rend/exports", .None)?
+        assert proof_next(pixels, "macos", "sustained") == "./rend export coin --target macos --pace --version 3"
+    }
+}
