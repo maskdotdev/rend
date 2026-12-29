@@ -122,3 +122,13 @@ test "diagnose: evidence without Node.js says to install it" {
         assert found.next == "Install Node.js, then run the same command again" && found.place.is_none()
     }
 }
+
+test "diagnose: a missing tool is checked with the starter unless it is Node.js" {
+    for (message, next) in [
+        ("Only web, online and Apple silicon exports of a session work without Node.js. Install version 22.16 or newer for this one.", "Install Node.js, then run the same command again"),
+        ("WebAssembly builds need wasm-ld, but wasm-ld is missing. Run: brew install llvm lld, or set BLOOD_WASM_LD to its path.", "Install the missing tool, then check with ./rend tools starter"),
+        ("Install ffmpeg to build a web page with music.", "Install the missing tool, then check with ./rend tools starter"),
+    ] {
+        provide { std.sys.MemFs } { assert diagnose("/repo", "/games", "export", "", message).next == next }
+    }
+}

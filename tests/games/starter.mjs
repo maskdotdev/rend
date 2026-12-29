@@ -302,9 +302,10 @@ async function failures() {
   const linker = await failed(["export", folder, "--json"], { BLOOD_WASM_LD: "/nowhere/wasm-ld" })
   assert.deepEqual([/wasm-ld/.test(linker.cause), linker.next], [true, "Install the missing tool, then check with ./rend tools starter"])
   const bare = { PATH: "/usr/bin:/bin" }
-  const node = await failed(["export", folder, "--target", process.platform === "darwin" ? "macos" : "linux", "--json"], bare)
-  assert.deepEqual([/Node\.js/.test(node.cause), node.next], [true, linker.next])
-  // A page needs neither Node nor Bun.
+  // Windows has the portable player, which Node still packs.
+  const node = await failed(["export", folder, "--target", "windows", "--json"], bare)
+  assert.deepEqual([/without Node\.js/.test(node.cause), node.next], [true, "Install Node.js, then run the same command again"])
+  // A page needs neither Node nor Bun. tools/check-blood exports and checks the Mac app of a new game without them.
   const page = JSON.parse((await run(launcher, ["export", folder, "--json"], { cwd: outside, env: { ...process.env, ...bare } })).stdout)
   assert.ok(existsSync(page.exports[0].artifact))
 
