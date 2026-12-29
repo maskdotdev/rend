@@ -219,6 +219,60 @@ async function edits() {
   await assert.rejects(ask({ at: "5" }), /No build of .* left in .* reproduces it either\. Check out the rules that made it/)
 }
 
+/** Many recordings in one command, made by the WebAssembly player. A bad one never hides behind the others or stops them. */
+async function many() {
+  const project = moth(), file = join(root, project.home, "src/moth.blood"), first = readFileSync(file, "utf8"), dir = folder()
+  const world = await machine(project), ending = project.tape.extension, runs = [3, 4, 5, 6].map(seed => playtest(world, { seed, policy: 0 }))
+  const keep = (at, name, bytes) => { mkdirSync(join(dir, at), { recursive: true }); writeFileSync(join(dir, at, `${name}.${ending}`), bytes) }
+  const verify = async (...args) => {
+    const { code = 0, stdout, stderr } = await exec("./rend", ["replay", "./" + project.home, ...args]).catch(error => error)
+    return { code, report: stdout && JSON.parse(stdout), stderr }
+  }
+  const total = list => list.reduce((sum, { inputs }) => sum + inputs, 0), [, ...sound] = runs
+  sound.forEach(({ bytes }, i) => keep("good", i, bytes))
+  writeFileSync(join(dir, "good/notes.txt"), "not a recording")
+  const good = await verify(join(dir, "good"))
+  assert.deepEqual([good.code, good.stderr, good.report.recordings, good.report.inputs, good.report.verified, good.report.failed], [0, "", 3, total(sound), true, undefined])
+  assert.equal(Object.values(good.report.outcomes).reduce((a, b) => a + b), 3)
+
+  // One altered input, one false hash and one cut file between sound ones, each sealed like a real recording.
+  const seal = bytes => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+    let sum = 2166136261
+    for (let at = 0; at < bytes.length; at += 4) sum = Math.imul(sum ^ (at === 20 ? 0 : view.getUint32(at, true)), 16777619) >>> 0
+    view.setUint32(20, sum, true)
+    return bytes
+  }
+  const pressed = Buffer.from(runs[1].bytes), lying = Buffer.from(runs[2].bytes)
+  pressed[24] ^= 1
+  lying[16] ^= 1
+  keep("bad", 1, runs[1].bytes); keep("bad", 2, seal(pressed)); keep("bad", 3, seal(lying)); keep("bad", 4, runs[2].bytes.slice(0, -4)); keep("bad", 5, runs[3].bytes)
+  const bad = await verify(join(dir, "bad"))
+  assert.deepEqual([bad.code, bad.report.verified, bad.report.recordings, bad.report.inputs], [1, false, 5, runs[1].inputs + runs[3].inputs])
+  assert.deepEqual(bad.report.failed.map(({ file }) => file), [2, 3, 4].map(n => join(dir, "bad", `${n}.${ending}`)))
+  for (const [i, reason] of [/diverged|stopped at input/, /names \d+$/, /too short|incomplete|checksum/i].entries()) assert.match(bad.report.failed[i].reason, reason)
+  assert.match(bad.stderr, /3 of 5 recordings do not replay\. In .*2\.\w+: Replay [^]*\nRepeat it with \.\/rend replay .*2\.\w+\n$/)
+
+  // Rules that trap for seed 3 alone end the worker twice, and the recordings behind each still play.
+  writeFileSync(file, change("            w.passed += 1", "            w.passed += 1 + 0 * (w.seed / (w.seed - 3))")(first))
+  for (const [i, run] of [runs[1], runs[0], runs[2], runs[0], runs[3]].entries()) keep("trap", i, run.bytes)
+  const trap = await verify(join(dir, "trap"))
+  assert.deepEqual([trap.code, trap.report.recordings, trap.report.inputs], [1, 5, total(sound)])
+  assert.deepEqual(trap.report.failed.map(({ file }) => file), [1, 3].map(n => join(dir, "trap", `${n}.${ending}`)))
+  for (const { reason } of trap.report.failed) assert.match(reason, /^Replay stopped at input \d+ of \d+/)
+
+  mkdirSync(join(dir, "empty"))
+  const one = join(dir, "good", `0.${ending}`)
+  await refuses(/has no recordings that end in/, "replay", "./" + project.home, join(dir, "empty"))
+  await refuses(/no such file/, "replay", "./" + project.home, one, join(dir, "missing"))
+  await refuses(/--at is for a single recording/, "replay", "./" + project.home, one, one, "--at", 1)
+
+  // A world of words, with the recordings of every version that Riftfall still plays.
+  const cases = readdirSync(join(root, "tests/riftfall/cases")).filter(name => name.endsWith(".rfr"))
+  const old = JSON.parse(await rend("replay", "riftfall", "tests/riftfall/cases"))
+  assert.deepEqual([old.recordings, old.verified], [cases.length, true])
+}
+
 /** Both games of the site through the public command, on recordings of their own. */
 async function games() {
   const dir = folder()
@@ -396,7 +450,7 @@ async function snapshots() {
   }
 }
 
-const checks = { fields, moments, wide, edits, faults, numbers, rules, snapshots, games, why }
+const checks = { fields, moments, wide, edits, faults, numbers, rules, snapshots, many, games, why }
 const [chosen] = process.argv.slice(2)
 if (chosen) {
   try { await checks[chosen]() }

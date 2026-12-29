@@ -534,9 +534,10 @@ case $project_command in
             case $REND_OS in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; esac
             REND_ARCH=${project_platform##* }
             case $REND_ARCH in arm64|aarch64) REND_ARCH=arm64 ;; x86_64) REND_ARCH=x64 ;; esac
-            if [ "$1" != render ]; then
+            # Only batches share their work between processors, and asking starts another program.
+            case $1 in render|replay|fork|inspect) ;; *)
                 REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-            fi
+            esac
             export REND_BLOOD REND_OS REND_ARCH REND_PROCESSORS
         fi
         if [ "$1" = render ] && [ "${2:-}" != --help ] && [ "${2:-}" != -h ]; then

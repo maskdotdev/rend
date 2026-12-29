@@ -252,6 +252,19 @@ The error names the first input that differs, then the first moment whose world 
 
 Every branch checks the snapshot it starts from against the moment that it copied. If memory changed in between, the command names the word and both values and stops before the first new input.
 
+### Verify many recordings
+
+Name several files, or a folder, to check them all in one command. A folder stands for the recordings in it that end in the game's own extension.
+
+```sh
+./rend replay moth runs/
+./rend replay moth first.moth lost.moth runs/ --rules NAME
+```
+
+One report counts the recordings, their inputs and how they ended. `verified` is true, and the exit code 0, only when every one of them ends in its own world. Otherwise `failed` lists each file with its reason, and the error explains the first as if you had replayed it alone, with a command that repeats it. A recording that is damaged or traps does not keep the others from being checked. A folder without recordings is refused. `--at`, pictures and practice are for a single file.
+
+Use this before a release. One program verifies them all, so a thousand short runs take about as long as starting the tools a few dozen times.
+
 A picture says more than fields. `./rend replay moth lost.moth --sheet lost.png` shows a whole run at once and `--when 'passed changed'` picks the moments. [Neither needs a browser](games.md#see-it-without-a-window).
 
 ## Practice a moment

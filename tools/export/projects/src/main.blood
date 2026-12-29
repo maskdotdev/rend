@@ -50,7 +50,6 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let root = args[0].clone()
     let cwd = args[1].clone()
     let op = args[2].clone()
-    if core_among(["fork", "replay", "inspect"], op) { return recording_command(root, cwd, op, args[3..])? }
     if op == "playtest" { return playtest(root, cwd, args[3..])? }
     if op == "render" {
         let usage = "Usage: ./rend render GAME [--stream] < packets.bin > frames.rgba\nRead up to 64 whole sprite or stage frames, in little-endian words. With --stream prefix each batch with its one-byte frame count."
@@ -186,8 +185,9 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
             std.sys.Stdio.write_out(packed)?
             return 0
         }
-        if args.len() >= 3 && core_among(["new", "check", "tune"], args[2]) {
+        if args.len() >= 3 && core_among(["new", "check", "tune", "fork", "replay", "inspect"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
+                else if core_among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], args[3..])? }
                 else { assessment_command(args[0], args[1], args[2], args[3..])? }
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
             return result.1

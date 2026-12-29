@@ -5,6 +5,8 @@ namespace projects
 priv struct Query {
     project: std.json.Value, game: str, file: str, shown: str,
     given: Map<str, str>, scripts: Vec<str>, mode: str, save: str,
+    /// The files and folders of a command that verifies many recordings. Then `file` and `shown` are empty.
+    many: Vec<str> = [],
 }
 
 /// Replay knows these names only to say where they belong.
@@ -13,6 +15,7 @@ const SHEET_OPTIONS: [str; 7] = ["count", "when", "crop", "zoom", "between", "ag
 priv fn recording_help() -> str {
     r#"Usage
   ./rend replay GAME FILE [--at N] [--rules NAME] [--target headless]
+  ./rend replay GAME FILE FILE... or FOLDER [--rules NAME]
   ./rend replay GAME FILE --at N --practice SCRIPT.json [--practice OTHER.json] [--policy NAME] [--save FILE]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] [--policy NAME|--recorded] [--ticks N] [--save FILE]
   ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
@@ -59,12 +62,14 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         if name == "practice" { scripts.push(path_resolve(cwd, value)) }
         given.insert(name, value)
     }
-    if files.len() != 2 { fail Invalid { message: "Check the arguments with ./rend $op GAME --help" } }
+    let many = replays_asked(op, cwd, files)
+    if files.len() != 2 && !many { fail Invalid { message: "Check the arguments with ./rend $op GAME --help" } }
     let save = play_file(given, "save", cwd)?
     if save != "" && play_taken(save) { fail Invalid { message: "$save already exists. Choose a new file." } }
     let found = find_game(root, cwd, files[0])?
     let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
     let project = play_project(own, .None, play_file(given, "patch", cwd)?)?
+    if many { return Query { project, game: called(root, found)?, file: "", shown: "", given, scripts, mode: op.clone(), save, many: files[1..].to_vec() } }
     let mode = if scripts.is_empty() { op.clone() } else { "practice" }
     if mode == "replay" {
         for key in ["policy", "save"] {
@@ -170,13 +175,15 @@ priv fn review_run(root: str, exe: str, q: Query, mut args: Vec<str>) -> std.jso
     match result { .Ok(value) => value, .Err(Invalid { message }) => fail Invalid { message: message.clone() } }
 }
 
-priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> str
-    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { Invalid } {
-    for arg in args { if arg == "--help" || arg == "-h" { return recording_help() } }
+/// What to print and the exit code.
+priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8)
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Invalid } {
+    for arg in args { if arg == "--help" || arg == "-h" { return (recording_help(), 0) } }
     let q = recording_query(root, cwd, op, args)?
     let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }
+    if !q.many.is_empty() { return replays_command(root, cwd, q, q.many, compiler)? }
     recording_file(q.project, q.file)?
-    if op == "inspect" { return inspect_recording(root, cwd, q, compiler)? }
+    if op == "inspect" { return (inspect_recording(root, cwd, q, compiler)?, 0) }
     let request = recording_args(q)?
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
     let out = std.json.object()
@@ -201,7 +208,7 @@ priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> str
     }
     if q.save != "" { out.push("saved", string_value(q.save)) }
     if typed_flag(q.project, "recordedReplies") { out.push("replies", string_value("recorded")) }
-    out.finish().encode()
+    (out.finish().encode(), 0)
 }
 
 priv fn recording_build(root: str, project: std.json.Value, compiler: str, rules: Option<str>) -> str

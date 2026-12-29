@@ -85,6 +85,28 @@ fn verify(mut run: @PREFIX@RendRun, t: Recording, at: Option<u32>, hold: bool) -
     moment
 }
 
+/// Verifies many recordings, each in a run of its own, and writes a line for each: a report, or "!" and what is wrong.
+/// A session that trapped cannot go on, so that ends the program without the line of its file. The caller starts it
+/// again with the files behind that one.
+fn verify_each(files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio@SERVICE@ } {
+    for file in files {
+        let line = try {
+            let t = decode(std.sys.Fs.read(file)?)?
+            let run = @PREFIX@RendRun.new()
+            let _ = verify(mut run, t, .None, false)?
+            "{\"inputs\":${t.length},${members(run_state(run)?)}}\n"
+        } catch {
+            Refused { message } => {
+                if probe_trapped() { return 1 }
+                "!${message.replace("\n", " ")}\n"
+            },
+            std.sys.IoError { kind, .. } => "!${kind.message()}\n",
+        }
+        std.sys.Stdio.write_out(line) ?? return 1
+    }
+    0
+}
+
 /// The inside of a JSON object, to put more fields around it.
 fn members(object: str) -> str { object[1..object.len() - 1].clone() }
 
