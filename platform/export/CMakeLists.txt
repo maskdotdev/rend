@@ -100,6 +100,10 @@ elseif(NOT ANDROID)
 endif()
 if(APPLE)
     target_link_options(${app} PRIVATE -ObjC -Wl,-dead_strip -Wl,-x)
+    if(REND_COMPILED OR REND_STREAM_LIBRARY)
+        # The linker only warns about code built for a newer system. The finished app would claim to start on older ones.
+        target_link_options(${app} PRIVATE -Wl,-fatal_warnings)
+    endif()
 endif()
 
 if(REND_SESSION)

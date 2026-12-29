@@ -44,7 +44,7 @@ try {
   writeFiles(cwd, files)
   const blood = execFileSync("./rend", ["blood-path"], { encoding: "utf8" }).trim()
   try {
-    execFileSync(blood, ["check", "--all-errors"], { cwd, stdio: ["ignore", "inherit", "inherit"] })
+    execFileSync(blood, ["check", "--db", ".blood", "--all-errors"], { cwd, stdio: ["ignore", "inherit", "inherit"] })
   } catch {
     process.exit(1)
   }

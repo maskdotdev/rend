@@ -4,7 +4,7 @@
 
 ## Play
 
-On an Apple silicon Mac, follow the [native build setup](milestone-6.md#build-for-a-platform). The light player needs Xcode, Blood 0.0.19, the Wasm tools, Node.js 22.16+, Python 3.9+, CMake and WAMR 2.4.6. The first export fetches WAMR if needed. It skips SDL.
+On an Apple silicon Mac, follow the [native build setup](milestone-6.md#build-for-a-platform). The light player needs Xcode, Blood 0.0.26, the Wasm tools, Node.js 22.16+, Python 3.9+, CMake and WAMR 2.4.6. The first export fetches WAMR if needed. It skips SDL.
 
 ~~~sh
 ./rend export sunskip --target macos --player light
@@ -17,7 +17,7 @@ open "$folder/Sunskip.app"
 
 Open the app from Finder or use `open`. The signed bundle sets `MallocSpaceEfficient=1` and `MallocMaxMagazines=1` for this process. The game runs on the main thread and can share a small allocation pool across CPU cores. [Launch Services sets these options when opening a bundle](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/LaunchServicesKeys.html). Running `Contents/MacOS/Sunskip` directly skips this step. [Apple’s allocator](https://github.com/apple-oss-distributions/libmalloc/blob/main/src/malloc.c) can change between OS versions, so repeat the measurement on each target Mac.
 
-The app targets macOS 12 or later and is signed ad hoc for local use. Developer signing and notarization are separate distribution steps. The SDL, Blood OpenGL and light versions use the same save at `~/Library/Application Support/Rend/org.rend.sunskip/checkpoint.bin`. Close one player before opening another.
+The app targets macOS 14.4 or later and is signed ad hoc for local use. Developer signing and notarization are separate distribution steps. The SDL, Blood OpenGL and light versions use the same save at `~/Library/Application Support/Rend/org.rend.sunskip/checkpoint.bin`. Close one player before opening another.
 
 ## Choose a renderer
 

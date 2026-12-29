@@ -22,7 +22,7 @@ const compiler = `#!/bin/sh
 set -eu
 home=$(dirname "$0")
 case $1 in
-  --version) echo 'blood 0.0.19 (stub)'; exit ;;
+  --version) echo 'blood 0.0.26 (stub)'; exit ;;
   pkg) exit ;;
 esac
 echo "$PWD" >>"$home/builds"

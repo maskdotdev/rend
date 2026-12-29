@@ -99,6 +99,25 @@ The game modules are identical, and so is every pixel and room of the artwork. L
 
 Live previews keep level 9 of the standard library, because their author waits for them. Exporting Riftfall took 13 seconds of processor time instead of 10. The packed artwork is kept in `.rend/pages`, so only a change of it costs that again.
 
+### With Blood 0.0.26
+
+The tables above are from Blood 0.0.19. This one compares `7bc9ff97`, the first main with 0.0.26, with the merge of the same work into it. Both sides use the new compiler. The hashes of 100 runs did not change.
+
+| Download | Bytes before | Bytes after |
+| --- | ---: | ---: |
+| Blank typed scene with quads, page | 25,729 | 25,471 |
+| Lantern, page | 51,154 | 50,678 |
+| Quiver, page | 25,480 | 25,242 |
+| Riftfall, page | 871,864 | 868,784 |
+| Blank typed scene with quads, APK | 1,844,160 | 684,922 |
+| Lantern, APK | 1,942,464 | 783,226 |
+| Quiver, APK | 2,028,414 | **750,392** |
+| Riftfall, APK | 6,415,296 | 4,776,826 |
+| Riftfall, Mac app with the interpreter | 5,072,190 | 4,546,938 |
+| Riftfall, Mac app with machine code | 907,423 | 907,423 |
+
+The new compiler makes most games larger, on main as here. Lantern's page grew by 2,778 bytes on main and by 3,084 here. The game modules are the same on both sides. `libmain.so`, the player in the APKs, has the same size with either compiler.
+
 ### What an update transfers
 
 Signed releases of Riftfall from a disposable publisher, installed with a stand-in client that did not open a window. These are from `980a2dfb`, before the merge. The page has become about 1,900 bytes smaller since then.

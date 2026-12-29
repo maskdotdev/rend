@@ -25,7 +25,7 @@ function host(t, programs, system = "Linux") {
   }
   add("uname", `echo ${system}`)
   // The fake Blood reports each request, so a test can tell whether the launcher let it through.
-  add("blood", `if [ "$1" = --version ]; then echo 'blood 0.0.19'; else echo "blood $*"; fi`)
+  add("blood", `if [ "$1" = --version ]; then echo 'blood 0.0.26'; else echo "blood $*"; fi`)
   for (const [name, version] of Object.entries(programs)) add(name, `echo '${version}'`)
   for (const name of ["dirname", "mkdir", "flock", "lockf", "readlink"]) {
     const path = ["/usr/bin/", "/bin/"].map(dir => dir + name).find(path => spawnSync("test", ["-x", path]).status === 0)

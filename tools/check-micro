@@ -64,11 +64,11 @@ pool=$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).memory.pool
 . ./tools/lib/portable.sh
 wamr=$(rend_wamr_source)
 unset BLOOD_CC BLOOD_WASM_LD BLOOD_CPU
-export MACOSX_DEPLOYMENT_TARGET=12.0
+export MACOSX_DEPLOYMENT_TARGET=14.4 # As tools/export/apple says for the light player.
 library() {
     local dest=${4:-$tmp}
     mkdir -p "$dest"
-    ./rend blood build "$1" --release --opt 3 --emit staticlib --rt-prefix "$2" \
+    ./rend blood build "$1" --release --opt 3 --emit staticlib --target macos-arm64 --rt-prefix "$2" \
         --emit-header "$dest/$3.h" --db "$tmp/store" -o "$dest/$2.a"
 }
 library sunskip.frame game linked

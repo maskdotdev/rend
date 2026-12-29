@@ -17,7 +17,7 @@ sudo apt-get update
 sudo apt-get install -y clang-19 lld-19 git curl ca-certificates python3
 ```
 
-The plain `clang` package there is version 18, which cannot build WebAssembly games. Older releases can get Clang 19 from [apt.llvm.org](https://apt.llvm.org). The launcher downloads and verifies Blood 0.0.19 on first use. To reuse an installation, set `BLOOD` to the compiler path or `BLOOD_ARCHIVE` to the official release archive.
+The plain `clang` package there is version 18, which cannot build WebAssembly games. Older releases can get Clang 19 from [apt.llvm.org](https://apt.llvm.org). The launcher downloads and verifies Blood 0.0.26 on first use. To reuse an installation, set `BLOOD` to the compiler path or `BLOOD_ARCHIVE` to the official release archive.
 
 ```sh
 git clone https://github.com/maskdotdev/rend.git
