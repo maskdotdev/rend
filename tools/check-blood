@@ -63,7 +63,7 @@ printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.bloo
 dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=1 2>/dev/null
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
-for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
+for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls sleep tail sort grep sed find sha256sum shasum lockf flock \
             xcrun xcode-select clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
             objcopy llvm-objcopy "llvm-objcopy${compiler##*clang}"; do
     if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
@@ -319,6 +319,17 @@ done
         grep -qF "examples/lantern/export.json" reason
         grep -qF "line 1 column" reason
     )
+    ./rend blood test tools/line --format=compact > tested
+    grep -qE '^ok .* executed=[1-9][0-9]* .* failed=0 ' tested
+    ./rend line --help > help
+    grep -qF 'Usage: ./rend line SERVER' help
+    ./rend line http://127.0.0.1:9 --uneven 20 > said &
+    line=$!
+    trap 'kill "$line"' EXIT
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [ ! -s said ] || break; sleep 1; done
+    kill "$line"
+    trap - EXIT
+    grep -qE '^http://127\.0\.0\.1:[0-9]+/ leads to http://127\.0\.0\.1:9, 80 to 100 ms' said
     ./rend build
     ./rend test
     ./rend explore --seed 42 --trials 10000 --rule working --json > trials

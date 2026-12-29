@@ -233,11 +233,6 @@ case ${1:-} in
         shift
         exec node "$root/tools/pixels/pace.mjs" "$@"
         ;;
-    line)
-        command -v node >/dev/null 2>&1 || die 'A line to a server requires Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/pixels/line.mjs" "$@"
-        ;;
     riftfall)
         command -v node >/dev/null 2>&1 || die 'Riftfall commands require Node.js 20 or newer.'
         shift
@@ -437,7 +432,7 @@ test_game() {
     run_blood_compiler test "$@"
 }
 
-# The resolver has no dependencies. Hash only its production sources, never game data.
+# These tools have no dependencies. Hash only its production sources, never game data.
 # Compile in isolation so even an invalid workspace can be diagnosed by "games".
 # Keep the warm host lookup in tools/export/resolver.mjs byte-for-byte equivalent.
 projects_key() (
@@ -454,38 +449,52 @@ projects_key() (
     printf '%s\n' "${digest%% *}"
 )
 
-select_projects() {
+# select_tool NAME FOLDER
+select_tool() {
     # The resolver cache and worker target must describe the same host.
     project_platform=$(uname -sm) || die 'could not identify host'
-    key=$(projects_key "$root/tools/export/projects") || die 'could not read project tool sources'
-    projects=$state/projects/$key/projects
+    key=$(projects_key "$root/$2") || die "could not read the sources of $2"
+    tool=$state/$1/$key/$1
+}
+
+select_projects() {
+    select_tool projects tools/export/projects
+    projects=$tool
+}
+
+# build_tool NAME FOLDER. The package has the tool's name and needs no other.
+build_tool() {
+    select_tool "$1" "$2"
+    [ ! -x "$tool" ] || return 0
+    need_clang 16 'Native builds'
+    # This workspace has a single writer under the tool's lock. Replace
+    # its entire input set (including deletions) while retaining Blood's
+    # incremental cache. Never execute anything out of the staging tree.
+    name=$1
+    folder=$2
+    stage=$state/$name/.workspace
+    mkdir -p "$stage"
+    rm -rf "$stage/$name" "$stage/resolver"
+    printf 'Workspace { members: ["%s"] }\n' "$name" > "$stage/workspace.blood"
+    mkdir -p "$stage/$name/src"
+    cp "$root/$folder/package.blood" "$stage/$name/"
+    set --
+    for file in "$root/$folder"/src/*.blood; do
+        case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
+    done
+    cp "$@" "$stage/$name/src/"
+    built=$(projects_key "$stage/$name")
+    (cd "$stage" && "$blood" build "$name.main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
+        { cat "$stage/log" >&2; die "$name tool build failed"; }
+    select_tool "$name" "$folder"
+    [ "$key" = "$built" ] || die "$name tool sources changed during the build. Try again."
+    mkdir -p "$state/$name/$key"
+    mv -f "$stage/resolver" "$tool"
 }
 
 build_projects() {
-    select_projects
-    [ ! -x "$projects" ] || return 0
-    need_clang 16 'Native builds'
-    # This workspace has a single writer under the projects lock. Replace
-    # its entire input set (including deletions) while retaining Blood's
-    # incremental cache. Never execute anything out of the staging tree.
-    stage=$state/projects/.workspace
-    mkdir -p "$stage"
-    rm -rf "$stage/projects" "$stage/resolver"
-    printf '%s\n' 'Workspace { members: ["projects"] }' > "$stage/workspace.blood"
-    mkdir -p "$stage/projects/src"
-    cp "$root/tools/export/projects/package.blood" "$stage/projects/"
-    set --
-    for file in "$root"/tools/export/projects/src/*.blood; do
-        case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
-    done
-    cp "$@" "$stage/projects/src/"
-    built=$(projects_key "$stage/projects")
-    (cd "$stage" && "$blood" build projects.main --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
-        { cat "$stage/log" >&2; die 'project tool build failed'; }
-    select_projects
-    [ "$key" = "$built" ] || die 'project tool sources changed during the build. Try again.'
-    mkdir -p "$state/projects/$key"
-    mv -f "$stage/resolver" "$projects"
+    build_tool projects tools/export/projects
+    projects=$tool
 }
 
 # Font generation alone needs the locked Blood Brotli decoder.
@@ -507,6 +516,17 @@ build_fonts() {
     mv -f "$state/fonts/$key/new" "$fonts"
 }
 
+if [ "${1:-}" = line ]; then
+    shift
+    select_tool line tools/line
+    if [ ! -x "$tool" ]; then
+        find_blood
+        with_lock line build_tool line tools/line
+    fi
+    # Every visitor takes two sockets, and a Mac's terminal allows 256.
+    case $(ulimit -S -n) in unlimited|[0-9][0-9][0-9][0-9]*) ;; *) ulimit -S -n 4096 2>/dev/null || : ;; esac
+    exec "$tool" "$@"
+fi
 project_command=${1:-}
 if [ -n "$recording_command" ]; then project_command=playtest; fi
 case $project_command in
