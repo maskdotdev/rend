@@ -1,10 +1,11 @@
 // node tests/games/facts.mjs [PART...] [--portable] [--browser] [--webkit] [--cost]
 // What a game asks of a server and what it knows from it. Harbor asks in five ways within one tick and holds a list of 10,000 rows.
 import assert from "node:assert/strict"
-import { execFileSync, spawn } from "node:child_process"
+import { execFile, execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { promisify } from "node:util"
 import { createServer } from "../../platform/web/facts.mjs"
 import { createMessages } from "../../platform/web/messages.mjs"
 import { readGame } from "../../tools/export/project.mjs"
@@ -14,8 +15,6 @@ import { tapeHeader } from "../../tools/pixels/tape.mjs"
 import { sessionHeader } from "../../tools/export/portable.mjs"
 import { tools } from "../../tools/lib/tools.mjs"
 import { asked, factsBatch, serverFiles, serverSettings } from "../../tools/pixels/facts.mjs"
-import { readFields, select, viewOf } from "../../tools/pixels/fields.mjs"
-import { against, moment, openGame, track, when } from "../../tools/pixels/inspect.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { typedMessage } from "../../tools/pixels/typing.mjs"
 import { playTrials } from "../../tools/pixels/worker.mjs"
@@ -221,25 +220,45 @@ async function facts(game, world) {
   console.log("10,000 rows sorted, searched, changed, cut off, thrown away and replayed. Words that travelled:", JSON.stringify(sizes))
 }
 
-/** What a world knows, by the names in export.json, and in the order in which the list stands. */
+/** What ./rend inspect says a world knows, by the names in export.json and in the order in which the list stands. */
 async function names() {
-  const project = make(), [game, rival] = await Promise.all([openGame(project), openGame(project)]), { world, fields } = game, read = name => select(fields, name).map(({ read }) => read(viewOf(world.s))), { Tape, openTape } = world.codec, tape = new Tape(7, 0)
-  world.reset(7)
-  for (const told of [{ ships: fleet(5), tide: [3, 4] }, { ships: fleet(5).reverse().slice(0, 3) }]) { const batch = factsBatch(world, told); world.tick(0, 0, 0, batch); tape.append(0, 0, 0, batch) }
-  assert.deepEqual([read("server.tide"), read("server.ships.count"), read("server.ships.total"), read("server.ships[1]"), read("server.ships[3][0]")], [[1, 3, 4], [3], [3], fleet(5)[3], [undefined]])
-  const { world: shown, changed } = moment(game, openTape(tape.encode(world.s)), 2, "server.ships[0],server.ships[3]").at
-  assert.deepEqual([Object.values(shown), changed["server.ships[3][0]"]], [fleet(5)[4], [fleet(5)[3][0], null]])
+  // A short list, for the same reason as above.
+  const game = make(messages({ facts: { ...raw.messages.facts, ships: { rows: 50, words: 8 } } })), world = await machine(game), { Tape } = world.codec
+  let files = 0
+  const record = (...ticks) => {
+    const tape = new Tape(7, 0), file = join(dir, `told-${++files}`)
+    world.reset(7)
+    for (const { keys = 0, ...told } of ticks) {
+      const batch = Object.keys(told).length ? factsBatch(world, told) : undefined
+      world.tick(keys, 0, 0, batch)
+      tape.append(keys, 0, 0, batch)
+    }
+    writeFileSync(file, tape.encode(world.s))
+    return file
+  }
+  const inspect = async (...line) => JSON.parse((await promisify(execFile)("./rend", ["inspect", game.home, ...line, "--json"], { maxBuffer: 1 << 26 })).stdout)
+  const told = record({ ships: fleet(5), tide: [3, 4] }, { ships: fleet(5).reverse().slice(0, 3) }), row = (i, words) => Object.fromEntries(words.map((word, j) => [`server.ships[${i}][${j}]`, word]))
+  const asks = "server.tide,server.ships.count,server.ships.total,server.ships[0],server.ships[1],server.ships[3]"
+  // The first question builds the worker for all of them.
+  const { rules, at } = await inspect(told, "--at", "2", "--fields", asks), list = plain(fleet(5))
+  assert.deepEqual(at.world, { "server.tide.count": 1, "server.tide[0]": 3, "server.tide[1]": 4, "server.ships.count": 3, "server.ships.total": 3, ...row(0, list[4]), ...row(1, list[3]) })
+  assert.deepEqual([at.changed["server.ships.count"], at.changed["server.ships[3][0]"]], [[5, 3], [list[3][0], null]])
   // A row that comes late has a range of its own, and one that left the list still tells two worlds apart.
-  const record = (...ticks) => { const tape = new Tape(7, 0); world.reset(7); for (const { keys = 0, ...told } of ticks) { const batch = Object.keys(told).length ? factsBatch(world, told) : undefined; world.tick(keys, 0, 0, batch); tape.append(keys, 0, 0, batch) } return openTape(tape.encode(world.s)) }
-  const late = record({}, { ships: fleet(1) }, {})
-  assert.deepEqual(when(game, late, "server.ships[0][0] == 1").ranges, { "server.ships[0][0]": [1, 1] })
-  const { min, max, values } = track(game, late, "server.ships[0][0]").track["server.ships[0][0]"]
+  const [a, b, c] = fleet(3), late = record({}, { ships: fleet(1) }, {}), left = record({ ships: [a, b] }, { ships: [b] }, {}), right = record({ ships: [c, b] }, { ships: [b] }, {})
+  const [short, held, tracked, parted, older, unknown] = await Promise.all([inspect(told, "--at", "2"), inspect(late, "--when", "server.ships[0][0] == 1"), inspect(late, "--track", "server.ships[0][0]"),
+    inspect(left, "--against", right), inspect(told, "--at", "2", "--fields", asks, "--rules", rules), inspect(told, "--fields", "server.asks").catch(({ stderr }) => stderr)])
+  assert.deepEqual(short.at.leftOut["server.ships"], 34, "a long list shows its first 16 places")
+  assert.deepEqual([held.ranges, held.spans.map(({ from, to }) => [from, to])], [{ "server.ships[0][0]": [1, 1] }, [[2, 4]]])
+  const { min, max, values } = tracked.track["server.ships[0][0]"]
   assert.deepEqual([min, max, values], [[2, 1], [2, 1], [null, null, 1, 1]])
-  const [a, b, c] = fleet(3), { worlds, stretches } = against({ game, tape: record({ ships: [a, b] }, { ships: [b] }, {}) }, { game: rival, tape: record({ ships: [c, b] }, { ships: [b] }, {}) })
-  assert.deepEqual([worlds.tick, Object.keys(worlds.fields)[0], stretches], [1, "server.ships[0][0]", [[1, 4]]])
+  assert.deepEqual([parted.worlds.tick, Object.keys(parted.worlds.fields)[0], parted.stretches], [1, "server.ships[0][0]", [[1, 4]]])
+  const { metrics, ...same } = at // an older build may measure other things, so it leaves them out
+  assert.deepEqual(older.at, same, "a build that was kept knows the names of its own facts")
+  assert.match(unknown, /World has no field 'server.asks'/)
   // What was asked is gone from the world once the adapter has it.
+  const { asks: room, all, places, facts } = game.messages.server, end = world.s.length - places / 2 - all - 3 * facts.length
   world.tick(BURST, 3)
-  assert.deepEqual([asked(world).length > 0, select(readFields(game.type).fields, "server.asks").filter(({ read }) => read(viewOf(world.s))).length], [true, 0])
+  assert(asked(world).length > 0 && world.s.subarray(end - room, end).every(word => word === 0))
   // However many facts there are, they leave no gap in a world with a wider field.
   const fail = why => { throw Error(why) }, whole = (n, what, least, most) => n >= least && n <= most ? n : fail(what)
   for (let i = 1; i < 40; i++) {

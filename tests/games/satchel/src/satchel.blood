@@ -1,0 +1,114 @@
+namespace satchel
+
+// The host sends one START before the first step. The recording keeps it, so a replay needs no save.
+pub const START: u32 = 16
+// The first word of a request. A bag follows SAVED and STARTED, and a reason follows REFUSED.
+pub const SAVED: u32 = 1
+pub const STARTED: u32 = 2
+pub const REFUSED: u32 = 3
+
+pub const FIRE: u32 = 1
+pub const BUY: u32 = 2
+pub const DRINK: u32 = 4
+const GOAL: u32 = 6
+const STRIKE: u32 = 40
+
+@derive(Copy) @repr(C)
+pub struct World {
+    seed: u32 = 0, tick: u32 = 0, held: u32 = 0,
+    start: u32 = 0, // STARTED or REFUSED once a START arrived
+    reason: u32 = 0, saved: u32 = 0, foe: u32 = 0, hearts: u32 = 0,
+    bag: Bag = Bag {}
+}
+
+fn World.enter(mut w: World) {
+    w.foe = 2 + w.bag.room
+    w.hearts = w.bag.most_hearts()
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) {
+        w = World { seed, bag: fresh() }
+        w.enter()
+    }
+    // The bounded contract restores a bag before the first picture or decision.
+    fn restore(mut w: Self, words: [u32]) -> bool {
+        let .Some(bag) = load(words) else { return false }
+        w.bag = bag
+        w.start = STARTED
+        w.enter()
+        true
+    }
+    fn snapshot(w: Self, mut words: [u32]) -> u32 { w.bag.write(mut words) }
+    fn checkpoint(w: Self) -> bool { w.saved != 0 }
+
+    // The earlier message protocol remains a separate comparison fixture.
+    fn receive(mut w: Self, kind: u32, words: [u32]) {
+        if kind != START || w.tick != 0 || w.start != 0 { return }
+        if load(words) is .Some(bag) {
+            w.bag = bag
+            w.start = STARTED
+            w.enter()
+        } else {
+            w.start = REFUSED
+            w.reason = if words.len() != 0 && words[0] > SCHEMA { 1 } else { 2 }
+        }
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.hearts == 0 || w.bag.room >= GOAL {
+            // The prototype still owes its first receipt for a completed bag.
+            if w.tick == 0 && w.start == STARTED { w.tick = 1 }
+            return
+        }
+        w.tick += 1
+        w.saved = 0
+        let press = input.keys & (0xffffffff ^ w.held)
+        w.held = input.keys
+        if press & BUY != 0 { w.bag.buy() }
+        if press & DRINK != 0 && w.hearts < w.bag.most_hearts() && w.bag.drink() { w.hearts += 1 }
+        if press & FIRE != 0 { w.foe -= std.num.min(w.foe, w.bag.shoot()) }
+        if w.foe == 0 {
+            w.bag.reward()
+            w.foe = 2 + w.bag.room
+            w.saved = 1
+        } else if (w.tick + w.seed % STRIKE) % STRIKE == 0 { w.hearts -= 1 }
+    }
+    // The answer to START comes once, on the first tick. A cleared room is the only save point.
+    fn send(w: Self, mut words: [u32]) -> u32 {
+        if w.tick == 1 && w.start == REFUSED {
+            words[0] = REFUSED
+            words[1] = w.reason
+            return 2
+        }
+        let started = w.tick == 1 && w.start == STARTED
+        if w.saved == 0 && !started { return 0 }
+        words[0] = if w.saved != 0 { SAVED } else { STARTED }
+        1 + w.bag.write(mut words[1..])
+    }
+    fn outcome(w: Self) -> u32 { if w.bag.room >= GOAL { 1 } else if w.hearts == 0 { 2 } else { 0 } }
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.held != 0 { return 0 }
+        if w.hearts == 1 && w.bag.potions() != 0 { return DRINK }
+        if w.bag.can_shoot() { return FIRE }
+        if w.bag.can_buy() { BUY } else { 0 }
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.bag.room
+        fields[1] = w.bag.gold
+        fields[2] = w.hearts
+        fields[3] = w.start
+        4
+    }
+    fn keep(from: Self, mut to: Self) { to = from }
+    // Three bars: hearts, the guard and gold.
+    fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
+        for i in 0..pixels.len() {
+            let x = (i % 64).to_u32()
+            let y = i / 64
+            pixels[i] = if y >= 4 && y < 10 && x < w.hearts * 6 { rend.pixels.opaque(0xe8455a) }
+                else if y >= 15 && y < 17 && x < w.foe * 6 { rend.pixels.opaque(0x2fc083) }
+                else if y >= 22 && y < 28 && x < w.bag.gold { rend.pixels.opaque(0xffd24a) }
+                else { rend.pixels.opaque(0x1a1d26) }
+        }
+    }
+}

@@ -1,0 +1,24 @@
+namespace projects
+
+pub struct Invalid { pub message: str }
+
+priv struct Location { root: str, home: str }
+
+priv fn field(obj: std.json.Value, name: str) -> std.json.Value {
+    obj.get(name) ?? .Null
+}
+
+priv fn has(obj: std.json.Value, name: str) -> bool {
+    obj.get_view(name) is .Some(_)
+}
+
+priv fn string_value(text: str) -> std.json.Value { .Str { value: text.clone() } }
+
+priv fn parse_settings(text: str) -> std.json.Value fails { Invalid } {
+    try { canonical(std.json.Value.parse(text)?) } catch {
+        bad => {
+            let at = bad.location(text)
+            fail Invalid { message: "${bad.format()} (line ${at.line} column ${at.column})" }
+        },
+    }
+}

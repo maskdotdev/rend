@@ -1,9 +1,11 @@
-// Checks how the Mac player waits for a free picture, with a planted display and no window: pacing ART LIST.
+// Checks how the Mac player waits for a free picture, with a planted display and no window: pacing ART LIST BROKEN.
 #import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 #include "pixel_quads.h"
 #include <stdatomic.h>
 
 static atomic_int taken; // How many pictures the display has set aside for a caller.
+static atomic_int released; // How many have passed the display gate.
 
 // A layer without a window that hands out a picture only when told, and otherwise blocks for a second like any other.
 @interface Display : CAMetalLayer
@@ -19,13 +21,22 @@ static atomic_int taken; // How many pictures the display has set aside for a ca
     @synchronized(self) { if (!_free) _free = dispatch_semaphore_create(0); }
     id<CAMetalDrawable> next = [super nextDrawable];
     atomic_fetch_add(&taken, 1);
-    return dispatch_semaphore_wait(_free, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) ? nil : next;
+    if (dispatch_semaphore_wait(_free, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) return nil;
+    atomic_fetch_add(&released, 1);
+    return next;
 }
 @end
 
 static Display *display;
 static NSData *list;
-static int wrong;
+static int wrong, built;
+static id<MTLSharedEvent> gate;
+
+// Keep the two submitted lists on the GPU until the test releases them. No sleep has to guess how fast the card is.
+static void hold(id<MTLCommandBuffer> work, id<CAMetalDrawable> next) {
+    (void)next;
+    [work encodeWaitForEvent:gate value:1];
+}
 
 static void expect(bool right, const char *what) {
     printf("%s %s\n", right ? "right " : "WRONG ", what);
@@ -34,28 +45,152 @@ static void expect(bool right, const char *what) {
 
 static bool show(double seconds) {
     char error[512] = "";
+    uint32_t *words = quads_list(display, seconds);
+    if (!words) return false;
+    ++built;
+    memcpy(words, list.bytes, list.length);
+    if (!quads_show(error)) { fprintf(stderr, "pacing: %s\n", error); exit(1); }
+    return true;
+}
+
+// The compositor can release a surface in the middle of a refresh. No second display callback drives this test.
+static void late_surfaces(void) {
+    for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+    expect(quads_trim(true, CACurrentMediaTime()), "the high refresh test starts with two idle lists");
+    quads_delays = (QuadDelays){0};
+    const int before = built;
+    __block int retried = 0, newest = -1;
+    __block bool main_thread = true;
+    int deferred = 0;
+    for (int i = 0; i < 16; ++i) {
+        quads_ask(display);
+        // One surface takes several refreshes. The others all become ready in the refresh that requested them.
+        const int frames = i ? 1 : 60;
+        for (int j = 0; j < frames; ++j) {
+            deferred += quads_defer(display, true, ^{
+                main_thread &= [NSThread isMainThread];
+                newest = j;
+                ++retried;
+                show(0);
+            });
+        }
+        [display free];
+        for (int k = 0; k < 500 && retried == i; ++k) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        if (!i) expect(newest == 59, "only the latest picture can use a long-delayed surface");
+    }
+    expect(deferred == 75 && retried == 16 && main_thread, "each delayed surface wakes just its latest refresh on the main thread");
+    expect(built == before + 16, "each recovered surface produces one draw without waiting for the next refresh");
+    expect(quads_delays.resumed == 16, "recovery counts submissions, even when several callbacks shared a request");
+    expect(quads_delays.picture_checks == quads_delays.picture_misses + 16, "a ready surface is checked just once per picture");
+    expect(display.maximumDrawableCount == 2, "recoveries in the same refresh do not demand another surface");
+
+    for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+    __block bool stale = false;
     quads_ask(display);
-    uint32_t *words = quads_list(1);
-    if (words) memcpy(words, list.bytes, list.length);
-    const bool shown = words && quads_show(display, seconds, error);
-    if (!words || *error) { fprintf(stderr, "pacing: %s\n", words ? error : "the card does not answer"); exit(1); }
-    return shown;
+    expect(!quads_defer(display, false, ^{ stale = true; }), "a 60 Hz refresh keeps its original surface budget");
+    [display free];
+    expect(show(0.5), "the slower refresh consumes the same request");
+    expect(quads_defer(display, true, ^{ stale = true; }), "a new fast request can yield even without prefetch");
+    [display free];
+    for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    expect(!stale && quads_trim(true, CACurrentMediaTime()), "hiding before delivery cancels the pending picture");
+    expect(quads_defer(display, true, ^{ stale = true; }), "a fast refresh can wait again after reopening");
+    expect(!quads_defer(display, false, ^{ stale = true; }), "a slower refresh takes over an outstanding surface request");
+    [display free];
+    expect(show(0.5), "the new refresh uses that surface");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    expect(!stale, "the old surface notification cannot draw over the new refresh");
+    expect(quads_delays.resumed == 16, "an immediate draw and a cancelled draw do not count as recoveries");
+}
+
+// These surfaces arrive before the next callback, but too late to finish a picture. The next refresh
+// uses the same answer. Missing every other picture must still trigger the extra surface.
+static void expired_surfaces(void) {
+    __block int expired = 0;
+    int deferred = 0, used = 0;
+    const int before = built;
+    for (int i = 0; i < 16; ++i) {
+        // Remove GPU pressure so every missed deadline comes from the display.
+        for (int k = 0; k < 500 && !quads_trim(true, CACurrentMediaTime()); ++k) usleep(1000);
+        deferred += quads_defer(display, true, ^{ ++expired; });
+        [display free];
+        for (int k = 0; k < 500 && expired == i; ++k) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        if (!quads_defer(display, true, ^{}) && show(0)) ++used;
+        if (i == 4) expect(display.maximumDrawableCount == 2, "a few expired offers keep the smaller pool");
+    }
+    expect(deferred == 16 && expired == 16 && used == 16 && built == before + 16,
+           "the next refresh takes each expired surface without building an extra list");
+    expect(display.maximumDrawableCount == 3, "regular missed deadlines count even if the surface arrived before the next refresh");
+}
+
+static void both_late(bool surface_first) {
+    gate = [quads_card() newSharedEvent];
+    quads_watch = hold;
+    [display free];
+    expect(show(0.5), "the combined stall holds one list");
+    [display free];
+    expect(show(0.5), "the combined stall holds the other list");
+    quads_watch = NULL;
+    quads_delays = (QuadDelays){0};
+    const int before = built;
+    __block int calls = 0;
+    expect(quads_defer(display, true, ^{ ++calls; show(0); }), "a fast refresh yields to both resources");
+    if (surface_first) {
+        const int waiting = released;
+        [display free];
+        for (int i = 0; i < 500 && released == waiting; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        expect(released > waiting && !calls && quads_delays.list_misses && built == before,
+               "a surface alone cannot reuse a busy GPU list");
+        gate.signaledValue = 1;
+    } else {
+        gate.signaledValue = 1;
+        for (int i = 0; i < 500 && !calls && !quads_delays.picture_misses; ++i)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        expect(!calls && quads_delays.picture_misses && quads_delays.list_misses,
+               "the GPU finishing alone cannot spend a refresh waiting for the display");
+        [display free];
+    }
+    for (int i = 0; i < 500 && !calls; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+    expect(calls == 1 && built == before + 1, "the second resource delivers a single complete picture");
+    expect(quads_delays.resumed == 1, "two late resources recover just one submission");
 }
 
 int main(int argc, char **argv) {
     @autoreleasepool {
         char error[512] = "expected artwork and a list";
-        NSData *art = argc == 3 ? [NSData dataWithContentsOfFile:@(argv[1])] : nil;
-        list = argc == 3 ? [NSData dataWithContentsOfFile:@(argv[2])] : nil;
-        if (!art || !list || !packet_prepare(art.bytes, (uint32_t)(art.length / 4), 64, 32, error)) {
+        NSData *art = argc == 4 ? [NSData dataWithContentsOfFile:@(argv[1])] : nil;
+        list = argc == 4 ? [NSData dataWithContentsOfFile:@(argv[2])] : nil;
+        NSData *broken = argc == 4 ? [NSData dataWithContentsOfFile:@(argv[3])] : nil;
+        if (!art || !list || !broken || !packet_prepare(art.bytes, (uint32_t)(art.length / 4), 64, 32, error)) {
             fprintf(stderr, "pacing: %s\n", error);
             return 1;
         }
+        uint32_t original[64 * 32], again[64 * 32];
+        expect(packet_present(list.bytes, original, error), "the initial artwork draws");
+        *error = 0;
+        expect(!packet_prepare(broken.bytes, (uint32_t)(broken.length / 4), 64, 32, error) && *error,
+               "a broken last atlas page refuses the whole reload");
+        expect(packet_present(list.bytes, again, error) && !memcmp(original, again, sizeof original),
+               "the previous artwork still draws exactly after a refused reload");
         display = [Display layer];
         display.device = quads_card();
         display.maximumDrawableCount = 2;
         display.drawableSize = CGSizeMake(64, 32);
 
+        expect(quads_deadline(0, 0.008, 0.010, true) > 0.010, "a late first callback still gets a startup budget");
+        expect(quads_deadline(0, 0.008, 0.010, false) <= 0.010, "an overdue refresh only polls");
+        expect(quads_deadline(0, 0.016, 0.015, false) == 0.016, "a late wake cannot extend the refresh");
+        expect(quads_deadline(0, 0.008, 0, false) < 0.002 && quads_deadline(0, 0.016, 0, false) < 0.003,
+               "a normal refresh leaves room for drawing and input at 120 and 60 Hz");
+        expect(quads_deadline(0, 1.0 / 30, 0, false) == quads_deadline(0, 1.0 / 60, 0, false),
+               "a slow display gets no longer a wait than a 60 Hz one");
+        // Before any display submission the clock of the last one is zero.
+        const double beat = 1.0 / 120;
+        expect(quads_earliest(beat, 2 * beat) == beat, "an on-time 120 Hz picture starts immediately");
+        const double start = quads_earliest(beat / 4, beat * 1.25);
+        expect(start > beat / 2 && start <= beat * 0.58, "a late submission leaves room before the next fast picture");
+        expect(quads_earliest(0, beat) == beat / 3, "the next picture keeps at least two thirds of its refresh");
         int shown = 0;
         for (int i = 0; i < 12; i++) { [display free]; shown += show(0.5); }
         expect(shown == 12, "every free picture is used");
@@ -80,18 +215,29 @@ int main(int argc, char **argv) {
         usleep(5000);
         expect(show(0), "a free picture is used even when the list took all the time");
 
+        const int before_stall = built;
+        quads_delays = (QuadDelays){0};
         const CFTimeInterval began = CACurrentMediaTime();
         const bool none = !show(0.004);
         expect(none && CACurrentMediaTime() - began < 0.5, "without a free picture the game goes on, long before the layer gives up");
+        expect(quads_deadline(0, 0.016, 0, false) == 0, "another refresh never waits again for the same surface");
+        for (int i = 0; i < 60; i++) show(0);
+        expect(built == before_stall, "a stalled display never asks the game to build an unusable list");
+        expect(quads_delays.picture_misses == 61 && !quads_delays.list_misses, "all attempts waited on the display");
+        expect(packet_present(list.bytes, again, error) && !memcmp(original, again, sizeof original),
+               "a capture can take the reserved list and draw exactly while the display is stalled");
         [display free];
-        expect(show(0.5), "the picture that is free later is used");
+        expect(show(0.5) && built == before_stall + 1, "one list is built when the picture arrives");
+        expect(quads_deadline(0, 0.016, 0, false) > 0, "a fresh request has a budget again");
 
         const int before = taken;
         show(0);
         for (int i = 0; taken == before && i < 1000; i++) usleep(1000);
         display.drawableSize = CGSizeMake(128, 64);
         [display free];
+        const int before_resize = built;
         const bool old = show(0.5);
+        expect(built == before_resize, "a stale surface after a resize costs no new list");
         [display free];
         expect(!old && show(0.5), "a picture of the size before a resize is not");
 
@@ -101,8 +247,53 @@ int main(int argc, char **argv) {
         [display free];
         show(0.5);
         expect(display.maximumDrawableCount == 2, "neither does one long stall");
+        late_surfaces();
+        expired_surfaces();
+        // Return to a quiet two-surface display for the independent blocking path.
+        for (int i = 0; i < 128; ++i) { [display free]; show(0.5); }
+        display.maximumDrawableCount = 2;
         for (int i = 0; i < 20; i++) { show(0); [display free]; show(0.5); }
         expect(display.maximumDrawableCount == 3, "a game that misses every other refresh gets one");
+
+        gate = [quads_card() newSharedEvent];
+        quads_watch = hold;
+        [display free];
+        expect(show(0.5), "one list can be in flight");
+        [display free];
+        expect(show(0.5), "the second list overlaps the first");
+        quads_watch = NULL;
+        quads_delays = (QuadDelays){0};
+        const int held = built;
+        expect(!quads_trim(true, CACurrentMediaTime()), "the queue stays alive with both lists in flight");
+        [display free];
+        for (int i = 0; i < 60; ++i) show(0);
+        expect(built == held && quads_delays.list_misses == 60 && !quads_delays.picture_misses,
+               "a late GPU never hands the game a list it still reads");
+        quads_delays = (QuadDelays){0};
+        __block int draws = 0, newest = -1;
+        __block bool main_thread = false;
+        int deferred = 0;
+        for (int i = 0; i < 60; ++i) {
+            deferred += quads_defer(display, false, ^{
+                ++draws;
+                newest = i;
+                main_thread = [NSThread isMainThread];
+            });
+        }
+        expect(deferred == 60 && !draws && quads_delays.list_misses == 60 && !quads_delays.picture_misses,
+               "every refresh yields to a busy GPU without running a draw");
+        expect(quads_deadline(0, 0.008, 0, false) == 0, "a busy list also exhausts the budget for this request");
+        gate.signaledValue = 1;
+        for (int i = 0; i < 500 && !draws; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        expect(draws == 1 && newest == 59 && main_thread, "only the newest refresh can retry, on the main thread");
+        expect(!quads_defer(display, false, ^{ ++draws; }) && show(0.5) && built == held + 1,
+               "a completed list is reusable with the pending surface");
+        for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
+        expect(quads_trim(true, CACurrentMediaTime()), "all reservations return after both kinds of stall");
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+        expect(draws == 1, "a free list has no deferred draw and a second completion cannot retry twice");
+        both_late(false);
+        both_late(true);
         return wrong != 0;
     }
 }

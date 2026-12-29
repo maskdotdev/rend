@@ -17,6 +17,7 @@ import { playtest } from "../../tools/pixels/agent.mjs"
 import { web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { preview } from "../../tools/pixels/preview.mjs"
+import { practiceFixture } from "./practice.mjs"
 import { moth, tidy, tiles } from "./moth.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
@@ -357,6 +358,73 @@ async function pauses(browser) {
 }
 
 /** A replay page shows the recording, gives way to a player and ends in the same world as the terminal. */
+async function rematch(browser) {
+  const { project, bytes, at, length, before, extended } = await practiceFixture()
+  const page = await web(project, { tape: bytes, rematch: true, at })
+  const player = await open(browser, page, { query: "?test", touch: true, size: PHONE,
+    prepare: () => localStorage.setItem("moth.best", "7") })
+  const { page: tab, advance, world, stats } = player
+  const expect = async (tick, practicing = true) => {
+    await advance(2)
+    assert.deepEqual(await world(), before(tick))
+    const status = await stats()
+    assert.deepEqual([status.practicing, status.recorded, status.watching], [practicing, length, false])
+    if (practicing) assert.deepEqual([status.practiceAt, status.waiting], [tick, true])
+    assert.equal(await tab.evaluate(() => localStorage.getItem("moth.best")), "7")
+  }
+  await expect(at)
+  await tab.keyboard.press("ArrowRight")
+  await advance(10)
+  assert.notDeepEqual(await world(), before(at))
+  await tab.keyboard.press("r")
+  await expect(at)
+  await tab.keyboard.press("[")
+  await expect(at - 60)
+  await tab.keyboard.press("]")
+  await expect(at)
+  await tab.keyboard.press("Escape")
+  await expect(length, false)
+  await tab.keyboard.press("ArrowLeft")
+  await advance(60)
+  await expect(length, false)
+  await tab.getByRole("button", { name: /Retry/ }).tap()
+  await expect(at)
+  await tab.keyboard.press("ArrowLeft")
+  await advance(50)
+  assert.deepEqual(await player.save("practice.moth"), Buffer.from(bytes))
+  await tab.getByRole("button", { name: /Earlier/ }).tap()
+  await expect(at - 60)
+  for (let i = 0; i < Math.ceil(at / 60); i++) await tab.keyboard.press("[")
+  await expect(0)
+  await tab.keyboard.press("Escape")
+  await expect(length, false)
+  await player.close()
+  const other = await open(browser, await web(project, { tape: bytes, rematch: true }), { query: "?test", clock: false })
+  assert.deepEqual(await other.world(), before(Math.max(0, length - 180)))
+  await other.shoot("practice")
+  await other.close()
+  const tail = await open(browser, await web(project, { tape: extended(), rematch: true }), { query: "?test" })
+  assert.deepEqual(await tail.world(), before(length - 180))
+  for (let i = 0; i < 4; i++) await tail.page.keyboard.press("]")
+  assert.deepEqual(await tail.world(), before(length - 1))
+  await tail.page.keyboard.press("Escape")
+  assert.deepEqual(await tail.world(), before(length))
+  await tail.close()
+
+  // A resize at the branch point must wait for the first changed input on every retry.
+  const resize = await practiceFixture(true)
+  const compass = await open(browser, await web(resize.project, { tape: resize.bytes, rematch: true, at: resize.at }))
+  for (let i = 0; i < 2; i++) {
+    await compass.advance(4)
+    assert.deepEqual(await compass.world(), resize.before(resize.at))
+    await compass.page.keyboard.press("Space")
+    await compass.advance(1)
+    assert.deepEqual(await compass.world(), resize.before(resize.at + 1))
+    await compass.page.keyboard.press("r")
+  }
+  await compass.close()
+}
+
 async function replays(browser) {
   const project = games.driftline(), world = await machine(project)
   const { bytes, inputs, hash } = playtest(world, { seed: 9, policy: 2 }), page = await web(project, { tape: bytes })
@@ -687,7 +755,7 @@ const checks = {
     [name + "-sideways", browser => run(browser, name, "touch", { size: SIDEWAYS, touch: true, label: "-sideways" })],
     [name + "-controller", browser => run(browser, name, "controller")],
   ])),
-  vibration, pauses, replays, missing, display, live, reload, pages, clips,
+  vibration, pauses, replays, rematch, missing, display, live, reload, pages, clips,
   "driftline-realtime": browser => realtime(browser, "driftline"),
   "foxfire-realtime": browser => realtime(browser, "foxfire"),
 }
@@ -695,8 +763,8 @@ const chosen = process.argv.slice(2), left = chosen.length ? chosen : Object.key
 for (const name of left) assert.ok(checks[name], `Choose from ${Object.keys(checks).join(", ")}`)
 try {
   // One build of each game, before the checks share it.
-  await Promise.all(Object.values(games).map(async game => { const project = game(); await machine(project); await web(project) }))
-  await Promise.all([1, 2, 3, 4].map(async () => {
+  if (chosen.length !== 1 || chosen[0] !== "rematch") await Promise.all(Object.values(games).map(async game => { const project = game(); await machine(project); await web(project) }))
+  await Promise.all([1, 2, 3, 4].slice(0, left.length).map(async () => {
     const browser = await chromium.launch()
     try {
       for (let name; (name = left.shift());) {

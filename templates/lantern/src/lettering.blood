@@ -1,0 +1,60 @@
+namespace lantern
+
+// Letters made of lines, so the game needs no font. Each pair of digits is a point, 0 to 4 across and 0 to 6 down.
+// A space lifts the pen. Add the letters that your own words need.
+fn strokes(letter: u8) -> str {
+    match letter {
+        '0' => "103041453616050110",
+        '1' => "112026 1636",
+        '2' => "01103041420646",
+        '3' => "0110304142334445361605 1333",
+        '4' => "36300444",
+        '5' => "400002324345361605",
+        '6' => "30100105163645443303",
+        '7' => "004016",
+        '8' => "13020110304142331304051636454433",
+        '9' => "43130201103041453616",
+        'B' => "0006364544330333424130 0030",
+        'E' => "40000646 0333",
+        'N' => "06004640",
+        'S' => "413010010213334445361605",
+        'T' => "0040 2026",
+        'W' => "0016233640",
+        'x' => "0246 4206",
+        _ => "",
+    }
+}
+
+/// Writes one line from its top left corner. Everything is in 256ths of a pixel.
+fn write(mut c: rend.Canvas, value: str, x: i32, y: i32, size: i32, color: u32) {
+    let thick = (size / 8).to_u32()
+    for i in 0..value.len() {
+        let pen = x + i.to_i32() * advance(size)
+        let shape = strokes(value.byte(i))
+        let down = false
+        let last_x = pen
+        let last_y = y
+        let at: u64 = 0
+        while at < shape.len() {
+            if shape.byte(at) == ' ' {
+                down = false
+                at += 1
+                continue
+            }
+            let to_x = pen + (shape.byte(at).to_i32() - 48) * size / 6
+            let to_y = y + (shape.byte(at + 1).to_i32() - 48) * size / 6
+            if down { c.line(last_x, last_y, to_x, to_y, thick, color) }
+            c.disc(to_x, to_y, thick / 2, color) // a round end and a round corner
+            down = true
+            last_x = to_x
+            last_y = to_y
+            at += 2
+        }
+    }
+}
+
+/// From the start of one letter to the start of the next.
+fn advance(size: i32) -> i32 { size * 15 / 16 }
+
+/// How wide a line is, without the space after it.
+fn wide(value: str, size: i32) -> i32 { value.len().to_i32() * advance(size) - size / 4 }

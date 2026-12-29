@@ -1,18 +1,21 @@
 // A page change needs new pixels even if the rest of the quad list stays the same.
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { after, test } from "node:test"
 import { presentationFolders, sources } from "../../tools/pixels/sources.mjs"
 import { readGame } from "../../tools/export/project.mjs"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { portableArt } from "../../tools/export/portable.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { presentation } from "../../tools/pixels/presentation.mjs"
-import { backgroundBytes } from "../../tools/pixels/packet-art.mjs"
+import { backgroundBytes, opened, packPackets } from "../../tools/pixels/packet-art.mjs"
 import { backgroundPages, createQuads } from "../../platform/web/quads.mjs"
 import { quadModule } from "../../tools/pixels/build.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { BACKDROP, FINE, SPRITE, crowd, list, paint, quad } from "./quads.mjs"
-import { flashes } from "../../tools/pixels/flash.mjs"
+import { flashes } from "./flash-reference.mjs"
+import { moth, tidy } from "./moth.mjs"
+
+after(tidy)
 
 test("desktop artwork converts each WebP and preserves page order, filters and PNGs", async () => {
   const png = encodePng({ width: 1, height: 1, data: Buffer.from([120, 54, 0, 255]) })
@@ -177,4 +180,18 @@ test("a rejected sample leaves the destination and light untouched", async () =>
   }
   assert.equal(sample(32, 256, 16), 1)
   assert(lights.every(n => n !== 27) && image.every(n => n !== 77))
+})
+
+test("packing names a shader's noise from a sine and packs it all the same", async t => {
+  const game = moth(undefined, { presentation: { fragment: ["grain.frag"] } }), said = t.mock.method(console, "error", () => {})
+  const pack = async noise => {
+    writeFileSync(`${game.home}/grain.frag`, `// Grain.\nvec4 material(int which, vec2 uv, uint data, vec2 effects) {\n    return vec4(${noise});\n}\n`)
+    said.mock.resetCalls()
+    assert.ok(opened(await packPackets(game)).fragment.includes(noise))
+    return said.mock.calls.map(({ arguments: [text] }) => text)
+  }
+  const hints = await pack("fract(sin(uv.x * 12.9) * 43758.5)")
+  assert.equal(hints.length, 1)
+  assert.ok(hints[0].startsWith(`${game.home}/grain.frag:3: Noise from fract(sin(...)) differs`), hints[0])
+  assert.deepEqual(await pack("0.5 + 0.5 * sin(uv.x * 12.9)"), [])
 })

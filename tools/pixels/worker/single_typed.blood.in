@@ -1,0 +1,48 @@
+
+// The recorder uses the exact same native exports as the layout and reset checks.
+// Keep the world in one heap buffer for the entire run. Even a large world needs
+// neither a default constructor nor a copy into a union at the end of play.
+struct RendRun { world: Vec<u32>, notes: Vec<u32>, output: Vec<u32> }
+
+fn RendRun.new() -> RendRun {
+    RendRun {
+        world: Vec.filled(WORLD / 4, 0u32), notes: Vec.filled(HISTORY, 0u32),
+        output: Vec.filled(rend.play.OUTPUT, 0u32),
+    }
+}
+
+fn RendRun.read_start_profile(policy: u32) -> u32 { 0 }
+
+fn RendRun.open(mut g: RendRun, seed: u32, profile: u32) -> bool needs { Session } {
+    Session.open(seed, profile, mut g.world, one(), mut g.notes, mut g.output) == 1 && Session.trapped() == 0
+}
+
+fn RendRun.open_version(mut g: RendRun, seed: u32, profile: u32, version: u32) -> bool needs { Session } {
+    version == 1 && g.open(seed, profile)
+}
+
+fn RendRun.advance(mut g: RendRun, keys: u32, x: u32, y: u32) -> bool needs { Session } {
+    Session.advance(keys, x, y, mut g.world, one(), mut g.notes, mut g.output) == 1 && Session.trapped() == 0
+}
+
+fn RendRun.read_agent(mut g: RendRun, policy: u32) -> u32 needs { Session } fails { Refused } {
+    let keys = Session.agent(policy, g.world, one(), mut g.notes)
+    if Session.trapped() != 0 { fail Refused { message: "The agent trapped." } }
+    keys
+}
+
+fn RendRun.read_outcome(g: RendRun) -> u32 needs { Session } {
+    let result = Session.outcome(g.world, one())
+    if Session.trapped() != 0 { 0xffffffff } else { result }
+}
+
+fn RendRun.read_observe(g: RendRun, mut fields: [u32]) -> u32 needs { Session } {
+    let result = Session.observe(g.world, one(), mut fields)
+    if Session.trapped() != 0 { 0 } else { result }
+}
+
+fn RendRun.hash(g: RendRun) -> u32 {
+    let hash: u32 = 2166136261
+    for word in g.world.view_of() { hash = (hash ^ word).wrapping_mul(16777619) }
+    hash
+}

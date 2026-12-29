@@ -117,6 +117,22 @@ async function check() {
   replay(server, combined)
   assert.equal(server.s[10], 1)
   assert.equal(server.s[11], 1440)
+  // Put the size after another message. The stage reaches reset separately,
+  // then the entire batch reaches the first step in its original order.
+  const ordered = words(16, 1, 123, ...desk)
+  server.reset(7, 0, 1, desk)
+  server.tick(0, 0, 0, ordered)
+  const mixedTape = new server.codec.Tape(7, 0)
+  mixedTape.append(0, 0, 0, ordered)
+  const exact = mixedTape.encode(server.s)
+  writeFileSync(join(dir, "ordered"), exact)
+  writeFileSync(config, JSON.stringify({ ...raw, messages: { words: 1, queue: 1 } }))
+  const replayed = cli("replay", "compass", "ordered", "--at", "0")
+  assert.deepEqual(replayed.at.input[3], { ...ordered })
+  assert.deepEqual(cli("inspect", "compass", "ordered", "--at", "0", "--json").at.input.messages, [...ordered])
+  cli("fork", "compass", "ordered", "--at", "0", "--recorded", "--keys", "none", "--save", "kept")
+  assert.deepEqual(new Uint8Array(readFileSync(join(dir, "kept"))), exact)
+  writeFileSync(config, JSON.stringify(raw))
   const adapter = createMessages(online.messages, ({ deliver }) => deliver(1, phone.slice(2)), () => {})
   assert.throws(() => adapter.start(), /kind from 16/)
   if (process.argv.includes("--browser")) {

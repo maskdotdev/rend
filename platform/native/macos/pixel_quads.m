@@ -45,22 +45,43 @@ static unsigned pages;
 static NSArray<NSData *> *backgrounds; // Compressed views into the session's artwork.
 static uint32_t page;
 static id<MTLBuffer> lists[FRAMES];
-static dispatch_semaphore_t unread; // Counts the lists that the card no longer needs.
+static dispatch_group_t reading[FRAMES]; // Each list becomes writable when its own command completes.
 static unsigned turn;
 static bool taken; // The game has the memory of this turn, and the card does not know it yet.
+static bool strips;
 static uint32_t away_width, away_height;
-static double sent; // Last submission to the display, for retiring the idle command queue.
+static double sent; // Last display submission, for spacing pictures and retiring the idle command queue.
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
-static dispatch_semaphore_t answered; // Counts its answers. Until then `drawable` belongs to that thread.
+static dispatch_group_t answered; // The asking thread owns the drawable until its group finishes.
 static id<CAMetalDrawable> drawable;
-static bool asked, fresh; // Whether a question is open, and whether this refresh asked it.
+static enum { NO_REQUEST, ASKED, DEFERRED, LATE } request; // A request can outlive several refreshes.
+static bool surface_ready; // Acquiring a surface and using it before the deadline are separate events.
+static unsigned surface_pressure;
+static dispatch_block_t pending_draw;
+static bool needs_surface, listening_for_frame;
 #ifdef REND_QA
 void (^quads_timed)(double seconds);
+void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>);
 double quads_waited;
-#define WAITED(call) ({ const double began = CACurrentMediaTime(); __auto_type result = call; \
-    quads_waited += CACurrentMediaTime() - began; result; })
+QuadDelays quads_delays;
+static bool resuming;
+static long waited(dispatch_group_t resource, dispatch_time_t until) {
+    const double began = CACurrentMediaTime();
+    const long missed = dispatch_group_wait(resource, until);
+    const double elapsed = CACurrentMediaTime() - began;
+    quads_waited += elapsed;
+    quads_delays.longest = MAX(quads_delays.longest, elapsed);
+    if (resource != answered) {
+        quads_delays.list += elapsed;
+        if (missed) ++quads_delays.list_misses;
+    } else {
+        ++quads_delays.picture_checks;
+        if (missed) ++quads_delays.picture_misses;
+    }
+    return missed;
+}
 #else
-#define WAITED(call) call
+#define waited dispatch_group_wait
 #endif
 
 static bool refuse(char *error, NSString *why) {
@@ -126,15 +147,6 @@ static id<MTLTexture> texture(NSData *file, NSUInteger levels) {
     id<MTLTexture> made = [card newTextureWithDescriptor:form];
     [made replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:bytes bytesPerRow:w * 4];
     free(bytes);
-    if (levels && made) {
-        id<MTLCommandBuffer> work = [queue commandBuffer];
-        id<MTLBlitCommandEncoder> copies = [work blitCommandEncoder];
-        [copies generateMipmapsForTexture:made];
-        [copies endEncoding];
-        [work commit];
-        [work waitUntilCompleted];
-        if (!copies || work.status != MTLCommandBufferStatusCompleted) return nil;
-    }
     return made;
 }
 
@@ -178,19 +190,16 @@ static bool open_queue(char *error) {
 // rotation before opening another queue. Completion order across queues is not guaranteed.
 bool quads_trim(bool hidden, double now) {
     if (!hidden && now - sent < 2) return false;
+    pending_draw = nil;
     // A request may still own the layer, even before a trimmed queue has reopened.
     // Never detach the device under nextDrawable or keep an old picture through a hide.
-    if (asked) {
-        if (dispatch_semaphore_wait(answered, DISPATCH_TIME_NOW)) return false;
-        asked = false;
+    if (request) {
+        if (dispatch_group_wait(answered, DISPATCH_TIME_NOW)) return false;
+        request = NO_REQUEST;
         drawable = nil;
     }
-    if (!queue || !unread) return true;
-    unsigned ready = 0;
-    const unsigned needed = FRAMES - (taken ? 1 : 0);
-    while (ready < needed && !dispatch_semaphore_wait(unread, DISPATCH_TIME_NOW)) ++ready;
-    for (unsigned i = 0; i < ready; ++i) dispatch_semaphore_signal(unread);
-    if (ready != needed) return false;
+    if (!queue || !answered) return true;
+    for (unsigned i = 0; i < FRAMES; ++i) if (dispatch_group_wait(reading[i], DISPATCH_TIME_NOW)) return false;
     queue = nil;
     light = nil;
     away = nil;
@@ -221,11 +230,11 @@ static bool setup(char *error) {
     }
     for (unsigned i = 2; i <= MAX_PAGES; i++) samplers[i] = samplers[0];
     for (unsigned i = 0; i < FRAMES; i++) {
+        reading[i] = dispatch_group_create();
         lists[i] = [card newBufferWithLength:REND_FRAME_WORDS * sizeof(uint32_t) options:MTLResourceStorageModeShared];
         if (!lists[i]) return refuse(error, @"not enough memory for the list of quads");
     }
-    unread = dispatch_semaphore_create(FRAMES);
-    answered = dispatch_semaphore_create(0);
+    answered = dispatch_group_create();
     asking = dispatch_queue_create("drawables", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0));
     return true;
 }
@@ -237,7 +246,7 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
     for (unsigned i = VERTEX; i <= FRAGMENT; i++) sum = crc32(sum, packed.parts[i].bytes, packed.parts[i].size);
     // The player holds the translated ones, so a reload cannot bring others.
     if (sum != REND_QUADS_SUM) return refuse(error, @"The shaders changed. Restart the preview to draw with them on the Mac.");
-    if (!unread && !setup(error)) return false;
+    if (!answered && !setup(error)) return false;
     if (!packed.sharp && !open_queue(error)) return false;
     // Each view borrows the immutable session art until reload or close.
     NSMutableArray<NSData *> *bank = [NSMutableArray arrayWithCapacity:packed.rooms];
@@ -255,29 +264,38 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
     // Texture 0 is page 0 and 1 the background, as before. Every other page uses the filter of page 0.
     id<MTLTexture> next[MAX_PAGES + 1];
     for (unsigned i = 0; i <= packed.count; i++) {
-        const Part image = i == 1 ? packed.backgrounds[0] : packed.pages[i ? i - 1 : 0];
+        if (i == 1) continue;
+        const Part image = packed.pages[i ? i - 1 : 0];
         next[i] = texture([NSData dataWithBytesNoCopy:(void *)image.bytes length:image.size freeWhenDone:NO],
-                          i == 1 || packed.sharp ? 0 : LEVELS);
-        if (!next[i]) return refuse(error, @"Could not load the atlas pages and background. Check the pictures.");
+                          packed.sharp ? 0 : LEVELS);
+        if (!next[i]) return refuse(error, @"Could not load an atlas page. Check the pictures.");
     }
+    // Prepare all smaller copies in one pass while the CPU decodes the first background.
+    id<MTLCommandBuffer> work = nil;
+    if (!packed.sharp) {
+        work = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> copies = [work blitCommandEncoder];
+        if (!copies) return refuse(error, @"Could not start the atlas copies.");
+        for (unsigned i = 0; i <= packed.count; ++i) if (i != 1) [copies generateMipmapsForTexture:next[i]];
+        [copies endEncoding];
+        [work commit];
+    }
+    next[1] = texture(bank.firstObject, 0);
+    // A reload must know whether the entire batch worked before replacing any live texture.
+    if (work) {
+        [work waitUntilCompleted];
+        if (work.status != MTLCommandBufferStatusCompleted) return refuse(error, @"Could not finish the atlas copies.");
+    }
+    if (!next[1]) return refuse(error, @"Could not load the background. Check the picture.");
     for (unsigned i = packed.count + 1; i <= pages; ++i) pictures[i] = nil;
     pages = packed.count;
+    strips = packed.strips;
     for (unsigned i = 0; i <= pages; i++) pictures[i] = next[i];
     backgrounds = bank;
     page = 0;
     away_width = width;
     away_height = height;
     return true;
-}
-
-uint32_t *quads_list(double seconds) {
-    if (!taken) {
-        const dispatch_time_t latest = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC));
-        if (WAITED(dispatch_semaphore_wait(unread, latest))) return NULL;
-        turn = (turn + 1) % FRAMES;
-        taken = true;
-    }
-    return lists[turn].contents;
 }
 
 static id<MTLRenderCommandEncoder> onto(id<MTLCommandBuffer> work, id<MTLTexture> target, MTLClearColor color) {
@@ -306,8 +324,9 @@ static void place(id<MTLRenderCommandEncoder> to, id<MTLRenderPipelineState> wit
     [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, pages + 1)];
 }
 
-static void draw(id<MTLRenderCommandEncoder> to, uint32_t from, uint32_t count) {
-    if (count) [to drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:count baseInstance:from];
+static void draw(id<MTLRenderCommandEncoder> to, uint32_t from, uint32_t count, bool glows) {
+    if (count) [to drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:(glows ? 4 : 0) vertexCount:(glows ? 8 : 4)
+                    instanceCount:count baseInstance:from];
 }
 
 // 0x80 leaves a color alone, which is half of what the light can hold.
@@ -332,11 +351,11 @@ static void shine(id<MTLCommandBuffer> work, Uniforms uniforms, uint32_t from, u
     id<MTLRenderCommandEncoder> to = onto(work, light, MTLClearColorMake(part(dusk, 24), part(dusk, 16), part(dusk, 8), 1));
     place(to, lights, &uniforms);
     [to setBlendColorRed:0.5 green:0.5 blue:0.5 alpha:0.5];
-    draw(to, from, count);
+    draw(to, from, count, false);
     [to endEncoding];
 }
 
-// Validate and switch pages before acquiring a scarce display surface.
+// Validate and switch pages before encoding.
 static bool prepare_list(char *error) {
     const uint32_t *words = lists[turn].contents, width = words[WIDTH], height = words[HEIGHT], count = words[COUNT];
     const uint64_t all = (uint64_t)count + words[LIGHTS];
@@ -370,32 +389,40 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
         return nil;
     }
     if (lit) shine(work, uniforms, count, words[LIGHTS], dusk);
-    id<MTLRenderCommandEncoder> to = onto(work, target, MTLClearColorMake(0, 0, 0, 1));
+    // The load action also clears the bars of a capture. Keep those black.
+    const uint32_t fill = count && at[2] == target.width && at[3] == target.height ?
+        quad_stage_fill(words + FIRST, width, height) : 0;
+    const uint32_t start = fill ? 1 : 0;
+    const bool glows = strips && quad_glows(words + FIRST, count, width, height, at[2], at[3]);
+    id<MTLRenderCommandEncoder> to = onto(work, target, MTLClearColorMake(
+        (fill >> 24) / 255.0, (fill >> 16 & 255) / 255.0, (fill >> 8 & 255) / 255.0, 1));
     [to setViewport:(MTLViewport){at[0], at[1], at[2], at[3], 0, 1}];
     place(to, quads, &uniforms);
-    draw(to, 0, lit);
     if (lit) {
+        draw(to, start, lit - start, glows);
         [to setRenderPipelineState:cover];
         [to setFragmentTexture:light atIndex:0];
         [to setFragmentSamplerState:samplers[1] atIndex:0];
         [to drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         place(to, quads, &uniforms);
     }
-    draw(to, lit, count - lit);
+    const uint32_t from = lit ? lit : start;
+    draw(to, from, count - from, glows);
     [to endEncoding];
-    dispatch_semaphore_t done = unread;
+    dispatch_group_t done = reading[turn];
     [work addCompletedHandler:^(id<MTLCommandBuffer> finished) {
         if (finished.error) NSLog(@"%s: %@", REND_NAME, finished.error);
 #ifdef REND_QA
         if (quads_timed) quads_timed(finished.GPUEndTime - finished.GPUStartTime);
 #endif
-        dispatch_semaphore_signal(done);
+        dispatch_group_leave(done);
     }];
     return work;
 }
 
 // A rejected trial never commits its work. Keep its list available for another attempt.
 static void submit(id<MTLCommandBuffer> work) {
+    dispatch_group_enter(reading[turn]);
     taken = false;
     [work commit];
 }
@@ -425,48 +452,137 @@ static bool receipt(id<MTLCommandBuffer> work, id<CAMetalDrawable> next, char *e
 #endif
 
 void quads_ask(CAMetalLayer *layer) {
-    fresh = !asked;
-    if (asked) return; // After a wait in vain the question stays open.
-    asked = true;
-    dispatch_async(asking, ^{
+    if (request) return;
+    request = ASKED;
+    surface_ready = false;
+    dispatch_group_async(answered, asking, ^{
         @autoreleasepool { drawable = [layer nextDrawable]; }
-        dispatch_semaphore_signal(answered);
     });
+}
+
+double quads_deadline(double timestamp, double target, double arrived, bool first) {
+    if (request == LATE || request == DEFERRED) return arrived;
+    const double period = MIN(target - timestamp, 1.0 / 60.0); // A display slowdown must not lengthen the stall.
+    // Opening or resuming has no prefetch. Give the first picture its usual startup allowance.
+    if (first) return arrived + 0.8 * period;
+    // Leave most of this refresh for drawing and input. Even after the target we still take ready resources.
+    return MIN(target, arrived + period / 6);
+}
+
+double quads_earliest(double timestamp, double target) {
+    const double period = target - timestamp;
+    // Leave a little over half a refresh between submissions. Never spend more than the first third of
+    // this refresh on the previous picture, even if it went out right before the callback.
+    return MAX(timestamp, MIN(sent + period * 9 / 16, timestamp + period / 3));
 }
 
 // Waits for the answer. Two pictures show a key sooner than three and take less memory. A game that draws for long needs
 // the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
 // picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
-static bool answer(CAMetalLayer *layer, double seconds) {
-    static int missed;
-    if (WAITED(dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))))) {
-        if (fresh) missed += 8;
+static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
+    if (!surface_ready && waited(answered, latest)) {
+        if (request == ASKED) surface_pressure += 8;
+        request = LATE;
         return false;
     }
-    asked = false;
-    if (missed) missed--;
-    if (missed > 80 && layer.maximumDrawableCount < 3) layer.maximumDrawableCount = 3;
+    request = NO_REQUEST;
+    if (surface_pressure) surface_pressure--;
+    if (surface_pressure > 80 && layer.maximumDrawableCount < 3) layer.maximumDrawableCount = 3;
     const CGSize size = layer.drawableSize; // After a resize the first answer can still have the old one.
     if (drawable.texture.width != size.width || drawable.texture.height != size.height) drawable = nil;
+#ifdef REND_TRIAL
+    // A request from before the trial started can still return a display-only texture.
+    if (quads_receipt && drawable.texture.framebufferOnly) drawable = nil;
+#endif
     return drawable != nil;
 }
 
-bool quads_show(CAMetalLayer *layer, double seconds, char error[512]) {
+static bool take_list(dispatch_time_t latest) {
+    if (taken) return true;
+    const unsigned next = (turn + 1) % FRAMES;
+    if (waited(reading[next], latest)) return false;
+    turn = next;
+    taken = true;
+    return true;
+}
+
+static dispatch_group_t needed_resource(bool surface) {
+    if (!take_list(DISPATCH_TIME_NOW)) return reading[(turn + 1) % FRAMES];
+    if (surface && request && !surface_ready) {
+        if (waited(answered, DISPATCH_TIME_NOW)) return answered;
+        // Keep DEFERRED until the draw takes this answer. A late callback can still miss its deadline.
+        surface_ready = true;
+    }
+    return nil;
+}
+
+// A capture or a newer refresh can change which resource we need while the notification is queued.
+// Recheck on the main thread. There is at most one listener, even when both resources are late.
+static void listen_for_frame(dispatch_group_t resource) {
+    listening_for_frame = true;
+    dispatch_group_notify(resource, dispatch_get_main_queue(), ^{
+        listening_for_frame = false;
+        if (!pending_draw) return;
+        dispatch_group_t next = needed_resource(needs_surface);
+        if (next) { listen_for_frame(next); return; }
+        dispatch_block_t latest = pending_draw;
+        pending_draw = nil;
+#ifdef REND_QA
+        resuming = true;
+#endif
+        latest();
+#ifdef REND_QA
+        resuming = false;
+#endif
+    });
+}
+
+bool quads_defer(CAMetalLayer *layer, bool fast, dispatch_block_t draw) {
+    // A request recovered within its own refresh costs no miss. Count a longer delay just once.
+    if (request == DEFERRED) { surface_pressure += 8; request = LATE; }
+    if (fast) quads_ask(layer);
+    dispatch_group_t resource = needed_resource(fast);
+    if (!resource) { pending_draw = nil; return false; }
+    if (resource == answered) {
+        if (request == ASKED) request = DEFERRED;
+    } else {
+        quads_ask(layer);
+        request = LATE; // An extra surface cannot free a list.
+    }
+    pending_draw = draw;
+    needs_surface = fast;
+    if (!listening_for_frame) listen_for_frame(resource);
+    return true;
+}
+
+uint32_t *quads_list(CAMetalLayer *layer, double seconds) {
+    const dispatch_time_t latest = seconds > 0 ? dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)) : DISPATCH_TIME_NOW;
+    if (layer) quads_ask(layer);
+    if (!take_list(latest)) {
+        if (layer) request = LATE;
+        return NULL;
+    }
+    // The other list stays on screen. If the layer is late, keep this reservation for the next refresh or a capture.
+    if (layer && !answer(layer, latest)) return NULL;
+    return lists[turn].contents;
+}
+
+bool quads_show(char error[512]) {
     @autoreleasepool {
         *error = 0;
-        if (!prepare_list(error) || !answer(layer, seconds)) return false;
         id<CAMetalDrawable> next = drawable;
         drawable = nil;
-#ifdef REND_TRIAL
-        // A request from before the trial started can still return a display-only texture.
-        if (quads_receipt && next.texture.framebufferOnly) return false;
-#endif
+        if (!prepare_list(error)) return false;
         id<MTLCommandBuffer> work = encode(next.texture, true, error);
         if (!work) return false;
 #ifdef REND_TRIAL
         if (quads_receipt && !receipt(work, next, error)) return false;
 #endif
         sent = CACurrentMediaTime();
+#ifdef REND_QA
+        if (resuming) ++quads_delays.resumed;
+        if (quads_watch) quads_watch(work, next);
+#endif
         [work presentDrawable:next];
         submit(work);
         return true;
@@ -475,7 +591,7 @@ bool quads_show(CAMetalLayer *layer, double seconds, char error[512]) {
 
 // Both whole-frame and test readbacks wait for the same completed Metal picture.
 static bool draw_away(const uint32_t *frame, char error[512]) {
-    uint32_t *list = quads_list(1);
+    uint32_t *list = quads_list(nil, 1);
     if (!list) return refuse(error, @"the graphics card does not answer");
     const uint64_t used = FIRST + ((uint64_t)frame[COUNT] + frame[LIGHTS]) * QUAD + 4ull * frame[BOXES];
     memmove(list, frame, MIN(used, REND_FRAME_WORDS) * sizeof *list);

@@ -6,7 +6,7 @@
 
 enum { VERTEX, FRAGMENT, ATLAS, BACK, PARTS, FOOTER = 11, MAX_PAGES = 14, MAX_BACKGROUNDS = 64 };
 typedef struct { const void *bytes; uint32_t size; } Part;
-typedef struct { Part parts[PARTS], pages[MAX_PAGES], backgrounds[MAX_BACKGROUNDS]; unsigned count, rooms; bool sharp; } QuadArt;
+typedef struct { Part parts[PARTS], pages[MAX_PAGES], backgrounds[MAX_BACKGROUNDS]; unsigned count, rooms; bool sharp, strips; } QuadArt;
 
 // A directory starts on a byte boundary. Read and check it before lending out any images.
 static inline bool quad_pages(Part source, uint32_t offset, unsigned least, unsigned most, Part *pages, unsigned *length) {
@@ -40,6 +40,9 @@ static inline bool quad_art(const uint32_t *art, uint32_t words, QuadArt *out) {
         out->parts[i] = (Part){(const uint8_t *)art + at, size};
         at += size;
     }
+    // Older artwork only understands vertex IDs 0..3.
+    static const char strips[] = "const int GLOW_STRIP = 4;";
+    out->strips = out->parts[VERTEX].size >= sizeof strips - 1 && !memcmp(out->parts[VERTEX].bytes, strips, sizeof strips - 1);
     const Part back = out->parts[BACK];
     if (back.size >= 4 && !memcmp(back.bytes, "RBG1", 4)) {
         if (!quad_pages(back, 4, 1, MAX_BACKGROUNDS, out->backgrounds, &out->rooms)) return false;
@@ -55,4 +58,28 @@ static inline bool quad_art(const uint32_t *art, uint32_t words, QuadArt *out) {
         return true;
     }
     return quad_pages(atlas, 0, 2, MAX_PAGES, out->pages, &out->count);
+}
+
+// Sample a bounded amount of the list, even for 100,000 sprites. Four of eight
+// probes must be straight, unclipped glows at least 40 screen pixels across both
+// axes to earn the extra vertices. The vertex shader checks every instance again.
+static inline bool quad_glows(const uint32_t *first, uint32_t count, uint32_t width, uint32_t height, uint32_t w, uint32_t h) {
+    if (count < 128) return false;
+    unsigned found = 0;
+    for (unsigned i = 1; i < 16; i += 2) {
+        const uint32_t *q = first + ((uint64_t)i * count / 16) * 8;
+        if ((q[7] & ~0x100u) != 3 || q[6]) continue;
+        const uint64_t x = (q[2] & 65535) | (q[0] >> 24) << 16, y = (q[2] >> 16) | (q[1] >> 24) << 16;
+        if (x * w >= (uint64_t)width * 128 * 40 && y * h >= (uint64_t)height * 128 * 40 && ++found == 4) return true;
+    }
+    return false;
+}
+
+// Like WebGL, only fold an unmodified opaque solid exactly the size of the stage.
+// Its center equals its half-size. Each coordinate also holds the high size bits.
+static inline uint32_t quad_stage_fill(const uint32_t *q, uint32_t width, uint32_t height) {
+    if (q[7] || q[6] || (q[5] & 255) != 255 || width >= 65536 || height >= 65536) return 0;
+    const uint32_t x = width * 128, y = height * 128;
+    return q[0] == (x | (x >> 16) << 24) && q[1] == (y | (y >> 16) << 24) &&
+           q[2] == ((x & 65535) | y << 16) ? q[5] : 0;
 }

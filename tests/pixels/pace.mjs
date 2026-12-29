@@ -37,6 +37,59 @@ test("a display that always shows every second picture is late for 60 Hz and not
   assert.ok(Math.abs(rate - 30) < 0.1)
 })
 
+test("a steady slowdown cannot lower the fixed target of a 120 Hz screen", () => {
+  const rows = beats(300, 1000 / 30), refresh = 120
+  const result = summarize({ rows, refresh })
+  assert.deepEqual([result.late, result.lateAt60, result.lateAtMax], [0, 300, 900])
+  assert.match(explain({ on: "mac", gpu: "test", size: [640, 360], refresh, ...result }), /900 at the 120 Hz screen maximum/)
+  for (const value of [undefined, 0, -1, Infinity, "120"]) {
+    assert.equal(summarize({ rows, refresh: value }).lateAtMax, undefined)
+  }
+})
+
+test("the Mac separates time lost to the list and the display across retries", () => {
+  const rows = [[...row(25), 12, 4, 6, 1, 1, 1], [...row(8), 2, 0, 2, 0, 0, 0]]
+  const result = summarize({ rows })
+  assert.equal(result.waiting.mean, 7)
+  assert.equal(result.waiting.most, 12)
+  assert.equal(result.stalls.list.mean, 2)
+  assert.equal(result.stalls.drawable.mean, 5)
+  assert.equal(result.stalls.longest, 6)
+  assert.deepEqual([result.stalls.listMisses, result.stalls.drawableMisses, result.stalls.unusedLists], [1, 1, 1])
+  assert.equal(result.work.mean, 3.5)
+  const old = summarize({ rows: rows.map(r => r.slice(0, 6)) })
+  assert.equal(old.waiting.mean, 7)
+  assert.equal(old.stalls, undefined)
+  assert.equal(summarize({ rows: beats(12, 8) }).stalls, undefined)
+})
+
+test("reported presentation gaps include dropped images and leave pending callbacks unknown", () => {
+  const rows = beats(7, 8)
+  // Each pair is a submission and its Metal presentation time. A pending middle receipt breaks the series.
+  const receipts = [[0, 9], [8, -1], [17, 26], [25, null], [34, 60], [42, 68], [50, null]]
+  const r = summarize({ rows, receipts, refresh: 120 })
+  assert.equal(r.lateAtMax, 0)
+  assert.deepEqual([r.presented.count, r.presented.dropped, r.presented.pending], [4, 1, 2])
+  assert.deepEqual([r.presented.intervals, r.presented.longest, r.presented.lateAtMax, r.presented.lateAt60], [2, 17, 1, 0])
+  assert.equal(r.presented.latency.mean, 17.5)
+  const empty = summarize({ rows, receipts: rows.map(() => [0, null]) })
+  assert.equal(empty.presented.latency, null)
+  assert.equal(empty.presented.longest, null)
+  assert.equal(empty.presented.lateAt60, null)
+  assert.equal(summarize({ rows }).presented, undefined)
+})
+
+test("two late resources can recover the same picture without missing its refresh", () => {
+  const rows = [[...row(8.333), 0.002, 0.001, 0.001, 1, 1, 0, 1], [...row(8.333), 0, 0, 0, 0, 0, 0, 0]]
+  const result = summarize({ rows, refresh: 120 })
+  assert.equal(result.stalls.resumed, 1)
+  assert.equal(result.stalls.listMisses + result.stalls.drawableMisses, 2)
+  assert.equal(result.lateAtMax, 0)
+  const report = explain({ on: "mac", gpu: "test", size: [1920, 1080], refresh: 120, footprint: 512, peak: 1024, ...result })
+  assert.match(report, /1 resumed in the same refresh/)
+  assert.equal(summarize({ rows: rows.map(r => r.slice(0, 11)) }).stalls.resumed, undefined)
+})
+
 test("a display that changes its rhythm is told apart from one that misses a picture", () => {
   const rows = [...beats(480, 1000 / 120), ...beats(600, 1000 / 60)], found = summarize({ rows }), text = extra => explain({ on: "page", size: [1, 1], gpu: "", hidden: false, ...found, ...extra })
   assert.deepEqual(found.rhythms.map(({ hz, seconds }) => [hz, Math.round(seconds)]), [[120, 4], [60, 10]])

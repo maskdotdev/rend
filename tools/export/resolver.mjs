@@ -1,0 +1,39 @@
+// Native tools and JS hosts resolve exactly the same settings. Keep only the executable
+// path for this process. Previews must see edits to manifests and assets on the next read.
+import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { machine, type } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const root = fileURLToPath(new URL("../../", import.meta.url)).slice(0, -1)
+let binary
+
+// Mirror projects_key in the launcher to avoid starting a shell and three utilities for
+// each warm playtest. Only the launcher can build a missing executable or select a compiler.
+export function cachedResolver() {
+  const folder = join(root, "tools/export/projects")
+  const version = readFileSync(join(root, "rend"), "utf8").match(/^blood_version=(\S+)$/m)?.[1]
+  if (!version) return
+  const files = readdirSync(join(folder, "src")).filter(name =>
+    !name.startsWith(".") && name.endsWith(".blood") && !name.endsWith("_tests.blood")).sort()
+  const hash = data => createHash("sha256").update(data).digest("hex")
+  const sources = ["package.blood", ...files.map(name => "src/" + name)]
+    .map(file => hash(readFileSync(join(folder, file))) + "  " + file).join("\n")
+  const key = hash(`${type()} ${machine()}\n${version}\n${sources}\n`)
+  const file = join(root, ".rend/projects", key, "projects")
+  if (existsSync(file)) return file
+}
+
+function run(file, args, input) {
+  const { error, status, signal, stdout, stderr } = spawnSync(file, args, { encoding: "utf8", input, maxBuffer: 32 << 20 })
+  if (error) throw error
+  if (status !== 0) throw Error(stderr.trimEnd().replace(/^rend: /, "") || `Project resolver failed (${signal ?? status})`)
+  return stdout
+}
+
+export function projects(op, args = [], settings) {
+  binary ??= cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
+  return JSON.parse(run(binary, [root, process.cwd(), op, ...args], JSON.stringify(settings)))
+}

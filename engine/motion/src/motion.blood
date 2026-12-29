@@ -1,0 +1,200 @@
+namespace motion
+
+// Motion that follows from when something began. A world keeps that tick, and these functions say how things stand
+// at any moment. A replay, a fork and the pictures between two ticks need nothing more. Only a `Spring` has a state.
+//
+// Time is in 256ths of a tick here, like in `rend.Burst`, and parts of a whole are in 65536ths, like in `rend.sin`.
+//
+// It is a package of its own, so a game that does not name it is built without it.
+
+const SHORTEST_SWING: u32 = 4
+const LONGEST_SWING: u32 = 500
+const PARTS: i64 = 4096 // of a unit, in a spring
+const FARTHEST: i64 = 0x2000000 // units from a target. From farther away a spring pulls no harder.
+
+/// How a value comes to a key from the one before it. `In` starts slowly, `Out` ends slowly and `Both` does both.
+/// `Step` keeps the value from before until the time of the key.
+@derive(Copy, Eq)
+pub enum Ease { Line, In, Out, Both, Step }
+
+/// The value `to` in tick `at` after the beginning. A table of these is one movement, with its times going up.
+@derive(Copy, Eq)
+pub struct Key { at: u32, to: i32, ease: Ease = .Line }
+
+/// One picture of a drawn movement and how many ticks it stays.
+@derive(Copy, Eq)
+pub struct Cel { from: rend.Rect, ticks: u32 }
+
+/// How something follows a target, made by `pull`. `stiff` is what it takes of the way in each tick, in 2^24ths, and
+/// `kept` the thousandths of the speed that stay.
+@derive(Copy, Eq)
+pub struct Pull { swing: i64, kept: i64, stiff: i64 }
+
+/// Something that hangs behind a target, for a world to keep and step. `at` is its place in units of the world, or a
+/// turn for `aim`. The rest is what is left below one unit and the speed, both in 4096ths.
+@derive(Copy, Eq) @repr(C)
+pub struct Spring { at: i32 = 0, rest: i32 = 0, speed: i32 = 0 }
+
+/// How long ago something began. Give it the clock that stands still when the thing does. It is below 0 in the pictures
+/// that a fast display shows just before that tick, where a flash or a splash must not be seen yet.
+@inline
+pub fn age(before: u32, now: u32, blend: u32, began: u32) -> i64 { rend.moment(before, now, blend) - began.to_i64() * 256 }
+
+/// The value of a movement at an age. Before the first key and after the last one it keeps theirs.
+@overflow(wrap)
+pub fn track(keys: [Key], age: i64) -> i32 {
+    if keys.len() == 0 { return 0 }
+    let from = keys[0]
+    for key in keys {
+        let end = key.at.to_i64() * 256
+        if age < end {
+            let start = from.at.to_i64() * 256
+            if age <= start || key.ease is .Step { return from.to }
+            let part = key.ease.part(((age - start) << 16) / (end - start))
+            return (from.to.to_i64() + (((key.to.to_i64() - from.to.to_i64()) * part) >> 16)).to_i32()
+        }
+        from = key
+    }
+    from.to
+}
+
+/// The picture of a drawn movement at an age. The first one is there before it begins, and the last one stays.
+@overflow(wrap)
+pub fn cel(cels: [Cel], age: i64) -> rend.Rect {
+    let left = std.num.max(age, 0)
+    let from = rend.Rect { x: 0, y: 0, w: 0, h: 0 }
+    for one in cels {
+        from = one.from
+        left -= one.ticks.to_i64() * 256
+        if left < 0 { break }
+    }
+    from
+}
+
+/// The same for a movement that begins again after its last picture.
+@overflow(wrap)
+pub fn cycle(cels: [Cel], age: i64) -> rend.Rect {
+    let whole: i64 = 0
+    for one in cels { whole += one.ticks.to_i64() * 256 }
+    cel(cels, if whole == 0 { 0 } else { std.num.max(age, 0) % whole })
+}
+
+/// A swing that dies away after one push, between -65536 and 65536. It begins at 0 and goes up first. One swing there
+/// and back takes `period` ticks, and after each `half` ticks it goes only half as far.
+@overflow(wrap)
+pub fn wobble(age: i64, period: u32, half: u32) -> i32 {
+    if age <= 0 { return 0 }
+    let time = std.num.max(half, 1).to_i64() * 256
+    let halved = age / time
+    if halved > 16 { return 0 }
+    // 2^-t for t from 0 to 1, with the right slope at both ends so that it goes on smoothly.
+    let t = ((age % time) << 16) / time
+    let left = 65536 - ((t * (45426 - ((t * (15261 - ((t * 2603) >> 16))) >> 16))) >> 16)
+    let turn = ((age << 8) / std.num.max(period, 1).to_i64() & 0xffff).to_u32()
+    ((rend.sin(turn).to_i64() * (left >> halved)) >> 16).to_i32()
+}
+
+/// Taller by this part and thinner by as much, or flatter and wider below 0, so it always covers the same area. The
+/// foot stays where it is. It is `foot` below the middle in the units of `x` and `y`, and it turns with the sprite.
+/// Below 0 it is above the middle, for something that hangs.
+@overflow(wrap)
+pub fn stretch(p: rend.Put, by: i32, foot: i32 = 0) -> rend.Put {
+    // `put` draws nothing of the one and refuses the others.
+    if p.scale == 0 || p.scale > rend.MOST_SCALE || p.wide > rend.MOST_SCALE { return p }
+    // From a quarter of the height to four times as tall.
+    let tall = 65536 + std.num.clamp(by, -49152, 196608).to_i64()
+    let old = p.scale.to_i64()
+    let new = std.num.max((old * tall + 32768) >> 16, 1)
+    if new == old { return p }
+    let x = p.x
+    let y = p.y
+    if foot != 0 {
+        // `scale` has steps, so everything else follows from what is really drawn.
+        let far = foot.to_i64() * (new - old) / old
+        x = narrow(x.to_i64() + ((far * rend.sin(p.turn).to_i64()) >> 16))
+        y = narrow(y.to_i64() - ((far * rend.cos(p.turn).to_i64()) >> 16))
+    }
+    // `scale` changes the width too, so this takes that back and as much again.
+    let square = new * new
+    rend.Put { x, y, scale: new.to_u32(), wide: ((p.wide.to_i64() * old * old + square / 2) / square).to_u32(), ..p }
+}
+
+/// An angle that may be below 0, as a turn for drawing.
+@inline
+pub fn turned(angle: i32) -> u32 { (angle.to_i64() & 0xffff).to_u32() }
+
+/// How a spring moves, for a constant: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and
+/// `brake` how many thousandths of its speed it loses in every tick, from 1 to 1000. With 1000 it is at its target at once.
+pub fn pull(swing: u32 = 24, brake: u32 = 300) -> Pull {
+    let ticks = std.num.clamp(swing, SHORTEST_SWING, LONGEST_SWING).to_i64()
+    let kept = 1000 - std.num.clamp(brake, 1, 1000).to_i64()
+    // A swing that dies away obeys  next = 2 q cos(w) now - q^2 before,  where w is the turn of one tick and q^2 the
+    // speed that is left. Written with the speed, that is  speed = q^2 speed + k way  with
+    // k = (1 - q)^2 + 4 q sin(w / 2)^2.  It holds for every swing, so a stiff spring cannot run away.
+    let q = rend.root(((kept << 48) / 1000).to_u64()).to_i64()
+    let lost = 0x1000000 - q
+    let half = rend.sin(((32768 + ticks / 2) / ticks).to_u32()).to_i64()
+    Pull { swing: ticks, kept, stiff: ((lost * lost) >> 24) + ((q * half * half) >> 30) }
+}
+
+/// One tick towards a target. It arrives exactly, and then it rests.
+@overflow(wrap)
+pub fn Spring.follow(mut s: Spring, how: Pull, to: i32) {
+    let way = to.to_i64() - s.at.to_i64()
+    if way != 0 || s.rest != 0 || s.speed != 0 { s.at = narrow(s.at.to_i64() + s.step(how, way)) }
+}
+
+/// The same for a turn, by the shorter way around.
+@overflow(wrap)
+pub fn Spring.aim(mut s: Spring, how: Pull, turn: u32) {
+    let way = ((turn.to_i64() - s.at.to_i64() + 0x8000) & 0xffff) - 0x8000
+    if way != 0 || s.rest != 0 || s.speed != 0 { s.at = wrapped(s.at.to_i64() + s.step(how, way)) }
+}
+
+/// A push, in units per tick.
+@inline
+pub fn Spring.kick(mut s: Spring, by: i32) { s.speed = narrow(s.speed.to_i64() + by.to_i64() * PARTS) }
+
+/// The place in a picture between two ticks. For a turn, give it to `turned`.
+@overflow(wrap)
+pub fn Spring.show(s: Spring, before: Spring, blend: u32) -> i32 {
+    wrapped(before.at.to_i64() + ((wrapped(s.at.to_i64() - before.at.to_i64()).to_i64() * blend.to_i64()) >> 8))
+}
+
+/// The whole units to move in this tick, when the target is `way` units from `at`.
+@overflow(wrap)
+priv fn Spring.step(mut s: Spring, how: Pull, way: i64) -> i64 {
+    let left = std.num.clamp(way, 0 - FARTHEST, FARTHEST) * PARTS - s.rest.to_i64()
+    let speed = narrow(s.speed.to_i64() * how.kept / 1000 + ((left * how.stiff + 0x800000) >> 24)).to_i64()
+    let still = left - speed
+    // What is left of the swing would stay within one unit.
+    if still < PARTS && still > 0 - PARTS && speed * how.swing < 6 * PARTS && speed * how.swing > -6 * PARTS {
+        s.rest = 0
+        s.speed = 0
+        return way
+    }
+    let moved = s.rest.to_i64() + speed
+    s.rest = (moved & (PARTS - 1)).to_i32()
+    s.speed = speed.to_i32()
+    moved >> 12
+}
+
+@overflow(wrap)
+priv fn Ease.part(e: Ease, t: i64) -> i64 {
+    let rest = 65536 - t
+    match e {
+        .Line => t,
+        .In => (t * t) >> 16,
+        .Out => 65536 - ((rest * rest) >> 16),
+        .Both => (t * t * (196608 - 2 * t)) >> 32,
+        .Step => 0,
+    }
+}
+
+/// The closest number of 32 bits that also exists with the other sign.
+@inline
+priv fn narrow(n: i64) -> i32 { std.num.clamp(n, -0x7fffffff, 0x7fffffff).to_i32() }
+
+/// The low 32 bits as a signed number. Turns go around there.
+@inline @overflow(wrap)
+priv fn wrapped(n: i64) -> i32 { (((n & 0xffffffff) ^ 0x80000000) - 0x80000000).to_i32() }

@@ -1,0 +1,55 @@
+namespace projects
+
+test "a typical run is the loss of middle length" {
+    let rows: Vec<std.json.Value> = []
+    for (outcome, inputs) in [("win", 1u64), ("loss", 30), ("loss", 10), ("loss", 20), ("loss", 20), ("win", 90)] {
+        rows.push(std.json.Value.parse("{\"outcome\":\"$outcome\",\"inputs\":$inputs,\"seed\":${rows.len()}}")?)
+    }
+    // 10, 20, 20 and 30. The later of two runs of one length comes second.
+    let .Some(lost) = tune_answer_typical(rows) else { assert false; return }
+    assert field(lost, "seed").as_u64() == .Some(4)
+    let .Some(won) = tune_answer_typical([rows[0].clone(), rows[5].clone()]) else { assert false; return }
+    assert field(won, "seed").as_u64() == .Some(1) || field(won, "seed").as_u64() == .Some(5)
+    assert tune_answer_typical([]).is_none()
+}
+
+test "runs that differ in one fact are no proof" {
+    let one = std.json.Value.parse(r#"{"outcome":"win","inputs":5,"hash":7}"#)?
+    let two = std.json.Value.parse(r#"{"outcome":"win","inputs":5,"hash":8}"#)?
+    tune_answer_same("coin", [one.clone(), one.clone()], [one.clone()])?
+    assert (try { tune_answer_same("coin", [one.clone()], [two.clone()])? }) is .Err(_)
+    assert (try { tune_answer_same("coin", [one.clone()], [])? }) is .Err(_)
+    let other = std.json.Value.parse(r#"{"outcome":"win","inputs":5,"hash":7,"metrics":{"hits":2}}"#)?
+    assert (try { tune_answer_same("coin", [one.clone()], [other])? }) is .Err(_)
+}
+
+test "a table that the compiler left out names its knob" {
+    provide { std.sys.MemFs } {
+        // The markers for the knobs 0 and 1, as little-endian words.
+        let bytes: Vec<u8> = [9, 9, 9, 0x65, 0x6e, 0x75, 0x54, 0x64, 0x6e, 0x65, 0x52, 0x0b, 0xe3, 0xc5, 0xa7, 0x79, 0x5b, 0x3d, 0x1f,
+            0x00, 0x23, 0x7b, 0x32, 0x67, 0x45, 0x8b, 0x6b, 100, 0, 0, 0, 0, 0, 0, 0]
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.write("/w/trials", bytes)?
+        let easy = tune_search_knob(0, 1000, 1, 100)
+        let tint = tune_search_knob(0, 1000, 1, 100)
+        tint.name = "TINT"
+        let error = try { tune_table("/w/trials", [easy.clone(), tint], "/w/new")? }
+        let .Err(Invalid { message }) = error else { assert false; return }
+        assert message.contains("No rule reads TINT")
+        assert tune_table("/w/trials", [easy], "/w/new")?.slots.len() == 1
+    }
+}
+
+test "commands name the game, the patch and the earlier rules" {
+    let project = std.json.Value.parse(r#"{"name":"coin","home":"../far/coin","policies":["steady","clumsy"]}"#)?
+    let task = TuneTask {
+        root: "/repo", project: project.clone(), compiler: "", name: "coin", folder: ".rend/tune/coin/ab", rules: "012345", fresh: 1,
+        knobs: [], players: ["+idle"], everyone: [],
+    }
+    let commands = tune_answer_commands(task, ".rend/tune/coin/ab/1.patch", .Null)
+    let game = assess_called(project)
+    assert !has(commands, "watch")
+    assert field(commands, "play").as_str() == .Some("./rend run $game --patch .rend/tune/coin/ab/1.patch")
+    assert field(commands, "compare").as_str() == .Some("./rend playtest $game --policy steady --trials 1000 --against 012345 --patch .rend/tune/coin/ab/1.patch")
+    assert field(commands, "apply").as_str() == .Some("git -C $game apply -p1 /repo/.rend/tune/coin/ab/1.patch")
+}

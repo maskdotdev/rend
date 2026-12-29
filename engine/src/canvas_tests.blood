@@ -414,6 +414,335 @@ test "dusk covers what is drawn before it and lights follow the quads" {
     assert c.write(mut out) == 0
 }
 
+test "only a completed session removes hidden draws and rebases dusk, lights and boxes" {
+    let c = staged()
+    c.solid(DOT, 0x112233ff)
+    for _ in 0..16 { c.glow(around(160, 90, 24), 0x88442201, true) }
+    c.light(40, 40, 25, 0xffee77ff)
+    c.dusk(0x606060ff)
+    c.glow(around(160, 90, 25), 0xff446688)
+    c.glow(around(110, 90, 20), 0x337788ff) // partly visible
+    c.ellipse(around(160, 90, 12), 0xff773355) // soft
+    c.sprite(around(160, 90, 8), FOX, 0xffffffff)
+    c.material(2, around(160, 90, 20), 67)
+    c.solid(area(100, 40, 120, 100), 0x334455ff)
+    c.solid(area(140, 60, 40, 50), 0x99aabbff) // smaller
+    c.clip(area(120, 40, 70, 90))
+    c.glow(around(160, 90, 32), 0x44332288)
+    c.unclip()
+    assert c.drawn() == 25
+    let tail = c.quads[18]
+    assert c.finish_list()
+    assert c.drawn() == 8 && c.lit == 1 && c.lights == 1 && c.rest[BOXES] == 1
+    assert c.quads[0].color == 0x112233ff && c.quads[1] == tail
+    assert c.quads[2].kind == ELLIPSE && c.quads[3].kind == SPRITE && c.quads[4].kind == MATERIAL + 2
+    assert c.quads[5].color == 0x334455ff && c.quads[6].color == 0x99aabbff
+    assert c.quads[7].effect >> 24 == 1 && c.quads[8].color == 0xffee77ff && c.quads[9].x == 120 * 256
+}
+
+test "separate panels hide only earlier particles and preserve the light boundary" {
+    let c = staged()
+    for _ in 0..16 { c.glow(around(50, 90, 8), 0xcc552299, true) }
+    c.glow(around(160, 90, 12), 0xee334401) // the gap
+    c.glow(around(260, 90, 8), 0xaaaabbff)
+    c.solid(area(10, 20, 100, 140), 0x112233ff)
+    c.glow(around(50, 90, 8), 0x102030ff) // newer than the left wall
+    c.light(10, 50, 18, 0xff8844ff)
+    c.dusk(0x556677ff)
+    c.solid(area(250, 80, 20, 20), 0xffccffaa)
+    c.solid(area(220, 45, 80, 90), 0x556677ff)
+    c.glow(around(260, 90, 8), 0x010203ff)
+    assert c.drawn() == 23 && c.finish_list()
+    assert c.drawn() == 5 && c.lit == 3 && c.lights == 1
+    assert c.quads[0].color == 0xee334401 && c.quads[1].color == 0x112233ff
+    assert c.quads[2].color == 0x102030ff && c.quads[3].color == 0x556677ff
+    assert c.quads[4].color == 0x010203ff && c.quads[5].color == 0xff8844ff
+}
+
+test "overlapping walls cover a seam but never fill a gap or a missing corner" {
+    for layout in 0..5 {
+        let c = staged()
+        for _ in 0..16 { c.glow(around(160, 90, 30), 0xffaa9944, true) }
+        c.solid(area(50, 20, 120, 140), 0x443322ff)
+        c.glow(around(160, 90, 30), 0x010203ff)
+        if layout == 0 { c.solid(area(150, 20, 120, 140), 0x334455ff) }
+        if layout == 1 { c.solid(area(171, 20, 120, 140), 0x334455ff) }
+        if layout == 2 { c.solid(area(150, 80, 120, 80), 0x334455ff) }
+        if layout == 3 { c.solid(area(150, 20, 120, 140), 0x334455fe) }
+        if layout == 4 {
+            c.clip(area(180, 0, 140, 180))
+            c.solid(area(150, 20, 120, 140), 0x334455ff)
+            c.unclip()
+        }
+        assert c.finish_list()
+        let kept = if layout == 0 { 3 } else { 19 }
+        assert c.drawn() == kept && c.quads[kept.to_u64() - 2].color == 0x010203ff
+    }
+}
+
+test "a late narrow wall and a wide early one both trim glows in their own layer" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(160, 22, 5), 0xffffff11) }
+    c.glow(around(100, 90, 32), 0x11223344)
+    c.solid(area(0, 40, 100, 100), 0x113355ff)
+    c.glow(around(100, 90, 32), 0x12345678)
+    c.glow(around(220, 90, 32), 0x12345678, true)
+    c.solid(area(220, 50, 80, 80), 0x335577ff)
+    assert c.finish_list() && c.drawn() == 133
+    assert c.quads[128].from == 0x3fe0 && c.quads[130].from == 0 && c.quads[131].from == 0xc020
+    assert c.quads[129].from == 0 && c.quads[132].from == 0
+}
+
+test "joining vertical panels revisits the other end of a bridge" {
+    let c = staged()
+    for _ in 0..16 { c.glow(area(130, 34, 60, 112), 0x88442201) }
+    // Seen last in the reverse scan, the middle must meet both ends.
+    c.solid(area(110, 70, 100, 44), 0xffcc11ff)
+    c.glow(area(130, 34, 60, 112), 0xff7711aa)
+    c.solid(area(110, 22, 100, 58), 0xffdd11ff)
+    c.solid(area(110, 100, 100, 58), 0xffee11ff)
+    assert c.finish_list() && c.drawn() == 4
+    assert c.quads[1].color == 0xff7711aa
+}
+
+test "a seam needs the rounding margin of both panels" {
+    for overlap in 0..3 {
+        let c = staged()
+        for _ in 0..16 { c.glow(around(160, 90, 14), 0x88442201) }
+        c.stage(16)
+        c.solid(area(0, 0, 160 * 16 + overlap.to_i32(), 180 * 16), 0x334455ff)
+        c.solid(area(160 * 16, 0, 160 * 16, 180 * 16), 0x223344ff)
+        assert c.finish_list()
+        assert c.drawn() == (if overlap == 2 { 2 } else { 18 })
+    }
+}
+
+test "a partly covering panel never masks a better full cover" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(150, 90, 24), 0xff7711aa, true) }
+    c.solid(area(66, 20, 160, 140), 0x6688aaff)
+    c.solid(area(150, 40, 120, 100), 0x997755ff)
+    assert c.finish_list() && c.drawn() == 2
+}
+
+test "a glow across a gap keeps the first cut in the current search order" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(160, 10, 4), 0x11223344) }
+    c.glow(around(160, 90, 32), 0xaabbcc55)
+    c.glow(around(80, 90, 12), 0xff7711aa) // Full cover moves the left wall to the front.
+    c.glow(around(160, 90, 32), 0xddaa2266, true)
+    c.solid(area(20, 30, 132, 120), 0x334455ff)
+    c.solid(area(168, 30, 132, 120), 0x667788ff)
+    assert c.finish_list() && c.drawn() == 132
+    assert c.quads[128].color == 0xaabbcc55 && c.quads[128].from == 0x2fe0
+    assert c.quads[129].color == 0xddaa2266 && c.quads[129].from == 0xd020
+    assert c.quads[130].color == 0x334455ff && c.quads[131].color == 0x667788ff
+}
+
+test "a replacement can hide the whole glow after a disjoint set becomes overlapping" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(150, 90, 24), 0xff7711aa, true) }
+    c.solid(area(66, 20, 160, 140), 0x6688aaff)
+    for i in 0..7 { c.solid(area(i.to_i32() * 42, 0, 32, 32), 0x224466ff) }
+    c.solid(area(150, 40, 120, 100), 0x997755ff) // A safe cut, but no visible remainder.
+    assert c.finish_list() && c.drawn() == 9
+    assert c.quads[0].color == 0x6688aaff && c.quads[8].color == 0x997755ff
+}
+
+test "a join must recheck the panel that moves to the front" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(161, 90, 31), 0xff7711aa, true) }
+    // In reverse order the last two walls are separate. Joining the first
+    // and last moves the middle one to the front. Its cut is safe, but the
+    // joined wall covers the whole glow across the seam.
+    c.solid(area(150, 20, 82, 140), 0x112233ff)
+    c.solid(area(172, 40, 100, 100), 0x445566ff)
+    c.solid(area(20, 20, 140, 140), 0x778899ff)
+    assert c.finish_list() && c.drawn() == 3
+    assert c.quads[0].color == 0x112233ff && c.quads[2].color == 0x778899ff
+}
+
+test "trim eligibility uses the original list length and leaves clipped glows whole" {
+    for count in 127..129u32 {
+        let c = staged()
+        c.glow(around(100, 90, 32), 0xcc883377, true)
+        c.clip(area(90, 40, 90, 100))
+        c.glow(around(100, 90, 32), 0x11223344)
+        c.unclip()
+        // The backwards scan removes these before reaching the two edge glows.
+        for _ in 0..(count - 3) { c.glow(around(150, 90, 8), 0x6688aa55) }
+        c.solid(area(100, 40, 120, 100), 0x112233ff)
+        assert c.drawn() == count && c.finish_list() && c.drawn() == 3
+        assert c.quads[0].from == (if count == 128 { 0xc020 } else { 0 })
+        assert c.quads[1].from == 0 && c.quads[1].effect >> 24 == 1
+    }
+}
+
+test "the inset must leave at least a quarter on either axis before trimming" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(30, 30, 4), 0x11223344) }
+    c.stage(16)
+    for i in 0..2 {
+        c.glow(area(76 * 16 + i.to_i32(), 78 * 16, 32 * 16, 24 * 16), 0x33445566)
+        c.glow(area(108 * 16, 16 * 16 + i.to_i32(), 24 * 16, 32 * 16), 0xff7711aa, true)
+    }
+    c.solid(area(100 * 16, 40 * 16, 120 * 16, 100 * 16), 0x334455ff)
+    assert c.finish_list() && c.drawn() == 133
+    assert c.quads[128].from == 0 && c.quads[129].from == 0
+    assert c.quads[130].from == 0xe000 && c.quads[131].from == 0xe0000000
+}
+
+test "a ninth panel can replace a smaller one without allocating or filling a gap" {
+    let c = staged()
+    for _ in 0..16 { c.glow(around(60, 90, 16), 0x77ccff77, true) }
+    for i in 0..8 {
+        c.glow(around(150 + (i % 4).to_i32() * 44, 27 + (i / 4).to_i32() * 78, 6), 0xff7711aa)
+    }
+    c.glow(around(125, 27, 3), 0xaabbccff)
+    c.solid(area(5, 15, 110, 150), 0x223344ff)
+    for i in 0..8 {
+        c.solid(area(130 + (i % 4).to_i32() * 44, 12 + (i / 4).to_i32() * 78, 40, 30), 0x334455ff)
+    }
+    let made = std.perf.heap_allocs()
+    assert c.finish_list() && std.perf.heap_allocs() == made
+    // At worst one small glow survives. The gap, then all nine panels, must be intact.
+    assert c.drawn() >= 10 && c.drawn() <= 11
+    let gap = c.drawn().to_u64() - 10
+    assert c.quads[gap].color == 0xaabbccff && c.quads[gap + 1].color == 0x223344ff
+}
+
+test "an isolated wall joins the search even when it misses all the later walls" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(160, 90, 8), 0x88442233, true) }
+    c.glow(around(128, 90, 8), 0xffaa7733)
+    c.glow(around(160, 64, 8), 0x22aa7733, true)
+    // The right wall shares its row and the upper wall its column. Neither hides it.
+    c.glow(around(224, 90, 6), 0xee117733)
+    c.solid(area(128, 64, 64, 48), 0x335577ff)
+    c.solid(area(0, 0, 64, 48), 0x112233ff)
+    c.solid(area(196, 0, 60, 48), 0x112233ff)
+    c.solid(area(256, 64, 64, 48), 0x112233ff)
+    c.solid(area(0, 132, 64, 48), 0x112233ff)
+    c.solid(area(256, 132, 64, 48), 0x112233ff)
+    assert c.finish_list() && c.drawn() == 9
+    assert c.quads[0].from == 0xc080 && c.quads[1].from == 0xc0800000
+    assert c.quads[2].color == 0xee117733 && c.quads[2].from == 0
+    assert c.quads[3].color == 0x335577ff
+}
+
+test "grid marks leave one-cell lanes free between inset walls" {
+    // 16 pixel cells. Padding these bounds makes every particle in the
+    // clear lane pay for a full search even though the picture is unchanged.
+    let rows = [0u32; 32]
+    let first = Panel { left: 16, top: 16, right: 64 * 256 - 16, bottom: 32 * 256 - 16 }
+    let next = Panel { left: 80 * 256 + 16, top: 48 * 256 + 16, right: 144 * 256 - 16, bottom: 80 * 256 - 16 }
+    mark_panel(first, mut rows, 12)
+    mark_panel(next, mut rows, 12)
+    assert rows[0] == 0x0f && rows[1] == 0x0f && rows[2] == 0
+    assert rows[3] == 0x1e0 && rows[4] == 0x1e0 && rows[5] == 0
+}
+
+test "the grid finds quarter cuts on all four edges of a panel" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(128, 96, 5), 0x12345678) }
+    // Cells are 16 pixels across. Each small glow has a 15 pixel radius.
+    // Move the edge by the inset so exactly a quarter lies behind the wall.
+    c.stage(16)
+    c.glow(area(96 * 16 + 1 - 360, 75 * 16, 480, 480), 0x22334455)
+    c.glow(area(160 * 16 - 1 - 120, 75 * 16, 480, 480), 0x33445566, true)
+    c.glow(area(112 * 16, 64 * 16 + 1 - 360, 480, 480), 0x44556677)
+    c.glow(area(112 * 16, 128 * 16 - 1 - 120, 480, 480), 0x55667788, true)
+    // A wide glow can still qualify with its center two cells away.
+    c.glow(area(36 * 16 + 1, 80 * 16, 80 * 16, 20 * 16), 0x66778899)
+    c.stage()
+    c.solid(area(96, 64, 64, 64), 0x112233ff)
+    for i in 0..4 {
+        c.solid(area((i % 2).to_i32() * 270, (i / 2).to_i32() * 145, 40, 32), 0xaabbccff)
+    }
+    assert c.finish_list() && c.drawn() == 10
+    assert c.quads[0].from == 0xe000 && c.quads[1].from == 0x2000
+    assert c.quads[2].from == 0xe0000000 && c.quads[3].from == 0x20000000
+    assert c.quads[4].from == 0xe000
+}
+
+test "offstage corners and full width panels still cover tiny glows at both extremes" {
+    let c = Canvas.open()
+    c.begin(511, 319, 0)
+    for _ in 0..16 {
+        c.glow(around(-1, 1, 6), 0x88442233)
+        c.glow(around(512, 316, 6), 0x88442233)
+        c.glow(around(504, 163, 6), 0x88442233)
+    }
+    c.glow(around(496, 202, 6), 0xffaa7733)
+    c.solid(area(450, 260, 100, 100), 0x112233ff)
+    c.solid(area(-40, 140, 600, 48), 0x112233ff)
+    c.solid(area(420, 0, 80, 48), 0x112233ff)
+    c.solid(area(50, 260, 80, 48), 0x112233ff)
+    c.solid(area(-40, -20, 100, 70), 0x112233ff)
+    assert c.finish_list() && c.drawn() == 6
+    assert c.quads[0].color == 0xffaa7733
+}
+
+test "a dense cloud can trim exactly one edge of a glow behind an opaque panel" {
+    let c = staged()
+    for _ in 0..128 { c.glow(around(30, 30, 20), 0x01234567) }
+    c.glow(around(100, 90, 32), 0x123456ff)
+    c.glow(around(220, 90, 32), 0x123456ff, true)
+    c.glow(around(160, 40, 32), 0x123456ff)
+    c.glow(around(160, 140, 32), 0x123456ff, true)
+    c.glow(around(100, 40, 32), 0x123456ff) // corner
+    c.glow(area(80, 80, 160, 20), 0x123456ff) // visible on both sides
+    c.glow(around(80, 90, 32), 0x123456ff) // less than a quarter covered
+    c.clip(area(90, 40, 90, 100))
+    c.glow(around(100, 90, 32), 0x123456ff)
+    c.unclip()
+    c.solid(area(100, 40, 120, 100), 0x112233ff)
+    c.glow(around(220, 90, 32), 0x123456ff)
+    assert c.finish_list() && c.drawn() == 138
+    assert c.quads[128].from == 0xc020 && c.quads[129].from == 0x3fe0
+    assert c.quads[130].from == 0xc0200000 && c.quads[131].from == 0x3fe00000
+    for i in 132..138 { assert c.quads[i].from == 0 }
+}
+
+test "a barely translucent, clipped, turned or absent cover never hides particles" {
+    let c = staged()
+    for _ in 0..16 { c.glow(around(160, 90, 5), 0xffffff01, true) }
+    c.solid(area(0, 0, 320, 180), 0xfffffffe)
+    c.clip(area(0, 0, 40, 180))
+    c.solid(area(0, 0, 320, 180), 0xffffffff)
+    c.unclip()
+    c.look(Camera { x: 0, y: 0, turn: 1024 })
+    c.solid(area(-160, -90, 320, 180), 0xffffffff)
+    c.stage()
+    c.solid(area(420, 0, 320, 180), 0xffffffff)
+    assert c.finish_list() && c.drawn() == 19
+}
+
+test "a stage cover drops soft shapes too, preserves later draws and resets at begin" {
+    let c = Canvas.open()
+    c.begin(1280, 720, 1)
+    for _ in 0..16 { c.disc(160, 90, 2, 0x99774455, true) }
+    c.ring(around(0, 100, 12), 0xbb6655ff, 400)
+    c.dusk(0x808080ff)
+    c.solid(area(0, 0, 1280, 720), 0x224488ff)
+    c.glow(around(89, 300, 10), 0x443322ff, true)
+    assert c.finish_list() && c.lit == 0 && c.drawn() == 2
+    assert c.quads[0].color == 0x224488ff && c.quads[1].color == 0x443322ff
+    c.begin(1280, 720, 2)
+    c.glow(around(10, 80, 4), 0xffffffff)
+    assert c.finish_list() && c.drawn() == 1
+}
+
+test "occlusion cannot hide a refusal or change the packet interface" {
+    let c = staged()
+    for _ in 0..16 { c.glow(around(160, 90, 5), 0xffffffff) }
+    c.solid(area(0, 0, 320, 180), 0xffffffff)
+    let out = blank(17 * PACKET_WORDS)
+    assert c.finish() && c.write(mut out) == 17
+    c.solid(area(0, 0, 0 - 1, 1), 0xffffffff)
+    assert !c.finish_list() && c.drawn() == 17
+}
+
 test "quads and lights share the room and one too many refuses the picture" {
     let c = staged()
     for _ in 0..1000 { c.solid(DOT, 0xff) }

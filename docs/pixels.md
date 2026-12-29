@@ -29,6 +29,10 @@ Use `--target web` to watch in a browser alone. Omit the target to verify the re
 ./rend replay riftfall tests/riftfall/cases/46-loss.rfr
 ```
 
+`./rend playtest` uses Blood and the native compiler for every mode. A single run records the inputs of a policy or a JSON script. Use `--save` to keep its tape. Rend publishes a complete recording only after the run succeeds and refuses to replace an existing file. Headless `replay`, `fork`, `inspect` and scripted practice use the same native toolchain. Every run must reach the final world named by the tape, even when you ask for the very first input. A fork saves the state before the chosen input, verifies the rest of the original run, then restores that state to play the new input. Only a successful branch can publish a new recording.
+
+Pictures, interactive players and evidence still need their platform tools. These hosts replay independently with the session they actually display. The native recorder and its inspection code stay out of game exports.
+
 Each job reuses a world. The worker skips the display, art, sound, practice history and per-tick messages. It reduces observations in seed order and reports the first win and loss when present. Run that seed on its own with `--save` to investigate.
 
 ## See a whole run at once
@@ -49,6 +53,26 @@ A sheet is one PNG with a few moments of a recording. Under each stand the input
 
 A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end.
 
+## Look closely at a movement
+
+A swing that is drawn after its hit has landed passes every test. Look at it tick by tick.
+
+```sh
+./rend replay riftfall run.rfr --sheet swing.png --at 298-310 --crop 380,200,200,150 --zoom 2
+./rend replay riftfall run.rfr --sheet stop.png --at 302-305 --between 4 --crop 380,200,200,150
+./rend replay riftfall run.rfr --sheet both.png --at 298-310/2 --against 3f2a91c0
+./rend replay riftfall run.rfr --sheet swing.mp4 --at 290-340 --between 2 --slow 4
+```
+
+- **`--at FROM-TO`** takes every tick of a range, and `FROM-TO/STEP` every one of so many. Ranges and single inputs mix, as in `0,298-310/2`.
+- **`--crop X,Y,WIDTH,HEIGHT`** shows only this part of the stage, in game pixels. A sheet then holds as many moments as fit into 1,568 x 3,136 pixels and says how many that are. It never shrinks them.
+- **`--zoom N`** enlarges a crop up to eight times. A game with quads is really drawn at that size, as long as its whole stage would then have no side above 4,096 pixels, or 8,192 in Chromium. Other games have no more pixels, so each is repeated.
+- **`--between N`** gives N pictures for each tick, as a display with N times 60 pictures a second shows them. `302.25` is a quarter of the way from tick 302 to 303. Where players show a tick only as a whole, there is one picture and the label says `whole`. That happens when the clock of [`describe`](worlds.md#what-each-function-does) stands still or skips.
+- **`--against RULES`** puts the same moments of an earlier build below these. Every report of a sheet names its `build`, so make one before an edit and pass its name afterwards. Both builds must reach the final world of the recording, which holds as long as only the drawing changed. Otherwise `./rend inspect --against` finds the first difference. Only the Blood code is the earlier one. Both rows use today's artwork and shader.
+- **A name that ends in `.mp4`** makes a silent video of one range, or of the whole recording, with up to 3,600 pictures. `--slow N` makes it up to 16 times as slow. It needs an installed `ffmpeg`. With `--against` the two builds stand side by side.
+
+A game with quads and its own `fragment` shader is drawn by Chromium here too, on a Mac with the graphics card. `drawnBy` in the report names it. Another card or a computer without one rounds colors a little differently, so make both sheets of a comparison on the same computer.
+
 ## See what an edit changed
 
 Keep a batch open while you change the rules.
@@ -57,7 +81,7 @@ Keep a batch open while you change the rules.
 ./rend playtest riftfall --policy rush --trials 1000 --watch
 ```
 
-Every save plays the same seeds again and compares them with the last rules that worked. Giving the knight 40 more health prints this.
+Rend checks source and folder metadata every 125 ms while idle. It groups nearby saves, plays the same seeds and compares them with the last rules that worked. If sources change during a run, Rend discards the stale result and runs the latest edit. Giving the knight 40 more health prints this.
 
 ```text
 166 wins in 1000 runs (16.6%), +15.9 points ± 2.27, 1.01 s
@@ -66,7 +90,7 @@ Every save plays the same seeds again and compares them with the last rules that
   See one that changed: ./rend playtest riftfall --policy rush --seed 8 --save FILE
 ```
 
-The time runs from the save to the answer. The margin is the 95% range you could expect on other seeds. It says how sure the change is for this agent. It cannot say whether the game got better. An error in the code leaves the last good rules in place. Add `--json` for one report per line.
+The time runs from detecting an edit to reporting the result. The margin is the 95% range you could expect on other seeds. It says how sure the change is for this agent. It cannot say whether the game got better. An error in the code leaves the last good rules in place. Add `--json` for one report per line.
 
 An agent can ask once instead. Each batch names its `rules`. After an edit, pass that name back.
 
@@ -75,17 +99,22 @@ An agent can ask once instead. Each batch names its `rules`. After an edit, pass
 ./rend playtest riftfall --policy rush --trials 1000 --against a49682b961d2
 ```
 
-Earlier builds stay in `.rend/workers`. Delete that folder to reclaim the space. The first build of a game takes a few seconds and later ones reuse its work.
+Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used. Single runs reuse native builds in `.rend/recorders`. The first build also checks a typed world for padding and reset errors. Removing these caches between runs forces a rebuild and discards the earlier rules available to `--against`. Saved recordings live at the paths you chose.
 
 ## Check that it is not broken
 
 ```sh
 ./rend check quiver
+./rend check quiver --native
 ./rend check riftfall --full
 ./rend check GAME run.tape another.tape   # for a game that hears from a server
 ```
 
 The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for every game. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
+
+Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels and typed quad games with no external artwork, custom material or dynamic screen. When Node and the WebAssembly toolchain are available, the default command also plays the independent Wasm build. Its picture host supplies the other renderers, including artwork and supported shaders. When the CPU refuses a custom quad material, the host tries one headless [Chromium](preview.md#set-up-a-workstation) session for the batch. The same WebGL presenter as the player draws each sampled frame. Only the selected pixels return to the Blood flash meter. A missing browser, failed shader or interrupted draw leaves the check incomplete.
+
+Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. When Node or the host source is absent, the command runs that native path automatically. Run the default command with the web tools installed before claiming cross-target agreement.
 
 | Check | What counts as broken |
 | --- | --- |
@@ -103,6 +132,8 @@ The command plays the game with its own policies and with simple players that ho
 Each line gives its sample size, and what could not be checked is listed as **not checked**. A slow game gets fewer runs. The flashing is not checked of a game whose artwork is missing, though everything else still runs. `--full` plays about ten times as long, `--seed N` starts from other seeds and `--json` prints one report for a tool.
 
 Flashing is judged on real pictures of every renderer. The shaders of [sprites and stages](games.md#see-it-without-a-window) run only on the pixels that the measurement reads, 20,736 of them at 960 × 540. Each has the same color as in the whole picture, so nothing the full size would report can hide. The command under a finding makes a sheet of the second that failed. Fast scenery with many small lights can fail too, so look before you decide what to change.
+
+For custom quad materials the CPU cannot draw, Chromium runs the game's WebGL presenter. The check reads up to eight frames together, keeping the same sample positions and frame order. Larger frames are read in smaller groups or one at a time. A missing browser, shader error or failed read leaves flashing **not checked**. The report names the renderer that ran.
 
 Two settings in `export.json` answer what no bot can know. The report repeats them.
 
@@ -122,7 +153,9 @@ Say who should find the game how hard, and name a few constants that may change.
 ./rend tune driftline --goal 'hands wins 40..60%' --knob CRUISE:2200..2900 --knob CLOCK:900..1500
 ```
 
-Part of the first of three answers.
+For a short native search, try `./rend tune quiver --native --goal 'snap wins 38..55%' --knob GOAL:1..5 --seconds 1`. Blood builds one search worker and reuses each distinct setting. The time limit applies to search. Verification and the build from source take additional time. The default command also replays the answer in Wasm when the host is available.
+
+Part of the first of three answers for Driftline.
 
 ```text
 1. CRUISE 2500 -> 2340, CLOCK stays 1260
@@ -153,7 +186,7 @@ Repeat `--goal` for more. A curve fits better in a file, used with `--plan curve
 ```
 
 - **A knob** is a whole-number constant in the game's own package, up to six at once. Its value may be arithmetic, and constants made from it follow. `/10` sets the step. A name that is missing or declared twice is refused, and so is one that Blood needs while compiling, such as a pattern in `match`.
-- **An answer** changes as little as it can, as a share of each range. A second one must differ from it by a fifth of some range, so there may be only one. Each is confirmed on 1,000 seeds that the search never played, then built from the patched source, which must play exactly like the search did.
+- **An answer** changes as little as it can, as a share of each range. A second one must differ from it by a fifth of some range, so there may be only one. Each is confirmed on 1,000 seeds that the search never played, then built from the patched source, which must match the outcome, input count, final hash and metrics on all 1,000 seeds per goal policy.
 - **No answer** fails the command. It shows the closest setting and the limits that hold it back. If the current rules already meet the goal, it says so and stops.
 - **Any command that plays the game takes `--patch FILE`**, so you can run, compare, check or replay an answer before you apply it.
 
@@ -271,7 +304,7 @@ pub fn window(screen: u32, hover: u32, full: bool, mut pixels: [u32]) -> u32 {
 - **Demos** use the first policy and restart on a win or loss by default. A game can supply `spectator(s)` to choose other inputs or return `rend.pixels.AGAIN`. With no policies, set `"demo": true` to use that callback. Set `"demo": false` to opt out.
 - **Saves** require a pair of storage keys in `save`, a profile mask in `tape.profile`, and a `profile` function. Only live play can offer a write. A failed write is retried. Seeded runs, demos, replays and practice stay disposable.
 - **Screens and controls** can supply `describe`, `pointer`, `touch` and `pad`. A screen change releases held keys. Pointer hits use the last presented screen. A pad receives its device layout explicitly. See [Riftfall's input rules](../examples/riftfall/src/session.blood).
-- **Practice** reserves `history` words. Implement `open_history`, `live` and `practice` to keep a branch distinct from the genuine run. A jump changes its stamp and resets interpolation. [Last Light](../examples/riftfall/src/last_light.blood) uses this to replay a defeat.
+- **Practice** in a [typed world](worlds.md#take-over-a-loss-in-a-player) works from a recording with no extra game hooks. A game with numbered words reserves `history` words. Implement `open_history`, `live` and `practice` to keep a branch distinct from the genuine run. A jump changes its stamp and resets interpolation. [Last Light](../examples/riftfall/src/last_light.blood) uses this to replay a defeat.
 
 [The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/pixels/session.mjs) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
 
@@ -367,6 +400,10 @@ Each trial runs the exact installed files with a copy of the current save. It mu
 ./rend ota game rollback quiver 1
 ./rend ota game activate quiver --target web
 ```
+
+An update copies every file that the installed release or the one before it already holds, and fetches the rest. Each copy must have the signed size and hash, so a damaged one is fetched again. A web release is one HTML file, so any change fetches the whole page. On the Mac a new asset pack also fetches the executable and the bundle's seal, because the app's signature covers the pack.
+
+An interrupted download leaves the installed game and its save alone. The next attempt fetches everything that changed from the start, including files that had already arrived. No file may exceed 16 MiB. `play` tries again by itself, and `activate` tries once each time you run it. An update that failed its trial, or was cut off during it, is not tried again on that installation. Sign a new release instead. A Mac trial that found no visible screen does not count as a failure.
 
 A new application identity, resolution, save key, input mapping or set of player capabilities needs a new installation. Use a separate `--dir` for that installation from `create` onward. Changes to system integrations require rebuilding the player. These commands do not distribute games to other devices.
 

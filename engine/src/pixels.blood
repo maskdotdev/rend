@@ -370,7 +370,7 @@ priv fn picture<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u3
     if lists.len() == 1 {
         let clock = if G.describe(s) is .Some(scene) { scene.clock } else { 0 }
         lists[0].begin(G.width(), G.height(), clock)
-        if G.draw(s, prev, blend, art, wall, h, mut lists) != 1 || !lists[0].finish() { return 0 }
+        if G.draw(s, prev, blend, art, wall, h, mut lists) != 1 || !lists[0].finish_list() { return 0 }
     } else if G.paint(s, prev, blend, art, wall, h, mut pixels) != 1 { return 0 }
     o[FLAGS] = o[FLAGS] & (0xffffffff ^ DIRTY)
     1

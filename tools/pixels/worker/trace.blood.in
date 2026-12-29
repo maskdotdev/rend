@@ -1,0 +1,126 @@
+namespace worker_entry
+
+// Only the inspector needs worlds. A point query sends the previous and requested
+// moments. A series or comparison streams in bounded blocks. The last packet names
+// the hash actually reached, so a question cannot succeed on a partial prefix.
+fn events_json(run: RendRun) -> str needs { Session } fails { Refused } {
+    let pair = [0u32; 2]
+    if Session.events(run.world, one(), mut pair) != 1 || Session.trapped() != 0 {
+        fail Refused { message: "The game refused rend_events" }
+    }
+    let events: Vec<str> = []
+    for word in pair {
+        for i in 0..4u32 {
+            let code = word >> (8 * i) & 255
+            if code != 0 { events.push("{\"id\":${code >> 3},\"level\":${code & 7}}") }
+        }
+    }
+    "[${std.text.join(events, ",")}]"
+}
+
+fn flush_trace(mut bytes: std.bytes.Bytes) needs { std.sys.Stdio } fails { Refused } {
+    std.sys.Stdio.write_out(bytes.view_of()) ?? fail Refused { message: "Cannot write the inspection stream" }
+    bytes.clear()
+}
+
+// A wide trace starts at zero on both ends. Separate each frame into blocks
+// of 32 words, then send the offset and contents of only those that changed.
+// Compare exact words, including every bit of a float.
+fn trace_changes(mut bytes: std.bytes.Bytes, mut last: [u32], now: [u32]) {
+    let first = 0u64
+    while first < now.len() {
+        let end = std.num.min(first + 32, now.len())
+        if last[first..end] != now[first..end] {
+            bytes.push_u32_le(first.to_u32())
+            for i in first..end { bytes.push_u32_le(now[i]) }
+            let _ = std.slice.copy_from(mut last[first..end], now[first..end])
+        }
+        first = end
+    }
+    bytes.push_u32_le(0xffffffff)
+}
+
+fn question(t: Recording, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Session } fails { Refused } {
+    let bad = Refused { message: "Invalid inspection request" }
+    if args[0] == "why" {
+        if args.len() != 3 { fail bad }
+        let policy = whole(args[1], 0, 0xffffffff) ?? fail bad
+        let seconds = whole(args[2], 1, 3600) ?? fail bad
+        if policy >= POLICIES { fail bad }
+        let result = explain_loss(t, policy, seconds)?
+        std.sys.Stdio.write_out(result) ?? fail bad
+        return 0
+    }
+    if args.len() < 2 { fail bad }
+    let all = args[1] == "*"
+    let at = if all || args[1] == "-" { t.length } else {
+        whole(args[1], 0, t.length) ?? fail Refused { message: "--at must be a whole number from 0 to ${t.length}, the end of the run" }
+    }
+    let run = RendRun.new()
+    replay_open(mut run, t)?
+    // The inspector requests only the words its query reads. Keep offsets in the
+    // compiler's layout so packed fields and 64-bit values use the same reader.
+    let used: Vec<u64> = []
+    for i in 2..args.len() {
+        let index = std.num.parse_u64(args[i]) ?? fail bad
+        if index >= run.world.len() { fail bad }
+        used.push(index)
+    }
+    let bytes = std.bytes.Bytes.with_capacity(65536)
+    let delta = all && used.is_empty() && run.world.len() >= 256
+    let last = Vec.filled(if delta { run.world.len() } else { 0 }, 0u32)
+    bytes.push_u32_le(if delta { 0x33544e52 } else { 0x32544e52 })
+    bytes.push_u32_le(t.seed)
+    bytes.push_u32_le(t.profile)
+    bytes.push_u32_le(t.length)
+    bytes.push_u32_le(run.world.len().to_u32())
+    let detail = "null"
+    let tick = 0u32
+    let trapped = false
+    loop {
+        let show = all || tick == at || tick + 1 == at
+        if show {
+            bytes.push_u32_le(tick)
+            if delta {
+                trace_changes(mut bytes, mut last, run.world)
+            } else if used.is_empty() {
+                for word in run.world.view_of() { bytes.push_u32_le(word) }
+            } else {
+                for i in used { bytes.push_u32_le(run.world[i]) }
+            }
+            if !all && tick == at {
+                let state = run_state(run)?
+                detail = "{\"events\":${events_json(run)?},${state[1..]}"
+            }
+        }
+        if tick == t.length {
+            if show { bytes.push_u32_le(0) }
+            break
+        }
+        let p = t.input(tick)
+        if show {
+            bytes.push_u32_le((3 + p.end - p.start).to_u32())
+            bytes.push_u32_le(p.keys)
+            bytes.push_u32_le(p.x)
+            bytes.push_u32_le(p.y)
+            for i in p.start..p.end { bytes.push_u32_le(t.data[i]) }
+            if bytes.len() >= 32768 { flush_trace(mut bytes)? }
+        }
+        let step = try { replay_step(mut run, t, p)? }
+        if step is .Err(problem) {
+            if Session.trapped() == 0 { fail Refused { message: problem.message.clone() } }
+            trapped = true
+            break
+        }
+        tick += 1
+    }
+    let state = if trapped { "{\"outcome\":\"trapped\"}" } else { run_state(run)? }
+    let recorded = !trapped && run.hash() == t.final_hash
+    let end = "{\"inputs\":${tick},\"recorded\":${recorded},${state[1..]}"
+    let trailer = "{\"detail\":${detail},\"end\":${end}}"
+    bytes.push_u32_le(0xffffffff)
+    bytes.push_u32_le(trailer.len().to_u32())
+    bytes.push_str(trailer)
+    flush_trace(mut bytes)?
+    0
+}

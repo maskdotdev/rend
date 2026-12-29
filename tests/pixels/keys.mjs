@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { inflateSync } from "node:zlib"
+import { pageHost } from "../../tools/lib/embed.mjs"
 import { library, root, web } from "../../tools/pixels/build.mjs"
 import { header } from "../../tools/pixels/host.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
@@ -53,7 +53,7 @@ const game = (bindings, width = SIZE, height = SIZE, name = "keys", home = ".ren
 // press or ^ to release, or a dot for one tick.
 async function playWeb(project, page, demo, events) {
   const html = readFileSync(page, "utf8"), toggled = []
-  const script = inflateSync(Buffer.from(html.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+  const script = pageHost(html)
   const target = fields => Object.assign(new EventTarget(), fields)
   let frame, blob, saves = 0, now = 0, buttons = 0
   const full = element => { document.fullscreenElement = element; toggled.push(element) }

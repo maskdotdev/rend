@@ -1,6 +1,5 @@
-// Plays, verifies and branches runs of any game. Every result comes from public
+// Plays and checks Wasm runs of any game. Every result comes from public
 // inputs and the measurements the game names in its project.
-import { playTrials } from "./worker.mjs"
 
 export const maxTicks = 216000 // one hour at 60 ticks per second
 export const defaultTicks = 14400
@@ -16,7 +15,7 @@ const observe = world => ({
 })
 
 // `next` returns [keys, x, y] with an optional fourth field of packed messages, or nothing to stop.
-function record(world, { seed, profile, version, first }, next, recorded = 0) {
+export function record(world, { seed, profile, version, first }, next, recorded = 0) {
   world.reset(seed, profile, version, first)
   const tape = new world.codec.Tape(seed, profile, version)
   for (let input; (input = next(tape.length));) {
@@ -78,31 +77,4 @@ export function verifyTape(world, tape, at, before) {
   const hash = world.codec.worldHash(world.s)
   if (hash !== tape.finalHash) throw Error("Replay diverged from the recorded state.")
   return hash
-}
-
-// Verifies the recording, repeats its exact inputs before `at`, replaces that one input
-// and lets the policy finish. The branch keeps the seed, profile and rules it came from.
-export function fork(world, parent, { at, input, policy = 0, recorded = false,
-  limit = recorded ? parent.length : Math.min(at + defaultTicks, maxTicks) }) {
-  const original = replay(world, parent, at)
-  whole("The tick limit", limit, at + 1, recorded ? parent.length : maxTicks)
-  // The messages at this tick arrived before the key we are replacing.
-  if (original.at.input[3]) input = [...input.slice(0, 3), original.at.input[3]]
-  const branch = record(world, parent, tick => {
-    if (tick < at) return parent.at(tick)
-    // Opening the branch cleared the bot's notes and a recorded input never touches them.
-    if (tick > at && recorded) return tick < limit && parent.at(tick)
-    if (tick > at) return tick < limit && world.outcome() === "running" && [world.agent(policy), 0, 0]
-    if (world.codec.worldHash(world.s) !== original.at.hash) throw Error("The recorded prefix changed.")
-    return input
-  }, recorded ? limit : at + 1)
-  return { ...branch, parent: original.hash, at: { ...original.at, replacement: input } }
-}
-
-export async function batch(project, { seed, count, jobs, policy, limit }) {
-  const { wallNs, cpuNs, ...result } = await playTrials(project, {
-    seed, count, jobs, policy: project.policies[policy], ticks: limit,
-  })
-  return { ...result, wallMs: wallNs / 1e6, cpuMs: cpuNs / 1e6,
-    inputsPerSecond: Math.round(result.inputs * 1e9 / Math.max(wallNs, 1)) }
 }

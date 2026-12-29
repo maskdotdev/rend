@@ -1,0 +1,111 @@
+namespace projects
+
+// Compares replay evidence from the recorder and optional Wasm host with native campaign results.
+
+/// What two builds must agree on, written the same way for both.
+priv fn check_facts(run: std.json.Value) -> str {
+    canonical(draw_list([field(run, "outcome"), field(run, "inputs"), field(run, "hash"), field(run, "metrics")])).encode()
+}
+
+/// The first input to draw after, or nothing when this run is not drawn.
+priv fn check_from(part: Option<f64>, visual: bool, inputs: u64, span: u64) -> Option<u64> {
+    let .Some(share) = part else { return .None }
+    if !visual { return .None }
+    let room = if inputs > span { inputs - span } else { 0 }
+    .Some(std.f64.floor(share * room.to_f64() + 0.5).to_u64())
+}
+
+/// Notes a run that this computer could not repeat. Returns false if it could.
+priv fn check_unsure(mut s: CheckState, result: std.json.Value) -> bool {
+    let .Some(reason) = field(result, "unchecked").as_str() else { return false }
+    for part in [CHECK_SAME, CHECK_FLASH] {
+        if !core_among(s.parts[part].unchecked, reason) { s.parts[part].unchecked.push(reason.clone()) }
+    }
+    true
+}
+
+/// One run in a native worker that has played nothing else.
+priv fn check_alone(s: CheckState, policy: str, seed: u64, limit: u64) -> CheckRow
+    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
+    let alone = assess_runs(s.exe, s.project, policy, seed, 1, limit, .None)?
+    if alone.stopped != "" { fail Invalid { message: alone.stopped } }
+    if alone.rows.len() != 1 { fail Invalid { message: "Incomplete batch." } }
+    check_row(alone.rows[0])
+}
+
+/// Judge a sample, comparing it with the campaign when one ran.
+priv fn check_repeat(mut s: CheckState, job: CheckJob, row: CheckRow, result: std.json.Value)
+    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
+    let limit = std.num.min(job.ticks, CHECK_WATCHED)
+    let seed = job.row.seed
+    if check_unsure(mut s, result) { return }
+    if !check_judge(mut s, job.policy, seed, job.part.is_some(), result) { return }
+    let facts = check_facts(result)
+    if !job.known || row.facts == facts {
+        s.compared += 1
+        return
+    }
+    // A worker that has played nothing else tells a leak from a real difference.
+    let alone = check_alone(s, job.policy, seed, limit)?
+    check_differs(mut s, job.policy, seed, limit, alone, result)
+}
+
+/// Judges the findings of one run. Returns false if it cannot be compared with another build.
+priv fn check_judge(mut s: CheckState, policy: str, seed: u64, draw: bool, result: std.json.Value) -> bool {
+    s.frames += explain_count(result, "frames")
+    let who = "$policy on seed $seed"
+    let flash = field(result, "flash")
+    if flash.is_object() {
+        let kind = explain_text(flash, "kind")
+        let from = explain_count(flash, "from")
+        let to = explain_count(flash, "to")
+        let moments: Vec<str> = []
+        for tick in check_spread(to - from, 12) { moments.push("${from + tick}") }
+        let command = "${check_replay(s, explain_text(flash, "bytes"))} --at ${std.text.join(moments, ",")} --sheet FILE.png"
+        let flashes = if kind == "red" { "red flashes" } else { "flashes" }
+        check_once(mut s, kind, CHECK_FLASH,
+            "$who flashes too fast. From input $from to $to, ${check_percent(report_number(flash, "share"))} of the area around ${explain_count(flash, "x")}, ${explain_count(flash, "y")} made more than three $flashes in a second. A quarter is allowed.",
+            "certain by the WCAG 2.3.1 limits, on a screen 1024 pixels wide", [command])
+    }
+    let file = explain_text(result, "bytes")
+    if has(result, "error") {
+        let commands: Vec<str> = []
+        if file != "" { commands.push(check_replay(s, file)) }
+        let drawing = if draw { " or drawing" } else { "" }
+        let host = if typed_flag(result, "wasmError") { "Wasm module" } else { "native recorder" }
+        check_once(mut s, "stopped", CHECK_TRAP,
+            "The $host stopped at input ${field(result, "tick").encode()}, playing$drawing $who. ${explain_text(result, "error")}.", "certain", commands)
+        return false
+    }
+    let moved = field(result, "moved")
+    let outcome = explain_text(result, "outcome")
+    if moved.is_object() {
+        let keys = explain_number(explain_item(field(moved, "input"), 0))
+        let after = if typed_flag(moved, "rests") { "One more step changed nothing else." } else { "It kept changing." }
+        let command = "${check_replay(s, explain_text(moved, "bytes"))} --at ${explain_count(result, "inputs")}"
+        check_once(mut s, "moved", CHECK_END,
+            "A step still changes the world after the run is over. ${explain_text(moved, "field")} changed with keys $keys, after $who ended with a $outcome. $after",
+            "certain", [command])
+    } else if s.typed && outcome != "unfinished" { s.frozen += 1 }
+    if typed_flag(result, "differs") {
+        let command = check_replay(s, file)
+        check_once(mut s, "again", CHECK_SAME, "Playing $who again in the same process ended in another world, so something of an earlier run is left.", "certain", [command])
+        return false
+    }
+    true
+}
+
+/// Explains why a campaign and an independent run ended differently.
+priv fn check_differs(mut s: CheckState, policy: str, seed: u64, limit: u64, alone: CheckRow, result: std.json.Value) {
+    let who = "$policy on seed $seed"
+    let commands: Vec<str> = [check_replay(s, explain_text(result, "bytes"))]
+    if alone.facts == check_facts(result) {
+        check_once(mut s, "leak", CHECK_SAME, "$who ends in another world when other seeds were played first.", "certain", commands)
+        return
+    }
+    if !policy.starts_with("+") { commands.push("./rend playtest ${s.game} --policy $policy --seed $seed --ticks $limit --trials 1") }
+    let other = if s.portable { "Wasm" } else { "the native recorder" }
+    check_once(mut s, "differs", CHECK_SAME,
+        "$who differs between the native build (${alone.outcome} after ${alone.inputs}) and $other (${explain_text(result, "outcome")} after ${explain_count(result, "inputs")}).",
+        "certain", commands)
+}

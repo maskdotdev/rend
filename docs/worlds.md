@@ -189,7 +189,7 @@ The last command stays open and [compares every edit](pixels.md#see-what-an-edit
 ./rend export check moth --version 1
 ```
 
-The Moth is a page of 26,656 bytes, 22.0 KB with gzip. The picture is drawn at the full resolution of the screen, whatever its size. [Draw with quads](drawing.md) has everything that `draw` can do, from a hundred thousand sprites to lights, particles and a camera that follows.
+The Moth's complete offline page fits in [a budget of 32,000 bytes](../tests/pixels/worlds.mjs). Run `node tests/pixels/worlds.mjs packages` to check it. The picture is drawn at the full resolution of the screen, whatever its size. [Draw with quads](drawing.md) has everything that `draw` can do, from a hundred thousand sprites to lights, particles and a camera that follows.
 
 ## Find out why
 
@@ -236,9 +236,45 @@ The fork is certain, since anyone can repeat it. That nothing later wins is only
 ./rend inspect driftline lost.drf --against fbbc006eabd5
 ```
 
-`--rules NAME` answers the other questions under that build. Builds stay in `.rend/pixels/GAME/web` until you delete them, and have other names than the workers of `playtest --against`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` refuses them. Use `./rend replay GAME FILE --at N` for their metrics.
+`--rules NAME` answers the other questions under that build. Headless replay and inspection use the 12-character name printed by `inspect`. The native executable and the compiler's field layout stay together in `.rend/recorders/GAME`. A game update can add or move fields, so a comparison reads each build's own layout. Campaign workers for `playtest --against` and WebAssembly builds for pictures have their own names. An older WebAssembly build alone cannot supply a native inspection. For a picture from an older web build use its web name with `--rules` and explicit moments with `--at`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` refuses them. Use `./rend replay GAME FILE --at N` for their metrics.
 
 A picture says more than fields. `./rend replay moth lost.moth --sheet lost.png` shows a whole run at once and `--when 'passed changed'` picks the moments. [Neither needs a browser](games.md#see-it-without-a-window).
+
+## Practice a moment
+
+Write what you would have done instead and try it from any input of a recording. `dodge.json` holds steps like those of `playtest --inputs`, such as `[{"keys": "ArrowLeft", "ticks": 20}, {"keys": "none", "ticks": 5}]`.
+
+```sh
+./rend replay moth lost.moth --at 200 --practice dodge.json --practice wait.json
+./rend replay moth lost.moth --at 200 --practice dodge.json --policy dodger --save better.moth
+```
+
+The recording is verified to its end first. Every script then starts from the same world, just before input 200, and stops when the run is won or lost. With `--policy` a bot plays on after each script. The report has the outcome, metrics and hash of every try. `--save` keeps a single try as an ordinary recording. `fork` is shorter when one changed input is enough.
+
+An agent can pass several `--practice` paths to compare scripts in one process. Read the JSON `tries` array in argument order. Each try restores the snapshot and starts with empty bot notes. The worker takes only a recording and script files. It has no access to a live session or its profile. Messages recorded with the first input arrive again. Later ones do not, except pictures, which arrive one tick after the request.
+
+### Take over a loss in a player
+
+Record a loss, then open it for practice. Use a new filename each time you record.
+
+```sh
+./rend playtest driftline --policy idle --seed 9 --save loss.drf
+./rend replay driftline loss.drf --rematch --target web
+./rend replay driftline loss.drf --rematch --at 641 --target macos
+```
+
+Choose `--target both` on an Apple silicon Mac to open both players. Each player verifies the entire recording, then waits just before the selected input. Without `--at` the start is three seconds before the end, or input zero on a shorter run. The first gameplay press also plays the first tick.
+
+| Control | Result |
+| --- | --- |
+| `[` or `]` | Move the checkpoint earlier or later by 60 inputs, stopping at the first or last playable input. |
+| **R** | Return to the checkpoint and wait for a new press. A restart after a win or loss also returns here. |
+| **Escape** | Show the verified original loss. **R** reopens the same checkpoint. |
+| **V** | Save another copy of the original recording, even mid-try. Use `fork` or scripted practice above to save an alternative. |
+
+If a game uses one of the practice keys, use the page’s touch buttons or hold **Option** with the key on Mac. A rematch never opens the live save or connects to a live message service. Messages recorded at the chosen input arrive on the first changed tick. Later play uses the player's own inputs. The same game can still play normally without any practice setting in its manifest.
+
+Only a typed rematch build exports `rend_practice_at` and `rend_practice`. The player retains the checkpoint and the verified loss, each with the current and previous world, session history and output. Retry and cancel restore one snapshot. Moving forward advances from the checkpoint. Moving backward replays the prefix from reset, so the work grows with the length of that prefix. No per-tick history of worlds is needed.
 
 ## Play in a browser
 
@@ -644,13 +680,14 @@ A stage without pictures draws with shapes, as the Moth does. Paths start at the
 ```json
 "presentation": { "atlas": "assets/atlas.png", "background": "assets/coast.webp", "largeAtlas": true,
   "fragment": ["@engine/shaders/draw.frag", "road.frag"], "material": [0, 1, 1, 0] },
-"sounds": { "table": "sound.mjs", "recordings": { "pass": "assets/pass.mp3" } },
+"sounds": { "table": "sound.json", "recordings": { "pass": "assets/pass.mp3" } },
 "vibration": { "1": [20], "2": [80], "3": [25, 40, 25] },
 "buttons": { "left": "←", "right": "→", "secondary": "Drift", "primary": "Boost" }
 ```
 
 - **`presentation`** is [the same for every stage](games.md#add-a-game-or-another-presenter). `draw.frag` holds [the shared functions](../engine/shaders/draw.frag) for a material of your own, and [the plain one](../engine/shaders/plain.frag) shows how to use them.
-- **`table`** is a module that exports `cues`, a sound for each event id. [The player](../platform/web/sound.mjs) explains the parts. It can also export `voice` for sounds that never stop, and `reads` with the fields of `World` that `voice` needs. [Driftline's engine](../examples/driftline/sound.mjs) does both. `recordings` names MP3 files. A cue with several takes, as in `{ sound: ["hit-a", "hit-b"] }`, plays them in turn, so that quick repeats don't sound the same.
+- **`table`** is a JSON file with `cues`, a sound for each event id from 1 to 31, such as `{ "cues": { "1": { "tone": [587], "time": 0.3, "gain": 0.1 } } }`. A cue is one part or a list of parts. Each has a `tone`, a `noise` or a `sound`, and [the player](../platform/web/sound.mjs) explains the rest. [Lantern's table](../templates/lantern/sound.json) is a complete one. A mistake in it is named before anything is built. `recordings` names MP3 files. A cue with several takes, as in `{ "sound": ["hit-a", "hit-b"] }`, plays them in turn, so that quick repeats don't sound the same.
+- For sounds that never stop, `table` can name a JavaScript module instead. It exports `cues`, the function `voice` and `reads` with the fields of `World` that `voice` needs, as [Driftline's engine](../examples/driftline/sound.mjs) does.
 - **`buttons`** labels the masks in `controls` on a touch screen.
 
 Sounds from events, vibration, buttons and words over the picture exist in the web player only. `sounds`, `vibration` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.
@@ -798,9 +835,10 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
 - **`fields`** lists [text fields](#let-someone-type) for the page. **`focused`** hears when somebody taps into one and **`typed`** receives the whole line, both before a tick.
 - **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
-- **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time. **While it stands still, a fast display shows only 60 pictures a second**, since a picture between two ticks needs `action` and a clock that grew by one.
+- **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time. **While it stands still, a fast display shows only 60 pictures a second**, since a picture between two ticks needs `action` and a clock that grew by one. In a hit-stop, [give it a clock that goes on](drawing.md#swings-bounces-and-drawn-movements).
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
-- **`profile`** returns the word to save, for a project with `save`. The two games keep the best score in its low 20 bits and their setting above it.
+- **`profile`** returns the word to save for a project with just `save.mac` and `save.web`. The two games keep the best score in its low 20 bits and their setting above it.
+- **`restore`**, **`snapshot`** and **`checkpoint`** support [larger saves](save-trial.md) with `save.words` and `save.schema`. A replay brings its own opening state.
 - **`prepare`** and **`paint`** serve a project with `"renderer": "pixels"` or art of its own. `paint` fills one word per pixel.
 - **`draw`** gets the current world, the one a tick earlier and how far between them the display is. It fills [a list of quads](drawing.md), which holds 1,024 unless `export.json` asks for more. The older `sprites` and `stage` renderers take [packets](games.md#add-a-game-or-another-presenter) and only what those can say.
 

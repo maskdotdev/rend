@@ -2,7 +2,7 @@
 // the shipped titles. Run node tests/worker/check.mjs from any folder.
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -27,7 +27,7 @@ async function libraryTests() {
     writeFiles(dir, workerFiles(orchard, { tests: true }))
     const { stdout, stderr } = await compile(dir, ["test", "trials", "--format=compact"])
     const count = name => Number((stdout + stderr).match(new RegExp(`\\b${name}=(\\d+)`))?.[1])
-    assert.deepEqual([count("executed"), count("passed"), count("failed"), count("refused")], [10, 10, 0, 0])
+    assert.deepEqual([count("executed"), count("passed"), count("failed"), count("refused")], [11, 11, 0, 0])
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
@@ -113,8 +113,8 @@ function projects() {
   refused({ metrics: { basket: "mean" } }, "must use sum, max or last")
   refused({ metrics: { 'a"b': "sum" } }, "invalid metric name")
   refused({ text: { row: ["missing"], summary: ["runs"] } }, "no column 'missing'")
-  // The shared worker must not know any game by name.
-  const names = readdirSync(join(root, "examples"))
+  // The shared worker must not know any game by name. examples/server has no Blood and is not a game.
+  const names = readdirSync(join(root, "examples")).filter(name => existsSync(join(root, "examples", name, "package.blood")))
   for (const file of ["worker.mjs", ...readdirSync(join(root, "tools/pixels/worker"), { recursive: true }).map(name => join("worker", name))]) {
     if (!/\.(mjs|blood|in)$/.test(file)) continue
     const text = readFileSync(join(root, "tools/pixels", file), "utf8")

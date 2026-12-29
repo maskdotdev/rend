@@ -1,14 +1,14 @@
 // Use the very same program and game bundle as the offline player. The public
 // site serves the host as an external module so its CSP can forbid inline JS.
 import { readFileSync } from "node:fs"
-import { inflateSync } from "node:zlib"
+import { pageHost } from "../tools/lib/embed.mjs"
 import { web } from "../tools/pixels/build.mjs"
 
 export async function hostedRiftfall(project, path = "/riftfall") {
   const page = readFileSync(await web(project), "utf8")
-  const script = /<script type="module">[\s\S]*?atob\("([A-Za-z0-9+/=]+)"\)[\s\S]*?<\/script>/.exec(page)
+  const script = /<script type="application\/octet-stream" id="host">[^<]*<\/script>\n<script type="module">[\s\S]*?<\/script>/.exec(page)
   if (!script || !page.includes('<main id="app">')) throw Error("Expected the Rend web player")
-  const host = inflateSync(Buffer.from(script[1], "base64"))
+  const host = Buffer.from(pageHost(page))
   // Keep the default download to one player. A second page works without WebGL 2.
   const failure = '<output id="failure" hidden></output>'
   const html = page

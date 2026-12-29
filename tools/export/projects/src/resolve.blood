@@ -1,0 +1,127 @@
+namespace projects
+
+// Ports to other hosts consume the same fields as a local command. Keep their order stable too,
+// because the compiler and package caches include the serialized settings.
+priv struct Resolved { project: std.json.Value, renderers: std.json.Value }
+
+priv fn read_settings(root: str, config: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let path = path_resolve(root, config)
+    let text = path_read(path)?
+    try { parse_settings(text)? } catch {
+        Invalid { message } => fail Invalid { message: "${config} — ${message}" },
+    }
+}
+
+priv fn identifier(id: str) -> bool {
+    if id.len() > 120 { return false }
+    let start = true
+    let dot = false
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if c == '.' && !start { start = true; dot = true; continue }
+        if !(c >= 'a' && c <= 'z') && (start || c < '0' || c > '9') { return false }
+        start = false
+    }
+    dot && !start
+}
+
+priv fn common(project: std.json.Value, config: str, legacy: bool, elsewhere: bool) fails { Invalid } {
+    let renderer = field(project, "renderer").as_str() ?? ""
+    let choices = "${config} needs a renderer (quads, pixels, sprites or stage) and controls (button or pair)"
+    if legacy {
+        if renderer != "sprites" && renderer != "stage" { fail Invalid { message: choices.clone() } }
+        if elsewhere { fail Invalid { message: "${config} needs controls as an object. Compact cartridges stay in this repository" } }
+        core_record(project, "setting", ["title", "id", "renderer", "controls"], config)?
+    }
+    let title = field(project, "title").as_str() ?? ""
+    if !core_word(title, CORE_LETTER, CORE_LETTER | CORE_DIGIT, 40) {
+        fail Invalid { message: "${config} needs an alphanumeric title beginning with a letter" }
+    }
+    if !identifier(field(project, "id").as_str() ?? "") {
+        fail Invalid { message: "${config} needs a lowercase app id such as org.rend.sunskip" }
+    }
+    if legacy {
+        let controls = field(project, "controls").as_str() ?? ""
+        if controls != "button" && controls != "pair" { fail Invalid { message: choices.clone() } }
+    } else if !has(project, "words") && !has(project, "controls") && !has(project, "bindings") {
+        fail Invalid { message: choices.clone() }
+    }
+}
+
+priv fn add(mut out: std.json.ObjectBuilder, obj: std.json.Value, key: str) {
+    if obj.get_view(key) is .Some(value) { out.push(key, value) }
+}
+
+priv fn normalized(raw: std.json.Value, config: str, location: Location, renderer: str) -> Resolved
+    needs { std.sys.Fs } fails { Invalid } {
+    let base = core(raw, config)?
+    let extra = media(raw, config, location.root, location.home)?
+    let input = inputs(raw, base, config, location.root, location.home)?
+    let views = presentations(raw, config, location, renderer)?
+    let out = std.json.object()
+    for key in ["typed", "title", "id", "display", "description", "width", "height", "words"] { add(mut out, base, key) }
+    add(mut out, input, "history")
+    for key in ["keys", "bindings", "controls"] { add(mut out, base, key) }
+    for key in CORE_SWITCHES {
+        if key == "backdrop" && has(views.selected, key) { add(mut out, views.selected, key) }
+        else { add(mut out, base, key) }
+    }
+    add(mut out, extra, "audio")
+    add(mut out, base, "save")
+    for key in ["server", "sounds", "vibration"] { add(mut out, extra, key) }
+    for key in ["buttons", "policies", "metrics", "tape", "observations", "downloadLimit", "odds", "waits"] { add(mut out, base, key) }
+    for key in ["music", "settings", "reader"] { add(mut out, extra, key) }
+    for key in ["screen", "fingers", "wheel", "typing", "pictures", "messages"] { add(mut out, input, key) }
+    for key in ["frameWords", "frameSpan", "presentation"] { add(mut out, views.selected, key) }
+    Resolved { project: out.finish(), renderers: views.renderers }
+}
+
+priv fn with_session(root: str, game: Found, raw: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let session = read_settings(root, path_join(game.home, "session.json"))?
+    let out = std.json.object()
+    if session is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys.get(i)
+            if k != "title" && k != "id" && k != "renderer" { out.push(k, values.get(i)) }
+        }
+    }
+    for k in ["title", "id", "renderer"] { add(mut out, raw, k) }
+    out.finish()
+}
+
+// The compact cartridge exporter asks for just the original four fields. All playable sessions
+// (including the compact projects) go through the same validation.
+priv fn resolve_game(root: str, game: Found, requested: Option<str>, cartridge: bool, home: bool) -> Resolved
+    needs { std.sys.Fs } fails { Invalid } {
+    let elsewhere = game.home.starts_with("..")
+    let folder = if elsewhere { path_resolve(root, game.home) } else { game.home.clone() }
+    let config = path_join(folder, "export.json")
+    if !path_exists(path_resolve(root, config)) {
+        fail Invalid { message: "No offline export at ${config}. Try sunskip or wispwake." }
+    }
+    let raw = read_settings(root, config)?
+    let usual = field(raw, "renderer").as_str() ?? ""
+    let renderer = match requested { .Some(r) => r.clone(), .None => usual.clone() }
+    if usual != renderer && !has(field(raw, "presentations"), renderer) {
+        fail Invalid { message: "${config} does not declare a '${renderer}' presentation" }
+    }
+    let legacy = field(raw, "controls").is_str()
+    common(raw, config, legacy, elsewhere)?
+    let out = std.json.object()
+    out.push("name", string_value(game.name))
+    if home { out.push("home", string_value(game.home)) }
+    if legacy && cartridge {
+        for k in ["title", "id", "renderer", "controls"] { add(mut out, raw, k) }
+        out.push("sprites", .Bool { value: usual == "sprites" })
+        out.push("arcade", .Bool { value: (field(raw, "controls").as_str() ?? "") == "button" })
+        return Resolved { project: out.finish(), renderers: .Null }
+    }
+    out.push("renderer", string_value(renderer))
+    let data = if legacy {
+        normalized(with_session(root, game, raw)?, path_join(game.home, "session.json"), Location { root: root.clone(), home: game.home.clone() }, renderer)?
+    } else { normalized(raw, config, Location { root: root.clone(), home: game.home.clone() }, renderer)? }
+    if data.project is .Object { keys, values } {
+        for i in 0..keys.len() { out.push(keys.get(i), values.get(i)) }
+    }
+    Resolved { project: out.finish(), renderers: data.renderers }
+}

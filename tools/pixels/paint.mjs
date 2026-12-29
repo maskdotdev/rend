@@ -47,6 +47,9 @@ export async function survey(project, tape) {
     if (!moves) rests++
     else if (!(world.output[0] & SMOOTH)) jumps++
   }
+  // A short timing window might never reach the divergence. Check the complete
+  // recording here while the survey already has its last world.
+  if (tape && world.codec.worldHash(world.s) !== run.finalHash) throw Error("Replay diverged from the recorded state.")
   const parts = [...sums].map(([name, sum]) => [name, sum / seen]).sort((a, b) => b[1] - a[1])
   return { times: parts.reduce((sum, [, times]) => sum + times, 0), parts, jumps: jumps / seen, rests: rests / seen, plain }
 }

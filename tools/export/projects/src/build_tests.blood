@@ -1,0 +1,66 @@
+namespace projects
+
+test "a fingerprint joins its parts like the JavaScript worker" {
+    let by = Builder { compiler: "/b", stamp: "/b\01\02", os: "darwin", arch: "arm64", cpu: "", cc: "cc" }
+    let files = Map.new<str, str>()
+    files.insert("b.blood", "é𠮷")
+    files.insert("a.blood", "")
+    // The length counts UTF-16 units: one for the first letter and two for the second.
+    let whole = "/b\01\02\0darwin\0arm64\0\0cc\0--release\0--opt\03\0--lto\0full\0a.blood\00\0\0b.blood\03\0é𠮷"
+    assert build_fingerprint(by, files) == build_hex(std.crypto.sha256(whole))
+    assert build_fingerprint(by, files, true) != build_fingerprint(by, files)
+    assert session_flags(true)[2] == "3" && recorder_flags()[2] == "1"
+    assert build_flags("linux") == ["--release", "--opt", "3"]
+}
+
+test "a room is a power of two and an unreadable number is none" {
+    assert build_grown(1025) == 2048 && build_grown(2048) == 2048 && build_grown(1) == 1
+    assert build_number("4096\n") == 4096 && build_number("") == 0 && build_number("12 4") == 0 && build_number("x") == 0
+}
+
+test "a room only grows" {
+    provide { std.sys.MemFs } {
+        assert build_room("/r", "game")? == BUILD_ROOM
+        build_raise("/r", "game", 4096)?
+        build_raise("/r", "game", 2048)?
+        assert build_room("/r", "game")? == 4096
+    }
+}
+
+test "sources are synced without touching the compiler's cache" {
+    provide { std.sys.MemFs } {
+        for path in ["/w/.blood/cache.blood", "/w/old/src/gone.blood", "/w/a/src/same.blood"] {
+            build_make(std.path.parent(path) ?? "/")?
+            build_write(path, "x")?
+        }
+        let files = Map.new<str, str>()
+        files.insert("a/src/same.blood", "x")
+        files.insert("a/src/new.blood", "y")
+        files.insert("a/src/empty.blood", "")
+        build_sync("/w", files)?
+        assert path_exists("/w/.blood/cache.blood") && !path_exists("/w/old/src/gone.blood") && path_exists("/w/a/src/empty.blood")
+        assert build_kept_text("/w/a/src/same.blood")? == .Some("x") && build_kept_text("/w/a/src/new.blood")? == .Some("y")
+    }
+}
+
+test "a used cache is given up after enough builds or an interrupted one" {
+    provide { std.sys.MemFs } {
+        build_make("/p/stage")?
+        assert !build_keep("/p/stage", "/p/kept", BUILD_REUSE, true)
+        assert !build_keep("/p/stage", "/p/kept", 1, false)
+        assert build_keep("/p/stage", "/p/kept", 1, true)
+        assert build_kept_text("/p/kept/builds")? == .Some("1") && !path_exists("/p/stage")
+    }
+}
+
+test "a second build of a revision keeps the first" {
+    provide { std.sys.MemFs } {
+        for path in ["/p/one", "/p/two"] {
+            build_make(path)?
+            build_write("${path}/trials", path)?
+        }
+        build_publish("/p/one", "/p/to")?
+        build_publish("/p/two", "/p/to")?
+        assert build_kept_text("/p/to/trials")? == .Some("/p/one")
+    }
+}

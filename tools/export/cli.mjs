@@ -6,9 +6,11 @@ import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual, parseArgs } from "node:util"
 import { tools } from "../lib/tools.mjs"
+import { targets as platforms, playerFor } from "./targets.mjs"
+import { projects } from "./resolver.mjs"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
-import { buildGame, gameArgument, readGame, readProject, sha256 } from "./project.mjs"
+import { buildGame, gameArgument, readGame, sha256 } from "./project.mjs"
 import { downloadName, inspect, packageKey, siteFiles, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
@@ -48,14 +50,11 @@ The iOS device app must be signed and provisioned before installation. No upload
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const state = join(root, ".rend/export")
 const MiB = 1 << 20
-const platforms = {
-  web: ["wasm32"], online: ["wasm32"], macos: [process.arch, "arm64", "x64"], linux: [process.arch, "arm64", "x64"],
-  windows: ["x64", "arm64"], android: ["arm64"], "ios-simulator": ["arm64"], ios: ["arm64"],
-}
 
 function target(name, requested) {
   if (!Object.hasOwn(platforms, name)) throw Error(`Unknown target '${name}'. Run ./rend help export.`)
-  const arch = name === "web" || name === "online" ? "wasm32" : requested || platforms[name][0]
+  const native = name === "macos" || name === "linux"
+  const arch = name === "web" || name === "online" ? "wasm32" : requested || (native ? process.arch : platforms[name][0])
   if (!platforms[name].includes(arch)) throw Error(`Cannot build ${name} for ${arch} here`)
   if (["macos", "ios", "ios-simulator"].includes(name) && process.platform !== "darwin") {
     throw Error(`Build ${name} on macOS with Xcode`)
@@ -257,19 +256,17 @@ async function main() {
   if (!opts) return console.log(help)
   process.chdir(root)
   run.verbose = opts.verbose
-  const project = readProject(opts.name)
-  if (!project.typed && opts.targets.some(t => t.name === "online")) {
-    throw Error("The online target needs a game with a typed world. Use --target web for this one.")
-  }
+  const { project, targets } = projects("export", [opts.name, opts.player ?? ""])
+  for (const target of opts.targets) if (target.name === "online") playerFor(targets, target)
   // Keep compact releases and standalone four-field cartridges reproducible.
   const compact = typeof project.controls === "string"
   const existing = compact && releaseKind(project, opts)
   const session = !compact || (opts.player ? ["session", "portable"].includes(opts.player) :
     existing ? existing === "session" : existsSync(join(project.home, "session.json")))
   if (session) {
-    const game = readGame(opts.name), player = await import("../pixels/export.mjs")
+    const game = compact ? readGame(opts.name) : project, player = await import("../pixels/export.mjs")
     if (opts.check) return player.verify(game, opts, run)
-    player.accept(game, opts)
+    player.accept(game, opts, compact ? undefined : targets)
     return report(game, opts, () => game, (game, target, version, temp, run) =>
       player.make(game, target, version, temp, run, native))
   }

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFile
 import { join } from "node:path"
 import { parseArgs, promisify } from "node:util"
 import { readProject } from "../../tools/export/project.mjs"
-import { native, root, wasm, web } from "../../tools/pixels/build.mjs"
+import { headless as headlessModule, native, root, web } from "../../tools/pixels/build.mjs"
 import { finalWorld, hooks, playMac, playWeb, together } from "../../tools/pixels/evidence.mjs"
 import { tapeCodec } from "../../tools/pixels/tape.mjs"
 
@@ -22,7 +22,7 @@ const file = name => join(dir, name + ".qvr")
 const rend = async (...args) => JSON.parse((await exec("./rend", args.map(String))).stdout)
 
 async function headless() {
-  await wasm(project, true) // once, before the commands share it
+  await headlessModule(project) // once, before the commands share it
   const play = policy => () => rend("playtest", "quiver", "--policy", policy, "--seed", SEED, "--save", file(policy))
   const [snap, lead] = await together([play("snap"), play("lead")])
   assert.equal(snap.outcome, "loss")

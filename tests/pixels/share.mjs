@@ -9,7 +9,7 @@ import { basename, dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { readGame } from "../../tools/export/project.mjs"
-import { wasm, web } from "../../tools/pixels/build.mjs"
+import { headless, web } from "../../tools/pixels/build.mjs"
 import { describe, readRuns } from "../../tools/pixels/runs.mjs"
 import { share } from "../../tools/pixels/share.mjs"
 
@@ -30,7 +30,7 @@ async function build(name) {
     assert.notEqual(wrong, text, "the fault must fit the game")
     project = { ...project, edits: new Map([[source, wrong]]) }
   }
-  return { project, html: readFileSync(await web(project, { playtest: true }), "utf8"), rules: basename(dirname(await wasm(project, true))) }
+  return { project, html: readFileSync(await web(project, { playtest: true }), "utf8"), rules: basename(dirname(await headless(project))) }
 }
 
 const said = [], server = await share(["quiver", "driftline", "riftfall"], { build, to: folder, report: text => said.push(text) })
@@ -54,10 +54,10 @@ async function phone() {
     const every = window.setInterval
     window.setInterval = (work, ms) => every(work, ms === later ? soon : ms)
   }, [LATER, SOON])
-  return { context, errors, async open(name) {
+  return { context, errors, async open(name, url = server.url) {
     const page = await context.newPage()
     page.on("pageerror", error => errors.push(error.message))
-    await page.goto(server.url)
+    await page.goto(url)
     await page.tap(`a[href="/${name}/"]`)
     await page.waitForSelector("#mark", { state: "attached" })
     await page.waitForFunction(() => { try { window.advance(1); return true } catch { return false } }, undefined, { polling: 30 })
@@ -120,6 +120,33 @@ const checks = {
     assert.ok(report.runs[0].again >= 0)
     assert.deepEqual([report.browsers, report.visits], [1, 1])
     console.log(describe(report).split("\n").map(line => "    " + line).join("\n"))
+    assert.deepEqual(errors, [])
+    await context.close()
+  },
+  async "the flag at each of its places"() {
+    await assert.rejects(share(["quiver"], { build, to: folder, flag: "right" }), /--flag needs a place from top-left, top, bottom-left, bottom-right/)
+    const { context, errors, open } = await phone(), edge = 6, right = 844 - 44 - edge, bottom = 390 - 44 - edge
+    // Without a place the page comes from a server that has run since before the flag could move.
+    await context.route(/\/quiver\/$/, async route => {
+      const response = await route.fetch(), html = await response.text(), old = html.replace(',"flag":"top-left"', "")
+      await route.fulfill({ response, body: older ? old : html })
+      if (older) assert.notEqual(old, html)
+    })
+    let older
+    for (const [flag, x, y] of [[undefined, edge, edge], ["top-left", edge, edge], ["top", 400, edge], ["bottom-left", edge, bottom], ["bottom-right", right, bottom]]) {
+      older = !flag
+      const other = await share(["quiver"], { build, to: folder, flag, report: text => said.push(text) })
+      await other.ready
+      const { page, shoot, advance, touch } = await open("quiver", other.url)
+      await touch()
+      await advance(3)
+      if (flag) await shoot(`flag-${flag}.png`)
+      assert.deepEqual(await page.locator("#mark").boundingBox(), { x, y, width: 44, height: 44 }, flag)
+      await page.tap("#mark")
+      await page.tap("#say .back")
+      await page.close()
+      await other.close()
+    }
     assert.deepEqual(errors, [])
     await context.close()
   },

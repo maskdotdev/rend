@@ -1,0 +1,266 @@
+namespace projects
+
+// Public headless commands. Resolve files from the caller's directory, even for
+// games outside the repository. Only the game executable touches the simulation.
+priv struct Query {
+    project: std.json.Value, game: str, file: str, shown: str,
+    given: Map<str, str>, scripts: Vec<str>, mode: str, save: str,
+}
+
+/// Replay knows these names only to say where they belong.
+const SHEET_OPTIONS: [str; 7] = ["count", "when", "crop", "zoom", "between", "against", "slow"]
+
+priv fn recording_help() -> str {
+    r#"Usage
+  ./rend replay GAME FILE [--at N] [--rules NAME] [--target headless]
+  ./rend replay GAME FILE --at N --practice SCRIPT.json [--practice OTHER.json] [--policy NAME] [--save FILE]
+  ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] [--policy NAME|--recorded] [--ticks N] [--save FILE]
+  ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
+  ./rend inspect GAME FILE --when CONDITION | --track NAMES | --against FILE_OR_RULES [--json]
+  ./rend inspect GAME FILE --why --policy NAME [--seconds N] [--json]
+
+Every command verifies the whole recording. Replay and fork count inputs from zero.
+Inspect includes the final moment. --rules selects a cached recording build.
+Use --patch FILE to stage edits without changing the game's sources.
+For pictures or interactive replay use --frame, --sheet, --rematch or --target web|macos|both."#
+}
+
+priv fn recording_option(op: str, key: str) -> bool {
+    if key == "at" || key == "patch" || key == "policy" { return true }
+    if op == "fork" { return core_among(["keys", "point", "recorded", "ticks", "save"], key) }
+    if key == "rules" { return true }
+    if op == "inspect" { return core_among(["fields", "when", "track", "against", "why", "seconds", "json"], key) }
+    core_among(["target", "practice", "save"], key) || core_among(SHEET_OPTIONS, key)
+}
+
+priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query needs { std.sys.Env, std.sys.Fs } fails { Invalid } {
+    let given = Map.new<str, str>()
+    let scripts: Vec<str> = []
+    let files: Vec<str> = []
+    let i = 0u64
+    let options = true
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if options && word == "--" { options = false; continue }
+        if !options || !word.starts_with("--") { files.push(word); continue }
+        let at = word.find("=") ?? word.len()
+        let name = word[2..at].clone()
+        if !recording_option(op, name) { fail Invalid { message: "$op has no --$name option" } }
+        let value = ""
+        if core_among(["why", "json", "recorded"], name) {
+            if at != word.len() { fail Invalid { message: "--$name takes no value" } }
+        } else if at != word.len() { value = word[at + 1..].clone() }
+        else {
+            if i == args.len() || args[i].starts_with("--") { fail Invalid { message: "--$name needs a value" } }
+            value = args[i].clone()
+            i += 1
+        }
+        if name == "practice" { scripts.push(path_resolve(cwd, value)) }
+        given.insert(name, value)
+    }
+    if files.len() != 2 { fail Invalid { message: "Check the arguments with ./rend $op GAME --help" } }
+    let save = play_file(given, "save", cwd)?
+    if save != "" && play_taken(save) { fail Invalid { message: "$save already exists. Choose a new file." } }
+    let found = find_game(root, cwd, files[0])?
+    let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let project = play_project(own, .None, play_file(given, "patch", cwd)?)?
+    let mode = if scripts.is_empty() { op.clone() } else { "practice" }
+    if mode == "replay" {
+        for key in ["policy", "save"] {
+            if given.contains(key) { fail Invalid { message: "replay has no --$key option without --practice" } }
+        }
+        for key in SHEET_OPTIONS {
+            if given.contains(key) { fail Invalid { message: "--$key is for --sheet" } }
+        }
+        if (given.lookup("target") ?? "headless") != "headless" { fail Invalid { message: "Choose --target headless, macos, web or both" } }
+    }
+    if mode == "practice" {
+        for key in SHEET_OPTIONS {
+            if given.contains(key) { fail Invalid { message: "--practice plays without a window or a picture. Leave out --$key" } }
+        }
+        if given.contains("target") { fail Invalid { message: "--practice plays without a window or a picture. Leave out --target" } }
+        if !given.contains("at") { fail Invalid { message: "Choose the input to practice from with --at N" } }
+        if save != "" && scripts.len() > 1 { fail Invalid { message: "--save keeps one try. Name a single --practice script" } }
+        if !typed_flag(project, "typed") {
+            let title = field(project, "title").as_str() ?? found.name.clone()
+            fail Invalid { message: "$title has a world of words. Practice from any input needs a typed world" }
+        }
+    }
+    if mode == "fork" {
+        if given.contains("recorded") && given.contains("policy") { fail Invalid { message: "Choose either --recorded or --policy" } }
+        if !given.contains("at") { fail Invalid { message: "Choose the input to replace with --at N" } }
+        if !given.contains("keys") && !given.contains("point") { fail Invalid { message: "Choose the new input with --keys or --point" } }
+    }
+    Query { project, game: called(root, found)?, file: path_resolve(cwd, files[1]), shown: files[1].clone(), given, scripts, mode, save }
+}
+
+priv fn recording_file(project: std.json.Value, file: str) needs { std.sys.Fs } fails { Invalid } {
+    let max = if has(project, "messages") { 10u64 } else { 2u64 }
+    let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "stat", file)
+    }
+    if !(stat.kind is .File) || stat.len > max * 1048576 {
+        fail Invalid { message: "The recording must be a file of at most $max MiB" }
+    }
+}
+
+priv fn recording_args(q: Query) -> Vec<str> fails { Invalid } {
+    let choice = q.given.lookup("policy")
+    let agent = q.mode == "fork" && !q.given.contains("recorded") && field(q.project, "policies").len() != 0
+    let policy = if agent || choice.is_some() { "${play_policy(q.project, choice)?}" } else { "-" }
+    let stage = script_stage(q.project)
+    let keys = if q.given.lookup("keys") is .Some(text) { "${script_keys(stage, text)?}" } else { "-" }
+    let x = "-"
+    let y = "-"
+    if q.given.lookup("point") is .Some(text) {
+        let pair = script_point(stage, text)?
+        x = "${pair.0}"
+        y = "${pair.1}"
+    }
+    let at = q.given.lookup("at") ?? "-"
+    let limit = q.given.lookup("ticks") ?? "-"
+    if q.given.contains("at") { play_whole(at, "at", 0, PLAY_MOST_TICKS - 1)? }
+    if q.given.contains("ticks") { play_whole(limit, "ticks", (std.num.parse_u64(at) ?? 0) + 1, PLAY_MOST_TICKS)? }
+    ["recording", q.file.clone(), q.mode.clone(), at, limit, policy, keys, x, y]
+}
+
+priv fn run_recording(root: str, exe: str, args: Vec<str>) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+    let result = build_run(exe, args, root)?
+    if result.status != 0 {
+        let why = result.err.trim()
+        fail Invalid { message: if why.is_empty() { "The recording worker stopped without a result." } else { why.clone() } }
+    }
+    std.json.Value.parse(result.out) ?? fail Invalid { message: "Incomplete recording report" }
+}
+
+priv fn review_run(root: str, exe: str, q: Query, mut args: Vec<str>) -> std.json.Value
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Invalid } {
+    if q.save == "" && q.scripts.is_empty() {
+        args.push("-")
+        return run_recording(root, exe, args)?
+    }
+    let parent = if q.save == "" { "$root/.rend" } else { std.path.parent(q.save) ?? root.clone() }
+    let dir = "$parent/.rend-run-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try { std.sys.Fs.create_dir_mode(dir, 448)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", dir)
+    }
+    let result: Result<std.json.Value, Invalid> = try {
+        let tape = if q.save == "" { "-" } else { "$dir/tape" }
+        args.push(tape.clone())
+        for i in 0..q.scripts.len() {
+            let path = "$dir/steps-$i"
+            let steps = try { play_script(q.project, q.scripts[i])? } catch {
+                Invalid { message } => fail Invalid { message: message.replace("--inputs", "--practice") }
+            }
+            std.sys.Fs.write(path, steps)?
+            args.push(path)
+        }
+        let report = run_recording(root, exe, args)?
+        if !has(report, "hash") { fail Invalid { message: "Incomplete recording report" } }
+        if q.save != "" { std.sys.Fs.link_os(std.path.OsPath.from_str(tape), std.path.OsPath.from_str(q.save))? }
+        .Ok(report)
+    } catch {
+        Invalid { message } => .Err(Invalid { message }),
+        std.sys.IoError { kind, path } => .Err(if kind == .Exists {
+            Invalid { message: "${q.save} already exists. Choose a new file." }
+        } else { path_failure(kind, "write", path) }),
+    }
+    build_clear(dir)?
+    match result { .Ok(value) => value, .Err(Invalid { message }) => fail Invalid { message: message.clone() } }
+}
+
+priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { Invalid } {
+    for arg in args { if arg == "--help" || arg == "-h" { return recording_help() } }
+    let q = recording_query(root, cwd, op, args)?
+    let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }
+    recording_file(q.project, q.file)?
+    if op == "inspect" { return inspect_recording(root, cwd, q, compiler)? }
+    let request = recording_args(q)?
+    let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
+    let out = std.json.object()
+    out.push("game", field(q.project, "name"))
+    if request[5] != "-" {
+        out.push("policy", field(q.project, "policies").at(std.num.parse_u64(request[5]) ?? 0) ?? .Null)
+    }
+    let report = review_run(root, exe, q, mut request)?
+    for key in core_keys(report) {
+        if key != "tries" { out.push(key, field(report, key)); continue }
+        let tries = field(report, "tries")
+        let named = std.buf.new<std.json.Value>()
+        for i in 0..q.scripts.len() {
+            let row = std.json.object()
+            row.push("script", string_value(q.scripts[i]))
+            play_fields(mut row, tries.at(i) ?? .Null)
+            named.push(row.finish())
+        }
+        out.push("tries", .List { items: move named })
+    }
+    if q.save != "" { out.push("saved", string_value(q.save)) }
+    if typed_flag(q.project, "recordedReplies") { out.push("replies", string_value("recorded")) }
+    out.finish().encode()
+}
+
+priv fn recording_build(root: str, project: std.json.Value, compiler: str, rules: Option<str>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    let .Some(prefix) = rules else { return build_worker(root, project, compiler, true)? }
+    let game = field(project, "name").as_str() ?? ""
+    let found = ""
+    let kept: Vec<str> = []
+    for build in recording_cache(root, game)? {
+        if kept.len() < 8 { kept.push(build.name[..12].clone()) }
+        if !build.name.starts_with(prefix) { continue }
+        if found != "" { fail Invalid { message: "Several builds of $game match rules '$prefix'. Write more of the name" } }
+        found = build.exe.clone()
+    }
+    if found == "" {
+        let hint = if kept.is_empty() { "None is left. Check out the older rules and inspect the recording there" }
+            else { "These are left, newest first: ${std.text.join(kept, ", ")}" }
+        fail Invalid { message: "No build of $game here matches rules '$prefix'. $hint" }
+    }
+    found
+}
+
+priv struct RecordingBuild { name: str, exe: str, time: i64 }
+
+priv fn recording_cache(root: str, game: str) -> Vec<RecordingBuild> needs { std.sys.Fs } fails { Invalid } {
+    let dir = "$root/.rend/recorders/$game"
+    let builds: Vec<RecordingBuild> = []
+    if !path_is_dir(dir) { return builds }
+    for entry in path_list(dir)? {
+        let name = entry.name
+        if name.len() != 24 || !path_exists("$dir/$name/.recording") { continue }
+        let valid = true
+        for i in 0..name.len() {
+            let c = name.byte(i)
+            if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { valid = false; break }
+        }
+        if !valid { continue }
+        let exe = "$dir/$name/trials"
+        let time = watch_file(exe).modified
+        if time > 0 { builds.push(RecordingBuild { name: name.clone(), exe, time }) }
+    }
+    builds.sort_by_key(|build| -build.time)
+    builds
+}
+
+/// Only try older builds after a verified divergence. No cache scan on a successful replay.
+priv fn recording_advice(root: str, cwd: str, q: Query, current: str, message: str) -> Invalid
+    needs { std.sys.Fs, std.sys.Process } {
+    if !message.contains("does not play out as recorded") && !message.contains("under neither rules") {
+        return Invalid { message: message.clone() }
+    }
+    let game = field(q.project, "name").as_str() ?? ""
+    let file = if message.starts_with("The second recording") { path_resolve(cwd, q.given.lookup("against") ?? "") } else { q.file.clone() }
+    let builds = recording_cache(root, game) ?? []
+    for build in builds {
+        if build.exe == current { continue }
+        let report = run_recording(root, build.exe, ["recording", file.clone(), "replay", "-", "-", "-", "-", "-", "-", "-"]) ?? std.json.Value.Null
+        if !typed_flag(report, "verified") { continue }
+        let rules = build.name[..12]
+        let more = if q.given.contains("against") { "" } else { " to inspect it, or compare edits with ./rend inspect ${q.game} FILE --against $rules" }
+        return Invalid { message: "$message. Rules $rules still reproduce it. Add --rules $rules$more" }
+    }
+    Invalid { message: "$message. No build of $game left in .rend/recorders/$game reproduces it either. Check out the rules that made it and inspect it there" }
+}

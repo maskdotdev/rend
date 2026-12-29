@@ -1,0 +1,114 @@
+namespace projects
+
+priv fn typed_guard(name: str, size: u64, align: u64) -> str {
+    "_Static_assert(sizeof($name) == $size, \"\");\n_Static_assert(_Alignof($name) == $align, \"\");\n"
+}
+
+/// The header that tests/pixels/worlds.mjs reads too.
+priv fn typed_header() -> str {
+    std.text.join([
+        "typedef uint8_t g_Kind;\ntypedef struct g_Foe {\n    int32_t x;\n    g_Kind kind;\n    bool on[2];\n} g_Foe;\n", typed_guard("g_Foe", 8, 4),
+        "typedef struct g_World {\n    uint32_t tick;\n    g_Foe foes[2][3];\n    double far;\n} g_World;\n", typed_guard("g_World", 64, 8),
+    ], "")
+}
+
+priv fn typed_game() -> std.json.Value {
+    std.json.Value.parse(r#"{"name":"g","home":"games/g","width":320,"height":180,"keys":7,"history":32,"renderer":"quads",
+        "presentation":{"quads":101000},"controls":{"left":1,"right":2,"primary":4},"save":{"mac":"G"},
+        "policies":["pilot","still"],"tape":{"profile":255}}"#) ?? .Null
+}
+
+test "a byte of the world has the name of its field" {
+    let types = typed_layouts(typed_header())
+    for (byte, name, after) in [(0u64, "tick", false), (4u64, "foes[0][0].x", false), (8u64, "foes[0][0].kind", false),
+        (10u64, "foes[0][0].on[1]", false), (11u64, "foes[0][0].on", true), (51u64, "foes[1][2].on", true),
+        (52u64, "foes", true), (63u64, "far", false)] {
+        let .Some(found) = typed_locate(types, "g_World", byte) else { assert false; return }
+        assert found.0 == name
+        assert found.1 == after
+    }
+}
+
+test "a layout that disagrees with the compiler's own numbers is not used" {
+    assert typed_layouts(typed_header()).contains("g_World")
+    assert !typed_layouts(typed_header().replace("== 64", "== 72")).contains("g_World")
+    assert !typed_layouts(typed_header().replace("double far", "g_Odd far")).contains("g_World")
+}
+
+test "padding and odd sizes are named" {
+    let types = typed_layouts(typed_header())
+    assert typed_padding(types, "g_World", 64) == .Some("World has padding after foes[0][0].on, at byte 11. $TYPED_PADDING")
+    let bytes = typed_layouts("typedef struct g_World {\n    uint8_t cells[6];\n} g_World;\n${typed_guard("g_World", 6, 1)}")
+    assert typed_padding(bytes, "g_World", 6) == .Some("World has 6 bytes. It needs a multiple of 4, for example one u32.")
+    let whole = typed_layouts("typedef struct g_World {\n    uint8_t cells[8];\n} g_World;\n${typed_guard("g_World", 8, 1)}")
+    assert typed_padding(whole, "g_World", 8) == .None
+    // Without a header to read, only the size is known.
+    assert typed_padding(typed_layouts(""), "g_World", 0) is .Some(_)
+}
+
+test "dirty memory holds legal values" {
+    let types = typed_layouts(typed_header().replace("typedef uint8_t g_Kind", "typedef uint16_t g_Kind").replace("bool on[2]", "bool on[2];\n    uint8_t gap[4]")
+        .replace("sizeof(g_Foe) == 8", "sizeof(g_Foe) == 12").replace("sizeof(g_World) == 64", "sizeof(g_World) == 88"))
+    assert types.contains("g_World")
+    let bytes: Vec<u8> = []
+    for _ in 0..88 { bytes.push(9) }
+    typed_dirty(types, "g_World", 0, mut bytes)
+    // An enum gets the value 1, not a 1 in each of its bytes. The four bytes before `far` belong to no field.
+    assert bytes[4..16] == [1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1]
+    assert bytes[76..81] == [9, 9, 9, 9, 1]
+}
+
+test "the checking program has the settings of the game" {
+    let quads = typed_entry("@GAME@ @KEYS@ @POLICIES@ @HISTORY@ @PROFILE@ @PICTURE@ @DRAWS@ @PACKETS@ @LIST@ [@INBOX@]", typed_game())
+    assert quads == "g 7 2 32 255 rend.Canvas true true true []"
+    let rules = typed_entry("@RULES@", typed_game())
+    assert typed_entry("[@REASON@]", typed_game()) == "[0u32]"
+    let asking = std.json.Value.parse(r#"{"name":"g","history":70,"pictures":{"places":3},"messages":{"words":2,"queue":4,"server":{"part":16}}}"#)?
+    assert typed_entry("@REASON@", asking) == "side.notes[52]"
+    assert rules.contains("width: 320, height: 180, keys: 7, policies: 2")
+    assert rules.contains("saves: true")
+    assert rules.contains("primary: 4, secondary: 0, confirm: 0, left: 1, right: 2, up: 0, down: 0")
+    let pixels = std.json.Value.parse(r#"{"name":"g","width":64,"height":32,"history":70,"art":true,
+        "messages":{"words":2,"queue":4,"engineWords":0,"continuous":true}}"#)?
+    assert typed_entry("@PICTURE@ @FRAME@ @DRAWS@ @PACKETS@ @LIST@ [@INBOX@]", pixels)
+        == "u32 2048 false false false [words: 2, queue: 4, engine: 0, continuous: true]"
+}
+
+test "a problem becomes the sentence that the web build has" {
+    let game = typed_game()
+    let types = typed_layouts(typed_header())
+    for (line, text) in [
+        ("closed", "the world refused to open"),
+        ("refused 5 2 8", "tick 5 refused policy still 8"),
+        ("refused 6 0 3", "tick 6 refused keys 3"),
+        ("refused 6 0 3 0", "tick 6 refused keys 3"),
+        ("refused 6 0 3 4294967295", "World asked for more in one tick than messages.requests in export.json allows. Raise it, up to 64, or ask for less."),
+        ("refused 6 0 3 4294967294", "World asked for something with more words than messages.words in export.json allows. Raise it, up to 1024."),
+        ("reset 8", "World.foes[0][0].kind depends on what the memory held before the run. reset must assign every field. The surest way is w = World { seed }."),
+        ("step 0 12", "World.tick depends on what the memory held before tick 12. A step may only store values it worked out from the world and the input."),
+        ("profile 0 3", "World.profile gives 0 for a run that opened with profile 3, and reset builds another world from it. Return the bits of tape.profile that reset reads."),
+        ("draw 0", "World.draw drew nothing. The quads renderer needs 1 to 101,000 quads in every picture."),
+        ("draw 3", "World.draw chose a missing page. Check Canvas.page against presentation.atlas."),
+        ("paint", "World.paint must fill the picture for the pixels renderer."),
+        ("trap ones open", "Opening a run trapped in memory full of ones. It worked in zeros, so reset reads a field before it assigns it."),
+        ("trap zeros agent 0 7", "Policy pilot at tick 7 trapped in memory full of zeros."),
+        ("trap zeros tick 7", "Tick 7 trapped in memory full of zeros."),
+        ("trap zeros draw", "Drawing trapped in memory full of zeros."),
+    ] { assert typed_problem(game, types, "problem $line\n") == text }
+    assert typed_commas(7) == "7"
+    assert typed_commas(1024) == "1,024"
+}
+
+test "a failed check leaves the workspace as it was" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test, std.sys.Clock.Test } {
+        path_put("/repo/tools/pixels/worker/validate.blood.in", "checks @GAME@")?
+        path_put("/work/worker_entry/src/main.blood", "campaign")?
+        path_put("/work/worker_entry/package.blood", "manifest")?
+        // This test's computer has no compiler.
+        let result = try { validate_typed("/repo", typed_game(), "/blood", "/work", 65536)? }
+        assert result is .Err(_)
+        assert path_read("/work/worker_entry/src/main.blood")? == "campaign"
+        assert path_read("/work/worker_entry/package.blood")? == "manifest"
+        assert !path_exists("/work/worker_entry/$TYPED_OUT")
+    }
+}

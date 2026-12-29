@@ -5,10 +5,11 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { brotliCompressSync, inflateSync } from "node:zlib"
+import { brotliCompressSync } from "node:zlib"
 import { createRules } from "../../examples/server/rules.mjs"
 import { open } from "../../platform/web/connection.mjs"
 import { readGame } from "../../tools/export/project.mjs"
+import { pageHost } from "../../tools/lib/embed.mjs"
 import { root, web } from "../../tools/pixels/build.mjs"
 
 process.chdir(root)
@@ -22,7 +23,7 @@ async function bytes() {
     cpSync("tests/games/relay", home, { recursive: true })
     writeFileSync(join(home, "export.json"), JSON.stringify({ ...settings, messages: { ...settings.messages, ...change } }))
     if (script) writeFileSync(join(home, "server.mjs"), script)
-    const html = readFileSync(await web(readGame(home))), host = inflateSync(Buffer.from(html.toString().match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+    const html = readFileSync(await web(readGame(home))), host = pageHost(html.toString())
     return { html, host }
   }
   const [none, off, on] = await Promise.all([page("none"), page("off", { connection: false }), page("on", { connection: true })])

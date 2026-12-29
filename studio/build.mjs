@@ -1,10 +1,10 @@
 // The game tools need no desktop libraries. Build Studio in a private workspace under Rend's build lock.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import { bloodFiles, sources, syncFiles, workspace, writeFiles } from "../tools/pixels/sources.mjs"
+import { sources, syncFiles, workspace, writeFiles } from "../tools/pixels/sources.mjs"
 
 const [blood, command, ...args] = process.argv.slice(2)
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -72,7 +72,8 @@ function prepare() {
   const lock = read("studio/deps/package.lock")
   const stamp = digest([lock, read("studio/deps/package.blood"), read("studio/build.mjs"),
     read("studio/linux.patch"), process.platform, process.arch].join("\n"))
-  const { files } = sources({ name: "sunridge", home: "studio/game" }, true)
+  const tests = command === "test"
+  const { files } = sources({ name: "sunridge", home: "studio/game" }, tests ? "tests" : "game")
   const kit = ["package.blood", "export.json", "src/world.blood", "src/scene.blood", "src/sprite.blood"]
   // Embed the exact game sources the desktop preview is built from. No template directory at runtime.
   const literal = text => JSON.stringify(text).replaceAll("$", () => "$$")
@@ -90,7 +91,13 @@ function prepare() {
   constants.push("const HELP: str = " + literal(read("studio/help.txt")))
   files.set("studio/package.blood", read("studio/package.blood"))
   files.set("studio/code.c", read("studio/code.c"))
-  for (const [path, text] of bloodFiles("studio", true)) files.set(path, text)
+  // Studio is a native host with FFI. Only its game goes through the game resolver.
+  for (const entry of readdirSync(join(root, "studio/src"), { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || entry.name.startsWith(".") || !entry.name.endsWith(".blood")) continue
+    if (!tests && /(^|_)(tests|spec)\.blood$/.test(entry.name)) continue
+    const path = relative(root, join(entry.parentPath, entry.name))
+    files.set(path, read(path))
+  }
   files.set("studio/src/sources.blood", "namespace studio\n\n" + constants.join("\n") + "\n")
   const version = digest(stamp + JSON.stringify([...files]))
   const cache = join(home, "version")
@@ -103,7 +110,7 @@ function prepare() {
     syncFiles(join(build, folder), new Map(own.map(([path, text]) => [path.slice(folder.length + 1), text])))
   }
   writeFileSync(join(build, "workspace.blood"), workspace(["engine", "studio", "studio/game", ...packages]))
-  if (command === "test") {
+  if (tests) {
     run(build, blood, "test", "studio", "studio/game", ...args)
     return
   }

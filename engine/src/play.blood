@@ -21,7 +21,9 @@ pub const FRAME: u64 = 12328
 const HEADER: u64 = 40
 const SCHEMA: u32 = 4
 
-// Private to the session. A typed game has no practice, so the word for its jumps is free.
+// A practice checkpoint lives outside the running session, so the word for jumps is free.
+const SAVE_SCHEMA: u32 = 0 // specialized by the project, zero keeps the word profile
+const SAVED_WORLD: u32 = 7 // only in the opening batch of a recording
 const PICTURES: u32 = 0
 const SCREEN: u32 = 0 // the project's message kind, zero for a fixed stage
 const WHEEL: u32 = 0 // the project's message kind, zero without a wheel
@@ -46,6 +48,12 @@ pub struct Input { keys: u32 = 0, x: u32 = 0, y: u32 = 0 }
 pub trait Game {
     /// `w` may hold an earlier run or bytes nobody wrote, so assign all of it.
     fn reset(mut w: Self, seed: u32, profile: u32)
+    /// Restore or migrate a bounded save before resize, the opening picture and the first bot choice.
+    fn restore(mut w: Self, words: [u32]) -> bool { false }
+    /// Serialize only public starting state, with the current schema in word zero.
+    fn snapshot(w: Self, mut words: [u32]) -> u32 { 0 }
+    /// Only live play can ask for a commit. Nothing is serialized on ordinary ticks.
+    fn checkpoint(w: Self) -> bool { false }
     /// Once after reset, then before receive and step whenever the stage or its safe area changes.
     fn resize(mut w: Self, screen: Screen) {}
     /// Every finger on the picture and those just lifted, once before step whenever the list changes.
@@ -138,13 +146,31 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
     let bare = p.len() == 0
     if r.len() != 1 || p.len() > 1 { return 0 }
     let size = Screen { width: rules.width.to_i32(), height: rules.height.to_i32() }
+    if SAVE_SCHEMA != 0 && box.engine == 0 { return 0 }
     if box.queue != 0 || box.engine != 0 {
         if h.len() != history(box) { return 0 }
         if h[NOTES] != 0 && (box.engine == 0 || !batch(box, h, mut size, o, true)) { return 0 }
     } else if !(h.len() == NOTES || (bare && h.len() == 0)) { return 0 }
     W.reset(mut r[0], seed, profile)
+    if SAVE_SCHEMA != 0 && h[NOTES] != 0 {
+        let at = NOTES + 2 + box.words.to_u64()
+        let count = h[at + 1].to_u64()
+        if !W.restore(mut r[0], h[at + 2..at + 2 + count]) { return 0 }
+        if !snapshot<W>(box, r[0], mut h) { return 0 }
+        // A migration must be a fixed point. Round-trip the result in the two
+        // existing buffers. No second world or host storage is needed.
+        let used = h[NOTES + 1].to_u64()
+        W.reset(mut r[0], seed, profile)
+        if !W.restore(mut r[0], h[NOTES + 2..NOTES + 2 + used]) { return 0 }
+        for i in at..h.len() { h[i] = 0 }
+        if W.snapshot(r[0], mut h[at..at + box.words.to_u64()]).to_u64() != used { return 0 }
+        for i in 0..used { if h[at + i] != h[NOTES + 2 + i] { return 0 } }
+        for i in 0..NOTES + 1 { h[i] = 0 }
+        for i in at..h.len() { h[i] = 0 }
+    } else {
+        for note in mut h { note = 0 }
+    }
     W.resize(mut r[0], size)
-    for note in mut h { note = 0 }
     if SERVER != 0 { begin<W>(mut r, mut h) }
 
     for i in 0..OUTPUT { o[i] = 0 }
@@ -158,6 +184,33 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
         show<W>(r[0], p[0], true, 0, 0, mut o)
         if access <= rend.pixels.ACCESS_LIVE && !box.continuous { rest<W>(rules, mut o) }
     }
+    1
+}
+
+/// Index before the next input. Open three seconds before loss by default, then seek a second at a time.
+/// The all-ones sentinel requests the default on open and signals an invalid selection on return.
+pub fn practice_at(length: u32, at: u32, action: u32) -> u32 {
+    if length == 0 { return 0xffffffff }
+    if action == 0 && at == 0xffffffff { return length - std.num.min(length, 180) }
+    if at >= length { return 0xffffffff }
+    match action {
+        0 => at,
+        1 => at - std.num.min(at, 60),
+        2 => at + std.num.min(length - 1 - at, 60),
+        _ => 0xffffffff,
+    }
+}
+
+/// Arm a restored checkpoint. Only a replay may be practiced. Keep its inbox and picture cache intact.
+/// A player's first press counts even if the recording held the same key across the checkpoint.
+pub fn practice(mut h: [u32], mut o: [u32], box: Inbox = Inbox {}) -> u32 {
+    if o.len() != OUTPUT || h.len() != history(box) || o[rend.pixels.FORM] != rend.pixels.FORM_FULL ||
+       o[rend.pixels.ACCESS] != rend.pixels.ACCESS_REPLAY || o[rend.pixels.FLAGS] & OVER != 0 { return 0 }
+    for i in 0..NOTES { h[i] = 0 }
+    o[rend.pixels.HELD] = 0
+    o[rend.pixels.KEYS] = 0
+    o[rend.pixels.CUES] = 0
+    o[rend.pixels.FLAGS] = still(o[rend.pixels.FLAGS]) | rend.pixels.DIRTY
     1
 }
 
@@ -227,7 +280,10 @@ priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = 
         } else {
             if kind == 0 || kinds & (1 << kind) != 0 { return false }
             kinds |= 1 << kind
-            if kind == SCREEN {
+            if SAVE_SCHEMA != 0 && kind == SAVED_WORLD {
+                // The tape repeats this batch at input zero. Only open applies it.
+                if n == 0 || n > box.words.to_u64() || h[at + 2] == 0 || h[at + 2] > SAVE_SCHEMA { return false }
+            } else if kind == SCREEN {
                 let .Some(next) = box.size(h[at + 2..at + 2 + n]) else { return false }
                 if FINGERS != 0 && !opening && o[CONTACTS] != 0 && size != next { return false }
                 size = next
@@ -280,6 +336,16 @@ priv fn receive<W: Game>(box: Inbox, size: Screen, mut w: W, mut h: [u32], mut o
     h[NOTES] = 0
 }
 
+priv fn snapshot<W: Game>(box: Inbox, w: W, mut h: [u32]) -> bool {
+    let at = NOTES + 2
+    let end = at + box.words.to_u64()
+    for i in at..end { h[i] = 0 }
+    let n = W.snapshot(w, mut h[at..end])
+    if n == 0 || n > box.words || h[at] != SAVE_SCHEMA { return false }
+    h[NOTES + 1] = n
+    true
+}
+
 priv fn send<W: Game>(words: u32, w: W, mut h: [u32]) -> bool {
     let end = NOTES + 2 + words.to_u64()
     for i in NOTES + 2..end { h[i] = 0 }
@@ -296,6 +362,10 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
     let size = if SCREEN != 0 { current(o) } else { Screen { width: rules.width.to_i32(), height: rules.height.to_i32() } }
     if (messages || p.len() != 0) && h.len() != history(box) { return 0 }
     if messages && !batch(box, h, mut size, o) { return 0 }
+    if SAVE_SCHEMA != 0 {
+        if !messages { return 0 }
+        h[NOTES + 1] = 0
+    }
     if SERVER != 0 && !sound_facts<W>(box, mut r, mut h) { return 0 }
     let start = h.len() - PLACES
     if SCREEN != 0 {
@@ -349,7 +419,12 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
         1 => { flags |= rend.pixels.WON },
         _ => { flags |= rend.pixels.LOST },
     }
-    if rules.saves {
+    if SAVE_SCHEMA != 0 {
+        if player && o[rend.pixels.ACCESS] == rend.pixels.ACCESS_LIVE && W.checkpoint(r[0]) {
+            if !snapshot<W>(box, r[0], mut h) { return 0 }
+            flags |= rend.pixels.SAVE
+        }
+    } else if rules.saves {
         o[rend.pixels.PROFILE] = W.profile(r[0])
         if o[rend.pixels.PROFILE] != o[rend.pixels.OPENED] { o[rend.pixels.EARNED] = 1 }
         if player && o[rend.pixels.ACCESS] == rend.pixels.ACCESS_LIVE && o[rend.pixels.EARNED] != 0 { flags |= rend.pixels.SAVE }
@@ -439,7 +514,7 @@ pub fn list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists: [rend.
         rend.picture_pages(mut lists, h[h.len() - PLACES..])
     }
     if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut lists[0]) } else { W.draw(r[0], p[0], alpha, mut lists[0]) }
-    if !lists[0].finish() { return 0 }
+    if !lists[0].finish_list() { return 0 }
     o[rend.pixels.FLAGS] = o[rend.pixels.FLAGS] & (0xffffffff ^ rend.pixels.DIRTY)
     1
 }

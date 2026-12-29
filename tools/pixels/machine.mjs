@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { tapeCodec } from "./tape.mjs"
-import { artwork, wasm } from "./build.mjs"
+import { artwork, headless } from "./build.mjs"
 
 // Values shared with the Blood session and both players.
 const SEEDED = 0 // access, never persistent
@@ -60,7 +60,7 @@ export function pictureMessage(kind, places, inbox) {
 
 /** `dir` names the folder of an earlier build whose rules should play. */
 export async function machine(project, visual = false, interactive = false, dir) {
-  const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : wasm(project, true), visual && project.art && artwork(project)])
+  const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : headless(project), visual && project.art && artwork(project)])
   const art = packed && inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: ART_LIMIT })
   const world = await fromModule(project, readFileSync(module), { art, visual, interactive })
   return dir && !measures(world) ? fromModule({ ...project, metrics: {} }, readFileSync(module), { art, visual, interactive }) : world
@@ -77,7 +77,16 @@ export async function fromModule(project, bytes, options) {
   const { instance: { exports: game } } = await WebAssembly.instantiate(bytes, {})
   game.__wasm_call_ctors()
   const sized = project.typed ? { ...project, words: (game.rend_size() >>> 0) / 4 } : project
-  return connect(sized, tapeCodec(sized), game, options)
+  // connect allocates too and may grow the memory, so the view waits for it. This stays out of connect, which the site serves.
+  const at = game.rend_press && game.blood_alloc(12, 16) >>> 0
+  if (at === 0) throw Error("Wasm allocation failed.")
+  const world = connect(sized, tapeCodec(sized), game, options)
+  if (!at) return world
+  const { keys, width, height } = project, pressed = new Uint32Array(game.memory.buffer, at, 3)
+  return Object.assign(world, {
+    // [keys, x, y] of a simple player, or nothing when the game's own policy decides. The next call reuses the array.
+    press: (policy, seed, tick) => game.rend_press(policy, seed, tick, keys, width, height, at, 3) ? pressed : undefined,
+  })
 }
 
 export function connect(project, codec, game, { art, visual = false, interactive = false } = {}) {

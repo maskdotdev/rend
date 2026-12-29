@@ -1,0 +1,278 @@
+namespace worker_entry
+
+// Plays one run of either kind of game and writes its recording. docs/pixels.md describes the commands. The inputs,
+// the order of calls and the bytes match tools/pixels/agent.mjs, machine.mjs and platform/web/pixel-tape.mjs.
+
+const TICKS: u32 = 216000 // one hour at 60 ticks per second
+const POLICIES: u32 = @POLICIES@
+const METRICS: u64 = @METRICS@
+
+// The recording. A run packs x, y and its length - 1 into its second word.
+const MAGIC: u32 = @MAGIC@
+const PROFILE: u32 = @PROFILE@
+const Y_SHIFT: u32 = @YSHIFT@
+const RUN_SHIFT: u32 = @RUNSHIFT@
+const RUN_UNIT: u32 = 1 << RUN_SHIFT
+const MAX_RUN: u32 = 1 << (32 - RUN_SHIFT)
+const TAIL: u64 = 2097152 // words of messages in one run
+const MESSAGES: u32 = 0x80000000 // in the length, when a tail of messages follows the runs
+
+// Where the session expects messages. Without any, INBOX_ROOM is 0.
+const LENGTH: u64 = 32
+const INBOX: u64 = @INBOXAT@
+const INBOX_ROOM: u64 = @INBOXROOM@
+const PLACES: u64 = @PLACES@
+const PICTURES: u32 = @PICTURES@
+const PENDING: u32 = 2 // the top two bits of a place whose file was already on its way before this tick
+const OPENING: [u32; @OPENINGS@] = [@OPENING@] // the stage chosen with --screen
+
+struct Refused { message: str }
+
+struct Tape { keep: bool, magic: u32 = MAGIC, runs: Vec<u32> = [], tail: Vec<u32> = [], length: u32 = 0, words: u64 = 0 }
+
+fn fold(hash: u32, word: u32) -> u32 { (hash ^ word).wrapping_mul(16777619) }
+
+fn Tape.append(mut t: Tape, keys: u32, x: u32, y: u32, batch: [u32]) fails { Refused } {
+    t.append_first(keys, x, y, batch, OPENING)?
+}
+
+// A branch inherits the recorded opening, including its stage dimensions.
+fn Tape.append_first(mut t: Tape, keys: u32, x: u32, y: u32, batch: [u32], initial: [u32]) fails { Refused } {
+    let opening = if t.length == 0 { initial.len() } else { 0 }
+    let count = opening + batch.len()
+    if t.length >= TICKS || (count != 0 && t.words + count + 2 > TAIL) {
+        fail Refused { message: "The run exceeds the one-hour recording limit." }
+    }
+    // Unsaved runs still enforce the recording limits without allocating a tape.
+    if count != 0 { t.words += count + 2 }
+    if !t.keep { t.length += 1; return }
+    let event = x | (y << Y_SHIFT)
+    let used = t.runs.len()
+    if used != 0 && t.runs[used - 2] == keys && t.runs[used - 1] & (RUN_UNIT - 1) == event &&
+        (t.runs[used - 1] >> RUN_SHIFT) + 1 < MAX_RUN {
+        t.runs[used - 1] += RUN_UNIT
+    } else {
+        t.runs.push(keys)
+        t.runs.push(event)
+    }
+    if count != 0 {
+        t.tail.push(t.length)
+        t.tail.push(count.to_u32())
+        for i in 0..opening { t.tail.push(initial[i]) }
+        for word in batch { t.tail.push(word) }
+    }
+    t.length += 1
+}
+
+fn Tape.encode(t: Tape, seed: u32, profile: u32, world: u32) -> Vec<u8> {
+    let tail = t.tail.len()
+    let length = if tail == 0 { t.length } else { t.length | MESSAGES }
+    // The checksum covers the whole file with its own word at zero.
+    let sum = fold(fold(fold(fold(fold(fold(2166136261, t.magic), seed), profile), length), world), 0)
+    for word in t.runs { sum = fold(sum, word) }
+    for word in t.tail { sum = fold(sum, word) }
+    if tail != 0 { sum = fold(sum, tail.to_u32()) }
+
+    let out = std.bytes.Bytes.with_capacity((7 + t.runs.len() + tail) * 4)
+    for word in [t.magic, seed, profile, length, world, sum] { out.push_u32_le(word) }
+    for word in t.runs { out.push_u32_le(word) }
+    for word in t.tail { out.push_u32_le(word) }
+    if tail != 0 { out.push_u32_le(tail.to_u32()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// Puts one tick's messages where the session reads them. Files that were already on their way arrive after those of
+// a script. Returns how many words the tick holds.
+fn deliver(mut notes: [u32], batch: [u32], arrivals: bool) -> u64 fails { Refused } {
+    let places = notes.len() - PLACES
+    let ready: u64 = 0
+    if arrivals {
+        for i in 0..PLACES { if notes[places + i] >> 30 == PENDING { ready += 1 } }
+    }
+    let count = batch.len() + if ready == 0 { 0 } else { 2 + 2 * ready }
+    if count > INBOX_ROOM { fail Refused { message: "Invalid message batch for this game." } }
+    if INBOX_ROOM == 0 { return 0 }
+    for i in 0..batch.len() { notes[INBOX + i] = batch[i] }
+    if ready != 0 {
+        let at = INBOX + batch.len()
+        notes[at] = PICTURES
+        notes[at + 1] = (2 * ready).to_u32()
+        at += 2
+        for i in 0..PLACES {
+            let file = notes[places + i]
+            if file >> 30 != PENDING { continue }
+            notes[at] = i.to_u32()
+            notes[at + 1] = file & 0x3fffffff
+            at += 2
+        }
+    }
+    notes[LENGTH] = count.to_u32()
+    count
+}
+
+/// What the author has to change after the game refused an input, or the usual sentence.
+fn refused(notes: [u32], usual: str) -> str {
+    let why = @REASON@
+    if why == "" { usual.clone() } else { why }
+}
+
+fn open(mut run: @PREFIX@RendRun, seed: u32, profile: u32)@NEEDS@ fails { Refused } {
+    let _ = deliver(mut run.notes, OPENING, false)?
+    if !run.open(seed, profile) { fail Refused { message: "The game refused to open seed ${seed} with profile ${profile}." } }
+    if profile > PROFILE { fail Refused { message: "Replay profile must be an integer from 0 to ${PROFILE}" } }
+}
+
+fn tick(mut run: @PREFIX@RendRun, mut tape: Tape, keys: u32, x: u32, y: u32, batch: [u32])@NEEDS@ fails { Refused } {
+    let count = deliver(mut run.notes, batch, true)?
+    // The recording repeats the chosen stage with its first input, which leaves no room for another one.
+    if OPENING.len() != 0 && tape.length == 0 && names(batch, OPENING[0]) { fail Refused { message: "Invalid engine message." } }
+    if !run.advance(keys, x, y) {
+        fail Refused { message: refused(run.notes, "The game refused input ${tape.length} with keys ${keys} at ${x},${y}.") }
+    }
+    tape.append(keys, x, y, run.notes.view_of()[INBOX..INBOX + count])?
+}
+
+fn names(batch: [u32], kind: u32) -> bool {
+    let at: u64 = 0
+    while at + 1 < batch.len() {
+        if batch[at] == kind { return true }
+        at += 2 + batch[at + 1].to_u64()
+    }
+    false
+}
+
+fn outcome(run: @PREFIX@RendRun) -> u32@NEEDS@ fails { Refused } {
+    let result = run.read_outcome()
+    if result > 2 { fail Refused { message: "The game returned the unknown outcome ${result}." } }
+    result
+}
+
+/// Groups of ticks, keys, x, y, the number of message words and those words. All of it is checked before play.
+fn steps(bytes: [u8]) -> Vec<u32> fails { Refused } {
+    let bad = "The input script is damaged."
+    if bytes.len() % 4 != 0 || bytes.len() == 0 { fail Refused { message: bad } }
+    let words = Vec.with_capacity<u32>(bytes.len() / 4)
+    for i in 0..bytes.len() / 4 {
+        let at = 4 * i
+        words.push(bytes[at].to_u32() | bytes[at + 1].to_u32() << 8 | bytes[at + 2].to_u32() << 16 | bytes[at + 3].to_u32() << 24)
+    }
+    let at: u64 = 0
+    let total: u64 = 0
+    while at < words.len() {
+        if words.len() - at < 5 || words[at] == 0 || words[at + 4].to_u64() > words.len() - at - 5 { fail Refused { message: bad } }
+        total += words[at].to_u64()
+        if total > TICKS.to_u64() { fail Refused { message: "The input script needs at most ${TICKS} ticks in total." } }
+        at += 5 + words[at + 4].to_u64()
+    }
+    words
+}
+
+fn play(seed: u32, policy: u32, limit: u32, script: Option<Vec<u32>>, save: str) -> str
+    needs { std.sys.Fs@SERVICE@ } fails { Refused } {
+    let run = @PREFIX@RendRun.new()
+    let tape = Tape { keep: save != "-" }
+    let profile = if script.is_some() { 0 } else { @PREFIX@RendRun.read_start_profile(policy) }
+    open(mut run, seed, profile)?
+    if script is .Some(words) {
+        let at: u64 = 0
+        while at < words.len() {
+            let end = at + 5 + words[at + 4].to_u64()
+            // A script may play past an outcome, for instance to start another round.
+            for _ in 0..words[at] {
+                tick(mut run, mut tape, words[at + 1], words[at + 2], words[at + 3], words.view_of()[at + 5..end])?
+            }
+            at = end
+        }
+    } else {
+        while tape.length < limit && outcome(run)? == 0 {
+            let keys = run.read_agent(policy)@ERROR@
+            tick(mut run, mut tape, keys, 0, 0, [])?
+        }
+    }
+
+    let state = run_state(run)?
+    if tape.length == 0 { fail Refused { message: "Replay has no ticks to encode" } }
+    if save != "-" {
+        try { std.sys.Fs.write(save, tape.encode(seed, profile, run.hash()))? } catch {
+            std.sys.IoError { .. } => fail Refused { message: "Cannot write the recording to ${save}." },
+        }
+    }
+    "{\"seed\":${seed},\"inputs\":${tape.length},${state[1..]}\n"
+}
+
+fn run_state(run: @PREFIX@RendRun) -> str@NEEDS@ fails { Refused } {
+    let ended = outcome(run)?
+    let fields = Vec.filled(METRICS, 0u32)
+    if METRICS != 0 && run.read_observe(mut fields).to_u64() != METRICS {
+        fail Refused { message: "The game did not measure the ${METRICS} metrics of its project." }
+    }
+    let hash = run.hash()
+    let result = if ended == 0 { "running" } else if ended == 1 { "win" } else { "loss" }
+    let labels: [str; @METRICS@] = [@LABELS@]
+    let measured = ""
+    for i in 0..METRICS {
+        if i != 0 { measured.push(",") }
+        measured.push("\"${labels[i]}\":${fields[i]}")
+    }
+    "{\"outcome\":\"${result}\",\"metrics\":{${measured}},\"hash\":${hash}}"
+}
+
+fn whole(text: str, min: u32, max: u32) -> Option<u32> {
+    if text.is_empty() || text.len() > 10 { return .None }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let digit = text.byte(i)
+        if digit < 48 || digit > 57 { return .None }
+        value = value * 10 + (digit - 48).to_u64()
+    }
+    if value < min.to_u64() || value > max.to_u64() { .None } else { .Some(value.to_u32()) }
+}
+
+fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: single SEED POLICY(below ${POLICIES}) LIMIT(1..${TICKS}) SCRIPT|- SAVE|-")
+    2
+}
+
+fn launch(args: [str]) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio@SERVICE@@TRAPPING@ } {
+    @VALIDATE@if args.len() >= 3 && args[0] == "recording" {
+        try {
+            let bytes = std.sys.Fs.read(args[1])?
+            let t = decode(bytes)?
+            @QUESTIONS@
+            let report = branch(t, args[2..])?
+            std.sys.Stdio.write_out("${report.trim()}\n")?
+            return 0
+        } catch {
+            Refused { message } => { std.sys.Stdio.eprintln(message); return 1 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${path}: ${kind.message()}"); return 1 },
+        }
+    }
+    if args.len() == 6 && (args[0] == "probe" || args[0] == "probe-run" || args[0] == "probe-trace") { return probe(args) }
+    if args.len() != 5 { return usage() }
+    let .Some(seed) = whole(args[0], 0, 0xffffffff) else { return usage() }
+    // A script chooses every input, so it needs neither a policy nor a limit.
+    let scripted = args[3] != "-"
+    let policy = whole(args[1], 0, 0xffffffff) ?? 0xffffffff
+    let limit = whole(args[2], 1, TICKS) ?? 0
+    if !scripted && (policy >= POLICIES || limit == 0) { return usage() }
+    try {
+        let script: Option<Vec<u32>> = .None
+        if scripted { script = .Some(steps(std.sys.Fs.read(args[3])?)?) }
+        let report = play(seed, policy, limit, script, args[4])?
+        std.sys.Stdio.write_out(report)?
+        0
+    } catch {
+        Refused { message } => {
+            std.sys.Stdio.eprintln(message)
+            1
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Cannot read the input script or write the result.")
+            1
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host@SERVICE@@TRAPPING@ } { launch(std.os.args()) }
+}

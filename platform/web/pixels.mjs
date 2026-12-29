@@ -45,14 +45,14 @@ const seeded = /^\d+$/.test(seedText) && Number(seedText) <= 0xffffffff;
 let seed = seeded ? Number(seedText) : crypto.getRandomValues(new Uint32Array(1))[0];
 const testing = option("test") !== null;
 let demo = !@PLAYTEST@ && !!project.demo && (option("demo") !== null || "@DEMO@" === "1");
-const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording;
+const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording && !(@BOUNDED@ && @PLAYTEST@);
 let watch, capture, played = 0;
 let exhausted = false;
 const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"] : []), ...(@TYPED@ && !@CONTINUOUS@ ? ["Escape"] : [])]);
 
 // Memory
 
-let context, game, presenter, overlay, ear, music, vibration, settings, witness, stopwatch;
+let context, game, presenter, hints, screenPad, ear, music, vibration, settings, witness, stopwatch;
 let reader, readerAt, deferred, pictures;
 let form, formAt;
 const wheel = @WHEEL@ ? trackWheel() : null;
@@ -139,6 +139,7 @@ function load() {
   } catch { return 0; } // storage may be blocked, for example on file://
 }
 
+let checkpoints, opening;
 let saved = @SAVES@ ? load() : 0;
 
 // A blocked write leaves the old value, so the next change tries again.
@@ -206,7 +207,7 @@ let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until relea
 function release(leaving = false) {
   contacts.clear();
   if (@READER@) deferred = null;
-  if (@OVERLAY@) { overlay?.release(); padded = 0; }
+  if (@BUTTONS@) { screenPad?.clear(true); padded = 0; }
   pressing = false;
   ask("rend_cancel", BLUR, leaving, paceAt, PACE);
   padLock = PAD_BUTTONS;
@@ -277,7 +278,7 @@ function readPads() {
 
 function nextKeys() {
   let held = padKeys | (pressing ? primary : 0);
-  if (@OVERLAY@) held |= padded;
+  if (@BUTTONS@) held |= padded;
   for (const code of down) held |= bindings[code];
   for (const contact of contacts.values()) held |= contact.keys;
   return ask("rend_keys", held, out[HELD], POINT, paceAt, PACE);
@@ -404,10 +405,14 @@ function restart(profile, first, resizing = false) {
   if (@SCREEN@) {
     stage.open(watch ? watch.first ?? null : first);
     px = py = 0;
+  } else if (@BOUNDED@) {
+    opening = watch ? watch.first : first ?? checkpoints?.opening();
+    messages.before(false, opening);
   } else if (@MESSAGES@) messages.before(false);
   const version = watch?.version ?? project.tape.version;
   const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
   call("rend_open", seed, profile, version, access, ...session);
+  if (@BOUNDED@ && checkpoints && opening && !watch) checkpoints.record(new Uint32Array(buffer, historyAt, HISTORY));
   if (@SERVER@) server.open();
   if (@PICTURES@) pictures.follow();
   accept();
@@ -422,13 +427,14 @@ function restart(profile, first, resizing = false) {
   if (@PREVIEW@) opened = { seed, profile, version };
   played = 0;
   exhausted = false;
-  capture = new Tape(seed, ask("rend_profile", runAt, SPAN), version);
+  capture = @PRACTICE@ ? watch : new Tape(seed, ask("rend_profile", runAt, SPAN), version);
   if (@MESSAGES@) reportRest();
   if (@PLAYTEST@) witness.begin();
   dirty = true;
 }
 
 function takeOver(home = false) {
+  if (@PRACTICE@ && practice) return; // a press while an earlier start is being rebuilt
   demo = false;
   watch = null;
   if (@SCREEN@) stage.resume();
@@ -444,12 +450,12 @@ function takeOver(home = false) {
 
 function download() {
   if (@PREVIEW@ && mixed === capture) return window.alert("The game changed during this session. Reopen it to start another recording.");
-  if (exhausted) {
+  if (!@PRACTICE@ && exhausted) {
     window.alert("This session exceeded the replay limit. Reopen the game to start another recording.");
     return;
   }
   if (!capture?.length) return;
-  const blob = new Blob([capture.encode(run)], { type: "application/octet-stream" });
+  const blob = new Blob([@PRACTICE@ ? practice.bytes : capture.encode(run)], { type: "application/octet-stream" });
   const link = document.createElement("a");
   link.download = `${title}-${seed}-${capture.length}.${project.tape.extension}`;
   link.href = URL.createObjectURL(blob);
@@ -476,8 +482,9 @@ function step(delay, input, restoring) {
   }
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
+    if (@BOUNDED@ && !input && !demo && !capture.length && opening) messages.add(opening, opening.length);
     // A run that is over takes nothing, and one that waits goes on only with a new press.
-    if (@SERVER@ && !demo && !input && !(flags & (WON | LOST)) &&
+    if (@SERVER@ && !@PRACTICE@ && !demo && !input && !(flags & (WON | LOST)) &&
         (!(flags & WAIT) || keys & ~(out[HELD] | POINT | BLUR))) server.queue(messages);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
@@ -492,6 +499,7 @@ function step(delay, input, restoring) {
   call("rend_advance", keys, x, y, watch || (@PREVIEW@ && input) ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
   if (@PLAYTEST@) trying = null;
   accept();
+  if (@PRACTICE@ && flags & RESTART) return retry();
   if (flags & RESTART) {
     if (@TYPED@ && !seeded && !testing) seed = crypto.getRandomValues(new Uint32Array(1))[0];
     restart(saved);
@@ -499,7 +507,7 @@ function step(delay, input, restoring) {
     return;
   }
   // Practice is disposable, so the game never asks to record or save it.
-  if (flags & RECORD && !exhausted) {
+  if (!@PRACTICE@ && flags & RECORD && !exhausted) {
     exhausted = !(@MESSAGES@ ? messages.append(capture, out[KEYS], x, y) : capture.append(out[KEYS], x, y));
   }
   if (@PICTURES@ && flags & RECORD) pictures.follow();
@@ -510,15 +518,19 @@ function step(delay, input, restoring) {
   }
   if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
     messages.consumed();
-    if (@SERVER@) server.consumed();
+    if (@SERVER@ && !@PRACTICE@) server.consumed();
     if (@TYPING@) form.consumed();
     reportRest();
-    messages.start(); // the first live tick after a replay or demo
-    messages.dispatch();
-    if (@SERVER@) server.dispatch();
+    if (!@PRACTICE@) { // practice never reaches a live service
+      messages.start(); // the first live tick after a replay or demo
+      if (!@BOUNDED@) messages.dispatch();
+      if (@SERVER@) server.dispatch();
+    }
   }
   if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
+  if (@PRACTICE@ && watch && played < watch.length) return; // skip effects while seeking or verifying
   if (@SAVES@ && flags & SAVE) save();
+  if (@BOUNDED@ && checkpoints && flags & SAVE) checkpoints.record(new Uint32Array(buffer, historyAt, HISTORY));
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
   if ((@SOUNDS@ || @VIBRATION@ && !watch && !demo) && flags & RECORD && !(@PREVIEW@ && input)) {
     call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
@@ -612,8 +624,22 @@ const frame = guard((now) => {
     wait();
     return;
   }
+  if (@PRACTICE@ && (practice.seeking || practice.loss)) {
+    if (!practice.seeking) {
+      if (dirty) draw(256);
+      if (@READER@) reader.show(now);
+    }
+    if (@SOUNDS@) ear.follow(run, false);
+    tellPractice();
+    last = -1;
+    wait();
+    return;
+  }
   const begun = performance.now();
-  if (@PACE@) stopwatch.picture(now, @QUADS@ ? picture[32] : 0);
+  if (@PACE@ && stopwatch.picture(now, @QUADS@ ? picture[32] : 0) === false) {
+    wait();
+    return;
+  }
   const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
   last = now;
   // A one-off decode counts towards simulation time. Leave it out of the
@@ -633,16 +659,17 @@ const frame = guard((now) => {
     dirty = true;
   }
   for (let i = 0; i < count; i++) {
-    const ran = step(i / 60);
+    const ran = @PRACTICE@ ? practiceStep(i / 60) : step(i / 60);
     if (@PICTURES@ && ran === false) break;
   }
 
   const alpha = ask("rend_blend", count, shownAlpha, flags & SMOOTH && interval < SMOOTH_BELOW, paceAt, PACE);
   if (dirty || alpha !== shownAlpha) draw(alpha);
   if (@READER@) reader.show(now);
-  if (@OVERLAY@) {
+  if (@PRACTICE@) tellPractice();
+  else if (@TYPED@) {
     const waits = flags & WON ? "won" : flags & LOST ? "lost" : capture.length ? "rest" : "start";
-    overlay.tell(!@TYPED@ ? null : watch ? "replay" : flags & WAIT ? waits : null);
+    hints.tell(watch ? "replay" : flags & WAIT ? waits : null);
   }
   // Only at the five-tick limit can rend_take drop time. Two ticks are normal at 30 Hz.
   if (@VIBRATION@) vibration.show(count < 5 && focused);
@@ -652,6 +679,188 @@ const frame = guard((now) => {
   workMs += performance.now() - begun;
   wait();
 });
+
+// Practice from a recorded loss of a typed world. Only ./rend replay --rematch asks for it and other pages drop it all.
+//
+// Verifying the recording leaves two copies, the world just before the chosen input and the loss itself. A retry
+// restores the first and Escape the second. Only an earlier start plays the recording from its beginning again.
+
+let practice; // set once the whole recording has been verified
+
+function remember() {
+  const kept = { at: played, run: run.slice(), previous: new Uint32Array(buffer, previousAt, WORDS).slice(),
+    history: new Uint32Array(buffer, historyAt, HISTORY).slice(), output: out.slice() };
+  if (@SCREEN@) kept.stage = stage.first();
+  if (@FINGERS@) {
+    // The queue lists the recorded fingers that are still down here, each to be canceled. Keep them as down.
+    messages.before(false);
+    fingers.queue(messages);
+    const from = 34 + project.messages.words;
+    kept.contacts = new Uint32Array(buffer, historyAt, HISTORY).slice(from, from + messages.length);
+    for (let i = 2; i < kept.contacts.length; i++) kept.contacts[i] = kept.contacts[i] & 0xfffffff | 1 << 28;
+    messages.before(false);
+  }
+  return kept;
+}
+
+// The page's helpers write into the space for messages, so the memory of the session comes back after them.
+function recall(kept) {
+  const history = new Uint32Array(buffer, historyAt, HISTORY);
+  if (@SCREEN@) {
+    stage.open(kept.stage);
+    stage.consumed(0); // the world already has this size
+  }
+  if (@FINGERS@) {
+    fingers.reset();
+    history.set(kept.contacts, 34 + project.messages.words);
+    fingers.consumed(kept.contacts.length, true);
+  }
+  run.set(kept.run);
+  new Uint32Array(buffer, previousAt, WORDS).set(kept.previous);
+  history.set(kept.history);
+  out.set(kept.output);
+  if (@PICTURES@) pictures.follow();
+  played = kept.at;
+}
+
+// Nothing pressed or heard before a change of place may go on after it.
+function settle() {
+  accept();
+  down.clear();
+  release();
+  pace[TAPS] = 0;
+  if (@WHEEL@) wheel.reset();
+  if (@VIBRATION@) vibration.stop();
+  if (@MUSIC@) music.pause();
+  if (@READER@) {
+    reader.reset(readerAt, buffer);
+    reader.read(game, runAt, out[ROUTE], true, false);
+  }
+  if (@TYPING@) {
+    form.reset(formAt, buffer);
+    form.read(game, runAt, out[ROUTE]);
+  }
+  last = -1;
+  dirty = true;
+}
+
+function retry() {
+  const { tape, start } = practice, [, x, y, batch] = tape.at(start.at);
+  practice.loss = false;
+  practice.first = batch && [0, 0, 0, batch];
+  recall(start);
+  call("rend_practice", historyAt, HISTORY, outAt, OUTPUTS);
+  if (@PAD@) out[HELD] = padKeys; // a stick that is still held is no new press
+  settle();
+  px = x;
+  py = y;
+}
+
+function showLoss() {
+  practice.loss = true;
+  recall(practice.end);
+  settle();
+}
+
+// Yield between chunks on long recordings. During launch there is no frame loop to upload a picture.
+async function playPrefix(until, checkpoint) {
+  let start, length = until, since = performance.now();
+  while (played < until) {
+    // A script may keep sending inputs after the game ends. Verify that tail, but never practice it.
+    if (played < length && flags & (WON | LOST)) length = played;
+    if (played === checkpoint) start ??= remember();
+    if (step(0) === false || (!(played & 255) && performance.now() - since > 8)) {
+      if (@PICTURES@) pictures.upload();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      since = performance.now();
+    }
+  }
+  return { start, length };
+}
+
+async function seek(action) {
+  const { tape, start, length } = practice, at = ask("rend_practice_at", length, action ? start.at : 0xffffffff, action);
+  if (at !== start.at) {
+    practice.seeking = true;
+    watch = tape;
+    if (at > start.at) recall(start);
+    else restart(tape.profile);
+    await playPrefix(at);
+    practice.start = remember();
+    watch = null;
+    practice.seeking = false;
+  }
+  retry();
+}
+
+// The messages recorded with the first input arrive with the first press. Live ones follow a tick later.
+function practiceStep(delay) {
+  const { first } = practice;
+  if (!first) return step(delay);
+  const batch = first[3];
+  if (@PICTURES@ && pictures.waiting(batch)) return false;
+  if (@SCREEN@) for (let i = 0; i < batch.length; i += 2 + batch[i + 1]) if (batch[i] === project.screen.kind) {
+    px = Math.min(px, batch[i + 2] - 1);
+    py = Math.min(py, batch[i + 3] - 1);
+  }
+  step(delay, first, true);
+  if (flags & RECORD) practice.first = null;
+}
+
+const practiceKeys = @PRACTICE@ && { KeyR: ["R", "Retry"], BracketLeft: ["[", "Earlier"], BracketRight: ["]", "Later"],
+  Escape: ["Esc", "Loss"] };
+
+function practiceKey(code) {
+  if (practice.seeking) return;
+  if (code === "KeyR") retry();
+  else if (code === "Escape") showLoss();
+  else seek(code === "BracketLeft" ? 1 : 2).catch(fail);
+}
+
+function practiceBar() {
+  const bar = document.createElement("div"), label = document.createElement("span");
+  bar.id = "practice";
+  bar.style.cssText = "position:fixed;z-index:3;top:max(6px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);" +
+    "display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px 6px;width:max-content;max-width:96vw;" +
+    "padding:3px 8px;border-radius:8px;background:#050912c0;font-size:12px;pointer-events:none";
+  label.setAttribute("role", "status");
+  bar.append(label);
+  for (const [code, [key, name]] of Object.entries(practiceKeys)) {
+    const button = document.createElement("button");
+    button.textContent = bindings[code] ? name : `${name} ${key}`; // a key that the game uses stays with the game
+    button.tabIndex = -1;
+    button.style.cssText = "min-height:32px;padding:0 9px;border:1px solid #ffedcc55;border-radius:6px;background:#ffedcc18;" +
+      "color:inherit;font:inherit;pointer-events:auto;touch-action:manipulation";
+    listen(button, "mousedown", event => event.preventDefault()); // the keyboard stays with the game
+    listen(button, "click", () => practiceKey(code));
+    bar.append(button);
+  }
+  app.append(bar);
+  return label;
+}
+
+function tellPractice() {
+  const { label, start, length, loss, seeking } = practice;
+  const state = seeking ? "Finding the moment" : loss ? "The recorded loss" : flags & WON ? "You made it" :
+    flags & LOST ? "Lost again" : flags & WAIT ? "Press a control to play" : "Practice";
+  if (practice.told === state && practice.toldAt === start.at) return;
+  practice.told = state;
+  practice.toldAt = start.at;
+  label.textContent = `${state} · from ${start.at} of ${length}`;
+}
+
+async function openPractice(bytes) {
+  const tape = watch, at = ask("rend_practice_at", tape.length, @PRACTICEAT@, 0);
+  if (at >= tape.length) throw Error(`Choose an input from 0 to ${tape.length - 1}.`);
+  const { start, length } = await playPrefix(tape.length, at);
+  if (!(flags & LOST)) throw Error("Practice needs a recording that ends in a loss.");
+  if (!length || (at >= length && @PRACTICEAT@ !== 0xffffffff)) throw Error("The run was already over before this input.");
+  practice = { tape, bytes, start, length, end: remember(), first: null, loss: false, seeking: false, label: practiceBar() };
+  for (const code in practiceKeys) navigatorKeys.add(code);
+  if (at >= length) await seek(0);
+  else retry();
+  tellPractice();
+}
 
 // Preview only. The offline player drops these unused functions.
 
@@ -699,7 +908,7 @@ function control({ op, input, count, tape, hash, first }) {
 }
 
 function status(op) {
-  if (@OVERLAY@) overlay.tell(null);
+  if (@TYPED@) hints.tell(null);
   const result = { paused, suspended: document.hidden, seed, practice: !!(flags & DISPOSABLE),
     inputs: capture.length, hash: worldHash(run) };
   if (op === "record" || op === "verify") {
@@ -842,6 +1051,7 @@ function attach() {
     if (!@CONTINUOUS@ && code === "Escape" && document.fullscreenElement) return; // leaving fullscreen already pauses
     event.preventDefault();
     if (repeat || down.has(code)) return;
+    if (@PRACTICE@ && !key && practiceKeys[code]) return practiceKey(code);
     if (code === "KeyF" && !key) return toggleFullscreen();
     if (code === "KeyV") return download();
     if (@VIBRATION@ && code === "KeyH" && !key) return vibration.toggle();
@@ -931,7 +1141,7 @@ async function start() {
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
-    presenter = @QUADS@ ? quadPresenter(surface, { ...hooks, pictures, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
+    presenter = @QUADS@ ? quadPresenter(surface, { ...hooks, pictures, preserve: testing || @PREVIEW@ }, @MATERIALS@) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (@SCREEN@ || !testing) sharpen();
   }
@@ -944,22 +1154,32 @@ async function start() {
   }
   if (@SOUNDS@ && @SETTINGS@) settings.slider("Sounds", ear.level);
   if (@VIBRATION@) vibration = createVibration(project.vibration, settings);
-  if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
-  if (@PACE@) stopwatch = createPace(surface, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() }, @QUADS@ ? display.quick : undefined);
+  if (@TYPED@) hints = createHints(project);
+  if (@BUTTONS@) {
+    screenPad = createButtons({ keys: {}, change: guard(press) });
+    createPads(project, screenPad);
+  }
+  if (@PACE@) stopwatch = createPace(surface, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() },
+    () => watch && { ticks: played, hash: worldHash(run) }, @QUADS@ ? display.quick : undefined);
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
   if (@TYPED@) run.fill(0); // Blood stops at a bool of 7, even to reset it
   game.rend_start(paceAt, PACE);
   call("rend_prepare", artAt, artWords, wallAt, WALL);
+  let original;
   if (recording) {
-    watch = openTape(await inflate(decode(recording)));
+    const bytes = await inflate(decode(recording));
+    if (@PRACTICE@) original = bytes;
+    watch = openTape(bytes);
     seed = watch.seed;
     demo = false;
   }
+  if (@BOUNDED@ && persistent) checkpoints = await openCheckpoints(project.save, fail);
   restart(watch ? watch.profile : saved);
   if (@MESSAGES@ && !watch && !demo) messages.start();
-  if ("@REMATCH@" === "1") {
+  if (@PRACTICE@) await openPractice(original);
+  else if ("@REMATCH@" === "1") {
     // Play the whole recording, so the game has its history before the first frame.
     while (watch) step(0);
     if (!(flags & REMATCH)) throw Error("The game offers no practice at the end of this replay.");
@@ -968,6 +1188,9 @@ async function start() {
   if (@READER@) reader.show(0);
   attach();
   if (testing) {
+    // A capture can suppress GPU work between samples. Invalidate the cached quad list
+    // when the harness requests a fresh picture, even at the same tick.
+    if (@QUADS@) listen(canvas, "contextrestored", presenter.wake);
     // A valid project name can also be a browser property, such as history.
     window.rendTest = Object.freeze({
       ...(@TYPED@ ? { waiting: () => !!(flags & WAIT) } : {}),
@@ -975,7 +1198,8 @@ async function start() {
       ...(@PACKETS@ ? { packets } : {}),
       snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
-        practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),
+        practicing: @PRACTICE@ ? !practice.loss && !practice.seeking : !!(flags & DISPOSABLE),
+        recorded: capture.length, watching: !!watch, played, ...(@PRACTICE@ ? { practiceAt: practice.start.at } : {}) }),
     });
   }
   wait();

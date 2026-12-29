@@ -1,0 +1,123 @@
+namespace projects
+
+// A worker sends little-endian frames, then one short JSON trailer. Own the
+// process as a linear value, so even an invalid condition closes the pipe.
+struct Trace {
+    child: std.sys.PipeChild,
+    buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536), cursor: u64 = 0,
+    seed: u32 = 0, profile: u32 = 0, length: u32 = 0, tick: u32 = 0,
+    used: Vec<u64> = [], delta: bool = false,
+    words: Vec<u32> = [], input: Vec<u32> = [],
+    detail: std.json.Value = .Null, end: std.json.Value = .Null,
+    rules: str, old: bool,
+}
+
+priv fn Trace.byte(mut t: Trace) -> u8 needs { std.sys.Process } fails { Invalid } {
+    if t.cursor >= t.buf.len() {
+        t.cursor = 0
+        t.buf.clear()
+        if (t.child.read_some(mut t.buf) ?? 0) == 0 {
+            t.child.read_stderr_some(mut t.buf) ?? 0
+            let why = std.text.from_utf8_lossy(t.buf.view_of()).trim().clone()
+            fail Invalid { message: if why == "" { "Incomplete inspection stream" } else { why } }
+        }
+    }
+    let value = t.buf.view_of()[t.cursor]
+    t.cursor += 1
+    value
+}
+
+priv fn Trace.word(mut t: Trace) -> u32 needs { std.sys.Process } fails { Invalid } {
+    if t.cursor + 4 <= t.buf.len() {
+        let n = std.bytes.load_u32_le(t.buf.view_of(), t.cursor)
+        t.cursor += 4
+        return n
+    }
+    let n = 0u32
+    for i in 0..4u32 { n = n | (t.byte()?.to_u32() << (8 * i)) }
+    n
+}
+
+fn Trace.start(mut t: Trace) needs { std.sys.Process } fails { Invalid } {
+    t.child.close_stdin()
+    let version = t.word()?
+    if version == 0x31544e52 { t.used.clear() }
+    else if version == 0x33544e52 { t.delta = true }
+    else if version != 0x32544e52 { fail Invalid { message: "Incompatible inspection stream" } }
+    let seed = t.word()?
+    let profile = t.word()?
+    let length = t.word()?
+    let size = t.word()?.to_u64()
+    if size == 0 || size > 16777216 || length == 0 || length > PLAY_MOST_TICKS.to_u32() {
+        fail Invalid { message: "Invalid inspection header" }
+    }
+    t.seed = seed
+    t.profile = profile
+    t.length = length
+    t.words = Vec.filled(size, 0u32)
+}
+
+fn Trace.next(mut t: Trace) -> bool needs { std.sys.Process } fails { Invalid } {
+    if !t.end.is_null() { return false }
+    let tick = t.word()?
+    if tick == 0xffffffff {
+        let len = t.word()?.to_u64()
+        if len > 1048576 { fail Invalid { message: "Invalid inspection trailer" } }
+        let raw = std.bytes.Bytes.with_capacity(len)
+        for _ in 0..len { raw.push_byte(t.byte()?) }
+        let result = std.json.Value.parse_bytes(raw.view_of()) ?? fail Invalid { message: "Unreadable inspection trailer" }
+        t.detail = field(result, "detail")
+        t.end = field(result, "end")
+        if !has(t.end, "recorded") { fail Invalid { message: "Missing inspection result" } }
+        if t.old {
+            t.end = without_keys(t.end, ["metrics"])
+            if !t.detail.is_null() { t.detail = without_keys(t.detail, ["metrics"]) }
+        }
+        return false
+    }
+    if tick > t.length { fail Invalid { message: "Invalid inspection tick" } }
+    t.tick = tick
+    if t.delta {
+        let next = 0u64
+        loop {
+            let at = t.word()?.to_u64()
+            if at == 0xffffffff { break }
+            if at < next || at >= t.words.len() || at % 32 != 0 { fail Invalid { message: "Invalid inspection block" } }
+            next = std.num.min(at + 32, t.words.len())
+            for i in at..next {
+                let word = t.word()?
+                t.words[i] = word
+            }
+        }
+    } else {
+        let count_words = if t.used.is_empty() { t.words.len() } else { t.used.len() }
+        for i in 0..count_words {
+            let at = if t.used.is_empty() { i } else { t.used[i] }
+            let word = t.word()?
+            t.words[at] = word
+        }
+    }
+    t.input.clear()
+    let count = t.word()?
+    if count > 2097155 { fail Invalid { message: "Invalid inspection input" } }
+    for _ in 0..count {
+        let word = t.word()?
+        t.input.push(word)
+    }
+    true
+}
+
+priv fn finish_trace(move t: Trace, move report: Result<std.json.Value, Invalid>) -> std.json.Value
+    needs { std.sys.Process } fails { Invalid } {
+    let Trace { child, .. } = move t
+    if report is .Err(problem) { child.abort(); fail Invalid { message: problem.message.clone() } }
+    let status = child.close_exit() ?? fail Invalid { message: "Could not finish inspection" }
+    if status != .Code(0) { fail Invalid { message: "Inspection worker stopped unexpectedly" } }
+    match move report { .Ok(value) => value, .Err(problem) => fail Invalid { message: problem.message.clone() } }
+}
+
+priv fn without_keys(obj: std.json.Value, keys: [str]) -> std.json.Value {
+    let b = std.json.object()
+    for name in core_keys(obj) { if !core_among(keys, name) { b.push(name, field(obj, name)) } }
+    b.finish()
+}

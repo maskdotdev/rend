@@ -1,0 +1,9 @@
+{
+  "id": "games.test.bell", "title": "Bell", "display": "Bell", "description": "Ring the bell six times with Space. Wait until it hangs still.",
+  "renderer": "quads", "width": 320, "height": 180,
+  "keys": 1, "bindings": { "Space": 1 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Strike" },
+  "policies": ["patient", "hasty"], "metrics": { "rung": "sum", "clashes": "sum", "ticks": "max" },
+  "tape": { "magic": ["BEL1"], "extension": "bell" },
+  "presentation": { "atlas": "atlas.png" }
+}

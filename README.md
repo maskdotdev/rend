@@ -2,7 +2,7 @@
 
 Rend is a game engine written in [Blood](https://blood-lang.org/). Play a game in a native window, run thousands of attempts without drawing a frame, then open one of those attempts in a browser and take control. The same game rules drive all three.
 
-[All games and commands](docs/games.md) · [Build a game](docs/pixels.md#start-a-project) · [Hot reload](docs/pixels.md#edit-a-running-game) · [Playtesting](docs/pixels.md#change-one-shot) · [Signed updates](docs/pixels.md#test-a-signed-update-locally) · [Architecture](docs/architecture.md)
+[Build your first game](docs/first-game.md) · [All games and commands](docs/games.md) · [Hot reload](docs/pixels.md#edit-a-running-game) · [Playtesting](docs/pixels.md#change-one-shot) · [Signed updates](docs/pixels.md#test-a-signed-update-locally) · [Architecture](docs/architecture.md)
 
 [![Riftfall in the Lost Conservatory. The knight swings as the moths mark the floor.](docs/riftfall.webp)](docs/milestone-10.md)
 
@@ -28,9 +28,11 @@ cd rend
 
 `./rend test` plays ten quick scenarios. `./tools/check` runs the full set and takes a few minutes. If a compiler is missing or too old, `./rend` stops before building and says what to install.
 
-For the examples below, add Node.js 22.16+ with npm. Building web pages also uses Bun. On a Mac, WebAssembly builds need `wasm-ld` from `brew install llvm lld`. See [toolchain setup](docs/preview.md#set-up-a-workstation). The artwork and sound effects are included.
+With Blood and a native compiler you can list games, [play a script or a bot](docs/pixels.md), compare thousands of seeds, replay a recording, [inspect a typed world](docs/worlds.md#find-out-why) and save an alternate branch. Blood also runs [game checks and difficulty tuning](docs/pixels.md#check-that-it-is-not-broken). Try `./rend check quiver --native` to run with just the native toolchain. For pictures, interactive players, exports and the full check suite, add Node.js 22.16+ with npm. Building web pages also uses Bun. On a Mac, WebAssembly builds need `wasm-ld` from `brew install llvm lld`. See [toolchain setup](docs/preview.md#set-up-a-workstation). The artwork and sound effects are included.
 
 ## Choose a game
+
+To start your own project, [copy Lantern](docs/first-game.md). Steer a moth through a moonlit forest, change the rules, replay a run and export a single page you can play offline.
 
 Use `./rend games` to see the playable projects, recording formats and agents. Every [game session](docs/games.md) supports the same development commands whether it draws pixels, sprites or a shader stage.
 

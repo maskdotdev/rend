@@ -1,0 +1,212 @@
+#!/bin/sh
+# Build both native CLIs from source with no JavaScript files, runtime or cached CLI.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+
+BLOOD=$(./rend blood-path --prepare)
+compiler=$(./rend tools native)
+BLOOD_CC=$(command -v "$compiler")
+case $BLOOD_CC in /*) ;; *) BLOOD_CC=$PWD/$BLOOD_CC ;; esac
+export BLOOD BLOOD_CC
+mkdir -p .rend/qa
+dir=$(mktemp -d "$PWD/.rend/qa/blood-only.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Blood resolves the whole workspace even when building just driver.main.
+mkdir "$dir/src" "$dir/bin"
+find engine examples tools platform benchmarks \
+    \( -name node_modules -o -name .rend -o -name .blood \) -prune -o \
+    -type f \( -name '*.blood' -o -name '*.[chm]' \) -print0 > "$dir/files"
+tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
+tar -xf "$dir/src.tar" -C "$dir/src"
+
+# A project outside the workspace and a catalog with only Blood sources and game data.
+mkdir -p "$dir/catalog/tools/export" "$dir/catalog/tools/pixels/worker" "$dir/catalog/examples"
+cp "$dir/src/rend" "$dir/catalog/"
+cp -R "$dir/src/tools/export/projects" "$dir/catalog/tools/export/"
+cp -R "$dir/src/tools/pixels/worker/src" "$dir/catalog/tools/pixels/worker/"
+cp tools/pixels/worker/package.blood tools/pixels/worker/*.blood.in "$dir/catalog/tools/pixels/worker/"
+cp -R "$dir/src/engine" "$dir/catalog/"
+mkdir -p "$dir/catalog/platform"
+cp -R "$dir/src/platform/quads" "$dir/catalog/platform/"
+cp -R templates/lantern "$dir/catalog/examples/"
+cp -R templates "$dir/catalog/"
+cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
+cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
+cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
+cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
+printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
+
+# Linux may have node in /usr/bin alongside the linker. Include just the build tools.
+for tool in sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
+            xcrun xcode-select clang ld as ar dsymutil; do
+    if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
+done
+(
+    cd "$dir/src"
+    PATH=$dir/bin
+    export PATH
+    (cd "$dir/catalog"
+        # Two cold readers must see a complete binary. Then remove compiler access.
+        ./rend games --json > games &
+        reader=$!
+        ./rend games lantern --json > by-name
+        wait "$reader"
+        grep -qF '"name":"lantern"' games
+        ./rend new "../my game" --quality light --json > created
+        grep -qF '"name":"mygame"' created
+        ./rend games "../my game" --json > fresh
+        grep -qF 'org.example.mygame' fresh
+        # No JS runtime, player module or cached worker. Concurrent recorders must agree,
+        # and an existing recording must survive another attempt to use its name.
+        ./rend playtest lantern --policy pilot --seed 27 --save one > single &
+        first=$!
+        (cd examples/lantern && ../../rend playtest . --policy pilot --seed 27 --save ../../two) > again
+        wait "$first"
+        cmp one two
+        grep -qF '"hash":3160438426' single
+        if ./rend playtest lantern --policy still --save one > invalid 2> reason; then exit 1; fi
+        grep -qF 'already exists' reason
+        cmp one two
+        printf '%s\n' '[{"keys":"Space","ticks":2},{"keys":"none"}]' > script
+        ./rend playtest lantern --inputs script --save scripted > report
+        grep -qF '"inputs":3' report
+        # Replay, change history, inspect it and start a practice run with no JS on PATH.
+        ./rend replay lantern one --at 0 --target headless > verified
+        grep -qF '"hash":3160438426' verified
+        ./rend inspect lantern one --at 1 --fields tick --json > first
+        grep -qF '"changed":{"tick":[0,1]}' first
+        old=$(sed -n 's/.*"rules":"\([0-9a-f]*\)".*/\1/p' first)
+        [ "${#old}" = 12 ]
+        ./rend inspect lantern scripted --track tick --json > ticks
+        grep -qF '"values":[0,1,2,3]' ticks
+        ./rend inspect lantern scripted --when 'tick >= 2' --json > spans
+        grep -qF '"from":2' spans
+        grep -qF '"to":4' spans
+        ./rend fork lantern scripted --recorded --at 0 --keys Space --save repeat > branch
+        cmp scripted repeat
+        ./rend fork lantern one --at 3 --keys none --policy pilot --save forked > branch
+        ./rend replay lantern forked > verified
+        ./rend replay lantern one --at 3 --practice script --save lesson > practice
+        grep -qF '"practiced":3' practice
+        ./rend replay lantern lesson > verified
+        ./rend inspect lantern one --against forked --json > compared
+        grep -qF '"verified":true' compared
+        if ./rend fork lantern one --at 3 --keys none --recorded --save one > invalid 2> reason; then exit 1; fi
+        grep -qF 'already exists' reason
+        cmp one two
+        cp one damaged
+        printf '\000\000\000\000' >> damaged
+        if ./rend inspect lantern damaged --at 0 > invalid 2> reason; then exit 1; fi
+        [ ! -s invalid ]
+        grep -qF 'incomplete run' reason
+        if ./rend fork lantern damaged --at 0 --recorded --keys none --save bad > invalid 2> reason; then exit 1; fi
+        [ ! -s invalid ] && [ ! -e bad ] || exit 1
+        # A valid checksum cannot make an altered simulation trustworthy. Querying
+        # the unchanged first moment must still check the final world.
+        rules=examples/lantern/src/lantern.blood
+        cp "$rules" original
+        sed 's/w.score += 10 \* worth/w.score += 11 * worth/' original > "$rules"
+        if ./rend inspect lantern one --at 0 > invalid 2> reason; then exit 1; fi
+        [ ! -s invalid ]
+        grep -qF "Rules $old still reproduce it" reason
+        ./rend inspect lantern one --rules "$old" --fields score --json > prior
+        grep -qF '"hash":3160438426' prior
+        ./rend replay lantern one --rules "$old" > verified
+        ./rend inspect lantern one --against "$old" --fields score --json > difference
+        grep -qF '"recorded":false' difference
+        if ./rend fork lantern one --at 0 --recorded --keys none --save bad > invalid 2> reason; then exit 1; fi
+        [ ! -s invalid ] && [ ! -e bad ] || exit 1
+        mv original "$rules"
+        ./rend playtest lantern --policy pilot --trials 4 --jobs 2 > campaign
+        grep -qF '"runs":4' campaign
+        grep -qF '"jobs":2' campaign
+        # Quiver keeps its state in numbered words. Release an arrow one tick
+        # sooner, then hand over to Lead. Pin the parent and winning worlds.
+        ./rend playtest quiver --seed 2 --policy snap --save miss > loss
+        grep -qF '"hash":4121437477' loss
+        ./rend fork quiver miss --at 57 --keys none --policy lead --save hit > win
+        grep -qF '"parent":4121437477' win
+        ./rend replay quiver hit > verified
+        grep -qF '"outcome":"win"' verified
+        grep -qF '"hash":502492073' verified
+        ./rend replay quiver miss > verified
+        grep -qF '"outcome":"loss"' verified
+        grep -qF '"hash":4121437477' verified
+        # A real search, independent source rebuild and answer replay, with
+        # neither Node nor any JavaScript present. The original loss survives.
+        ./rend check quiver --json > checked
+        grep -qF '"passed":true' checked
+        grep -qF 'WebAssembly was unavailable' checked
+        grep -qF 'native tick' checked
+        grep -qF '4,386 frames drawn by the native recorder' checked
+        ./rend check lantern --native --json > checked
+        grep -qF '"passed":true' checked
+        grep -qF 'frames drawn by the native recorder' checked
+        grep -qF 'Its quads were drawn on the CPU' checked
+        printf '%s\n' '{"goals":{"snap wins":"38..55%"},"knobs":{"GOAL":"1..5"}}' > goal.json
+        ./rend tune quiver --plan goal.json --seconds 1 --json > tuned
+        grep -qF '"status":"found"' tuned
+        grep -qF '"values":{"GOAL":2}' tuned
+        grep -qF '"runs":1000' tuned
+        set -- .rend/tune/quiver/*/1.patch
+        answer=${1%/*}
+        ./rend replay quiver "$answer/1-loss.qvr" --patch "$1" > verified
+        grep -qF '"verified":true' verified
+        grep -qF '"seed":1000331,"inputs":691,"outcome":"loss"' verified
+        grep -qF '"hash":111530715' verified
+        ./rend replay quiver miss > verified
+        grep -qF '"hash":4121437477' verified
+        # Swarm's 100,000 birds have no default initializer. Compare the entire
+        # six-tick recording to the independent WebAssembly player's bytes.
+        ./rend playtest ./swarm --policy leader --ticks 6 --save flight > large
+        grep -qF '"hash":2652451544' large
+        printf 'SWM1\001\000\000\000\000\000\000\000\006\000\000\000\330\062\031\236\216\354\121\016\011\000\000\000\000\000\120\000' > expected
+        cmp flight expected
+        # Exercise a real edit, a new invalid source and its deletion in the
+        # isolated project compiler cache. Each successful build has a new key.
+        src=tools/export/projects/src
+        original_cli=$(./rend projects-path)
+        cp "$src/assessment_command.blood" original-help
+        sed 's/Play native batches/Exercise native batches/' original-help > "$src/assessment_command.blood"
+        ./rend check --help > help
+        grep -qF 'Exercise native batches' help
+        [ "$(./rend projects-path)" != "$original_cli" ]
+        printf '%s\n' 'namespace projects' 'fn unfinished(' > "$src/new.blood"
+        if ./rend projects-path > invalid 2> reason; then exit 1; fi
+        grep -qF 'new.blood' reason
+        rm "$src/new.blood"
+        # Force a rebuild after removal so a stale staged file cannot hide.
+        printf '\n// after deletion\n' >> "$src/assessment_command.blood"
+        ./rend games lantern --json > rebuilt
+        cmp by-name rebuilt
+        mv original-help "$src/assessment_command.blood"
+        [ "$(./rend projects-path)" = "$original_cli" ]
+        export BLOOD="$dir/no-compiler"
+        (cd examples/lantern && ../../rend games . --json) > by-folder
+        cmp by-name by-folder
+        grep -qF '"recording":{"ticks":216000,' by-name
+        grep -qF '"typed":true' by-name
+        printf '%s\n' '{"title":}' > examples/lantern/export.json
+        if ./rend games lantern --json > invalid 2> reason; then
+            echo "The resolver accepted an invalid manifest after an edit" >&2
+            exit 1
+        fi
+        [ ! -s invalid ]
+        grep -qF "examples/lantern/export.json" reason
+        grep -qF "line 1 column" reason
+    )
+    ./rend build
+    ./rend test
+    ./rend explore --seed 42 --trials 10000 --rule working --json > trials
+    grep -qF '"completed":10000,' trials
+    ./rend record wrong-target sample.rendcase
+    ./rend replay sample.rendcase --json > replay
+    grep -qF '"first_failure":3,' replay
+    ./rend retry sample.rendcase --candidate working --repeat 100 --json > retry
+    grep -qF '"assertion_passed":true,' retry
+)
+cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
+echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

@@ -36,7 +36,7 @@ const ATLAS_PAGES: u32 = 14
 const CLIPS: u64 = 255
 
 const MOST_ZOOM: u32 = 0x10000
-const MOST_SCALE: u32 = 0x100000
+pub const MOST_SCALE: u32 = 0x100000
 const PLACES: i64 = 0x7fffff // a place has 24 bits with its sign, in 256ths of a pixel
 const SIZES: i64 = 0xffffff // and a size 24 bits, in 128ths
 
@@ -87,7 +87,9 @@ pub struct Canvas {
     priv schema: u32 = LIST_SCHEMA, priv clock: u32 = 0, priv refused: u32 = 0,
     // Whether the plain stage is what a game draws on, and whether it ever drew on anything else. Packets need
     // whole pixels of the plain stage.
-    priv plain: u32 = 1, priv free: u32 = 0,
+    priv plain: u16 = 1, priv free: u16 = 0,
+    // Index of the last large opaque rectangle. Zero never has anything behind it.
+    priv cover: u32 = 0,
     // The camera. What it looks at appears at `mid`, in 256ths of a pixel. `reach` is how many of those one unit
     // covers, in 2^32ths. A place further than `far` units from the eye is off every stage.
     priv turn: u32 = 0, priv cos: i32 = 65536, priv sin: i32 = 0,
@@ -119,6 +121,7 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.width = width
     c.height = height
     c.free = 0
+    c.cover = 0
     c.sheet = 0
     c.rest = [0; 2]
     c.stage()
@@ -152,6 +155,210 @@ pub fn Canvas.finish(mut c: Canvas) -> bool {
     c.refused == 0
 }
 
+// Only the session shortens a completed list. The game sees every accepted draw, packet
+// conversion keeps its order and limits, and a refused picture can never become valid.
+fn Canvas.finish_list(mut c: Canvas) -> bool {
+    if c.cover != 0 && c.refused == 0 {
+        c.occlude()
+        c.cover = 0
+    }
+    c.finish()
+}
+
+// Half sizes in the same 256ths of a stage pixel as the center. The top bytes of x
+// and y carry the high bits of sizes from 512 pixels up.
+@inline
+priv fn Quad.across(q: Quad) -> i32 { (q.size & 65535 | (q.x >> 24) << 16).to_i32() }
+@inline
+priv fn Quad.down(q: Quad) -> i32 { (q.size >> 16 | (q.y >> 24) << 16).to_i32() }
+@inline
+priv fn Quad.surface(q: Quad) -> u64 { q.across().to_u64() * q.down().to_u64() }
+
+// Short lists rarely pay back a scan. All four edges use 256ths of a stage
+// pixel. Hold back 1/16 for rounding in the GPU's scaled centers and half sizes.
+priv const PANEL_PREFIX: u32 = 16
+priv const INSET: i32 = 16
+
+@derive(Copy)
+priv struct Panel { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 }
+
+@inline
+@overflow(wrap)
+priv fn Quad.bounds(q: Quad, inset: i32) -> Panel {
+    let x = signed(q.x)
+    let y = signed(q.y)
+    let w = q.across() - inset
+    let h = q.down() - inset
+    Panel { left: x - w, top: y - h, right: x + w, bottom: y + h }
+}
+
+@inline
+@overflow(wrap)
+priv fn Panel.surface(p: Panel) -> u64 {
+    (p.right - p.left).to_u64() * (p.bottom - p.top).to_u64()
+}
+
+// Only combine two panels if the union is itself a rectangle even
+// after the insets. A gap, including one along a shared edge, stays open.
+@inline(never)
+@overflow(wrap)
+priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel, mut separate: bool) -> u64 {
+    let b = add
+    let n = used
+    let i: u64 = 0
+    let least: u64 = 0
+    let smallest = b.surface()
+    while i < n {
+        let p = panels[i]
+        let overlap = (p.right - b.left | b.right - p.left | p.bottom - b.top | b.bottom - p.top) >= 0
+        let row = b.top == p.top && b.bottom == p.bottom
+        let column = b.left == p.left && b.right == p.right
+        if overlap && (row || column) {
+            b = Panel {
+                left: std.num.min(b.left, p.left), top: std.num.min(b.top, p.top),
+                right: std.num.max(b.right, p.right), bottom: std.num.max(b.bottom, p.bottom)
+            }
+            n -= 1
+            panels[i] = panels[n]
+            i = 0 // The wider panel may now join another. Each restart removes one.
+        } else {
+            // Keep the conservative answer even if a later join or eviction
+            // removes the overlap. We never need to rescan the whole set.
+            if overlap { separate = false }
+            if n == panels.len() && p.surface() < smallest {
+                smallest = p.surface()
+                least = i
+            }
+            i += 1
+        }
+    }
+    if n < panels.len() { panels[n] = b; return n + 1 }
+    // Even at capacity a stronger occluder can replace a smaller one.
+    if smallest < b.surface() { panels[least] = b }
+    n
+}
+
+// One edge lies inside the panel, the opposite one outside. A smaller cut
+// than a quarter rarely repays giving up the octagon. Truncate toward zero
+// to leave a sliver of overlap. The sign selects the edge in the shader.
+@inline
+@overflow(wrap)
+priv fn glow_cut(near: i32, far: i32, length: i32) -> u32 {
+    if (near & far) < 0 { return 0 }
+    let cut = length + std.num.min(near, far)
+    if cut * 4 < length { return 0 }
+    let fraction = ((cut.to_u64() << 15) / length.to_u64()).to_u32()
+    if near < 0 { 65536 - fraction } else { fraction }
+}
+
+// Map even offstage corners into the grid without wrapping to the opposite edge.
+@inline
+@overflow(wrap)
+priv fn panel_cell(edge: i32, shift: u32) -> u32 {
+    std.num.min(31u32, std.num.max(edge, 0).to_u32() >> shift)
+}
+
+// Mark only the cells touched by the inset panel. Padding them can close
+// a whole lane and send every particle in the gap through the exact search.
+// Joins preserve the union. Stale bits on replacement only add exact tests.
+@inline
+@overflow(wrap)
+priv fn mark_panel(p: Panel, mut rows: [u32], shift: u32) {
+    let left = panel_cell(p.left, shift)
+    let right = panel_cell(p.right, shift)
+    let mask = (0xffffffffu32 << left) & (0xffffffffu32 >> (31 - right))
+    let end = panel_cell(p.bottom, shift).to_u64() + 1
+    for y in panel_cell(p.top, shift).to_u64()..end { rows[y] |= mask }
+}
+
+// Walk backwards so only later draws can hide a shape. Pack survivors
+// against the end of the prefix, then slide the list down only if needed.
+// The lights stay at the far end until finish moves them into place.
+@inline(never)
+@overflow(wrap)
+priv fn Canvas.occlude(mut c: Canvas) {
+    // 256 bytes of scratch. Use the next power of two that fits the stage
+    // into 32 cells per side. Coordinates are in 256ths of a stage pixel.
+    let panels = [Panel {}; 8]
+    let rows = [0u32; 32]
+    let span = std.num.max(c.width, c.height) - 1
+    let shift = 8 + std.num.min(16u32, 32 - (span >> 5).leading_zeros())
+    let n: u64 = 0
+    let separate = true
+    let full = false
+    let lit = c.lit.to_u64()
+    let i = c.cover.to_u64() + 1
+    let keep = i
+    while i > 0 {
+        i -= 1
+        let q = c.quads[i]
+        let kind = q.kind & 255
+        // Leave texture and material validation to the renderer. A soft edge can
+        // reach outside its bounds, so only a full stage cover can hide it.
+        let hidden = full && (kind == SOLID || kind == GLOW || kind == ELLIPSE || kind == RING)
+        let cut: u32 = 0
+        if !full && (q.kind == SOLID || (q.kind & ~ADD) == GLOW) {
+            let b = q.bounds(0)
+            // Every whole edge contains either the top left or the bottom
+            // right corner. A cut needs one of them, a full cover needs both.
+            // Two empty cells rule out every panel, even for large shapes.
+            let candidates = n
+            if n >= 5 &&
+                rows[panel_cell(b.top, shift).to_u64()] & (1u32 << panel_cell(b.left, shift)) == 0 &&
+                rows[panel_cell(b.bottom, shift).to_u64()] & (1u32 << panel_cell(b.right, shift)) == 0 {
+                candidates = 0
+            }
+            // A burst often hits the same panel repeatedly. Keep the first
+            // test at a fixed address and index the rest only on a miss.
+            let front = panels[0]
+            for j in 0..candidates {
+                let p = if j == 0 { front } else { panels[j] }
+                if b.right <= p.left || b.left >= p.right { continue }
+                let left = b.left - p.left
+                let right = p.right - b.right
+                let top = b.top - p.top
+                let bottom = p.bottom - b.bottom
+                // Packed centers and half sizes have 24 bits each. These distances
+                // fit in 27. Either sign bit means the panel falls short on that axis.
+                let x = left | right
+                let y = top | bottom
+                if (x & y) < 0 { continue } // Neither axis fits, even for a cut.
+                if (x | y) >= 0 {
+                    if j != 0 { panels[j] = front; panels[0] = p }
+                    hidden = true
+                    break
+                }
+                // A panel hiding the entire glow must also cover the cut.
+                // Only overlapping panels can improve on the first safe edge.
+                if cut == 0 && kind == GLOW && c.count >= 128 && q.effect == 0 {
+                    if y >= 0 { cut = glow_cut(left, right, b.right - b.left) }
+                    else { cut = glow_cut(top, bottom, b.bottom - b.top) << 16 }
+                    if cut != 0 && separate { break }
+                }
+            }
+            if q.kind == SOLID && !hidden && i >= PANEL_PREFIX.to_u64() && q.panel(c.width, c.height) {
+                full = b.left <= 0 && b.top <= 0 &&
+                    b.right.to_i64() >= c.width.to_i64() * 256 && b.bottom.to_i64() >= c.height.to_i64() * 256
+                if !full && q.across() > INSET && q.down() > INSET {
+                    let p = q.bounds(INSET)
+                    mark_panel(p, mut rows, shift)
+                    n = remember_panel(mut panels, n, p, mut separate)
+                }
+            }
+        }
+        if hidden {
+            if i < lit { c.lit -= 1 }
+        } else {
+            keep -= 1
+            if cut != 0 { c.quads[i].from = cut }
+            if keep != i { c.quads[keep] = c.quads[i] }
+        }
+    }
+    if keep == 0 { return }
+    for j in keep..c.count.to_u64() { c.quads[j - keep] = c.quads[j] }
+    c.count -= keep.to_u32()
+}
+
 /// How many quads the picture has so far.
 pub fn Canvas.drawn(c: Canvas) -> u32 { c.count }
 
@@ -183,7 +390,21 @@ pub fn Canvas.stage(mut c: Canvas, unit: u32 = 1) {
     c.plain = if unit == 1 { 1 } else { 0 }
 }
 
-pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) { c.shape(SOLID, to, color, 0) }
+@inline
+priv fn Quad.panel(q: Quad, width: u32, height: u32) -> bool {
+    // Only straight opaque solids without a clip. Half sizes are in
+    // 256ths. Skip tiny decorations below 1/64 of the stage area.
+    q.kind == SOLID && q.effect == 0 && q.color & 255 == 255 &&
+        q.surface() >> 8 >= width.to_u64() * height.to_u64()
+}
+
+pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) {
+    let at = c.count
+    c.shape(SOLID, to, color, 0)
+    if at >= PANEL_PREFIX && at != c.count && c.width != 0 && c.quads[at.to_u64()].panel(c.width, c.height) {
+        c.cover = at
+    }
+}
 
 /// Choose one image from the background list before drawing this picture.
 pub fn Canvas.background(mut c: Canvas, page: u32) {

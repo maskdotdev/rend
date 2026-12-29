@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync
 import { execFileSync } from "node:child_process"
 import { basename, join } from "node:path"
 import { inflateSync } from "node:zlib"
-import { unpack } from "../../platform/web/unpack.mjs"
+import { embedded, pageHost } from "../../tools/lib/embed.mjs"
 import { readProject } from "../../tools/export/project.mjs"
 import { copy, pixelPage, pool, root, sha, stageModule, work } from "./build.mjs"
 import { games, variants } from "./variants.mjs"
@@ -71,10 +71,9 @@ export function contents(page) {
   const parts = [page]
   const bundle = page.match(/id="bundle">([^<]*)</)?.[1]
   if (bundle !== undefined) {
-    const bytes = Buffer.from(unpack(bundle, Math.floor(Buffer.byteLength(bundle) / 7) * 6))
-    parts.push(inflateSync(bytes).toString("latin1")) // the game. Any art follows and is the same in every variant
+    parts.push(inflateSync(embedded(bundle)).toString("latin1")) // the game. Any art follows and is the same in every variant
   }
-  for (const [, code] of page.matchAll(/atob\("([A-Za-z0-9+/=]+)"\)/g)) parts.push(inflateSync(Buffer.from(code, "base64")).toString())
+  if (bundle !== undefined) parts.push(pageHost(page))
   const packed = page.match(/id="packed">([^<]*)</)?.[1]
   if (packed) for (const value of [JSON.parse(packed).wasm, JSON.parse(packed).frag]) parts.push(Buffer.from(value, "base64").toString("latin1"))
   return parts.join("\n")

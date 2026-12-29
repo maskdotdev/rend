@@ -1,0 +1,200 @@
+namespace projects
+
+priv fn against_lens(path: str, kind: str, at: u64) -> Lens { Lens { path: path.clone(), kind: kind.clone(), at } }
+
+priv fn against_project() -> std.json.Value {
+    std.json.Value.parse(r#"{"name":"g","controls":{"left":1,"right":2}}"#) ?? .Null
+}
+
+priv fn against_text(s: Against, pattern: Option<str>) -> std.json.Value {
+    against_report(s, against_project(), pattern, [.Null, .Null])
+}
+
+priv fn against_apart(a: str, x: [u32], b: str, y: [u32]) -> bool {
+    let size = if a == b { against_size(a) } else { 0 }
+    against_differs(AgainstPair { one: against_lens("v", a, 0), two: against_lens("v", b, 0), size, seen: false }, x, y)
+}
+
+test "against: the first difference, what it spreads to and where the worlds meet again" {
+    let fields = [against_lens("x", "uint32_t", 0), against_lens("y", "uint32_t", 4)]
+    let s = against_start(fields, fields, .None, true)?
+    let game = against_project()
+    against_see(mut s, game, 0, [5, 5], [5, 5], [1, 0, 0], [1, 0, 0])
+    against_see(mut s, game, 1, [6, 5], [6, 5], [1, 0, 0], [2, 0, 0])
+    against_see(mut s, game, 2, [7, 5], [8, 5], [0, 0, 0], [0, 0, 0])
+    against_see(mut s, game, 3, [7, 1], [8, 2], [0, 0, 0], [0, 0, 0])
+    against_see(mut s, game, 4, [7, 1], [7, 1], [0, 0, 0], [0, 0, 0])
+    against_see(mut s, game, 5, [7, 1], [7, 2], [], [])
+    let report = against_text(s, .None)
+    assert field(field(report, "inputs"), "tick").as_u64() == .Some(1)
+    let worlds = field(report, "worlds")
+    assert field(worlds, "tick").as_u64() == .Some(2)
+    assert field(worlds, "count").as_u64() == .Some(1)
+    assert field(worlds, "by").encode() == media_list([held(game, [1, 0, 0]), held(game, [2, 0, 0])]).encode()
+    assert field(worlds, "fields").encode() == r#"{"x":[7,8]}"#
+    assert field(report, "spread").encode() == r#"[{"tick":3,"differ":2,"added":["y"]}]"#
+    assert field(report, "stretches").encode() == "[[2,4],[5,6]]"
+    assert field(report, "moments").as_u64() == .Some(6)
+    assert !has(report, "stopped")
+    assert !has(report, "missing")
+}
+
+test "against: a recording that ends first has no input there" {
+    let fields = [against_lens("x", "uint32_t", 0)]
+    let s = against_start(fields, fields, .None, true)?
+    against_see(mut s, against_project(), 0, [1], [1], [], [2, 0, 0])
+    let inputs = field(against_text(s, .None), "inputs")
+    assert field(inputs, "tick").as_u64() == .Some(0)
+    assert field(inputs, "a").is_null()
+    assert !field(inputs, "b").is_null()
+}
+
+test "against: equal runs report nothing and rules leave the inputs out" {
+    let fields = [against_lens("x", "uint32_t", 0)]
+    let s = against_start(fields, fields, .None, true)?
+    against_see(mut s, against_project(), 0, [1], [1], [], [])
+    assert against_text(s, .None).encode()
+        == r#"{"game":"g","compared":"recordings","sides":[null,null],"verified":true,"moments":1,"inputs":null,"worlds":null}"#
+    let rules = against_start(fields, fields, .None, false)?
+    against_see(mut rules, against_project(), 0, [1], [2], [], [])
+    let report = against_text(rules, .None)
+    assert !has(report, "inputs")
+    assert field(report, "compared").as_str() == .Some("rules")
+    // Nothing came before moment 0.
+    assert field(report, "worlds").encode() == r#"{"tick":0,"count":1,"fields":{"x":[1,2]}}"#
+    assert field(report, "spread").encode() == "[]"
+}
+
+test "against: fields meet by name when the rules moved or added some" {
+    let first = [against_lens("x", "uint32_t", 0), against_lens("gone", "uint32_t", 4)]
+    let second = [against_lens("new", "uint32_t", 0), against_lens("x", "uint32_t", 4)]
+    let s = against_start(first, second, .None, false)?
+    against_see(mut s, against_project(), 0, [7, 1], [2, 7], [], [])
+    let report = against_text(s, .None)
+    assert field(report, "worlds").is_null()
+    assert field(report, "missing").encode() == r#"{"a":["new"],"b":["gone"]}"#
+}
+
+test "against: a pattern compares only its fields" {
+    let fields = [against_lens("x", "uint32_t", 0), against_lens("y", "uint32_t", 4)]
+    let s = against_start(fields, fields, .Some("y"), false)?
+    against_see(mut s, against_project(), 0, [1, 3], [2, 3], [0, 0, 0], [0, 0, 0])
+    against_see(mut s, against_project(), 1, [1, 3], [2, 4], [], [])
+    let report = against_text(s, .Some("y"))
+    assert field(report, "only").as_str() == .Some("y")
+    assert field(field(report, "worlds"), "tick").as_u64() == .Some(1)
+    assert field(field(report, "worlds"), "fields").encode() == r#"{"y":[3,4]}"#
+}
+
+test "against: lists stop at 24 fields" {
+    let fields: Vec<Lens> = []
+    let zeros: Vec<u32> = []
+    let ones: Vec<u32> = []
+    let last: Vec<u32> = []
+    for i in 0..60u64 {
+        fields.push(against_lens("v[$i]", "uint32_t", i * 4))
+        zeros.push(0)
+        ones.push(if i < 30 { 1 } else { 0 })
+        last.push(1)
+    }
+    let s = against_start(fields, fields, .None, false)?
+    against_see(mut s, against_project(), 0, zeros, ones, [0, 0, 0], [0, 0, 0])
+    against_see(mut s, against_project(), 1, zeros, last, [], [])
+    let report = against_text(s, .None)
+    assert field(field(report, "worlds"), "count").as_u64() == .Some(30)
+    assert field(field(report, "worlds"), "fields").len() == 24
+    let spread = field(report, "spread").at(0)?
+    assert field(spread, "differ").as_u64() == .Some(60)
+    assert field(spread, "added").len() == 24
+    assert field(spread, "more").as_u64() == .Some(6)
+}
+
+test "against: a difference is followed for 601 moments" {
+    let fields = [against_lens("x", "uint32_t", 0)]
+    let s = against_start(fields, fields, .None, false)?
+    for tick in 0..700u64 { against_see(mut s, against_project(), tick, [1], [if tick < 10 { 1 } else { 2 }], [0, 0, 0], [0, 0, 0]) }
+    let report = against_text(s, .None)
+    assert field(report, "stopped").as_u64() == .Some(611)
+    assert field(report, "stretches").encode() == "[[10,611]]"
+    assert field(report, "moments").as_u64() == .Some(700)
+}
+
+test "against: numbers compare as in JavaScript" {
+    // 0 and -0, two kinds of NaN, and two bytes that are both true.
+    assert !against_apart("float", [0], "float", [0x80000000])
+    assert !against_apart("float", [0x7fc00000], "float", [0x7fc00001])
+    assert against_apart("float", [0x7fc00000], "float", [0])
+    assert !against_apart("bool", [1], "bool", [2])
+    // A field that changed its kind.
+    assert !against_apart("uint32_t", [1], "float", [0x3f800000])
+    assert against_apart("int32_t", [0xffffffff], "uint32_t", [0xffffffff])
+    assert !against_apart("int64_t", [0xffffffff, 0xffffffff], "int32_t", [0xffffffff])
+    assert against_apart("int64_t", [0xffffffff, 0xffffffff], "uint64_t", [0xffffffff, 0xffffffff])
+    // 2^53 and 2^53 + 1 are the same f64.
+    assert against_apart("uint64_t", [0, 0x200000], "uint64_t", [1, 0x200000])
+    assert against_apart("uint64_t", [1, 0x200000], "double", [0, 0x43400000])
+    assert !against_apart("uint64_t", [0, 0x200000], "double", [0, 0x43400000])
+    assert against_apart("uint64_t", [0, 0], "float", [0x7fc00000])
+}
+
+test "against: small fields share a word" {
+    assert against_bits([0x04030201], 2, 1) == 3
+    assert against_bits([0x04030201], 2, 2) == 0x0403
+    assert against_bits([9, 1, 2], 4, 8) == 0x200000001
+}
+
+priv fn against_refusal(a: bool, b: bool, recordings: bool) -> str {
+    let one = std.json.object()
+    one.push("recorded", .Bool { value: a })
+    let two = std.json.object()
+    two.push("recorded", .Bool { value: b })
+    try { against_checked(one.finish(), two.finish(), "abc", "def", recordings)?; "" } catch { Invalid { message } => message }
+}
+
+test "against: a run that does not play out is refused" {
+    assert against_refusal(true, true, true) == ""
+    assert against_refusal(true, false, true) == "The second recording does not play out as recorded under rules abc"
+    assert against_refusal(false, true, true) == "The first recording does not play out as recorded under rules abc"
+    assert against_refusal(false, false, true) == "The first recording does not play out as recorded under rules abc"
+    assert against_refusal(true, false, false) == ""
+    assert against_refusal(false, true, false) == ""
+    assert against_refusal(false, false, false) == "The recording plays out as recorded under neither rules abc nor def"
+}
+
+test "against: a side carries the end of its run" {
+    let end = std.json.Value.parse(r#"{"outcome":"trapped","inputs":4,"recorded":false}"#)?
+    assert against_side("abc", 7, 1, end).encode()
+        == r#"{"rules":"abc","seed":7,"profile":1,"outcome":"trapped","inputs":4,"recorded":false}"#
+}
+
+test "against: a row that left the list still tells two worlds apart" {
+    let fields = served_fields()?
+    let memory = read_lenses(served_types(), "g_World", 0)?.fields
+    let s = against_start(fields, fields, .None, true, memory)?
+    assert s.named == fields.len() && s.pairs.len() == s.named + memory.len()
+    let a = served_words(2, 2, 0)
+    let b = a.clone()
+    b[20] = 99
+    let gone = a.clone()
+    let other = b.clone()
+    gone[7] = 1
+    gone[26] = 0
+    other[7] = 1
+    other[26] = 0
+    against_see(mut s, against_project(), 0, a, b, [0, 0, 0], [0, 0, 0])
+    against_see(mut s, against_project(), 1, gone, other, [], [])
+    let report = against_text(s, .None)
+    assert field(field(report, "worlds"), "fields").encode() == r#"{"server.ships[0][0]":[30,99]}"#
+    assert field(report, "spread").encode() == r#"[{"tick":1,"differ":1,"added":["server.words[8]"]}]"#
+    assert field(report, "stretches").encode() == "[[0,2]]"
+    // One that asks for a field gets an answer about that field.
+    let asked = against_start(fields, fields, .Some("server.ships"), true, memory)?
+    against_see(mut asked, against_project(), 0, gone, other, [], [])
+    assert field(against_text(asked, .Some("server.ships")), "worlds").is_null()
+    // A row in one world only differs, even from zero.
+    let late = against_start(fields, fields, .Some("server.ships[1][0]"), true)?
+    b[14] = 0
+    a[7] = 1
+    against_see(mut late, against_project(), 0, a, b, [], [])
+    assert field(field(against_text(late, .None), "worlds"), "fields").encode() == r#"{"server.ships[1][0]":[null,0]}"#
+}

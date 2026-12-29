@@ -5,14 +5,16 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { inflateSync } from "node:zlib"
 import { adopt, load, refusal } from "../../platform/web/pixel-preview.mjs"
 import { recordings } from "../../platform/web/sound.mjs"
 import { readGame } from "../../tools/export/project.mjs"
-import { fork, playtest, replay } from "../../tools/pixels/agent.mjs"
+import { fork } from "./reference-fork.mjs"
+import { pageHost } from "../../tools/lib/embed.mjs"
+import { playtest, replay } from "../../tools/pixels/agent.mjs"
 import { artwork, sized, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
@@ -20,7 +22,8 @@ import { playTrials } from "../../tools/pixels/worker.mjs"
 import { quadCamera } from "../../tools/pixels/camera.mjs"
 import { opened, packAtlas } from "../../tools/pixels/packet-art.mjs"
 import { atlasPages } from "../../platform/web/quads.mjs"
-import { block, forget, moth, tidy, tiles } from "./moth.mjs"
+import { block, forget, moth, tidy, tiles, unique } from "./moth.mjs"
+import { arrivals, practice, tries } from "./practice.mjs"
 import { layouts, locate, NOTES } from "../../tools/pixels/world.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
@@ -246,7 +249,7 @@ async function refusals() {
   bytes.write("DRF1")
   writeFileSync(old, bytes)
   const retired = /This is a DRF1 recording\. It comes from an earlier version of this game, whose world held other fields/
-  await Promise.all([fails(/offers no practice/, "replay", "driftline", tape, "--rematch", "--target", "web"),
+  await Promise.all([fails(retired, "replay", "driftline", old, "--rematch", "--target", "web"),
     fails(retired, "replay", "driftline", old), fails(retired, "inspect", "driftline", old), fails(retired, "fork", "driftline", old, "--recorded", "--at", "1", "--keys", "none"),
     fails(/--browser goes with --evidence/, "replay", "driftline", tape, "--target", "web", "--browser", "chromium")])
 }
@@ -266,6 +269,7 @@ async function pages() {
   const path = await artwork(game), { atlas } = opened(readFileSync(path))
   assert.deepEqual(atlas, ["a.png", "b.png"].map(file => readFileSync(join(game.home, file))))
   const parts = packAtlas(atlas)
+  assert.match((await built(game)).script, /Invalid atlas page count/)
   assert.throws(() => atlasPages(parts.subarray(0, -1)), /Missing atlas page 1/)
   assert.throws(() => packAtlas([Buffer.alloc(8 << 20), Buffer.alloc(8 << 20)]), /16 MiB/)
   repaint([0, 0, 255])
@@ -279,6 +283,20 @@ async function pages() {
   const one = { ...single, ...gameProject({ ...settings, presentation: { atlas: [single.presentation.atlas] } }, "export.json", join(root, single.home)) }
   assert.deepEqual(one, single)
   assert.equal(await web(one), await web(single))
+  assert.doesNotMatch((await built(single)).script, /Invalid atlas page count|REND_ONLY_MATERIAL/)
+  const preview = await built(single, { preview: true })
+  assert.match(preview.script, /Invalid atlas page count/)
+  assert.match(preview.script, /REND_ONLY_MATERIAL/)
+  const effect = moth(undefined, { presentation: { fragment: ["pond.frag"] } })
+  const shader = join(root, effect.home, "pond.frag")
+  const pond = readFileSync(join(root, "templates/materials/pond.frag"), "utf8")
+  writeFileSync(shader, pond)
+  const ordered = await built(effect)
+  assert.match(ordered.script, /REND_ONLY_MATERIAL/)
+  assert.doesNotMatch(ordered.script, /Invalid atlas page count|REND_SPLIT/)
+  assert.match((await built(effect, { preview: true })).script, /REND_SPLIT/)
+  writeFileSync(shader, "#define REND_SPLIT 1\n" + pond)
+  assert.match((await built(effect)).script, /REND_SPLIT/)
 }
 
 /** What a page carries, taken apart as its presenter does it. */
@@ -416,11 +434,27 @@ async function adoption() {
   assert.deepEqual(view("run"), before)
 }
 
-/** The real page of the Moth, with stand-ins for the parts of a browser. Its clock and its events are ours. */
-async function page() {
-  const project = moth(), html = readFileSync(await web(project), "utf8")
-  const script = inflateSync(Buffer.from(html.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
-  assert.doesNotMatch(script, /vibrate|playEffect|hapticActuators|Vibration/)
+/** What the short script of a page unpacks and adds to it. */
+async function started(html) {
+  const failure = {}, host = { textContent: html.match(/id="host">([^<]*)</)[1], remove() { gone = true } }
+  let gone = false, child
+  const document = { getElementById: id => ({ host, failure })[id], createElement: () => ({}), body: { append(element) { child = element } } }
+  const run = Object.getPrototypeOf(async () => {}).constructor
+  await new run("document", html.match(/<script type="module">([^]*?)<\/script>/)[1])(document)
+  assert.ok(gone && child?.type === "module", failure.textContent)
+  return child.textContent
+}
+
+/** A built page and the script inside it. */
+async function built(project, options) {
+  const html = readFileSync(await web(project, options), "utf8")
+  const script = pageHost(html)
+  assert.equal(await started(html), script, "the page starts another program than its tools read")
+  return { html, script }
+}
+
+/** Opens a real page with stand-ins for the parts of a browser. Its clock and its events are ours. */
+async function browse({ html, script }, { coarse = true } = {}) {
   const element = (fields = {}) => Object.assign(new EventTarget(), { hidden: true, children: [], append(...list) { this.children.push(...list) },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 180 }), setPointerCapture() {} }, fields)
   let next, drawn = 0, now = 0
@@ -431,11 +465,11 @@ async function page() {
     getExtension: () => null, getError: () => 0, getProgramParameter: (_, name) => name === "ACTIVE_UNIFORMS" ? uniforms.length : true, getActiveUniform: (_, i) => uniforms[i],
     getParameter: () => 4096, NO_ERROR: 0, drawArraysInstanced: (_, first, corners, count) => { drawn += count } },
   { get: (target, name) => name in target ? target[name] : /^[A-Z_0-9]+$/.test(name) ? name : () => ({}) })
-  const elements = { game: element({ clientWidth: 320, clientHeight: 180, getContext: kind => kind === "webgl2" ? gl : null }), failure: element(), app: element(),
-    pads: element(), note: element(), bundle: { textContent: html.match(/id="bundle">([^<]*)</)[1], remove() {} } }
+  const elements = { game: element({ clientWidth: 320, clientHeight: 180, getContext: kind => kind === "webgl2" ? gl : { putImageData() {} } }), failure: element(), app: element(),
+    ...Object.fromEntries(["note", "pads"].filter(id => html.includes(`id="${id}"`)).map(id => [id, element()])), bundle: { textContent: html.match(/id="bundle">([^<]*)</)[1], remove() {} } }
   const document = Object.assign(new EventTarget(), { fullscreenElement: null, getElementById: id => elements[id], createElement: () => element({ click() {} }) })
   const window = new EventTarget()
-  const globals = { document, window, location: { search: "?seed=3&test", hash: "", origin: "http://localhost" }, matchMedia: () => ({ matches: true }), ResizeObserver: class { observe() {} },
+  const globals = { document, window, location: { search: "?seed=3&test", hash: "", origin: "http://localhost" }, matchMedia: () => ({ matches: coarse }), ResizeObserver: class { observe() {} }, ImageData: class {},
     addEventListener: window.addEventListener.bind(window), requestAnimationFrame: callback => { next = callback }, cancelAnimationFrame() {},
     setTimeout() {}, URL: Object.assign(class extends URL {}, { createObjectURL: data => { const url = "blob:http://localhost/" + blobs.size; blobs.set(url, data); return url }, revokeObjectURL() {} }), navigator: {},
     fetch: async url => new Response(blobs.get(url)), createImageBitmap: async blob => {
@@ -449,15 +483,30 @@ async function page() {
   const send = (to, type, fields) => to.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), fields))
   const key = (code, type = "keydown") => send(window, type, { code, repeat: false })
   const ticks = count => { for (; count > 0; count--) next(now += 1000 / 60); assert.ok(elements.failure.hidden, elements.failure.textContent) }
-  const { stats, snapshot, waiting } = window.rendTest, { note, pads } = elements
+  const finger = (target, type) => send(target, type, { button: 0, pointerId: 7, pointerType: "touch" })
+  const saved = async () => new Uint8Array(await [...blobs.values()].at(-1).arrayBuffer())
+  return { ...elements, ...window.rendTest, window, key, ticks, finger, saved, drawn: () => drawn }
+}
+
+async function page() {
+  const project = moth(), files = await built(project)
+  assert.doesNotMatch(files.script, /vibrate|playEffect|hapticActuators|Vibration/)
+  // Live reload can add a second background, a material or a clip. The fixed page
+  // still checks each list, but needs none of those upload paths.
+  const preview = await built(project, { preview: true })
+  for (const feature of [/Invalid background list/, /getUniformBlockIndex/, /UNIFORM_BUFFER/, /\.upload\(/]) {
+    assert.doesNotMatch(files.script, feature)
+    assert.match(preview.script, feature)
+  }
+  const { stats, snapshot, waiting, note, pads, key, ticks, finger, saved, drawn, packets } = await browse(files)
   ticks(30)
   assert.deepEqual([stats().recorded, waiting(), note.textContent.split("\n")[0]], [0, true, "Moth"])
-  assert.ok(drawn > 0, "the waiting run is on screen")
+  assert.ok(drawn() > 0, "the waiting run is on screen")
+  assert.equal(drawn(), packets()[32] - 1, "the opaque floor became the clear and the still list drew only once")
 
   // One button for each thumb. Each says its own key and nothing else.
   const [left, right] = pads.children.map(group => group.children[0])
   assert.deepEqual([left.textContent, right.textContent], ["←", "→"])
-  const finger = (button, type) => send(button, type, { button: 0, pointerId: 7, pointerType: "touch" })
   const inputs = []
   const expect = (keys, count) => { ticks(count); for (; count > 0; count--) inputs.push(keys) }
   finger(right, "pointerdown")
@@ -476,7 +525,7 @@ async function page() {
 
   // The waiting is not in the recording, so the terminal ends in the same world.
   key("KeyV")
-  const world = await machine(project), tape = world.codec.openTape(new Uint8Array(await [...blobs.values()].at(-1).arrayBuffer()))
+  const world = await machine(project), tape = world.codec.openTape(await saved())
   for (const [tick, keys] of inputs.entries()) assert.equal(tape.at(tick)[0], keys, "input " + tick)
   assert.equal(tape.length, stats().recorded)
   const { outcome, hash } = replay(world, tape)
@@ -493,6 +542,102 @@ async function page() {
   key("ArrowRight")
   ticks(3)
   assert.ok(stats().recorded <= 3 && !waiting())
+}
+
+/** A small game of words with one key. */
+function counter(settings) {
+  const home = mkdtempSync(join(root, ".rend/qa/counter-")), name = unique("counter")
+  forget(home, join(root, ".rend/pixels", name))
+  mkdirSync(join(home, "src"))
+  writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
+  writeFileSync(join(home, "src/counter.blood"), `namespace ${name}
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    s[0] = 0
+    1
+}
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    s[0] = keys
+    1
+}
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 { 1 }
+`)
+  return { name, home: relative(root, home), renderer: "pixels", ...gameProject({ renderer: "pixels", id: "org.example.counter", title: "Counter",
+    display: "Counter", description: "Hold the key.", width: 16, height: 16, words: 1, keys: 1, bindings: { Space: 1 }, controls: { primary: 1 }, ...settings }, "export.json", home) }
+}
+
+/** The words and the buttons over the picture are separate. A page carries only the half that its game uses. */
+async function overlay() {
+  const halves = {
+    words: [/id="note"/, /#note \{/, /to go on/],
+    pads: [/id="pads"/, /#pads\b/, /"pad-"/, /"pointer"\s*\+/],
+  }
+  const carries = async (project, expected, options) => {
+    const files = await built(project, options), all = files.html + files.script
+    for (const [half, marks] of Object.entries(halves)) {
+      for (const mark of marks) assert.equal(mark.test(all), expected.includes(half), `${project.title} ${JSON.stringify(project.buttons)} ${half} ${mark}`)
+    }
+    assert.doesNotMatch(files.html, /@media[^{}]*\{\s*\}/)
+    return files
+  }
+  const typed = moth(), bare = { ...typed, buttons: {} }
+  const full = await carries(typed, ["words", "pads"]), quiet = await carries(bare, ["words"])
+  assert.ok(Buffer.byteLength(quiet.html) < Buffer.byteLength(full.html))
+  for (const options of [{ online: true }, { preview: true }, { playtest: true }]) await carries(bare, ["words"], options)
+  // A stage that fills the screen moves the buttons in a style sheet of its own.
+  const resized = moth(undefined, { screen: { min: [160, 90], max: [1280, 720] } })
+  await carries(resized, ["words", "pads"])
+  await carries({ ...resized, buttons: {} }, ["words"])
+  const numbered = counter({ buttons: { primary: "Go" } })
+  const padded = await carries(numbered, ["pads"])
+  for (const buttons of [{}, undefined]) await carries({ ...numbered, buttons }, [])
+
+  // Without a button the words still know a finger from a keyboard, and a finger that comes late.
+  const begin = "Press ← to start", desk = await browse(quiet, { coarse: false }), phone = await browse(quiet)
+  desk.ticks(1)
+  phone.ticks(1)
+  assert.equal(desk.note.textContent, ["Moth", typed.description, begin].join("\n"))
+  assert.equal(phone.note.textContent, "Moth\nTap to start")
+  desk.finger(desk.window, "pointerdown")
+  desk.ticks(1)
+  assert.equal(desk.note.textContent, "Moth\nTap to start")
+
+  const { note, key, ticks, waiting, stats, saved } = await browse(quiet, { coarse: false })
+  key("ArrowRight")
+  ticks(5)
+  assert.ok(note.hidden && !waiting())
+  key("ArrowRight", "keyup")
+  key("Escape")
+  ticks(20)
+  assert.equal(note.textContent, "Paused\nPress ← to go on")
+  key("ArrowRight")
+  ticks(1)
+  for (let left = 14400; !waiting(); left--) {
+    assert.ok(left, "the run should end")
+    ticks(1)
+  }
+  assert.match(note.textContent, /^(The run is over|You made it)\nPress ← to play again$/)
+  assert.ok(stats().recorded > 5)
+  key("KeyV")
+  const again = await browse(await carries(bare, ["words"], { tape: await saved() }), { coarse: false })
+  again.ticks(1)
+  assert.deepEqual([again.stats().watching, again.note.textContent, again.note.className], [true, "Replay. Press ← to take over", "small"])
+  again.key("ArrowRight")
+  again.ticks(1)
+  assert.ok(!again.stats().watching && again.note.hidden)
+
+  // Buttons without words. The first finger brings them, and each holds its key.
+  const game = await browse(padded, { coarse: false }), [button] = game.pads.children.flatMap(group => group.children)
+  assert.ok(game.pads.hidden)
+  game.finger(game.window, "pointerdown")
+  assert.ok(!game.pads.hidden)
+  assert.equal(button.textContent, "Go")
+  game.finger(button, "pointerdown")
+  game.ticks(2)
+  assert.deepEqual([...game.snapshot()], [1])
+  game.finger(button, "pointerup")
+  game.ticks(2)
+  assert.deepEqual([...game.snapshot()], [0])
 }
 
 /** The public commands, from a package to the check of what is inside it. */
@@ -515,11 +660,11 @@ async function packages() {
 }
 
 const checks = {
-  names, projects, media, pages, clips, renderers, demos, adoption, page, packages, example, broken, large, refusals,
+  names, projects, media, pages, clips, renderers, demos, adoption, page, overlay, packages, example, broken, large, refusals,
   notes: async () => { await notes(moth(), 0); await notes(readGame("foxfire"), 0); await notes(readGame("driftline"), 4) },
   driftline: async () => { for (const policy of readGame("driftline").policies) await agrees(readGame("driftline"), policy, 12) },
   foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["pilot", 6]]) await agrees(readGame("foxfire"), policy, count) },
-  moments,
+  moments, practice, tries, arrivals,
 }
 const [chosen] = process.argv.slice(2)
 if (chosen) {

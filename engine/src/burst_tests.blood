@@ -121,6 +121,27 @@ test "nothing is there before the birth or after the end" {
     assert alive(Burst { born: 100 }, 101 * 256) == 0
 }
 
+test "whole burst shortcuts preserve the last fraction of a tick and even one unit of alpha" {
+    let c = sheet()
+    let b = Burst { looks: 1, born: 11 }
+    let faint = Recipe { count: 4, size: [1024, 1024], colors: [0xffffff01; 4] }
+    for life in [0u32, 1, 27, 4096, 0xffffffff] {
+        let recipes = [Recipe { life: [life, life], ..faint }]
+        let end = (11 + std.num.clamp(life, 1, 4096)).to_i64() * 256
+        b.draw(recipes, end, mut c)
+        assert c.drawn() == 0
+        b.draw(recipes, end - 1, mut c)
+        assert c.drawn() == 4 && c.quads[0].color == 0xffffff01
+        c.begin(960, 540, 0)
+    }
+    let hidden = Recipe { colors: [0xff000000, 0x00ff0000, 0x0000ff00, 0xffffff00], ..faint }
+    b.draw([hidden], 12 * 256, mut c)
+    b.draw([Recipe { every: 1, ..hidden }], 12 * 256, mut c)
+    assert c.drawn() == 0
+    b.draw([Recipe { count: 128, life: [8, 1], ..faint }], 16 * 256, mut c)
+    assert c.drawn() > 0 && c.drawn() < 128 && c.finish()
+}
+
 test "a stream begins, goes on and ends" {
     let stream = Burst { looks: 4, born: 100, until: 1000 }
     assert alive(stream, 100 * 256 - 1) == 0 && alive(stream, 100 * 256) == 1

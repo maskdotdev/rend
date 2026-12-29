@@ -1,0 +1,284 @@
+namespace lantern
+
+// The picture, made of plain shapes. Nothing here can change the rules, so recordings survive every edit.
+
+// 1 draws everything. 0 leaves out the mist, the light in the sky, the far trees, the reflected trees and the fireflies,
+// for a weak device. 2 draws everything and lets a shader paint the water. It needs pond.frag as the `fragment` of
+// export.json.
+const DETAIL: u32 = 1
+
+const SHORE: i32 = 310 * PX
+
+const CREAM: u32 = 0xfff3d0ff
+const GOLD: u32 = 0xffd47aff
+const CORAL: u32 = 0xff6f61ff
+const TEAL: u32 = 0x8fd8ccff
+const FAINT: u32 = 0x8fd8cc50
+const NIGHT: u32 = 0x04161eff
+
+// One bit for each recipe of LOOKS.
+const GLITTER: u32 = 3
+const EMBERS: u32 = 4
+const SPLASH: u32 = 8
+const DROPS: u32 = 16
+
+const LOOKS: [rend.Recipe; 5] = [
+    rend.Recipe { count: 1, life: [16, 16], size: [18000, 18000], grow: 420,
+        colors: [0xffe9b0b0, 0xffc86070, 0xff9a3020, 0xff800000], add: true },
+    rend.Recipe { count: 12, life: [18, 38], speed: [300, 1100], drag: 70, gravity: 3600, size: [900, 1900], grow: 90,
+        colors: [0xffffffff, 0xffe49af0, 0xffb347a0, 0xff802000], add: true },
+    rend.Recipe { count: 22, life: [20, 48], speed: [300, 1500], drag: 60, gravity: 5600, size: [1000, 2400], grow: 80,
+        colors: [0xfff0d8ff, 0xff8a70f0, 0xc83c50a0, 0x60183000], add: true },
+    rend.Recipe { count: 7, life: [16, 30], speed: [200, 700], turn: 49152, cone: 20000, gravity: 8700, size: [700, 1300],
+        grow: 120, colors: [0xffe9b0e0, 0xffc870b0, 0x80c0b060, 0x40a0a000], add: true },
+    rend.Recipe { count: 5, life: [14, 26], speed: [200, 600], turn: 49152, cone: 20000, gravity: 8700, size: [700, 1200],
+        grow: 120, colors: [0x9fe0dcb0, 0x6fb8b880, 0x40909050, 0x20606000], add: true }
+]
+
+/// Dust that the moth leaves in the air.
+const DUST: [rend.Recipe; 1] = [
+    rend.Recipe { every: 420, life: [26, 58], speed: [20, 160], scatter: 1500, gravity: 3300, size: [700, 1500], grow: 100,
+        colors: [0xffe9b0c0, 0xffd08090, 0x9fd8b050, 0x40908000], add: true }
+]
+
+fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
+    let time = rend.moment(before.tick, w.tick, blend)
+    let phase = time.to_u32() // 256 make a tick
+    let x = rend.between(before.moth.x, w.moth.x, blend)
+    let speed = rend.between(before.moth.speed, w.moth.speed, blend)
+
+    c.stage(256) // 256 units make a pixel, as in the rules
+    forest(x, mut c)
+    pond(x, phase, w.lights, mut c)
+    frame(x, mut c)
+    if DETAIL != 0 { fireflies(phase, mut c) }
+
+    w.trail.draw(DUST, w.seed, time, mut c)
+    for i in 0..THINGS {
+        let now = w.things[i]
+        if now.kind == 0 { continue }
+        let was = before.things[i]
+        let y = if was.kind == now.kind && was.y < now.y { rend.between(was.y, now.y, blend) } else { now.y }
+        // Each one turns in its own time.
+        let turn = phase / 3 + i.to_u32() * 9001
+        if now.kind == SPARK { spark(now.x, y, turn, mut c) } else { thorn(now.x, y, turn, mut c) }
+    }
+    w.moth_at(x, speed, phase, mut c)
+    w.bursts.draw(LOOKS, time, mut c)
+    w.hud(mut c)
+}
+
+/// Sky, moon and three rows of trees with mist between them. Near rows move more against the moth.
+fn forest(x: i32, mut c: rend.Canvas) {
+    let aside = 320 * PX - x
+    c.solid(rend.area(0, 0, WIDTH, 360 * PX), if DETAIL != 0 { 0x06202eff } else { 0x174f57ff })
+    if DETAIL != 0 { c.glow(rend.area(-420 * PX, 0, 1480 * PX, 560 * PX), 0x2b8583ff) }
+    let moon = 466 * PX + aside / 60
+    c.glow(rend.around(moon, 92 * PX, 190 * PX), 0x7fcdb880, true)
+    c.disc(moon, 92 * PX, 28 * 256, 0xeef9deff)
+    c.disc(moon - 8 * PX, 84 * PX, 6 * 256, 0xdcebcfff)
+    c.disc(moon + 9 * PX, 99 * PX, 4 * 256, 0xdcebcfff)
+
+    if DETAIL != 0 {
+        trees(aside / 30, 252 * PX, 92, 34, 4, 11, 0x1f6568ff, mut c)
+        c.glow(rend.area(-200 * PX, 170 * PX, 1040 * PX, 170 * PX), 0x4fa9a070)
+    }
+    trees(aside / 14, 280 * PX, 146, 62, 6, 37, 0x114650ff, mut c)
+    if DETAIL != 0 { c.glow(rend.area(-200 * PX, 215 * PX, 1040 * PX, 150 * PX), 0x3f8f8c60) }
+    trees(aside / 8, 306 * PX, 196, 112, 8, 73, 0x092b38ff, mut c)
+}
+
+/// One row of pines and the ground below it. `tall` and `gap` are in pixels. No two trees are alike.
+fn trees(aside: i32, base: i32, tall: i32, gap: i32, tiers: i32, seed: u32, color: u32, mut c: rend.Canvas) {
+    let ground = base - tall * PX / 14
+    c.solid(rend.area(0, ground, WIDTH, SHORE - ground), color)
+    for i in 0..660 / gap + 3 {
+        let n = i.to_u32() * 2
+        let x = ((i - 1) * gap + rend.below(seed, n, (gap / 2).to_u32()).to_i32()) * PX + aside
+        pine(x, base, tall * PX * (60 + rend.below(seed, n + 1, 41).to_i32()) / 100, tiers, color, mut c)
+    }
+}
+
+/// Boughs hang from a trunk, wider towards the ground. With a `tall` below zero it stands on its head.
+fn pine(x: i32, base: i32, tall: i32, tiers: i32, color: u32, mut c: rend.Canvas) {
+    let size = apart(tall, 0)
+    let down = if tall < 0 { -1 } else { 1 }
+    c.line(x, base, x, base - tall, (size / 40).to_u32(), color)
+    for i in 1..tiers + 1 {
+        let y = base - tall + tall * i / tiers - tall / 9
+        let wide = size * i / (tiers * 4)
+        let thick = std.num.min(size / tiers, wide * 3 / 4).to_u32()
+        for side in [-1i32, 1] { c.line(x - side * wide / 6, y, x + side * wide, y + down * wide / 2, thick, color) }
+    }
+}
+
+fn pond(x: i32, phase: u32, lights: u32, mut c: rend.Canvas) {
+    if DETAIL == 2 {
+        mirror(x, phase, lights, mut c)
+        return
+    }
+    c.solid(rend.area(0, SHORE, WIDTH, 360 * PX - SHORE), 0x0d3a45ff)
+    if DETAIL != 0 {
+        // The near trees again, upside down.
+        let aside = (320 * PX - x) / 8
+        for i in 0i32..8 {
+            let n = i.to_u32() * 2
+            let at = ((i - 1) * 112 + rend.below(73, n, 56).to_i32()) * PX + aside
+            pine(at, SHORE, -70 * PX * (60 + rend.below(73, n + 1, 41).to_i32()) / 100, 5, 0x092b38c0, mut c)
+        }
+    }
+    c.solid(rend.area(0, SHORE - PX / 2, WIDTH, PX), 0x7fcfc470)
+    // The moon and the light of the moth lie on the ripples.
+    for i in 0i32..9 {
+        let y = SHORE + (4 + i * 5) * PX
+        let own = phase / 2 + i.to_u32() * 14000
+        ripple(466 * PX + swing(own, 5 * PX), y, 30 - i * 2 + swing(own + 9000, 9), 0xd8f5dc48, mut c)
+        ripple(x + swing(own + 30000, 4 * PX), y, 34 - i * 3 + swing(own, 8), 0xffc56a00 | lights * 30, mut c)
+    }
+}
+
+/// The same water from pond.frag, which reads one word. From the top: 16 bits of time, 2 for the lights and 14 for the
+/// place of the moth in 16ths of a pixel.
+fn mirror(x: i32, phase: u32, lights: u32, mut c: rend.Canvas) {
+    let turn = (phase / 2) & 0xffff
+    c.material(0, rend.area(0, SHORE, WIDTH, 360 * PX - SHORE), (turn << 16) | (lights << 14) | (x / 16).to_u32())
+    c.solid(rend.area(0, SHORE - PX / 2, WIDTH, PX), 0x7fcfc470)
+}
+
+fn ripple(x: i32, y: i32, wide: i32, color: u32, mut c: rend.Canvas) {
+    let w = std.num.max(wide, 4) * PX
+    c.glow(rend.area(x - w, y - 2 * PX, 2 * w, 4 * PX), color, true)
+}
+
+/// Two old trunks, their leaves and some reeds, so near that they are almost black.
+fn frame(x: i32, mut c: rend.Canvas) {
+    let aside = (320 * PX - x) / 5
+    for side in [-1i32, 1] {
+        let at = 320 * PX + side * 330 * PX + aside * 4 / 10
+        c.line(at, -10 * PX, at - side * 8 * PX, 370 * PX, 40 * 256, NIGHT)
+        c.line(at, 120 * PX, at - side * 52 * PX, 52 * PX, 7 * 256, NIGHT)
+        for i in 0i32..9 {
+            let n = i.to_u32() + (if side < 0 { 0u32 } else { 40 })
+            let leaf = at - side * (i * 17) * PX
+            c.ellipse(rend.area(leaf - 26 * PX, (-34 - i * 3) * PX, 52 * PX, (62 + rend.below(5, n, 26).to_i32()) * PX), NIGHT)
+        }
+        for i in 0i32..7 {
+            let root = at - side * (12 + i * 9) * PX
+            let high = (24 + rend.below(9, i.to_u32(), 40).to_i32()) * PX
+            c.line(root, 364 * PX, root - side * high / 5, 364 * PX - high, 640, NIGHT)
+        }
+    }
+}
+
+fn fireflies(phase: u32, mut c: rend.Canvas) {
+    for i in 0..14 {
+        let own = rend.roll(7, i.to_u32())
+        let late = own & 0xffff
+        let x = rend.below(own, 1, 640).to_i32() * PX + swing(phase / 5 + late, 14 * PX)
+        let y = (120 + rend.below(own, 2, 170).to_i32()) * PX + swing(phase / 7 + late, 9 * PX)
+        c.glow(rend.around(x, y, 5 * PX), 0xb8f0a000 | (70 + swing(phase / 3 + late, 60)).to_u32(), true)
+    }
+}
+
+fn spark(x: i32, y: i32, turn: u32, mut c: rend.Canvas) {
+    c.line(x, y - 34 * PX, x, y, 640, 0xffd47a30, true)
+    c.glow(rend.around(x, y, 23 * PX + swing(turn * 3, 2 * PX)), 0xffb84aa0, true)
+    c.bar(x, y, 4600, 340, turn, 0xffe9b0d0, true)
+    c.bar(x, y, 4600, 340, turn + 16384, 0xffe9b0d0, true)
+    c.disc(x, y, 1280, GOLD)
+    c.disc(x, y, 800, 0xfffbe8ff)
+}
+
+/// Dark, with a bright rim and six points. Its shape alone tells it from a spark.
+fn thorn(x: i32, y: i32, turn: u32, mut c: rend.Canvas) {
+    c.glow(rend.around(x, y, 25 * PX), 0xff4f5a70)
+    for i in 0..3 { c.bar(x, y, 8200, 1200, turn + i.to_u32() * 10923, CORAL) }
+    c.disc(x, y, 2600, CORAL)
+    c.disc(x, y, 2050, 0x35102aff)
+    c.disc(x - 2 * PX, y - 2 * PX, 480, 0xff9f8cff)
+}
+
+/// Until the next `stage`, (0, 0) is this place and everything turns around it.
+fn around(x: i32, y: i32, turn: u32, mut c: rend.Canvas) {
+    // The camera has its eye in the middle of the stage, so look from as far away as the middle is.
+    let across = (320 * PX - x).to_i64()
+    let down = (180 * PX - y).to_i64()
+    let cos = rend.cos(turn).to_i64()
+    let sin = rend.sin(turn).to_i64()
+    c.look(rend.Camera { x: ((across * cos + down * sin) >> 16).to_i32(), y: ((down * cos - across * sin) >> 16).to_i32(), unit: 256, turn })
+}
+
+fn World.moth_at(w: World, x: i32, speed: i32, phase: u32, mut c: rend.Canvas) {
+    let y = HOVER + swing(phase * 2, 3 * PX)
+    let lean = (65536 + speed * 3).to_u32()
+    // Its glow is what is left of its three lights.
+    c.glow(rend.around(x, y + 8 * PX, (30 + w.lights.to_i32() * 18) * PX), 0xffc56a00 | w.lights * 34, true)
+
+    // After a hit it is pale until a thorn can sting again.
+    let shown: u32 = if w.hurt != 0 && w.outcome == 0 { 0x90 } else { 0xff }
+    // A beat makes the wings narrow and wide again.
+    let open = 205 + swing(phase * 14, 50)
+    for side in [-1i32, 1] {
+        // The lower wing, then the upper one. Each is an ellipse with its end at the body.
+        around(x, y + 3 * PX, lean + (65536 + side * 7200).to_u32(), mut c)
+        wing(side, 18 * open, 11 * PX, 0x4d978cff & (0xffffff00 | shown), 0xf0c98a00 | shown, mut c)
+        around(x, y - 2 * PX, lean + (65536 - side * 4300).to_u32(), mut c)
+        wing(side, 27 * open, 14 * PX, 0x6fb9aaff & (0xffffff00 | shown), 0xfff1cc00 | shown, mut c)
+        c.disc(side * 35 * open, 0, 6 * 256, 0x17525c00 | shown)
+        c.disc(side * 35 * open, 0, 3 * 256, 0xffc45e00 | shown)
+    }
+    around(x, y, lean, mut c)
+    for side in [-1i32, 1] {
+        c.line(side * PX, -12 * PX, side * 5 * PX, -22 * PX, 400, 0xffedc800 | shown)
+        c.line(side * 5 * PX, -22 * PX, side * 12 * PX, -27 * PX, 400, 0xffedc800 | shown)
+    }
+    c.ellipse(rend.area(-5 * PX, -10 * PX, 10 * PX, 28 * PX), 0x8a5a4200 | shown)
+    c.ellipse(rend.area(-3 * PX, -9 * PX, 6 * PX, 22 * PX), 0xf0cf9400 | shown)
+    c.disc(0, -10 * PX, 1300, 0xf0cf9400 | shown)
+    c.glow(rend.around(0, 13 * PX, 15 * PX), 0xffc05000 | (w.lights * 85), true)
+    c.stage(256)
+}
+
+/// A wing along the x axis, with a rim. `long` is half its length.
+fn wing(side: i32, long: i32, high: i32, rim: u32, silk: u32, mut c: rend.Canvas) {
+    c.ellipse(rend.area(side * long - long, 0 - high, 2 * long, 2 * high), rim)
+    let inner = long - 3 * PX
+    c.ellipse(rend.area(side * inner - inner, 3 * PX - high, 2 * inner, 2 * high - 6 * PX), silk)
+}
+
+fn World.hud(w: World, mut c: rend.Canvas) {
+    // Shade keeps the numbers clear of what falls behind them.
+    c.glow(rend.area(-300 * PX, -110 * PX, 1240 * PX, 220 * PX), NIGHT)
+    // How much of the night is over, as the way of a small moon.
+    let moon = 240 * PX + (w.tick * 160 * 256 / LONG).to_i32()
+    c.line(240 * PX, 22 * PX, 400 * PX, 22 * PX, 512, FAINT)
+    c.line(240 * PX, 22 * PX, moon, 22 * PX, 512, TEAL)
+    c.glow(rend.around(moon, 22 * PX, 13 * PX), 0xe8f7e060, true)
+    c.disc(moon, 22 * PX, 1024, 0xf2fbe6ff)
+
+    let worth = w.worth()
+    write(mut c, "${w.score}", 24 * PX, 16 * PX, 22 * PX, CREAM)
+    write(mut c, "x$worth", 24 * PX, 48 * PX, 13 * PX, if worth > 1 { GOLD } else { TEAL })
+    // Each dot is one spark towards the next step.
+    let full = if worth == MOST { STEP } else { w.chain % STEP }
+    for i in 0..STEP {
+        c.disc((60 + 11 * i.to_i32()) * PX, 55 * PX, 768, if i < full { GOLD } else { FAINT })
+    }
+
+    let best = "${w.best}"
+    let left = 616 * PX - wide(best, 14 * PX)
+    write(mut c, best, left, 16 * PX, 14 * PX, CREAM)
+    write(mut c, "BEST", left - 10 * PX - wide("BEST", 14 * PX), 16 * PX, 14 * PX, TEAL)
+    for i in 0..LIGHTS {
+        let x = (610 - 20 * i.to_i32()) * PX
+        if i < w.lights {
+            c.glow(rend.around(x, 48 * PX, 12 * PX), 0xffb84a90, true)
+            c.disc(x, 48 * PX, 1280, GOLD)
+        } else { c.ring(rend.around(x, 48 * PX, 5 * PX), 0x8fd8cc90, 300) }
+    }
+
+    // The web player writes across the middle at the end, so this stays above it.
+    if w.outcome != 0 && w.score > w.record {
+        write(mut c, "NEW BEST", 320 * PX - wide("NEW BEST", 20 * PX) / 2, 74 * PX, 20 * PX, GOLD)
+    }
+}

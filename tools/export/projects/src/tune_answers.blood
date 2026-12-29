@@ -1,0 +1,491 @@
+namespace projects
+
+// Runs ./rend tune GAME. The search in tune_search.blood proposes settings, and only seeds it never saw decide about
+// them. An answer is a patch of the game's own source. A build of that patch has to repeat the runs that were measured.
+
+priv const TUNE_ANSWER_FRESH: u64 = 1000 // new seeds for the players in a goal
+priv const TUNE_ANSWER_OTHERS: u64 = 200 // and for everyone else
+priv const TUNE_ANSWER_APART: u64 = 1000000 // from the search seeds to the fresh ones
+
+/// What every step of one command shares. `folder` is relative to the root.
+priv struct TuneTask {
+    root: str, project: std.json.Value, compiler: str, name: str, folder: str, rules: str, fresh: u64,
+    knobs: Vec<TuneKnob>, players: Vec<str>, everyone: Vec<str>,
+}
+
+priv struct TuneProblem { id: str, title: str, problem: str }
+priv struct TuneAnswer { out: std.json.ObjectBuilder, problems: Vec<TuneProblem>, patch: str, recording: std.json.Value, commands: std.json.Value }
+
+/// How long each part took, in milliseconds.
+priv struct TuneLaps { started: u64, since: u64, out: std.json.ObjectBuilder }
+
+priv fn tune_answer_lap(mut laps: TuneLaps, name: str) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    laps.out.push(name, std.json.Value.from_u64((now - laps.since + 500000) / 1000000))
+    laps.since = now
+}
+
+/// The report ends with the time of the whole command.
+priv fn tune_answer_finish(move out: std.json.ObjectBuilder, move laps: TuneLaps) -> std.json.Value needs { std.sys.Clock } {
+    let total = (std.sys.Clock.now() - laps.started + 500000) / 1000000
+    laps.out.push("total", std.json.Value.from_u64(total))
+    out.push("timing", laps.out.finish())
+    out.finish()
+}
+
+/// Looks for values of a few constants that make the game as hard as its author asked, for the players the author
+/// named. It aims at nothing else, reports what else moved and never edits the game.
+priv fn tune_game(root: str, project: std.json.Value, compiler: str, goals: [str], knobs: [str], seed: u64, seconds: u64) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let begun = std.sys.Clock.now()
+    let laps = TuneLaps { started: begun, since: begun, out: std.json.object() }
+    let name = field(project, "name").as_str() ?? ""
+    let policies = stage_strings(field(project, "policies"))
+    if policies.is_empty() { fail Invalid { message: "$name has no agent policies, so nobody can play it" } }
+    if goals.is_empty() { fail Invalid { message: "Say how hard the game should be, such as --goal 'hands wins 40..60%'" } }
+    let wanted: Vec<TuneGoal> = []
+    let players: Vec<str> = []
+    for text in goals {
+        let goal = tune_goal(project, text)?
+        if !core_among(players, goal.policy) { players.push(goal.policy.clone()) }
+        wanted.push(goal)
+    }
+    let found = tune_knobs(root, project, knobs)?
+    let everyone = players.clone()
+    for policy in policies { if !core_among(everyone, policy) { everyone.push(policy.clone()) } }
+    let fresh = seed + TUNE_ANSWER_APART
+
+    std.sys.Stdio.eprintln("Playing the current rules.")
+    let exe = build_worker(root, project, compiler, false)?
+    let now = Map.new<str, Vec<std.json.Value>>()
+    let rules: std.json.Value = .Null
+    for policy in players {
+        let played = tune_answer_batch(exe, project, policy, fresh, TUNE_ANSWER_FRESH)?
+        rules = field(played.totals, "rules")
+        now.insert(policy.clone(), played.rows)
+    }
+    let current = tune_judge(wanted, now)
+    tune_answer_lap(mut laps, "current")
+
+    let texts: Vec<str> = []
+    for goal in wanted { texts.push(goal.text.clone()) }
+    let ranges = tune_answer_knobs(found)
+    let head = std.json.object()
+    head.push("format", std.json.Value.from_u64(1))
+    head.push("game", string_value(name))
+    head.push("rules", rules)
+    head.push("seed", std.json.Value.from_u64(seed))
+    head.push("goals", core_list(texts))
+    head.push("knobs", ranges)
+    let about = std.json.object()
+    about.push("seed", std.json.Value.from_u64(fresh))
+    about.push("runs", std.json.Value.from_u64(TUNE_ANSWER_FRESH))
+    head.push("fresh", about.finish())
+    let results = std.json.object()
+    results.push("results", tune_results(current))
+    head.push("current", results.finish())
+    if current.miss == 0.0 {
+        head.push("status", string_value("met"))
+        head.push("answers", core_list([]))
+        head.push("notes", core_list([]))
+        return tune_answer_finish(move head, move laps)
+    }
+
+    let key = draw_list([rules.clone(), core_list(texts), ranges, std.json.Value.from_u64(seed)]).encode()
+    let parent = ".rend/tune/$name"
+    let task = TuneTask {
+        root: root.clone(), project: project.clone(), compiler: compiler.clone(), name: name.clone(),
+        folder: "$parent/${build_hex(std.crypto.sha256(key))[..8]}", rules: rules.as_str() ?? "", fresh,
+        knobs: found.clone(), players: players.clone(), everyone,
+    }
+    std.sys.Stdio.eprintln("Building one worker for every setting.")
+    let work = "$root/$parent/.work-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    defer { build_clear(work) ?? () }
+    let worker = tune_answer_table(task, "$work/table.patch")?
+    let table = tune_table(worker, task.knobs, work)?
+    tune_answer_lap(mut laps, "build")
+
+    let s = tune_search_new(move table, project, wanted, found, players, seed)
+    // The table must play exactly like the source before anything is learned from it.
+    let values = s.spots[0].values.clone()
+    for policy in players {
+        let played = tune_search_play(mut s, values, policy, fresh, 2 * TUNE_SEARCH_FEW)?
+        if played.stopped != "" { fail Invalid { message: played.stopped.clone() } }
+        tune_answer_same(name, now.lookup(policy) ?? [], played.rows)?
+    }
+    tune_search_run(mut s, seconds)?
+    tune_answer_lap(mut laps, "search")
+
+    std.sys.Stdio.eprintln("Playing fresh seeds.")
+    let met = tune_answer_choose(mut s, fresh)?
+    let closest: std.json.Value = if met.is_empty() { tune_answer_closest(mut s, fresh)? } else { .Null }
+    tune_answer_lap(mut laps, "fresh")
+    head.push("status", string_value(if met.is_empty() { "unmet" } else { "found" }))
+    let answers = std.buf.new<std.json.Value>()
+    if !met.is_empty() {
+        if met.len() == 1 { s.notes.push("No second setting that is clearly different met the goal. Wider ranges or another knob may give a choice.") }
+        std.sys.Stdio.eprintln("Building the answers and checking what else moved.")
+        for answer in tune_answer_all(task, s, met, exe, mut now)? { answers.push(answer.clone()) }
+        tune_answer_lap(mut laps, "check")
+    }
+    head.push("answers", .List { items: move answers })
+    head.push("notes", core_list(s.notes))
+    if !closest.is_null() { head.push("closest", closest) }
+    head.push("settings", std.json.Value.from_u64(s.spots.len()))
+    head.push("tried", tune_answer_tried(s))
+    head.push("runs", std.json.Value.from_u64(s.runs))
+    let report = tune_answer_finish(move head, move laps)
+    let text = std.json.format_pretty(report.encode()) ?? report.encode()
+    assess_write("$root/${task.folder}/report.json", "$text\n")?
+    report
+}
+
+/// A batch of an ordinary build. A run that stops here is no answer to anything.
+priv fn tune_answer_batch(exe: str, project: std.json.Value, policy: str, seed: u64, count: u64) -> Assessment
+    needs { std.sys.Process, std.sys.Env } fails { Invalid } {
+    let played = assess_runs(exe, project, policy, seed, count, TUNE_SEARCH_TICKS, .None)?
+    if played.stopped != "" { fail Invalid { message: played.stopped.clone() } }
+    if played.rows.len() != count { fail Invalid { message: "Incomplete batch." } }
+    played
+}
+
+priv fn tune_answer_knobs(knobs: [TuneKnob]) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for knob in knobs {
+        let row = std.json.object()
+        row.push("name", string_value(knob.name))
+        row.push("file", string_value(knob.file))
+        row.push("line", std.json.Value.from_u64(knob.line))
+        for (name, value) in [("now", knob.now), ("low", knob.low), ("high", knob.high), ("step", knob.step)] {
+            row.push(name, std.json.Value.from_i64(value))
+        }
+        out.push(row.finish())
+    }
+    .List { items: out }
+}
+
+priv fn tune_answer_values(knobs: [TuneKnob], values: [i64]) -> std.json.Value {
+    let out = std.json.object()
+    for i in 0..knobs.len() { out.push(knobs[i].name, std.json.Value.from_i64(values[i])) }
+    out.finish()
+}
+
+/// `rows` starts with the seeds of `before`, or the other way around. Both have to play them alike.
+priv fn tune_answer_same(name: str, before: [std.json.Value], rows: [std.json.Value]) fails { Invalid } {
+    let count = std.num.min(before.len(), rows.len())
+    if count == 0 || !tune_search_same(before[..count], rows[..count], ["outcome", "inputs", "hash", "metrics"]) {
+        fail Invalid { message: "$name plays differently with its knobs in a table. This is a fault in rend tune, so it gives no answer" }
+    }
+}
+
+// ---- The table ----
+
+/// The game with a table behind each knob, as an executable. A game whose build cannot take one is refused by the
+/// name of its knobs, because the game itself built a moment ago.
+priv fn tune_answer_table(task: TuneTask, patch: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    let values: Vec<i64> = []
+    let names: Vec<str> = []
+    for knob in task.knobs {
+        values.push(knob.now)
+        names.push(knob.name.clone())
+    }
+    let text = tune_patch(task.root, task.project, task.knobs, values, true)?
+    assess_write(patch, text)?
+    let exe = try { build_worker(task.root, assess_patch(task.project, patch), task.compiler, false)? } catch {
+        Invalid { message } => {
+            if !message.starts_with("Blood build failed") { fail Invalid { message } }
+            let lines: Vec<str> = []
+            // The first line only says that the build failed.
+            for line in message["Blood build failed".len()..].clone().split("\n") { if line != "" && lines.len() < 3 { lines.push(line.clone()) } }
+            fail Invalid { message: "${std.text.join(names, " or ")} cannot be tuned. Blood needs a fixed number in some places, such as a pattern in match.\n${std.text.join(lines, "\n")}" }
+        },
+    }
+    exe
+}
+
+/// Up to three settings that meet the goals on the fresh seeds, the smallest change first.
+priv fn tune_answer_choose(mut s: TuneSearch, fresh: u64) -> Vec<u64>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
+    let met: Vec<u64> = []
+    for _ in 0..4u64 {
+        if met.len() >= TUNE_SEARCH_ANSWERS { break }
+        // Whatever looks good but has played too little gets its chance, also beside a setting that failed here.
+        let good = met.clone()
+        for at in tune_search_rank(s) { if s.spots[at].miss == 0.0 && !s.spots[at].checked { good.push(at) } }
+        for at in tune_search_spread(s, good, TUNE_SEARCH_ANSWERS + 1) { tune_search_extend(mut s, at, TUNE_SEARCH_ENOUGH)? }
+        let ready = met.clone()
+        for at in tune_search_ready(s) { if !s.spots[at].checked { ready.push(at) } }
+        let next: Vec<u64> = []
+        for at in tune_search_spread(s, ready, TUNE_SEARCH_ANSWERS + 1) { if !s.spots[at].checked { next.push(at) } }
+        if next.is_empty() { break }
+        for at in next {
+            tune_search_verify(mut s, at, fresh, TUNE_ANSWER_FRESH)?
+            if s.spots[at].fresh_miss == 0.0 { met.push(at) }
+        }
+    }
+    let failed = 0u64
+    for spot in s.spots { if spot.checked && spot.fresh_miss > 0.0 { failed += 1 } }
+    if failed > 0 {
+        let they = if failed == 1 { "it is" } else { "they are" }
+        s.notes.push("${tune_search_plural(failed, "setting")} met the goal on the $TUNE_SEARCH_MOST search seeds or fewer and missed it on fresh ones, so $they left out.")
+    }
+    // A tie keeps the order in which they passed.
+    let order: Vec<u64> = []
+    for i in 0..met.len() { order.push(i) }
+    order.sort_by(|a, b| {
+        let change = tune_search_order(s.spots[met[a]].change, s.spots[met[b]].change)
+        if change != .Equal { change } else { a.cmp(b) }
+    })
+    let out: Vec<u64> = []
+    for i in order { if out.len() < TUNE_SEARCH_ANSWERS { out.push(met[i]) } }
+    out
+}
+
+/// The best that the ranges allow, and which limits are in the way. A limit counts when stepping back from it is
+/// worse. Null when there is no such setting, which a note explains.
+priv fn tune_answer_closest(mut s: TuneSearch, fresh: u64) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Invalid } {
+    // The fresh seeds decide between settings that already failed there and the best of the others.
+    let ranked = tune_search_rank(s)
+    if ranked.is_empty() {
+        s.notes.push("Every setting stopped the game.")
+        return .Null
+    }
+    for at in tune_search_spread(s, ranked, 4) { tune_search_extend(mut s, at, TUNE_SEARCH_MOST)? }
+    for at in tune_search_spread(s, tune_search_rank(s), 3) { tune_search_verify(mut s, at, fresh, TUNE_ANSWER_FRESH)? }
+    let best: Option<u64> = .None
+    let least = 0.0f64
+    for i in 0..s.spots.len() {
+        if s.spots[i].proof.is_none() { continue }
+        if best.is_none() || s.spots[i].fresh_miss < least {
+            best = .Some(i)
+            least = s.spots[i].fresh_miss
+        }
+    }
+    let .Some(near) = best else {
+        s.notes.push("Every setting stopped the game on fresh seeds.")
+        return .Null
+    }
+    let limits = std.buf.new<std.json.Value>()
+    let values = s.spots[near].values.clone()
+    for i in 0..values.len() {
+        let knob = s.knobs[i].clone()
+        let lowest = values[i] - knob.low < knob.step
+        if !lowest && knob.high - values[i] >= knob.step { continue }
+        let part = tune_search_whole((knob.high - knob.low).to_f64() * 0.15 / knob.step.to_f64()).to_i64() * knob.step
+        let inward = std.num.max(knob.step, part)
+        let other = values.clone()
+        other[i] = if lowest { knob.low + inward } else { knob.high - inward }
+        let back = tune_search_spot(mut s, other)
+        tune_search_extend(mut s, back, s.spots[near].runs)?
+        if s.spots[back].miss <= s.spots[near].miss { continue }
+        let limit = std.json.object()
+        limit.push("name", string_value(knob.name))
+        limit.push("limit", std.json.Value.from_i64(if lowest { knob.low } else { knob.high }))
+        limit.push("side", string_value(if lowest { "lowest" } else { "highest" }))
+        limits.push(limit.finish())
+    }
+    let out = std.json.object()
+    out.push("values", tune_answer_values(s.knobs, values))
+    if s.spots[near].proof is .Some(proof) { out.push("results", tune_results(proof)) }
+    out.push("limits", .List { items: move limits })
+    out.finish()
+}
+
+priv fn tune_answer_tried(s: TuneSearch) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for spot in s.spots {
+        let row = std.json.object()
+        let values = std.buf.new<std.json.Value>()
+        for value in spot.values { values.push(std.json.Value.from_i64(value)) }
+        row.push("values", .List { items: move values })
+        row.push("runs", std.json.Value.from_u64(spot.runs))
+        if spot.broken != "" { row.push("broken", string_value(spot.broken)) }
+        else if spot.verdict.is_none() { row.push("miss", .Null) }
+        else { row.push("miss", media_number(tune_round(spot.miss, 4))) }
+        let played = 0u64
+        for policy in s.players { if spot.rows.get_view(policy) is .Some(rows) { played = std.num.max(played, rows.len()) } }
+        row.push("played", std.json.Value.from_u64(played))
+        out.push(row.finish())
+    }
+    .List { items: out }
+}
+
+// ---- The answers ----
+
+/// Builds each answer from source, plays everyone on it and checks it.
+priv fn tune_answer_all(task: TuneTask, s: TuneSearch, met: [u64], exe: str, mut now: Map<str, Vec<std.json.Value>>) -> Vec<std.json.Value>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    for policy in task.everyone {
+        if core_among(task.players, policy) { continue }
+        let played = tune_answer_batch(exe, task.project, policy, task.fresh, TUNE_ANSWER_OTHERS)?
+        now.insert(policy.clone(), played.rows)
+    }
+    let answers: Vec<TuneAnswer> = []
+    let trouble = false
+    for i in 0..met.len() {
+        let answer = tune_answer_one(task, s.spots[met[i]], i + 1, now)?
+        if !answer.problems.is_empty() { trouble = true }
+        answers.push(move answer)
+    }
+    // Only a problem that the current rules do not have was introduced.
+    let old: Vec<str> = []
+    if trouble {
+        let checked = check_game(task.root, task.project, task.compiler, "${task.folder}/check-0", 1, false)?
+        for problem in tune_answer_problems(checked) { old.push(problem.id.clone()) }
+    }
+    let out: Vec<std.json.Value> = []
+    for answer in answers {
+        let row = answer.out.clone()
+        let fresh = std.buf.new<std.json.Value>()
+        let already = std.buf.new<std.json.Value>()
+        for problem in answer.problems {
+            let item = std.json.object()
+            item.push("id", string_value(problem.id))
+            item.push("title", string_value(problem.title))
+            item.push("problem", string_value(problem.problem))
+            if core_among(old, problem.id) { already.push(item.finish()) } else { fresh.push(item.finish()) }
+        }
+        row.push("problems", .List { items: move fresh })
+        row.push("patch", string_value(answer.patch))
+        if !answer.recording.is_null() { row.push("recording", answer.recording) }
+        row.push("commands", answer.commands)
+        if trouble { row.push("already", .List { items: move already }) }
+        out.push(row.finish())
+    }
+    out
+}
+
+priv fn tune_answer_problems(checked: std.json.Value) -> Vec<TuneProblem> {
+    let out: Vec<TuneProblem> = []
+    let checks = field(checked, "checks")
+    for i in 0..checks.len() {
+        let one = checks.at(i) ?? .Null
+        let findings = field(one, "findings")
+        for k in 0..findings.len() {
+            out.push(TuneProblem {
+                id: field(one, "id").as_str() ?? "", title: field(one, "title").as_str() ?? "",
+                problem: field(findings.at(k) ?? .Null, "problem").as_str() ?? "",
+            })
+        }
+    }
+    out
+}
+
+/// The author's own source with other numbers in it. `now` holds everyone's runs under the current rules.
+priv fn tune_answer_one(task: TuneTask, spot: TuneSpot, number: u64, now: Map<str, Vec<std.json.Value>>) -> TuneAnswer
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    let patch = "${task.folder}/$number.patch"
+    let file = "${task.root}/$patch"
+    assess_write(file, tune_patch(task.root, task.project, task.knobs, spot.values, false)?)?
+    let changed = assess_patch(task.project, file)
+    let recording = tune_answer_record(task, spot, number, changed)?
+    let exe = build_worker(task.root, changed, task.compiler, false)?
+    let rules: std.json.Value = .Null
+    let moved = std.json.object()
+    for policy in task.everyone {
+        let count = if core_among(task.players, policy) { TUNE_ANSWER_FRESH } else { TUNE_ANSWER_OTHERS }
+        let played = tune_answer_batch(exe, changed, policy, task.fresh, count)?
+        rules = field(played.totals, "rules")
+        let before = now.lookup(policy) ?? []
+        if core_among(task.players, policy) {
+            let measured = spot.fresh.lookup(policy) ?? []
+            tune_answer_same(task.name, measured, played.rows)?
+            moved.push(policy, tune_moved(task.project, before, measured))
+        } else { moved.push(policy, tune_moved(task.project, before, played.rows)) }
+    }
+    if !recording.is_null() { changed = assess_with(changed, "proofTape", field(recording, "file")) }
+    let checked = check_game(task.root, changed, task.compiler, "${task.folder}/check-$number", 1, false)?
+    let out = std.json.object()
+    // An answer checked offline must say which comparisons were unavailable.
+    let unchecked: Vec<str> = []
+    let checks = field(checked, "checks")
+    for i in 0..checks.len() {
+        let part = checks.at(i) ?? .Null
+        if !core_among(["same", "flash"], explain_text(part, "id")) { continue }
+        for reason in check_strings(field(part, "unchecked")) {
+            if !core_among(unchecked, reason) { unchecked.push(reason.clone()) }
+        }
+    }
+    if !unchecked.is_empty() { out.push("unchecked", core_list(unchecked)) }
+    out.push("values", tune_answer_values(task.knobs, spot.values))
+    out.push("rules", rules)
+    if spot.proof is .Some(proof) {
+        out.push("results", tune_results(proof))
+        out.push("sure", .Bool { value: proof.sure })
+    }
+    out.push("moved", moved.finish())
+    TuneAnswer { out, problems: tune_answer_problems(checked), patch: patch.clone(), recording, commands: tune_answer_commands(task, patch, recording) }
+}
+
+/// Records a typical loss, or a typical run of a player who lost none. The recorder is another build of the patched
+/// source, so it has to end in the same world. A player without a policy has no recording.
+priv fn tune_answer_record(task: TuneTask, spot: TuneSpot, number: u64, changed: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    let policy = task.players[0].clone()
+    let policies = stage_strings(field(task.project, "policies"))
+    let index = policies.len()
+    for i in 0..policies.len() { if policies[i] == policy { index = i } }
+    if index == policies.len() { return .Null }
+
+    let rows = spot.fresh.lookup(policy) ?? []
+    let seen = tune_answer_typical(rows) ?? fail Invalid { message: "Incomplete batch." }
+    let outcome = field(seen, "outcome").as_str() ?? ""
+    let seed = field(seen, "seed").as_u64() ?? 0
+    let extension = field(field(task.project, "tape"), "extension").as_str() ?? "tape"
+    let file = "${task.folder}/$number-$outcome.$extension"
+    let save = "${task.root}/$file.${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    defer { std.sys.Fs.remove(save) ?? () }
+    let exe = build_worker(task.root, changed, task.compiler, true)?
+    let options = PlayOptions {
+        project: changed.clone(), seed, policy: index, ticks: TUNE_SEARCH_TICKS, count: 0, jobs: 1,
+        inputs: "", save: save.clone(), against: "", watch: false, json: false,
+    }
+    let played = record_game(task.root, exe, options, [])?
+    if !tune_search_same([seen.clone()], [played], ["outcome", "inputs", "hash", "metrics"]) {
+        fail Invalid { message: "Seed $seed ends in another world when it is recorded. Run ./rend check ${assess_called(task.project)}" }
+    }
+    if !build_rename(save, "${task.root}/$file")? { fail Invalid { message: "Missing answer recording for seed $seed" } }
+    let out = std.json.object()
+    out.push("file", string_value(file))
+    out.push("policy", string_value(policy))
+    out.push("seed", std.json.Value.from_u64(seed))
+    out.push("outcome", string_value(outcome))
+    out.push("seconds", media_number(tune_round((field(seen, "inputs").as_u64() ?? 0).to_f64() / 60.0, 1)))
+    out.finish()
+}
+
+/// The loss of middle length, or the run of middle length if there is no loss. Runs of one length stay in order.
+priv fn tune_answer_typical(rows: [std.json.Value]) -> Option<std.json.Value> {
+    let lost: Vec<(u64, u64)> = []
+    let all: Vec<(u64, u64)> = []
+    for i in 0..rows.len() {
+        let inputs = field(rows[i], "inputs").as_u64() ?? 0
+        all.push((inputs, i))
+        if (field(rows[i], "outcome").as_str() ?? "") == "loss" { lost.push((inputs, i)) }
+    }
+    let pool = if lost.is_empty() { all } else { lost }
+    if pool.is_empty() { return .None }
+    pool.sort_by(|a, b| {
+        let length = a.0.cmp(b.0)
+        if length != .Equal { length } else { a.1.cmp(b.1) }
+    })
+    .Some(rows[pool[pool.len() / 2].1].clone())
+}
+
+priv fn tune_answer_commands(task: TuneTask, patch: str, recording: std.json.Value) -> std.json.Value {
+    let game = assess_called(task.project)
+    let policies = stage_strings(field(task.project, "policies"))
+    let policy = if core_among(policies, task.players[0]) { task.players[0].clone() } else { policies[0].clone() }
+    let out = std.json.object()
+    out.push("play", string_value("./rend run $game --patch $patch"))
+    if !recording.is_null() {
+        out.push("watch", string_value("./rend replay $game ${field(recording, "file").as_str() ?? ""} --patch $patch --target web"))
+    }
+    out.push("compare", string_value("./rend playtest $game --policy $policy --trials 1000 --against ${task.rules} --patch $patch"))
+    // A patch of a game outside the repository counts from the game's own folder.
+    let outside = (field(task.project, "home").as_str() ?? "").starts_with("..")
+    out.push("apply", string_value(if outside { "git -C $game apply -p1 ${task.root}/$patch" } else { "git apply $patch" }))
+    out.finish()
+}

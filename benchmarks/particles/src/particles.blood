@@ -1,0 +1,83 @@
+namespace particles
+
+// A repeatable fill-rate test. All policies use the same six sources and the
+// same 60 Hz clock. Only the presentation changes with the held key.
+const VEIL: u32 = 1
+const OPEN: u32 = 2
+const TINY: u32 = 4
+const OVERLOAD: u32 = 8
+const PANELS: u32 = 9
+const JOINED: u32 = 10
+const PX: i32 = 256
+const LONG: u32 = 3600
+
+const CLOUD: rend.Recipe = rend.Recipe {
+    every: 48, life: [60, 96], speed: [15, 170], scatter: 23040, size: [2048, 10240], grow: 300,
+    colors: [0x94afb813, 0x6189a311, 0x4771a90b, 0x30609a00], add: true
+}
+
+@derive(Copy) @repr(C)
+pub struct World { tick: u32 = 0, seed: u32 = 0, keys: u32 = 0 }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.tick == LONG { return }
+        w.keys = input.keys
+        w.tick += 1
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 640, 360), 0x071327ff)
+        c.stage(256)
+        // Start with full streams even on the first measured frame.
+        let time = rend.moment(before.tick, w.tick, blend) + 128 * 256
+        let recipe = if w.keys == TINY { rend.Recipe { size: [256, 1536], ..CLOUD } }
+            else if w.keys == OVERLOAD || w.keys == PANELS || w.keys == JOINED {
+                rend.Recipe { every: 21, size: [4608, 25088], ..CLOUD }
+            }
+            else { CLOUD }
+        for i in 0..6u32 {
+            let cloud = rend.Burst { looks: 1, seed: w.seed ^ (724 + 11 * i), x: (70 + 100 * i.to_i32()) * PX, y: 219 * PX }
+            cloud.draw([recipe], time, mut c)
+        }
+        c.stage()
+        if w.keys == PANELS {
+            // Four different silhouettes. Light must still come through each gap.
+            for i in 0..4 {
+                let x = 12 + 156 * i.to_i32()
+                let top = 128 + 16 * (i % 3).to_i32()
+                c.solid(rend.area(x, top, 146, 164), 0x112330ff)
+                c.solid(rend.area(x, top, 146, 1), 0x396080ff)
+            }
+        } else if w.keys == JOINED {
+            // Same picture as overload, built from six overlapping pieces.
+            for i in 0..6 {
+                c.solid(rend.area(12 + 100 * i.to_i32(), 145, 116, 164), 0x112330ff)
+            }
+            c.solid(rend.area(12, 145, 616, 1), 0x396080ff)
+        } else if w.keys != OPEN && w.keys != TINY {
+            let top = if w.keys == OVERLOAD { 145 } else { 176 }
+            let height = if w.keys == OVERLOAD { 164 } else { 98 }
+            // A difference of a single alpha unit must expose the entire layer behind the gate.
+            c.solid(rend.area(12, top, 616, height), if w.keys == VEIL { 0x112330fe } else { 0x112330ff })
+            c.solid(rend.area(12, top, 616, 1), 0x396080ff)
+        }
+    }
+
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn outcome(w: Self) -> u32 { if w.tick == LONG { 1 } else { 0 } }
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if policy == 5 { return PANELS }
+        if policy == 6 { return JOINED }
+        if policy == 0 || policy > 4 { 0 } else { 1 << (policy - 1) }
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.tick
+        1
+    }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { clock: w.tick, action: w.tick < LONG, home: w.tick == LONG })
+    }
+}

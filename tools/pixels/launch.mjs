@@ -28,9 +28,9 @@ function settle(project, page) {
 export async function launch(project, target, { seed, demo = false, replay } = {}) {
   if (demo && !project.demo) throw Error(`${project.title} has no demo`)
   const opened = {}
-  if (target !== "web") opened.macos = await native(project)
+  if (target !== "web") opened.macos = await native(project, { rematch: replay?.rematch })
   if (target !== "macos") {
-    const page = await web(project, { demo, tape: replay?.bytes, rematch: replay?.rematch })
+    const page = await web(project, { demo, tape: replay?.bytes, rematch: replay?.rematch, at: replay?.at })
     const url = pathToFileURL(demo || replay || project.edits || seed !== undefined ? page : settle(project, page))
     if (seed !== undefined) url.searchParams.set("seed", String(seed))
     opened.web = url.href
@@ -38,7 +38,8 @@ export async function launch(project, target, { seed, demo = false, replay } = {
   if (opened.macos) {
     execFileSync("open", ["-n", opened.macos, "--args", ...(demo ? ["--demo"] : []),
       ...(seed === undefined ? [] : ["--seed", String(seed)]),
-      ...(replay ? [replay.rematch ? "--rematch" : "--replay", resolve(replay.file)] : [])])
+      ...(replay ? [replay.rematch ? "--rematch" : "--replay", resolve(replay.file)] : []),
+      ...(replay?.at === undefined ? [] : ["--at", String(replay.at)])])
   }
   if (opened.web) execFileSync(mac ? "open" : "xdg-open", [opened.web])
   return opened

@@ -8,9 +8,11 @@ import { delimiter, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { crc32, inflateSync } from "node:zlib"
+import { decodePng } from "../../tools/lib/png.mjs"
 import { tapeCodec, tapeFormat } from "../../tools/pixels/tape.mjs"
 import { readGame } from "../../tools/export/project.mjs"
-import { fork, playtest, replay } from "../../tools/pixels/agent.mjs"
+import { fork } from "./reference-fork.mjs"
+import { playtest, replay } from "../../tools/pixels/agent.mjs"
 import { native, out, web } from "../../tools/pixels/build.mjs"
 import { camera } from "../../tools/pixels/camera.mjs"
 import { connect, machine } from "../../tools/pixels/machine.mjs"
@@ -265,6 +267,21 @@ async function checkFrames(project, tape, parent, file) {
   assert.deepEqual(some.moments.map(({ tick }) => tick), [0, shot, parent.length])
   assert.deepEqual([even.moments.length, even.moments[0].tick, even.moments[4].tick], [5, 0, parent.length])
   assert.equal(one.sheet, file("sheet-0.png"))
+  // A close-up has the pixels of the frame. Quads are drawn again at the larger size, and others repeat their pixels.
+  if (reports[1].drawnBy === undefined) {
+    const view = { x: width >> 2, y: height >> 2, w: 60, h: 40 }, zoom = 2, near = file("near.png")
+    const { build, moments: [moment] } = await rend("replay", name, tape, "--at", shot, "--crop", Object.values(view), "--zoom", zoom, "--sheet", near)
+    assert.deepEqual([build.length, moment.tick], [12, shot])
+    const page = decodePng(readFileSync(near)), whole = pictures[1], left = 8, top = page.height - 2 * 20 - 2 * 8 - view.h * zoom
+    const at = (data, stride, x, y) => data.subarray((y * stride + x) * 4, (y * stride + x) * 4 + 3)
+    let off = 0
+    for (let y = 0; y < view.h * zoom; y++) for (let x = 0; x < view.w * zoom; x++) {
+      const pixel = at(page.data, page.width, left + x, top + y), from = at(whole, width, view.x + Math.floor(x / zoom), view.y + Math.floor(y / zoom))
+      off += Number(!pixel.equals(from))
+    }
+    if (!project.presentation?.quads) assert.equal(off, 0, `${name} close up has ${off} other pixels`)
+    else assert.ok(off < view.w * view.h * zoom * zoom, `${name} close up shows something else`)
+  }
   if (project.typed) {
     const found = await rend("replay", name, tape, "--when", "tick == 7 or tick == 9 or tick > 20", "--count", 2, "--sheet", file("sheet-when.png"))
     assert.deepEqual(found.moments.map(({ tick }) => tick), [7, 9])
@@ -281,6 +298,8 @@ async function checkCommands(name, dir) {
   assert.deepEqual([game, played, path], [name, policy, tape])
   assert.deepEqual(Object.keys(run.metrics), Object.keys(project.metrics ?? {}))
   const bytes = readFileSync(tape), parent = openTape(bytes)
+  const reference = playtest(await machine(project), { policy: project.policies.length - 1, limit: ticks })
+  assert.ok(bytes.equals(reference.bytes), "native recording differs from the WebAssembly player")
   assert.deepEqual([parent.length, parent.finalHash], [run.inputs, run.hash])
 
   // The last tick is the shortest branch. A middle tick leaves the agent time to diverge.
@@ -376,6 +395,8 @@ async function checkCommands(name, dir) {
     [/Choose the moments/, "replay", name, tape, "--count", 2, "--at", 1, "--sheet", file("none")],
     [/Leave out --frame/, "replay", name, tape, "--frame", file("none"), "--sheet", file("none")],
     [/for --sheet/, "replay", name, tape, "--count", 2],
+    [/outside the stage/, "replay", name, tape, "--at", 1, "--crop", `${project.width - 1},0,2,1`, "--sheet", file("none")],
+    [/diverged/, "replay", name, file("diverged"), "--at", "0-9", "--between", 2, "--sheet", file("none")],
     [project.typed ? /never holds/ : /without names/, "replay", name, tape, "--when", "tick < 0", "--sheet", file("none")],
     [/no --frame/, "playtest", name, "--policy", policy, "--frame", file("none")],
   ]

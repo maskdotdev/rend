@@ -13,15 +13,34 @@ import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 process.chdir(root)
 const phone = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
 const dir = mkdtempSync(join(tmpdir(), "rend-display-")), { chromium } = await loadPlaywright(), browser = await chromium.launch()
+// The checks count on a display of 60 Hz. On a faster one only every so many signals count, for the page and for its worker.
+const every = await (async () => {
+  const page = await browser.newPage(), rate = await page.evaluate(() => new Promise(done => {
+    let first, count = 0
+    const frame = now => { first ??= now; if (now - first < 500) { count++; requestAnimationFrame(frame) } else done(1000 * count / (now - first)) }
+    requestAnimationFrame(frame)
+  }))
+  await page.close()
+  return Math.max(1, Math.round(rate / 60))
+})()
+/** Runs at the start of a worker. */
+function slower(every) {
+  const real = requestAnimationFrame.bind(self), asked = []
+  let signals = 0
+  const signal = now => { real(signal); if (++signals % every === 0) for (const frame of asked.splice(0)) frame(now) }
+  real(signal)
+  self.requestAnimationFrame = frame => asked.push(frame)
+}
 /** A page of a phone. `window.calls` counts what the page itself was asked for. */
 async function open({ userAgent = phone, policy, spoil } = {}) {
   const context = await browser.newContext({ userAgent, viewport: { width: 320, height: 200 } }), page = await context.newPage(), errors = []
   page.on("pageerror", error => errors.push(error.message))
-  await page.addInitScript(() => {
-    const real = requestAnimationFrame.bind(window)
+  await page.addInitScript(([every, slower]) => {
+    const real = requestAnimationFrame.bind(window), after = (signals, frame) => real(signals > 1 ? () => after(signals - 1, frame) : frame)
     window.calls = 0
-    window.requestAnimationFrame = frame => { calls++; return real(() => real(frame)) }
-  })
+    window.requestAnimationFrame = frame => { calls++; return after(2 * every, frame) }
+    if (every > 1) window.Worker = class extends Worker { constructor(url) { super(url.replace(",", "," + encodeURIComponent(`(${slower})(${every});`))) } }
+  }, [every, String(slower)])
   if (spoil) await page.addInitScript(spoil)
   await page.route("http://display.local/**", route => route.request().url().endsWith("/display.mjs")
     ? route.fulfill({ contentType: "text/javascript", body: readFileSync(join(root, "platform/web/display.mjs")) })
@@ -200,8 +219,9 @@ const cases = {
 }
 const wanted = process.argv.slice(2), failed = []
 try {
-  await Promise.all(Object.entries(cases).filter(([name]) => !wanted.length || wanted.some(part => name.includes(part))).map(async ([name, run]) => {
+  // One after the other, since each of them measures time.
+  for (const [name, run] of Object.entries(cases)) if (!wanted.length || wanted.some(part => name.includes(part))) {
     try { await run(); console.log("ok", name) } catch (error) { failed.push(name); console.error("FAILED", name + ":", error.message) }
-  }))
+  }
 } finally { await browser.close(); rmSync(dir, { recursive: true, force: true }) }
 process.exit(failed.length ? 1 : 0)

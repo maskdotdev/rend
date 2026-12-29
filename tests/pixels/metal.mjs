@@ -49,7 +49,8 @@ async function program(name, code, edit) {
   writeFileSync(join(folder, "project.h"), header(project))
   writeFileSync(join(folder, "quads_metal.h"), shaders({ ...code, metal: text }))
   execFileSync("xcrun", ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
-    ...(code.vertex.includes("uBoxes") ? ["-DREND_CLIPS"] : []), "-I", folder, "-I", macos, join(root, `tests/pixels/${name}.m`), join(macos, "pixel_quads.m"), join(macos, "image.c"),
+    ...(name === "pacing" ? ["-DREND_QA"] : []), ...(code.vertex.includes("uBoxes") ? ["-DREND_CLIPS"] : []),
+    "-I", folder, "-I", macos, join(root, `tests/pixels/${name}.m`), join(macos, "pixel_quads.m"), join(macos, "image.c"),
     ...["Foundation", "Metal", "QuartzCore", "ImageIO", "CoreGraphics"].flatMap(name => ["-framework", name]), "-lz", "-o", exe], { stdio: "inherit" })
   return { folder, exe }
 }
@@ -150,9 +151,12 @@ if (wanted("faults")) {
   await Promise.all(Object.entries(edits).map(async ([name, edit]) => found(name, right, (await player(plain, edit))(small, [job])[0], job.w)))
 }
 if (wanted("pacing")) {
-  const { folder, exe } = await program("pacing", plain), { words } = Object.values(facts)[0], files = ["art", "list"].map(name => join(folder, name))
+  const { folder, exe } = await program("pacing", plain), files = ["art", "list", "broken"].map(name => join(folder, name))
+  const { words } = facts["a tile keeps its brightness when it is drawn small"]
+  const blank = png({ ...painted.atlas, data: Buffer.alloc(painted.atlas.data.length) })
   writeFileSync(files[0], block(plain, ...small))
   writeFileSync(files[1], Buffer.from(words.buffer, words.byteOffset, words.byteLength))
+  writeFileSync(files[2], block(plain, [blank, Buffer.of(0)], small[1]))
   execFileSync(exe, files, { env: { ...process.env, MTL_DEBUG_LAYER: "1" }, stdio: "inherit" })
 }
 if (wrong) console.log(`The pictures that differ are in ${kept}`)

@@ -1,15 +1,18 @@
 // node tests/pixels/check.mjs [PART]
 // Breaks two small games in one way each and expects ./rend check to find that and nothing else. The typed one is the
 // Moth of docs/worlds.md and the other one is lamp/lamp.blood, which draws its own pixels.
+import { assess } from "./assess.mjs"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import { machine } from "../../tools/pixels/machine.mjs"
+import { fromModule, machine } from "../../tools/pixels/machine.mjs"
 import { replay } from "../../tools/pixels/agent.mjs"
-import { check, explain, range } from "../../tools/pixels/check.mjs"
-import { flashes } from "../../tools/pixels/flash.mjs"
+import { wasm } from "../../tools/pixels/build.mjs"
+import { checkText as explain, range } from "./assessment-reference.mjs"
+import { flashes } from "./flash-reference.mjs"
+import { policyNumber } from "../../tools/pixels/press.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
 import { forget, moth, tidy, unique } from "./moth.mjs"
 
@@ -27,15 +30,18 @@ function lamp(edit = text => text, settings = {}) {
   mkdirSync(join(home, "src"))
   writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
   writeFileSync(join(home, "src/lamp.blood"), edit(readFileSync(join(root, "tests/pixels/lamp/lamp.blood"), "utf8")).replace("namespace lamp", "namespace " + name))
-  return { name, home: relative(root, home), renderer: "pixels", ...gameProject({ renderer: "pixels", id: "org.example.lamp", title: "Lamp", display: "Lamp",
+  const raw = { renderer: "pixels", id: "org.example.lamp", title: "Lamp", display: "Lamp",
     description: "Catch the light in the middle with Space.", width: 160, height: 90, words: 6, keys: 8, bindings: { Space: 8 },
-    policies: ["steady", "hasty"], metrics: { caught: "sum" }, ...settings }, "export.json", home) }
+    policies: ["steady", "hasty"], metrics: { caught: "sum" }, ...settings }
+  writeFileSync(join(home, "export.json"), JSON.stringify(raw))
+  forget(join(root, ".rend/recorders", name))
+  return { name, home: relative(root, home), renderer: "pixels", ...gameProject(raw, "export.json", home) }
 }
 
 /** Every finding must come from this check, and its recordings must replay unless they show a trap. */
 async function expect(project, id, message, { stops = false, count = 1 } = {}) {
   forget(join(root, ".rend/check", project.name))
-  const report = await check(project), text = explain(report)
+  const report = assess("check", project), text = explain(report)
   const broken = report.checks.filter(({ status }) => status === "broken").map(({ id }) => id)
   assert.deepEqual(broken, id ? [id] : [], text)
   assert.equal(report.passed, !id)
@@ -139,10 +145,38 @@ const parts = {
     const refused = await expect(own("void main() {\n    switch (vKind) { default: oColor = vColor; }\n}\n"))
     assert.deepEqual(refused.checks.filter(({ status }) => status !== "clear").map(({ id }) => id), ["flash"])
     assert.match(refused.checks.find(({ id }) => id === "flash").unchecked.join(" "), /own\.frag:2: Rend cannot draw switch/)
-    // A game with quads can bring a material too, and only a graphics card runs that.
-    const water = await expect(own("vec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(1.0); }\n", { presentation: { fragment: ["own.frag"] } }))
-    assert.deepEqual(water.checks.filter(({ status }) => status !== "clear").map(({ id }) => id), ["flash"])
-    assert.match(water.checks.find(({ id }) => id === "flash").unchecked.join(" "), /does not know the game's own material/)
+    // A game with quads can bring a material too. The CPU refuses this one, at least for its switch, so Chromium draws it.
+    const covered = change(["0x141832ff)\n", "0x141832ff)\n        c.material(0, rend.area(0, 0, WIDTH, 180), 0)\n"])
+    const water = body => {
+      const project = moth(covered, { presentation: { fragment: ["own.frag"] } })
+      writeFileSync(join(root, project.home, "own.frag"), `vec4 material(int which, vec2 uv, uint data, vec2 effects) {\n    ${body}\n}\n`)
+      return project
+    }
+    const waves = rate => water(`float on = 0.0; switch (which) { default: on = step(0.5, fract(uTime * ${rate})); } return vec4(vec3(on), 1.0);`)
+    const flash = ({ checks }) => checks.find(({ id }) => id === "flash")
+    const unchecked = async (project, why) => {
+      const report = await expect(project)
+      assert.deepEqual(report.checks.filter(({ status }) => status !== "clear").map(({ id, status }) => [id, status]), [["flash", "not checked"]])
+      assert.match(flash(report).unchecked.join(" "), why)
+    }
+    // Without the browser the flashing is listed as not checked, and the rest still runs.
+    const before = process.env.PLAYWRIGHT_BROWSERS_PATH
+    process.env.PLAYWRIGHT_BROWSERS_PATH = join(root, ".rend/qa/no-browsers")
+    try { await unchecked(waves("5.0"), /Chromium could not draw own\.frag either\. \S/) } finally {
+      if (before === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH
+      else process.env.PLAYWRIGHT_BROWSERS_PATH = before
+    }
+    // The all-headless suite also runs on machines without Playwright.
+    // Request material explicitly or use check-pixels --live to exercise WebGL.
+    if (!only && !process.argv.includes("--browser")) return
+    const drawn = /so Chromium \d\S* with WebGL on \S.* drew its quads\. The measurement read 20,736 pixels of each picture/
+    const fast = await expect(waves("5.0"), "flash", /more than three flashes in a second/)
+    assert.match(flash(fast).tried.join(" "), drawn)
+    const still = await expect(waves("2.5"))
+    assert.equal(flash(still).status, "clear", flash(still).unchecked.join(" "))
+    assert.match(flash(still).tried.join(" "), drawn)
+    assert.doesNotMatch(flash(still).tried.join(" "), /on the CPU/)
+    await unchecked(water("switch (which) { default: return nothing; }"), /Chromium could not draw own\.frag either\. A shader does not compile\. .*line 2\b.*nothing/)
   },
   async traps() {
     await expect(moth(change(["        w.tick += 1\n", "        w.tick += 1\n        if input.x == 319 && input.y == 179 { w.passed = w.passed - 100000 }\n"])), "trap", /trapped at seed/, { stops: true })
@@ -181,6 +215,38 @@ const parts = {
     // A bright bar that sweeps past crosses each place once a second.
     assert.equal(run((x, y, t) => Math.abs(x - t * 5 % W) < 20 ? white : black), undefined)
   },
+  async players() {
+    const project = moth(), bytes = readFileSync(await wasm(project, "press"))
+    const HOLD = 0x80000000, STUMBLE = 0x40000000, RANDOM = 0x20000000, SWEEP = 0x20000001
+    const numbers = { wait: -1, glide: 0, "+hold0": HOLD, "+hold5": HOLD + 5, "+hold2147483648": -1, "+random": RANDOM, "+sweep": SWEEP, "+stumble-glide": STUMBLE, "+stumble-wait": -1 }
+    for (const [name, number] of Object.entries(numbers)) assert.equal(policyNumber(["glide"], name), number, name)
+    // Made by the JavaScript that once repeated press.blood. worker_tests.blood expects the same in machine code, so a
+    // change to the players must change both on purpose.
+    let hash = 2166136261, own = 0
+    for (const [keys, width, height] of [[1, 1, 1], [0x25, 320, 180], [0x7fffffff, 3, 7], [0xffffffff, 4096, 4095]]) {
+      const world = await fromModule({ ...project, keys, width, height }, bytes)
+      for (const policy of [0, RANDOM - 1, RANDOM, SWEEP, STUMBLE, STUMBLE + 1, HOLD, HOLD + 5, 0xffffffff]) {
+        for (const seed of [0, 1, 2, 3, 4, 5, 0x7fffffff, HOLD, 0xffffffff]) {
+          for (const tick of [0, 1, 31, 32, 33, 63, 64, 4095, 216000, 0x7fffffff, HOLD, 0xffffffff]) {
+            const input = world.press(policy, seed, tick)
+            if (!input) own++
+            for (const word of input ? [1, ...input] : [0, 0, 0, 0]) hash = Math.imul(hash ^ word, 16777619) >>> 0
+          }
+        }
+      }
+      if (keys !== 0x25) continue
+      for (const [policy, seed, tick, expected] of [
+        [RANDOM, 1, 0, [36, 319, 52]], [RANDOM, 1, 31, [0, 133, 0]], [RANDOM, 5, 31, [5, 0, 0]], [RANDOM, 5, 32, [0, 319, 179]], [RANDOM, 5, 4095, [33, 319, 47]],
+        [SWEEP, 1, 0, [0, 319, 52]], [SWEEP, 1, 31, [37, 190, 87]], [SWEEP, 5, 32, [0, 0, 11]],
+        [STUMBLE, 1, 0, [36, 319, 52]], [STUMBLE + 1, 1, 31, [0, 133, 0]], [STUMBLE, 1, 32], [STUMBLE, 5, 0], [0, 1, 0], [HOLD + 5, 1, 9, [5, 0, 0]],
+      ]) {
+        const input = world.press(policy, seed, tick)
+        assert.deepEqual(input && [...input], expected, `player ${policy} on seed ${seed} at tick ${tick}`)
+      }
+      assert.equal(world.press(HOLD, 1, 0), world.press(SWEEP, 1, 1), "every press uses the same array")
+    }
+    assert.deepEqual([hash, own], [3680525754, 1496])
+  },
   numbers() {
     const [low, high] = range(0, 200)
     assert.ok(low === 0 && high > 0.018 && high < 0.02)
@@ -202,19 +268,25 @@ const parts = {
       for (let i = 0; i < ticks; i++) { const input = [0, 0, 0, !each || i % each ? undefined : Uint32Array.of(16, 1, i + 5)]; tape.append(...input); world.tick(...input) }
       const bytes = tape.encode(world.s)
       replay(world, world.codec.openTape(bytes))
-      return { name: `run-${seed}`, bytes }
+      const file = join(game.home, `run-${seed}`)
+      writeFileSync(file, bytes)
+      return file
     }
-    const look = async (game, files) => { forget(join(root, ".rend/check", game.name)); const report = await check(game, { files }); return { text: explain(report), ...report.checks.find(({ id }) => id === "order") } }
+    const look = (game, files = []) => {
+      forget(join(root, ".rend/check", game.name))
+      const report = assess("check", game, files)
+      return { text: explain(report), ...report.checks.find(({ id }) => id === "order") }
+    }
 
     const good = hears(GUARDS), run = await record(good)
-    assert.equal((await look(good)).unchecked.length, 1, "without a recording it says so")
-    const clear = await look(good, [run])
+    assert.equal(look(good).unchecked.length, 1, "without a recording it says so")
+    const clear = look(good, [run])
     assert.deepEqual([clear.status, clear.findings.length, clear.tried.length, clear.unchecked.length], ["clear", 0, 1, 0], clear.text)
-    const silent = await look(good, [await record(good, { ticks: 60, each: 0 })])
+    const silent = look(good, [await record(good, { ticks: 60, each: 0 })])
     assert.deepEqual([silent.status, silent.unchecked], ["not checked", ["run-7 has no message of the game's own."]])
 
     // Two recordings show the fault, and what is kept of each stops at the same place when it is played again.
-    const bad = hears(SUBTRACTS), broken = await look(bad, [await record(bad), await record(bad, { seed: 99 })])
+    const bad = hears(SUBTRACTS), broken = look(bad, [await record(bad), await record(bad, { seed: 99 })])
     assert.deepEqual([broken.status, broken.findings.length], ["broken", 2], broken.text)
     for (const { problem, commands: [command] } of broken.findings) {
       const [, file] = command.match(/^\.\/rend replay \S+ (\S+)$/), again = await machine(bad), tape = again.codec.openTape(readFileSync(file))
@@ -225,7 +297,7 @@ const parts = {
     // A picture that fails in a single tick of a kind is found as well, whether that is even or odd.
     for (const half of [0, 1]) {
       const blind = hears(GUARDS, `        if w.last == 25 && w.tick % 2 == ${half} && w.grew != 20 { c.page(99) }\n`)
-      assert.equal((await look(blind, [await record(blind)])).status, "broken", `ticks with ${half}`)
+      assert.equal(look(blind, [await record(blind)]).status, "broken", `ticks with ${half}`)
     }
   },
   command() {
@@ -242,7 +314,7 @@ const parts = {
   },
 }
 
-const [only] = process.argv.slice(2)
+const [only] = process.argv.slice(2).filter(arg => arg !== "--browser")
 if (only && !parts[only]) throw Error(`Choose ${Object.keys(parts).join(", ")}`)
 try {
   for (const name of only ? [only] : Object.keys(parts)) {

@@ -7,15 +7,15 @@ import { availableParallelism } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
-import { tools } from "../lib/tools.mjs"
+import { compilerStamp, tools } from "../lib/tools.mjs"
 import { policyNumber } from "./press.mjs"
-import { bloodFiles, sources, syncFiles, workspace, writeFiles } from "./sources.mjs"
+import { sources, syncFiles, workspace, writeFiles } from "./sources.mjs"
 
 export { writeFiles }
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const exec = promisify(execFile)
 const library = "tools/pixels/worker"
-const flags = ["--release", "--opt", "3", ...(process.platform === "darwin" ? ["--lto", "full"] : [])]
+export const flags = ["--release", "--opt", "3", ...(process.platform === "darwin" ? ["--lto", "full"] : [])]
 const reuse = 200 // builds in one folder. The compiler adds about 1 MB to its cache each time
 const reductions = { sum: ".Sum", max: ".Max", last: ".Last" }
 const rowColumns = ["seed", "outcome", "inputs", "hash"]
@@ -95,10 +95,10 @@ function entry({ name, typed, words, asks, keys, width, height, policies, fields
 
 /** Every file of the private workspace that builds this worker, by relative path. */
 export function workerFiles(project, { tests = false } = {}) {
-  const worker = readWorker(project), { packages, files } = sources(project)
+  const worker = readWorker(project), { packages, files, worker: paths } = sources(project, tests ? "worker-tests" : "worker")
   const settings = join(library, "package.blood")
   files.set(settings, readFileSync(join(root, settings), "utf8"))
-  for (const [path, text] of bloodFiles(library, tests)) files.set(path, text)
+  for (const path of paths) files.set(path, readFileSync(join(root, path), "utf8"))
   files.set("workspace.blood", workspace([library, ...packages.map(({ at }) => at), "worker_entry"]))
   files.set("worker_entry/package.blood", `Package { name: "worker_entry", entry: "worker_entry.main", ffi: Ffi {}, ` +
     `deps: [Dep { name: "trials" }, Dep { name: "${worker.name}" }${worker.typed ? `, Dep { name: "rend" }` : ""}] }\n`)
@@ -109,7 +109,7 @@ export function workerFiles(project, { tests = false } = {}) {
 let compiler
 async function blood() {
   const path = (await exec("./rend", ["blood-path"], { cwd: root })).stdout.trim()
-  return { path, version: (await exec(path, ["--version"])).stdout }
+  return { path, version: compilerStamp(path) }
 }
 
 /** Runs the pinned compiler in a private workspace. */
@@ -125,9 +125,42 @@ export async function compile(dir, args) {
 }
 
 function fingerprint(version, files = []) {
-  const hash = createHash("sha256").update([version, process.platform, process.arch, process.env.BLOOD_CPU, ...flags].join("\0"))
-  for (const [name, text] of files) hash.update(`\0${name}\0${text.length}\0`).update(text)
+  const hash = createHash("sha256").update([version, process.platform, process.arch, process.env.BLOOD_CPU, process.env.BLOOD_CC, ...flags].join("\0"))
+  for (const [name, text] of [...files].sort(([a], [b]) => a < b ? -1 : 1)) hash.update(`\0${name}\0${text.length}\0`).update(text)
   return hash.digest("hex").slice(0, 24)
+}
+
+/** Compiles to result/trials. Returns false if the world has outgrown its room, which is larger the next time. */
+async function compileWorker(project, { files, version, revision }, source, result) {
+  syncFiles(source, files)
+  await compile(source, ["build", "worker_entry.main", ...flags, "-o", join(result, "trials")])
+  if (fingerprint(version, workerFiles(project)) !== revision) throw Error(`${project.name} changed during the build. Run it again.`)
+  // Without arguments a worker only prints its usage, unless its world has outgrown the room.
+  let needed
+  if (project.typed) await exec(join(result, "trials"), []).catch(error => {
+    if (error.code === OUTGROWN) needed = Number(error.stderr)
+  })
+  if (needed) writeFileSync(roomFile(project.name), String(2 ** Math.ceil(Math.log2(needed))))
+  return !needed
+}
+
+/** Builds a worker in the new folder `to` from nothing, for measurements. trials() would keep one that another
+ *  Clang compiled, because asking for Clang's version every time costs more than it is worth to a player. */
+export async function freshTrials(project, to) {
+  compiler ??= blood()
+  // A copy of the same compiler on another machine has a different cache stamp.
+  const { path } = await compiler
+  const version = createHash("sha256").update(readFileSync(path)).digest("hex")
+  mkdirSync(join(root, ".rend/workers", project.name), { recursive: true }) // for the room
+  for (;;) {
+    const files = workerFiles(project), revision = fingerprint(version, files), source = join(to, "source")
+    mkdirSync(to)
+    let done = false
+    try {
+      done = await compileWorker(project, { files, version, revision }, source, to)
+      if (done) return { exe: join(to, "trials"), rules: revision }
+    } finally { rmSync(done ? source : to, { recursive: true, force: true }) }
+  }
 }
 
 const building = new Map()
@@ -151,7 +184,7 @@ export async function trials(project) {
     const kept = join(parent, ".kept-" + fingerprint(version).slice(0, 8))
     const stage = mkdtempSync(join(parent, ".build-"))
     const source = join(stage, "source"), result = join(stage, "result"), count = join(stage, "builds")
-    let builds = 0, reusable = true, needed
+    let builds = 0, reusable = true
     try {
       try {
         renameSync(kept, stage)
@@ -159,17 +192,7 @@ export async function trials(project) {
       } catch (error) { if (error.code !== "ENOENT") throw error }
       rmSync(result, { recursive: true, force: true })
       mkdirSync(result)
-      syncFiles(source, files)
-      await compile(source, ["build", "worker_entry.main", ...flags, "-o", join(result, "trials")])
-      if (fingerprint(version, workerFiles(project)) !== revision) throw Error(`${project.name} changed during the build. Run it again.`)
-      // Without arguments a worker only prints its usage, unless its world has outgrown the room.
-      if (project.typed) await exec(join(result, "trials"), []).catch(error => {
-        if (error.code === OUTGROWN) needed = Number(error.stderr)
-      })
-      if (needed) {
-        writeFileSync(roomFile(project.name), String(2 ** Math.ceil(Math.log2(needed))))
-        return null
-      }
+      if (!await compileWorker(project, { files, version, revision }, source, result)) return null
       // Publish with one rename. Another process building the same revision can win.
       try { renameSync(result, to) }
       catch (error) { if (!existsSync(exe)) throw error }
@@ -200,7 +223,7 @@ function earlier({ name }, rules) {
  * Plays a batch and returns its totals, with one entry per seed when rows is set.
  * Aborting the signal ends the worker. Any refused or trapped campaign rejects
  * with the lowest seed that reproduces it. The result names its rules. Pass that name
- * back as rules to play the same worker again after an edit. A policy can also be a player from press.mjs. A profile
+ * back as rules to play the same worker again after an edit. A policy can also be a player named in press.mjs. A profile
  * replaces the one the policy would start with. `built` names another executable of this game. The error of a failed
  * run has its seed.
  */

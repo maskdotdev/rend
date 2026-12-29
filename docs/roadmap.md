@@ -1,5 +1,7 @@
 # Build order and acceptance tests
 
+For the next supported release, see the [engineering plan](engineering-plan.md). The milestones below preserve the original build order and acceptance tests.
+
 [Plan](../README.md) · [Runtime](architecture.md) · [Verification](verification.md) · [Delivery](delivery.md) · [Evidence](blood-feasibility.md)
 
 **[Milestone 6](milestone-6.md) builds standalone games for desktop, web and mobile.** Start with [headless playtesting](playtesting.md) or a [live preview](preview.md). The [Fractara encounter](milestone-3.md), [shared worlds](milestone-4.md) and [internal updates](milestone-5.md) have separate runners. Each stage records the checks still needed for release.

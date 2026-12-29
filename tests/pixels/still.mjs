@@ -33,7 +33,13 @@ for (const [name, handed] of names.flatMap(name => name === "chromium" ? [[name,
       : route.fulfill({ contentType: "text/html", body: "<canvas width=320 height=180></canvas>" }))
     await page.goto("http://renderer.local/")
     const seen = await page.evaluate(async ({ list, arts, handed }) => {
-      const element = document.querySelector("canvas"), canvas = handed ? element.transferControlToOffscreen() : element, { quadPresenter } = await import("/quads.mjs"), presenter = quadPresenter(canvas), gl = canvas.getContext("webgl2")
+      const element = document.querySelector("canvas"), canvas = handed ? element.transferControlToOffscreen() : element
+      const { quadPresenter, pagedPresenter, singlePagePresenter, orderedMaterials } = await import("/quads.mjs")
+      const another = () => {
+        const copy = Object.assign(document.createElement("canvas"), { width: canvas.width, height: canvas.height })
+        return handed ? copy.transferControlToOffscreen() : copy
+      }
+      const presenter = quadPresenter(canvas), gl = canvas.getContext("webgl2")
       const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0)), clear = gl.clear.bind(gl), found = {}
       let draws = 0
       gl.clear = (...args) => { draws++; clear(...args) }
@@ -47,6 +53,23 @@ for (const [name, handed] of names.flatMap(name => name === "chromium" ? [[name,
       await load(arts[0])
       found.first = count(() => presenter.draw(words))
       const picture = presenter.read()
+      // The smaller export has no material sorter. It must draw the same shapes
+      // and retain its working program when given artwork for a different player.
+      for (const make of [pagedPresenter, singlePagePresenter]) {
+        const small = make(another())
+        ;(await small.prepare(bytes(arts[0]))).commit()
+        small.draw(words)
+        if (String(small.read()) !== String(picture)) throw Error("The two players drew different shapes")
+        try {
+          ;(await small.prepare(bytes(arts[1]))).commit()
+          throw Error("The small player accepted an unsupported material")
+        } catch (err) {
+          if (!err.message.includes("Rebuild the player for custom materials")) throw err
+        }
+        small.draw(words)
+        if (String(small.read()) !== String(picture)) throw Error("The refused material changed the picture")
+        small.destroy()
+      }
       found.same = count(() => { presenter.draw(words.slice()); presenter.draw(words.slice()) })
       found.clock = count(() => presenter.draw(later))
       await frame(); await frame()
@@ -62,6 +85,38 @@ for (const [name, handed] of names.flatMap(name => name === "chromium" ? [[name,
       found.material = count(() => { presenter.draw(words); presenter.draw(later) })
       await load(arts[2])
       found.timed = count(() => { presenter.draw(words); presenter.draw(words); presenter.draw(later) })
+      // The lightweight path uses the Blood list directly. Interleave a moving
+      // material with shapes, cross dusk, and exercise both clearing and letterboxing.
+      // Preserve the buffer so reading it doesn't trigger a second draw from the still-frame cache.
+      const direct = another(), ordered = singlePagePresenter(direct, { preserve: true }, orderedMaterials)
+      ;(await ordered.prepare(bytes(arts[2]))).commit()
+      const gpu = direct.getContext("webgl2"), upload = gpu.bufferSubData.bind(gpu)
+      const layered = new Uint32Array(40 + 6 * 8)
+      layered.set(words)
+      layered[32] = 6
+      for (let i = 3; i < 6; i++) layered.set(words.subarray(48, 56), 40 + i * 8)
+      for (const i of [1, 3, 4]) layered[40 + i * 8 + 7] = 128
+      let uploads = 0
+      gpu.bufferSubData = (...args) => {
+        if (args[0] === gpu.ARRAY_BUFFER) {
+          if (args[2] !== layered) throw Error("Copied an ordered list")
+          uploads++
+        }
+        upload(...args)
+      }
+      for (const width of [640, 320]) {
+        direct.width = canvas.width = width
+        for (const lit of [0, 1, 4, 6]) {
+          layered[1]++
+          layered[34] = lit
+          layered[35] = lit ? 0x405060ff : 0
+          presenter.draw(layered)
+          ordered.draw(layered)
+          if (String(ordered.read()) !== String(presenter.read())) throw Error("Ordered material changed a picture")
+        }
+      }
+      if (uploads !== 8) throw Error("Expected a single list upload for each picture")
+      ordered.destroy()
       const gone = gl.getExtension("WEBGL_lose_context")
       if (gone) {
         const heard = type => new Promise(done => canvas.addEventListener(type, done, { once: true }))

@@ -63,7 +63,7 @@ typedef struct {
     Game *game;
     Slice run, history, previous, output, wall, frame, art, pace;
     uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
-    bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done;
+    bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done, use_timer;
     Finger fingers[10];
 #ifdef TAPE_FINGERS
     Contact contacts[TAPE_FINGERS];
@@ -96,6 +96,8 @@ typedef struct {
     SDL_Window *window;
     SDL_Gamepad *controller;
     uint64_t last;
+    double interval;
+    unsigned fast_left, fast_pairs;
 #ifdef REND_PACKED
     SDL_GLContext gl;
 #ifdef REND_QUADS
@@ -743,6 +745,26 @@ static bool display(Player *p) {
     return true;
 }
 
+// A driver can refuse vertical sync. An unpaced loop would then draw every intermediate blend as fast as it can.
+// Let SDL pace callbacks on systems that support it. Keep explicit rate hints and the Blood clock in charge.
+static void follow_display(Player *p) {
+    if (!p->use_timer) return;
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(p->window));
+    const float hz = mode && isfinite(mode->refresh_rate) && mode->refresh_rate > 0 ? mode->refresh_rate : 60;
+    char rate[32];
+    SDL_snprintf(rate, sizeof rate, "%.3f", (double)hz);
+    SDL_SetHintWithPriority(SDL_HINT_MAIN_CALLBACK_RATE, rate, SDL_HINT_DEFAULT);
+}
+
+static void start_pacing(Player *p) {
+#ifdef REND_PACKED
+    p->use_timer = !SDL_GL_SetSwapInterval(1);
+#else
+    p->use_timer = !SDL_SetRenderVSync(p->renderer, 1);
+#endif
+    follow_display(p);
+}
+
 static bool open_window(Player *p) {
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #ifdef SDL_PLATFORM_IOS
@@ -780,12 +802,11 @@ static bool open_window(Player *p) {
 #ifdef REND_PACKED
     p->gl = SDL_GL_CreateContext(p->window);
     if (!p->gl) return problem(p, SDL_GetError());
-    SDL_GL_SetSwapInterval(1);
 #else
     p->renderer = SDL_CreateRenderer(p->window, NULL);
     if (!p->renderer) return problem(p, SDL_GetError());
-    SDL_SetRenderVSync(p->renderer, 1);
 #endif
+    start_pacing(p);
     if (!display(p)) return false;
 #ifdef SDL_PLATFORM_IOS
     if (!SDL_ShowWindow(p->window)) return problem(p, SDL_GetError());
@@ -896,12 +917,15 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             return p->until_end && !p->done ? SDL_APP_FAILURE : SDL_APP_SUCCESS;
         case SDL_EVENT_WINDOW_EXPOSED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: p->dirty = true; break;
+        case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: follow_display(p); break;
         case SDL_EVENT_WINDOW_FOCUS_LOST: leave(p); break;
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
         case SDL_EVENT_WINDOW_MINIMIZED: p->suspended = true; leave(p); break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
         case SDL_EVENT_WINDOW_RESTORED:
             p->suspended = false;
+            follow_display(p);
             p->last = 0;
             p->dirty = true;
 #ifdef TAPE_MESSAGE_WORDS
@@ -987,6 +1011,29 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
     return p->error[0] ? failure(p) : SDL_APP_CONTINUE;
 }
 
+// A late refresh and its catch-up can make one pair of intervals look fast even at 60 Hz.
+// Enter at 80 Hz or faster if the new interval is short or the previous pair was fast too.
+// Otherwise wait for four pairs under 32 ms, so even a 64 Hz display can blend.
+// A missed refresh spoils two pairs, so wait for a third slow pair before dropping interpolation.
+static bool fast_display(Player *p, double elapsed) {
+    if (elapsed <= 0 || elapsed >= 0.1) {
+        p->interval = 0;
+        p->fast_left = p->fast_pairs = 0;
+        return false;
+    }
+    const double pair = p->interval + elapsed;
+    if (!p->interval) p->fast_left = elapsed < 0.015;
+    else if (pair < 0.032) {
+        const bool fast = pair <= 2.0 / 80 && (elapsed < 0.015 || p->fast_pairs);
+        if (p->fast_left || fast || ++p->fast_pairs == 4) p->fast_left = 3;
+    } else {
+        p->fast_pairs = 0;
+        if (p->fast_left) --p->fast_left;
+    }
+    p->interval = elapsed;
+    return p->fast_left != 0;
+}
+
 SDL_AppResult SDL_AppIterate(void *state) {
     Player *p = state;
     if (p->error[0]) return failure(p);
@@ -1000,7 +1047,7 @@ SDL_AppResult SDL_AppIterate(void *state) {
     uint32_t count = CALL(VM_TAKE, seconds[0], seconds[1], 0, PART(p->pace));
     if (p->error[0] || count > 5) return failure(p);
     for (uint32_t i = 0; i < count && !p->done; ++i) if (!step(p)) return failure(p);
-    bool smooth = (p->out[FLAGS] & SMOOTH) && elapsed < 0.015 && !p->done;
+    bool smooth = fast_display(p, elapsed) && (p->out[FLAGS] & SMOOTH) && !p->done;
     uint32_t alpha = CALL(VM_BLEND, count, p->shown, smooth, PART(p->pace));
     if (p->error[0]) return failure(p);
     if (p->dirty || p->shown != alpha || p->done) {

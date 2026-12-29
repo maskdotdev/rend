@@ -1,0 +1,102 @@
+namespace projects
+
+// The order is the public export order, including both architectures of desktop targets.
+priv fn delivery(mut list: buf<std.json.Value>, game: std.json.Value, target: str, arch: str, portable: bool) {
+    let row = std.json.object()
+    row.push("target", string_value(target))
+    row.push("arch", string_value(arch))
+    let native = !portable && target == "macos" && arch == "arm64"
+    if target == "online" && !(field(game, "typed").as_bool() ?? false) {
+        row.push("refused", string_value("The online target needs a game with a typed world. Use --target web for this one."))
+    } else if target == "web" || target == "online" {
+        row.push("player", string_value("session"))
+    } else if !native && has(field(game, "save"), "words") {
+        row.push("refused", string_value("Bounded saves need the web or native Apple silicon player."))
+    } else if has(game, "pictures") {
+        row.push("refused", string_value("SDL and Mac players cannot load pictures during play yet. Use --target web or online."))
+    } else if has(game, "typing") {
+        row.push("refused", string_value("SDL and Mac players have no text fields yet. Use --target web or online."))
+    } else if native && (field(field(game, "messages"), "queue").as_u64() ?? 0) > 0 {
+        row.push("refused", string_value("The native Mac player cannot run games with messages yet. Use --player portable or --target web."))
+    } else { row.push("player", string_value(if native { "session" } else { "portable" })) }
+    list.push(row.finish())
+}
+
+priv fn targets(game: std.json.Value, portable: bool) -> std.json.Value {
+    let rows = std.buf.new<std.json.Value>()
+    for name in ["web", "online"] { delivery(mut rows, game, name, "wasm32", portable) }
+    for name in ["macos", "linux"] {
+        delivery(mut rows, game, name, "arm64", portable)
+        delivery(mut rows, game, name, "x64", portable)
+    }
+    delivery(mut rows, game, "windows", "x64", portable)
+    for name in ["windows", "android", "ios-simulator", "ios"] { delivery(mut rows, game, name, "arm64", portable) }
+    .List { items: rows }
+}
+
+priv fn report(root: str, found: Found, resolved: Resolved) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let out = std.json.object()
+    out.push("game", string_value(called(root, found)?))
+    out.push("folder", string_value(path_resolve(root, found.home)))
+    out.push("project", resolved.project)
+    out.push("renderers", resolved.renderers)
+    // Six header words, two per tick and at most 2 Mi words of messages plus one length.
+    let ticks = 60u64 * 60 * 60
+    let extra = if has(resolved.project, "messages") { 2097153u64 } else { 0u64 }
+    let bytes = (6 + 2 * ticks + extra) * 4
+    let unit = 1048576u64
+    let size = std.json.object()
+    size.push("ticks", std.json.Value.from_u64(ticks))
+    size.push("bytes", std.json.Value.from_u64((bytes + unit - 1) / unit * unit))
+    out.push("recording", size.finish())
+    out.push("targets", targets(resolved.project, false))
+    out.finish()
+}
+
+priv fn summary(game: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for k in ["name", "display", "renderer", "policies"] { add(mut out, game, k) }
+    out.push("recording", field(field(game, "tape"), "extension"))
+    add(mut out, game, "demo")
+    out.push("saves", .Bool { value: has(game, "save") })
+    add(mut out, game, "recordedReplies")
+    out.push("seats", field(game, "server").get("seats") ?? .List { items: std.buf.new<std.json.Value>() })
+    out.finish()
+}
+
+priv fn padded(text: str, width: u64) -> str {
+    if text.len() >= width { return text.clone() }
+    let spaces = "                "
+    "${text}${spaces[0..width - text.len()]}"
+}
+
+priv fn line(data: std.json.Value) -> str {
+    let name = padded(field(data, "name").as_str() ?? "", 16)
+    let renderer = padded(field(data, "renderer").as_str() ?? "", 11)
+    let extension = field(data, "recording").as_str() ?? ""
+    let tape = padded(".${extension}", 11)
+    let players = field(data, "policies")
+    let names: Vec<str> = []
+    for i in 0..players.len() { names.push((players.at(i) ?? .Null).as_str() ?? "") }
+    let agents = if names.len() > 0 { std.text.join(names, ", ") } else { "scripted input" }
+    let replies = if field(data, "recordedReplies").as_bool() ?? false { "  (recorded replies)" } else { "" }
+    let seats = field(data, "seats")
+    let people: Vec<str> = []
+    for i in 0..seats.len() { people.push((seats.at(i) ?? .Null).as_str() ?? "") }
+    let server = if people.len() > 0 { "  (server seats: ${std.text.join(people, ", ")})" } else { "" }
+    "${name}${renderer}${tape}${agents}${replies}${server}"
+}
+
+priv fn catalog(root: str, full: bool, json: bool) -> str needs { std.sys.Fs } fails { Invalid } {
+    let names = discover(root)?
+    let rows: Vec<str> = []
+    if !json { rows.push("Game            Renderer   Recording  Agents") }
+    for name in names {
+        let found = find_game(root, root, name)?
+        let game = resolve_game(root, found, .None, false, true)?
+        if full { rows.push(game.project.encode()) }
+        else if json { rows.push(summary(game.project).encode()) }
+        else { rows.push(line(summary(game.project))) }
+    }
+    if json { "[${std.text.join(rows, ",")}]" } else { std.text.join(rows, "\n") }
+}

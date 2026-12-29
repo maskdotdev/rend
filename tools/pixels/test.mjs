@@ -9,7 +9,7 @@ import { sources, workspace, writeFiles } from "./sources.mjs"
 const root = fileURLToPath(new URL("../../", import.meta.url)), lock = join(root, "package.lock")
 try {
   const project = readGame(process.argv[2]), { name } = project
-  const { packages, files } = sources(project, true), stage = join(root, ".rend/tests", name)
+  const { packages, files } = sources(project, "tests"), stage = join(root, ".rend/tests", name)
   files.set("workspace.blood", workspace(packages.map(({ at }) => at)))
   if (existsSync(lock)) files.set("package.lock", readFileSync(lock, "utf8"))
   mkdirSync(stage, { recursive: true })

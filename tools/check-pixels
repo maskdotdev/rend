@@ -22,7 +22,8 @@ node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
 node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
 node tests/pixels/worlds.mjs
-node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mjs
+node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mjs tests/pixels/samples.mjs
+node --test tests/pixels/closeups.mjs tests/pixels/motion.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
 node --test tests/pixels/pace.mjs tests/pixels/font.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/paint.mjs tests/pixels/line.mjs
@@ -35,7 +36,9 @@ else
     fi
 fi
 node tests/pixels/quads.mjs cpu
-node tests/pixels/check.mjs
+if [ "${1:-}" = --live ]; then node tests/pixels/check.mjs --browser
+else node tests/pixels/check.mjs
+fi
 node tests/pixels/tune.mjs
 node tests/pixels/inspect.mjs
 node --test tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
@@ -45,12 +48,14 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/preview.mjs both
     node tests/shade/chromium.mjs
     node tests/pixels/quads.mjs chromium webkit
+    node tests/pixels/samples-web.mjs
     node tests/pixels/still.mjs
     node tests/pixels/display.mjs
     node tests/pixels/metal.mjs
     node tests/games/pictures.mjs
     node tests/pixels/reader.mjs
     node tests/pixels/packets.mjs
+    node tests/pixels/practice-mac.mjs
     node tests/pixels/music.mjs
     node tests/pixels/share.mjs
     node tests/pixels/pace-replay.mjs

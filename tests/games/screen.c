@@ -1,7 +1,83 @@
 // A recorded turn through the real portable player. No window or clock is needed.
 #define SDL_MAIN_HANDLED 1
-#include "../../platform/export/session.c"
+#include <SDL3/SDL.h>
 #include <assert.h>
+
+// The dummy driver has no GL device. Supply its answers while exercising the real SDL rate hint and display events.
+static SDL_DisplayMode test_mode;
+static bool synced, missing;
+#define SDL_GL_SetSwapInterval(interval) ((interval) == 1 && synced)
+#define SDL_GetCurrentDisplayMode(id) (missing ? NULL : &test_mode)
+#include "../../platform/export/session.c"
+
+static void pacing(void) {
+    Player p = {0};
+    // The timing estimate must survive a single missed callback without alternating between whole ticks and blends.
+    assert(!fast_display(&p, 0));
+    for (int i = 0; i < 8; ++i) assert(fast_display(&p, 1.0 / 120));
+    assert(fast_display(&p, 1.0 / 40));
+    assert(fast_display(&p, 1.0 / 120));
+    assert(fast_display(&p, 1.0 / 120));
+    for (int i = 0; i < 4; ++i) fast_display(&p, 1.0 / 60);
+    for (int i = 0; i < 8; ++i) {
+        assert(!fast_display(&p, 0.014));
+        assert(!fast_display(&p, 0.019));
+    }
+    for (int i = 0; i < 8; ++i) {
+        assert(fast_display(&p, 0.006));
+        assert(fast_display(&p, 0.016));
+    }
+    assert(!fast_display(&p, 0));
+    assert(!fast_display(&p, 1.0 / 60));
+    // A single late callback and its catch-up can straddle a normal one. A 60 Hz screen stays at 60.
+    const double tick = 1.0 / 60;
+    for (int i = 0; i < 8; ++i) {
+        assert(!fast_display(&p, tick + .004));
+        assert(!fast_display(&p, tick - .004));
+        for (int j = 0; j < 6; ++j) assert(!fast_display(&p, tick));
+        // Following a nearly missed deadline, the catch-up and the next normal
+        // callback can take less than 25 ms together on the same 60 Hz display.
+        assert(!fast_display(&p, tick + .014));
+        assert(!fast_display(&p, tick - .014));
+        for (int j = 0; j < 6; ++j) assert(!fast_display(&p, tick));
+        assert(!fast_display(&p, tick - .002));
+        assert(!fast_display(&p, tick - .002));
+        assert(!fast_display(&p, tick + .004));
+        for (int j = 0; j < 3; ++j) assert(!fast_display(&p, tick));
+    }
+    for (int i = 0; i < 4; ++i) fast_display(&p, 1.0 / 75);
+    assert(fast_display(&p, 1.0 / 75));
+    assert(!fast_display(&p, 0.25));
+    assert(!fast_display(&p, tick));
+    // A variable-rate display can settle just above the simulation rate.
+    // Drawing only whole steps at 64 Hz would repeat one position in sixteen.
+    for (int i = 0; i < 6; ++i) fast_display(&p, 1.0 / 64);
+    for (int i = 0; i < 32; ++i) assert(fast_display(&p, 1.0 / 64));
+    for (int i = 0; i < 4; ++i) fast_display(&p, 1.0 / 59.94);
+    assert(!fast_display(&p, 1.0 / 59.94));
+
+    SDL_Event moved = {.type = SDL_EVENT_WINDOW_DISPLAY_CHANGED};
+    SDL_Event changed = {.type = SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED};
+    synced = true;
+    start_pacing(&p);
+    assert(SDL_AppEvent(&p, &moved) == SDL_APP_CONTINUE && !SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE));
+    synced = false;
+    test_mode.refresh_rate = 59.94f;
+    start_pacing(&p);
+    assert(fabs(SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) - 59.94) < 0.001);
+    test_mode.refresh_rate = 120;
+    assert(SDL_AppEvent(&p, &moved) == SDL_APP_CONTINUE && SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) == 120);
+    test_mode.refresh_rate = 0;
+    assert(SDL_AppEvent(&p, &changed) == SDL_APP_CONTINUE && SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) == 60);
+    missing = true;
+    assert(SDL_ResetHint(SDL_HINT_MAIN_CALLBACK_RATE));
+    start_pacing(&p);
+    assert(SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) == 60);
+    assert(SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "45"));
+    start_pacing(&p);
+    assert(SDL_atof(SDL_GetHint(SDL_HINT_MAIN_CALLBACK_RATE)) == 45);
+    assert(SDL_ResetHint(SDL_HINT_MAIN_CALLBACK_RATE));
+}
 
 #ifdef TAPE_FINGERS
 static void send_finger(Player *p, SDL_EventType type, SDL_FingerID id, float x) {
@@ -82,6 +158,7 @@ int main(void) {
     assert(p && tape_open(&p->watch, file, bytes));
     SDL_SetMainReady();
     assert(SDL_Init(SDL_INIT_VIDEO));
+    pacing();
     p->access = REPLAY;
     p->source = RECORDING;
     p->seed = p->watch.seed;

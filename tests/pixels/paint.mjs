@@ -6,6 +6,8 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { readGame } from "../../tools/export/project.mjs"
 import { root } from "../../tools/pixels/build.mjs"
+import { quadCamera } from "../../tools/pixels/camera.mjs"
+import { machine } from "../../tools/pixels/machine.mjs"
 import { quadShader } from "../../tools/pixels/packet-art.mjs"
 import { explain, painted, survey } from "../../tools/pixels/paint.mjs"
 
@@ -29,6 +31,80 @@ test("a clip box cuts, and what is turned counts whole", () => {
   const sums = painted(list([quad(1, 100, 50, 200, 100, { box: 2 }), quad(3, 100, 50, 40, 50, { turn: 8192 })], [[0, 0, 1, 1], [50, 25, 100, 75]]))
   assert.deepEqual([...sums], [["sprites", 0.125], ["glows", 0.1]])
 })
+
+test("the particle benchmark culls behind an opaque gate and keeps every glow behind the veil", async () => {
+  const game = readGame("particles"), world = await machine(game, true)
+  const sample = (player, policy) => {
+    player.reset(1)
+    for (let t = 0; t < 120; t++) player.tick(player.agent(policy))
+    const hash = player.codec.worldHash(player.s)
+    const words = player.frame(128).slice()
+    assert.equal(player.codec.worldHash(player.s), hash)
+    return words
+  }
+  const [covered, veil, open, tiny, overload, panels, joined] = [0, 1, 2, 3, 4, 5, 6].map(policy => sample(world, policy))
+  assert.ok(open[32] > 2000 && covered[32] < open[32] / 2)
+  assert.equal(veil[32], open[32] + 2)
+  const end = 40 + open[32] * 8
+  assert.deepEqual(veil.subarray(40, end), open.subarray(40, end))
+  assert.equal(veil[end + 5] & 255, 254)
+  const cuts = words => {
+    let total = 0
+    for (let i = 40; i < 40 + 8 * words[32]; i += 8) {
+      if ((words[i + 7] & 255) !== 3 || !words[i + 3]) continue
+      assert.notEqual((words[i + 3] & 65535) === 0, (words[i + 3] >>> 16) === 0)
+      total++
+    }
+    return total
+  }
+  assert.equal(cuts(veil) + cuts(open) + cuts(tiny), 0)
+  assert.ok(cuts(covered) > 0 && cuts(overload) > 0)
+  const glows = words => painted(words).get("glows")
+  assert.ok(glows(covered) > 0 && glows(covered) < glows(open) / 2)
+  assert.ok(glows(tiny) > 0 && glows(tiny) < 1 && glows(overload) > 30)
+  // Six overlapping pieces make the same opaque gate. Four separated ones
+  // leave gaps through which we must still see the stream.
+  assert.equal(joined[32], overload[32] + 5)
+  assert.equal(cuts(joined), cuts(overload))
+  assert.equal(glows(joined), glows(overload))
+  assert.ok(panels[32] > overload[32] && panels[32] < 3500)
+  assert.ok(cuts(panels) > 2000)
+  // Assemble an independent unculled reference. Draw a translucent gate so
+  // the world must submit every glow, then restore its opacity on the copy.
+  const file = "benchmarks/particles/src/particles.blood"
+  const source = readFileSync(join(root, file), "utf8").replaceAll("0x112330ff", "0x112330fe")
+  const loose = await machine({ ...game, edits: new Map([[file, source]]) }, true)
+  const unculled = (policy, walls) => {
+    const list = sample(loose, policy)
+    let restored = 0
+    for (let i = 40; i < 40 + list[32] * 8; i += 8) {
+      if (list[i + 7] === 0 && list[i + 5] === 0x112330fe) { list[i + 5] = 0x112330ff; restored++ }
+    }
+    assert.equal(restored, walls)
+    assert.equal(cuts(list), 0)
+    return list
+  }
+  const allPanels = unculled(5, 4), allJoined = unculled(6, 6)
+  assert.ok(allPanels[32] > panels[32] && allJoined[32] > joined[32])
+  const draw = await quadCamera(game)
+  for (const [w, h] of [[320, 180], [517, 291]]) {
+    const original = Buffer.from(draw(overload, w, h))
+    assert.ok(original.equals(draw(joined, w, h)))
+    assert.ok(original.equals(draw(allJoined, w, h)))
+    const staggered = Buffer.from(draw(panels, w, h))
+    assert.ok(!original.equals(staggered))
+    assert.ok(staggered.equals(draw(allPanels, w, h)))
+  }
+})
+
+test("a timing survey rejects a readable tape with a different final world", async () => {
+  const game = readGame("particles"), world = await machine(game)
+  world.reset(1)
+  const tape = new world.codec.Tape(1, 0)
+  for (let i = 0; i < 360; i++) tape.append(8, 0, 0)
+  await assert.rejects(survey(game, tape.encode(world.s)), /Replay diverged/)
+})
+
 test("a clock that stands still is named, and one that runs is not", async () => {
   const swarm = readGame("swarm"), file = "benchmarks/swarm/src/swarm.blood", source = readFileSync(join(root, file), "utf8")
   const still = { ...swarm, edits: new Map([[file, source.replace("clock: w.tick", "clock: 0")]]) }

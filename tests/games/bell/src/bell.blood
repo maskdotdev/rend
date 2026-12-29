@@ -1,0 +1,139 @@
+namespace bell
+
+// A hammer strikes a bell. For a few ticks both stand still, while the sparks fly on and a ribbon trails behind the
+// hammer. It shows every part of engine/motion, with one clock that stops and one that does not.
+
+const HIT: u32 = 11 // the rule counts the blow in this tick, and the table below reads it too
+const STILL: u32 = 8
+const LONG: u32 = 1800
+const CALM: i32 = 100 // struck farther from the middle than this, the bell clashes and the run is lost
+
+const SWING: [motion.Key; 5] = [
+    motion.Key { at: 0, to: 0 }, motion.Key { at: 7, to: -6000, ease: .Out }, motion.Key { at: HIT, to: 16000, ease: .In },
+    motion.Key { at: 15, to: 13500, ease: .Out }, motion.Key { at: 30, to: 0, ease: .Both }
+]
+const SWAY: motion.Pull = motion.pull(44, 60)
+const RIBBON: motion.Pull = motion.pull(16, 330)
+
+// 256 units make a pixel.
+const HOOK_X: i32 = 214 * 256
+const HOOK_Y: i32 = 74 * 256
+const GRIP_X: i32 = 128 * 256
+const GRIP_Y: i32 = 112 * 256
+const BELL: rend.Rect = rend.Rect { x: 0, y: 0, w: 48, h: 48 }
+const HAMMER: rend.Rect = rend.Rect { x: 48, y: 0, w: 24, h: 64 }
+const STAR: [motion.Cel; 5] = [
+    motion.Cel { from: rend.Rect { x: 72, y: 0, w: 16, h: 16 }, ticks: 2 }, motion.Cel { from: rend.Rect { x: 88, y: 0, w: 16, h: 16 }, ticks: 4 },
+    motion.Cel { from: rend.Rect { x: 104, y: 0, w: 16, h: 16 }, ticks: 3 }, motion.Cel { from: rend.Rect { x: 72, y: 16, w: 16, h: 16 }, ticks: 3 },
+    motion.Cel { from: rend.Rect { x: 88, y: 16, w: 16, h: 16 }, ticks: 1 }
+]
+const FLAME: [motion.Cel; 4] = [
+    motion.Cel { from: rend.Rect { x: 72, y: 32, w: 16, h: 16 }, ticks: 7 }, motion.Cel { from: rend.Rect { x: 88, y: 32, w: 16, h: 16 }, ticks: 5 },
+    motion.Cel { from: rend.Rect { x: 104, y: 32, w: 16, h: 16 }, ticks: 7 }, motion.Cel { from: rend.Rect { x: 88, y: 32, w: 16, h: 16 }, ticks: 5 }
+]
+const SPARKS: [rend.Recipe; 1] = [
+    rend.Recipe { count: 26, life: [10, 32], speed: [300, 1500], turn: 0x8000, cone: 0x7000, drag: 70, gravity: 26,
+        size: [500, 900], colors: [0xffffffff, 0xffe080ff, 0xff9030c0, 0xa0280000], add: true, streak: 500 }
+]
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    // `now` stands still in a hit-stop and `tick` does not. It begins late enough that every movement is over.
+    tick: u32 = 0, now: u32 = 1000, still: u32 = 0, held: u32 = 0, seed: u32 = 0,
+    struck: u32 = 0, hit: u32 = 0, rung: u32 = 0, clashes: u32 = 0,
+    sway: motion.Spring = motion.Spring {},
+    ribbon: [motion.Spring; 4] = [motion.Spring { at: -0x4000 }; 4],
+    sparks: rend.Burst = rend.Burst {}
+}
+
+fn World.over(w: World) -> bool { w.rung >= 6 || w.clashes != 0 || w.tick >= LONG }
+
+/// The hammer lands in this tick.
+fn World.land(mut w: World) {
+    if w.sway.at > CALM || w.sway.at < 0 - CALM { w.clashes += 1 } else { w.rung += 1 }
+    w.hit = w.now
+    w.still = STILL
+    w.sway.kick(-700)
+    w.sparks = rend.Burst { looks: 1, x: HOOK_X - 20 * 256, y: GRIP_Y, born: w.tick, seed: w.seed }
+}
+
+/// A point that is `far` units along a turn from another one.
+fn along(x: i32, y: i32, turn: u32, far: i64) -> (i32, i32) {
+    ((x.to_i64() + ((far * rend.cos(turn).to_i64()) >> 16)).to_i32(), (y.to_i64() + ((far * rend.sin(turn).to_i64()) >> 16)).to_i32())
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.over() { return }
+        w.tick += 1
+        if w.still != 0 { w.still -= 1 } else {
+            w.now += 1
+            w.sway.follow(SWAY, 0)
+            if input.keys != 0 && w.held == 0 && w.now - w.struck > 30 { w.struck = w.now }
+            if w.now - w.struck == HIT { w.land() }
+        }
+        w.held = input.keys
+        // The ribbon hangs on the hammer and goes on in a hit-stop. Each piece follows the one before it.
+        let turn = motion.turned(motion.track(SWING, motion.age(w.now, w.now, 0, w.struck))) + 0xc000
+        for i in 0..4 {
+            w.ribbon[i].aim(RIBBON, turn)
+            turn = motion.turned(w.ribbon[i].at)
+        }
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        // The patient one waits until the bell hangs still, the other one strikes whenever it can.
+        if w.held != 0 || w.now - w.struck <= 30 { return 0 }
+        if policy == 1 || w.sway.at == 0 && w.sway.speed == 0 { 1 } else { 0 }
+    }
+
+    fn outcome(w: Self) -> u32 { if w.rung >= 6 { 1 } else if w.over() { 2 } else { 0 } }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.rung
+        fields[1] = w.clashes
+        fields[2] = w.tick
+        3
+    }
+
+    // The clock for players is the one that goes on. Otherwise the sparks would jerk on a fast display.
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: if w.over() { 1 } else { 0 }, clock: w.tick, action: !w.over(), home: w.over() })
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 320, 180), 0x1c2233ff)
+        c.solid(rend.area(0, 142, 320, 38), 0x2a3044ff)
+        for i in 0..6u32 { c.disc(24 + i.to_i32() * 14, 24, 4, if i < w.rung { 0xffd27aff } else { 0x3a425aff }) }
+        c.disc(296, 24, 4, if w.clashes != 0 { 0xe0604cff } else { 0x3a425aff })
+        c.stage(256)
+        let time = rend.moment(before.tick, w.tick, blend)
+        let age = motion.age(before.now, w.now, blend, w.struck)
+        let ring = motion.age(before.now, w.now, blend, w.hit)
+
+        // The bell hangs from its hook, swings around it and quivers.
+        let lean = motion.turned(w.sway.show(before.sway, blend))
+        let (bell_x, bell_y) = along(HOOK_X, HOOK_Y, lean + 0x4000, 24 * 256)
+        c.line(HOOK_X, HOOK_Y - 74 * 256, HOOK_X, HOOK_Y + 2 * 256, 2 * 256, 0x5c4a34ff)
+        c.put(BELL, motion.stretch(rend.Put { x: bell_x, y: bell_y, turn: lean, sharp: true }, motion.wobble(ring, 9, 8) / 7, -24 * 256))
+
+        let turn = motion.turned(motion.track(SWING, age))
+        let (tip_x, tip_y) = along(GRIP_X, GRIP_Y, turn + 0xc000, 54 * 256)
+        for i in 0..4 {
+            let (x, y) = along(tip_x, tip_y, motion.turned(w.ribbon[i].show(before.ribbon[i], blend)), 11 * 256)
+            c.line(tip_x, tip_y, x, y, 3 * 256, 0xd24a5aff)
+            tip_x = x
+            tip_y = y
+        }
+        let (x, y) = along(GRIP_X, GRIP_Y, turn + 0xc000, 32 * 256)
+        c.put(HAMMER, rend.Put { x, y, turn, sharp: true })
+
+        c.put(motion.cycle(FLAME, time), rend.Put { x: 40 * 256, y: 130 * 256, scale: 512, sharp: true })
+        w.sparks.draw(SPARKS, time, mut c)
+        // Between two ticks the hammer is still on its way, so the flash waits for it.
+        if ring >= 0 { c.put(motion.cel(STAR, ring), rend.Put { x: HOOK_X - 20 * 256, y: GRIP_Y, scale: 512, sharp: true, add: true }) }
+    }
+}

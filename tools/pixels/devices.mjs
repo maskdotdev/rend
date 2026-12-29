@@ -2,7 +2,7 @@
 // every tick, the state of the session after every tick and every tenth picture. Nothing here is close enough. A device
 // agrees when every bit does.
 //
-// The course is made in Node, by the game's own policies and by the simple players of press.mjs. After that no device
+// The course is made in Node, by the game's own policies and by the simple players of press.blood. After that no device
 // decides anything, so a bot may use floating point and a clock may run as it likes.
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
@@ -15,7 +15,7 @@ import { pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { inflateSync } from "node:zlib"
 import { decodeCourse, encodeCourse, play } from "../../platform/course/course.mjs"
-import { chooseGames, gameArgument, readGame } from "../export/project.mjs"
+import { gameArgument, readGame, readGames } from "../export/project.mjs"
 import { installedBrowser, playwrightBrowser, Skip, windowsFolder, wsl } from "../lib/browsers.mjs"
 import { mingw, ndkTools } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
@@ -27,7 +27,7 @@ import { plain, readFields, viewOf } from "./fields.mjs"
 import { worldSpan } from "./host.mjs"
 import { number } from "./input.mjs"
 import { fromModule, machine } from "./machine.mjs"
-import { ownPolicy, policyNumber, press } from "./press.mjs"
+import { ownPolicy, policyNumber } from "./press.mjs"
 import { layouts } from "./world.mjs"
 
 const usage = `Usage: ./rend devices [GAME...] [--on DEVICE,...] [--ticks N] [--host ADDRESS] [--port N] [--json]
@@ -74,10 +74,12 @@ export async function makeCourse(project, ticks) {
     world.reset(seed, profile)
     for (let tick = 0, over = 0; tick < limit && over < AFTER; tick++) {
       if (over || world.outcome() !== "running") over++
-      const input = press(policy, seed, tick, project) ?? [world.agent(own), 0, 0], last = runs.at(-1)
-      world.tick(...input, undefined, false)
-      if (last && input.every((value, i) => value === last[i])) last[3]++
-      else runs.push([...input, 1])
+      const input = policy === own ? undefined : world.press(policy, seed, tick)
+      const keys = input ? input[0] : world.agent(own), x = input ? input[1] : 0, y = input ? input[2] : 0
+      world.tick(keys, x, y, undefined, false)
+      const last = runs[runs.length - 1]
+      if (last && keys === last[0] && x === last[1] && y === last[2]) last[3]++
+      else runs.push([keys, x, y, 1])
       left--
     }
     legs.push({ seed, profile, version: project.tape.magic.length, runs })
@@ -514,12 +516,12 @@ async function main(args) {
   if (o.help) return console.log(usage.trimEnd())
   const asked = positionals.map(gameArgument)
   process.chdir(root)
-  const games = asked.length ? chooseGames(asked) : new Map(catalog().map(({ name }) => [name, name]))
+  const games = new Map((asked.length ? readGames(asked) : catalog()).map(game => [game.name, game]))
   const on = o.on?.split(",") ?? ["native", ...wsl || process.platform === "win32" ? ["windows"] : [], "chromium", "firefox", "webkit"]
   for (const device of on) if (!Object.hasOwn(devices, device)) throw Error(`--on takes ${Object.keys(devices).join(", ")}`)
   const own = Object.values(networkInterfaces()).flat().filter(({ family }) => family === "IPv4").map(({ address }) => address)
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)
-  const found = await compareDevices([...games.keys()], on, { read: name => readGame(games.get(name)), ticks: number(o.ticks ?? "10000", "ticks", REPORT, 1e6), host: o.host,
+  const found = await compareDevices([...games.keys()], on, { read: name => games.get(name), ticks: number(o.ticks ?? "10000", "ticks", REPORT, 1e6), host: o.host,
     port: number(o.port ?? "0", "port", 0, 65535), report: entry => o.json || console.log(line(entry)) })
   const bad = found.results.filter(({ same, skipped }) => !same && !skipped), played = found.results.filter(({ same }) => same)
   if (!passed(found, positionals.length > 0)) process.exitCode = 1

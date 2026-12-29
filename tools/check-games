@@ -15,6 +15,7 @@ for option do
     esac
 done
 node tests/games/contract.mjs "$@"
+node --test tests/games/describe.mjs
 node tests/games/elsewhere.mjs
 for test in messages facts screen fingers wheel; do
     if "$live"; then node "tests/games/$test.mjs" --browser --portable
@@ -33,7 +34,20 @@ for test in loading online; do
     node "tests/games/$test.mjs"
     if "$live"; then node "tests/games/$test.mjs" --browser; fi
 done
-if "$full"; then node tests/games/switch.mjs "$@"; fi
+if "$full"; then
+    node tests/games/switch.mjs "$@"
+    node tests/games/saves.mjs
+    node --test tests/pixels/save-store.mjs
+    if "$live"; then
+        if [ "$(uname -sm)" = "Darwin arm64" ]; then node tests/games/bounded.mjs --browser --mac
+        else node tests/games/bounded.mjs --browser
+        fi
+    else node tests/games/bounded.mjs
+    fi
+    if "$live"; then node tests/games/starter.mjs --browser
+    else node tests/games/starter.mjs
+    fi
+fi
 if "$live"; then
     node tests/games/background.mjs
     node tests/games/live.mjs

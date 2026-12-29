@@ -1,0 +1,179 @@
+namespace projects
+
+// What ./rend check has found so far, its report and the text for a person. Each finding blocks. Anything that
+// could not be checked is listed as such, so a clear result only speaks for what it names.
+
+// The place of each check in a report.
+priv const CHECK_END: u64 = 0
+priv const CHECK_WIN: u64 = 1
+priv const CHECK_IDLE: u64 = 2
+priv const CHECK_SAME: u64 = 3
+priv const CHECK_ODDS: u64 = 4
+priv const CHECK_FLASH: u64 = 5
+priv const CHECK_TRAP: u64 = 6
+priv const CHECK_ORDER: u64 = 7 // only of a game that hears messages
+
+priv const CHECK_MEANING: str = "Passing means no check found it broken. It does not mean the game is good."
+
+/// `more` counts other runs that showed the same fault.
+priv struct CheckFinding { problem: str, sure: str, commands: Vec<str>, more: u64 = 0 }
+
+priv struct CheckPart {
+    id: str, title: str, tried: Vec<str> = [], findings: Vec<CheckFinding> = [], notes: Vec<str> = [], unchecked: Vec<str> = [],
+}
+
+priv fn check_parts(hears: bool = false) -> Vec<CheckPart> {
+    let parts: Vec<CheckPart> = []
+    for (id, title) in [
+        ("end", "It can end"),
+        ("win", "It can be won and lost"),
+        ("idle", "Play without thought does not win"),
+        ("same", "It is the same everywhere"),
+        ("odds", "The odds are honest"),
+        ("flash", "It does not flash dangerously"),
+        ("trap", "It never stops working"),
+    ] { parts.push(CheckPart { id: id.clone(), title: title.clone() }) }
+    if hears { parts.push(CheckPart { id: "order", title: "It takes its messages at any moment" }) }
+    parts
+}
+
+/// The report. `rules` is empty when no native worker played, and `profiles` is Null when none were compared.
+priv fn check_report(parts: [CheckPart], game: str, rules: str, seed: u64, profiles: std.json.Value, ms: u64) -> std.json.Value {
+    let checks = std.buf.new<std.json.Value>()
+    let passed = true
+    for part in parts {
+        if !part.findings.is_empty() { passed = false }
+        let findings = std.buf.new<std.json.Value>()
+        for one in part.findings {
+            let out = std.json.object()
+            out.push("problem", string_value(one.problem))
+            out.push("sure", string_value(one.sure))
+            out.push("commands", core_list(one.commands))
+            if one.more > 0 { out.push("more", std.json.Value.from_u64(one.more)) }
+            findings.push(out.finish())
+        }
+        let status = if !part.findings.is_empty() { "broken" } else if !part.tried.is_empty() { "clear" } else { "not checked" }
+        let out = std.json.object()
+        out.push("id", string_value(part.id))
+        out.push("title", string_value(part.title))
+        out.push("status", string_value(status))
+        out.push("tried", core_list(part.tried))
+        out.push("findings", .List { items: findings })
+        out.push("notes", core_list(part.notes))
+        out.push("unchecked", core_list(part.unchecked))
+        if part.id == "odds" && !profiles.is_null() { out.push("profiles", profiles) }
+        checks.push(out.finish())
+    }
+    let out = std.json.object()
+    out.push("format", std.json.Value.from_u64(1))
+    out.push("game", string_value(game))
+    if rules != "" { out.push("rules", string_value(rules)) }
+    out.push("seed", std.json.Value.from_u64(seed))
+    out.push("passed", .Bool { value: passed })
+    out.push("meaning", string_value(CHECK_MEANING))
+    out.push("checks", .List { items: checks })
+    out.push("ms", std.json.Value.from_u64(ms))
+    out.finish()
+}
+
+/// The report for a person.
+priv fn check_explain(report: std.json.Value) -> str {
+    let game = explain_text(report, "game")
+    let checks = field(report, "checks")
+    let broken = 0u64
+    for i in 0..checks.len() { if explain_text(explain_item(checks, i), "status") == "broken" { broken += 1 } }
+    let lines: Vec<str> = []
+    if field(report, "passed").as_bool() ?? false { lines.push("${game}: not found broken. That does not mean it is good.") }
+    else { lines.push("${game}: BROKEN. ${check_plural(broken, "check")} found a problem.") }
+    lines.push("")
+    for i in 0..checks.len() {
+        let one = explain_item(checks, i)
+        let status = explain_text(one, "status")
+        let word = if status == "broken" { "BROKEN" } else if status == "clear" { "ok" } else { "not checked" }
+        lines.push("$word · ${explain_text(one, "title")}")
+        let findings = field(one, "findings")
+        for j in 0..findings.len() {
+            let found = explain_item(findings, j)
+            let more = explain_count(found, "more")
+            let others = if more > 0 { " ${check_plural(more, "other run")} did the same." } else { "" }
+            lines.push("  ! ${explain_text(found, "problem")}$others")
+            lines.push("    How sure: ${explain_text(found, "sure")}.")
+            for command in check_strings(field(found, "commands")) { lines.push("    $command") }
+        }
+        for key in ["tried", "notes"] { for text in check_strings(field(one, key)) { lines.push("  $text") } }
+        for text in check_strings(field(one, "unchecked")) { lines.push("  Not checked: $text") }
+    }
+    lines.push("")
+    lines.push("${report_fixed(report_number(report, "ms") / 1000.0, 1)} s")
+    std.text.join(lines, "\n")
+}
+
+priv fn check_strings(list: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..list.len() { out.push(explain_item(list, i).as_str() ?? "") }
+    out
+}
+
+// Words
+
+priv fn check_percent(value: f64) -> str { "${report_round(100.0 * value, 1).encode()}%" }
+
+/// `many` is only needed where an s at the end is wrong.
+priv fn check_plural(n: u64, one: str, many: str = "") -> str {
+    let word = if n == 1 { one.clone() } else if many == "" { "${one}s" } else { many.clone() }
+    "${typed_commas(n)} $word"
+}
+
+priv fn check_minutes(ticks: u64) -> str { check_plural(ticks / 3600, "minute") }
+
+/// The first five of these seeds and how many more there are.
+priv fn check_seeds(seeds: [u64]) -> str {
+    let shown: Vec<str> = []
+    for i in 0..std.num.min(seeds.len(), 5) { shown.push("${seeds[i]}") }
+    let more = if seeds.len() > 5 { " and ${seeds.len() - 5} more" } else { "" }
+    "${std.text.join(shown, ", ")}$more"
+}
+
+/// At most `count` moments at equal distances, the start and the end among them. `count` is at least 2.
+priv fn check_spread(length: u64, count: u64) -> Vec<u64> {
+    let gaps = count - 1
+    let out: Vec<u64> = []
+    for i in 0..count {
+        let at = (2 * i * length + gaps) / (2 * gaps)
+        if out.is_empty() || out[out.len() - 1] != at { out.push(at) }
+    }
+    out
+}
+
+/// A trap without the compiler's name for the function, which helps nobody. The file and line stay.
+priv fn check_plain(message: str) -> str {
+    let text = if message.starts_with("trials: ") { message[8..].clone() } else { message.clone() }
+    let words = text.split(" ")
+    for i in 1..words.len() {
+        if i + 2 >= words.len() { break }
+        if words[i] != "in" || words[i + 1] == "" || words[i + 2] != "at" { continue }
+        let kept: Vec<str> = []
+        for j in 0..words.len() { if j != i && j != i + 1 { kept.push(words[j].clone()) } }
+        return std.text.join(kept, " ")
+    }
+    text
+}
+
+/// How many pixels of a picture the flash meter in flash.blood reads.
+priv fn check_spots(width: u64, height: u64) -> u64 {
+    if width == 0 || height == 0 { return 0 }
+    let columns = std.num.min(64, width)
+    let rows = std.num.max(1, std.num.min(height, (2 * columns * height + width) / (2 * width)))
+    check_places(columns, width) * check_places(rows, height)
+}
+
+priv fn check_places(count: u64, of: u64) -> u64 {
+    let all = 0u64
+    for i in 0..count {
+        let from = i * of / count
+        let size = std.num.max(from + 1, (i + 1) * of / count) - from
+        // A sixth, a half and five sixths of the way, which are different pixels from a size of three.
+        all += std.num.min(size, 3)
+    }
+    all
+}

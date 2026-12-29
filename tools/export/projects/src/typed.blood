@@ -1,0 +1,408 @@
+// Checks a typed world before its new campaign worker is published. Hosts hash, copy and compare worlds as plain
+// memory, so a byte that belongs to no field, or that reset leaves behind, would make two equal runs look different.
+//
+// Two small native builds in the worker's own workspace answer both questions. The first is the session as a library,
+// for which the compiler writes the layout of the world into a C header. The second is a program that plays the runs
+// described in tools/pixels/worker/validate.blood.in with it.
+namespace projects
+
+priv const TYPED_ENTRY: str = "worker_entry/src/main.blood"
+priv const TYPED_MANIFEST: str = "worker_entry/package.blood"
+/// Inside the package, because Blood links nothing from outside it.
+priv const TYPED_OUT: str = ".rend-check"
+priv const TYPED_PADDING: str = "Padding can hold anything and is part of the hash. Store the smaller field as u32, or put fields of the same size next to each other."
+// Why a world with a rend.Server refused a tick, as askErrors in tools/pixels/machine.mjs.
+priv const TYPED_ASKS_MORE: str = "World asked for more in one tick than messages.requests in export.json allows. Raise it, up to 64, or ask for less."
+priv const TYPED_ASKS_LONG: str = "World asked for something with more words than messages.words in export.json allows. Raise it, up to 1024."
+/// A session that never returns must not hang a playtest without a word.
+priv const TYPED_LIMIT: u64 = 300_000_000_000
+
+/// Checks the world of the game staged in `source` and names the first problem. The worker's entry is back in place
+/// afterwards, whatever happened. Only campaigns need a room. A recorder links this same
+/// session statically and hashes the checked world in place.
+priv fn validate_typed(root: str, project: std.json.Value, compiler: str, source: str, room: u64, recorder: str = "")
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let check = if recorder == "" {
+        typed_entry(path_read(path_join(root, "tools/pixels/worker/validate.blood.in"))?, project)
+    } else { "" }
+    let main = path_join(source, TYPED_ENTRY)
+    let settings = path_join(source, TYPED_MANIFEST)
+    let entry = path_read(main)?
+    let manifest = path_read(settings)?
+    let out = path_join(source, "worker_entry/$TYPED_OUT")
+    let checked = try { typed_check(project, compiler, source, out, room, check, recorder)? }
+    // The compiler's cache in the same workspace stays sound. The next build sees the sources it knows.
+    try {
+        std.sys.write_text(main, entry)?
+        std.sys.write_text(settings, manifest)?
+        std.sys.Fs.remove_tree(out)?
+    } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "restore", path) }
+    match checked {
+        .Ok(_) => (),
+        .Err(Invalid { message }) => fail Invalid { message: message.clone() },
+    }
+}
+
+/// `linked` once there is a finished session to link.
+priv fn typed_manifest(name: str, linked: bool) -> str {
+    let link = if linked { ", common: Link { lib_dirs: [\"$TYPED_OUT\"], libs: [\"world\"] }" } else { "" }
+    "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi { symbols: [\"rend_check_*\"]$link }, deps: [Dep { name: \"$name\" }, Dep { name: \"rend\" }] }\n"
+}
+
+priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: str, room: u64, entry: str, recorder: str)
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let name = field(project, "name").as_str() ?? ""
+    let home = field(project, "home").as_str() ?? ""
+    let header = path_join(out, "world.h")
+    let program = if recorder == "" { path_join(out, "check") } else { recorder.clone() }
+    let dirt = path_join(out, "dirt")
+    try {
+        std.sys.Fs.make_dir_all(out)?
+        if recorder == "" { std.sys.write_text(path_join(source, TYPED_ENTRY), "${entry}\npub fn main() -> u8 { provide { std.sys.Host, Session } { validate() } }\n")? }
+        std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, false))?
+    } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
+    // The compiler supplies the exact layout with a library. Keep the short-lived
+    // checker cheap, and optimize the session that will also play recordings.
+    let library = path_join(out, "libworld.a")
+    let build: Vec<str> = ["worker_entry.check_profile"]
+    for flag in session_flags(recorder != "") { build.push(flag.clone()) }
+    for flag in ["--emit-header", header.clone(), "-o", library] { build.push(flag.clone()) }
+    typed_build(compiler, build, source)?
+    let text = path_read(header)?
+    // Publish the exact layout next to its executable, including for older revisions.
+    if recorder != "" {
+        let beside = std.path.parent(recorder) ?? out.clone()
+        build_write(path_join(beside, "game.h"), text)?
+        let facts = field(field(field(project, "messages"), "server"), "facts")
+        if facts.len() > 0 {
+            let known = std.json.object()
+            known.push("facts", facts)
+            build_write(path_join(beside, "world.json"), "${known.finish().encode()}\n")?
+        }
+    }
+    let types = typed_layouts(text)
+    let world = "${name}_World"
+    let size = typed_number(text, "sizeof", world) ?? 0
+    if typed_padding(types, world, size) is .Some(message) { fail Invalid { message: "$home: $message" } }
+    if types.contains("rend_Server") && !has(field(project, "messages"), "server") {
+        fail Invalid { message: "$home: World keeps a rend.Server, which nobody listens to. Say in export.json what it needs: messages.requests, messages.facts or both." }
+    }
+    if recorder == "" && size / 4 > room { fail Invalid { message: "$home: World needs ${size / 4} words, but this worker has room for $room" } }
+
+    try { std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, true))? }
+    catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
+    let args: Vec<str> = ["worker_entry.main"]
+    if recorder == "" { args.push("--dev") }
+    else { for flag in recorder_flags() { args.push(flag.clone()) } }
+    args.push("-o")
+    args.push(program.clone())
+    typed_build(compiler, args, source)?
+    let bytes: Vec<u8> = []
+    for _ in 0..size { bytes.push(1) }
+    typed_dirty(types, world, 0, mut bytes)
+    try { std.sys.Fs.write(dirt, bytes)? } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "write", path) }
+    let played = typed_run(program, [dirt], source)?
+    if played.status == .Code(0) && played.stdout == "sound\n" { return }
+    if played.status == .Code(3) {
+        fail Invalid { message: "$home: ${typed_problem(project, types, played.stdout)}" }
+    }
+    fail Invalid { message: "$home: World could not be checked. ${played.stderr.trim()}" }
+}
+
+priv fn typed_build(compiler: str, args: [str], source: str) needs { std.sys.Process } fails { Invalid } {
+    let all: Vec<str> = ["build"]
+    for arg in args { all.push(arg.clone()) }
+    let built = typed_run(compiler, all, source)?
+    if built.status != .Code(0) {
+        fail Invalid { message: "Blood build failed\n${built.stdout}${built.stderr}".trim().clone() }
+    }
+}
+
+priv fn typed_run(program: str, args: [str], cwd: str) -> std.sys.Output
+    needs { std.sys.Process } fails { Invalid } {
+    let command = std.sys.command(program)
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, cwd)
+    std.sys.timeout(mut command, TYPED_LIMIT)
+    try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, path } => fail Invalid { message: if kind == .TimedOut {
+            "Checking the world took longer than five minutes. Look for a loop in World that never ends"
+        } else { "Could not run $path: ${kind.message()}" } },
+    }
+}
+
+// The settings of the session, as tools/pixels/session.mjs writes them for a player.
+
+priv fn typed_entry(template: str, project: std.json.Value) -> str {
+    let name = field(project, "name").as_str() ?? ""
+    let shown = field(project, "presentation")
+    let packets = has(project, "presentation")
+    let list = has(shown, "quads")
+    let controls = field(project, "controls")
+    let width = typed_whole(project, "width")
+    let height = typed_whole(project, "height")
+    let policies = field(project, "policies").len()
+    let masks: Vec<str> = []
+    for key in ["primary", "secondary", "confirm", "left", "right", "up", "down"] { masks.push("$key: ${typed_whole(controls, key)}") }
+    let blur = typed_whole(controls, "blur")
+    let quiet = typed_whole(controls, "point") | blur
+    let rules = std.text.join([
+        "width: $width, height: $height, keys: ${typed_whole(project, "keys")}, policies: $policies",
+        "blurs: ${blur != 0}, quiet: $quiet, packets: $packets, art: ${typed_flag(project, "art")}",
+        "demos: ${typed_flag(project, "demo")}, saves: ${has(project, "save")}",
+        "controls: rend.pixels.Controls { ${std.text.join(masks, ", ")} }",
+    ], ", ")
+    let messages = field(project, "messages")
+    let inbox: Vec<str> = []
+    if has(project, "messages") {
+        for key in ["words", "queue"] { inbox.push("$key: ${typed_whole(messages, key)}") }
+        inbox.push("engine: ${typed_whole(messages, "engineWords")}")
+        inbox.push("continuous: ${typed_flag(messages, "continuous")}")
+        if has(project, "screen") {
+            let small = field(field(project, "screen"), "min")
+            let large = field(field(project, "screen"), "max")
+            inbox.push("min_w: ${typed_at(small, 0)}, min_h: ${typed_at(small, 1)}, max_w: ${typed_at(large, 0)}, max_h: ${typed_at(large, 1)}")
+        }
+    }
+    let world = "$name.World"
+    let draw = if list { "rend.play.list<$world>(RULES, r, none, 256, mut frame, mut o, h)" }
+        else { "let wall: [u32; 0] = []\n    rend.play.draw<$world>(RULES, r, h, none, [], mut wall, 256, mut frame, mut o)" }
+    let frame = if list { "std.mem.size_of<rend.Canvas>() / 4" } else if packets { "rend.play.FRAME" } else { "${width * height}" }
+    // Where a refused tick says why. Without a server nothing is there.
+    let part = typed_whole(field(messages, "server"), "part")
+    let ended = typed_whole(project, "history") - typed_whole(field(project, "pictures"), "places")
+    let out = template.clone()
+    for (key, value) in [
+        ("REASON", if part == 0 { "0u32" } else { "side.notes[${ended - part + 1}]" }),
+        ("GAME", name.clone()), ("RULES", rules), ("INBOX", std.text.join(inbox, ", ")),
+        ("KEYS", "${typed_whole(project, "keys")}"), ("POLICIES", "$policies"),
+        ("HISTORY", "${typed_whole(project, "history")}"), ("PROFILE", "${typed_whole(field(project, "tape"), "profile")}"),
+        ("PICTURE", if list { "rend.Canvas" } else { "u32" }), ("DRAW", draw), ("FRAME", frame),
+        // Its own art is not made yet.
+        ("DRAWS", "${!typed_flag(project, "art")}"), ("PACKETS", "$packets"), ("LIST", "$list"),
+    ] { out = out.replace("@$key@", value) }
+    out
+}
+
+priv fn typed_whole(value: std.json.Value, key: str) -> u64 { field(value, key).as_u64() ?? 0 }
+priv fn typed_flag(value: std.json.Value, key: str) -> bool { field(value, key).as_bool() ?? false }
+priv fn typed_at(value: std.json.Value, i: u64) -> u64 { (value.at(i) ?? .Null).as_u64() ?? 0 }
+
+// The layout of the world, read from the header that the compiler wrote.
+
+priv struct TypedField { name: str, at: u64, kind: str, counts: Vec<u64> }
+/// A number has no fields. `choice` marks an enum, whose value has to be one of its own.
+priv struct TypedLayout { size: u64, align: u64, choice: bool = false, fields: Vec<TypedField> = [] }
+
+priv fn TypedField.count(f: TypedField) -> u64 {
+    let all: u64 = 1
+    for count in f.counts { all *= count }
+    all
+}
+
+/// The number in _Static_assert(sizeof(NAME) == NUMBER.
+priv fn typed_number(header: str, what: str, name: str) -> Option<u64> {
+    let start = "_Static_assert($what($name) == "
+    let from = (header.find(start) ?? return .None) + start.len()
+    let end = from
+    while end < header.len() && header.byte(end) >= 48 && header.byte(end) <= 57 { end += 1 }
+    .Some(std.num.parse_u64(header[from..end]) ?? return .None)
+}
+
+/// Reads the structs in a header. A type it does not know gets no layout, and neither does a struct that holds one.
+priv fn typed_layouts(header: str) -> Map<str, TypedLayout> {
+    let types = Map.new<str, TypedLayout>()
+    for (name, size) in [("bool", 1u64), ("float", 4u64), ("double", 8u64)] { types.insert(name.clone(), TypedLayout { size, align: size }) }
+    for bits in [8u64, 16u64, 32u64, 64u64] {
+        for sign in ["", "u"] { types.insert("${sign}int${bits}_t", TypedLayout { size: bits / 8, align: bits / 8 }) }
+    }
+    let lines = header.split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let words = lines[i].split(" ")
+        i += 1
+        if words.len() < 3 || words[0] != "typedef" { continue }
+        if words.len() == 3 && words[2].ends_with(";") {
+            if types.lookup(words[1]) is .Some(same) {
+                types.insert(typed_bare(words[2]), TypedLayout { size: same.size, align: same.align, choice: true })
+            }
+            continue
+        }
+        if words[1] != "struct" || !lines[i - 1].ends_with("{") { continue }
+        let fields: Vec<TypedField> = []
+        let at: u64 = 0
+        let most: u64 = 1
+        let known = true
+        while i < lines.len() && !lines[i].starts_with("}") {
+            let parts = lines[i].trim().split(" ")
+            i += 1
+            if !known { continue }
+            let kind = types.lookup(parts[0])
+            if parts.len() != 2 || kind is .None { known = false; continue }
+            if kind is .Some(inner) {
+                let (name, counts) = typed_counts(typed_bare(parts[1]))
+                at = (at + inner.align - 1) / inner.align * inner.align
+                most = std.num.max(most, inner.align)
+                let next = TypedField { name, at, kind: parts[0].clone(), counts }
+                at += inner.size * next.count()
+                fields.push(next)
+            }
+        }
+        if i >= lines.len() { break }
+        let name = typed_bare(lines[i].replace("} ", ""))
+        let size = typed_number(header, "sizeof", name) ?? 0
+        let align = typed_number(header, "_Alignof", name) ?? 0
+        // The compiler's own numbers decide whether this was read correctly.
+        if known && size > 0 && most == align && (at + align - 1) / align * align == size {
+            types.insert(name, TypedLayout { size, align, fields })
+        }
+    }
+    types
+}
+
+priv fn typed_bare(text: str) -> str { text.replace(";", "") }
+
+/// Splits a declaration such as cells[2][3].
+priv fn typed_counts(text: str) -> (str, Vec<u64>) {
+    let parts = text.split("[")
+    let counts: Vec<u64> = []
+    for i in 1..parts.len() { counts.push(std.num.parse_u64(parts[i].replace("]", "")) ?? 0) }
+    (parts[0].clone(), counts)
+}
+
+/// The path of the field that holds a byte, and whether the byte only follows it.
+priv fn typed_locate(types: Map<str, TypedLayout>, world: str, byte: u64) -> Option<(str, bool)> {
+    let path = ""
+    let kind = world.clone()
+    let at = byte
+    loop {
+        let .Some(layout) = types.lookup(kind) else { return .None }
+        if layout.fields.is_empty() { return .Some((path, false)) }
+        let i = layout.fields.len() - 1
+        while i > 0 && layout.fields[i].at > at { i -= 1 }
+        let found = layout.fields[i].clone()
+        let size = (types.lookup(found.kind) ?? return .None).size * found.count()
+        at -= found.at
+        path = if path == "" { found.name.clone() } else { "$path.${found.name}" }
+        if at >= size { return .Some((path, true)) }
+        for count in found.counts {
+            size /= count
+            path = "$path[${at / size}]"
+            at %= size
+        }
+        kind = found.kind.clone()
+    }
+}
+
+// Every element in an array has the same layout. Visit one element of each field,
+// then use its stride to skip to the next field. Look up the name only on failure.
+priv fn typed_gap(types: Map<str, TypedLayout>, kind: str) -> Option<u64> {
+    let .Some(layout) = types.get_view(kind) else { return .None }
+    if layout.fields.is_empty() { return .None }
+    let end = 0u64
+    for member in layout.fields {
+        if member.at != end { return .Some(end) }
+        let .Some(inner) = types.get_view(member.kind) else { return .None }
+        if !inner.fields.is_empty() {
+            if typed_gap(types, member.kind) is .Some(gap) { return .Some(end + gap) }
+        }
+        end += inner.size * member.count()
+    }
+    if end < layout.size { .Some(end) } else { .None }
+}
+
+priv fn typed_padding(types: Map<str, TypedLayout>, world: str, size: u64) -> Option<str> {
+    if typed_gap(types, world) is .Some(byte) {
+        let found = typed_locate(types, world, byte) ?? ("unknown", true)
+        return .Some("World has padding after ${found.0}, at byte $byte. $TYPED_PADDING")
+    }
+    if size == 0 || size % 4 != 0 { return .Some("World has $size bytes. It needs a multiple of 4, for example one u32.") }
+    .None
+}
+
+/// Blood refuses a bool that is not 0 or 1 and an enum without that value, so dirty memory needs a legal one.
+priv fn typed_dirty(types: Map<str, TypedLayout>, kind: str, at: u64, mut bytes: [u8]) {
+    let .Some(layout) = types.get_view(kind) else { return }
+    if layout.fields.is_empty() {
+        for i in at..at + layout.size { bytes[i] = if layout.choice && i > at { 0 } else { 1 } }
+        return
+    }
+    for inner in layout.fields {
+        let size = (types.lookup(inner.kind) ?? return).size
+        for i in 0..inner.count() { typed_dirty(types, inner.kind, at + inner.at + i * size, mut bytes) }
+    }
+}
+
+// The sentences
+
+priv fn typed_policy(project: std.json.Value, i: u64) -> str { (field(project, "policies").at(i) ?? .Null).as_str() ?? "$i" }
+
+priv fn typed_word(words: [str], i: u64) -> u64 { if i < words.len() { std.num.parse_u64(words[i]) ?? 0 } else { 0 } }
+
+priv fn typed_problem(project: std.json.Value, types: Map<str, TypedLayout>, line: str) -> str {
+    let words = line.trim().split(" ")
+    let what = if words.len() > 1 { words[1].clone() } else { "" }
+    let first = typed_word(words, 2)
+    if what == "trap" { return typed_trap(project, words) }
+    if what == "closed" { return "the world refused to open" }
+    if what == "refused" {
+        if typed_word(words, 5) == 0xffffffff { return TYPED_ASKS_MORE.clone() }
+        if typed_word(words, 5) == 0xfffffffe { return TYPED_ASKS_LONG.clone() }
+        let round = typed_word(words, 3)
+        let who = if round == 0 { "keys" } else { "policy ${typed_policy(project, round - 1)}" }
+        return "tick $first refused $who ${typed_word(words, 4)}"
+    }
+    if what == "reset" || what == "step" {
+        let place = match typed_locate(types, "${field(project, "name").as_str() ?? ""}_World", first) {
+            .Some(found) => "World.${found.0}",
+            .None => "byte $first of World",
+        }
+        return if what == "reset" {
+            "$place depends on what the memory held before the run. reset must assign every field. The surest way is w = World { seed }."
+        } else {
+            "$place depends on what the memory held before tick ${typed_word(words, 3)}. A step may only store values it worked out from the world and the input."
+        }
+    }
+    if what == "profile" {
+        let gave = "World.profile gives ${typed_word(words, 2)} for a run that opened with profile ${typed_word(words, 3)}"
+        return "$gave, and reset builds another world from it. Return the bits of tape.profile that reset reads."
+    }
+    if what == "paint" { return "World.paint must fill the picture for the pixels renderer." }
+    // As drawErrors in tools/pixels/machine.mjs.
+    match first {
+        3 => "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
+        4 => "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
+        5 => "Use at most 255 different clip boxes and open at most 255 at once.",
+        6 => "World.draw chose an empty picture place. Wait for World.loaded before choosing that page.",
+        7 => "Enable presentation.squares and pictures to draw square letters.",
+        _ => {
+            let renderer = field(project, "renderer").as_str() ?? ""
+            let most = field(field(project, "presentation"), "quads").as_u64() ?? 1024
+            "World.draw drew nothing. The $renderer renderer needs 1 to ${typed_commas(most)} ${if renderer == "quads" { "quads" } else { "packets" }} in every picture."
+        },
+    }
+}
+
+/// For a line such as problem trap ones tick 12.
+priv fn typed_trap(project: std.json.Value, words: [str]) -> str {
+    if words.len() < 4 { return "World could not be checked. It trapped" }
+    let when = match words[3] {
+        "open" => "Opening a run",
+        "agent" => "Policy ${typed_policy(project, typed_word(words, 4))} at tick ${typed_word(words, 5)}",
+        "tick" => "Tick ${typed_word(words, 4)}",
+        "profile" => "World.profile",
+        _ => "Drawing",
+    }
+    let hint = if words[2] == "ones" { " It worked in zeros, so reset reads a field before it assigns it." } else { "" }
+    "$when trapped in memory full of ${words[2]}.$hint"
+}
+
+priv fn typed_commas(value: u64) -> str {
+    let digits = "$value"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}

@@ -119,6 +119,9 @@ static inline bool tape_batch(const uint32_t *data, uint32_t n) {
         if (n - at < 2) return false;
         uint32_t kind = data[at], size = data[at + 1];
         if (size > n - at - 2) return false;
+#ifdef TAPE_BAG
+        if (kind != TAPE_BAG || !size) return false;
+#endif
         if (kind >= 16) {
             if (++count > TAPE_QUEUE || size > TAPE_MESSAGE_WORDS) return false;
         } else {
@@ -148,6 +151,9 @@ static inline uint32_t tape_first(const PixelTape *t, uint32_t kind, uint32_t *t
 static inline bool tape_record(PixelTape *t, uint32_t keys, uint32_t x, uint32_t y, const uint32_t *data, uint32_t n) {
     if (t->failed) return false;
     if (!n) return tape_append(t, keys, x, y);
+#ifdef TAPE_BAG
+    if (t->length) { t->failed = true; return false; }
+#endif
     if (!data || n > TAPE_BATCH || t->used + n + 2 > TAPE_MESSAGE_LIMIT || !tape_batch(data, n)) {
         t->failed = true;
         return false;
@@ -186,6 +192,9 @@ static inline bool tape_tail(const uint32_t *data, uint32_t used, uint32_t ticks
     uint32_t first = 0;
     for (uint32_t at = 0; at < used;) {
         if (used - at < 2 || data[at] < first || data[at] >= ticks) return false;
+#ifdef TAPE_BAG
+        if (data[at]) return false;
+#endif
         first = data[at] + 1;
         uint32_t n = data[at + 1];
         if (!n || n > used - at - 2 || !tape_batch(data + at + 2, n)) return false;

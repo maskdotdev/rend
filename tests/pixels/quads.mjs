@@ -116,10 +116,14 @@ try {
   // The same way that a game's PNG takes, so the browser multiplies the colors by their alpha.
   const images = await Promise.all(pictures.map(({ width, height, data }) => createImageBitmap(new ImageData(Uint8ClampedArray.from(data), width, height), { premultiplyAlpha: "premultiply" })))
   const back = images.pop()
-  let calls = 0
+  let calls = 0, long = false
   for (const name of ["drawArrays", "drawArraysInstanced", "drawElements", "drawElementsInstanced"]) {
     const submit = gl[name].bind(gl)
-    gl[name] = (...args) => { calls++; submit(...args) }
+    gl[name] = (...args) => {
+      calls++
+      if (name === "drawArraysInstanced" && args[1] === 4 && args[2] === 8) long = true
+      submit(...args)
+    }
   }
   const split = fragment.includes("#define REND_SPLIT ")
   quads.load({ vertex, fragment, atlas: images, back: split ? [images[0], back] : back })
@@ -139,13 +143,15 @@ try {
     gl.createProgram = make
     gl.deleteProgram = drop
   }
-  for (const [i, { w, h, draws }] of jobs.entries()) {
+  for (const [i, { w, h, draws, strip }] of jobs.entries()) {
     const words = new Uint32Array(await (await get("list/" + i)).arrayBuffer())
     if (split) words[17] = 1
     ;[canvas.width, canvas.height] = [w, h]
     calls = 0
+    long = false
     quads.draw(words)
-    if (draws && calls !== draws) throw Error("Expected " + draws + " draw calls, got " + calls)
+    if (draws !== undefined && calls !== draws) throw Error("Expected " + draws + " draw calls, got " + calls + " in job " + i)
+    if (strip !== undefined && strip !== long) throw Error("Unexpected glow geometry in job " + i)
     const found = new Uint8Array(4 * w * h), turned = new Uint8Array(4 * w * h)
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, found)
     for (let y = 0; y < h; y++) turned.set(found.subarray(4 * w * y, 4 * w * (y + 1)), 4 * w * (h - 1 - y))
@@ -175,8 +181,11 @@ export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", f
     if (!what) return send("text/html", page)
     if (what === "quads.mjs") return send("text/javascript", read("platform/web/quads.mjs"))
     if (what === "job") return send("application/json", JSON.stringify({ vertex: shader("vert", vertex), fragment: (fragment ? "#define REND_MATERIAL 1\n" : "") + shader("frag", fragment),
-      pictures: [...pages, pictures.back].map(({ width, height, data }) => ({ width, height, data: [...data] })), jobs: jobs.map(({ w, h, draws }) => ({ w, h, draws })) }))
-    if (what === "list") return send("application/octet-stream", Buffer.from(jobs[i].words.buffer))
+      pictures: [...pages, pictures.back].map(({ width, height, data }) => ({ width, height, data: [...data] })), jobs: jobs.map(({ w, h, draws, strip }) => ({ w, h, draws, strip })) }))
+    if (what === "list") {
+      const { buffer, byteOffset, byteLength } = jobs[i].words
+      return send("application/octet-stream", Buffer.from(buffer, byteOffset, byteLength))
+    }
     if (what === "picture") drawn[i] = body
     else if (what === "done") answer.resolve(body.toString())
     else if (what === "failed") answer.reject(/has no WebGL 2/.test(body) ? new Skip("this browser has no WebGL 2 here") : Error(body.toString()))
@@ -204,6 +213,85 @@ const near = (found, wanted, by, what) => assert.ok(found.every((value, i) => Ma
 
 /** Lists whose pixels follow from the document, each with its size on the screen and what has to be true. */
 export const facts = {
+  "an opaque stage fill needs only the clear, even with high size bits": {
+    words: list({ width: 1280, height: 640 }, [quad({ x: 640, y: 320, w: 1280, h: 640, color: 0x1263a7ff })]),
+    draws: 0,
+    check(data) { assert.ok(data.every((v, i) => v === [18, 99, 167, 255][i % 4])) },
+  },
+  "the fill leaves letterbox bars black": {
+    size: [64, 48], words: list(STAGE, [quad({ x: 32, y: 16, w: 64, h: 32, color: 0x1263a7ff })]), draws: 1,
+    check(data, w) {
+      for (const y of [0, 7, 8, 39, 40, 47]) near(pixel(data, w, 0, y), y < 8 || y >= 40 ? [0, 0, 0] : [18, 99, 167], 0, "bar")
+    },
+  },
+  "a clipped stage fill still leaves the outside black": {
+    words: list({ ...STAGE, boxes: [[1, 0, 64, 32]] }, [quad({ x: 32, y: 16, w: 64, h: 32, clip: 1 })]), draws: 1,
+    check(data, w) { near(pixel(data, w, 0, 0), [0, 0, 0], 0, "clipped"); near(pixel(data, w, 1, 0), [255, 255, 255], 0, "inside") },
+  },
+  "a translucent stage fill blends with black": {
+    words: list(STAGE, [quad({ x: 32, y: 16, w: 64, h: 32, color: 0xffffff80 })]), draws: 1,
+    check(data, w) { near(pixel(data, w, 32, 16), [128, 128, 128], 0, "half") },
+  },
+  "turning a stage fill uncovers its ends": {
+    words: list(STAGE, [quad({ x: 32, y: 16, w: 64, h: 32, turn: 16384 })]), draws: 1,
+    check(data, w) { near(pixel(data, w, 15, 16), [0, 0, 0], 0, "outside"); near(pixel(data, w, 16, 16), [255, 255, 255], 0, "inside") },
+  },
+  "a dense glow strip keeps the full radial falloff and neighboring shapes": {
+    size: [256, 128], draws: 1, strip: true,
+    words: list({ width: 256, height: 128, boxes: [[0, 0, 64, 65]] }, [
+      ...Array.from({ length: 128 }, (_, i) => quad({ kind: GLOW, flags: i & ADD, x: 80 + i % 16, y: 40 + i % 32, w: 56, h: 40, color: 0x2640500e })),
+      quad({ kind: GLOW, x: 192.5, y: 64.5, w: 80, h: 64, color: 0xff0000ff }),
+      quad({ kind: GLOW, x: 24.5, y: 64.5, w: 48, h: 48, clip: 1 }),
+      quad({ kind: GLOW, x: 24.5, y: 90.5, w: 4, h: 6 }),
+      quad({ kind: GLOW, x: 24.5, y: 16.5, w: 42, h: 8, turn: 16384 }),
+      quad({ x: 8, y: 110, w: 8, h: 8, color: 0x00ff00ff }),
+    ]),
+    check(data, w) {
+      for (let y = 30; y <= 98; y++) for (let x = 150; x <= 234; x++) {
+        const fall = Math.max(0, 1 - ((x - 192) / 40) ** 2 - ((y - 64) / 32) ** 2)
+        near(pixel(data, w, x, y), [Math.round(255 * fall ** 3), 0, 0], 1, `glow at ${x}, ${y}`)
+      }
+      for (const y of [16, 64, 90]) near(pixel(data, w, 24, y), [255, 255, 255], 1, "retained glow center")
+      near(pixel(data, w, 24, 65), [0, 0, 0], 0, "clip edge")
+      near(pixel(data, w, 8, 110), [0, 255, 0], 0, "ordinary solid")
+    },
+  },
+  "a panel cuts four glow edges without shifting their falloff": {
+    size: [320, 192], draws: 1, strip: true,
+    words: list({ width: 320, height: 192 }, [
+      ...Array.from({ length: 128 }, () => quad({ kind: GLOW, x: 32, y: 32, w: 48, h: 48, color: 0x00000011 })),
+      quad({ kind: GLOW, x: 80.5, y: 96.5, w: 64, h: 64, from: [0xc000, 0] }),
+      quad({ kind: GLOW, x: 239.5, y: 96.5, w: 64, h: 64, from: [0x4000, 0], flags: ADD }),
+      quad({ kind: GLOW, x: 160.5, y: 48.5, w: 64, h: 64, from: [0, 0xc000] }),
+      quad({ kind: GLOW, x: 160.5, y: 143.5, w: 64, h: 64, from: [0, 0x4000], flags: ADD }),
+      quad({ x: 160, y: 96, w: 160, h: 96, color: 0x112233ff }),
+    ]),
+    check(data, w) {
+      for (const [cx, cy] of [[80, 96], [239, 96], [160, 48], [160, 143]]) {
+        for (let y = cy - 32; y <= cy + 32; y++) for (let x = cx - 32; x <= cx + 32; x++) {
+          const covered = x >= 80 && x < 240 && y >= 48 && y < 144
+          const fall = Math.max(0, 1 - ((x - cx) / 32) ** 2 - ((y - cy) / 32) ** 2)
+          near(pixel(data, w, x, y), covered ? [17, 34, 51] : Array(3).fill(Math.round(255 * fall ** 3)), 1, `panel at ${x}, ${y}`)
+        }
+      }
+    },
+  },
+  "a dense cloud of small particles keeps the four vertex strip": {
+    draws: 1, strip: false,
+    words: list(STAGE, Array.from({ length: 192 }, () => quad({ kind: GLOW, x: 16.5, y: 16.5, w: 4, h: 4 }))),
+    check(data, w) {
+      near(pixel(data, w, 16, 16), [255, 255, 255], 0, "small glow")
+      near(pixel(data, w, 19, 16), [0, 0, 0], 0, "empty corner")
+    },
+  },
+  "a clipped glow keeps its center and falloff along both axes": {
+    words: list({ ...STAGE, boxes: [[18, 0, 64, 32]] }, [quad({ x: 24.5, y: 16.5, w: 32, h: 16, kind: GLOW, clip: 1 })]),
+    check(data, w) {
+      for (const [x, y, value] of [[17, 16, 0], [24, 16, 255], [32, 16, 108], [24, 20, 108], [32, 20, 32], [39, 23, 0]]) {
+        near(pixel(data, w, x, y), Array(3).fill(value), 1, `glow at ${x}, ${y}`)
+      }
+    },
+  },
   "a hard edge right on the middle of a pixel takes that pixel in on the left and top alone": {
     words: list(STAGE, [quad({ x: 6.5, y: 6.5, w: 4, h: 4 })]), // from 4.5 to 8.5
     check(data, w) {
@@ -407,7 +495,7 @@ export const say = ({ mean, off, worst, square }) => `${mean.toFixed(3)} of 255 
 async function main(browsers) {
   const pictures = paint(), hand = await quadPainter(pictures), birds = await flock(), wild = await quadPainter(birds.pictures)
   const draw = (painter, { words, w, h }) => Buffer.from(painter.draw(words, w, h))
-  const known = Object.entries(facts).map(([what, { words, size: [w, h] = [64, 32], check, draws }]) => ({ what, words, w, h, check, draws }))
+  const known = Object.entries(facts).map(([what, { words, size: [w, h] = [64, 32], check, draws, strip }]) => ({ what, words, w, h, check, draws, strip }))
   const crowds = crowded()
   const sheets = paged(), book = await quadPainter(sheets)
   const tiles = list(STAGE, sheets.atlas.flatMap((_, page) => {

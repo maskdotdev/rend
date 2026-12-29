@@ -1,6 +1,7 @@
 // node tests/pixels/tune.mjs [PART...]
 // Asks ./rend tune for goals whose answers are known. The odds of coin/coin.blood follow from its constants, so every
 // answer can be judged without playing it. Without a name, three parts run at a time, each in its own process.
+import { assess } from "./assess.mjs"
 import assert from "node:assert/strict"
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
@@ -9,11 +10,11 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { readGame } from "../../tools/export/project.mjs"
 import { replay } from "../../tools/pixels/agent.mjs"
-import { findKnobs, withPatch, withTables, withValues, writePatch } from "../../tools/pixels/knobs.mjs"
+import { findKnobs, withPatch, withTables, withValues, writePatch } from "../pixels/knobs-reference.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
 import { sources } from "../../tools/pixels/sources.mjs"
-import { estimate, explain, readGoal, readPlan, tune } from "../../tools/pixels/tune.mjs"
+import { estimate, tuneText as explain, readGoal, readPlan } from "./assessment-reference.mjs"
 import { playTrials } from "../../tools/pixels/worker.mjs"
 import { forget, moth, tidy, unique } from "./moth.mjs"
 
@@ -28,15 +29,20 @@ function coin(extra = {}) {
   writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
   const files = { "coin.blood": readFileSync(join(root, "tests/pixels/coin/coin.blood"), "utf8"), ...extra }
   for (const [file, text] of Object.entries(files)) writeFileSync(join(home, "src", file), text.replace("namespace coin", "namespace " + name))
-  return { name, home: relative(root, home), renderer: "pixels", ...gameProject({ renderer: "pixels", id: "org.example.coin", title: "Coin", display: "Coin",
+  const raw = { renderer: "pixels", id: "org.example.coin", title: "Coin", display: "Coin",
     description: "Press Space on the cue.", width: 32, height: 18, words: 5, keys: 8, bindings: { Space: 8 },
-    policies: ["steady", "clumsy", "sleeper"], metrics: { ticks: "sum" } }, "export.json", home) }
+    policies: ["steady", "clumsy", "sleeper"], metrics: { ticks: "sum" } }
+  writeFileSync(join(home, "export.json"), JSON.stringify(raw))
+  forget(join(root, ".rend/recorders", name))
+  return { name, home: relative(root, home), renderer: "pixels", ...gameProject(raw, "export.json", home) }
 }
 
 const source = project => readFileSync(join(root, project.home, "src/coin.blood"), "utf8")
 /** Tunes a game, which must stay as it was, and requires the report to be readable. */
-async function ask(project, goals, knobs, options) {
-  const before = [...sources(project).files], report = await tune(project, { goals, knobs, ...options })
+async function ask(project, goals, knobs) {
+  const before = [...sources(project).files], report = assess("tune", project, [
+    ...goals.flatMap(text => ["--goal", text]), ...knobs.flatMap(text => ["--knob", text]),
+  ])
   assert.deepEqual([...sources(project).files], before, "tune edited the game")
   const text = explain(report)
   for (const answer of report.answers) assert.ok(text.includes(answer.commands.apply))

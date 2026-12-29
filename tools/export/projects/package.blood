@@ -1,0 +1,1 @@
+Package { name: "projects", caps: [.Stdio, .Fs, .Env, .Clock, .Process], entry: "projects.main" }

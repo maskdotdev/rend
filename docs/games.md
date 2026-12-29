@@ -34,6 +34,27 @@ Write a new game as [a typed world](worlds.md). [Driftline](../examples/driftlin
 
 The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm linker, browser and Mac prerequisites. Fractara and the siege games need local, authorized Fractara artwork to draw. Run simulations without loading that artwork. Keep private packages and evidence under `.rend/`.
 
+### Read what a game resolves to
+
+```sh
+./rend games riftfall --json
+./rend games ../moth --json
+```
+
+This validates one game, here or in [its own folder](#keep-a-game-in-its-own-folder), and prints the settings that the tools share. The first call builds a small native [Blood resolver](../tools/export/projects/src/) with the pinned toolchain. Later calls reuse it until its sources or the pinned Blood version change. Neither Node nor Bun is required. The game itself is never compiled by this command.
+
+Rend reads the manifests and asset settings on each request. The catalog checks the dependencies and source paths of all games together. Asking about just one game reads its settings even if another project is broken. Session builds and campaign workers use the same [package discovery](../tools/export/projects/src/discovery.blood) before staging their files.
+
+| Field | What it holds |
+| --- | --- |
+| `game`, `folder` | What to type for this game in a command, and where it is |
+| `project` | The validated settings with defaults filled in: size, keys, bindings, controls, tape, save keys, policies, metrics and `downloadLimit`. An optional feature that the game does not use, such as `save` or `music`, is absent or `false`. `history` includes the words that Rend adds for messages. A typed world has no `words`, since only its build knows its size |
+| `renderers` | Each renderer that the game declares, which one is the default, its presentation and `frameWords`, the size of its drawing buffer. `pixels` has neither of the last two |
+| `recording` | The longest recording in ticks and the most bytes that a recording file may have |
+| `targets` | For each export target and architecture either the `player` that `./rend export` uses without `--player`, or `refused` with the reason |
+
+`session` is the page or the native Mac app and `portable` is the SDL player. [One Blood function](../tools/export/projects/src/catalog.blood) decides this for the description and for session exports, so a refused export stops before anything is built. The answer is about the settings of the game. It does not say which SDKs this computer has, whether the artwork exists or whether the rules compile. The [compact players](#build-and-update) of Sunskip and Wispwake are not listed.
+
 ## Keep a game in its own folder
 
 A game can live anywhere on this computer, for example in a private repository of its own. Give its folder where a command takes a name.
@@ -43,7 +64,7 @@ A game can live anywhere on this computer, for example in a private repository o
 cd ../moth && ../rend/rend playtest . --policy dodger --seed 1
 ```
 
-`run`, `dev`, `live`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check`, `tune`, `share`, `runs`, `devices`, `pace` and `export` all take one. A folder has a slash in it, or is `.` or `..`. Anything else is a name from `./rend games`, which lists only the games in this repository.
+`run`, `dev`, `live`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check`, `tune`, `share`, `runs`, `devices`, `pace`, `export` and `games --json` all take one. A folder has a slash in it, or is `.` or `..`. Anything else is a name from `./rend games`, whose list has only the games in this repository.
 
 - The game holds the [same files](worlds.md#write-the-four-files) as one under `examples/`. Its name is the one in `package.blood`, whatever the folder is called, and no game here may have it already. Two of your own need different names too, since builds and playtests are kept by name.
 - It uses the packages of this checkout, such as `rend`, and packages in its own folder with `.Path`. Links and other folders are refused. Shared files keep their `@engine/shaders/...` and `@examples/NAME/...` paths.
@@ -94,7 +115,7 @@ For a game with [text fields](worlds.md#let-someone-type), add `"typed"` to a st
 ./rend replay foxfire "$run/trail.fox" --sheet "$run/sheet.png"
 ```
 
-`--frame` saves one moment and `--sheet` puts nine labelled ones of a run into one picture, with [other ways to choose them](pixels.md#see-a-whole-run-at-once). Both work for every renderer and need no browser, window or GPU. **Look at a sheet after every change to the drawing.** It takes about a second.
+`--frame` saves one moment and `--sheet` puts nine labelled ones of a run into one picture, with [other ways to choose them](pixels.md#see-a-whole-run-at-once). Both work for every renderer and need no browser, window or GPU. **Look at a sheet after every change to the drawing.** It takes about a second. For something that moves, [look closer](pixels.md#look-closely-at-a-movement): every tick of a range, a part of the stage, the pictures between two ticks, two builds or a video.
 
 For sprites and stages, [the painter](../tools/shade/painter.mjs) runs the game's own shaders on the processor. It covers the usual GLSL, with functions, loops, arrays, matrices, `discard` and `fwidth`. It refuses the rest with its file and line, such as `struct`, `switch`, `#if` and variables outside functions. Then Chromium draws the picture, which needs Playwright, and `drawnBy` in the report says so. WebGL has the last word on what is valid, since the painter accepts a few things that it does not.
 
@@ -113,7 +134,7 @@ For cross-player evidence, run `./rend replay GAME FILE --target both --evidence
 ./rend runs driftline                     # what happened, and which moments to look at
 ```
 
-Open the address on a phone and play. **Runs come back as ordinary recordings**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key.
+Open the address on a phone and play. **Runs come back as ordinary recordings**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key, at the top left. If it covers something of the game there, choose `--flag top`, `bottom-left` or `bottom-right`. Buttons on the screen are usually at the bottom and a headline at the top.
 
 `runs` replays each recording under the rules that made it. It lists how long the run lasted, how it ended, whether another one followed and what the player said. A recording of a game with its own title screen can hold several rounds. Below that, it suggests up to five sheets: first the marked moments, then runs that someone left halfway, the last end before they stopped and the quickest loss. It has no score. `--json` gives an agent the same facts.
 
@@ -164,7 +185,15 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ./rend pace foxfire --replay run.fox             # the same run on every device and after every change
 ```
 
-The game plays itself at the full resolution of the screen. After three seconds of warming up, every picture of the next twenty is measured: when the display asked for it, and how long the ticks, the drawing and the showing took. The report counts **every late picture** and never only an average. It says so if the page was in the background for a moment, and for how long it got how many pictures when the display changed its rhythm. **Do not touch the phone while it measures.** A touch makes many phones faster for a few seconds, and then the number is not that of a game that is only watched. A phone that shows 60 this way can still show 120 right after a tap.
+The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background. If the display changed its rhythm, it says how many pictures it got for how long.
+
+**Do not touch the phone while it measures.** A touch makes many phones faster for a few seconds, and then the number is not that of a game that is only watched. A phone that shows 60 this way can still show 120 right after a tap.
+
+Compare missed intervals against a fixed target. A steady 30 pictures a second misses one interval per picture at 60 Hz (`lateAt60`) and three at 120 Hz. The Mac also reports `lateAtMax` against the screen's stated maximum (`refresh`). A variable refresh screen can run below that maximum. These counts estimate missed opportunities from gaps between submissions. They cannot tell you how often the panel actually refreshed. The median interval gives the observed rhythm (`display` in Hz), so a steady 30 can show zero misses against its own rhythm (`late`).
+
+The portable player asks the graphics driver for vertical sync. If the driver refuses, Rend asks SDL to schedule callbacks at the display's current rate, or 60 Hz when the rate is unknown. It checks again on a screen change or resume and respects an explicit `SDL_MAIN_CALLBACK_RATE`. Some platforms control the callback loop themselves and ignore this hint.
+
+For games that interpolate motion, the portable player looks at pairs of refresh intervals. Four consecutive pairs under 32 ms start blending. A pair averaging at least 80 Hz can start it sooner if the newest interval is under 15 ms or the previous pair also took less than 32 ms. This keeps a single catch-up followed by a normal 60 Hz refresh from switching modes. Three consecutive slow pairs turn blending off, so one missed refresh on a fast display can recover without snapping to a whole tick. The Blood simulation still runs at 60 ticks a second.
 
 Before it measures, a game with quads hears where its pixels go, from a playthrough on this computer:
 
@@ -172,15 +201,46 @@ Before it measures, a game with quads hears where its pixels go, from a playthro
 Its pictures paint their screen 2.6 times over: material 100 1.00, sprites 0.55, material 26 0.31, material 1 0.08, ...
 ```
 
-**A graphics card pays for every pixel of every quad**, also where the quad is empty or something else hides it later. The number says how large that bill is and what to look at first. What covers most of the screen should have the shortest material, in [the right program](drawing.md#a-shader-of-your-own). The command also says so when things move between two ticks but `describe` keeps a fast display from showing it.
+The estimate adds up quad rectangles on the stage after [occlusion culling](drawing.md#let-a-still-picture-rest). It includes transparent areas, even corners the GPU can trim. Use it to find expensive layers and measure their actual cost on the device. What covers most of the screen should have the shortest material, in [the right program](drawing.md#a-shader-of-your-own). The command also says so when things move between two ticks but `describe` keeps a fast display from showing it.
 
-**To see whether a change made the game faster, pass a recording.** A bot plays another run as soon as the rules change, and a game that waits for people or a server has no bot at all. With `--replay` every device and every version draws the same pictures. The recording keeps its stage, so take one in the shape of the screen you want to measure, and at least five seconds long.
+**To see whether a change made the game faster, pass a recording.** A bot can play another run as soon as the rules change, and a game that waits for people or a server may have no bot. With `--replay` each player gets the same inputs. The recording keeps its stage, so take one in the shape of the screen you want to measure, at least five seconds long. Three seconds warm up the player and the last second keeps it from running past the recording.
 
-A game with [quads](drawing.md) also sends the last list with the pixels that the device made of it, and this computer draws the same list on the CPU at the same size. So one visit of a phone answers both questions, whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device. The CPU does not know [a game's own materials](drawing.md#a-shader-of-your-own), so such a game hears that nobody compared its picture.
+On a phone the recording waits for you to tap and turn the screen the right way. Both browsers and the Mac player report how many inputs they played and the hash of the world they reached. Rend checks that exact point against a headless replay before saving a measurement. If you take over from the recording, start the measurement again.
+
+For a game with [quads](drawing.md), the headless survey also checks the complete recording against its final world before timing. A browser sends the last list with the pixels it drew, and this computer draws the same list on the CPU at the same size. One visit from a phone tells you whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device. The CPU does not know [a game's own materials](drawing.md#a-shader-of-your-own), so such a game hears that nobody compared its picture.
 
 `swarm` is no game to win. It is [a flock of 100,000 birds](../benchmarks/swarm), each with its own place, speed, turn and color, and it exists for this measurement. A browser without a window has no display to keep up with. Its milliseconds mean something and its lateness little.
 
-`mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
+Use [`particles`](../benchmarks/particles/src/particles.blood) to measure transparent overdraw. Six streams run for a minute. The default `covered` policy puts an opaque gate in front of them. Compare with `veil` (alpha 254), `open` (no gate), `tiny` (small sparks) and `overload` (more and larger glows behind a taller gate). A veil must keep every glow that the open scene draws. On the same device, compare one policy at a time at the same resolution and seed.
+
+Two more policies use the same heavy stream as `overload`. In `panels`, light must stay visible through three gaps between four staggered walls. In `joined`, six overlapping panels must show exactly the same picture as the single gate in `overload`. The [particle benchmark](../benchmarks/particles/README.md) records how much work these walls saved, what the search cost on the CPU and how to compare builds.
+
+In a playable build, press an arrow to start. Hold right to open the gate, left for the veil, up for tiny sparks or down for overload. While holding down, add left for separate panels or right for joined panels. Release for the opaque gate. In the mobile player, start a drag on the left half of the picture and slide in the same directions.
+
+The benchmark marks completion as a win after 3,600 ticks regardless of input. Expect `./rend check particles` to flag idle wins and no losses. `node --test tests/pixels/paint.mjs` checks the submitted layers, the hints for partly covered glows and the unchanged world during drawing.
+
+```sh
+./rend pace particles --on mac
+./rend playtest particles --policy overload --seed 1 --save overload.sparks
+./rend pace particles --replay overload.sparks --on mac,chrome
+./rend playtest particles --policy panels --seed 1 --save panels.sparks
+./rend pace particles --replay panels.sparks --on mac,chrome
+./rend playtest particles --policy joined --seed 1 --save joined.sparks
+./rend pace particles --replay joined.sparks --on mac,chrome
+./rend playtest particles --policy veil --seed 1 --save veil.sparks
+./rend pace particles --replay veil.sparks --on chrome
+./rend pace particles --replay veil.sparks --on page --host 100.64.0.7
+```
+
+Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player and browsers can take any of the seven recordings. Omit `--replay` for the default policy.
+
+`mac` opens the Mac player over the whole screen. It adds GPU time and process memory. Read these three measurements together.
+
+- `waiting` adds all waits since the previous submission, including failed refreshes. `stalls.list` measures time spent checking or waiting for a reusable buffer. `stalls.drawable` measures the same for a display surface. Time spent doing other work before a resource calls back is excluded. `stalls.longest` is the largest **single** wait in milliseconds. The two miss counts include unsuccessful polls. A picture can miss both resources and still go out in the same refresh. `stalls.resumed` counts each such submission once, including recoveries from just one late resource. `unusedLists` counts lists built and discarded before a successful submission.
+- `presented` counts images that Metal reported as displayed or dropped. Callbacks still outstanding at the end stay pending. The gap calculation spans a known drop and stops at an unknown result. `presented.latency` measures submission to reported presentation. Measuring a physical button press through to a change on the panel needs a separate test.
+- The file in `.rend/pace/GAME/` keeps the raw rows and a pair of timestamps per submission in `receipts`. Times are in milliseconds from the first measured submission. A second value of `-1` means dropped and `null` means pending.
+
+Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
 
 ## Control a live game
 
@@ -253,7 +313,7 @@ Without settings, `assets/atlas.png` and `assets/lake.png` are used when they ex
 
 The web player adds `buttons` on a touch screen and `sounds` made from events for [a project that asks](worlds.md#add-art-and-sound). It draws packets at the resolution of the display.
 
-The [manifest reader](../tools/export/project.mjs) creates one project and the [session generator](../tools/pixels/session.mjs) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
+The [manifest reader](../tools/export/projects/src/resolve.blood) creates one project and the [session generator](../tools/pixels/session.mjs) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
 
 ## Build and update
 
@@ -300,6 +360,7 @@ The first visit fetches the page, code and packed art. Together they must fit `d
 ## Keep the paths together
 
 - `node tests/games/contract.mjs NAME...` checks only those games, so several can run side by side.
+- `node --test tests/games/describe.mjs` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
 - `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
 - `./tools/check-games --full` compares single runs and parallel workers, and requires the same picture from all three renderers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
 - `node tests/games/pictures.mjs` compares pictures from the terminal with Chromium, for every game that draws packets.

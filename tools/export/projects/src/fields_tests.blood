@@ -1,0 +1,277 @@
+namespace projects
+
+/// The world of tests/pixels/inspect.mjs, with every type.
+priv fn lens_types() -> Map<str, TypedLayout> {
+    typed_layouts(std.text.join([
+        "typedef uint8_t g_Kind;\ntypedef struct g_Foe {\n    int16_t x;\n    g_Kind kind;\n    bool on;\n} g_Foe;\n", typed_guard("g_Foe", 4, 2),
+        "typedef struct g_World {\n    uint32_t tick;\n    int32_t debt;\n    g_Foe foes[2][3];\n    uint64_t wide;\n    int64_t deep;\n    float heat;\n    int8_t tiny[4];\n    double far;\n} g_World;\n",
+        typed_guard("g_World", 64, 8),
+    ], ""))
+}
+
+/// Written by hand: tick 4000000000, debt -5, foes[1][2] with x -300, kind 200 and on, wide 2^64-1, deep -7,
+/// heat 0.1, tiny[1] -1 and far 2.5.
+priv fn lens_words() -> Vec<u32> {
+    [0xee6b2800, 0xfffffffb, 0, 0, 0, 0, 0, 0x01c8fed4, 0xffffffff, 0xffffffff, 0xfffffff9, 0xffffffff, 0x3dcccccd,
+        0x0000ff00, 0, 0x40040000]
+}
+
+priv fn lens_paths(fields: [Lens], pattern: str) -> str fails { Invalid } {
+    let out: Vec<str> = []
+    for f in select_lenses(fields, pattern)? { out.push(f.path.clone()) }
+    std.text.join(out, " ")
+}
+
+priv fn lens_refusal(fields: [Lens], pattern: str) -> str {
+    try { lens_paths(fields, pattern)? } catch { Invalid { message } => message.clone() }
+}
+
+priv fn lens_condition_refusal(fields: [Lens], text: str) -> str {
+    try {
+        condition(fields, text)?
+        "read"
+    } catch { Invalid { message } => message.clone() }
+}
+
+// The methods, called from another file as the controller does.
+
+priv fn lens_json(f: Lens, words: [u32]) -> std.json.Value { f.value(words) }
+priv fn lens_float(f: Lens, words: [u32]) -> f64 { f.number(words) }
+priv fn lens_kept(kind: str, at: u64, a: [u32], b: [u32]) -> bool { Lens { path: "a", kind: kind.clone(), at }.same(a, b) }
+
+priv fn lens_true(fields: [Lens], text: str, now: [u32], before: [u32]) -> bool fails { Invalid } {
+    condition(fields, text)?.holds(now, before)
+}
+
+priv fn lens_shown(kind: str, words: [u32]) -> str { lens_json(Lens { path: "a", kind: kind.clone(), at: 0 }, words).encode() }
+
+priv fn lens_test_holds(kind: str, words: [u32], text: str) -> bool fails { Invalid } {
+    lens_true([Lens { path: "a", kind: kind.clone(), at: 0 }], text, words, LENS_START)?
+}
+
+/// Before the first tick there is no world to compare with.
+priv const LENS_START: [u32; 0] = []
+
+test "every field of a world has a name, a type and a value" {
+    let words = lens_words()
+    let fields = read_lenses(lens_types(), "g_World", 0)?.fields
+    assert fields.len() == 28
+    for (path, value) in [("tick", "4000000000"), ("debt", "-5"), ("foes[1][2].x", "-300"), ("foes[1][2].kind", "200"),
+        ("foes[1][2].on", "true"), ("foes[0][0].on", "false"), ("wide", "\"18446744073709551615\""), ("deep", "-7"),
+        ("heat", "0.1"), ("tiny[1]", "-1"), ("tiny[0]", "0"), ("far", "2.5")] {
+        let found = select_lenses(fields, path)?
+        assert found.len() == 1 && found[0].path == path
+        assert lens_json(found[0], words).encode() == value
+    }
+    let kind = select_lenses(fields, "foes[1][2].kind")?
+    assert kind[0].kind == "uint8_t" && kind[0].at == 30
+    for (path, value) in [("debt", -5.0f64), ("foes[1][2].on", 1.0f64), ("wide", 18446744073709551616.0f64), ("far", 2.5f64)] {
+        let found = select_lenses(fields, path)?
+        assert lens_float(found[0], words) == value
+    }
+}
+
+test "a short list counts what it leaves out" {
+    let short = read_lenses(lens_types(), "g_World", 1)?
+    assert short.left.encode() == r#"{"foes[0]":2,"foes":1,"tiny":3}"#
+    assert lens_paths(short.fields, "foes, tiny")? == "foes[0][0].x foes[0][0].kind foes[0][0].on tiny[0]"
+    assert read_lenses(lens_types(), "g_World", 3)?.left.encode() == r#"{"tiny":1}"#
+    assert read_lenses(lens_types(), "g_World", 0)?.left.encode() == "{}"
+    let missing = try { read_lenses(lens_types(), "h_World", 0)?.left.encode() } catch { Invalid { message } => message.clone() }
+    assert missing.contains("no layout of h_World")
+}
+
+test "patterns name fields in memory order" {
+    let fields = read_lenses(lens_types(), "g_World", 0)?.fields
+    assert lens_paths(fields, "foes[1][0]")? == "foes[1][0].x foes[1][0].kind foes[1][0].on"
+    assert lens_paths(fields, "far, foes[*][2].x")? == "foes[0][2].x foes[1][2].x far"
+    assert lens_paths(fields, "far,far , far")? == "far"
+    assert select_lenses(fields, "foes")?.len() == 18
+    assert select_lenses(fields, "foes[1]")?.len() == 9
+    assert lens_paths(fields, "t*")? == "tick tiny[0] tiny[1] tiny[2] tiny[3]"
+    assert lens_paths(fields, "*e*")? == "debt foes[0][0].x foes[0][0].kind foes[0][0].on foes[0][1].x foes[0][1].kind foes[0][1].on foes[0][2].x foes[0][2].kind foes[0][2].on foes[1][0].x foes[1][0].kind foes[1][0].on foes[1][1].x foes[1][1].kind foes[1][1].on foes[1][2].x foes[1][2].kind foes[1][2].on wide deep heat"
+    assert lens_refusal(fields, "het") == "World has no field 'het'. Did you mean heat? It has tick, debt, foes, wide, deep, heat, tiny, far"
+    assert lens_refusal(fields, "zebra") == "World has no field 'zebra'. It has tick, debt, foes, wide, deep, heat, tiny, far"
+    assert lens_refusal(fields, "FOES.KIND").contains("Did you mean foes.kind? ")
+    assert lens_refusal(fields, "foes[0][3].x") == "World has no foes[0][3].x. The names run from foes[0][0].x to foes[1][2].x"
+    // A part of a name, an index cut short and a regular expression name nothing.
+    for text in ["tic", "foes[", "foes[*", "t.ck", "tick|debt", "foes[*].x"] { assert lens_refusal(fields, text).starts_with("World has no ") }
+    for text in ["tick,", "", " ", ",tick"] { assert lens_refusal(fields, text) == "Name a field, or several with commas between them" }
+}
+
+test "many names are counted" {
+    let fields: Vec<Lens> = []
+    for i in 0..45 { fields.push(Lens { path: "name$i", kind: "uint32_t", at: i * 4 }) }
+    assert lens_refusal(fields, "other").ends_with("name38, name39 and 5 more")
+}
+
+test "values keep their precision" {
+    assert lens_shown("uint64_t", [0xffffffff, 0x001fffff]) == "9007199254740991"
+    assert lens_shown("uint64_t", [0, 0x00200000]) == "\"9007199254740992\""
+    assert lens_shown("int64_t", [1, 0xffe00000]) == "-9007199254740991"
+    assert lens_shown("int64_t", [0, 0x80000000]) == "\"-9223372036854775808\""
+    assert lens_shown("int32_t", [0x80000000]) == "-2147483648"
+    assert lens_shown("int16_t", [0x8000]) == "-32768"
+    assert lens_shown("int8_t", [0x80]) == "-128"
+    assert lens_shown("bool", [2]) == "true"
+    for (bits, value) in [(0x3f800000u32, "1"), (0x80000000u32, "0"), (0x7fc00000u32, "\"NaN\""), (0x7f800000u32, "\"Infinity\""),
+        (0xff800000u32, "\"-Infinity\""), (0x40490fdbu32, "3.1415927"), (0xbeaaaaabu32, "-0.33333334"), (0x4b7fffffu32, "16777215"),
+        // 17/1024 lies halfway between two numbers of eight digits, and the larger one counts.
+        (0x3c880000u32, "0.016601563"), (0xbc880000u32, "-0.016601563")] {
+        assert lens_shown("float", [bits]) == value
+    }
+    for (bits, value) in [(0x7f7fffffu32, 3.4028235e38f64), (1u32, 1e-45f64), (0x4e6e6b28u32, 1e9f64), (0x501502f9u32, 1e10f64)] {
+        assert lens_json(Lens { path: "a", kind: "float", at: 0 }, [bits]).as_f64() == .Some(value)
+    }
+    assert lens_shown("double", [0x9999999a, 0x3fb99999]) == "0.1"
+    assert lens_shown("double", [0xa0000000, 0x3fb99999]) == "0.10000000149011612"
+}
+
+test "only a different value is a change" {
+    assert lens_kept("float", 0, [0x7fc00000], [0x7fc00001])
+    assert !lens_kept("float", 0, [0], [0x80000000]) && !lens_kept("float", 0, [0x7fc00000], [0])
+    assert lens_kept("double", 0, [0, 0x7ff80000], [1, 0x7ff80000]) && !lens_kept("double", 0, [0, 0], [0, 0x80000000])
+    assert lens_kept("bool", 1, [0x0100], [0x0200]) && lens_kept("bool", 1, [0x01], [0x02]) && !lens_kept("bool", 1, [0x0100], [0])
+    assert !lens_kept("uint64_t", 0, [0, 1], [0, 2]) && lens_kept("uint64_t", 0, [3, 1], [3, 1])
+}
+
+test "conditions compare fields and numbers" {
+    let words = lens_words()
+    let fields = read_lenses(lens_types(), "g_World", 0)?.fields
+    for text in ["debt < 0", "tick > 3999999999", "wide == 18446744073709551615", "wide > deep", "heat == 0.1", "far >= 2.5",
+        "foes[1][2].on == true", "foes[1][2].on == 1", "debt==-5", "tick == 1 or debt < 0", "tick == 1 and debt < 0 or far == 2.5",
+        "-6 < debt", "tiny[1] != tiny[0]", " debt\t<= -5 ", "2.5 == far", "far > heat"] {
+        assert lens_true(fields, text, words, LENS_START)?
+    }
+    for text in ["debt > 0", "wide == 18446744073709551614", "tick == 1 and far == 2.5", "far == 1 or tick == 1 and debt < 0",
+        "tick changed", "foes changed", "debt != -5", "far < 2.5"] {
+        assert !lens_true(fields, text, words, LENS_START)?
+    }
+    let before = lens_words()
+    before[7] = 0x0103fed4
+    for (text, wanted) in [("foes changed", true), ("foes[1][2].kind changed", true), ("foes[1][2].x changed", false), ("tick changed", false),
+        ("tick changed or foes changed and debt < 0", true)] {
+        assert lens_true(fields, text, words, before)? == wanted
+    }
+}
+
+test "a condition lists each field once" {
+    let fields = read_lenses(lens_types(), "g_World", 0)?.fields
+    let names: Vec<str> = []
+    for f in condition(fields, "far > 1 and debt < tick or far changed or tiny changed")?.fields { names.push(f.path.clone()) }
+    assert std.text.join(names, " ") == "far debt tick tiny[0] tiny[1] tiny[2] tiny[3]"
+}
+
+test "large numbers and fractions compare exactly" {
+    let most = [0xffffffffu32, 0xffffffffu32]
+    for text in ["a < 18446744073709551616", "a > -18446744073709551616", "a != 99999999999999999999", "a > 0.5", "a > 9007199254740993"] {
+        assert lens_test_holds("uint64_t", most, text)?
+    }
+    assert !lens_test_holds("uint64_t", most, "a == 18446744073709551616")?
+    // 2^53 + 1, which a double cannot hold.
+    assert lens_test_holds("uint64_t", [1, 0x00200000], "a == 9007199254740993")?
+    assert !lens_test_holds("uint64_t", [1, 0x00200000], "a == 9007199254740992")?
+    assert lens_test_holds("int64_t", [0, 0x80000000], "a == -9223372036854775808")?
+    assert lens_test_holds("int32_t", [0xffffffff], "a > -1.5")? && lens_test_holds("int32_t", [0xffffffff], "a < -0.5")?
+    // 1e20 as a double, and 2^64 as a float.
+    assert lens_test_holds("double", [0x78b58c40, 0x4415af1d], "a == 100000000000000000000")?
+    assert lens_test_holds("double", [0x78b58c40, 0x4415af1d], "a < 100000000000000000001")?
+    assert lens_test_holds("double", [0x78b58c40, 0xc415af1d], "a == -100000000000000000000")?
+    assert lens_test_holds("float", [0x5f800000], "a == 18446744073709551616")?
+    assert lens_test_holds("float", [0x5f800000], "a > 18446744073709551615")?
+    // -0 equals 0, and a float that is no number equals nothing.
+    assert lens_test_holds("float", [0x80000000], "a == 0")? && lens_test_holds("int32_t", [0], "a == -0")?
+    assert lens_test_holds("float", [0x7fc00000], "a != 0")? && !lens_test_holds("float", [0x7fc00000], "a <= 0")?
+    assert !lens_test_holds("float", [0x7fc00000], "a == a")? && lens_test_holds("float", [0x7f800000], "a > 99999999999999999999")?
+    let pair = [Lens { path: "a", kind: "uint64_t", at: 0 }, Lens { path: "b", kind: "double", at: 8 }]
+    // 2^53 + 1 against 2^53.
+    for text in ["a > b", "b < a", "a != b"] {
+        assert lens_true(pair, text, [1, 0x00200000, 0, 0x43400000], LENS_START)?
+    }
+    assert lens_test_holds("uint32_t", [7], "a < ${"9".repeat(400)}")?
+}
+
+test "a condition that cannot be read says why" {
+    let fields = read_lenses(lens_types(), "g_World", 0)?.fields
+    assert lens_condition_refusal(fields, "debt = 3") == "Cannot read the condition at '= 3'. $LENS_GRAMMAR"
+    assert lens_condition_refusal(fields, "debt <") == "Cannot read the condition 'debt <'. $LENS_GRAMMAR"
+    assert lens_condition_refusal(fields, "1 < 2") == "'1 < 2' compares two numbers. Name a field"
+    assert lens_condition_refusal(fields, "foes < 3") == "foes holds 18 numbers. Compare one of them, such as foes[0][0].x"
+    assert lens_condition_refusal(fields, "dept < 3").contains("Did you mean debt?")
+    // A joint in front of the first test is read as the name of a field.
+    assert lens_condition_refusal(fields, "or debt < 3").starts_with("World has no field 'or'. ")
+    for (text, at) in [("process.exit() == 1", "()"), ("debt < 1e3", "1e3"), ("debt < 1.", "1."), ("foes[x] < 1", "[x]"), ("debt < -", "-"),
+        ("debt < 1.2.3", "1.2.3"), ("debt < é", "é")] {
+        assert lens_condition_refusal(fields, text).starts_with("Cannot read the condition at '$at")
+    }
+    for text in ["", "  ", "debt", "debt < 3 far > 1", "5 changed", "debt < 3 and", "debt < < 3", "debt < 9007199254740993.5"] {
+        assert lens_condition_refusal(fields, text).starts_with("Cannot read the condition '$text'")
+    }
+}
+
+test "held keys have the names of the game" {
+    let project = std.json.Value.parse(r#"{"controls":{"primary":4,"left":1,"right":2,"up":0},"bindings":{"dash":24,"jump":8,"all":7}}"#) ?? .Null
+    for (mask, names) in [(0u32, "none"), (1u32, "left"), (5u32, "primary+left"), (24u32, "dash"), (8u32, "jump"),
+        (15u32, "primary+left+right+jump"), (16u32, "16"), (33u32, "33")] {
+        assert key_names(project, mask) == names
+    }
+    assert key_names(.Null, 0) == "none" && key_names(.Null, 3) == "3"
+}
+
+// A world that knows a tide of two words and up to four ships of three. The words are written by hand.
+
+priv fn served_types() -> Map<str, TypedLayout> {
+    typed_layouts(std.text.join([
+        "typedef struct rend_Server {\n    uint32_t turn;\n    uint32_t lost;\n    uint32_t asks[3];\n    uint32_t counts[2];\n    uint32_t totals[2];\n    uint32_t known[2];\n    uint32_t words[14];\n    uint16_t order[4];\n} rend_Server;\n",
+        typed_guard("rend_Server", 108, 4),
+        "typedef struct g_World {\n    uint32_t tick;\n    rend_Server server;\n} g_World;\n", typed_guard("g_World", 112, 4)], ""))
+}
+
+priv fn served_facts() -> std.json.Value {
+    std.json.Value.parse(r#"[{"name":"tide","rows":0,"wide":2},{"name":"ships","rows":4,"wide":3}]"#) ?? .Null
+}
+
+priv fn served_fields() -> Vec<Lens> fails { Invalid } { read_lenses(served_types(), "g_World", 0, served_facts())?.fields }
+
+/// The ships stand in the places that `first` and `second` name. `count` of them are in the list, and the server has five.
+priv fn served_words(count: u32, first: u32, second: u32) -> Vec<u32> {
+    [9, 3, 0, 71, 72, 73, 1, count, 2, 5, 81, 82, 6, 7, 10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 41, 42, first | second << 16, 0]
+}
+
+priv fn served_shown(name: str, words: [u32]) -> str fails { Invalid } {
+    let out: Vec<str> = []
+    for f in select_lenses(served_fields()?, name)? { out.push(f.value(words).encode()) }
+    std.text.join(out, " ")
+}
+
+test "the facts of a server have the names of the project and the order of their list" {
+    let words = served_words(2, 2, 0)
+    assert lens_paths(served_fields()?, "server.t*, server.ships[1], server.ships.*")?
+        == "server.turn server.tide.count server.tide[0] server.tide[1] server.ships.count server.ships.total server.ships[1][0] server.ships[1][1] server.ships[1][2]"
+    assert served_shown("server.tide", words)? == "1 6 7"
+    assert served_shown("server.ships.count, server.ships.total", words)? == "2 5"
+    assert served_shown("server.ships[0]", words)? == "30 31 32" && served_shown("server.ships[1]", words)? == "10 11 12"
+    // Two rows are not there, whatever their places still hold.
+    assert served_shown("server.ships[2]", words)? == "null null null" && served_shown("server.ships[3][0]", words)? == "null"
+    assert lens_refusal(served_fields()?, "server.asks").contains("World has no field 'server.asks'")
+    let short = read_lenses(served_types(), "g_World", 2, served_facts())?
+    assert short.left.encode() == r#"{"server.ships":2}"# && lens_paths(short.fields, "server.ships[1]")? == "server.ships[1][0] server.ships[1][1]"
+    // Without their names the facts are numbers like any other.
+    assert read_lenses(served_types(), "g_World", 0)?.fields.len() == 30
+}
+
+test "a condition about a row holds only while the row is there" {
+    let fields = served_fields()?
+    let two = served_words(2, 2, 0)
+    let one = served_words(1, 2, 0)
+    for (text, holds) in [("server.ships[0][0] == 30", true), ("server.ships[1][0] < 11", true), ("server.ships[2][0] == 0", false),
+        ("server.ships[2][0] < 5", false), ("server.ships[2][0] >= 0", false), ("server.ships[2][0] != 0", true)] {
+        assert lens_true(fields, text, two, LENS_START)? == holds
+    }
+    // A sorting moves both rows and no word of them. One that leaves changes too, and one that never was there does not.
+    assert lens_true(fields, "server.ships[0][1] changed", served_words(2, 0, 2), two)?
+    assert lens_true(fields, "server.ships[1] changed", one, two)? && !lens_true(fields, "server.ships[0] changed", one, two)?
+    assert !lens_true(fields, "server.ships[3] changed", one, two)?
+    // The same byte starts the column of every row, but each is a field of its own.
+    assert condition(fields, "server.ships changed or server.ships[2][1] == 4")?.fields.len() == 14
+}

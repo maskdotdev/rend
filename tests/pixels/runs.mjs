@@ -10,7 +10,7 @@ import test, { after } from "node:test"
 import { fileURLToPath } from "node:url"
 import { readGame } from "../../tools/export/project.mjs"
 import { playtest } from "../../tools/pixels/agent.mjs"
-import { wasm } from "../../tools/pixels/build.mjs"
+import { headless } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { describe, describeAll, keep, overview, readRuns, rounds, visitName } from "../../tools/pixels/runs.mjs"
 import { share } from "../../tools/pixels/share.mjs"
@@ -21,7 +21,7 @@ after(() => rmSync(home, { recursive: true, force: true }))
 const quiver = readGame("quiver"), world = await machine(quiver)
 const easy = { ...quiver, edits: new Map([[rulesFile, readFileSync(rulesFile, "utf8").replace("s[DRAW] += 1\n", "s[DRAW] += 2\n")]]) }
 assert.notEqual(easy.edits.get(rulesFile), readFileSync(rulesFile, "utf8"), "the edit must fit the game")
-const rulesOf = async project => basename(dirname(await wasm(project, true)))
+const rulesOf = async project => basename(dirname(await headless(project)))
 const rules = await rulesOf(quiver), changed = await rulesOf(easy)
 const run = (options, from = world) => playtest(from, options)
 const visit = visitName(new Date(Date.UTC(2026, 11, 26, 9, 5, 7)), "ab12cd34")

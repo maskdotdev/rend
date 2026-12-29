@@ -1,0 +1,38 @@
+namespace projects
+
+// The system calls of a worker build that nothing else in this package makes.
+
+/// Moves a file or folder in one step. Returns false if there is nothing at `from`.
+priv fn build_rename(from: str, to: str) -> bool needs { std.sys.Fs } fails { Invalid } {
+    try {
+        std.sys.Fs.rename(from, to)?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => if kind == .NotFound { false } else { fail path_failure(kind, "rename", from) }
+    }
+}
+
+/// Names the compiler by its path, dev, ino, size, mtime and ctime, exactly as compilerStamp in
+/// tools/lib/tools.mjs does. Both times are whole nanoseconds. A link is followed.
+priv fn build_stamp(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let found = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "stat", path)
+    }
+    "${path}\0${found.dev}\0${found.inode}\0${found.len}\0${found.modified.ns}\0${found.changed.ns}"
+}
+
+/// Runs a program with this environment and no input and collects both outputs. Only a failed start is Invalid.
+priv fn build_run(exe: str, args: Vec<str>, cwd: str) -> BuildRun needs { std.sys.Process } fails { Invalid } {
+    let command = std.sys.command(exe)
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, cwd)
+    let output = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", exe)
+    }
+    let out = output.stdout.clone()
+    let err = output.stderr.clone()
+    match output.status {
+        .Code { code } => BuildRun { status: code.to_i64(), killed: false, out, err },
+        _ => BuildRun { status: -1, killed: true, out, err },
+    }
+}

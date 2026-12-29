@@ -1,148 +1,42 @@
 // Finds the Blood code a game is built from. The players and the campaign worker compile exactly
 // these files, and hash them to name their output. The game is found by its folder, which can be outside this
 // repository. Its dependencies are members of workspace.blood, or folders given with .Path.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { projects } from "../export/resolver.mjs"
 import { WHEEL } from "./wheel.mjs"
 import { serverFiles } from "./facts.mjs"
 import { clipSlots } from "./presentation.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
-const realRoot = realpathSync(root)
 const read = file => readFileSync(join(root, file), "utf8")
-// The compiler gets a manifest written here, so a setting it would lose is refused.
-const settings = ["name", "caps", "deps", "entry", "version", "test_caps", "test_deps"]
-
 const outside = path => /^\.\.(\/|$)/.test(path)
-/** Whether a path is in a folder. Both count from here, and the folder may even hold this repository. */
-const within = (path, folder) => !outside(relative(resolve(root, folder), resolve(root, path)))
-
-/** Refuses a path that leaves the repository and the game's own folder, directly or through a link. */
-function inside(path, own) {
-  let real
-  try { real = realpathSync(join(root, path)) } catch { throw Error(`There is no ${path}`) }
-  if ((outside(path) && !within(path, own)) || real !== join(realRoot, path)) {
-    throw Error(`${path} must be in this repository or the game's folder, without links`)
-  }
-}
-
-/** Reads the one record in a Blood manifest, such as Package { name: "game" }. */
-function record(file, type) {
-  const tokens = read(file).match(/\/\/.*|"[^"\\\n]*"|\.?\w+|\S/g)?.filter(token => !token.startsWith("//")) ?? []
-  let at = 0
-  const fail = () => { throw Error(`${file} is not a valid ${type} near '${tokens[at - 1] ?? "the end"}'`) }
-  function take(token) {
-    if (tokens[at] !== token) return false
-    at++
-    return true
-  }
-  function value() {
-    const token = tokens[at++] ?? fail()
-    if (/^".*"$/.test(token)) return token.slice(1, -1)
-    if (token === "[") {
-      const list = []
-      while (!take("]")) { list.push(value()); take(",") }
-      return list
-    }
-    if (!/^\.?\w+$/.test(token)) fail()
-    if (!take("{")) return token
-    const fields = new Map()
-    while (!take("}")) {
-      const key = tokens[at++]
-      if (!/^\w+$/.test(key) || key === "type" || fields.has(key) || !take(":")) fail()
-      fields.set(key, value())
-      take(",")
-    }
-    return { type: token, ...Object.fromEntries(fields) }
-  }
-  const { type: found, ...fields } = value()
-  if (found !== type || at !== tokens.length) fail()
-  return fields
-}
-
-export const packageName = home => record(join(home, "package.blood"), "Package").name
-
-/** Reads a package that the game in the folder `own` may use. It gets no capabilities and no native code. */
-function open(name, home, own) {
-  const file = join(home, "package.blood"), main = home === own
-  const fail = message => { throw Error(`${file} ${message}`) }
-  inside(file, own)
-  const fields = record(file, "Package")
-  if (fields.name !== name) fail(`must name its package '${name}', not '${fields.name}'`)
-  // A legacy cartridge may also expose its two pure preview functions. Never carry
-  // arbitrary FFI declarations or permissions into the generated workspace.
-  const cartridge = main && fields.entry === name + ".frame" &&
-    JSON.stringify(fields.ffi) === JSON.stringify({ type: "Ffi", symbols: ["rend_frame", "rend_step"] })
-  if (cartridge) delete fields.ffi
-  const extra = Object.keys(fields).find(key => !settings.includes(key))
-  if (extra) fail(`sets '${extra}', which games do not support`)
-  const none = caps => Array.isArray(caps) && !caps.length
-  if (!none(fields.caps)) fail("must set caps: []. Games get no capabilities")
-  const deps = fields.deps ?? []
-  if (!Array.isArray(deps)) fail("needs a list of deps")
-  for (const { type, name: dep, source, caps = [], ...rest } of deps) {
-    if (type !== "Dep" || typeof dep !== "string") fail("needs a name for every Dep")
-    if (dep === name) fail("depends on itself")
-    if (!none(caps) || Object.keys(rest).length) fail(`must not grant '${dep}' capabilities or native code`)
-    if (source && (source.type !== ".Path" || typeof source.path !== "string")) fail(`depends on '${dep}', which is not in this repository`)
-  }
-  return { name, home, deps, cartridge }
-}
-
-// Other manifests are only searched for their names.
-function member(name, from) {
-  const home = record("workspace.blood", "Workspace").members?.find(home => {
-    try { return read(join(home, "package.blood")).match(/\bname:\s*"([^"]*)"/)?.[1] === name }
-    catch (error) { if (error.code !== "ENOENT") throw error }
-  })
-  if (!home) throw Error(`${join(from, "package.blood")} depends on '${name}', which is not in workspace.blood`)
-  return home
-}
-
-/** The Blood files in a package's src folder, by path. exports.blood is for private tools. */
-export function bloodFiles(home, tests = false, own = home) {
-  const src = join(home, "src"), paths = []
-  inside(src, own)
-  for (const entry of readdirSync(join(root, src), { recursive: true, withFileTypes: true })) {
-    const path = relative(root, join(entry.parentPath, entry.name))
-    if (!path.endsWith(".blood") || entry.name.startsWith(".") || path === join(src, "exports.blood")) continue
-    if (tests || !/[/_](tests|spec)\.blood$/.test(path)) paths.push(path)
-  }
-  return new Map(paths.sort().map(path => {
-    inside(path, own)
-    return [path, read(path)]
-  }))
-}
 
 export const manifest = ({ name, deps }, extra = "") =>
   `Package { name: "${name}", caps: [], deps: [${deps.map(dep => `Dep { name: "${dep.name}" }`).join(", ")}]${extra} }\n`
 export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)} }\n`
 
-/** The game, the packages it needs, and every file of theirs that a build reads. With `tests`, the game
+/** The game, the packages it needs, and every file of theirs that a build reads. In `tests` mode, the game
  *  keeps its test files and its own manifest, which declares what they may use. A package has its folder in `home`, and
  *  in `at` the one it gets in a build's workspace. They only differ for a game outside this repository, which is built
  *  in games/NAME. The files go by that second path, and so does `edits`, the text to build in place of some of them. */
-export function sources({ name, home, edits, presentation, reader, screen, fingers, wheel, typing, pictures, messages }, tests = false) {
-  if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
-  const packages = new Map([[name, open(name, home, home)]])
-  for (const { home: from, deps } of packages.values()) {
-    for (const { name, source } of deps) {
-      const folder = source ? relative(root, resolve(root, from, source.path)) : member(name, from), known = packages.get(name)
-      if (!known) packages.set(name, open(name, folder, home))
-      else if (known.home !== folder) throw Error(`${from} and another package disagree about '${name}': ${folder} or ${known.home}`)
-    }
-  }
+export function sources({ name, home, edits, presentation, reader, save, screen, fingers, wheel, typing, pictures, messages }, mode = "game") {
+  const { packages, adapter, worker } = projects("sources", [name, home, mode])
   const staged = path => outside(path) ? join("games", name, relative(resolve(root, home), resolve(root, path))) : path
   const files = new Map()
-  for (const found of packages.values()) {
-    const own = tests && found.home === home, settings = join(found.home, "package.blood")
+  for (const found of packages) {
+    const own = mode === "tests" && found.home === home, settings = join(found.home, "package.blood")
     found.at = staged(found.home)
     files.set(staged(settings), own ? read(settings) : manifest(found, found.cartridge
       ? ', ffi: Ffi { symbols: ["rend_frame", "rend_step"] }' : ""))
-    for (const [path, text] of bloodFiles(found.home, own, home)) files.set(staged(path), edits?.get(staged(path)) ?? text)
+    for (const path of found.paths) {
+      const destination = staged(path)
+      files.set(destination, edits?.get(destination) ?? read(path))
+    }
   }
   const play = "engine/src/play.blood"
+  if (save?.schema && files.has(play)) files.set(play, files.get(play).replace("SAVE_SCHEMA: u32 = 0", "SAVE_SCHEMA: u32 = " + save.schema))
   if (screen && files.has(play)) files.set(play, files.get(play).replace("SCREEN: u32 = 0", "SCREEN: u32 = " + screen.kind))
   if (wheel && files.has(play)) files.set(play, files.get(play).replace("WHEEL: u32 = 0", "WHEEL: u32 = " + WHEEL))
   const points = "engine/src/fingers.blood"
@@ -201,13 +95,8 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
   }
   // A small standalone cartridge can keep its session adapter beside its manifest.
   // It stays out of the cartridge binary and is compiled by every session command.
-  const adapter = join(home, "session.blood"), usual = join(home, "src/session.blood")
-  if (existsSync(join(root, adapter))) {
-    inside(adapter, home)
-    if (files.has(staged(usual))) throw Error(`Choose one of ${adapter} and ${usual}`)
-    files.set(staged(usual), read(adapter))
-  }
-  return { packages: [...packages.values()], files }
+  if (adapter) files.set(staged(join(home, "src/session.blood")), read(join(home, "session.blood")))
+  return { packages, files, worker }
 }
 
 // The folders with the shaders and pictures of a presenter, which no package names.

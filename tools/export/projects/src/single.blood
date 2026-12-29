@@ -1,0 +1,304 @@
+namespace projects
+
+// One run needs no scheduler. Replace the campaign's entry with a small program around the session that every
+// player opens. A typed recorder links the checked session. A word game exposes its private functions from its own package.
+
+priv const SINGLE_FOLDER: str = "tools/pixels/worker"
+priv const SINGLE_NOTES: u64 = 32 // rend.play.NOTES
+// The kinds of a save and of facts, as in engine/src/play.blood and engine/src/server.blood.
+priv const SINGLE_SAVED: u64 = 7
+priv const SINGLE_TOLD: u64 = 6
+
+priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Value)
+    needs { std.sys.Fs } fails { Invalid } {
+    let name = field(project, "name").as_str() ?? ""
+    let home = field(project, "home").as_str() ?? ""
+    let typed = field(project, "typed").as_bool() ?? false
+    let at = stage_path(root, name, home, home)
+    let session = "${at}/src/rend_session.blood"
+    if files.contains(session) { fail Invalid { message: "rend_session.blood is reserved for the generated session" } }
+    let package = files.lookup("${at}/package.blood") ?? ""
+    if !package.contains("Dep { name: \"rend\"") { fail Invalid { message: "${home}/package.blood needs Dep { name: \"rend\" }" } }
+
+    let measured = typed_flag(project, "measure")
+    if measured && !single_draws(project) { fail Invalid { message: "${name} cannot be drawn by its native recorder" } }
+    let values = single_values(files, project, name, at, typed)?
+    for template in ["single", "decode", "replay", "branch", "probe", "trace", "why"] {
+        if !typed && (template == "trace" || template == "why") { continue }
+        let file = if template == "single" { "main" } else { template.clone() }
+        let text = stage_fill(single_template(root, template)?, values)?
+        if template == "single" && measured { text = single_change(text, SINGLE_PROBE, "${SINGLE_PAINT}${SINGLE_PROBE}")? }
+        files.insert("worker_entry/src/${file}.blood", text)
+    }
+    if measured { single_meter(mut files, root, project, values)? }
+    // Only a typed game hears messages. ./rend check moves those of its recordings.
+    let hears = typed && check_hears(project)
+    if hears { files.insert("worker_entry/src/order.blood", typed_entry(single_template(root, "order")?, project)) }
+    files.insert("worker_entry/src/press.blood", single_players(root)?)
+    if typed {
+        let check = typed_entry(single_template(root, "validate")?, project)
+        let run = single_template(root, "single_typed")?
+        let text = "${check}${run}"
+        if measured || hears {
+            text = single_change(text, SINGLE_TRAPPED, "${SINGLE_SHOWN}${SINGLE_TRAPPED}")?
+            text.push(single_picture(single_template(root, "meter_typed")?, project))
+        }
+        files.insert("worker_entry/src/session.blood", text)
+        files.insert("worker_entry/package.blood", typed_manifest(name, false))
+        return
+    }
+    files.insert(session, stage_fill(single_template(root, "single_words")?, values)?)
+    files.insert("worker_entry/package.blood",
+        "Package { name: \"worker_entry\", entry: \"worker_entry.main\", deps: [Dep { name: \"${name}\" }] }\n")
+}
+
+priv fn single_template(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let path = "${root}/${SINGLE_FOLDER}/${name}.blood.in"
+    std.sys.Fs.read_text(path) ?? fail Invalid { message: "Cannot read ${path}" }
+}
+
+// The simple players of the campaign worker. The recorder has a Press and other names of its own, so they get a
+// namespace below its entry.
+priv fn single_players(root: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let path = "${root}/${SINGLE_FOLDER}/src/press.blood"
+    let text = std.sys.Fs.read_text(path) ?? fail Invalid { message: "Cannot read ${path}" }
+    if !text.starts_with("namespace trials\n") { fail Invalid { message: "${path} must begin with namespace trials" } }
+    stage_first(text, "namespace trials\n", "namespace worker_entry.players\n")
+}
+
+// A typed session is a library that survives a trap and remembers it. A world of words traps with its process.
+priv const SINGLE_TRAPS: str = r#"
+extern service ProbeTrap { fn message() -> std.ffi.CStr = "rend_check_last_trap_msg" }
+
+fn probe_trapped() -> bool needs { Session } { Session.trapped() != 0 }
+
+fn probe_reason() -> str needs { ProbeTrap } { (ProbeTrap.message().to_str() ?? "unknown trap").replace("trap: ", "") }
+"#
+priv const SINGLE_NO_TRAPS: str = r#"
+fn probe_trapped() -> bool { false }
+
+fn probe_reason() -> str { "unknown trap" }
+"#
+
+// The private setting `measure` adds the mode `probe-paint` to a recorder. Without it nothing can draw, and this empty
+// meter never asks for a picture.
+priv const SINGLE_NO_METER: str = r#"
+struct ProbeMeter { frames: u32 = 0, flash: str = "" }
+
+fn probe_meter(order: ProbeOrder) -> ProbeMeter { ProbeMeter {} }
+
+fn ProbeMeter.wants(m: ProbeMeter, length: u32) -> bool { false }
+
+fn ProbeMeter.keep(mut m: ProbeMeter, world: [u32]) {}
+
+fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) fails { Refused, ProbeBroken } {}
+"#
+priv const SINGLE_PROBE: str = "if args.len() == 6 && (args[0] == \"probe\""
+priv const SINGLE_PAINT: str = "if args.len() == 8 && (args[0] == \"probe-paint\" || args[0] == \"probe-run\" || args[0] == \"probe-trace\") { return probe(args) }\n    "
+priv const SINGLE_ORDER: str = "\n            if args[2] == \"order\" { std.sys.Stdio.write_out(shake(t, args[2..])?)?; return 0 }"
+priv const SINGLE_TRAPPED: str = "    fn trapped() -> i32"
+priv const SINGLE_SHOWN: str = "    fn picture(@ptr r: [u32], one: std.ffi.CSize, h: [u32], @ptr p: [u32], earlier: std.ffi.CSize, @ptr mut frame: [u32], pictures: std.ffi.CSize, mut o: [u32]) -> u32 = \"rend_check_picture\"\n"
+priv const SINGLE_PICTURE: str = r#"
+
+/// Draws the world as the headless module does, which has no history to show.
+pub fn RendRun.picture(mut g: RendRun, before: [u32], mut frame: [u32]) -> bool {
+    let wall: [u32; 0] = []
+    rend.pixels.draw<RendSession>(g.world, [], before, [], mut wall, 256, mut frame, mut g.output) == 1
+}"#
+
+/// Whether a recorder can draw this game by itself. That takes a game that draws its own pixels, or a typed one whose
+/// quads need no picture, background or material. Neither may load art.
+priv fn single_draws(project: std.json.Value) -> bool {
+    for key in ["art", "backdrop", "pictures", "screen"] { if !core_empty(field(project, key)) { return false } }
+    let shown = field(project, "presentation")
+    if core_empty(shown) { return true }
+    if !typed_flag(project, "typed") || !single_quads(project) { return false }
+    for key in ["atlas", "background", "fragment"] { if !core_empty(field(shown, key)) { return false } }
+    true
+}
+
+priv fn single_quads(project: std.json.Value) -> bool { !core_empty(field(field(project, "presentation"), "quads")) }
+
+/// The detector and the renderer are the ones that every host uses, in a namespace of the recorder.
+priv fn single_meter(mut files: Map<str, str>, root: str, project: std.json.Value, values: Map<str, str>)
+    needs { std.sys.Fs } fails { Invalid } {
+    let kind = if single_quads(project) { "meter_quads" } else { "meter_pixels" }
+    for template in ["meter", kind] {
+        files.insert("worker_entry/src/${template}.blood", stage_fill(single_template(root, template)?, values)?)
+    }
+    let flash = path_read("${root}/tools/export/projects/src/flash.blood")?
+    files.insert("worker_entry/src/flash.blood", single_change(flash, "namespace projects\n", "namespace worker_entry\n")?)
+    if !single_quads(project) { return }
+    let quads = path_read("${root}/platform/quads/src/quads.blood")?
+    quads = single_change(quads, "namespace quads\n", "namespace worker_entry.quads\n")?
+    // The library of the session exports its own functions and no others.
+    for name in ["rq_prepare", "rq_draw", "rq_sample"] { quads = single_change(quads, "@export(\"${name}\")\n", "")? }
+    files.insert("worker_entry/src/quads.blood", quads)
+}
+
+priv fn single_picture(template: str, project: std.json.Value) -> str {
+    let world = "${field(project, "name").as_str() ?? ""}.World"
+    let list = single_quads(project)
+    let draw = if list { "rend.play.list<${world}>(RULES, r, p, 256, mut frame, mut o, h)" }
+        else { "let wall: [u32; 0] = []\n    rend.play.draw<${world}>(RULES, r, h, p, [], mut wall, 256, mut frame, mut o)" }
+    let out = template.replace("@GAME@.World", world).replace("@DRAW@", draw)
+    out.replace("@PICTURE@", if list { "rend.Canvas" } else { "u32" }).replace("@LIST@", "${list}")
+}
+
+/// Replaces the first of a text that has to be there.
+priv fn single_change(text: str, from: str, to: str) -> str fails { Invalid } {
+    if !text.contains(from) { fail Invalid { message: "The recorder needs '${from.trim()}' in its sources" } }
+    stage_first(text, from, to)
+}
+
+priv fn single_number(obj: std.json.Value, key: str) -> u64 { field(obj, key).as_u64() ?? 0 }
+
+priv fn recording_code(name: str) -> u64 {
+    let word = 0u64
+    for i in 0..4u64 { word = word * 256 + name.byte(3 - i).to_u64() }
+    word
+}
+
+priv fn single_side(sides: std.json.Value, i: u64) -> u64 { (sides.at(i) ?? .Null).as_u64() ?? 0 }
+
+// The tapes of small stages keep ten bits for each axis. Larger ones borrow from the length of a run.
+priv fn single_bits(size: u64) -> u64 {
+    let bits = 10u64
+    while (1u64 << bits.to_u32()) < size { bits += 1 }
+    bits
+}
+
+priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, at: str, typed: bool)
+    -> Map<str, str> fails { Invalid } {
+    let tape = field(project, "tape")
+    let magics = field(tape, "magic")
+    let rules = magics.len()
+    let magic = if rules == 0 { "" } else { (magics.at(rules - 1) ?? .Null).as_str() ?? "" }
+    if magic.len() != 4 { fail Invalid { message: "Recordings need a different magic for each rule version, such as ABC1" } }
+    let names = stage_strings(magics)
+    let codes = ["${recording_code(tag)}" for tag in names.view_of()]
+    let retired = field(tape, "retired")
+    let removed = ""
+    for tag in core_keys(retired) {
+        let reason = field(retired, tag).as_str() ?? ""
+        let message = std.json.encode<str>("This is a ${tag} recording. ${reason}")
+        removed.push("if magic == ${recording_code(tag)} { fail Refused { message: ${message} } }\n    ")
+    }
+
+    let policies = field(project, "policies").len()
+    let metrics = core_keys(field(project, "metrics"))
+    let labels = [std.json.encode<str>(metric) for metric in metrics]
+    let width = single_number(project, "width")
+    let height = single_number(project, "height")
+    let stage = field(field(project, "screen"), "max")
+    let x_bits = single_bits(if stage.is_array() { single_side(stage, 0) } else { width })
+    let y_bits = single_bits(if stage.is_array() { single_side(stage, 1) } else { height })
+
+    let messages = field(project, "messages")
+    let inbox = messages is .Object { .. }
+    let places = single_number(field(project, "pictures"), "places")
+    let history = if typed { std.num.max(single_number(project, "history"), SINGLE_NOTES) } else { 0u64 }
+    let server = field(messages, "server")
+    // The facts of a server and what the world asks it for stand between the messages and the places of the pictures.
+    let part = single_number(server, "part")
+    let start = if inbox { SINGLE_NOTES + 2 + single_number(messages, "words") } else { 0u64 }
+    if start + places + part > history { fail Invalid { message: "${name} has no room for its messages" } }
+    let opening: Vec<str> = []
+    let initial = field(project, "initial")
+    for i in 0..initial.len() { opening.push("${single_side(initial, i)}") }
+
+    let out = Map.new<str, str>()
+    out.insert("GAME", name.clone())
+    out.insert("PREFIX", if typed { "" } else { "${name}." })
+    out.insert("SERVICE", if typed { ", Session" } else { "" })
+    out.insert("NEEDS", if typed { " needs { Session }" } else { "" })
+    out.insert("ERROR", if typed { "?" } else { "" })
+    out.insert("VALIDATE", if typed { "if args.len() == 1 { return validate() }\n    " } else { "" })
+    out.insert("TYPED", "${typed}")
+    out.insert("TRAPPING", if typed { ", ProbeTrap" } else { "" })
+    out.insert("TRAPS", if typed { SINGLE_TRAPS.clone() } else { SINGLE_NO_TRAPS.clone() })
+    let measured = typed_flag(project, "measure")
+    let prefix = if typed { "" } else { "${name}." }
+    out.insert("METER", if measured { "" } else { SINGLE_NO_METER.replace("@PREFIX@", prefix) })
+    let past = if core_empty(field(project, "history")) { "" } else { ", h" }
+    out.insert("PAINT", if measured && !typed {
+        "\n    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { paint(s, prev, alpha${past}, mut pixels) }"
+    } else { "" })
+    out.insert("PICTURE", if measured && !typed { SINGLE_PICTURE.clone() } else { "" })
+    out.insert("WIDTH", "${width}")
+    out.insert("HEIGHT", "${height}")
+    out.insert("KEYS", "${single_number(project, "keys")}")
+    out.insert("WORDS", "${single_number(project, "words")}")
+    out.insert("VERSIONS", "${rules}")
+    out.insert("POLICIES", "${policies}")
+    out.insert("METRICS", "${metrics.len()}")
+    out.insert("LABELS", std.text.join(labels, ", "))
+    let engine = Vec.filled(16, 0u64)
+    let screen = field(project, "screen")
+    let typing = field(project, "typing")
+    let saved = single_number(field(project, "save"), "words")
+    if saved != 0 { engine[SINGLE_SAVED] = saved }
+    if !screen.is_null() { engine[1] = single_number(screen, "words") }
+    engine[SCRIPT_FINGERS] = single_number(project, "fingers")
+    if typed_flag(project, "wheel") { engine[SCRIPT_WHEEL] = 4 }
+    if !typing.is_null() { engine[single_number(typing, "kind")] = single_number(typing, "words") }
+    if places != 0 { engine[single_number(field(project, "pictures"), "kind")] = 2 * places }
+    engine[SINGLE_TOLD] = single_number(server, "message")
+    out.insert("MAGIC", "${recording_code(magic)}")
+    out.insert("MAGICS", std.text.join(codes, ", "))
+    out.insert("MAGICNAMES", std.json.encode<str>(std.text.join(names, " or ")))
+    out.insert("RETIRED", removed)
+    out.insert("BOUNDX", "${if stage.is_array() { single_side(stage, 0) } else { width }}")
+    out.insert("BOUNDY", "${if stage.is_array() { single_side(stage, 1) } else { height }}")
+    out.insert("QUEUE", "${single_number(messages, "queue")}")
+    out.insert("MESSAGEWORDS", "${single_number(messages, "words")}")
+    out.insert("FIRST", if saved != 0 { "${SINGLE_SAVED}" } else { "${single_number(screen, "kind")}" })
+    out.insert("ENGINE", std.text.join(["${n}" for n in engine.view_of()], ", "))
+    out.insert("POINT", "${single_number(field(project, "controls"), "point")}")
+    let order = if typed && check_hears(project) { SINGLE_ORDER.clone() } else { "" }
+    out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" || args[2] == \"why\" { return question(t, args[2..])? }$order" } else { "" })
+    out.insert("PROFILE", "${single_number(tape, "profile")}")
+    out.insert("YSHIFT", "${x_bits}")
+    out.insert("RUNSHIFT", "${x_bits + y_bits}")
+    out.insert("INBOXAT", "${start}")
+    out.insert("INBOXROOM", "${if inbox { history - places - part - start } else { 0u64 }}")
+    out.insert("PLACES", "${places}")
+    out.insert("REASON", if part != 0 { single_reason(part) } else { "\"\"" })
+    out.insert("PICTURES", "${single_number(field(project, "pictures"), "kind")}")
+    out.insert("OPENINGS", "${opening.len()}")
+    out.insert("OPENING", std.text.join(opening, ", "))
+    // Only a game with policies has to say when it ends, and only one with metrics has to measure itself.
+    out.insert("TICK", if !typed && single_defines(files, at, name, "tick_version") { "tick_version(version, keys, x, y, mut s)" } else { "tick(keys, x, y, mut s)" })
+    out.insert("AGENT", if policies == 0 { "0" } else { "agent(s, policy)" })
+    out.insert("START", if policies == 0 { "0" } else { "start_profile(policy)" })
+    out.insert("OUTCOME", if policies == 0 { "0" } else { "outcome(g.world)" })
+    let observations = if has(project, "observations") { single_number(project, "observations") } else { 1u64 }
+    out.insert("OBSERVE", if metrics.len() == 0 { "0" } else { "observe(${observations}, g.world, mut fields)" })
+    out
+}
+
+// The word that a world with a rend.Server leaves in place of its requests when it refuses a tick, as a sentence.
+priv fn single_reason(part: u64) -> str {
+    "match notes[notes.len() - PLACES - ${part - 1}] { 0xffffffff => ${string_value(TYPED_ASKS_MORE).encode()}, 0xfffffffe => ${string_value(TYPED_ASKS_LONG).encode()}, _ => \"\" }"
+}
+
+// Whether the game's own namespace defines an optional function. The compiler would answer too, at the price of a run.
+priv fn single_defines(files: Map<str, str>, at: str, name: str, function: str) -> bool {
+    let folder = "${at}/src/"
+    for path in files.keys_view() {
+        if !path.starts_with(folder) { continue }
+        let inside = false
+        for line in (files.lookup(path) ?? "").lines() {
+            let text = line.trim()
+            if text.starts_with("namespace ") {
+                let rest = text.replace("namespace ", "").split("//")
+                inside = rest[0].trim().replace(";", "") == name
+            }
+            if !inside { continue }
+            for start in ["fn ", "pub fn ", "priv fn "] {
+                if text.starts_with("${start}${function}(") { return true }
+            }
+        }
+    }
+    false
+}

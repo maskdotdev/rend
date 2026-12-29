@@ -320,3 +320,34 @@ test "a bad last message refuses the first too, even in a script" {
         assert r[0].value == 0
     }
 }
+
+test "practice seeks before an input and clamps at either end" {
+    assert rend.play.practice_at(0, 0, 0) == 0xffffffff
+    assert rend.play.practice_at(1, 0xffffffff, 0) == 0
+    assert rend.play.practice_at(281, 0xffffffff, 0) == 101
+    assert rend.play.practice_at(281, 280, 0) == 280
+    assert rend.play.practice_at(281, 281, 0) == 0xffffffff
+    assert rend.play.practice_at(281, 59, 1) == 0
+    assert rend.play.practice_at(281, 61, 1) == 1
+    assert rend.play.practice_at(281, 20, 2) == 80
+    assert rend.play.practice_at(281, 250, 2) == 280
+    assert rend.play.practice_at(0xffffffff, 0xfffffffe, 2) == 0xfffffffe
+}
+
+test "a checkpoint forgets bot notes and held keys only in a full replay" {
+    let t = Table { r: [Pond {}], p: [Pond {}] }
+    assert t.open(4) == 1
+    t.h[0] = 5
+    assert rend.play.practice(mut t.h, mut t.o) == 0
+    assert t.h[0] == 5
+    assert rend.play.open<Pond>(RULES, 4, 5, 1, 3, mut t.r, mut t.h, mut t.p, mut t.o) == 1
+    assert t.tick(GO) == 1
+    t.h[31] = 11
+    assert rend.play.practice(mut t.h[..31], mut t.o) == 0
+    assert rend.play.practice(mut t.h, mut t.o) == 1
+    assert t.h[31] == 0 && t.o[3] == 0 && t.o[6] == 0 && has(t.o[0], rend.pixels.WAIT)
+    assert t.tick(0) == 1 && t.r[0].tick == 1
+    assert t.tick(GO) == 1 && t.r[0].tick == 2
+    assert !has(t.o[0], rend.pixels.SAVE)
+    assert t.tick(SINK) == 1 && rend.play.practice(mut t.h, mut t.o) == 0
+}

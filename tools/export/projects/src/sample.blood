@@ -1,0 +1,141 @@
+namespace projects
+
+// A separate host plays the actual Wasm and renders the requested windows.
+// The frame body contains only the RGBA samples that the flash meter reads.
+// A zero length marks a frame, a positive one a JSON observation.
+priv struct SampleStream {
+    child: std.sys.PipeChild,
+    buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(131072), cursor: u64 = 0,
+}
+
+priv fn SampleStream.take(mut p: SampleStream, n: u64) -> [u8] needs { std.sys.Process } fails { Invalid } {
+    if p.buf.len() - p.cursor < n {
+        let rest = std.bytes.Bytes.with_capacity(std.num.max(131072u64, n))
+        rest.push_bytes(p.buf.view_of()[p.cursor..])
+        p.buf = rest
+        p.cursor = 0
+        while p.buf.len() < n {
+            if (p.child.read_some(mut p.buf) ?? 0) == 0 {
+                p.buf.clear()
+                p.child.read_stderr_some(mut p.buf) ?? 0
+                fail Invalid { message: "Incomplete picture stream. ${std.text.from_utf8_lossy(p.buf.view_of()).trim()}" }
+            }
+        }
+    }
+    let first = p.cursor
+    p.cursor += n
+    p.buf.view_of()[first..p.cursor]
+}
+
+priv fn SampleStream.json(mut p: SampleStream, n: u64) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+    if n == 0 || n > 1048576 { fail Invalid { message: "Invalid Wasm observation length" } }
+    std.json.Value.parse_bytes(p.take(n)?) ?? fail Invalid { message: "Unreadable Wasm observation" }
+}
+
+priv fn sample_player(mut s: CheckState, batch: str, node: str, adapter: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
+    let cmd = std.sys.command(node)
+    std.sys.arg(mut cmd, adapter)
+    std.sys.in_dir(mut cmd, s.root)
+    let child = std.sys.spawn_stdin(cmd) ?? fail Invalid { message: "Cannot start the WebAssembly host" }
+    let stream = SampleStream { child: move child }
+    let played = try { sample_stream(mut stream, mut s, batch)? }
+    let SampleStream { child: host, .. } = move stream
+    if played is .Err(problem) { host.abort(); fail Invalid { message: problem.message.clone() } }
+    if (host.close_exit() ?? .Unknown) != .Code(0) { fail Invalid { message: "WebAssembly host stopped unexpectedly" } }
+}
+
+priv fn sample_stream(mut stream: SampleStream, mut s: CheckState, batch: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
+    let width = typed_whole(s.project, "width")
+    let height = typed_whole(s.project, "height")
+    let meter = flash_new(width, height)
+    // Let the Wasm player open its module and artwork during native play.
+    // Send each completed tape while the recorder plays the next ones.
+    let setup = "{\"project\":${s.project.encode()},\"xs\":${std.json.encode<Vec<u64>>(meter.xs)},\"ys\":${std.json.encode<Vec<u64>>(meter.ys)}}\n"
+    stream.child.write_all(setup) ?? fail Invalid { message: "Cannot start the WebAssembly comparison" }
+    let queue = probe_queue(mut s, batch)?
+    defer { probe_close(move queue) }
+    let size = std.bytes.load_u32_le(stream.take(4)?, 0).to_u64()
+    let ready = stream.json(size)?
+    s.visual = s.paint || typed_flag(ready, "visual")
+    let reason = explain_text(ready, "reason")
+    s.judged = s.paint || (s.visual && reason == "")
+    s.drawer = explain_text(ready, "drawnBy")
+    if !s.judged { s.parts[CHECK_FLASH].unchecked.push(reason) }
+
+    for i in 0..s.jobs.len() {
+        let sample = probe_next(mut queue, mut s, i)?
+        let native = sample.result
+        let file = if has(native, "error") || typed_flag(native, "differs") { "" } else { explain_text(native, "bytes") }
+        let player = assess_number(s.project, sample.job.policy) ?? fail Invalid { message: "Unknown sample policy" }
+        let request = "{\"player\":$player,\"file\":${std.json.encode<str>(file)},\"from\":${sample.from},\"count\":${sample.count},\"after\":${sample.after},\"output\":${std.json.encode<str>("$file.web")}}\n"
+        stream.child.write_all(request) ?? fail Invalid { message: "Cannot send a sample to the WebAssembly host" }
+        let result = sample_read(mut stream, sample, width, height, s.judged && !s.paint)?
+        check_undrawn(mut s, result)
+        check_repeat(mut s, sample.job, sample.row, result)?
+    }
+    let proof = explain_text(s.project, "proofTape")
+    if proof != "" {
+        let request = "{\"file\":${std.json.encode<str>(proof)}}\n"
+        stream.child.write_all(request) ?? fail Invalid { message: "Cannot send $proof to the WebAssembly host" }
+        let n = std.bytes.load_u32_le(stream.take(4)?, 0).to_u64()
+        let replay = stream.json(n)?
+        if !has(replay, "hash") || field(replay, "hash") != field(replay, "expected") {
+            fail Invalid { message: "The WebAssembly player could not verify $proof. ${explain_text(replay, "error")}" }
+        }
+    }
+    stream.child.close_stdin()
+}
+
+/// A renderer that stops leaves the flashing unchecked, whatever it drew before. A flash that it already showed still
+/// counts, and so does everything else about the run.
+priv fn check_undrawn(mut s: CheckState, result: std.json.Value) {
+    let reason = explain_text(result, "undrawn")
+    if reason == "" { return }
+    s.judged = false
+    s.parts[CHECK_FLASH].unchecked.push(reason)
+}
+
+priv fn sample_read(mut stream: SampleStream, sample: Sample, width: u64, height: u64, judged: bool)
+    -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+    let detector = flash_new(width, height)
+    let size = detector.xs.len() * detector.ys.len() * 4
+    let frames = 0u64
+    let problem: Option<std.json.Value> = .None
+    let result = sample.result.clone()
+    let file = explain_text(result, "bytes")
+    loop {
+        let n = std.bytes.load_u32_le(stream.take(4)?, 0).to_u64()
+        if n != 0 {
+            let web = stream.json(n)?
+            if judged && typed_whole(web, "frames") != frames { fail Invalid { message: "Incomplete sample frames" } }
+            if has(web, "error") { result = assess_with(result, "wasmError", .Bool { value: true }) }
+            if has(web, "second") && field(web, "second") != field(web, "hash") { result = assess_with(result, "differs", .Bool { value: true }) }
+            if has(web, "frames") && !has(result, "flash") && typed_whole(result, "frames") == 0 {
+                result = assess_with(result, "frames", field(web, "frames"))
+            }
+            for key in ["outcome", "hash", "metrics", "inputs", "error", "tick", "undrawn"] {
+                if has(web, key) { result = assess_with(result, key, field(web, key)) }
+            }
+            if typed_flag(web, "saved") {
+                result = assess_with(result, "bytes", string_value("$file.web"))
+            }
+            break
+        }
+        if !judged || frames >= sample.count { fail Invalid { message: "Unexpected frame from the WebAssembly host" } }
+        let pixels = stream.take(size)?
+        if problem.is_none() { problem = flash_frame(mut detector, pixels) }
+        frames += 1
+    }
+    if problem is .Some(flash) {
+        let tail = typed_whole(flash, "to") + sample.from >= typed_whole(result, "inputs")
+        let evidence = if tail { "$file.web.tail" } else { explain_text(result, "bytes") }
+        let found = assess_with(flash, "bytes", string_value(evidence))
+        for key in ["from", "to"] {
+            found = assess_with(found, key, std.json.Value.from_u64(typed_whole(found, key) + sample.from))
+        }
+        result = assess_with(result, "flash", found)
+    }
+    result
+}

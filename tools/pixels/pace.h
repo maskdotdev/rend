@@ -9,29 +9,43 @@
 enum { PACE_ROWS = 1 << 17 };
 static uint32_t calls, stop_at = UINT32_MAX, pace_rows;
 static const bool qa_finished = false, qa_controls = true;
-static bool pace_hidden;
+static bool pace_hidden, pace_replay;
 static double pace_warm, pace_long, pace_first = -1, pace_last, pace_tick, pace_draw, pace_show; // Seconds.
-static float pace_kept[PACE_ROWS][6], pace_card[PACE_ROWS];
-static atomic_uint pace_carded;
+static float pace_kept[PACE_ROWS][12];
+static unsigned pace_draws, pace_sent;
+static double pace_submitted[PACE_ROWS];
+static _Atomic double pace_seen[PACE_ROWS], pace_card[PACE_ROWS];
 static NSUserDefaults *const preferences = nil; // The demo has no save.
 
 #define PACE_TIMED(sum, call) ({ const double began_ = CACurrentMediaTime(); const uint32_t status_ = call; \
     sum += CACurrentMediaTime() - began_; status_; })
 #define rend_advance(...) PACE_TIMED(pace_tick, rend_advance(__VA_ARGS__))
-#define rend_draw(...) PACE_TIMED(pace_draw, rend_draw(__VA_ARGS__))
+#define rend_draw(...) (++pace_draws, PACE_TIMED(pace_draw, rend_draw(__VA_ARGS__)))
 #define quads_show(...) PACE_TIMED(pace_show, quads_show(__VA_ARGS__))
 
 static _Noreturn void die(NSString *why);
 static void toggle_fullscreen(void);
 
+// Each submission has its own slot, including warm-up. Neither callback can be confused with one for a later image.
+// Read what has arrived at the end of the run without making the game wait for either callback.
+static void pace_watch(id<MTLCommandBuffer> work, id<CAMetalDrawable> next) {
+    if (pace_sent == PACE_ROWS) die(@"Too many pictures for this measurement.");
+    const unsigned i = pace_sent++;
+    [work addCompletedHandler:^(id<MTLCommandBuffer> finished) {
+        pace_card[i] = (finished.GPUEndTime - finished.GPUStartTime) * 1000;
+    }];
+    [next addPresentedHandler:^(id<MTLDrawable> seen) {
+        pace_seen[i] = seen.presentedTime > 0 ? seen.presentedTime : -1;
+    }];
+    pace_submitted[i] = CACurrentMediaTime();
+}
+
 static void qa_start(void) {
     pace_warm = atof(getenv("REND_WARM") ?: "3");
     pace_long = atof(getenv("REND_SECONDS") ?: "20");
-    if (!demo || !getenv("REND_PACE")) die(@"This build only measures a demo.");
-    quads_timed = ^(double seconds) {
-        const unsigned i = atomic_load(&pace_carded);
-        if (i < PACE_ROWS) { pace_card[i] = (float)(seconds * 1000); atomic_store(&pace_carded, i + 1); }
-    };
+    if ((!demo && !watching) || rematch || !getenv("REND_PACE")) die(@"This build only measures a demo or a replay.");
+    pace_replay = watching;
+    quads_watch = pace_watch;
 }
 
 static void qa_events(void) {
@@ -48,17 +62,33 @@ static void pace_finish(void) {
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&use)) die(@"could not read its memory");
     FILE *f = fopen(getenv("REND_PACE"), "wx");
     if (!f) die(@"could not write the measurements");
-    fprintf(f, "{\"gpu\":\"%s\",\"hidden\":%s,\"size\":[%.0f,%.0f],\"refresh\":%ld,\"footprint\":%llu,\"peak\":%llu,\"rows\":[",
+    fprintf(f, "{\"gpu\":\"%s\",\"hidden\":%s,\"size\":[%.0f,%.0f],\"refresh\":%ld,\"surfaceLimit\":%lu,\"footprint\":%llu,\"peak\":%llu,\"rows\":[",
         quads_card().name.UTF8String, pace_hidden ? "true" : "false", picture.drawableSize.width, picture.drawableSize.height,
-        (long)window.screen.maximumFramesPerSecond, use.ri_phys_footprint, use.ri_lifetime_max_phys_footprint);
+        (long)window.screen.maximumFramesPerSecond, (unsigned long)picture.maximumDrawableCount, use.ri_phys_footprint, use.ri_lifetime_max_phys_footprint);
     for (uint32_t i = 0; i < pace_rows; i++) {
         const float *row = pace_kept[i];
-        fprintf(f, "%s[%.3f,%.3f,%.3f,%.3f,%.0f,%.3f]", i ? "," : "", row[0], row[1], row[2], row[3], row[4], row[5]);
+        fprintf(f, "%s[%.3f,%.3f,%.3f,%.3f,%.0f,%.3f,%.3f,%.3f,%.0f,%.0f,%.0f,%.0f]", i ? "," : "",
+            row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10], row[11]);
+    }
+    const unsigned first = pace_sent - pace_rows;
+    const double origin = pace_submitted[first];
+    fputs("],\"receipts\":[", f);
+    for (unsigned i = first; i < pace_sent; ++i) {
+        const double seen = pace_seen[i];
+        fprintf(f, "%s[%.3f,", i == first ? "" : ",", (pace_submitted[i] - origin) * 1000);
+        if (seen > 0) fprintf(f, "%.3f]", (seen - origin) * 1000);
+        else fputs(seen < 0 ? "-1]" : "null]", f);
     }
     fputs("],\"card\":[", f);
-    const unsigned carded = atomic_load(&pace_carded);
-    for (unsigned i = 0; i < carded; i++) fprintf(f, "%s%.3f", i ? "," : "", pace_card[i]);
-    fputs("]}\n", f);
+    bool comma = false;
+    for (unsigned i = first; i < pace_sent; ++i) {
+        const double card = pace_card[i];
+        if (card > 0) { fprintf(f, "%s%.3f", comma ? "," : "", card); comma = true; }
+    }
+    fputc(']', f);
+    // Outside the timing window. The host checks this exact prefix against the headless session.
+    if (pace_replay) fprintf(f, ",\"replay\":{\"ticks\":%u,\"hash\":%u}", played, tape_hash(run, WORDS));
+    fputs("}\n", f);
     if (fclose(f)) die(@"could not write the measurements");
     [NSApp terminate:nil];
 }
@@ -67,14 +97,22 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
     (void)surface;
     (void)alpha;
     (void)work; // It leaves out the ticks of a refresh that showed nothing.
+    if (pace_replay && !watching) die(@"The replay stopped before the measurement ended.");
     if (pace_first < 0) pace_first = target;
-    else if (target - pace_first < pace_warm) atomic_store(&pace_carded, 0);
-    else if (pace_rows < PACE_ROWS) {
-        const double parts[] = {target - pace_last, pace_tick, pace_draw, MAX(0, pace_show - quads_waited), 0, quads_waited};
-        for (unsigned i = 0; i < 6; i++) pace_kept[pace_rows][i] = (float)(parts[i] * 1000);
-        pace_kept[pace_rows++][4] = packets[32];
+    else if (target - pace_first >= pace_warm && pace_rows < PACE_ROWS) {
+        float *row = pace_kept[pace_rows++];
+        const double parts[] = {target - pace_last, pace_tick, pace_draw, MAX(0, pace_show), 0, quads_waited,
+            quads_delays.list, quads_delays.longest};
+        for (unsigned i = 0; i < 8; i++) row[i] = (float)(parts[i] * 1000);
+        row[4] = packets[32];
+        row[8] = quads_delays.list_misses;
+        row[9] = quads_delays.picture_misses;
+        row[10] = pace_draws - 1;
+        row[11] = quads_delays.resumed;
     }
     pace_last = target;
     pace_tick = pace_draw = pace_show = quads_waited = 0;
+    quads_delays = (QuadDelays){0};
+    pace_draws = 0;
     if (target - pace_first >= pace_warm + pace_long) pace_finish();
 }

@@ -116,7 +116,7 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 | `material` | An area that the game's [own shader](#a-shader-of-your-own) fills |
 | `look`, `stage` | Where the following calls count from |
 
-A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in the list. Colors are `0xRRGGBBAA`. Angles are in 65536ths of a circle, clockwise. `rend.sin`, `rend.cos`, `rend.bearing` and `rend.distance` use whole numbers and give the same result on every device, so rules may use them too.
+A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in the list. Colors are `0xRRGGBBAA`. Angles are in 65536ths of a circle, clockwise. `rend.sin`, `rend.cos`, `rend.bearing` and `rend.distance` take and give whole numbers, the same on every device, so rules may use them too.
 
 For a pixel art atlas, `"sharp": true` in the quads presentation sets `sharp` on every `put`. The GPU then needs only the original atlas. Leave it off for smoothly filtered sprites or a custom fragment shader, which can sample smaller copies.
 
@@ -277,6 +277,19 @@ vec4 material(int which, vec2 uv, uint data, vec2 effects) {
 
 `c.material(0, area, data)` draws an area with it. `which` tells several materials of one game apart, `uv` runs from 0 to 1 over the area, and `data` and `effects` are what the call passed. Return a color multiplied by its alpha. `uTime` is the clock of the scene in seconds, so a paused or replayed tick looks the same. `uBack` is the background picture. The language is GLSL ES 3.00, and `./rend` translates it for Metal.
 
+**Take noise from whole numbers.** The usual `fract(sin(dot(p, k)) * 43758.5)` keeps only the last digits of a sine, and every graphics card rounds those in its own way. So grain, stars or cracks look different from one device to the next. Whole numbers are the same everywhere.
+
+```glsl
+/** A number from 0 up to 1 for a cell, such as uvec2(uv * 64.0). */
+float noise(uvec2 cell) {
+    uint n = (cell.x * 1597334677u) ^ (cell.y * 3812015801u);
+    n = (n ^ (n >> 15u)) * 2246822519u;
+    return float((n ^ (n >> 13u)) >> 8u) / 16777216.0;
+}
+```
+
+A cell counts from 0, so add an offset before `uvec2` if a place can be negative. When `./rend` packs a shader of yours with the usual form in it, it prints the file and the line. It knows only that spelling and builds the game all the same.
+
 To change how a picture looks, such as a map under a lantern, give the material a piece of the current page as its last argument.
 
 ```blood
@@ -289,6 +302,8 @@ vec4 seen = atlas(vAt.zw, vSize.z); // the piece as a sprite would show it, at i
 ```
 
 In a browser the materials have a program of their own, so sprites and letters do not pay for a long one. Each change between the two in the list costs a draw call. Draw materials that do not overlap one after the other.
+
+If your game already groups its materials into layers, put `#define REND_ORDERED 1` on its own line in the shader. A fixed WebGL export can then upload the Blood list directly, without sorting it or allocating a second list. Each switch between a custom material and a built-in shape or sprite starts another draw call. Leave the line out when many materials alternate with text or sprites. The default player can batch those that do not overlap. Live previews and shaders with `REND_SPLIT` keep the full sorter.
 
 A phone's graphics card reserves room for the longest way through a program, for every pixel that the program draws. So when one short material covers the whole screen and others are long, part them. Give the short ones the higher numbers and name the first of them. The browser then builds two programs, and everything else keeps one with all of it.
 
@@ -305,6 +320,20 @@ A phone's graphics card reserves room for the longest way through a program, for
 `material` needs the same around its own branches. **Area decides where a material belongs, not what it is about.** A game with 50 materials had the red edge of the screen at low health and the cracks over it among its plates. Moving those two short ones to the map's program took a quarter off the drawing time of a software card without changing the picture. [`./rend pace`](games.md#measure-how-smoothly-it-runs) names the materials that cover the most. Natively every quad runs through one program, so keep a costly material short when the picture also has a crowd.
 
 ## Let a still picture rest
+
+For a flat background, start with a plain opaque solid exactly the size of the stage. When the stage fills the surface, Metal, OpenGL ES, OpenGL and WebGL can use its color to clear the surface and skip shading that rectangle. A clip, rotation, soft edge or letterbox bars keep the ordinary draw. The area estimate in `./rend pace` counts the original list, including that rectangle.
+
+Draw opaque scenery in front of any particles it hides. After the game finishes drawing, the Blood session walks the list backwards. It remembers up to eight opaque panels at a time and removes straight glows and hard solids that fit entirely behind one. Only a later draw can hide an earlier one. The remaining draws keep their order, including which ones receive light.
+
+A panel is a straight, unclipped `solid` covering at least 1/64 of the stage after at least 16 earlier draws. An alpha of 254 is already too low. Two panels with the same top and bottom can join if they overlap even after allowing 1/16 of a stage pixel inside each edge. The same goes for matching left and right sides. A shared edge alone leaves both panels separate. Gaps and missing corners stay visible. Only a single panel covering the full stage can also hide soft and turned shapes.
+
+With five or more panels, the session checks two opposite corners of a shape in a 32 × 32 grid. Any panel that hides the whole shape or covers a whole edge must contain at least one of those corners. If both cells are empty, the session skips the search. A marked cell only triggers an exact check. The grid and the eight panels together use 256 bytes of temporary storage.
+
+This happens before upload and after the list has to fit. Budget room for every draw. `Canvas.drawn()` while drawing counts the accepted calls, and `./rend pace` measures the resulting list.
+
+Large glows have fully transparent corners. Metal, OpenGL and WebGL can leave those corners outside the triangles they draw. For lists of at least 128 quads, the renderer samples eight evenly spaced entries. If at least four are straight, unclipped glows at least 40 screen pixels across both ways, it uses an eight-vertex strip in the same draw call. Each eligible glow at least 32 screen pixels across can become an octagon enclosing the entire falloff. This cuts about 13.5% of a large glow's area before pixel snapping.
+
+When a panel covers a whole edge and at least a quarter of a glow, the strip can instead shrink along that edge. The light still fades from its original center. The session can trim one edge per glow. If the panels are separate, it can stop at the first safe cut. If they overlap, it keeps looking for a panel that hides the entire glow. The area estimate in `./rend pace` counts the full rectangle of each surviving glow, including trimmed corners and edges.
 
 A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
 
@@ -388,11 +417,96 @@ fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
 }
 ```
 
-`Bursts` keeps the last eight. With `every` a recipe lets its particles out one after the other, and with a `count` of 0 it never stops, like the smoke of a chimney. Keep such a stream as a `rend.Burst` in a field of its own, draw it with its own `draw` and end it by setting `until` to a tick. A `Trail` remembers 64 places for what something leaves on its way. Its particles live at most 62 ticks, and in ticks without a `mark` it leaves a gap.
+`Bursts` keeps the last eight. With `every` a recipe lets its particles out one after the other, and with a `count` of 0 it never stops, like the smoke of a chimney. Keep such a stream as a `rend.Burst` in a field of its own, draw it with its own `draw` and end it by setting `until` to a tick.
+
+If more than eight can be in the air together, keep them in an array of your own. It draws one burst after the other, where `Bursts` puts the smoke of all of them under the fire of all of them.
+
+```blood
+sparks: [rend.Burst; 24] = [rend.Burst {}; 24], next: u32 = 0, // in the world
+
+w.sparks[(w.next % 24).to_u64()] = rend.Burst { looks: SPARKS, x: w.x, y: w.y, born: w.tick, seed: w.seed }
+w.next += 1
+
+for one in w.sparks { one.draw(LOOKS, time, mut c) } // in the drawing
+```
+
+**The seed of the run is enough.** Each burst already mixes in its place, its tick and its turn, so two of them differ. Only bursts with all three in common need seeds of their own.
+
+A `Trail` remembers 64 places for what something leaves on its way. Its particles live at most 62 ticks, and in ticks without a `mark` it leaves a gap.
+
+The renderer skips a whole burst once every particle it started together has expired. A recipe with all four alpha values zero also skips the particle loop. Even the faintest nonzero alpha still goes through the usual blending rules.
 
 An explosion looks good when its parts differ. Let a large flash last a few ticks. Give fire and sparks a wide range of sizes and speeds, and much drag, so that they start fast and stop. Let colors go from white over orange to a dark red that is transparent. A few slow embers that outlive the rest hold it together.
 
 `Follow` holds the camera inside `level`, whatever the target, the zoom and the shake do. After a jump to another place, begin again with `Eye.over`. A shake makes some people sick, so let them turn it off. That changes the picture only, never the rules.
+
+## Swings, bounces and drawn movements
+
+Most movements follow from when they began. Keep that tick in the world, and the package [`motion`](../engine/motion/src/motion.blood) says how things stand at any moment. A replay, a fork and the pictures between two ticks need nothing more. A game names it in its `package.blood`, as `deps: [Dep { name: "rend" }, Dep { name: "motion" }]`. One that does not is built without it.
+
+```blood
+const HIT: u32 = 11 // the rule lands the blow in this tick, and the table reads it too
+const SWING: [motion.Key; 4] = [
+    motion.Key { at: 0, to: 0 }, motion.Key { at: 7, to: -6000, ease: .Out },
+    motion.Key { at: HIT, to: 16000, ease: .In }, motion.Key { at: 30, to: 0, ease: .Both }
+]
+const WALK: [motion.Cel; 2] = [
+    motion.Cel { from: rend.Rect { x: 0, y: 0, w: 48, h: 48 }, ticks: 6 }, motion.Cel { from: rend.Rect { x: 48, y: 0, w: 48, h: 48 }, ticks: 9 }
+]
+const TAIL: motion.Pull = motion.pull(24, 150) // swing and brake
+
+@derive(Copy) @repr(C)
+pub struct World {
+    // `now` stands still in a hit-stop and `tick` does not.
+    tick: u32 = 0, now: u32 = 1000, still: u32 = 0, struck: u32 = 0, x: i32 = 0, y: i32 = 0, tail: motion.Spring = motion.Spring {}
+}
+
+fn World.advance(mut w: World, strike: bool) {
+    w.tick += 1
+    w.tail.follow(TAIL, w.x)
+    if w.still != 0 {
+        w.still -= 1
+        return
+    }
+    w.now += 1
+    if strike { w.struck = w.now }
+    if w.now - w.struck == HIT { w.still = 8 }
+}
+
+fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
+    let age = motion.age(before.now, w.now, blend, w.struck)
+    let turn = motion.turned(motion.track(SWING, age))
+    // The feet are 24 pixels below the middle and stay where they are.
+    let put = motion.stretch(rend.Put { x: w.x, y: w.y, turn }, motion.wobble(age, 14, 9) / 6, 24 * 256)
+    c.put(motion.cycle(WALK, rend.moment(before.tick, w.tick, blend)), put)
+    c.disc(w.tail.show(before.tail, blend), w.y, 4 * 256, 0xffd27aff)
+}
+```
+
+| Call | What it gives |
+| --- | --- |
+| `age(before, now, blend, began)` | The time since the tick `began`, in 256ths of a tick. It is below 0 in the pictures that a fast display shows just before that tick |
+| `track(keys, age)` | A value on its way through a table. `ease` says how it comes to a key: `.Line`, `.In` starts slowly, `.Out` ends slowly, `.Both` does both and `.Step` jumps when the time has come. For a wind-up or a follow-through, add a key past the goal |
+| `cel(cels, age)`, `cycle(cels, age)` | The picture of a drawn movement, each with its own number of ticks. `cel` stays on the last one and `cycle` begins again |
+| `wobble(age, period, half)` | A swing between -65536 and 65536 that starts at 0. One swing there and back takes `period` ticks, and every `half` ticks it becomes half as wide |
+| `stretch(put, by, foot)` | Taller and thinner by a part in 65536ths, or flatter and wider below 0. The area stays the same, and so does the foot, `foot` units below the middle. Give a number below 0 for something that hangs |
+| `turned(angle)` | An angle that may be below 0, as a turn |
+
+**Put what stands still in a hit-stop on a clock that stands still.** An `age` on that clock gives the same picture for every `blend`. An age on a clock that goes on makes a stopped figure tremble on a fast display, even if the rules hold it. Sparks and smoke belong on the clock that goes on. Give `describe` that one too, or fast displays show only 60 pictures a second until the stop is over.
+
+A table begins when `began` is the current tick, so start `now` late enough that nothing seems to have begun at tick 0. When a movement begins during another, its value jumps to the first key. Take the tick of a hit from the same constant as the table, as `HIT` above. Then the picture cannot show the blow before or after the rule counts it. Draw a flash or a splash only from an age of 0 on, or a fast display shows it while the blow is still on its way.
+
+A `Spring` is for something that follows a target nobody knows in advance, like a tail, a rope or a needle. It is a field of three words that steps once per tick. `follow` goes to a place, `aim` to a turn by the shorter way, `kick` pushes it and `show` gives the place between two ticks. `pull(swing, brake)` says how it moves: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and `brake` how many thousandths of its speed it loses in a tick. Write it as a constant, as `TAIL` above. Then the compiler works out the roots and sines in it, and a tick is a few multiplications. It always arrives and then rests. Begin it with `at` where its target is, or it comes flying from 0.
+
+| `swing` | `brake` | Goes past its target by | Rests after moving 100 pixels |
+| ---: | ---: | ---: | ---: |
+| 24 | 60 | 69% | 321 ticks |
+| 24 | 150 | 38% | 123 ticks |
+| 24 | 300 | 12% | 58 ticks |
+| 24 | 500 | 2% | 32 ticks |
+| 60 | 150 | 9% | 128 ticks |
+
+Everything here uses whole numbers, so all devices draw the same list. Adding a `Spring` or a tick to the world [ends its older recordings](worlds.md), like any other field. `./rend replay GAME FILE --sheet FILE.png` can [show a movement close up](pixels.md#look-closely-at-a-movement), also between two ticks. [`tests/games/bell`](../tests/games/bell/src/bell.blood) uses all of it in one small game.
 
 ## The list
 
@@ -423,7 +537,7 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 0, 1 | 0 to 23 | The middle, x and y, signed, in 256ths of a stage pixel |
 | | 24 to 31 | The upper 8 bits of the width (word 0) and the height (word 1) |
 | 2 | 0 to 15, 16 to 31 | The lower 16 bits of the width and the height, in 128ths of a stage pixel |
-| 3 | 0 to 15, 16 to 31 | Left and top in the atlas, in texels |
+| 3 | 0 to 15, 16 to 31 | Left and top in the atlas, in texels. For a glow only, an optional hint about hidden edges |
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
@@ -434,6 +548,8 @@ The other words belong to the engine. A host must ignore them. A list without an
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
 Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1 and for a material with a source, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
+
+For a straight, unclipped glow, the low and high halves of word 3 are signed fractions of the full width and height in units of 1/32768. Zero leaves an axis alone. A positive fraction hides that much from the left or top, a negative one from the right or bottom. Only one axis can be nonzero. The session rounds toward zero after leaving 1/16 of a stage pixel inside the occluding solid. This is a drawing shortcut. A renderer can always ignore the hint and draw the entire glow, as the reference does.
 
 A box holds its left, top, right and bottom edges in 256ths of a stage pixel, unsigned and held inside the stage. The first box is number 1.
 
@@ -499,4 +615,14 @@ Graphics cards differ in rounding and in the last bits of filtering, so no two p
 
 The first limit is for the edges of turned quads. The second is for blending. Every renderer may round each blend its own way, and in a crowd of a dozen layers that adds up. An NVIDIA card and Mesa's software renderer were 0.45 to 0.7 apart on average, 0.06% of the pixels by more than 8 and the worst square by 2.4 (measured on crowds of quads and on the flock). The last limit finds a single thing that is missing or in the wrong place, which would drown in the others. The tests plant faults and expect each to break a limit, down to one bird among a hundred thousand that faces the wrong way.
 
-[The Mac player](../platform/native/macos/pixel_quads.m) draws with Metal. The build translates the same shaders, and a game's own material with them, through [metal.mjs](../tools/shade/metal.mjs). What it cannot translate is refused with its file and line. `node tests/pixels/metal.mjs` compares its pictures with those of the CPU reference and of WebKit, which draws on the same graphics card without a window. It also plants a slow display, because the player waits for a free picture only until four fifths of a refresh are over. A game starts with two pictures and gets a third if it keeps missing refreshes.
+[The Mac player](../platform/native/macos/pixel_quads.m) draws with Metal. The build translates the same shaders, and a game's own material with them, through [metal.mjs](../tools/shade/metal.mjs). What it cannot translate is refused with its file and line. `node tests/pixels/metal.mjs` compares its pictures with those of the CPU reference and of WebKit, which draws on the same graphics card without a window. It also holds back display surfaces and GPU completions independently.
+
+During animation the player asks for one empty display surface while the GPU draws the current picture. It still reads input and advances the world on the normal clock. Before building the next list, it needs both a surface of the right size and a buffer the GPU has finished reading.
+
+If that buffer is busy, the refresh returns immediately. Above 80 Hz the same rule applies to a late display surface. One notification at a time follows whichever resource is still busy. The main thread can retry the newest picture once, using its original blend. A resource retry needs more than a quarter of the refresh left above 80 Hz and more than an eighth at lower rates.
+
+A late submission can put two pictures almost back to back. Above 80 Hz the player aims to leave just over half a refresh between them. It can schedule the next draw up to a third of a refresh into its slot (2.78 ms at 120 Hz). It requests the surface in parallel and leaves the main thread free. A normally spaced picture starts immediately. The timer and resource callbacks both discard a picture superseded by a new refresh, hide, stop or reload. Neither reads input or advances the world.
+
+At lower refresh rates a display surface gets up to one sixth of a refresh, capped at 2.78 ms and cut short if the callback is late. The first picture on opening or resuming gets a longer allowance at every rate. If a request times out, later refreshes only poll it. The last picture stays up until the player can draw the current state. A paused step or capture has its own timeout.
+
+Two list buffers suffice throughout. The layer starts with two surfaces and can grow to three after repeated late requests. A single long wait counts once. A surface that arrives after the draw deadline counts when the next refresh takes it. A surface used within its own refresh and a busy list buffer never count toward a third surface. [Measure the two waits separately](games.md#measure-how-smoothly-it-runs).

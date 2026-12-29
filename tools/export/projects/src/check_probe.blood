@@ -1,0 +1,134 @@
+namespace projects
+
+// The recorder plays and verifies the tape in the same memory. Its checked
+// layout names the first word changed by an input after the ending.
+priv fn check_probe(s: CheckState, what: str, policy: str, seed: u64, profile: Option<u64>, limit: u64, draw: Option<u64>) -> std.json.Value
+    needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
+    let task = probe_start(s, what, policy, seed, profile, limit, draw)?
+    probe_finish(s, move task)?
+}
+
+// Keep the common path to a single process per sample, also for games of words.
+// Only a stopped word game needs a parent process to intercept and trace the trap.
+priv struct PendingProbe { child: std.sys.PipeChild, args: Vec<str>, file: str, policy: str, seed: u64 }
+
+priv fn probe_start(s: CheckState, what: str, policy: str, seed: u64, profile: Option<u64>, limit: u64, draw: Option<u64>) -> PendingProbe
+    needs { std.sys.Process } fails { Invalid } {
+    let player = assess_number(s.project, policy) ?? fail Invalid { message: "Unknown policy $policy" }
+    let value = match profile { .Some(n) => "$n", .None => "-" }
+    let extension = explain_text(field(s.project, "tape"), "extension")
+    let file = "${s.folder}/$what.$extension"
+    let args: Vec<str> = ["probe", "$player", "$seed", value, "$limit", "${s.root}/$file"]
+    if s.paint && draw is .Some(start) {
+        args[0] = "probe-paint"
+        args.push("$start")
+        args.push("${s.span}")
+    }
+    let cmd = std.sys.command(s.recorder)
+    std.sys.in_dir(mut cmd, s.root)
+    std.sys.arg(mut cmd, "probe-run")
+    for arg in args[1..] { std.sys.arg(mut cmd, arg) }
+    let child = std.sys.spawn_stdin(cmd) ?? fail Invalid { message: "Cannot start $policy on seed $seed" }
+    child.close_stdin()
+    PendingProbe { child: move child, args, file, policy: policy.clone(), seed }
+}
+
+priv fn probe_finish(s: CheckState, move task: PendingProbe) -> std.json.Value
+    needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
+    let PendingProbe { child, args, file, policy, seed } = move task
+    let run = child.close() ?? fail Invalid { message: "Cannot read $policy on seed $seed" }
+    let text = run.stdout.clone()
+    if run.status != .Code(0) {
+        if s.typed { fail Invalid { message: "Cannot verify $policy on seed $seed. ${run.stderr.trim()}" } }
+        let trace = build_run(s.recorder, args, s.root)?
+        if trace.status != 0 { fail Invalid { message: "Cannot verify $policy on seed $seed. ${trace.err.trim()}" } }
+        text = trace.out.clone()
+    }
+    let result = std.json.Value.parse(text) ?? fail Invalid { message: "Incomplete verification of $policy on seed $seed" }
+    if has(result, "bytes") { result = assess_with(result, "bytes", string_value(file)) }
+    let flash = field(result, "flash")
+    if flash.is_object() { result = assess_with(result, "flash", assess_with(flash, "bytes", string_value("$file.flash"))) }
+    let moved = field(result, "moved")
+    if moved.is_object() {
+        let word = typed_whole(moved, "word")
+        let header = path_read(path_join(std.path.parent(s.recorder) ?? "", "game.h"))?
+        let name = explain_text(s.project, "name")
+        let place = match typed_locate(typed_layouts(header), "${name}_World", 4 * word) {
+            .Some(found) => "World.${found.0}", .None => "Word $word",
+        }
+        moved = assess_with(moved, "field", string_value(place))
+        moved = assess_with(moved, "bytes", string_value("$file.moved"))
+        result = assess_with(result, "moved", moved)
+    }
+    result
+}
+
+priv struct Sample { job: CheckJob, row: CheckRow, result: std.json.Value, from: u64, count: u64, after: u64 }
+
+priv fn check_samples(mut s: CheckState)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    // Keep only tapes that a finding needs. Concurrent checks have separate sample files.
+    let batch = "samples-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    let folder = "${s.root}/${s.folder}/$batch"
+    build_make(folder)?
+    let keep = false
+    defer { if !keep { build_clear(folder) ?? () } }
+    let adapter = "${s.root}/tools/pixels/sample.mjs"
+    if !typed_flag(s.project, "nativeOnly") && path_exists(adapter) && std.sys.which("node", .BinaryOnly) is .Some(node) {
+        s.portable = true
+        sample_player(mut s, batch, node, adapter)?
+    } else {
+        let queue = probe_queue(mut s, batch)?
+        defer { probe_close(move queue) }
+        let why = if typed_flag(s.project, "nativeOnly") { "WebAssembly was skipped by --native." } else { "WebAssembly was unavailable." }
+        s.parts[CHECK_SAME].unchecked.push("$why Only native runs were compared.")
+        if !s.paint { s.parts[CHECK_FLASH].unchecked.push("This renderer needs the picture host, which did not run.") }
+        for i in 0..s.jobs.len() {
+            let sample = probe_next(mut queue, mut s, i)?
+            check_repeat(mut s, sample.job, sample.row, sample.result)?
+        }
+    }
+    for part in s.parts {
+        for finding in part.findings {
+            for command in finding.commands { if command.contains("/$batch/") { keep = true } }
+        }
+    }
+}
+
+// Issue independent runs in a small window. Drain in request order so the
+// first finding and every saved example are stable across core counts.
+priv struct ProbeQueue { batch: str, lanes: u64, rows: Vec<CheckRow>, pending: Vec<PendingProbe> }
+
+priv fn probe_close(move q: ProbeQueue) needs { std.sys.Process } {
+    q.pending.drain_with(|move task| { task.child.abort() })
+}
+
+priv fn probe_queue(mut s: CheckState, batch: str) -> ProbeQueue
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
+    if s.policies.is_empty() { check_bare(mut s) } else { check_native(mut s)? }
+    let lanes = std.num.max(1u64, std.num.min(3u64, build_number(std.os.env("REND_PROCESSORS") ?? "1")))
+    ProbeQueue { batch: batch.clone(), lanes, rows: [], pending: [] }
+}
+
+priv fn probe_next(mut q: ProbeQueue, mut s: CheckState, i: u64) -> Sample
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Invalid } {
+    while q.rows.len() < s.jobs.len() && q.pending.len() < q.lanes {
+        let next = s.jobs[q.rows.len()].clone()
+        let limit = std.num.min(next.ticks, CHECK_WATCHED)
+        let seed = next.row.seed
+        let row = if next.known && next.row.inputs > limit { check_alone(s, next.policy, seed, limit)? } else { next.row.clone() }
+        let what = check_stem(mut s, "${next.policy}-$seed")
+        let start = check_from(next.part, s.paint, row.inputs, s.span)
+        q.pending.push(probe_start(s, "${q.batch}/$what", next.policy, seed, .None, limit, start)?)
+        q.rows.push(row)
+    }
+    let task = q.pending.remove(0) ?? fail Invalid { message: "Missing sample" }
+    let result = probe_finish(s, move task)?
+    let job = s.jobs[i]
+    let row = q.rows[i].clone()
+    let inputs = typed_whole(result, "inputs")
+    let from = check_from(job.part, true, inputs, s.span)
+    let count = if from.is_some() { s.span } else { 0u64 }
+    let after = if count > inputs && explain_text(result, "outcome") != "unfinished" { std.num.min(60u64, count - inputs) } else { 0u64 }
+    Sample { job: job.clone(), row, result, from: from ?? 0, count, after }
+}
