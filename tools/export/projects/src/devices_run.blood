@@ -89,7 +89,7 @@ priv fn device_open(job: DeviceJob, device: str) -> DeviceProgram
             DeviceProgram { command: "$dir/course.exe", args: [module, "course.bin", "art.bin"], cwd: dir, limit: DEVICE_HOUR }
         },
         "windows" => {
-            let dir = device_link(job, "windows-x64", ["${device_mingw(root, "x86_64")?}-clang"], [])?
+            let dir = device_link(job, "windows-x64", ["${native_mingw(root, "x86_64")?}-clang"], [])?
             if !device_wsl() { fail DeviceSkip { message: "it was built, but only Windows can run it" } }
             // Windows loads a program faster, and more surely, from its own disk.
             let stage = device_windows_folder("rend-course-")?

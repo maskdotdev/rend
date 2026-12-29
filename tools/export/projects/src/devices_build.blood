@@ -150,33 +150,10 @@ priv fn device_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
     let _ = std.sys.Fs.copy_file(from, to) ?? fail Invalid { message: "Cannot copy '$from' to '$to'" }
 }
 
-/// The entries of a folder in the order of their numbers, such as 9.0.1 before 27.0.2. Others are left out.
+/// The highest version in a folder whose names start with `prefix`, without it. Other names are left out.
 priv fn device_newest(folder: str, prefix: str) -> Option<str> needs { std.sys.Fs } {
-    let best: Option<(Vec<u64>, str)> = .None
-    for entry in std.sys.Fs.list(folder) ?? [] {
-        if !entry.name.starts_with(prefix) { continue }
-        let name = entry.name[prefix.len()..].clone()
-        let numbers = device_numbers(name)
-        if numbers.is_empty() { continue }
-        if best is .Some(known) { if !device_later(numbers, known.0) { continue } }
-        best = .Some((numbers, name))
-    }
-    .Some((best ?? return .None).1.clone())
-}
-
-/// The numbers of a version, or nothing for another text.
-priv fn device_numbers(version: str) -> Vec<u64> {
-    let numbers: Vec<u64> = []
-    for part in version.split(".") {
-        for i in 0..part.len() { if part.byte(i) < 48 || part.byte(i) > 57 { return [] } }
-        numbers.push(std.num.parse_u64(part) ?? return [])
-    }
-    numbers
-}
-
-priv fn device_later(a: [u64], b: [u64]) -> bool {
-    for i in 0..std.num.min(a.len(), b.len()) { if a[i] != b[i] { return a[i] > b[i] } }
-    a.len() > b.len()
+    let newest = native_newest([entry.name[prefix.len()..].clone() for entry in std.sys.Fs.list(folder) ?? [] if entry.name.starts_with(prefix)])
+    if newest == "" { .None } else { .Some(newest) }
 }
 
 /// A value that is there and not empty.
@@ -185,62 +162,12 @@ priv fn device_named(name: str) -> Option<str> needs { std.sys.Env } {
     if value == "" { .None } else { .Some(value) }
 }
 
-/// The newest Android NDK on this computer.
-priv fn device_ndk() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
-    for name in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"] { if device_named(name) is .Some(folder) { return folder } }
-    let home = std.sys.Env.var("HOME") ?? ""
-    for sdk in [device_named("ANDROID_HOME") ?? "", device_named("ANDROID_SDK_ROOT") ?? "", "$home/Library/Android/sdk", "$home/Android/Sdk",
-        "/opt/homebrew/share/android-commandlinetools", "/usr/local/share/android-commandlinetools"] {
-        if sdk == "" { continue }
-        if device_newest("$sdk/ndk", "") is .Some(version) { return "$sdk/ndk/$version" }
-    }
-    fail Invalid { message: "No Android NDK found. Install one with Android Studio, or set ANDROID_NDK_HOME." }
-}
-
 /// The folder of the NDK's compilers.
 priv fn device_ndk_tools() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
-    let home = "${device_ndk()?}/toolchains/llvm/prebuilt"
+    let ndk = native_ndk()?
+    let home = "$ndk/toolchains/llvm/prebuilt"
     for entry in std.sys.Fs.list(home) ?? [] { if path_is_dir("$home/${entry.name}/bin") { return "$home/${entry.name}/bin" } }
-    fail Invalid { message: "${device_ndk()?} has no compilers" }
+    fail Invalid { message: "$ndk has no compilers" }
 }
 
 priv fn device_android_compiler() -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { Invalid } { ["${device_ndk_tools()?}/aarch64-linux-android28-clang"] }
-
-/// The absolute start of the name of every MinGW tool, such as /…/bin/x86_64-w64-mingw32. The first use downloads it.
-priv fn device_mingw(root: str, cpu: str) -> str needs { std.sys.Process } fails { Invalid } {
-    device_do("sh", ["-c", r#". ./tools/lib/mingw.sh; rend_mingw_prefix "$1""#, "sh", cpu.clone()], root)?.trim().clone()
-}
-
-// Blood links Windows libraries as Visual Studio would, by these names. They all come from the pinned MinGW here, so any
-// computer can build them and the result needs nothing that Windows does not have.
-priv const DEVICE_START: str = "int __stdcall DllMainCRTStartup(void *, unsigned long, void *);
-int __stdcall _DllMainCRTStartup(void *a, unsigned long b, void *c) { return DllMainCRTStartup(a, b, c); }
-int _fltused = 0x9875;
-void *__CTOR_LIST__[2] = {(void *)-1, 0}, *__DTOR_LIST__[2] = {(void *)-1, 0};
-"
-/// The compiler-rt of ARM64 already exports __chkstk by the name that Blood asks for.
-priv const DEVICE_START_X64: str = r#"__asm__(".globl __chkstk\n__chkstk: jmp ___chkstk_ms");
-"#
-
-/// The folder of the libraries that Blood links a Windows library with. bin/ beside them has the linker, which the Clang of a
-/// Mac does not bring.
-priv fn device_windows(root: str, cpu: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    let prefix = device_mingw(root, cpu)?
-    let home = path_normal("$prefix/../..")
-    let start = "$DEVICE_START${if cpu == "x86_64" { DEVICE_START_X64 } else { "" }}"
-    let version = device_do("$prefix-clang", ["--version"], root)?
-    let key = build_hex(std.crypto.sha256("$home\0$cpu\0$version\0$start"))[..16].clone()
-    kept_folder("$root/.rend/windows", "The Windows toolchain", || "blood-$key", { stage =>
-        let lib = "$home/$cpu-w64-mingw32/lib"
-        let release = device_newest("$home/lib/clang", "") ?? fail Invalid { message: "$home has no Clang libraries" }
-        for name in ["kernel32", "synchronization", "bcrypt", "ws2_32", "ucrt"] { device_copy("$lib/lib$name.a", "$stage/$name.lib")? }
-        build_write("$stage/start.c", start)?
-        let _ = device_do("$prefix-clang", ["-O2", "-c", "$stage/start.c", "-o", "$stage/start.o"], root)?
-        let parts = "addmod $stage/start.o\naddmod $lib/dllcrt2.o\naddlib $lib/libmingw32.a\naddlib $lib/libmingwex.a\naddlib $lib/libucrt.a\naddlib $home/lib/clang/$release/lib/windows/libclang_rt.builtins-$cpu.a\n"
-        for name in ["legacy_stdio_definitions", "vcruntime", "oldnames", "msvcrt"] {
-            build_write("$stage/$name.mri", "create $stage/$name.lib\n${if name == "msvcrt" { parts } else { "" }}save\nend\n")?
-            let _ = device_do("sh", ["-c", r#""$1" -M < "$2""#, "sh", "$home/bin/llvm-ar", "$stage/$name.mri"], root)?
-        }
-        let _ = device_do("sh", ["-c", r#"mkdir "$1/bin" && ln -s "$2" "$1/bin/lld-link""#, "sh", stage.clone(), "$home/bin/lld-link"], root)?
-    })?
-}

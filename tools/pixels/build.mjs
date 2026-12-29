@@ -23,7 +23,7 @@ export async function compile(project, dir, target, developer = false, room = ou
   await player("player-compile", project, target, developer, dir, room)
 }
 
-/** The folder with game.h and the game in machine code, as game.a for this computer or for a device that player_build.blood names. */
+/** The folder with game.h and the game in machine code, as game.a for this computer or for a device in player_build.blood. */
 export const library = (project, target = "native") => player("player-build", project, target)
 
 /** The path of game.wasm. `developer` is true for inspection in the browser. Use headless for local tools. */

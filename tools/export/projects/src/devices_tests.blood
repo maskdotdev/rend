@@ -121,12 +121,13 @@ priv fn devices_answer(move path: str, move agent: str, visit: str, found: Cours
 }
 
 test "devices: the newest installation is found by its numbers" {
-    assert device_numbers("29.0.14206865") == [29, 0, 14206865]
-    for wrong in ["", "29.", "r27", "29.0-beta1"] { assert device_numbers(wrong).is_empty() }
     provide { std.sys.MemFs } {
         for name in ["9.0.1", "29.0.14206865", "27.3.1", "30.0.1-rc1", ".DS_Store"] { std.sys.Fs.make_dir_all("/sdk/ndk/$name")? }
         assert device_newest("/sdk/ndk", "") == .Some("29.0.14206865")
         assert device_newest("/sdk/none", "") == .None
-        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/me"), ("ANDROID_HOME", "/sdk")])?) } { assert device_ndk()? == "/sdk/ndk/29.0.14206865" }
+        std.sys.Fs.make_dir_all("/sdk/platforms/android-36")?
+        std.sys.Fs.make_dir_all("/sdk/platforms/android-9")?
+        assert device_newest("/sdk/platforms", "android-") == .Some("36")
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/me"), ("ANDROID_HOME", "/sdk")])?) } { assert native_ndk()? == "/sdk/ndk/29.0.14206865" }
     }
 }

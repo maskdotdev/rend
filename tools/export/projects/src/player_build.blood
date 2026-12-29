@@ -107,17 +107,12 @@ priv fn player_away(mut stage: PlayerStage) {
     stage.members = members
 }
 
-/// Finds the compiler and gives it the linker of this checkout and what a device needs from outside.
-priv fn player_tools(root: str, target: str) -> PlayerTools needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+/// Finds the compiler and gives it the linker of this checkout, and for a device what that needs from outside.
+priv fn player_tools(root: str, target: str) -> PlayerTools
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let env: Vec<str> = []
     let known: Vec<str> = []
-    let own: Vec<(str, str)> = []
-    if target == "android-arm64" { own = [("ANDROID_NDK_HOME", device_ndk()?)] }
-    if target.starts_with("windows-") {
-        let folder = device_windows(root, if target == "windows-arm64" { "aarch64" } else { "x86_64" })?
-        own = [("LIB", folder.clone()), ("PATH", "${std.sys.Env.var("PATH") ?? ""}:$folder/bin")]
-    }
-    for (name, value) in device_env(own) {
+    for (name, value) in std.sys.Env.vars() {
         if name == "BLOOD_CPU" && player_module(target) { continue }
         if !name.is_empty() { env.push("$name=$value") }
         if !value.is_empty() { known.push(name.clone()) }
@@ -129,6 +124,10 @@ priv fn player_tools(root: str, target: str) -> PlayerTools needs { std.sys.Fs, 
     if !core_among(known, "BLOOD_WASM_LD") && path_exists(linker) { env.push("BLOOD_WASM_LD=$linker") }
     // The portable player's interpreter has no vectors.
     if target == "portable" { env.push("BLOOD_CPU=-mno-simd128") }
+    for (name, value) in native_env(root, target)? {
+        env = [row.clone() for row in env if !row.starts_with("$name=")]
+        env.push("$name=$value")
+    }
     let compiler = std.os.env("REND_BLOOD") ?? ""
     if compiler == "" { compiler = player_ask("$root/rend", ["blood-path"], root, env)? }
     PlayerTools { compiler, env }
