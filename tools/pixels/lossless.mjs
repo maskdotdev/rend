@@ -13,17 +13,6 @@ export const gpuEncoder = (format, layout) => bytes => convertPage(bytes, "gpu",
 /** The packed artwork of a game for quads, with every page as small as it gets. */
 export const lighter = packed => convertPage(packed, "package")
 
-// Only pages with a whole number of blocks at every level get a companion.
-// Leave the packet and the simulation's copy of it alone.
-export function gpuAtlases(art, format) {
-  const { info, pages } = openAtlas(art)
-  const encode = gpuEncoder(format, info.readUInt32LE(28) ? 2 : 0)
-  return pages.map(page => {
-    const data = encode(page)
-    return data.toString("ascii", 0, 4) === "RGT1" ? data : null
-  })
-}
-
 // An unpacked block of artwork: what comes before the atlas, its pages, what follows and the sizes at the end.
 export function openAtlas(art) {
   const info = Buffer.from(art.subarray(-44)), size = at => info.readUInt32LE(at), from = size(4) + size(12) + size(16), to = from + size(20)

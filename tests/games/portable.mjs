@@ -1,7 +1,7 @@
 // Exercise the public portable download, including the actual SDL window and
 // WAMR interpreter. Replaying the extracted Wasm in Node alone cannot test them.
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -53,6 +53,16 @@ try {
     assert.deepEqual(exports.map(e => e.target).sort(), targets.split(",").map(t => t.trim()).sort())
     assert.deepEqual(results.map(e => e.artifact).sort(), exports.map(e => e.artifact).sort())
     assert(checked.ticks > 0)
+    // A reader that shares no code with the exporter finds the same files and sizes in every package.
+    const native = exports.filter(entry => entry.target !== "web")
+    const jobs = native.map(({ target, artifact, arch, sha256, compiled }) =>
+      ({ target, artifact, sha256, wasm: true, player: [arch, title, compiled ? "compiled" : game.pictures ? "stream" : "session"] }))
+    const measured = execFileSync("python3", ["-I", "tools/export/measure.py", "--batch"], { encoding: "utf8", input: JSON.stringify(jobs), maxBuffer: 256 << 20 })
+    measured.trim().split("\n").forEach((line, i) => {
+      const { wasm, art, ...sizes } = JSON.parse(line)
+      assert(wasm, `${native[i].artifact}: ${sizes.error}`)
+      for (const [key, value] of Object.entries(sizes)) assert.deepEqual(native[i][key], value, `${native[i].artifact}: ${key}`)
+    })
     if (packages) {
       console.log(`${name} • ${renderer} • ${targets} • ${checked.ticks} ticks per package • ${checked.hash}`)
       continue

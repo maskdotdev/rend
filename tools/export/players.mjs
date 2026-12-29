@@ -1,5 +1,5 @@
-// Node's part of ./rend export: the packages with the portable player and the compact cartridges. export_command.blood
-// does everything else and starts this for one step at a time:
+// Node's part of ./rend export: the compact cartridges. export_command.blood does everything else and starts this for one
+// step at a time:
 //   node tools/export/players.mjs STEP JOB.json
 // It prints one line of JSON, with an `error` when something is wrong. `verify` prints its own report instead.
 import { spawnSync } from "node:child_process"
@@ -53,23 +53,6 @@ async function listed(game) {
   return Object.entries(game.files).map(([name, data]) => ({ name, bytes: data.length, sha256: sha256(data) }))
 }
 
-/** Writes a session package with the portable player to `temp` and returns its measurements. */
-async function session({ project, target, version, temp }) {
-  const { portable } = await import("./portable.mjs")
-  return portable(project, target, version, temp, run, native)
-}
-
-/** Unpacks a finished session package with the portable player into `dir`. */
-async function open({ project, info, artifact, dir }) {
-  const { inspectPortable } = await import("./portable.mjs")
-  const { sizes, ...parts } = inspectPortable(project, { ...info, artifact }, run)
-  const kept = Object.entries({ module: parts.module, art: parts.art }).filter(([, bytes]) => bytes).map(([name, bytes]) => {
-    writeFileSync(join(dir, name), bytes)
-    return [name, join(dir, name)]
-  })
-  return { sizes, ...Object.fromEntries(kept) }
-}
-
 // A cartridge is built once. The other steps read its files again.
 const light = bundle => join(bundle, "light")
 const keep = ({ bundle, files, material }) =>
@@ -118,7 +101,7 @@ const [step, file] = process.argv.slice(2), report = step === "verify"
 try {
   const job = JSON.parse(readFileSync(file, "utf8"))
   run.verbose = job.verbose
-  const answer = await { session, open, build, cartridge, verify }[step](job)
+  const answer = await { build, cartridge, verify }[step](job)
   if (!report) console.log(JSON.stringify(answer))
 } catch (error) {
   if (report) console.error("rend export: " + error.message)
