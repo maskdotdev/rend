@@ -555,7 +555,7 @@ An adaptive offline page used to start after the browser had read all of it. [`h
 
 Pages without `residencyMiB` keep their order and their start. They contain neither the wait for music nor the second order in the verifier. `./rend export check` accepts any order only for an adaptive page and still requires every picture exactly once with the exact bytes. It refuses a missing, repeated, changed or wrongly numbered picture.
 
-The document has the same elements as before, so its size hardly changes. A Walk page with a 2048² WebP went from 1,804,383 to 1,804,216 bytes. Foxfire and Driftline kept their exact sizes and Quiver changed by 7 bytes.
+The document has the same elements as before, so its size hardly changes. A Walk page with a 2048² WebP built with Blood 0.0.26 went from 1,804,722 to 1,804,549 bytes. Quiver kept its size, Foxfire lost 1 byte and Driftline gained 7.
 
 A cut connection has limits. Chromium reports no event when a local or streamed document ends early, so a picture that never arrives leaves its place empty. A picture without a preview needs all of its bytes before it can appear. Neither stops the game.
 
