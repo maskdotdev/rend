@@ -5,6 +5,7 @@
 #include "cartridge.h"
 #include "../portable/session.h"
 #include "../native/macos/pixel_tape.h"
+_Static_assert(TAPE_WORLD_WORDS == SESSION_WORDS && SESSION_WORDS > 0, "the recording must hash the complete world");
 #ifdef TAPE_MESSAGE_WORDS
 #include "messages.h"
 #ifdef REND_STREAM

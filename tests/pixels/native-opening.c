@@ -50,6 +50,9 @@ int main(int argc, char **argv) {
     }
     uint32_t keys, x, y;
     assert(tape_next(&p->capture, &keys, &x, &y) && keys == 1);
+    size_t size = 0;
+    const uint32_t *bytes = tape_bytes(&p->capture, vm_view(p->game, p->run), &size);
+    assert(bytes && size && fwrite(bytes, 1, size, stdout) == size);
     SDL_AppQuit(p, SDL_APP_SUCCESS);
     SDL_Quit();
     return 0;

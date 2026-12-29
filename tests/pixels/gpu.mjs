@@ -75,7 +75,8 @@ try {
     writeFileSync(join(dir, "p1.rpi"), nativeEncoder(false)(source))
     writeFileSync(join(dir, "p2.rpi"), nativeEncoder(false)(readFileSync(join(home, "two.webp"))))
     const native = adaptive && await gameLibrary(project)
-    writeFileSync(join(dir, "cartridge.h"), sessionHeader(native ? await sized(project,native) : project))
+    const schema = native ? await sized(project, native) : project
+    writeFileSync(join(dir, "cartridge.h"), sessionHeader(schema))
     if (adaptive) writeFileSync(join(dir, "quad.art"), inflateSync(packPackets(project, null, null, dir).subarray(4)))
     // Compare the GL driver's four compressed levels with a single
     // whole-page call in the independent browser build of the kernel.
@@ -141,12 +142,18 @@ try {
         mkdirSync(folder)
         cpSync(join(dir, "quad.art"), join(folder, "game.bin"))
         for (const name of ["a1.rgt", "p1.rpi", "p2.rpi"]) cpSync(join(dir, name), join(folder, name))
-        writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(project))
+        writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(schema))
         execFileSync("cc", [...options, "-DREND_SESSION", "-DREND_PACKED", "-DREND_QUADS",
           "tests/pixels/native-opening.c", "platform/portable/native.c", "platform/desktop/quads.c",
           "platform/export/pictures.c", ...link, first])
-        for (const args of [[], ["refuse"]]) execFileSync(first, args, { timeout: 30000 })
-        console.log("native first tap recorded after the opening swap with and without clears")
+        const world = await machine(project)
+        for (const args of [[], ["refuse"]]) {
+          const bytes = execFileSync(first, args, { timeout: 30000 })
+          const tape = world.codec.openTape(bytes)
+          assert.equal(tape.at(0)[0], 1)
+          replay(world, tape)
+        }
+        console.log("native first tap recorded after the opening swap with and without clears, both verified in Wasm")
       }
       if (mips) {
         for (const warm of ["", "1"]) {
