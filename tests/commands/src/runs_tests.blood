@@ -31,7 +31,7 @@ test "runs: a page cannot make the computer keep something else" {
         let w = projects.witness(root, "quiver")?
         let (rules, first) = (w.rules(), shot(mut w, 2, 0)?)
         let s = shared(root, kept, ["quiver"])?
-        defer s_shut(move s)
+        defer share_end(move s)
         let run = sent(rules, first.bytes)
         let long = "x".repeat(201)
         let many = std.text.join(["{\"at\":1,\"says\":\"Dull\"}" for _ in 0..201], ",")
@@ -47,9 +47,9 @@ test "runs: a page cannot make the computer keep something else" {
         assert files(kept)? == ["secret"]
         let until = std.sys.Clock.now() + PATIENCE
         loop {
-            let lines: Vec<str> = [line.clone() for line in s.said if line.starts_with("quiver refused a run. ")]
+            let lines: Vec<str> = [line.clone() for line in s.it.said if line.starts_with("quiver refused a run. ")]
             if lines.len() == wrong.len() + 2 { break }
-            s.hears(until)?
+            s.it.hears(until)?
         }
         // The same run without a mistake is welcome.
         assert s.sends("quiver", run)? == 200 && files(kept)? == ["quiver", "secret"]
@@ -65,7 +65,7 @@ test "runs: a run grows with its copies and an old copy changes nothing" {
         let (rules, first, half) = (w.rules(), shot(mut w, 2, 0)?, shot(mut w, 2, 0, 40)?)
         assert first.keys.len() > 40
         let s = shared(root, kept, ["quiver"])?
-        defer s_shut(move s)
+        defer share_end(move s)
         let file = "$kept/quiver/$VISIT-1"
         assert s.sends("quiver", sent(rules, half.bytes))? == 200
         assert text(std.json.Value.parse(read("$file.json")?)?, "inputs") == "40"
@@ -101,7 +101,7 @@ test "runs: the report says what happened, under the rules of each run" {
         assert earlier != rules && old.hash != shot(mut w, 3, 1)?.hash // the edit must change this run
 
         let s = shared(root, kept, [game.home.clone()])?
-        defer s_shut(move s)
+        defer share_end(move s)
         let later = "20261226-100000000-cd34ef56"
         assert s.sends(game.name, fields(sent(earlier, old.bytes), [("began", "1000"), ("last", "5000"), ("marks", "[{\"at\":20,\"says\":\"Fun\"}]")]))? == 200
         assert s.sends(game.name, fields(sent(rules, first.bytes), [("run", "2"), ("began", "6300"), ("left", "true")]))? == 200
@@ -142,7 +142,7 @@ test "runs: opening the page again is another run and not the end" {
         let w = projects.witness(root, "quiver")?
         let run = fields(sent(w.rules(), shot(mut w, 2, 0)?.bytes), [("left", "true"), ("began", "2000"), ("last", "12000")])
         let s = shared(root, kept, ["quiver"])?
-        defer s_shut(move s)
+        defer share_end(move s)
         for (time, player) in [("0900", "0123abcd"), ("0901", "0123abcd"), ("0902", "ffff0000"), ("0950", "0123abcd")] {
             assert s.sends("quiver", fields(run, [("visit", quoted("20261226-${time}00000-0000$time")), ("player", quoted(player))]))? == 200
         }
@@ -172,7 +172,7 @@ test "runs: earlier rules may have measured something else, or be gone" {
         let w = projects.witness(root, "quiver")?
         let (rules, first) = (w.rules(), shot(mut w, 2, 0)?)
         let s = shared(root, kept, ["quiver"])?
-        defer s_shut(move s)
+        defer share_end(move s)
         assert s.sends("quiver", fields(sent(rules, first.bytes), [("marks", "[{\"at\":9,\"says\":\"Unfair\",\"practice\":true}]")]))? == 200
         assert each(at(runs_report(root, kept, ["quiver"])?, "runs"), "metrics") == [measured(first)]
         edit("$kept/quiver/$VISIT-1.json", "\"hits\"", "\"points\", \"hits\"")?
@@ -201,9 +201,9 @@ test "runs: the server answers its own pages and nobody else" {
         let w = projects.witness(root, game.home)?
         let first = shot(mut w, 2, 0)?
         let s = shared(root, kept, [game.home.clone(), bad.home.clone()])?
-        defer s_shut(move s)
+        defer share_end(move s)
         assert s.offered == [game.name.clone()]
-        let _ = s.says("${bad.name} is not offered. ")?
+        let _ = s.it.says("${bad.name} is not offered. ")?
         let front = s.asks("GET", "/")?
         assert front.status == 200 && front.text.contains("href=\"/${game.name}/\"") && !front.text.contains("fletcher")
         for page in [front, s.asks("GET", "/${game.name}/")?, s.asks("GET", "/other")?] {
@@ -255,7 +255,7 @@ test "runs: the server answers its own pages and nobody else" {
         assert heard(slow)?.status == 200
         assert files("$kept/${game.name}")? == ["$visit-1.json", "$visit-1.qvr"]
         assert text(std.json.Value.parse(read("$kept/${game.name}/$visit-1.json")?)?, "marks.0.text") == "olé"
-        assert s.says("${game.name} $visit run 1, ")?.ends_with(" s, over, Fun")
+        assert s.it.says("${game.name} $visit run 1, ")?.ends_with(" s, over, Fun")
 
         // An edit is in the next page. Its build must not hold up anyone else.
         write(game.source, std.bytes.of_str(harder(game)?))?
@@ -267,7 +267,7 @@ test "runs: the server answers its own pages and nobody else" {
         assert edited != rules // a page is as new as the source
         write(game.source, std.bytes.of_str("${game.original}\nfn broken( {\n"))?
         assert text(s.opens(game.name)?, "rules") == edited // a broken edit leaves the last page
-        let _ = s.says("${game.name} keeps its last page. ")?
+        let _ = s.it.says("${game.name} keeps its last page. ")?
         assert s.asks("GET", "/${bad.name}/")?.status == 503
         write(game.source, std.bytes.of_str(game.original))?
         assert text(s.opens(game.name)?, "rules") == rules
@@ -285,7 +285,7 @@ test "runs: a wrong start says what to do" {
         let kept = scratch(root, "runs")?
         defer { remove([kept.clone()]) }
         let s = shared(root, kept, ["quiver"])?
-        defer s_shut(move s)
+        defer share_end(move s)
         let wrong: Vec<(Vec<str>, str)> = [
             (["quiver", "--port", "${s.port}"], "Something else uses this port. Choose another with --port\n"), (["quiver", "--port", "65536"], "--port must be a whole number from 0 to 65535\n"),
             (["quiver", "--host", "0.0.0.0"], "--host needs one address of this computer"), (["quiver", "--host", "::"], "--host needs one address of this computer"),

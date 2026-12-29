@@ -3,9 +3,6 @@ namespace commands
 // Starts the real ./rend share for a test, with a folder of its own for the runs, talks to it over a socket like any other
 // program could, and reads what it kept with ./rend runs. tests/pixels/share.mjs plays on its pages in a browser.
 
-const SECOND: u64 = 1000000000
-const PATIENCE: u64 = 120 * SECOND
-
 // ---- A game of its own ----
 
 struct Archery { root: str, name: str, home: str, source: str, original: str }
@@ -31,55 +28,23 @@ fn harder(a: Archery) -> str fails { Broken } { changed(a.original, "s[DRAW] += 
 
 // ---- The server ----
 
-fn found(text: str, word: str) -> Option<u64> { if text.contains(word) { .Some(text.find(word) ?? 0) } else { .None } }
 
-struct Sharing { child: std.sys.IoChild, root: str, home: str, got: std.bytes.Bytes, said: Vec<str>, url: str, port: u16, key: str, offered: Vec<str> }
+struct Sharing { it: Serving, home: str, url: str, port: u16, key: str, offered: Vec<str> }
 
 /// Serves these games once every one was tried. Their runs go to `home`.
 fn shared(root: str, home: str, games: [str]) -> Sharing needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
-    let command = std.sys.command("/bin/sh")
-    // A failed assertion ends the test at once. Its end of the pipe closes with it, and then the server has to go too.
-    let first = ["-c", "\"$@\" < /dev/null & read -r _; kill -9 0", "share", "/usr/bin/env", "REND_SHARE_DIR=$home", "$root/rend", "share"]
-    for arg in joined(joined(first, games), ["--port", "0"]) { std.sys.arg(mut command, arg) }
-    std.sys.in_dir(mut command, root)
-    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
-    let child = std.sys.spawn_io(command, options) ?? fail broken("cannot start ./rend share")
-    let s = Sharing { child: move child, root: root.clone(), home: home.clone(), got: std.bytes.Bytes.new(), said: [], url: "", port: 0, key: "", offered: [] }
-    errdefer s_shut(move s)
-    s.url = s.says("http://")?
-    s.port = whole(s.url["http://127.0.0.1:".len()..])?.to_u16()
-    let ready = s.says("Ready: ")?
-    s.offered = between(ready, "Ready: ", ". Runs go to ")?.split(", ")
-    s.key = read("$home/secret")?
-    s
+    let it = serving(root, joined(joined(["/usr/bin/env", "REND_SHARE_DIR=$home", "$root/rend", "share"], games), ["--port", "0"]))?
+    errdefer serving_end(move it)
+    let url = it.says("http://")?
+    let port = whole(url["http://127.0.0.1:".len()..])?.to_u16()
+    let ready = it.says("Ready: ")?
+    let offered = between(ready, "Ready: ", ". Runs go to ")?.split(", ")
+    let key = read("$home/secret")?
+    Sharing { it: move it, home: home.clone(), url, port, key, offered }
 }
-fn s_shut(move s: Sharing) needs { std.sys.Process } {
-    let Sharing { child, .. } = move s
-    child.abort()
-}
-
-/// One more line of its terminal.
-fn Sharing.hears(mut s: Sharing, until: u64) needs { std.sys.Clock } fails { Broken } {
-    loop {
-        let held = std.text.from_utf8_lossy(s.got.view_of())
-        if found(held, "\n") is .Some(end) {
-            s.got = std.bytes.Bytes.new()
-            s.got.push_str(held[end + 1..])
-            s.said.push(held[..end].clone())
-            return
-        }
-        let now = std.sys.Clock.now()
-        let more = if now >= until { 0 } else { s.child.read_stdout_within(mut s.got, until - now) ?? 0 }
-        if more == 0 { fail broken("./rend share said nothing more after: ${std.text.join(s.said, "\n")}\n$held") }
-    }
-}
-/// The first line that starts like this, now or soon.
-fn Sharing.says(mut s: Sharing, start: str) -> str needs { std.sys.Clock } fails { Broken } {
-    let (until, i) = (std.sys.Clock.now() + PATIENCE, 0u64)
-    loop {
-        while i < s.said.len() { if s.said[i].starts_with(start) { return s.said[i].clone() }; i += 1 }
-        s.hears(until)?
-    }
+fn share_end(move s: Sharing) needs { std.sys.Process } {
+    let Sharing { it, .. } = move s
+    serving_end(move it)
 }
 
 // ---- What a page sends ----
