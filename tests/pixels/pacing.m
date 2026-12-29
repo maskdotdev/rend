@@ -165,6 +165,12 @@ int main(int argc, char **argv) {
                "a normal refresh leaves room for drawing and input at 120 and 60 Hz");
         expect(quads_deadline(0, 1.0 / 30, 0, false) == quads_deadline(0, 1.0 / 60, 0, false),
                "a slow display gets no longer a wait than a 60 Hz one");
+        // Before any display submission the clock of the last one is zero.
+        const double beat = 1.0 / 120;
+        expect(quads_earliest(beat, 2 * beat) == beat, "an on-time 120 Hz picture starts immediately");
+        const double start = quads_earliest(beat / 4, beat * 1.25);
+        expect(start > beat / 2 && start <= beat * 0.58, "a late submission leaves room before the next fast picture");
+        expect(quads_earliest(0, beat) == beat / 3, "the next picture keeps at least two thirds of its refresh");
         int shown = 0;
         for (int i = 0; i < 12; i++) { [display free]; shown += show(0.5); }
         expect(shown == 12, "every free picture is used");

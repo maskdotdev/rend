@@ -885,6 +885,27 @@ static void send_frame(uint32_t alpha, double until, double target, double began
 #endif
 }
 
+#ifdef REND_QUADS
+// A new refresh, hide or reload invalidates the blend. A callback can only draw, never take another tick.
+static bool current_frame(double timestamp) {
+    return !closed && !display_link.paused && dirty && last == timestamp;
+}
+
+static void offer_frame(uint32_t alpha, double until, double now, double target, double began, bool fast) {
+#ifdef REND_QA
+    const double elapsed = CACurrentMediaTime() - began;
+#else
+    const double elapsed = 0;
+#endif
+    if (!display_link.paused && quads_defer(picture, fast, ^{
+        const double ready = CACurrentMediaTime();
+        if (current_frame(now) && ready < target - (target - now) / (fast ? 4 : 8))
+            send_frame(alpha, 0, target, ready - elapsed);
+    })) return;
+    send_frame(alpha, until, target, began);
+}
+#endif
+
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
 #ifdef REND_QUADS
@@ -955,19 +976,25 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 #endif
     if (!dirty) return;
 #ifdef REND_QUADS
-#ifdef REND_QA
-    const double elapsed = CACurrentMediaTime() - began;
+    const double earliest = fast_refresh ? quads_earliest(now, target) : now;
+    if (earliest > now && !display_link.paused) {
+        const double arrived = CACurrentMediaTime();
+        const double delay = earliest - arrived;
+        if (delay > (target - now) / 32) {
+            // Acquire in parallel. The main thread stays free, and a late timer cannot displace a newer picture.
+            quads_ask(picture);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                const double ready = CACurrentMediaTime();
+                if (current_frame(now) && ready < target - (target - now) / 8)
+                    offer_frame(alpha, 0, now, target, began + (ready - arrived), true);
+            });
+            return;
+        }
+    }
+    offer_frame(alpha, until, now, target, began, fast_refresh);
 #else
-    const double elapsed = 0;
-#endif
-    if (!display_link.paused && quads_defer(picture, fast_refresh, ^{
-        // A new refresh, hide or reload invalidates the blend. Never sample input or repeat a tick here.
-        if (closed || display_link.paused || !dirty || last != now) return;
-        const double ready = CACurrentMediaTime();
-        if (ready < target - (target - now) / 8) send_frame(alpha, 0, target, ready - elapsed);
-    })) return;
-#endif
     send_frame(alpha, until, target, began);
+#endif
 }
 
 #ifdef REND_PREVIEW

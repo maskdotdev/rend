@@ -50,7 +50,7 @@ static unsigned turn;
 static bool taken; // The game has the memory of this turn, and the card does not know it yet.
 static bool strips;
 static uint32_t away_width, away_height;
-static double sent; // Last submission to the display, for retiring the idle command queue.
+static double sent; // Last display submission, for spacing pictures and retiring the idle command queue.
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
 static dispatch_group_t answered; // The asking thread owns the drawable until its group finishes.
 static id<CAMetalDrawable> drawable;
@@ -465,6 +465,13 @@ double quads_deadline(double timestamp, double target, double arrived, bool firs
     if (first) return arrived + 0.8 * period;
     // Leave most of this refresh for drawing and input. Even after the target we still take ready resources.
     return MIN(target, arrived + period / 6);
+}
+
+double quads_earliest(double timestamp, double target) {
+    const double period = target - timestamp;
+    // Leave a little over half a refresh between submissions. Never spend more than the first third of
+    // this refresh on the previous picture, even if it went out right before the callback.
+    return MAX(timestamp, MIN(sent + period * 9 / 16, timestamp + period / 3));
 }
 
 // Waits for the answer. Two pictures show a key sooner than three and take less memory. A game that draws for long needs
