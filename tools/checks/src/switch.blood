@@ -85,7 +85,13 @@ priv fn renderers(root: str, live: bool)
     whole.home = root.clone()
     let paths: Vec<str> = ["rend", "engine", "package.lock", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
         "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates", "platform/quads"]
-    if live { paths.push("platform/native/macos"); paths.push("platform/desktop") }
+    if live {
+        // The evidence of the browser looks for Playwright in its own checkout. A copy, so that removing the checkout never reaches this one.
+        need(there("$root/.rend/qa/node_modules/playwright"), "--live needs Playwright in .rend/qa")?
+        for path in ["platform/native/macos", "platform/desktop", ".rend/qa/node_modules/playwright", ".rend/qa/node_modules/playwright-core"] {
+            paths.push(path.clone())
+        }
+    }
     let b = whole.checkout("checkout", paths, r#""engine", "platform/quads""#)?
     let home = "${b.root}/examples/beacon"
     write("$home/package.blood", "Package { name: \"beacon\", caps: [], deps: [Dep { name: \"rend\" }] }\n")?
