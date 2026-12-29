@@ -300,6 +300,10 @@ done
         test "$(./rend pack quiver)" = "$decoded"
         mv valid-recipe "$recipe"
         test "$(./rend pack quiver)" = "$artwork"
+        ./rend test quiver --format=compact > tested
+        grep -qE '^ok .* executed=[1-9][0-9]* .* failed=0 ' tested
+        (cd examples/lantern && ../../rend test . --format=compact) > tested
+        grep -qE '^ok .* failed=0 ' tested
         export BLOOD="$dir/no-compiler"
         (cd examples/lantern && ../../rend games . --json) > by-folder
         cmp by-name by-folder

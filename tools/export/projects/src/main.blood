@@ -68,6 +68,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         std.sys.Fs.write_atomic(args[4], bytes) ?? fail packet_invalid("Cannot write prepared artwork")
         return "${length}"
     }
+    if op == "test" { return test_workspace(root, cwd, args[3..])? }
     if op == "pack" { return packet_command(root, cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }
@@ -198,7 +199,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
         0
     } catch {
         Invalid { message } => {
-            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
+            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune", "test"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
             else { std.sys.Stdio.eprintln(message) }
             1
         },

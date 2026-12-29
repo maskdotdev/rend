@@ -431,7 +431,7 @@ build_if_needed() {
 # A game needs no entry in workspace.blood, so its tests run in a private one.
 test_game() {
     # Packages are prepared there too, so another game's manifest cannot stop this one.
-    root=$(node "$root/tools/pixels/test.mjs" "$1") || exit 1
+    root=$("$projects" "$root" "$(pwd -P)" test "$1") || exit 1
     cd "$root"
     shift
     run_blood_compiler test "$@"
@@ -566,10 +566,11 @@ if [ "${1:-}" = studio ]; then
     exec "$state/studio/rend-studio" --output "$root/examples" "$@"
 fi
 if [ "${1:-}" = test ] && is_game "${2:-}"; then
-    command -v node >/dev/null 2>&1 || die 'Game tests require Node.js 20 or newer.'
     case " $* " in
         *" --update"*) die '--update would only change a private copy. Edit the tests of the game itself.' ;;
     esac
+    select_projects
+    [ -x "$projects" ] || with_lock projects build_projects
     shift
     with_build_lock test_game "$@"
     exit
