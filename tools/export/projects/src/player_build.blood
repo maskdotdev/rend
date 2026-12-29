@@ -107,8 +107,9 @@ priv fn player_away(mut stage: PlayerStage) {
     stage.members = members
 }
 
-/// Finds the compiler and gives it the linker of this checkout. A caller sets what a device needs from outside.
-priv fn player_tools(root: str, target: str) -> PlayerTools needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+/// Finds the compiler and gives it the linker of this checkout, and for a device what that needs from outside.
+priv fn player_tools(root: str, target: str) -> PlayerTools
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let env: Vec<str> = []
     let known: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
@@ -123,6 +124,10 @@ priv fn player_tools(root: str, target: str) -> PlayerTools needs { std.sys.Fs, 
     if !core_among(known, "BLOOD_WASM_LD") && path_exists(linker) { env.push("BLOOD_WASM_LD=$linker") }
     // The portable player's interpreter has no vectors.
     if target == "portable" { env.push("BLOOD_CPU=-mno-simd128") }
+    for (name, value) in native_env(root, target)? {
+        env = [row.clone() for row in env if !row.starts_with("$name=")]
+        env.push("$name=$value")
+    }
     let compiler = std.os.env("REND_BLOOD") ?? ""
     if compiler == "" { compiler = player_ask("$root/rend", ["blood-path"], root, env)? }
     PlayerTools { compiler, env }
