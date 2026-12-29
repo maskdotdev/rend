@@ -748,6 +748,13 @@ async function pages(browser) {
   }
 }
 
+/** The RGBA bytes a page shows. Playwright takes seconds for a list of a million numbers, so they travel as one text. */
+const pixels = async page => Buffer.from(await page.evaluate(() => {
+  const all = window.rendTest.pixels(), parts = []
+  for (let i = 0; i < all.length; i += 32768) parts.push(String.fromCharCode(...all.subarray(i, i + 32768)))
+  return btoa(parts.join(""))
+}), "base64")
+
 /** The settings of a game with detail. They change the picture at once, survive a refresh and never reach the run. */
 async function detail(browser) {
   const project = readGame("duskmere"), file = await web(project), world = await machine(project), drawn = {}
@@ -777,7 +784,7 @@ async function detail(browser) {
     // Losing the graphics card loses the shaders and pictures. The same moment has to come back, byte for byte.
     await page.keyboard.down("KeyP")
     await advance(2)
-    const look = () => page.evaluate(() => { window.look(); return Array.from(window.rendTest.pixels()).filter((_, i) => i % 4 < 3) })
+    const look = async () => { await page.evaluate(() => window.look()); return (await pixels(page)).filter((_, i) => i % 4 < 3) }
     const before = drawn[name] = await look()
     assert.ok(before.some(value => value > 200), name + " drew nothing")
     await page.evaluate(() => { window.lose = window.graphics.getExtension("WEBGL_lose_context"); window.lose.loseContext() })
@@ -806,10 +813,9 @@ async function detail(browser) {
 /** Water in a page that changes its size, loses its card and gets broken shaders while it plays. */
 async function water(browser) {
   const game = pier(), answers = []
-  const tools = { ...await import("../../tools/pixels/build.mjs"), readGame: () => game }
-  const dev = await preview(game.name, { tools, target: "web", seed: 5, open: false, report: (target, revision, error) => answers.push({ target, error }) })
+  const session = await dev(game.home, { seed: 5, report: (target, revision, error) => answers.push({ target, error }) })
   const page = await browser.newPage({ viewport: { width: 640, height: 360 } }), shader = join(root, game.home, "planks.frag"), good = readFileSync(shader, "utf8")
-  const picture = () => page.evaluate(() => ({ data: Array.from(window.rendTest.pixels()), size: [document.getElementById("game").width, document.getElementById("game").height] }))
+  const sized = () => page.evaluate(() => [document.getElementById("game").width, document.getElementById("game").height])
   const answer = async text => {
     answers.length = 0
     writeFileSync(shader, text)
@@ -818,16 +824,17 @@ async function water(browser) {
   }
   const look = async (what, size) => {
     for (const end = Date.now() + 10000; ; await sleep(100)) {
-      const now = await picture()
+      const now = await sized(), data = await pixels(page)
       try {
-        assert.deepEqual(now.size, size)
-        pond(Uint8Array.from(now.data), size)
+        assert.deepEqual(now, size)
+        assert.equal(data.length, 4 * size[0] * size[1])
+        pond(data, size)
         return
       } catch (error) { if (Date.now() > end) throw Error(`${what}. ${error.message}`) }
     }
   }
   try {
-    await page.goto(dev.url + "&test")
+    await page.goto(session.url + "&test")
     await page.waitForFunction(() => window.rendTest)
     await look("at first", [640, 360])
     for (const size of [[390, 640], [900, 500], [640, 360]]) {
@@ -847,11 +854,11 @@ async function water(browser) {
       })
     })
     await look("after losing the card with a broken shader on disk", [640, 360])
-    assert.equal((await answer(good + "\n// mended\n")).error, null)
+    assert.equal((await answer(good + "\n// mended\n")).error, undefined)
     await look("after the mended shader", [640, 360])
   } finally {
     await page.close()
-    await dev.close()
+    await session.close()
   }
 }
 
