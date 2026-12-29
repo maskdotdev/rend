@@ -374,8 +374,8 @@ async function cost(readGame, { createCanvas, loadImage }) {
       window.cost.peak = Math.max(window.cost.peak, window.cost.queued)
       slot.upload.queue.push`)
     .replace("job.queue.shift()", "window.cost.queued -= band.levels[0].buffer.byteLength; job.queue.shift()")
-    .replace("const bitmap = await createImageBitmap(blob, options)",
-      "const begin = performance.now(), promise = createImageBitmap(blob, options), sent = performance.now(), bitmap = await promise, ready = performance.now()")
+    .replace(/const bitmap = await (createImageBitmap\(blob, \{.*\}\))/,
+      "const begin = performance.now(), promise = $1, sent = performance.now(), bitmap = await promise, ready = performance.now()")
     .replace("worker.postMessage({ place, ticket, bitmap, format: data.format, base:slot.base, refine:!!policy && !!slot.upload?.early }, [bitmap])",
       "$&; window.cost.page[place] = [sent - begin, ready - sent, performance.now() - ready]")
     .replace("    upload() {", "    upload() { let work = false; const t = performance.now(); try {")
