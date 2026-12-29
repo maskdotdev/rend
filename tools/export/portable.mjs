@@ -2,14 +2,13 @@
 // WAMR uses scalar code, and SDL decodes PNG. Neither limitation changes a game.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { crc32, inflateSync } from "node:zlib"
+import { constants, crc32, inflateSync } from "node:zlib"
 import { backgroundPages } from "../../platform/web/quads.mjs"
 import { nativeEncoder, gpuEncoder, gpuAtlases, openAtlas } from "../pixels/lossless.mjs"
 import { backgroundBytes, pictureBytes, pictureArea } from "../pixels/packet-art.mjs"
 import { playerBudget } from "./budget.mjs"
-import { decodeWebP, iconRgb } from "./resolver.mjs"
-import { encodePng } from "../lib/png.mjs"
-import { artPng } from "../art/png.mjs"
+import { decodeWebP, iconRgb, pngRows } from "./resolver.mjs"
+import { encodePng, encodeRows } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
 import { tapeHeader } from "../pixels/tape.mjs"
 import { artwork, library, prepared, sized, streamModule, wasm } from "../pixels/build.mjs"
@@ -83,9 +82,12 @@ export async function portableArt(project, raw) {
 function portableBackdrop(page) {
   if (page.length < 30 || page.toString("ascii", 0, 4) !== "RIFF" || page.toString("ascii", 8, 16) !== "WEBPVP8 " ||
       (page.readUInt16LE(26) & 16383) > 4096 || (page.readUInt16LE(28) & 16383) > 4096) throw Error("Invalid portable backdrop")
-  const { width, height, data } = decodeWebP(page), colors = Buffer.alloc(width * height * 3)
-  for (let i = 0; i < width * height; i++) data.copy(colors, i * 3, i * 4, i * 4 + 3) // This kind of WebP has no alpha.
-  return artPng({ width, height, data: colors, channels: 3, level: 9 })
+  // This kind of WebP has no alpha. Blood picks a filter for each row, which a painted room needs to become small.
+  const { width, height, data } = decodeWebP(page), colors = Buffer.alloc(8 + width * height * 3)
+  colors.writeUInt32LE(width, 0)
+  colors.writeUInt32LE(height, 4)
+  for (let i = 0; i < width * height; i++) data.copy(colors, 8 + i * 3, i * 4, i * 4 + 3)
+  return encodeRows(width, height, 3, pngRows(colors), { level: 9, strategy: constants.Z_FILTERED })
 }
 
 // Reuse a game's PNG entries in its Mac icon. The other packagers take
