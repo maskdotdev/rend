@@ -86,8 +86,8 @@ fn verify(mut run: @PREFIX@RendRun, t: Recording, at: Option<u32>, hold: bool) -
 }
 
 /// Verifies many recordings, each in a run of its own, and writes a line for each: a report, or "!" and what is wrong.
-/// A session that trapped cannot go on, so that ends the program without the line of its file. The caller starts it
-/// again with the files behind that one.
+/// A trap ends the program without the line of its file, so that no later recording starts in a session that stopped
+/// halfway. The caller starts it again with the files behind that one.
 fn verify_each(files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio@SERVICE@ } {
     for file in files {
         let line = try {
