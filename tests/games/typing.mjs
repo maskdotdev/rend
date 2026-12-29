@@ -6,7 +6,6 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { root } from "../../tools/pixels/build.mjs"
-import { portable } from "../../tools/export/portable.mjs"
 import { share } from "../pixels/sharing.mjs"
 
 process.chdir(root)
@@ -41,7 +40,7 @@ async function check() {
   const screen = make({ screen: { min: [480, 300], max: [1024, 1024] }, messages: { words: 8, queue: 2 } })
   const game = make()
   await assert.rejects(native(game), /text fields.*--target web/)
-  await assert.rejects(portable(game), /text fields.*--target web/)
+  assert.throws(() => execFileSync("./rend", ["export", "guestbook", "--target", "windows"], { cwd: dir, encoding: "utf8", stdio: "pipe" }), /text fields.*--target web/)
   const world = await machine(game)
   const { openTape, worldHash } = world.codec
   assert.equal(game.history, 44)

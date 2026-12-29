@@ -5,13 +5,13 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { tools } from "../../tools/lib/tools.mjs"
-import { sessionHeader } from "../../tools/export/portable.mjs"
+import { sessionHeader } from "../../tools/export/resolver.mjs"
 import { tapeHeader } from "../../tools/pixels/tape.mjs"
 
 export async function portable(dir, { sized, library, artwork, wasm }, game, bytes) {
   const project = await sized(game), lib = await library(project)
   writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(project))
-  writeFileSync(join(dir, "cartridge.h"), sessionHeader(project))
+  writeFileSync(join(dir, "cartridge.h"), await sessionHeader(project))
   mkdirSync(join(dir, "game"))
   cpSync(await wasm(project, false, true), join(dir, "game/game.wasm"))
   writeFileSync(join(dir, "game/game.bin"), inflateSync(readFileSync(await artwork(project)).subarray(4)))

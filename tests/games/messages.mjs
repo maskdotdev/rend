@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { sessionHeader } from "../../tools/export/portable.mjs"
+import { sessionHeader } from "../../tools/export/resolver.mjs"
 import { createMessages } from "../../platform/web/messages.mjs"
 import { tapeCodec } from "../../tools/pixels/tape.mjs"
 import { root, tapeScript } from "../../tools/pixels/build.mjs"
@@ -52,7 +52,10 @@ async function check() {
   }
   writeFileSync(config, JSON.stringify(raw))
   await assert.rejects(native(game), /native Mac player cannot/)
-  assert.throws(() => cli("devices", "relay", "--on", "native"), error => /cannot carry messages/.test(error.stdout))
+  // Devices play messages from a recording. Without one nothing plays, and the command must not pass.
+  assert.throws(() => cli("devices", "relay", "--on", "native"), { status: 1, stdout:
+    "relay       not played, This game hears messages, and only a recording has some. Add --recording FILE.\n" +
+    "0 of 0 agree with Node after 10000 ticks. 1 not played.\n" })
   const { createMessages } = await load("platform/web/messages.mjs")
   const queue = createMessages({ words: 1, queue: 3 }, ({ deliver, room }) => {
     for (const left of [3, 2, 1]) { assert.equal(room(), left); deliver(16, new Uint32Array(1)) }
@@ -140,7 +143,7 @@ async function check() {
   if (process.argv.includes("--portable")) for (const settings of [game, continuous]) {
     const project = await sized(settings), lib = await library(project), module = await wasm(project, false, true)
     writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(project))
-    writeFileSync(join(dir, "cartridge.h"), sessionHeader(project))
+    writeFileSync(join(dir, "cartridge.h"), await sessionHeader(project))
     mkdirSync(join(dir, "game"), { recursive: true })
     cpSync(module, join(dir, "game/game.wasm"))
     const sdl = execFileSync("pkg-config", ["--libs", "--cflags", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
