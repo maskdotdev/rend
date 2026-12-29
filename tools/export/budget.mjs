@@ -8,7 +8,7 @@ const count = n => n.toLocaleString("en-US")
 // export.json. Raise one of these only together with the measurement in docs/platform-baseline.md that explains it.
 const playerLimits = { android: 700_000 }
 // A game answers for these parts itself. measure.py names them.
-const gameParts = ["game rules", "game machine code", "art"]
+const gameParts = ["game rules", "game machine code", "art", "icon"]
 
 /** Refuses a package whose player outgrew its target's limit, and names what is largest in it. The parts are those of
  *  `measure.py --parts` and cover the whole file, so nothing a download needs can be left out. */

@@ -9,6 +9,7 @@ import { backgroundBytes, pictureBytes, pictureArea } from "../pixels/packet-art
 import { playerBudget } from "./budget.mjs"
 import { decodeWebP, iconRgb } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
+import { artPng } from "../art/png.mjs"
 import { header } from "../pixels/host.mjs"
 import { tapeHeader } from "../pixels/tape.mjs"
 import { artwork, library, prepared, sized, streamModule, wasm } from "../pixels/build.mjs"
@@ -82,7 +83,9 @@ export async function portableArt(project, raw) {
 function portableBackdrop(page) {
   if (page.length < 30 || page.toString("ascii", 0, 4) !== "RIFF" || page.toString("ascii", 8, 16) !== "WEBPVP8 " ||
       (page.readUInt16LE(26) & 16383) > 4096 || (page.readUInt16LE(28) & 16383) > 4096) throw Error("Invalid portable backdrop")
-  return encodePng(decodeWebP(page))
+  const { width, height, data } = decodeWebP(page), colors = Buffer.alloc(width * height * 3)
+  for (let i = 0; i < width * height; i++) data.copy(colors, i * 3, i * 4, i * 4 + 3) // This kind of WebP has no alpha.
+  return artPng({ width, height, data: colors, channels: 3, level: 9 })
 }
 
 // Reuse a game's PNG entries in its Mac icon. The other packagers take

@@ -5,6 +5,8 @@ import { presentationFolders, sources } from "../../tools/pixels/sources.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { readFileSync, writeFileSync } from "node:fs"
 import { portableArt } from "../../tools/export/portable.mjs"
+import { decodeWebP } from "../../tools/export/resolver.mjs"
+import { alike } from "../../tools/pixels/lossless.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { presentation } from "../../tools/pixels/presentation.mjs"
 import { backgroundBytes, opened, packPackets } from "../../tools/pixels/packet-art.mjs"
@@ -26,15 +28,29 @@ test("desktop artwork converts each WebP and preserves page order, filters and P
   footer.writeUInt32LE(3, 8)
   footer.writeUInt32LE(bank.length, 24)
   footer.writeUInt32LE(1, 28)
-  const raw = Buffer.concat([bank, Buffer.alloc(-bank.length & 3), footer])
+  footer.writeUInt32LE(png.length, 20)
+  const block = (bank, info) => Buffer.concat([png, bank, Buffer.alloc(-(png.length + bank.length) & 3), info])
+  const raw = block(bank, footer)
   const result = await portableArt({ presentation: { quads: 1024 } }, raw)
   const tail = result.subarray(-44)
-  const pages = backgroundPages(result.subarray(0, tail.readUInt32LE(24)))
+  const pages = backgroundPages(result.subarray(png.length, png.length + tail.readUInt32LE(24)))
   assert.equal(pages.length, 3)
   assert.equal(tail.readUInt32LE(28), 1)
   assert.deepEqual(pages[0], png)
   assert.deepEqual(pages[2], png)
-  assert.equal(decodePng(pages[1]).width, webp.readUInt16LE(26) & 16383)
+  // The same colors as from WebP, in less than a PNG without row filters takes.
+  const room = decodeWebP(webp)
+  assert.deepEqual(decodePng(pages[1]), room)
+  assert.ok(pages[1].length < 0.9 * encodePng(room).length, `the room takes ${pages[1].length} bytes`)
+  // A package from before that still shows the same, and one with another picture does not.
+  const older = data => {
+    const bank = backgroundBytes([png, encodePng({ ...room, data }), png]), info = Buffer.from(footer)
+    info.writeUInt32LE(bank.length, 24)
+    return block(bank, info)
+  }
+  const other = Buffer.from(room.data)
+  other[4 * 1000] ^= 1
+  assert.ok(alike(result, older(room.data)) && !alike(result, older(other)))
   assert.deepEqual(await portableArt({ presentation: { quads: 1024 } }, result), result)
 })
 

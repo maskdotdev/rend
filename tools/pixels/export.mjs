@@ -519,7 +519,7 @@ export async function verify(project, { out, version, runs, json }, run) {
     if (raw && names.some(n => n !== "web" && n !== "online" && n !== "macos-arm64")) {
       const art = portable ? raw : await portableArt(project, raw)
       assets ??= art
-      need(assets.equals(art) || project.presentation?.quads && alike(assets, art), `${name} and ${reference.name} contain different presentation data`)
+      need(assets.equals(art) || project.presentation && alike(assets, art), `${name} and ${reference.name} contain different presentation data`)
     }
   }
   const play = { runs, ticks: (project.policies.length + 1) * runs * TICKS, rules: Number(reference.play[0].split(" ")[1]),

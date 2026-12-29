@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { inflateSync } from "node:zlib"
-import { atlasPages } from "../../platform/web/quads.mjs"
+import { atlasPages, backgroundPages } from "../../platform/web/quads.mjs"
 import { dense } from "../lib/embed.mjs"
 import { decodePng } from "../lib/png.mjs"
 import { packAtlas } from "./packet-art.mjs"
@@ -127,9 +127,11 @@ export function lighter(packed, squeeze = dense) {
 export function alike(one, two) {
   if (one.equals(two)) return true
   const [a, b] = [openAtlas(one), openAtlas(two)]
-  for (const { info } of [a, b]) info.writeUInt32LE(0, 20)
-  return a.info.equals(b.info) && a.before.equals(b.before) && a.after.equals(b.after) && a.pages.length === b.pages.length &&
-    a.pages.every((page, i) => page.equals(b.pages[i]) || same(colors(page), colors(b.pages[i])))
+  for (const { info } of [a, b]) info.fill(0, 20, 28) // the sizes of the atlas and the background
+  const show = (ours, theirs) => ours.length === theirs.length &&
+    ours.every((page, i) => page.equals(theirs[i]) || same(colors(page), colors(theirs[i])))
+  return a.info.equals(b.info) && a.before.equals(b.before) && show(a.pages, b.pages) &&
+    (a.after.equals(b.after) || a.after.length > 3 && b.after.length > 3 && show(backgroundPages(a.after), backgroundPages(b.after)))
 }
 
 // A browser can still open unaligned PNG and WebP directly.
