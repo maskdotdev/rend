@@ -208,6 +208,25 @@ class Footprint(unittest.TestCase):
         for text in "KiB (1,024 bytes)", "sunskip web", "512.0", "No wispwake packages":
             self.assertIn(text, done.stdout)
 
+    def test_only_a_page_that_names_its_compressor_may_be_packed_a_little_differently(self):
+        sizes = measure.measure_web(package("web", SUNSKIP))
+        for part in "compressedBytes", "shellBytes", "contentBytes":
+            near, far = sizes[part] * 19 // 20, sizes[part] * 4 // 5
+            for changes, fine in (({part: near, "compressor": "blood-2"}, True), ({part: far, "compressor": "blood-2"}, False),
+                                  ({part: None, "compressor": "blood-2"}, False), ({part: near}, False)):
+                with self.subTest(part=part, changes=changes):
+                    self.export("sunskip", 1, "web", SUNSKIP, changes=changes)
+                    if fine:
+                        self.report()
+                    else:
+                        self.refuse(f"receipt.json disagrees with index.html on {part}\n")
+        self.export("sunskip", 1, "web", SUNSKIP, changes={"downloadBytes": sizes["downloadBytes"] + 1, "compressor": "blood-2"})
+        self.refuse("disagrees with index.html on downloadBytes\n")
+        (self.root / "sunskip/v1/web").rename(self.root / "elsewhere")
+        packed = measure.measure_archive("macos", package("macos", SUNSKIP))["compressedBytes"]
+        self.export("sunskip", 1, "macos-arm64", SUNSKIP, changes={"compressedBytes": packed - 1, "compressor": "blood-2"})
+        self.refuse("on compressedBytes\n")
+
     def test_refuses_what_it_cannot_trust(self):
         self.refuse("no sunskip or wispwake v1")
         for field, value in ("sha256", "0" * 64), ("shellBytes", 1), ("files", []), ("version", 2), ("id", "org.rend.other"):

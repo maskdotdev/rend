@@ -291,9 +291,22 @@ fn outside(mut t: Tree) -> u32 fails { Invalid } {
     text
 }
 
+/// Behind the path of a file that is imported as a text.
+const AS_TEXT: str = "\u{0}text"
+
 fn source(mut t: Tree) -> u32 fails { Invalid } {
     let text = quoted(mut t)?
-    if is_word(t, "with") { fail wrong(t, t.token.from, "only JavaScript can be imported") }
+    let at = t.token.from
+    if accept_word(mut t, "with")? {
+        expect(mut t, "{")?
+        let key = outside(mut t)?
+        expect(mut t, ":")?
+        let value = quoted(mut t)?
+        let _ = accept(mut t, ",")?
+        expect(mut t, "}")?
+        if t.words[key.to_u64()] != "type" || t.words[value.to_u64()] != "text" { fail wrong(t, at, "only JavaScript, JSON and a file with { type: \"text\" } can be imported") }
+        text = intern(mut t, "${t.words[text.to_u64()]}$AS_TEXT")
+    }
     semicolon(mut t)?
     text
 }

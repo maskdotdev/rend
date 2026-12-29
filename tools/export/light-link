@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs wasm-ld with a 64 KiB stack and a hard limit of two 64 KiB pages.
-# light.mjs selects this script with BLOOD_WASM_LD and passes any earlier choice in REND_LIGHT_LD.
+# cartridge.blood selects this script with BLOOD_WASM_LD and passes any earlier choice in REND_LIGHT_LD.
 set -eu
 linker=${REND_LIGHT_LD:-}
 if [ -z "$linker" ]; then

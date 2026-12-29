@@ -135,7 +135,7 @@ test("Sunskip needs neither networking, maps, stage effects nor another game in 
   const slim = join(scratch, "minimal")
   for (const name of [
     "rend", "package.lock", "engine/package.blood", "engine/src", "engine/shaders/sprites.vert", "engine/shaders/sprites.frag",
-    "examples/sunskip", "tools/build-wasm", "tools/lib/tools.mjs", "tools/export", "tools/bundle", "platform/export", "platform/web",
+    "examples/sunskip", "tools/build-wasm", "tools/export", "tools/bundle", "platform/export", "platform/web",
   ]) cpSync(join(root, name), join(slim, name), { recursive: true })
   writeFileSync(join(slim, "workspace.blood"), 'Workspace { members: ["engine", "examples/sunskip"] }\n')
   function run(...args) {
@@ -213,12 +213,12 @@ test("check refuses a changed page and a receipt for anything else", () => {
   edited(join(game, "export.json"), set({ id: "org.rend.other" }), refuses(/Unexpected receipt/))
   for (const [fields, message] of [
     [{ id: "org.rend.wispwake" }, /Unexpected receipt/], [{ version: 2 }, /Unexpected receipt/],
-    [{ target: "linux" }, /Unexpected receipt/], [{ arch: "x64" }, /web player .* does not match/],
+    [{ target: "linux" }, /Unexpected receipt/], [{ arch: "x64" }, /Unexpected receipt/],
     [{ shellBytes: 1 }, /web shellBytes differs/], [{ files: [] }, /web files differs/],
   ]) edited(receipt, set(fields), refuses(message))
   // Even when an incorrect download is hashed again, its embedded identity must agree.
   edited(artifact, rule("org.rend.sunskip", "org.rend.someone"), () =>
-    edited(receipt, set({ sha256: sha256(readFileSync(artifact)) }), refuses(/web player .* does not match/)))
+    edited(receipt, set({ sha256: sha256(readFileSync(artifact)) }), refuses(/the page does not match the project or version/)))
   edited(artifact, bytes => String(bytes).replace(/<script id="game" .*?<\/script>/s, "$&$&"), () =>
     edited(receipt, set({ sha256: sha256(readFileSync(artifact)) }), refuses(/one .*game|duplicate .*game|web player .* does not match/i)))
 })
@@ -283,21 +283,21 @@ test("--player packages the same game for SDL, Blood or both, and check tells th
     ]) edited(receipt, set({ player }), refuses(/Unexpected receipt/))
     // Matching hashes cannot pass one player off as the other.
     for (const [to, from, player, message] of [
-      [blood, sdl, "blood", /RendPlayer None, expected 'blood'/], [sdl, blood, undefined, /RendPlayer 'blood', expected None/],
+      [blood, sdl, "blood", /has RendPlayer null, expected "blood"/], [sdl, blood, undefined, /has RendPlayer "blood", expected null/],
     ]) edited(to.artifact, () => readFileSync(from.artifact), () =>
       edited(to.receipt, () => set({ player })(readFileSync(from.receipt)), refuses(message)))
 
     // A packager that ignores the requested player cannot replace a good export.
     const kept = files(out)
     fails(["export", "sunskip", "--target", "macos", "--player", "blood", "--out", out],
-      /RendPlayer None, expected 'blood'/, { ...fake, LABEL: "sdl" })
+      /has RendPlayer null, expected "blood"/, { ...fake, LABEL: "sdl" })
     assert.deepEqual(files(out), kept)
 
     const single = player => JSON.parse(passes(
       ["export", "sunskip", "--target", "macos", "--player", player, "--out", out, "--version", "2", "--json"], fake)).exports
     assert.deepEqual(single("blood").map(e => e.player), ["blood"])
     fails(["export", "sunskip", "--target", "macos", "--out", out, "--version", "2"],
-      /RendPlayer 'blood'/, { ...fake, LABEL: "blood" })
+      /has RendPlayer "blood"/, { ...fake, LABEL: "blood" })
     assert.deepEqual(readdirSync(join(out, "sunskip/v2")), ["macos-arm64-blood"])
     assert.deepEqual(single("sdl").map(e => e.player), [undefined])
     assert.deepEqual(readdirSync(join(out, "sunskip/v2")).sort(), ["macos-arm64", "macos-arm64-blood"])
@@ -324,7 +324,7 @@ test("a failed export says why and keeps the last good one", () => {
   edited(join(game, "assets/atlas.png"), png => Buffer.concat([png, noise]),
     () => fails(["export", "sunskip"], /web content exceeds its 8 MiB budget/))
   edited(join(game, "src/sunskip.blood"), rule("a.score += 1", "a.score += nothing"),
-    () => fails(["export", "sunskip"], /sunskip\.blood[^]*nothing[^]*rend export: \.\/tools\/build-wasm failed/))
+    () => fails(["export", "sunskip"], /^rend export: \.\/tools\/build-wasm failed with \d+: [^]*sunskip\.blood[^]*nothing/))
   assert.deepEqual(files(home), kept)
 })
 
