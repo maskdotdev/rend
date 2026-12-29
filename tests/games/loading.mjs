@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writ
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
+import { pageHost } from "../../tools/lib/embed.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { difference, loadPlaywright } from "../../tools/pixels/pictures.mjs"
 
@@ -142,7 +143,7 @@ async function opening() {
 // Compare the shipped module with a byte-at-a-time implementation. Use a
 // non-square image, a short last strip, and every alpha including 0 and 255.
 async function strips(html) {
-  const script = inflateSync(Buffer.from(html.match(/from\(atob\("([^"]+)"/)[1], "base64")).toString()
+  const script = pageHost(html)
   const code = inflateSync(Buffer.from(script.match(/strips:"([^"]+)"/)[1], "base64"))
   assert(code.length < 8192)
   const { instance: { exports: kernel } } = await WebAssembly.instantiate(code)

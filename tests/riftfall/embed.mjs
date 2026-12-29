@@ -37,10 +37,11 @@ export async function checkEmbedding() {
   assert.throws(() => unpack(embed(Buffer.from([0, 1])), 1))
 
   assert.ok(ones.equals(open(embed(ones)).slice(0, 6)))
-  // A page of today and one from before its program was packed like the game.
+  // A current page and the two earlier forms of the base64 bootstrap.
   const program = 'const note = "é <"', stream = deflateSync(program)
   assert.equal(pageHost(`<script id="host">${embed(stream)}</script>`), program)
   assert.equal(pageHost(`<script type="module">try{atob("${stream.toString("base64")}")}`), program)
+  assert.equal(pageHost(`<script type="module">const encodedHost="${stream.toString("base64")}"</script>`), program)
   assert.throws(() => pageHost("<main></main>"), /no Rend web player/)
 
   // Cross two input chunks and exercise both the code and direct-to-Wasm paths.
