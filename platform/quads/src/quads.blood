@@ -56,8 +56,7 @@ pub fn draw(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width
 @export("rq_sample")
 pub fn sample(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
     mask: [u32], mut light: [u32], mut dst: [u32]) -> u32 {
-    if mask.len() != width.to_u64() + height.to_u64() || dst.len() != width.to_u64() * height.to_u64() { return 0 }
-    if picture(list, atlas, atlas_width, back, back_width, width, height, 0, mask, mut light, mut dst) { 1 } else { 0 }
+    if spots(list, atlas, atlas_width, back, back_width, width, height, mask, mut light, mut dst) { 1 } else { 0 }
 }
 
 /// Blood cannot call an export, so tests and other packages start here and at `render`.
@@ -110,6 +109,14 @@ struct Art { atlas: [u32], width: u64, height: u64, levels: [Level; 4], back: [u
 pub fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
     first_row: u32, mut light: [u32], mut dst: [u32]) -> bool {
     picture(list, atlas, atlas_width, back, back_width, width, height, first_row, [], mut light, mut dst)
+}
+
+/// Draws only the pixels where a marked column and a marked row meet. `mask` has a word for each column and then one for
+/// each row, and `dst` the whole picture.
+pub fn spots(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
+    mask: [u32], mut light: [u32], mut dst: [u32]) -> bool {
+    if mask.len() != width.to_u64() + height.to_u64() || dst.len() != width.to_u64() * height.to_u64() { return false }
+    picture(list, atlas, atlas_width, back, back_width, width, height, 0, mask, mut light, mut dst)
 }
 
 fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,

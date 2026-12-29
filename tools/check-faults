@@ -1,0 +1,7 @@
+#!/bin/sh
+# Breaks small games on purpose and expects ./rend check to notice. Name parts to run only those, such as `same flash`.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+for part do shift; set -- "$@" -k "$part:"; done
+# Each case plays whole checks, which use several cores themselves.
+BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=${BLOOD_JOBS:-3} exec ./rend blood test tools/pixels/faults "$@" --timeout=900 --format=compact

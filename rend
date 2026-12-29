@@ -146,11 +146,9 @@ if [ "${1:-}" = tools ]; then
     case "$#:${2:-}" in
         2:starter)
             need_wasm
-            node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' 2>/dev/null ||
-                die 'Install Node.js 20 or newer and put node on PATH.'
             "$root/rend" blood-path --prepare >/dev/null
-            printf 'Ready for ./rend new, dev and web export (Blood %s, %s, %s, Node %s)\n' \
-                "$blood_version" "$clang" "$wasm_ld" "$(node --version)" ;;
+            printf 'Ready for ./rend new, dev and web export (Blood %s, %s, %s)\n' \
+                "$blood_version" "$clang" "$wasm_ld" ;;
         2:native) need_clang 16 'Native builds'; printf '%s\n' "$clang" ;;
         # The checks also build code that Clang 16 and 17 reject.
         2:check) need_clang 18 'The checks'; printf '%s\n' "$clang" ;;

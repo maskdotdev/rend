@@ -47,7 +47,7 @@ test "what GLSL says of numbers, parts and calls holds" {
     provide { std.sys.Host } { assert shade_run("facts", shade_material(SHADE_FACTS), SHADE_ALL_TRUE) == "ok" }
 }
 
-test "the pulse of tests/pixels/check.mjs flashes" {
+test "a material that pulses flashes" {
     provide { std.sys.Host } {
         let parts = shade_files(["engine/shaders/draw.frag"])?
         parts.push(("pulse.frag", "void main() {\n    oColor = vec4(vec3(step(0.5, fract(uTime * 5.0))), 1.0);\n}\n"))

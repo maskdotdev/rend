@@ -26,7 +26,7 @@ priv struct CheckCount { runs: u64, wins: u64, losses: u64, unfinished: u64 }
 priv struct CheckJob { policy: str, ticks: u64, row: CheckRow, known: bool, part: Option<f64> }
 
 priv struct CheckState {
-    root: str, project: std.json.Value, compiler: str, folder: str, exe: str, recorder: str = "", portable: bool = false, paint: bool = false, drawer: str = "", game: str, policies: Vec<str>, typed: bool,
+    root: str, project: std.json.Value, compiler: str, folder: str, exe: str, recorder: str = "", portable: bool = false, paint: bool = false, viewed: bool = false, game: str, policies: Vec<str>, typed: bool,
     seed: u64, full: bool, slow: f64, span: u64, visual: bool, judged: bool, parts: Vec<CheckPart>,
     seen: Map<str, (u64, u64)>, // each kind of fault, with the check and the place of its finding
     stems: Map<str, u64>, // names of recordings
@@ -50,7 +50,7 @@ priv fn check_state(root: str, project: std.json.Value, compiler: str, folder: s
 /// `folder` is relative to the repository and receives the recordings that show a problem. `files` are recordings whose
 /// messages are moved.
 priv fn check_game(root: str, project: std.json.Value, compiler: str, folder: str, seed: u64, full: bool, files: Vec<str> = []) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Invalid } {
     let started = std.sys.Clock.now()
     let s = check_state(root, project, compiler, folder, seed, full)
     s.files = files.clone()
@@ -90,7 +90,7 @@ priv fn check_unbuilt(mut s: CheckState, problem: str) {
 }
 
 priv fn check_run(mut s: CheckState)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Invalid } {
     check_heard(mut s)?
     check_samples(mut s)?
     check_summary(mut s)
@@ -123,10 +123,7 @@ priv fn check_summary(mut s: CheckState) {
     if s.judged && s.frames > 0 {
         let shown = field(s.project, "presentation")
         s.parts[CHECK_FLASH].tried.push("${check_plural(s.frames, "frame")} drawn, up to ${s.span} in a row from different parts of a run, judged against WCAG 2.3.1.")
-        if s.drawer != "" {
-            let spots = check_spots(typed_whole(s.project, "width"), typed_whole(s.project, "height"))
-            s.parts[CHECK_FLASH].tried.push("The CPU refused the game's own material, so ${s.drawer} drew its quads. The measurement read ${typed_commas(spots)} pixels of each picture.")
-        } else if explain_truthy(field(shown, "quads")) {
+        if explain_truthy(field(shown, "quads")) {
             s.parts[CHECK_FLASH].tried.push("Its quads were drawn on the CPU, which every graphics card is compared with.")
         } else if explain_truthy(shown) {
             let width = typed_whole(s.project, "width")
@@ -141,7 +138,7 @@ priv fn check_summary(mut s: CheckState) {
     let done: Vec<str> = []
     if s.ticks > 0 { done.push("${check_plural(s.ticks, "native tick")} played.") }
     if s.frames > 0 {
-        let by = if s.paint { "by the native recorder" } else { "in Wasm" }
+        let by = if s.paint { "by the native recorder" } else if s.viewed { "in machine code" } else { "in Wasm" }
         done.push("${check_plural(s.frames, "frame")} drawn $by.")
     }
     if !done.is_empty() { s.parts[CHECK_TRAP].tried.push(std.text.join(done, " ")) }

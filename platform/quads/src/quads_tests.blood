@@ -562,6 +562,27 @@ test "bands make the same picture" {
     }
 }
 
+test "the measured pixels are those of the whole picture and the others stay" {
+    let atlas = steps()
+    let back = [0xff0000ffu32, 0xff00ff00]
+    for seed in 0..40u32 {
+        let list = crowd(seed)
+        let whole = drawn_at(list, atlas, 53, 47)
+        let mask = filled(100, 0)
+        for i in 0..100u64 { if (i * 7 + seed.to_u64()) % 5 < 2 { mask[i] = 1 } }
+        let out = filled(53 * 47, UNTOUCHED)
+        let light = filled(53 * 47, 0)
+        assert spots(list, atlas, 8, back, 2, 53, 47, mask, mut light, mut out)
+        for y in 0..47u64 {
+            for x in 0..53u64 {
+                let i = y * 53 + x
+                assert out[i] == if mask[x] != 0 && mask[53 + y] != 0 { whole[i] } else { UNTOUCHED }
+            }
+        }
+        assert !spots(list, atlas, 8, back, 2, 53, 47, mask[..99], mut light, mut out)
+    }
+}
+
 test "every pixel is opaque and no list traps" {
     for seed in 0..40u32 {
         for p in drawn_at(crowd(seed), steps(), 53, 47) { assert p >= BLACK }

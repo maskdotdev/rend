@@ -122,61 +122,6 @@ export async function pictures(project, use, { card = false } = {}) {
   }
 }
 
-/** The first line of what went wrong, without the name of the call that Playwright puts before it. */
-export const pageError = ({ message }) => message.split("\n")[0].replace(/^\w+\.\w+: (?:Error: )?/, "").trim()
-
-/** The flash meter's pixels of a game with quads, drawn by its real presenter. `sample` takes lists in base64 and gives
- *  the RGBA at the chosen columns and rows, picture after picture. `drawnBy` names the renderer that ran. */
-export async function sampler(project, spots) {
-  if (!project.presentation?.quads) throw Error("Only a game with quads is sampled in Chromium")
-  const { page, gpu, version, close } = await fast(project, spots)
-  return { drawnBy: `Chromium ${version} with WebGL on ${gpu}`, close, async sample(lists) {
-    const samples = Buffer.from(await page.evaluate(lists => window.sample(lists), lists), "base64")
-    if (samples.length !== lists.length * spots.xs.length * spots.ys.length * 4) throw Error("Chromium returned incomplete samples")
-    return samples
-  } }
-}
-
-/** Collects the frames of one run, since asking the browser for each would cost a round trip. `deliver` gets samples and
- *  how many pictures they show, in order. After a failure nothing more is drawn, and `finish` says what arrived before. */
-export function batches(sample, deliver, { most = 32, room = 4 << 20 } = {}) {
-  let lists = [], size = 0, shown = 0, failure = ""
-  let delivered, writeError
-  async function flush() {
-    if (failure || !lists.length) return
-    const batch = lists
-    let samples
-    lists = []
-    size = 0
-    try { samples = await sample(batch) } catch (error) {
-      failure = pageError(error) || "It gave no reason."
-      return
-    }
-    // Overlap the pipe to the Blood meter with the next draw. Do not
-    // queue another write until the previous one has drained.
-    await delivered
-    if (writeError) throw writeError
-    delivered = Promise.resolve(deliver(samples, batch.length)).catch(error => { writeError = error || Error("Sample delivery failed") })
-    shown += batch.length
-  }
-  return {
-    async add(frame) {
-      if (failure) return
-      const list = commands(frame).toString("base64") // a copy, since the game draws over its memory
-      if (lists.length && size + list.length > room) await flush()
-      lists.push(list)
-      size += list.length
-      if (lists.length >= most) await flush()
-    },
-    async finish() {
-      await flush()
-      await delivered
-      if (writeError) throw writeError
-      return { shown, failure }
-    },
-  }
-}
-
 /** How far two RGBA pictures of quads are apart, over every pixel and color: the mean, the share of pixels that are off by
  *  more than 8, the worst value and the mean of the worst square of 8 x 8 pixels. `same` holds the limits of
  *  docs/drawing.md. Two honest renderers stay below them. One missing thing shows only in its own square. */

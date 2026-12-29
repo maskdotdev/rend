@@ -87,7 +87,7 @@ priv fn shots_play(root: str, project: std.json.Value, builds: [ShotBuild], tape
         others.push(picture_reel(modules[i - 1], builds[i].bytes, project, art, tape, live)?)
     }
     let end = if builds[0].now && picture_heavy(project, tape, moments.len() * pace.between) {
-        picture_native(root, project, art, tape, moments, pace, { move shot =>
+        picture_native(root, project, art, tape, moments, pace, [], [], { move shot =>
             let row: Vec<PictureShot> = [move shot]
             for i in 0..others.len() { if picture_next(modules[i], mut others[i], tape, moments, pace)? is .Some(other) { row.push(other) } }
             take(move row)

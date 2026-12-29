@@ -133,9 +133,9 @@ The native renderer compiles the fragment program into the recorder. It takes th
 
 The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for every game. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
 
-Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels, typed quads with a single PNG atlas and background, and [sprite and stage shaders](#pack-and-draw-with-blood) with standard vertices. Dynamic screens, custom quad materials and artwork recipes still need host support. When Node and the WebAssembly toolchain are available, the default command also plays the independent Wasm build. Its picture host supplies the other renderers, including artwork and supported shaders. When the CPU refuses a custom quad material, the host tries one headless [Chromium](preview.md#set-up-a-workstation) session for the batch. The same WebGL presenter as the player draws each sampled frame. Only the selected pixels return to the Blood flash meter. A missing browser, failed shader or interrupted draw leaves the check incomplete.
+Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels, typed quads with a single PNG atlas and background, and [sprite and stage shaders](#pack-and-draw-with-blood) with standard vertices. The default command also builds the game's WebAssembly module and plays it in [Blood's own machine](engineering-plan.md#blood-self-sufficiency), so machine code and the module check each other. That pass draws every other renderer too, including dynamic screens and quads with a material of their own. Only the selected pixels go to the flash meter. No part of it needs Node or a browser.
 
-Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. When Node or the host source is absent, the command runs that native path automatically. Run the default command with the web tools installed before claiming cross-target agreement.
+Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. Run the default command before claiming cross-target agreement.
 
 | Check | What counts as broken |
 | --- | --- |
@@ -154,7 +154,7 @@ Each line gives its sample size, and what could not be checked is listed as **no
 
 Flashing is judged on real pictures of every renderer. The shaders of [sprites and stages](games.md#see-it-without-a-window) run only on the pixels that the measurement reads, 20,736 of them at 960 × 540. Each has the same color as in the whole picture, so nothing the full size would report can hide. The command under a finding makes a sheet of the second that failed. Fast scenery with many small lights can fail too, so look before you decide what to change.
 
-For custom quad materials the CPU cannot draw, Chromium runs the game's WebGL presenter. The check reads up to eight frames together, keeping the same sample positions and frame order. Larger frames are read in smaller groups or one at a time. A missing browser, shader error or failed read leaves flashing **not checked**. The report names the renderer that ran.
+A material that the painter refuses leaves flashing **not checked**, with the file and line that it refused.
 
 Two settings in `export.json` answer what no bot can know. The report repeats them.
 

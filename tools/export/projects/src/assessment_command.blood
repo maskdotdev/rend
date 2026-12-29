@@ -7,7 +7,7 @@ priv fn assess_help(op: str) -> str {
 
 Play native batches and replay samples. Report broken rules, evidence and any checks that
 could not run. --full gives slow games ten times the budget and draws longer samples.
---native skips the independent WebAssembly player and reports any missing coverage.
+--native leaves out the WebAssembly build and reports any missing coverage.
 With recordings it also plays those with the game's messages later, twice or never.
 A finding exits with status 1. Passing says nothing about how much fun the game is."#
     }
@@ -18,13 +18,13 @@ A finding exits with status 1. Passing says nothing about how much fun the game 
 Repeat --goal and --knob to combine goals and search up to six whole-number constants.
 Examples include 'lead wins 40..60%', 'lead lasts 30s 70%..' and 'lead hits ..4'.
 The search gets 30 seconds by default. Each proposal must pass fresh seeds and a
-build from its source patch. The game's files stay unchanged. --native skips the WebAssembly player."#
+build from its source patch. The game's files stay unchanged. --native leaves out the WebAssembly build."#
 }
 
 // A report can describe a failed check or an unmet goal. Print it on stdout
 // and signal that distinction to callers without converting it to a CLI error.
 priv fn assessment_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Invalid } {
     let check = op == "check"
     let given = Map.new<str, str>()
     let goals: Vec<str> = []

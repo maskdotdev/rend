@@ -8,9 +8,16 @@ struct Camera {
     pages: Vec<Page>, backs: Vec<Page>,
     /// What the renderer reads: one page, or several behind a table with the width and the words of each.
     atlas: Vec<u32>, changed: bool,
+    /// The columns and rows of a picture that the host wants, or none for all of it.
+    xs: Vec<u64>, ys: Vec<u64>,
 }
 
-fn Camera.new() -> Camera { Camera { pages: [], backs: [], atlas: [], changed: true } }
+/// Where the stage lies on a picture, and which background it has. It is as large as the picture allows, in whole pixels, in
+/// the middle and in black.
+@derive(Copy)
+struct Stage { page: u64, w: u64, h: u64, left: u64, top: u64 }
+
+fn Camera.new() -> Camera { Camera { pages: [], backs: [], atlas: [], changed: true, xs: [], ys: [] } }
 
 /// Every color multiplied by its alpha and rounded to the nearest.
 fn multiplied(mut pixels: [u32]) {
@@ -56,8 +63,7 @@ fn Camera.ready(mut c: Camera) fails { Refused } {
     for page in c.pages { c.atlas.append_cloned(page.texels) }
 }
 
-/// Draws rows of the piece. The stage is as large as the picture allows, in whole pixels, in the middle and in black.
-fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { Refused } {
+fn Camera.stage(c: Camera, shot: Shot) -> Stage fails { Refused } {
     let list = shot.list.view_of()
     if list.len() < 40 { fail Refused { message: "Incomplete quad list" } }
     let page = list[17].to_u64() & 0xffff
@@ -68,8 +74,43 @@ fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { 
     let flat = shot.width * stage_height > shot.height * stage_width
     let w = if flat { shot.height * stage_width / stage_height } else { shot.width }
     let h = if flat { shot.height } else { shot.width * stage_height / stage_width }
-    let left = (shot.width - w) / 2
-    let top = (shot.height - h) / 2
+    Stage { page, w, h, left: (shot.width - w) / 2, top: (shot.height - h) / 2 }
+}
+
+fn Camera.texels(c: Camera) -> [u32] { if c.pages.len() == 1 { c.pages[0].texels.view_of() } else { c.atlas.view_of() } }
+
+/// The width of a single page. Several have theirs in the table before them.
+fn Camera.across(c: Camera) -> u32 { if c.pages.len() == 1 { c.pages[0].width.to_u32() } else { 0 } }
+
+const BAD_LIST: str = "The renderer refused the list. Check the quad kinds, pages and source rectangles."
+
+fn Camera.meter(mut c: Camera, xs: Vec<u64>, ys: Vec<u64>) { c.xs = xs.clone(); c.ys = ys.clone() }
+
+/// The colors where the columns and the rows of the host meet, row by row.
+fn Camera.spots(c: Camera, shot: Shot) -> Vec<u8> fails { Refused } {
+    let Stage { page, w, h, left, top } = c.stage(shot)?
+    let mask = Vec.filled(w + h, 0u32)
+    for x in c.xs { if x >= left && x < left + w { mask[x - left] = 1 } }
+    for y in c.ys { if y >= top && y < top + h { mask[w + y - top] = 1 } }
+    let light = Vec.filled((w + 3) / 4 * ((h + 3) / 4), 0u32)
+    let drawn = Vec.filled(w * h, 0u32)
+    if !quads.spots(shot.list, c.texels(), c.across(), c.backs[page].texels, c.backs[page].width.to_u32(), w.to_u32(), h.to_u32(),
+        mask, mut light, mut drawn) { fail Refused { message: BAD_LIST } }
+    let out = Vec.filled(4 * c.xs.len() * c.ys.len(), 0u8)
+    let at = 0u64
+    for y in c.ys {
+        for x in c.xs {
+            let inside = y >= top && y < top + h && x >= left && x < left + w
+            out.put_u32_le(at, if inside { drawn[(y - top) * w + x - left] } else { 0xff000000 })
+            at += 4
+        }
+    }
+    out
+}
+
+/// Draws rows of the piece.
+fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { Refused } {
+    let Stage { page, w, h, left, top } = c.stage(shot)?
     let out = Vec.filled((last - first) * shot.w * 4, 0u8)
     // The rows of the stage among these.
     let from = std.num.max(first, top)
@@ -77,11 +118,9 @@ fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { 
     let drawn = Vec.filled(if to > from { w * (to - from) } else { 0 }, 0u32)
     if to > from {
         let light = Vec.filled((w + 3) / 4 * ((h + 3) / 4), 0u32)
-        let single = c.pages.len() == 1
-        let atlas = if single { c.pages[0].texels.view_of() } else { c.atlas.view_of() }
-        if !quads.render(list, atlas, if single { c.pages[0].width.to_u32() } else { 0 }, c.backs[page].texels, c.backs[page].width.to_u32(),
+        if !quads.render(shot.list, c.texels(), c.across(), c.backs[page].texels, c.backs[page].width.to_u32(),
             w.to_u32(), h.to_u32(), (from - top).to_u32(), mut light, mut drawn) {
-            fail Refused { message: "The renderer refused the list. Check the quad kinds, pages and source rectangles." }
+            fail Refused { message: BAD_LIST }
         }
     }
     let at = 0u64

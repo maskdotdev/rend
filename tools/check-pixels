@@ -51,7 +51,7 @@ check_phase 'Typed worlds'
 node tests/pixels/worlds.mjs
 check_phase 'Shaders, devices and renderer tests'
 node tests/shade/native.mjs
-node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/samples.mjs
+node --test tests/shade/painter.mjs tests/shade/metal.mjs
 node --test tests/pixels/closeups.mjs tests/pixels/motion.mjs
 node --test tests/bundle/check.mjs
 node --test tests/wasm/check.mjs
@@ -72,9 +72,7 @@ else
 fi
 node tests/pixels/quads.mjs cpu
 check_phase 'Fault detection'
-if [ "${1:-}" = --live ]; then node tests/pixels/check.mjs --browser
-else node tests/pixels/check.mjs
-fi
+./tools/check-faults
 check_phase 'Tuning'
 node tests/pixels/tune.mjs
 check_phase 'Replay inspection'
