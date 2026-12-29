@@ -17,7 +17,7 @@ open "$folder/Sunskip.app"
 
 Open the app from Finder or use `open`. The signed bundle sets `MallocSpaceEfficient=1` and `MallocMaxMagazines=1` for this process. The game runs on the main thread and can share a small allocation pool across CPU cores. [Launch Services sets these options when opening a bundle](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/LaunchServicesKeys.html). Running `Contents/MacOS/Sunskip` directly skips this step. [Apple’s allocator](https://github.com/apple-oss-distributions/libmalloc/blob/main/src/malloc.c) can change between OS versions, so repeat the measurement on each target Mac.
 
-The app targets macOS 12 or later and is signed ad hoc for local use. Developer signing and notarization are separate distribution steps. The SDL, Blood OpenGL and light versions use the same save at `~/Library/Application Support/Rend/org.rend.sunskip/checkpoint.bin`. Close one player before opening another.
+The app targets macOS 14.4 or later and is signed ad hoc for local use. Developer signing and notarization are separate distribution steps. The SDL, Blood OpenGL and light versions use the same save at `~/Library/Application Support/Rend/org.rend.sunskip/checkpoint.bin`. Close one player before opening another.
 
 ## Choose a renderer
 

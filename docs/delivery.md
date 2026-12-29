@@ -34,7 +34,7 @@ The [Blood target table](https://github.com/anomalyco/blood/blob/dev/docs/target
 | Linux | GNU/Linux arm64 and x64 ZIPs, SDL and OpenGL 3.3. Ran in an Ubuntu VM with software graphics and x64 translation. | Distribution and physical GPU coverage, controllers and a native x64 host |
 | Windows | LLVM-MinGW x64 and arm64 ZIPs with SDL and OpenGL 3.3. The x64 app ran under Wine. | Native Windows on both processors, driver and DPI coverage, controllers and signing |
 | Web | Single offline HTML file with Blood Wasm and WebGL 2. Tested with Chromium and WebKit. | Physical mobile browsers, longer storage eviction and GPU coverage |
-| iPhone and iPad | iOS 17+ arm64, SDL and OpenGL ES 3. Separate Simulator and unsigned device apps. | Provisioning, real phones and tablets, safe areas, thermal behavior and distribution |
+| iPhone and iPad | iOS 17+ arm64, or 17.4+ for a session game, SDL and OpenGL ES 3. Separate Simulator and unsigned device apps. | Provisioning, real phones and tablets, safe areas, thermal behavior and distribution |
 | Android | API 28+ arm64 APK with a local test signature, SDL and OpenGL ES 3. Tested on an emulator. | Physical GPUs, battery and thermal checks, store bundle and production signing |
 | Xbox | Licensed toolchain and private platform adapter. Confirm console generations and execution options with the program. | Partner access, native code generation or approved host, kit, graphics and shader compiler, users, saves, suspend, commerce, certification |
 | PlayStation 4 | Confirm current PS4 title eligibility and obtain the appropriate Sony tools. Keep a private adapter. | PS4-specific toolchain, kit and publishing path, controller and account handling, shaders, saves, certification |

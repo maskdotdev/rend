@@ -119,7 +119,7 @@ priv fn kernel_stream(root: str, target: str, blocks: bool, baked: bool, adaptiv
         "scalar" => [],
         // Blood supports dynamic libraries on Intel Macs. Resolve relocations between its units with full LTO before
         // linking the Mach-O image.
-        "macos-x64" => ["--target", "x86_64-apple-macosx12.0", "--emit", "cdylib", "--lto", "full"],
+        "macos-x64" => ["--target", "x86_64-apple-macosx15.0", "--emit", "cdylib", "--lto", "full"],
         "windows-arm64" => ["--target", "aarch64-pc-windows-msvc", "--emit", "cdylib"],
         "native" => ["--emit", "staticlib"],
         _ => fail Invalid { message: "Cannot compile the picture decoder for '$target'" },
