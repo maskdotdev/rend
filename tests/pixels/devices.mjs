@@ -117,16 +117,18 @@ test("two phones on the page both count, and neither a bad address nor a lost co
 
 // Linking the library alone misses runtime functions the player calls after a trap.
 // Use the actual adapter even on a Mac with no phone connected or simulator running.
-if (process.platform === "darwin") for (const [sdk, target, triple] of [
-  ["iphoneos", "ios-arm64", "arm64-apple-ios17.0"],
-  ["iphonesimulator", "ios-simulator-arm64", "arm64-apple-ios17.0-simulator"],
+if (process.platform === "darwin") for (const [sdk, target] of [
+  ["iphoneos", "ios-arm64"],
+  ["iphonesimulator", "ios-simulator-arm64"],
 ]) {
   test(`the ${sdk} library links with the native player`, async t => {
     if (spawnSync("xcrun", ["--sdk", sdk, "--show-sdk-path"]).status !== 0) return t.skip("Install the " + sdk + " SDK")
+    const minimum = execFileSync("plutil", ["-extract", "MinimumOSVersion", "raw", "-o", "-", "platform/course/ios/Info.plist"], { encoding: "utf8" }).trim()
+    const triple = "arm64-apple-ios" + minimum + (sdk === "iphonesimulator" ? "-simulator" : "")
     const lib = await library(await sized(readGame("particles")), target)
     const dir = mkdtempSync(join(tmpdir(), "rend-link-"))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
-    execFileSync("xcrun", ["--sdk", sdk, "clang", "-target", triple, "-dynamiclib", "-DREND_NATIVE",
+    execFileSync("xcrun", ["--sdk", sdk, "clang", "-target", triple, "-Wl,-fatal_warnings", "-dynamiclib", "-DREND_NATIVE",
       "-I", lib, "-I", "platform/desktop",
       "platform/portable/native.c", join(lib, "game.a"), "-o", join(dir, "player.dylib")])
   })
