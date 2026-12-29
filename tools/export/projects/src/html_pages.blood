@@ -110,10 +110,13 @@ priv fn pages_lighter(pages: Pages, packed: [u8], dense: bool) -> Vec<u8> needs 
     let block = packet_prefix(packed)?
     let place = pages_atlas(block)?
     let list = pages_list(block[place.from..place.to])?
+    let empty = packet_empty(8, 8)
     let made: Vec<Vec<u8>> = []
     let changed = false
     for page in list {
-        let small = pages_get(pages, .Smaller, page)?
+        // A page knows the black picture of a game without artwork by its bytes, see black_page in platform/stream/, and
+        // then keeps it away from the graphics card.
+        let small = if page == empty { page.clone() } else { pages_get(pages, .Smaller, page)? }
         if small.len() != page.len() { changed = true }
         made.push(small)
     }
