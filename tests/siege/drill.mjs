@@ -8,7 +8,7 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { gzipSync } from "node:zlib"
-import { root } from "../../tools/siege/build.mjs"
+import { root } from "./build.mjs"
 
 export function observe() {
   const instantiate = WebAssembly.instantiate

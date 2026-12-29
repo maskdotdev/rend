@@ -223,7 +223,7 @@ test "dev: options have one meaning each" {
     assert dev_words(["moth", "--seed", "7", "--paused"]) == "moth 7 true false" && dev_words(["--seed=7", "moth"]) == "moth 7 false false"
     assert dev_words(["-h"]) == " - false true" && dev_words(["--", "--seed", "-"]) == "--seed+- - false false"
     assert dev_words(["moth", "--seed"]) == "--seed needs a value" && dev_words(["--paused=1"]) == "--paused takes no value"
-    assert dev_words(["--speed", "7"]) == "dev has no --speed option. See ./rend dev GAME --help"
+    assert dev_words(["--speed", "7"]) == "dev has no --speed option. See ./rend dev --help"
     let given = dev_given("dev", ["--seed", "4294967296"], ["--seed"], [])?
     assert (dev_number(given, "--seed", 0xffffffff) catch { Invalid { message } => { assert message == "--seed needs a whole number up to 4294967295."; .Some(1) } }) == (.Some(1))
     assert dev_number(given, "--port", 65535)?.is_none()

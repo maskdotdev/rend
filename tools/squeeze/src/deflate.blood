@@ -1,0 +1,303 @@
+// Deflate and zlib streams that are smaller than those of an ordinary packer. It chooses the matches by what their codes cost,
+// builds new codes from the choice and chooses again. A browser unpacks them like any other.
+namespace squeeze
+
+priv const DEFLATE_WINDOW: u64 = 32768
+priv const DEFLATE_LONGEST: u64 = 258
+priv const DEFLATE_DEPTH: u64 = 4096
+priv const DEFLATE_ROUNDS: u64 = 12
+/// The smallest piece that gets codes of its own.
+priv const DEFLATE_PIECE: u64 = 512
+priv const DEFLATE_ORDER: [u64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+priv const DEFLATE_END: u64 = 256
+
+/// One run of the stream with codes of its own. `items` counts literals, the end and lengths, `ways` the distances.
+priv struct DeflateBlock { from: u64, to: u64, start: u64, end: u64, items: Vec<u32>, ways: Vec<u32>, bits: u64 = 0 }
+
+/// The lengths of its codes, and how they are written down.
+priv struct DeflateCodes { items: Vec<u8>, ways: Vec<u8>, row: Vec<u32>, marks: Vec<u8>, bits: u64 }
+
+/// The symbol of a length, the bits that follow it and their value.
+priv fn deflate_length(len: u64) -> (u64, u64, u64) {
+    if len == 258 { return (285, 0, 0) }
+    let past = len - 3
+    if past < 8 { return (257 + past, 0, 0) }
+    let bits = 61 - past.leading_zeros()
+    (257 + 4 * (bits + 1) + (past >> bits & 3), bits, past & ((1 << bits) - 1))
+}
+
+priv fn deflate_way(distance: u64) -> (u64, u64, u64) {
+    let past = distance - 1
+    if past < 4 { return (past, 0, 0) }
+    let bits = 62 - past.leading_zeros()
+    (2 * (bits + 1) + (past >> bits & 1), bits, past & ((1 << bits) - 1))
+}
+
+/// A choice is one byte, or a length with its distance in the high bits.
+priv fn deflate_choice(len: u64, distance: u64) -> u32 { (distance << 16 | len).to_u32() }
+
+fn deflate(raw: [u8]) -> Vec<u8> {
+    let finds = finds_all(raw, DEFLATE_WINDOW, DEFLATE_LONGEST, DEFLATE_DEPTH, false)
+    // Guess first that every byte and every match costs about the same.
+    let first = DeflateBlock { from: 0, to: 0, start: 0, end: raw.len(), items: Vec.filled(286, 1), ways: Vec.filled(30, 1) }
+    for byte in raw { first.items[byte.to_u64()] += 1 }
+    for i in 257..286 { first.items[i] += (raw.len() / 64).to_u32() }
+    let blocks: Vec<DeflateBlock> = []
+    blocks.push(first)
+    let best: Vec<u8> = []
+    let idle: u64 = 0
+    for _ in 0..DEFLATE_ROUNDS {
+        let choices = deflate_choose(raw, finds, blocks)
+        blocks = deflate_split(choices)
+        let out = deflate_write(raw, choices, blocks)
+        if best.is_empty() || out.len() < best.len() { best = out; idle = 0 } else { idle += 1 }
+        if idle == 4 { break }
+    }
+    best
+}
+
+/// The cheapest way through all bytes with the prices of these blocks.
+priv fn deflate_choose(raw: [u8], finds: Finds, blocks: Vec<DeflateBlock>) -> Vec<u32> {
+    let n = raw.len()
+    let cost: Vec<i64> = Vec.filled(n + 1, i64.MAX)
+    let step: Vec<u32> = Vec.filled(n + 1, 0)
+    cost[0] = 0
+    let at: u64 = 0
+    for block in blocks {
+        let items: Vec<u32> = []
+        codes_prices(block.items, mut items)
+        let ways: Vec<u32> = []
+        codes_prices(block.ways, mut ways)
+        let lengths: Vec<i64> = Vec.filled(DEFLATE_LONGEST + 1, 0)
+        for len in 3..=DEFLATE_LONGEST {
+            let (item, bits, _) = deflate_length(len)
+            lengths[len] = items[item].to_i64() + bits.to_i64() * CODES_BIT
+        }
+        while at < block.end {
+            let here = cost[at]
+            let literal = here + items[raw[at].to_u64()].to_i64()
+            if literal < cost[at + 1] { cost[at + 1] = literal; step[at + 1] = 1 }
+            // A longer match can also stop early, so its distance counts for shorter ones when it is cheaper.
+            let from = finds.at[at]
+            let next = finds.at[at + 1]
+            let way: i64 = i64.MAX
+            let choice: u64 = 0
+            while next > from {
+                next -= 1
+                let distance = finds.list[next] & 0xffffffff
+                let (item, bits, _) = deflate_way(distance)
+                let price = ways[item].to_i64() + bits.to_i64() * CODES_BIT
+                if price < way { way = price; choice = distance }
+                let least = if next > from { (finds.list[next - 1] >> 32) + 1 } else { 3 }
+                let base = here + way
+                for len in least..=finds.list[next] >> 32 {
+                    let total = base + lengths[len]
+                    if total < cost[at + len] { cost[at + len] = total; step[at + len] = deflate_choice(len, choice) }
+                }
+            }
+            at += 1
+        }
+    }
+    let back: Vec<u32> = []
+    let end = n
+    while end > 0 {
+        let choice = step[end]
+        if choice >> 16 == 0 { back.push(raw[end - 1].to_u32()); end -= 1 } else { back.push(choice); end -= (choice & 0xffff).to_u64() }
+    }
+    back.reverse()
+    back
+}
+
+priv fn deflate_counted(choices: [u32], from: u64, to: u64, start: u64) -> DeflateBlock {
+    let out = DeflateBlock { from, to, start, end: start, items: Vec.filled(286, 0), ways: Vec.filled(30, 0) }
+    out.items[DEFLATE_END] = 1
+    for i in from..to {
+        let choice = choices[i].to_u64()
+        let distance = choice >> 16
+        if distance == 0 { out.items[choice] += 1; out.end += 1; continue }
+        let (item, _, _) = deflate_length(choice & 0xffff)
+        let (way, _, _) = deflate_way(distance)
+        out.items[item] += 1
+        out.ways[way] += 1
+        out.end += choice & 0xffff
+    }
+    out.bits = deflate_codes(out, true).bits
+    out
+}
+
+priv fn deflate_joined(a: DeflateBlock, b: DeflateBlock) -> DeflateBlock {
+    let out = DeflateBlock { from: a.from, to: b.to, start: a.start, end: b.end, items: [a.items[i] + b.items[i] for i in 0..286u64], ways: [a.ways[i] + b.ways[i] for i in 0..30u64] }
+    out.items[DEFLATE_END] = 1
+    out.bits = deflate_codes(out, true).bits
+    out
+}
+
+/// Starts with small pieces and joins neighbours as long as one description for both saves something.
+priv fn deflate_split(choices: [u32]) -> Vec<DeflateBlock> {
+    let blocks: Vec<DeflateBlock> = []
+    let from: u64 = 0
+    let start: u64 = 0
+    loop {
+        let to = std.num.min(from + DEFLATE_PIECE, choices.len())
+        let block = deflate_counted(choices, from, to, start)
+        start = block.end
+        from = to
+        blocks.push(block)
+        if from == choices.len() { break }
+    }
+    // joins[i] is what blocks i and i + 1 would be together.
+    let joins: Vec<DeflateBlock> = [deflate_joined(blocks[i - 1], blocks[i]) for i in 1..blocks.len()]
+    loop {
+        let best: u64 = 0
+        let gain: i64 = -1
+        for i in 0..joins.len() {
+            let saved = (blocks[i].bits + blocks[i + 1].bits).to_i64() - joins[i].bits.to_i64()
+            if saved > gain { gain = saved; best = i }
+        }
+        if gain < 0 { break }
+        blocks[best] = joins[best].clone()
+        let _ = blocks.try_remove(best + 1)
+        let _ = joins.try_remove(best)
+        if best > 0 { joins[best - 1] = deflate_joined(blocks[best - 1], blocks[best]) }
+        if best < joins.len() { joins[best] = deflate_joined(blocks[best], blocks[best + 1]) }
+    }
+    blocks
+}
+
+/// The codes of a block and all of its bits except those that follow a length or a distance, which are the same with any code.
+/// `quick` is good enough to compare blocks.
+priv fn deflate_codes(block: DeflateBlock, quick: bool) -> DeflateCodes {
+    let plain = deflate_described(block, codes_lengths(block.items, 15), codes_lengths(block.ways, 15), quick)
+    if quick { return plain }
+    let even = deflate_described(block, codes_lengths(codes_even(block.items), 15), codes_lengths(codes_even(block.ways), 15), quick)
+    if even.bits < plain.bits { even } else { plain }
+}
+
+/// Writes the lengths down as short as it goes. A row may repeat the last length or zeros, and each way to do so is tried with and
+/// without.
+priv fn deflate_described(block: DeflateBlock, items: Vec<u8>, move ways: Vec<u8>, quick: bool) -> DeflateCodes {
+    // Old readers want two distances.
+    let used: u64 = 0
+    for len in ways { if len > 0 { used += 1 } }
+    if used == 0 { ways[0] = 1; ways[1] = 1 } else if used == 1 { ways[if ways[0] > 0 { 1u64 } else { 0 }] = 1 }
+    let bits: u64 = 3
+    for i in 0..286 { bits += block.items[i].to_u64() * items[i].to_u64() }
+    for i in 0..30 { bits += block.ways[i].to_u64() * ways[i].to_u64() }
+    let all: Vec<u8> = []
+    for i in 0..deflate_used(items, 257) { all.push(items[i]) }
+    for i in 0..deflate_used(ways, 1) { all.push(ways[i]) }
+    let best = DeflateCodes { items: items.clone(), ways, row: [], marks: [], bits: u64.MAX }
+    for way in (if quick { 7u64 } else { 0 })..8 {
+        let row = deflate_row(all, way & 1 != 0, way & 2 != 0, way & 4 != 0)
+        let counts: Vec<u32> = Vec.filled(19, 0)
+        for mark in row { counts[(mark & 31).to_u64()] += 1 }
+        let marks = codes_lengths(counts, 7)
+        let size = bits + 14 + 3 * deflate_marks(marks)
+        for mark in row { size += marks[(mark & 31).to_u64()].to_u64() + (if mark & 31 == 16 { 2 } else if mark & 31 == 17 { 3 } else if mark & 31 == 18 { 7 } else { 0 }) }
+        if size < best.bits { best.bits = size; best.row = row; best.marks = marks }
+    }
+    best
+}
+
+priv fn deflate_used(lengths: [u8], least: u64) -> u64 {
+    let n = lengths.len()
+    while n > least && lengths[n - 1] == 0 { n -= 1 }
+    n
+}
+
+priv fn deflate_marks(marks: [u8]) -> u64 {
+    let n: u64 = 19
+    while n > 4 && marks[DEFLATE_ORDER[n - 1]] == 0 { n -= 1 }
+    n
+}
+
+/// The lengths with their repetitions: 16 for the last length 3 to 6 times, 17 for 3 to 10 zeros and 18 for 11 to 138. The
+/// number of times less the least is in the bits above the symbol.
+priv fn deflate_row(all: [u8], same: bool, few: bool, many: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let len = all[i].to_u32()
+        let run: u64 = 1
+        while i + run < all.len() && all[i + run] == all[i] { run += 1 }
+        i += run
+        if len == 0 {
+            while many && run >= 11 { let n = std.num.min(run, 138u64); out.push(18 | (n - 11).to_u32() << 5); run -= n }
+            while few && run >= 3 { let n = std.num.min(run, 10u64); out.push(17 | (n - 3).to_u32() << 5); run -= n }
+        } else if same && run >= 4 {
+            out.push(len)
+            run -= 1
+            while run >= 3 { let n = std.num.min(run, 6u64); out.push(16 | (n - 3).to_u32() << 5); run -= n }
+        }
+        for _ in 0..run { out.push(len) }
+    }
+    out
+}
+
+priv fn deflate_write(raw: [u8], choices: [u32], blocks: Vec<DeflateBlock>) -> Vec<u8> {
+    let out = Bits {}
+    for b in 0..blocks.len() {
+        let block = blocks[b]
+        let last = b + 1 == blocks.len()
+        let codes = deflate_codes(block, false)
+        let extra: u64 = 0
+        for i in 265..285 { extra += block.items[i].to_u64() * ((i - 261) / 4) }
+        for i in 4..30 { extra += block.ways[i].to_u64() * ((i - 2) / 2) }
+        // Bytes without any pattern travel as they are.
+        let size = block.end - block.start
+        if codes.bits + extra > 8 * size + 40 * (size / 65535 + 1) { deflate_stored(raw[block.start..block.end], last, mut out); continue }
+        bits_put(mut out, if last { 5 } else { 4 }, 3)
+        bits_put(mut out, deflate_used(codes.items, 257) - 257, 5)
+        bits_put(mut out, deflate_used(codes.ways, 1) - 1, 5)
+        let marks = deflate_marks(codes.marks)
+        bits_put(mut out, marks - 4, 4)
+        for i in 0..marks { bits_put(mut out, codes.marks[DEFLATE_ORDER[i]].to_u64(), 3) }
+        let spelled = codes_made(codes.marks)
+        for mark in codes.row {
+            let symbol = (mark & 31).to_u64()
+            bits_put(mut out, spelled[symbol].to_u64(), codes.marks[symbol].to_u64())
+            if symbol >= 16 { bits_put(mut out, (mark >> 5).to_u64(), if symbol == 16 { 2 } else if symbol == 17 { 3 } else { 7 }) }
+        }
+        let items = codes_made(codes.items)
+        let ways = codes_made(codes.ways)
+        for i in block.from..block.to {
+            let choice = choices[i].to_u64()
+            if choice >> 16 == 0 { bits_put(mut out, items[choice].to_u64(), codes.items[choice].to_u64()); continue }
+            let (item, more, rest) = deflate_length(choice & 0xffff)
+            bits_put(mut out, items[item].to_u64(), codes.items[item].to_u64())
+            bits_put(mut out, rest, more)
+            let (way, over, past) = deflate_way(choice >> 16)
+            bits_put(mut out, ways[way].to_u64(), codes.ways[way].to_u64())
+            bits_put(mut out, past, over)
+        }
+        bits_put(mut out, items[DEFLATE_END].to_u64(), codes.items[DEFLATE_END].to_u64())
+    }
+    bits_fill(mut out)
+    out.bytes
+}
+
+priv fn deflate_stored(raw: [u8], last: bool, mut out: Bits) {
+    let at: u64 = 0
+    loop {
+        let size = std.num.min(raw.len() - at, 65535u64)
+        bits_put(mut out, if last && at + size == raw.len() { 1 } else { 0 }, 3)
+        bits_fill(mut out)
+        bits_put(mut out, size, 16)
+        bits_put(mut out, size ^ 0xffff, 16)
+        for i in 0..size { out.bytes.push(raw[at + i]) }
+        at += size
+        if at == raw.len() { break }
+    }
+}
+
+/// The same with the frame of zlib, as browsers read it.
+fn zlib(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0x78, 0xda]
+    out.append_cloned(deflate(raw))
+    let a: u32 = 1
+    let b: u32 = 0
+    for byte in raw { a = (a + byte.to_u32()) % 65521; b = (b + a) % 65521 }
+    for shift in [8u32, 0] { out.push((b >> shift & 255).to_u8()) }
+    for shift in [8u32, 0] { out.push((a >> shift & 255).to_u8()) }
+    out
+}

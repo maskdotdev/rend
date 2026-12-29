@@ -1,5 +1,5 @@
-// Usage: node tests/siege-agent.mjs /absolute/path/to/siege-play
-// Plays the siege as an agent would, through runAgent and the helper built from tools/siege/play.c.
+// Usage: node tests/siege-agent.mjs /absolute/path/to/worker
+// Plays the siege as an agent would, through the worker in tools/siege/worker that ./rend siege starts.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -9,9 +9,9 @@ import { isAbsolute, join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-const helper = process.argv[2]
-if (!helper || !isAbsolute(helper)) {
-  console.error("Usage: node tests/siege-agent.mjs /absolute/path/to/siege-play")
+const worker = process.argv[2]
+if (!worker || !isAbsolute(worker)) {
+  console.error("Usage: node tests/siege-agent.mjs /absolute/path/to/worker")
   process.exit(2)
 }
 
@@ -20,26 +20,22 @@ after(() => rmSync(home, { recursive: true, force: true }))
 let files = 0
 const fresh = () => join(home, `case-${++files}.json`)
 
-const launcher = `import { runAgent } from ${JSON.stringify(new URL("../tools/siege/search.mjs", import.meta.url).href)}
-process.exitCode = await runAgent(process.argv[1], process.argv.slice(2))`
-
-function agentWith(exe, args) {
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e", launcher, "--", exe, ...args.map(String)],
-    { encoding: "utf8", maxBuffer: 2 ** 26 })
+function play(args) {
+  const child = spawnSync(worker, ["1000", ...args.map(String)], { encoding: "utf8", maxBuffer: 2 ** 26 })
   assert.equal(child.stderr, "")
   assert.match(child.stdout, /^[^\n]+\n$/, "exactly one line")
   return { status: child.status, ...JSON.parse(child.stdout) }
 }
 
 function agent(...args) {
-  const result = agentWith(helper, args)
+  const result = play(args)
   assert.equal(result.status, 0, result.message)
   assert.equal(result.ok, true)
   return result
 }
 
 function refused(status, reason, ...args) {
-  const result = agentWith(helper, args)
+  const result = play(args)
   assert.equal(result.ok, false, `${args.join(" ")} should fail`)
   assert.match(result.message, reason)
   assert.equal(result.status, status, result.message)
@@ -103,8 +99,8 @@ test("a cast after the end is refused", () => {
 
 test("impossible requests are refused with a reason", () => {
   for (const [reason, ...args] of [
-    [/playtest, search, sweep or replay/],
-    [/playtest, search, sweep or replay/, "toString"],
+    [/playtest, search, sweep, replay or session/],
+    [/playtest, search, sweep, replay or session/, "toString"],
     [/--ticks/, "playtest", "--ticks", "3601"],
     [/--ticks/, "playtest", "--ticks=-1"],
     [/--ticks/, "playtest", "--ticks", "1e3"],
@@ -124,12 +120,6 @@ test("impossible requests are refused with a reason", () => {
     [/one case file/, "replay"],
     [/cannot be read/, "replay", join(home, "missing.json")],
   ]) refused(2, reason, ...args)
-})
-
-test("a missing helper is an error, not an empty result", () => {
-  const result = agentWith(join(home, "nothing"), ["playtest"])
-  assert.equal(result.status, 2)
-  assert.match(result.message, /ENOENT/)
 })
 
 test("a saved playtest replays and is never replaced", () => {
@@ -288,30 +278,4 @@ test("a long search only reports casts that happened", () => {
     "a long window has room to cast a spell again")
   for (const { casts, tick } of late.top) for (const cast of casts) assert.ok(cast.tick < tick)
   agent("replay", file)
-})
-
-test("the helper refuses input it cannot use, with no partial result", () => {
-  for (const [args, input] of [
-    [[], ""],
-    [["play", "1234"], "0"],
-    [["play", "1234", "3601"], "0"],
-    [["play", "-1", "0"], "0"],
-    [["play", "1234", "10"], ""],
-    [["play", "1234", "10"], "1 5 2 700"],
-    [["play", "1234", "10"], "1 5 0 700 400"],
-    [["play", "1234", "10"], "1 5 4 700 400"],
-    [["play", "1234", "10"], "1 5 2 1536 400"],
-    [["play", "1234", "10"], "1 11 2 700 400"],
-    [["play", "1234", "10"], "2 5 2 700 400 4 3 700 400"],
-    [["search", "1234", "10", "10", "2"], "0 2 0"],
-    [["search", "1234", "10", "10", "2"], "0 1 1 9 2 700 400"],
-    [["search", "1234", "10", "10", "2"], "0 2 1 15 1 600 400 1 14 2 700 400"],
-    [["search", "1234", "3600", "0", "2"], "0 1 0"],
-    [["search", "1234", "3000", "601", "2"], "0 1 0"],
-  ]) {
-    const child = spawnSync(helper, args, { input, encoding: "utf8" })
-    assert.deepEqual([child.status, child.stdout], [2, ""], `${args.join(" ")} < ${input}`)
-    assert.match(child.stderr, /\S/)
-  }
-  assert.equal(existsSync(join(home, "nothing")), false)
 })

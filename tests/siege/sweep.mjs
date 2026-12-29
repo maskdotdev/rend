@@ -3,9 +3,9 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { roster } from "../../tools/siege/rosters.mjs"
+import { roster } from "./rosters.mjs"
 
-export function checkSweeps(cli, folder, helper, legion) {
+export function checkSweeps(cli, folder, legion) {
   const path = join(folder, "hardest.json")
   const seeds = [1234, 1235, 1236, 1237]
   const ticks = 161
@@ -92,20 +92,5 @@ export function checkSweeps(cli, folder, helper, legion) {
     assert.equal(JSON.parse(child.stdout).ok, false)
   }
   assert.deepEqual(readFileSync(path), before)
-  for (const bad of [[0xffffffff, 2, 1, 1, 0], [0, 0, 1, 1, 0], [0, 1, 1, 1, 2], [0, 1, 1, 1025, 0]]) {
-    const child = spawnSync(helper, ["sweep", ...bad])
-    assert.equal(child.status, 2)
-    assert.equal(child.stdout.length, 0)
-  }
-  for (const [input, ...bad] of [["0", 0, 0, 1, 1], ["0", 0, 1, 1, 1025], ["0", 0, 1, 1, 1, 0],
-    ["1 0 1 768", 0, 1, 1, 1], ["1 2 1 768 432", 0, 1, 1, 1], ["2 1 1 768 432 0 2 768 432", 0, 1, 1, 1],
-    ["1 1 1 1536 432", 0, 1, 1, 1], ["1 1 2 10 864", 0, 1, 1, 1],
-    ["2 1 1 768 432 1 1 768 432", 0, 128, 1, 8],
-    ["2 3500 1 100 200 3599 0 100 200", 1234, 2, 3600, 2]]) {
-    const child = spawnSync(helper, ["orders", ...bad], { input })
-    assert.equal(child.status, 2, `orders ${bad.join(" ")} < ${input}`)
-    assert.equal(child.stdout.length, 0)
-    assert.equal(child.stderr.toString().trim().split("\n").length, 1)
-  }
   console.log("Single-seed play, serial sweeps and parallel sweeps agree. Replayed the toughest seed.")
 }

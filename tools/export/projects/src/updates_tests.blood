@@ -19,7 +19,7 @@ test "ota game: misuse is explained before anything is touched" {
         ("sign probe --browser webkit", "sign does not accept --browser"), ("sign probe --target web", "sign does not accept --target"),
         ("sign probe --targets macos --page a.html", "--page is only for --targets web"), ("activate probe --page a.html", "activate does not accept --page"),
         ("create probe --targets web", "create does not accept --targets"), ("status probe --targets web", "status does not accept --targets"),
-        ("play probe --dir", "--dir needs a value"), ("play probe --port 3", "ota game has no --port option. See ./rend ota game GAME --help"),
+        ("play probe --dir", "--dir needs a value"), ("play probe --port 3", "ota game has no --port option. See ./rend ota game --help"),
         ("help", "took help"), ("sign probe -h", "took help"),
     ]
     for (line, said) in cases { assert "$line: ${updates_misuse(line)}" == "$line: $said" }

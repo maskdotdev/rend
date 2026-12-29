@@ -151,7 +151,7 @@ def main():
             with args.table.open("x", encoding="utf-8") as file:
                 file.write(table + "\n")
         if args.page:
-            subprocess.run(["node", str(ROOT / "tools/siege/tactics.mjs"), str(args.page)],
+            subprocess.run([str(ROOT / "rend"), "siege", "tactics", str(args.page.resolve())],
                            input=table, text=True, check=True)
             result["page"] = str(args.page)
     print(json.dumps(result))

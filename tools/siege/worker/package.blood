@@ -1,0 +1,1 @@
+Package { name: "warden", caps: [.Stdio, .Fs, .Clock, .Env, .Process, .Scheduler], deps: [Dep { name: "siege" }], entry: "warden.main", ffi: Ffi { symbols: ["clock"] } }

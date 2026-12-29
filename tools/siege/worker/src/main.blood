@@ -1,0 +1,65 @@
+// Everything about the siege that needs no window. ./rend siege starts this program with the number of fighters and
+// the words of the player, and siege.blood in tools/export/projects/src/ owns the players.
+//
+// Each command prints one line of JSON with `ok`, except for `session`, which answers one line for each request.
+// Exit status: 0 done, 1 a recording played differently, 2 the request or the file cannot be used.
+namespace warden
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc, Cpu } { launch(std.os.args()) }
+}
+
+priv fn launch(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, Cpu } {
+    let mode = if args.len() > 1 { args[1].clone() } else { "" }
+    if mode == "session" && args.len() == 2 { return talk(args[0].clone()) }
+    let status: u8 = 0
+    let report = try {
+        let roster = roster_of(if args.is_empty() { "" } else { args[0].clone() })?
+        let given = args[std.num.min(2u64, args.len())..]
+        let fighters = if roster.version == 1 { "" } else { "\"fighters\":${roster.fighters}," }
+        "{\"ok\":true,\"mode\":\"$mode\",$fighters${answer(roster, mode, given)?}}"
+    } catch {
+        Refusal { message, status: code } => {
+            status = code
+            "{\"ok\":false,\"mode\":${std.json.encode(mode)},\"message\":${std.json.encode(message)}}"
+        },
+    }
+    std.sys.Stdio.write_out("$report\n") ?? { status = 2 }
+    status
+}
+
+/// Answers requests until the input ends. Someone who stops listening ends it too.
+priv fn talk(fighters: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        serve(roster_of(fighters)?)?
+        0
+    } catch {
+        Refusal { message, status } => {
+            std.sys.Stdio.eprintln(message)
+            status
+        },
+        std.sys.IoError { kind, .. } => if kind is .BrokenPipe { 0 } else { 2 },
+    }
+}
+
+priv fn roster_of(fighters: str) -> Roster fails { Refusal } {
+    for r in ROSTERS { if "${r.fighters}" == fighters { return r } }
+    fail refused("choose 1000, 10000 or 100000 fighters")
+}
+
+priv fn answer(roster: Roster, mode: str, args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, Cpu } fails { Refusal } {
+    let cores = std.num.min(std.os.cpu_count(), MOST_JOBS.to_u64()).to_u32()
+    match mode {
+        "playtest" => playtest(roster, args)?,
+        "search" => search(roster, args, cores)?,
+        "sweep" => sweep(roster, args, cores)?,
+        "replay" => replay(roster, args)?,
+        "session" => fail refused("session reads JSON requests from standard input"),
+        "batch" => batch(roster, args)?,
+        "tape" => tape(roster, args)?,
+        "script" => script(roster, args)?,
+        "state" => whole_state(roster, args)?,
+        _ => fail refused("choose playtest, search, sweep, replay or session"),
+    }
+}

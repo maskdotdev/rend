@@ -1,0 +1,135 @@
+namespace squeeze
+
+/// Numbers without a pattern, the same in every run.
+priv struct Dice { state: u64 }
+priv fn dice_of(seed: u64) -> Dice { Dice { state: seed.wrapping_mul(0x9e3779b97f4a7c15) | 1 } }
+priv fn dice(mut d: Dice, sides: u64) -> u64 {
+    d.state ^= d.state << 13
+    d.state ^= d.state >> 7
+    d.state ^= d.state << 17
+    (d.state >> 8) % sides
+}
+
+/// Bytes with repetitions near and far, long and short, between others that are new.
+priv fn mixed(seed: u64, size: u64) -> Vec<u8> {
+    let d = dice_of(seed)
+    for _ in 0..8 { let _ = dice(mut d, 2) }
+    let kinds = 1 + dice(mut d, 255)
+    let out: Vec<u8> = []
+    while out.len() < size {
+        if out.len() > 4 && dice(mut d, 4) > 0 {
+            let near = if dice(mut d, 3) > 0 { std.num.min(out.len(), 40) } else { out.len() }
+            let back = 1 + dice(mut d, near)
+            let len = 1 + dice(mut d, if dice(mut d, 5) > 0 { 20 } else if dice(mut d, 2) > 0 { 400 } else { 9000 })
+            for _ in 0..std.num.min(len, size - out.len()) { let byte = out[out.len() - back]; out.push(byte) }
+        } else {
+            for _ in 0..std.num.min(1 + dice(mut d, 9), size - out.len()) { out.push(dice(mut d, kinds).to_u8()) }
+        }
+    }
+    out
+}
+
+priv fn noise(seed: u64, size: u64) -> Vec<u8> {
+    let d = dice_of(seed)
+    [dice(mut d, 256).to_u8() for _ in 0..size]
+}
+
+/// Packs the bytes in every way and has others unpack them. Gives back the three sizes.
+priv fn survived(raw: [u8]) -> (u64, u64, u64) fails { brotli.Error, std.compress.deflate.Error } {
+    let small = brotli(raw)
+    let back = brotli.decompress(small, raw.len() + 1)?
+    assert back.len() == raw.len() && std.bytes.eq(back, raw)
+    let framed = zlib(raw)
+    let options = std.compress.deflate.Options { max_out: raw.len() + 1 }
+    assert std.bytes.eq(std.compress.deflate.inflate_zlib(framed, options)?, raw)
+    let bare = deflate(raw)
+    assert std.bytes.eq(std.compress.deflate.inflate(bare, options)?, raw)
+    (small.len(), framed.len(), bare.len())
+}
+
+test "small inputs survive" {
+    for size in 0..=20u64 { let _ = survived([(i % 3).to_u8() for i in 0..size])?; let _ = survived(noise(size + 1, size))? }
+    // The sizes at which the header of a stream or of a part gets longer.
+    for size in [65520u64, 65521, 65536, 65537] { let _ = survived(Vec.filled(size, 7u8))?; let _ = survived(mixed(size, size))? }
+}
+
+test "repetitions near and far survive" {
+    for seed in 1..=40u64 { let _ = survived(mixed(seed, seed * seed * 41 % 30000))? }
+    let _ = survived(mixed(99, 200000))?
+}
+
+test "a repetition becomes a few bytes" {
+    let (small, framed, _) = survived(Vec.filled(1 << 20, 0u8))?
+    assert small < 20
+    assert framed < 1100
+    // Nothing is left of the second half but one copy.
+    let raw = noise(5, 100000)
+    raw.append_cloned(noise(5, 100000))
+    assert brotli(raw).len() < 100200
+}
+
+test "bytes without a pattern travel as they are" {
+    let raw = noise(3, 100000)
+    let (small, framed, bare) = survived(raw)?
+    assert small < 100030
+    assert bare < 100060
+    assert framed == bare + 6
+    // What follows may repeat distances from before, but none from the bytes that were left as they are.
+    for seed in 1..=3u64 {
+        let all = mixed(seed, 40000)
+        all.append_cloned(noise(seed, 100000))
+        all.append_cloned(mixed(seed + 100, 40000))
+        let _ = survived(all)?
+    }
+}
+
+test "a match may start before the end of a long one" {
+    // Every line starts in the middle of an earlier one and goes on behind it.
+    let raw = noise(8, 3000)
+    let d = dice_of(77)
+    for _ in 0..60 {
+        let from = dice(mut d, raw.len() - 2500)
+        for i in 0..2500u64 { let byte = raw[from + i]; raw.push(byte) }
+    }
+    let (small, _, _) = survived(raw)?
+    assert small < 3600
+}
+
+test "every way to read the context of a byte" {
+    // Each byte after each other one.
+    let raw: Vec<u8> = []
+    for a in 0..256u64 { for b in 0..256u64 { raw.push(a.to_u8()); raw.push(b.to_u8()) } }
+    let logs = [if i == 0 { 0.0 } else { i.to_f64().log2() } for i in 0..64u64]
+    let steps = [BrotliStep { insert: raw.len(), copy: 0, distance: 0, code: 0 } for _ in 0..1]
+    let counts = brotli_counted(raw, steps, 0, 1, 0)
+    for mode in 0..4u64 {
+        let part = brotli_planned(logs, steps, counts)
+        part.mode = mode
+        part.literals = brotli_grouped(logs, counts.literals[mode << 14..mode + 1 << 14], brotli_apart(64))
+        part.bits = 0.0
+        let out = Bits {}
+        bits_put(mut out, 3, 4)
+        brotli_write(logs, raw, steps, [part.clone() for _ in 0..1], mut out)
+        assert brotli.decompress(out.bytes, raw.len() + 1)? == raw
+    }
+}
+
+test "codes are complete and never too long" {
+    for seed in 1..=200u64 {
+        let d = dice_of(seed)
+        let most = [5u64, 7, 15][seed % 3]
+        let counts: Vec<u32> = []
+        // Counts that grow like this would need codes as long as the row.
+        let size = 2 + dice(mut d, if most == 5 { 17u64 } else { 40 })
+        for i in 0..size { counts.push(if dice(mut d, 5) == 0 { 0 } else { (1 << std.num.min(i, 20u64)).to_u32() + dice(mut d, 3).to_u32() }) }
+        let lengths = codes_lengths(counts, most)
+        let used: u64 = 0
+        let room: u64 = 0
+        for i in 0..size {
+            assert (lengths[i] > 0) == (counts[i] > 0)
+            assert lengths[i].to_u64() <= most
+            if lengths[i] > 0 { used += 1; room += 1 << (most - lengths[i].to_u64()) }
+        }
+        if used > 1 { assert room == 1 << most }
+    }
+}

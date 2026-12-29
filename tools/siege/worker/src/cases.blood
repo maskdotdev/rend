@@ -1,0 +1,223 @@
+// Case files. One holds a seed, the casts and what they led to, and plays the same on every machine.
+namespace warden
+
+/// Someone's wish for a cast, before anything about it is known to be right.
+pub struct Wish { pub tick: f64, pub action: str, pub x: f64, pub y: f64 }
+
+pub struct Case { pub seed: u32, pub ticks: u32, pub casts: Vec<Cast>, pub expect: Outcome, pub digest: str }
+
+/// The spell of --cast TICK:SPELL:X:Y.
+pub fn wish(text: str) -> Wish fails { Refusal } {
+    let parts = text.split(":")
+    if parts.len() == 4 {
+        let named = !parts[1].is_empty()
+        for i in 0..parts[1].len() { if !std.text.is_ascii_lower(parts[1].byte(i)) { named = false } }
+        if named {
+            if digits(parts[0]) is .Some(tick) {
+                if digits(parts[2]) is .Some(x) { if digits(parts[3]) is .Some(y) { return Wish { tick, action: parts[1].clone(), x, y } } }
+            }
+        }
+    }
+    fail refused("--cast must look like 60:fire:790:420, not ${std.json.encode(text)}")
+}
+
+pub fn number_text(n: f64) -> str {
+    if n.trunc() == n && n.abs() < 9007199254740992.0 { "${n.to_i64()}" } else { std.json.Value.from_f64(n).encode() }
+}
+
+priv fn number_whole(n: f64, name: str, min: i64, max: i64) -> u32 fails { Refusal } {
+    if n.trunc() == n && n >= min.to_f64() && n <= max.to_f64() { return n.to_u32() }
+    fail refused("$name must be a whole number from $min to $max, not ${number_text(n)}")
+}
+
+/// Casts that can be played until `last`, except for what only the battle knows.
+pub fn checked(wishes: [Wish], last: i64) -> Vec<Cast> fails { Refusal } {
+    let casts: Vec<Cast> = []
+    let before: u32 = 0
+    for w in wishes {
+        let name = "cast ${casts.len() + 1}"
+        let action: u32 = 0
+        for k in 0..3u64 { if SPELLS[k] == w.action { action = k.to_u32() + 1 } }
+        if action == 0 { fail refused("$name: the spell must be rally, fire or frost") }
+        let tick = number_whole(w.tick, "$name: tick", 0, last)?
+        let x = number_whole(w.x, "$name: x", 0, STAGE_WIDTH.to_i64() - 1)?
+        let y = number_whole(w.y, "$name: y", 0, STAGE_HEIGHT.to_i64() - 1)?
+        if tick < before { fail refused("$name: casts must be in order of tick") }
+        before = tick
+        casts.push(Cast { tick, action, x, y })
+    }
+    casts
+}
+
+// ---- As text ----
+
+pub fn hex(n: u64) -> str { std.text.fmt_hex_u64(n, 16) }
+
+pub fn casts_json(casts: [Cast]) -> str {
+    let out = std.bytes.Bytes.with_capacity(2 + casts.len() * 48)
+    out.push_str("[")
+    for i in 0..casts.len() {
+        let c = casts[i]
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"tick\":")
+        out.push_u64(c.tick.to_u64())
+        out.push_str(",\"action\":\"")
+        out.push_str(SPELLS[c.action.to_u64() - 1])
+        out.push_str("\",\"x\":")
+        out.push_u64(c.x.to_u64())
+        out.push_str(",\"y\":")
+        out.push_u64(c.y.to_u64())
+        out.push_str("}")
+    }
+    out.push_str("]")
+    (move out).into_str_lossy()
+}
+
+/// How it stands, as the members of a JSON object.
+pub fn Outcome.json(o: Outcome) -> str {
+    "\"verdict\":\"${VERDICTS[o.phase.to_u64()]}\",\"tick\":${o.tick},\"gate\":${o.gate},\"kills\":${o.kills},\"losses\":${o.losses}"
+}
+
+/// The checksum covers what a digest cannot see, such as ticks after the end.
+priv fn sealed(roster: Roster, c: Case) -> str {
+    let expect = "{${c.expect.json()}}"
+    let body = "{\"version\":${roster.version},\"seed\":${c.seed},\"ticks\":${c.ticks},\"casts\":${casts_json(c.casts)},\"expect\":$expect,\"digest\":${std.json.encode(c.digest)}"
+    "$body,\"checksum\":\"${checksum("$body}")}\"}"
+}
+
+pub fn checksum(text: str) -> str {
+    let hash = std.crypto.sha256(text)
+    std.text.to_hex([b for b in hash])
+}
+
+// ---- Files ----
+
+pub fn file_failure(kind: std.sys.IoKind, call: str, path: str) -> str {
+    match kind {
+        .NotFound => "ENOENT: no such file or directory, $call '$path'",
+        .NotDir => "ENOTDIR: not a directory, $call '$path'",
+        .Denied => "EACCES: permission denied, $call '$path'",
+        .IsDir => "EISDIR: illegal operation on a directory, $call '$path'",
+        _ => "Could not $call '$path': ${kind.message()}",
+    }
+}
+
+priv fn taken(path: str) -> Refusal { refused("$path already exists. Choose a new name.") }
+
+/// Stops a long search before it begins. Writing the file also refuses to replace one.
+pub fn need_free(path: Option<str>) needs { std.sys.Fs } fails { Refusal } {
+    let .Some(name) = path else { return }
+    let there = try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(name))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if there { fail taken(name) }
+}
+
+/// Writes a new file and never replaces one.
+pub fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Refusal } {
+    try {
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_bytes(path), .CreateNew, 0x1b6)?
+        defer { std.sys.Fs.close_quiet(move file) }
+        std.sys.Fs.write_all(file, bytes)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail if kind is .Exists { taken(path) } else { refused(file_failure(kind, "open", path)) },
+    }
+}
+
+/// Keeps a case and says so in the report.
+pub fn save(roster: Roster, path: Option<str>, seed: u32, ticks: u32, casts: [Cast], end: Outcome) -> str needs { std.sys.Fs } fails { Refusal } {
+    let .Some(name) = path else { return "" }
+    let text = sealed(roster, Case { seed, ticks, casts: casts.to_vec(), expect: end, digest: hex(end.battle) })
+    let pretty = std.json.format_pretty(text) ?? text
+    write_new(name, std.bytes.of_str("$pretty\n"))?
+    ",\"saved\":${std.json.encode(name)}"
+}
+
+priv fn members(v: std.json.Value, names: [str]) -> bool {
+    let .Object { keys, .. } = v else { return false }
+    if keys.len() != names.len() { return false }
+    for name in names { if v.get_view(name).is_none() { return false } }
+    true
+}
+
+priv fn number_of(v: std.json.Value, name: str) -> Option<f64> {
+    let .Some(n) = v.get_view(name) else { return .None }
+    n.as_f64()
+}
+
+priv fn text_of(v: std.json.Value, name: str) -> Option<str> {
+    let .Some(n) = v.get_view(name) else { return .None }
+    n.as_str()
+}
+
+priv fn expected(v: std.json.Value) -> Option<Outcome> {
+    if !members(v, ["verdict", "tick", "gate", "kills", "losses"]) { return .None }
+    let out: [u32; 4] = [0; 4]
+    let names: [str; 4] = ["tick", "gate", "kills", "losses"]
+    for i in 0..4u64 {
+        let n = number_of(v, names[i]) ?? -1.0
+        if n.trunc() != n || n < 0.0 || n > 4294967295.0 { return .None }
+        out[i] = n.to_u32()
+    }
+    let verdict = text_of(v, "verdict") ?? ""
+    for k in 0..3u64 {
+        if VERDICTS[k] == verdict {
+            return .Some(Outcome { phase: k.to_u32(), tick: out[0], gate: out[1], kills: out[2], losses: out[3] })
+        }
+    }
+    .None
+}
+
+pub fn load(roster: Roster, path: str) -> Case needs { std.sys.Fs } fails { Refusal } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail refused("$path cannot be read as a case: ${file_failure(kind, "open", path)}"),
+        std.Malformed { .. } => fail refused("$path cannot be read as a case: it is not text"),
+    }
+    let file = std.json.Value.parse(text) ?? fail refused("$path cannot be read as a case: it is not JSON")
+    if number_of(file, "version") != .Some(roster.version.to_f64()) {
+        let given = if file.get_view("version") is .Some(v) { v.encode() } else { "undefined" }
+        fail refused("$path has case version $given. Expected version ${roster.version}. The original siege uses version 1, Legions uses version 2 and Grand Siege uses version 3.")
+    }
+    let .Some(list) = file.get_view("casts") else { fail refused("$path has no list of casts") }
+    if !(list is .List { .. }) { fail refused("$path has no list of casts") }
+    // A file holds numbers. Only the command line may spell them as text.
+    let wrong = "$path: seed, ticks and every cast's tick, x and y must be numbers"
+    let seed = number_of(file, "seed") ?? fail refused(wrong)
+    let ticks = number_of(file, "ticks") ?? fail refused(wrong)
+    let wishes: Vec<Wish> = []
+    let plain = members(file, ["version", "seed", "ticks", "casts", "expect", "digest", "checksum"])
+    for i in 0..list.len() {
+        let item = list.at_view(i) ?? file
+        wishes.push(Wish {
+            tick: number_of(item, "tick") ?? fail refused(wrong), action: text_of(item, "action") ?? "",
+            x: number_of(item, "x") ?? fail refused(wrong), y: number_of(item, "y") ?? fail refused(wrong),
+        })
+        if !members(item, ["tick", "action", "x", "y"]) { plain = false }
+    }
+    let whole_seed = number_whole(seed, "seed", 0, 0xffffffff)?
+    let whole_ticks = number_whole(ticks, "ticks", 0, DURATION.to_i64())?
+    let casts = checked(wishes, whole_ticks.to_i64())?
+    let expect: Option<Outcome> = if file.get_view("expect") is .Some(v) { expected(v) } else { .None }
+    let digest = text_of(file, "digest")
+    if plain && expect.is_some() && digest.is_some() {
+        let c = Case { seed: whole_seed, ticks: whole_ticks, casts, expect: expect ?? Outcome {}, digest: digest ?? "" }
+        // The seal is the text of the whole file with the checksum at its end.
+        if sealed(roster, c).ends_with(",\"checksum\":${std.json.encode(text_of(file, "checksum") ?? "")}}") { return c }
+    }
+    fail refused("$path was edited or damaged: its fields do not match its checksum")
+}
+
+/// Compares a case with what its casts lead to now.
+pub fn verify(path: str, c: Case, now: Outcome) fails { Refusal } {
+    let changed: Vec<str> = []
+    let was = c.expect
+    if now.phase != was.phase { changed.push("verdict was ${VERDICTS[was.phase.to_u64()]}, now ${VERDICTS[now.phase.to_u64()]}") }
+    for (name, old, new) in [("tick", was.tick, now.tick), ("gate", was.gate, now.gate), ("kills", was.kills, now.kills), ("losses", was.losses, now.losses)] {
+        if old != new { changed.push("$name was $old, now $new") }
+    }
+    if hex(now.battle) != c.digest { changed.push("digest was ${c.digest}, now ${hex(now.battle)}") }
+    if !changed.is_empty() {
+        fail Refusal { message: "$path played differently. The game may have changed: ${std.text.join(changed, "; ")}", status: 1 }
+    }
+}
