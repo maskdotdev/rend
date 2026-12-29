@@ -12,17 +12,36 @@ sudo apt-get install unzip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-ra
 ./rend studio
 ```
 
-The first build fetches the [locked Blood UI packages](deps/package.lock), Lua 5.4.9 and, on Linux, wgpu-native. The [build](build.mjs) checks each archive against a pinned digest. A [small Linux patch](linux.patch) gives the private copy of Blood UI 0.0.19 key releases, pointer modifiers and nearest-neighbor sampling for pixel art. Later launches reuse the executable until its sources change. The Linux window uses Wayland or X11 and Vulkan. On WSL, use WSLg. Linux x86-64 is the tested desktop.
+The first build fetches the [locked Blood UI packages](deps/package.lock), Lua 5.4.9 and, on Linux, wgpu-native. The [build](build.mjs) checks each archive against a pinned digest. A [small Linux patch](linux.patch) gives the private copy of Blood UI 0.0.19 key releases, pointer modifiers and nearest-neighbor sampling for pixel art. On a Mac a [smaller patch](mac.patch) keeps enlarged pixels sharp. Later launches reuse the executable until its sources change. The Linux window uses Wayland or X11 and Vulkan. On WSL, use WSLg. Linux x86-64 and Apple silicon Macs are the tested desktops.
 
 If you keep LLVM in the checkout, the Rend launcher uses `.rend/llvm/bin/clang` and its sibling `wasm-ld` when present. Explicit `BLOOD_CC` and `BLOOD_WASM_LD` choices take precedence.
 
 `./rend studio build` prints the path to the standalone executable. You can run it outside the checkout with the system display and font libraries. It includes the game, editor and MCP server. Node, Blood and a browser are only needed for development or running separate Rend commands.
+
+### Build a Mac app
+
+On an Apple silicon Mac with Xcode's command line tools, this makes `Rend Studio.app` and `Rend-Studio-Mac.zip` in `.rend/studio/`.
+
+```sh
+./rend studio app
+```
+
+Use `--out DIR` for another folder and `--version N` for a newer release. Opened from Finder, the app exports games to `rend-games` in your home folder and shows a dialog if it cannot open your project. For an MCP client, use `Rend Studio.app/Contents/MacOS/rend-studio` as the command.
+
+Without a Developer ID the app is only meant for your own Mac. To share it, save your Apple login once under a name of your choice, then build with that name. Apple checks the upload, which can take several minutes, and the ZIP then opens on other Macs without a warning.
+
+```sh
+xcrun notarytool store-credentials rend
+REND_MAC_IDENTITY="Developer ID Application" REND_NOTARY_PROFILE=rend ./rend studio app
+```
 
 ## Make a change
 
 1. Select **Platform 3** on the canvas or in **Scene**. Drag its left handle four pixels to the left. Its X coordinate becomes 136 and its width becomes 48.
 2. Press **Enter** to try the jump. Move with **A / D** or the arrow keys and jump with **Space**, **W** or **↑**. Collect every crystal, then touch the flag. **P** pauses or resumes and **R** restarts. **Esc** discards the run and returns to your scene.
 3. Open **Export code**. Check the line for object 5, choose an unused game name and click **Export game**.
+
+On a Mac use **⌘** where this guide says **Ctrl**.
 
 | In the editor | Action |
 | --- | --- |
@@ -105,7 +124,7 @@ To inspect the first jump, take a [close-up](../docs/pixels.md#look-closely-at-a
 
 The exported package includes `package.blood`, `export.json`, the edited `src/level.blood` and `src/sprite.blood`, [movement and a bot](game/src/world.blood) and [the painting](game/src/scene.blood). Play and export use the same simulation and drawing functions. In the sprite grid, a dot is transparent and letters A through P index the palette in order. The climber tries the crystals in scene order. It can miss a route that a person could play.
 
-An export is a snapshot. You can hand-edit it and keep using Rend without Studio. Studio opens its JSON projects and does not import changes from Blood. Each export needs a fresh folder to protect hand edits. Use a lowercase letter followed by lowercase letters or digits, up to 32 characters, avoiding reserved names. The standalone binary defaults to `examples/` in its working directory. Set `--output /path/to/games` to choose the parent directory. For a game [outside the checkout](../docs/games.md#keep-a-game-in-its-own-folder), use its full path in place of the name, for example `./rend run /path/to/games/sunridge --target web`.
+An export is a snapshot. You can hand-edit it and keep using Rend without Studio. Studio opens its JSON projects and does not import changes from Blood. Each export needs a fresh folder to protect hand edits. Use a lowercase letter followed by lowercase letters or digits, up to 32 characters, avoiding reserved names. The standalone binary defaults to `examples/` in its working directory, or to `rend-games` in your home folder when it starts in the root folder, as Finder does. Set `--output /path/to/games` to choose the parent directory. For a game [outside the checkout](../docs/games.md#keep-a-game-in-its-own-folder), use its full path in place of the name, for example `./rend run /path/to/games/sunridge --target web`.
 
 ## Work with an agent
 
@@ -221,9 +240,12 @@ BLOOD_NO_VERDICT_CACHE=1 ./rend studio test --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend studio test --release --guard --format=compact
 node tests/studio.mjs
 node tests/studio.mjs --window
+node tests/studio-app.mjs --open
 python3 tests/studio-x11.py
 ```
 
 The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, converts an image, reopens the project, builds the courier, still and animated exports through Rend and compares every pixel at frame boundaries and the loop restart. It also checks private scripts, committing a preview after removing its source, error recovery, response sizes and resource limits. The `--window` variant opens a native window and needs a display.
+
+The [Mac app test](../tests/studio-app.mjs) builds the app, unzips it in another folder, checks its signature and contents and exports a game from the root folder. `--open` also starts it as Finder does. It does not contact Apple.
 
 The [Linux input test](../tests/studio-x11.py) starts private X servers at two sizes. It checks the compact window's inspector and canvas, a Shift-drag on screen and over MCP, held keys, releases and undoing edits from either MCP mode with the keyboard. On Ubuntu install `xvfb`, `xauth`, `libxtst6` and `x11-utils` for `xwininfo`.

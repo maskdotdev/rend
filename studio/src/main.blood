@@ -1,12 +1,30 @@
 namespace studio
 
+extern service AlertHost { fn show(message: [u8]) = "rend_studio_alert" }
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.os.Libc, LuaHost } {
-        try { launch(std.os.args())? } catch {
-            Refusal { message } => { std.sys.Stdio.eprintln("Rend Studio · $message"); 2 }
-            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Rend Studio could not open the project or its lock file."); 2 }
+    provide { std.sys.Host, ui.WindowHost, std.os.Libc, LuaHost, AlertHost } {
+        let args = std.os.args()
+        try { launch(args)? } catch {
+            Refusal { message } => refuse(message, args)
+            std.sys.IoError { .. } => refuse("Could not open the project or its lock file.", args)
         }
     }
+}
+
+/// Finder and some MCP clients start a program in the root folder.
+fn at_root() -> bool needs { std.sys.Fs } { (std.sys.Fs.resolve(".") ?? "") == "/" }
+
+fn refuse(message: str, args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, AlertHost } {
+    std.sys.Stdio.eprintln("Rend Studio · $message")
+    if args.is_empty() && at_root() { AlertHost.show(message) }
+    2
+}
+
+/// Nobody can write games to the root folder. Give them one in the user's home.
+fn default_output() -> str needs { std.sys.Env, std.sys.Fs } {
+    if !at_root() { return "examples" }
+    std.path.join(std.sys.Env.var("HOME") ?? "/", "rend-games")
 }
 
 /// Projects belong to the user, outside compiler and packaging caches.
@@ -19,7 +37,7 @@ fn default_file() -> str needs { std.sys.Env } {
 
 fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, ui.WindowHost, std.os.Libc, LuaHost } fails { std.sys.IoError, Refusal } {
     let file = default_file()
-    let output = "examples"
+    let output = default_output()
     let images = ""
     let input = ""
     let mcp = false
@@ -85,25 +103,15 @@ fn shell(s: Studio, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     }
 }
 
-/// Convert Rend's native BGRA pixels to the sRGB RGBA image slot. Linux uses nearest filtering.
-/// On a linear sampler, expanding before upload preserves the artwork at the initial scale.
-fn texture(pixels: [u32], mut rgba: [u8], scale: u64) {
-    let stride = 320 * scale * 4
-    for y in 0..180u64 {
-        let row = y * scale * stride
-        for x in 0..320u64 {
-            let p = pixels[y * 320 + x]
-            for i in 0..scale {
-                let at = row + (x * scale + i) * 4
-                rgba[at] = (p >> 16 & 255).to_u8()
-                rgba[at + 1] = (p >> 8 & 255).to_u8()
-                rgba[at + 2] = (p & 255).to_u8()
-                rgba[at + 3] = 255
-            }
-        }
-        for j in 1..scale {
-            for i in 0..stride { rgba[row + j * stride + i] = rgba[row + i] }
-        }
+/// Convert Rend's native BGRA pixels to the sRGB RGBA image slot.
+/// studio/linux.patch and studio/mac.patch make the window enlarge them without smoothing.
+fn texture(pixels: [u32], mut rgba: [u8]) {
+    for i in 0..pixels.len() {
+        let p = pixels[i]
+        rgba[i * 4] = (p >> 16 & 255).to_u8()
+        rgba[i * 4 + 1] = (p >> 8 & 255).to_u8()
+        rgba[i * 4 + 2] = (p & 255).to_u8()
+        rgba[i * 4 + 3] = 255
     }
 }
 
@@ -126,9 +134,8 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             }
         }
     })
-    let scale: u64 = if std.os.target() == .Linux { 1 } else { 3 }
     let pixels = Vec.filled<u32>(57600, 0)
-    let rgba = Vec.filled<u8>(57600 * scale * scale * 4, 0)
+    let rgba = Vec.filled<u8>(57600 * 4, 0)
     let previous = sunridge.Level {}
     let previous_sprite = Sprite {}
     let was_painting = false
@@ -153,10 +160,10 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         let changed = previous != level || world != last || sprite != previous_sprite
         if changed {
             sprite.draw(level, world, mut pixels.slice_mut(0, pixels.len()))
-            texture(pixels.view_of(), mut rgba.slice_mut(0, rgba.len()), scale)
+            texture(pixels.view_of(), mut rgba.slice_mut(0, rgba.len()))
             let image = s.image
             let _ = r.with_window(ui.app.MAIN, |mut w| {
-                image = w.replace_image(image, rgba.view_of(), 320 * scale, 180 * scale)
+                image = w.replace_image(image, rgba.view_of(), 320, 180)
             })
             if image.is_none() { fail Refusal { message: "Could not upload the scene to the display." } }
             s.image = image
@@ -174,7 +181,7 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             let y = std.num.clamp(world.top() + 16 - (ch.to_i32()+sprite.h.to_i32())/2, 0, 180 - ch.to_i32()).to_u64()
             for row in 0..ch {
                 for i in 0..cw*4 {
-                    crop[row*cw*4+i] = rgba[((y+row)*320*scale*scale + (x+i/4)*scale)*4+i%4]
+                    crop[row*cw*4+i] = rgba[((y+row)*320 + x+i/4)*4+i%4]
                 }
             }
             let _ = r.with_window(ui.app.MAIN, |mut w| {

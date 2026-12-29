@@ -73,7 +73,7 @@ fn open_project(file: str, output: str) -> Project needs { std.sys.Fs } fails { 
     }
     let stat = std.sys.Fs.stat(file)?
     if stat.kind != .File || stat.len > 512*1024 { fail Refusal { message: "Expected a Studio file of at most 512 KiB." } }
-    let doc = std.json.decode_bytes<Document>(std.sys.Fs.read(file)?) ?? fail Refusal { message: "Invalid Studio JSON." }
+    let doc = std.json.decode_bytes<Document>(std.sys.Fs.read(file)?) ?? fail Refusal { message: "$file is not a Studio project." }
     Project { editor: restore(doc)?, file: file.clone(), output: output.clone(), saved: true }
 }
 

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>rend-studio</string>
+    <key>CFBundleIdentifier</key><string>org.rend.studio</string>
+    <key>CFBundleName</key><string>Rend Studio</string>
+    <key>CFBundleDisplayName</key><string>Rend Studio</string>
+    <key>CFBundleIconFile</key><string>Studio.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>CFBundleShortVersionString</key><string>1.0.@VERSION@</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+    <key>LSMinimumSystemVersion</key><string>@MINIMUM@</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSDesktopFolderUsageDescription</key><string>Studio lists this folder so you can pick a picture for a sprite.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Studio lists this folder so you can pick a picture for a sprite.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Studio lists this folder so you can pick a picture for a sprite.</string>
+</dict>
+</plist>
