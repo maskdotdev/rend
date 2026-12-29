@@ -58,8 +58,8 @@ pub fn sample(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_wid
     if picture(list, atlas, atlas_width, back, back_width, width, height, 0, mask, mut light, mut dst) { 1 } else { 0 }
 }
 
-/// Blood cannot call an export, so the tests start here and at `render`.
-fn shrink(mut atlas: [u32], width: u64) -> bool {
+/// Blood cannot call an export, so tests and other packages start here and at `render`.
+pub fn shrink(mut atlas: [u32], width: u64) -> bool {
     let height = atlas_height(atlas.len(), width)
     if height == 0 { return false }
     let all = levels(width, height)
@@ -105,7 +105,7 @@ struct View { width: u64, height: u64, stage_width: u64, stage_height: u64, firs
 @derive(Copy)
 struct Art { atlas: [u32], width: u64, height: u64, levels: [Level; 4], back: [u32], back_width: u64, back_height: u64 }
 
-fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
+pub fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
     first_row: u32, mut light: [u32], mut dst: [u32]) -> bool {
     picture(list, atlas, atlas_width, back, back_width, width, height, first_row, [], mut light, mut dst)
 }

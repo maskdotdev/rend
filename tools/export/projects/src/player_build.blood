@@ -246,9 +246,11 @@ priv fn player_checked(root: str, project: std.json.Value, target: str, develope
     to
 }
 
-/// Names everything that decides what a build becomes, and the code here that writes and checks it.
+/// Names everything that decides what a build becomes, and the code here that writes and checks it. The staged files hold
+/// what a patch made of them, so rules have the same name before and after someone applies it.
 priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
-    let rows: Vec<str> = [job.target.clone(), job.developer.clone(), job.project.encode()]
+    let project = without_keys(job.project, ["patch", "edits"])
+    let rows: Vec<str> = [job.target.clone(), job.developer.clone(), project.encode()]
     rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
     rows.append_cloned(kept_code(job.root, ["typed.", "player_", "wasm_"])?)
     rows.push(path_read("${job.root}/$PLAYER_TEMPLATE")?)
