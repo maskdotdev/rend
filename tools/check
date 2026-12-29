@@ -3,33 +3,45 @@
 # quick set of behavioral scenarios while editing.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
+. ./tools/lib/check-time.sh
 case "$*" in
     ""|--full) ;;
     *) echo 'Usage: ./tools/check [--full]' >&2; exit 2 ;;
 esac
 
+check_phase 'Toolchain, workspace and lint'
 ./rend tools check >/dev/null
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend blood check --all-errors
 ./rend blood lint engine examples/targets examples/wispwake examples/sunskip examples/fractara examples/siege examples/emberfall examples/legions examples/grand_siege examples/clash examples/driftline examples/foxfire examples/quiver examples/riftfall tools/siege/bridge tools/siege/lab tools/cli tools/export/projects tools/art/fonts platform/guest platform/native platform/raster platform/quads platform/metal benchmarks/micro benchmarks/scene
 # Campaigns simulate thousands of ticks with 1,000 fighters. Run them once
 # with allocation guards, either here or in the full release suite below.
+check_phase 'Blood tests'
 ./rend blood test --skip-tag campaign --format=compact
 if [ "${1:-}" != --full ]; then
     ./rend blood test --tag campaign --release --guard --format=compact
 fi
+check_phase 'CLI scenarios and bench'
 cli=$(./rend build)
 "$cli" test
 "$cli" bench
+check_phase 'Game contracts'
 ./tools/check-games "$@"
 if [ "${1:-}" = --full ]; then
     # Blood requires a VM for generated tapes. Everything else also runs
     # in an optimized build with allocation guards.
+    check_phase 'Generated tapes'
     ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
+    check_phase 'Guarded release tests'
     ./rend blood test --skip-tag tape --release --guard --format=compact
+    check_phase 'Bench and soak'
     python3 tests/play.py --rend "$cli" --bench --soak
+    check_phase 'Clean Blood-only build'
     ./tools/check-blood
+    check_phase 'Baseline checks'
     if [ -e .git ]; then node --test tests/baseline.mjs; fi
 else
+    check_phase 'Scenario checks'
     python3 tests/play.py --rend "$cli"
 fi
+check_phase

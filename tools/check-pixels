@@ -2,13 +2,16 @@
 # Exercise the public interface with two pixel games, two typed worlds and an unregistered project.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
+. ./tools/lib/check-time.sh
 usage='Usage: ./tools/check-pixels [--live | --opening]
   --opening  Check adaptive web startup and replay in Chromium and WebKit.
   --live     Run the full suite including device, preview and update tests.'
 
 opening() {
+    check_phase 'Browser residency and replay'
     node tests/pixels/gpu.mjs --browser --adaptive
     node tests/pixels/gpu.mjs --browser --compact
+    check_phase 'Opening frames'
     node tests/pixels/opening.mjs
 }
 
@@ -16,34 +19,43 @@ case "$*" in
     ''|--live) ;;
     --opening)
         export BLOOD_NO_VERDICT_CACHE=1
+        check_phase 'Engine tests'
         ./rend blood test engine --format=compact
+        check_phase 'Upload and residency policy'
         node --test tests/pixels/residency.mjs tests/pixels/upload.mjs
         opening
+        check_phase
         echo 'Opening checks passed. Full game and export suites were not run.'
         exit 0 ;;
     -h|--help) echo "$usage"; exit 0 ;;
     *) echo "$usage" >&2; exit 2 ;;
 esac
 
+check_phase 'Tools and game tests'
 node --test tests/tools.mjs
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend test quiver --format=compact
 ./rend test riftfall --format=compact
 ./rend test driftline --format=compact
 ./rend test foxfire --format=compact
+check_phase 'Project and worker builds'
 node tests/pixels/sources.mjs
 node tests/worker/check.mjs
 node tests/pixels/compare.mjs
+check_phase 'Tapes, keys and agents'
 node tests/pixel-tape.mjs
 node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
 node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
+check_phase 'Typed worlds'
 node tests/pixels/worlds.mjs
+check_phase 'Shaders, devices and renderer tests'
 node tests/shade/native.mjs
 node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
 node --test tests/pixels/pace.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/native-pages.mjs tests/pixels/blocks.mjs tests/pixels/baked.mjs tests/pixels/residency.mjs tests/pixels/upload.mjs tests/pixels/paint.mjs
+check_phase 'Fonts and CPU quads'
 if [ ! -d tools/art/noto/node_modules ]; then
     python3 tests/font_memory.py --latin-only
     echo 'Skipped Japanese, Korean and Chinese letters. Their fonts need npm --prefix tools/art/noto ci.'
@@ -55,15 +67,21 @@ else
     fi
 fi
 node tests/pixels/quads.mjs cpu
+check_phase 'Fault detection'
 node tests/pixels/check.mjs
+check_phase 'Tuning'
 node tests/pixels/tune.mjs
+check_phase 'Replay inspection'
 node tests/pixels/inspect.mjs
+check_phase 'Art and codecs'
 NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/foxfire-art.mjs tests/painting.mjs tests/font-distances.mjs
 node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
 node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
+check_phase 'Quiver'
 node tests/pixels/quiver.mjs "$@"
 
 if [ "${1:-}" = --live ]; then
+    check_phase 'Live preview and GPU'
     node tests/pixels/preview.mjs both
     node tests/shade/chromium.mjs
     node tests/pixels/quads.mjs chromium webkit
@@ -71,6 +89,7 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/gpu.mjs --browser --baked
     node tests/pixels/gpu.mjs --browser --mips
     opening
+    check_phase 'Live play and updates'
     node tests/pixels/still.mjs
     node tests/pixels/metal.mjs
     node tests/games/pictures.mjs
@@ -83,3 +102,4 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/updates-real.mjs --target web
     node tests/pixels/updates-real.mjs --target macos
 fi
+check_phase

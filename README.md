@@ -126,7 +126,7 @@ Platform testing varies by game. The [delivery guide](docs/delivery.md) separate
 
 For an adaptive web startup edit, run `node tests/pixels/opening.mjs` first for controlled taps, shader and context recovery, and visible pixels. Then run `./tools/check-pixels --opening` for engine tests, upload and residency policy, both browsers, and native and WebAssembly verification of their recorded runs. Both commands need Playwright with Chromium and WebKit.
 
-Before integration, use the broader suites that cover your change.
+Before integration, use the broader suites that cover your change. Set `REND_TIMINGS=1` on `./tools/check` or `./tools/check-pixels` to see elapsed seconds for each phase on stderr. For example, `REND_TIMINGS=1 ./tools/check-pixels --opening` separates engine, policy, replay and drawing time.
 
 ```sh
 ./tools/check
