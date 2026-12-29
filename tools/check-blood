@@ -18,7 +18,7 @@ trap 'exit 143' TERM HUP
 
 # Blood resolves the whole workspace even when building just driver.main.
 mkdir "$dir/src" "$dir/bin"
-find engine examples tools platform benchmarks \
+find engine examples tools platform benchmarks tests/commands \
     \( -name node_modules -o -name .rend -o -name .blood \) -prune -o \
     -type f \( -name '*.blood' -o -name entry.blood.in -o -name '*.[chm]' \) -print0 > "$dir/files"
 tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
@@ -412,7 +412,7 @@ cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
 if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld"); then
     case $wasm_ld in /*) ;; *) wasm_ld=$PWD/$wasm_ld ;; esac
     cp -R templates "$dir/src/"
-    cp -R platform/web "$dir/src/platform/"
+    cp -R platform/web platform/course "$dir/src/platform/"
     cp -R engine/shaders "$dir/src/engine/"
     cp tools/pixels/*.in "$dir/src/tools/pixels/"
     cp tools/pixels/worker/*.in "$dir/src/tools/pixels/worker/"
@@ -446,6 +446,9 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         grep -qF 'online passed' checked
         grep -qF '10800 ticks per package' checked
         grep -qF 'Play hash 473b7576c53333a2.' checked
+        # Plan a course, compile it for this computer and compare what became of it.
+        ./rend devices ../moth --on native --ticks 1000 --json > compared
+        grep -qF '"same": true' compared
         # Serve the game, send back a run as its page would, and replay it.
         REND_SHARE_DIR=$dir/runs
         export REND_SHARE_DIR

@@ -126,7 +126,7 @@ priv fn shots_play(root: str, project: std.json.Value, builds: [ShotBuild], tape
         let name = builds[i + 1].name
         let _ = try { picture_end(modules[i], mut others[i], tape)? } catch {
             Invalid { message } => fail Invalid { message: if message != PICTURE_DIVERGED { message } else {
-                "Build $name ends this recording differently, so the two show other runs. inspect --against $name finds the first difference"
+                "Build $name ends this recording differently, so the two show other runs. ./rend inspect --against RULES finds the first difference, with the name of a build in .rend/recorders/${explain_text(project, "name")}"
             } }
         }
     }

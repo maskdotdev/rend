@@ -1,0 +1,388 @@
+namespace projects
+
+// ./rend devices: plays one fixed course of a game on many devices and compares what became of it: the world after every tick,
+// the state of the session after every tick and every tenth picture. Nothing here is close enough. A device agrees when every
+// bit does. The reference is the module of the game in the WebAssembly machine of this package, which no device uses.
+
+priv const DEVICES_USAGE: str = "Usage: ./rend devices [GAME...] [--on DEVICE,...] [--ticks N] [--recording FILE] [--draw N,...] [--host ADDRESS] [--port N] [--json]
+
+Play the same 10,000 ticks on every device and say whether each one ends in the same world and draws the same pictures.
+Without a game it takes every game that builds here. Without --on it takes what this computer can run.
+
+  --on NAMES      native       machine code for this computer
+                  interpreter  the module as an updated phone game runs it
+                  windows      machine code for Windows, run on Windows from WSL
+                  android      machine code for Android, run on the phone that adb is connected to
+                  android-app  the same in a small app. With --host the phone gets it over the network, without a cable
+                  ios-simulator, ios   the same in a small app for the booted simulator or the connected iPhone
+                  chromium, firefox, webkit   the browsers that Playwright installed, or else the program of the first two
+                  chrome, edge the browsers installed on this computer
+                  page         any browser that opens the address printed here, such as one on a phone
+  --ticks N       length of the course (default 10000)
+  --recording FILE   play this recording of one game instead, with every message in it. Repeat it for more
+  --draw N,...    ticks between pictures (default 10). 0 draws none and 1 draws all. With several numbers the course is
+                  played once for each, and the worlds and sessions have to be the same every time
+  --host ADDRESS  with page or android-app, an address of this computer that the device can reach
+  --port N        with page or android-app, a port that stays the same
+  --json          print one JSON report
+
+The first difference is named by its tick and, in a typed world, by its field.
+"
+priv const DEVICES_ALL: [str; 13] = ["native", "interpreter", "windows", "android", "ios-simulator", "ios", "chromium", "firefox", "webkit", "chrome", "edge", "page", "android-app"]
+/// Devices that open a page or send what they played, so that a server has to wait for them.
+priv const DEVICES_CALL: [str; 7] = ["chromium", "firefox", "webkit", "chrome", "edge", "page", "android-app"]
+priv const DEVICES_DRAWS: u64 = 8 // different distances between pictures in one course
+
+priv struct DeviceArgs {
+    games: Vec<str> = [], on: Vec<str> = [], ticks: Option<u64> = .None, recordings: Vec<str> = [], draw: Vec<u32> = [COURSE_EVERY],
+    host: str = "", port: u16 = 0, json: bool = false, help: bool = false,
+}
+
+/// Where a world on a device is not the one here. `field` is its name in a typed world, or else "word N".
+priv struct DeviceFirst { tick: u32, field: str, word: Option<u64>, here: std.json.Value, there: std.json.Value }
+
+/// What one device did with one game.
+priv struct DeviceEntry {
+    game: str, device: str, agent: str = "", skipped: str = "", error: str = "",
+    found: Option<CourseFound> = .None, differs: Option<CourseParting> = .None, first: Option<DeviceFirst> = .None,
+    /// The leg and the input that made the first difference, with the names of its keys, and what repeats it.
+    leg: str = "", place: Option<CoursePlace> = .None, keys: str = "", command: str = "",
+}
+
+/// What every worker knows. `door` is where devices reach this computer, if one of them has to.
+priv struct DeviceDesk { root: str, jobs: Vec<DeviceJob>, draw: Vec<u32>, door: Option<DeviceDoor> }
+
+/// What a worker tells the one that prints and serves.
+priv enum DeviceNews {
+    Entry { entry: DeviceEntry }, Says { text: str },
+    /// Someone will ask for the course, or will not after all.
+    Opens { visit: DeviceVisit }, Fails { visitor: str, why: str },
+    Done,
+}
+
+priv fn devices_args(args: [str], cwd: str) -> DeviceArgs fails { Invalid } {
+    let out = DeviceArgs {}
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--" {
+            for word in args[i..] { out.games.push(word.clone()) }
+            break
+        }
+        if arg == "-" || !arg.starts_with("-") { out.games.push(arg); continue }
+        if arg == "-h" || arg == "--help" { out.help = true; return out }
+        if arg == "--json" { out.json = true; continue }
+        let end = arg.find("=") ?? arg.len()
+        let option = arg[..end].clone()
+        if !core_among(["--on", "--ticks", "--recording", "--draw", "--host", "--port"], option) { fail Invalid { message: "devices has no $option option. See ./rend devices --help" } }
+        let value = ""
+        if end < arg.len() { value = arg[end + 1..].clone() } else {
+            if i == args.len() { fail Invalid { message: "$option needs a value" } }
+            value = args[i].clone()
+            i += 1
+        }
+        match option {
+            "--on" => out.on = [one.clone() for one in value.split(",")],
+            "--ticks" => out.ticks = .Some(play_whole(value, "ticks", COURSE_REPORT.to_u64(), 1000000)?),
+            "--recording" => out.recordings.push(path_resolve(cwd, value)),
+            "--draw" => {
+                out.draw = []
+                for one in value.split(",") {
+                    let every = play_whole(one, "draw", 0, 1000)?.to_u32()
+                    for other in out.draw { if other == every { fail Invalid { message: "--draw takes up to $DEVICES_DRAWS different numbers" } } }
+                    out.draw.push(every)
+                }
+                if out.draw.len() > DEVICES_DRAWS { fail Invalid { message: "--draw takes up to $DEVICES_DRAWS different numbers" } }
+            },
+            "--host" => out.host = value,
+            _ => out.port = play_whole(value, "port", 0, 65535)?.to_u16(),
+        }
+    }
+    if !out.recordings.is_empty() && (out.games.len() != 1 || out.ticks.is_some()) { fail Invalid { message: "--recording takes one game and plays its whole length, so leave out --ticks" } }
+    for device in out.on { if !core_among(DEVICES_ALL, device) { fail Invalid { message: "--on takes ${std.text.join(DEVICES_ALL.to_vec(), ", ")}" } } }
+    out
+}
+
+/// The settings of the games and what commands call them.
+priv fn devices_games(root: str, cwd: str, asked: [str]) -> Vec<(std.json.Value, str)> needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let found = share_games(root, cwd, asked)?
+    let out: Vec<(std.json.Value, str)> = []
+    for one in found {
+        let game = Found { name: one.name.clone(), home: one.home.clone() }
+        out.push((resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone(), called(root, game)?))
+    }
+    out
+}
+
+// ---- Judging ----
+
+/// Compares what a device sent with what became of the course here.
+priv fn devices_entry(job: DeviceJob, draw: [u32], device: str, found: CourseFound, first: Option<DeviceFirst>) -> DeviceEntry {
+    let entry = DeviceEntry { game: job.name.clone(), device: device.clone(), found: .Some(found.clone()), first: first.clone() }
+    let .Some(parting) = course_compare(job.expected, found) else { return entry }
+    let tick = if first is .Some(at) { at.tick } else { parting.before }
+    if course_where(job.made, tick.to_u64()) is .Some(place) {
+        let from = job.made.from[place.leg]
+        let usual = draw.len() == 1 && draw[0] == COURSE_EVERY
+        let numbers: Vec<str> = ["$one" for one in draw]
+        let again = if from.file != "" { "--recording ${from.file} --draw ${from.every}" }
+            else { "--ticks ${std.num.max(COURSE_REPORT, tick)}${if usual { "" } else { " --draw ${std.text.join(numbers, ",")}" }}" }
+        entry.leg = course_leg(job.made, place.leg)
+        entry.command = "./rend devices ${job.called} --on $device $again"
+        if first.is_some() { entry.keys = key_names(job.project, place.keys); entry.place = .Some(place) }
+    }
+    entry.differs = .Some(parting)
+    entry
+}
+
+priv fn devices_same(entry: DeviceEntry) -> bool { entry.found.is_some() && entry.differs.is_none() && entry.error == "" }
+
+/// Whether every device that ran agrees. Without a name the command takes what builds here, and a game may need artwork that is
+/// elsewhere. A game that was asked for by name has to play.
+priv fn devices_passed(results: [DeviceEntry], broken: u64, named: bool) -> bool {
+    let same = false
+    for entry in results { if devices_same(entry) { same = true } else if entry.skipped == "" { return false } }
+    same && !(named && broken > 0)
+}
+
+// ---- Reports ----
+
+priv fn devices_wide(text: str, wide: u64) -> str {
+    let out = text.clone()
+    while out.len() < wide { out.push(" ") }
+    out
+}
+
+priv fn devices_plain(value: std.json.Value) -> str { if value.as_str() is .Some(text) { text.clone() } else { value.encode() } }
+
+priv fn devices_line(entry: DeviceEntry) -> str {
+    let text = "${devices_wide(entry.game, 11)} ${devices_wide(entry.device, 13)} "
+    if entry.skipped != "" { text.push("not run, ${entry.skipped}") }
+    else if entry.error != "" { text.push("FAILED, ${entry.error}") }
+    else if entry.differs is .Some(by) {
+        text.push("DIFFERENT ${std.text.join(by.parts, " and ")} between ticks ${by.after} and ${by.before}")
+        if entry.first is .Some(first) {
+            text.push(". After tick ${first.tick} ${first.field} is ${devices_plain(first.there)} there and ${devices_plain(first.here)} in the reference")
+            if entry.place is .Some(place) { text.push(", made by input ${place.input} (${entry.keys}) of ${entry.leg}") }
+        }
+    } else if entry.found is .Some(found) { text.push("the same, ${report_fixed(found.ticking * 1000.0, 1)} µs a tick, ${report_fixed(found.drawing, 2)} ms a picture") }
+    if entry.agent != "" && core_among(["page", "android-app"], entry.device) { text.push(", ${entry.agent}") }
+    if entry.command != "" { text.push("\nRepeat it with ${entry.command}") }
+    text
+}
+
+priv fn devices_list(items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for item in items { out.push(item.clone()) }
+    .List { items: out }
+}
+
+priv fn devices_digests(found: CourseFound) -> std.json.Value {
+    let last = found.marks[found.marks.len() - 1]
+    devices_list([string_value(course_hex(last.worlds)), string_value(course_hex(last.pictures)), string_value(course_hex(last.screens))])
+}
+
+priv fn devices_row(entry: DeviceEntry) -> std.json.Value {
+    let out = std.json.object()
+    out.push("game", string_value(entry.game))
+    out.push("device", string_value(entry.device))
+    if entry.agent != "" { out.push("agent", string_value(entry.agent)) }
+    if entry.found is .Some(found) {
+        out.push("same", .Bool { value: entry.differs.is_none() })
+        if entry.differs is .Some(by) {
+            let differs = std.json.object()
+            differs.push("parts", devices_list([string_value(part) for part in by.parts]))
+            differs.push("after", std.json.Value.from_u64(by.after.to_u64()))
+            differs.push("before", std.json.Value.from_u64(by.before.to_u64()))
+            out.push("differs", differs.finish())
+        }
+        if !found.marks.is_empty() { out.push("digests", devices_digests(found)) }
+        for (name, ms) in [("tickMs", found.ticking), ("slowestMs", found.slowest), ("drawMs", found.drawing)] { out.push(name, media_number(ms)) }
+    }
+    if entry.first is .Some(first) {
+        let one = std.json.object()
+        one.push("tick", std.json.Value.from_u64(first.tick.to_u64()))
+        if first.word is .Some(word) { one.push("word", std.json.Value.from_u64(word)) } else { one.push("field", string_value(first.field)) }
+        one.push("here", first.here.clone())
+        one.push("there", first.there.clone())
+        out.push("first", one.finish())
+    }
+    if entry.leg != "" { out.push("leg", string_value(entry.leg)) }
+    if entry.command != "" { out.push("command", string_value(entry.command)) }
+    if entry.place is .Some(place) {
+        let input = std.json.object()
+        for (name, value) in [("tick", place.input), ("keys", place.keys.to_u64()), ("x", place.x.to_u64()), ("y", place.y.to_u64())] { input.push(name, std.json.Value.from_u64(value)) }
+        input.push("names", string_value(entry.keys))
+        out.push("input", input.finish())
+    }
+    if entry.skipped != "" { out.push("skipped", string_value(entry.skipped)) }
+    if entry.error != "" { out.push("error", string_value(entry.error)) }
+    out.finish()
+}
+
+priv fn devices_report(ticks: u64, jobs: [DeviceJob], broken: [(str, str)], results: [DeviceEntry]) -> str {
+    let out = std.json.object()
+    out.push("ticks", std.json.Value.from_u64(ticks))
+    let games: Vec<std.json.Value> = []
+    for job in jobs {
+        let game = std.json.object()
+        game.push("game", string_value(job.name))
+        game.push("digests", devices_digests(job.expected))
+        let legs: Vec<std.json.Value> = []
+        for i in 0..job.made.legs.len() {
+            let leg = std.json.object()
+            let end = job.expected.ends[i]
+            if job.made.from[i].file != "" { leg.push("recording", string_value(job.made.from[i].file)) }
+            for (name, value) in [("seed", job.made.legs[i].seed), ("every", job.made.legs[i].every), ("hash", end.hash)] { leg.push(name, std.json.Value.from_u64(value.to_u64())) }
+            leg.push("worlds", string_value(course_hex(end.worlds)))
+            leg.push("sessions", string_value(course_hex(end.screens)))
+            legs.push(leg.finish())
+        }
+        game.push("legs", devices_list(legs))
+        games.push(game.finish())
+    }
+    out.push("games", devices_list(games))
+    let not: Vec<std.json.Value> = []
+    for (name, why) in broken {
+        let one = std.json.object()
+        one.push("game", string_value(name))
+        one.push("error", string_value(why))
+        not.push(one.finish())
+    }
+    out.push("broken", devices_list(not))
+    out.push("results", devices_list([devices_row(entry) for entry in results]))
+    let text = out.finish().encode()
+    std.json.format_pretty(text) ?? text
+}
+
+// ---- Command ----
+
+priv fn devices_first_line(text: str) -> str { (std.text.split(text.trim(), "\n"))[0].clone() }
+
+/// Returns what to print at the end, and whether the devices that ran agree.
+priv fn devices_command(root: str, cwd: str, args: [str]) -> (str, u8)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { Invalid } {
+    let asked = devices_args(args, cwd)?
+    if asked.help { return (DEVICES_USAGE, 0) }
+    let own = share_addresses()
+    if asked.host != "" && !core_among(own, asked.host) { fail Invalid { message: "${asked.host} is no address of this computer. It has ${std.text.join(own, " and ")}" } }
+    let games = devices_games(root, cwd, asked.games)?
+    let on = asked.on.clone()
+    if on.is_empty() { on = if device_wsl() { ["native", "windows", "chromium", "firefox", "webkit"] } else { ["native", "chromium", "firefox", "webkit"] } }
+    let ticks = asked.ticks ?? 10000
+    let broken: Vec<(str, str)> = []
+    let made: Vec<DeviceJob> = []
+    for (game, name) in games {
+        try { made.push(device_prepare(root, game, name, ticks, asked.recordings, asked.draw)?) } catch {
+            Invalid { message } => broken.push((explain_text(game, "name"), devices_first_line(message)))
+        }
+    }
+    // The machine here takes much longer than any device, so the games go side by side.
+    let expected = std.tasks.par_map_dynamic(made, 1, { job => try { course_here(job.project, job.module, job.plan, job.art)? } })
+    let jobs: Vec<DeviceJob> = []
+    for i in 0..made.len() {
+        let job = made[i].clone()
+        let wrong = match expected[i] {
+            .Ok(found) => { job.expected = found.clone(); course_astray(job.made, found.ends).replace("GAME", job.called) },
+            .Err(Invalid { message }) => devices_first_line(message),
+        }
+        if wrong == "" { jobs.push(job) } else { broken.push((job.name.clone(), wrong)) }
+    }
+    // Only a copy of the environment may go to other threads.
+    let results = provide { std.sys.Env.Snapshot } { devices_run(root, jobs, on, asked)? }
+    let code: u8 = if devices_passed(results, broken.len(), !asked.games.is_empty()) { 0 } else { 1 }
+    // Several games play a course of the same length. Recordings have their own.
+    let played = if jobs.is_empty() { ticks } else { jobs[0].plan.ticks.to_u64() }
+    if asked.json { return (devices_report(played, jobs, broken, results), code) }
+    let lines: Vec<str> = ["${devices_wide(name, 11)} not played, $why" for (name, why) in broken]
+    let (same, left) = (0u64, broken.len())
+    for entry in results { if devices_same(entry) { same += 1 } else if entry.skipped != "" { left += 1 } }
+    let ran = results.len() + broken.len() - left
+    lines.push("$same of $ran agree with the reference after $played ticks.${if left > 0 { " $left not played." } else { "" }}")
+    (std.text.join(lines, "\n"), code)
+}
+
+/// Plays every game on every device. The devices work side by side, and each plays one game after the other. This thread prints
+/// what they find, and serves the devices that have to ask for the course.
+priv fn devices_run(root: str, jobs: Vec<DeviceJob>, on: Vec<str>, asked: DeviceArgs) -> Vec<DeviceEntry>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { Invalid } {
+    let results: Vec<DeviceEntry> = []
+    if jobs.is_empty() { return results }
+    let calls = false
+    for device in on { if core_among(DEVICES_CALL, device) { calls = true } }
+    let news = std.sync.Channel.new<DeviceNews>(0)
+    defer std.sync.Channel.release(move news)
+    let builds = std.sync.Mutex.new(0u32)
+    defer { let _ = std.sync.Mutex.into_inner(move builds) }
+    let over: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    defer { let _ = std.sync.Mutex.into_inner(move over) }
+    if !calls {
+        let desk = DeviceDesk { root: root.clone(), jobs: jobs.clone(), draw: asked.draw.clone(), door: .None }
+        scope {
+            let work = fork { devices_work(desk, on, news, builds, over) }
+            defer std.tasks.Task.join_ok(move work)
+            loop {
+                let item = news.recv() ?? break
+                match item {
+                    .Entry { entry } => devices_keep(mut results, entry, asked.json),
+                    .Says { text } => std.sys.Stdio.eprintln(text),
+                    .Done => break,
+                    _ => (),
+                }
+            }
+        }
+        return results
+    }
+    let host = visit_open(asked.host, asked.port, visit_module(root)?)?
+    defer visit_shut(move host)
+    let desk = DeviceDesk { root: root.clone(), jobs: jobs.clone(), draw: asked.draw.clone(), door: .Some(host.door.clone()) }
+    scope {
+        let work = fork { devices_work(desk, on, news, builds, over) }
+        defer std.tasks.Task.join_ok(move work)
+        let done = false
+        while !done {
+            loop {
+                let item = match news.try_recv() { .Ok(item) => item, .Err(_) => break }
+                match item {
+                    .Entry { entry } => devices_keep(mut results, entry, asked.json),
+                    .Says { text } => std.sys.Stdio.eprintln(text),
+                    .Opens { visit } => visit_begin(mut host, visit),
+                    .Fails { visitor, why } => visit_fail(mut host, desk, visitor, why),
+                    .Done => done = true,
+                }
+            }
+            if !done { visit_turn(mut host, desk)? }
+            for entry in host.heard { devices_keep(mut results, entry, asked.json) }
+            host.heard = []
+            for visitor in host.ended { over.with { mut all => all.push(visitor.clone()) } }
+            host.ended = []
+        }
+        // The last page still waits to hear that its answer arrived.
+        visit_last(mut host, desk)?
+    }
+    results
+}
+
+priv fn devices_keep(mut results: Vec<DeviceEntry>, entry: DeviceEntry, quiet: bool) needs { std.sys.Stdio } {
+    if !quiet { share_print(devices_line(entry)) }
+    results.push(entry.clone())
+}
+
+priv fn devices_work(desk: DeviceDesk, on: Vec<str>, news: std.sync.Channel<DeviceNews>, builds: std.sync.Mutex<u32>, over: std.sync.Mutex<Vec<str>>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    devices_lanes(desk, on, news, builds, over)
+    let _ = news.send(.Done)
+}
+
+/// One lane for each device in `on`.
+priv fn devices_lanes(desk: DeviceDesk, on: [str], news: std.sync.Channel<DeviceNews>, builds: std.sync.Mutex<u32>, over: std.sync.Mutex<Vec<str>>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    if on.is_empty() { return }
+    let device = on[0].clone()
+    scope {
+        let work = fork { if core_among(DEVICES_CALL, device) { visit_work(desk, device, news, builds, over) } else { device_work(desk, device, news, builds) } }
+        defer std.tasks.Task.join_ok(move work)
+        devices_lanes(desk, on[1..], news, builds, over)
+    }
+}

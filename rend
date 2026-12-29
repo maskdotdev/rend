@@ -193,7 +193,7 @@ is_game() {
 }
 recording_command=
 case ${1:-} in
-    run|inspect|fork|check|tune|render|runs|share|riftfall) recording_command=1 ;;
+    run|inspect|fork|check|tune|render|runs|share|riftfall|devices) recording_command=1 ;;
     # Without a game these open and drive the shell and its page.
     dev|live)
         case $1/${2:-} in
@@ -212,11 +212,6 @@ case ${1:-} in
     ota) case ${2:-} in game|pixels) recording_command=1 ;; esac ;;
 esac
 case ${1:-} in
-    devices)
-        command -v node >/dev/null 2>&1 || die 'Comparing devices requires Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/pixels/devices.mjs" "$@"
-        ;;
     pace)
         command -v node >/dev/null 2>&1 || die 'Measuring a game requires Node.js 20 or newer.'
         shift
@@ -537,9 +532,10 @@ case $project_command in
             case $REND_OS in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; esac
             REND_ARCH=${project_platform##* }
             case $REND_ARCH in arm64|aarch64) REND_ARCH=arm64 ;; x86_64) REND_ARCH=x64 ;; esac
-            if [ "$1" != render ]; then
+            # Only batches share their work between processors, and asking starts another program.
+            case $1 in render|replay|fork|inspect) ;; *)
                 REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-            fi
+            esac
             export REND_OS REND_ARCH REND_PROCESSORS
         fi
         if [ "$project_command" = export ]; then

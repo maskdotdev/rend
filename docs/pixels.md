@@ -51,7 +51,7 @@ A sheet is one PNG with a few moments of a recording. Under each stand the input
 | `--count 12` | Twelve at equal distances, the start and the end included |
 | `--when 'hearts changed'` | Where a [condition](worlds.md#find-out-why) starts to hold, the first 12 times or `--count`. Typed worlds only |
 
-A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end.
+A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end. Otherwise both say what a [replay without a picture](worlds.md#find-out-why) says, with the first moment and field that differ if an earlier build still reproduces the run.
 
 A game that [lets a device choose how much to draw](drawing.md#let-a-device-choose-how-much-to-draw) also takes `--detail high`, `balanced` or `low`, and `--calm`, with either of them.
 

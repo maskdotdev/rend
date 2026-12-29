@@ -27,8 +27,7 @@ priv fn native_env(root: str, target: str) -> Vec<(str, str)>
 
 priv fn native_windows(root: str, cpu: str) -> Vec<(str, str)>
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    // The first use downloads the toolchain and says so.
-    let prefix = native_run("sh", ["-c", NATIVE_MINGW.clone(), "sh", cpu.clone()], root)?
+    let prefix = native_mingw(root, cpu)?
     let home = path_folder(path_folder(prefix))
     let clang = "$prefix-clang"
     let start = "$NATIVE_START${if cpu == "x86_64" { NATIVE_STACK } else { "" }}"
@@ -52,6 +51,11 @@ priv fn native_windows(root: str, cpu: str) -> Vec<(str, str)>
     })?
     // The clang of a Mac brings no linker for Windows. Any other one finds its own first.
     [("LIB", to.clone()), ("PATH", "${std.os.env("PATH") ?? ""}:$to/bin")]
+}
+
+/// The absolute start of every MinGW tool's name, such as /…/bin/x86_64-w64-mingw32. The first use downloads them and says so.
+priv fn native_mingw(root: str, cpu: str) -> str needs { std.sys.Process } fails { Invalid } {
+    native_run("sh", ["-c", NATIVE_MINGW.clone(), "sh", cpu.clone()], root)?
 }
 
 /// What a program answers. Its messages go straight to the user.

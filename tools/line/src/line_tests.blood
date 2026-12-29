@@ -68,10 +68,10 @@ test "line: words arrive when they are due and not before, and an end follows th
         std.sys.Net.send(near, std.bytes.of_str("two"))?
         std.sys.Net.shutdown_write(near)?
         settle(mut door)?
-        std.sys.Clock.Test.advance(std.time.millis(19))
+        std.sys.Clock.Test.advance(std.time.nanos(19999999))
         settle(mut door)?
         assert heard(far) == "(nothing)"
-        std.sys.Clock.Test.advance(std.time.millis(1))
+        std.sys.Clock.Test.advance(std.time.nanos(1))
         settle(mut door)?
         assert heard(far) == "one "
         assert heard(far) == "(nothing)"

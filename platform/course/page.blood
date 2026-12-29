@@ -1,0 +1,69 @@
+// The course of `./rend devices` as WebAssembly for a page. The game is a module of its own with its own memory, so
+// everything between the two goes through the one function that play.js brings.
+namespace coursepage
+
+pub struct Invalid { pub message: str }
+
+extern service Page {
+    /// `which` below 4 calls a function of the game. The others are the constants below. `at` is an address or a number.
+    fn ask(which: u32, at: u32, given: [u32], mut out: [u32]) -> u32 = "course_call"
+}
+priv const PAGE_ROOM: u32 = 4
+priv const PAGE_READ: u32 = 5
+priv const PAGE_WRITE: u32 = 6
+priv const PAGE_NOW: u32 = 7
+priv const PAGE_PROGRESS: u32 = 8
+
+/// The game that play.js loaded. `ticks` is the length of the course.
+priv layer PageGame(ticks: view u32): CourseGame needs { Page } {
+    fn call(what: u32, given: [u32]) -> u32 { page_ask(what, 0, given) }
+    fn room(words: u32) -> u32 { page_ask(PAGE_ROOM, words, []) }
+    fn read(at: u32, mut to: [u32]) { let _ = Page.ask(PAGE_READ, at, [], mut to) }
+    fn write(at: u32, from: [u32]) { let _ = page_ask(PAGE_WRITE, at, from) }
+
+    fn now() -> f64 {
+        let bits: [u32; 2] = [0, 0]
+        let _ = Page.ask(PAGE_NOW, 0, [], mut bits)
+        std.f64.from_bits(bits[0].to_u64() | bits[1].to_u64() << 32)
+    }
+
+    fn after(tick: u32, _world: [u32]) -> bool {
+        let percent = page_percent(tick, ticks)
+        if percent != page_percent(tick - 1, ticks) { let _ = page_ask(PAGE_PROGRESS, percent, []) }
+        true
+    }
+}
+
+/// Asks for something that writes nothing here.
+priv fn page_ask(which: u32, at: u32, given: [u32]) -> u32 needs { Page } {
+    let none: [u32; 1] = [0]
+    Page.ask(which, at, given, mut none[..0])
+}
+
+priv fn page_percent(tick: u32, ticks: u32) -> u32 { (tick.to_u64() * 100 / std.num.max(ticks, 1).to_u64()).to_u32() }
+
+/// Plays a course and writes what became of it into `out`, as text. Returns the length of the text in bytes. `given` holds the
+/// eight sizes of the game, how many words its artwork has, the artwork and the course.
+@export("course_run")
+pub fn course_run(given: [u32], mut out: [u32]) -> u32 {
+    let text = provide { Page } { page_said(given) }
+    if text.len() > 4 * out.len() { return 0 }
+    for i in 0..text.len() {
+        let shift = (i % 4 * 8).to_u32()
+        out[i / 4] = (if shift == 0 { 0 } else { out[i / 4] }) | text.byte(i).to_u32() << shift
+    }
+    text.len().to_u32()
+}
+
+priv fn page_said(given: [u32]) -> str needs { Page } {
+    try { page_play(given)? } catch { Invalid { message } => "{\"error\":${std.json.Value.Str { value: message }.encode()}}" }
+}
+
+priv fn page_play(given: [u32]) -> str needs { Page } fails { Invalid } {
+    if given.len() < 9 || given.len() - 9 < given[8].to_u64() { fail course_wrong("the course ends early") }
+    let stage = CourseStage { world: given[0], span: given[1], history: given[2], wall: given[3], frame: given[4], list: given[5], inbox: given[6], batch: given[7] }
+    let rest = 9 + given[8].to_u64()
+    let plan = course_read(given[rest..])?
+    let ticks = plan.ticks
+    course_text(provide { PageGame(ticks) } { course_play(stage, plan, given[9..rest])? })
+}

@@ -173,11 +173,13 @@ priv fn runs_earlier(root: str, project: std.json.Value, rules: str) -> str need
     if found.len() == 1 { return found[0].clone() }
     if found.len() > 1 { fail Invalid { message: "Several builds of $name match rules '$rules'. Write more of the name" } }
     let all = runs_builds(root, project, "")?
-    let workers = "$root/.rend/workers/$name"
     let native = false
-    if path_exists(workers) { for entry in path_list(workers)? { if entry.name.starts_with(rules) { native = true } } }
+    for kept in ["workers", "recorders"] {
+        let folder = "$root/.rend/$kept/$name"
+        if path_exists(folder) { for entry in path_list(folder)? { if entry.name.starts_with(rules) { native = true } } }
+    }
     let names: Vec<str> = [runs_last(all[i])[0..RUNS_NAME].clone() for i in 0..std.num.min(all.len(), RUNS_LEFT)]
     let left = if all.is_empty() { "None is left. Check out the older rules and inspect the recording there" }
         else { "These are left, newest first: ${std.text.join(names, ", ")}" }
-    fail Invalid { message: "No build of $name here matches rules '$rules'. ${if native { "That is a worker of ./rend playtest, which has its own names. " } else { "" }}$left" }
+    fail Invalid { message: "No build of $name here matches rules '$rules'. ${if native { "That names a build for runs without pictures. " } else { "" }}$left" }
 }

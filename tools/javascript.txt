@@ -75,7 +75,6 @@ examples/siege/pack.mjs
 examples/siege/spell-art.mjs
 examples/siege/terrain-codec.mjs
 examples/siege/terrain.mjs
-platform/course/course.mjs
 platform/export/boot.mjs
 platform/export/page.mjs
 platform/export/player.mjs
@@ -307,15 +306,12 @@ tests/pixels/blocks.mjs
 tests/pixels/check.mjs
 tests/pixels/closeups.mjs
 tests/pixels/compare.mjs
-tests/pixels/devices.mjs
 tests/pixels/display.mjs
 tests/pixels/flash-reference.mjs
 tests/pixels/font.mjs
 tests/pixels/gpu.mjs
-tests/pixels/inspect.mjs
 tests/pixels/keys.mjs
 tests/pixels/knobs-reference.mjs
-tests/pixels/line.mjs
 tests/pixels/lossless.mjs
 tests/pixels/metal.mjs
 tests/pixels/mip-time.mjs
@@ -341,7 +337,6 @@ tests/pixels/reference-fork.mjs
 tests/pixels/reference-practice.mjs
 tests/pixels/residency-time.mjs
 tests/pixels/residency.mjs
-tests/pixels/runs.mjs
 tests/pixels/samples-web.mjs
 tests/pixels/samples.mjs
 tests/pixels/save-store.mjs
@@ -353,7 +348,6 @@ tests/pixels/sources.mjs
 tests/pixels/squares.mjs
 tests/pixels/still.mjs
 tests/pixels/stream-fixture.mjs
-tests/pixels/tune.mjs
 tests/pixels/upload.mjs
 tests/pixels/webp-stage.mjs
 tests/pixels/woff.mjs
@@ -460,7 +454,6 @@ tools/lib/browsers.mjs
 tools/lib/cue.mjs
 tools/lib/embed.mjs
 tools/lib/mural.mjs
-tools/lib/natives.mjs
 tools/lib/plates.mjs
 tools/lib/png.mjs
 tools/lib/rans.mjs
@@ -481,11 +474,8 @@ tools/pixels/agent.mjs
 tools/pixels/build.mjs
 tools/pixels/camera.mjs
 tools/pixels/catalog.mjs
-tools/pixels/course-apps.mjs
-tools/pixels/devices.mjs
 tools/pixels/evidence.mjs
 tools/pixels/facts.mjs
-tools/pixels/fields.mjs
 tools/pixels/fingers.mjs
 tools/pixels/host.mjs
 tools/pixels/input.mjs

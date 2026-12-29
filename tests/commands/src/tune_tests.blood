@@ -1,0 +1,338 @@
+namespace commands
+
+// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "tune:" --engine native
+//
+// Asks ./rend tune for goals whose answers are known. The odds of tests/pixels/coin/coin.blood follow from its constants, so
+// every answer can be judged without playing it. git applies the patches here, and the other player replays the recordings.
+// How goals, plans and constants are read is checked in tune_stats_tests.blood and knobs_tests.blood beside the command.
+
+struct Coin { root: str, name: str, home: str, rules: str, source: str }
+
+/// The coin with its rules edited, under a name of its own, and with more files.
+fn coin(root: str, edits: [(str, str)] = [], more: [(str, str)] = []) -> Coin
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
+    let name = "coin_${std.sys.Process.pid()}_${std.sys.Clock.now()}"
+    let home = ".rend/qa/world-$name"
+    if run("/bin/mkdir", ["-p", "$root/$home/src"])?.code != 0 { fail broken("cannot make $home") }
+    let rules = changed(read("$root/tests/pixels/coin/coin.blood")?, "namespace coin\n", "namespace $name\n")?
+    for (from, to) in edits { rules = changed(rules, from, to)? }
+    write("$root/$home/src/coin.blood", std.bytes.of_str(rules))?
+    for (file, text) in more { write("$root/$home/src/$file", std.bytes.of_str(changed(text, "namespace coin", "namespace $name")?))? }
+    write("$root/$home/package.blood", std.bytes.of_str("Package { name: \"$name\", caps: [], deps: [Dep { name: \"rend\" }] }\n"))?
+    write("$root/$home/export.json", std.bytes.of_str(r#"{"renderer":"pixels","id":"org.example.coin","title":"Coin","display":"Coin",
+"description":"Press Space on the cue.","width":32,"height":18,"words":5,"keys":8,"bindings":{"Space":8},
+"policies":["steady","clumsy","sleeper"],"metrics":{"ticks":"sum"}}"#))?
+    Coin { root: root.clone(), name, source: "$root/$home/src/coin.blood", home, rules }
+}
+fn Coin.gone(c: Coin) needs { std.sys.Process } { forgotten(c.root, c.name, "${c.root}/${c.home}") }
+
+/// Removes a game and all that was built and found for it.
+fn forgotten(root: str, name: str, home: str) needs { std.sys.Process } {
+    remove([home.clone(), "$root/.rend/recorders/$name", "$root/.rend/workers/$name", "$root/.rend/pixels/$name", "$root/.rend/tune/$name"])
+}
+
+/// Every file of a folder with its checksum.
+fn sums(folder: str) -> str needs { std.sys.Process } fails { Broken } {
+    run("/bin/sh", ["-c", "find . -type f -exec cksum {} + | sort"], folder)?.out
+}
+
+struct Tuned { code: u8, text: str, report: std.json.Value }
+
+fn asked(goals: [str], knobs: [str]) -> Vec<str> {
+    let words: Vec<str> = []
+    for goal in goals { words.push("--goal"); words.push(goal.clone()) }
+    for knob in knobs { words.push("--knob"); words.push(knob.clone()) }
+    words
+}
+
+/// Tunes a game, which must stay as it was. What the command prints and what it writes must tell the same.
+fn tuned(root: str, name: str, home: str, words: [str]) -> Tuned needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    let folder = if home.starts_with("/") { home.clone() } else { "$root/$home" }
+    let before = sums(folder)?
+    let said = rend(root, joined(["tune", home.clone()], words))?
+    assert sums(folder)? == before
+    let found = run("/bin/sh", ["-c", "ls -d .rend/tune/$name/*/report.json"], root)?.out.trim().clone()
+    if found == "" || found.contains("\n") { fail broken("not one report but '$found': ${said.out}${said.err}") }
+    let report = std.json.Value.parse(read("$root/$found")?) ?? fail broken("no report in $found")
+    assert text(report, "game") == name
+    assert said.code == (if text(report, "status") == "unmet" { 1u8 } else { 0u8 })
+    for i in 0..count(report, "answers") { assert said.out.contains(text(report, "answers.$i.commands.apply")) }
+    // Every setting counted as many runs as it had seeds.
+    assert count(report, "tried") > 0
+    for i in 0..count(report, "tried") { assert text(report, "tried.$i.played") == text(report, "tried.$i.runs") }
+    Tuned { code: said.code, text: said.out, report }
+}
+fn Coin.tuned(c: Coin, goals: [str], knobs: [str]) -> Tuned needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    tuned(c.root, c.name, c.home, asked(goals, knobs))?
+}
+
+fn number(value: std.json.Value, path: str) -> f64 fails { Broken } {
+    let own = text(value, path)
+    std.num.parse_f64(own) ?? fail broken("no number at $path but $own")
+}
+fn far(a: f64, b: f64) -> f64 { (a - b).abs() }
+
+test "tune: two knobs that pull against each other have several answers, and every one is what it says" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let c = coin(root)?
+        defer { c.gone() }
+        // LUCK, which the rules read, is made from both.
+        let t = c.tuned(["steady wins 40..60%"], ["EASY:500..900", "HARD:100..500"])?
+        assert text(t.report, "status") == "found" && count(t.report, "answers") >= 2
+        for i in 0..count(t.report, "answers") {
+            let a = at(t.report, "answers.$i")
+            let (easy, hard) = (text(a, "values.EASY"), text(a, "values.HARD"))
+            let real = (number(a, "values.EASY")? - number(a, "values.HARD")?) / 1000.0
+            let value = number(a, "results.0.value")?
+            assert real > 0.37 && real < 0.63
+            assert value >= 0.4 && value <= 0.6 && far(value, real) < 0.06
+            assert number(a, "results.0.range.0")? < value && number(a, "results.0.range.1")? > value
+            assert text(a, "moved.steady.wins.sure") == "true" && text(a, "moved.sleeper.wins.sure") == "false"
+            // The rules as they stand let 80 of 100 cues win.
+            assert far(number(a, "moved.steady.wins.before")?, 80.0) < 6.0 && far(number(a, "moved.steady.wins.after")?, 100.0 * real) < 6.0
+            assert number(a, "moved.clumsy.wins.after")? < number(a, "moved.steady.wins.after")?
+            assert count(a, "problems") == 0 && count(a, "already") == 0
+
+            // The patch says what an author would write, and leaves a knob alone that stays.
+            let edited = c.rules.clone()
+            if easy != "900" { edited = changed(edited, "const EASY: u32 = 900 //", "const EASY: u32 = $easy //")? }
+            if hard != "100" { edited = changed(edited, "const HARD: u32 = 50 * 2\n", "const HARD: u32 = $hard\n")? }
+            let patch = text(a, "patch")
+            assert text(a, "commands.apply") == "git apply $patch"
+            let batch: Vec<str> = ["playtest", c.home.clone(), "--policy", "steady", "--seed", text(t.report, "fresh.seed"), "--trials", text(t.report, "fresh.runs")]
+            let lent = report(root, joined(batch, ["--patch", patch.clone()]))?
+            assert run("/usr/bin/git", ["apply", patch], root)?.code == 0
+            assert read(c.source)? == edited
+            // With it the game has the rules that were measured, and the recording is a loss under them.
+            let own = report(root, batch)?
+            for r in [lent, own] {
+                assert text(r, "rules") == text(a, "rules") && text(r, "runs") == text(t.report, "fresh.runs")
+                assert far(number(r, "wins")? / number(r, "runs")?, value) < 0.000000001
+            }
+            let tape = bytes("$root/${text(a, "recording.file")}")?
+            let w = projects.witness(root, "$root/${c.home}")?
+            w.open(words(tape)[1], 0)?
+            for keys in pressed(tape) { assert w.outcome()? == "running"; w.step(keys)? }
+            assert w.outcome()? == "loss" && text(a, "recording.outcome") == "loss" && hashed(w.world()) == words(tape)[FINAL]
+            write(c.source, std.bytes.of_str(c.rules))?
+        }
+    }
+}
+
+test "tune: a patch keeps a file without a last line break, and one that does not fit is refused" {
+    provide { std.sys.Host } {
+        let root = home()?
+        // A knob with a sign in the last line. Every step of it is worth ten percent.
+        let c = coin(root, [("else { LUCK }", "else { (LUCK.to_i32() + LAST * 100).to_u32() }")], [("end.blood", "namespace coin\n\nconst LAST: i32 = 0 - 5")])?
+        defer { c.gone() }
+        let end = "$root/${c.home}/src/end.blood"
+        let t = c.tuned(["steady wins 45..75%"], ["LAST:-8..-1"])?
+        assert text(t.report, "status") == "found"
+        assert text(t.report, "knobs.0.now") == "-5" && text(t.report, "knobs.0.line") == "3"
+        let (last, patch) = (text(t.report, "answers.0.values.LAST"), text(t.report, "answers.0.patch"))
+        assert last == "-3" || last == "-2" || last == "-1"
+        let (was, fits) = (read(end)?, read("$root/$patch")?)
+        let batch: Vec<str> = ["playtest", c.home.clone(), "--policy", "steady", "--trials", "2", "--patch"]
+        let bad = "$root/${c.home}.patch"
+        defer { remove([bad.clone()]) }
+        for (text, why) in [
+            (changed(fits, "-const LAST: i32 = 0 - 5", "-const LAST: i32 = 0 - 6")?, "does not fit ${c.home}/src/end.blood:3. The game changed since it was written"),
+            (fits.replace(c.home, "elsewhere"), "changes elsewhere/src/end.blood, which ${c.name} is not built from"),
+            ("nonsense", "changes nothing"),
+        ] {
+            write(bad, std.bytes.of_str(text))?
+            let said = refused(root, joined(batch, [bad.clone()]))?
+            if !said.contains(why) { fail broken("not '$why' but: $said") }
+        }
+        assert run("/usr/bin/git", ["apply", patch.clone()], root)?.code == 0
+        assert read(end)? == changed(was, "0 - 5", last)?
+        // What was applied already does not fit again.
+        assert refused(root, joined(batch, [patch]))?.contains("does not fit")
+    }
+}
+
+test "tune: of two knobs the least change is proposed, and no step that changes nothing" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let c = coin(root)?
+        defer { c.gone() }
+        // Two fifths of the first range is the least that comes down to 60%. Everything beyond it would do as well.
+        let t = c.tuned(["steady wins ..60%"], ["EASY:497..997/10", "HARD:93..493/10"])?
+        // 900 and 100 are not on these grids. A knob that hardly moves must stay instead of taking the next step.
+        for i in 0..count(t.report, "tried") {
+            let (easy, hard) = (far(number(t.report, "tried.$i.values.0")?, 900.0), far(number(t.report, "tried.$i.values.1")?, 100.0))
+            assert (easy == 0.0 || easy >= 10.0) && (hard == 0.0 || hard >= 10.0)
+        }
+        let change = far(number(t.report, "answers.0.values.EASY")?, 900.0) / 500.0 + far(number(t.report, "answers.0.values.HARD")?, 100.0) / 400.0
+        assert change > 0.38 && change < 0.65
+    }
+}
+
+test "tune: a goal out of reach names the closest setting and the limits in its way" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let c = coin(root)?
+        defer { c.gone() }
+        let t = c.tuned(["steady wins 90..95%"], ["EASY:500..900", "HARD:100..500"])?
+        assert text(t.report, "status") == "unmet" && count(t.report, "answers") == 0
+        assert text(t.report, "closest.values") == "{\"EASY\":900,\"HARD\":100}"
+        assert count(t.report, "closest.limits") == 2
+        for (i, name, limit, side) in [("0", "EASY", "900", "highest"), ("1", "HARD", "100", "lowest")] {
+            let l = at(t.report, "closest.limits.$i")
+            assert text(l, "name") == name && text(l, "limit") == limit && text(l, "side") == side
+        }
+        assert far(number(t.report, "closest.results.0.value")?, 0.8) < 0.05
+        assert t.text.contains("nothing in these ranges meets the goal")
+        assert t.text.contains("pushes against EASY 900, the highest you allowed, and HARD 100")
+    }
+}
+
+test "tune: goals that contradict each other blame no limit" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let c = coin(root)?
+        defer { c.gone() }
+        // clumsy always wins half as often as steady, whatever the limits.
+        let t = c.tuned(["steady wins 70..75%", "clumsy wins 10..15%"], ["EASY:300..900"])?
+        assert text(t.report, "status") == "unmet" && count(t.report, "closest.limits") == 0
+        assert t.text.contains("No limit is in the way")
+    }
+}
+
+test "tune: a limit that moves nothing gets no blame" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let c = coin(root)?
+        defer { c.gone() }
+        // Each of the two settings stands at a limit, but how long a run takes moves no odds.
+        let t = c.tuned(["steady wins 45..55%"], ["REACH:100..101"])?
+        assert text(t.report, "status") == "unmet" && count(t.report, "closest.limits") == 0
+    }
+}
+
+test "tune: an answer that only the seeds of the search liked is none" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let c = coin(root)?
+        defer { c.gone() }
+        // On those seeds TRICK looks perfect. Only fresh seeds show that nothing changed.
+        let t = c.tuned(["steady wins 45..55%"], ["TRICK:0..9"])?
+        assert text(t.report, "status") == "unmet"
+        assert far(number(t.report, "closest.results.0.value")?, 0.8) < 0.05
+        assert text(t.report, "notes").contains("missed it on fresh ones")
+    }
+}
+
+test "tune: a plan can hold the points of a curve" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let c = coin(root)?
+        defer { c.gone() }
+        // Runs end evenly between 12 and 12 + REACH, so both points ask for a REACH of about 200.
+        let plan = "$root/${c.home}.json"
+        defer { remove([plan.clone()]) }
+        write(plan, std.bytes.of_str(r#"{"goals":{"steady reaches ticks":{"62":"70..80%","162":"20..30%"}},"knobs":{"REACH":"40..400"}}"#))?
+        let t = tuned(root, c.name, c.home, ["--plan", plan.clone()])?
+        assert text(t.report, "goals") == "[\"steady reaches ticks 62 70..80%\",\"steady reaches ticks 162 20..30%\"]"
+        assert text(t.report, "status") == "found" && count(t.report, "answers") > 0
+        for i in 0..count(t.report, "answers") {
+            let reach = number(t.report, "answers.$i.values.REACH")?
+            assert reach > 160.0 && reach < 235.0
+        }
+        write(plan, std.bytes.of_str("{\"goal\":{}}"))?
+        assert refused(root, ["tune", c.home.clone(), "--plan", plan.clone()])?.contains(plan)
+    }
+}
+
+test "tune: an answer that lets a sleeper win says so" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let c = coin(root)?
+        defer { c.gone() }
+        let t = c.tuned(["sleeper wins 30..50%"], ["MERCY:0..1000"])?
+        assert text(t.report, "status") == "found" && count(t.report, "answers") > 0
+        for i in 0..count(t.report, "answers") {
+            let a = at(t.report, "answers.$i")
+            let mercy = number(a, "values.MERCY")?
+            assert mercy > 270.0 && mercy < 530.0
+            let idle = false
+            for n in 0..count(a, "problems") {
+                if text(a, "problems.$n.id") == "idle" { idle = text(a, "problems.$n.problem").contains("Doing nothing wins") }
+            }
+            assert idle
+        }
+        assert t.text.contains("./rend check would now fail \"Play without thought does not win\"")
+    }
+}
+
+test "tune: a goal that is met changes nothing, and what cannot be tuned says why" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let c = coin(root)?
+        defer { c.gone() }
+        let before = sums("$root/${c.home}")?
+        let met = joined(["tune", c.home.clone()], asked(["steady wins 75..85%"], ["EASY:500..900"]))
+        let r = report(root, joined(met, ["--json"]))?
+        assert text(r, "status") == "met" && count(r, "answers") == 0
+        let out = told(root, met)?
+        assert out.contains("already meets the goal") && out.contains("Nothing was changed")
+        // It left no file either.
+        assert run("/bin/ls", ["$root/.rend/tune/${c.name}"])?.code != 0
+
+        // Several knobs have a space between them.
+        for (goal, knobs, why) in [
+            ("steady wins 40..60%", "MISSING:1..2", "has no constant 'MISSING'. It has EASY, HARD, LUCK"), ("steady wins 40..60%", "ARD:1..2", "It has HARD\n"),
+            ("steady wins 40..60%", "NAME:1..2", "is str. Only whole-number"), ("steady wins 40..60%", "EASY", "is no knob"), ("steady wins 40..60%", "EASY:5..5", "must go up"),
+            ("steady wins 40..60%", "EASY:-5..5", "does not fit u32"), ("steady wins 40..60%", "EASY:1..2 EASY:1..3", "once"), ("steady wins 40..60%", "", "at least one constant"),
+            ("", "EASY:1..2", "Say how hard"), ("nobody wins 1..2%", "EASY:1..2", "names no policy"),
+            ("steady wins 60..40%", "EASY:1..2", "cannot be met"),
+            ("steady wins 1..2%", "ASLEEP:1..9", "ASLEEP cannot be tuned. Blood needs a fixed number"),
+            ("steady wins 1..2%", "TINT:1..9", "No rule reads TINT"),
+        ] {
+            let goals: Vec<str> = if goal == "" { [] } else { [goal.clone()] }
+            let given: Vec<str> = if knobs == "" { [] } else { knobs.split(" ") }
+            let said = rend(root, joined(["tune", c.home.clone()], asked(goals, given)))?
+            assert said.code == 1 && said.out == ""
+            if !said.err.contains(why) { fail broken("not '$why' but: ${said.err}") }
+        }
+        assert refused(root, ["tune", c.home.clone(), "--policy", "steady"])?.contains("tune has no --policy")
+        assert sums("$root/${c.home}")? == before
+
+        write("$root/${c.home}/src/other.blood", std.bytes.of_str("namespace ${c.name}.other\n\npriv const EASY: u32 = 3\n"))?
+        let twice = refused(root, joined(["tune", c.home.clone()], asked(["steady wins 40..60%"], ["EASY:1..2"])))?
+        assert twice.contains("'EASY' is declared twice, in ${c.home}/src/coin.blood:6 and ${c.home}/src/other.blood:3")
+    }
+}
+
+test "tune: a typed world repeats the search exactly when it is built from the patch" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let m = moth(root, [])?
+        defer { forgotten(root, m.name, m.home) }
+        let t = tuned(root, m.name, m.home, asked(["still lasts 8s 60..80%"], ["REACH:2..20"]))?
+        assert text(t.report, "status") == "found" && count(t.report, "answers") > 0
+        // A smaller moth lives longer.
+        for i in 0..count(t.report, "answers") { assert number(t.report, "answers.$i.values.REACH")? < 9.0 }
+    }
+}
+
+test "tune: a patch of someone else changes the rules for one command only" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let folder = scratch(root, "tune")?
+        defer { remove([folder.clone()]) }
+        let (path, patch) = ("examples/quiver/src/quiver.blood", "$folder/easy.patch")
+        write("$folder/easy", std.bytes.of_str(changed(read("$root/$path")?, "const GOAL: u32 = 3\n", "const GOAL: u32 = 1\n")?))?
+        write(patch, std.bytes.of_str(run("/usr/bin/diff", ["-u", "--label", "a/$path", "--label", "b/$path", "$root/$path", "$folder/easy"])?.out))?
+        let batch: Vec<str> = ["playtest", "quiver", "--policy", "snap", "--trials", "60"]
+        let before = report(root, batch)?
+        let after = report(root, joined(batch, ["--patch", patch.clone(), "--against", text(before, "rules")]))?
+        assert text(after, "wins.0") == text(before, "wins") && number(after, "wins.1")? > number(before, "wins")?
+        assert text(report(root, batch)?, "rules") == text(before, "rules")
+        assert refused(root, joined(batch, ["--watch", "--patch", patch.clone()]))?.contains("Apply the patch first")
+        let met = report(root, ["tune", "quiver", "--goal", "lead wins 50%..", "--knob", "GOAL:1..5", "--json"])?
+        assert text(met, "status") == "met"
+        assert refused(root, ["tune", "quiver", "--goal", "lead wins 1..2%", "--knob", "GOALS:1..5"])?.contains("no constant 'GOALS'. It has GOAL\n")
+    }
+}

@@ -41,7 +41,7 @@ const messages = change => ({ messages: { ...raw.messages, ...change } })
 /** Ships that differ in every word that could be mixed up. */
 const fleet = (n, salt = 0) => Array.from({ length: n }, (_, i) => [i + 1, i * 7919 % 100003, i * 31 & 0xffffff, salt, i << 20 | 0, 5, 6, 7 + i % 3])
 
-/** Every row that the world holds of its first list, read from its memory as fields.mjs would. */
+/** Every row that the world holds of its first list, read from its memory. */
 function ships(world) {
   const { all, places, facts: [first] } = world.project.messages.server, s = world.s
   const order = new Uint16Array(s.buffer, s.byteOffset + s.byteLength - 2 * places, first.rows), at = s.length - places / 2 - all

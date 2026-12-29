@@ -50,7 +50,6 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let root = args[0].clone()
     let cwd = args[1].clone()
     let op = args[2].clone()
-    if core_among(["fork", "replay", "inspect"], op) { return recording_command(root, cwd, op, args[3..])? }
     if op == "playtest" { return playtest(root, cwd, args[3..])? }
     if op == "run" { return launch_command(root, cwd, args[3..])? }
     if op == "open" && args.len() == 3 { return launch_request(root, player_settings()?)? }
@@ -210,8 +209,9 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out(packed)?
             return 0
         }
-        if args.len() >= 3 && core_among(["new", "check", "tune"], args[2]) {
+        if args.len() >= 3 && core_among(["new", "check", "tune", "fork", "replay", "inspect"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
+                else if core_among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], args[3..])? }
                 else { assessment_command(args[0], args[1], args[2], args[3..])? }
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
             return result.1
@@ -219,6 +219,11 @@ priv fn run(args: [str]) -> u8
         if args.len() >= 3 && args[2] == "runs" {
             std.sys.Stdio.write_out("${runs_command(args[0], args[1], args[3..])?.trim_end()}\n")?
             return 0
+        }
+        if args.len() >= 3 && args[2] == "devices" {
+            let result = devices_command(args[0], args[1], args[3..])?
+            std.sys.Stdio.write_out("${result.0.trim_end()}\n")?
+            return result.1
         }
         if args.len() >= 3 && args[2] == "share" { share_command(args[0], args[1], args[3..])?; return 0 }
         if args.len() >= 3 && args[2] == "dev" { dev_command(args[0], args[1], args[3..])?; return 0 }
@@ -231,7 +236,7 @@ priv fn run(args: [str]) -> u8
         0
     } catch {
         Invalid { message } => {
-            if args.len() > 2 && core_among(["new", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "test", "runs", "share", "dev", "live"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
+            if args.len() > 2 && core_among(["new", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "test", "runs", "share", "dev", "live", "devices"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
             else { std.sys.Stdio.eprintln(message) }
             1
         },

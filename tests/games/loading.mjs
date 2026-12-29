@@ -1,7 +1,7 @@
 // node tests/games/loading.mjs [--browser] [--cost]
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { execFileSync, spawnSync } from "node:child_process"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
@@ -294,6 +294,13 @@ async function headless(readGame, machine, game, world) {
   assert.deepEqual(saved.at(2)[3], both)
   assert.equal(cli("replay", "walk", "run", "--sheet", "sheet.png").hash, run.hash)
   assert.equal(cli("fork", "walk", "run", "--at", "1", "--keys", "none", "--policy", "walk", "--save", "child").hash, run.hash)
+  // A change that asks for other pictures cannot keep the recorded arrivals. The refusal names the first that does not fit.
+  const parted = spawnSync("./rend", ["fork", "walk", "run", "--at", "40", "--keys", "Space", "--recorded", "--save", "parted"], { cwd: dir, encoding: "utf8" })
+  assert.equal(parted.status, 1)
+  assert.match(parted.stderr, /After the change at input 40 the game refused the recorded input 82\..*answered the recorded world.*Nothing was saved.*--ticks 82/)
+  assert(!existsSync(join(dir, "parted")))
+  assert.equal(cli("fork", "walk", "run", "--at", "40", "--keys", "Space", "--recorded", "--ticks", "82").inputs, 82)
+  assert.equal(cli("replay", "walk", "run").hash, run.hash)
   console.log("Picture requests, cancellations, malformed batches, empty pages, worker, replay, sheet and fork passed")
 }
 

@@ -1,0 +1,227 @@
+namespace projects
+
+// The devices of `./rend devices` that a program on this computer starts and that print what they played: machine code here, on
+// Windows and on phones, and the interpreter.
+
+priv const DEVICE_PATIENCE: u64 = 600 // seconds for machine code or a browser
+priv const DEVICE_HOUR: u64 = 3600 // seconds for the interpreter, or for a person with a phone
+
+/// How to play the course of a job on a device that is ready. A tick is one more argument and asks for the world after it.
+/// `undo` are programs that take the course away from a phone again, and `trash` is a folder here.
+priv struct DeviceProgram { command: str, args: Vec<str>, cwd: str, limit: u64 = DEVICE_PATIENCE, undo: Vec<Vec<str>> = [], trash: str = "" }
+
+priv fn device_wsl() -> bool needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("REND_OS") != .Some("linux") { return false }
+    std.text.ascii_lower_str(std.text.from_utf8_lossy(std.sys.Fs.read("/proc/version") ?? [])).contains("microsoft")
+}
+
+/// A new folder that Windows programs can read, as this side sees it.
+priv fn device_windows_folder(name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    // cmd.exe needs a working directory that Windows has too.
+    let told = device_do("/mnt/c/Windows/System32/cmd.exe", ["/c", "echo %TEMP%"], "/mnt/c")?.trim().clone()
+    if told.len() < 3 || told[1..3] != ":\\" { fail Invalid { message: "Windows named no folder for temporary files" } }
+    let folder = "${device_do("wslpath", ["-u", told], "/")?.trim()}/$name${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    build_make(folder)?
+    folder
+}
+
+/// What a tool says, or why it cannot be used here.
+priv fn device_ask_tool(program: str, args: Vec<str>, missing: str) -> str needs { std.sys.Process } fails { DeviceSkip } {
+    try { device_do(program, args, "/")? } catch { Invalid { .. } => fail DeviceSkip { message: missing.clone() } }
+}
+
+/// The one running device that may be used, or the one that `variable` names.
+priv fn device_choose(found: [str], variable: str, kind: str) -> str needs { std.sys.Env } fails { DeviceSkip } {
+    let wanted = device_named(variable) ?? ""
+    let matching: Vec<str> = [one.clone() for one in found if wanted == "" || one == wanted]
+    if matching.len() == 1 { return matching[0].clone() }
+    fail DeviceSkip { message: "Start one $kind, or select a running one with $variable. Found ${if found.is_empty() { "none" } else { std.text.join(found.to_vec(), ", ") }}." }
+}
+
+priv fn device_simulator() -> str needs { std.sys.Env, std.sys.Process } fails { DeviceSkip } {
+    let text = device_ask_tool("xcrun", ["simctl", "list", "devices", "booted", "-j"], "Xcode cannot list simulators.")?
+    let all = field(std.json.Value.parse(text) ?? .Null, "devices")
+    let found: Vec<str> = []
+    for system in core_keys(all) {
+        if !system.contains(".iOS-") { continue }
+        let phones = field(all, system)
+        for i in 0..phones.len() { found.push(explain_text(phones.at(i) ?? .Null, "udid")) }
+    }
+    device_choose(found, "REND_IOS_UDID", "iOS simulator")?
+}
+
+/// The iPhones that are connected and trusted.
+priv fn device_iphones() -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { DeviceSkip } {
+    let file = std.path.join(std.sys.temp_dir(), "rend-iphones-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    defer std.sys.Fs.remove(file) ?? ()
+    let missing = "it was built, but Xcode cannot list iPhones"
+    let _ = device_ask_tool("xcrun", ["devicectl", "list", "devices", "--json-output", file.clone()], missing)?
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(file) ?? [])
+    let all = field(field(std.json.Value.parse(text) ?? fail DeviceSkip { message: missing }, "result"), "devices")
+    let found: Vec<str> = []
+    for i in 0..all.len() {
+        let one = all.at(i) ?? .Null
+        let (made, link) = (field(one, "hardwareProperties"), field(one, "connectionProperties"))
+        if explain_text(made, "reality") == "physical" && explain_text(made, "platform") == "iOS" && explain_text(link, "pairingState") == "paired" && explain_text(link, "tunnelState") != "unavailable" {
+            found.push(explain_text(made, "udid"))
+        }
+    }
+    found
+}
+
+priv fn device_need_phone() needs { std.sys.Process } fails { DeviceSkip } {
+    let connected = device_ask_tool("adb", ["devices"], "it was built, but adb is not installed")?
+    for line in connected.split("\n") { if line.trim_end().ends_with("\tdevice") { return } }
+    fail DeviceSkip { message: "it was built, but adb has no phone. Connect one and allow debugging" }
+}
+
+/// Builds the course for a device and brings it there.
+priv fn device_open(job: DeviceJob, device: str) -> DeviceProgram
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, DeviceSkip } {
+    let root = job.root.clone()
+    match device {
+        "native" => {
+            let dir = device_link(job, "native", device_compiler(root)?, device_system())?
+            DeviceProgram { command: "$dir/course.exe", args: ["-", "course.bin", "art.bin"], cwd: dir }
+        },
+        "interpreter" => {
+            let (dir, module) = device_interpreter(job)?
+            DeviceProgram { command: "$dir/course.exe", args: [module, "course.bin", "art.bin"], cwd: dir, limit: DEVICE_HOUR }
+        },
+        "windows" => {
+            let dir = device_link(job, "windows-x64", ["${native_mingw(root, "x86_64")?}-clang"], [])?
+            if !device_wsl() { fail DeviceSkip { message: "it was built, but only Windows can run it" } }
+            // Windows loads a program faster, and more surely, from its own disk.
+            let stage = device_windows_folder("rend-course-")?
+            for entry in path_list(dir)? { device_copy("$dir/${entry.name}", "$stage/${entry.name}")? }
+            DeviceProgram { command: "$stage/course.exe", args: ["-", "course.bin", "art.bin"], cwd: stage.clone(), trash: stage }
+        },
+        "android" => {
+            let dir = device_link(job, "android-arm64", device_android_compiler()?, ["-Wl,-rpath,$$ORIGIN"])?
+            device_need_phone()?
+            let to = "/data/local/tmp/rend-course-${path_name(job.dir)}"
+            let program = DeviceProgram { command: "adb", args: ["shell", "cd $to && chmod 755 course.exe && LD_LIBRARY_PATH=. ./course.exe - course.bin art.bin"], cwd: "/", undo: [["adb", "shell", "rm -rf $to"]] }
+            errdefer device_shut(program)
+            let _ = device_do("adb", ["push", "$dir/.", to.clone()], "/")?
+            program
+        },
+        "ios-simulator" => {
+            if !player_mac() { fail DeviceSkip { message: "only a Mac can build it" } }
+            let app = device_iphone(job, true, .None)?
+            let id = device_apple_id(job.name)
+            let phone = try { device_simulator()? } catch { DeviceSkip { message } => fail DeviceSkip { message: "it was built, but not started. $message" } }
+            let _ = device_do("xcrun", ["simctl", "install", phone.clone(), app], "/")?
+            DeviceProgram { command: "xcrun", args: ["simctl", "launch", "--console-pty", "--terminate-running-process", phone.clone(), id.clone(), "print"], cwd: "/",
+                undo: [["xcrun", "simctl", "uninstall", phone.clone(), id.clone()]] }
+        },
+        _ => {
+            if !player_mac() { fail DeviceSkip { message: "only a Mac can build it" } }
+            let unsigned = device_iphone(job, false, .None)?
+            let phones = device_iphones()?
+            if phones.is_empty() { fail DeviceSkip { message: "it was built, but no iPhone is connected" } }
+            let (identity, profile) = (device_named("REND_IOS_IDENTITY") ?? "", device_named("REND_IOS_PROFILE") ?? "")
+            if identity == "" || profile == "" {
+                fail DeviceSkip { message: "it was built, but not signed. Name your signing identity in REND_IOS_IDENTITY and a provisioning profile for org.rend.course.* in REND_IOS_PROFILE, or sign $unsigned yourself" }
+            }
+            let phone = device_choose(phones, "REND_IOS_UDID", "iPhone")?
+            let app = device_iphone(job, false, .Some(DeviceSigning { identity, profile }))?
+            let id = device_apple_id(job.name)
+            let _ = device_do("xcrun", ["devicectl", "device", "install", "app", "--device", phone.clone(), app], "/")?
+            DeviceProgram { command: "xcrun", args: ["devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device", phone.clone(), id.clone(), "print"], cwd: "/",
+                undo: [["xcrun", "devicectl", "device", "uninstall", "app", "--device", phone.clone(), id.clone()]] }
+        },
+    }
+}
+
+priv fn device_shut(program: DeviceProgram) needs { std.sys.Fs, std.sys.Process } {
+    for args in program.undo { let _ = try build_run(args[0], args[1..].to_vec(), program.cwd) }
+    if program.trash != "" { let _ = try build_clear(program.trash) }
+}
+
+/// What a program says, without the lines that whatever starts an app may add. With a tick it is the world after that tick, one
+/// word on each line, and otherwise one line of JSON.
+priv fn device_ask(program: DeviceProgram, tick: Option<u32>) -> str needs { std.sys.Process } fails { Invalid } {
+    let command = std.sys.command(program.command)
+    for arg in program.args { std.sys.arg(mut command, arg) }
+    if tick is .Some(n) { std.sys.arg(mut command, "$n") }
+    std.sys.in_dir(mut command, program.cwd)
+    std.sys.timeout(mut command, program.limit * SERVE_SECOND)
+    let done = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .TimedOut { fail Invalid { message: "no answer within ${program.limit} s" } }
+            fail path_failure(kind, "spawn", program.command)
+        }
+    }
+    let own: Vec<str> = []
+    for line in done.stdout.split("\n") {
+        let text = line.trim_end()
+        if text.starts_with("{") || (tick.is_some() && course_unhex(text).is_some()) { own.push(text.clone()) }
+    }
+    if !own.is_empty() && own[0].starts_with("{") { return own[0].clone() }
+    if done.status != (.Code { code: 0 }) { fail Invalid { message: if done.stderr.trim() == "" { "the program failed" } else { done.stderr.trim().clone() } } }
+    if own.is_empty() { fail Invalid { message: "the program ended without a word" } }
+    std.text.join(own, "\n")
+}
+
+priv fn device_world(program: DeviceProgram, tick: u32, words: u64) -> Vec<u32> needs { std.sys.Process } fails { Invalid } {
+    let text = device_ask(program, .Some(tick))?
+    if text.starts_with("{") { let _ = course_said(text)? }
+    let world: Vec<u32> = [course_unhex(line) ?? 0 for line in text.split("\n")]
+    if world.len() != words { fail Invalid { message: "the device sent a world of another size" } }
+    world
+}
+
+/// A tick after which the world of a program is not the one here, and what differs there. Usually it is the first one. A world
+/// that parts, meets again and parts once more may give the later one.
+priv fn device_locate(job: DeviceJob, program: DeviceProgram, parting: CourseParting) -> Option<DeviceFirst>
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let here = course_worlds(job.project, job.module, job.plan, job.art, parting.after, parting.before)?
+    let words = job.plan.words.to_u64()
+    let (low, high) = (parting.after + 1, parting.before)
+    while low < high {
+        let middle = low + (high - low) / 2
+        if course_digest(COURSE_FRESH, device_world(program, middle, words)?) != here[(middle - parting.after - 1).to_u64()] { high = middle } else { low = middle + 1 }
+    }
+    device_difference(job, high, course_world(job.project, job.module, job.plan, job.art, high)?, device_world(program, high, words)?)?
+}
+
+/// The first field or word that is not the same in two worlds.
+priv fn device_difference(job: DeviceJob, tick: u32, here: [u32], there: [u32]) -> Option<DeviceFirst> needs { std.sys.Fs } fails { Invalid } {
+    let word = 0u64
+    while word < here.len() && here[word] == there[word] { word += 1 }
+    if word == here.len() { return .None }
+    if typed_flag(job.project, "typed") {
+        let types = typed_layouts(path_read("${job.folder}/game.h")?)
+        for lens in read_lenses(types, "${job.name}_World", 0, field(job.project, "facts"))?.fields {
+            if !lens.same(here, there) { return .Some(DeviceFirst { tick, field: lens.path.clone(), word: .None, here: lens.value(here), there: lens.value(there) }) }
+        }
+    }
+    .Some(DeviceFirst { tick, field: "word $word", word: .Some(word), here: std.json.Value.from_u64(here[word].to_u64()), there: std.json.Value.from_u64(there[word].to_u64()) })
+}
+
+/// The first lines of what went wrong, as one.
+priv fn device_reason(message: str) -> str {
+    let lines = std.text.split(message.trim(), "\n")
+    std.text.join(lines[..std.num.min(lines.len(), 4)].to_vec(), " ")
+}
+
+/// Plays every game on one device. One at a time builds, because each compiler already uses the whole computer.
+priv fn device_work(desk: DeviceDesk, device: str, news: std.sync.Channel<DeviceNews>, builds: std.sync.Mutex<u32>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    for job in desk.jobs {
+        let entry = DeviceEntry { game: job.name.clone(), device: device.clone() }
+        try {
+            let program = builds.with { mut _ => device_open(job, device)? }
+            defer device_shut(program)
+            let found = course_said(device_ask(program, .None)?)?
+            entry = devices_entry(job, desk.draw, device, found, .None)
+            if entry.differs is .Some(parting) {
+                if core_among(parting.parts, "world") { entry = devices_entry(job, desk.draw, device, found, device_locate(job, program, parting)?) }
+            }
+        } catch {
+            Invalid { message } => entry.error = device_reason(message),
+            DeviceSkip { message } => entry.skipped = message.clone(),
+        }
+        let _ = news.send(.Entry { entry })
+    }
+}

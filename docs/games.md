@@ -158,13 +158,16 @@ A page from `./rend export` contains none of this. Saves work as in ordinary pla
 ./rend devices quiver --on native,windows,chrome       # only these
 ./rend devices --on page --host 100.64.0.7             # any phone that opens the address it prints
 ./rend devices quiver --on android-app --host 100.64.0.7   # machine code on an Android phone without a cable
+./rend devices foxfire --recording run.fox --draw 10,0,1    # a recording, drawn every 10 ticks, never and always
 ```
 
 A recording, a link or a match between two people is only worth something if the game plays out the same everywhere. This plays **one fixed course of 10,000 ticks** on each device and compares a digest of the world and the session after every tick and of every tenth picture. All bits count. Nothing is allowed to be nearly right.
 
-- **The course.** The game's own policies play the first runs and the simple players of `./rend check` the others. It is written down once, in Node. A device only repeats the inputs, so a bot may use floating point.
+- **The course.** The game's own policies play the first runs and the simple players of `./rend check` the others. It is written down once, on this computer, by the WebAssembly machine in Blood that also checks packages. No device uses that machine, so it is the reference. A device only repeats the inputs, so a bot may use floating point.
+- **A recording as the course.** `--recording FILE` plays a recording of one game with everything in it: the first size or save, pictures that arrived, facts and messages. Repeat it for several. Before any device plays, the reference has to end in the world hash that the file names. A game that hears messages has no other course.
+- **Drawing changes nothing.** `--draw 10,0,1` plays the course once for each number of ticks between pictures, and 0 draws none. The worlds, the sessions and what the game asks for have to be the same each time. Only the flag that waits for the next picture may differ. A game whose picture changes its rules is reported before any device plays.
 - **The devices.** `native`, `windows`, `android`, `android-app`, `ios-simulator` and `ios` run machine code that Blood compiled for them, behind the interface that the [portable player](../platform/portable/session.h) calls. `interpreter` runs the module as an installed phone game runs an update. The rest are browsers. `--help` lists all of them.
-- **A difference has a name.** The report says whether the world, the picture or the session differs, and between which digests. For a program it then finds the tick and, in a typed world, the field with both values.
+- **A difference has a name.** The report says whether the world, the picture or the session differs, and between which digests. For a program it then finds the tick and, in a typed world, the field with both values and the input that made it. The last line is a command that repeats only this difference.
 - **What did not run is not claimed.** A device that this computer can only build for is listed as not run. With `page` every phone that answers gets its own line with the name of its browser, and the first that has played every game ends the command.
 
 Windows code can be built on any computer. The linker's libraries come from the pinned LLVM-MinGW, so a game needs nothing that Windows does not already have. Under WSL the course runs on Windows itself. `android` needs the Android NDK and a phone that `adb` can reach. If `adb` has several, choose one with `ANDROID_SERIAL`.
@@ -175,7 +178,9 @@ Windows code can be built on any computer. The linker's libraries come from the 
 - `ios-simulator` needs a Mac with Xcode and one booted simulator. If several are booted, choose one with `REND_IOS_UDID`. A simulator runs the code on the Mac's processor, so it says nothing about the processor of a phone.
 - `ios` builds the app for an iPhone. To run it, connect the phone, name your signing identity in `REND_IOS_IDENTITY` and a provisioning profile that covers `org.rend.course.*` in `REND_IOS_PROFILE`. Without them the game is listed as not run.
 
-`node --test tests/pixels/devices.mjs` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where. `android`, `android-app` and `ios-simulator` work there too.
+`./rend devices` needs no Node. A page can start WebAssembly only from JavaScript, so it has a few lines of it, and everything else there is Blood.
+
+`BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "devices:" --engine native` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where. `android`, `android-app` and `ios-simulator` work there too.
 
 ## Measure how smoothly it runs
 

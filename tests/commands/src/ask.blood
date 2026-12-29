@@ -1,0 +1,105 @@
+namespace commands
+
+// What every test here needs: the public command, its answers and folders that go away again.
+
+struct Broken { message: str }
+
+/// Ends a test and shows why, since a test that fails with an error only names its type.
+fn broken(why: str) -> Broken { assert why == ""; Broken { message: why.clone() } }
+
+struct Said { code: u8, out: str, err: str }
+
+/// Runs a program, for at most this many seconds if there is a limit.
+fn run(exe: str, args: [str], home: str = "/", limit: u64 = 0) -> Said needs { std.sys.Process } fails { Broken } {
+    let command = std.sys.command(exe)
+    for arg in args { std.sys.arg(mut command, arg) }
+    if home != "/" { std.sys.in_dir(mut command, home) }
+    if limit > 0 { std.sys.timeout(mut command, limit * 1000000000) }
+    let done = std.sys.Process.run_status(command) ?? fail broken("cannot start $exe")
+    let code: u8 = match done.status { .Code { code } => code, _ => 255 }
+    Said { code, out: std.text.from_utf8_lossy(done.stdout), err: std.text.from_utf8_lossy(done.stderr) }
+}
+
+/// This repository, which is the folder of the test or one above it.
+fn home() -> str needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    let at = run("/bin/pwd", ["-P"])?.out.trim().clone()
+    while (try { std.sys.Fs.read("$at/tools/export/projects/package.blood")? }) is .Err(_) {
+        at = at[..at.rfind("/") ?? fail broken("run this in the repository")].clone()
+    }
+    at
+}
+
+/// A folder of this test alone.
+fn scratch(root: str, name: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    let dir = "$root/.rend/qa/$name-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    if run("/bin/mkdir", ["-p", dir.clone()])?.code != 0 { fail broken("cannot make $dir") }
+    dir
+}
+
+fn remove(paths: [str]) needs { std.sys.Process } {
+    let args: Vec<str> = ["-rf"]
+    for path in paths { args.push(path.clone()) }
+    let _ = try { run("/bin/rm", args)? }
+}
+
+fn bytes(file: str) -> Vec<u8> needs { std.sys.Fs } fails { Broken } { std.sys.Fs.read(file) ?? fail broken("cannot read $file") }
+fn read(file: str) -> str needs { std.sys.Fs } fails { Broken } { std.text.from_utf8_lossy(bytes(file)?) }
+fn write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Broken } { std.sys.Fs.write_atomic(file, bytes) ?? fail broken("cannot write $file") }
+
+fn changed(text: str, from: str, to: str) -> str fails { Broken } {
+    if text.split(from).len() != 2 { fail broken("the edit must fit once: $from") }
+    text.replace(from, to)
+}
+fn edit(file: str, from: str, to: str) needs { std.sys.Fs } fails { Broken } { write(file, std.bytes.of_str(changed(read(file)?, from, to)?))? }
+
+// ---- The command ----
+
+fn rend(root: str, args: [str]) -> Said needs { std.sys.Process } fails { Broken } { run("$root/rend", args, root)? }
+
+/// What a command prints that has to succeed.
+fn told(root: str, args: [str]) -> str needs { std.sys.Process } fails { Broken } {
+    let said = rend(root, args)?
+    if said.code != 0 { fail broken("${std.text.join(args.to_vec(), " ")} failed: ${said.err}") }
+    said.out
+}
+fn report(root: str, args: [str]) -> std.json.Value needs { std.sys.Process } fails { Broken } {
+    let out = told(root, args)?
+    std.json.Value.parse(out) ?? fail broken("no report: $out")
+}
+/// Why a command refuses. It has to print nothing else.
+fn refused(root: str, args: [str]) -> str needs { std.sys.Process } fails { Broken } {
+    let said = rend(root, args)?
+    if said.code != 1 || said.out != "" { fail broken("${std.text.join(args.to_vec(), " ")} ended with ${said.code}: ${said.out}") }
+    said.err
+}
+
+fn joined(first: [str], more: [str]) -> Vec<str> { let all = first.to_vec(); for one in more { all.push(one.clone()) }; all }
+
+/// The text between the first `from` and the next `to`.
+fn between(text: str, from: str, to: str) -> str fails { Broken } {
+    let missing = "nothing between '$from' and '$to' in: $text"
+    let start = (text.find(from) ?? fail broken(missing)) + from.len()
+    text[start..text.find_from(to, start) ?? fail broken(missing)].clone()
+}
+
+// ---- Reports ----
+
+fn at(value: std.json.Value, path: str) -> std.json.Value {
+    let now = value.clone()
+    for part in path.split(".") {
+        let next: std.json.Value = .Null
+        if now is .List { items } {
+            for i in 0..items.len() { if "$i" == part { next = items[i].clone() } }
+        } else { next = named(now, part) }
+        now = next
+    }
+    now
+}
+/// A field whose own name may have dots.
+fn named(value: std.json.Value, name: str) -> std.json.Value { if value is .Object { .. } { value.get(name) ?? .Null } else { .Null } }
+fn plain(value: std.json.Value) -> str { if value.as_str() is .Some(own) { own.clone() } else { value.encode() } }
+fn text(value: std.json.Value, path: str) -> str { plain(at(value, path)) }
+fn list(value: std.json.Value) -> Vec<str> { if value is .List { items } { [plain(items[i]) for i in 0..items.len()] } else { [] } }
+fn count(value: std.json.Value, path: str) -> u64 { list(at(value, path)).len() }
+fn names(value: std.json.Value) -> Vec<str> { if value is .Object { keys, .. } { [keys[i].clone() for i in 0..keys.len()] } else { [] } }
+fn whole(text: str) -> u64 fails { Broken } { std.num.parse_u64(text) ?? fail broken("no number: $text") }

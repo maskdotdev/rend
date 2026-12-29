@@ -1,0 +1,184 @@
+namespace commands
+
+// Starts the real ./rend share for a test, with a folder of its own for the runs, talks to it over a socket like any other
+// program could, and reads what it kept with ./rend runs. tests/pixels/share.mjs plays on its pages in a browser.
+
+// ---- A game of its own ----
+
+struct Archery { root: str, name: str, home: str, source: str, original: str }
+
+/// Copies Quiver under a name of its own, which a test can edit.
+fn archery(root: str, word: str = "archery") -> Archery needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
+    let name = "${word}_${std.sys.Process.pid()}_${std.sys.Clock.now()}"
+    let home = "$root/.rend/qa/world-$name"
+    if run("/bin/mkdir", ["-p", "$home/src"])?.code != 0 { fail broken("cannot make $home") }
+    write("$home/export.json", bytes("$root/examples/quiver/export.json")?)?
+    for file in ["package.blood", "src/quiver.blood", "src/view.blood"] {
+        write("$home/$file", std.bytes.of_str(read("$root/examples/quiver/$file")?.replace("quiver", name)))?
+    }
+    let source = "$home/src/quiver.blood"
+    Archery { root: root.clone(), original: read(source)?, name, home, source }
+}
+/// Removes the game and what was built for it.
+fn Archery.gone(a: Archery) needs { std.sys.Process } {
+    remove([a.home.clone(), "${a.root}/.rend/recorders/${a.name}", "${a.root}/.rend/workers/${a.name}", "${a.root}/.rend/pixels/${a.name}"])
+}
+/// The bow draws twice as fast.
+fn harder(a: Archery) -> str fails { Broken } { changed(a.original, "s[DRAW] += 1\n", "s[DRAW] += 2\n")? }
+
+// ---- The server ----
+
+
+struct Sharing { it: Serving, home: str, url: str, port: u16, key: str, offered: Vec<str> }
+
+/// Serves these games once every one was tried. Their runs go to `home`.
+fn shared(root: str, home: str, games: [str]) -> Sharing needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Broken } {
+    let it = serving(root, joined(joined(["/usr/bin/env", "REND_SHARE_DIR=$home", "$root/rend", "share"], games), ["--port", "0"]))?
+    errdefer serving_end(move it)
+    let url = it.says("http://")?
+    let port = whole(url["http://127.0.0.1:".len()..])?.to_u16()
+    let ready = it.says("Ready: ")?
+    let offered = between(ready, "Ready: ", ". Runs go to ")?.split(", ")
+    let key = read("$home/secret")?
+    Sharing { it: move it, home: home.clone(), url, port, key, offered }
+}
+fn share_end(move s: Sharing) needs { std.sys.Process } {
+    let Sharing { it, .. } = move s
+    serving_end(move it)
+}
+
+// ---- What a page sends ----
+
+struct Answer { status: u64, head: str, text: str }
+
+/// A header by its name in small letters.
+fn Answer.header(a: Answer, name: str) -> str {
+    for line in a.head.split("\r\n") {
+        if found(line, ": ") is .Some(end) { if line[..end].lower() == name { return line[end + 2..].clone() } }
+    }
+    ""
+}
+
+fn dial(s: Sharing) -> std.os.Fd needs { std.sys.Net } fails { Broken } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(s.port), .None) ?? fail broken("cannot reach ${s.url}")
+}
+fn tell(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { Broken } { std.sys.Net.send(fd, bytes) ?? fail broken("the server does not listen") }
+
+/// The first lines of a request to this server. A Host among `headers` takes the place of the right one.
+fn heading(s: Sharing, method: str, path: str, headers: [(str, str)]) -> str {
+    let lines: Vec<str> = ["$method $path HTTP/1.1"]
+    let named_host = false
+    for (name, value) in headers { if name.clone() == "Host" { named_host = true }; lines.push("$name: $value") }
+    if !named_host { lines.push("Host: 127.0.0.1:${s.port}") }
+    "${std.text.join(lines, "\r\n")}\r\n"
+}
+
+/// Waits for the whole answer on a connection.
+fn heard(fd: std.os.Fd) -> Answer needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    std.sys.Net.set_nonblocking(fd, true) ?? fail broken("cannot wait for the server")
+    let (all, until) = (std.bytes.Bytes.new(), std.sys.Clock.now() + PATIENCE)
+    loop {
+        let more: Option<u64> = try { .Some(std.sys.Net.recv_upto(fd, mut all, 1 << 20)?) } catch {
+            std.sys.IoError { kind, .. } => if kind == .WouldBlock { .None } else { .Some(0) }
+        }
+        let text = std.text.from_utf8_lossy(all.view_of())
+        if found(text, "\r\n\r\n") is .Some(end) {
+            let answer = Answer { status: whole(text[9..12])?, head: text[..end].clone(), text: text[end + 4..].clone() }
+            if all.len() >= end + 4 + whole(answer.header("content-length"))? { return answer }
+        }
+        if more == .Some(0) { fail broken("the server hung up after: $text") }
+        if std.sys.Clock.now() > until { fail broken("the server never answered") }
+        if more is .None { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+}
+/// Whether nothing has arrived on a connection so far.
+fn silent(fd: std.os.Fd) -> bool needs { std.sys.Net } fails { Broken } {
+    std.sys.Net.set_nonblocking(fd, true) ?? fail broken("cannot look at the connection")
+    let all = std.bytes.Bytes.new()
+    try { let _ = std.sys.Net.recv_upto(fd, mut all, 1)?; false } catch { std.sys.IoError { kind, .. } => kind == .WouldBlock }
+}
+
+fn Sharing.asks(s: Sharing, method: str, path: str, headers: [(str, str)] = [], body: str = "") -> Answer needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    let fd = dial(s)?
+    defer std.sys.Net.close_quiet(move fd)
+    let size = if method == "GET" { "" } else { "Content-Length: ${body.len()}\r\n" }
+    tell(fd, std.bytes.of_str("${heading(s, method, path, headers)}$size\r\n$body"))?
+    heard(fd)?
+}
+/// Hangs up after the first letter of a run.
+fn Sharing.gives_up(s: Sharing, path: str) needs { std.sys.Net } fails { Broken } {
+    let fd = dial(s)?
+    defer std.sys.Net.close_quiet(move fd)
+    tell(fd, std.bytes.of_str("${heading(s, "POST", path, s.own())}Content-Length: 1000\r\n\r\n{"))?
+}
+/// The headers of a page of this server that sends a run.
+fn Sharing.own(s: Sharing) -> Vec<(str, str)> { [("Origin", s.url.clone()), ("Content-Type", "application/json")] }
+
+/// What the server lets a page send for this visit.
+fn Sharing.passes(s: Sharing, name: str, visit: str) -> str {
+    let words = "$name $visit"
+    std.enc.hex_32(std.crypto.hmac_sha256(s.key, words))
+}
+/// What a page of this game knows when it opens.
+fn Sharing.opens(s: Sharing, name: str) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Broken } { opened(s.asks("GET", "/$name/")?)? }
+fn opened(page: Answer) -> std.json.Value fails { Broken } {
+    let info = between(page.text, "type=\"application/json\" id=\"playtest\">", "</script>")?
+    std.json.Value.parse(info) ?? fail broken("no facts in the page: $info")
+}
+
+/// A run in JSON, by the names and values of its fields. Later ones take the place of earlier ones, and an empty one removes it.
+fn fields(first: [(str, str)], more: [(str, str)]) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    for (name, value) in first {
+        let now = value.clone()
+        for (other, instead) in more { if other.clone() == name.clone() { now = instead.clone() } }
+        all.push((name.clone(), now))
+    }
+    for (name, value) in more {
+        let known = false
+        for (other, _) in first { if other.clone() == name.clone() { known = true } }
+        if !known { all.push((name.clone(), value.clone())) }
+    }
+    [one.clone() for one in all if one.1 != ""]
+}
+fn encoded(fields: [(str, str)]) -> str { "{${std.text.join(["\"$name\":$value" for (name, value) in fields], ",")}}" }
+fn quoted(text: str) -> str { "\"$text\"" }
+fn based(bytes: [u8]) -> str { quoted(std.enc.base64_str(bytes, .Standard)) }
+
+const VISIT: str = "20261226-090507000-ab12cd34"
+
+fn sent(rules: str, file: [u8]) -> Vec<(str, str)> {
+    [("visit", quoted(VISIT)), ("run", "1"), ("copy", "1"), ("rules", quoted(rules)), ("player", "\"0123abcd\""), ("over", "false"), ("left", "false"),
+        ("began", "1500"), ("last", "9000"), ("marks", "[]"), ("tape", based(file)), ("screen", "{\"width\":844,\"height\":390,\"touch\":true}")]
+}
+
+/// Sends a run as the page of its visit does.
+fn Sharing.sends(s: Sharing, name: str, run: [(str, str)]) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Broken } {
+    let visit = ""
+    for (field, value) in run { if field.clone() == "visit" { visit = value[1..value.len() - 1].clone() } }
+    s.asks("POST", "/$name/run", s.own(), encoded(fields([("pass", quoted(s.passes(name, visit)))], run)))?.status
+}
+
+// ---- What was kept ----
+
+fn files(folder: str) -> Vec<str> needs { std.sys.Process } fails { Broken } { [name.clone() for name in run("/bin/ls", ["-A", folder.clone()])?.out.split("\n") if name != ""] }
+
+/// What ./rend runs prints about the runs in `home`.
+fn runs(root: str, home: str, args: [str]) -> str needs { std.sys.Process } fails { Broken } {
+    let said = run("/usr/bin/env", joined(["REND_SHARE_DIR=$home", "$root/rend", "runs"], args), root)?
+    if said.code != 0 { fail broken("runs ${std.text.join(args.to_vec(), " ")} failed: ${said.err}") }
+    said.out
+}
+fn runs_report(root: str, home: str, args: [str]) -> std.json.Value needs { std.sys.Process } fails { Broken } {
+    let out = runs(root, home, joined(args, ["--json"]))?
+    std.json.Value.parse(out) ?? fail broken("no report: $out")
+}
+/// One answer about every entry of a list.
+fn each(list: std.json.Value, path: str) -> Vec<str> { if list is .List { items } { [text(items[i], path) for i in 0..items.len()] } else { [] } }
+
+/// Whether these words follow each other in a text.
+fn follow(text: str, words: [str]) -> bool {
+    let at = 0u64
+    for word in words { at = (text.find_from(word, at) ?? return false) + word.len() }
+    true
+}
