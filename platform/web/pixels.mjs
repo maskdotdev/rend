@@ -1201,7 +1201,7 @@ async function start() {
     createPads(project, screenPad);
   }
   if (@PACE@) stopwatch = createPace(surface, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() },
-    () => watch && { ticks: played, hash: worldHash(run) }, @QUADS@ ? display.quick : undefined);
+    () => watch && { ticks: played, hash: worldHash(run) }, () => ticks, @QUADS@ ? display.quick : undefined);
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);

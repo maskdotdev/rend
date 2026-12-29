@@ -164,7 +164,7 @@ function make(game, platform, version, temp) {
   return { ...sizes, ...(player === "light" && { memory: lightBudget(game, sizes.files) }) }
 }
 
-async function pack(game, platform, { out, version }, make) {
+async function pack(game, platform, { out, version }, make, contentOf) {
   const { name, arch, player, key } = platform
   const release = join(out, game.name, "v" + version)
   const existing = releaseKind(game, { out, version })
@@ -192,10 +192,11 @@ async function pack(game, platform, { out, version }, make) {
   const stage = mkdtempSync(join(release, ".stage-"))
   try {
     const temp = join(stage, filename)
-    const sizes = await make(game, platform, version, temp, run)
+    const content = await contentOf?.(), sizes = await make(game, platform, version, temp, run)
+    if (content !== await contentOf?.()) throw Error(`${game.title} changed during the export. Run it again.`)
     const result = {
       format: "rend.export.1", id: game.id, version, target: name, arch, player,
-      renderer: game.renderer, controls: game.controls, file: filename, ...sizes,
+      renderer: game.renderer, controls: game.controls, file: filename, ...(content && { content }), ...sizes,
     }
     writeFileSync(join(stage, "receipt.json"), JSON.stringify(result, null, 2) + "\n")
     mkdirSync(folder, { recursive: true })
@@ -209,11 +210,11 @@ async function pack(game, platform, { out, version }, make) {
 }
 
 /** Packs each target and prints its path and size, or one JSON object at the end. */
-async function report(project, opts, gameFor, make) {
+async function report(project, opts, gameFor, make, contentOf) {
   const exports = []
   for (const platform of opts.targets) {
     console.error(`Exporting ${project.title} for ${platform.key}…`)
-    const result = await pack(gameFor(platform), platform, opts, make)
+    const result = await pack(gameFor(platform), platform, opts, make, contentOf)
     exports.push(result)
     if (!opts.json) {
       console.log(result.artifact)
@@ -271,7 +272,7 @@ async function main() {
     if (opts.check) return player.verify(game, opts, run)
     player.accept(game, opts, compact ? undefined : targets)
     return report(game, opts, () => game, (game, target, version, temp, run) =>
-      player.make(game, target, version, temp, run, native))
+      player.make(game, target, version, temp, run, native), () => player.content(game))
   }
   if (opts.check) return verify(project, opts, run)
   const blood = opts.targets.some(t => t.player === "blood")

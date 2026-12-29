@@ -9,6 +9,9 @@ import { isDeepStrictEqual } from "node:util"
 import { crc32, gzipSync, inflateSync } from "node:zlib"
 import { embedded, pageHost } from "../lib/embed.mjs"
 import { artwork, native, root, wasm, web } from "./build.mjs"
+import { computer, keep, revision } from "./evidence.mjs"
+
+export { content } from "./build.mjs"
 import { alike, openAtlas, lighter, fontPage, webGpuPage } from "./lossless.mjs"
 import { checkPictureFile, pictureBytes } from "./packet-art.mjs"
 import { machine, pictureMessage, usedWords } from "./machine.mjs"
@@ -524,6 +527,9 @@ export async function verify(project, { out, version, runs, json }, run) {
   }
   const play = { runs, ticks: (project.policies.length + 1) * runs * TICKS, rules: Number(reference.play[0].split(" ")[1]),
     hash: sha256(reference.play.join("\n")).slice(0, 16) }
+  // For ./rend proof. It binds the replay to the exact packages by their digests.
+  keep("proof", project.name, { schema: "rend.replay.1", game: project.name, version, at: new Date().toISOString(), host: computer(), revision: revision(), play,
+    results: results.map(({ target, sha256 }) => ({ target, sha256 })) })
   if (json) console.log(JSON.stringify({ game: project.name, version, results, play }))
   else console.log(`${play.ticks} ticks per package under rules ${play.rules}. Play hash ${play.hash}.`)
 }

@@ -100,6 +100,24 @@ test("a display that changes its rhythm is told apart from one that misses a pic
   assert.deepEqual(summarize({ rows: steady }).rhythms.map(({ hz }) => hz), [120])
 })
 
+test("the report has the middle, the late end and each end of a long run", () => {
+  const rows = beats(1000, 1000 / 60)
+  for (let i = 0; i < 60; i++) rows[i * 16] = row(2000 / 60)
+  rows[500] = row(150)
+  const found = summarize({ rows })
+  assert.ok(Math.abs(found.typical - 1000 / 60) < 0.2 && Math.abs(found.p95 - 2000 / 60) < 1e-9)
+  assert.deepEqual([found.over100, found.resources, found.response], [1, undefined, undefined])
+  // A sample a second: time, processor time, bytes, millijoules and thermal state. The second half works twice as hard.
+  const samples = Array.from({ length: 1201 }, (_, i) => [i * 1000, i * 100 + Math.max(0, i - 600) * 100, 1e6 + i, i * 50, i > 1100 ? 1 : 0])
+  const { all, first, last } = summarize({ rows, samples }).resources
+  assert.deepEqual([first.processorPercent, last.processorPercent, all.processorPercent], [10, 20, 15])
+  assert.deepEqual([first.thermal, last.thermal, first.milliwatts], ["nominal", "fair", 50])
+  assert.deepEqual([first.memory, last.memory], [1000120, 1001200])
+  assert.equal(summarize({ rows, samples: samples.slice(0, 60) }).resources.last, undefined, "a minute has no first and last two minutes")
+  const quick = summarize({ rows, receipts: [[0, 10], [16, 26], [33, 43]] })
+  assert.ok(quick.response.estimate && Math.abs(quick.response.mean - 10 - 1000 / 120) < 1e-9)
+})
+
 test("the difference of two pictures counts pixels and finds the one square that is wrong", () => {
   const wide = 100, picture = new Uint8Array(4 * wide * 100).fill(100), other = picture.slice(), set = (x, y, ...rgb) => other.set(rgb, 4 * (y * wide + x))
   assert.deepEqual(difference(picture, other, wide), { mean: 0, worst: 0, off: 0, square: 0, same: true })

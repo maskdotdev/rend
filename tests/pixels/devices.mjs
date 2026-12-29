@@ -9,7 +9,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { decodeCourse, encodeCourse, play } from "../../platform/course/course.mjs"
 import { readGame } from "../../tools/export/project.mjs"
-import { compareDevices, compareRuns, makeCourse, passed } from "../../tools/pixels/devices.mjs"
+import { compareDevices, compareRuns, makeCourse, passed, receipts } from "../../tools/pixels/devices.mjs"
 import { sized } from "../../tools/pixels/build.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
@@ -46,6 +46,20 @@ test("the report names the part and the ticks between which it changed", () => {
   assert.deepEqual(compareRuns(right, run(["a", "b", "c"], ["d", "x", "f"])), { parts: ["picture"], after: 1000, before: 2000 })
   assert.deepEqual(compareRuns(right, run(["x", "b", "x"], ["d", "e", "f"])), { parts: ["world", "session"], after: 0, before: 1000 })
   assert.deepEqual(compareRuns(right, run(["a", "b", "c"])).parts, ["length"])
+})
+
+test("a receipt names the content and the hardware, and keeps what differs", () => {
+  const about = { at: "2026-12-29T10:00:00.000Z", host: { platform: "darwin" }, revision: { commit: "c", edited: false } }
+  const found = { ticks: 1000, games: [{ game: "a", content: "d1", digests: ["w", "p", "s"] }, { game: "edited", content: undefined }, { game: "b", content: "d2" }], results: [
+    { game: "a", device: "native", agent: "Mac17,9, macOS 26", physical: true, same: true },
+    { game: "a", device: "chrome", same: false, differs: { parts: ["world"], after: 0, before: 1000 } },
+    { game: "a", device: "ios", skipped: "no iPhone is connected" },
+    { game: "edited", device: "native", same: true }, { game: "b", device: "ios", skipped: "no iPhone is connected" }] }
+  const [one, ...others] = receipts(found, about)
+  assert.deepEqual(others, [], "a game that changed meanwhile and one that nothing played leave no receipt")
+  assert.deepEqual([one.schema, one.game, one.content, one.ticks, one.at], ["rend.devices.1", "a", "d1", 1000, about.at])
+  assert.deepEqual(one.results, [{ device: "native", agent: "Mac17,9, macOS 26", physical: true, same: true },
+    { device: "chrome", agent: "chrome", same: false, differs: "world between ticks 0 and 1000" }])
 })
 
 /** The digests of a made-up machine whose world, session and picture `spoil` may change at a tick. */

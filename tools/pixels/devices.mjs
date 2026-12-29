@@ -20,8 +20,9 @@ import { installedBrowser, playwrightBrowser, Skip, windowsFolder, wsl } from ".
 import { mingw, ndkTools } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
 import { choose, simulatorID } from "../preview/devices.mjs"
-import { artwork, browserMachine, library, out, root, sized, wasm } from "./build.mjs"
+import { artwork, browserMachine, content, library, out, root, sized, wasm } from "./build.mjs"
 import { catalog } from "./catalog.mjs"
+import { computer, keep, revision } from "./evidence.mjs"
 import { appId, appLink, packAndroid, packIphone } from "./course-apps.mjs"
 import { plain, readFields, viewOf } from "./fields.mjs"
 import { worldSpan } from "./host.mjs"
@@ -114,7 +115,7 @@ async function prepare(name, ticks, readProject) {
   const dir = whole(join(out(project), "devices", key), stage => {
     for (const [file, data] of [["project.h", header], ["course.bin", bytes], ["art.bin", art]]) writeFileSync(join(stage, file), data)
   })
-  return { name, project, module, art, bytes, course: decodeCourse(bytes), dir }
+  return { name, project, module, art, bytes, course: decodeCourse(bytes), dir, digest: await content(game) }
 }
 
 async function inNode({ project, art, course }, file, options) {
@@ -175,6 +176,11 @@ async function androidApp(job) {
 
 const androidCompiler = () => [join(ndkTools(), "aarch64-linux-android28-clang")]
 const adb = async (...args) => (await exec("adb", args, { maxBuffer: 1 << 28 })).stdout
+/** What adb is connected to. An emulator is an Android device and no phone. */
+async function phoneHere() {
+  const ask = async name => (await adb("shell", "getprop", name)).trim(), virtual = [await ask("ro.boot.qemu"), await ask("ro.kernel.qemu")].includes("1")
+  return { agent: `${await ask("ro.product.manufacturer")} ${await ask("ro.product.model")}, Android ${await ask("ro.build.version.release")}`, physical: !virtual }
+}
 async function needPhone() {
   const connected = await adb("devices").catch(() => { throw new Skip("it was built, but adb is not installed") })
   if (!/\tdevice$/m.test(connected)) throw new Skip("it was built, but adb has no phone. Connect one and allow debugging")
@@ -183,10 +189,14 @@ async function needPhone() {
 const compilerHere = () => process.platform === "darwin" ? ["xcrun", "clang"] : [tools("native")[0]]
 const systemLibraries = process.platform === "darwin" ? [] : ["-lpthread", "-ldl", "-lm"]
 
+/** Adds what a device is to its answer. A single world has no room for that and needs none. */
+const on = (device, result) => ArrayBuffer.isView(result) ? result : { ...result, ...device }
+const onHere = result => { const { model, os, physical } = computer(); return on({ agent: `${model}, ${os}`, physical }, result) }
+
 const programs = {
   async native(job, tick) {
     const dir = await link(job, "native", compilerHere(), systemLibraries)
-    return program(join(dir, "course.exe"), ["-", ...files], { cwd: dir, tick })
+    return onHere(await program(join(dir, "course.exe"), ["-", ...files], { cwd: dir, tick }))
   },
 
   async interpreter(job, tick) {
@@ -194,7 +204,7 @@ const programs = {
       { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", 2] }).trim().split("\n")
     const module = await wasm(job.project, false, true), dir = compile(job, "interpreter", compilerHere(), [runtime.at(-1)], ["-DREND_SESSION",
       "-I", join(runtime[0], "core/iwasm/include"), join(root, portable, "interpreter.c"), runtime.at(-1), ...systemLibraries])
-    return program(join(dir, "course.exe"), [module, ...files], { cwd: dir, tick, limit: HOUR })
+    return onHere(await program(join(dir, "course.exe"), [module, ...files], { cwd: dir, tick, limit: HOUR }))
   },
 
   async windows(job, tick) {
@@ -204,7 +214,7 @@ const programs = {
     const stage = mkdtempSync(join(windowsFolder(), "rend-course-"))
     try {
       cpSync(dir, stage, { recursive: true })
-      return await program(join(stage, "course.exe"), ["-", ...files], { cwd: stage, tick })
+      return onHere(await program(join(stage, "course.exe"), ["-", ...files], { cwd: stage, tick }))
     } finally { rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
   },
 
@@ -214,7 +224,7 @@ const programs = {
     const to = `/data/local/tmp/rend-course-${basename(job.dir)}`
     try {
       await adb("push", dir + "/.", to)
-      return await program("adb", ["shell", `cd ${to} && chmod 755 course.exe && LD_LIBRARY_PATH=. ./course.exe - ${files.join(" ")}`], { tick })
+      return on(await phoneHere(), await program("adb", ["shell", `cd ${to} && chmod 755 course.exe && LD_LIBRARY_PATH=. ./course.exe - ${files.join(" ")}`], { tick }))
     } finally { await adb("shell", `rm -rf ${to}`).catch(() => {}) }
   },
 
@@ -224,7 +234,7 @@ const programs = {
     const phone = await simulatorID().catch(error => { throw new Skip("it was built, but not started. " + error.message) })
     const sim = (...args) => exec("xcrun", ["simctl", ...args])
     await sim("install", phone, app)
-    try { return await program("xcrun", ["simctl", "launch", "--console-pty", "--terminate-running-process", phone, id, "print"], { tick }) }
+    try { return on({ agent: "iOS Simulator", physical: false }, await program("xcrun", ["simctl", "launch", "--console-pty", "--terminate-running-process", phone, id, "print"], { tick })) }
     finally { await sim("uninstall", phone, id).catch(() => {}) }
   },
 
@@ -232,18 +242,22 @@ const programs = {
     if (process.platform !== "darwin") throw new Skip("only a Mac can build it")
     const unsigned = await iphoneApp(job, false), stage = mkdtempSync(join(tmpdir(), "rend-iphones-"))
     const control = (...args) => exec("xcrun", ["devicectl", ...args])
+    const about = new Map()
     let phones
     try {
       await control("list", "devices", "--json-output", join(stage, "list"))
       phones = JSON.parse(readFileSync(join(stage, "list"))).result.devices.filter(({ hardwareProperties: { reality, platform }, connectionProperties: { tunnelState, pairingState } }) =>
-        reality === "physical" && platform === "iOS" && pairingState === "paired" && tunnelState !== "unavailable").map(({ hardwareProperties: { udid } }) => udid)
+        reality === "physical" && platform === "iOS" && pairingState === "paired" && tunnelState !== "unavailable").map(({ hardwareProperties: { udid, marketingName, productType }, deviceProperties }) => {
+        about.set(udid, { agent: `${marketingName ?? productType} (${productType}), iOS ${deviceProperties?.osVersionNumber ?? "unknown"}`, physical: true })
+        return udid
+      })
     } catch { throw new Skip("it was built, but Xcode cannot list iPhones") } finally { rmSync(stage, { recursive: true, force: true }) }
     if (!phones.length) throw new Skip("it was built, but no iPhone is connected")
     const { REND_IOS_IDENTITY: identity, REND_IOS_PROFILE: profile, REND_IOS_UDID: wanted } = process.env
     if (!identity || !profile) throw new Skip(`it was built, but not signed. Name your signing identity in REND_IOS_IDENTITY and a provisioning profile for org.rend.course.* in REND_IOS_PROFILE, or sign ${unsigned} yourself`)
     const phone = choose(phones, "REND_IOS_UDID", wanted, "iPhone"), app = await iphoneApp(job, false, { identity, profile }), id = appId(job.name, true)
     await control("device", "install", "app", "--device", phone, app)
-    try { return await program("xcrun", ["devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device", phone, id, "print"], { tick }) }
+    try { return on(about.get(phone), await program("xcrun", ["devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device", phone, id, "print"], { tick })) }
     finally { await control("device", "uninstall", "app", "--device", phone, id).catch(() => {}) }
   },
 }
@@ -479,7 +493,7 @@ export async function compareDevices(names, on, { ticks = 10000, host, port, rep
         const entries = []
         try {
           for (const found of [await devices[device](job, undefined, server)].flat()) {
-            const entry = { game: name, device, agent: found.agent }
+            const entry = { game: name, device, agent: found.agent, ...typeof found.physical === "boolean" && { physical: found.physical } }
             entries.push(entry)
             if (found.error) { entry.error = found.error; continue }
             const differs = compareRuns(expected.get(name), found)
@@ -498,7 +512,10 @@ export async function compareDevices(names, on, { ticks = 10000, host, port, rep
       }
     }))
   } finally { await server.close() }
-  return { ticks, games: [...expected].map(([game, { checkpoints, tickMs, drawMs }]) => ({ game, digests: checkpoints.at(-1)?.slice(1), tickMs, drawMs })), broken, results }
+  // The digest is taken again, so that an edit during the run cannot lend its name to the old game.
+  const contents = new Map()
+  for (const [name, { digest }] of jobs) if (await content(read(name)) === digest) contents.set(name, digest)
+  return { ticks, games: [...expected].map(([game, { checkpoints, tickMs, drawMs }]) => ({ game, content: contents.get(game), digests: checkpoints.at(-1)?.slice(1), tickMs, drawMs })), broken, results }
 }
 
 const line = ({ game, device, same, differs, first, skipped, error, tickMs, drawMs, agent }) => `${game.padEnd(11)} ${device.padEnd(13)} ` + (
@@ -508,6 +525,14 @@ const line = ({ game, device, same, differs, first, skipped, error, tickMs, draw
 /** Whether every device that ran agrees. Without a name the command takes what builds here, and a game may need artwork
  *  that is elsewhere. A game that was asked for by name has to play. */
 export const passed = ({ results, broken }, named) => results.some(({ same }) => same) && results.every(({ same, skipped }) => same || skipped) && !(named && broken.length)
+
+/** One receipt per game for ./rend proof. A visitor's page never says whether it is a real device, so this does not either. */
+export function receipts(found, { at, host, revision }) {
+  return found.games.filter(({ content }) => content).map(({ game, content, digests }) => ({ schema: "rend.devices.1", game, at, content, revision, ticks: found.ticks, host, digests,
+    results: found.results.filter(result => result.game === game && !result.skipped).map(({ game, differs, ...result }) => ({ ...result,
+      agent: result.agent ?? result.device, ...differs && { differs: `${differs.parts.join(" and ")} between ticks ${differs.after} and ${differs.before}` } })) }))
+    .filter(({ results }) => results.length)
+}
 
 async function main(args) {
   const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
@@ -523,6 +548,7 @@ async function main(args) {
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)
   const found = await compareDevices([...games.keys()], on, { read: name => games.get(name), ticks: number(o.ticks ?? "10000", "ticks", REPORT, 1e6), host: o.host,
     port: number(o.port ?? "0", "port", 0, 65535), report: entry => o.json || console.log(line(entry)) })
+  for (const receipt of receipts(found, { at: new Date().toISOString(), host: computer(), revision: revision() })) keep("devices", receipt.game, receipt)
   const bad = found.results.filter(({ same, skipped }) => !same && !skipped), played = found.results.filter(({ same }) => same)
   if (!passed(found, positionals.length > 0)) process.exitCode = 1
   if (o.json) console.log(JSON.stringify(found, null, 2))

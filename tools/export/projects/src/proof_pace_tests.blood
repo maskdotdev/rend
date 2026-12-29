@@ -4,7 +4,7 @@ namespace projects
 priv fn proof_test_pace(gaps: [f64], ticks: u64, more: str) -> str {
     let rows: Vec<str> = []
     for gap in gaps { rows.push("[$gap,0.5,1,0.25,9]") }
-    let facts = r#"{"schema":"rend.pace.1","game":"coin","target":"macos","at":"2026-12-29T10:00:00Z","content":"c1","gpu":"Apple M5 Pro",
+    let facts = r#"{"schema":"rend.pace.1","game":"coin","target":"macos","at":"2026-12-29T10:00:00Z","content":"c1","build":"b1","gpu":"Apple M5 Pro",
         "host":{"model":"Mac17,9","os":"macOS 26.7.2","physical":true,"local":true,"cores":15},
         "power":{"source":"ac"},"size":[640,360],"refresh":120,"hidden":false,"loads":[2,3]"#
     "$facts,\"ticks\":$ticks$more,\"rows\":[${std.text.join(rows, ",")}]}"

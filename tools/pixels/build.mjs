@@ -348,6 +348,21 @@ export async function artwork(project) {
   return join(dir, "game.rpk")
 }
 
+/** Names what a game consists of, whichever player shows it: its rules as the browser module, its unpacked art and every
+ *  file of sound, music and pictures. A package, a measurement and a course of one candidate share this digest, and an
+ *  edit to any of them ends it. It says nothing about the player around the game. */
+export async function content(project) {
+  const hash = createHash("sha256"), add = (name, bytes) => hash.update(`${name}\0${bytes.length}\0`).update(bytes)
+  const module = await wasm(project), art = await artwork(project)
+  add("game.wasm", read(module))
+  if (art) add("art", inflateSync(read(art).subarray(4), { maxOutputLength: ART_LIMIT }))
+  const { sounds, music, pictures } = project
+  if (sounds) for (const file of [sounds.table, ...Object.values(sounds.recordings ?? {})]) if (file) add(file, read(file))
+  for (const { file, ...track } of music?.tracks ?? []) add(JSON.stringify(track), read(file))
+  for (const file of pictures?.files ?? []) add(file, read(file))
+  return hash.digest("hex")
+}
+
 /** The recordings that a table of sounds plays, as a list of names and sizes before their bytes. */
 function recorded({ sounds }) {
   const parts = Object.entries(sounds.recordings).map(([name, file]) => [name, read(file)])

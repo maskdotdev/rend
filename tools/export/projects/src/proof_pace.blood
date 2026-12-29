@@ -175,7 +175,7 @@ priv fn proof_pace_missing(about: std.json.Value) -> Vec<str> {
     let missing: Vec<str> = []
     let host = field(about, "host")
     let power = field(about, "power")
-    for (name, value) in [("content", field(about, "content")), ("target", field(about, "target")), ("time", field(about, "at")),
+    for (name, value) in [("content", field(about, "content")), ("build", field(about, "build")), ("target", field(about, "target")), ("time", field(about, "at")),
         ("model", field(host, "model")), ("system", field(host, "os")), ("renderer", field(about, "gpu")), ("power source", field(power, "source"))] {
         if (value.as_str() ?? "") == "" { missing.push(name.clone()) }
     }
