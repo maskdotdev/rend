@@ -79,6 +79,20 @@ test("reported presentation gaps include dropped images and leave pending callba
   assert.equal(summarize({ rows }).presented, undefined)
 })
 
+test("refresh to presentation includes the time before submission, even for a deferred frame", () => {
+  const rows = beats(5, 8)
+  const receipts = [[0, 8, -2], [8, -1, 6], [16, 24, 9], [24, null, 22], [32, 40, 31]]
+  const run = summarize({ rows, receipts, refresh: 120 })
+  assert.equal(run.presented.latency.mean, 8)
+  assert.deepEqual(run.presented.fromRefresh, { mean: 34 / 3, p99: 15, most: 15 })
+  assert.deepEqual([run.presented.count, run.presented.dropped, run.presented.pending], [3, 1, 1])
+  // An earlier recording, or an incomplete clock, cannot establish the full interval.
+  for (const start of [undefined, null, 17, NaN]) {
+    receipts[2][2] = start
+    assert.equal(summarize({ rows, receipts }).presented.fromRefresh, undefined)
+  }
+})
+
 test("two late resources can recover the same picture without missing its refresh", () => {
   const rows = [[...row(8.333), 0.002, 0.001, 0.001, 1, 1, 0, 1], [...row(8.333), 0, 0, 0, 0, 0, 0, 0]]
   const result = summarize({ rows, refresh: 120 })

@@ -41,7 +41,7 @@ const hooks = "tools/pixels/pace.h"
 const LIMIT = 8 << 20, PICTURE = 128 << 20
 
 /** Each row holds a target interval, milliseconds of ticks, drawing and showing, and a quad count.
- *  Mac rows add waits across retries. Metal presentation receipts have their own clock. */
+ *  Mac rows add waits across retries. Metal receipts hold submission, presentation and (on newer builds) refresh arrival in ms. */
 export function summarize({ rows, card = [], refresh, receipts }) {
   const at = (list, part) => list.length ? [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(part * list.length))] : null
   const column = i => rows.map(row => row[i]), gaps = column(0), all = gaps.reduce((a, b) => a + b, 0)
@@ -54,18 +54,20 @@ export function summarize({ rows, card = [], refresh, receipts }) {
   const sum = i => rows.reduce((total, row) => total + row[i], 0)
   let presented
   if (receipts) {
-    const intervals = [], latency = []
+    const intervals = [], latency = [], fromRefresh = []
     let last = null, pending = 0, dropped = 0
-    for (const [sent, seen] of receipts) {
+    for (const [sent, seen, arrived] of receipts) {
       if (seen === null) { pending++; last = null; continue }
       if (seen === -1) { dropped++; continue }
       latency.push(seen - sent)
+      if (Number.isFinite(arrived) && arrived <= sent) fromRefresh.push(seen - arrived)
       if (last !== null) intervals.push(seen - last)
       last = seen
     }
     presented = { count: latency.length, dropped, pending, intervals: intervals.length, longest: at(intervals, 1),
       lateAt60: intervals.length ? missed(1000 / 60, intervals) : null,
       ...(maximum && { lateAtMax: intervals.length ? missed(1000 / refresh, intervals) : null }),
+      ...(fromRefresh.length && fromRefresh.length === latency.length && { fromRefresh: of(fromRefresh) }),
       latency: latency.length ? of(latency) : null }
   }
   // A browser or a phone can change its mind in the middle, and then no single number is true. A late picture is no other rhythm.
@@ -105,6 +107,7 @@ export const explain = ({ on, size, gpu, hidden, agent, quick, ...s }) => [
       (s.stalls.resumed === undefined ? "" : `, ${s.stalls.resumed} resumed in the same refresh`)] : []),
   ...(s.presented ? [`  Metal reported ${s.presented.count} presented, ${s.presented.dropped} dropped, ${s.presented.pending} unconfirmed` +
     (s.presented.intervals ? `, ${s.presented.lateAt60} missed at 60 Hz, longest gap ${s.presented.longest.toFixed(2)} ms` : ""),
+    ...(s.presented.fromRefresh ? [`  refresh callback to presentation ${ms(s.presented.fromRefresh)}`] : []),
     ...(s.presented.latency ? [`  submission to presentation ${ms(s.presented.latency)}`] : [])] : []),
   `  ${gpu}`, ...(agent ? [`  ${agent}`] : []),
   ...(s.replay ? [`  Replay matched the headless world after ${s.replay.ticks} inputs (hash ${s.replay.hash}).`] : []),

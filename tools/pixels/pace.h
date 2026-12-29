@@ -13,12 +13,15 @@ static bool pace_hidden, pace_replay;
 static double pace_warm, pace_long, pace_first = -1, pace_last, pace_tick, pace_draw, pace_show; // Seconds.
 static float pace_kept[PACE_ROWS][12];
 static unsigned pace_draws, pace_sent;
-static double pace_submitted[PACE_ROWS];
+static double pace_arrived, pace_refresh[PACE_ROWS], pace_submitted[PACE_ROWS];
 static _Atomic double pace_seen[PACE_ROWS], pace_card[PACE_ROWS];
 static NSUserDefaults *const preferences = nil; // The demo has no save.
 
 #define PACE_TIMED(sum, call) ({ const double began_ = CACurrentMediaTime(); const uint32_t status_ = call; \
     sum += CACurrentMediaTime() - began_; status_; })
+// Keep the arrival time already read by the scheduler. A deferred submission still belongs
+// to the same refresh. A newer refresh supersedes the pending submission.
+#define quads_deadline(stamp, target, arrived, first) quads_deadline(stamp, target, (pace_arrived = (arrived)), first)
 #define rend_advance(...) PACE_TIMED(pace_tick, rend_advance(__VA_ARGS__))
 #define rend_draw(...) (++pace_draws, PACE_TIMED(pace_draw, rend_draw(__VA_ARGS__)))
 #define quads_show(...) PACE_TIMED(pace_show, quads_show(__VA_ARGS__))
@@ -37,6 +40,7 @@ static void pace_watch(id<MTLCommandBuffer> work, id<CAMetalDrawable> next) {
     [next addPresentedHandler:^(id<MTLDrawable> seen) {
         pace_seen[i] = seen.presentedTime > 0 ? seen.presentedTime : -1;
     }];
+    pace_refresh[i] = pace_arrived;
     pace_submitted[i] = CACurrentMediaTime();
 }
 
@@ -76,8 +80,9 @@ static void pace_finish(void) {
     for (unsigned i = first; i < pace_sent; ++i) {
         const double seen = pace_seen[i];
         fprintf(f, "%s[%.3f,", i == first ? "" : ",", (pace_submitted[i] - origin) * 1000);
-        if (seen > 0) fprintf(f, "%.3f]", (seen - origin) * 1000);
-        else fputs(seen < 0 ? "-1]" : "null]", f);
+        if (seen > 0) fprintf(f, "%.3f", (seen - origin) * 1000);
+        else fputs(seen < 0 ? "-1" : "null", f);
+        fprintf(f, ",%.3f]", (pace_refresh[i] - origin) * 1000);
     }
     fputs("],\"card\":[", f);
     bool comma = false;
