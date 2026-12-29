@@ -149,6 +149,21 @@ test "timeline previews and scrubbing are local, strokes change one frame and pa
     }
 }
 
+test "the timeline fits twelve poses on the default desktop and keeps neighbors at the end" {
+    let (first,end,_) = frame_strip(982.0,12,11)
+    assert first == 0 && end == 12
+    for w in [602.0f32,720.0,982.0,1052.0,1630.0] {
+        for n in [2u64,8,12,13,24,63,64] {
+            for i in 0..n {
+                let (start,stop,width) = frame_strip(w,n,i)
+                assert start <= i && i < stop && stop <= n
+                assert stop-start >= std.num.min(8,n) && width >= 66.0
+                assert 32.0 + (stop-start).to_f32()*(width+6.0)-6.0 <= w
+            }
+        }
+    }
+}
+
 test "the first pose lasts one interval from pressing play" {
     provide { std.sys.MemFs, std.sys.Clock.Live } {
         let s = fresh_studio()

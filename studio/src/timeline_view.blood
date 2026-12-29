@@ -21,14 +21,25 @@ fn playback(s: Studio, mut v: ui.View<Msg>) {
     }
 }
 
+// Allow a slightly narrower thumbnail to fit a whole loop. Keep adjacent
+// frames visible when playback reaches a partial page at the end.
+fn frame_strip(room: f32, count: u64, current: u64) -> (u64,u64,f32) {
+    let available = room - 32.0 + 6.0 // two margins and no gap after the last thumbnail
+    let wide = room >= 720.0
+    let minimum = if wide { 72.0f32 } else { 66.0 }
+    let capacity = std.num.max(1, (available / (minimum+6.0)).to_u64())
+    let visible = std.num.min(count, capacity)
+    let first = std.num.min(current / capacity * capacity, count-visible)
+    let width = std.num.min(if wide { 76.0f32 } else { 68.0 }, (available / visible.to_f32()).to_u64().to_f32()-6.0)
+    (first, first+visible, width)
+}
+
 fn timeline(s: Studio, mut v: ui.View<Msg>, room: f32) {
     let a = s.clip()
     let n = a.len()
     let current = s.active_frame()
     let wide = room >= 720.0
-    let width = if wide { 76.0f32 } else { 68.0 }
-    let per_page = std.num.max(2, ((room-28.0) / (width+6.0)).to_u64())
-    let first = current / per_page * per_page
+    let (first,end,width) = frame_strip(room, n, current)
     let art = a.frame(0)
     let fit = 40.0f32 / std.num.max(art.w,art.h).to_f32()
     let scale = if fit > 1.0 { fit.to_i32().to_f32() } else { fit }
@@ -51,7 +62,7 @@ fn timeline(s: Studio, mut v: ui.View<Msg>, room: f32) {
                 .Art(.Time(.Delete)),"",if wide { 86.0 } else { 32.0 },30.0,"Delete frame")
         }
         v.row("frames", ui.Box { h: .Fixed(56.0), gap: 6.0, align: .Center }) { mut v =>
-            for i in first..std.num.min(first+per_page,n) {
+            for i in first..end {
                 let active = i == current
                 let frame = v.style(ui.Style { bg: .Some(ink(if active { ACTIVE } else { INSET })),
                     border: .Some(ink(if active { MINT } else { DIVIDER })), border_w: if active { 2.0 } else { 1.0 },
