@@ -1,6 +1,7 @@
 // node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive | --startup] [--completion] [--slow-cpu] [--production]
 // --startup isolates adaptive pages in a new browser process per sample.
-// --completion separately measures when title and sprite fences have signaled.
+// --completion fences the title, left sprite, first pair and refined pair.
+// --full-texture shows all of the 2048² page instead of the 8² timing crop.
 // --production runs without ?test. Observe the actual quad uploads on a resizing, non-preserved canvas.
 // --device-page [title-ms] writes one private offline page with the same
 // production measurement and checks. Open it directly on the test device.
@@ -107,7 +108,7 @@ function installMeter({ completion, delay, production }) {
       return result
     }
   }
-  function watch(context, key, origin) {
+  function watch(context, key, origin, also = []) {
     const fence = context.fenceSync(context.SYNC_GPU_COMMANDS_COMPLETE, 0)
     if (!fence) throw Error("Cannot fence " + key)
     context.flush()
@@ -119,11 +120,13 @@ function installMeter({ completion, delay, production }) {
         meter.error = "Cannot confirm " + key
         return
       }
-      meter[key] = performance.now() - origin
+      const elapsed = performance.now() - origin
+      meter[key] = elapsed
+      for (const other of also) meter[other] = elapsed
       if (key === "titleGpu") {
         meter.contextGpu = meter.titleGpu - meter.contextStart
         meter.afterDraw = meter.titleGpu - meter.title
-      } else {
+      } else if (key === "spriteGpu") {
         meter.navigationToSprite = meter.input + meter.spriteGpu
         meter.requestToSprite = meter.inputLate + meter.spriteGpu
       }
@@ -179,15 +182,29 @@ function installMeter({ completion, delay, production }) {
     const started = meter.title === undefined && performance.now()
     const answer = draw.apply(this, arguments)
     if (meter.title === undefined) title(this, "quads", started)
-    // Slot zero becomes a sprite on the recorded arrival. No gl.finish.
-    if (window.begin && left && meter.sprite === undefined) {
-      meter.sprite = performance.now() - begin
+    // An upload is not a draw. Fence the first real pair after the
+    // finest level passed its upload check. A shared draw gets one fence.
+    if (!window.begin || !left || meter.detailDrawn !== undefined) return answer
+    const first = meter.sprite === undefined
+    const pair = both && meter.bothDrawn === undefined
+    const detail = both && meter.lod0 !== undefined
+    if (!first && !pair && !detail) return answer
+    const drawn = performance.now() - begin
+    if (first) {
+      meter.sprite = drawn
       meter.spriteSize = [this.canvas.width,this.canvas.height]
       if (!production && rendTest.snapshot()[3] !== 1) throw Error("Unrecorded first sprite")
       if (meter.preview !== undefined) meter.afterPreview = meter.sprite - meter.preview
-      if (completion) watch(this, "spriteGpu", begin)
     }
-    if (window.begin && both) meter.bothDrawn ??= performance.now() - begin
+    if (pair) meter.bothDrawn = drawn
+    if (detail) meter.detailDrawn = drawn
+    if (completion) {
+      const keys = []
+      if (first) keys.push("spriteGpu")
+      if (pair) keys.push("pairGpu")
+      if (detail) keys.push("detailGpu")
+      watch(this, keys.shift(), begin, keys)
+    }
     return answer
   }
   gl.texStorage2D = function (target, levels, format, width, height) {
@@ -239,7 +256,8 @@ async function play({ progressive, completion, production }) {
       if (state[2] === 2 && state[3] === 1 && state[4] === 2) meter.arrival ??= performance.now() - begin
     }
     if ((production || meter.arrival !== undefined) && meter.bothDrawn !== undefined &&
-        (!progressive || meter.lod0) && (!completion || (meter.titleGpu && meter.spriteGpu))) return meter
+        (!progressive || meter.lod0) && (!completion || (meter.titleGpu && meter.spriteGpu &&
+        meter.pairGpu && (!progressive || meter.detailGpu)))) return meter
   }
   throw Error("Did not finish loading both places: " + (failure.textContent || JSON.stringify(meter)))
 }
@@ -256,6 +274,9 @@ function checkSample(times, kind, completion, production, surface) {
     check(times.linkGap >= 0 && times.linkWait >= 0, "Missing shader timing")
     if (kind === "adaptive") check(times.path === "clear" && times.title <= times.link, "Expected a real title before linking")
     check(times.titleGpu >= times.title && times.spriteGpu >= times.sprite, "Incomplete GPU work")
+    check(times.pairGpu >= times.bothDrawn, "Missing completed pair")
+    if (kind !== "whole") check(times.detailDrawn >= times.lod0 && times.detailGpu >= times.detailDrawn,
+      "Missing completed pair at final detail")
     check(times.navigationToSprite === times.input + times.spriteGpu, "Invalid navigation timing")
     check(times.requestToSprite === times.inputLate + times.spriteGpu, "Invalid input timing")
   }
@@ -295,6 +316,8 @@ async function onDevice(delay) {
       "Navigation to title     " + ms(times.titleGpu),
       "Request to sprite     " + ms(times.requestToSprite),
       "Navigation to sprite     " + ms(times.navigationToSprite),
+      "Navigation to both     " + ms(times.input + times.pairGpu),
+      "Navigation to refined pair     " + ms(times.input + times.detailGpu),
       "Sprite buffer     " + times.spriteSize.join(" × "),
     ].join("\n")
     const details = document.createElement("details")
@@ -316,8 +339,9 @@ const startup = device || process.argv.includes("--startup")
 const completion = device || process.argv.includes("--completion")
 const slowCPU = process.argv.includes("--slow-cpu")
 const production = device || process.argv.includes("--production")
+const fullTexture = process.argv.includes("--full-texture")
 if (device && slowCPU) throw Error("--slow-cpu needs desktop Chromium")
-const args = process.argv.slice(2).filter(x => !["--adaptive","--startup","--completion","--slow-cpu","--production","--device-page"].includes(x))
+const args = process.argv.slice(2).filter(x => !["--adaptive","--startup","--completion","--slow-cpu","--production","--device-page","--full-texture"].includes(x))
 // Accept a delay alone for the generated picture.
 const generated = args.length === 1 && /^\d+$/.test(args[0])
 const source = generated ? undefined : args[0], ext = source ? extname(source) : ".png"
@@ -335,6 +359,14 @@ try {
   for (const variant of variants) {
     const home = join(dir, variant, "walk"), config = join(home, "export.json")
     cpSync("tests/games/walk", home, { recursive: true })
+    if (fullTexture) {
+      const file = join(home, "src/walk.blood")
+      const crop = readFileSync(file, "utf8")
+      const full = crop.replace("c.sprite(area,", "let side = if i == 0 { 2048 } else { 8 }\n            c.sprite(area,")
+        .replace("w: 8, h: 8", "w: side, h: side")
+      assert(full.includes("w: side, h: side"))
+      writeFileSync(file, full)
+    }
     const game = JSON.parse(readFileSync(config))
     game.pictures.files[0] = "one" + ext
     game.pictures.blocks = true
@@ -397,7 +429,7 @@ async function measure(variants, urls) {
       for (const [kind, rows] of Object.entries(samples)) {
         for (const metric of ["contextStart", "contextCall", "link", "polls", "linkGap", "linkWait", "drawCall", "afterDraw", "contextGpu",
           "title", "titleGpu", "attached", "input", "inputLate", "room", "storage", "submitted", "sync", "lod3", "preview", "afterPreview",
-          "ready", "sprite", "spriteGpu", "requestToSprite", "navigationToSprite", "bothDrawn", "arrival", "lod0"]) {
+          "ready", "sprite", "spriteGpu", "requestToSprite", "navigationToSprite", "bothDrawn", "pairGpu", "arrival", "lod0", "detailDrawn", "detailGpu"]) {
           if (!(metric in rows[0])) continue
           const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
           console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), metric === "polls" ? "queries" : "ms")
