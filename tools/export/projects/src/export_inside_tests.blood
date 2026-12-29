@@ -1,0 +1,321 @@
+// Small packages with only the bytes that a check reads. tests/games/portable.mjs opens and plays real ones.
+namespace projects
+
+priv const INSIDE_GAME: str = r#"{"title":"Moth","presentation":{"quads":1024}}"#
+
+/// One file of a made-up package with its Unix mode.
+priv struct InsideMade { name: str, mode: u64, bytes: Vec<u8> }
+
+priv fn inside_made(name: str, bytes: [u8]) -> InsideMade { InsideMade { name: name.clone(), mode: 0x81a4, bytes: bytes.to_vec() } }
+
+/// A ZIP that stores its files.
+priv fn inside_zip(files: [InsideMade]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let list = std.bytes.Bytes.new()
+    for file in files {
+        let at = out.len()
+        let shared = std.bytes.Bytes.new()
+        shared.push_bytes([10, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        shared.push_u32_le(std.hash.crc32(file.bytes))
+        for _ in 0..2 { shared.push_u32_le(file.bytes.len().to_u32()) }
+        shared.push_u32_le(file.name.len().to_u32())
+        out.push_str("PK\u{3}\u{4}")
+        out.push_bytes(shared.view_of())
+        out.push_str(file.name)
+        out.push_bytes(file.bytes)
+        list.push_str("PK\u{1}\u{2}")
+        list.push_bytes([10, 3])
+        list.push_bytes(shared.view_of())
+        list.push_bytes([0, 0, 0, 0, 0, 0])
+        list.push_u32_le((file.mode << 16).to_u32())
+        list.push_u32_le(at.to_u32())
+        list.push_str(file.name)
+    }
+    let from = out.len()
+    out.push_bytes(list.view_of())
+    out.push_str("PK\u{5}\u{6}")
+    out.push_bytes([0, 0, 0, 0])
+    let many = files.len().to_u8()
+    out.push_bytes([many, 0, many, 0])
+    out.push_u32_le(list.len().to_u32())
+    out.push_u32_le(from.to_u32())
+    out.push_bytes([0, 0])
+    (move out).into_vec()
+}
+
+priv fn inside_elf_head(kind: u8, cpu: u8, entry: u8) -> Vec<u8> {
+    let head = Vec.filled<u8>(64, 0)
+    let first: [u8; 6] = [127, 69, 76, 70, 2, 1]
+    for i in 0..6 { head[i] = first[i] }
+    head[16] = kind
+    head[18] = cpu
+    head[24] = entry
+    head
+}
+
+priv fn inside_windows_head(cpu: [u8], flags: [u8]) -> Vec<u8> {
+    let head = Vec.filled<u8>(96, 0)
+    head[0] = 'M'
+    head[1] = 'Z'
+    head[60] = 64
+    head[64] = 'P'
+    head[65] = 'E'
+    for i in 0..2 { head[68 + i] = cpu[i]; head[86 + i] = flags[i] }
+    head[88] = 11
+    head[89] = 2
+    head
+}
+
+priv fn inside_mach_head(cpu: u8, kind: u8) -> Vec<u8> { [0xcf, 0xfa, 0xed, 0xfe, cpu, 0, 0, 1, 0, 0, 0, 0, kind, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+
+priv fn inside_plist(system: str) -> Vec<u8> {
+    std.bytes.of_str("<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Moth</string><key>CFBundleSupportedPlatforms</key><array><string>$system</string></array></dict></plist>")
+}
+
+/// A whole package for a target like "windows-x64".
+priv fn inside_good(target: str) -> Vec<InsideMade> {
+    let game = match target {
+        "macos-arm64" | "macos-x64" => "Moth.app/Contents/Resources/game",
+        "ios-arm64" | "ios-simulator-arm64" => "Moth.app/game",
+        "android-arm64" => "assets/game",
+        _ => "game",
+    }
+    let files = [inside_made("$game/game.wasm", [0, 97, 115, 109]), inside_made("$game/game.bin", portable_block([])), inside_made("$game/Notices.txt", [65])]
+    match target {
+        "linux-arm64" => files.push(InsideMade { name: "Moth", mode: 0x81ed, bytes: inside_elf_head(3, 183, 1) }),
+        "linux-x64" => files.push(InsideMade { name: "Moth", mode: 0x81ed, bytes: inside_elf_head(2, 62, 1) }),
+        "windows-x64" => {
+            files.push(inside_made("Moth.exe", inside_windows_head([0x64, 0x86], [2, 0])))
+            files.push(inside_made("game.dll", inside_windows_head([0x64, 0x86], [2, 0x20])))
+        },
+        "windows-arm64" => files.push(inside_made("Moth.exe", inside_windows_head([0x64, 0xaa], [2, 0]))),
+        "android-arm64" => {
+            files.push(inside_made("AndroidManifest.xml", [3]))
+            files.push(inside_made("classes.dex", std.bytes.of_str("dex\n035\0")))
+            for name in ["main", "SDL3", "game"] { files.push(inside_made("lib/arm64-v8a/lib$name.so", inside_elf_head(3, 183, 0))) }
+        },
+        _ => {
+            let mac = target.starts_with("macos")
+            let folder = "Moth.app/${if mac { "Contents/" } else { "" }}"
+            files.push(InsideMade { name: "$folder${if mac { "MacOS/" } else { "" }}Moth", mode: 0x81ed, bytes: inside_mach_head(if target.ends_with("x64") { 7 } else { 12 }, 2) })
+            files.push(inside_made("${folder}Info.plist", inside_plist(if mac { "MacOSX" } else if target == "ios-arm64" { "iPhoneOS" } else { "iPhoneSimulator" })))
+        },
+    }
+    files
+}
+
+/// What is said about a package, or "" when nothing is wrong with it.
+priv fn inside_told(files: [InsideMade], target: str, project: str) -> str {
+    let arch = if target.ends_with("x64") { "x64" } else { "arm64" }
+    let name = target[0..target.len() - arch.len() - 1].clone()
+    let one = ExportTarget { name, arch, player: "portable", key: target.clone() }
+    let compiled = target == "windows-x64" || target == "android-arm64"
+    try { let _ = inside_read(html_json(project), one, inside_zip(files), "", compiled, false)?; "" } catch { Invalid { message } => message }
+}
+
+priv const INSIDE_TARGETS: [str; 9] = ["macos-arm64", "macos-x64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64", "android-arm64", "ios-arm64", "ios-simulator-arm64"]
+
+test "inside: a package of every device names its files and sizes" {
+    for target in INSIDE_TARGETS {
+        let said = inside_told(inside_good(target), target, INSIDE_GAME)
+        if said != "" { dbg((target.clone(), said.clone())) }
+        assert said == ""
+    }
+    let zip = inside_zip(inside_good("android-arm64"))
+    let one = ExportTarget { name: "android", arch: "arm64", player: "portable", key: "android-arm64" }
+    let opened = inside_read(html_json(INSIDE_GAME), one, zip, "abc", true, false)?
+    assert core_keys(opened.sizes) == ["sha256", "downloadBytes", "installedBytes", "compressedBytes", "shellBytes", "contentBytes", "expandedBytes", "files"]
+    let art = portable_block([])
+    assert typed_whole(opened.sizes, "contentBytes") == 4 + art.len()
+    assert typed_whole(opened.sizes, "shellBytes") == zip.len() - 4 - art.len()
+    assert typed_whole(opened.sizes, "installedBytes") == zip.len()
+    assert typed_whole(opened.sizes, "expandedBytes") == 5 + art.len() + 1 + 8 + 3 * 64
+    assert export_same(field(opened.sizes, "files"), export_files([export_file("game.wasm", [0, 97, 115, 109]), export_file("game.bin", art)]))
+    assert opened.module == [0, 97, 115, 109]
+}
+
+test "inside: a package for one device is none for another" {
+    for target in INSIDE_TARGETS {
+        // Its own check passes and every other one names a reason.
+        assert [other.clone() for other in INSIDE_TARGETS if inside_told(inside_good(target), other, INSIDE_GAME) == ""] == [target.clone()]
+    }
+}
+
+/// A whole package without one of its files.
+priv fn inside_left(target: str, name: str) -> Vec<InsideMade> { [file.clone() for file in inside_good(target) if file.name != name] }
+
+/// A package with one of its files replaced, added or, when `bytes` is empty, taken out.
+priv fn inside_with(target: str, name: str, mode: u64, bytes: [u8]) -> str {
+    let files = inside_left(target, name)
+    if !bytes.is_empty() { files.push(InsideMade { name: name.clone(), mode, bytes: bytes.to_vec() }) }
+    inside_told(files, target, INSIDE_GAME)
+}
+
+test "inside: whatever a player cannot start is named" {
+    let plain = 0x81a4u64
+    let runs = 0x81edu64
+    let dll = inside_windows_head([0x64, 0x86], [2, 0x20])
+    let exe = inside_windows_head([0x64, 0x86], [2, 0])
+    let old = exe.clone()
+    old[89] = 1
+    let far = exe.clone()
+    far[61] = 255
+    let info = "Moth.app/Contents/Info.plist"
+    let cases: Vec<(str, str)> = [
+        (inside_with("linux-x64", "Moth", runs, []), "the player is incomplete, there is no 'Moth'"),
+        (inside_with("linux-x64", "Moth", plain, inside_elf_head(2, 62, 1)), "'Moth' has no executable permission"),
+        (inside_with("linux-x64", "Moth", runs, inside_elf_head(2, 183, 1)), "'Moth' is built for arm64, expected x64"),
+        (inside_with("linux-x64", "Moth", runs, inside_elf_head(2, 40, 1)), "'Moth' is built for processor 40, expected x64"),
+        (inside_with("linux-x64", "Moth", runs, inside_elf_head(3, 62, 0)), "'Moth' is not an executable"),
+        (inside_with("linux-x64", "Moth", runs, inside_elf_head(1, 62, 1)), "'Moth' is not an executable"),
+        (inside_with("linux-x64", "Moth", runs, exe), "'Moth' is not a 64-bit ELF file"),
+        (inside_with("windows-x64", "Moth.exe", plain, dll), "'Moth.exe' is a DLL or was not fully linked"),
+        (inside_with("windows-x64", "Moth.exe", plain, old), "'Moth.exe' is not PE32+"),
+        (inside_with("windows-x64", "Moth.exe", plain, far), "'Moth.exe' is not a Windows executable"),
+        (inside_with("windows-x64", "Moth.exe", plain, exe[0..80]), "'Moth.exe' is not a Windows executable"),
+        (inside_with("windows-x64", "game.dll", plain, []), "the player is incomplete, there is no 'game.dll'"),
+        (inside_with("windows-x64", "game.dll", plain, exe), "'game.dll' is not a linked DLL"),
+        (inside_with("windows-x64", "stream.dll", plain, inside_windows_head([0x64, 0xaa], [2, 0x20])), "'stream.dll' is built for arm64, expected x64"),
+        (inside_with("android-arm64", "lib/arm64-v8a/libgame.so", plain, []), "the player is incomplete, there is no 'lib/arm64-v8a/libgame.so'"),
+        (inside_with("android-arm64", "lib/arm64-v8a/libmain.so", plain, inside_elf_head(2, 183, 1)), "'lib/arm64-v8a/libmain.so' is not a shared library"),
+        (inside_with("android-arm64", "classes.dex", plain, std.bytes.of_str("dex\n03a\0")), "'classes.dex' is not Android bytecode"),
+        (inside_with("android-arm64", "AndroidManifest.xml", plain, []), "no AndroidManifest.xml, so this is not an APK"),
+        (inside_with("macos-arm64", "Moth.app/Contents/MacOS/Moth", plain, inside_mach_head(12, 2)), "'Moth.app/Contents/MacOS/Moth' has no executable permission"),
+        (inside_with("macos-arm64", "Moth.app/Contents/MacOS/Moth", runs, inside_mach_head(12, 6)), "'Moth.app/Contents/MacOS/Moth' is not an executable"),
+        (inside_with("macos-arm64", "Moth.app/Contents/Frameworks/stream.dylib", runs, inside_mach_head(12, 2)), "'Moth.app/Contents/Frameworks/stream.dylib' is not a dynamic library"),
+        (inside_with("macos-arm64", info, plain, []), "the player is incomplete, there is no '$info'"),
+        (inside_with("macos-arm64", info, plain, std.bytes.of_str("{}")), "'$info' is not a property list: it ends too early"),
+        (inside_with("macos-arm64", info, plain, inside_plist("iPhoneOS")), "'$info' has CFBundleSupportedPlatforms [\"iPhoneOS\"], expected [\"MacOSX\"]"),
+    ]
+    for one in cases {
+        if one.0 != one.1 { dbg((one.0.clone(), one.1.clone())) }
+        assert one.0 == one.1
+    }
+}
+
+test "inside: only one folder has the game, and only its own files" {
+    let plain = 0x81a4u64
+    let art = portable_block([])
+    let cases: Vec<(str, str)> = [
+        (inside_with("linux-x64", "game/game.wasm", plain, []), "missing game files: game.wasm"),
+        (inside_with("linux-x64", "game/game.bin", plain, []), "Invalid session content"),
+        (inside_with("linux-x64", "game/game.bin", plain, art[0..3]), "invalid session artwork size"),
+        (inside_with("linux-x64", "game/save.dat", plain, [1]), "unexpected 'game/save.dat' in the game folder"),
+        (inside_with("linux-x64", "game/p01.rpi", plain, [1]), "unexpected 'game/p01.rpi' in the game folder"),
+        (inside_with("linux-x64", "game/a15.rgt", plain, [1]), "unexpected 'game/a15.rgt' in the game folder"),
+        (inside_with("linux-x64", "game/p1.rpi", plain, [1]), "truncated picture p1.rpi"),
+        (inside_with("linux-x64", "Game/x", plain, [1]), "expected one game folder, found Game, game"),
+        (inside_with("linux-x64", "other/game/x", plain, [1]), "expected one game folder, found game, other/game"),
+        (inside_with("linux-x64", "../moth", plain, [1]), "unsafe path '../moth'"),
+        (inside_with("linux-x64", "/moth", plain, [1]), "unsafe path '/moth'"),
+        (inside_with("linux-x64", "a\\b", plain, [1]), "unsafe path 'a\\b'"),
+        (inside_with("linux-x64", "moth", plain, [1]), "duplicate path 'moth'"),
+        (inside_with("linux-x64", "link", 0xa1ff, [1]), "'link' is a link or special file"),
+        (inside_with("linux-x64", "AndroidManifest.xml", plain, [1]), "this is an APK, not a linux export"),
+    ]
+    for one in cases {
+        if one.0 != one.1 { dbg((one.0.clone(), one.1.clone())) }
+        assert one.0 == one.1
+    }
+    assert inside_told([], "linux-x64", INSIDE_GAME) == "expected one game folder, found none"
+    let plainer = r#"{"title":"Moth"}"#
+    assert inside_told(inside_good("linux-x64"), "linux-x64", plainer) == "Invalid session content"
+    assert inside_told(inside_left("linux-x64", "game/game.bin"), "linux-x64", plainer) == ""
+}
+
+/// A streamed picture of 32 by 32 pixels, as strips of any bytes or as four sizes in blocks for the graphics card.
+priv fn inside_drawn(codec: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("RPI2")
+    for word in [32u64, 32, codec] { out.push_u32_le(word.to_u32()) }
+    if codec < 17 { stream_record([1, 2, 3], mut out) }
+    else { for side in [32u64, 16, 8, 4] { stream_record(stream_zlib(Vec.filled<u8>(side * side, 5)), mut out) } }
+    (move out).into_vec()
+}
+
+/// The same with its smallest size in front.
+priv fn inside_early(codec: u64) -> Vec<u8> {
+    let small = std.bytes.Bytes.new()
+    stream_record(stream_zlib(Vec.filled<u8>(16, 5)), mut small)
+    let rest = std.bytes.Bytes.new()
+    rest.push_str("RPI2")
+    for word in [32u64, 32, codec + 32] { rest.push_u32_le(word.to_u32()) }
+    for side in [8u64, 16, 32] { stream_record(stream_zlib(Vec.filled<u8>(side * side, 5)), mut rest) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("RMP1")
+    for word in [32u64, 32, codec, small.len()] { out.push_u32_le(word.to_u32()) }
+    out.push_u32_le(std.hash.crc32(rest.view_of()))
+    out.push_bytes(small.view_of())
+    out.push_bytes(rest.view_of())
+    (move out).into_vec()
+}
+
+priv fn inside_seen(data: [u8]) -> str { try { "${inside_picture("p1.rpi", 1, data)?.channels} channels" } catch { Invalid { message } => message } }
+
+test "inside: no damage of a picture goes unseen" {
+    for codec in [4u64, 17, 19] { assert inside_seen(inside_drawn(codec)) == "4 channels" }
+    assert inside_seen(inside_drawn(1)) == "1 channels"
+    for codec in [1u64, 3] { assert inside_seen(inside_early(codec)) != "" }
+    for codec in [0u64, 2, 5, 18, 33] { assert inside_seen(inside_drawn(codec)) == "invalid picture p1.rpi" }
+    for good in [inside_drawn(4), inside_drawn(19), inside_early(3)] {
+        assert inside_seen(good) == "4 channels"
+        let longer = good.clone()
+        longer.push(0)
+        assert inside_seen(longer) != "4 channels"
+        for size in 0..good.len() { assert inside_seen(good[0..size]) != "4 channels" }
+        for at in 0..good.len() {
+            for bit in [1u8, 128] {
+                let other = good.clone()
+                other[at] = other[at] ^ bit
+                let said = inside_seen(other)
+                // Two kinds of blocks have the same length, so another codec is no damage that the file itself shows.
+                // Nor is another size of a picture in strips, which only its decoder can tell.
+                assert said != "4 channels" || at == 12 || (at >= 4 && at < 12 && good[12] == 4)
+            }
+        }
+    }
+}
+
+test "inside: a packed page belongs to the atlas it was made from" {
+    let page = packet_empty(32, 32)
+    let block = inside_atlased(page)
+    let game = r#"{"title":"Moth","presentation":{"blocks":true}}"#
+    let said = inside_paged(block, inside_page(4, 1, std.hash.crc32(page)), game)
+    assert said == ""
+    assert inside_paged(block, inside_page(4, 1, 7), game) == "Mismatched permanent GPU page a1.rgt"
+    assert inside_paged(block, inside_page(4, 3, std.hash.crc32(page)), game) == "Mismatched permanent GPU page a1.rgt"
+    assert inside_paged(block, inside_page(1, 1, std.hash.crc32(page)), game) == "Mismatched permanent GPU page a1.rgt"
+    assert inside_paged(block, inside_page(2, 1, std.hash.crc32(page)), game) == "invalid GPU atlas a1.rgt"
+    assert inside_paged(block, inside_page(4, 1, std.hash.crc32(page)), INSIDE_GAME) == "Unexpected permanent GPU pages"
+    let broken = inside_page(4, 1, std.hash.crc32(page))
+    broken[30] = 1
+    assert inside_paged(block, broken, game) == "damaged GPU atlas a1.rgt"
+    assert inside_paged(block, broken[0..100], game) == "short GPU atlas a1.rgt"
+}
+
+priv fn inside_page(levels: u64, format: u64, source: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("RGT1")
+    for word in [32u64, 32, format, levels] { out.push_u32_le(word.to_u32()) }
+    out.push_u32_le(source)
+    out.push_bytes(Vec.filled<u8>(if levels == 1 { 1024 } else { 1360 }, 0))
+    out.push_u32_le(std.hash.crc32(out.view_of()))
+    (move out).into_vec()
+}
+
+/// Artwork that holds nothing but this page.
+priv fn inside_atlased(page: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(page)
+    while out.len() % 4 != 0 { out.push_byte(0) }
+    out.push_str("RPA1")
+    for word in [0u64, 3, 0, 0, page.len(), 0, 0, 0, 0, 0] { out.push_u32_le(word.to_u32()) }
+    (move out).into_vec()
+}
+
+priv fn inside_paged(block: [u8], page: [u8], project: str) -> str {
+    let files = inside_left("linux-x64", "game/game.bin")
+    files.push(inside_made("game/game.bin", block))
+    files.push(inside_made("game/a1.rgt", page))
+    inside_told(files, "linux-x64", project)
+}

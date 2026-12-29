@@ -12,7 +12,7 @@ import { readGame } from "../../tools/export/project.mjs"
 import { replay } from "../../tools/pixels/agent.mjs"
 import { library, root, sized, wasm } from "../../tools/pixels/build.mjs"
 import { tapeHeader } from "../../tools/pixels/tape.mjs"
-import { sessionHeader } from "../../tools/export/portable.mjs"
+import { sessionHeader } from "../../tools/export/resolver.mjs"
 import { tools } from "../../tools/lib/tools.mjs"
 import { asked, factsBatch, serverFiles, serverSettings } from "../../tools/pixels/facts.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
@@ -279,7 +279,7 @@ async function portable() {
   const bytes = tape.encode(world.s)
   const [lib, module] = await Promise.all([library(project), wasm(project, false, true)])
   writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(project))
-  writeFileSync(join(dir, "cartridge.h"), sessionHeader(project))
+  writeFileSync(join(dir, "cartridge.h"), await sessionHeader(project))
   cpSync(module, join(dir, "game/game.wasm"))
   const sdl = execFileSync("pkg-config", ["--libs", "--cflags", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
   const [wamr, runtime] = execFileSync("sh", ["-c", '. ./tools/lib/portable.sh; s=$(rend_wamr_source); echo "$s"; rend_wamr_library "$s"'], { encoding: "utf8" }).trim().split("\n")

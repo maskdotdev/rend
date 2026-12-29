@@ -24,8 +24,13 @@ priv fn export_app(root: str, project: std.json.Value, version: u64, temp: str) 
     sizes
 }
 
-/// Runs a program with some variables of its own.
+/// Runs a program with some variables of its own and returns what it printed.
 priv fn export_tool(program: str, args: Vec<str>, cwd: str, more: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { Invalid } {
+    export_ran(program, args, cwd, more)?.out.clone()
+}
+
+/// The same with both outputs.
+priv fn export_ran(program: str, args: Vec<str>, cwd: str, more: [str]) -> BuildRun needs { std.sys.Env, std.sys.Process } fails { Invalid } {
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
         if !name.is_empty() && !std.slice.any(more, { one => one.starts_with("$name=") }) { env.push("$name=$value") }
@@ -37,7 +42,7 @@ priv fn export_tool(program: str, args: Vec<str>, cwd: str, more: [str]) -> str 
         let end = if done.killed { "was stopped" } else { "failed with ${done.status}" }
         fail Invalid { message: if said == "" { "$program $end" } else { "$program $end: $said" } }
     }
-    done.out.clone()
+    done
 }
 
 /// Unpacks a finished app into the empty `folder` and checks it. `expected` is the hash in its receipt or empty.

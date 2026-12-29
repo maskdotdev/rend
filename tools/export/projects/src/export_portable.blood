@@ -1,0 +1,352 @@
+// Packs a session with the portable player for Windows, Linux, phones and Macs: the game as a module with its artwork,
+// the same game in machine code where this computer can make it, and what the C code of the player includes. The scripts
+// in tools/export compile and sign the player. export_inside.blood opens the finished package again.
+namespace projects
+
+priv const PORTABLE_LIMIT: u64 = 16777216
+priv const PORTABLE_NATIVE: str = "./tools/export/native"
+/// SDL's names for the keys whose own name does not say it.
+priv const PORTABLE_KEYS: [(str, str); 16] = [("Backquote", "GRAVE"), ("BracketLeft", "LEFTBRACKET"), ("BracketRight", "RIGHTBRACKET"),
+    ("Quote", "APOSTROPHE"), ("Enter", "RETURN"), ("IntlBackslash", "NONUSBACKSLASH"), ("IntlYen", "INTERNATIONAL3"), ("IntlRo", "INTERNATIONAL1"),
+    ("NumpadMultiply", "KP_MULTIPLY"), ("NumpadDivide", "KP_DIVIDE"), ("NumpadEnter", "KP_ENTER"), ("NumpadAdd", "KP_PLUS"),
+    ("NumpadSubtract", "KP_MINUS"), ("NumpadDecimal", "KP_PERIOD"), ("NumpadEqual", "KP_EQUALS"), ("NumLock", "NUMLOCKCLEAR")]
+
+/// The files that a package gets, as they are on this computer. `code` names the target of its machine code or is empty.
+priv struct Portable { module: Vec<u8>, art: Vec<u8>, pages: Vec<ExportFile>, atlases: Vec<ExportFile>, code: str, stream: bool }
+
+/// Writes a package to `temp`, opens it again and returns its measurements. `stage` is a private folder. Only a package
+/// that times itself has `pace`, from export_stopwatch.
+priv fn export_portable(job: ExportJob, target: ExportTarget, pace: Option<std.json.Value>, stage: str, temp: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let bundle = "$stage/session"
+    let made = portable_bundle(job, target, pace, bundle)?
+    portable_player(job, target, bundle, "$stage/app", temp)?
+    let opened = export_inside(job.project, target, temp, "", made.code != "", made.stream)?
+    let files: Vec<ExportFile> = [export_file("game.wasm", made.module)]
+    if !made.art.is_empty() { files.push(export_file("game.bin", made.art)) }
+    for page in made.pages { files.push(page.clone()) }
+    for page in made.atlases { files.push(page.clone()) }
+    let found: Vec<std.json.Value> = []
+    let listed = field(opened.sizes, "files")
+    for i in 0..listed.len() {
+        let one = std.json.object()
+        for name in ["name", "bytes", "sha256"] { one.push(name, field(explain_item(listed, i), name)) }
+        found.push((move one).finish())
+    }
+    export_need(export_same(media_list(move found), export_files(files)), "${target.key} changed the game files during packaging")?
+    let more = std.json.object()
+    more.push("compiled", .Bool { value: made.code != "" })
+    let out = std.json.object()
+    for name in core_keys(opened.sizes) { out.push(name, field(opened.sizes, name)) }
+    export_joined(move out, (move more).finish())
+}
+
+/// Fills `bundle` with the game and with everything that its player is compiled from.
+priv fn portable_bundle(job: ExportJob, target: ExportTarget, pace: Option<std.json.Value>, bundle: str) -> Portable
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let root = job.root
+    if draw_truthy(field(field(job.project, "save"), "words")) { fail Invalid { message: "Bounded saves need the web or native Apple silicon player." } }
+    if draw_truthy(field(job.project, "typing")) { fail Invalid { message: "The SDL player has no text fields yet. Use --target web." } }
+    let folder = player_checked(root, job.project, "portable", "")?
+    let project = html_sized(job.project, folder)?
+    let module = player_bytes("$folder/game.wasm")?
+    build_make("$bundle/game")?
+    live_write("$bundle/game/game.wasm", module)?
+
+    let packed = art_build(root, project)?
+    let art = portable_art(project, if packed == "" { [] } else { packet_prefix(player_bytes(packed)?)? })?
+    if !art.is_empty() { live_write("$bundle/game/game.bin", art)? }
+    let pictures = field(project, "pictures")
+    let streams = draw_truthy(pictures)
+    let store = pages_open(root)?
+    let format: u32 = if inside_phone(target.name) { 3 } else { 1 }
+    let atlases: Vec<ExportFile> = []
+    if draw_truthy(field(field(project, "presentation"), "blocks")) {
+        let pages = pages_baked(store, art, format)?
+        for i in 0..pages.len() {
+            if pages[i].is_empty() { continue }
+            live_write("$bundle/game/a${i + 1}.rgt", pages[i])?
+            atlases.push(export_file("a${i + 1}.rgt", pages[i]))
+        }
+    }
+    let pages: Vec<ExportFile> = []
+    let areas: Vec<u64> = []
+    if streams {
+        let kind = if draw_truthy(field(pictures, "bake")) {
+            PageKind.Gpu { format, layout: if explain_text(pictures, "bake") == "smaller" { 3 } else { 1 }, early: draw_truthy(field(pictures, "mipFirst")) }
+        } else { PageKind.Native { mask: draw_truthy(field(pictures, "fonts")) } }
+        let files = field(pictures, "files")
+        for i in 0..files.len() {
+            let source = explain_item(files, i).as_str() ?? ""
+            let bytes = pages_picture(root, source)?
+            areas.push(pages_area(pages_sides(source, bytes)?))
+            let page = pages_get(store, kind, bytes)?
+            live_write("$bundle/game/p${i + 1}.rpi", page)?
+            pages.push(export_file("p${i + 1}.rpi", page))
+        }
+    }
+
+    // The module goes along with its machine code, for `./rend export check` and for the day an update replaces it.
+    let code = portable_code(target, job.options.interpret)
+    let library = if code == "" { "" } else { player_checked(root, project, code, "")? }
+    let blocks = draw_truthy(field(pictures, "blocks"))
+    let baked = draw_truthy(field(pictures, "bake"))
+    let adaptive = draw_truthy(field(pictures, "residencyMiB"))
+    let host = "${target.name}-${target.arch}"
+    let stream = streams && code == "" && !job.options.interpret && core_among(["macos-x64", "windows-arm64"], host)
+    if stream {
+        let decoder = kernel_built(root, kernel_stream(root, host, blocks, baked, adaptive)?)?
+        export_copy(decoder, "$bundle/${player_base(decoder)}")?
+        export_copy("${path_folder(decoder)}/game.h", "$bundle/stream_game.h")?
+    } else if streams && code == "" {
+        let decoder = kernel_built(root, kernel_stream(root, "scalar", blocks, baked, adaptive)?)?
+        build_write("$bundle/stream_code.h", portable_bytes(player_bytes(decoder)?))?
+    }
+    // An edit between the two builds would pair a module with other rules.
+    if player_checked(root, job.project, "portable", "")? != folder {
+        fail Invalid { message: "${explain_text(project, "title")} changed during the export. Run it again." }
+    }
+    let timed = portable_timed(pace)
+    build_write("$bundle/cartridge.h", "${portable_header(project, areas)?}${portable_identity(module)}${timed.0}")?
+    build_write("$bundle/pixel_tape_format.h", app_tape(project))?
+    build_write("$bundle/session.cmake", "${portable_cmake(project, !atlases.is_empty(), library, player_output(code))}${timed.1}")?
+    if !core_among(["windows", "linux"], target.name) { portable_icon(root, project, "$bundle/icon.png")? }
+    Portable { module, art, pages, atlases, code, stream }
+}
+
+/// What a stopwatch adds to cartridge.h and to session.cmake. An ordinary package gets nothing, so its player stays the same.
+priv fn portable_timed(pace: Option<std.json.Value>) -> (str, str) {
+    if pace is .Some(known) {
+        let id = app_quoted(explain_text(known, "id"))
+        let content = app_quoted(explain_text(known, "content"))
+        return ("#define PACE_ID $id\n#define PACE_CONTENT $content\n#define PACE_SECONDS ${typed_whole(known, "seconds")}.0\n", "set(REND_PACE ON)\n")
+    }
+    ("", "")
+}
+
+/// The target of the machine code that this computer can make for a package, or "". Blood builds a library only for the
+/// processor it runs on, besides the devices in player_device.
+priv fn portable_code(target: ExportTarget, interpret: bool) -> str needs { std.sys.Env } {
+    let name = "${target.name}-${target.arch}"
+    let here = export_here()
+    let own = "${if here.system == "darwin" { "macos" } else { here.system }}-${here.arch}"
+    if interpret { return "" }
+    if name == own && core_among(["macos-arm64", "linux-x64", "linux-arm64"], name) { return "native" }
+    if player_device(name) is .Some(_) { name } else { "" }
+}
+
+/// Compiles the player around a bundle and packs it to `temp`.
+priv fn portable_player(job: ExportJob, target: ExportTarget, bundle: str, app: str, temp: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Invalid } {
+    let build = "${job.root}/.rend/export/build/${target.key}"
+    build_make(app)?
+    build_make(build)?
+    let project = job.project
+    let title = explain_text(project, "title")
+    let jobs = std.num.min(8u64, std.num.max(1u64, build_number(std.os.env("REND_PROCESSORS") ?? "1")))
+    let tall = typed_whole(project, "height") > typed_whole(project, "width")
+    let env: Vec<str> = ["REND_ID=${explain_text(project, "id")}", "REND_TITLE=$title", "REND_ARCH=${target.arch}", "REND_TARGET=${target.name}",
+        "REND_PLAYER_KIND=sdl", "REND_PORTRAIT=${portable_on(tall)}", "REND_VERSION=${job.options.version}",
+        "REND_SPRITES=${portable_on(explain_text(project, "renderer") == "sprites")}", "REND_BUNDLE=$bundle", "REND_BUILD=$build", "REND_OUT=$app", "REND_JOBS=$jobs"]
+    let done = export_ran(PORTABLE_NATIVE, [], job.root, env)?
+    if job.options.verbose { let _ = try std.sys.Stdio.write_err_bytes("${done.out}${done.err}") }
+    if target.name == "android" {
+        if !build_rename("$app/$title.apk", temp)? { fail Invalid { message: "The Android build wrote no $title.apk" } }
+        return
+    }
+    // Neither the user's options nor the attributes of a Mac file belong in the package.
+    let _ = export_tool("zip", ["-q", "-9", "-X", "-r", temp.clone(), "."], app, ["ZIPOPT=", "COPYFILE_DISABLE=1"])?
+}
+
+priv fn portable_on(yes: bool) -> str { if yes { "ON" } else { "OFF" } }
+
+/// Which parts of the player the build needs.
+priv fn portable_cmake(project: std.json.Value, atlases: bool, library: str, file: str) -> str {
+    let presentation = field(project, "presentation")
+    let pictures = field(project, "pictures")
+    let rows: Vec<(str, bool)> = [("SESSION", true), ("PACKED", draw_truthy(presentation)), ("QUADS", draw_truthy(field(presentation, "quads"))),
+        ("STREAM", draw_truthy(pictures)), ("OPENING", draw_truthy(field(pictures, "residencyMiB"))), ("BLOCKS", draw_truthy(field(pictures, "blocks"))),
+        ("ATLAS_BLOCKS", atlases), ("BAKED", draw_truthy(field(pictures, "bake"))), ("AUDIO", draw_truthy(field(project, "audio"))),
+        ("LARGE_ATLAS", draw_truthy(field(presentation, "largeAtlas")))]
+    let text = ""
+    for row in rows { text = "${text}set(REND_${row.0} ${portable_on(row.1)})\n" }
+    if field(portable_server(project), "facts").len() > 0 { text = "${text}set(REND_FACTS ON)\n" }
+    if library != "" { text = "${text}set(REND_COMPILED \"$library\")\nset(REND_COMPILED_FILE $file)\n" }
+    text
+}
+
+priv fn portable_server(project: std.json.Value) -> std.json.Value { field(field(project, "messages"), "server") }
+
+/// cartridge.h: the names, sizes and keys of the game. `areas` holds the size of each streamed picture.
+priv fn portable_header(project: std.json.Value, areas: [u64]) -> str fails { Invalid } {
+    let bindings = field(project, "bindings")
+    let keys: Vec<str> = []
+    for code in core_keys(bindings) { keys.push("[${portable_key(code)?}] = ${app_number(bindings, code, 0)}u") }
+    // The SDL preview ABI also defines REND_WORDS, so these have a name of their own.
+    let text = app_defines(project, "SESSION", keys)
+    let out: Vec<(str, str)> = []
+    let pictures = field(project, "pictures")
+    if draw_truthy(pictures) {
+        out.push(("PLACES", "${app_number(pictures, "places", 0)}u"))
+        out.push(("FIRST", "${app_number(pictures, "first", 0)}u"))
+        out.push(("PICTURES", "${field(pictures, "files").len()}u"))
+        out.push(("CHANNELS", if draw_truthy(field(pictures, "fonts")) { "1u" } else { "4u" }))
+        out.push(("ARRIVAL", "${app_number(pictures, "kind", 0)}u"))
+        if draw_truthy(field(pictures, "mipFirst")) { out.push(("MIP_FIRST", "1")) }
+        if draw_truthy(field(pictures, "residencyMiB")) {
+            out.push(("RESIDENCY", "${app_number(pictures, "residencyMiB", 0)}u"))
+            out.push(("AREAS", "{0,${std.text.join(["$area" for area in areas], ",")}}"))
+        }
+        let forecast = field(pictures, "forecast")
+        if draw_truthy(forecast) { out.push(("FORECAST", "{${portable_list(forecast, "", ",")}}")) }
+    }
+    out.push(("CONTINUOUS", app_flag(draw_truthy(field(field(project, "messages"), "continuous")))))
+    // Only a world with a rend.Server has these, and only then does the player compile what goes with them.
+    let server = portable_server(project)
+    if draw_truthy(server) {
+        out.push(("SERVER", app_number(server, "part", 0)))
+        out.push(("ASKS", app_number(server, "asks", 0)))
+        let facts = field(server, "facts")
+        if facts.len() > 0 {
+            out.push(("FACTS", "${facts.len()}"))
+            out.push(("FACT_WORDS", app_number(server, "all", 0)))
+            out.push(("ROWS", "{${portable_list(facts, "rows", ", ")}}"))
+            out.push(("WIDE", "{${portable_list(facts, "wide", ", ")}}"))
+        }
+    }
+    out.push(("TOUCH", app_flag(draw_truthy(field(project, "touch")))))
+    out.push(("ID", app_quoted(explain_text(project, "id"))))
+    for one in out { text = "$text#define SESSION_${one.0} ${one.1}\n" }
+    text
+}
+
+/// The same for a project, with the sizes from its picture files.
+priv fn portable_headed(root: str, project: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let areas: Vec<u64> = []
+    let pictures = field(project, "pictures")
+    if draw_truthy(field(pictures, "residencyMiB")) {
+        let files = field(pictures, "files")
+        for i in 0..files.len() {
+            let file = explain_item(files, i).as_str() ?? ""
+            areas.push(pages_area(pages_sides(file, pages_picture(root, file)?)?))
+        }
+    }
+    portable_header(project, areas)?
+}
+
+/// The numbers of a list, or one `key` of each entry.
+priv fn portable_list(list: std.json.Value, key: str, between: str) -> str {
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        let one = explain_item(list, i)
+        out.push(if key == "" { core_number(one).encode() } else { app_number(one, key, 0) })
+    }
+    std.text.join(out, between)
+}
+
+/// The name of a key in SDL. The Mac's own names decide which keys there are.
+priv fn portable_key(code: str) -> str fails { Invalid } {
+    let _ = core_key_code(code)?
+    for key in PORTABLE_KEYS { if key.0 == code { return "SDL_SCANCODE_${key.1}" } }
+    let name = code.clone()
+    for start in ["Key", "Digit", "Arrow"] { if code.starts_with(start) { name = code[start.len()..].clone(); break } }
+    if code.starts_with("Numpad") { name = "KP_${code["Numpad".len()..]}" }
+    "SDL_SCANCODE_${std.text.ascii_upper_str(name)}"
+}
+
+/// What either.c knows a module by, FNV-1a with 64 bits.
+priv fn portable_identity(module: [u8]) -> str {
+    let hash = 14695981039346656037u64
+    for byte in module { hash = (hash ^ byte.to_u64()).wrapping_mul(1099511628211) }
+    "#define SESSION_MODULE_BYTES ${module.len()}u\n#define SESSION_MODULE_HASH ${hash}u\n"
+}
+
+/// The decoder of pictures as C, for a player that interprets it.
+priv fn portable_bytes(module: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(module.len() * 6 + 64)
+    out.push_str("static const unsigned char stream_code[] = {\n")
+    for i in 0..module.len() {
+        out.push_str("0x")
+        out.push_byte(portable_digit(module[i] >> 4))
+        out.push_byte(portable_digit(module[i] & 15))
+        out.push_byte(',')
+        if i % 20 == 19 { out.push_byte('\n') }
+    }
+    out.push_str("\n};\n")
+    (move out).into_str_lossy()
+}
+
+priv fn portable_digit(n: u8) -> u8 { if n < 10 { 48 + n } else { 87 + n } }
+
+/// The artwork with every backdrop as PNG, which SDL's player can read. The atlas and every word of the game's own art
+/// stay as they are.
+priv fn portable_art(project: std.json.Value, move block: Vec<u8>) -> Vec<u8> fails { Invalid } {
+    if block.is_empty() || !draw_truthy(field(project, "presentation")) { return block }
+    if block.len() < 44 || !packet_has(block, block.len() - 44, "RPA1") { fail packet_invalid("Invalid packet artwork") }
+    let tail = block.len() - 44
+    let at = 0u64
+    for word in [4u64, 12, 16, 20] { at += packet_u32(block, tail + word) }
+    let end = at + packet_u32(block, tail + 24)
+    if end > tail || tail - end > 3 { fail packet_invalid("Truncated packet artwork") }
+    if at == end || block[at] != 82 { return block }
+    let pages: Vec<Vec<u8>> = []
+    let size = at + 44
+    for page in export_backdrops(block[at..end])? {
+        // Expand only the current page. A bank of 64 rooms must never mean 64 decoded canvases at once.
+        let picture = if page[0] == 137 { page.clone() } else { portable_backdrop(page)? }
+        size += picture.len()
+        if size > PORTABLE_LIMIT { fail packet_invalid("Portable artwork exceeds 16 MiB") }
+        pages.push(picture)
+    }
+    let back = if packet_has(block, at, "RBG1") { packet_backgrounds(pages)? } else { pages[0].clone() }
+    let out = std.bytes.Bytes.with_capacity(at + back.len() + 48)
+    out.push_bytes(block[0..at])
+    out.push_bytes(back)
+    while out.len() % 4 != 0 { out.push_byte(0) }
+    out.push_bytes(block[tail..tail + 24])
+    out.push_u32_le(back.len().to_u32())
+    out.push_bytes(block[tail + 28..])
+    if out.len() > PORTABLE_LIMIT { fail packet_invalid("Portable artwork exceeds 16 MiB") }
+    (move out).into_vec()
+}
+
+priv fn portable_backdrop(page: [u8]) -> Vec<u8> fails { Invalid } {
+    if page.len() < 30 || !packet_has(page, 0, "RIFF") || !packet_has(page, 8, "WEBPVP8 ") || zip_u16(page, 26) & 16383 > 4096 || zip_u16(page, 28) & 16383 > 4096 {
+        fail packet_invalid("Invalid portable backdrop")
+    }
+    let picture = recipe_webp("The backdrop", page)?
+    let data = std.bytes.Bytes.with_capacity(picture.pixels.len() * 4)
+    for pixel in picture.pixels { data.push_u32_le(pixel) }
+    sheet_png(picture.width, picture.height, std.bytes.Bytes.view_of(data), 4)
+}
+
+/// Writes the icon of an app: the picture in the game's folder, the largest one in its Mac icon or one with its first letter.
+/// The other packagers take one opaque square.
+priv fn portable_icon(root: str, project: std.json.Value, to: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let own = "${path_resolve(root, explain_text(project, "home"))}/assets/icon.png"
+    if path_exists(own) { export_copy(own, to)?; return }
+    let png: Vec<u8> = if draw_truthy(field(project, "icon")) { portable_largest(player_bytes(art_icon(root, project)?)?) } else { [] }
+    live_write(to, sheet_png(1024, 1024, icon_rgb(png)?, 3))?
+}
+
+/// The largest square PNG of up to 1024 pixels in a Mac icon, or nothing.
+priv fn portable_largest(icns: [u8]) -> Vec<u8> {
+    let best = 0u64
+    let png: Vec<u8> = []
+    if icns.len() < 8 || !packet_has(icns, 0, "icns") || packet_side(icns, 4) != icns.len() { return png }
+    let at = 8u64
+    while at + 8 <= icns.len() {
+        let size = packet_side(icns, at + 4)
+        if size < 8 || at + size > icns.len() { break }
+        if size > 32 && packet_side(icns, at + 8) == 0x89504e47 {
+            let width = packet_side(icns, at + 24)
+            if width > best && width <= 1024 && width == packet_side(icns, at + 28) {
+                best = width
+                png = icns[at + 8..at + size].to_vec()
+            }
+        }
+        at += size
+    }
+    png
+}
