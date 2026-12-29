@@ -4,11 +4,11 @@ namespace projects
 // games outside the repository. Only the game executable touches the simulation.
 priv struct Query {
     project: std.json.Value, game: str, file: str, shown: str,
-    given: Map<str, str>, scripts: Vec<str>, mode: str, save: str,
+    given: Map<str, str>, scripts: Vec<str>, mode: str, save: str, players: bool = false,
 }
 
 const SHEET_OPTIONS: [str; 7] = ["count", "when", "crop", "zoom", "between", "against", "slow"]
-/// These open a player, which tools/pixels/cli.mjs does.
+/// These need a player, which launch.blood opens.
 const PLAYER_OPTIONS: [str; 3] = ["rematch", "evidence", "browser"]
 
 priv fn recording_help() -> str {
@@ -18,7 +18,8 @@ priv fn recording_help() -> str {
   ./rend replay GAME FILE --sheet FILE.png|FILE.mp4 --at FROM-TO[/STEP] [--crop X,Y,W,H [--zoom N]] [--between N]
                           [--against RULES] [--slow N]
   ./rend replay GAME FILE --at N --practice SCRIPT.json [--practice OTHER.json] [--policy NAME] [--save FILE]
-  ./rend replay GAME FILE --target macos|web|both [--rematch | --evidence DIR]
+  ./rend replay GAME FILE --target macos|web|both [--at N] [--frame FILE.png] [--evidence DIR [--browser NAME]]
+  ./rend replay GAME FILE --rematch [--at N] [--target macos|web|both]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] [--policy NAME|--recorded] [--ticks N] [--save FILE]
   ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
   ./rend inspect GAME FILE --when 'CONDITION' | --track NAMES | --against FILE_OR_RULES [--json]
@@ -61,8 +62,14 @@ Edge or Brave. REND_BROWSER names the program of another one.
   --ticks N       stop after N inputs, counted from the start of the recording
   --save FILE     write the recording to a new file
 
-  --target NAME   open the recording in the Mac player, a web page or both
-  --rematch       practice a verified loss in a player. ./rend run GAME --help has more on these two and --evidence
+  --target NAME   open the recording in the Mac player with macos, a web page with web, or both
+  --rematch       practice a verified loss in the player for this computer, or in the --target. Typed games start before
+                  input N with --at N, or up to three seconds before the end. [ and ] seek, R retries, Escape cancels
+  --evidence DIR  play the whole recording in developer builds of the players, compare their worlds and pictures with a
+                  headless run, then close them. The Mac window plays in real time and must stay visible. Chromium and
+                  WebKit run on a simulated clock. The report and captures go to a new folder in DIR. This alone needs
+                  Node.js and Playwright
+  --browser NAME  with --evidence, use only chromium or webkit
 
 Inspect answers one question about a recording of a typed world, by the names of its fields.
 
@@ -114,6 +121,10 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
     }
     if files.len() != 2 { fail Invalid { message: "Check the arguments with ./rend $op GAME --help" } }
     // Paths belong to the caller. Projects and builds belong to the checkout.
+    if given.lookup("evidence") is .Some(folder) {
+        if folder == "" { fail Invalid { message: "--evidence needs a folder" } }
+        given.insert("evidence", path_resolve(cwd, folder))
+    }
     for name in ["save", "frame", "sheet"] {
         let path = play_file(given, name, cwd)?
         if path == "" { continue }
@@ -125,6 +136,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
     let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
     let project = play_project(own, .None, play_file(given, "patch", cwd)?)?
     let mode = if scripts.is_empty() { op.clone() } else { "practice" }
+    let players = false
     if mode == "replay" {
         for key in ["policy", "save"] {
             if given.contains(key) { fail Invalid { message: "replay has no --$key option without --practice" } }
@@ -139,9 +151,8 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
             }
         } else {
             for key in SHEET_OPTIONS { if given.contains(key) { fail Invalid { message: "--$key is for --sheet" } } }
-            for key in PLAYER_OPTIONS { if given.contains(key) { fail Invalid { message: "--$key opens a player. Use ./rend replay" } } }
         }
-        if (given.lookup("target") ?? "headless") != "headless" { fail Invalid { message: "Choose --target headless, macos, web or both" } }
+        players = launch_asked(given, project)?
     }
     if mode == "practice" {
         for keys in [["frame", "sheet"].to_vec(), SHEET_OPTIONS.to_vec(), ["target"].to_vec(), PLAYER_OPTIONS.to_vec()] {
@@ -159,7 +170,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         if !given.contains("at") { fail Invalid { message: "Choose the input to replace with --at N" } }
         if !given.contains("keys") && !given.contains("point") { fail Invalid { message: "Choose the new input with --keys or --point" } }
     }
-    Query { project, game: called(root, found)?, file: path_resolve(cwd, files[1]), shown: files[1].clone(), given, scripts, mode, save }
+    Query { project, game: called(root, found)?, file: path_resolve(cwd, files[1]), shown: files[1].clone(), given, scripts, mode, save, players }
 }
 
 priv fn recording_file(project: std.json.Value, file: str) needs { std.sys.Fs } fails { Invalid } {
@@ -245,7 +256,19 @@ priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> str
     recording_file(q.project, q.file)?
     if op == "inspect" { return inspect_recording(root, cwd, q, compiler)? }
     if q.given.contains("sheet") { return shots_sheet(root, cwd, q, compiler)? }
-    if q.given.contains("frame") { return shots_frame(root, q)? }
+    let frame = q.given.contains("frame")
+    let rematch = q.given.contains("rematch")
+    // A refused rematch leaves no picture behind.
+    let report = if frame && !rematch { shots_frame(root, q)? } else { recording_report(root, q, compiler)? }
+    if rematch { launch_practice(root, q, report)? }
+    if frame && rematch { report = shots_frame(root, q)? }
+    if q.players { report = launch_replay(root, q, report)? }
+    report.encode()
+}
+
+/// Verifies a recording without a window and says how it went, with what its fork or its tries came to.
+priv fn recording_report(root: str, q: Query, compiler: str) -> std.json.Value
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { Invalid } {
     let request = recording_args(q)?
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
     let out = std.json.object()
@@ -268,7 +291,7 @@ priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> str
     }
     if q.save != "" { out.push("saved", string_value(q.save)) }
     if typed_flag(q.project, "recordedReplies") { out.push("replies", string_value("recorded")) }
-    out.finish().encode()
+    out.finish()
 }
 
 priv fn recording_build(root: str, project: std.json.Value, compiler: str, rules: Option<str>) -> str

@@ -105,7 +105,7 @@ priv fn export_receipted(project: std.json.Value, version: u64, name: str, info:
     .Some(ExportTarget { name: target, arch, player, key })
 }
 
-/// Opens a page here. The adapter unpacks what only the programs of a platform can open into `folder`.
+/// Opens a page or a Mac app here. The adapter opens a portable package. `folder` gets what has to be unpacked.
 priv fn export_opened(job: ExportJob, target: ExportTarget, info: std.json.Value, artifact: str, folder: str) -> ExportOpened
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
     if target.arch == "wasm32" {
@@ -113,6 +113,10 @@ priv fn export_opened(job: ExportJob, target: ExportTarget, info: std.json.Value
         return ExportOpened { sizes: parts.sizes, module: parts.module, art: parts.art, exe: "" }
     }
     build_make(folder)?
+    if target.player != "portable" {
+        let app = export_app_open(job.root, job.project, job.options.version, artifact, explain_text(info, "sha256"), folder)?
+        return ExportOpened { sizes: app.sizes, module: [], art: app.art, exe: app.exe }
+    }
     let ask = export_asked_for(job)
     ask.push("info", info)
     ask.push("artifact", string_value(artifact))
@@ -122,7 +126,7 @@ priv fn export_opened(job: ExportJob, target: ExportTarget, info: std.json.Value
         sizes: field(answer, "sizes"),
         module: if has(answer, "module") { player_bytes(explain_text(answer, "module"))? } else { [] },
         art: if has(answer, "art") { player_bytes(explain_text(answer, "art"))? } else { [] },
-        exe: explain_text(answer, "exe"),
+        exe: "",
     }
 }
 
@@ -151,14 +155,7 @@ priv fn export_played(job: ExportJob, opened: ExportOpened, folder: str) -> Vec<
         let lanes = std.num.max(1u64, build_number(std.os.env("REND_PROCESSORS") ?? "1"))
         return module_play(job.project, opened.module, opened.art, job.options.runs, lanes)?
     }
-    let ask = export_asked_for(job)
-    ask.push("exe", string_value(opened.exe))
-    ask.push("runs", std.json.Value.from_u64(job.options.runs))
-    ask.push("dir", string_value(folder))
-    let art = "$folder/art.bin"
-    packet_publish(art, opened.art)?
-    ask.push("art", string_value(art))
-    stage_strings(field(export_ask(job.root, "play", (move ask).finish(), folder, false)?, "lines"))
+    export_app_play(job.root, job.project, opened, job.options.runs, folder)?
 }
 
 /// Says where the first run that went another way did so.
