@@ -28,11 +28,11 @@ printf '%s\n' 'Workspace { members: ["engine", "engine/motion"] }' > "$src/works
 # Earlier downloads save the network. Studio checks each against its hash before use.
 [ ! -d .rend/studio/deps ] || cp -R .rend/studio/deps "$src/.rend/studio/"
 
-# Linux may have node in /usr/bin alongside the linker. Include just the build tools.
+# Linux may have node in /usr/bin alongside the linker. Include just the build tools. clang-19 asks for ld.lld-19.
 for tool in sh env dirname basename cp cat cmp uname mkdir mktemp mv rm ls tail head sort grep sed find sha256sum shasum lockf flock \
-            curl tar gzip unzip git pkg-config xcrun xcode-select clang ld as ar dsymutil \
+            curl tar gzip unzip git pkg-config xcrun xcode-select clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
             otool vtool plutil iconutil strip codesign ditto; do
-    if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
+    if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
 done
 
 use() { (cd "$src" && PATH=$dir/bin && export PATH && "$@"); }

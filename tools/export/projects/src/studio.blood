@@ -42,7 +42,7 @@ priv fn studio(root: str, cwd: str, args: [str]) -> u8
 }
 
 priv fn studio_test(s: Studio, args: [str])
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
     studio_stage(s, studio_kit_stamp(s)?, studio_files(s.root, true)?)?
     let command: Vec<str> = ["test", "studio", "studio/game"]
     for arg in args { command.push(arg.clone()) }
@@ -51,7 +51,7 @@ priv fn studio_test(s: Studio, args: [str])
 
 /// The executable for the current sources. It is only built again after a change.
 priv fn studio_build(s: Studio) -> str
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Invalid } {
     let binary = "${s.home}/rend-studio"
     let made = studio_files(s.root, false)?
     let kit = studio_kit_stamp(s)?
@@ -70,7 +70,7 @@ priv fn studio_build(s: Studio) -> str
 
 /// Writes the workspace. The compiler's cache and the UI packages stay in it between builds.
 priv fn studio_stage(s: Studio, kit: str, made: StudioFiles)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
     let build = "${s.home}/build"
     let members: Vec<str> = ["studio"]
     for package in made.game { members.push(package.clone()) }
