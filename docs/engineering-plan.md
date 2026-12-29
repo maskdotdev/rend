@@ -566,15 +566,16 @@ The document has the same elements as before, so its size hardly changes. A Walk
 
 A cut connection has limits. Chromium reports no event when a local or streamed document ends early, so a picture that never arrives leaves its place empty. A picture without a preview needs all of its bytes before it can appear. Neither stops the game.
 
-[`benchmarks/opening/`](../benchmarks/opening/compare.mjs) compares two builds and PixiJS clients. Every launch uses a new browser process, from a local file or through a line of a chosen speed.
+[`benchmarks/opening/`](../benchmarks/opening/src/opening.blood) compares two builds and PixiJS clients. Every launch uses a new browser process, from a local file or through a line of a chosen speed.
 
 ```sh
-node benchmarks/opening/page.mjs . .rend/qa/new.html
-node benchmarks/opening/compare.mjs old=.rend/qa/old.html new=.rend/qa/new.html --from file,http,8
-node benchmarks/opening/quality.mjs old=.rend/qa/old.html new=.rend/qa/new.html
+export REND_OS=darwin # or linux
+./rend blood run opening.main -- page . .rend/qa/new.html
+./rend blood run opening.main -- compare old=.rend/qa/old.html new=.rend/qa/new.html --from file,http,8
+./rend blood run opening.main -- quality old=.rend/qa/old.html new=.rend/qa/new.html
 ```
 
-`page.mjs` also takes the folder of another checkout, which makes the page to compare with. `quality.mjs` works outside any timing. Both builds showed the same final picture in Chromium and WebKit, 39.75 dB against the source averaged by area.
+`page` also takes the folder of another checkout, whose own `./rend export` makes the page to compare with. `quality` works outside any timing. `pixi` writes the PixiJS clients. The tools are written in Blood and drive the installed browsers themselves. Both builds showed the same final picture in Chromium and WebKit, 39.75 dB against the source averaged by area.
 
 There is no accepted timing table yet. The machine was busy in every run so far. In a single WebKit launch at 8 Mbit/s the title finished after 181 ms instead of 1,319 ms, which matches the bytes that it no longer waits for. The finest picture finished at about the same time after navigation. From a local file the median time to both pictures stayed near 90 ms with either build, so do not expect a gain there. We dropped three variants without a reliable gain: opening the context first on an offline page, opening it when the player begins but before it compiles the game, and a decoder worker from a data URL.
 
