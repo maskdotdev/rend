@@ -21,7 +21,7 @@ ditto -x -k metal.zip metal
 open cpu/Sunskip.app
 ~~~
 
-Click or press **Space** or **↑** to jump. **R** restarts. **Esc** saves and quits. Then run `open metal/Sunskip.app`. Both apps use Sunskip’s usual [checkpoint and controls](milestone-8.md#play). Close one before opening the other. Each bundle targets macOS 12+ and is signed ad hoc for local testing.
+Click or press **Space** or **↑** to jump. **R** restarts. **Esc** saves and quits. Then run `open metal/Sunskip.app`. Both apps use Sunskip’s usual [checkpoint and controls](milestone-8.md#play). Close one before opening the other. Each bundle targets macOS 14.4+ and is signed ad hoc for local testing.
 
 Run `./terminal/play` in Ghostty or Kitty for an interactive game with [terminal graphics](https://sw.kovidgoyal.net/kitty/graphics-protocol/). **Space**, **Return** and **↑** jump. **R** restarts and **Q** or **Esc** quits. Each run starts fresh and leaves desktop saves alone. Use the launcher to get the measured allocator settings. Running the binary directly can exceed the budget.
 

@@ -144,7 +144,7 @@ fn name_error(name: str) -> str {
             return "Start with a lowercase letter. Use only lowercase letters and digits."
         }
     }
-    // Blood 0.0.19 needs a namespace that works on both sides of a declaration.
+    // Blood needs a namespace that works on both sides of a declaration.
     // The typed worker also refers to game.World beside its own parameters and locals.
     let keywords = " break const continue else ensures enum false fn for if is let loop match move mut namespace priv provide recur region requires return self struct test true try while "
     let occupied = " std rend motion swarm trials g p keys press seed policy profile version fields "

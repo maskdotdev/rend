@@ -40,9 +40,10 @@ set -eu
 root=$(dirname "$0")
 if [ "$1" = --version ]; then echo 'blood fake'; exit; fi
 for output; do :; done
+[ "$2 $3" = "--db .blood" ] || { echo 'The cache must stay in the stage' >&2; exit 1; }
 kind=\${PWD##*/.}
 {
-  printf '%s|%s|%s|' "$kind" "$2" "$(cat workspace.blood)"
+  printf '%s|%s|%s|' "$kind" "$4" "$(cat workspace.blood)"
   find . -type f | LC_ALL=C sort | tr '\\n' ' '
   echo
 } >"$root/log.$kind"
