@@ -32,7 +32,8 @@ try {
   let played = 0, refused = 0
   await Promise.all([1, 2, 3].map(async () => {
     for (let next; next = waiting.shift();) {
-      const { name, place, portable } = next, project = projects("select", [place], {})[0]
+      // Selection takes only arguments. A fast resolver can close before a stray write to stdin.
+      const { name, place, portable } = next, project = projects("select", [place])[0]
       const module = readFileSync(await wasm(project, false, portable)), packed = (project.art || project.presentation) && await artwork(project)
       const art = packed ? inflateSync(readFileSync(packed).subarray(4)) : Buffer.alloc(0), settings = Buffer.from(JSON.stringify(project))
       const size = part => { const words = Buffer.alloc(4); words.writeUInt32LE(part.length); return words }
