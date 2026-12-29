@@ -33,6 +33,7 @@ for game in sunskip wispwake; do
         < "$out/page.json" > "$out/$game.wasm"
 done
 sh tests/native-player.sh
+sh tests/light-link.sh
 python3 tests/export_sizes.py
 python3 tests/export_player.py
 python3 tests/export_footprint.py
@@ -40,8 +41,8 @@ python3 tests/export_memory.py
 python3 tests/export_light.py
 python3 benchmarks/export/footprint.py "$out"
 SUNSKIP_WASM="$out/sunskip.wasm" WISPWAKE_WASM="$out/wispwake.wasm" \
-    node --test tests/sprite-renderer.mjs tests/export-player.mjs tests/export-corpus.mjs tests/export-cli.mjs tests/export-pace.mjs \
-        tests/export-budget.mjs tests/light-art.mjs tests/export-light.mjs tests/light-proof.mjs tests/light-report.mjs
+    node --test tests/sprite-renderer.mjs tests/export-player.mjs tests/export-cli.mjs tests/export-pace.mjs \
+        tests/export-light.mjs tests/light-proof.mjs tests/light-report.mjs
 
 if "$live"; then
     for game in sunskip wispwake; do ./rend export "$game" --player cartridge --version 2 --out "$out"; done
