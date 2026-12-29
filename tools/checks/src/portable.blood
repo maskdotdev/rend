@@ -92,17 +92,18 @@ priv fn portable_lane(b: Bench, games: [(std.json.Value, str)], next: std.sync.A
 }
 
 priv fn portable_played(b: Bench, project: std.json.Value, called: str, wanted: Wanted) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Wrong } {
-    let game = portable_packed(b, project, called, wanted.targets, if wanted.windows { "portable" } else { "session" })?
+    let game = portable_packed(b, project, called, wanted.targets)?
     if !wanted.windows { return "${wanted.targets} • ${game.ticks} ticks per package • ${game.hash}" }
     let turn = try { std.sys.Fs.lock_path_within(b.kept("screen"), std.time.seconds(600))? } catch { e => fail file_trouble(e) }
     defer turn.release()
     portable_window(b, game, wanted.host, wanted.compiles)?
 }
 
-priv fn portable_packed(b: Bench, project: std.json.Value, called: str, targets: str, kind: str) -> Packed needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+/// Always asks for the portable player. On Apple silicon the default is the direct native app, which holds no module.
+priv fn portable_packed(b: Bench, project: std.json.Value, called: str, targets: str) -> Packed needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     let name = text(project, "name")?
     let dir = b.kept("packages/$name")
-    let made = b.report(["export", called.clone(), "--targets", targets.clone(), "--player", kind.clone(), "--out", dir.clone(), "--json"])?
+    let made = b.report(["export", called.clone(), "--targets", targets.clone(), "--player", "portable", "--out", dir.clone(), "--json"])?
     let exports = at(made, "exports")?
     let checked = b.report(["export", "check", called.clone(), "--out", dir.clone(), "--runs", "2", "--json"])?
     let ticks = count(checked, "play.ticks")?
@@ -139,7 +140,8 @@ priv fn portable_measured(b: Bench, project: std.json.Value, exports: std.json.V
     write(given, "[${std.text.join(jobs, ",")}]")?
     let done = ran("/bin/sh", ["-c", "exec python3 -I tools/export/measure.py --batch <\"$$1\"", "sh", given], b.root, [])?
     need(done.code == 0, "The independent reader failed: ${done.err}")?
-    let lines = done.out.trim().split("\n")
+    // Without native packages the reader says nothing, and splitting that would still give one line.
+    let lines = if done.out == "" { [] } else { done.out.trim().split("\n") }
     same(lines.len(), native.len(), "The packages that the independent reader opened")?
     for i in 0..native.len() {
         let file = text(native[i], "artifact")?
