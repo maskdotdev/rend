@@ -421,7 +421,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp platform/export/*.mjs "$dir/src/platform/export/"
     cp tools/build-wasm "$dir/src/tools/"
     cp -R examples/sunskip examples/wispwake "$dir/src/examples/"
-    cp platform/native/macos/pixels.plist "$dir/src/platform/native/macos/"
+    cp platform/native/macos/pixels.plist platform/native/macos/pixel_cover.metal "$dir/src/platform/native/macos/"
     # This stands in for the program that opens a page or an app, and keeps what it was given.
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$OPENED"' > "$dir/bin/open"
     chmod +x "$dir/bin/open"
@@ -620,7 +620,14 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
         printf '{"project":%s,"options":{"preview":true}}' "$("$tool" "$PWD" "$PWD" game ../moth)" > sent
         app=$("$tool" "$PWD" "$PWD" app-build < sent)
         codesign --verify --strict "$app"
-        test -x "$app/Contents/MacOS/$(ls "$app/Contents/MacOS")"
+        # The program has compiled shaders in a section of their own if this Mac has Apple's compiler for them, and else none.
+        shaded() {
+            test -x "$1"
+            xcrun otool -l "$1" > sections
+            if xcrun -sdk macosx metal --version > version 2>&1; then grep -q 'sectname __rend_quads$' sections
+            elif grep -q 'sectname __rend_quads$' sections; then return 1; fi
+        }
+        shaded "$app/Contents/MacOS/$(ls "$app/Contents/MacOS")"
         ./rend replay ../moth lost --rematch --at 100 > ran
         grep -qF '"opened":{"macos":"' ran
         tail -n 1 "$OPENED" | grep -qE "^-n .*/Moth\.app --args --rematch $PWD/lost --at 100$"
@@ -631,6 +638,10 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
         ./rend export check ../moth --version 5 --runs 3 > checked
         grep -qE '^macos-arm64 passed in ' checked
         packed=$PWD/.rend/exports/moth/v5/macos-arm64/Moth.zip
+        # The download has to bring the compiled shaders along.
+        mkdir released
+        ditto -x -k "$packed" released
+        shaded released/Moth.app/Contents/MacOS/Moth
         printf x | dd of="$packed" bs=1 seek=20000 conv=notrunc 2>/dev/null
         if ./rend export check ../moth --version 5 2> reason; then exit 1; fi
         grep -qF 'Download changed after export' reason

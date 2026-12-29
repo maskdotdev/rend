@@ -336,11 +336,14 @@ priv fn pond_metal(p: Pond, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.P
     let presentation = field(p.project, "presentation")
     let files = packet_files(p.root, assess_with(p.project, "presentation", assess_with(presentation, "atlas", .Null)), "")?
     build_write("$dir/project.h", app_header(p.project)?)?
-    build_write("$dir/quads_metal.h", app_shaders(art, files)?)?
+    // Use the same header and optional compiled library as app_make.
+    let shaders = app_shaders(art, files)?
+    let library = app_quads(p.root, shaders.0, shaders.1, dir, app_compiler(p.root)?)?
     packet_publish("$dir/art", art)?
     let mac = "${p.root}/$APP_MAC"
     let args: Vec<str> = ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED", "-DREND_CLIPS",
         "-I", dir.clone(), "-I", mac.clone(), "${p.root}/tests/pixels/metal.m", "$mac/pixel_quads.m", "$mac/image.c"]
+    for word in library { args.push(word.clone()) }
     for name in ["Foundation", "Metal", "QuartzCore", "ImageIO", "CoreGraphics"] { args.push("-framework"); args.push(name.clone()) }
     for arg in ["-lz", "-o", "$dir/metal"] { args.push(arg.clone()) }
     let _ = app_run("xcrun", args, p.root)?

@@ -532,6 +532,37 @@ A separate local harness compared `1c37fd3` with `6702610` using ten alternating
 
 The historical 898-tick Driftline replay also exercises this renderer. The full site test passed on Chromium Metal and WebKit. Stock headless Chromium used SwiftShader and missed the 18 s deadline under load before passing a separate run with the deadline unchanged. In an isolated diagnostic, the previous renderer finished in 20.9 and 28.8 s and the new renderer in 17.7 and 16.0 s. All four reached tick 898. These runs show the effect of load on a timed playback check. They are too few to establish a change in steady-state speed.
 
+#### Compiled shaders in the Mac player
+
+The quad player for the Mac used to carry its shaders as text and compile them at the first launch. macOS keeps the result for each app, so later launches were fast. A new installation, a changed shader or an app in a new folder paid again. Now the build compiles the text with Apple's compiler and links the library into the signed executable, in the section `__TEXT,__rend_quads`. The library holds Apple's intermediate code, which is the same for every GPU. The driver still turns it into machine code for the GPU at hand, and macOS keeps that part.
+
+[app_metal.blood](../tools/export/projects/src/app_metal.blood) compiles places with exact arithmetic and colors with the relaxed rules, like the player does with text. The player compares the library with a checksum from the build before it hands it to Metal. That is necessary, because Metal ended the process over one changed byte. A library that is missing, damaged or refused is reported in the log and the player compiles the text instead. A shader that is broken stops the build with the compiler's message. The same text gives the same library in any folder. A Mac without Apple's shader compiler builds a player with text only and says how to install it.
+
+There is no cache file of our own. Nothing has to be written, evicted or locked, a read-only volume works, and an update or a rollback brings the library that belongs to its executable. All materials share the three pipelines that the player makes at launch, so a material that appears late has nothing left to compile.
+
+An injected probe timed the unmodified signed apps on an M5 Pro with macOS 26.7.2, 12 launches per case in alternating order. Cold is an app that macOS has never seen, moved is a known app in a new folder and warm is the next launch. The values are median and worst milliseconds from the start of the process. Swarm's only picture never reached the display in this probe, so its rows end when the pipelines are ready. Other work kept the load average between 28 and 38. The apps came from the JavaScript build that this one replaced, and its library had the same bytes. Use the table for the direction and not for absolute times.
+
+| Launch | Text | Library | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Riftfall, first picture shown, cold | 1,536 / 2,165 | 768 / 1,002 | 12/12 |
+| Riftfall, first picture shown, moved | 947 / 1,114 | 567 / 736 | 12/12 |
+| Riftfall, first picture shown, warm | 400 / 623 | 392 / 518 | no clear difference |
+| Swarm, pipelines ready, cold | 1,299 / 1,830 | 437 / 679 | 12/12 |
+| Swarm, pipelines ready, moved | 740 / 857 | 296 / 2,269 | 11/12 |
+| Swarm, pipelines ready, warm | 116 / 324 | 127 / 342 | no clear difference |
+
+Warm launches spend 1 to 2 ms on the library and the pipelines either way. With Blood 0.0.26 the download of Riftfall grew by 13.8 KB (1.4%) and that of Swarm by 13.6 KB (22%). What macOS keeps for each app shrank from 9.8 MiB to less than 0.1 MiB. Peak memory stayed at 139 MiB for Riftfall and 114 MiB for Swarm. The longest gap between two pictures of Riftfall was 33 to 42 ms in the median with both.
+
+Three other ways lost.
+
+- **A binary archive.** `MTLBinaryArchive` holds machine code for one GPU family. One pipeline took 44 KB for each family, 21 KB compressed, and an archive written on the player's Mac repeats what macOS already keeps.
+- **Pipelines made in parallel.** Riftfall was faster in 6 of 12 cold and 3 of 12 moved launches, which is no gain.
+- **Program binaries in OpenGL.** Apple's driver offers no format for them. It keeps programs itself, so the median first draw fell from 154 ms to 3.6 ms in the next process, in 15 pairs on a busy Mac.
+
+WebGL has no call for program binaries, and a page can neither control nor inspect what a browser keeps. On this Mac the programs of the quad renderer took a median of 104 ms to link in Chromium and 144 ms in WebKit when nobody had compiled them before. A new process needed 2.6 and 4 ms, and one with an empty profile 3.5 and 4 ms, because macOS keeps them too. These are 10 rounds with a new shader each. One Chromium process of the ten compiled again and took 89 ms. Program binaries on Android, iOS, Linux and Windows are untested, and those players still compile their text.
+
+Run `node tests/pixels/metal.mjs library` to compare every picture of the library with the text, byte by byte, and to damage the library on purpose.
+
 #### Time to both opening pictures
 
 Blood compiles the game's prefetch list into a table. The adaptive web player starts the first predicted preview while the game module loads. The first residency decision can reuse that ticket, replace it or cancel it. No prediction owns GPU storage or sends a message. The first live press in a waiting session starts Blood's clock at the next refresh, even when no tick was due. It runs one ordinary recorded step, with no catch-up for time on the title. When the display shows whole frames, the complete first batch can use Blood's existing quarter-tick allowance. A partial batch still goes through on the ordinary tick. Watching a recording and running the demo keep their usual clocks.
