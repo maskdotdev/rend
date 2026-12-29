@@ -9,7 +9,8 @@ namespace image_stream
 // 128: milliseconds on the presenter's clock. 129: milliseconds until the
 // host should ask again, zero for never. 130: since when a change waits.
 // 131: how long it waits. 132: when detail was last raised. 133: the signals
-// of the last call. 134: number of offered spares. 135: bytes of kept ones.
+// of the last call, and 8 while the last relief from pressure is recent.
+// 134: number of offered spares. 135: bytes of kept ones.
 // 136: places whose old texture may stay until the new one is as sharp.
 // 137: bytes of those old textures. 138: places raised at 132, and from bit
 // 16 those that only got a preview. 139: when demand last changed. Times are
@@ -90,7 +91,8 @@ priv fn target(mut plan: [u32], budget: u32, blocks: bool) {
 // that stays where it is keeps its texture for a moment before it sharpens, so
 // a room that comes and goes does not reload its neighbour each time. Every
 // raise that was hardly seen doubles that moment, up to 6.4 seconds. While
-// pages rush by, new ones stop at their preview until somebody stays.
+// pages rush by, new ones stop at their preview until somebody stays. That is
+// also all the wait of a preview that comes back into view.
 // Memory always comes first. Pressure and new pages take detail away at once.
 pub fn residency(mut plan: [u32]) -> u32 {
     if plan.len() < 160 || plan[0] > 13 || plan[1] == 0 || plan[1] > 512 || plan[134] > 5 { return 0 }
@@ -138,14 +140,15 @@ pub fn residency(mut plan: [u32]) -> u32 {
     }
 
     let now = std.num.max(plan[128],1u32)
-    let last = plan[133]
+    let last = plan[133]&7
+    let tight = (plan[133]&8) != 0
     let signals = 4+(if pressure { 1u32 } else { 0 })+(if blocks { 2u32 } else { 0 })
-    plan[133] = signals
     if last != 0 && last != signals { same = false }
     if plan[131] == 0 || passed(now,plan[132]) > 16000 {
         plan[131] = settle_time()
         plan[132] = 0
         plan[138] &= 0xffff0000
+        tight = false
     }
     let rush = left != 0 && plan[139] != 0 && passed(now,plan[139]) < rush_time()
     if !same { plan[139] = now }
@@ -154,7 +157,9 @@ pub fn residency(mut plan: [u32]) -> u32 {
     let ripe = since != 0 && passed(now,since) >= plan[131]
     // The first relief from pressure is news. A second one within seconds
     // of the last raise is a machine at its limit, which has to wait.
-    let relief = (last&1) != 0 && !pressure && plan[131] == settle_time()
+    // What somebody walked past before the pressure says nothing about memory.
+    let relief = (last&1) != 0 && !pressure && !tight
+    if relief { plan[131] = settle_time() }
 
     target(mut plan,budget,blocks)
     // A smaller window may be a toolbar that slides away again. Keep what is
@@ -185,8 +190,10 @@ pub fn residency(mut plan: [u32]) -> u32 {
         }
         let base = before[i]-1
         if base > plan[at+2] {
-            if (plan[138] & (bit<<16)) != 0 && (left&bit) == 0 {
-                if !rested { plan[at+2] = base; rushed |= bit }
+            let glimpse = (plan[138] & (bit<<16)) != 0 && (left&bit) == 0
+            if glimpse || (base == 3 && (moved&bit) != 0) {
+                let hold = if glimpse { !rested } else { rush }
+                if hold { plan[at+2] = base; rushed |= bit }
             } else if ripe || relief || (calm && !rush && (moved&bit) != 0) { raised |= bit }
             else { plan[at+2] = base; waits = true }
         } else if base < plan[at+2] {
@@ -201,6 +208,8 @@ pub fn residency(mut plan: [u32]) -> u32 {
         plan[132] = 0
         plan[138] = 0
     }
+    if relief && raised != 0 { tight = true }
+    plan[133] = signals|(if tight { 8 } else { 0 })
     if raised != 0 { plan[132] = now } else { raised = plan[138]&0xffff }
     plan[138] = raised|(rushed<<16)
     plan[130] = if !waits { 0 } else if since == 0 || ripe { now } else { since }

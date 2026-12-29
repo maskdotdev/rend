@@ -159,6 +159,45 @@ test("running past pages loads previews and stopping sharpens within 0.2 seconds
   assert.equal(h.log.at(-1).reason,"stopped running")
 })
 
+// Glances into the next room, each long enough to load it and too short to need it.
+const restless = h => {
+  h.go([1,0])
+  h.wait(3000)
+  for (let i=0; i<4; i++) { h.go([1,2]); h.wait(300); h.go([1,0]); h.wait(h.plan[131]+100) }
+  assert(h.plan[131] > 800,"the walk did not make the policy careful")
+}
+
+test("a preview that comes back into view sharpens after 0.2 seconds, however careful the policy has become", async () => {
+  const h = await host({ limit:6 })
+  restless(h)
+  for (const files of [[3,4],[5,6],[4,3],[6,5]]) { h.go(files); h.wait(50) }
+  assert(h.bases.includes(3))
+  h.wait(200)
+  assert(!h.bases.includes(3),JSON.stringify(h.log.slice(-8)))
+  assert.equal(h.log.at(-1).reason,"stopped running")
+  // Somebody who does not run sees the page in full at once.
+  h.go([7,0])
+  for (const files of [[8,9],[10,11]]) { h.wait(50); h.go(files) }
+  h.wait(5000)
+  const kept = h.spares.find(s => s.base === 3)
+  assert(kept)
+  h.go([kept.file,0])
+  assert(h.bases[0] < 3)
+})
+
+test("the first relief from pressure does not wait for what was walked past before", async () => {
+  const h = await host({ limit:6 })
+  restless(h)
+  h.wait(7000)
+  assert.deepEqual(h.bases,[0,null])
+  h.go([1,0],{ pressure:1 })
+  assert(h.bases[0] > 0)
+  h.wait(600)
+  h.go([1,0],{ pressure:0 })
+  assert.deepEqual(h.bases,[0,null])
+  assert.equal(h.log.at(-1).reason,"pressure ended")
+})
+
 test("a display that wobbles around a threshold keeps the texture and a lasting change does not", async () => {
   const h = await host({ limit:8, screen:1000*700 })
   h.go([1])
