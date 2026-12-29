@@ -40,9 +40,22 @@ const browsers = ["chromium", "firefox", "webkit", "chrome", "edge"]
 const hooks = "tools/pixels/pace.h"
 const LIMIT = 8 << 20, PICTURE = 128 << 20
 
+// A late surface can cost several refreshes. Only count the pictures that actually went out.
+function allowedThree(changes, pictures) {
+  if (!Array.isArray(changes) || changes[0]?.[0] !== 0) throw Error("Missing starting surface limit.")
+  let count = 0
+  for (const [i, [start, limit]] of changes.entries()) {
+    const end = changes[i + 1]?.[0] ?? pictures
+    if (!Number.isInteger(start) || start >= end || (limit !== 2 && limit !== 3) || limit === changes[i - 1]?.[1])
+      throw Error("Invalid surface limit change.")
+    if (limit === 3) count += end - start
+  }
+  return count
+}
+
 /** Each row holds a target interval, milliseconds of ticks, drawing and showing, and a quad count.
  *  Mac rows add waits across retries. Metal receipts hold submission, presentation and (on newer builds) refresh arrival in ms. */
-export function summarize({ rows, card = [], refresh, receipts }) {
+export function summarize({ rows, card = [], refresh, receipts, surfaceChanges }) {
   const at = (list, part) => list.length ? [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(part * list.length))] : null
   const column = i => rows.map(row => row[i]), gaps = column(0), all = gaps.reduce((a, b) => a + b, 0)
   // The median describes the observed rhythm. A consistently slow game can keep
@@ -84,6 +97,7 @@ export function summarize({ rows, card = [], refresh, receipts }) {
   return { pictures: rows.length, seconds: all / 1000, rate: rows.length * 1000 / all, display: 1000 / beat, rhythms, late: missed(beat), lateAt60: missed(1000 / 60),
     ...(maximum && { lateAtMax: missed(1000 / refresh) }),
     ...(presented && { presented }),
+    ...(surfaceChanges && { surfaceChanges, allowedThree: allowedThree(surfaceChanges, rows.length) }),
     ...(rows[0]?.length >= 11 && { stalls: { list: of(column(6)), drawable: of(rows.map(row => row[5] - row[6])),
       longest: at(column(7), 1), listMisses: sum(8), drawableMisses: sum(9), unusedLists: sum(10),
       ...(rows[0].length >= 12 && { resumed: sum(11) }) } }),
@@ -102,6 +116,7 @@ export const explain = ({ on, size, gpu, hidden, agent, quick, ...s }) => [
   `  work ${ms(s.work)}: ticks ${ms(s.tick)}, list ${ms(s.draw)}, showing ${ms(s.show)}`,
   ...(s.card ? [`  graphics card ${ms(s.card)}`] : []),
   ...(s.mask ? [`  Metal used the mask on ${s.mask.pictures} of ${s.pictures} submissions with ${s.mask.panels} opaque panels`] : []),
+  ...(s.allowedThree !== undefined ? [`  Metal allowed three surfaces on ${s.allowedThree} of ${s.pictures} submissions, ${s.surfaceChanges.length - 1} change${s.surfaceChanges.length === 2 ? "" : "s"} to the limit`] : []),
   ...(s.waiting ? [`  waiting per submission ${ms(s.waiting)}, memory ${(s.footprint / 2 ** 20).toFixed(1)} MiB, most ${(s.peak / 2 ** 20).toFixed(1)}`] : []),
   ...(s.stalls ? [`  list buffer ${ms(s.stalls.list)}, display surface ${ms(s.stalls.drawable)}, longest single wait ${s.stalls.longest.toFixed(2)} ms`,
     `  ${s.stalls.listMisses} buffer misses, ${s.stalls.drawableMisses} surface misses, ${s.stalls.unusedLists} unused lists` +

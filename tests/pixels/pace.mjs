@@ -93,6 +93,20 @@ test("refresh to presentation includes the time before submission, even for a de
   }
 })
 
+test("the Mac records changes to its surface limit, including a return to three", () => {
+  const rows = beats(10, 1000 / 120)
+  const report = surfaceChanges => summarize({ rows, surfaceChanges })
+  const mixed = report([[0, 3], [5, 2], [7, 3]])
+  assert.equal(mixed.allowedThree, 8)
+  assert.equal(report([[0, 3]]).allowedThree, 10)
+  assert.equal(report([[0, 2]]).allowedThree, 0)
+  assert.equal(report().allowedThree, undefined)
+  for (const bad of [[], [[1, 2]], [[0, 1]], [[0, 2], [0, 3]], [[0, 2], [10, 3]], [[0, 3], [1, 3]]])
+    assert.throws(() => report(bad), /surface limit/)
+  const details = explain({ on: "mac", gpu: "test", size: [640, 360], ...mixed })
+  assert.match(details, /three surfaces on 8 of 10 submissions.*2 changes/)
+})
+
 test("the Mac report distinguishes using a panel mask from just drawing a crowded picture", () => {
   const timing = summarize({ rows: beats(6, 1000 / 60) })
   const report = mask => explain({ on: "mac", gpu: "test", size: [640, 360], ...timing, mask })

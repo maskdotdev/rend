@@ -23,6 +23,9 @@ if (process.platform === "darwin" && process.arch === "arm64" && !process.argv.i
   assert.equal(report.on, "mac")
   assert.ok(report.pictures > 0 && report.replay.ticks > 0 && report.replay.ticks < 3600)
   assert.ok(report.quads.least > 1200, "the default bot has fewer than a thousand draws")
+  assert.equal(report.surfaceChanges[0][0], 0)
+  assert.equal(report.surfaceChanges.at(-1)[1], report.surfaceLimit)
+  assert.ok(report.allowedThree >= 0 && report.allowedThree <= report.pictures)
   assert.deepEqual(readFileSync(overload), before)
   console.log("The Mac measured the recorded particle overload and checked its last world")
 }

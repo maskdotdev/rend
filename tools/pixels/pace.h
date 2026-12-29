@@ -12,6 +12,7 @@ static const bool qa_finished = false, qa_controls = true;
 static bool pace_hidden, pace_replay;
 static double pace_warm, pace_long, pace_first = -1, pace_last, pace_tick, pace_draw, pace_show; // Seconds.
 static float pace_kept[PACE_ROWS][12];
+static uint8_t pace_limit[PACE_ROWS]; // Per submission. Compress changes only after the measurement.
 static unsigned pace_draws, pace_sent, pace_masked, pace_panels;
 static double pace_arrived, pace_refresh[PACE_ROWS], pace_submitted[PACE_ROWS];
 static _Atomic double pace_seen[PACE_ROWS], pace_card[PACE_ROWS];
@@ -74,6 +75,11 @@ static void pace_finish(void) {
         fprintf(f, "%s[%.3f,%.3f,%.3f,%.3f,%.0f,%.3f,%.3f,%.3f,%.0f,%.0f,%.0f,%.0f]", i ? "," : "",
             row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10], row[11]);
     }
+    fputs("],\"surfaceChanges\":[", f);
+    for (uint32_t i = 0; i < pace_rows; i++) {
+        if (!i || pace_limit[i] != pace_limit[i - 1])
+            fprintf(f, "%s[%u,%u]", i ? "," : "", i, (unsigned)pace_limit[i]);
+    }
     const unsigned first = pace_sent - pace_rows;
     const double origin = pace_submitted[first];
     fprintf(f, "],\"mask\":{\"pictures\":%u,\"panels\":%u},\"receipts\":[", pace_masked, pace_panels);
@@ -105,6 +111,8 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
     if (pace_replay && !watching) die(@"The replay stopped before the measurement ended.");
     if (pace_first < 0) pace_first = target;
     else if (target - pace_first >= pace_warm && pace_rows < PACE_ROWS) {
+        // Sample after submission, before the player asks for the next surface.
+        pace_limit[pace_rows] = (uint8_t)picture.maximumDrawableCount;
         float *row = pace_kept[pace_rows++];
         const double parts[] = {target - pace_last, pace_tick, pace_draw, MAX(0, pace_show), 0, quads_waited,
             quads_delays.list, quads_delays.longest};
