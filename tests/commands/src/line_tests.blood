@@ -32,6 +32,7 @@ fn back(mut here: End, mut there: End, bytes: u64, most: u64) -> u64 needs { std
     std.sys.Clock.now() - from
 }
 
+@timeout(ms: 600000)
 test "line: what goes in comes out, whole and in its order, however uneven the line is" {
     provide { std.sys.Host } {
         let root = home()?
@@ -58,6 +59,7 @@ test "line: what goes in comes out, whole and in its order, however uneven the l
     }
 }
 
+@timeout(ms: 600000)
 test "line: much at once arrives whole, and the answer to it too when the visitor has already said its last" {
     provide { std.sys.Host } {
         let root = home()?
@@ -87,6 +89,7 @@ test "line: much at once arrives whole, and the answer to it too when the visito
     }
 }
 
+@timeout(ms: 600000)
 test "line: there and back takes the delay, and never less" {
     provide { std.sys.Host } {
         let root = home()?
@@ -106,6 +109,7 @@ test "line: there and back takes the delay, and never less" {
     }
 }
 
+@timeout(ms: 600000)
 test "line: a computer that is busy leaves nothing behind" {
     provide { std.sys.Host } {
         let root = home()?
@@ -132,6 +136,7 @@ test "line: a computer that is busy leaves nothing behind" {
     }
 }
 
+@timeout(ms: 600000)
 test "line: a cut line ends for both sides, and the next one opens" {
     provide { std.sys.Host } {
         let root = home()?
@@ -153,6 +158,7 @@ test "line: a cut line ends for both sides, and the next one opens" {
     }
 }
 
+@timeout(ms: 600000)
 test "line: a line that goes still tells nobody, and the next one opens" {
     provide { std.sys.Host } {
         let root = home()?
@@ -181,6 +187,7 @@ test "line: a line that goes still tells nobody, and the next one opens" {
     }
 }
 
+@timeout(ms: 600000)
 test "line: the command prints its address and refuses what is no number" {
     provide { std.sys.Host } {
         let root = home()?

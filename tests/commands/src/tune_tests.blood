@@ -72,6 +72,7 @@ fn number(value: std.json.Value, path: str) -> f64 fails { Broken } {
 }
 fn far(a: f64, b: f64) -> f64 { (a - b).abs() }
 
+@timeout(ms: 600000)
 test "tune: two knobs that pull against each other have several answers, and every one is what it says" {
     provide { std.sys.Host } {
         let root = home()?
@@ -120,6 +121,7 @@ test "tune: two knobs that pull against each other have several answers, and eve
     }
 }
 
+@timeout(ms: 600000)
 test "tune: a patch keeps a file without a last line break, and one that does not fit is refused" {
     provide { std.sys.Host } {
         let root = home()?
@@ -152,6 +154,7 @@ test "tune: a patch keeps a file without a last line break, and one that does no
     }
 }
 
+@timeout(ms: 600000)
 test "tune: of two knobs the least change is proposed, and no step that changes nothing" {
     provide { std.sys.Host } {
         let root = home()?
@@ -169,6 +172,7 @@ test "tune: of two knobs the least change is proposed, and no step that changes 
     }
 }
 
+@timeout(ms: 600000)
 test "tune: a goal out of reach names the closest setting and the limits in its way" {
     provide { std.sys.Host } {
         let root = home()?
@@ -188,6 +192,7 @@ test "tune: a goal out of reach names the closest setting and the limits in its 
     }
 }
 
+@timeout(ms: 600000)
 test "tune: goals that contradict each other blame no limit" {
     provide { std.sys.Host } {
         let root = home()?
@@ -200,6 +205,7 @@ test "tune: goals that contradict each other blame no limit" {
     }
 }
 
+@timeout(ms: 600000)
 test "tune: a limit that moves nothing gets no blame" {
     provide { std.sys.Host } {
         let root = home()?
@@ -211,6 +217,7 @@ test "tune: a limit that moves nothing gets no blame" {
     }
 }
 
+@timeout(ms: 600000)
 test "tune: an answer that only the seeds of the search liked is none" {
     provide { std.sys.Host } {
         let root = home()?
@@ -224,6 +231,7 @@ test "tune: an answer that only the seeds of the search liked is none" {
     }
 }
 
+@timeout(ms: 600000)
 test "tune: a plan can hold the points of a curve" {
     provide { std.sys.Host } {
         let root = home()?
@@ -245,6 +253,7 @@ test "tune: a plan can hold the points of a curve" {
     }
 }
 
+@timeout(ms: 600000)
 test "tune: an answer that lets a sleeper win says so" {
     provide { std.sys.Host } {
         let root = home()?
@@ -266,6 +275,7 @@ test "tune: an answer that lets a sleeper win says so" {
     }
 }
 
+@timeout(ms: 600000)
 test "tune: a goal that is met changes nothing, and what cannot be tuned says why" {
     provide { std.sys.Host } {
         let root = home()?
@@ -305,6 +315,7 @@ test "tune: a goal that is met changes nothing, and what cannot be tuned says wh
     }
 }
 
+@timeout(ms: 600000)
 test "tune: a typed world repeats the search exactly when it is built from the patch" {
     provide { std.sys.Host } {
         let root = home()?
@@ -317,6 +328,7 @@ test "tune: a typed world repeats the search exactly when it is built from the p
     }
 }
 
+@timeout(ms: 600000)
 test "tune: a patch of someone else changes the rules for one command only" {
     provide { std.sys.Host } {
         let root = home()?

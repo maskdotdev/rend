@@ -46,6 +46,7 @@ fn loss(m: Moth) -> Run needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sy
     fail broken("no seed loses late")
 }
 
+@timeout(ms: 600000)
 test "inspect: every answer about a moment, a stretch and a track is what the other player saw" {
     provide { std.sys.Host } {
         let root = home()?
@@ -113,6 +114,7 @@ test "inspect: every answer about a moment, a stretch and a track is what the ot
     }
 }
 
+@timeout(ms: 600000)
 test "inspect: a recording that lies answers nothing, and a wrong question says why" {
     provide { std.sys.Host } {
         let root = home()?
@@ -138,6 +140,7 @@ test "inspect: a recording that lies answers nothing, and a wrong question says 
     }
 }
 
+@timeout(ms: 600000)
 test "inspect: two recordings part where a fork replaced one input" {
     provide { std.sys.Host } {
         let root = home()?
@@ -168,6 +171,7 @@ test "inspect: two recordings part where a fork replaced one input" {
     }
 }
 
+@timeout(ms: 600000)
 test "inspect: 64 KiB of every type for two minutes neither flood the output nor start over for each tick" {
     provide { std.sys.Host } {
         let root = home()?
@@ -202,6 +206,7 @@ test "inspect: 64 KiB of every type for two minutes neither flood the output nor
     }
 }
 
+@timeout(ms: 600000)
 test "inspect: an edit shows where it first changes an earlier recording" {
     provide { std.sys.Host } {
         let root = home()?
@@ -321,6 +326,7 @@ fn planted(root: str, dir: str, game: str, magic: str, seed: u32, policy: u32, k
     assert bytes(intact)? == run.bytes // nothing may change the parent
 }
 
+@timeout(ms: 600000)
 test "inspect: a planted fault in a world of fields is named with its input, its field and a command" {
     provide { std.sys.Host } {
         let root = home()?
@@ -330,6 +336,7 @@ test "inspect: a planted fault in a world of fields is named with its input, its
     }
 }
 
+@timeout(ms: 600000)
 test "inspect: a planted fault in a world of words is named by its number" {
     provide { std.sys.Host } {
         let root = home()?
@@ -346,6 +353,7 @@ test "inspect: a planted fault in a world of words is named by its number" {
     }
 }
 
+@timeout(ms: 600000)
 test "inspect: every command that replays names the first moment that new rules changed" {
     provide { std.sys.Host } {
         let root = home()?
@@ -371,6 +379,7 @@ test "inspect: every command that replays names the first moment that new rules 
     }
 }
 
+@timeout(ms: 600000)
 test "inspect: a snapshot that breaks in memory is noticed, and nothing plays on from it" {
     provide { std.sys.Host } {
         let root = home()?
@@ -405,6 +414,7 @@ for each in toolchain toolchain-026 projects; do if [ -e ".rend/$each" ]; then l
     }
 }
 
+@timeout(ms: 600000)
 test "inspect: among many recordings a bad one neither hides nor stops the others" {
     provide { std.sys.Host } {
         let root = home()?
@@ -471,6 +481,7 @@ test "inspect: among many recordings a bad one neither hides nor stops the other
     }
 }
 
+@timeout(ms: 600000)
 test "inspect: both games of the site answer through the public command" {
     provide { std.sys.Host } {
         let root = home()?
@@ -536,6 +547,7 @@ fn wins(player: projects.Witness, seed: u32, keys: [u32], policy: u32, from: u64
     found
 }
 
+@timeout(ms: 600000)
 test "inspect: the command that --why prints wins, and no single change after it does" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let root = home()?

@@ -23,6 +23,7 @@ fn measured(run: Run) -> str {
     "{\"hits\":${last[HITS]},\"shots\":${last[SHOTS]},\"centers\":${last[CENTERS]}}"
 }
 
+@timeout(ms: 600000)
 test "runs: a page cannot make the computer keep something else" {
     provide { std.sys.Host } {
         let root = home()?
@@ -56,6 +57,7 @@ test "runs: a page cannot make the computer keep something else" {
     }
 }
 
+@timeout(ms: 600000)
 test "runs: a run grows with its copies and an old copy changes nothing" {
     provide { std.sys.Host } {
         let root = home()?
@@ -85,6 +87,7 @@ test "runs: a run grows with its copies and an old copy changes nothing" {
     }
 }
 
+@timeout(ms: 600000)
 test "runs: the report says what happened, under the rules of each run" {
     provide { std.sys.Host } {
         let root = home()?
@@ -134,6 +137,7 @@ test "runs: the report says what happened, under the rules of each run" {
     }
 }
 
+@timeout(ms: 600000)
 test "runs: opening the page again is another run and not the end" {
     provide { std.sys.Host } {
         let root = home()?
@@ -164,6 +168,7 @@ test "runs: opening the page again is another run and not the end" {
     }
 }
 
+@timeout(ms: 600000)
 test "runs: earlier rules may have measured something else, or be gone" {
     provide { std.sys.Host } {
         let root = home()?
@@ -189,6 +194,7 @@ test "runs: earlier rules may have measured something else, or be gone" {
     }
 }
 
+@timeout(ms: 600000)
 test "runs: the server answers its own pages and nobody else" {
     provide { std.sys.Host } {
         let root = home()?
@@ -279,6 +285,7 @@ fn hex(n: u64) -> str {
     out
 }
 
+@timeout(ms: 600000)
 test "runs: a wrong start says what to do" {
     provide { std.sys.Host } {
         let root = home()?

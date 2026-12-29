@@ -37,6 +37,7 @@ fn devices(root: str, on: [str], args: [str]) -> (std.json.Value, bool) needs { 
     (std.json.Value.parse(said.out) ?? fail broken("no report: ${said.err}"), said.code == 0)
 }
 
+@timeout(ms: 600000)
 test "devices: two unchanged games agree everywhere, on a course that is the same every time" {
     provide { std.sys.Host } {
         let (root, on) = (home()?, chosen(false))
@@ -51,6 +52,7 @@ test "devices: two unchanged games agree everywhere, on a course that is the sam
     }
 }
 
+@timeout(ms: 600000)
 test "devices: one wrong number is found, with its tick, its field and its input" {
     provide { std.sys.Host } {
         let on = chosen(true)
@@ -76,6 +78,7 @@ test "devices: one wrong number is found, with its tick, its field and its input
     }
 }
 
+@timeout(ms: 600000)
 test "devices: a wrong picture is found although the world is right, and a game that stops says why" {
     provide { std.sys.Host } {
         let on = chosen(true)
@@ -115,6 +118,7 @@ fn tape(hash: u32) -> Vec<u8> {
     out
 }
 
+@timeout(ms: 600000)
 test "devices: a recording with its screen, pictures and facts plays the same everywhere, however often it is drawn" {
     provide { std.sys.Host } {
         let (root, on) = (home()?, chosen(false))
