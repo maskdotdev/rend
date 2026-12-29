@@ -18,6 +18,12 @@ case $REND_TARGET in
     ios) sdk=iphoneos platform=IOS minimum=17.0 bundle_platform=iPhoneOS ;;
     ios-simulator) sdk=iphonesimulator platform=IOSSIMULATOR minimum=17.0 bundle_platform=iPhoneSimulator ;;
 esac
+# Machine code from Blood waits with os_sync_wait_on_address, which came with macOS 14.4 and iOS 17.4. Blood itself
+# builds a game for macOS 15. Only the interpreter plays on anything older.
+if [ -f "$REND_BUNDLE/stream.dylib" ] || grep -qs '^set(REND_COMPILED "' "$REND_BUNDLE/session.cmake"; then
+    if [ "$REND_TARGET" = macos ]; then minimum=15.0; else minimum=17.4; fi
+fi
+case $REND_PLAYER_KIND in blood|light) minimum=14.4 ;; esac
 
 [ "$(uname -s)" = Darwin ] || { echo 'Apple exports require a Mac with Xcode.'; exit 1; }
 command -v cmake >/dev/null || { echo 'Install cmake to export an Apple app.'; exit 1; }
@@ -29,12 +35,12 @@ clean=
 [ "$REND_TARGET" = macos ] || set -- "$@" -DCMAKE_SYSTEM_NAME=iOS
 [ "$REND_TARGET" != ios ] || set -- "$@" -DCMAKE_EXE_LINKER_FLAGS=-Wl,-no_adhoc_codesign
 # blood_library NAME ENTRY [OPTION...] leaves $REND_BUILD/NAME.
-# Keep objects for this minimum macOS out of the workspace's own store.
+# Keep objects for this minimum macOS out of the workspace's own store. Blood reads it only together with a target.
 blood_library() (
     unset BLOOD_CC BLOOD_WASM_LD BLOOD_CPU # They may select a compiler for Wasm.
     name=$1
     shift
-    MACOSX_DEPLOYMENT_TARGET=$minimum ./rend blood build "$@" --release --emit staticlib \
+    MACOSX_DEPLOYMENT_TARGET=$minimum ./rend blood build "$@" --release --emit staticlib --target macos-arm64 \
         --db "$REND_BUILD/store" -o "$REND_BUILD/$name"
 )
 case $REND_PLAYER_KIND in

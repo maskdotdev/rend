@@ -22,7 +22,7 @@ test "high mirrors with one material, balanced with strips and low with fewer" {
         let c = sheet(detail)
         pond().mirror(mut c, TREE, tree())
         assert c.finish() && c.drawn() == count
-        for q in c.quads[..count.to_u64()] { assert q.kind & 255 == kind }
+        for q in c.shown()[..count.to_u64()] { assert q.kind & 255 == kind }
     }
 }
 
@@ -36,12 +36,12 @@ test "every tier mirrors the same rows in the same place" {
             pond(77777).mirror(mut strips, TREE, tree(up))
             assert strips.finish() && (strips.drawn() == 0) == (high.drawn() == 0)
             if high.drawn() == 0 { continue }
-            let a = high.quads[0]
+            let a = high.shown()[0]
             assert edges(a).0 == LEVEL + std.num.max(up, 0) * 256
             // The strips share their edges, on the picture and in the atlas, and end where the whole does.
             let end = edges(a).1
             let row = a.from >> 16
-            for q in strips.quads[..strips.drawn().to_u64()] {
+            for q in strips.shown() {
                 assert edges(q).1 == end && q.from >> 16 == row
                 end = edges(q).0
                 row += q.part >> 16
@@ -58,8 +58,8 @@ test "a tall reflection fades before it is cut on every tier without a material"
         let c = sheet(detail)
         pond().mirror(mut c, rend.Rect { x: 0, y: 0, w: 40, h: 200 }, rend.Put { x: 0, y: LEVEL - 100 * 256 })
         // The first strip lies the deepest.
-        assert c.finish() && c.quads[0].color & 255 < 40
-        assert c.quads[c.drawn().to_u64() - 1].color & 255 > 190
+        assert c.finish() && c.shown()[0].color & 255 < 40
+        assert c.shown()[c.drawn().to_u64() - 1].color & 255 > 190
     }
 }
 
@@ -68,14 +68,14 @@ test "a mirror turns the piece upside down and keeps its sides" {
         let c = sheet(.Low)
         pond().mirror(mut c, TREE, rend.Put { mirror, ..tree() })
         // Half a circle swaps left and right too, so the flag of the sprite is the other one.
-        assert c.quads[0].kind >> 16 == 0x8000 && (c.quads[0].kind & 1024 != 0) != mirror
+        assert c.shown()[0].kind >> 16 == 0x8000 && (c.shown()[0].kind & 1024 != 0) != mirror
         let whole = sheet(.High)
         pond().mirror(mut whole, TREE, rend.Put { mirror, ..tree() })
-        assert (whole.quads[0].color >> 11 & 1 == 1) == mirror
+        assert (whole.shown()[0].color >> 11 & 1 == 1) == mirror
     }
     let c = sheet(.High)
     pond().mirror(mut c, TREE, rend.Put { turn: 0x1000, ..tree(20) })
-    assert c.drawn() == 1 && c.quads[0].kind & 255 == 1 && c.quads[0].kind >> 16 == 0x7000
+    assert c.drawn() == 1 && c.shown()[0].kind & 255 == 1 && c.shown()[0].kind >> 16 == 0x7000
 }
 
 test "rows rest at the shore, stay within their reach and never jump" {
@@ -105,7 +105,7 @@ test "calm holds every tier still and low never moves" {
             }
             let n = a.drawn().to_u64()
             assert a.finish() && b.finish() && n == b.drawn().to_u64()
-            assert (a.quads[..n] == b.quads[..n]) == (calm || detail == .Low)
+            assert (a.shown()[..n] == b.shown()[..n]) == (calm || detail == .Low)
         }
     }
 }
@@ -122,11 +122,11 @@ test "only high uses materials, and less detail means fewer quads" {
         all(pond(5000), mut c)
         assert c.finish() && c.drawn() < last && c.drawn() > 0
         last = c.drawn()
-        for q in c.quads[..last.to_u64()] { assert q.kind & 255 < 128 }
+        for q in c.shown()[..last.to_u64()] { assert q.kind & 255 < 128 }
     }
     let c = sheet(.High)
     all(Water { first: 5, ..pond(5000) }, mut c)
-    assert c.quads[0].kind & 255 == 133 && c.quads[c.drawn().to_u64() - 1].kind & 255 == 134
+    assert c.shown()[0].kind & 255 == 133 && c.shown()[c.drawn().to_u64() - 1].kind & 255 == 134
 }
 
 test "a color survives its few bits, also a dark one" {
@@ -152,7 +152,7 @@ test "nothing traps far away, at odd sizes or without a unit" {
                 }
                 // Whatever was drawn is still a whole list, and only High may ask for a material.
                 assert c.finish()
-                for q in c.quads[..c.drawn().to_u64()] { assert detail == .High || q.kind & 255 < 128 }
+                for q in c.shown() { assert detail == .High || q.kind & 255 < 128 }
             }
         }
     }

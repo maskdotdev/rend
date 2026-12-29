@@ -22,6 +22,12 @@ pub fn Canvas.choose(mut c: Canvas, detail: Detail, calm: bool) {
     c.files[0] = tier | if calm { STILL } else { 0 }
 }
 
+/// Everything drawn so far, from back to front, for a test that has to see what a choice left out.
+pub fn Canvas.shown(c: Canvas) -> [Quad] { c.quads[..c.count.to_u64()] }
+
+/// How many of them lie in the dark of `dusk`.
+pub fn Canvas.dimmed(c: Canvas) -> u32 { c.lit }
+
 // The slice keeps a list out of the stack frame of the session, where a crowd of 100,000 quads has no room twice.
 fn view(mut lists: [Canvas], choice: u32) { lists[0].files[0] = choice }
 

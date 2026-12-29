@@ -1,1 +1,1 @@
-Package { name: "duskmere_art", caps: [.Stdio], entry: "duskmere_art.main", deps: [Dep { name: "duskmere" }] }
+Package { name: "duskmere_art", caps: [.Stdio], entry: "duskmere_art.main", deps: [Dep { name: "duskmere" }, Dep { name: "rend" }] }

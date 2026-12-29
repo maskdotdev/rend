@@ -136,7 +136,7 @@ test("the first check notices a broken bundler", async () => {
       const text = readFileSync(source, "utf8")
       assert.equal(text.split(from).length, 2, `${file}.blood has to say this once: ${from}`)
       writeFileSync(source, text.replace(from, () => to))
-      const built = await start(blood, ["build", "bundle.main", "--release", "-o", tool], work)
+      const built = await start(blood, ["build", "--db", ".blood", "bundle.main", "--release", "-o", tool], work)
       assert.ok(!built.failed, built.stderr + built.stdout)
       if (!await wrong([tool], seed, 1000, `fault${i}`)) said.push(`${file}.blood: ${from} → ${to}`)
     }

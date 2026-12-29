@@ -32,7 +32,8 @@ priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool
     }
     let typed = field(project, "typed").as_bool() ?? false
     let engine = if typed { ", Dep { name: \"rend\" }" } else { "" }
-    files.insert("worker_entry/package.blood", "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi {}, deps: [Dep { name: \"trials\" }, Dep { name: \"${name}\" }${engine}] }\n")
+    let calls = if typed { " symbols: [\"memcpy\"] " } else { "" }
+    files.insert("worker_entry/package.blood", "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi {$calls}, deps: [Dep { name: \"trials\" }, Dep { name: \"${name}\" }${engine}] }\n")
     files.insert("worker_entry/src/main.blood", stage_entry(root, project, name, typed, room)?)
     files
 }

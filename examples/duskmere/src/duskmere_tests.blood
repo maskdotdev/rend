@@ -114,7 +114,7 @@ test "the gate wakes for enough light only" {
 fn told(c: rend.Canvas) -> (u32, u32) {
     let count: u32 = 0
     let sum: u32 = 2166136261
-    for q in c.quads[c.lit.to_u64()..c.drawn().to_u64()] {
+    for q in c.shown()[c.dimmed().to_u64()..] {
         let shape = q.kind & 255
         let reeds = shape == 1 && q.from >> 16 == REEDS[0].y && q.from & 0xffff < BOAT.x
         if shape == 3 || reeds { continue }
@@ -154,9 +154,9 @@ test "low draws less than balanced, and balanced needs no material" {
     let balanced = pictured(w, w, .Balanced, false)
     let low = pictured(w, w, .Low, false)
     let materials: u32 = 0
-    for q in high.quads[..high.drawn().to_u64()] { if q.kind & 255 >= 128 { materials += 1 } }
+    for q in high.shown() { if q.kind & 255 >= 128 { materials += 1 } }
     assert materials > 10
-    for q in balanced.quads[..balanced.drawn().to_u64()] { assert q.kind & 255 < 128 }
-    for q in low.quads[..low.drawn().to_u64()] { assert q.kind & 255 < 128 }
+    for q in balanced.shown() { assert q.kind & 255 < 128 }
+    for q in low.shown() { assert q.kind & 255 < 128 }
     assert low.drawn() < balanced.drawn()
 }
