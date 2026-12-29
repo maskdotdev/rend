@@ -113,7 +113,7 @@ A failed command exits with a status other than 0 and ends with one thing to do 
 }
 ```
 
-`file`, `line` and `column` are left out when no line is at fault, as with a missing tool. `new`, `games`, `playtest`, `replay`, `inspect`, `fork`, `check`, `tune` and `export` all answer like this. `test` prints the compiler's text with the same file and line and exits with 2 if the game does not build.
+`file`, `line` and `column` are left out when no line is at fault, as with a missing tool. `new`, `games`, `dev`, `live`, `run`, `playtest`, `replay`, `inspect`, `fork`, `check`, `tune`, `export`, `share` and `runs` all answer like this. `test` prints the compiler's text with the same file and line and exits with 2 if the game does not build.
 
 `./rend dev ../my-game --json` prints one object per line: the address and revision first, then each new revision or refused edit. A refused edit has `"ok": false` and the revision that is still playing.
 
@@ -162,7 +162,7 @@ Choose a build when you create the project. The default uses built-in glows. The
 ./rend replay ../my-pond first.lantern --sheet pond.png
 ```
 
-The shader sheet needs Chromium through [Playwright](preview.md#set-up-a-workstation). For the pond, `./rend check` uses the same WebGL presenter in headless Chromium when the CPU cannot render the material. Read the flash row for the renderer and sample count. If Chromium is missing or the shader fails, the row says **not checked** and gives the reason. To switch an existing shader project to the cheap picture, change `DETAIL` in `src/scene.blood` from `2` to `0` and remove `fragment` from `presentation` in `export.json`. Use `1` for the standard picture. This is a build choice. It never changes the simulation or the recording.
+The shader sheet needs an installed Chrome, Chromium, Edge or Brave. For the pond, `./rend check` uses the same WebGL presenter in headless Chromium when the CPU cannot render the material. Read the flash row for the renderer and sample count. If Chromium is missing or the shader fails, the row says **not checked** and gives the reason. To switch an existing shader project to the cheap picture, change `DETAIL` in `src/scene.blood` from `2` to `0` and remove `fragment` from `presentation` in `export.json`. Use `1` for the standard picture. This is a build choice. It never changes the simulation or the recording.
 
 ### Measured offline builds
 
@@ -170,9 +170,9 @@ All three examples used the project name `lantern` and produced a byte-identical
 
 | Build | HTML bytes | Gzip bytes | Mean area drawn per frame |
 | --- | ---: | ---: | ---: |
-| Standard | 50,313 | 43,261 | 5.26 screens |
-| Light | 49,732 | 42,721 | 3.07 screens |
-| Shader | 51,038 | 43,769 | 5.22 screens |
+| Standard | 48,376 | 44,485 | 5.26 screens |
+| Light | 48,054 | 44,214 | 3.07 screens |
+| Shader | 49,677 | 45,667 | 5.22 screens |
 
 The area estimate adds the rectangles drawn at 24 moments, including overlaps. Light reduces that work by 42%. Shader math also costs time per pixel. Use [`./rend pace ../my-game`](games.md#measure-how-smoothly-it-runs) to measure actual timing on a device.
 

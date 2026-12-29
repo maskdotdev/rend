@@ -193,7 +193,15 @@ async function takenHome(artifact) {
       await tab.goto(pathToFileURL(page).href)
       const best = () => tab.evaluate(key => Number(localStorage.getItem(key)), key)
       const saved = async file => {
-        const [download] = await Promise.all([tab.waitForEvent("download"), tab.keyboard.press("KeyV")])
+        // V has nothing to save before the first tick, which a busy computer can delay. Then it is pressed again.
+        const pressed = () => Promise.all([tab.waitForEvent("download", { timeout: 10000 }), tab.keyboard.press("KeyV")])
+        let download
+        for (let turn = 1; !download; turn++) {
+          [download] = await pressed().catch(error => {
+            if (turn === 6 || error.name !== "TimeoutError") throw error
+            return []
+          })
+        }
         await download.saveAs(kept(file))
         return Number(download.suggestedFilename().match(/-(\d+)\.lantern$/)[1])
       }
@@ -280,6 +288,13 @@ async function failures() {
   assert.equal(JSON.parse(await shell(absent.next.replace("pilot", "still"))).outcome, "loss")
   const why = await run(launcher, ["inspect", folder, loss, "--why"], { cwd: outside }).then(() => assert.fail(), error => error.stderr.split("\nTry ")[1])
   assert.match(await shell(why), /fork /)
+  const asleep = await failed(["live", folder, "status", "--json"])
+  assert.equal(asleep.next, `./rend dev '${folder}' --paused`)
+  const local = await failed(["dev", folder, "--server", "--json"])
+  assert.match(local.next, /^\.\/rend dev '.+'$/)
+  const unmade = await failed(["export", "check", folder, "--version", 7, "--json"])
+  assert.match(unmade.next, /^\.\/rend export '.+' --version 7$/)
+  for (const { next } of [local, unmade]) assert.ok(next.includes(`/Nächt ${name}'`), next)
 
   // Tools that are missing. Nothing of this game is built for the web yet.
   const linker = await failed(["export", folder, "--json"], { BLOOD_WASM_LD: "/nowhere/wasm-ld" })

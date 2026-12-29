@@ -153,6 +153,16 @@ priv fn diagnose_cause(message: str) -> str {
     lines[0].clone()
 }
 
+/// The command that a message such as "No exports here. Run ./rend export moth --version 2 first." asks for.
+priv fn diagnose_first(message: str) -> str {
+    let .Some(end) = diagnose_at(message, " first.", 0) else { return "" }
+    for word in [". Run ", ". Start "] {
+        let .Some(at) = diagnose_at(message, "$word./rend ", 0) else { continue }
+        if at < end { return message[at + word.len()..end].clone() }
+    }
+    ""
+}
+
 priv fn diagnose_where(place: Place) -> str { if place.line > 0 { "${place.file}:${place.line}" } else { place.file.clone() } }
 
 /// `asked` is what the person typed for the game, or nothing.
@@ -167,11 +177,13 @@ priv fn diagnose(root: str, cwd: str, feature: str, asked: str, said: str) -> Di
     if place.is_none() { place = diagnose_line(root, message) }
     if place.is_none() { place = diagnose_settings(root, message) }
     let stale = message.contains(DIAGNOSE_STALE)
+    let first = diagnose_first(message)
     let next = if stale { "Undo the last edit to the rules, or record this version with ./rend playtest ${if asked == "" { "GAME" } else { explain_shell(asked) }} --policy NAME --save NEW_FILE" }
         else if message.contains("Run: ") || message.contains("Install ") { "Install the missing tool, then check with ./rend tools starter" }
         else if message.starts_with("There is no game at ") { "./rend games" }
         else if message.starts_with("Usage") || message.contains(" --help") { "./rend help $feature" }
         else if diagnose_at(message, "\nTry ", 0) is .Some(at) { message[at + 5..].clone() }
+        else if first != "" { first }
         else if place is .Some(found) { "Correct ${diagnose_where(found)} and run the same command again" }
         else { "./rend help $feature" }
     Diagnosis { feature: feature.clone(), target, message: message.clone(),

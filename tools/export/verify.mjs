@@ -6,7 +6,7 @@ import { MAX_MODULE_BYTES } from "../../platform/web/game.mjs"
 import { lightBudget } from "./budget.mjs"
 import { playCorpus } from "./corpus.mjs"
 import { checkLightModule, packAtlas } from "./light.mjs"
-import { sha256, smoke } from "./project.mjs"
+import { called, sha256, smoke } from "./project.mjs"
 
 const MiB = 1 << 20
 
@@ -49,7 +49,7 @@ export function* inspect(project, packages, run) {
 
 export function verify(project, { out, version, runs, json }, run) {
   const folder = join(out, project.name, "v" + version)
-  if (!existsSync(folder)) throw Error(`No exports in ${folder}. Run ./rend export ${project.name} --version ${version} first.`)
+  if (!existsSync(folder)) throw Error(`No exports in ${folder}. Run ./rend export ${called(project)} --version ${version} first.`)
   const names = readdirSync(folder, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && !entry.name.startsWith(".")).map(entry => entry.name).sort()
   if (!names.length) throw Error(`No exports in ${folder}`)

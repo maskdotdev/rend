@@ -35,8 +35,14 @@ function passes(args, using = env) {
 }
 function fails(args, message, using = noCompiler) {
   const { status, stdout, stderr } = rend(args, using)
-  assert.deepEqual([status, stdout], [1, ""], `${args.join(" ")}\n${stderr}`)
+  const said = `${args.join(" ")}\n${stderr}`
+  assert.equal(status, 1, said)
   assert.match(stderr, message)
+  if (!args.includes("--json")) return assert.equal(stdout, "", said)
+  const { ok, feature, error, next } = JSON.parse(stdout)
+  assert.deepEqual([ok, feature], [false, "export"])
+  assert.match(error, message)
+  assert.ok(next, said)
 }
 /** Changes one scratch file while `body` runs. */
 function edited(file, change, body) {

@@ -86,6 +86,17 @@ test "diagnose: a recording of older rules says why it ends differently and how 
     }
 }
 
+test "diagnose: a command that must come first is the next step" {
+    for (message, next) in [
+        ("No active preview for nest. Start ./rend dev '/games/Über mine' --paused first.", "./rend dev '/games/Über mine' --paused"),
+        ("No exports in /r/v2. Run ./rend export moth --version 2 first.", "./rend export moth --version 2"),
+        ("Close the first. Run ./rend dev moth", "./rend help live"),
+        ("Save the game first.", "./rend help live"),
+    ] {
+        provide { std.sys.MemFs } { assert diagnose("/repo", "/games", "live", "", message).next == next }
+    }
+}
+
 test "diagnose: --json reaches a command only if it knows the option" {
     assert std.text.join(diagnose_args(["/r", "/", "playtest", "moth", "--json", "--seed", "1"]), " ") == "/r / playtest moth --seed 1"
     assert diagnose_args(["/r", "/", "playtest", "moth", "--watch", "--json"]).len() == 6
