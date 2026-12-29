@@ -338,7 +338,7 @@ pond.surface(mut c, rend.area(0, 230 * 256, 640 * 256, 130 * 256), 0x9fe0dcff)
 
 A piece with a `turn` keeps it in the mirror. It is drawn as one sprite at every tier and is not cut at the shore, so draw the bank or the hull after it. A piece with `add` is never a material. `flash` does not count in the mirror. Give `surface` all of the water and not only what the camera sees, because the crests keep their place in the area. A camera with a `turn` tilts the whole pond and is not supported.
 
-Water needs no copy of the screen. It mirrors what you hand it, so leave out what nobody would miss. In the browser each run of materials is one more draw call. Mirror everything first, then draw the lamps and then the surface.
+Water needs no copy of the screen. It mirrors what you hand it, so leave out what nobody would miss. In the browser each run of materials is one more draw call. Mirror everything first, then draw the lamps and then the surface. [Duskmere](../examples/duskmere) mirrored each tree next to the tree at first and needed 53 draw calls for a picture. One pass for all reflections made it 9.
 
 `water.frag` defines `material` with the numbers 0 and 1. To add shaders of your own, list your file after it, put `#define REND_OWN_MATERIAL` in a file before it, and call `water(which, uv, data, effects)` from your `material`. `first` moves the two numbers.
 
