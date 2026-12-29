@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { readGame } from "../../tools/export/project.mjs"
 import { root, wasm, streamModule } from "../../tools/pixels/build.mjs"
 import { opened, packPackets } from "../../tools/pixels/packet-art.mjs"
+import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { yieldDetail } from "../../platform/web/pictures.mjs"
 
 const {instance:{exports:api}} = await WebAssembly.instantiate(readFileSync(await streamModule("scalar",true,true,true)))
@@ -19,7 +20,7 @@ function solid(x, y, w, h, color) {
   return [place(x,w), place(y,h), (w*128 & 65535) | h*128 << 16, 0, 0, color, 0, 0]
 }
 
-function checkOpening(game) {
+function checkOpening(game, reference) {
   const start = game.blood_alloc((40+8*9+40)*4,16)
   const words = new Uint32Array(game.memory.buffer,start,40+8*9)
   const scratch = new Uint32Array(game.memory.buffer,start+words.byteLength,40)
@@ -62,6 +63,32 @@ function checkOpening(game) {
   for (let i=0;i<8;i++) words.set(solid(80*i,0,80,360,i%2 ? blue : gold),40+8*i)
   words[32] = 8
   assert.equal(run(1280,720).length,40)
+
+  // Compare ordered clears against the independent CPU renderer. Exercise
+  // clipped edges, repeated colors, overlap and large packed half-sizes.
+  let seed = 37
+  const pick = n => (seed = (Math.imul(seed,1664525)+1013904223) >>> 0) % n
+  for (let trial = 0; trial < 128; trial++) {
+    const scale = [1,32,127][trial%3]
+    words[36] = words[37] = 32*scale
+    words[32] = 1+trial%8
+    for (let i=0; i<words[32]; i++) {
+      const x = pick(40)-8, y = pick(40)-8
+      const w = 1+pick(32)-Math.min(x,0), h = 1+pick(32)-Math.min(y,0)
+      const color = [blue,gold,0x367420ff][pick(3)]
+      words.set(solid(x*scale,y*scale,w*scale,h*scale,color),40+i*8)
+    }
+    const plan = run(32,32)
+    assert(plan.length)
+    const pixels = new Uint8Array(32*32*4)
+    for (let i=3; i<pixels.length; i+=4) pixels[i] = 255
+    for (let i=0; i<plan.length; i+=5) {
+      const [l,t,r,b,c] = plan.slice(i,i+5)
+      const rgba = [c>>>24,c>>>16&255,c>>>8&255,255]
+      for (let y=t; y<b; y++) for (let x=l; x<r; x++) pixels.set(rgba,4*(y*32+x))
+    }
+    assert.deepEqual(pixels,new Uint8Array(reference.draw(words,32,32)),`opening list ${trial}`)
+  }
 }
 
 test("a page bitmap yields to the preview without waiting on a replay forever", async t => {
@@ -138,10 +165,11 @@ test("the exported browser presenter and standalone scalar decoder choose identi
   writeFileSync(manifest,JSON.stringify(config))
   const project = readGame(home)
   const {instance:{exports:game}} = await WebAssembly.instantiate(readFileSync(await wasm(project)))
-  await t.test("Blood accepts only pixel-exact opaque opening lists", () => checkOpening(game))
+  const reference = await quadPainter()
+  await t.test("Blood accepts only pixel-exact opaque opening lists", () => checkOpening(game,reference))
   const {instance:{exports:portable}} = await WebAssembly.instantiate(readFileSync(await wasm(project,false,true)))
   await t.test("the portable session uses the same plans without browser hooks", () => {
-    checkOpening(portable)
+    checkOpening(portable,reference)
     assert.equal(portable.rend_link_wait,undefined)
     assert.equal(portable.rend_black_page,undefined)
   })

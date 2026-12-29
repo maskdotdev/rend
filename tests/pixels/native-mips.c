@@ -1,6 +1,28 @@
 // Offscreen GL probe. Time the first complete mip separately from detail.
 // A readback also checks that the shader samples the intended colour at
 // the original pixel coordinates while level zero is still incomplete.
+#include <assert.h>
+#if defined(REND_OPENING) && !defined(_WIN32)
+#include <stdbool.h>
+// macOS GL has no completion query. Hold one real program behind the
+// same query a parallel driver would expose, then let GL verify the
+// actual link and pixels. All other jobs use the driver's capabilities.
+#ifdef __APPLE__
+#include <OpenGL/gl3.h>
+#else
+#define GL_GLEXT_PROTOTYPES
+#include <SDL3/SDL_opengl.h>
+#endif
+static bool held;
+static unsigned polls;
+static void query_link(GLuint program, GLenum key, GLint *value) {
+    if (held) {
+        assert(key == 0x91B1);
+        *value = ++polls == 3 ? GL_TRUE : GL_FALSE;
+    } else glGetProgramiv(program,key,value);
+}
+#define glGetProgramiv query_link
+#endif
 #include "quads.c"
 #include "cartridge.h"
 #ifdef REND_TEST_COLD
@@ -15,7 +37,6 @@ static SDL_IOStream *cached_prefix(const void *bytes, size_t length) {
 #define SDL_IOFromConstMem cached_prefix
 #endif
 #include "pictures.c"
-#include <assert.h>
 
 static void sample(GLuint program, uint8_t pixel[4]) {
     glUseProgram(program);
@@ -118,10 +139,23 @@ static void variants(const char *folder, char *error) {
     assert(!quads_clear(plan,2,square,64,64) && !quads_clear(plan,9,square,64,64));
     glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,drawn);
     assert(!memcmp(drawn,cleared,sizeof drawn));
+#ifndef _WIN32
+    const bool parallel = q->parallel;
+    q->parallel = true;
+    held = true;
+    polls = 0;
+#endif
     assert(quads_submit(q,art,size/4,true,error) && !quads_first(q));
     GLuint queued=q->pending.program;
     assert(queued && !q->program && quads_submit(q,art,size/4,true,error));
     assert(queued==q->pending.program);
+#ifndef _WIN32
+    assert(!polls && quads_waiting(q) && quads_waiting(q));
+    assert(!q->program && queued == q->pending.program);
+    assert(!quads_waiting(q) && !quads_waiting(q) && polls == 3);
+    held = false;
+    q->parallel = parallel;
+#endif
     complete(q);
     quads_hint(q,true);
     assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
