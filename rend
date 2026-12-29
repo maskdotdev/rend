@@ -211,6 +211,8 @@ case ${1:-} in
         esac ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay) if [ ! -f "${2:-}" ] && is_game "${2:-}"; then recording_command=1; fi ;;
+    # The Wispwake lab has commands of its own.
+    ota) case ${2:-} in game|pixels) recording_command=1 ;; esac ;;
 esac
 case ${1:-} in
     devices)
@@ -234,13 +236,11 @@ case ${1:-} in
         exec node "$root/tools/siege/cli.mjs" "$@"
         ;;
     ota)
-        command -v node >/dev/null 2>&1 || die 'OTA commands require Node.js 22.16 or newer.'
-        shift
-        if [ "${1:-}" = game ] || [ "${1:-}" = pixels ]; then
+        if [ -z "$recording_command" ]; then
+            command -v node >/dev/null 2>&1 || die 'The Wispwake update lab requires Node.js 22.16 or newer.'
             shift
-            exec node "$root/tools/pixels/updates.mjs" "$@"
+            exec node "$root/tools/ota/cli.mjs" "$@"
         fi
-        exec node "$root/tools/ota/cli.mjs" "$@"
         ;;
     dev|live)
         if [ -z "$recording_command" ]; then

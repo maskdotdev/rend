@@ -1,0 +1,128 @@
+// A private folder whose files are only ever replaced whole: state.json, a file per object named by its hash, and an empty file that
+// one process holds a lock on. The system drops the lock when that process ends, however it ends.
+//
+// What stands in the folder is not trusted. Whoever reads an object compares it with its hash.
+namespace projects
+
+priv const STORE_STATE: str = "state.json"
+priv const STORE_STATE_LIMIT: u64 = 65536
+priv const STORE_DRAFT: str = ".tmp"
+/// Only the owner may look inside: 0700 and 0600.
+priv const STORE_FOLDER: u32 = 0x1c0
+priv const STORE_FILE: u32 = 0x180
+
+priv struct Store { dir: str, held: std.os.Fd }
+
+priv fn store_open(dir: str) -> Store needs { std.sys.Fs } fails { Invalid } {
+    store_make(dir)?
+    let file = "$dir/lock"
+    let held = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .ReadWriteCreateNoFollow, STORE_FILE)? } catch {
+        std.sys.IoError { kind, .. } => fail Invalid { message: "Could not lock $file. ${path_failure(kind, "open", file).message}" }
+    }
+    errdefer std.sys.Fs.close_quiet(move held)
+    try { std.sys.Fs.lock(held, .ExclusiveNonBlocking)? } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => fail Invalid { message: "The update store $dir is already open." }
+        std.sys.IoError { kind, .. } => fail Invalid { message: "Could not lock $file. ${path_failure(kind, "lock", file).message}" }
+    }
+    // Only a crash leaves these behind. The lock proves that nobody writes them now.
+    for entry in path_list(dir)? {
+        if entry.name.ends_with(STORE_DRAFT) && store_named(entry.name[0..entry.name.len() - STORE_DRAFT.len()]) {
+            let _ = std.sys.Fs.remove("$dir/${entry.name}") ?? ()
+        }
+    }
+    Store { dir: dir.clone(), held: move held }
+}
+
+priv fn store_close(move s: Store) needs { std.sys.Fs } {
+    let Store { held, .. } = move s
+    std.sys.Fs.close_quiet(move held)
+}
+
+priv fn store_named(name: str) -> bool { name == STORE_STATE || release_hash(name) }
+
+/// Makes the folder and those above it that are missing. Each is on the disk before anything goes into it.
+priv fn store_make(dir: str) needs { std.sys.Fs } fails { Invalid } {
+    let missing: Vec<str> = []
+    let at = dir.clone()
+    while at != "" && !path_exists(at) { missing.push(at.clone()); at = path_folder(at) }
+    missing.reverse()
+    for one in missing {
+        try { std.sys.Fs.create_dir_mode(one, STORE_FOLDER)? } catch {
+            // Another process may have been faster.
+            std.sys.IoError { kind, .. } => { if !(kind is .Exists) { fail path_failure(kind, "mkdir", one) } }
+        }
+        store_sync(path_folder(one))?
+    }
+}
+
+/// Waits until the names in a folder are on the disk.
+priv fn store_sync(dir: str) needs { std.sys.Fs } fails { Invalid } {
+    let folder = if dir == "" { "/" } else { dir.clone() }
+    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder))? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "fsync", folder) }
+}
+
+/// Writes a new file and waits until it is on the disk. Fails when there is one already.
+priv fn store_write(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { Invalid } {
+    let fd = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)? } catch {
+        std.sys.IoError { kind: .Exists, .. } => fail Invalid { message: "EEXIST: file already exists, open '$path'" }
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path)
+    }
+    try {
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "write", path) }
+}
+
+/// Nothing when there is no such file. Never follows a planted link or waits for a pipe.
+priv fn store_load(s: Store, name: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Invalid } { store_read_file("${s.dir}/$name", limit)? }
+
+priv fn store_read_file(path: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Invalid } {
+    let name = std.path.file_name(path) ?? path
+    let info = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path)
+    }
+    if info.kind is .File {} else { fail Invalid { message: "$name is not a regular file" } }
+    release_fits(name, info.len, limit)?
+    try { .Some(std.sys.Fs.read_regular_bounded_nofollow(path, limit)?.view_of().to_vec()) } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "read", path) }
+}
+
+/// A crash leaves either the old file or the new one, never a mixture.
+priv fn store_save(s: Store, name: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid } {
+    let draft = "${s.dir}/$name$STORE_DRAFT"
+    {
+        errdefer { let _ = std.sys.Fs.remove(draft) ?? () }
+        store_write(draft, bytes, STORE_FILE)?
+        try { std.sys.Fs.rename(draft, "${s.dir}/$name")? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "rename", draft) }
+    }
+    store_sync(s.dir)?
+}
+
+/// The saved document, or nothing before the first.
+priv fn store_read(s: Store) -> Option<std.json.Value> needs { std.sys.Fs } fails { Invalid } {
+    let bytes = try { store_load(s, STORE_STATE, STORE_STATE_LIMIT)? } catch { Invalid { message } => fail store_trouble("read the update state", message) } ?? return .None
+    .Some(store_document(bytes) ?? fail store_trouble("read the update state", "The saved value is not an object."))
+}
+
+priv fn store_document(bytes: [u8]) -> Option<std.json.Value> {
+    let value = std.json.Value.parse(std.text.from_utf8(bytes.to_vec()) ?? return .None) ?? return .None
+    if value is .Object { .. } { .Some(value) } else { .None }
+}
+
+priv fn store_commit(s: Store, state: std.json.Value) needs { std.sys.Fs } fails { Invalid } {
+    let bytes = std.bytes.of_str(state.encode())
+    release_fits("The update state", bytes.len(), STORE_STATE_LIMIT)?
+    try { store_save(s, STORE_STATE, bytes)? } catch { Invalid { message } => fail store_trouble("save the update state", message) }
+}
+
+priv fn store_get(s: Store, hash: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Invalid } {
+    try { store_load(s, hash, RELEASE_OBJECT)? } catch { Invalid { message } => fail store_trouble("read object $hash", message) }
+}
+
+priv fn store_put(s: Store, hash: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid } {
+    release_fits("Object $hash", bytes.len(), RELEASE_OBJECT)?
+    try { store_save(s, hash, bytes)? } catch { Invalid { message } => fail store_trouble("save object $hash", message) }
+}
+
+priv fn store_trouble(goal: str, message: str) -> Invalid { Invalid { message: "Could not $goal. $message" } }
