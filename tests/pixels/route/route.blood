@@ -1,0 +1,67 @@
+namespace route
+
+// A fixed walk for tests/pixels/streaming-time.mjs. Two places, five large
+// pages and one small one. The stops repeat what a player does: look into
+// the next room and leave, walk on, turn back, and run.
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, stop: u32 = 0, arrivals: u32 = 0,
+    ready: [u32; 2] = [0; 2], zoom: u32 = 0
+}
+
+// The first and the second place, as two decimal digits.
+priv fn stop_at(n: u32) -> u32 {
+    let stops = [0u32, 12,10,12,10,12,10,12,10, 12,23,34,45,51, 12,23,12,23,12,23, 34,45,51,12,23,34,45,51, 16]
+    if n < 29 { stops[n.to_u64()] } else { stops[1+((n-29) % 28).to_u64()] }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn picture(w: Self, place: u32) -> u32 {
+        let both = stop_at(w.stop)
+        if place == 0 { both / 10 } else { both % 10 }
+    }
+
+    fn loaded(mut w: Self, place: u32, file: u32) {
+        w.ready[place.to_u64()] = file
+        w.arrivals += 1
+    }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.tick >= 36000 { return }
+        w.tick += 1
+        if input.keys & 2 != 0 { w.zoom = 1-w.zoom }
+        if input.keys & 1 != 0 {
+            w.stop += 1
+            w.ready = [0; 2]
+        }
+    }
+
+    // The camera moves on every tick, so a level of detail never hides
+    // behind a picture that was not drawn again.
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        let pan = w.tick % 512
+        for i in 0..2 {
+            let area = rend.area(i.to_i32() * 320, 0, 320, 360)
+            if w.ready[i] == 0 { c.solid(area, 0x102030ff); continue }
+            c.solid(area, 0x405060ff)
+            c.page(i.to_u32() + 1)
+            let from = if w.ready[i] == 6 { rend.Rect { x: 0, y: 0, w: 8, h: 8 } }
+                else if w.zoom != 0 { rend.Rect { x: 768+pan/4, y: 768, w: 256, h: 288 } }
+                else { rend.Rect { x: pan, y: 256, w: 1280, h: 1440 } }
+            c.sprite(area, from, 0xffffffff)
+        }
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.tick % 60 == 0 { 1 } else if w.tick % 60 == 30 { 2 } else { 0 }
+    }
+    fn outcome(w: Self) -> u32 { if w.tick == 36000 { 1 } else { 0 } }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.stop
+        fields[1] = w.arrivals
+        2
+    }
+}
