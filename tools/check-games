@@ -51,7 +51,7 @@ if "$full"; then
     fi
 fi
 if "$live"; then
-    node tests/games/background.mjs
-    node tests/games/live.mjs
+    ./tools/checks/run background
+    ./tools/checks/run live
     ./tools/checks/run portable
 fi

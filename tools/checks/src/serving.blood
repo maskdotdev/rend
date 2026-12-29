@@ -44,10 +44,13 @@ pub fn Serving.starts(mut s: Serving, mark: str) -> str needs { std.sys.Clock } 
 }
 
 /// Ends it as Ctrl-C does.
-priv fn serving_leave(move s: Serving) needs { std.sys.Process } {
+priv fn serving_leave(move s: Serving) needs { std.sys.Process } { let _ = serving_ended(move s) }
+
+/// The same. Says whether the command itself took it for a good end.
+priv fn serving_ended(move s: Serving) -> bool needs { std.sys.Process } {
     let Serving { child, .. } = move s
     let _ = try std.sys.Process.kill(child.pid().to_u64(), 2)
-    if (child.wait_within(10 * SECOND) ?? .None).is_some() { let _ = child.close_exit() ?? .Unknown } else { child.abort() }
+    if (child.wait_within(10 * SECOND) ?? .None).is_some() { (child.close_exit() ?? .Unknown) == .Code { code: 0 } } else { child.abort(); false }
 }
 
 priv fn fetched(b: Bench, url: str) -> str needs { std.sys.Process } fails { Wrong } {

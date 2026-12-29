@@ -12,6 +12,9 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
                          larger saves in the slots of a page and of a Mac window, with killed writers
   portable [GAME...] [--packages TARGETS]
                          the finished downloads in their SDL window, or only packages for these targets
+  live [--web] [GAME...]
+                         ./rend live with a page and a Mac window that show one run, or only with the page
+  background [GAME...]   ./rend live with a hidden Mac window, for these games or one of each renderer
   saves [store] [damage] [crash] [game]
                          a store for larger saves of update trials, with writers killed at every write
   screen [--browser] [--portable]
@@ -63,6 +66,8 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "fingers" if players => fingers(root, browser, portable)?,
         "bounded" if slots => bounded(root, browser, mac)?,
         "portable" => return portables(root, options)?,
+        "live" => return live_all(root, options)?,
+        "background" => return background(root, options)?,
         "saves" if parts => saves(root, options)?,
         "saves" if options.len() == 4 && options[0] == "--write" => saves_writer(options[1], options[2], options[3])?,
         "screen" if players => screen(root, browser, portable)?,
