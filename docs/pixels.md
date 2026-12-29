@@ -51,7 +51,7 @@ A sheet is one PNG with a few moments of a recording. Under each stand the input
 | `--count 12` | Twelve at equal distances, the start and the end included |
 | `--when 'hearts changed'` | Where a [condition](worlds.md#find-out-why) starts to hold, the first 12 times or `--count`. Typed worlds only |
 
-A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end.
+A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end. Otherwise both say what a [replay without a picture](worlds.md#find-out-why) says, with the first moment and field that differ if an earlier build still reproduces the run.
 
 ## Look closely at a movement
 
@@ -66,12 +66,14 @@ A swing that is drawn after its hit has landed passes every test. Look at it tic
 
 - **`--at FROM-TO`** takes every tick of a range, and `FROM-TO/STEP` every one of so many. Ranges and single inputs mix, as in `0,298-310/2`.
 - **`--crop X,Y,WIDTH,HEIGHT`** shows only this part of the stage, in game pixels. A sheet then holds as many moments as fit into 1,568 x 3,136 pixels and says how many that are. It never shrinks them.
-- **`--zoom N`** enlarges a crop up to eight times. A game with quads is really drawn at that size, as long as its whole stage would then have no side above 4,096 pixels, or 8,192 in Chromium. Other games have no more pixels, so each is repeated.
+- **`--zoom N`** enlarges a crop up to eight times. A game with quads is really drawn at that size, as long as its whole stage would then have no side above 4,096 pixels, or 8,192 in a browser. Other games have no more pixels, so each is repeated.
 - **`--between N`** gives N pictures for each tick, as a display with N times 60 pictures a second shows them. `302.25` is a quarter of the way from tick 302 to 303. Where players show a tick only as a whole, there is one picture and the label says `whole`. That happens when the clock of [`describe`](worlds.md#what-each-function-does) stands still or skips.
 - **`--against RULES`** puts the same moments of an earlier build below these. Every report of a sheet names its `build`, so make one before an edit and pass its name afterwards. Both builds must reach the final world of the recording, which holds as long as only the drawing changed. Otherwise `./rend inspect --against` finds the first difference. Only the Blood code is the earlier one. Both rows use today's artwork and shader.
 - **A name that ends in `.mp4`** makes a silent video of one range, or of the whole recording, with up to 3,600 pictures. `--slow N` makes it up to 16 times as slow. It needs an installed `ffmpeg`. With `--against` the two builds stand side by side.
 
-A game with quads and its own `fragment` shader is drawn by Chromium here too, on a Mac with the graphics card. `drawnBy` in the report names it. Another card or a computer without one rounds colors a little differently, so make both sheets of a comparison on the same computer.
+A game with quads and its own `fragment` shader is drawn by a browser here too, on a Mac with the graphics card. That needs Chrome, Chromium, Edge or Brave, and nothing else. Rend opens it without a window and with an empty profile. `REND_BROWSER=/path/to/browser` chooses another one. `drawnBy` in the report names the graphics card. Another card or a computer without one rounds colors a little differently, so make both sheets of a comparison on the same computer.
+
+The first picture after an edit builds the game and its shaders once. A large world, such as Grand Siege, then gets a program of its own for its pictures, which takes about five seconds. Later sheets reuse it.
 
 ## See what an edit changed
 
@@ -107,7 +109,7 @@ Run `./rend pack sunskip` to make a presentation without Node or Bun. The comman
 
 For a project font put a TrueType file inside `assets/` and use `"fonts": [{"file": "face.ttf", "size": 24}]` in the recipe. Blood rasterizes printable ASCII at build time with nonzero winding and four-bit coverage. It reads Unicode cmap 4 or 12 and quadratic glyf outlines, including composites. It ignores hinting and uses the default outlines of variable fonts. WOFF2 and CFF containers are unsupported here. The player receives only the masks and advances. Keep a bundled family for exact historical pixels.
 
-The export host uses the same packer after running any required artwork recipe. For a recipe that already produced its files, pass `--art PATH.rpk` for the game block and `--atlas PATH.png` for a generated atlas when the presentation declares one. Blood validates the exact zlib stream, normalizes a word count to bytes and keeps the original compressed bytes for standalone blocks. Producing those files from a JavaScript recipe still needs its host.
+Every build uses the same packer, also after running an artwork recipe. For a recipe that already produced its files, pass `--art PATH.rpk` for the game block and `--atlas PATH.png` for a generated atlas when the presentation declares one. Blood validates the exact zlib stream, normalizes a word count to bytes and keeps the original compressed bytes for standalone blocks. Producing those files from a JavaScript recipe still needs its host.
 
 For raw frame capture, pipe **one to 64 complete frames** from a sprite or stage session into `./rend render GAME`. This is a binary interface. A frame contains 12,328 little-endian 32-bit words, including unused packet slots, as in the [preview protocol](preview-protocol.md). Each output picture has width × height × 4 bytes in RGBA order, top row first. Provide a fresh output file. A recording contains inputs and needs replay before it can supply frames.
 
@@ -241,7 +243,7 @@ In `export.json`, set the resolution, world size and controls. `keys` is the uni
 
 Pick a unique four-character recording header in `tape.magic` so the player can refuse another game’s recordings. Run `./tools/check-games` to catch duplicate headers and app IDs.
 
-Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/pixels/host.mjs) lists the codes both players understand. Rend reserves `KeyV` for saving a recording.
+Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/export/projects/src/core.blood) lists the codes both players understand. Rend reserves `KeyV` for saving a recording.
 
 `KeyF` toggles full screen unless the game binds it. A bound F reaches `tick` like any other key. Full screen then stays on Control-Command-F on the Mac. To offer it with the mouse in both players, define `pub fn pointer(screen: u32, x: u32, y: u32) -> u32` and return `rend.pixels.FULLSCREEN` over your own button. The Mac also has [window buttons](#window-buttons). In a typed world `rend.pixels.SETTINGS` opens the [settings](worlds.md#show-the-settings-from-your-own-button).
 
@@ -318,14 +320,14 @@ pub fn window(screen: u32, hover: u32, full: bool, mut pixels: [u32]) -> u32 {
 - **Policies** use names in `policies` array order. Supply `pub fn agent(s: [u32], policy: u32) -> u32` for the next key mask, `pub fn start_profile(policy: u32) -> u32` for the disposable starting profile and `pub fn outcome(s: [u32]) -> u32` for running (0), won (1) or lost (2). The single-run tool and the batch worker use these same functions.
 - **Observations** use `metrics` in declaration order. Each value selects `sum`, `max` or `last`. Supply `pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32`. Return the number written, or zero on an unsupported version or capacity. The `observations` version defaults to 1. Change it when the meaning or order of fields changes.
 - **Recordings** store the seed, initial profile, input runs, final world hash and checksum. Without `tape`, the format is `RND1`, the file extension is `.tape` and the profile mask is zero. Without `metrics`, a playtest reports an empty metrics object. To version the rules, set `tape` as in [Quiver's project](../examples/quiver/export.json). List four-character identifiers oldest first. The position plus one selects the rule version. Add `tick_version` to support older rules. New recordings use the last version. The duration limit is one hour.
-- **Sprites and sound** use `art: true` and [an asset list](../examples/riftfall/assets/pack.json). The [packer](../tools/art/pack.mjs) reads the listed files. The [atlas](../engine/src/atlas.blood) prepares them in Blood. `audio` supplies the sample rate. Return a bit per requested clip from `sound`, in the order of the sound list. The player delivers cues on a tick, independently of drawing.
+- **Sprites and sound** use `art: true` and [an asset list](../examples/riftfall/assets/pack.json). The [packer](../tools/export/projects/src/packet_parts.blood) reads the listed files. The [atlas](../engine/src/atlas.blood) prepares them in Blood. `audio` supplies the sample rate. Return a bit per requested clip from `sound`, in the order of the sound list. The player delivers cues on a tick, independently of drawing.
 - **Custom art** can use a single prepared block in place of the asset list. For example, put `{"prepared":{"from":"field","art":"scene.rpk","icon":"Scene.icns"}}` in `assets/pack.json`. The builder runs trusted repository code in `examples/field/art.mjs`. Its `packArt(out)` writes the named files in `out` and returns the paths it read for caching. The block starts with a little-endian 32-bit length in bytes or words, followed by one zlib stream of whole words. Blood receives the inflated words in `prepare`. The icon is optional and requires `icon: true`.
 - **Demos** use the first policy and restart on a win or loss by default. A game can supply `spectator(s)` to choose other inputs or return `rend.pixels.AGAIN`. With no policies, set `"demo": true` to use that callback. Set `"demo": false` to opt out.
 - **Saves** require a pair of storage keys in `save`, a profile mask in `tape.profile`, and a `profile` function. Only live play can offer a write. A failed write is retried. Seeded runs, demos, replays and practice stay disposable.
 - **Screens and controls** can supply `describe`, `pointer`, `touch` and `pad`. A screen change releases held keys. Pointer hits use the last presented screen. A pad receives its device layout explicitly. See [Riftfall's input rules](../examples/riftfall/src/session.blood).
 - **Practice** in a [typed world](worlds.md#take-over-a-loss-in-a-player) works from a recording with no extra game hooks. A game with numbered words reserves `history` words. Implement `open_history`, `live` and `practice` to keep a branch distinct from the genuine run. A jump changes its stamp and resets interpolation. [Last Light](../examples/riftfall/src/last_light.blood) uses this to replay a defeat.
 
-[The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/pixels/session.mjs) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
+[The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/export/projects/src/player_text.blood) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
 
 ## Build and verify
 

@@ -77,3 +77,12 @@ test "parted: equal numbers with other bits are not called the same" {
     assert parted_bits(field(report, "bits"), 0, "here", "in the other")
         == "No field reads differently, but the worlds first differ in bits at moment 1: word 1, f, is 0 here and 2147483648 in the other"
 }
+
+test "parted: only a run that went wrong is asked about again" {
+    assert parted_played(PICTURE_DIVERGED)
+    assert parted_played("The module stopped in rend_advance: it divided by zero")
+    assert parted_played("Wasm refused rend_advance")
+    for other in ["The module stopped in rend_draw: it divided by zero", "Wasm refused rend_draw", "out.png already exists", "Recording checksum does not match."] {
+        assert !parted_played(other)
+    }
+}

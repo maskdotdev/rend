@@ -1,0 +1,489 @@
+// Writes the tree as text without a space or a sign that it does not need.
+namespace bundle
+
+/// `ends` says that a semicolon belongs here unless a brace closes next. `blind` leaves out the names that get short ones.
+struct Out { bytes: std.bytes.Bytes, ends: bool = false, blind: bool = false }
+
+fn write(t: Tree, blind: bool) -> str {
+    let o = Out { bytes: std.bytes.Bytes.new(), blind }
+    for m in 0..t.modules.len() { for one in kids(t, t.modules[m].root) { write_statement(t, mut o, one) } }
+    o.bytes.into_str_lossy()
+}
+
+fn put(mut o: Out, text: str) {
+    if text.len() == 0 { return }
+    let next = text.byte(0)
+    if o.ends {
+        o.ends = false
+        if next != '}' { o.bytes.push_byte(';') }
+    }
+    let size = o.bytes.len()
+    if size > 0 {
+        let last = o.bytes.byte(size - 1)
+        // `a in b`, `a + +b`, `a / /b/` and `<!--`, which starts a comment in a plain script.
+        if letter(last) && letter(next) || last == next && (next == '+' || next == '-' || next == '/') || last == '<' && next == '!' { o.bytes.push_byte(' ') }
+    }
+    o.bytes.push_str(text)
+}
+
+fn end(mut o: Out) { o.ends = true }
+
+fn put_name(t: Tree, mut o: Out, n: u32) {
+    let s = t.symbols[final(t, node(t, n).sym).to_u64()]
+    if node(t, n).sym == 0 { put(mut o, word(t, n)) }
+    else if o.blind { put(mut o, "$") }
+    else { put(mut o, t.words[(if s.short != 0 { s.short } else { s.name }).to_u64()]) }
+}
+
+/// The name that a Name has in the end.
+fn named(t: Tree, n: u32) -> u32 {
+    let s = t.symbols[final(t, node(t, n).sym).to_u64()]
+    if node(t, n).sym == 0 { node(t, n).text } else if s.short != 0 { s.short } else { s.name }
+}
+
+// ---- Statements ----
+
+fn write_statement(t: Tree, mut o: Out, n: u32) {
+    let list = kids(t, n)
+    match kind(t, n) {
+        .Block => write_block(t, mut o, n),
+        .Expression => {
+            // Braces and `function` at the start of a statement mean something else.
+            let first = leftmost(t, list[0])
+            let hidden = first == .Object || first == .Function || first == .Class
+            if hidden { put(mut o, "(") }
+            write_value(t, mut o, list[0], 0)
+            if hidden { put(mut o, ")") }
+            end(mut o)
+        },
+        .Var => { write_var(t, mut o, n, false); end(mut o) },
+        .Function => write_function(t, mut o, n),
+        .Class => write_class(t, mut o, n),
+        .If => {
+            put(mut o, "if(")
+            write_value(t, mut o, list[0], 0)
+            put(mut o, ")")
+            let other = kind(t, list[2]) != .None
+            // An `else` belongs to the last `if` without one.
+            if other && dangles(t, list[1]) {
+                put(mut o, "{")
+                write_statement(t, mut o, single(t, list[1]))
+                o.ends = false
+                put(mut o, "}")
+            } else { write_body(t, mut o, list[1]) }
+            if other { put(mut o, "else"); write_body(t, mut o, list[2]) }
+        },
+        .For => {
+            put(mut o, "for(")
+            if kind(t, list[0]) == .Var { write_var(t, mut o, list[0], true) } else if kind(t, list[0]) != .None { write_free_of_in(t, mut o, list[0]) }
+            put(mut o, ";")
+            if kind(t, list[1]) != .None { write_value(t, mut o, list[1], 0) }
+            put(mut o, ";")
+            if kind(t, list[2]) != .None { write_value(t, mut o, list[2], 0) }
+            put(mut o, ")")
+            write_body(t, mut o, list[3])
+        },
+        .ForIn | .ForOf => {
+            put(mut o, if has(t, n, AWAIT) { "for await(" } else { "for(" })
+            if kind(t, list[0]) == .Var { write_var(t, mut o, list[0], true) } else { write_value(t, mut o, list[0], 17) }
+            put(mut o, if kind(t, n) == .ForOf { "of" } else { "in" })
+            write_value(t, mut o, list[1], if kind(t, n) == .ForOf { 1 } else { 0 })
+            put(mut o, ")")
+            write_body(t, mut o, list[2])
+        },
+        .While => { put(mut o, "while("); write_value(t, mut o, list[0], 0); put(mut o, ")"); write_body(t, mut o, list[1]) },
+        .Do => {
+            put(mut o, "do")
+            write_body(t, mut o, list[0])
+            put(mut o, "while(")
+            write_value(t, mut o, list[1], 0)
+            put(mut o, ")")
+            end(mut o)
+        },
+        .Return | .Throw => {
+            put(mut o, if kind(t, n) == .Return { "return" } else { "throw" })
+            if kind(t, list[0]) != .None { write_value(t, mut o, list[0], 0) }
+            end(mut o)
+        },
+        .Break | .Continue => {
+            put(mut o, if kind(t, n) == .Break { "break" } else { "continue" })
+            put(mut o, word(t, n))
+            end(mut o)
+        },
+        .Try => {
+            put(mut o, "try")
+            write_block(t, mut o, list[0])
+            if kind(t, list[2]) != .None {
+                put(mut o, "catch")
+                if kind(t, list[1]) != .None { put(mut o, "("); write_value(t, mut o, list[1], 1); put(mut o, ")") }
+                write_block(t, mut o, list[2])
+            }
+            if kind(t, list[3]) != .None { put(mut o, "finally"); write_block(t, mut o, list[3]) }
+        },
+        .Switch => {
+            put(mut o, "switch(")
+            write_value(t, mut o, list[0], 0)
+            put(mut o, "){")
+            for one in list[1..] {
+                let steps = kids(t, one)
+                if kind(t, steps[0]) == .None { put(mut o, "default") } else { put(mut o, "case"); write_value(t, mut o, steps[0], 0) }
+                put(mut o, ":")
+                for step in steps[1..] { write_statement(t, mut o, step) }
+            }
+            put(mut o, "}")
+        },
+        .Label => { put(mut o, word(t, n)); put(mut o, ":"); write_body(t, mut o, list[0]) },
+        .Debugger => { put(mut o, "debugger"); end(mut o) },
+        _ => ()
+    }
+}
+
+fn write_block(t: Tree, mut o: Out, n: u32) {
+    put(mut o, "{")
+    for one in kids(t, n) { write_statement(t, mut o, one) }
+    put(mut o, "}")
+}
+
+/// The only statement in a block that needs no braces, or the statement itself.
+fn single(t: Tree, n: u32) -> u32 {
+    let at = n
+    while kind(t, at) == .Block && node(t, at).first != 0 && node(t, at).first == node(t, at).last && !declares(t, [node(t, at).first]) { at = node(t, at).first }
+    at
+}
+
+/// Whether an `else` after this would become part of it.
+fn dangles(t: Tree, n: u32) -> bool {
+    let at = single(t, n)
+    match kind(t, at) {
+        .If => kind(t, kid(t, at, 2)) == .None || dangles(t, kid(t, at, 2)),
+        .For | .ForIn | .ForOf | .While | .Label => dangles(t, node(t, at).last),
+        _ => false
+    }
+}
+
+/// What a loop or a condition runs.
+fn write_body(t: Tree, mut o: Out, n: u32) {
+    let one = single(t, n)
+    if empty(t, one) { put(mut o, ";") } else { write_statement(t, mut o, one) }
+}
+
+fn write_var(t: Tree, mut o: Out, n: u32, free: bool) {
+    put(mut o, word(t, n))
+    let many = false
+    for one in kids(t, n) {
+        if many { put(mut o, ",") }
+        many = true
+        write_value(t, mut o, kid(t, one, 0), 1)
+        if kind(t, kid(t, one, 1)) == .None { continue }
+        put(mut o, "=")
+        if free && holds_in(t, kid(t, one, 1)) { put(mut o, "("); write_value(t, mut o, kid(t, one, 1), 0); put(mut o, ")") }
+        else { write_value(t, mut o, kid(t, one, 1), 1) }
+    }
+}
+
+/// Whether `in` stands somewhere in here, where the head of a loop could take it for its own.
+fn holds_in(t: Tree, n: u32) -> bool {
+    if kind(t, n) == .Binary && says(t, n, "in") { return true }
+    if kind(t, n) == .Function && !has(t, n, ARROW) { return false }
+    for one in kids(t, n) { if holds_in(t, one) { return true } }
+    false
+}
+fn write_free_of_in(t: Tree, mut o: Out, n: u32) {
+    let hidden = holds_in(t, n)
+    if hidden { put(mut o, "(") }
+    write_value(t, mut o, n, 0)
+    if hidden { put(mut o, ")") }
+}
+
+// ---- Values ----
+
+/// The part that the text of a value starts with.
+fn leftmost(t: Tree, n: u32) -> Kind {
+    match kind(t, n) {
+        .Binary | .Assign | .Choose | .Call | .Member | .Index | .Tagged | .Sequence => leftmost(t, kid(t, n, 0)),
+        .Update => if has(t, n, PREFIX) { .Update } else { leftmost(t, kid(t, n, 0)) },
+        .Function => if has(t, n, ARROW) { .Params } else { .Function },
+        _ => kind(t, n)
+    }
+}
+
+/// How tightly the outermost sign of a value binds. A comma has 0, and what needs no parentheses anywhere 20.
+fn level(t: Tree, n: u32) -> u64 {
+    match kind(t, n) {
+        .Sequence => 0,
+        .Assign | .Yield | .Spread => 1,
+        .Function => if has(t, n, ARROW) { 1 } else { 20 },
+        .Choose => 2,
+        .Binary => 2 + binds(word(t, n)),
+        .Unary | .Await | .True | .False | .Undefined => 15,
+        .Update => 16,
+        .New => if alone(t, n) { 17 } else { 20 },
+        .Call | .Import => 18,
+        _ => 20
+    }
+}
+
+/// Whether a chain with ?. goes through here. Parentheses around it end the chain.
+fn chained(t: Tree, n: u32) -> bool {
+    match kind(t, n) {
+        .Member | .Index | .Call => has(t, n, OPTIONAL) || !has(t, kid(t, n, 0), GROUPED) && chained(t, kid(t, n, 0)),
+        _ => false
+    }
+}
+
+/// Whether the class or function to make something of is found through a call.
+fn called(t: Tree, n: u32) -> bool {
+    match kind(t, n) {
+        .Call | .Import => true,
+        .Member | .Index | .Tagged => called(t, kid(t, n, 0)) || chained(t, n),
+        _ => false
+    }
+}
+
+fn write_value(t: Tree, mut o: Out, n: u32, least: u64) {
+    if level(t, n) < least {
+        put(mut o, "(")
+        write_inside(t, mut o, n)
+        put(mut o, ")")
+    } else { write_inside(t, mut o, n) }
+}
+
+/// A `new` that gets nothing needs its parentheses only before a member.
+fn alone(t: Tree, n: u32) -> bool { kind(t, n) == .New && node(t, n).first == node(t, n).last }
+
+/// What stands before a point, a bracket or a call.
+fn write_object(t: Tree, mut o: Out, n: u32) {
+    if alone(t, n) { write_inside(t, mut o, n); put(mut o, "()"); return }
+    let hidden = has(t, n, GROUPED) && chained(t, n)
+    if hidden { put(mut o, "(") }
+    write_value(t, mut o, n, if hidden { 0 } else { 18 })
+    if hidden { put(mut o, ")") }
+}
+
+fn write_list(t: Tree, mut o: Out, list: [u32]) {
+    let many = false
+    for one in list {
+        if many { put(mut o, ",") }
+        many = true
+        write_value(t, mut o, one, 1)
+    }
+}
+
+fn write_inside(t: Tree, mut o: Out, n: u32) {
+    let list = kids(t, n)
+    match kind(t, n) {
+        .Name => put_name(t, mut o, n),
+        .Word | .Pattern => put(mut o, word(t, n)),
+        .Number => put(mut o, short_number(word(t, n))),
+        .Text => put(mut o, short_text(word(t, n))),
+        .Template => write_template(t, mut o, list),
+        .This => put(mut o, "this"),
+        .Super => put(mut o, "super"),
+        .Null => put(mut o, "null"),
+        .True => put(mut o, "!0"),
+        .False => put(mut o, "!1"),
+        .Undefined => put(mut o, "void 0"),
+        .Meta => put(mut o, "import.meta"),
+        .Target => put(mut o, "new.target"),
+        .Array => {
+            put(mut o, "[")
+            let many = false
+            for one in list {
+                if many { put(mut o, ",") }
+                many = true
+                if kind(t, one) != .Hole { write_value(t, mut o, one, 1) }
+            }
+            // A comma after the last hole would end the list otherwise.
+            if list.len() > 0 && kind(t, list[list.len() - 1]) == .Hole { put(mut o, ",") }
+            put(mut o, "]")
+        },
+        .Object => {
+            put(mut o, "{")
+            let many = false
+            for one in list {
+                if many { put(mut o, ",") }
+                many = true
+                if kind(t, one) == .Property { write_property(t, mut o, one) } else { write_value(t, mut o, one, 1) }
+            }
+            put(mut o, "}")
+        },
+        .Function => write_function(t, mut o, n),
+        .Class => write_class(t, mut o, n),
+        .Unary => { put(mut o, word(t, n)); write_value(t, mut o, list[0], 15) },
+        .Update => {
+            if has(t, n, PREFIX) { put(mut o, word(t, n)) }
+            write_value(t, mut o, list[0], if has(t, n, PREFIX) { 15 } else { 17 })
+            if !has(t, n, PREFIX) { put(mut o, word(t, n)) }
+        },
+        .Binary => {
+            let mine = level(t, n)
+            let sign = word(t, n)
+            write_side(t, mut o, list[0], if sign == "**" { 16 } else { mine }, sign)
+            put(mut o, sign)
+            write_side(t, mut o, list[1], if sign == "**" { mine } else { mine + 1 }, sign)
+        },
+        .Assign => { write_value(t, mut o, list[0], 1); put(mut o, word(t, n)); write_value(t, mut o, list[1], 1) },
+        .Choose => {
+            write_value(t, mut o, list[0], 3)
+            put(mut o, "?")
+            write_value(t, mut o, list[1], 1)
+            put(mut o, ":")
+            write_value(t, mut o, list[2], 1)
+        },
+        .Call => {
+            write_object(t, mut o, list[0])
+            put(mut o, if has(t, n, OPTIONAL) { "?.(" } else { "(" })
+            write_list(t, mut o, list[1..])
+            put(mut o, ")")
+        },
+        .New => {
+            put(mut o, "new")
+            let hidden = called(t, list[0])
+            if hidden { put(mut o, "(") }
+            write_value(t, mut o, list[0], if hidden { 0 } else { 19 })
+            if hidden { put(mut o, ")") }
+            if alone(t, n) { return }
+            put(mut o, "(")
+            write_list(t, mut o, list[1..])
+            put(mut o, ")")
+        },
+        .Import => { put(mut o, "import("); write_list(t, mut o, list); put(mut o, ")") },
+        .Member => {
+            // The point of `1.toString` would belong to the number.
+            let whole = kind(t, list[0]) == .Number
+            if whole { put(mut o, "(") }
+            write_object(t, mut o, list[0])
+            if whole { put(mut o, ")") }
+            put(mut o, if has(t, n, OPTIONAL) { "?." } else { "." })
+            put(mut o, word(t, n))
+        },
+        .Index => {
+            write_object(t, mut o, list[0])
+            put(mut o, if has(t, n, OPTIONAL) { "?.[" } else { "[" })
+            write_value(t, mut o, list[1], 0)
+            put(mut o, "]")
+        },
+        .Tagged => { write_object(t, mut o, list[0]); write_value(t, mut o, list[1], 0) },
+        .Sequence => write_list(t, mut o, list),
+        .Spread => { put(mut o, "..."); write_value(t, mut o, list[0], 1) },
+        .Await => { put(mut o, "await"); write_value(t, mut o, list[0], 15) },
+        .Yield => {
+            put(mut o, if has(t, n, GENERATOR) { "yield*" } else { "yield" })
+            if kind(t, list[0]) != .None { write_value(t, mut o, list[0], 1) }
+        },
+        _ => ()
+    }
+}
+
+/// One side of a sign with two. `??` stands beside `&&` and `||` only in parentheses.
+fn write_side(t: Tree, mut o: Out, n: u32, least: u64, sign: str) {
+    let own = if kind(t, n) == .Binary { word(t, n) } else { "" }
+    let mixed = sign == "??" && (own == "&&" || own == "||") || own == "??" && (sign == "&&" || sign == "||")
+    write_value(t, mut o, n, if mixed { 20 } else { least })
+}
+
+fn write_template(t: Tree, mut o: Out, list: [u32]) {
+    put(mut o, "`")
+    for one in list {
+        if kind(t, one) == .Quasi { o.bytes.push_str(word(t, one)); continue }
+        o.bytes.push_str("$${")
+        write_value(t, mut o, one, 0)
+        o.bytes.push_byte('}')
+    }
+    o.bytes.push_byte('`')
+}
+
+fn write_function(t: Tree, mut o: Out, n: u32) {
+    let list = kids(t, n)
+    if has(t, n, ASYNC) && !has(t, n, METHOD) { put(mut o, "async") }
+    let params = kids(t, list[1])
+    if has(t, n, ARROW) {
+        if params.len() == 1 && kind(t, params[0]) == .Name { write_value(t, mut o, params[0], 0) } else {
+            put(mut o, "(")
+            write_list(t, mut o, params)
+            put(mut o, ")")
+        }
+        put(mut o, "=>")
+        if kind(t, list[2]) == .Block { write_block(t, mut o, list[2]); return }
+        let hidden = leftmost(t, list[2]) == .Object
+        if hidden { put(mut o, "(") }
+        write_value(t, mut o, list[2], if hidden { 0 } else { 1 })
+        if hidden { put(mut o, ")") }
+        return
+    }
+    if !has(t, n, METHOD) {
+        put(mut o, if has(t, n, GENERATOR) { "function*" } else { "function" })
+        if kind(t, list[0]) == .Name { put_name(t, mut o, list[0]) }
+    }
+    put(mut o, "(")
+    write_list(t, mut o, params)
+    put(mut o, ")")
+    write_block(t, mut o, list[2])
+}
+
+fn write_property(t: Tree, mut o: Out, n: u32) {
+    let list = kids(t, n)
+    if has(t, n, STATIC) { put(mut o, "static") }
+    if has(t, n, FIELD) && kind(t, list[0]) == .Block { write_block(t, mut o, list[0]); return }
+    if has(t, n, GETTER) { put(mut o, "get") }
+    if has(t, n, SETTER) { put(mut o, "set") }
+    if has(t, n, METHOD) && has(t, list[1], ASYNC) { put(mut o, "async") }
+    if has(t, n, METHOD) && has(t, list[1], GENERATOR) { put(mut o, "*") }
+    if !has(t, n, FIELD | METHOD | GETTER | SETTER | COMPUTED) && kind(t, list[0]) == .Word {
+        // `{ a: a }` says it once, and so does `{ a = 1 }` in a pattern.
+        let given = if has(t, n, SHORT) && kind(t, list[1]) == .Assign { kid(t, list[1], 0) } else { list[1] }
+        if kind(t, given) == .Name && named(t, given) == node(t, list[0]).text && !o.blind {
+            write_value(t, mut o, list[1], 1)
+            return
+        }
+    }
+    if has(t, n, COMPUTED) { put(mut o, "["); write_value(t, mut o, list[0], 1); put(mut o, "]") } else { write_value(t, mut o, list[0], 0) }
+    if has(t, n, METHOD | GETTER | SETTER) { write_function(t, mut o, list[1]) }
+    else if has(t, n, FIELD) {
+        if kind(t, list[1]) != .None { put(mut o, "="); write_value(t, mut o, list[1], 1) }
+        end(mut o)
+    } else { put(mut o, ":"); write_value(t, mut o, list[1], 1) }
+}
+
+fn write_class(t: Tree, mut o: Out, n: u32) {
+    let list = kids(t, n)
+    put(mut o, "class")
+    if kind(t, list[0]) == .Name { put_name(t, mut o, list[0]) }
+    if kind(t, list[1]) != .None { put(mut o, "extends"); write_value(t, mut o, list[1], 18) }
+    put(mut o, "{")
+    for one in list[2..] { write_property(t, mut o, one) }
+    put(mut o, "}")
+}
+
+// ---- Numbers and texts ----
+
+fn short_number(raw: str) -> str {
+    let text = raw.replace("_", "")
+    if text.ends_with("n") { return text }
+    let c = if text.len() > 1 { text.byte(1) } else { 0u8 }
+    if text.byte(0) == '0' && c != 0 && !digit(c) && c != '.' && c != 'e' && c != 'E' {
+        let whole = number_of(text) ?? return text
+        let plain = "${whole.to_u64()}"
+        return if plain.len() <= text.len() { short_number(plain) } else { text }
+    }
+    if text.contains("e") || text.contains("E") { return text }
+    if text.contains(".") {
+        while text.ends_with("0") { text = text[..text.len() - 1].clone() }
+        if text.ends_with(".") { text = text[..text.len() - 1].clone() }
+        if text == "" { return "0" }
+        if text.starts_with("0.") { text = text[1..].clone() }
+        if !text.starts_with(".00") { return text }
+        let start = 1u64
+        while text.byte(start) == '0' { start += 1 }
+        let small = "${text[start..]}e-${text.len() - 1}"
+        return if small.len() < text.len() { small } else { text }
+    }
+    let zeros = 0u64
+    while zeros < text.len() && text.byte(text.len() - 1 - zeros) == '0' { zeros += 1 }
+    if zeros >= 3 && zeros < text.len() { "${text[..text.len() - zeros]}e$zeros" } else { text }
+}
+
+/// A text in double quotes like all the others, if that costs nothing.
+fn short_text(raw: str) -> str {
+    if raw.starts_with("\"") || raw.contains("\"") || raw.contains("\\") { raw.clone() } else { "\"${raw[1..raw.len() - 1]}\"" }
+}

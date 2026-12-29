@@ -17,3 +17,11 @@ export async function dispatch(operation, [name, ...args]) {
   if (typeof adapter[operation] !== "function") throw Error(`The development server must export ${operation}(game, args)`)
   return adapter[operation](game, args.filter(arg => arg !== "--server"))
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const [command, ...args] = process.argv.slice(2)
+  dispatch(command === "live" ? "control" : "start", args).catch(error => {
+    console.error(`${command}: ${error.message}`)
+    process.exitCode = 1
+  })
+}

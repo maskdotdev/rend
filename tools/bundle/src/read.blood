@@ -1,0 +1,879 @@
+// Reads the JavaScript of a module into a tree. A pattern such as { a, b = 1 } is read like the value that looks the
+// same, and names.blood takes it for what it is where names are declared or written.
+namespace bundle
+
+fn is_sign(t: Tree, text: str) -> bool { t.token.mark == .Sign && t.words[t.token.text.to_u64()] == text }
+fn is_word(t: Tree, text: str) -> bool { t.token.mark == .Word && t.words[t.token.text.to_u64()] == text }
+fn token_text(t: Tree) -> str { t.words[t.token.text.to_u64()].clone() }
+
+fn accept(mut t: Tree, text: str) -> bool fails { Invalid } {
+    if !is_sign(t, text) { return false }
+    advance(mut t)?
+    true
+}
+fn accept_word(mut t: Tree, text: str) -> bool fails { Invalid } {
+    if !is_word(t, text) { return false }
+    advance(mut t)?
+    true
+}
+fn expect(mut t: Tree, text: str) fails { Invalid } {
+    if !accept(mut t, text)? { fail unexpected(t, "'$text'") }
+}
+fn unexpected(t: Tree, wanted: str) -> Invalid {
+    let found = match t.token.mark { .End => "the end of the file", .Template => "a template", _ => "'${token_text(t)}'" }
+    wrong(t, t.token.from, "expected $wanted instead of $found")
+}
+
+/// The first byte of the token after this one, and whether a line ends before it.
+fn ahead(t: Tree) -> (u64, bool) fails { Invalid } {
+    let next = skip(t, t.token.to)?
+    (next.0, next.1)
+}
+
+fn semicolon(mut t: Tree) fails { Invalid } {
+    if accept(mut t, ";")? || is_sign(t, "}") || t.token.mark == .End || t.token.line { return }
+    fail unexpected(t, "a new line or ';'")
+}
+
+/// Words that cannot name anything in a module.
+fn reserved(text: str) -> bool {
+    match text {
+        "break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do" | "else" | "enum" |
+        "export" | "extends" | "false" | "finally" | "for" | "function" | "if" | "import" | "in" | "instanceof" | "new" | "null" |
+        "return" | "super" | "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with" | "yield" |
+        "let" | "static" | "implements" | "interface" | "package" | "private" | "protected" | "public" | "await" | "eval" |
+        "arguments" => true,
+        _ => false
+    }
+}
+
+/// A name of something. `arguments` is one that nobody can declare.
+fn name(mut t: Tree) -> u32 fails { Invalid } {
+    if t.token.mark != .Word || reserved(token_text(t)) && !is_word(t, "arguments") { fail unexpected(t, "a name") }
+    let n = make(mut t, .Name, t.token.text, t.token.from)
+    advance(mut t)?
+    n
+}
+
+// ---- Statements ----
+
+fn read_program(mut t: Tree) -> u32 fails { Invalid } {
+    if t.text.starts_with("#!") { t.token.to = t.text.find("\n") ?? t.text.len() }
+    advance(mut t)?
+    let root = make(mut t, .Program, 0, 0)
+    while t.token.mark != .End {
+        let one = statement(mut t)?
+        add(mut t, root, one)
+    }
+    root
+}
+
+fn block(mut t: Tree) -> u32 fails { Invalid } {
+    let n = make(mut t, .Block, 0, t.token.from)
+    expect(mut t, "{")?
+    while !is_sign(t, "}") {
+        let one = statement(mut t)?
+        add(mut t, n, one)
+    }
+    advance(mut t)?
+    n
+}
+
+/// A statement or a part that is made of the parts in `list`.
+fn made(mut t: Tree, k: Kind, text: u32, from: u64, list: [u32]) -> u32 {
+    let n = make(mut t, k, text, from)
+    for one in list { add(mut t, n, one) }
+    n
+}
+fn none(mut t: Tree) -> u32 { make(mut t, .None, 0, 0) }
+
+fn statement(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    if t.token.mark == .Sign {
+        if is_sign(t, "{") { return block(mut t)? }
+        if accept(mut t, ";")? { return make(mut t, .Empty, 0, from) }
+    }
+    if t.token.mark == .Word {
+        let text = token_text(t)
+        let next = ahead(t)?
+        if !reserved(text) && byte_at(t, next.0) == ':' {
+            let label = t.token.text
+            advance(mut t)?
+            advance(mut t)?
+            let inner = statement(mut t)?
+            return made(mut t, .Label, label, from, [inner])
+        }
+        if text == "async" && !next.1 && t.text[next.0..].starts_with("function") && !letter(byte_at(t, next.0 + 8)) {
+            return declared(mut t)?
+        }
+        match text {
+            "var" | "let" | "const" => {
+                let n = variables(mut t)?
+                semicolon(mut t)?
+                return n
+            },
+            "function" | "class" => return declared(mut t)?,
+            "if" => {
+                advance(mut t)?
+                let check = condition(mut t)?
+                let then = statement(mut t)?
+                let other = if accept_word(mut t, "else")? { statement(mut t)? } else { none(mut t) }
+                return made(mut t, .If, 0, from, [check, then, other])
+            },
+            "for" => return loop_for(mut t)?,
+            "while" => {
+                advance(mut t)?
+                let check = condition(mut t)?
+                let body = statement(mut t)?
+                return made(mut t, .While, 0, from, [check, body])
+            },
+            "do" => {
+                advance(mut t)?
+                let body = statement(mut t)?
+                if !accept_word(mut t, "while")? { fail unexpected(t, "'while'") }
+                let check = condition(mut t)?
+                accept(mut t, ";")?
+                return made(mut t, .Do, 0, from, [body, check])
+            },
+            "return" | "throw" => {
+                advance(mut t)?
+                let bare = is_sign(t, ";") || is_sign(t, "}") || t.token.mark == .End || t.token.line
+                if bare && text == "throw" { fail unexpected(t, "a value") }
+                let value = if bare { none(mut t) } else { expression(mut t)? }
+                semicolon(mut t)?
+                return made(mut t, if text == "throw" { .Throw } else { .Return }, 0, from, [value])
+            },
+            "break" | "continue" => {
+                advance(mut t)?
+                let label = 0u32
+                if t.token.mark == .Word && !t.token.line { label = t.token.text; advance(mut t)? }
+                semicolon(mut t)?
+                return make(mut t, if text == "break" { .Break } else { .Continue }, label, from)
+            },
+            "try" => {
+                advance(mut t)?
+                let body = block(mut t)?
+                let caught = none(mut t)
+                let handler = none(mut t)
+                let last = none(mut t)
+                if accept_word(mut t, "catch")? {
+                    if accept(mut t, "(")? {
+                        caught = target(mut t)?
+                        expect(mut t, ")")?
+                    }
+                    handler = block(mut t)?
+                }
+                if accept_word(mut t, "finally")? { last = block(mut t)? }
+                if kind(t, handler) == .None && kind(t, last) == .None { fail unexpected(t, "'catch' or 'finally'") }
+                return made(mut t, .Try, 0, from, [body, caught, handler, last])
+            },
+            "switch" => return cases(mut t)?,
+            "import" => if byte_at(t, next.0) != '(' && byte_at(t, next.0) != '.' { return imports(mut t)? },
+            "export" => return exports(mut t)?,
+            "debugger" => {
+                advance(mut t)?
+                semicolon(mut t)?
+                return make(mut t, .Debugger, 0, from)
+            },
+            "with" => fail wrong(t, from, "'with' does not exist in a module"),
+            _ => ()
+        }
+    }
+    let value = expression(mut t)?
+    semicolon(mut t)?
+    made(mut t, .Expression, 0, from, [value])
+}
+
+fn declared(mut t: Tree) -> u32 fails { Invalid } {
+    let n = primary(mut t)?
+    mark(mut t, n, DECLARED)
+    if kind(t, kid(t, n, 0)) == .None { fail wrong(t, node(t, n).from.to_u64(), "this needs a name") }
+    n
+}
+
+fn condition(mut t: Tree) -> u32 fails { Invalid } {
+    expect(mut t, "(")?
+    let check = expression(mut t)?
+    expect(mut t, ")")?
+    check
+}
+
+/// What a declaration gives names to.
+fn target(mut t: Tree) -> u32 fails { Invalid } {
+    if is_sign(t, "{") || is_sign(t, "[") { return primary(mut t)? }
+    name(mut t)?
+}
+
+fn variables(mut t: Tree) -> u32 fails { Invalid } {
+    let n = make(mut t, .Var, t.token.text, t.token.from)
+    let early = is_word(t, "var")
+    advance(mut t)?
+    loop {
+        let from = t.token.from
+        let to = target(mut t)?
+        let value = if accept(mut t, "=")? { assign(mut t)? } else { none(mut t) }
+        let one = made(mut t, .Declare, 0, from, [to, value])
+        if early { mark(mut t, one, EARLY) }
+        add(mut t, n, one)
+        if !accept(mut t, ",")? { return n }
+    }
+}
+
+fn loop_for(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    advance(mut t)?
+    let waits = accept_word(mut t, "await")?
+    expect(mut t, "(")?
+    let first = 0u32
+    if is_sign(t, ";") { first = none(mut t) } else {
+        t.no_in = true
+        first = if is_word(t, "var") || is_word(t, "let") || is_word(t, "const") { variables(mut t)? } else { expression(mut t)? }
+        t.no_in = false
+    }
+    let of = is_word(t, "of")
+    if of || is_word(t, "in") {
+        advance(mut t)?
+        let list = if of { assign(mut t)? } else { expression(mut t)? }
+        expect(mut t, ")")?
+        let body = statement(mut t)?
+        let n = made(mut t, if of { .ForOf } else { .ForIn }, 0, from, [first, list, body])
+        if waits { mark(mut t, n, AWAIT) }
+        return n
+    }
+    expect(mut t, ";")?
+    let check = if is_sign(t, ";") { none(mut t) } else { expression(mut t)? }
+    expect(mut t, ";")?
+    let step = if is_sign(t, ")") { none(mut t) } else { expression(mut t)? }
+    expect(mut t, ")")?
+    let body = statement(mut t)?
+    made(mut t, .For, 0, from, [first, check, step, body])
+}
+
+fn cases(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    advance(mut t)?
+    let value = condition(mut t)?
+    let n = made(mut t, .Switch, 0, from, [value])
+    expect(mut t, "{")?
+    while !accept(mut t, "}")? {
+        let at = t.token.from
+        let check = 0u32
+        if accept_word(mut t, "case")? { check = expression(mut t)? }
+        else if accept_word(mut t, "default")? { check = none(mut t) }
+        else { fail unexpected(t, "'case' or 'default'") }
+        expect(mut t, ":")?
+        let one = made(mut t, .Case, 0, at, [check])
+        while !is_sign(t, "}") && !is_word(t, "case") && !is_word(t, "default") {
+            let step = statement(mut t)?
+            add(mut t, one, step)
+        }
+        add(mut t, n, one)
+    }
+    n
+}
+
+/// The letters between the quotes of a text without escapes.
+fn quoted(mut t: Tree) -> u32 fails { Invalid } {
+    if t.token.mark != .Text { fail unexpected(t, "a text") }
+    let raw = token_text(t)
+    if raw.contains("\\") { fail wrong(t, t.token.from, "this text cannot have an escape") }
+    advance(mut t)?
+    let inner = raw[1..raw.len() - 1].clone()
+    intern(mut t, inner)
+}
+
+/// The name of an export, which any word can be.
+fn outside(mut t: Tree) -> u32 fails { Invalid } {
+    if t.token.mark == .Text { return quoted(mut t)? }
+    if t.token.mark != .Word { fail unexpected(t, "a name") }
+    let text = t.token.text
+    advance(mut t)?
+    text
+}
+
+fn source(mut t: Tree) -> u32 fails { Invalid } {
+    let text = quoted(mut t)?
+    if is_word(t, "with") { fail wrong(t, t.token.from, "only JavaScript can be imported") }
+    semicolon(mut t)?
+    text
+}
+
+fn imports(mut t: Tree) -> u32 fails { Invalid } {
+    let n = make(mut t, .Imports, 0, t.token.from)
+    advance(mut t)?
+    if t.token.mark != .Text {
+        if t.token.mark == .Word {
+            let one = name(mut t)?
+            let part = made(mut t, .Rename, intern(mut t, "default"), node(t, one).from.to_u64(), [one])
+            add(mut t, n, part)
+            if accept(mut t, ",")? { import_names(mut t, n)? }
+        } else { import_names(mut t, n)? }
+        if !accept_word(mut t, "from")? { fail unexpected(t, "'from'") }
+    }
+    let text = source(mut t)?
+    t.nodes[n.to_u64()].text = text
+    n
+}
+fn import_names(mut t: Tree, n: u32) fails { Invalid } {
+    if accept(mut t, "*")? {
+        if !accept_word(mut t, "as")? { fail unexpected(t, "'as'") }
+        let one = name(mut t)?
+        let part = made(mut t, .Rename, intern(mut t, "*"), node(t, one).from.to_u64(), [one])
+        add(mut t, n, part)
+        return
+    }
+    expect(mut t, "{")?
+    while !accept(mut t, "}")? {
+        let from = t.token.from
+        let alone = t.token.mark == .Word && !reserved(token_text(t))
+        let text = outside(mut t)?
+        let one = if accept_word(mut t, "as")? { name(mut t)? } else if alone { make(mut t, .Name, text, from) } else { fail unexpected(t, "'as'") }
+        let part = made(mut t, .Rename, text, from, [one])
+        add(mut t, n, part)
+        if !is_sign(t, "}") { expect(mut t, ",")? }
+    }
+}
+
+/// Exports holds a Rename for each name, with the one outside in `text` and the one inside as its Word. `text` of the
+/// Exports is the module that they come from, or 0.
+fn exports(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    advance(mut t)?
+    if accept(mut t, "*")? {
+        let text = if accept_word(mut t, "as")? { outside(mut t)? } else { 0 }
+        if !accept_word(mut t, "from")? { fail unexpected(t, "'from'") }
+        let where = source(mut t)?
+        let one = make(mut t, .Word, where, from)
+        return made(mut t, .ExportAll, text, from, [one])
+    }
+    if accept_word(mut t, "default")? {
+        let next = ahead(t)?
+        let named = is_word(t, "function") || is_word(t, "class") ||
+            is_word(t, "async") && !next.1 && t.text[next.0..].starts_with("function") && !letter(byte_at(t, next.0 + 8))
+        if named {
+            let inner = primary(mut t)?
+            mark(mut t, inner, DECLARED)
+            return made(mut t, .Default, 0, from, [inner])
+        }
+        let value = assign(mut t)?
+        semicolon(mut t)?
+        return made(mut t, .Default, 0, from, [value])
+    }
+    if !accept(mut t, "{")? {
+        let inner = statement(mut t)?
+        let k = kind(t, inner)
+        if k != .Var && k != .Function && k != .Class { fail wrong(t, from, "this cannot be exported") }
+        return made(mut t, .Export, 0, from, [inner])
+    }
+    let n = make(mut t, .Exports, 0, from)
+    while !accept(mut t, "}")? {
+        let at = t.token.from
+        let text = outside(mut t)?
+        let as = if accept_word(mut t, "as")? { outside(mut t)? } else { text }
+        let one = make(mut t, .Word, text, at)
+        let part = made(mut t, .Rename, as, at, [one])
+        add(mut t, n, part)
+        if !is_sign(t, "}") { expect(mut t, ",")? }
+    }
+    if accept_word(mut t, "from")? {
+        let text = source(mut t)?
+        t.nodes[n.to_u64()].text = text
+    } else { semicolon(mut t)? }
+    n
+}
+
+// ---- Values ----
+
+fn expression(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    let first = assign(mut t)?
+    if !is_sign(t, ",") { return first }
+    let n = made(mut t, .Sequence, 0, from, [first])
+    while accept(mut t, ",")? {
+        let one = assign(mut t)?
+        add(mut t, n, one)
+    }
+    n
+}
+
+fn assigns(text: str) -> bool {
+    match text {
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" | ">>>=" | "&=" | "|=" | "^=" | "&&=" | "||=" | "??=" => true,
+        _ => false
+    }
+}
+
+/// Whether no value starts with this sign.
+fn closes(text: str) -> bool { match text { ")" | "]" | "}" | "," | ";" | ":" => true, _ => false } }
+
+/// A value that ends at a comma.
+fn assign(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    if accept_word(mut t, "yield")? {
+        let n = make(mut t, .Yield, 0, from)
+        if !t.token.line && accept(mut t, "*")? { mark(mut t, n, GENERATOR) }
+        let bare = !has(t, n, GENERATOR) && (t.token.line || t.token.mark == .End || t.token.mark == .Sign && closes(token_text(t)))
+        let value = if bare { none(mut t) } else { assign(mut t)? }
+        add(mut t, n, value)
+        return n
+    }
+    let next = if is_word(t, "async") { ahead(t)? } else { (0u64, true) }
+    if !next.1 && starts(byte_at(t, next.0)) {
+        let held = t.token
+        advance(mut t)?
+        if !is_word(t, "function") && !is_word(t, "in") && !is_word(t, "of") && !is_word(t, "instanceof") {
+            let one = name(mut t)?
+            return arrow(mut t, [one], ASYNC, from)?
+        }
+        t.token = held
+    }
+    let left = choose(mut t)?
+    if is_sign(t, "=>") && !t.token.line {
+        let k = kind(t, left)
+        if k == .Name { return arrow(mut t, [left], 0, from)? }
+        if k == .Parens { return arrow(mut t, kids(t, left), 0, from)? }
+        if k == .Call && kind(t, kid(t, left, 0)) == .Name && says(t, kid(t, left, 0), "async") {
+            let list = kids(t, left)
+            list.drop_front(1)
+            return arrow(mut t, list, ASYNC, from)?
+        }
+        fail unexpected(t, "the end of the value")
+    }
+    if t.token.mark == .Sign && assigns(token_text(t)) {
+        let k = kind(t, left)
+        let whole = is_sign(t, "=") && (k == .Array || k == .Object)
+        if k != .Name && k != .Member && k != .Index && !whole { fail wrong(t, from, "nothing can be written here") }
+        let sign = t.token.text
+        advance(mut t)?
+        let value = assign(mut t)?
+        return made(mut t, .Assign, sign, from, [left, value])
+    }
+    left
+}
+
+/// A function from its parameters on, when `=>` comes next.
+fn arrow(mut t: Tree, list: [u32], flags: u32, from: u64) -> u32 fails { Invalid } {
+    expect(mut t, "=>")?
+    let params = made(mut t, .Params, 0, from, list)
+    let held = t.no_in
+    let body = 0u32
+    if is_sign(t, "{") {
+        t.no_in = false
+        body = block(mut t)?
+        t.no_in = held
+    } else { body = assign(mut t)? }
+    let nobody = none(mut t)
+    let n = made(mut t, .Function, 0, from, [nobody, params, body])
+    mark(mut t, n, ARROW | flags)
+    n
+}
+
+fn choose(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    let check = binary(mut t, 1)?
+    if !accept(mut t, "?")? { return check }
+    let held = t.no_in
+    t.no_in = false
+    let a = assign(mut t)?
+    t.no_in = held
+    expect(mut t, ":")?
+    let b = assign(mut t)?
+    made(mut t, .Choose, 0, from, [check, a, b])
+}
+
+/// How tightly a sign binds, or 0 if it stands between no two values.
+fn binds(text: str) -> u64 {
+    match text {
+        "??" => 1, "||" => 2, "&&" => 3, "|" => 4, "^" => 5, "&" => 6,
+        "==" | "!=" | "===" | "!==" => 7,
+        "<" | ">" | "<=" | ">=" | "in" | "instanceof" => 8,
+        "<<" | ">>" | ">>>" => 9,
+        "+" | "-" => 10,
+        "*" | "/" | "%" => 11,
+        "**" => 12,
+        _ => 0
+    }
+}
+
+fn binary(mut t: Tree, least: u64) -> u32 fails { Invalid } {
+    let from = t.token.from
+    let left = unary(mut t)?
+    loop {
+        if t.token.mark != .Sign && t.token.mark != .Word { return left }
+        let sign = token_text(t)
+        let level = binds(sign)
+        if level == 0 || level < least || t.no_in && sign == "in" || kind(t, left) == .Parens { return left }
+        let text = t.token.text
+        advance(mut t)?
+        let right = binary(mut t, if sign == "**" { level } else { level + 1 })?
+        left = made(mut t, .Binary, text, from, [left, right])
+    }
+}
+
+fn unary(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    let text = t.token.text
+    let sign = if t.token.mark == .Sign || t.token.mark == .Word { token_text(t) } else { "" }
+    match sign {
+        "!" | "~" | "+" | "-" | "typeof" | "void" | "delete" => {
+            advance(mut t)?
+            let value = unary(mut t)?
+            made(mut t, .Unary, text, from, [value])
+        },
+        "++" | "--" => {
+            advance(mut t)?
+            let value = unary(mut t)?
+            let n = made(mut t, .Update, text, from, [value])
+            mark(mut t, n, PREFIX)
+            n
+        },
+        "await" => {
+            advance(mut t)?
+            let value = unary(mut t)?
+            made(mut t, .Await, 0, from, [value])
+        },
+        _ => {
+            let value = postfix(mut t)?
+            if t.token.line || !is_sign(t, "++") && !is_sign(t, "--") { return value }
+            let after = t.token.text
+            advance(mut t)?
+            made(mut t, .Update, after, from, [value])
+        }
+    }
+}
+
+fn postfix(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    let pure = t.token.pure
+    let e = if is_word(t, "new") { created(mut t)? } else { primary(mut t)? }
+    if kind(t, e) == .Parens {
+        if is_sign(t, "=>") { return e }
+        e = ungroup(mut t, e)?
+    }
+    loop {
+        let n = member(mut t, e, from, true)?
+        if n == e { break }
+        e = n
+    }
+    if pure && (kind(t, e) == .Call || kind(t, e) == .New) { mark(mut t, e, PURE) }
+    e
+}
+
+/// The value in parentheses, which were not the parameters of a function.
+fn ungroup(mut t: Tree, e: u32) -> u32 fails { Invalid } {
+    let list = kids(t, e)
+    if list.len() != 1 || kind(t, list[0]) == .Spread { fail unexpected(t, "'=>'") }
+    mark(mut t, list[0], GROUPED)
+    list[0]
+}
+
+/// `e` with one more member, index, call or template after it, or `e` itself.
+fn member(mut t: Tree, e: u32, from: u64, calls: bool) -> u32 fails { Invalid } {
+    if t.token.mark == .Template {
+        let text = template(mut t)?
+        return made(mut t, .Tagged, 0, from, [e, text])
+    }
+    if t.token.mark != .Sign { return e }
+    let maybe = calls && accept(mut t, "?.")?
+    let n = 0u32
+    if calls && is_sign(t, "(") {
+        let list = arguments(mut t)?
+        n = made(mut t, .Call, 0, from, [e])
+        for one in list { add(mut t, n, one) }
+    } else if is_sign(t, "[") {
+        advance(mut t)?
+        let held = t.no_in
+        t.no_in = false
+        let at = expression(mut t)?
+        t.no_in = held
+        expect(mut t, "]")?
+        n = made(mut t, .Index, 0, from, [e, at])
+    } else if maybe || is_sign(t, ".") {
+        if !maybe { advance(mut t)? }
+        if t.token.mark != .Word && t.token.mark != .Private { fail unexpected(t, "the name of a member") }
+        n = made(mut t, .Member, t.token.text, from, [e])
+        if t.token.mark == .Private { mark(mut t, n, PRIVATE) }
+        advance(mut t)?
+    } else { return e }
+    if maybe { mark(mut t, n, OPTIONAL) }
+    n
+}
+
+fn arguments(mut t: Tree) -> Vec<u32> fails { Invalid } {
+    let list: Vec<u32> = []
+    let held = t.no_in
+    t.no_in = false
+    expect(mut t, "(")?
+    while !accept(mut t, ")")? {
+        list.push(spread(mut t)?)
+        if !is_sign(t, ")") { expect(mut t, ",")? }
+    }
+    t.no_in = held
+    list
+}
+
+/// A value, or all the values of one after three dots.
+fn spread(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    if !accept(mut t, "...")? { return assign(mut t)? }
+    let value = assign(mut t)?
+    made(mut t, .Spread, 0, from, [value])
+}
+
+fn created(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    advance(mut t)?
+    if accept(mut t, ".")? {
+        if !accept_word(mut t, "target")? { fail unexpected(t, "'target'") }
+        return make(mut t, .Target, 0, from)
+    }
+    let e = if is_word(t, "new") { created(mut t)? } else { primary(mut t)? }
+    if kind(t, e) == .Parens { e = ungroup(mut t, e)? }
+    loop {
+        let n = member(mut t, e, from, false)?
+        if n == e { break }
+        e = n
+    }
+    let list: Vec<u32> = []
+    if is_sign(t, "(") { list = arguments(mut t)? }
+    let n = made(mut t, .New, 0, from, [e])
+    for one in list { add(mut t, n, one) }
+    n
+}
+
+fn template(mut t: Tree) -> u32 fails { Invalid } {
+    let n = make(mut t, .Template, 0, t.token.from)
+    let held = t.no_in
+    t.no_in = false
+    loop {
+        let part = make(mut t, .Quasi, t.token.text, t.token.from)
+        add(mut t, n, part)
+        let open = t.token.open
+        advance(mut t)?
+        if !open { t.no_in = held; return n }
+        let value = expression(mut t)?
+        add(mut t, n, value)
+        if !is_sign(t, "}") { fail unexpected(t, "'}'") }
+        t.token = scan_template(mut t, t.token.from)?
+    }
+}
+
+fn primary(mut t: Tree) -> u32 fails { Invalid } {
+    let held = t.no_in
+    t.no_in = false
+    let n = primary_inside(mut t)?
+    t.no_in = held
+    n
+}
+fn primary_inside(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    let text = t.token.text
+    match t.token.mark {
+        .Number => { advance(mut t)?; return make(mut t, .Number, text, from) },
+        .Text => { advance(mut t)?; return make(mut t, .Text, text, from) },
+        .Template => return template(mut t)?,
+        .Private => { advance(mut t)?; return make(mut t, .Word, text, from) },
+        .End => fail unexpected(t, "a value"),
+        .Word => {
+            let said = token_text(t)
+            let next = ahead(t)?
+            if said == "async" && !next.1 && t.text[next.0..].starts_with("function") && !letter(byte_at(t, next.0 + 8)) {
+                advance(mut t)?
+                return function(mut t, ASYNC, from)?
+            }
+            let plain: Kind = match said {
+                "this" => .This, "super" => .Super, "null" => .Null, "true" => .True, "false" => .False, _ => .None
+            }
+            if plain != .None { advance(mut t)?; return make(mut t, plain, 0, from) }
+            if said == "function" { return function(mut t, 0, from)? }
+            if said == "class" { return class_whole(mut t)? }
+            if said == "import" {
+                advance(mut t)?
+                if accept(mut t, ".")? {
+                    if !accept_word(mut t, "meta")? { fail unexpected(t, "'meta'") }
+                    return make(mut t, .Meta, 0, from)
+                }
+                let list = arguments(mut t)?
+                if list.len() > 0 && kind(t, list[0]) == .Text {
+                    let text = letters(word(t, list[0])) ?? ""
+                    if text.starts_with("./") || text.starts_with("../") {
+                        fail wrong(t, from, "import(\"$text\") would load a file that is not beside the finished page. Import it at the top")
+                    }
+                }
+                return made(mut t, .Import, 0, from, list)
+            }
+            if said == "eval" { fail wrong(t, from, "'eval' is not supported, since it could name anything here") }
+            return name(mut t)?
+        },
+        .Sign => ()
+    }
+    if is_sign(t, "(") {
+        let list = arguments(mut t)?
+        // `(a, b)` is one value, unless these are the parameters of a function.
+        if list.len() > 1 && !is_sign(t, "=>") {
+            for one in list { if kind(t, one) == .Spread { fail unexpected(t, "'=>'") } }
+            let inner = made(mut t, .Sequence, 0, from, list)
+            return made(mut t, .Parens, 0, from, [inner])
+        }
+        return made(mut t, .Parens, 0, from, list)
+    }
+    if accept(mut t, "[")? {
+        let n = make(mut t, .Array, 0, from)
+        while !accept(mut t, "]")? {
+            if is_sign(t, ",") {
+                advance(mut t)?
+                let hole = make(mut t, .Hole, 0, from)
+                add(mut t, n, hole)
+                continue
+            }
+            let one = spread(mut t)?
+            add(mut t, n, one)
+            if !is_sign(t, "]") { expect(mut t, ",")? }
+        }
+        return n
+    }
+    if is_sign(t, "{") { return object(mut t)? }
+    if is_sign(t, "/") || is_sign(t, "/=") {
+        t.token = scan_pattern(mut t, from)?
+        let n = make(mut t, .Pattern, t.token.text, from)
+        advance(mut t)?
+        return n
+    }
+    fail unexpected(t, "a value")
+}
+
+// ---- Functions, objects and classes ----
+
+/// A function at its word. The name is a Name or None.
+fn function(mut t: Tree, flags: u32, from: u64) -> u32 fails { Invalid } {
+    advance(mut t)?
+    let all = if accept(mut t, "*")? { flags | GENERATOR } else { flags }
+    let own = if is_sign(t, "(") { none(mut t) } else { name(mut t)? }
+    function_rest(mut t, own, all, from)?
+}
+fn function_rest(mut t: Tree, own: u32, flags: u32, from: u64) -> u32 fails { Invalid } {
+    let list = arguments(mut t)?
+    let params = made(mut t, .Params, 0, from, list)
+    let held = t.no_in
+    t.no_in = false
+    let body = block(mut t)?
+    t.no_in = held
+    let n = made(mut t, .Function, 0, from, [own, params, body])
+    mark(mut t, n, flags)
+    n
+}
+
+/// The key of a property, and whether it stands in brackets.
+fn key(mut t: Tree) -> (u32, u32) fails { Invalid } {
+    let from = t.token.from
+    let text = t.token.text
+    if accept(mut t, "[")? {
+        let value = assign(mut t)?
+        expect(mut t, "]")?
+        return (value, COMPUTED)
+    }
+    let k: Kind = match t.token.mark {
+        .Word | .Private => .Word, .Text => .Text, .Number => .Number, _ => fail unexpected(t, "the name of a property")
+    }
+    advance(mut t)?
+    (make(mut t, k, text, from), 0)
+}
+
+/// Whether the word here says something about the property after it and is not the property itself.
+fn modifier(t: Tree, text: str) -> bool fails { Invalid } {
+    if !is_word(t, text) { return false }
+    let next = ahead(t)?
+    let c = byte_at(t, next.0)
+    if c == ',' || c == '}' || c == '(' || c == ':' || c == '=' || c == ';' || c == 0 { return false }
+    if text == "async" { return !next.1 }
+    text == "static" || c != '*'
+}
+
+/// What stands before a property: get, set, async and *.
+fn modifiers(mut t: Tree) -> (u32, u32) fails { Invalid } {
+    if modifier(t, "get")? { advance(mut t)?; return (GETTER, 0) }
+    if modifier(t, "set")? { advance(mut t)?; return (SETTER, 0) }
+    let flags = 0u32
+    if modifier(t, "async")? { advance(mut t)?; flags = ASYNC }
+    if accept(mut t, "*")? { flags = flags | GENERATOR }
+    (if flags != 0 { METHOD } else { 0 }, flags)
+}
+
+fn object(mut t: Tree) -> u32 fails { Invalid } {
+    let n = make(mut t, .Object, 0, t.token.from)
+    advance(mut t)?
+    while !accept(mut t, "}")? {
+        let from = t.token.from
+        if is_sign(t, "...") {
+            let rest = spread(mut t)?
+            add(mut t, n, rest)
+        } else {
+            let how = modifiers(mut t)?
+            let alone = t.token.mark == .Word && !reserved(token_text(t)) || is_word(t, "arguments")
+            let named = key(mut t)?
+            let flags = how.0 | named.1
+            let value = 0u32
+            if flags & (GETTER | SETTER | METHOD) != 0 || is_sign(t, "(") {
+                if flags & (GETTER | SETTER) == 0 { flags = flags | METHOD }
+                let nobody = none(mut t)
+                value = function_rest(mut t, nobody, how.1 | METHOD, from)?
+            } else if accept(mut t, ":")? {
+                value = assign(mut t)?
+            } else {
+                if !alone { fail unexpected(t, "':'") }
+                flags = flags | SHORT
+                value = make(mut t, .Name, node(t, named.0).text, from)
+                if is_sign(t, "=") {
+                    let sign = t.token.text
+                    advance(mut t)?
+                    let other = assign(mut t)?
+                    value = made(mut t, .Assign, sign, from, [value, other])
+                }
+            }
+            let one = made(mut t, .Property, 0, from, [named.0, value])
+            mark(mut t, one, flags)
+            add(mut t, n, one)
+        }
+        if !is_sign(t, "}") { expect(mut t, ",")? }
+    }
+    n
+}
+
+fn class_whole(mut t: Tree) -> u32 fails { Invalid } {
+    let from = t.token.from
+    advance(mut t)?
+    let own = if is_sign(t, "{") || is_word(t, "extends") { none(mut t) } else { name(mut t)? }
+    let parent = if accept_word(mut t, "extends")? { postfix(mut t)? } else { none(mut t) }
+    let n = made(mut t, .Class, 0, from, [own, parent])
+    expect(mut t, "{")?
+    while !accept(mut t, "}")? {
+        if accept(mut t, ";")? { continue }
+        let at = t.token.from
+        let flags = 0u32
+        if modifier(t, "static")? { advance(mut t)?; flags = STATIC }
+        if flags != 0 && is_sign(t, "{") {
+            let body = block(mut t)?
+            let start = made(mut t, .Property, 0, at, [body])
+            mark(mut t, start, STATIC | FIELD)
+            add(mut t, n, start)
+            continue
+        }
+        let how = modifiers(mut t)?
+        let named = key(mut t)?
+        flags = flags | how.0 | named.1
+        let value = 0u32
+        if flags & (GETTER | SETTER | METHOD) != 0 || is_sign(t, "(") {
+            if flags & (GETTER | SETTER) == 0 { flags = flags | METHOD }
+            let nobody = none(mut t)
+            value = function_rest(mut t, nobody, how.1 | METHOD, at)?
+        } else {
+            flags = flags | FIELD
+            value = if accept(mut t, "=")? { assign(mut t)? } else { none(mut t) }
+            semicolon(mut t)?
+        }
+        let one = made(mut t, .Property, 0, at, [named.0, value])
+        mark(mut t, one, flags)
+        add(mut t, n, one)
+    }
+    n
+}

@@ -1,6 +1,6 @@
 # Rend on localhost
 
-Use the [pixel game toolchain](../docs/pixels.md) with Node 22.16+, Bun, Clang, wasm-ld and the pinned Blood compiler. [Grand Siege](../docs/grand-siege.md) uses the local Fractara assets. Set `FRACTARA_ROOT` to your checkout if the packer cannot find them. For a separate checkout, point `BLOOD_WASM_LD` at the same absolute linker path if `wasm-ld` is local to this tree. See [workstation setup](../docs/preview.md#set-up-a-workstation). Use Apple silicon for the Mac export. The signed update trial uses Playwright Chromium.
+Use the [pixel game toolchain](../docs/pixels.md) with Node 22.16+, Clang, wasm-ld and the pinned Blood compiler. [Grand Siege](../docs/grand-siege.md) uses the local Fractara assets. Set `FRACTARA_ROOT` to your checkout if the packer cannot find them. For a separate checkout, point `BLOOD_WASM_LD` at the same absolute linker path if `wasm-ld` is local to this tree. See [workstation setup](../docs/preview.md#set-up-a-workstation). Use Apple silicon for the Mac export. The signed update trial uses Playwright Chromium.
 
 From the Rend root, install the dependencies and start the loopback server.
 

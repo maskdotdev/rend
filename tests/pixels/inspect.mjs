@@ -265,7 +265,10 @@ async function many() {
   const one = join(dir, "good", `0.${ending}`)
   await refuses(/has no recordings that end in/, "replay", "./" + project.home, join(dir, "empty"))
   await refuses(/no such file/, "replay", "./" + project.home, one, join(dir, "missing"))
-  await refuses(/--at is for a single recording/, "replay", "./" + project.home, one, one, "--at", 1)
+  for (const [option, value] of [["at", 1], ["frame", join(dir, "none.png")], ["sheet", join(dir, "none.png")]]) {
+    await refuses(new RegExp(`--${option} is for a single recording`), "replay", "./" + project.home, one, one, "--" + option, value)
+  }
+  assert.ok(!readdirSync(dir).includes("none.png"))
 
   // A world of words, with the recordings of every version that Riftfall still plays.
   const cases = readdirSync(join(root, "tests/riftfall/cases")).filter(name => name.endsWith(".rfr"))

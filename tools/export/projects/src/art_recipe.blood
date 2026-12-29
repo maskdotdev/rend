@@ -1,0 +1,194 @@
+// The art that a game's own examples/FROM/art.mjs makes. Such a recipe is a program of the game and runs in Node. All
+// around it is here: which version of it ran, what it read, and where its files are.
+namespace projects
+
+priv const ART_RUNNER: str = "tools/art/prepare.mjs"
+priv const ART_HOST: str = "tools/export/resolver.mjs"
+
+/// The folder with everything that a recipe made, and the recipe for messages.
+priv struct ArtMade { dir: str, module: str }
+
+/// Runs examples/FROM/art.mjs once for each version of it, the renderer, the environment variables it names and the
+/// contents of the files that it read. `project` only names the game and its renderer.
+priv fn art_made(root: str, project: std.json.Value, from: str) -> ArtMade
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let module = "examples/$from/art.mjs"
+    if from.len() > 48 || !media_name(from, "_") || !path_exists("$root/$module") || !art_plain(root, module) {
+        fail Invalid { message: "${explain_text(project, "home")}/assets/pack.json needs $module, in this repository and without links" }
+    }
+    let title = explain_text(project, "title")
+    let renderer = explain_text(project, "renderer")
+    let node = art_node()
+    let revision = art_revision(root, module, from, renderer, node)?
+    let home = "$root/.rend/art/$from/$revision"
+    if art_found(home)? is .Some(dir) { if path_exists(dir) { return ArtMade { dir, module } } }
+
+    if node == "" { fail Invalid { message: "$module needs Node.js 20 or newer on PATH to make the art for $title" } }
+    let stage = "$home/.build-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    build_make(stage)?
+    defer { let _ = try build_clear(stage) }
+    if !art_run(root, node, [ART_RUNNER, module.clone(), stage.clone(), renderer.clone()])? {
+        let names = art_names(root, art_modules(root, module)?)?
+        let more = if names.is_empty() { "" } else { " It reads ${std.text.join(names, ", ")} from the environment." }
+        fail Invalid { message: "$module could not make the art for $title.$more" }
+    }
+    if art_revision(root, module, from, renderer, node)? != revision { fail Invalid { message: "$module changed during the build. Run it again." } }
+    if !build_rename("$stage/inputs.json", "$home/inputs.json")? { fail Invalid { message: "$module must return the files it read" } }
+    let .Some(dir) = art_found(home)? else { fail Invalid { message: "A file that $module read is gone. Run it again." } }
+    kept_publish(stage, dir)?
+    ArtMade { dir, module }
+}
+
+/// A file that the recipe made.
+priv fn art_file(made: ArtMade, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    for entry in path_list(made.dir)? { if entry.name == name && entry.kind is .File { return "${made.dir}/$name" } }
+    fail Invalid { message: "${made.module} made no $name" }
+}
+
+/// Whether a file of the repository is where its name says.
+priv fn art_plain(root: str, file: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.resolve("$root/$file")? == "${std.sys.Fs.resolve(root)?}/$file" } catch { std.sys.IoError { .. } => false }
+}
+
+/// The first `node` on PATH, or an empty text. A link stays as it is, because a version manager behind one learns from
+/// the name it was started by that it should be Node.
+priv fn art_node() -> str needs { std.sys.Fs, std.sys.Env } {
+    for folder in (std.sys.Env.var("PATH") ?? "").split(":") {
+        let file = "$folder/node"
+        if folder.starts_with("/") && media_kind(file) is .Some(.File) { return file }
+    }
+    ""
+}
+
+/// Runs the recipe in the repository. What it says goes to the error output, since ours has the answer of the command.
+priv fn art_run(root: str, node: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio } fails { Invalid } {
+    let command = std.sys.command(node)
+    for arg in args { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, root)
+    command.stderr = .Inherit
+    let done = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", node)
+    }
+    let said = done.stdout.trim_end()
+    if said != "" { std.sys.Stdio.eprintln(said) }
+    match done.status { .Code { code } => code == 0, _ => false }
+}
+
+/// The folder of the art made from the files as they are now, or none if this version never ran or a file is gone.
+priv fn art_found(home: str) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
+    let list = "$home/inputs.json"
+    if !path_exists(list) { return .None }
+    let read = std.json.Value.parse(path_read(list)?) ?? fail Invalid { message: "Cannot read $list. Delete its folder." }
+    let files = [(read.at(i) ?? .Null).as_str() ?? "" for i in 0..read.len()]
+    let .Some(contents) = kept_contents(files)? else { return .None }
+    .Some("$home/${contents[0..24]}")
+}
+
+priv fn art_revision(root: str, module: str, from: str, renderer: str, node: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let modules = art_modules(root, module)?
+    let files: Vec<str> = [ART_RUNNER, "tools/art/package-lock.json"]
+    files.append_cloned(modules)
+    files.append_cloned(art_generators(root, from)?)
+    if core_among(modules, "tools/art/fonts.mjs") {
+        files.push("package.lock")
+        files.push("tools/art/fonts/package.blood")
+        files.append_cloned(path_sources(root, "tools/art/fonts", "tools/art/fonts", false)?)
+    }
+    let rows: Vec<str> = [renderer.clone()]
+    for name in art_names(root, modules)? {
+        rows.push(if std.sys.Env.var(name) is .Some(value) { "$name=$value" } else { name.clone() })
+    }
+    // A recipe packs through this tool, so a change of its packers can change the art.
+    // The launcher names the compiler of both the packers and the game's own program.
+    if core_among(modules, ART_HOST) { files.push("rend"); rows.append_cloned(kept_code(root, ["packet", "texture", "media_recipe"])?) }
+    for file in files { rows.push(file.clone()); rows.push(path_read("$root/$file")?) }
+    if node != "" { rows.push(build_stamp(node)?) }
+    kept_hash(rows)[0..24].clone()
+}
+
+/// The sources of the Blood program that paints for examples/FROM, if it has one.
+priv fn art_generators(root: str, from: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let home = "examples/$from/art"
+    if !path_exists("$root/$home/package.blood") { return [] }
+    let files: Vec<str> = ["$home/package.blood"]
+    files.append_cloned(path_sources(root, home, home, true)?)
+    files
+}
+
+/// A recipe and every file that it imports by a relative path, in the order in which they are found.
+priv fn art_modules(root: str, file: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let found: Vec<str> = [file.clone()]
+    let next = 0u64
+    while next < found.len() {
+        let from = found[next].clone()
+        next += 1
+        for name in art_imports(path_read("$root/$from")?) {
+            let path = path_join(path_folder(from), name)
+            if !core_among(found, path) { found.push(path) }
+        }
+    }
+    found
+}
+
+priv fn path_folder(file: str) -> str { file[0..file.rfind("/") ?? 0].clone() }
+
+/// The relative paths in `from "./x"`, `import "./x"` and `import("./x")`.
+priv fn art_imports(source: str) -> Vec<str> {
+    let text = std.bytes.of_str(source)
+    let out: Vec<str> = []
+    for word in ["from", "import"] {
+        for start in art_words(text, word) {
+            let at = noise_gap(text, start + word.len())
+            if at < text.len() && text[at] == 40 { at = noise_gap(text, at + 1) }
+            if at + 1 >= text.len() || text[at] != 34 && text[at] != 39 || text[at + 1] != 46 { continue }
+            let end = at + 1
+            while end < text.len() && text[end] != 34 && text[end] != 39 { end += 1 }
+            if end < text.len() && end > at + 2 { out.push(std.text.from_utf8_lossy(text[at + 1..end])) }
+        }
+    }
+    out
+}
+
+/// The environment variables that these files read as process.env.NAME, sorted.
+priv fn art_names(root: str, modules: [str]) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let out: Vec<str> = []
+    for file in modules { out.append_cloned(art_variables(path_read("$root/$file")?)) }
+    out.sort()
+    out.dedup()
+    out
+}
+
+priv fn art_variables(source: str) -> Vec<str> {
+    let text = std.bytes.of_str(source)
+    let word = "process.env."
+    let out: Vec<str> = []
+    for start in art_words(text, word) {
+        let end = start + word.len()
+        while end < text.len() && noise_word(text[end]) { end += 1 }
+        if end > start + word.len() { out.push(std.text.from_utf8_lossy(text[start + word.len()..end])) }
+    }
+    out
+}
+
+/// Where a word starts that is not the end of a longer one.
+priv fn art_words(text: [u8], word: str) -> Vec<u64> {
+    let bytes = std.bytes.of_str(word)
+    if text.len() < bytes.len() { return [] }
+    [at for at in 0..text.len() - bytes.len() + 1 if text[at] == bytes[0] && text[at..at + bytes.len()] == bytes && (at == 0 || !noise_word(text[at - 1]))]
+}
+
+/// The program that examples/NAME/art compiles to. A recipe hands it pictures and gets the finished ones back.
+priv fn art_generator(root: str, name: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    if !media_name(name, "_") { fail Invalid { message: "Invalid generator name" } }
+    let sources = art_generators(root, name)?
+    if sources.is_empty() { fail Invalid { message: "examples/$name/art has no generator" } }
+    let files: Vec<str> = ["$root/$file" for file in ["rend", "workspace.blood", "package.lock"]]
+    for file in sources { files.push("$root/$file") }
+    let by = player_tools(root, "native")?
+    let compiler = build_stamp(by.compiler)?
+    let dir = kept_folder("$root/.rend/pixels/$name/generator", "$name artwork",
+        || kept_hash([compiler.clone(), kept_contents(files)? ?? ""]),
+        { dir => let _ = player_ask("$root/rend", ["blood", "build", "${name}_art.main", "--release", "-o", "$dir/draw"], root, by.env)? })?
+    "$dir/draw"
+}

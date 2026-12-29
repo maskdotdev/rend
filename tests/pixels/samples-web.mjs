@@ -4,7 +4,6 @@
 import assert from "node:assert/strict"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { darkroom } from "../../tools/pixels/camera.mjs"
 import { loadPlaywright, pictures, sampler } from "../../tools/pixels/pictures.mjs"
 import { moth, tidy } from "./moth.mjs"
 import { list, quad } from "./quads.mjs"
@@ -50,10 +49,10 @@ try {
   const inOrder = draw => frames.reduce(async (list, frame) => [...await list, await draw(frame)], [])
   const together = draw => Promise.all(frames.map(draw))
   const [whole, near, twice, close] = await Promise.all([[undefined, inOrder], [{ ...crop, zoom: 1 }, together], [{ x: 0, y: 0, w: width, h: height, zoom: 2 }, together], [{ ...crop, zoom: 2 }, inOrder]]
-    .map(([view, how]) => darkroom(project, view, (draw, by) => {
-      assert.match(by, /^Chromium with WebGL on .+\. The CPU does not know/)
-      return how(draw)
-    })))
+    .map(([view, how]) => pictures(project, (present, card) => {
+      assert.ok(card, "the graphics card has no name")
+      return how(frame => present(frame, view))
+    }, { card: true })))
   for (const i of frames.keys()) {
     assert.ok(near[i].equals(part(whole[i], width, crop)), `close-up ${i} is another picture`)
     assert.ok(close[i].equals(part(twice[i], 2 * width, large)), `large close-up ${i} is another picture`)
@@ -77,6 +76,5 @@ try {
       await assert.rejects(present(frames[3], view), /took the graphics card away/)
     })
   } finally { chromium.launch = launch }
-  await assert.rejects(darkroom(project, { x: 300, y: 0, w: 21, h: 9, zoom: 1 }, draw => draw(frames[0])), /outside the stage/)
   console.log("ok: close-ups in Chromium are that part of the whole picture, with light, one after the other and never without a card")
 } finally { tidy() }

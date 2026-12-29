@@ -1,0 +1,196 @@
+// Cuts JavaScript into words, numbers, texts and signs. A slash or a closing brace means different things in different
+// places, so read.blood asks for one token at a time and says when it wants a pattern or the rest of a template.
+namespace bundle
+
+pub struct Invalid { message: str }
+
+@derive(Copy, Eq)
+enum Mark { Word, Private, Number, Text, Template, Sign, End }
+
+/// `text` is the place of its letters in `words`. `line` says that a new line comes before it, `pure` that a comment
+/// there promises a call without effects, and `open` that a template goes on with an expression.
+@derive(Copy)
+struct Token { mark: Mark, text: u32, from: u64, to: u64, line: bool = false, pure: bool = false, open: bool = false }
+
+/// Signs with more than one letter, the longest first.
+const SIGNS: [str; 37] = [
+    ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.",
+    "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**", "<", ">", "=", "!"
+]
+
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn hex(c: u8) -> bool { digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
+/// Whether a name can start with this byte. Letters outside ASCII are taken as they are.
+fn starts(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '$' || c >= 128 }
+fn letter(c: u8) -> bool { starts(c) || digit(c) }
+
+fn intern(mut t: Tree, text: str) -> u32 {
+    if t.ids.lookup(text) is .Some(id) { return id }
+    let id = t.words.len().to_u32()
+    t.words.push(text.clone())
+    t.ids.insert(text.clone(), id)
+    id
+}
+
+/// Where something is, for messages.
+fn place(t: Tree, at: u64) -> str {
+    let line = 1u64
+    let start = 0u64
+    let i = 0u64
+    while i < at && i < t.text.len() {
+        if t.text.byte(i) == '\n' { line += 1; start = i + 1 }
+        i += 1
+    }
+    "${t.name}:$line:${at - start + 1}"
+}
+
+fn wrong(t: Tree, at: u64, message: str) -> Invalid { Invalid { message: "${place(t, at)}: $message" } }
+
+fn byte_at(t: Tree, at: u64) -> u8 { if at < t.text.len() { t.text.byte(at) } else { 0 } }
+
+/// The length of a space, a line end or the mark at the start of some files, or 0. Two of them are lines of three bytes.
+fn blank(t: Tree, at: u64) -> u64 {
+    let c = byte_at(t, at)
+    if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 11 || c == 12 { return 1 }
+    if c == 0xc2 && byte_at(t, at + 1) == 0xa0 { return 2 }
+    if c == 0xef && byte_at(t, at + 1) == 0xbb && byte_at(t, at + 2) == 0xbf { return 3 }
+    if break_long(t, at) { return 3 }
+    0
+}
+fn break_long(t: Tree, at: u64) -> bool {
+    byte_at(t, at) == 0xe2 && byte_at(t, at + 1) == 0x80 && (byte_at(t, at + 2) == 0xa8 || byte_at(t, at + 2) == 0xa9)
+}
+
+/// The next token without its letters: where it starts, and whether a line ended or a promise was made on the way.
+fn skip(t: Tree, from: u64) -> (u64, bool, bool) fails { Invalid } {
+    let at = from
+    let line = false
+    let pure = false
+    loop {
+        let wide = blank(t, at)
+        if wide > 0 {
+            if byte_at(t, at) == '\n' || wide == 3 && break_long(t, at) { line = true }
+            at += wide
+        } else if byte_at(t, at) == '/' && byte_at(t, at + 1) == '/' {
+            while at < t.text.len() && t.text.byte(at) != '\n' { at += 1 }
+        } else if byte_at(t, at) == '/' && byte_at(t, at + 1) == '*' {
+            let end = at + 2
+            while end < t.text.len() && !(t.text.byte(end) == '*' && byte_at(t, end + 1) == '/') {
+                if t.text.byte(end) == '\n' { line = true }
+                end += 1
+            }
+            if end >= t.text.len() { fail wrong(t, at, "this comment has no end") }
+            pure = pure || t.text[at..end].contains("__PURE__")
+            at = end + 2
+        } else {
+            return (at, line, pure)
+        }
+    }
+}
+
+/// Reads the token after the current one.
+fn advance(mut t: Tree) fails { Invalid } {
+    let before = skip(t, t.token.to)?
+    t.token = scan(mut t, before.0)?
+    t.token.line = before.1
+    t.token.pure = before.2
+}
+
+fn cut(mut t: Tree, mark: Mark, from: u64, to: u64) -> Token {
+    let text = t.text[from..to].clone()
+    Token { mark, text: intern(mut t, text), from, to }
+}
+
+fn scan(mut t: Tree, from: u64) -> Token fails { Invalid } {
+    if from >= t.text.len() { return Token { mark: .End, text: 0, from, to: from } }
+    let c = t.text.byte(from)
+    if starts(c) {
+        let end = from
+        while letter(byte_at(t, end)) && blank(t, end) == 0 { end += 1 }
+        if byte_at(t, end) == '\\' { fail wrong(t, end, "a name with an escape in it is not supported") }
+        return cut(mut t, .Word, from, end)
+    }
+    if c == '#' && starts(byte_at(t, from + 1)) {
+        let end = from + 1
+        while letter(byte_at(t, end)) { end += 1 }
+        return cut(mut t, .Private, from, end)
+    }
+    if digit(c) || c == '.' && digit(byte_at(t, from + 1)) {
+        let end = number_end(t, from)
+        if letter(byte_at(t, end)) { fail wrong(t, from, "cannot read this number") }
+        return cut(mut t, .Number, from, end)
+    }
+    if c == '"' || c == '\'' {
+        let end = from + 1
+        while byte_at(t, end) != c {
+            if end >= t.text.len() || t.text.byte(end) == '\n' { fail wrong(t, from, "this text has no end") }
+            end += if t.text.byte(end) == '\\' { 2 } else { 1 }
+        }
+        return cut(mut t, .Text, from, end + 1)
+    }
+    if c == '`' { return scan_template(mut t, from)? }
+    for sign in SIGNS {
+        if t.text[from..].starts_with(sign) {
+            // `a?.5:b` has no optional member.
+            if sign == "?." && digit(byte_at(t, from + 2)) { continue }
+            return cut(mut t, .Sign, from, from + sign.len())
+        }
+    }
+    if c < 128 && "+-*/%~&|^?:;,.(){}[]@".contains(t.text[from..from + 1]) { return cut(mut t, .Sign, from, from + 1) }
+    fail wrong(t, from, "cannot read this")
+}
+
+fn number_end(t: Tree, from: u64) -> u64 {
+    let end = from + 1
+    let kind = byte_at(t, end)
+    if t.text.byte(from) == '0' && (kind == 'x' || kind == 'X' || kind == 'b' || kind == 'B' || kind == 'o' || kind == 'O') {
+        end += 1
+        while hex(byte_at(t, end)) || byte_at(t, end) == '_' { end += 1 }
+        return if byte_at(t, end) == 'n' { end + 1 } else { end }
+    }
+    end = from
+    while digit(byte_at(t, end)) || byte_at(t, end) == '_' { end += 1 }
+    if byte_at(t, end) == 'n' { return end + 1 }
+    if byte_at(t, end) == '.' {
+        end += 1
+        while digit(byte_at(t, end)) || byte_at(t, end) == '_' { end += 1 }
+    }
+    if byte_at(t, end) == 'e' || byte_at(t, end) == 'E' {
+        let more = end + 1
+        if byte_at(t, more) == '+' || byte_at(t, more) == '-' { more += 1 }
+        if digit(byte_at(t, more)) {
+            while digit(byte_at(t, more)) || byte_at(t, more) == '_' { more += 1 }
+            end = more
+        }
+    }
+    end
+}
+
+/// A part of a template: from the quote or the brace at `from` to the next expression or the end.
+fn scan_template(mut t: Tree, from: u64) -> Token fails { Invalid } {
+    let end = from + 1
+    loop {
+        if end >= t.text.len() { fail wrong(t, from, "this template has no end") }
+        let c = t.text.byte(end)
+        if c == '`' || c == '$' && byte_at(t, end + 1) == '{' { break }
+        end += if c == '\\' { 2 } else { 1 }
+    }
+    let open = t.text.byte(end) == '$'
+    let part = cut(mut t, .Template, from + 1, end)
+    Token { mark: .Template, text: part.text, from, to: if open { end + 2 } else { end + 1 }, open }
+}
+
+/// The pattern that starts at a token which looked like a division.
+fn scan_pattern(mut t: Tree, from: u64) -> Token fails { Invalid } {
+    let end = from + 1
+    let set = false
+    while set || byte_at(t, end) != '/' {
+        let c = byte_at(t, end)
+        if end >= t.text.len() || c == '\n' { fail wrong(t, from, "this pattern has no end") }
+        if c == '[' { set = true } else if c == ']' { set = false }
+        end += if c == '\\' { 2 } else { 1 }
+    }
+    end += 1
+    while letter(byte_at(t, end)) { end += 1 }
+    cut(mut t, .Sign, from, end)
+}

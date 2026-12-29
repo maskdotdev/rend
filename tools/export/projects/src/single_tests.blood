@@ -119,7 +119,7 @@ test "single run replaces the campaign's entry" {
             if sample.0 == SINGLE_TYPED {
                 let session = files.lookup("worker_entry/src/session.blood") ?? ""
                 assert session.contains("const HISTORY: u64 = 49") && !single_left(session)
-                assert session.contains("words: 4, queue: 2, engine: 16, continuous: false, min_w: 300, min_h: 200, max_w: 1920, max_h: 1080")
+                assert session.contains("words: 4, queue: 2, continuous: false, engine: 16, min_w: 300, min_h: 200, max_w: 1920, max_h: 1080")
                 assert session.contains("Vec.filled(WORLD / 4, 0u32)") && !session.contains("World {}")
                 assert main.contains("return validate()") && package.contains("rend_check_*")
                 assert main.contains("shake(t, args[2..])") && session.contains("rend_check_picture")

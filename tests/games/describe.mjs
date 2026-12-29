@@ -8,26 +8,27 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test, { after } from "node:test"
 import { fileURLToPath } from "node:url"
-import { packageKey } from "../../tools/export/verify.mjs"
 import { cachedResolver } from "../../tools/export/resolver.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { catalog, resolved } from "../../tools/pixels/catalog.mjs"
-import { accept } from "../../tools/pixels/export.mjs"
-import { targets as platforms } from "../../tools/export/targets.mjs"
 import { block, unique } from "../pixels/moth.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), launcher = join(root, "rend")
 const outside = realpathSync(mkdtempSync(join(tmpdir(), "rend-describe-")))
 after(() => rmSync(outside, { recursive: true, force: true }))
 
-const rend = (args, cwd = root) => spawnSync(launcher, args, { cwd, encoding: "utf8" })
+const platforms = {
+  web: ["wasm32"], online: ["wasm32"], macos: ["arm64", "x64"], linux: ["arm64", "x64"], windows: ["x64", "arm64"],
+  android: ["arm64"], "ios-simulator": ["arm64"], ios: ["arm64"],
+}
+const rend = (args, cwd = root, env) => spawnSync(launcher, args, { cwd, env, encoding: "utf8" })
 function describe(game, cwd) {
   const { status, stdout, stderr } = rend(["games", game, "--json"], cwd)
   assert.equal(status, 0, stderr)
   return JSON.parse(stdout)
 }
-function refuses(args, message) {
-  const { status, stderr } = rend(args)
+function refuses(args, message, env) {
+  const { status, stderr } = rend(args, root, env)
   assert.notEqual(status, 0, args.join(" "))
   assert.match(stderr, message)
 }
@@ -115,20 +116,21 @@ test("an export refuses what the description refuses, before a build", () => {
   refuses(["export", typing.home, "--target", "windows", "--arch", arch, "--out", out], RegExp(refused))
   assert.ok(!existsSync(out) && !existsSync(join(root, ".rend/pixels", typing.name)))
 
-  const messages = describe(moth({ messages: { words: 1, queue: 2 } }).home)
+  // Without a compiler, an export that is not refused gets as far as its build.
+  const own = moth({ messages: { words: 1, queue: 2 } }), messages = describe(own.home)
+  const asks = (home, target, arch, ...more) => rend(
+    ["export", home, "--target", target, ...arch === "wasm32" ? [] : ["--arch", arch], "--out", out, ...more], root,
+    { ...process.env, BLOOD: "/no/compiler" }).stderr
   assert.match(at(messages, "macos", "arm64").refused, /--player portable/)
   assert.equal(at(messages, "macos", "x64").player, "portable")
-  const forced = { name: "macos", arch: "arm64", key: "macos-arm64" }
-  accept(messages.project, { targets: [forced], player: "portable" })
-  assert.deepEqual([forced.player, forced.key], ["portable", "macos-arm64-portable"])
-
-  for (const game of [fields, messages, describe("riftfall")]) for (const { target: name, arch, player, refused } of game.targets) {
-    const target = { name, arch, key: packageKey(name, arch) }, ask = () => accept(game.project, { targets: [target] })
-    if (refused) assert.throws(ask, { message: refused })
-    else {
-      ask()
-      assert.equal(target.player ?? "session", player)
-    }
+  const foreign = { darwin: ["linux"], linux: ["macos", "ios", "ios-simulator"] }[process.platform] ?? []
+  for (const [home, game] of [[typing.home, fields], [own.home, messages]]) for (const { target, arch, refused } of game.targets) {
+    if (foreign.includes(target)) continue
+    if (refused) asks(home, target, arch, RegExp(`^rend export: ${RegExp.escape(refused)}\n$`))
+    else asks(home, target, arch, /\/no\/compiler/)
+  }
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    assert.match(asks(own.home, "macos", "arm64", "--player", "portable"), /\/no\/compiler/)
   }
 })
 

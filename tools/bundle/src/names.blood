@@ -1,0 +1,427 @@
+// Finds out what every name means. Each function and block has a scope, a module has one around all of its own, and an
+// import is the thing in the other module itself.
+namespace bundle
+
+fn scope_new(mut t: Tree, up: u32, function: bool) -> u32 {
+    t.scopes.push(Scope { up, function })
+    (t.scopes.len() - 1).to_u32()
+}
+
+/// Gives `n` its meaning in this scope. What is there `once`, as with `let`, allows no second one.
+fn declare(mut t: Tree, scope: u32, n: u32, unit: u32, once: bool) -> u32 {
+    let text = node(t, n).text
+    let sym = t.scopes[scope.to_u64()].names.lookup(text) ?? 0
+    if sym == 0 {
+        t.symbols.push(Symbol { name: text, scope, unit, once })
+        sym = (t.symbols.len() - 1).to_u32()
+        t.scopes[scope.to_u64()].names.insert(text, sym)
+        t.scopes[scope.to_u64()].symbols.push(sym)
+    } else {
+        if (once || t.symbols[sym.to_u64()].once) && t.twice == 0 { t.twice = n }
+        // Two of them, as with `var`, have no single place that says all about it.
+        t.symbols[sym.to_u64()].unit = 0
+        t.symbols[sym.to_u64()].writes += 1
+    }
+    t.nodes[n.to_u64()].sym = sym
+    sym
+}
+
+/// The names in something that is declared or written.
+fn targets(t: Tree, n: u32, mut out: Vec<u32>) {
+    match kind(t, n) {
+        .Name => out.push(n),
+        .Array => for one in kids(t, n) { targets(t, one, mut out) },
+        .Object => for one in kids(t, n) { targets(t, if kind(t, one) == .Property { kid(t, one, 1) } else { one }, mut out) },
+        .Assign | .Spread => targets(t, kid(t, n, 0), mut out),
+        .Declare => targets(t, kid(t, n, 0), mut out),
+        .Var => for one in kids(t, n) { targets(t, one, mut out) },
+        _ => ()
+    }
+}
+
+fn declare_all(mut t: Tree, scope: u32, n: u32, once: bool) {
+    if kind(t, n) == .Var {
+        for one in kids(t, n) {
+            let simple = kind(t, kid(t, one, 0)) == .Name
+            let found: Vec<u32> = []
+            targets(t, one, mut found)
+            for each in found { declare(mut t, scope, each, if simple { one } else { 0 }, once) }
+        }
+        return
+    }
+    let found: Vec<u32> = []
+    targets(t, n, mut found)
+    for each in found { declare(mut t, scope, each, 0, once) }
+}
+
+/// Declares what `let`, `const`, `class` and `function` name in this list of statements.
+fn lexical(mut t: Tree, scope: u32, list: [u32]) {
+    // Only directly in a function may two functions have one name.
+    let strict = !t.scopes[scope.to_u64()].function || t.scopes[scope.to_u64()].up == 0
+    for one in list {
+        let n = one
+        while kind(t, n) == .Export || kind(t, n) == .Default || kind(t, n) == .Label { n = kid(t, n, 0) }
+        match kind(t, n) {
+            .Var => if !says(t, n, "var") { declare_all(mut t, scope, n, true) },
+            .Function | .Class => if has(t, n, DECLARED) && kind(t, kid(t, n, 0)) == .Name {
+                declare(mut t, scope, kid(t, n, 0), n, strict || kind(t, n) == .Class)
+            },
+            _ => ()
+        }
+    }
+}
+
+/// Declares every `var` in here, however deep, but not those of functions inside.
+fn hoist(mut t: Tree, scope: u32, n: u32) {
+    match kind(t, n) {
+        .Var => if says(t, n, "var") { declare_all(mut t, scope, n, false) },
+        .Program | .Block | .If | .For | .ForIn | .ForOf | .While | .Do | .Try | .Switch | .Case | .Label | .Export => {
+            for one in kids(t, n) { hoist(mut t, scope, one) }
+        },
+        _ => ()
+    }
+}
+
+fn find_name(t: Tree, scope: u32, text: u32) -> u32 {
+    let at = scope
+    while at != 0 {
+        if t.scopes[at.to_u64()].names.lookup(text) is .Some(sym) { return sym }
+        at = t.scopes[at.to_u64()].up
+    }
+    0
+}
+
+fn wrote(mut t: Tree, n: u32) {
+    let found: Vec<u32> = []
+    targets(t, n, mut found)
+    for one in found {
+        let sym = node(t, one).sym
+        t.symbols[sym.to_u64()].writes += 1
+    }
+}
+
+fn resolve_all(mut t: Tree, list: [u32], scope: u32) fails { Invalid } {
+    for one in list { resolve(mut t, one, scope)? }
+}
+
+fn resolve(mut t: Tree, n: u32, scope: u32) fails { Invalid } {
+    let list = kids(t, n)
+    match kind(t, n) {
+        .Name => {
+            let me = node(t, n)
+            let sym = find_name(t, scope, me.text)
+            if me.sym != 0 && me.sym != sym { fail wrong(t, me.from.to_u64(), "'${word(t, n)}' is declared twice") }
+            if sym == 0 { t.globals.insert(me.text, true) }
+            t.nodes[n.to_u64()].sym = sym
+        },
+        .Function => {
+            let outer = scope
+            // The name of a function that is a value exists only inside of it.
+            if kind(t, list[0]) == .Name && !has(t, n, DECLARED) {
+                outer = scope_new(mut t, scope, false)
+                declare(mut t, outer, list[0], n, false)
+            }
+            let inner = scope_new(mut t, outer, true)
+            for one in kids(t, list[1]) { declare_all(mut t, inner, one, false) }
+            if kind(t, list[2]) == .Block {
+                hoist(mut t, inner, list[2])
+                lexical(mut t, inner, kids(t, list[2]))
+                resolve(mut t, list[0], outer)?
+                resolve(mut t, list[1], inner)?
+                resolve_all(mut t, kids(t, list[2]), inner)?
+            } else {
+                resolve(mut t, list[1], inner)?
+                resolve(mut t, list[2], inner)?
+            }
+        },
+        .Class => {
+            let inner = scope
+            if kind(t, list[0]) == .Name && !has(t, n, DECLARED) {
+                inner = scope_new(mut t, scope, false)
+                declare(mut t, inner, list[0], n, false)
+            }
+            resolve_all(mut t, list, inner)?
+        },
+        .Block | .For | .ForIn | .ForOf | .Switch => {
+            let inner = scope_new(mut t, scope, false)
+            if kind(t, n) == .Block || kind(t, n) == .For { lexical(mut t, inner, list) }
+            else if kind(t, n) == .Switch { for one in list[1..] { lexical(mut t, inner, kids(t, one)) } }
+            else { lexical(mut t, inner, [list[0]]) }
+            resolve_all(mut t, list, inner)?
+            if kind(t, n) == .ForIn || kind(t, n) == .ForOf { wrote(mut t, list[0]) }
+        },
+        .Try => {
+            resolve(mut t, list[0], scope)?
+            let inner = scope_new(mut t, scope, false)
+            declare_all(mut t, inner, list[1], false)
+            resolve(mut t, list[1], inner)?
+            resolve(mut t, list[2], inner)?
+            resolve(mut t, list[3], scope)?
+        },
+        .Property => {
+            // A block of a class that runs once has a `var` of its own.
+            if kind(t, list[0]) == .Block {
+                let inner = scope_new(mut t, scope, true)
+                hoist(mut t, inner, list[0])
+                resolve(mut t, list[0], inner)?
+            } else { resolve_all(mut t, list, scope)? }
+        },
+        .Assign => {
+            resolve_all(mut t, list, scope)?
+            wrote(mut t, list[0])
+        },
+        .Update => {
+            resolve_all(mut t, list, scope)?
+            wrote(mut t, list[0])
+        },
+        .Imports | .Exports => (),
+        _ => resolve_all(mut t, list, scope)?
+    }
+}
+
+// ---- Modules ----
+
+/// The names in quotes that this module takes something from, each once.
+fn wanted(t: Tree, root: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in kids(t, root) {
+        let text = match kind(t, one) {
+            .Imports | .Exports => word(t, one),
+            .ExportAll => word(t, kid(t, one, 0)),
+            _ => ""
+        }
+        if text != "" && !out.contains(text) { out.push(text) }
+    }
+    out
+}
+
+/// Whether a module says what it gives to others.
+fn plain_module(t: Tree, root: u32) -> bool {
+    for one in kids(t, root) {
+        match kind(t, one) { .Exports | .ExportAll | .Export | .Default => { return true }, _ => () }
+    }
+    false
+}
+
+fn give(mut t: Tree, m: u64, text: u32, sym: u32) {
+    t.modules[m].gives.insert(text, sym)
+    t.modules[m].order.push(text)
+}
+
+/// Gives every name of a module its meaning. What comes from other modules is settled by `link`.
+fn settle(mut t: Tree, m: u64) fails { Invalid } {
+    let root = t.modules[m].root
+    t.name = t.modules[m].path.clone()
+    t.text = t.modules[m].text.clone()
+    let top = scope_new(mut t, 0, true)
+    t.modules[m].scope = top
+    let keep: Vec<u32> = []
+    for one in kids(t, root) {
+        if kind(t, one) != .Imports { keep.push(one); continue }
+        let from = t.modules[m].wants.index_of(word(t, one)) ?? 0
+        for part in kids(t, one) {
+            let sym = declare(mut t, top, kid(t, part, 0), 0, true)
+            if says(t, part, "*") { t.symbols[sym.to_u64()].space = t.modules[m].gets[from].to_u32() + 1 }
+            else { t.modules[m].later.push(Later { from, name: node(t, part).text, sym, at: node(t, part).from }) }
+        }
+    }
+    set_kids(mut t, root, keep)
+    hoist(mut t, top, root)
+    lexical(mut t, top, keep)
+    resolve_all(mut t, keep, top)?
+    if t.twice != 0 { fail wrong(t, node(t, t.twice).from.to_u64(), "'${word(t, t.twice)}' is declared twice") }
+    // Exports only say what others may use, so they leave the code.
+    let rest: Vec<u32> = []
+    for one in keep {
+        let list = kids(t, one)
+        match kind(t, one) {
+            .Export => {
+                let found: Vec<u32> = []
+                if kind(t, list[0]) == .Var { targets(t, list[0], mut found) } else { found.push(kid(t, list[0], 0)) }
+                for each in found { give(mut t, m, node(t, each).text, node(t, each).sym) }
+                rest.push(list[0])
+            },
+            .Exports => {
+                let from = t.modules[m].wants.index_of(word(t, one)) ?? 0
+                for part in list {
+                    let inner = node(t, kid(t, part, 0))
+                    if node(t, one).text != 0 {
+                        t.modules[m].later.push(Later { from, name: inner.text, gives: node(t, part).text, at: inner.from })
+                        t.modules[m].order.push(node(t, part).text)
+                        continue
+                    }
+                    let sym = find_name(t, top, inner.text)
+                    if sym == 0 { fail wrong(t, inner.from.to_u64(), "'${word(t, kid(t, part, 0))}' is exported and does not exist") }
+                    give(mut t, m, node(t, part).text, sym)
+                }
+            },
+            .ExportAll => {
+                let from = t.modules[m].wants.index_of(word(t, list[0])) ?? 0
+                if node(t, one).text == 0 { t.modules[m].all.push(from) } else {
+                    let own = make(mut t, .Name, node(t, one).text, node(t, one).from.to_u64())
+                    let sym = fresh(mut t, top, own, 0)
+                    t.symbols[sym.to_u64()].space = t.modules[m].gets[from].to_u32() + 1
+                    give(mut t, m, node(t, one).text, sym)
+                }
+            },
+            .Default => {
+                let inner = list[0]
+                let text = intern(mut t, "default")
+                if has(t, inner, DECLARED) && kind(t, kid(t, inner, 0)) == .Name {
+                    give(mut t, m, text, node(t, kid(t, inner, 0)).sym)
+                    rest.push(inner)
+                } else {
+                    let own = make(mut t, .Name, intern(mut t, "main"), node(t, one).from.to_u64())
+                    if has(t, inner, DECLARED) {
+                        // Functions exist from the start, so a cycle of modules may call this one early.
+                        let sym = fresh(mut t, top, own, inner)
+                        let all = kids(t, inner)
+                        all[0] = own
+                        set_kids(mut t, inner, all)
+                        give(mut t, m, text, sym)
+                        rest.push(inner)
+                    } else {
+                        let one_part = made(mut t, .Declare, 0, 0, [own, inner])
+                        let sym = fresh(mut t, top, own, one_part)
+                        rest.push(made(mut t, .Var, intern(mut t, "const"), 0, [one_part]))
+                        give(mut t, m, text, sym)
+                    }
+                }
+            },
+            _ => rest.push(one)
+        }
+    }
+    set_kids(mut t, root, rest)
+}
+
+/// A symbol that no name in the source means.
+fn fresh(mut t: Tree, scope: u32, n: u32, unit: u32) -> u32 {
+    t.symbols.push(Symbol { name: node(t, n).text, scope, unit })
+    let sym = (t.symbols.len() - 1).to_u32()
+    t.scopes[scope.to_u64()].symbols.push(sym)
+    t.nodes[n.to_u64()].sym = sym
+    sym
+}
+
+/// The symbol that a module exports under this name, or 0. `seen` ends a circle of modules that export each other.
+fn given(t: Tree, m: u64, text: u32, mut seen: Vec<u64>) -> u32 {
+    if t.modules[m].gives.lookup(text) is .Some(sym) { return sym }
+    if seen.contains(m) { return 0 }
+    seen.push(m)
+    for one in t.modules[m].later {
+        if one.sym == 0 && one.gives == text { return given(t, t.modules[m].gets[one.from], one.name, mut seen) }
+    }
+    if t.words[text.to_u64()] == "default" { return 0 }
+    for from in t.modules[m].all {
+        let sym = given(t, t.modules[m].gets[from], text, mut seen)
+        if sym != 0 { return sym }
+    }
+    0
+}
+
+fn link(mut t: Tree) fails { Invalid } {
+    for m in 0..t.modules.len() {
+        for one in t.modules[m].later.clone() {
+            let from = t.modules[m].gets[one.from]
+            let seen: Vec<u64> = []
+            let sym = given(t, from, one.name, mut seen)
+            if sym == 0 {
+                t.name = t.modules[m].path.clone()
+                t.text = t.modules[m].text.clone()
+                fail wrong(t, one.at.to_u64(), "${t.modules[from].path} exports no '${t.words[one.name.to_u64()]}'")
+            }
+            if one.sym != 0 { t.symbols[one.sym.to_u64()].link = sym }
+        }
+    }
+    for i in 1..t.symbols.len() {
+        let to = final(t, i.to_u32())
+        if to.to_u64() != i { t.symbols[to.to_u64()].writes += t.symbols[i].writes }
+    }
+    for m in 0..t.modules.len() {
+        let whole: Vec<u32> = []
+        spaces(mut t, t.modules[m].root, mut whole)
+        if whole.len() == 0 { continue }
+        // They come first, when the modules that they are made of have run.
+        let out: Vec<u32> = []
+        for sym in whole { gather(mut t, sym, mut out) }
+        for one in kids(t, t.modules[m].root) { out.push(one) }
+        let root = t.modules[m].root
+        set_kids(mut t, root, out)
+    }
+}
+
+/// Every name that a module exports, in the order of the alphabet. `default` is one of them only in its own module.
+fn exported(t: Tree, m: u64, mut seen: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    if seen.contains(m) { return out }
+    seen.push(m)
+    for one in t.modules[m].order { out.push(t.words[one.to_u64()].clone()) }
+    for from in t.modules[m].all {
+        for text in exported(t, t.modules[m].gets[from], mut seen) { if text != "default" && !out.contains(text) { out.push(text.clone()) } }
+    }
+    out.sort()
+    out
+}
+
+/// Adds `const all = { one, two }` for an `import * as all` that is used as a value.
+fn gather(mut t: Tree, sym: u32, mut out: Vec<u32>) {
+    if t.symbols[sym.to_u64()].unit != 0 { return }
+    t.symbols[sym.to_u64()].unit = 1
+    let m = t.symbols[sym.to_u64()].space.to_u64() - 1
+    let all = make(mut t, .Object, 0, 0)
+    let seen: Vec<u64> = []
+    for text in exported(t, m, mut seen) {
+        let id = intern(mut t, text)
+        let met: Vec<u64> = []
+        let inner = given(t, m, id, mut met)
+        if inner == 0 { continue }
+        // One module can be a part of another.
+        if t.symbols[final(t, inner).to_u64()].space != 0 { gather(mut t, final(t, inner), mut out) }
+        let value = make(mut t, .Name, t.symbols[inner.to_u64()].name, 0)
+        t.nodes[value.to_u64()].sym = inner
+        let called = plain_name(text)
+        let name = make(mut t, if called { .Word } else { .Text }, if called { id } else { intern(mut t, "\"$text\"") }, 0)
+        let changes = t.symbols[final(t, inner).to_u64()].writes > 0
+        if changes {
+            // Whoever looks later sees what it is then.
+            let back = made(mut t, .Return, 0, 0, [value])
+            let body = made(mut t, .Block, 0, 0, [back])
+            let nothing = none(mut t)
+            let params = make(mut t, .Params, 0, 0)
+            value = made(mut t, .Function, 0, 0, [nothing, params, body])
+            mark(mut t, value, METHOD)
+        }
+        let one = made(mut t, .Property, 0, 0, [name, value])
+        if changes { mark(mut t, one, GETTER) }
+        add(mut t, all, one)
+    }
+    let own = make(mut t, .Name, t.symbols[sym.to_u64()].name, 0)
+    t.nodes[own.to_u64()].sym = sym
+    let unit = made(mut t, .Declare, 0, 0, [own, all])
+    t.symbols[sym.to_u64()].unit = unit
+    let one = made(mut t, .Var, intern(mut t, "const"), 0, [unit])
+    out.push(one)
+}
+
+/// Turns `all.one`, where `all` comes from `import * as all`, into that one. `whole` gets those that are used as a value.
+fn spaces(mut t: Tree, n: u32, mut whole: Vec<u32>) {
+    let me = node(t, n)
+    if me.k == .Member && kind(t, me.first) == .Name {
+        let space = t.symbols[final(t, node(t, me.first).sym).to_u64()].space
+        if space != 0 {
+            let seen: Vec<u64> = []
+            let sym = given(t, space.to_u64() - 1, me.text, mut seen)
+            if sym == 0 { turn(mut t, n, .Undefined, "", []) } else {
+                turn(mut t, n, .Name, t.words[me.text.to_u64()].clone(), [])
+                t.nodes[n.to_u64()].sym = sym
+            }
+            return
+        }
+    }
+    if me.k == .Name {
+        let sym = final(t, me.sym)
+        if t.symbols[sym.to_u64()].space != 0 && t.symbols[sym.to_u64()].unit == 0 && !whole.contains(sym) { whole.push(sym) }
+        return
+    }
+    for one in kids(t, n) { spaces(mut t, one, mut whole) }
+}

@@ -1,6 +1,6 @@
 # Record a baseline
 
-`tools/baseline.mjs` ties one source tree to what its games do without a window. Use it before and after an engine change. It needs the tools of a web export: Node.js 22.16 or newer, Clang, wasm-ld and Bun. It opens no browser or window and changes no source.
+`tools/baseline.mjs` ties one source tree to what its games do without a window. Use it before and after an engine change. It needs the tools of a web export: Node.js 22.16 or newer, Clang and wasm-ld. It opens no browser or window and changes no source.
 
 ```sh
 node tools/baseline.mjs
