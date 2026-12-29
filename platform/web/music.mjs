@@ -82,6 +82,10 @@ export function createMusic({ fade, tracks, pulse }, decodeBytes) {
       const [part, frames] = parts[index]
       let bytes
       if (typeof part === "number") {
+        // An adaptive page can play before the browser has read its music.
+        if (import.meta.rendVariants && document.readyState === "loading") {
+          await new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }))
+        }
         bytes = decodeBytes(document.getElementById("music" + part).textContent).buffer
       } else {
         const response = await fetch(part, { signal })

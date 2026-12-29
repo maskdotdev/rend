@@ -387,16 +387,15 @@ function minify(dir, source, flags = {}) {
 // The two offline payloads are independent. A verifier can unpack the code
 // and assets without running any page script. See pageHost in tools/lib/embed.mjs.
 function bootstrap(program, opening) {
-  // Start decompressing before the parser reaches inline pictures. Open
-  // the real canvas in parallel. The player gets this same context back
-  // from getContext, with the same readback policy for tests.
-  const launch = opening ? `const decoded=new Response(stream).text();
-const canvas=document.getElementById("game")
-if(!(${opening.workerDisplay})(canvas))(${opening.context})(canvas,[location.search,location.hash].some(s=>new URLSearchParams(s.slice(1)).has("test")))
-child.textContent=await decoded
-if(document.readyState==="loading")await new Promise(r=>document.addEventListener("DOMContentLoaded",r,{once:true}))` :
+  // Start decompressing before the parser reaches inline pictures.
+  const launch = opening ? `child.textContent=await new Response(stream).text()
+await opened` :
     "child.textContent=await new Response(stream).text()"
+  // The player needs its game, atlas and first preview. The page says when
+  // they are in and goes on reading its pictures while the game opens. A page
+  // that breaks off earlier still ends the wait and shows what is damaged.
   const start = opening ? `const tag=document.getElementById("decoder")
+const opened=new Promise(r=>{tag.open=r;document.addEventListener("DOMContentLoaded",r,{once:true})})
 try{
 (${opening.start})(tag)` : "try{"
   const body = `${start}
@@ -569,7 +568,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       if (!preview && !presentation.clips) delete settings.drawErrors[5] // clip box limit
     }
     if (messages?.server) settings.askErrors = (await load("tools/pixels/machine.mjs")).askErrors
-    let inline = ""
+    let inline = "", opener = "", atlases = ""
+    const later = []
     if (pictures) {
       const { files, ...options } = pictures
       if (strips && !adaptive) options.strips = pack(read(strips))
@@ -579,8 +579,11 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       else {
         let i = 0
         await picturePaths(project, (bytes, ext, index) => {
-          const id = ext === ".mip" ? "mip" + (index+1) : "picture" + (++i)
-          inline += `<script type="application/octet-stream" id="${id}">${bytes.toString("base64")}</script>\n`
+          const mip = ext === ".mip", id = mip ? "mip" + (index+1) : "picture" + (++i)
+          const tag = `<script type="application/octet-stream" id="${id}">${bytes.toString("base64")}</script>\n`
+          if (mip && adaptive && index+1 === options.forecast?.[0]) opener = tag
+          else if (adaptive) later.push(tag)
+          else inline += tag
           return id
         }, previews, areas)
       }
@@ -590,7 +593,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     if (baked) {
       const raw = inflateSync(images.subarray(4), {maxOutputLength:16<<20})
       pages.gpuAtlases(raw,1).forEach((bytes,i)=>{
-        if (bytes) inline += `<script type="application/octet-stream" id="atlas${i}" data-bytes="${bytes.length}">${deflateSync(bytes,{level:9}).toString("base64")}</script>\n`
+        if (bytes) atlases += `<script type="application/octet-stream" id="atlas${i}" data-bytes="${bytes.length}">${deflateSync(bytes,{level:9}).toString("base64")}</script>\n`
       })
     }
     const score = music && await musicFor(project, beside)
@@ -610,8 +613,6 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     })
     const program = deflateSync(minify(dir, script, flags), { level: 9 })
     const opening = adaptive && {
-      workerDisplay: (await load("platform/web/display.mjs")).workerDisplay,
-      context: (await load("platform/web/quads.mjs")).quadContext,
       start: (await load("platform/web/opening.mjs")).startDecoder,
       code: minify(dir, `import { adaptiveDecoder } from ${JSON.stringify(relative(dir, here("platform/web/pictures.mjs")).replaceAll("\\", "/"))}
 adaptiveDecoder("${pack(read(strips))}")`),
@@ -628,7 +629,12 @@ adaptiveDecoder("${pack(read(strips))}")`),
         // Our fixed sheets have no strings. Keep descendant selectors and spaces inside calc().
         return css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").replace(/ *([};,]) */g, "$1").replace(/([{:]) /g, "$1").trim()
       }).join(""),
-      MUSIC: (score?.html ?? "") + inline,
+      // An adaptive player starts at the call to open(). Everything it shows
+      // first stands before. Behind it the smallest file comes first, so each
+      // place gets its preview or its small picture ahead of any large detail.
+      MUSIC: opening ? atlases + opener + "<script>decoder.open()</script>\n" +
+        later.sort((a,b) => a.length-b.length).join("") + (score?.html ?? "") :
+        (score?.html ?? "") + inline + atlases,
       COVER: (screen ? `<div id="safe"></div>` : "") + (typed ? `\n  <p id="note" role="status" hidden></p>` : "") +
         (pads ? `\n  <div id="pads" hidden></div>` : ""),
     }))

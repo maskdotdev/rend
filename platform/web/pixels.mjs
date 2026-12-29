@@ -1147,12 +1147,14 @@ async function start() {
   const [code, images] = @ONLINE@ ? files.map(openFile) : [data.subarray(0, codeLength), data.subarray(codeLength, codeLength + imagesLength)];
   if (@ONLINE@) images?.catch(() => {}); // it fails where the start waits for it
   el.remove();
-  // Adaptive pages already opened the context in the bootstrap. Start
-  // their one prediction without waiting for code or artwork to arrive.
-  const preserve = testing || @PREVIEW@;
+  const preserve = testing || @PREVIEW@, instantiate = bytes => WebAssembly.instantiate(bytes, {});
+  // A new browser process answers the first request for a context only when its graphics process is up,
+  // and the page stands still until then. An offline page has everything else done or compiling by that
+  // time. A site opens it at once, so its first preview does not wait for the code to arrive.
+  const module = @ONLINE@ ? code.then(inflate).then(instantiate) :
+    @VARIANTS@ ? instantiate(await inflate(code)) : inflate(code).then(instantiate);
   const early = @VARIANTS@ && quadContext(surface, preserve);
   const mips = @VARIANTS@ && primePictures(project.pictures, decoder.worker, early, listeners.signal);
-  const module = inflate(await code).then(bytes => WebAssembly.instantiate(bytes, {}));
   const graphics = @VARIANTS@ ? early : @QUADS@ && quadContext(surface, preserve);
   game = (await module).instance.exports;
   game.__wasm_call_ctors();

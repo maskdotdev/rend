@@ -198,15 +198,17 @@ function inspectPage(project, version, data, site) {
       prefixes.set(id, Buffer.from(data, "base64"))
       return ""
     })
-    let count = 0
+    const held = new Set()
     shell = shell.replace(/<script type="application\/octet-stream" id="picture(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
-      const file = project.pictures.files[count++]
-      need(file && Number(id) === count, "the page has a missing or invalid picture")
+      // An adaptive page holds them in the order of its download.
+      const file = project.pictures.files[id-1]
+      need(file && id === String(+id) && !held.has(id), "the page has a missing or invalid picture")
+      held.add(id)
       checkDownload(project, file, Buffer.from(data, "base64"), prefixes.get(id))
       prefixes.delete(id)
       return ""
     })
-    need(!prefixes.size && count === project.pictures.files.length, "the page is missing pictures")
+    need(!prefixes.size && held.size === project.pictures.files.length, "the page is missing pictures")
   }
   if (project.music) {
     let count = 0
