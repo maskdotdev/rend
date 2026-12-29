@@ -89,7 +89,7 @@ done
     printf '%s\n' 'Workspace { members: ["."] }' > "$dir/stream/workspace.blood"
     printf '%s\n' 'Package { name: "image_stream", caps: [], deps: [] }' > "$dir/stream/package.blood"
     (cd "$dir/stream" && "$BLOOD" test --db .blood --format=compact) > "$dir/stream.txt" 2>&1 || { cat "$dir/stream.txt" >&2; exit 1; }
-    grep -q 'executed=4 passed=4 failed=0 skipped=0 refused=0' "$dir/stream.txt" || { cat "$dir/stream.txt" >&2; exit 1; }
+    grep -q 'executed=13 passed=13 failed=0 skipped=0 refused=0' "$dir/stream.txt" || { cat "$dir/stream.txt" >&2; exit 1; }
     echo 'Blood-only texture residency passed'
     ./rend blood build foxfire_art.main --release -o "$dir/foxfire-art"
     "$dir/foxfire-art" < "$dir/empty.rgba" > "$dir/crows.rgba"

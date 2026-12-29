@@ -5,8 +5,17 @@ namespace image_stream
 priv const PAGE: u32 = 0xc0400000 // a scalable page in blocks, 2048 pixels wide
 priv const ROOM: u64 = 5          // spares
 
+/// A texture that the plan has given or kept, and why. `from` and `to` are the first level it holds, 0 the finest. Without a
+/// `from` it was loaded for this.
+priv struct Line { at: u32, place: u32, file: u32, from: Option<u32>, to: u32, why: str }
+
 /// A presenter without a graphics card. It keeps textures as the real ones do and counts the bytes it had to load.
-priv struct Shelf { plan: Vec<u32>, now: u32 = 1000, due: u32 = 0, files: Vec<u32> = [], spares: Vec<(u32, u32)> = [], moved: u32 = 0 }
+priv struct Shelf {
+    plan: Vec<u32>, now: u32 = 1000, due: u32 = 0, files: Vec<u32> = [], spares: Vec<(u32, u32)> = [], moved: u32 = 0, loads: u32 = 0,
+    log: Vec<Line> = [], guess: u32 = 0,
+    /// Whether pages have different sizes and kinds, by their number.
+    mixed: bool = false,
+}
 
 priv fn shelf(limit: u32) -> Shelf {
     let plan = [0u32 for _ in 0..160u64]
@@ -16,39 +25,90 @@ priv fn shelf(limit: u32) -> Shelf {
     Shelf { plan }
 }
 
-/// Asks for these files, and checks the memory that the answer takes.
-priv fn show(mut s: Shelf, files: [u32]) {
-    let kept: Vec<(u32, u32)> = []
-    for i in 0..s.files.len() { if s.files[i] != 0 && s.files[i] != files[i] { kept.push((s.files[i], s.plan[10 + 4 * i])) } }
-    for old in s.spares { kept.push(old) }
-    let before = s.plan.clone()
-    let offered = std.num.min(kept.len(), ROOM)
+priv fn shelf_area(s: Shelf, file: u32) -> u32 {
+    if file == 0 { 0 } else if s.mixed { [0x40000u32, 0xc0400000, 0x80100000, 0xc0100000][(file % 4).to_u64()] } else { PAGE }
+}
+
+/// The bytes of a texture and of every level that it holds, worked out apart from the policy.
+priv fn texture_bytes(area: u32, base: u32, blocks: bool) -> u32 {
+    let texels = area & 0x1ffffff
+    let bytes = if blocks && area & 0x40000000 != 0 { texels } else { texels * 4 }
+    bytes / 64 * [85u32, 21, 5, 1][base.to_u64()]
+}
+
+/// The first level of each place.
+priv fn bases(s: Shelf) -> Vec<u32> { [s.plan[10 + 4 * i] for i in 0..s.files.len()] }
+
+/// Why each place has another texture than before, read from the private words of the plan.
+priv fn reasons(s: Shelf, before: [u32]) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let plan = s.plan
+    let pressure = plan[3] != 0
+    let demand = false
+    for i in 0..plan[0].to_u64() { if before[11 + 4 * i] != plan[8 + 4 * i] { demand = true } }
+    for i in 0..plan[0].to_u64() {
+        let file = plan[8 + 4 * i]
+        let base = plan[10 + 4 * i]
+        if file == 0 { continue }
+        let from = before[10 + 4 * i]
+        let line = Line { at: s.now, place: i.to_u32(), file, from: .None, to: base, why: if plan[138] >> (16 + i.to_u32()) & 1 != 0 { "running past" } else { "new page" } }
+        if before[11 + 4 * i] != file {
+            let kept = false
+            for n in 0..plan[134].to_u64() { if !kept && plan[143 + 4 * n] == 2 + i.to_u32() { kept = true; from = plan[142 + 4 * n] } }
+            if kept && from == base { line.why = "kept texture"; line.from = .Some(from) }
+            if !kept || from == base { out.push(line); continue }
+        }
+        if from == base { continue }
+        line.from = .Some(from)
+        line.why = if base > from { if pressure { "memory pressure" } else if demand { "another page needs the room" } else { "smaller display or budget" } }
+            else if before[133] & 1 != 0 && !pressure { "pressure ended" }
+            else if before[138] >> (16 + i.to_u32()) & 1 != 0 { "stopped running" }
+            else if demand { "moved here" } else { "stayed long enough" }
+        out.push(line)
+    }
+    out
+}
+
+/// Asks for these files with the settings that stand in the plan.
+priv fn go(mut s: Shelf, files: [u32]) -> Vec<Line> {
+    for i in 0..s.files.len() {
+        if s.files[i] == 0 || s.files[i] == files[i] { continue }
+        let spares = [(s.files[i], s.plan[10 + 4 * i]) for _ in 0..1u64]
+        for spare in s.spares { spares.push(spare) }
+        s.spares = spares
+    }
+    while s.spares.len() > ROOM { let _ = s.spares.pop() ?? (0, 0) }
+    s.files = files.to_vec()
     s.plan[0] = files.len().to_u32()
     for i in 0..files.len() {
         s.plan[8 + 4 * i] = files[i]
-        s.plan[9 + 4 * i] = if files[i] != 0 { PAGE } else { 0 }
+        s.plan[9 + 4 * i] = shelf_area(s, files[i])
     }
     s.plan[128] = s.now
-    s.plan[134] = offered.to_u32()
-    for n in 0..offered {
-        s.plan[140 + 4 * n] = kept[n].0
-        s.plan[141 + 4 * n] = PAGE
-        s.plan[142 + 4 * n] = kept[n].1
+    s.plan[134] = s.spares.len().to_u32()
+    for n in 0..s.spares.len() {
+        s.plan[140 + 4 * n] = s.spares[n].0
+        s.plan[141 + 4 * n] = shelf_area(s, s.spares[n].0)
+        s.plan[142 + 4 * n] = s.spares[n].1
     }
-    let _ = residency(mut s.plan)
+    let before = s.plan.clone()
+    s.guess = residency(mut s.plan)
+    s.due = if s.plan[129] == 0 { 0 } else { s.now + s.plan[129] }
+    s.spares = [s.spares[n] for n in 0..s.spares.len() if s.plan[143 + 4 * n] == 1]
+    let lines = reasons(s, before)
+    for line in lines {
+        if line.why != "kept texture" { s.loads += 1; s.moved += texture_bytes(shelf_area(s, line.file), line.to, s.plan[4] != 0) }
+        s.log.push(line.clone())
+    }
+    lines
+}
+
+/// Asks for these files, and checks the memory that the answer takes.
+priv fn show(mut s: Shelf, files: [u32]) {
+    let _ = go(mut s, files)
     assert s.plan[7] <= s.plan[6]
     assert s.plan[7] + s.plan[135] <= s.plan[6]
     assert s.plan[7] + s.plan[135] + s.plan[137] <= s.plan[1] << 20
-    for i in 0..files.len() {
-        if files[i] == 0 { continue }
-        let base = s.plan[10 + 4 * i]
-        let had = before[11 + 4 * i] == files[i] && before[10 + 4 * i] == base
-        for n in 0..offered { if s.plan[143 + 4 * n] == 2 + i.to_u32() && kept[n].1 == base { had = true } }
-        if !had { s.moved += resident_cost(PAGE, base, true) }
-    }
-    s.spares = [kept[n] for n in 0..offered if s.plan[143 + 4 * n] == 1]
-    s.files = files.to_vec()
-    s.due = if s.plan[129] == 0 { 0 } else { s.now + s.plan[129] }
 }
 
 /// Lets time pass and asks again whenever the plan wants that.
@@ -57,16 +117,26 @@ priv fn rest(mut s: Shelf, ms: u32) {
     while s.due != 0 && s.due <= end {
         s.now = s.due
         let files = s.files.clone()
-        show(mut s, files)
+        let _ = go(mut s, files)
     }
     s.now = end
 }
 
-priv fn press_memory(mut s: Shelf, on: bool) {
-    s.plan[3] = if on { 1 } else { 0 }
+/// Asks for the same files with another setting: 1 the limit, 2 the pixels of the screen, 3 whether memory is short.
+priv fn turn(mut s: Shelf, setting: u64, value: u32) {
+    s.plan[setting] = value
     let files = s.files.clone()
-    show(mut s, files)
+    let _ = go(mut s, files)
 }
+
+priv fn press_memory(mut s: Shelf, on: bool) { turn(mut s, 3, if on { 1 } else { 0 }) }
+
+/// What the last call changed, or the latest changes, in words.
+priv fn told(lines: [Line]) -> str {
+    std.text.join(["${line.file} ${if line.from is .Some(from) { "$from" } else { "-" }}>${line.to} ${line.why}" for line in lines], ", ")
+}
+
+priv fn last(s: Shelf) -> str { if s.log.is_empty() { "" } else { s.log[s.log.len() - 1].why.clone() } }
 
 test "a look into the next room and back loads nothing twice" {
     for limit in [4u32, 6, 8, 64] {
@@ -146,5 +216,235 @@ test "any way through the pages stays within memory and repeats exactly" {
         show(mut fresh, [1, 2])
         rest(mut fresh, 30000)
         assert a.plan[10] == fresh.plan[10] && a.plan[14] == fresh.plan[14] && a.plan[129] == 0
+    }
+}
+
+test "whoever stays gets everything that fits after 0.8 seconds" {
+    // Alone the page fits in full from 6 MiB, next to another from 8.
+    for (limit, early, late) in [(4u32, 1u32, 1u32), (6, 1, 0), (8, 0, 0), (64, 0, 0)] {
+        let s = shelf(limit)
+        show(mut s, [1, 0])
+        rest(mut s, 3000)
+        show(mut s, [1, 2])
+        rest(mut s, 700)
+        for i in 0..8u32 {
+            show(mut s, [1, if i % 2 == 0 { 0 } else { 2 }])
+            rest(mut s, 700)
+        }
+        show(mut s, [1, 0])
+        rest(mut s, 799)
+        assert s.plan[10] == early
+        rest(mut s, 1)
+        assert s.plan[10] == late && s.plan[129] == 0
+        if limit == 6 { assert last(s) == "stayed long enough" }
+    }
+}
+
+test "a page that moves to another place keeps its texture" {
+    let s = shelf(12)
+    show(mut s, [1, 2])
+    rest(mut s, 5000)
+    let moved = s.moved
+    assert told(go(mut s, [2, 3])) == "2 0>0 kept texture, 3 ->${s.plan[14]} new page"
+    assert s.moved - moved == texture_bytes(PAGE, s.plan[14], true)
+    // With less room the first place is the sharp one. The page starts with what it has and does not wait.
+    let less = shelf(8)
+    show(mut less, [1, 2])
+    rest(mut less, 5000)
+    assert bases(less) == [0u32, 1]
+    assert told(go(mut less, [2, 3])) == "2 1>0 moved here, 3 ->1 new page"
+    // Twice the same file is two textures, and one spare serves one place.
+    show(mut s, [0, 0])
+    let both = go(mut s, [3, 3])
+    assert both.len() == 2 && both[0].why == "kept texture" && both[1].why == "new page"
+}
+
+test "running past pages costs previews only, and stopping says so" {
+    let s = shelf(8)
+    show(mut s, [1, 2])
+    rest(mut s, 5000)
+    let moved = s.moved
+    let start = s.now
+    for i in 0..12u32 {
+        show(mut s, [3 + 2 * i, 4 + 2 * i])
+        rest(mut s, 50)
+    }
+    // Nobody can know that the first two will leave at once.
+    assert s.moved - moved == texture_bytes(PAGE, 0, true) + texture_bytes(PAGE, 1, true) + 22 * texture_bytes(PAGE, 3, true)
+    rest(mut s, 200)
+    assert bases(s) == [0u32, 1] && last(s) == "stopped running"
+    assert s.log[s.log.len() - 1].at - start <= 11 * 50 + 200
+}
+
+/// Glances into the next room, each long enough to load it and too short to need it.
+priv fn restless(mut s: Shelf) {
+    show(mut s, [1, 0])
+    rest(mut s, 3000)
+    for _ in 0..4 {
+        show(mut s, [1, 2])
+        rest(mut s, 300)
+        show(mut s, [1, 0])
+        let pause = s.plan[131] + 100
+        rest(mut s, pause)
+    }
+    assert s.plan[131] > 800 // the walk made the policy careful
+}
+
+test "a preview that comes back into view sharpens after 0.2 seconds, however careful the policy has become" {
+    let s = shelf(6)
+    restless(mut s)
+    for files in [[3u32, 4], [5, 6], [4, 3], [6, 5]] {
+        show(mut s, files)
+        rest(mut s, 50)
+    }
+    assert s.plan[10] == 3 || s.plan[14] == 3
+    rest(mut s, 200)
+    assert s.plan[10] != 3 && s.plan[14] != 3 && last(s) == "stopped running"
+    // Somebody who does not run sees the page in full at once.
+    show(mut s, [7, 0])
+    for files in [[8u32, 9], [10, 11]] {
+        rest(mut s, 50)
+        show(mut s, files)
+    }
+    rest(mut s, 5000)
+    let kept: u32 = 0
+    for one in s.spares { if kept == 0 && one.1 == 3 { kept = one.0 } }
+    assert kept != 0
+    show(mut s, [kept, 0])
+    assert s.plan[10] < 3
+}
+
+test "the first relief from pressure does not wait for what was walked past before" {
+    let s = shelf(6)
+    restless(mut s)
+    rest(mut s, 7000)
+    assert s.plan[10] == 0
+    press_memory(mut s, true)
+    assert s.plan[10] > 0
+    rest(mut s, 600)
+    press_memory(mut s, false)
+    assert s.plan[10] == 0 && last(s) == "pressure ended"
+}
+
+test "a display that wobbles around a threshold keeps the texture and a lasting change does not" {
+    let s = shelf(8)
+    s.plan[2] = 1000 * 700
+    show(mut s, [1])
+    rest(mut s, 3000)
+    assert s.plan[10] == 0
+    let loads = s.loads
+    for i in 0..40u32 {
+        turn(mut s, 2, 1000 * (if i % 2 == 0 { 200 } else { 700 }))
+        rest(mut s, 150)
+    }
+    assert s.loads == loads
+    turn(mut s, 2, 1000 * 200)
+    rest(mut s, 799)
+    assert s.plan[10] == 0
+    rest(mut s, 1)
+    assert s.plan[10] == 1 && last(s) == "smaller display or budget"
+    // The author's own limit is never put off.
+    let small = shelf(8)
+    show(mut small, [1])
+    turn(mut small, 1, 4)
+    assert small.plan[10] == 1
+}
+
+test "pressure is answered in the same call to the byte and repeated relief waits longer each time" {
+    let s = shelf(12)
+    show(mut s, [1, 2])
+    rest(mut s, 3000)
+    show(mut s, [1, 3])
+    rest(mut s, 300)
+    assert s.spares.is_empty() // two full pages leave no room for a third
+    s.plan[3] = 1
+    assert told(go(mut s, [1, 2])) == "1 0>1 memory pressure, 2 ->1 new page"
+    assert s.plan[6] == 3 << 20 && s.plan[7] == 2 * texture_bytes(PAGE, 1, true)
+    assert s.plan[137] == 0 && s.plan[135] == 0 && s.spares.is_empty() && s.guess == 0
+    rest(mut s, 500)
+    press_memory(mut s, false)
+    assert bases(s) == [0u32, 0] && last(s) == "pressure ended"
+    // A machine at its limit takes the detail away again. Do not hurry.
+    for wanted in [1600u32, 3200, 6400, 6400, 6400, 6400] {
+        rest(mut s, 300)
+        press_memory(mut s, true)
+        assert s.plan[7] <= 3 << 20
+        rest(mut s, 300)
+        press_memory(mut s, false)
+        let from = s.now
+        while s.plan[10] != 0 {
+            let pause = s.plan[129]
+            assert pause != 0
+            rest(mut s, pause)
+        }
+        assert s.now - from == wanted
+    }
+    // A quiet quarter of a minute forgives.
+    rest(mut s, 17000)
+    press_memory(mut s, true)
+    rest(mut s, 300)
+    press_memory(mut s, false)
+    assert bases(s) == [0u32, 0]
+}
+
+test "a wrong prediction changes no texture" {
+    let plain = shelf(8)
+    let wrong = shelf(8)
+    for (file, hint) in [(1u32, 9u32), (2, 0), (1, 9), (3, 9)] {
+        wrong.plan[5] = hint
+        show(mut plain, [file])
+        show(mut wrong, [file])
+        rest(mut plain, 1000)
+        rest(mut wrong, 1000)
+    }
+    assert wrong.guess != 0 && plain.guess == 0
+    assert told(wrong.log) == told(plain.log) && [line.at for line in wrong.log] == [line.at for line in plain.log]
+}
+
+/// A number below n from the same rows as ever.
+priv fn pick(mut seed: u32, n: u32) -> u32 {
+    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+    seed % n
+}
+
+test "ten thousand random changes never pass a limit and always come to rest at the stateless target" {
+    let seed: u32 = 7
+    for limit in [1u32, 4, 6, 8, 64] {
+        let s = shelf(limit)
+        s.mixed = true
+        for _ in 0..2000 {
+            let files = s.files.clone()
+            if files.is_empty() || pick(mut seed, 3) == 0 {
+                files = [0, 0, 0, 0]
+                for i in 0..4u64 { if pick(mut seed, 3) != 0 { files[i] = 1 + pick(mut seed, 9) } }
+            }
+            s.plan[3] = if pick(mut seed, 6) == 0 { 1 } else { 0 }
+            s.plan[2] = if pick(mut seed, 2) != 0 { 1920 * 1080 } else { pick(mut seed, 3000000) }
+            s.plan[4] = if pick(mut seed, 20) != 0 { 1 } else { 0 }
+            let _ = go(mut s, files)
+            let blocks = s.plan[4] != 0
+            let shown: u32 = 0
+            let least = true
+            for i in 0..files.len() {
+                let area = shelf_area(s, files[i])
+                shown += if files[i] == 0 { 0 } else { texture_bytes(area, s.plan[10 + 4 * i], blocks) }
+                if files[i] != 0 && area >> 31 != 0 && s.plan[10 + 4 * i] != 3 { least = false }
+            }
+            let kept: u32 = 0
+            for one in s.spares { kept += texture_bytes(shelf_area(s, one.0), one.1, blocks) }
+            let more = s.plan[135] + s.plan[137]
+            assert s.plan[7] == shown && s.plan[135] == kept
+            if more != 0 { assert shown + more <= limit << 20 && s.plan[3] == 0 }
+            // Only a shrinking display may keep more, never over the limit and never without a date.
+            if !least && shown > s.plan[6] { assert shown <= limit << 20 && s.plan[129] > 0 && s.plan[3] == 0 }
+            if pick(mut seed, 3) == 0 { let pause = pick(mut seed, 3000); rest(mut s, pause) }
+        }
+        rest(mut s, 7000)
+        assert s.plan[129] == 0
+        let fresh = shelf(limit)
+        fresh.mixed = true
+        for i in 2..5u64 { fresh.plan[i] = s.plan[i] }
+        let _ = go(mut fresh, s.files.clone())
+        assert bases(s) == bases(fresh)
     }
 }
