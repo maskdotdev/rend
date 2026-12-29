@@ -268,21 +268,12 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     return { made, shaders }
   }
 
-  // The files of a material are joined and each counts its lines from one. A second try, only for the message, numbers them.
-  function complaint(shader) {
-    let file = -header().split("#line").length
-    gl.shaderSource(shader, gl.getShaderSource(shader).replace(/^#line 4$/gm, line => `${line} ${Math.max(0, ++file)}`))
-    gl.compileShader(shader)
-    return gl.getShaderInfoLog(shader)
-  }
-
   function finish({ made, shaders }) {
     if (!gl.getProgramParameter(made, gl.LINK_STATUS)) {
       if (gl.isContextLost()) throw Error("The browser took the graphics card away while the game was loading")
-      const logs = [...shaders.map(shader => CUSTOM ? complaint(shader) : gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(made)].map(log => (log ?? "").replace(/\0/g, "").trim())
+      const logs = [...shaders.map(shader => gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(made)].map(log => (log ?? "").replace(/\0/g, "").trim())
       gl.deleteProgram(made)
-      throw Error("A shader does not compile. " + logs.filter(Boolean).join("\n")
-        .replace(CUSTOM ? /\b(\d+):(\d+)/g : /\b0:(\d+)/g, CUSTOM ? (_, file, line) => `line ${line - 3}${+file ? ` of material file ${file}` : ""}` : (_, line) => `line ${line - 3}`))
+      throw Error("A shader does not compile. " + logs.filter(Boolean).join("\n").replace(/\b0:(\d+)/g, (_, line) => `line ${line - 3}`))
     }
     const uniforms = {}
     for (let i = gl.getProgramParameter(made, gl.ACTIVE_UNIFORMS); i--;) {

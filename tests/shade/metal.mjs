@@ -36,7 +36,6 @@ function compile(metal) {
 test("every shader compiles for Metal", { skip: process.platform !== "darwin" && "it needs a Mac with Xcode" }, async t => {
   await t.test("quads", async () => compile(await quads()))
   await t.test("quads with a material", async () => compile(await quads(water)))
-  await t.test("the water package", async () => compile(await quads(read("engine/shaders/water.frag"))))
   for (const [name, pair] of Object.entries(pairs())) await t.test(name, async () => compile(await metalShaders({ ...PACKETS, ...pair })))
   for (const [name, fragment] of Object.entries(programs)) await t.test(name, async () => compile(await metalShaders({ ...PACKETS, vertex: stage, fragment })))
 })

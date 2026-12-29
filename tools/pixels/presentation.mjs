@@ -11,9 +11,3 @@ export const source = (home, file) => file.startsWith("@") ? file.slice(1) : joi
 export function presentation(project, config, folder) {
   return projects("presentation", [config, resolve(folder), project.renderer ?? ""], project)
 }
-
-/** What a page said about a broken shader, with the name of the file instead of its number. */
-export const nameShader = (message, { presentation } = {}) => message.replace(/of material file (\d+)/g, (said, n) => {
-  const file = [presentation?.fragment ?? []].flat()[n - 1]
-  return file ? "of " + file : said
-})

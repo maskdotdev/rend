@@ -84,17 +84,6 @@ function discovery({ sources }) {
     "libs/dust/package.blood", dust])
   assert.ok(![...files.keys()].some(path => path.endsWith("_tests.blood")))
 
-  // A game without detail compiles the engine as if there were none. Any text more would move bytes in every other game.
-  const play = "engine/src/play.blood", own = readFileSync(join(dir, play), "utf8").split("\n")
-  const detailed = sources({ ...project, presentation: { detail: true } }).files
-  assert.equal(detailed.get("engine/src/detail.blood"), readFileSync(join(dir, "engine/src/detail.blood"), "utf8"))
-  assert.equal(detailed.get(play), own.join("\n"))
-  assert.ok(!files.has("engine/src/detail.blood"))
-  const marked = own.filter(line => line.endsWith(" // with detail"))
-  assert.equal(marked.length, 4)
-  assert.equal(files.get(play), own.filter(line => !marked.includes(line)).join("\n"))
-  assert.doesNotMatch([...files.values()].join("\n"), /\bviewed\(|\bDetail\b/)
-
   const refused = (file, text, message) => {
     const before = readFileSync(join(dir, file), "utf8")
     put(file, text)

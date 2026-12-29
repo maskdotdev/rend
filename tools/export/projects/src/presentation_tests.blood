@@ -225,9 +225,10 @@ test "a usual picture may be a link but not a broken one" {
 
 test "a broken material is called by its file" {
     let two = std.json.Value.parse(r#"{"presentation":{"fragment":["@engine/shaders/water.frag","own.frag"]}}"#) ?? .Null
-    assert draw_named("line 3 of material file 1: a\nline 12 of material file 2", two) == "line 3 of @engine/shaders/water.frag: a\nline 12 of own.frag"
+    assert draw_named("line 3: x\nERROR: 1:6: 'a' : b\nWARNING: 2:15: c", two) == "line 3: x\nERROR: line 3 of @engine/shaders/water.frag: 'a' : b\nWARNING: line 12 of own.frag: c"
+    assert draw_named("2:4: 1:4:", two) == "line 1 of own.frag: line 1 of @engine/shaders/water.frag:"
     // Whatever names no file of the game stays as it was said.
-    for text in ["", "line 3", "of material file ", "of material file 0", "of material file 3 and", "of material file 99999999999999999999999"] {
+    for text in ["", "1", "1:", "1:7", ":1:", "0:7:", "3:7:", "1:3:", "1::", "1:x:", "x1:7:", "10:41:07", "99999999999999999999999:7:", "1:99999999999999999999999:"] {
         assert draw_named(text, two) == text && draw_named(text, .Null) == text
     }
 }

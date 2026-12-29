@@ -293,7 +293,7 @@ priv fn Easel.answer(mut e: Easel, size: u64) -> Vec<u8> needs { std.sys.Process
 /// Starts the painter and gives it the pictures of the game, or starts a browser.
 priv fn Easel.open(mut e: Easel) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     // Whatever is wrong with the files of a game shows here.
-    let block = packet_prefix(player_bytes(art_build(e.root, e.project)?)?)?
+    let block = packet_prefix(player_bytes(art_build(e.root, packet_numbered(e.project))?)?)?
     let own = e.quads && !core_empty(field(field(e.project, "presentation"), "fragment"))
     let kernel: Result<Kernel, Invalid> = if own { .Err(Invalid { message: "The CPU does not know the game's own material" }) } else { try { kernel_painter(e.root, e.project)? } }
     match move kernel {

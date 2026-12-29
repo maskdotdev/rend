@@ -17,7 +17,8 @@ export BLOOD_NO_VERDICT_CACHE=1
 # Campaigns simulate thousands of ticks with 1,000 fighters. Run them once
 # with allocation guards, either here or in the full release suite below.
 check_phase 'Blood tests'
-./rend blood test --skip-tag campaign --format=compact
+# Those with a browser or Metal run in check-pixels --live.
+./rend blood test --skip-tag campaign --skip-tag browser --skip-tag metal --format=compact
 if [ "${1:-}" != --full ]; then
     ./rend blood test --tag campaign --release --guard --format=compact
 fi
@@ -33,7 +34,7 @@ if [ "${1:-}" = --full ]; then
     check_phase 'Generated tapes'
     ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
     check_phase 'Guarded release tests'
-    ./rend blood test --skip-tag tape --release --guard --format=compact
+    ./rend blood test --skip-tag tape --skip-tag browser --skip-tag metal --release --guard --format=compact
     check_phase 'Bench and soak'
     python3 tests/play.py --rend "$cli" --bench --soak
     check_phase 'Clean Blood-only build'

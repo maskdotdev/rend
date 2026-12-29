@@ -1,7 +1,6 @@
 // node tests/games/pictures.mjs [GAME...]
 // Compares the pictures that tools/shade draws with those of the players' own presenter in Chromium, for every game that
-// draws packets and for the Moth of docs/worlds.md. The CPU has no materials, so a game with detail that has some is compared
-// on its two lower tiers, which draw without them. tests/pixels/water.mjs and metal.mjs compare such materials. Needs Playwright in .rend/qa. What differs lands in .rend/qa/runs.
+// draws packets and for the Moth of docs/worlds.md. Needs Playwright in .rend/qa. What differs lands in .rend/qa/runs.
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -27,7 +26,8 @@ const words = frame => new Uint32Array(frame.buffer, frame.byteOffset, frame.len
 const native = chosen[0] === "--blood"
 if (native) chosen.shift()
 process.chdir(root)
-const games = [...catalog().filter(({ presentation }) => presentation), light], label = game => game === light ? "moth" : game.name
+// The CPU knows no material of a game with quads. water_tests.blood in tools/export/projects compares those.
+const games = [...catalog().filter(({ presentation: shown }) => shown && !(shown.quads && shown.fragment)), light], label = game => game === light ? "moth" : game.name
 for (const name of chosen) if (!games.some(game => label(game) === name)) throw Error(`Choose from ${games.map(label).join(", ")}`)
 mkdirSync(".rend/qa/runs", { recursive: true })
 const folder = mkdtempSync(join(root, ".rend/qa/runs/pictures-"))
@@ -39,13 +39,12 @@ try {
       console.log(`skip ${name.padEnd(10)} ${error.message.split("\n")[0]}`)
       continue
     }
-    const world = await machine(game, true), found = [], tiers = !!(game.presentation.detail && game.presentation.fragment)
-    const plain = tiers ? { ...game, presentation: { ...game.presentation, fragment: undefined } } : game
+    const world = await machine(game, true), found = []
     // Two agents see more of a game than one.
     for (const policy of policies.slice(0, 2).keys()) {
-      const { bytes, inputs } = playtest(world, { seed: policy + 1, policy, limit: 7200 }), alpha = tiers ? 256 | policy + 1 << 16 : undefined
-      const ticks = spread(inputs, MOMENTS), frames = framesAt(world, bytes, ticks, alpha)
-      const ours = native ? nativeFrames(game, frames) : await drawn(plain, frames)
+      const { bytes, inputs } = playtest(world, { seed: policy + 1, policy, limit: 7200 })
+      const ticks = spread(inputs, MOMENTS), frames = framesAt(world, bytes, ticks)
+      const ours = native ? nativeFrames(game, frames) : await drawn(game, frames)
       await pictures(game, async present => {
         for (const [i, frame] of frames.entries()) {
           const theirs = await present(frame), by = (quads ? difference : differ)(ours[i], theirs, width)
@@ -59,7 +58,7 @@ try {
         // A close-up is a larger canvas in the browser and a larger picture here.
         if (!quads) return
         const view = { x: width >> 2, y: height >> 2, w: width >> 1, h: height >> 1, zoom: 2 }, middle = frames.length >> 1
-        const near = await closeUp(plain, frames[middle], view), by = difference(near, await present(frames[middle], view), view.w * view.zoom)
+        const near = await closeUp(game, frames[middle], view), by = difference(near, await present(frames[middle], view), view.w * view.zoom)
         found.push(by)
         if (by.same) return
         process.exitCode = 1
@@ -74,11 +73,11 @@ try {
 } finally { tidy() }
 
 /** What the game draws at each of these ticks of a recording. */
-function framesAt(world, bytes, ticks, alpha) {
+function framesAt(world, bytes, ticks) {
   const tape = world.codec.openTape(bytes), frames = []
   world.reset(tape.seed, tape.profile, tape.version, tape.first)
   for (let tick = 0; ; tick++) {
-    if (ticks.includes(tick)) frames.push(Buffer.from(world.draw(alpha)))
+    if (ticks.includes(tick)) frames.push(Buffer.from(world.draw()))
     if (tick === tape.length) return frames
     const [keys, x, y, batch] = tape.at(tick)
     world.tick(keys, x, y, batch, false)

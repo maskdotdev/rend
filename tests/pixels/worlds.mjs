@@ -385,8 +385,6 @@ async function renderers() {
     assert.ok(page.length < 32000, renderer + " takes too much for a small game")
     if (renderer === "quads") assert.doesNotMatch(pageHost(page.toString()), /REND_VARIANTS|REND_SIMPLE/,
       "a fixed page without adaptive pictures must not ship the variant linker")
-    // Neither the choice of detail nor the messages about the files of a material.
-    assert.ok(!/Less motion|material file|\(\\d\+\):\(\\d\+\)/.test(pageHost(page.toString())), "a page ships what only some games ask for")
   }
   for (const other of seen) assert.deepEqual(other, seen[0])
 }

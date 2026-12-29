@@ -330,17 +330,32 @@ priv fn draw_prepared(atlas: std.json.Value) -> bool {
     !art.contains("/") && is_file(art, ["png"])
 }
 
-/// What a browser said about a broken shader, with the name of the file instead of its number. platform/web/quads.mjs
-/// counts the files of a material from one.
+/// What a compiler said about a broken shader, with the file and its own line where it wrote `2:15`. packet_fragment
+/// numbers the files of a game from one and the web renderer adds three lines to each.
 priv fn draw_named(message: str, project: std.json.Value) -> str {
-    let parts = message.split("of material file ")
     let files = stage_strings(field(field(project, "presentation"), "fragment"))
-    let out = parts[0].clone()
-    for part in parts[1..] {
-        let end = 0u64
-        while end < part.len() && part[end..end + 1] >= "0" && part[end..end + 1] <= "9" { end += 1 }
-        let n = std.num.parse_u64(part[..end]) ?? 0
-        out = "$out${if n == 0 || n > files.len() { "of material file ${part[..end]}" } else { "of ${files[n - 1]}" }}${part[end..]}"
+    let out = ""
+    let from = 0u64
+    let at = 0u64
+    while at < message.len() {
+        let colon = draw_digits(message, at)
+        if colon == at { at += 1; continue }
+        let end = if colon < message.len() && message.byte(colon) == ':' { draw_digits(message, colon + 1) } else { colon }
+        let n = std.num.parse_u64(message[at..colon]) ?? 0
+        let line = if end > colon + 1 { std.num.parse_u64(message[colon + 1..end]) ?? 0 } else { 0 }
+        let plain = at == 0 || message.byte(at - 1) == ' ' || message.byte(at - 1) == '\n'
+        if plain && line > 3 && n > 0 && n <= files.len() && end < message.len() && message.byte(end) == ':' {
+            out = "$out${message[from..at]}line ${line - 3} of ${files[n - 1]}"
+            from = end
+        }
+        at = end
     }
-    out
+    "$out${message[from..]}"
+}
+
+/// Where the digits that start here end.
+priv fn draw_digits(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9' { at += 1 }
+    at
 }
