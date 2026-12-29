@@ -1,6 +1,7 @@
-// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive | --startup] [--completion] [--slow-cpu]
+// node tests/pixels/mip-time.mjs [local-2048x2048.webp|local-2048x2048.png] [title-ms] [--adaptive | --startup] [--completion] [--slow-cpu] [--production]
 // --startup isolates adaptive pages in a new browser process per sample.
 // --completion separately measures when title and sprite fences have signaled.
+// --production runs without ?test. Observe the actual quad uploads on a resizing, non-preserved canvas.
 // With a zero title interval send input as soon as the player attaches,
 // before a pending shader can stall the first browser automation callback.
 // --slow-cpu runs only Chromium with 4x CPU throttling and its regular
@@ -24,19 +25,43 @@ function sample() {
   return encodePng({ width: 2048, height: 2048, data })
 }
 
-function installMeter({ completion, immediate }) {
+function installMeter({ completion, delay, production }) {
   const gl = WebGL2RenderingContext.prototype
   const set = gl.texParameteri, store = gl.texStorage2D
   window.meter = {}
-  window.press = () => {
+  let delivered
+  window.pressed = new Promise(resolve => { delivered = resolve })
+  function press() {
     meter.input = window.begin = performance.now()
+    meter.inputLate = Math.max(0, meter.input - meter.attached - delay)
     for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
+    delivered()
   }
-  Object.defineProperty(window,"rendTest",{ configurable:true, set(value) {
-    Object.defineProperty(window,"rendTest",{ configurable:true, writable:true, value })
+  function attached() {
     meter.attached = performance.now()
-    if (immediate) press()
-  } })
+    // Schedule here so a main-thread stall cannot postpone the start of
+    // the interval until after the driver returns control to Playwright.
+    if (delay) setTimeout(press, delay)
+    else press()
+  }
+  if (production) {
+    // Walk registers its keydown handler before keyup. Both must be
+    // installed for an immediate press to travel through the real player.
+    const listen = window.addEventListener
+    window.addEventListener = function(type) {
+      const result = listen.apply(this,arguments)
+      if (type === "keyup" && meter.title !== undefined) {
+        delete window.addEventListener
+        attached()
+      }
+      return result
+    }
+  } else {
+    Object.defineProperty(window,"rendTest",{ configurable:true, set(value) {
+      Object.defineProperty(window,"rendTest",{ configurable:true, writable:true, value })
+      attached()
+    } })
+  }
   // Observe only the player's own first link and status check. The driver
   // can still defer other work until the first draw or shader use.
   if (completion) {
@@ -96,6 +121,9 @@ function installMeter({ completion, immediate }) {
       if (key === "titleGpu") {
         meter.contextGpu = meter.titleGpu - meter.contextStart
         meter.afterDraw = meter.titleGpu - meter.title
+      } else {
+        meter.navigationToSprite = meter.input + meter.spriteGpu
+        meter.requestToSprite = meter.inputLate + meter.spriteGpu
       }
     }
     setTimeout(poll, 4)
@@ -103,6 +131,7 @@ function installMeter({ completion, immediate }) {
   function title(context, kind, started) {
     meter.title = performance.now()
     meter.path = kind
+    meter.titleSize = [context.canvas.width,context.canvas.height]
     if (completion) {
       meter.drawCall = meter.title - started
       watch(context, "titleGpu", 0)
@@ -131,17 +160,32 @@ function installMeter({ completion, immediate }) {
     if (opening) title(this, "clear", start)
     return answer
   }
+  // Walk always uploads two ordered quads. Page one is the large
+  // picture in the left half. The other slot can become ready first.
+  let left = false, both = false
+  const upload = gl.bufferSubData
+  gl.bufferSubData = function(target,offset,words,start,length) {
+    if (target === this.ARRAY_BUFFER && offset === 0) {
+      if (start !== 40 || length !== 16 || words[0] !== 5 || words[32] !== 2) throw Error("Unexpected Walk draw list")
+      left = (words[47] & 255) === 1 && (words[46] >>> 20 & 15) === 1
+      both = left && (words[55] & 255) === 1 && (words[54] >>> 20 & 15) === 2
+    }
+    return upload.apply(this,arguments)
+  }
   const draw = gl.drawArraysInstanced
   gl.drawArraysInstanced = function () {
     const started = meter.title === undefined && performance.now()
     const answer = draw.apply(this, arguments)
     if (meter.title === undefined) title(this, "quads", started)
     // Slot zero becomes a sprite on the recorded arrival. No gl.finish.
-    if (window.begin && meter.sprite === undefined && window.rendTest?.snapshot()[3] === 1) {
+    if (window.begin && left && meter.sprite === undefined) {
       meter.sprite = performance.now() - begin
+      meter.spriteSize = [this.canvas.width,this.canvas.height]
+      if (!production && rendTest.snapshot()[3] !== 1) throw Error("Unrecorded first sprite")
       if (meter.preview !== undefined) meter.afterPreview = meter.sprite - meter.preview
       if (completion) watch(this, "spriteGpu", begin)
     }
+    if (window.begin && both) meter.bothDrawn ??= performance.now() - begin
     return answer
   }
   gl.texStorage2D = function (target, levels, format, width, height) {
@@ -181,23 +225,19 @@ function installMeter({ completion, immediate }) {
   }
 }
 
-async function play({ progressive, delay, completion }) {
-  // Report the title interval separately. Early input can overlap GPU startup.
-  if (delay) {
-    await new Promise(resolve => setTimeout(resolve, delay))
-    press()
-  }
+async function play({ progressive, completion, production }) {
+  await window.pressed
   while (performance.now() - begin < 10000 && failure.hidden) {
     await new Promise(requestAnimationFrame)
     if (meter.error) throw Error(meter.error)
-    const state = rendTest.snapshot()
-    if (state[1]) meter.room ??= performance.now() - begin
-    if (state[3] === 1) meter.ready ??= performance.now() - begin
-    if (state[2] === 2 && state[3] === 1 && state[4] === 2) {
-      meter.arrival ??= performance.now() - begin
-      if (meter.sprite !== undefined && (!progressive || meter.lod0) &&
-          (!completion || (meter.titleGpu && meter.spriteGpu))) return meter
+    if (!production) {
+      const state = rendTest.snapshot()
+      if (state[1]) meter.room ??= performance.now() - begin
+      if (state[3] === 1) meter.ready ??= performance.now() - begin
+      if (state[2] === 2 && state[3] === 1 && state[4] === 2) meter.arrival ??= performance.now() - begin
     }
+    if ((production || meter.arrival !== undefined) && meter.bothDrawn !== undefined &&
+        (!progressive || meter.lod0) && (!completion || (meter.titleGpu && meter.spriteGpu))) return meter
   }
   throw Error("Did not finish loading both places: " + (failure.textContent || JSON.stringify(meter)))
 }
@@ -205,7 +245,8 @@ async function play({ progressive, delay, completion }) {
 const startup = process.argv.includes("--startup")
 const completion = process.argv.includes("--completion")
 const slowCPU = process.argv.includes("--slow-cpu")
-const args = process.argv.slice(2).filter(x => !["--adaptive","--startup","--completion","--slow-cpu"].includes(x))
+const production = process.argv.includes("--production")
+const args = process.argv.slice(2).filter(x => !["--adaptive","--startup","--completion","--slow-cpu","--production"].includes(x))
 const source = args[0], ext = source ? extname(source) : ".png"
 assert.match(ext, /^\.(png|webp)$/)
 const delay = Number(args[1] ?? 150)
@@ -230,7 +271,7 @@ try {
     if (variant === "adaptive") game.pictures.residencyMiB = 4
     writeFileSync(join(home, game.pictures.files[0]), pixels)
     writeFileSync(config, JSON.stringify(game))
-    urls[variant] = pathToFileURL(await web(readGame(home))).href + "?test"
+    urls[variant] = pathToFileURL(await web(readGame(home))).href + (production ? "?seed=2" : "?test")
   }
   const { chromium, webkit } = await loadPlaywright()
   for (const name of slowCPU ? ["chromium-4x"] : ["webkit", "chromium", "throttled"]) {
@@ -249,16 +290,20 @@ try {
             const cdp = await page.context().newCDPSession(page)
             await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 })
           }
-          await page.addInitScript(installMeter, { completion, immediate:delay === 0 })
+          await page.addInitScript(installMeter, { completion, delay, production })
           await page.goto(urls[kind])
-          await page.waitForFunction(() => window.rendTest)
-          const times = await page.evaluate(play, {progressive:kind !== "whole", delay, completion})
+          await page.waitForFunction(() => meter.attached !== undefined || !failure.hidden)
+          if (!await page.evaluate(() => failure.hidden)) throw Error(await page.locator("#failure").textContent())
+          const times = await page.evaluate(play, {progressive:kind !== "whole", completion, production})
+          const surface = await page.evaluate(() => [!!window.rendTest,game.getContext("webgl2").getContextAttributes().preserveDrawingBuffer])
+          assert.deepEqual(surface,[!production,!production])
           if (!round && kind === variants[0]) console.log(name, await page.evaluate(() => {
             const gl = game.getContext("webgl2")
             const info = gl.getExtension("WEBGL_debug_renderer_info")
             return gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER)
           }))
           assert(times.title <= times.attached && times.attached <= times.input && times.sprite >= times.storage)
+          assert(times.bothDrawn >= times.sprite)
           if (completion) {
             assert(times.contextCall >= 0 && times.contextGpu >= times.contextCall)
             assert(times.drawCall >= 0 && times.afterDraw >= 0)
@@ -268,6 +313,8 @@ try {
               assert(times.title <= times.link)
             }
             assert(times.titleGpu >= times.title && times.spriteGpu >= times.sprite)
+            assert.equal(times.navigationToSprite, times.input + times.spriteGpu)
+            assert.equal(times.requestToSprite, times.inputLate + times.spriteGpu)
           }
           assert(times.format, "Supply a 2048 × 2048 picture")
           assert.equal(times.width, kind === "adaptive" ? (times.format === 0x83f3 ? 1024 : 512) : 2048)
@@ -279,10 +326,15 @@ try {
         if (startup) { await browser.close(); browser = undefined }
       }
       for (const [kind, rows] of Object.entries(samples)) {
-        for (const metric of ["contextStart", "contextCall", "link", "polls", "linkGap", "linkWait", "drawCall", "afterDraw", "contextGpu", "title", "titleGpu", "attached", "input", "room", "storage", "submitted", "sync", "lod3", "preview", "afterPreview", "ready", "sprite", "spriteGpu", "arrival", "lod0"]) {
+        for (const metric of ["contextStart", "contextCall", "link", "polls", "linkGap", "linkWait", "drawCall", "afterDraw", "contextGpu",
+          "title", "titleGpu", "attached", "input", "inputLate", "room", "storage", "submitted", "sync", "lod3", "preview", "afterPreview",
+          "ready", "sprite", "spriteGpu", "requestToSprite", "navigationToSprite", "bothDrawn", "arrival", "lod0"]) {
           if (!(metric in rows[0])) continue
           const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
           console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), metric === "polls" ? "queries" : "ms")
+        }
+        if (completion) for (const key of ["titleGpu","requestToSprite"]) {
+          console.log(name, kind, key, "under 50 ms", rows.filter(row => row[key] < 50).length, "of", rows.length)
         }
       }
     } finally { await browser?.close() }
