@@ -2,10 +2,27 @@
 # Exercise the public interface with two pixel games, two typed worlds and an unregistered project.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
+usage='Usage: ./tools/check-pixels [--live | --opening]
+  --opening  Check adaptive web startup and replay in Chromium and WebKit.
+  --live     Run the full suite including device, preview and update tests.'
+
+opening() {
+    node tests/pixels/gpu.mjs --browser --adaptive
+    node tests/pixels/gpu.mjs --browser --compact
+    node tests/pixels/opening.mjs
+}
+
 case "$*" in
     ''|--live) ;;
-    -h|--help) echo 'Usage: ./tools/check-pixels [--live]' ; exit 0 ;;
-    *) echo 'Usage: ./tools/check-pixels [--live]' >&2; exit 2 ;;
+    --opening)
+        export BLOOD_NO_VERDICT_CACHE=1
+        ./rend blood test engine --format=compact
+        node --test tests/pixels/residency.mjs tests/pixels/upload.mjs
+        opening
+        echo 'Opening checks passed. Full game and export suites were not run.'
+        exit 0 ;;
+    -h|--help) echo "$usage"; exit 0 ;;
+    *) echo "$usage" >&2; exit 2 ;;
 esac
 
 node --test tests/tools.mjs
@@ -53,9 +70,7 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/gpu.mjs --browser
     node tests/pixels/gpu.mjs --browser --baked
     node tests/pixels/gpu.mjs --browser --mips
-    node tests/pixels/gpu.mjs --browser --adaptive
-    node tests/pixels/gpu.mjs --browser --compact
-    node tests/pixels/opening.mjs
+    opening
     node tests/pixels/still.mjs
     node tests/pixels/metal.mjs
     node tests/games/pictures.mjs
