@@ -168,6 +168,13 @@ test "only what a game asks for enters its page" {
         assert html_imports(typed)[0].names == "{ singlePagePresenter as quadPresenter, quadContext }"
         assert html_styles(typed) == ["platform/web/$name.css" for name in ["overlay", "hints", "pads", "screen", "screen-pads"]]
         assert [flag.0.clone() for flag in html_flags(typed) if flag.1].is_empty()
+        // Detail is one more reason for the panel, and nothing else asks for either.
+        let chosen = html_planned(r#"{"typed":true,"presentation":{"quads":64,"detail":true}}"#, "{}")?
+        assert chosen.panel && !typed.panel && html_planned(r#"{"typed":true,"music":{}}"#, "{}")?.panel
+        for (plan, wanted) in [(chosen, "true"), (typed, "false")] {
+            let values = html_values(plan, HtmlParts { code: [], images: [], sounds: [], shown: true, heard: false }, "{}", 0)
+            assert values.lookup("DETAIL") == .Some(wanted.clone()) && values.lookup("SETTINGS") == .Some(wanted.clone())
+        }
         // A preview can gain any of these while it runs.
         let live = html_planned(r#"{"typed":true,"presentation":{"quads":64,"blocks":true}}"#, r#"{"preview":true}"#)?
         assert html_imports(live)[0].names == "{ pagedPresenter as quadPresenter, quadContext, materials }"

@@ -267,7 +267,7 @@ priv fn html_values(plan: HtmlPlan, parts: HtmlParts, settings: str, payload: u6
         ("SPRITES", explain_text(project, "renderer") == "sprites"), ("LARGE", draw_truthy(field(presentation, "largeAtlas"))),
         ("PICTURES", plan.pictures), ("MESSAGES", draw_truthy(messages)), ("SERVER", draw_truthy(field(messages, "server"))),
         ("CONTINUOUS", draw_truthy(field(messages, "continuous"))), ("PRACTICE", ask.practice), ("BUTTONS", plan.pads),
-        ("SETTINGS", plan.panel), ("PREVIEW", ask.preview), ("PLAYTEST", ask.playtest), ("PACE", ask.pace), ("ONLINE", ask.online),
+        ("SETTINGS", plan.panel), ("DETAIL", draw_truthy(field(presentation, "detail"))), ("PREVIEW", ask.preview), ("PLAYTEST", ask.playtest), ("PACE", ask.pace), ("ONLINE", ask.online),
         ("SAVES", draw_truthy(save) && !bounded), ("BOUNDED", bounded)] { out.insert(name.clone(), "$on") }
     for name in ["WHEEL", "FINGERS", "TYPING", "SCREEN", "SOUNDS", "MUSIC", "VIBRATION", "READER", "AUDIO"] {
         out.insert(name.clone(), "${draw_truthy(field(project, std.text.lower(name)))}")

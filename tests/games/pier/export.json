@@ -1,0 +1,11 @@
+{
+  "id": "games.test.pier", "title": "Pier", "display": "Pier", "description": "Press Space while the float dips. Three catches win.",
+  "renderer": "quads", "width": 640, "height": 360,
+  "screen": { "min": [320, 240], "max": [1280, 960], "pixel": 1 },
+  "keys": 1, "bindings": { "Space": 1 }, "controls": { "primary": 1 },
+  "buttons": { "primary": "Pull" },
+  "policies": ["patient", "hasty"], "metrics": { "caught": "sum", "missed": "sum", "ticks": "max" },
+  "tape": { "magic": ["PIE1"], "extension": "pier" },
+  "presentation": { "atlas": "atlas.png", "clips": true, "detail": true,
+    "fragment": ["own.frag", "@engine/shaders/water.frag", "planks.frag"] }
+}

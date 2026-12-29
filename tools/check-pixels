@@ -96,6 +96,12 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/gpu.mjs --browser --baked
     node tests/pixels/gpu.mjs --browser --mips
     opening
+    check_phase 'Water, detail and pages in Blood'
+    # The tests find a browser like ./rend does, which tells its programs the system.
+    REND_OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+    export REND_OS
+    ./rend blood test tools/export/projects --tag browser --format=compact
+    if [ "$REND_OS" = darwin ]; then ./rend blood test tools/export/projects --tag metal --format=compact; fi
     check_phase 'Live play and updates'
     node tests/pixels/still.mjs
     node tests/pixels/display.mjs

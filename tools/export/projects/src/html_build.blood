@@ -17,7 +17,7 @@ priv fn html_build(root: str, given: std.json.Value, options: std.json.Value) ->
     let started = if ask.practice { assess_with(given, "typedPractice", .Bool { value: true }) } else { given.clone() }
     let folder = player_checked(root, started, "web", "")?
     let module = "$folder/game.wasm"
-    let art = art_build(root, given)?
+    let art = art_build(root, if ask.preview { packet_numbered(given) } else { given.clone() })?
     let plan = html_plan(root, html_sized(given, folder)?, ask)?
     let pages = pages_open(root)?
     let project = plan.project.clone()

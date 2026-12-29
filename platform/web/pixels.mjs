@@ -561,9 +561,12 @@ function step(delay, input, restoring) {
   if (@PACE@) stopwatch.mark("tick");
 }
 
+// How much to draw and whether to keep still, as docs/drawing.md packs them. Only the picture hears of it.
+let detail = 0, calm = 0;
+
 function packFrame(alpha) {
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
-    alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
+    @DETAIL@ ? alpha | detail | calm : alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
   if (@PACE@) stopwatch.mark("draw");
 }
 
@@ -1197,6 +1200,11 @@ async function start() {
   }
   if (@SOUNDS@ && @SETTINGS@) settings.slider("Sounds", ear.level);
   if (@VIBRATION@) vibration = createVibration(project.vibration, settings);
+  if (@DETAIL@) {
+    // Thirds of the slider, so that its ends are the ends.
+    settings.slider("Detail", value => { detail = (value > 2 / 3 ? 0 : value > 1 / 3 ? 1 : 2) << 16; dirty = true; });
+    settings.toggle("Less motion", matchMedia("(prefers-reduced-motion: reduce)").matches, on => { calm = on ? 1 << 18 : 0; dirty = true; });
+  }
   if (@TYPED@) hints = createHints(project);
   if (@BUTTONS@) {
     screenPad = createButtons({ keys: {}, change: guard(press) });

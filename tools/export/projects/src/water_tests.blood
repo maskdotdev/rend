@@ -1,0 +1,391 @@
+// Plays tests/games/pier, which is all water, on every tier. The rules may never notice the choice. Balanced and low have to
+// match the CPU reference, and high has to show the same things in the same places. Then it takes the water apart and expects
+// the check to see that, since a pond without a reflection is what engine/water is for.
+//
+//     ./rend blood test tools/export/projects -k "pond: "
+//
+// The tests with the tag browser need Chromium. Leave them out with --skip-tag browser.
+namespace projects
+
+priv const POND_TIERS: [str; 3] = ["high", "balanced", "low"]
+priv const POND_CALM: u64 = 1 << 18
+priv const POND_WIDE: [u64; 2] = [640, 360]
+priv const POND_TALL: [u64; 2] = [390, 640]
+priv const POND_REFLECTION: str = "        pond.mirror(mut c, POST, at)\n"
+priv const POND_WHOLE: u64 = 40 // words of a list before its quads
+
+/// A build of the fixture. `project` knows the size of its world.
+priv struct Pond { root: str, project: std.json.Value, bytes: Vec<u8>, module: WasmModule }
+
+/// A copy of an object in which this name has another value.
+priv fn pond_with(from: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for key in core_keys(from) { if key != name { out.push(key, field(from, key).clone()) } }
+    out.push(name, value.clone())
+    out.finish()
+}
+
+/// Builds the pier, also with a part of its rules taken out.
+priv fn pond_build(root: str, without: str = "") -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let file = "tests/games/pier/src/pier.blood"
+    let project = resolve_game(root, Found { name: "pier", home: "tests/games/pier" }, .None, false, true)?.project.clone()
+    if without != "" {
+        let rules = path_read("$root/$file")?
+        if !rules.contains(without) { fail Invalid { message: "The rules have no such line any more" } }
+        let edits = std.json.object()
+        edits.push(file, .Str { value: rules.replace(without, "") })
+        project = pond_with(project, "edits", edits.finish())
+    }
+    let dir = player_checked(root, project, "web", "press")?
+    let bytes = player_bytes("$dir/game.wasm")?
+    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
+}
+
+/// A run that begins on a stage of this size.
+priv fn pond_tape(size: [u64]) -> Recording {
+    let data: Vec<u32> = [1, 6, size[0].to_u32(), size[1].to_u32(), 0, 0, 0, 0]
+    Recording { seed: 3, profile: 0, version: 1, length: 1, final_hash: 0, magic: 0, down: 0, run: 0, until: data.len(), data, first: 0, ends: [], near: [], mail: [] }
+}
+
+priv fn Pond.reel(p: Pond, size: [u64]) -> PictureReel fails { Invalid } { picture_reel(p.module, p.bytes, p.project, [], pond_tape(size), true)? }
+
+priv fn Pond.tick(p: Pond, mut reel: PictureReel, keys: u32) fails { Invalid } {
+    runs_step(p.module, mut reel.seat, Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])?
+    reel.tick += 1
+}
+
+/// The key that the first bot of the game presses.
+priv fn Pond.press(p: Pond, mut reel: PictureReel) -> u32 fails { Invalid } {
+    let r = reel.seat.room
+    let span = reel.seat.game.span
+    (wasm_call(p.module, mut reel.seat.machine, "rend_agent", [r.world.at, span, 0, r.past.at, r.past.words])? & 0xffff_ffff).to_u32()
+}
+
+/// The kinds of the quads in a list.
+priv fn pond_kinds(list: [u8]) -> Vec<u64> { [module_word(list, 0, 47 + 8 * i) & 255 for i in 0..module_word(list, 0, 32)] }
+
+/// Why something failed, so that a test can show it.
+priv fn pond_said(done: Result<(), Invalid>) -> str { match done { .Ok(_) => "", .Err(Invalid { message }) => message.clone() } }
+
+priv fn pond_rules(p: Pond) fails { Invalid } {
+    let plain = 1u64 << 40
+    let first: Option<(str, u32)> = .None
+    for choice in [plain, 0, POND_CALM, 1 << 16, 1 << 16 | POND_CALM, 2 << 16, 2 << 16 | POND_CALM] {
+        let reel = p.reel(POND_WIDE)?
+        while runs_outcome(p.module, mut reel.seat)? == "running" {
+            assert reel.tick < 2000
+            if choice != plain { for blend in [64u64, 256] { assert !picture_drawn(p.module, mut reel, blend | choice)?.is_empty() } }
+            let keys = p.press(mut reel)?
+            p.tick(mut reel, keys)?
+        }
+        let end = (runs_outcome(p.module, mut reel.seat)?, runs_hash(reel.seat))
+        if first is .Some(other) { assert end.0 == other.0 && end.1 == other.1 } else { assert end.0 == "win"; first = .Some(end) }
+    }
+    let reel = p.reel(POND_WIDE)?
+    for bad in [3u64 << 16, 1 << 19, 1 << 31, 257] {
+        let refused = try { let _ = picture_drawn(p.module, mut reel, bad)?; false } catch { Invalid { .. } => true }
+        assert refused
+    }
+    p.tick(mut reel, 0)?
+    for tier in 0..3u64 {
+        let own: Vec<u64> = []
+        for kind in pond_kinds(picture_drawn(p.module, mut reel, 256 | tier << 16)?) { if kind >= 128 && !own.contains(kind) { own.push(kind) } }
+        own.sort()
+        assert own == if tier == 0 { [128u64, 129, 130] } else { [] }
+        // Calm water has no time, so a picture between two ticks is the same one and costs nothing.
+        let still = picture_drawn(p.module, mut reel, tier << 16 | POND_CALM)?
+        for blend in [100u64, 256] { assert picture_drawn(p.module, mut reel, blend | tier << 16 | POND_CALM)?[4 * POND_WHOLE..] == still[4 * POND_WHOLE..] }
+        // Low never moves the water.
+        let early = picture_drawn(p.module, mut reel, 100 | tier << 16)?
+        let late = picture_drawn(p.module, mut reel, 256 | tier << 16)?
+        assert (early[4 * POND_WHOLE..] == late[4 * POND_WHOLE..]) == (tier == 2)
+    }
+}
+
+test "pond: no tier changes the run, and only high draws materials" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let done = try { pond_rules(pond_build(root)?)? }
+        assert pond_said(done) == ""
+    }
+}
+
+// ---- Pictures ----
+
+/// What a tier draws in the hundredth tick, while the float dips.
+priv fn Pond.moment(p: Pond, size: [u64], tier: u64) -> Vec<u8> fails { Invalid } {
+    let reel = p.reel(size)?
+    for _ in 0..101 { p.tick(mut reel, 0)? }
+    picture_drawn(p.module, mut reel, 128 | tier << 16)?
+}
+
+priv fn pond_view(size: [u64], zoom: u64 = 1) -> Option<PicturePiece> { .Some(PicturePiece { x: 0, y: 0, w: size[0], h: size[1], zoom }) }
+
+/// The CPU reference. It has no materials, so it draws the tiers without them.
+priv fn Pond.paint(p: Pond, size: [u64], tier: u64, zoom: u64 = 1) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    let e = easel_new(p.root, pond_with(p.project, "presentation", without_keys(field(p.project, "presentation"), ["fragment"])), pond_view(size, zoom))
+    match try { let frames: Vec<Vec<u8>> = [p.moment(size, tier)?]; easel_develop(mut e, move frames)? } {
+        .Ok(made) => { easel_leave(move e, true); made[0].clone() },
+        .Err(Invalid { message }) => { easel_leave(move e, false); fail Invalid { message } },
+    }
+}
+
+/// The posts are brown. The water and its crests are blue, so a crest cannot pass for a post.
+priv fn pond_warm(data: [u8], w: u64, x: u64, y: u64) -> i64 { let at = 4 * (w * y + x); data[at].to_i64() - data[at + 2].to_i64() }
+
+/// How much warmer every post is than the water beside it, this deep below the shore. A crest of the waves can cross a single
+/// row, so seven of them speak for a depth. The sums are of those seven.
+priv fn pond_seen(data: [u8], w: u64, y: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..(w - 60) / 90 {
+        let sum = 0i64
+        for row in y - 3..y + 4 { sum += pond_warm(data, w, 90 * i + 20, row) - pond_warm(data, w, 90 * i + 60, row) }
+        out.push(sum)
+    }
+    out
+}
+
+/// What everybody has to see, on every tier and in every shape. Says what is wrong, or nothing.
+priv fn pond_wrong(data: [u8], size: [u64]) -> str {
+    let w = size[0]
+    let h = size[1]
+    if data.len() != 4 * w * h { return "the picture has another size" }
+    for i in 0..w * h { if data[4 * i + 3] != 255 { return "the picture has a hole" } }
+    // Every post stands in the water once more, upside down, and fades with the depth.
+    let shore = h / 2 - 20
+    let near = 0i64
+    let deep = 0i64
+    for by in pond_seen(data, w, shore + 7) {
+        if by <= 24 * 7 { return "a post without a reflection" }
+        near += by
+    }
+    for by in pond_seen(data, w, shore + 54) { deep += by }
+    if 10 * near <= 14 * deep { return "the reflection does not fade" }
+    // The window keeps the second pond inside. Its frame is two pixels wide.
+    let side = std.num.min(w, h) / 3
+    let left = w - side - 12
+    let top = h - side - 12
+    for i in 0..side + 4 {
+        for (x, y) in [(left + i - 2, top - 1), (left + i - 2, top + side), (left - 1, top + i - 2), (left + side, top + i - 2)] {
+            let at = 4 * (w * y + x)
+            if data[at] != 240 || data[at + 1] != 230 || data[at + 2] != 200 { return "the water leaves its window at $x, $y" }
+        }
+    }
+    ""
+}
+
+test "pond: every post has its reflection without a material, and the check sees when it is missing" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = pond_build(root)?
+        let dry = pond_build(root, POND_REFLECTION)?
+        for size in [POND_WIDE, POND_TALL] { for tier in 1..3u64 {
+            assert pond_wrong(p.paint(size, tier)?, size) == ""
+            assert pond_wrong(dry.paint(size, tier)?, size) == "a post without a reflection"
+        } }
+    }
+}
+
+/// How two pictures differ, as in tools/pixels/pictures.mjs: the mean of all channels in thousandths, the pixels with a channel
+/// more than 8 levels off and the mean of the worst 8 x 8 pixels in thousandths.
+priv struct PondApart { mean: u64, off: u64, square: u64, same: bool }
+
+priv fn pond_apart(a: [u8], b: [u8], width: u64) -> PondApart {
+    let pixels = a.len() / 4
+    let squares = Vec.filled((width + 7) / 8 * ((pixels / width + 7) / 8), 0u64)
+    let sum = 0u64
+    let off = 0u64
+    for i in 0..pixels {
+        let by = 0u64
+        let most = 0u64
+        for c in 0..3u64 {
+            let one = std.num.max(a[4 * i + c], b[4 * i + c]).to_u64() - std.num.min(a[4 * i + c], b[4 * i + c]).to_u64()
+            by += one
+            most = std.num.max(most, one)
+        }
+        if most > 8 { off += 1 }
+        sum += by
+        squares[i / width / 8 * ((width + 7) / 8) + i % width / 8] += by
+    }
+    let worst = 0u64
+    for one in squares { worst = std.num.max(worst, one) }
+    PondApart { mean: 1000 * sum / (3 * pixels), off, square: 1000 * worst / 192,
+        same: sum <= 3 * pixels && off <= pixels / 1000 && worst <= 3 * 192 }
+}
+
+/// Opens the presenter of the players with the artwork and the shaders of the pier.
+priv fn Pond.browser(p: Pond) -> Browser
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    browser_open(p.root, p.project, packet_prefix(player_bytes(art_build(p.root, packet_numbered(p.project))?)?)?)?
+}
+
+priv fn pond_browse(p: Pond, dry: Pond, mut b: Browser)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    std.sys.Stdio.eprintln("Chromium draws on ${b.card}")
+    for size in [POND_WIDE, POND_TALL] { for zoom in [1u64, 2] { for tier in 0..3u64 {
+        let name = "${POND_TIERS[tier]}, ${size[0]} x ${size[1]} at $zoom"
+        let shown = browser_draw(mut b, p.moment(size, tier)?, pond_view(size, zoom))?
+        if zoom == 1 { let wrong = pond_wrong(shown, size); if wrong != "" { fail Invalid { message: "$name: $wrong" } } }
+        // No reference defines a material. It still has to be the same pond as balanced.
+        let by = pond_apart(p.paint(size, std.num.max(tier, 1), zoom)?, shown, size[0] * zoom)
+        let said = "$name: mean ${by.mean}, worst square ${by.square} thousandths, ${by.off} pixels off"
+        std.sys.Stdio.eprintln(said)
+        if if tier == 0 { by.mean >= 9000 } else { !by.same } { fail Invalid { message: said } }
+    } }
+        let wrong = pond_wrong(browser_draw(mut b, dry.moment(size, 0)?, pond_view(size))?, size)
+        if wrong != "a post without a reflection" { fail Invalid { message: "The check missed a pond without reflections and said '$wrong'" } }
+    }
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "pond: a browser draws the same water on every tier" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = pond_build(root)?
+        let dry = pond_build(root, POND_REFLECTION)?
+        let b = p.browser()?
+        let done = try { pond_browse(p, dry, mut b)? }
+        browser_close(move b)
+        assert pond_said(done) == ""
+    }
+}
+
+// ---- Duskmere ----
+
+/// Builds a game of examples/ as it is.
+priv fn pond_game(root: str, name: str) -> Pond needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let project = resolve_game(root, Found { name: name.clone(), home: "examples/$name" }, .None, false, true)?.project.clone()
+    let dir = player_checked(root, project, "web", "press")?
+    let bytes = player_bytes("$dir/game.wasm")?
+    Pond { root: root.clone(), project: html_sized(project, dir)?, bytes, module: wasm_read(bytes)? }
+}
+
+priv fn pond_seed(seed: u64) -> Recording {
+    Recording { seed: seed.to_u32(), profile: 0, version: 1, length: 1, final_hash: 0, magic: 0, down: 0, run: 0, until: 0, data: [], first: 0, ends: [], near: [], mail: [] }
+}
+
+/// What twelve moments all over the run of a bot look like on a tier. The run ends with the game or after two minutes.
+priv fn pond_run(p: Pond, bot: u64, tier: u64) -> Vec<(u64, Vec<u8>)> fails { Invalid } {
+    let reel = picture_reel(p.module, p.bytes, p.project, [], pond_seed(bot + 1), true)?
+    let keys: Vec<u32> = []
+    while keys.len() < 7200 && runs_outcome(p.module, mut reel.seat)? == "running" {
+        let r = reel.seat.room
+        let key = (wasm_call(p.module, mut reel.seat.machine, "rend_agent", [r.world.at, reel.seat.game.span, bot, r.past.at, r.past.words])? & 0xffff_ffff).to_u32()
+        keys.push(key)
+        p.tick(mut reel, key)?
+    }
+    let end = runs_hash(reel.seat)
+    let wanted = [(2 * i * keys.len() + 11) / 22 for i in 0..12u64]
+    let again = picture_reel(p.module, p.bytes, p.project, [], pond_seed(bot + 1), true)?
+    let out: Vec<(u64, Vec<u8>)> = []
+    for tick in 0..keys.len() + 1 {
+        if wanted.contains(tick) { out.push((tick, picture_drawn(p.module, mut again, 256 | tier << 16)?)) }
+        if tick < keys.len() { p.tick(mut again, keys[tick])? }
+    }
+    assert runs_hash(again.seat) == end
+    out
+}
+
+/// Compares the processor with a browser at these moments, as a whole and for the middle one also close up.
+priv fn pond_lower(p: Pond, bot: u64, mut b: Browser)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    let tier = bot + 1
+    let moments = pond_run(p, bot, tier)?
+    if moments.len() != 12 { fail Invalid { message: "Bot $bot ended after ${moments.len()} moments" } }
+    let plain = pond_with(p.project, "presentation", without_keys(field(p.project, "presentation"), ["fragment"]))
+    let w = typed_whole(p.project, "width")
+    let h = typed_whole(p.project, "height")
+    let near = PicturePiece { x: w / 4, y: h / 4, w: w / 2, h: h / 2, zoom: 2 }
+    let whole = PicturePiece { x: 0, y: 0, w, h, zoom: 1 }
+    for (view, first, count) in [(whole, 0u64, 12u64), (near, 6, 1)] {
+        let e = easel_new(p.root, plain, .Some(view))
+        match try { easel_develop(mut e, [moments[first + i].1.clone() for i in 0..count])? } {
+            .Err(Invalid { message }) => { easel_leave(move e, false); fail Invalid { message } },
+            .Ok(made) => {
+                easel_leave(move e, true)
+                for i in 0..made.len() {
+                    let (tick, list) = moments[first + i]
+                    let by = pond_apart(made[i], browser_draw(mut b, list, .Some(view))?, view.w * view.zoom)
+                    let said = "${POND_TIERS[tier]} at tick $tick, zoom ${view.zoom}: mean ${by.mean}, worst square ${by.square} thousandths, ${by.off} pixels off"
+                    std.sys.Stdio.eprintln(said)
+                    if !by.same { fail Invalid { message: said } }
+                }
+            },
+        }
+    }
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "duskmere: a browser draws the lower tiers like the processor" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = pond_game(root, "duskmere")?
+        let b = p.browser()?
+        let done = try { for bot in 0..2u64 { pond_lower(p, bot, mut b)? } }
+        browser_close(move b)
+        assert pond_said(done) == ""
+    }
+}
+
+// ---- The Mac player's renderer ----
+
+/// Builds tests/pixels/metal.m in `dir` with the renderer of the Mac player and the pier's own shaders.
+priv fn pond_metal(p: Pond, dir: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let art = packet_prefix(player_bytes(art_build(p.root, p.project)?)?)?
+    let presentation = field(p.project, "presentation")
+    let files = packet_files(p.root, assess_with(p.project, "presentation", assess_with(presentation, "atlas", .Null)), "")?
+    build_write("$dir/project.h", app_header(p.project)?)?
+    build_write("$dir/quads_metal.h", app_shaders(art, files)?)?
+    packet_publish("$dir/art", art)?
+    let mac = "${p.root}/$APP_MAC"
+    let args: Vec<str> = ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED", "-DREND_CLIPS",
+        "-I", dir.clone(), "-I", mac.clone(), "${p.root}/tests/pixels/metal.m", "$mac/pixel_quads.m", "$mac/image.c"]
+    for name in ["Foundation", "Metal", "QuartzCore", "ImageIO", "CoreGraphics"] { args.push("-framework"); args.push(name.clone()) }
+    for arg in ["-lz", "-o", "$dir/metal"] { args.push(arg.clone()) }
+    let _ = app_run("xcrun", args, p.root)?
+}
+
+/// Draws one list at this many times the size of its stage.
+priv fn pond_mac(root: str, dir: str, list: [u8], size: [u64], zoom: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    packet_publish("$dir/list", list)?
+    // Metal's own checks stop the program at any wrong call.
+    let _ = app_run("/usr/bin/env", ["MTL_DEBUG_LAYER=1", "$dir/metal", "$dir/art", "$dir/list", "${size[0] * zoom}", "${size[1] * zoom}", "$dir/bgra"], root)?
+    let out = player_bytes("$dir/bgra")?
+    for i in 0..out.len() / 4 { let blue = out[4 * i]; out[4 * i] = out[4 * i + 2]; out[4 * i + 2] = blue }
+    out
+}
+
+priv fn pond_compare(p: Pond, dir: str, mut b: Browser)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll } fails { Invalid } {
+    std.sys.Stdio.eprintln("Chromium draws on ${b.card}")
+    pond_metal(p, dir)?
+    for size in [POND_WIDE, POND_TALL] { for zoom in [1u64, 2] {
+        let list = p.moment(size, 0)?
+        let ours = pond_mac(p.root, dir, list, size, zoom)?
+        let wrong = if zoom == 1 { pond_wrong(ours, size) } else { "" }
+        let by = pond_apart(browser_draw(mut b, list, pond_view(size, zoom))?, ours, size[0] * zoom)
+        let said = "Metal, ${size[0]} x ${size[1]} at $zoom: mean ${by.mean}, worst square ${by.square} thousandths, ${by.off} pixels off $wrong"
+        std.sys.Stdio.eprintln(said)
+        if wrong != "" || !by.same { fail Invalid { message: said } }
+    }
+        // Without its materials it is another picture, and the limits have to see that.
+        let plain = pond_mac(p.root, dir, p.moment(size, 1)?, size, 1)?
+        if pond_apart(browser_draw(mut b, p.moment(size, 0)?, pond_view(size))?, plain, size[0]).same { fail Invalid { message: "The limits missed the materials" } }
+    }
+}
+
+@tag("metal") @timeout(ms: 180000)
+test "pond: the renderer of the Mac player draws the water of a browser" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let p = pond_build(root)?
+        let dir = "$root/.rend/qa/pond-metal-${std.sys.Process.pid()}"
+        build_make(dir)?
+        let b = p.browser()?
+        let done = try { pond_compare(p, dir, mut b)? }
+        browser_close(move b)
+        build_clear(dir)?
+        assert pond_said(done) == ""
+    }
+}

@@ -119,8 +119,8 @@ test "music fills in its defaults and refuses bad loops" {
 test "settings and the reader need a typed world" {
     media_expect([
         (r#"{"settings":"game","vibration":{"1":[9]}}"#, r#"{}"#, r#"{"vibration":{"1":[9]},"settings":"game"}"#),
-        (r#"{"settings":"game"}"#, r#"{}"#, r#"needs a typed world with music or vibration for settings"#),
-        (r#"{"settings":"game","vibration":{"1":[9]},"words":4}"#, r#"{}"#, r#"needs a typed world with music or vibration for settings"#),
+        (r#"{"settings":"game"}"#, r#"{}"#, r#"needs a typed world with music, vibration or presentation.detail for settings"#),
+        (r#"{"settings":"game","vibration":{"1":[9]},"words":4}"#, r#"{}"#, r#"needs a typed world with music, vibration or presentation.detail for settings"#),
         (r#"{"reader":{"entries":4096,"bytes":1048576}}"#, r#"{}"#, r#"{"reader":{"entries":4096,"bytes":1048576}}"#),
         (r#"{"reader":{"entries":1,"bytes":1},"words":4}"#, r#"{}"#, r#"needs a typed world for reader"#),
         (r#"{"reader":{"entries":0,"bytes":1}}"#, r#"{}"#, r#"needs reader.entries from 1 to 4096"#),

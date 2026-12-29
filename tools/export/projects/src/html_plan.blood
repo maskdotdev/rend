@@ -50,7 +50,7 @@ priv fn html_plan(root: str, project: std.json.Value, move ask: HtmlAsk) -> Html
     } else { "" }
     HtmlPlan {
         typed: draw_truthy(field(project, "typed")), pads: field(project, "buttons").len() > 0,
-        panel: draw_truthy(field(project, "music")) || draw_truthy(field(project, "vibration")),
+        panel: draw_truthy(field(project, "music")) || draw_truthy(field(project, "vibration")) || draw_truthy(field(presentation, "detail")),
         shown: draw_truthy(presentation), quads, clips: ask.preview || draw_truthy(field(presentation, "clips")),
         lists: ask.preview || field(presentation, "atlas").is_array() || field(presentation, "background").is_array(),
         baked: draw_truthy(field(presentation, "blocks")) && !ask.preview, arrange,
