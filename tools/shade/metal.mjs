@@ -268,6 +268,8 @@ struct Varyings {
     float4 position [[position]];
 ${fields(Object.entries(varyings), (_, i) => outputs[i].flat ? " [[flat]]" : "")}};
 
+// A build can compile either stage alone, each with its own rules for arithmetic.
+#ifndef REND_ONLY_FRAGMENT
 ${first.text}
 vertex Varyings rend_vertex(Attributes in [[stage_in]], uint index [[vertex_id]], constant Uniforms &host [[buffer(0)]]${buffer ? ", device const uint4 *records [[buffer(2)]]" : ""}${parameters}) {
     Vertex run;
@@ -276,12 +278,15 @@ ${fill(vert, first, name => name === buffer?.name ? "records" : name === "gl_Ver
     // Metal counts depth from 0 and GL from -1.
     return {float4(at.xy, (at.z + at.w) * 0.5f, at.w)${outputs.map(of => `, run.${first.nameOf(of)}`).join("")}};
 }
+#endif
 
+#ifndef REND_ONLY_VERTEX
 ${second.text}
 fragment float4 rend_fragment(Varyings in [[stage_in]], constant Uniforms &host [[buffer(0)]]${parameters}) {
     Fragment run;
 ${fill(frag, second, name => name === "gl_FragCoord" ? "float4(in.position.x, host.host_height - in.position.y, in.position.zw)" : Object.hasOwn(varyings, name) ? `in.host_${name}` : shared(name))}    run.${second.main}();
     return run.${second.nameOf(frag.globals.find(({ of }) => of.name === "oColor").of)};
 }
+#endif
 `
 }

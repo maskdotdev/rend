@@ -1,6 +1,6 @@
 // Builds the same session for native, web, portable and headless players. A project comes from
 // readGame. Each output lands in .rend/pixels/NAME under a hash of everything that went into it.
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
   renameSync, rmSync, writeFileSync } from "node:fs"
@@ -645,6 +645,38 @@ export async function metal({ vertex, fragment, atlas = [] }, files) {
     block: { name: "Clips", member: "uBoxes", count: 255 }, samplers: ["uAtlas", "uBack", ...pages] })
 }
 
+const COVER = macos + "/pixel_cover.metal"
+let compiler
+/** The version of Apple's shader compiler, or null. Xcode installs it separately, so a Mac that builds games can be without it. */
+function metalCompiler() {
+  if (compiler === undefined) {
+    try { compiler = execFileSync("xcrun", ["-sdk", "macosx", "metal", "--version"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }) }
+    catch { compiler = null }
+  }
+  return compiler
+}
+
+/** Writes quads_metal.h for the translated shaders into `folder` and next to it their compiled library, which runs on
+ *  every graphics card that macOS 15 supports. Returns what the linker needs to put the library into the player. */
+export async function metalParts(code, text, folder, { prebuilt = true } = {}) {
+  const { shaders } = await load("tools/pixels/host.mjs"), cover = read(COVER).toString()
+  const publish = built => writeFileSync(join(folder, "quads_metal.h"), shaders({ ...code, metal: text, cover, built }))
+  if (!prebuilt || !metalCompiler()) { publish(); return [] }
+  const file = name => join(folder, name), quads = file("quads.metal"), library = file("quads.metallib")
+  writeFileSync(quads, text)
+  // The same rules as in setup() of pixel_quads.m. Places are exact and colors may take the short way.
+  const stages = [["places", quads, "safe", "-DREND_ONLY_VERTEX"], ["colors", quads, "relaxed", "-DREND_ONLY_FRAGMENT"], ["laying", here(COVER), "safe"]]
+  for (const [name, from, math, ...only] of stages) {
+    const { status, stderr, error } = spawnSync("xcrun", ["-sdk", "macosx", "metal", "-mmacosx-version-min=15.0", "-fmetal-math-mode=" + math, ...only,
+      "-c", from, "-o", file(name + ".air")], { cwd: root, encoding: "utf8", maxBuffer: 16 << 20 })
+    if (error) throw error
+    if (status) throw Error("the shaders do not compile: " + stderr.slice(Math.max(0, stderr.search(/^.*: (fatal )?error:/m))).trim())
+  }
+  run("xcrun", ["-sdk", "macosx", "metallib", ...stages.map(([name]) => file(name + ".air")), "-o", library])
+  publish(readFileSync(library))
+  return ["-Wl,-sectcreate,__TEXT,__rend_quads," + library]
+}
+
 export async function native(project, { rematch = false, qa = false, version = 1, qaHeader, preview = false, updates = false } = {}) {
   if (project.save?.words && updates) throw Error("The Mac update trial cannot isolate bounded saves yet.")
   if (project.typing) throw Error("The Mac player has no text fields yet. Use --target web.")
@@ -662,23 +694,25 @@ export async function native(project, { rematch = false, qa = false, version = 1
   const inputs = recipe ? [recipe] : []
   const quads = !!project.presentation?.quads, translator = "tools/shade/metal.mjs", opener = "tools/pixels/packet-art.mjs"
   const graphics = quads ? [macos + "/pixel_quads.m", macos + "/image.c"] : project.presentation ? ["platform/desktop/draw.c", "platform/desktop/packet_resources.c", macos + "/pixel_packets.c", macos + "/image.c"] : []
-  if (quads) inputs.push("platform/desktop/quad_art.h", macos + "/image.c", macos + "/image.h", ...modules(translator), ...modules(opener))
+  if (quads) inputs.push(COVER, "platform/desktop/quad_art.h", macos + "/image.c", macos + "/image.h", ...modules(translator), ...modules(opener))
   else if (graphics.length) inputs.push(...graphics, "platform/desktop/stage.h", macos + "/image.h", "platform/desktop/packet_resources.h")
   const key = () => digest([...list(macos, /^pixel.*\.(m|plist|h)$/), "tools/pixels/host.mjs", "tools/pixels/tape.mjs", "tools/pixels/build.mjs", ...inputs,
     ...(qa ? [qaHeader] : []), join(lib, "game.a"), join(lib, "game.h"), ...(art ? [art] : [])],
-  JSON.stringify([project, version, qa, preview, updates, practice]) + toolchain("xcrun clang --version", "xcrun --show-sdk-version"))
+  JSON.stringify([project, version, qa, preview, updates, practice, quads && metalCompiler()]) + toolchain("xcrun clang --version", "xcrun --show-sdk-version"))
   const name = (qa ? project.title + " Test" : project.display) + ".app"
   const dir = await cached(project, qa ? "qa" : updates ? "updates" : "mac", key, async dir => {
     const bundle = join(dir, name), contents = join(bundle, "Contents"), resources = join(contents, "Resources")
     const include = join(dir, "include"), exe = join(contents, "MacOS", project.title)
     for (const folder of [dirname(exe), resources, include]) mkdirSync(folder, { recursive: true })
+    let shaders = []
     const host = await load("tools/pixels/host.mjs"), codec = await load("tools/pixels/tape.mjs")
     writeFileSync(join(include, "project.h"), host.header(project))
     writeFileSync(join(include, "pixel_tape_format.h"), codec.tapeHeader(project))
     if (quads) {
       const { opened, packetFiles } = await load(opener), code = opened(read(art))
       const files = packetFiles({ ...project, presentation: { ...project.presentation, atlas: undefined } })
-      writeFileSync(join(include, "quads_metal.h"), host.shaders({ ...code, metal: await metal(code, files) }))
+      shaders = await metalParts(code, await metal(code, files), include)
+      if (!shaders.length) console.error(`${project.title} compiles its shaders at the first launch, because this Mac has no Metal compiler. Run: xcodebuild -downloadComponent MetalToolchain`)
     }
     if (qa) copyFileSync(here(qaHeader), join(include, "pixel_qa.h"))
     if (art) writeFileSync(join(resources, "game.rpk"), read(art))
@@ -699,7 +733,7 @@ export async function native(project, { rematch = false, qa = false, version = 1
       "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []), ...(preview ? ["-DREND_PREVIEW"] : updates ? ["-DREND_TRIAL"] : []),
       ...(practice ? ["-DREND_TYPED_PRACTICE"] : []),
       ...(project.presentation?.clips ? ["-DREND_CLIPS"] : []),
-      ...(quads ? ["-DREND_PACKED", "-DREND_QUADS", "-I", macos, ...graphics] : graphics.length ? ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION",
+      ...(quads ? ["-DREND_PACKED", "-DREND_QUADS", "-I", macos, ...graphics, ...shaders] : graphics.length ? ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION",
         ...(project.renderer === "sprites" ? ["-DREND_SPRITES"] : []),
         ...(project.presentation.largeAtlas ? ["-DREND_LARGE_ATLAS"] : []), ...graphics] : []),
       join(macos, "pixels.m"), join(macos, "pixel_devices.m"), join(lib, "game.a"),

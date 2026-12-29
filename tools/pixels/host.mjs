@@ -62,9 +62,12 @@ export function extras(project, reads = []) {
 
 const quote = value => `"${value.replace(/["\\]/g, "\\$&")}"`
 
-/** Generates quads_metal.h for the Mac player. The sum tells whether a block of artwork still has these shaders. */
-export const shaders = ({ metal, vertex, fragment }) => `#define REND_QUADS_SUM ${crc32(fragment, crc32(vertex))}u\n` +
-  `#define REND_QUADS_SOURCE \\\n${metal.trimEnd().split("\n").map(line => JSON.stringify(line + "\n")).join(" \\\n")}\n`
+const define = (name, text) => `#define ${name} \\\n${text.trimEnd().split("\n").map(line => JSON.stringify(line + "\n")).join(" \\\n")}\n`
+
+/** Generates quads_metal.h for the Mac player. The sum tells whether a block of artwork still has these shaders. `built`
+ *  is the compiled library if the program gets one, and its sum tells whether that arrived whole. */
+export const shaders = ({ metal, cover, built, vertex, fragment }) => `#define REND_QUADS_SUM ${crc32(fragment, crc32(vertex))}u\n` +
+  (built ? `#define REND_QUADS_BUILT ${crc32(built)}u\n` : "") + define("REND_QUADS_SOURCE", metal) + define("REND_COVER_SOURCE", cover)
 
 // Generates project.h for the Mac player.
 export function header(project) {

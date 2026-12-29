@@ -8,6 +8,8 @@
 #include "quads_metal.h" // The translated shaders, and a sum of those they came from.
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,19 +22,6 @@ enum {
     COARSE = 4, // The light has a pixel for this many of the screen, along each side.
     LARGEST = 16384
 };
-
-// The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
-static NSString *const cover_source = @"#include <metal_stdlib>\n"
-    "using namespace metal;\n"
-    "struct Cover { float4 place [[position]]; float2 at; };\n"
-    "vertex Cover cover_vertex(uint index [[vertex_id]]) {\n"
-    "    float2 at = float2((index << 1) & 2, index & 2);\n"
-    "    return {float4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0), at};\n"
-    "}\n"
-    "fragment float4 cover_fragment(Cover in [[stage_in]], texture2d<float> light [[texture(0)]],\n"
-    "                               sampler smooth [[sampler(0)]]) {\n"
-    "    return float4(light.sample(smooth, in.at, level(0.0)).rgb, 1.0);\n"
-    "}\n";
 
 typedef struct { float stage[2], screen[2], time, unused; } Uniforms; // Metal rounds its size up to 8 bytes.
 
@@ -151,6 +140,19 @@ static id<MTLTexture> texture(NSData *file, NSUInteger levels) {
     return made;
 }
 
+// The library that the build put into this executable. It needs no compiler here, only the translation for this card,
+// which macOS keeps. The signature covers it together with the code, so it never belongs to another build. The sum is checked all
+// the same, because Metal can abort the whole process over a damaged library instead of refusing it.
+static id<MTLLibrary> built(NSError **error) {
+#ifdef REND_QUADS_BUILT
+    unsigned long size = 0;
+    const uint8_t *bytes = getsectiondata(&_mh_execute_header, "__TEXT", "__rend_quads", &size);
+    if (bytes && crc32(0, bytes, (uInt)size) == REND_QUADS_BUILT) return [card newLibraryWithData:dispatch_data_create(bytes, size, NULL, ^{}) error:error];
+#endif
+    (void)error;
+    return nil;
+}
+
 static id<MTLLibrary> library(NSString *source, MTLMathMode mode, NSError **error) {
     MTLCompileOptions *options = [MTLCompileOptions new];
     options.mathMode = mode;
@@ -207,21 +209,34 @@ bool quads_trim(bool hidden, double now) {
     return true;
 }
 
+static bool pipelines(id<MTLLibrary> places, id<MTLLibrary> colors, id<MTLLibrary> laying, NSError **error) {
+    const MTLPixelFormat screen = MTLPixelFormatBGRA8Unorm; // Colors blend as they are stored.
+    quads = pipeline(places, colors, @"rend", screen, MTLBlendFactorOne, MTLBlendFactorOneMinusSourceAlpha, error);
+    if (quads) lights = pipeline(places, colors, @"rend", MTLPixelFormatRGB10A2Unorm, MTLBlendFactorBlendColor, MTLBlendFactorOne, error);
+    // Twice the color times the light.
+    if (lights) cover = pipeline(laying, laying, @"cover", screen, MTLBlendFactorDestinationColor, MTLBlendFactorSourceColor, error);
+    return cover != nil;
+}
+
 static bool setup(char *error) {
     card = MTLCreateSystemDefaultDevice();
     if (!open_queue(error)) return false;
     NSError *problem = nil;
-    // The place of an edge decides which pixels a quad has, so it is computed exactly as written. Colors may take the
-    // short way. It moves none by more than a step or two, and the card is done about three times as fast.
-    NSString *const source = @REND_QUADS_SOURCE;
-    id<MTLLibrary> places = library(source, MTLMathModeSafe, &problem);
-    id<MTLLibrary> colors = places ? library(source, MTLMathModeRelaxed, &problem) : nil;
-    id<MTLLibrary> laying = colors ? library(cover_source, MTLMathModeSafe, &problem) : nil;
-    const MTLPixelFormat screen = MTLPixelFormatBGRA8Unorm; // Colors blend as they are stored.
-    if (laying) quads = pipeline(places, colors, @"rend", screen, MTLBlendFactorOne, MTLBlendFactorOneMinusSourceAlpha, &problem);
-    if (quads) lights = pipeline(places, colors, @"rend", MTLPixelFormatRGB10A2Unorm, MTLBlendFactorBlendColor, MTLBlendFactorOne, &problem);
-    // Twice the color times the light.
-    if (lights) cover = pipeline(laying, laying, @"cover", screen, MTLBlendFactorDestinationColor, MTLBlendFactorSourceColor, &problem);
+    id<MTLLibrary> ready = built(&problem);
+    if (!ready || !pipelines(ready, ready, ready, &problem)) {
+#ifdef REND_QUADS_BUILT
+        NSLog(@"%s: compiling the shaders, because the built ones do not load: %@", REND_NAME, problem.localizedDescription ?: @"they are damaged");
+#endif
+        problem = nil;
+        // The place of an edge decides which pixels a quad has, so it is computed exactly as written. Colors may take the
+        // short way. It moves none by more than a step or two, and the card is done about three times as fast. metalParts()
+        // of tools/pixels/build.mjs keeps the same rules.
+        NSString *const source = @REND_QUADS_SOURCE;
+        id<MTLLibrary> places = library(source, MTLMathModeSafe, &problem);
+        id<MTLLibrary> colors = places ? library(source, MTLMathModeRelaxed, &problem) : nil;
+        id<MTLLibrary> laying = colors ? library(@REND_COVER_SOURCE, MTLMathModeSafe, &problem) : nil;
+        if (laying) pipelines(places, colors, laying, &problem);
+    }
     if (!cover) {
         // A warning can fill the host's entire 512-byte diagnostic before
         // the first error. Keep its source location and the compiler's text.
