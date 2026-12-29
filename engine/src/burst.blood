@@ -81,7 +81,6 @@ pub fn Bursts.draw(b: Bursts, recipes: [Recipe], time: i64, mut c: Canvas) {
 }
 
 /// Draws one burst. Keep a stream that lasts in a field of its own, where no other burst can push it out.
-@inline(always)
 pub fn Burst.draw(b: Burst, recipes: [Recipe], time: i64, mut c: Canvas) {
     for i in 0..recipes.len() { b.part(recipes[i], i, time, mut c) }
 }
@@ -115,7 +114,7 @@ pub fn Trail.draw(t: Trail, recipes: [Recipe], seed: u32, time: i64, mut c: Canv
             let blend = (birth + 256 - to * 256).to_u32()
             let turn = bearing(narrow(t.xs[b].to_i64() - t.xs[a].to_i64()), narrow(t.ys[b].to_i64() - t.ys[a].to_i64()))
             let age = time - birth
-            c.particle(recipe, life, own, n, turn, between(t.xs[a], t.xs[b], blend), between(t.ys[a], t.ys[b], blend), age, travel(recipe.drag, age))
+            c.particle(recipe, life, own, n, turn, between(t.xs[a], t.xs[b], blend), between(t.ys[a], t.ys[b], blend), age, .None)
         }
     }
 }
@@ -126,7 +125,6 @@ priv fn Recipe.transparent(r: Recipe) -> bool {
     (r.colors[0] | r.colors[1] | r.colors[2] | r.colors[3]) & 255 == 0
 }
 
-@inline(always)
 priv fn Burst.part(b: Burst, recipe: Recipe, index: u64, time: i64, mut c: Canvas) {
     if index > 31 || (b.looks >> index.to_u32()) & 1 == 0 { return }
     let age = time - b.born.to_i64() * 256
@@ -141,14 +139,14 @@ priv fn Burst.part(b: Burst, recipe: Recipe, index: u64, time: i64, mut c: Canva
         if age >= longest.to_i64() * 256 { return }
         // All of them have the same age, so they share the hard part.
         let way = travel(recipe.drag, age)
-        for n in 0..std.num.min(recipe.count, MOST_COUNT).to_i64() { c.particle(recipe, recipe.life, seed, n, b.turn, b.x, b.y, age, way) }
+        for n in 0..std.num.min(recipe.count, MOST_COUNT).to_i64() { c.particle(recipe, recipe.life, seed, n, b.turn, b.x, b.y, age, .Some(way)) }
         return
     }
     let past = std.num.min(age, end - 1) / every + 1
     if recipe.count != 0 { past = std.num.min(past, recipe.count.to_i64()) }
     for n in oldest(recipe.life, every, age)..past {
         let own = age - n * every
-        c.particle(recipe, recipe.life, seed, n, b.turn, b.x, b.y, own, travel(recipe.drag, own))
+        c.particle(recipe, recipe.life, seed, n, b.turn, b.x, b.y, own, .None)
     }
 }
 
@@ -192,7 +190,7 @@ priv fn travel(drag: u32, age: i64) -> Way {
 /// Works out particle `n` and draws it. Every value has its own bits of chance.
 @inline
 @overflow(wrap)
-priv fn Canvas.particle(mut c: Canvas, r: Recipe, life: [u32; 2], seed: u32, n: i64, turn: u32, x: i32, y: i32, age: i64, way: Way) {
+priv fn Canvas.particle(mut c: Canvas, r: Recipe, life: [u32; 2], seed: u32, n: i64, turn: u32, x: i32, y: i32, age: i64, shared: Option<Way>) {
     let index = (n & 0x3fffffff).to_u32() * 4
     let b = roll(seed, index + 1)
     let long = std.num.clamp(within(life, (b & 255) << 8), 1, MOST_LIFE.to_i64()) << 8
@@ -201,6 +199,8 @@ priv fn Canvas.particle(mut c: Canvas, r: Recipe, life: [u32; 2], seed: u32, n: 
     let color = shade(r.colors, part.to_u32() * 3)
     if color & 255 == 0 { return } // before the hard part
 
+    // A single burst shares its travel. In a stream each particle has its own age.
+    let way = match shared { .Some(value) => value, .None => travel(r.drag, age) }
     let a = roll(seed, index)
     let speed = std.num.min(within(r.speed, a >> 16), MOST_LENGTH.to_i64())
     let gravity = std.num.clamp(r.gravity.to_i64(), 0 - MOST_LENGTH.to_i64(), MOST_LENGTH.to_i64())

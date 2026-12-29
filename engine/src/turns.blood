@@ -9,15 +9,15 @@ pub fn sin(turn: u32) -> i32 {
     // Fold the circle onto its first quarter, where t runs from 0 to 16384.
     let part = (turn & 0x7fff).to_i64()
     let t = if part > 0x4000 { 0x8000 - part } else { part }
-    // The Taylor series of sin(t * pi / 32768). Everything is scaled by 2^30.
-    let x = t << 16
-    let square = (x * x) >> 30
+    // The Taylor series of sin(t * pi / 32768). A quarter is 2^14, so its square is 2^28.
+    let square = t * t
     let sum: i64 = 172272
-    sum = 5026995 - ((sum * square) >> 30)
-    sum = 85569306 - ((sum * square) >> 30)
-    sum = 693598668 - ((sum * square) >> 30)
-    sum = 1686629713 - ((sum * square) >> 30)
-    let value = ((((sum * x) >> 30) + 8192) >> 14).to_i32()
+    sum = 5026995 - ((sum * square) >> 28)
+    sum = 85569306 - ((sum * square) >> 28)
+    sum = 693598668 - ((sum * square) >> 28)
+    sum = 1686629713 - ((sum * square) >> 28)
+    // The coefficients carry 30 bits, t carries 14 and the result keeps 16. Round once.
+    let value = ((sum * t + 134217728) >> 28).to_i32()
     if turn & 0x8000 != 0 { 0 - value } else { value }
 }
 

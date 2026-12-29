@@ -13,12 +13,17 @@ test "sine and cosine match the true values" {
 }
 
 test "every turn has a sine and cosine on the circle" {
+    // Recordings depend on the exact integer pair at each turn, including the last bit.
+    let digest: u64 = 2166136261
     for turn in 0..65536u32 {
         let x = cos(turn).to_i64()
         let y = sin(turn).to_i64()
         assert near(x * x + y * y, 0x100000000, 200000)
         assert sin(turn) == 0 - sin(turn + 0x8000)
+        digest = ((digest ^ (x + 65536).to_u64()) * 16777619) & 0xffffffff
+        digest = ((digest ^ (y + 65536).to_u64()) * 16777619) & 0xffffffff
     }
+    assert digest == 0x5cf34fad
 }
 
 test "a way has its angle and its length" {
