@@ -19,6 +19,7 @@ import { machine } from "../../tools/pixels/machine.mjs"
 import { preview } from "../../tools/pixels/preview.mjs"
 import { practiceFixture } from "./practice.mjs"
 import { moth, tidy, tiles } from "./moth.mjs"
+import { pier, pond } from "./water.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
 process.chdir(root)
@@ -31,8 +32,8 @@ const bots = { driftline: "pilot", foxfire: "survivor", moth: "dodger" }
 const PHONE = { width: 390, height: 844 }, SIDEWAYS = { width: 844, height: 390 }
 
 /** Opens the page with a clock of our own. Rasterizing waits for a picture, everything before it does not. */
-async function open(browser, file, { size = { width: 960, height: 540 }, touch = false, query = "?seed=5&test", clock = true, prepare } = {}) {
-  const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch, ...(touch && { deviceScaleFactor: 2 }) })
+async function open(browser, file, { size = { width: 960, height: 540 }, touch = false, query = "?seed=5&test", clock = true, motion = "no-preference", prepare } = {}) {
+  const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch, reducedMotion: motion, ...(touch && { deviceScaleFactor: 2 }) })
   const page = await context.newPage(), errors = []
   page.on("pageerror", error => errors.push(error.message))
   if (clock) await page.addInitScript(() => {
@@ -477,6 +478,14 @@ async function realtime(browser, name) {
   return `${rate.toFixed(1)} ticks a second, ended after ${ended}`
 }
 
+const remember = () => {
+  const { getContext } = HTMLCanvasElement.prototype
+  HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+    const context = getContext.call(this, kind, ...rest)
+    if (kind === "webgl2") window.graphics = context
+    return context
+  }
+}
 async function missing(browser) { for (const name of ["driftline", "moth"]) await lacking(browser, name) }
 async function lacking(browser, name) {
   const project = games[name]()
@@ -494,14 +503,6 @@ async function lacking(browser, name) {
   await context.close()
 
   // A lost picture pauses the run and comes back with the same world.
-  const remember = () => {
-    const { getContext } = HTMLCanvasElement.prototype
-    HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
-      const context = getContext.call(this, kind, ...rest)
-      if (kind === "webgl2") window.graphics = context
-      return context
-    }
-  }
   const player = await open(browser, await web(project), { prepare: remember })
   await player.page.keyboard.down("ArrowLeft")
   await player.advance(60)
@@ -748,6 +749,113 @@ async function pages(browser) {
   }
 }
 
+/** The settings of a game with detail. They change the picture at once, survive a refresh and never reach the run. */
+async function detail(browser) {
+  const project = readGame("duskmere"), file = await web(project), world = await machine(project), drawn = {}
+  world.reset(5)
+  for (let tick = 0; tick < 200; tick++) world.tick(2)
+  const expected = world.codec.worldHash(world.s)
+  const kinds = page => page.evaluate(() => { const list = window.rendTest.packets(); return Array.from({ length: list[32] }, (_, i) => list[47 + 8 * i] & 255) })
+  const set = (page, name, value) => page.locator("#settings label", { hasText: name }).locator("input").evaluate((input, value) => {
+    if (input.type === "checkbox") input.checked = value
+    else input.value = value
+    input.dispatchEvent(new Event("input"))
+  }, value)
+  const chosen = page => page.evaluate(() => Object.fromEntries([...document.querySelectorAll("#settings label")].map(label => {
+    const input = label.querySelector("input")
+    return [label.textContent, input.type === "checkbox" ? input.checked : input.value]
+  })))
+  for (const [name, value] of [["high", 100], ["balanced", 50], ["low", 0]]) {
+    const player = await open(browser, file, { prepare: remember }), { page, advance } = player
+    assert.deepEqual([(await chosen(page)).Detail, (await chosen(page))["Less motion"]], ["100", false])
+    assert.ok(await page.locator("#settings").isVisible(), "the settings are out of sight before a run")
+    await page.keyboard.down("ArrowRight")
+    await advance(100)
+    await set(page, "Detail", value)
+    await advance(100)
+    assert.equal(world.codec.worldHash(await player.world()), expected, name + " changed the run")
+    assert.equal((await kinds(page)).some(kind => kind >= 128), name === "high", name + " has the wrong materials")
+    // Losing the graphics card loses the shaders and pictures. The same moment has to come back, byte for byte.
+    await page.keyboard.down("KeyP")
+    await advance(2)
+    const look = () => page.evaluate(() => { window.look(); return Array.from(window.rendTest.pixels()).filter((_, i) => i % 4 < 3) })
+    const before = drawn[name] = await look()
+    assert.ok(before.some(value => value > 200), name + " drew nothing")
+    await page.evaluate(() => { window.lose = window.graphics.getExtension("WEBGL_lose_context"); window.lose.loseContext() })
+    await page.waitForFunction(() => window.graphics.isContextLost(), undefined, { polling: 30 })
+    await page.evaluate(() => window.lose.restoreContext())
+    await page.waitForFunction(() => !window.graphics.isContextLost(), undefined, { polling: 30 })
+    await sleep(1000)
+    const after = await look()
+    assert.ok(before.length === after.length && before.every((value, i) => value === after[i]), name + " came back changed")
+    await player.shoot("duskmere-" + name)
+    if (name === "low") {
+      await set(page, "Less motion", true)
+      await page.reload()
+      await page.waitForFunction(() => window.rendTest)
+      assert.deepEqual([(await chosen(page)).Detail, (await chosen(page))["Less motion"]], ["0", true], "a refresh forgot the settings")
+    }
+    await player.close()
+  }
+  const apart = (a, b) => drawn[a].filter((value, i) => Math.abs(value - drawn[b][i]) > 8).length
+  assert.ok(apart("high", "balanced") && apart("balanced", "low"), "two tiers drew the same picture")
+  const calm = await open(browser, file, { motion: "reduce" })
+  assert.equal((await chosen(calm.page))["Less motion"], true, "the page ignores what the system says about motion")
+  await calm.close()
+}
+
+/** Water in a page that changes its size, loses its card and gets broken shaders while it plays. */
+async function water(browser) {
+  const game = pier(), answers = []
+  const tools = { ...await import("../../tools/pixels/build.mjs"), readGame: () => game }
+  const dev = await preview(game.name, { tools, target: "web", seed: 5, open: false, report: (target, revision, error) => answers.push({ target, error }) })
+  const page = await browser.newPage({ viewport: { width: 640, height: 360 } }), shader = join(root, game.home, "planks.frag"), good = readFileSync(shader, "utf8")
+  const picture = () => page.evaluate(() => ({ data: Array.from(window.rendTest.pixels()), size: [document.getElementById("game").width, document.getElementById("game").height] }))
+  const answer = async text => {
+    answers.length = 0
+    writeFileSync(shader, text)
+    for (const end = Date.now() + 60000; !answers.length; await sleep(30)) assert.ok(Date.now() < end, "no answer")
+    return answers[0]
+  }
+  const look = async (what, size) => {
+    for (const end = Date.now() + 10000; ; await sleep(100)) {
+      const now = await picture()
+      try {
+        assert.deepEqual(now.size, size)
+        pond(Uint8Array.from(now.data), size)
+        return
+      } catch (error) { if (Date.now() > end) throw Error(`${what}. ${error.message}`) }
+    }
+  }
+  try {
+    await page.goto(dev.url + "&test")
+    await page.waitForFunction(() => window.rendTest)
+    await look("at first", [640, 360])
+    for (const size of [[390, 640], [900, 500], [640, 360]]) {
+      await page.setViewportSize({ width: size[0], height: size[1] })
+      await look("after a new size", size)
+    }
+    const at = good.slice(0, good.indexOf("vec4 material(")).split("\n").length
+    const broken = await answer(good.replace(/(vec4 material\([^]*?\{)/, "$1 nothing;"))
+    assert.match(broken.error ?? "accepted", new RegExp(`line ${at} of planks\\.frag`), `a broken shader said ${broken.error}`)
+    await look("after a broken shader", [640, 360])
+    await page.evaluate(() => {
+      const gl = document.getElementById("game").getContext("webgl2"), lost = gl.getExtension("WEBGL_lose_context")
+      return new Promise(resolve => {
+        gl.canvas.addEventListener("webglcontextlost", () => setTimeout(() => lost.restoreContext(), 100), { once: true })
+        gl.canvas.addEventListener("webglcontextrestored", () => resolve(), { once: true })
+        lost.loseContext()
+      })
+    })
+    await look("after losing the card with a broken shader on disk", [640, 360])
+    assert.equal((await answer(good + "\n// mended\n")).error, null)
+    await look("after the mended shader", [640, 360])
+  } finally {
+    await page.close()
+    await dev.close()
+  }
+}
+
 const checks = {
   ...Object.fromEntries(Object.keys(games).flatMap(name => [
     [name + "-keyboard", browser => run(browser, name, "keyboard")],
@@ -755,7 +863,7 @@ const checks = {
     [name + "-sideways", browser => run(browser, name, "touch", { size: SIDEWAYS, touch: true, label: "-sideways" })],
     [name + "-controller", browser => run(browser, name, "controller")],
   ])),
-  vibration, pauses, replays, rematch, missing, display, live, reload, pages, clips,
+  vibration, pauses, replays, rematch, missing, display, live, reload, pages, clips, detail, water,
   "driftline-realtime": browser => realtime(browser, "driftline"),
   "foxfire-realtime": browser => realtime(browser, "foxfire"),
 }

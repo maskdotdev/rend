@@ -53,7 +53,7 @@ const at = (data, w, x, y) => [...data.subarray(4 * (w * y + x), 4 * (w * y + x)
 const warm = ([red, , blue]) => red - blue
 
 /** What everybody has to see, on every tier and in every shape. */
-function pond(data, [w, h]) {
+export function pond(data, [w, h]) {
   const shore = h / 2 - 20, side = Math.floor(Math.min(w, h) / 3), [left, top] = [w - side - 12, h - side - 12]
   for (let i = 3; i < data.length; i += 4) assert.equal(data[i], 255, "the picture has a hole")
   // Every post stands in the water once more, upside down, and fades with the depth.

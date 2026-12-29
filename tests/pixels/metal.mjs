@@ -18,6 +18,8 @@ import { backgroundBytes, opened, packAtlas, quadShader } from "../../tools/pixe
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { water } from "../shade/scenes.mjs"
+import { fragment as pond, moments, pictures as posts, pier } from "./water.mjs"
+import { tidy } from "./moth.mjs"
 import { BACKDROP, crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 const project = await sized(swarm()), art = await artwork(project), macos = join(root, "platform/native/macos")
@@ -143,6 +145,11 @@ if (wanted("materials")) {
   const code = { vertex, fragment: Buffer.from("#define REND_MATERIAL 1\n#line 4\n" + fragment + "\n#line 4\n" + material) }
   const { ours } = await both(code, material, painted, materials.map(job => ({ ...job, name: "clipped material" })))
   materials.forEach(({ check }, i) => check(ours[i]))
+  // The water package behind a game's own material, in both shapes of its fixture and between two sizes.
+  const own = pond.replaceAll("\n#line 4\n", "\n"), high = (await moments(pier())).filter(({ tier }) => tier === "high")
+  tidy()
+  await both({ vertex, fragment: Buffer.from("#define REND_MATERIAL 1\n#line 4\n" + fragment + "\n#line 4\n" + own) }, own, posts,
+    [...high, ...high.map(job => ({ ...job, w: job.w * 1.5, h: job.h * 1.5 }))].map(job => ({ ...job, name: "water, " + job.name })))
 }
 if (wanted("swarm")) {
   const { words, pictures } = await flock(), jobs = [[1920, 1080], [3024, 1964]].map(([w, h]) => ({ name: "the swarm at tick 200", words, w, h }))

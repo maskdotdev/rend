@@ -13,6 +13,8 @@ const BUILT = ["renderer", "frameWords", "id", "title", "display", "width", "hei
 export function changed(before, after) {
   const fields = BUILT.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
   if (before.presentation?.largeAtlas !== after.presentation?.largeAtlas) fields.push("largeAtlas");
+  // The panel of a page has the choice, and a game without detail refuses it.
+  if (before.presentation?.detail !== after.presentation?.detail) fields.push("detail");
   return fields;
 }
 
