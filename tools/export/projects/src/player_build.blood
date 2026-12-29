@@ -120,6 +120,8 @@ priv fn player_tools(root: str, target: str) -> PlayerTools
     let known: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
         if name == "BLOOD_CPU" && player_module(target) { continue }
+        // A guarded test has its own memory checked. The compiler is written in Blood too and would take twenty times as long.
+        if name.starts_with("BLOOD_RT_") { continue }
         if !name.is_empty() { env.push("$name=$value") }
         if !value.is_empty() { known.push(name.clone()) }
     }
