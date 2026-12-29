@@ -115,11 +115,10 @@ export function packArt(out) {
   put("custom", Buffer.concat([Buffer.from([2, 0, 0, 0]), deflateSync(Buffer.from([16, 0, 0, 0, 42, 0, 0, 0]))]))
   const { readGame } = await load("tools/export/project.mjs")
   const { machine } = await load("tools/pixels/machine.mjs")
-  const { contractOf, openInstallation, readKey } = await load("tools/pixels/updates.mjs")
   // Upgrade the same two installations between presenters. Compare actual
   // client receipts and preserve a profile saved on the first release.
   const ota = (action, ...args) => cli("ota", "game", action, "beacon", ...args, "--json")
-  async function upgrade(sequence) {
+  function upgrade(sequence) {
     if (sequence === 1) ota("create")
     assert.equal(ota("sign", "--targets", "web,macos").sequence, sequence)
     for (const target of ["web", "macos"]) {
@@ -129,13 +128,20 @@ export function packArt(out) {
       assert.match(result.presented, /^[0-9a-f]{64}$/)
       assert.equal(result.save, sequence === 1 ? null : 42)
       if (sequence === 1) {
-        const home = join(dir, ".rend/updates/beacon")
-        const installation = await openInstallation({
-          dir: join(home, "installed", target), key: await readKey(join(home, "publisher")), name: "beacon", target, contract,
-        })
-        try { await installation.save(42) } finally { await installation.close() }
+        const state = `.rend/updates/beacon/installed/${target}/state.json`
+        const record = JSON.parse(readFileSync(join(dir, state)))
+        record.active.save = 42
+        put(state, JSON.stringify(record))
       }
     }
+  }
+  // What a release promises an installed game. The head is signed text around this.
+  cli("ota", "game", "create", "beacon", "--dir", "promises", "--json")
+  function promised(page) {
+    cli("ota", "game", "sign", "beacon", "--page", page, "--dir", "promises", "--json")
+    const feed = join(dir, "promises/publisher/feed")
+    const { releases } = JSON.parse(readFileSync(join(feed, "state.json")))
+    return JSON.parse(Buffer.from(JSON.parse(readFileSync(join(feed, releases.at(-1)))).payload, "base64")).contract
   }
   let original, picture, contract, sequence = 0
   for (const renderer of renderers) {
@@ -156,8 +162,6 @@ export function packArt(out) {
     assert.deepEqual(cli("live", "beacon", "--duo", "return"), ["beacon", server.seats, ["--duo", "return"]])
     assert.equal(cli("games", "--json")[0].renderer, renderer)
     const descriptor = readGame("beacon")
-    contract ??= contractOf(descriptor)
-    assert.deepEqual(contractOf(descriptor), contract)
     const run = cli("playtest", "beacon", "--inputs", "buttons.json", "--seed", "5", "--save", renderer)
     assert.equal(run.metrics.count, 11)
     original ??= renderer
@@ -187,10 +191,13 @@ export function packArt(out) {
       assert.equal(frame.readUInt32LE(36 * 4), project.width)
       assert.equal(frame.readUInt32LE(37 * 4), project.height)
     } else assert.equal(frame.length, project.width * project.height * 4)
-    cli("export", "beacon", "--target", "web", "--out", renderer + "-out", "--json")
+    const { exports: [{ artifact }] } = cli("export", "beacon", "--target", "web", "--out", renderer + "-out", "--json")
+    contract ??= promised(artifact)
+    assert.deepEqual(contract.save, project.save)
+    assert.deepEqual(promised(artifact), contract)
     cli("export", "check", "beacon", "--runs", "1", "--out", renderer + "-out", "--json")
     if (live) {
-      await upgrade(++sequence)
+      upgrade(++sequence)
       console.log(`${renderer} • release ${sequence} confirmed by both clients with the same save contract`)
     }
     console.log(`${renderer} • original tape, same inputs and save contract, prepared artwork, backdrop and download OK`)

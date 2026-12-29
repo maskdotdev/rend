@@ -1,0 +1,229 @@
+namespace projects
+
+// Real browsers open these pages. ./tools/check-updates runs them, and other runs leave them out with --skip-tag browser.
+
+/// A complete offline page. The code runs after the first frame.
+priv const PROBE_PAGE: str = r#"<!doctype html><canvas width=WIDTH height=HEIGHT></canvas>
+<script>
+const canvas = document.querySelector('canvas'), context = canvas.getContext('2d')
+const image = context.createImageData(canvas.width, canvas.height)
+new Uint32Array(image.data.buffer).forEach((_, i, words) => { words[i] = 0xff000000 | COLOR + i })
+function frame() { context.putImageData(image, 0, 0); requestAnimationFrame(frame) }
+frame()
+CODE
+</script>"#
+
+/// A picture that is drawn once. Its left side is red.
+priv const PROBE_STATIC: str = r#"<!doctype html><body style="margin:0"><main id="app">
+<canvas id="game" width="64" height="32" style="display:block"></canvas>OVER</main>
+<script>
+const gl = document.querySelector('canvas').getContext('webgl2', { alpha: false })
+gl.clearColor(1, 0, 0, 1)
+gl.clear(gl.COLOR_BUFFER_BIT)
+gl.enable(gl.SCISSOR_TEST)
+gl.scissor(32, 0, 32, 32)
+gl.clearColor(RIGHT, 1)
+gl.clear(gl.COLOR_BUFFER_BIT)
+</script>"#
+
+/// Another shape, and no save.
+priv fn probe_drift() -> std.json.Value {
+    std.json.Value.parse(r#"{"name":"lamp","id":"org.rend.drift","title":"Lamp","width":48,"height":80,"keys":1,"bindings":{"Enter":1}}"#) ?? .Null
+}
+
+priv fn probe_page(project: std.json.Value, color: u64, code: str) -> str {
+    PROBE_PAGE.replace("WIDTH", field(project, "width").encode()).replace("HEIGHT", field(project, "height").encode()).replace("COLOR", "$color").replace("CODE", code)
+}
+
+/// What the receipt must say about such a page.
+priv fn probe_shown(project: std.json.Value, color: u32) -> str {
+    let bytes: Vec<u8> = []
+    let count = (release_number(field(project, "width").encode()) ?? 0) * (release_number(field(project, "height").encode()) ?? 0)
+    for i in 0..count { bytes.push_u32_le(0xff000000 | color + i.to_u32()) }
+    export_sha(bytes)
+}
+
+priv fn probe_program(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0x1c0)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+}
+
+/// Gives up on an empty picture sooner than a real trial does.
+priv fn probe_try(kind: str, ask: TrialAsk) -> Tried needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    try {
+        let p = page_start(kind, page_browser(kind, false)?, false, ask)?
+        defer page_close(move p)
+        p.patience = SERVE_SECOND
+        page_tab(mut p)?
+        let presented = page_present(mut p)?
+        let save = page_save(mut p)?
+        .Ran { receipt: TrialReceipt { path: p.path.clone(), presented, save } }
+    } catch {
+        Invalid { message } => .Broke { message }
+        Unshown { message } => .Unseen { message }
+    }
+}
+
+/// Offers good and bad pages to an installation and returns what went wrong.
+priv fn probe_releases(kind: str, project: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid } {
+    let made = lab_new()?
+    defer lab_end(move made)
+    let dir = made.dir.clone()
+    let feed = "$dir/publisher"
+    let it = installation_open("$dir/installed", publisher_key(feed)?, "lamp", "web", release_contract(project))?
+    defer installation_close(move it)
+    let saves = has(project, "save")
+    let _ = lab_offer(dir, probe_page(project, 0x102030, ""), project, LAB_LATER)?
+    let one = lab_try(mut it, feed) { ask => probe_try(kind, ask) }
+    if lab_word(one) != "installed 1/1 -" || one.presented != probe_shown(project, 0x102030) { return "first: ${lab_word(one)} ${one.reason} ${one.presented}" }
+    if saves { installation_save(mut it, .Some(219))? }
+    let _ = lab_offer(dir, probe_page(project, 0x405060, ""), project, LAB_LATER)?
+    let two = lab_try(mut it, feed) { ask => probe_try(kind, ask) }
+    let kept = if saves { "219" } else { "-" }
+    if lab_word(two) != "updated 2/2 $kept" || two.presented != probe_shown(project, 0x405060) { return "second: ${lab_word(two)} ${two.reason} ${two.presented}" }
+    let bad: Vec<(str, str)> = [
+        ("throw new Error('bad rules')", "bad rules"), ("console.error('had to stop')", "had to stop"),
+        ("fetch('http://127.0.0.1:65000/').catch(() => {})", "asked for http"), ("new WebSocket('ws://127.0.0.1:65000/')", "asked for ws"),
+        ("new Worker(URL.createObjectURL(new Blob(['fetch(\"http://127.0.0.1:65000/\").catch(() => {})'])))", "asked for http"),
+        ("image.data.fill(0)", "drew nothing"), ("canvas.width = 20", "draws 20x"), ("Promise.reject(new Error('late'))", "late"),
+    ]
+    if saves { bad.push(("localStorage.setItem('rend.lamp', '1')", "changed the save")) }
+    let sequence = 2u64
+    for (code, reason) in bad {
+        sequence += 1
+        let _ = lab_offer(dir, probe_page(project, 1, code), project, LAB_LATER)?
+        let done = lab_try(mut it, feed) { ask => probe_try(kind, ask) }
+        if lab_word(done) != "rolled-back 2/$sequence $kept" || !done.reason.contains(reason) { return "$code: ${lab_word(done)} ${done.reason}" }
+    }
+    let back = lab_start(mut it) { ask => probe_try(kind, ask) }
+    if lab_word(back) != "started 2/$sequence $kept" || back.presented != two.presented { return "back: ${lab_word(back)} ${back.reason}" }
+    ""
+}
+
+@tag("browser")
+@timeout(ms: 120000)
+test "trial page: Chromium activates a page with a save and survives bad ones" { provide { std.sys.Host } { assert probe_releases("chromium", release_lamp())? == "" } }
+
+@tag("browser")
+@timeout(ms: 120000)
+test "trial page: Chromium activates a tall page without a save and survives bad ones" { provide { std.sys.Host } { assert probe_releases("chromium", probe_drift())? == "" } }
+
+@tag("browser")
+@timeout(ms: 120000)
+test "trial page: WebKit activates a page with a save and survives bad ones" { provide { std.sys.Host } { assert probe_releases("webkit", release_lamp())? == "" } }
+
+@tag("browser")
+@timeout(ms: 120000)
+test "trial page: WebKit activates a tall page without a save and survives bad ones" { provide { std.sys.Host } { assert probe_releases("webkit", probe_drift())? == "" } }
+
+/// Why a picture that is drawn once was refused, or its hash.
+priv fn probe_still(kind: str, right: str, over: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid } {
+    let made = lab_new()?
+    defer lab_end(move made)
+    let path = lab_page(made.dir, PROBE_STATIC.replace("RIGHT", right).replace("OVER", over))?
+    match probe_try(kind, TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None }) {
+        .Ran { receipt } => receipt.presented
+        .Broke { message } => message
+        .Unseen { message } => message
+    }
+}
+
+@tag("browser")
+@timeout(ms: 60000)
+test "trial page: a static WebGL picture can outlive its drawing buffer" {
+    let bytes: Vec<u8> = []
+    for i in 0u32..64 * 32 { bytes.push_u32_le(if i % 64 < 32 { 0xff0000ff } else { 0xff00ff00 }) }
+    provide { std.sys.Host } {
+        for kind in ["chromium", "webkit"] {
+            assert probe_still(kind, "0, 1, 0", "")? == export_sha(bytes)
+            assert probe_still(kind, "1, 0, 0", "")?.contains("drew nothing")
+            // Something else lies over an empty canvas.
+            assert probe_still(kind, "1, 0, 0", "<output style='position:absolute;inset:0'>Error</output>")?.contains("drew nothing")
+            // The opening words of a game lie over its picture, and are no part of it.
+            assert probe_still(kind, "0, 1, 0", PROBE_WORDS)? == export_sha(bytes)
+        }
+    }
+}
+
+priv const PROBE_WORDS: str = "<p style='position: absolute; inset: 0px; margin: 0px; transition: 1s;'>Press <b style='visibility: visible !important;'>Space</b></p>"
+
+@tag("browser")
+@timeout(ms: 60000)
+test "trial page: the words over a game are back after its screenshot" {
+    provide { std.sys.Host } {
+        for kind in ["chromium", "webkit"] {
+            let made = lab_new()?
+            defer lab_end(move made)
+            let path = lab_page(made.dir, PROBE_STATIC.replace("RIGHT", "0, 1, 0").replace("OVER", PROBE_WORDS))?
+            let p = page_start(kind, page_browser(kind, false)?, false, TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None })?
+            defer page_close(move p)
+            page_tab(mut p)?
+            let _ = page_present(mut p)?
+            let left = page_look(mut p, "function () { return document.querySelector('p').outerHTML.replaceAll('\"', \"'\") }", PAGE_ANSWER)?
+            assert (left.as_str() ?? "") == PROBE_WORDS
+        }
+    }
+}
+
+/// Closes the window as a player does.
+priv fn probe_shut(mut p: TrialPage) needs { std.sys.Clock } fails { Invalid } {
+    let page = p.page.clone()
+    let _ = if p.webkit { page_send(mut p, "Playwright.closePage", "{\"pageProxyId\":\"$page\",\"runBeforeUnload\":false}")? } else { page_send(mut p, "Page.close", "{}")? }
+    let until = std.sys.Clock.now() + 5 * SERVE_SECOND
+    while !page_closed(mut p) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
+}
+
+@tag("browser")
+@timeout(ms: 60000)
+test "trial page: it opens offline with its save, keeps progress and then forgets everything" {
+    provide { std.sys.Host } {
+        for kind in ["chromium", "webkit"] {
+            let made = lab_new()?
+            defer lab_end(move made)
+            let path = lab_page(made.dir, probe_page(release_lamp(), 5, "window.earn = () => localStorage.setItem('rend.lamp', Number(localStorage.getItem('rend.lamp')) + 1)"))?
+            let ask = TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .Some(8) }
+            let program = page_browser(kind, false)?
+            {
+                let (p, receipt) = page_open(kind, program, false, ask)?
+                defer page_close(move p)
+                assert receipt.save == .Some(8) && receipt.presented == probe_shown(release_lamp(), 5) && receipt.path == ask.path
+                assert !page_closed(mut p)
+                let _ = page_look(mut p, "function () { earn() }", PAGE_ANSWER)?
+                let earned = page_save(mut p)?
+                assert earned == .Some(9)
+                // The player closes the window right after the next point.
+                let _ = page_look(mut p, "function () { earn(); earn() }", PAGE_ANSWER)?
+                probe_shut(mut p)?
+                assert "$kind ${page_closed(mut p)} ${p.ended}" == "$kind true false"
+                let last = page_save(mut p)?
+                assert last == .Some(11)
+            }
+            let empty = page_trial(kind, program, TrialAsk { save: .None, ..ask })?
+            assert empty.save.is_none()
+        }
+    }
+}
+
+@tag("browser")
+@timeout(ms: 60000)
+test "trial page: a browser that quits counts, and one that never opens a page does not" {
+    provide { std.sys.Host } {
+        let made = lab_new()?
+        defer lab_end(move made)
+        let path = lab_page(made.dir, probe_page(release_lamp(), 5, ""))?
+        let ask = TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .Some(8) }
+        let (p, _) = page_open("chromium", page_browser("chromium", false)?, false, ask)?
+        defer page_close(move p)
+        let _ = page_send(mut p, "Browser.close", "{}")?
+        let _ = p.child.wait_within(10 * SERVE_SECOND)?
+        let _ = page_closed(mut p)
+        // The last save that was read stands.
+        let last = page_save(mut p)?
+        assert p.ended && last == .Some(8)
+        probe_program("${made.dir}/none", "#!/bin/sh\necho no screen >&2\nexit 3\n")?
+        let said = try { let _ = page_trial("chromium", "${made.dir}/none", ask)?; "it ran" } catch { Unshown { message } => message, Invalid { message } => "Invalid: $message" }
+        assert said == "Cannot open a page in none. the browser ended by itself. no screen"
+    }
+}

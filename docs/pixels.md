@@ -398,11 +398,9 @@ The host owns the storage and keeps it alive for the entire call. State, history
 
 ## Test a signed update locally
 
-The older `ota pixels` spelling still works. This opt-in workflow installs complete builds on the developer's computer. Use Node.js 22.16 or newer. Web trials need Playwright and the chosen browser. Mac trials need an unlocked screen on Apple silicon. For web alone, remove `,macos` and the Mac activation step.
+This opt-in workflow installs complete builds on the developer's computer. It is written in Blood and needs no Node.js. A web trial opens Chrome, Chromium, Edge or Brave, and `REND_BROWSER=/path/to/browser` chooses another one. A Mac trial needs Apple silicon and an unlocked screen that no other app fills. For web alone, remove `,macos` and the Mac activation step. The older `ota pixels` spelling still works.
 
 ```sh
-npm install --prefix .rend/qa playwright
-.rend/qa/node_modules/.bin/playwright install chromium
 ./rend ota game create quiver
 ./rend ota game sign quiver --targets web,macos
 ./rend ota game activate quiver --target web
@@ -411,7 +409,9 @@ npm install --prefix .rend/qa playwright
 ./rend ota game play quiver --target web
 ```
 
-Create the keys once. Keep `.rend/updates/GAME/publisher` private. Each target has its own installation and save under `.rend/updates/GAME/installed`. The Mac trial uses a separate bundle identifier. A normal `./rend export` contains no installer or signing key.
+Create the keys once. Keep `.rend/updates/GAME/publisher` private. They sign with Blood's own Ed25519, which nobody has audited. That is fine for trying updates on your own computer and [not for a public release](delivery.md#player-update-and-recovery). Each target has its own installation and save under `.rend/updates/GAME/installed`. The Mac trial uses a separate bundle identifier. A normal `./rend export` contains no installer or signing key.
+
+To sign a page that you already exported and tested, use `./rend ota game sign quiver --page Quiver.html`.
 
 With the window open, edit the game and run the sign command again in a second terminal. The running launcher follows the feed. A closed client can take the latest offer with `activate`. Look for the installed sequence in `status`. A signed offer alone does not mean the client started it.
 
@@ -424,15 +424,8 @@ Each trial runs the exact installed files with a copy of the current save. It mu
 
 An update copies every file that the installed release or the one before it already holds, and fetches the rest. Each copy must have the signed size and hash, so a damaged one is fetched again. A web release is one HTML file, so any change fetches the whole page. On the Mac a new asset pack also fetches the executable and the bundle's seal, because the app's signature covers the pack.
 
-An interrupted download leaves the installed game and its save alone. The next attempt fetches everything that changed from the start, including files that had already arrived. No file may exceed 16 MiB. `play` tries again by itself, and `activate` tries once each time you run it. An update that failed its trial, or was cut off during it, is not tried again on that installation. Sign a new release instead. A Mac trial that found no visible screen does not count as a failure.
+An interrupted download leaves the installed game and its save alone. The next attempt fetches everything that changed from the start, including files that had already arrived. No file may exceed 16 MiB. `play` tries again by itself, and `activate` tries once each time you run it. An update that failed its trial, or was cut off during it, is not tried again on that installation. Sign a new release instead. A Mac trial whose window was hidden, for example behind another app in full screen, does not count as a failure. Try it again when the screen is free.
 
 A new application identity, resolution, save key, input mapping or set of player capabilities needs a new installation. Use a separate `--dir` for that installation from `create` onward. Changes to system integrations require rebuilding the player. These commands do not distribute games to other devices.
 
-To repeat the failure and recovery tests in disposable folders, install WebKit alongside Chromium and run the following.
-
-```sh
-.rend/qa/node_modules/.bin/playwright install webkit
-node --test tests/pixels/updates.mjs
-node tests/pixels/updates-real.mjs --target web
-node tests/pixels/updates-real.mjs --target macos
-```
+`./tools/check-updates` repeats the failure and recovery tests in disposable folders. Five games each go through six releases, two of them broken on purpose, and one updater is killed during a trial. On Apple silicon the same games also run as Mac apps, which `--web` leaves out. The tests with `--browser webkit` need the WebKit that `npx playwright install webkit` downloads.
