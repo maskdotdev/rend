@@ -7,7 +7,7 @@ test "the editable courier is exactly the game's resting pose" {
     assert s.w == 24 && s.h == 16 && s.count > 0 && s.count <= MAX_INKS
     let a = Vec.filled<u32>(57600, 0)
     let b = Vec.filled<u32>(57600, 0)
-    sunridge.picture(l, w, mut a.slice_mut(0, a.len()))
+    sunridge.picture(l, w, w, 256, mut a.slice_mut(0, a.len()))
     s.draw(l, w, mut b.slice_mut(0, b.len()))
     assert a == b
     assert s.drawing().sprite()? == s

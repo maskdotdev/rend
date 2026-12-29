@@ -139,6 +139,6 @@ impl rend.play.Game for World {
         2
     }
     fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
-        picture(level(), w, mut pixels)
+        picture(level(), w, before, blend, mut pixels)
     }
 }

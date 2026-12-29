@@ -10,10 +10,109 @@ test "one clock selects a whole frame at exact tick boundaries, also at odd rate
     assert a.at_tick(0) == a.frame(0) && a.at_tick(5) == a.frame(0)
     assert a.at_tick(6) == a.frame(1) && a.at_tick(17) == a.frame(2)
     assert a.at_tick(18) == a.frame(0)
-    assert sunridge.frame_at(7,8,4) == 0 && sunridge.frame_at(8,8,4) == 1
-    assert sunridge.frame_at(15,8,4) == 2
-    assert sunridge.frame_at(4294967295,60,64) == 63
+    a.fps = 8
+    assert a.index_at(7) == 0 && a.index_at(8) == 1
+    assert a.index_at(15) == 2
+    assert sunridge.sprite_time(4294967294,4294967295,256,60) == 4294967295i64*256
+    for fps in 1..61u64 {
+        a.fps = fps
+        for tick in [0u32,1,7,8,14,15,29,60,99,4000000000,4294967295] {
+            assert a.index_at(tick) == (tick.to_u64()*fps/60)%3
+        }
+    }
     assert sprite_code(a,"mesa").contains("A..\n...\n...\n..B\n.B.\nA..\n")
+}
+
+test "hold duration follows a pose through edits and disappears when the last animation becomes a still" {
+    let a = little_loop()?
+    let png = a.png()?
+    assert a.holds().is_none()
+    a.edit(.Hold { frame: 2, times: 3 })?
+    assert a.len() == 3 && a.png()? == png
+    assert a.index_at(5) == 0 && a.index_at(6) == 1 && a.index_at(23) == 1
+    assert a.index_at(24) == 2 && a.index_at(29) == 2 && a.index_at(30) == 0
+    a.edit(.Replace { frame: 2, rows: [".A.",".B."] })?
+    a.edit(.Move { frame: 2, to: 1 })?
+    a.edit(.Duplicate { frame: 1 })?
+    assert a.holds() == .Some([3,3,1,1])
+    a.edit(.Hold { frame: 2, times: 60 })?
+    assert a.holds() == .Some([3,60,1,1])
+    assert a.strip().animation()? == a
+    for edit in [FrameEdit.Hold { frame: 1, times: 0 }, .Hold { frame: 0, times: 1 },
+        .Hold { frame: 5, times: 1 }, .Hold { frame: 2, times: 61 }] {
+        assert (try a.edit(edit)).is_err()
+    }
+    for i in [4u64,3,1] { a.edit(.Delete { frame: i })? }
+    assert a.len() == 1 && a.frame(0).hold == 1 && a.holds().is_none()
+    assert (try a.edit(.Hold { frame: 1, times: 2 })).is_err()
+    a.edit(.Duplicate { frame: 1 })?
+    assert a.holds().is_none()
+}
+
+test "only custom holds need v4, and a damaged timing table cannot change a project" {
+    provide { std.sys.MemFs } {
+        let p = open_project("anim.json", "out")?
+        let a = little_loop()?
+        p.animate(a.clone())?
+        assert !std.sys.Fs.read_text(p.file)?.contains("holds")
+        a.edit(.Hold { frame: 1, times: 2 })?
+        p.animate(a.clone())?
+        let doc = document(p.editor)
+        assert doc.format == 4 && open_project(p.file, "out")?.editor.player == a
+        doc.format = 3
+        assert (try restore(doc)).is_err()
+        doc.format = 4
+        let strip = a.strip()
+        strip.holds = .None
+        doc.animation = .Some(strip.clone())
+        assert (try restore(doc)).is_err()
+        strip.holds = .Some([2,1])
+        assert (try strip.animation()).is_err()
+        strip.holds = .Some([2,0,1])
+        assert (try strip.animation()).is_err()
+        strip.holds = .Some([2,1,61])
+        assert (try strip.animation()).is_err()
+        p.send(.Undo)?
+        assert document(p.editor).format == 3 && !std.sys.Fs.read_text(p.file)?.contains("holds")
+        p.send(.Redo)?
+        assert p.editor.player == a
+        a.edit(.Hold { frame: 1, times: 1 })?
+        p.animate(move a)?
+        assert document(p.editor).format == 3 && !std.sys.Fs.read_text(p.file)?.contains("holds")
+    }
+}
+
+test "a scrubbed loop starts at the chosen pose, holds it and stays in sync after missed draws" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        s.project.animate(little_loop()?)?
+        s.transport(.Seek(1))?
+        s.transport(.Hold(3))?
+        assert s.clip().holds() == .Some([1,3,1]) && !s.art.time.playing
+        s.transport(.Toggle)?
+        assert s.art.time.remaining(s.clip()) == 300000000
+        s.frame(1)?
+        s.frame(300000000)?
+        assert s.active_frame() == 1
+        assert s.art.time.remaining(s.clip()) == 1
+        s.frame(300000001)?
+        assert s.active_frame() == 2
+        assert s.art.time.remaining(s.clip()) == 100000000
+        s.frame(400000001)?
+        assert s.active_frame() == 0
+        s.frame(10000500000001)?
+        assert s.active_frame() == 1
+        s.transport(.Speed(7))?
+        s.transport(.Seek(0))?
+        s.transport(.Toggle)?
+        s.frame(1)?
+        assert s.art.time.remaining(s.clip()) == 142857143
+        for tick in 1..901u32 {
+            s.frame(1+(tick.to_u64()*1000000000+59)/60)?
+            assert s.active_frame() == s.clip().index_at(tick)
+        }
+        assert s.project.editor.revision == 3
+    }
 }
 
 test "sheet PNG retains frame offsets, native pixel colors and transparent unused cells" {

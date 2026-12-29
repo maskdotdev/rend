@@ -50,3 +50,16 @@ test "a crystal counts once and the flag opens only after the last pickup" {
     for _ in 0..16 { w.advance(l, 1) }
     assert w.result == 1
 }
+
+test "pictures between ticks move the player without showing a result early" {
+    let before = start(level())
+    let finish = World { tick: 1, x: before.x+2, y: before.y-1024, result: 1, ..before }
+    let halfway = World { x: before.x+1, y: before.y-512, ..before }
+    let actual = Vec.filled<u32>(57600, 0)
+    let expected = Vec.filled<u32>(57600, 0)
+    for (blend, shown) in [(0u32, before), (128, halfway), (256, finish)] {
+        World.paint(finish, before, blend, [], mut actual.slice_mut(0, actual.len()))
+        compose(level(), shown, mut expected.slice_mut(0, expected.len()), PLAYER_WIDTH, PLAYER_INKS, PLAYER_ART)
+        assert actual == expected
+    }
+}

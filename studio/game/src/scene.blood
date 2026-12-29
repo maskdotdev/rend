@@ -3,21 +3,38 @@ namespace sunridge
 // The whole painting is made of game pixels, including the little courier. No atlas or editor required.
 const PITCH: u32 = 320
 
-pub fn picture(l: Level, w: World, mut p: [u32]) {
+pub fn picture(l: Level, w: World, before: World, blend: u32, mut p: [u32]) {
+    // Move between ticks on fast displays. A pickup or a win first appears
+    // on the tick that earned it, never in a picture leading up to it.
+    let shown = if blend == 256 { w } else {
+        World { x: rend.between(before.x, w.x, blend), y: rend.between(before.y, w.y, blend), ..before }
+    }
     if PLAYER_FRAMES <= 1 {
-        compose(l, w, mut p, PLAYER_WIDTH, PLAYER_INKS, PLAYER_ART)
+        compose(l, shown, mut p, PLAYER_WIDTH, PLAYER_INKS, PLAYER_ART)
         return
     }
     // The raw string starts with a newline, then equal-size blocks of pixel rows.
     let length = PLAYER_ART.len()
     let size = (length - 1) / PLAYER_FRAMES
-    let start = 1 + frame_at(w.tick, PLAYER_FPS, PLAYER_FRAMES) * size
-    compose(l, w, mut p, PLAYER_WIDTH, PLAYER_INKS, PLAYER_ART[start..start+size])
+    let time = sprite_time(before.tick, w.tick, blend, PLAYER_FPS)
+    let start = 1 + frame_at(PLAYER_CELS, time) * size
+    compose(l, shown, mut p, PLAYER_WIDTH, PLAYER_INKS, PLAYER_ART[start..start+size])
 }
 
-/// Read the 60 Hz simulation clock directly so playback and replay never drift.
-pub fn frame_at(tick: u32, fps: u64, count: u64) -> u64 {
-    (tick.to_u64() * fps / 60) % count
+// The artwork is one vertical strip, measured in whole poses. One tick
+// of this strip is a frame interval at the chosen rate.
+pub fn pose(row: u32, hold: u32) -> motion.Cel {
+    motion.Cel { from: rend.Rect { x: 0, y: row, w: 1, h: 1 }, ticks: hold }
+}
+
+/// Convert the 60 Hz clock to 256ths of a frame interval. Using the absolute
+/// time keeps odd rates like 7 fps in sync across loop boundaries.
+pub fn sprite_time(before: u32, now: u32, blend: u32, fps: u64) -> i64 {
+    rend.moment(before, now, blend) * fps.to_i64() / 60
+}
+
+pub fn frame_at(cels: [motion.Cel], time: i64) -> u64 {
+    motion.cycle(cels, time).y.to_u64()
 }
 
 pub fn compose(l: Level, w: World, mut p: [u32], width: u64, inks: [u32], art: [u8]) {

@@ -52,7 +52,7 @@ test "the exporter writes the edited game once and leaves later hand edits alone
         std.sys.write_text("examples/ridge2/src/scene.blood", "my painting")?
         assert (try export_game(p.editor, p.output, "ridge2")).is_err()
         assert std.sys.Fs.read_text("examples/ridge2/src/scene.blood")? == "my painting"
-        for name in ["../out", "a/b", "my game", "rend", "", "2jump", "fn", "UP", "swarm",
+        for name in ["../out", "a/b", "my game", "rend", "motion", "", "2jump", "fn", "UP", "swarm",
             "namespace", "requires", "std", "if", "region", "recur", "trials", "provide", "try", "is",
             "p", "g", "keys", "press", "seed", "policy", "profile", "version", "fields"] {
             assert (try export_game(p.editor, p.output, name)).is_err()

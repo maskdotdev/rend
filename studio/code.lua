@@ -124,6 +124,7 @@ local env = {
     delete=function(i) return change{op="delete",frame=i} end,
     move=function(i,to) return change{op="move",frame=i,to=to} end,
     fps=function(n) return change{op="fps",fps=n} end,
+    hold=function(i,times) return change{op="hold",frame=i,times=times} end,
     columns=function(n) return change{op="columns",columns=n} end,
     play=function() return call("play") end,
     pause=function() return call("pause") end,

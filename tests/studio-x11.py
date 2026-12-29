@@ -102,7 +102,7 @@ def check(studio, small, work, code_mode):
         # Release an unchanged drag and commit the reviewed sheet with the
         # same window open. The next Ctrl+Z must undo the entire script.
         until(lambda s: s["frames"] == 1 and platform_moved(False))
-        draft = call(code="for i=1,11 do duplicate(i) end fps(10) edit{op='set',id=5,x=146} return animation().frames")
+        draft = call(code="for i=1,11 do duplicate(i) end fps(10) hold(2,3) edit{op='set',id=5,x=146} return animation().frames")
         assert draft["result"] == 12 and not draft["committed"]
         assert not (work / "ridge.json").exists()
         save = dict(draft=draft["draft"], commit=True, revision=draft["revision"])
@@ -113,6 +113,7 @@ def check(studio, small, work, code_mode):
         until(lambda s: not s["busy"])
         assert call(**save)["revision"] == 1
         until(lambda s: s["frames"] == 12 and s["fps"] == 10 and platform_moved(True))
+        assert call(code="return animation().holds[2]")["result"] == 3
         key("Control_L", True)
         tap("z")
         key("Control_L", False)
@@ -260,7 +261,14 @@ def check(studio, small, work, code_mode):
     until(lambda s: s["document"]["format"] == 2)
     chord("z")
     until(lambda s: s["document"]["format"] == 3)
-    print("Native duplicate, per-frame drawing, playback, sheet export, grid correction, import and undo passed")
+    click(126, 714)  # select the second thumbnail
+    click(415, 665)  # hold it twice as long
+    timed = until(lambda s: s["document"]["format"] == 4)
+    assert timed["animation"]["holds"] == [1, 2]
+    click(319, 665)
+    even = until(lambda s: s["document"]["format"] == 3)
+    assert "holds" not in even["animation"]
+    print("Native duplicate, per-frame drawing, playback, holds, sheet export, grid correction, import and undo passed")
 
 
 if __name__ == "__main__":

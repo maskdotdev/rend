@@ -38,7 +38,8 @@ fn timeline(s: Studio, mut v: ui.View<Msg>, room: f32) {
     let a = s.clip()
     let n = a.len()
     let current = s.active_frame()
-    let wide = room >= 720.0
+    let wide = room >= 800.0
+    let hold = a.frames[current].hold
     let (first,end,width) = frame_strip(room, n, current)
     let art = a.frame(0)
     let fit = 40.0f32 / std.num.max(art.w,art.h).to_f32()
@@ -49,6 +50,14 @@ fn timeline(s: Studio, mut v: ui.View<Msg>, room: f32) {
     v.col("timeline", ui.Box { h: .Fixed(119.0), gap: 8.0, pad: ui.Insets.xy(16.0,10.0), style }) { mut v =>
         v.row("controls", ui.Box { h: .Fixed(32.0), gap: 4.0, align: .Center }) { mut v =>
             playback(s, mut v)
+            line(mut v,"hold-line",18.0)
+            button(mut v,"shorter",.Minus,"",if hold == 1 { .Disabled } else { .Plain },
+                .Art(.Time(.Hold(hold-1))),"",28.0,30.0,"Hold frame for less time")
+            v.row("hold", ui.Box { w: .Fixed(60.0), align: .Center, justify: .Center }) { mut v =>
+                label(mut v,"Hold $hold×",if hold > 1 { MINT } else { TEXT },12.0,4)
+            }
+            button(mut v,"longer",.Plus,"",if hold == MAX_HOLD { .Disabled } else { .Plain },
+                .Art(.Time(.Hold(hold+1))),"",28.0,30.0,"Hold frame for more time")
             v.space()
             if wide { label(mut v,"Move",MUTED,12.0) }
             button(mut v,"earlier",.Previous,"",if current == 0 { .Disabled } else { .Plain },
@@ -56,22 +65,26 @@ fn timeline(s: Studio, mut v: ui.View<Msg>, room: f32) {
             button(mut v,"later",.Next,"",if current+1 == n { .Disabled } else { .Plain },
                 .Art(.Time(.Later)),"",30.0,30.0,"Move frame later")
             line(mut v,"edit-line",18.0)
-            button(mut v,"duplicate",.Duplicate,"Duplicate",if n == MAX_FRAMES { .Disabled } else { .Plain },
-                .Art(.Time(.Duplicate)),"",115.0,30.0)
+            button(mut v,"duplicate",.Duplicate,if room >= 680.0 { "Duplicate" } else { "" },if n == MAX_FRAMES { .Disabled } else { .Plain },
+                .Art(.Time(.Duplicate)),"",if room >= 680.0 { 115.0 } else { 32.0 },30.0,"Duplicate frame")
             button(mut v,"delete",.Delete,if wide { "Delete" } else { "" },.Danger,
                 .Art(.Time(.Delete)),"",if wide { 86.0 } else { 32.0 },30.0,"Delete frame")
         }
         v.row("frames", ui.Box { h: .Fixed(56.0), gap: 6.0, align: .Center }) { mut v =>
             for i in first..end {
                 let active = i == current
+                let times = a.frames[i].hold
                 let frame = v.style(ui.Style { bg: .Some(ink(if active { ACTIVE } else { INSET })),
                     border: .Some(ink(if active { MINT } else { DIVIDER })), border_w: if active { 2.0 } else { 1.0 },
                     hover_border: .Some(ink(TEXT)), radius: 6.0 })
-                v.row_at("frame",i,ui.Box { w: .Fixed(width), h: .Fixed(56.0), style: frame, align: .Center, gap: 3.0,
-                    pad: ui.Insets.xy(if wide { 7.0 } else { 4.0 },0.0) }) { mut v =>
+                v.row_at("frame",i,ui.Box { w: .Fixed(width), h: .Fixed(56.0), style: frame, align: .Center, gap: 1.0,
+                    pad: ui.Insets.xy(if width >= 72.0 { 5.0 } else { 2.0 },0.0) }) { mut v =>
                     v.on_click(.Art(.Time(.Seek(i))))
-                    v.describe(if active { ui.SELECTED } else { 0 }, "Frame ${i+1}")
-                    label(mut v,"${i+1}",if active { MINT } else { MUTED },11.0,4)
+                    v.describe(if active { ui.SELECTED } else { 0 }, "Frame ${i+1}, hold $times")
+                    v.col("number",ui.Box { w: .Fixed(20.0), align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+                        label(mut v,"${i+1}",if active { MINT } else { MUTED },11.0,4)
+                        if times > 1 { label(mut v,"$times×",MINT,10.0,4) }
+                    }
                     v.row("thumb",ui.Box { w: .Fill, justify: .Center, align: .Center }) { mut v =>
                         v.image("pose",size,s.art.thumbs[i])
                     }

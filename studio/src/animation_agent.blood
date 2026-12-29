@@ -3,13 +3,14 @@ namespace studio
 @derive(std.Json)
 struct AnimationInfo {
     revision: u64, custom: bool, width: u64, height: u64, colors: u64,
-    frames: u64, columns: u64, rows: u64, fps: u64
+    frames: u64, columns: u64, rows: u64, fps: u64,
+    @std.Json(omit_empty) holds: Option<Vec<u32>>
 }
 
 fn Animation.info(a: Animation, revision: u64) -> AnimationInfo {
     let f = a.frame(0).editable()
     AnimationInfo { revision, custom: !a.frames.is_empty(), width: f.w, height: f.h, colors: f.count,
-        frames: a.len(), columns: a.columns, rows: a.rows(), fps: if a.len() > 1 { a.fps } else { 0 } }
+        frames: a.len(), columns: a.columns, rows: a.rows(), fps: if a.len() > 1 { a.fps } else { 0 }, holds: a.holds() }
 }
 
 fn Animation.answer(a: Animation, revision: u64, image: bool) -> ToolReply fails { Refusal } {

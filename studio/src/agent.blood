@@ -23,7 +23,7 @@ fn Editor.play_info(e: Editor) -> Option<Preview> {
         }
         return .Some(Preview { paused: e.paused, tick: w.tick, x: w.x, y: w.top(), keys: w.keys,
             can_jump: w.can_jump(), crystals: w.crystals, remaining: move remaining,
-            frame: 1 + sunridge.frame_at(w.tick, e.player.fps, e.player.len()),
+            frame: 1 + e.player.index_at(w.tick),
             needed: w.needed, outcome: match w.result { 1 => "won", 2 => "fell", _ => "playing" } })
     }
     .None

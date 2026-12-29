@@ -81,7 +81,7 @@ fn shell(s: Studio, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.on_change(|info| .Focus(info.focused))
     if s.running() { sh.every("clock", std.time.millis(16), .Frame) }
     else if s.art.time.playing {
-        sh.every("loop", std.time.millis(((1000 + s.clip().fps-1)/s.clip().fps).to_i64()), .Frame)
+        sh.every("loop", std.time.nanos(s.art.time.remaining(s.clip())), .Frame)
     }
 }
 

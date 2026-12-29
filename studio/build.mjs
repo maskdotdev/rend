@@ -73,7 +73,7 @@ function prepare() {
   const stamp = digest([lock, read("studio/deps/package.blood"), read("studio/build.mjs"),
     read("studio/linux.patch"), process.platform, process.arch].join("\n"))
   const tests = command === "test"
-  const { files } = sources({ name: "sunridge", home: "studio/game" }, tests ? "tests" : "game")
+  const { files, packages: game } = sources({ name: "sunridge", home: "studio/game" }, tests ? "tests" : "game")
   const kit = ["package.blood", "export.json", "src/world.blood", "src/scene.blood", "src/sprite.blood"]
   // Embed the exact game sources the desktop preview is built from. No template directory at runtime.
   const literal = text => JSON.stringify(text).replaceAll("$", () => "$$")
@@ -109,7 +109,7 @@ function prepare() {
     const own = [...files].filter(([path]) => path.startsWith(folder + "/"))
     syncFiles(join(build, folder), new Map(own.map(([path, text]) => [path.slice(folder.length + 1), text])))
   }
-  writeFileSync(join(build, "workspace.blood"), workspace(["engine", "studio", "studio/game", ...packages]))
+  writeFileSync(join(build, "workspace.blood"), workspace(["studio", ...game.map(pkg => pkg.at), ...packages]))
   if (tests) {
     run(build, blood, "test", "studio", "studio/game", ...args)
     return

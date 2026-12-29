@@ -4,29 +4,43 @@ namespace studio
 // changes the document, advances the game or adds an entry to undo.
 @derive(Copy)
 struct Timeline {
-    index: u64 = 0, playing: bool = false, last: u64 = 0, carry: u64 = 0
+    index: u64 = 0, playing: bool = false, last: u64 = 0, position: u64 = 0
 }
 
 @derive(Copy, Eq)
 enum Transport {
-    Toggle, Seek(u64), Previous, Next, Duplicate, Delete, Earlier, Later, Speed(u64)
+    Toggle, Seek(u64), Previous, Next, Duplicate, Delete, Earlier, Later, Speed(u64), Hold(u32)
 }
 
 fn Timeline.seek(mut t: Timeline, index: u64) {
     t.index = index
     t.playing = false
     t.last = 0
-    t.carry = 0
+    t.position = 0
 }
 
-fn Timeline.tick(mut t: Timeline, now: u64, count: u64, fps: u64) {
-    if !t.playing { return }
+// Count billionths of a frame interval. Keep the fractional part across
+// redraws and wraps, even if a slow window misses a whole loop.
+const INTERVAL: u64 = 1000000000
+
+fn Animation.position(a: Animation, index: u64) -> u64 {
+    let elapsed = 0u64
+    for i in 0..index { elapsed += a.frames[i].hold.to_u64() }
+    elapsed * INTERVAL
+}
+
+// Wake for the next drawing. A held cel needs no intermediate updates.
+fn Timeline.remaining(t: Timeline, a: Animation) -> u64 {
+    let left = a.position(t.index + 1) - t.position
+    (left + a.fps - 1) / a.fps
+}
+
+fn Timeline.tick(mut t: Timeline, now: u64, a: Animation) {
+    if !t.playing || a.len() < 2 { return }
     if t.last != 0 && now > t.last {
-        let second = 1000000000u64
-        let elapsed = (now - t.last) % (second * count)
-        let due = t.carry + elapsed * fps
-        t.index = (t.index + due / second) % count
-        t.carry = due % second
+        let span = a.position(a.len())
+        t.position = (t.position + ((now - t.last) % span) * a.fps) % span
+        t.index = a.frame_at((t.position * 256 / INTERVAL).to_i64())
     }
     t.last = now
 }
@@ -75,6 +89,12 @@ fn Studio.transport(mut s: Studio, action: Transport) needs { std.sys.Fs } fails
             }
             t.playing = s.art.time.playing
         }
+        .Hold(times) => {
+            if s.art.preview.is_some() { return }
+            let player = s.project.editor.player.clone()
+            player.edit(.Hold { frame: i+1, times })?
+            s.project.animate(move player)?
+        }
         .Duplicate | .Delete | .Earlier | .Later => {
             if s.art.preview.is_some() { return }
             let player = s.project.editor.player.clone()
@@ -92,6 +112,7 @@ fn Studio.transport(mut s: Studio, action: Transport) needs { std.sys.Fs } fails
             s.project.animate(move player)?
         }
     }
+    if t.playing { t.position = s.clip().position(t.index) }
     s.art.time = t
 }
 

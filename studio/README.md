@@ -65,11 +65,16 @@ Click **Animate** to make two editable copies of the current pose. Paint a chang
 | **Ctrl + D**, **Delete** | Duplicate the selected frame after itself, or remove it. Keep at least one frame. |
 | **Shift + ←**, **Shift + →** | Move the selected frame earlier or later. |
 | **−** and **+** beside **fps** | Choose 1 to 60 frames per second. The game loops continuously from tick 0 on its 60 Hz clock. |
+| **−** and **+** beside **Hold** | Keep the selected pose for 1 to 60 frame intervals. At 10 fps, **Hold 3×** lasts 300 ms. |
 | **Enter**, **Esc** | Try the animation in the game, then return to the timeline. |
 
 An animation has 2 to 64 equally sized frames. Each needs a visible pixel. Undo and redo include frame order, timing and palette. Selecting frames and playing the loop leave the project untouched.
 
+Use **Hold** to linger on a pose without copying its pixels. Its duration travels with it when you move or duplicate it. The small multiplier under a frame number marks a longer hold. Pause to see the selected frame’s duration in milliseconds beside its pixel dimensions. The PNG still contains each drawing once. Studio and the exported game play the same [Rend motion](../docs/drawing.md#swings-bounces-and-drawn-movements) loop. The generated `PLAYER_CELS` table in `src/sprite.blood` pairs each zero-based row of the vertical strip with its duration.
+
 ### Save and reopen
+
+Studio still opens older projects. Saving a pose with a hold longer than 1× uses project format 4. Return every hold to 1× to save an ordinary format 3 animation.
 
 The first edit saves the project. Each committed edit, undo and redo replaces that JSON file atomically. Play state, selection and history stay in memory. On Linux the default file is `$XDG_DATA_HOME/rend-studio/sunridge.json`, falling back to `~/.local/share/rend-studio/sunridge.json`. On macOS the path is `~/Library/Application Support/rend-studio/sunridge.json`.
 
@@ -88,6 +93,14 @@ With the launcher, exporting as `sunridge` creates `examples/sunridge/`. Run the
 ./rend playtest sunridge --policy climber --seed 7 --save climb.ridge
 ./rend replay sunridge climb.ridge --sheet climb.png
 ./rend check sunridge
+```
+
+To inspect the first jump, take a [close-up](../docs/pixels.md#look-closely-at-a-movement) of the starter or save a silent slow-motion video with FFmpeg. A sheet can also show the pictures between ticks. Each drawing stays sharp until its hold ends, even when the player moves between ticks.
+
+```sh
+./rend replay sunridge climb.ridge --sheet takeoff.png --at 0-21/3 --crop 5,68,90,80 --zoom 4
+./rend replay sunridge climb.ridge --sheet step.png --at 8-10 --between 2 --crop 20,104,58,46 --zoom 4
+./rend replay sunridge climb.ridge --sheet climb.mp4 --slow 2
 ```
 
 The exported package includes `package.blood`, `export.json`, the edited `src/level.blood` and `src/sprite.blood`, [movement and a bot](game/src/world.blood) and [the painting](game/src/scene.blood). Play and export use the same simulation and drawing functions. In the sprite grid, a dot is transparent and letters A through P index the palette in order. The climber tries the crystals in scene order. It can miss a route that a person could play.
@@ -125,9 +138,11 @@ Send each line as a separate `studio_code` call. The first gets the current revi
 ```jsonl
 {}
 {"help":"animation"}
-{"code":"sheet{file='run.png',columns=4,rows=2} fps(12) show('sheet') local a=animation() return a.frames,a.fps"}
+{"code":"sheet{file='run.png',columns=4,rows=2} fps(12) hold(2,3) show('sheet') local a=animation() return a.frames,a.fps"}
 {"commit":true,"revision":0,"draft":1}
 ```
+
+The call `hold(2,3)` gives the second frame three intervals at 12 fps, a quarter of a second. Use `return animation().holds` to read durations. An absent list means each pose takes one interval. Use `hold(2,1)` to reset that pose.
 
 Each script starts with a private copy of the current project. A successful edit preview returns a short `draft` ID. Studio keeps one such preview in memory per connection. A new edit preview replaces it. Saving uses the reviewed pixels even if the original file changes. If someone edits the project, preview again at the new revision. Only edits get a draft ID. To apply a script that also controls play or selection, send the script with `commit:true` and `revision`.
 
@@ -158,9 +173,9 @@ Use `./rend studio --mcp --direct-tools` for the [individual tools](tools.json).
 | `inspect_sprite` | Read a committed drawing, revision and transparent PNG. Pass `frame` to read one pose, starting at 1. The starter returns the idle frame and `custom: false`. |
 | `convert_sprite` | Return a preview PNG, conversion settings and drawing without editing the project. |
 | `set_sprite` | Apply a drawing or restore the animated player in one undoable edit. |
-| `inspect_animation` | Get the frame size, count, fps and layout. Add `"image":true` to include a PNG of the sheet. |
+| `inspect_animation` | Get the frame size, count, fps, optional holds and layout. Add `"image":true` to include a PNG of the sheet. |
 | `import_sheet` | Preview the conversion. Supply `apply:true` and `revision` to commit. |
-| `edit_animation` | Apply up to 512 frame edits together. Use `duplicate`, `delete`, `move`, `pixel`, `replace`, `color`, `columns` or `fps`. |
+| `edit_animation` | Apply up to 512 frame edits together. Use `duplicate`, `delete`, `move`, `pixel`, `replace`, `color`, `columns`, `fps` or `hold`. |
 | `preview_code` | Read the exact `src/level.blood` text for a name or pass `"part":"sprite"` for `src/sprite.blood`. |
 | `export_game` | Write the game once under the configured output directory and return the new path. |
 
@@ -179,7 +194,7 @@ For example, send the first line to `import_sheet` to preview. Use the second li
 ```jsonl
 {"sheet":{"file":"run.png","columns":4,"rows":2},"image":true}
 {"sheet":{"file":"run.png","columns":4,"rows":2},"apply":true,"revision":0}
-{"revision":1,"edits":[{"op":"fps","fps":12},{"op":"pixel","frame":2,"x":5,"y":4,"ink":"A"}]}
+{"revision":1,"edits":[{"op":"fps","fps":12},{"op":"hold","frame":2,"times":3},{"op":"pixel","frame":2,"x":5,"y":4,"ink":"A"}]}
 ```
 
 On a fresh scene, send these arguments to `edit_scene` to widen the third platform and move the first crystal.

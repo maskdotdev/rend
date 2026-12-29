@@ -108,7 +108,7 @@
   },
   {
     "name": "inspect_animation",
-    "description": "Read revision, frame dimensions, color count, frame count, sheet layout and fps (0 for a still). Request image for a transparent PNG sheet. Use inspect_sprite for a single frame.",
+    "description": "Read revision, frame dimensions, color count, frame count, sheet layout and fps (0 for a still). Optional holds list gives the duration of each frame in frame intervals, default 1. Request image for a transparent PNG sheet. Use inspect_sprite for a single frame.",
     "inputSchema": { "type": "object", "properties": { "image": { "type": "boolean", "default": false } }, "additionalProperties": false },
     "annotations": { "readOnlyHint": true, "openWorldHint": false }
   },
@@ -143,7 +143,7 @@
   },
   {
     "name": "edit_animation",
-    "description": "Apply 1–512 ordered edits as a single undo. Frames start at 1, x and y at 0. Duplicate inserts after the named frame. Move uses final positions. Color changes the shared palette or appends the next letter. A dot erases a pixel. Stop play before editing.",
+    "description": "Apply 1–512 ordered edits as a single undo. Frames start at 1, x and y at 0. Duplicate inserts after the named frame. Move uses final positions. Hold sets a frame’s duration in intervals (times=3 at 10 fps gives 300 ms). Color changes the shared palette or appends the next letter. A dot erases a pixel. Stop play before editing.",
     "inputSchema": {
       "type": "object", "additionalProperties": false, "required": ["revision", "edits"],
       "properties": {
@@ -159,6 +159,8 @@
                 "properties": { "op": { "const": "move" }, "frame": { "type": "integer", "minimum": 1, "maximum": 64 }, "to": { "type": "integer", "minimum": 1, "maximum": 64 } } },
               { "type": "object", "additionalProperties": false, "required": ["op", "fps"],
                 "properties": { "op": { "const": "fps" }, "fps": { "type": "integer", "minimum": 1, "maximum": 60 } } },
+              { "type": "object", "additionalProperties": false, "required": ["op", "frame", "times"],
+                "properties": { "op": { "const": "hold" }, "frame": { "type": "integer", "minimum": 1, "maximum": 64 }, "times": { "type": "integer", "minimum": 1, "maximum": 60 } } },
               { "type": "object", "additionalProperties": false, "required": ["op", "columns"],
                 "properties": { "op": { "const": "columns" }, "columns": { "type": "integer", "minimum": 1, "maximum": 64 } } },
               { "type": "object", "additionalProperties": false, "required": ["op", "ink", "color"],

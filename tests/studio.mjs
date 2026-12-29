@@ -182,7 +182,7 @@ try {
     "tools/art/pack.mjs", "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates"]) {
     cpSync(join(root, path), join(dir, path), { recursive: true })
   }
-  writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine"] }\n')
+  writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine", "engine/motion"] }\n')
   writeFileSync(join(dir, "keys.json"), JSON.stringify(inputs))
   assert.equal(game("games", "--json")[0].name, name)
   const run = game("playtest", name, "--inputs", "keys.json", "--save", "run.ridge")
@@ -429,14 +429,18 @@ try {
   await session(false, async call => {
     const code = "local rows={} local row='' for x=1,64 do row=row..'A' end for y=1,64 do rows[y]=row end " +
       "sprite{palette={'#EE4433'},rows=rows} for i=1,63 do duplicate(i) end columns(8) fps(60) " +
-      "pixel(64,63,63,'.') return animation().frames"
+      "for i=1,64 do hold(i,60) end pixel(64,63,63,'.') return animation().frames"
     const result = await call("studio_code", { code, revision: 11, commit: true })
     assert.deepEqual(result, { revision: 12, committed: true, result: 64 })
+    const status = await call("studio_code")
+    assert.equal(status.frames, 64)
+    assert(!("holds" in status) && JSON.stringify(status).length < 180)
     assert(readFileSync(file).length > 262144)
   }, "2024-11-05", ["--mcp"])
   await session(false, async call => {
     const full = await call("inspect_animation", { image: true })
     assert.equal(full.frames, 64)
+    assert.deepEqual(full.holds, Array(64).fill(60))
     assert.equal(full.png.width, 512)
     assert.equal(full.png.height, 512)
     assert.equal(full.png.data.at(-1), 0)
@@ -445,6 +449,64 @@ try {
     await call("edit_animation", { revision: 12, edits: [{ op: "duplicate", frame: 1 }] }, true)
   })
   console.log("Maximum 64 × 64 × 64 clip saved, reopened and inspected without expanding scene responses")
+
+  // A held frame stays a single drawing. Check the two sides of each change
+  // independently of Studio's clock, including a loop that ends between ticks.
+  const held = "hover"
+  writeFileSync(join(images, sheet.file), png)
+  const holds = [2, 1, 3, 1, 1]
+  await session(false, async call => {
+    const code = "sheet{file='wing.png',columns=3,rows=2,fps=7} hold(1,2) hold(3,3) return animation().holds"
+    const draft = await call("studio_code", { code })
+    assert.deepEqual(draft.result, holds)
+    assert.equal((await call("studio_code")).frames, 64)
+    await call("studio_code", { draft: draft.draft, commit: true, revision: 12 })
+    const doc = JSON.parse(readFileSync(file))
+    assert.equal(doc.format, 4)
+    assert.deepEqual(doc.animation.holds, holds)
+    assert.equal(doc.animation.frames.length, 5)
+  }, "2025-11-25", ["--mcp"])
+  const samples = []
+  await session(process.argv.includes("--window"), async call => {
+    const change = (times, revision, error = false) =>
+      call("edit_animation", { revision, edits: [{ op: "hold", frame: 3, times }] }, error)
+    for (const bad of [0, 61, 1.5]) await change(bad, 13, true)
+    assert.deepEqual((await change(1, 13)).holds, [2, 1, 1, 1, 1])
+    await call("control_scene", { action: "undo", revision: 14 })
+    const info = await call("inspect_animation", { image: true })
+    assert.deepEqual(info.holds, holds)
+    assert.deepEqual(info.png.data, pixels)
+    const control = async (action, args = {}) => JSON.parse(await call("control_scene", { revision: 15, action, ...args }))
+    for (const [tick, expected] of [[0,1], [17,1], [18,2], [25,2], [26,3], [51,3], [52,4], [60,5], [68,5], [69,1]]) {
+      const state = tick ? await control("step", { keys: 0, ticks: tick - samples.at(-1)[0] }) : await control("play")
+      assert.equal(state.preview.frame, expected)
+      const frame = await call("render_scene")
+      assert.equal(frame.data.readUInt32BE(((128 + 4 + 1) * 320 + 26 + expected - 1)*4), 0xff7755ff)
+      samples.push([tick, frame])
+    }
+    await control("stop")
+    const path = await call("export_game", { name: held, revision: 15 })
+    assert.match(readFileSync(join(path, "package.blood"), "utf8"), /name: "motion"/)
+    assert.match(readFileSync(join(path, "src/scene.blood"), "utf8"), /motion\.cycle/)
+  })
+  writeFileSync(join(dir, "hover.json"), JSON.stringify([{ keys: 0, ticks: 69 }]))
+  assert.equal(game("playtest", held, "--inputs", "hover.json", "--save", "hover.ridge").inputs, 69)
+  for (const [tick, frame] of samples) {
+    const path = "hover" + tick + ".png"
+    assert(game("replay", held, "hover.ridge", ...(tick === 69 ? [] : ["--at", String(tick)]), "--frame", path).verified)
+    assert.deepEqual(decodePng(readFileSync(join(dir, path))), frame)
+  }
+  // At 7 fps the third pose begins at tick 180/7. Only the first two
+  // quarter-tick pictures still show the orange pixel of the second pose.
+  const near = game("replay", held, "hover.ridge", "--sheet", "near.png", "--at", "26",
+    "--between", "4", "--crop", "27,133,1,1", "--zoom", "4")
+  assert(near.verified)
+  assert.deepEqual(near.moments.map(m => m.tick), [25.25, 25.5, 25.75, 26])
+  const { data: closeup } = decodePng(readFileSync(join(dir, "near.png")))
+  let orange = 0
+  for (let i = 0; i < closeup.length; i += 4) if (closeup.readUInt32BE(i) === 0xff7755ff) orange++
+  assert.equal(orange, 2 * 4 * 4)
+  console.log("Held poses at 7 fps survived both MCP modes, undo, reopening and pixel-exact Blood replay")
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

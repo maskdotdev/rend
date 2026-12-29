@@ -23,14 +23,16 @@ fn Editor.objects(e: Editor) -> Vec<Row> {
 
 fn document(e: Editor, full: bool = true) -> Document {
     let n = e.player.frames.len()
-    Document { format: if n == 0 { 1 } else if n == 1 { 2 } else { 3 }, revision: e.revision, next_id: e.next_id,
+    let format: u32 = if n == 0 { 1 } else if n == 1 { 2 } else if e.player.timed() { 4 } else { 3 }
+    Document { format, revision: e.revision, next_id: e.next_id,
         objects: e.objects(), sprite: if n == 1 { .Some(e.player.frame(0).drawing()) } else { .None },
         animation: if full && n > 1 { .Some(e.player.strip()) } else { .None } }
 }
 
 fn restore(doc: Document) -> Editor fails { Refusal } {
-    let version = if doc.animation.is_some() { 3u32 } else if doc.sprite.is_some() { 2u32 } else { 1u32 }
-    if doc.format != version || (version == 3 && doc.sprite.is_some()) || doc.objects.len() > sunridge.LIMIT || doc.revision > MAX_REVISION || doc.next_id > MAX_ID + 1 {
+    let version: u32 = if doc.animation is .Some(strip) { if strip.holds.is_some() { 4 } else { 3 } }
+        else if doc.sprite.is_some() { 2 } else { 1 }
+    if doc.format != version || (version >= 3 && doc.sprite.is_some()) || doc.objects.len() > sunridge.LIMIT || doc.revision > MAX_REVISION || doc.next_id > MAX_ID + 1 {
         fail Refusal { message: "Invalid or unsupported Studio document." }
     }
     let s = Scene { level: sunridge.Level {} }
@@ -145,7 +147,7 @@ fn name_error(name: str) -> str {
     // Blood 0.0.19 needs a namespace that works on both sides of a declaration.
     // The typed worker also refers to game.World beside its own parameters and locals.
     let keywords = " break const continue else ensures enum false fn for if is let loop match move mut namespace priv provide recur region requires return self struct test true try while "
-    let occupied = " std rend swarm trials g p keys press seed policy profile version fields "
+    let occupied = " std rend motion swarm trials g p keys press seed policy profile version fields "
     if keywords.contains(" $name ") || occupied.contains(" $name ") { return "That name is reserved. Try ${name}2." }
     ""
 }

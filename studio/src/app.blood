@@ -56,9 +56,9 @@ fn Studio.release(mut s: Studio) {
 
 fn Studio.frame(mut s: Studio, now: u64) fails { Refusal } {
     if s.art.time.playing && s.project.editor.preview.is_none() {
-        let count = s.clip().len()
-        let fps = s.clip().fps
-        s.art.time.tick(now, count, fps)
+        let time = s.art.time
+        time.tick(now, s.clip())
+        s.art.time = time
         return
     }
     if !s.running() { return }

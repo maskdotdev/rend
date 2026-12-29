@@ -8,6 +8,7 @@ const MAX_INKS: u64 = 16
 @derive(Copy, Eq)
 struct Sprite {
     w: u64 = 0, h: u64 = 0,
+    hold: u32 = 1,
     count: u64 = 0, inks: [u32; 16] = [0; 16],
     cells: [u8; 4160] = ['.'; 4160]
 }
@@ -141,6 +142,14 @@ fn sprite_code(player: Animation, name: str) -> str {
     out.push("pub const PLAYER_WIDTH: u64 = ${s.w}\n")
     out.push("pub const PLAYER_FRAMES: u64 = ${player.len()}\n")
     out.push("pub const PLAYER_FPS: u64 = ${player.fps}\n")
+    out.push("// pose(row, duration in frame intervals). Rows start at 0.\n")
+    out.push("pub const PLAYER_CELS: [motion.Cel; ${player.len()}] = [\n")
+    for i in 0..player.len() {
+        if i % 4 == 0 { out.push("   ") }
+        out.push(" pose($i, ${player.frames[i].hold}),")
+        if i % 4 == 3 || i + 1 == player.len() { out.push("\n") }
+    }
+    out.push("]\n")
     out.push("pub const PLAYER_INKS: [u32; ${s.count}] = [\n")
     for i in 0..s.count {
         if i % 4 == 0 { out.push("   ") }

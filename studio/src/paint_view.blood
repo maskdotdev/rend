@@ -168,9 +168,19 @@ fn paint_view(s: Studio, mut v: ui.View<Msg>, w: f32, h: f32) {
                 if !s.notice.is_empty() { label(mut v, s.notice, MINT, 12.0); return }
                 if s.art.cursor is .Some(p) { label(mut v, "X ${p.x}   Y ${p.y}", MINT, 12.0,4) }
                 else if s.art.adding { label(mut v, "Type six hex digits, then press Enter", MINT, 12.0) }
-                else if animated { label(mut v, "Space to play    ·    ← → to step    ·    Enter to try in game", SECONDARY,12.0) }
+                else if animated {
+                    let action = if s.art.time.playing { "pause" } else { "play" }
+                    let more = if w >= 1040.0 { "    ·    Enter to try in game" } else { "" }
+                    label(mut v, "Space to $action    ·    ← → to step$more", SECONDARY,12.0)
+                }
                 else { label(mut v, "Right-click to erase    ·    Enter to play", SECONDARY,12.0) }
                 v.space()
+                if animated && !s.art.time.playing {
+                    let fps = s.clip().fps
+                    let ms = (art.hold.to_u64() * 1000 + fps/2) / fps
+                    label(mut v, "$ms ms", TEXT,12.0,4)
+                    line(mut v,"time-div",14.0)
+                }
                 label(mut v, "${art.w} × ${art.h} px", TEXT,12.0,4)
                 line(mut v,"div",14.0)
                 label(mut v, "${scale.to_i32()}×", MUTED,12.0,4)
