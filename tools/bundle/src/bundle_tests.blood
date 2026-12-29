@@ -54,6 +54,15 @@ test "bundle: given values decide what stays" {
     assert just("const process = { env: { NODE_ENV: 'own' } }\nconsole.log(process, process.env.NODE_ENV)").contains("own")
 }
 
+test "bundle: text that nothing uses goes, however it is put together" {
+    assert just("const A = 'a', B = A + 'b', C = `$${B}c` + 1, D = C + B\nconsole.log(1)") == "console.log(1)"
+    assert just("const A = 'a', B = A + 'b', C = `$${B}c` + 1, D = C + B\nconsole.log(D)").contains("1")
+    // Joining an object asks it for its text, and mixing 1n with 1 is a mistake that has to stay one.
+    assert just("const loud = { toString() { alert(1) } }, A = loud + 'a'\nconsole.log(1)").contains("alert(1)")
+    assert just("const loud = { toString() { alert(1) } }, A = `$${loud}`\nconsole.log(1)").contains("alert(1)")
+    assert just("const A = 1n + 1\nconsole.log(1)").contains("1n+1")
+}
+
 test "bundle: a table in JSON is read and never run, and only its used parts stay" {
     assert page([
         ("a.mjs", "import { rows } from './t.json'\nconsole.log(rows[1])"),

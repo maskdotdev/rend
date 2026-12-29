@@ -260,5 +260,7 @@ const unused1 = 1, unused2 = () => { "unused" }, { p: used } = { p: "used", q: 2
 class Unused { static x = 1 }
 function unused3() { return unused2() }
 const effect = say("an unused value with an effect", 1)
+const unused4 = "never " + "shown", unused5 = `${unused4} at all ${unused1}`, unused6 = unused5 + unused4
+const loud = { toString() { say("asked for its text"); return "" } }, asked1 = loud + "joined", asked2 = `${loud}`
 const pure = /* @__PURE__ */ unused2(), made = new Map([[1, 2]])
 say("used", used, "the end")

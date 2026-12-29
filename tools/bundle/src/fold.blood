@@ -358,18 +358,40 @@ fn numeric(t: Tree, n: u32) -> bool { numeric_to(t, n, 8) }
 /// `deep` is how many names it still looks behind. A mistaken `const a = a + 1` would have no end.
 fn numeric_to(t: Tree, n: u32, deep: u64) -> bool {
     match kind(t, n) {
-        .Number => true,
+        // Adding 1n and 1 is a mistake.
+        .Number => !word(t, n).ends_with("n"),
         .Unary => (says(t, n, "-") || says(t, n, "~") || says(t, n, "+")) && numeric_to(t, kid(t, n, 0), deep),
         .Binary => {
             let level = binds(word(t, n))
             level >= 4 && level != 7 && level != 8 && numeric_to(t, kid(t, n, 0), deep) && numeric_to(t, kid(t, n, 1), deep)
         },
         .Name => {
-            let s = t.symbols[final(t, node(t, n).sym).to_u64()]
-            deep > 0 && s.unit != 0 && s.writes == 0 && kind(t, s.unit) == .Declare && !has(t, s.unit, EARLY) &&
-                numeric_to(t, kid(t, s.unit, 1), deep - 1)
+            let value = fixed(t, n)
+            deep > 0 && value != 0 && numeric_to(t, value, deep - 1)
         },
         _ => false
+    }
+}
+/// What a name always stands for, or 0.
+fn fixed(t: Tree, n: u32) -> u32 {
+    let s = t.symbols[final(t, node(t, n).sym).to_u64()]
+    if s.unit != 0 && s.writes == 0 && kind(t, s.unit) == .Declare && !has(t, s.unit, EARLY) { kid(t, s.unit, 1) } else { 0 }
+}
+
+/// A number or a text put together from plain ones. An object would be asked for its text, and that can do anything.
+fn textual(t: Tree, n: u32, deep: u64) -> bool {
+    match kind(t, n) {
+        .Text | .Quasi => true,
+        .Template => {
+            for one in kids(t, n) { if !textual(t, one, deep) { return false } }
+            true
+        },
+        .Binary => numeric_to(t, n, deep) || says(t, n, "+") && textual(t, kid(t, n, 0), deep) && textual(t, kid(t, n, 1), deep),
+        .Name => {
+            let value = fixed(t, n)
+            deep > 0 && value != 0 && textual(t, value, deep - 1)
+        },
+        _ => numeric_to(t, n, deep)
     }
 }
 
@@ -391,10 +413,7 @@ fn still(t: Tree, n: u32) -> bool {
     match kind(t, n) {
         .None | .Number | .Text | .Pattern | .Null | .True | .False | .Undefined | .Function | .This | .Hole | .Quasi | .Word | .Meta | .Target => true,
         .Name => node(t, n).sym != 0 || harmless(word(t, n)),
-        .Template => {
-            for one in kids(t, n) { if kind(t, one) != .Quasi && !numeric(t, one) && kind(t, one) != .Text { return false } }
-            true
-        },
+        .Template => textual(t, n, 8),
         .Array | .Object => {
             for one in kids(t, n) { if !still(t, one) { return false } }
             true
@@ -404,7 +423,7 @@ fn still(t: Tree, n: u32) -> bool {
         .Unary => numeric(t, n) || (says(t, n, "!") || says(t, n, "typeof") || says(t, n, "void")) && still(t, kid(t, n, 0)),
         .Binary => {
             let sign = word(t, n)
-            numeric(t, n) || (sign == "&&" || sign == "||" || sign == "??" || sign == "===" || sign == "!==") &&
+            textual(t, n, 8) || (sign == "&&" || sign == "||" || sign == "??" || sign == "===" || sign == "!==") &&
                 still(t, kid(t, n, 0)) && still(t, kid(t, n, 1))
         },
         .Member => kind(t, kid(t, n, 0)) == .Name && node(t, kid(t, n, 0)).sym == 0 && says(t, kid(t, n, 0), "Math"),

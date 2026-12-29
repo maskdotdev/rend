@@ -66,7 +66,7 @@ test("what nothing uses is left out, and what it does on the way stays", async (
   const to = join(dir, "less.mjs")
   await bundle(own, here, to)
   const text = readFileSync(to, "utf8")
-  assert.doesNotMatch(text, /"unused"|^import|__PURE__/m)
+  assert.doesNotMatch(text, /"unused"|never |at all|^import|__PURE__/m)
   assert.match(text, /an unused value with an effect/)
   assert.match(text, /first runs before everything/)
 })
@@ -113,6 +113,7 @@ const faults = [
   ["fold", `"-" => put_number(mut t, n, x - y)`, `"-" => put_number(mut t, n, y - x)`],
   ["fold", `.Undefined | .Null => become(mut t, n, b)`, `.Undefined | .Null | .Bool { .. } => become(mut t, n, b)`],
   ["fold", `.Name => node(t, n).sym != 0 || harmless(word(t, n)),`, `.Name | .Call => true,`],
+  ["fold", `deep > 0 && value != 0 && textual(t, value, deep - 1)`, `value != 0`],
   ["write", `.Binary => 2 + binds(word(t, n)),`, `.Binary => 20,`],
   ["write", `.Choose => 2,`, `.Choose => 20,`],
   ["write", `.If => kind(t, kid(t, at, 2)) == .None || dangles(t, kid(t, at, 2)),`, `.If => false,`],
