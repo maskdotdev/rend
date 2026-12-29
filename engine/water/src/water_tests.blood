@@ -150,6 +150,9 @@ test "nothing traps far away, at odd sizes or without a unit" {
                     w.lamp(mut c, far, 0xffffffff, 0xffffffff)
                     w.surface(mut c, rend.Area { x: far, y: 0, w: 1, h: 1 }, 0xffffffff)
                 }
+                // Whatever was drawn is still a whole list, and only High may ask for a material.
+                assert c.finish()
+                for q in c.quads[..c.drawn().to_u64()] { assert detail == .High || q.kind & 255 < 128 }
             }
         }
     }
