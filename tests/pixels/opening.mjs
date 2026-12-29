@@ -265,9 +265,24 @@ async function verify(browser, url, ref, w, h, mode) {
 
 // A waiting, unplayed session starts on its first live tap. Drive only
 // refresh timestamps, so a slow shader or browser cannot make this pass.
-async function firstTap(browser, url) {
+async function firstTap(browser, url, files) {
   const page = await browser.newPage()
   try {
+    if (files) await page.addInitScript(count => {
+      window.decoded = 0
+      window.Worker = class extends Worker {
+        constructor(...args) {
+          super(...args)
+          this.addEventListener("message", ({data}) => {
+            if (data?.levels && !data.more) window.decoded++
+          })
+        }
+        postMessage(data, ...rest) {
+          if (data.place >= count) return
+          super.postMessage(data, ...rest)
+        }
+      }
+    }, files)
     await page.addInitScript(() => {
       let pending = []
       window.requestAnimationFrame = fn => pending.push(fn)
@@ -280,6 +295,23 @@ async function firstTap(browser, url) {
     })
     await page.goto(url)
     await page.waitForFunction(() => !failure.hidden || !!window.rendTest, undefined, {polling:10})
+    if (files) {
+      // At 8 ms the next tick is within Blood's quarter-tick allowance.
+      // Hold one worker request to prove that a partial set waits until
+      // the ordinary tick. A missing file must never stall that tick.
+      await page.evaluate(() => {
+        for (const type of ["keydown","keyup"]) dispatchEvent(new KeyboardEvent(type,{code:"Space"}))
+        refresh(0)
+      })
+      await page.waitForFunction(n => decoded === n, files, {polling:10})
+      const arrivals = await page.evaluate(() => [8,17].map(now => {
+        refresh(now)
+        const [tick,,loaded] = rendTest.snapshot()
+        return [tick,loaded]
+      }))
+      assert.deepEqual(arrivals, files === 2 ? [[2,2],[2,2]] : [[1,0],[2,1]])
+      return
+    }
     const states = await page.evaluate(() => {
       if (!failure.hidden) throw Error(failure.textContent)
       const tap = () => {
@@ -321,7 +353,7 @@ try {
     const browser = await engine.launch(engine === chromium ?
       { args:["--use-angle=swiftshader","--enable-unsafe-swiftshader"] } : {})
     try {
-      await firstTap(browser,url)
+      for (const files of [0,1,2]) await firstTap(browser,url,files)
       for (const mode of ["decode","reject","restore"]) await decodeOverlap(browser,plain,mode)
       for (const mode of ["serial","serial-lose","serial-refuse"]) await verify(browser,url,ref,128,71,mode)
       await verify(browser,url,ref,133,75,"fractional")

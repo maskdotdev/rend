@@ -498,7 +498,10 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
   const batch = new Uint32Array(2 + 2 * places)
   batch[0] = kind
   let idleUpload, confirming
-  let opened = false // whether everything the game first asked for has been there
+  let firstBatch = true, opened = false // the first arrival and the full set can differ
+  function complete() {
+    return slots.every(slot => slot.page || !slot.file) && slots.some(slot => slot.page)
+  }
   let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
   if (!paths) {
     // Move the packed text once at startup. Copying several MB to the worker at a room change
@@ -772,6 +775,9 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
       if (policy) policy.follow(changed, next)
       else mips?.follow(next, slots, format)
     },
+    // Only advance a whole frame early when it can show every opening
+    // request. Ordinary ticks keep delivering individual arrivals.
+    openingReady() { return firstBatch && complete() },
     queue(messages) {
       let n = 0
       for (let i = 0; i < places; i++) {
@@ -781,6 +787,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
         }
       }
       if (n) {
+        firstBatch = false
         batch[1] = n
         messages.add(batch, 2 + n)
       }
@@ -805,7 +812,7 @@ function pictures(project, listen, redraw, worker, mips, adaptive, schedule, det
     upload() {
       if (confirming && !confirmMip()) return
       if (mips) idleUpload = this
-      opened ||= slots.every(slot => slot.page || !slot.file) && slots.some(slot => slot.page)
+      opened ||= complete()
       let budget = (opened ? 256 : 1024) * 1024, until = 0
       let began = 0, kind = 0, granted = 0
       try {

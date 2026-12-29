@@ -619,10 +619,13 @@ const frame = guard((now) => {
   pace[TAPS] |= pad & ~padKeys;
   padKeys = pad;
 
+  // Blood permits a whole tick up to a quarter period early. Only
+  // use that window for the complete opening batch, never to split it.
+  const opening = @VARIANTS@ && !watch && !demo && !(flags & WAIT) && interval >= SMOOTH_BELOW && pictures.openingReady();
   const count = @VARIANTS@ && @TYPED@ && !@CONTINUOUS@ && !watch && !demo && !capture.length &&
     (flags & (WAIT | WON | LOST)) === WAIT ?
     ask("rend_take_waiting", elapsed / 1000, paceAt, PACE) :
-    ask("rend_take", elapsed / 1000, false, paceAt, PACE);
+    ask("rend_take", elapsed / 1000, opening, paceAt, PACE);
   if (@SCREEN@ && count && !pace[TAPS] && !deferred && !(@FINGERS@ && fingers.busy) &&
       !(@WHEEL@ && wheel.busy) && stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
     if (!capture.length) restart(saved, undefined, true);
