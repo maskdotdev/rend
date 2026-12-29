@@ -6,7 +6,7 @@ priv const EXPORT_MODULE: u64 = 8388608
 priv const EXPORT_ART: u64 = 16777216
 /// Names the compressor behind the gzip sizes in a receipt. A test pins what it makes of one text. Count up when that
 /// changes, or releases from before the change fail their check.
-priv const EXPORT_GZIP: str = "blood-1"
+priv const EXPORT_GZIP: str = "blood-2"
 
 /// A file as a receipt names it.
 priv struct ExportFile { name: str, bytes: u64, sha256: str }

@@ -19,7 +19,7 @@ For **Wispwake**, run `./rend export wispwake --player cartridge`. Tap the two s
 
 For the [lightweight Apple silicon player](milestone-7.md), add `--target macos --player blood` to a Sunskip export. It needs only WAMR from the two native libraries below. Use `--player both` for paired downloads. The default and the measurements on this page use SDL.
 
-Start with [Blood 0.0.19](../README.md#find-and-replay-a-bug-without-a-display), [Clang and wasm-ld](preview.md#set-up-a-workstation), Node.js 22.16+ and Python 3.9+. Native builds use Git, CMake 3.21+, a target compiler and `zip`. The first native build fetches pinned [SDL 3.4.20 and WAMR 2.4.6](../tools/lib/portable.sh). Set `SDL_SOURCE` and `WAMR_SOURCE` to existing Git checkouts of those commits to build with local sources. Later exports reuse each platform's build directory.
+Start with [Blood 0.0.26](../README.md#find-and-replay-a-bug-without-a-display), [Clang and wasm-ld](preview.md#set-up-a-workstation), Node.js 22.16+ and Python 3.9+. Native builds use Git, CMake 3.21+, a target compiler and `zip`. The first native build fetches pinned [SDL 3.4.20 and WAMR 2.4.6](../tools/lib/portable.sh). Set `SDL_SOURCE` and `WAMR_SOURCE` to existing Git checkouts of those commits to build with local sources. Later exports reuse each platform's build directory.
 
 ~~~sh
 # One compilation of the game, several independent packages on a Mac
@@ -39,12 +39,12 @@ Use `--out DIR` to pick another root. Each `GAME/vN/TARGET[-ARCH]` directory con
 | Target | Build prerequisites and output | How to play |
 | --- | --- | --- |
 | `web` | [Rend's bundler](../tools/bundle/src/bundle.blood) makes a single `index.html` with an inline Blood Wasm module, art and shaders. | Open the file in a WebGL 2 browser. A browser that disallows file storage can still play. To keep progress, allow storage and replace the file at the same URL. |
-| `macos` | Mac with Xcode. ZIP of an ad hoc signed `.app` for arm64 or x64. Deployment target 12.0. | Extract the bundle and open it locally. Public distribution needs developer signing and notarization. |
+| `macos` | Mac with Xcode. ZIP of an ad hoc signed `.app` for arm64 or x64. Needs macOS 12, or macOS 15 with the machine code of a session game. | Extract the bundle and open it locally. Public distribution needs developer signing and notarization. |
 | `linux` | Linux, C and C++ compilers, pkg-config and SDL build prerequisites including X11 and OpenGL headers. For a cross build add `aarch64-linux-gnu` or `x86_64-linux-gnu` GCC, G++ and the target development libraries. | Extract the ZIP and run `./Sunskip` or `./Wispwake` with the adjacent `game/` directory. Requires a compatible GNU/Linux system and OpenGL 3.3. |
 | `windows` | The [pinned LLVM-MinGW toolchain](../tools/lib/mingw.sh) downloads on supported Mac and Linux hosts. `LLVM_MINGW` selects an existing install. Builds x64 by default or arm64. | Extract the ZIP and launch the `.exe` beside `game/`. Use a driver supporting OpenGL 3.3. |
 | `android` | Android SDK platform and build-tools 35+, NDK with 16 KiB support, CMake, a JDK and Ninja or Make. Set `ANDROID_HOME`, `ANDROID_NDK_HOME` and `JAVA_HOME` as needed. | Install the arm64 APK on a test device with API 28+ and OpenGL ES 3. Use `adb -s SERIAL install -r PATH.apk` to upgrade with the same key. |
-| `ios-simulator` | Mac with Xcode, arm64 simulator and iOS 17+ runtime. ZIP of an ad hoc signed simulator app. | Extract the ZIP. Run `xcrun simctl install UDID Sunskip.app` then `xcrun simctl launch UDID org.rend.sunskip`. |
-| `ios` | Xcode builds a separate arm64 iPhone/iPad `.app` for iOS 17+ and checks that it is unsigned. | Extract the ZIP for signing and provisioning. It cannot be installed as delivered. |
+| `ios-simulator` | Mac with Xcode, arm64 simulator and an iOS 17+ runtime, or 17.4+ for a session game. ZIP of an ad hoc signed simulator app. | Extract the ZIP. Run `xcrun simctl install UDID Sunskip.app` then `xcrun simctl launch UDID org.rend.sunskip`. |
+| `ios` | Xcode builds a separate arm64 iPhone/iPad `.app` for iOS 17+, or 17.4+ for a session game, and checks that it is unsigned. | Extract the ZIP for signing and provisioning. It cannot be installed as delivered. |
 
 The Android test key stays under `.rend/export/keys/`. Keep it private and use a separate production signing workflow. These offline packages contain no updater. Version 2 replaces the entire download. [Milestone 5](milestone-5.md) covers the separate internal channel for signed changes to code and assets. No store upload or console distribution is part of these commands.
 

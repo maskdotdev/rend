@@ -128,11 +128,11 @@ fi
 sdl=$(rend_sdl_source)
 for kind in sdl blood; do
     build=$PWD/.rend/qa/platform-build/$kind
-    set -- -DREND_PLAYER_LIBRARY="$base/libplayer.a"
-    if [ "$kind" = sdl ]; then set -- -DSDL_SOURCE="$sdl"; fi
+    set -- -DREND_PLAYER_LIBRARY="$base/libplayer.a" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4
+    if [ "$kind" = sdl ]; then set -- -DSDL_SOURCE="$sdl" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0; fi
     echo "Building the $kind measurement copy"
     if ! (cmake -S benchmarks/platform -B "$build" -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=MinSizeRel \
-           -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+           -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES=arm64 \
            -DPLAYER="$kind" -DREND_BUNDLE="$base" -DWAMR_SOURCE="$wamr" "$@" &&
           cmake --build "$build" --target Player --parallel 6) >"$tmp/build.log" 2>&1; then
         tail -50 "$tmp/build.log" >&2

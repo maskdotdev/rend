@@ -66,7 +66,7 @@ export function readWorker(project) {
 
 const quote = names => names.map(name => JSON.stringify(name)).join(", ")
 
-// A typed world is hashed through a union, whose length Blood wants as a number. A worker whose world has
+// A typed world is copied into words for its hash, and Blood wants the length of an array as a number. A worker whose world has
 // outgrown it exits with OUTGROWN and says how many words it needs. The next build starts from that number.
 const OUTGROWN = 3
 const roomFile = name => join(root, ".rend/workers", name, "room")
@@ -100,7 +100,7 @@ export function workerFiles(project, { tests = false } = {}) {
   files.set(settings, readFileSync(join(root, settings), "utf8"))
   for (const path of paths) files.set(path, readFileSync(join(root, path), "utf8"))
   files.set("workspace.blood", workspace([library, ...packages.map(({ at }) => at), "worker_entry"]))
-  files.set("worker_entry/package.blood", `Package { name: "worker_entry", entry: "worker_entry.main", ffi: Ffi {}, ` +
+  files.set("worker_entry/package.blood", `Package { name: "worker_entry", entry: "worker_entry.main", ffi: Ffi {${worker.typed ? ` symbols: ["memcpy"] ` : ""}}, ` +
     `deps: [Dep { name: "trials" }, Dep { name: "${worker.name}" }${worker.typed ? `, Dep { name: "rend" }` : ""}] }\n`)
   files.set("worker_entry/src/main.blood", entry(worker, project.pictures?.places))
   return files
@@ -112,13 +112,13 @@ async function blood() {
   return { path, version: compilerStamp(path) }
 }
 
-/** Runs the pinned compiler in a private workspace. */
+/** Runs the pinned compiler in a private workspace and keeps its cache there, so that both go together. */
 export async function compile(dir, args) {
   tools("native")
   compiler ??= blood()
   const { path } = await compiler
   try {
-    return await exec(path, args, { cwd: dir, maxBuffer: 1 << 26 })
+    return await exec(path, [args[0], "--db", ".blood", ...args.slice(1)], { cwd: dir, maxBuffer: 1 << 26 })
   } catch (error) {
     throw Error(`Blood ${args[0]} failed\n${error.stdout ?? ""}${error.stderr || error.message}`, { cause: error })
   }

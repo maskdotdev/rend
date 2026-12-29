@@ -227,7 +227,3 @@ priv fn run(args: [str]) -> u8
         std.sys.IoError { kind, path } => path_stopped(kind, path),
     }
 }
-
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } { run(std.os.args()) }
-}

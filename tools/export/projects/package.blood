@@ -1,1 +1,1 @@
-Package { name: "projects", caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Scheduler, .Net, .Random], entry: "projects.main" }
+Package { name: "projects", caps: [.Stdio, .Fs, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }
