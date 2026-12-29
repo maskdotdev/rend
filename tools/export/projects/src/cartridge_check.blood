@@ -1,0 +1,228 @@
+// Opens the packages of a compact cartridge as a player receives them, measures them and plays their modules. Nothing
+// here builds or starts a browser. Only the light player's atlas is compared with its source, since it holds the same
+// picture in another form than the other packages of its release.
+namespace projects
+
+priv const CART_CONTENT: u64 = 8388608
+
+/// An opened package. `sizes` goes into its receipt.
+priv struct CartOpened { sizes: std.json.Value, module: Vec<u8> }
+
+/// Opens a package. `expected` is the hash in its receipt or empty.
+priv fn cart_open(project: std.json.Value, target: ExportTarget, version: u64, artifact: str, expected: str) -> CartOpened
+    needs { std.sys.Fs } fails { Invalid } {
+    let data = player_bytes(artifact)?
+    let hash = export_sha(data)
+    if expected != "" && hash != expected { fail Invalid { message: "Download changed after export at $artifact" } }
+    try {
+        let opened = if target.name == "web" { cart_web(project, version, data, hash)? } else { cart_archive(project, target, data, hash)? }
+        cart_fits(target.name, opened.sizes)?
+        opened
+    } catch { Invalid { message } => fail Invalid { message: "$artifact: $message" } }
+}
+
+priv fn cart_fits(target: str, sizes: std.json.Value) fails { Invalid } {
+    let shell = if target == "web" { 1048576u64 } else { 8388608 }
+    export_need(typed_whole(sizes, "shellBytes") <= shell, "$target shell exceeds its $shell byte budget")?
+    export_need(typed_whole(sizes, "contentBytes") <= CART_CONTENT, "$target content exceeds its 8 MiB budget")?
+}
+
+/// Reads the settings and the files out of a page.
+priv fn cart_web(project: std.json.Value, version: u64, data: [u8], hash: str) -> CartOpened fails { Invalid } {
+    let page = std.text.from_utf8(data.to_vec()) ?? fail cart_wrong("the page is not UTF-8")
+    let (from, to) = cart_span(page, "cartridge")?
+    let held = std.json.Value.parse(page[from..to]) ?? fail cart_wrong("cartridge is not JSON")
+    export_need(held.is_object(), "cartridge is not a JSON object")?
+    let known = cart_files(false, false)
+    let seen: Vec<str> = []
+    for name in core_keys(held) {
+        export_need(!core_among(seen, name), "cartridge repeats '$name'")?
+        export_need(core_among(known, name), "cartridge has an unexpected file '$name'")?
+        seen.push(name.clone())
+    }
+    let module: Vec<u8> = []
+    let files: Vec<ExportFile> = []
+    for name in cart_wanted(project, false, seen)? {
+        let text = field(held, name).as_str() ?? fail cart_wrong("cartridge file '$name' is not text")
+        let bytes = html_unbase64(text) ?? fail cart_wrong("cartridge file '$name' is not canonical base64")
+        cart_size(name, bytes.len(), false)?
+        files.push(export_file(name, bytes))
+        if name == "game.wasm" { module = bytes }
+    }
+
+    let (start, end) = cart_span(page, "game")?
+    let said = std.json.Value.parse(page[start..end]) ?? .Null
+    let title = "<title>${explain_text(project, "title")}</title>"
+    let ours = export_count(page, "<title>") == 1 && export_count(page, title) == 1 && export_same(field(said, "id"), field(project, "id")) &&
+        typed_whole(said, "version") == version
+    for name in ["arcade", "sprites"] { if !export_same(field(said, name), .Bool { value: cart_flag(project, name) }) { ours = false } }
+    export_need(ours, "the page does not match the project or version")?
+
+    let shell = std.bytes.Bytes.with_capacity(data.len())
+    shell.push_bytes(data[..from])
+    shell.push_str("{}")
+    shell.push_bytes(data[to..])
+    let sizes = std.json.object()
+    sizes.push("sha256", string_value(hash))
+    sizes.push("downloadBytes", std.json.Value.from_u64(data.len()))
+    sizes.push("installedBytes", std.json.Value.from_u64(data.len()))
+    export_compressed(mut sizes, export_gzip(data), export_gzip(std.bytes.Bytes.into_vec(move shell)))
+    sizes.push("files", export_files(files))
+    CartOpened { sizes: (move sizes).finish(), module }
+}
+
+/// The place of the text in the only script of a page with this id.
+priv fn cart_span(page: str, name: str) -> (u64, u64) fails { Invalid } {
+    let opening = cart_script(name)
+    let count = export_count(page, opening)
+    export_need(count == 1 && export_count(page, "id=\"$name\"") == 1, "expected one $opening and no other $name id, found $count")?
+    let from = export_find(page, opening, 0) + opening.len()
+    let to = export_find(page, "</script>", from)
+    export_need(to < page.len(), "$name script is not closed")?
+    (from, to)
+}
+
+/// The files that this game has to have, in order, when a package holds exactly these.
+priv fn cart_wanted(project: std.json.Value, light: bool, found: [str]) -> Vec<str> fails { Invalid } {
+    let wanted = cart_files(cart_flag(project, "sprites"), light)
+    let missing: Vec<str> = [name.clone() for name in wanted if !core_among(found, name)]
+    export_need(missing.is_empty(), "missing game files: ${std.text.join(missing, ", ")}")?
+    for name in found { export_need(core_among(wanted, name), "this game has no $name")? }
+    wanted
+}
+
+priv fn cart_size(name: str, size: u64, light: bool) fails { Invalid } {
+    if name == "atlas.r8" { export_need(size == LIGHT_ATLAS, "atlas.r8 is $size bytes unpacked, expected $LIGHT_ATLAS")? }
+    if name != "game.wasm" { return }
+    if light { export_need(size > 0 && size <= LIGHT_MODULE, "game.wasm must be 1 byte to 16 KiB unpacked for the light player")? }
+    else { export_need(size > 0 && size <= CART_MODULE, "game.wasm must be 1 byte to 8 MiB unpacked")? }
+}
+
+/// Reads the files out of the archive of a native player and checks the player beside them.
+priv fn cart_archive(project: std.json.Value, target: ExportTarget, data: [u8], hash: str) -> CartOpened fails { Invalid } {
+    let light = target.player == "light"
+    let known = cart_files(false, light)
+    let entries = zip_open(data)?
+    inside_names(entries)?
+    let folder = inside_folder(entries, target.name)?
+    let outside = Map.new<str, InsideFile>()
+    let held = Map.new<str, Vec<u8>>()
+    let seen: Vec<str> = []
+    let unpacked = 0u64
+    let content = 0u64
+    for entry in entries {
+        unpacked += entry.size
+        if !entry.name.starts_with("$folder/") || entry.name.ends_with("/") {
+            inside_beside(data, entry, target.name == "android", mut outside)?
+            continue
+        }
+        let name = entry.name[folder.len() + 1..].clone()
+        if name == "Notices.txt" { let _ = zip_take(data, entry)?; continue }
+        export_need(core_among(known, name), "unexpected '${entry.name}' in the game folder")?
+        cart_size(name, entry.size, light)?
+        content += entry.packed
+        seen.push(name.clone())
+        held.insert(name, zip_take(data, entry)?)
+    }
+    let files: Vec<ExportFile> = []
+    for name in cart_wanted(project, light, seen)? { files.push(export_file(name, held.lookup(name) ?? [])) }
+    inside_player(outside, target, explain_text(project, "title"), false, false)?
+    CartOpened {
+        sizes: inside_sizes(hash, data.len(), target.name == "android", unpacked, content, export_files(files)),
+        module: held.lookup("game.wasm") ?? [],
+    }
+}
+
+/// Reads what a receipt is for, or none when it is not the receipt of this folder, game and version.
+priv fn cart_receipted(project: std.json.Value, version: u64, name: str, info: std.json.Value) -> Option<ExportTarget> {
+    let target = explain_text(info, "target")
+    let arch = explain_text(info, "arch")
+    let player = explain_text(info, "player")
+    let named = has(info, "player")
+    if explain_text(info, "format") != EXPORT_FORMAT || target == "online" || !core_among(export_arches(target), arch) { return .None }
+    if name != export_key(target, arch, player) || explain_text(info, "file") != export_named(explain_text(project, "title"), target) { return .None }
+    let arcade = cart_flag(project, "sprites") && cart_flag(project, "arcade")
+    if named && !(core_among(["blood", "light"], player) && target == "macos" && arch == "arm64" && arcade) { return .None }
+    for key in ["id", "renderer", "controls"] { if !export_same(field(info, key), field(project, key)) { return .None } }
+    let hash = explain_text(info, "sha256")
+    let hex = hash.len() == 64
+    for i in 0..hash.len() { if !export_hex(hash.byte(i)) { hex = false } }
+    if !hex || typed_whole(info, "version") != version { return .None }
+    .Some(ExportTarget { name: target, arch, player, key: name.clone() })
+}
+
+/// Opens every package of a release, compares each with its receipt and with the others, and plays them all.
+priv fn export_cartridges(job: ExportJob, called: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Invalid, std.sys.IoError } {
+    let options = job.options
+    let game = explain_text(job.project, "name")
+    let names = export_folders(job.release)?
+    if names.is_empty() { fail cart_wrong("No exports in ${job.release}. Run ./rend export $called --version ${options.version} first.") }
+    if options.runs != 1 && !cart_known(game) { fail cart_wrong("No repeatable corpus registered for $game") }
+    let targets: Vec<(ExportTarget, std.json.Value)> = []
+    for name in names {
+        let info = export_receipt("${job.release}/$name/receipt.json")?
+        let target = cart_receipted(job.project, options.version, name, info) ?? fail cart_wrong("Unexpected receipt in ${job.release}/$name")
+        targets.push((target, info))
+    }
+    let source: Option<(str, str)> = .None
+    if std.slice.any(targets, { one => one.0.player == "light" }) {
+        let png = player_bytes("${cart_home(job.root, job.project)}/assets/atlas.png")?
+        source = .Some((export_sha(png), export_sha(light_atlas(png)?)))
+    }
+    let results: Vec<std.json.Value> = []
+    let art: Option<(str, std.json.Value)> = .None
+    let first: Option<(str, std.json.Value)> = .None
+    for one in targets {
+        let target = one.0
+        let info = one.1
+        let light = target.player == "light"
+        let key = target.key.clone()
+        let artifact = "${job.release}/$key/${explain_text(info, "file")}"
+        let opened = cart_open(job.project, target, options.version, artifact, explain_text(info, "sha256"))?
+        export_measured(key, target, info, opened.sizes)?
+        let files = field(opened.sizes, "files")
+        let memory: std.json.Value = if light { light_budget(cart_home(job.root, job.project), files)? } else { .Null }
+        export_need(export_same(field(info, "memory"), memory), "$key memory differs from the receipt")?
+        if source is .Some(known) {
+            let atlas = explain_item(files, 1)
+            export_need(explain_text(atlas, "sha256") == (if light { known.1 } else { known.0 }), "$key ${explain_text(atlas, "name")} differs from the source atlas")?
+        }
+        if !light {
+            let pictures = media_list([explain_item(files, i) for i in 1..files.len()])
+            if art is .Some(known) { export_need(export_same(known.1, pictures), "$key and ${known.0} contain different art or shaders")? }
+            else { art = .Some((key.clone(), pictures)) }
+        }
+        let CartOpened { module, .. } = move opened
+        if light { light_module(module)? }
+        let start = std.sys.Clock.now()
+        let play = cart_played(game, move module, cart_flag(job.project, "sprites"), options.runs)?
+        let spent = export_ms(std.sys.Clock.now() - start)
+        if first is .Some(known) { export_need(export_same(known.1, play), "$key diverged from ${known.0} during play")? }
+        else { first = .Some((key.clone(), play)) }
+        if options.json { results.push(export_result(key, artifact, info, spent)) }
+        else { std.sys.Stdio.write_out("$key passed in $spent ms of play\n")? }
+    }
+    let .Some(known) = first else { return }
+    let play = known.1
+    if options.json {
+        let out = std.json.object()
+        out.push("game", field(job.project, "name"))
+        out.push("version", std.json.Value.from_u64(options.version))
+        out.push("results", media_list(move results))
+        out.push("play", play)
+        std.sys.Stdio.write_out("${(move out).finish().encode()}\n")?
+    } else if play.is_object() {
+        std.sys.Stdio.write_out("${typed_whole(play, "actions")} actions × ${options.runs} per package. Score ${typed_whole(play, "score")}. Frame hash ${typed_whole(play, "hash")}.\n")?
+    }
+}
+
+/// The calls that every cartridge has to pass, then the fixed play of a game that has one.
+priv fn cart_played(name: str, move module: Vec<u8>, sprites: bool, runs: u64) -> std.json.Value fails { Invalid } {
+    if !cart_known(name) {
+        cart_smoke(cart_game(move module, sprites)?)?
+        return .Null
+    }
+    cart_smoke(cart_game(module.clone(), sprites)?)?
+    cart_corpus(name, move module, runs)?
+}

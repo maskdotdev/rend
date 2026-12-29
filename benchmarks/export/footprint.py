@@ -34,6 +34,7 @@ GAMES = ("sunskip", "wispwake")
 PLAYERS = {"macos-arm64-blood": "blood", "macos-arm64-light": "light"}  # Any other folder holds the usual player.
 MIB = 1 << 20
 COLUMNS = ("download", "shell", "content", "installed", "texture", "staging")
+PACKED = ("compressedBytes", "shellBytes", "contentBytes")
 
 
 def texture(name, png):
@@ -45,7 +46,7 @@ def texture(name, png):
 
 
 def check_memory(memory, files):
-    """Check that a light receipt's static limits add up. tools/export/budget.mjs sets them, and none is a measurement."""
+    """Check that a light receipt's static limits add up. cartridge_light.blood sets them, and none is a measurement."""
     buffers = memory.get("buffers") if isinstance(memory, dict) else None
     require(isinstance(buffers, dict) and
             all(type(size) is int and size > 0 for size in (memory.get("namedLimitBytes"), *buffers.values())),
@@ -55,6 +56,14 @@ def check_memory(memory, files):
             "receipt.json memory disagrees with the game files")
     require(memory.get("namedBytes") == sum(buffers.values()) <= memory["namedLimitBytes"],
             "receipt.json memory does not add up within its limit")
+
+
+def agrees(field, size, receipt):
+    """Compare one field. A page's receipt names its compressor, which comes within 10% of the one in Python."""
+    told = receipt.get(field)
+    if field in PACKED and receipt.get("target") == "web" and "compressor" in receipt:
+        return type(told) is int and abs(told - size) * 10 <= size
+    return told == size
 
 
 def read_package(game, version, folder):
@@ -76,7 +85,7 @@ def read_package(game, version, folder):
     require(receipt.get("player") == player, "receipt.json disagrees with the player")
     actual = {"format": "rend.export.1", **project, "version": version, "target": target, "arch": arch,
               "file": artifact.name, "sha256": hashlib.sha256(data).hexdigest(), **sizes}
-    wrong = [field for field, value in actual.items() if receipt.get(field) != value]
+    wrong = [field for field, value in actual.items() if not agrees(field, value, receipt)]
     require(not wrong, f"receipt.json disagrees with {artifact.name} on {', '.join(wrong)}")
     if light:
         check_memory(receipt.get("memory"), sizes["files"])

@@ -10,9 +10,9 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
-import { lightBudget } from "../../tools/export/budget.mjs"
 import { verifyLightProof } from "../../tools/export/light-proof.mjs"
-import { readProject, sha256 } from "../../tools/export/project.mjs"
+import { sha256 } from "../../tools/export/project.mjs"
+import { projects } from "../../tools/export/resolver.mjs"
 
 const LIVE_TRIALS = 3
 const FRAMES = 303
@@ -32,7 +32,7 @@ function readPackage(folder) {
     throw Error("receipt.json does not describe the light player")
   }
   if (receipt.sha256 !== hash) throw Error("Sunskip.zip differs from its receipt")
-  if (!isDeepStrictEqual(receipt.memory, lightBudget(readProject("sunskip"), receipt.files))) {
+  if (!isDeepStrictEqual(receipt.memory, projects("light-budget", ["examples/sunskip"], receipt.files))) {
     throw Error("The receipt's memory budget differs from this project")
   }
   return { sha256: hash, memory: receipt.memory }
