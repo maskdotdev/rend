@@ -8,8 +8,8 @@ export function firstFrame(game, words, scratch, redraw) {
     const [x,y,w,h] = fit(across,down,words[36],words[37])
     const count = game.rend_opening(words.byteOffset,words.length,scratch,40,w,h)
     if (!count) return
-    // Retain the command, not a second surface. Rebind after memory
-    // growth if a non-preserving canvas asks for a synchronous capture.
+    // Retain only the commands. Rebind after memory growth if a
+    // non-preserving canvas asks for a synchronous capture.
     function replay() {
       const plan = new Uint32Array(game.memory.buffer,scratch,5*count)
       const whole = !x && !y && !plan[0] && !plan[1] && plan[2] === across && plan[3] === down
@@ -41,13 +41,72 @@ export function firstFrame(game, words, scratch, redraw) {
       // Without the extension there is no readiness query. Give an
       // already painted frame a chance to present before joining the link.
       if (!ext && !painted) return
-      for (let i=0; current() && !gl.isContextLost(); i++) {
+      for (let i=0; current(); i++) {
         const delay = game.rend_link_wait(i,ext ? 1 : 0)
         await new Promise(resolve => setTimeout(resolve,delay))
-        if (!ext || !current() || gl.isContextLost() ||
-            gl.getProgramParameter(program,ext.COMPLETION_STATUS_KHR)) return
+        if (!ext || !current() || gl.getProgramParameter(program,ext.COMPLETION_STATUS_KHR)) return
       }
     }
   }
-  return { words, paint, monitor, redraw }
+
+  function begin(quads, vertex, fragment, simple, fail) {
+    const { gl } = quads
+    if (gl.isContextLost()) return
+    const replay = simple && paint(gl), wait = monitor(gl)
+    let job = quads.begin(vertex, fragment, simple)
+    let changed = false
+    // Submit before decoding. Wait for the driver only after textures
+    // are ready, and discard a superseded or lost context's job.
+    async function install() {
+      while (job) {
+        await wait(job.program, job.current, !!state.replay)
+        if (!job.current()) {
+          // A loss and restore can both happen during image decoding.
+          // The restored context has already selected its full shader.
+          job = state.replay = undefined
+          simple = false
+          return
+        }
+        if (job.install()) {
+          job = state.replay = undefined
+          if (changed) redraw()
+          return
+        }
+        if (!simple || gl.isContextLost()) return
+        simple = false
+        job = quads.begin(vertex, fragment, false)
+      }
+    }
+    const state = {
+      replay,
+      // Only the original package is in this module's memory. Keep
+      // every bitmap when the game can switch between backdrops.
+      blank(file, atlas, rooms) {
+        if (!atlas && rooms > 1) return
+        const side = game.rend_black_page(file.byteOffset, file.length)
+        if (side === (atlas ? 8 : 1) &&
+            fragment.includes(atlas ? "#define REND_BLACK_ATLAS 1\n" : "#define REND_BLACK_BACK 1\n")) {
+          return { width:side, height:side, unused:true, close() {} }
+        }
+      },
+      commit() {
+        if (!state.replay) return install()
+        install().catch(fail)
+      },
+      // Keep just the last picture until a link can replace it. After
+      // the first effect the full shader remains active for all lists.
+      waiting(nextSimple) {
+        if (!job && !nextSimple && simple) {
+          simple = false
+          job = quads.begin(vertex, fragment, false)
+          if (job) install().catch(fail)
+        }
+        if (!job) return false
+        changed = true
+        return true
+      },
+    }
+    return state
+  }
+  return { words, begin }
 }

@@ -381,7 +381,7 @@ function activate(stagePoint) {
 
 let raf = 0, last = -1;
 let interval = 1000 / 60; // smoothed ms between frames
-let dirty = true, shownAlpha = 256, loadedWall = false;
+let dirty = true, shownAlpha = 256, loadedWall = false, resize;
 let frames = 0, ticks = 0, workMs = 0;
 
 function accept() {
@@ -547,7 +547,7 @@ function draw(alpha) {
 function showFrame(alpha) {
   // A shader in flight can keep the previous picture on screen. Keep its
   // hit targets too. The presenter requests a fresh frame when it can draw.
-  if (@VARIANTS@ && presenter.draw(picture, shaderHint[0] === 1) === false) {
+  if (@VARIANTS@ && presenter.draw(picture, shaderHint[0] === 1, resize) === false) {
     dirty = false;
     return;
   }
@@ -880,12 +880,12 @@ function sharpen() {
     const { inlineSize, blockSize } = @QUADS@ && exact?.[0] || {};
     const near = (one, other) => Math.abs(one - other * ratio) <= 1 + ratio / 2; // w and h are rounded to whole CSS pixels
     if (near(inlineSize, w) && near(blockSize, h)) size.splice(0, 2, inlineSize, blockSize);
-    if (@VARIANTS@) {
-      if (presenter.resize(size)) dirty = true;
-      return;
-    }
+    // A resize erases the drawing buffer. During asynchronous linking
+    // keep the visible picture until the presenter has its replacement.
+    if (@VARIANTS@) resize = undefined;
     if (size[0] === canvas.width && size[1] === canvas.height) return;
-    [canvas.width, canvas.height] = size;
+    if (@VARIANTS@) resize = () => { [canvas.width, canvas.height] = size; resize = undefined; };
+    else [canvas.width, canvas.height] = size;
     dirty = true;
   });
   // Safari does not know the exact size.
@@ -975,7 +975,7 @@ async function start() {
     // can go straight to the surface while that program links.
     packFrame(256);
     const first = firstFrame(game, picture, scratch, () => { dirty = true; });
-    const page = await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1, game.rend_black_page, first);
+    const page = await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1, first);
     await page.commit();
     showFrame(256);
   } else draw(256);

@@ -140,7 +140,7 @@ export function quadContext(canvas, preserve = false) {
 
 export function createQuads(canvas, { preserve, pictures, gl = quadContext(canvas, preserve) } = {}) {
   if (!gl) return null
-  let specialize, program, own = [], split, cover, lists, textures, light, backgrounds, page, turn = 0 // `own` are the programs for materials, those from `split` on in the second
+  let replaceProgram, program, own = [], split, cover, lists, textures, light, backgrounds, page, turn = 0 // `own` are the programs for materials, those from `split` on in the second
 
   function submit(vertex, fragment, inputs) {
     const made = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].map(([type, text]) => {
@@ -177,36 +177,26 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
 
   const header = () => gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
   let opening
-  function begin(vertex, fragment, simple, monitor, painted) {
-    if (simple === undefined || !fragment.startsWith(VARIANTS) || gl.isContextLost() || (program && !specialize)) return
-    const wait = monitor?.(gl), head = header()
-    function start() {
-      const job = submit(head + vertex, head + (simple ? SIMPLE : "") + fragment, ["aPlace", "aStyle"])
-      job.head = head
-      opening = job
-      return job
-    }
-    let job = start()
-    // Decoding and texture setup can run before this is called. A lost
-    // context or an abandoned load invalidates this particular program.
-    return async () => {
-      while (job === opening) {
-        if (wait) await wait(job.made, () => job === opening, painted)
-        if (job !== opening || gl.isContextLost()) return false
+  function begin(vertex, fragment, simple) {
+    if (gl.isContextLost()) return
+    const head = header()
+    const job = submit(head + vertex, head + (simple ? SIMPLE : "") + fragment, ["aPlace", "aStyle"])
+    job.head = head
+    opening = job
+    return {
+      program: job.made,
+      current: () => job === opening && !gl.isContextLost(),
+      install() {
         opening = undefined
         let linked
         try { linked = finish(job) }
         catch (error) {
-          if (gl.isContextLost()) return false
-          if (!simple) throw error
-          simple = false
-          job = start()
-          continue
+          if (!simple && !gl.isContextLost()) throw error
+          return false
         }
-        specialize(simple, linked)
+        replaceProgram(linked)
         return true
-      }
-      return false
+      },
     }
   }
   function discard() {
@@ -246,11 +236,10 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
     const head = opening?.head ?? header()
     const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment, parted = Number(SPLIT.exec(rest)?.[1] ?? Infinity)
     const ways = ["", ...(painted ? parted < Infinity ? HALVES.map(half => ONLY + half) : [ONLY] : [])]
-    const variants = fragment.startsWith(VARIANTS)
     const compile = way => link(head + vertex, head + way + rest, ["aPlace", "aStyle"])
     const next = []
     try {
-      if (!variants) for (const way of ways) next.push(compile(way))
+      if (!opening) for (const way of ways) next.push(compile(way))
     } catch (error) {
       for (const linked of next) gl.deleteProgram(linked.program)
       throw error
@@ -271,15 +260,9 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
       gl.uniform1i(each.uBack ?? null, 1)
     }
     for (const each of next) use(each)
-    // Blood certifies the first list. Once we need the full program it
-    // stays active, even if the next frame is simple again.
-    specialize = variants ? (simple, made) => {
-      if (!made && simple) {
-        try { made = compile(SIMPLE) }
-        catch (error) { if (gl.isContextLost()) throw error }
-      }
-      if (!made) { made = compile(""); simple = false }
-      if (!simple) specialize = null
+    // Only an initial link submitted before image decoding can install
+    // variants. Other pages and a restored context load the full program.
+    replaceProgram = opening ? made => {
       use(made, program)
       if (program) gl.deleteProgram(program.program)
       program = made
@@ -351,11 +334,10 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
   }
 
   /** Draws one list. `words` may be a view of the game's own memory. It is read before this returns. */
-  function draw(words, simple = false) {
+  function draw(words) {
     if (gl.isContextLost()) return
     const count = words[COUNT], lights = words[LIGHTS], all = count + lights, width = words[WIDTH], height = words[HEIGHT]
     if (words.length < FIRST || words[0] !== SCHEMA || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
-    if (specialize && (!program || !simple)) specialize(simple)
     const boxes = words[BOXES], end = FIRST + all * WORDS
     if (boxes > 255 || end + 4 * boxes > words.length || boxes && !program.clips) throw Error("Check the clip boxes and enable presentation.clips.")
     const index = words[WALL] & 0xffff
@@ -426,7 +408,7 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { pictures?.lost(); opening = specialize = program = cover = lists = textures = light = backgrounds = undefined; own = [] }
+  function forget() { pictures?.lost(); opening = replaceProgram = program = cover = lists = textures = light = backgrounds = undefined; own = [] }
 
   function destroy() {
     discard()
@@ -450,18 +432,17 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
   const quads = createQuads(canvas, { preserve, pictures, gl })
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
-  let shown, ready = false, pending, upgrade, nextSize
+  let shown, ready = false, startup
   // The list on the canvas, how long it is and for which size it was drawn. While a game stands still, every list is like the one
   // before. The canvas then keeps its picture and the graphics card sleeps.
   const still = new Uint32Array(STILL)
-  let length = 0, across = 0, down = 0, simpleList = false
+  let length = 0, across = 0, down = 0
   function again(words) {
     if (!length || across !== canvas.width || down !== canvas.height) return false
     for (let i = 0; i < length; i++) if (words[i] !== still[i] && (i !== CLOCK || quads.timed())) return false
     return true
   }
-  function remember(words, simple) {
-    simpleList = simple
+  function remember(words) {
     const used = FIRST + (words[COUNT] + words[LIGHTS]) * WORDS + words[BOXES] * 4
     if (used > STILL) return
     still.set(words.subarray(0, used))
@@ -469,37 +450,15 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     across = canvas.width
     down = canvas.height
   }
-  function backgroundLink(install, redraw, replay) {
-    const task = { replay, changed: !replay }
-    pending = task
-    install().then(installed => {
-      if (!installed || task !== pending) return
-      pending = undefined
-      if (task.changed) redraw()
-    }).catch(fail)
-  }
-  function draw(words, simple = false) {
+  function draw(words, simple = false, resize) {
     if (!ready) return
-    if (again(words)) {
-      if (!nextSize) return
-      if (pending) { pending.changed = true; return }
-    }
-    // Only presentation waits. The next refresh after linking uses the
-    // current world, never a queue of obsolete frames or game inputs.
-    if (pending) { pending.changed = true; return false }
-    if (!simple && upgrade) {
-      const { monitor, redraw } = upgrade
-      upgrade = undefined
-      const install = quads.begin(shown.vertex, shown.fragment, false, monitor, false)
-      if (install) { backgroundLink(install, redraw); return false }
-    }
+    const same = again(words)
+    if (same && !resize) return
+    if (startup?.waiting(simple)) return same
     length = 0
-    if (nextSize) {
-      [canvas.width,canvas.height] = nextSize
-      nextSize = undefined
-    }
-    quads.draw(words, simple)
-    remember(words, simple)
+    resize?.()
+    quads.draw(words)
+    remember(words)
   }
   const picture = bytes => createImageBitmap(new Blob([bytes], { type: bytes[0] === 82 ? "image/webp" : "image/png" }),
     { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" })
@@ -507,7 +466,7 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     art?.atlas.forEach(image => image.close())
     art?.back.forEach(image => image.close())
   }
-  async function prepare(bytes, simple, blackPage, first) {
+  async function prepare(bytes, simple, first) {
     if (bytes.length < 44) throw Error("Invalid artwork for quads")
     const info = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 44, 44)
     if (info.getUint32(0) !== 0x52504131 || info.getUint32(8, true) !== 3) throw Error("Invalid artwork for quads")
@@ -522,23 +481,13 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     const vertex = text(parts[0]), fragment = text(parts[1])
     // The packet's shader marker and the real Blood list must both agree.
     // A successful clear is the actual first frame, including letterboxing.
-    const replay = !shown && simple && first && fragment.startsWith(VARIANTS) &&
-      !quads.gl.isContextLost() && first.paint(quads.gl)
-    if (replay) remember(first.words, simple)
-    const install = !shown && quads.begin(vertex, fragment, simple, first?.monitor, !!replay)
+    const start = !shown && first && fragment.startsWith(VARIANTS) ? first.begin(quads, vertex, fragment, simple, fail) : undefined
+    if (start?.replay) remember(first.words)
     // Only one deflated atlas may occupy staging memory at a time.
     let previous = Promise.resolve()
     const decoded = await Promise.allSettled(files.map((file, i) => {
-      // Only this initial package lives in the module owning blackPage.
-      // Multiple backgrounds can be replaced in place and need bitmaps.
-      if (blackPage && (i < sheets.length || files.length === sheets.length + 1)) {
-        const side = blackPage(file.byteOffset, file.length)
-        const atlas = i < sheets.length
-        if (side === (atlas ? 8 : 1) && fragment.startsWith(VARIANTS) &&
-            fragment.includes(atlas ? "#define REND_BLACK_ATLAS 1\n" : "#define REND_BLACK_BACK 1\n")) {
-          return { width:side, height:side, unused:true, close() {} }
-        }
-      }
+      const blank = start?.blank(file, i < sheets.length, files.length - sheets.length)
+      if (blank) return blank
       if (!baked || i >= sheets.length) return picture(file)
       previous = previous.then(() => baked(quads.gl, file, i, sharp, picture))
       return previous
@@ -554,7 +503,7 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     const next = { vertex, fragment, atlas, back, sharp }
     return { abort() { quads.discard(); close(next) }, commit() {
       const old = shown
-      if (!replay) length = 0
+      if (!start?.replay) length = 0
       // Without a card everything waits for `webglcontextrestored` below.
       try { quads.load(next); ready = true } catch (error) {
         quads.discard()
@@ -563,14 +512,12 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
       }
       shown = next
       close(old)
-      upgrade = ready && install && simple && first ? { monitor: first.monitor, redraw: first.redraw } : undefined
-      if (!ready || !install) return
-      if (!replay) return install()
-      backgroundLink(install, first.redraw, replay)
+      startup = ready ? start : undefined
+      return startup?.commit()
     } }
   }
   // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
-  const onLost = event => { event.preventDefault(); ready = false; length = 0; pending = upgrade = undefined; quads.forget(); lost?.() }
+  const onLost = event => { event.preventDefault(); ready = false; length = 0; startup = undefined; quads.forget(); lost?.() }
   const onRestore = async () => {
     const art = shown
     if (art) try {
@@ -590,8 +537,8 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
   /** The picture on the canvas as RGBA from the top left. Without `preserve` only right after a draw. */
   function read() {
     if (!preserve && length) {
-      if (pending?.replay) pending.replay()
-      else quads.draw(still.subarray(0, length), simpleList)
+      if (startup?.replay) startup.replay()
+      else quads.draw(still.subarray(0, length))
     }
     const { gl } = quads, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, row = w * 4
     const found = new Uint8Array(row * h), turned = new Uint8ClampedArray(row * h)
@@ -603,18 +550,12 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     canvas.removeEventListener("webglcontextlost", onLost)
     canvas.removeEventListener("webglcontextrestored", onRestore)
     ready = false
-    pending = upgrade = undefined
+    startup = undefined
     close(shown)
     shown = undefined
     quads.destroy()
   }
   /** Something that no list says has changed, such as the pixels of a loaded picture. */
   const wake = () => { length = 0 }
-  // Resizing a drawing buffer erases it. Keep the last visible frame
-  // scaled by CSS until a replacement can actually be drawn.
-  function resize(size) {
-    nextSize = size[0] === canvas.width && size[1] === canvas.height ? undefined : size
-    return !!nextSize
-  }
-  return { prepare, read, draw, wake, resize, destroy }
+  return { prepare, read, draw, wake, destroy }
 }
