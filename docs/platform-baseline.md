@@ -38,7 +38,14 @@ No waiver was applied. The release owner still needs to assign actual devices an
 
 ### Android
 
-Quiver went from 2,012,030 to **734,008 bytes**. Both packages play 100 runs, 360,000 ticks, to `7ab95d758f5dfe25`.
+| APK | Bytes before | Bytes after | Unpacked before | Unpacked after | 100 runs, before and after |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Blank typed scene with quads | 1,811,392 | 660,346 | 1,857,867 | 714,887 | `ee0c7a4aeced326c` |
+| Lantern | 1,893,312 | 742,266 | 1,965,508 | 822,784 | `a97a9fe642715f25` |
+| Quiver | 2,012,030 | **734,008** | 2,060,771 | 796,351 | `7ab95d758f5dfe25` |
+| Riftfall | 6,382,528 | 4,752,250 | 6,593,975 | 4,969,791 | `157e33ae4ab6a5fc` |
+
+The whole APK must arrive before a game starts, so the download is also the first playable content. Android maps the libraries from the APK and unpacks no second copy of them. Quiver's SDL was larger than the 1,488,464 bytes in Lantern because only games drawn pixel by pixel use SDL's renderer.
 
 | Part of Quiver's APK | Before | After |
 | --- | ---: | ---: |
