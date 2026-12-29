@@ -25,7 +25,7 @@ function host(t, programs, system = "Linux") {
   }
   add("uname", `echo ${system}`)
   // The fake Blood reports each request, so a test can tell whether the launcher let it through.
-  add("blood", `if [ "$1" = --version ]; then echo 'blood 0.0.19'; else echo "blood $*"; fi`)
+  add("blood", `if [ "$1" = --version ]; then echo 'blood 0.0.26'; else echo "blood $*"; fi`)
   for (const [name, version] of Object.entries(programs)) add(name, `echo '${version}'`)
   for (const name of ["dirname", "mkdir", "flock", "lockf", "readlink"]) {
     const path = ["/usr/bin/", "/bin/"].map(dir => dir + name).find(path => spawnSync("test", ["-x", path]).status === 0)
@@ -68,7 +68,7 @@ test("each kind of build has its own oldest Clang", t => {
 })
 
 test("the starter needs no Node, and says what does", t => {
-  const programs = { clang: ubuntu("20.1.2"), "wasm-ld": "LLD 20.1.2" }, ready = "Ready for ./rend new, dev and web export (Blood 0.0.19, clang, wasm-ld)"
+  const programs = { clang: ubuntu("20.1.2"), "wasm-ld": "LLD 20.1.2" }, ready = "Ready for ./rend new, dev and web export (Blood 0.0.26, clang, wasm-ld)"
   prints(host(t, programs)(["tools", "starter"]), ready + "\nOnly ./rend run and a recording in a player also need Node.js 20 or newer.")
   prints(host(t, { ...programs, node: "" })(["tools", "starter"]), ready)
 })

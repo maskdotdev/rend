@@ -81,8 +81,6 @@ before(async () => {
       recursive: true, filter: path => !["node_modules", ".blood", ".rend"].includes(basename(path)),
     })
   }
-  const packages = join(source, ".blood/pkgs")
-  if (existsSync(packages)) cpSync(packages, join(root, ".blood/pkgs"), { recursive: true })
   writeFileSync(join(root, "tools/export/native"), packager)
   const module = name => import(pathToFileURL(join(root, "tools/export", name)))
   budget = (await module("budget.mjs")).lightBudget

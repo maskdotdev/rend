@@ -170,9 +170,9 @@ All three examples used the project name `lantern` and produced a byte-identical
 
 | Build | HTML bytes | Gzip bytes | Mean area drawn per frame |
 | --- | ---: | ---: | ---: |
-| Standard | 48,376 | 44,485 | 5.26 screens |
-| Light | 48,054 | 44,214 | 3.07 screens |
-| Shader | 49,677 | 45,667 | 5.22 screens |
+| Standard | 51,154 | 47,073 | 5.26 screens |
+| Light | 50,596 | 46,560 | 3.07 screens |
+| Shader | 52,204 | 48,060 | 5.22 screens |
 
 The area estimate adds the rectangles drawn at 24 moments, including overlaps. Light reduces that work by 42%. Shader math also costs time per pixel. Use [`./rend pace ../my-game`](games.md#measure-how-smoothly-it-runs) to measure actual timing on a device.
 

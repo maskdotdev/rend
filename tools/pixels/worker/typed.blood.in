@@ -6,9 +6,10 @@ fn Entry.play(mut g: Entry, input: rend.play.Input) -> bool {
     @PLAY@
 }
 
-// Reads a world as words. The room is a guess that the builder raises when a world outgrows it.
-@repr(C, union) @derive(Copy)
-struct Bytes { world: @GAME@.World, words: [u32; @ROOM@] }
+// Reads a world as words, with the fields that are private to other packages. Blood lets only C do that.
+shareable extern service Memory {
+    fn copy(@ptr mut to: [u32], from: @GAME@.World, bytes: std.ffi.CSize) -> std.ffi.Ptr<u8> = "memcpy";
+}
 
 const SIZE: u64 = std.mem.size_of<@GAME@.World>()
 
@@ -34,8 +35,20 @@ impl trials.Game for Entry {
     }
     fn outcome(g: Self) -> u32 { @GAME@.World.outcome(g.world) }
     fn observe(g: Self, version: u32, mut fields: [u32]) -> u32 { @GAME@.World.observe(g.world, mut fields) }
-    fn hash(g: Self) -> u32 {
-        let bytes = Bytes { world: g.world }
-        trials.digest(bytes.words[..SIZE / 4])
+}
+
+// The room is a guess that the builder raises when a world outgrows it. A cut that is too long ends the program
+// before anything is copied.
+fn Entry.hash(g: Entry) -> u32 needs { Memory } {
+    let room = [0u32; @ROOM@]
+    let _ = Memory.copy(mut room[..SIZE / 4], g.world, std.ffi.CSize.from_u64(SIZE))
+    trials.digest(room[..SIZE / 4])
+}
+
+layer Entry.Lanes: trials.Lanes needs { Memory } {
+    fn play(plan: trials.Plan, board: trials.Board) -> trials.Lane {
+        trials.work<Entry>(plan, board, { g => g.hash() })
     }
 }
+
+bundle Host = { Memory, Entry.Lanes }
