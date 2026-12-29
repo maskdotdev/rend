@@ -147,6 +147,19 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
         }
         while next < rules.len() && rules[next].field == rule.field && !rules[next].follows_rim() { next += 1 }
         if field(fields, rule.field) is .Some(f) {
+            // Where a ground is missing or alone, no layer is needed.
+            let wide = f.cells.to_u64() + 2
+            let all = 255u8
+            let any = 0u8
+            for share in f.shares[(f.step(y, side) >> 8).to_u64() * wide..((f.step(y + p.cover.deep - 1, side) >> 8).to_u64() + 2) * wide] {
+                all &= share
+                any |= share
+            }
+            if any == 0 { continue }
+            if all == 255 {
+                for r in rules[i..next] { p.plain(tile, bytes, piece, r, pictures, left, top, y, mut out) }
+                continue
+            }
             if p.layer.len() < side * p.cover.high { p.layer = Vec.filled(side * p.cover.high, 0) }
             let layer = p.layer
             p.layer = []

@@ -47,12 +47,21 @@ fn Field.lay(f: Field, steps: [u32], y: u32, over: [u32], mut row: [u32]) {
         return
     }
     let down = y & 255
+    let held = std.u64.MAX
+    let left = 0u32
+    let right = 0u32
     for i in 0..std.num.min(std.num.min(row.len(), over.len()), steps.len()) {
         let at = (steps[i] >> 8).to_u64()
+        // Many pixels in a row lie between the same places.
+        if at != held {
+            held = at
+            left = a[at].to_u32() * (256 - down) + b[at].to_u32() * down
+            right = a[at + 1].to_u32() * (256 - down) + b[at + 1].to_u32() * down
+        }
         let part = steps[i] & 255
-        let top = a[at].to_u32() * (256 - part) + a[at + 1].to_u32() * part
-        let low = b[at].to_u32() * (256 - part) + b[at + 1].to_u32() * part
-        row[i] = between(row[i], over[i], partly(256, (top * (256 - down) + low * down + 32768 >> 16).to_u8()))
+        let k = partly(256, (left * (256 - part) + right * part + 32768 >> 16).to_u8())
+        // The alpha holds how deep water is, and half a depth would be a wrong one.
+        row[i] = between(row[i], over[i], k) & 0xffffff | (if k < 128 { row[i] } else { over[i] }) & OPAQUE
     }
 }
 

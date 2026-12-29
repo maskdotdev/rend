@@ -268,6 +268,13 @@ test "a rule paints as much as its field gives, smoothly, and across pieces" {
             for y in 0..256u64 { for x in 0..256u64 { assert some[y * 256 + x] == whole[(py.to_u64() * 256 + y) * 512 + px.to_u64() * 256 + x] } }
         }
     }
+    // Half of a ground over water leaves its depth or takes it away, but makes no other.
+    for (share, deep) in [(120u8, true), (140, false)] {
+        let some = Vec.filled(9, share)
+        let out = show_fields(bytes, 64, Piece {}, [Rule { layer: "land", only: "kind=wood", depth: 6 * 256 }, Rule { layer: "land", color: RED, field: 1 }], [], [Field { shares: some.view_of(), cells: 1 }])?
+        let bare = show_fields(bytes, 64, Piece {}, [Rule { layer: "land", only: "kind=wood", depth: 6 * 256 }], [], [])?
+        assert bare[50 * 64 + 50] >> 24 < 200 && out[50 * 64 + 50] >> 24 == (if deep { bare[50 * 64 + 50] >> 24 } else { 255 })
+    }
     // Two rules with different fields are two layers.
     let none = Vec.filled(9, 0u8)
     let all = Vec.filled(9, 255u8)
