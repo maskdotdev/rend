@@ -55,7 +55,7 @@ async function headless() {
         [true, run.outcome, run.metrics, run.inputs, run.hash])
     }),
     () => assert.rejects(rend("replay", "quiver", file("damaged")), /checksum/),
-    ...[[], ["--target", "headless"]].map(target => () => assert.rejects(
+    ...[[], ["--target", "headless"], ["--target=headless"]].map(target => () => assert.rejects(
       rend("replay", "quiver", file("snap"), ...target, "--evidence", join(dir, "refused")), /--evidence needs --target/)),
     () => assert.rejects(rend("replay", "quiver", file("damaged"), "--target", "web", "--evidence", join(dir, "refused")), /checksum/),
   ])

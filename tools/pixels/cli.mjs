@@ -70,7 +70,7 @@ async function runGame(project, { seed: text, demo, target }) {
 async function runReplay(project, file, o) {
   const { rematch } = o
   if (rematch && o.target === "headless") throw Error("--rematch opens a player. Use --target macos, web or both")
-  if (o.evidence !== undefined && o.target === undefined) throw Error("--evidence needs --target macos, web or both")
+  if (o.evidence !== undefined && (o.target ?? "headless") === "headless") throw Error("--evidence needs --target macos, web or both")
   const target = chooseTarget(o.target ?? defaultTarget)
   if (o.evidence && rematch) throw Error("--evidence replays the recording to the end. Use --rematch separately for interactive practice.")
   if (o.browser !== undefined) {
