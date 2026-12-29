@@ -1,7 +1,7 @@
-// Compatibility commands and QA use the same project and players as ./rend export.
-import { readProject } from "../export/project.mjs"
-import * as pixels from "../pixels/build.mjs"
-import { trials as worker } from "../pixels/worker.mjs"
+// The checks build the same project and players as ./rend export.
+import { readProject } from "../../tools/export/project.mjs"
+import * as pixels from "../../tools/pixels/build.mjs"
+import { trials as worker } from "../../tools/pixels/worker.mjs"
 
 export const project = readProject("riftfall")
 export const root = pixels.root

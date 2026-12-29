@@ -1,14 +1,13 @@
 import { project } from "./build.mjs"
-import { tapeCodec } from "../pixels/tape.mjs"
-import { machine as create } from "../pixels/machine.mjs"
+import { tapeCodec } from "../../tools/pixels/tape.mjs"
+import { machine as create } from "../../tools/pixels/machine.mjs"
 
 export const { Tape, openTape, worldHash } = tapeCodec(project)
 export const policies = project.policies
 export const machine = (visual, interactive) => create(project, visual, interactive)
 export const names = ["home", "play", "draft", "pause", "loss", "win", "armory", "guide", "map"]
-// Choices the game makes for offline searches. The order matches search.blood.
-export const choose = { profile: 0, card: 1, score: 2, watch: 3, leave: 4, rescueKeys: 5,
-  rescueResult: 6, rescueTiming: 7, rescueButton: 8 }
+// Choices that examples/riftfall/src/search.blood makes for a player.
+const choose = { profile: 0, card: 1 }
 const challenges = ["campaign", "breach", "eclipse", "ancestral-pit", "under-city-works", "iron-monastery",
   "fracture-point", "mother-tree", "hunters-blind", "drowned-altar", "dragon-lair", "anchor-crucible", "bloom-conservatory"]
 challenges.push(...challenges.slice(3).map(name => name + "-eclipse"))
