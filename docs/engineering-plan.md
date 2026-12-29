@@ -230,7 +230,7 @@ The early SwiftShader run missed 50 ms. The first upload reached the driver quic
 
 #### Adaptive texture residency
 
-[Enable the target](worlds.md#limit-streamed-texture-memory) with `pictures.residencyMiB`. The native decoder and the browser worker compile the same `platform/stream/src/residency.blood` policy. A presenter owns 512 bytes of planning state, including 16 bounded transition counters. It replans when demand, display size, format support or pressure changes. After two matching observations, a learned successor can replace the authored hint. Only the last changed nonempty place in a batch trains the predictor. A miss can cost one preview. No predictor writes to a world or posts an arrival.
+[Enable the target](worlds.md#limit-streamed-texture-memory) with `pictures.residencyMiB`. The native decoder and browser presenter compile the same [Blood policy](../platform/stream/src/residency.blood). Each presenter owns 512 bytes of planning state, including 16 bounded transition counters. On the web this memory belongs to the presenter in the main Wasm instance, outside the world and its recorded history. A new demand can select the physical mip immediately, even while the picture worker is busy decoding another file. It replans when demand, display size, format support or pressure changes. After two matching observations, a learned successor can replace the authored hint. Only the last changed nonempty place in a batch trains the predictor. A miss can cost one preview. No predictor writes to a world or posts an arrival.
 
 * Use the lesser of the configured limit and 16 bytes per viewport pixel with a 4 MiB floor on the viewport term. Quarter the result under pressure. SDL uses window pixels, low-memory events and foreground restoration. The browser uses device-scaled viewport dimensions, a debounced resize, a pressure event when supplied or an out-of-memory upload failure, and `pageshow` for recovery. This estimates demand. No driver free-memory counter is assumed.
 * Charge one byte per texel for supported 4×4 blocks, four for RGBA. Include every retained level. Keep unaligned pages, small pages and the coarsest requested levels even if these alone exceed the target. Allow the old and new allocations to coexist until the replacement preview is usable. The target excludes driver overhead, transient staging, framebuffers, permanent atlases and decoder memory.
@@ -243,7 +243,7 @@ The early SwiftShader run missed 50 ms. The first upload reached the driver quic
 | 2 | 512 | 2 | 327,680 B | 1,310,720 B |
 | 3 | 256 | 1 | 65,536 B | 262,144 B |
 
-Run `node --test tests/pixels/residency.mjs` for predictor behavior, mandatory oversubscription and exact BC3, ETC2 and ASTC refinement bytes. Use `node tests/pixels/gpu.mjs --adaptive --gl --browser` for physical GL storage, sample colors, replacement, forced RGBA, stalled HTTP detail and arrival counts. Repeat with `--compact` in place of `--adaptive` for compact sources. `node tests/pixels/residency-time.mjs` measures only BC3 compression of prefiltered bands, rotating the order over 15 measured passes. Measure first use and end-to-end latency separately.
+Run `node --test tests/pixels/residency.mjs` to compare all 128 words after each of 4,096 decisions in the web and portable builds. It also checks predictor behavior, mandatory oversubscription and exact BC3, ETC2 and ASTC refinement bytes. Use `node tests/pixels/gpu.mjs --adaptive --gl --browser` for physical GL storage, sample colors, replacement, forced RGBA, stalled HTTP detail and arrival counts. Repeat with `--compact` in place of `--adaptive` for compact sources. `node tests/pixels/residency-time.mjs` measures only BC3 compression of prefiltered bands, rotating the order over 15 measured passes. Measure first use and end-to-end latency separately.
 
 For a startup comparison, run `node tests/pixels/mip-time.mjs FILE.webp 150 --adaptive`, then replace 150 with 1200. Use a 2048² source. The additional variant uses the same prediction route with a 4 MiB target. The benchmark checks the physical allocation. It reports `preview` when the driver accepts the coarse level, `ready` when the game sees that file, `arrival` when both files are available and `lod0` when the finest **allocated** level is usable. For this BC3 sample the physical top level was 1024².
 
@@ -383,6 +383,8 @@ On an ordinary web export the quad renderer submits the base shader and every re
 
 For [adaptive quad exports](worlds.md#show-the-opening-frame-during-shader-compilation), the web and portable players use [one Blood function](../platform/stream/src/clears.blood) to examine the actual first draw list. They supply the fitted viewport and 40 words of scratch space. At most eight opaque rectangles qualify. The plan preserves order, clips to the viewport and joins adjacent same-color tiles. Every visible edge must be integral. A single refusal discards the whole plan. The regular shaders handle other pictures, including sprites, lettering, lights and materials.
 
+The adaptive web page starts one picture worker before opening WebGL. It can unpack and compile the [Blood decoder](../platform/web/strip) while the browser opens the graphics context and the player. It allocates decoding scratch on the first prediction or demand. The worker signals that its script has loaded even on a title that never asks for pictures, so the browser can release the script URL. If startup fails, the player stops the worker. The build keeps the renderer's private functions in the `image_stream` package so a game can define functions with the same names.
+
 The web player flushes an accepted picture before submitting the shader. The native GL player swaps the window first. Neither advances the game to obtain a cheaper frame. With parallel compilation the player checks completion before asking for link status or uniforms. Without the extension, a browser that already painted the opening inserts a fence and polls it with zero timeout. This tells the player when the graphics queue has passed the opening. The driver may still block on the link or the first draw. The [Blood delay](../platform/stream/src/opening.blood) starts at zero and increases to 16 ms. If the browser refuses a fence, the player yields once for 16 ms. Native GL without a completion query joins the shader at the next draw that needs it.
 
 The standalone Mac quad player starts Metal device, shader and pipeline creation on a worker after AppKit initializes. The main thread opens the game and validates the background bank. It joins the worker before touching the device or returning a load error. Later reloads reuse the pipelines. Run `node tests/pixels/metal.mjs` to check the rendered pictures, failed startup and retry, refused reloads, shader errors after long warnings and display pacing. `node --test tests/shade/metal.mjs` checks the shader translator. The signed Riftfall and Swarm executables each grew by 192 bytes in the local release build.
@@ -398,32 +400,70 @@ The interval after AppKit was shorter in 19 of 24 pairs for each game. Starting 
 
 The last visible picture keeps its input route while a program is pending. The player draws the current state when it can replace that picture. A failed compact shader falls back to the full program, and a failed full program reports the driver diagnostics. A lost context discards its jobs. Older portable modules without the opening export still use the shader. No tape, save or message format changed.
 
-Run `node --test tests/pixels/upload.mjs` to compare both compiled Blood paths with independent CPU pixels. `node tests/pixels/opening.mjs` checks real Chromium and WebKit surfaces including resizing, context loss and rejected links. `node tests/pixels/gpu.mjs --compact --gl --browser` holds programs pending across picture arrivals and checks the recorded run independently. Add `--startup` to the GL probe to time each opening in a fresh process. Use `node tests/pixels/mip-time.mjs FILE.webp 0 --startup --completion` with a local 2048 × 2048 image for input at player attachment. Replace `0` with `150` for a short title interval or add `--slow-cpu` for Chromium's 4× CPU slowdown.
+Run `node --test tests/pixels/upload.mjs` to compare both compiled Blood paths with independent CPU pixels. `node tests/pixels/opening.mjs` checks Chromium and WebKit surfaces, resizing, context loss, rejected links, decoder startup order and cleanup after failed launches. `node tests/pixels/gpu.mjs --compact --gl --browser` holds programs pending across picture arrivals and checks the recorded run independently. Add `--startup` to the GL probe to time each opening in a fresh process. Use `node tests/pixels/mip-time.mjs FILE.webp 0 --startup --completion` with a local 2048 × 2048 image for input at player attachment. Replace `0` with `150` for a short title interval or add `--slow-cpu` for Chromium's 4× CPU slowdown.
 
 Add `--production` for a regular export without `?test`. The probe checks that the drawing buffer is not preserved and reads the submitted quad list to identify the left sprite on page one. It also requires a draw with both page one and page two. In test mode it checks the same uploads against the recorded arrivals in Walk's world. The log gives the actual buffer sizes in `titleSize` and `spriteSize`. The test canvas stays at 128 × 64. The regular player follows the size of the displayed canvas.
 
 The probe schedules the key press when the player attaches. `inputLate` counts time past its requested delivery, including a blocked main thread. `spriteGpu` runs from actual delivery to a signaled fence on the first sprite. `requestToSprite` includes late delivery, and `navigationToSprite` includes startup and the intentional title interval as well. A signaled fence proves GPU completion. Measuring when pixels reach a physical display requires a separate test.
 
-For the adaptive player, compare the frozen Walk page from `260fbcd` with the page from `9a0ca41`. Ten pairs per row ran in fresh browser processes, alternating which export ran first. The local 2048 × 2048 WebP, seed 2 and 4 MiB texture budget stayed fixed. We used the regular player. Each title used a 128 × 64 buffer, and both sprites shared an 800 × 400 buffer after resize. Each time below is a median in milliseconds. The request starts at attachment or 150 ms later, even when the main thread is too busy to deliver the key. The preview ends after the upload check and the sprite ends after a GPU fence.
+To run the same measurement without Playwright, create a private, self-contained timing page.
 
-| Requested input | Browser | Navigation to title | Request to preview | Request to sprite | Sprites under 50 ms | Navigation to sprite |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Immediate | WebKit | 96.5 → 79.0 | 32.0 → 32.0 | 43.0 → 41.5 | 6 → 8 | 136.0 → 112.5 |
-| Immediate | Chromium Metal | 94.5 → 75.2 | 34.7 → 39.5 | 47.4 → 49.6 | 7 → 5 | 124.8 → 118.5 |
-| Immediate | Chromium Metal, 4× CPU slowdown | 275.0 → 250.4 | 79.6 → 86.3 | 93.1 → 94.8 | 0 → 0 | 313.6 → 303.2 |
-| Immediate | Chromium SwiftShader, 4× CPU slowdown | 872.5 → 462.7 | 1800.1 → 1944.9 | 1921.7 → 2150.1 | 0 → 0 | 2558.2 → 2718.6 |
-| 150 ms | WebKit | 85.5 → 69.5 | 18.5 → 20.5 | 33.5 → 35.5 | 9 → 8 | 260.0 → 246.5 |
-| 150 ms | Chromium Metal | 83.1 → 78.4 | 15.4 → 18.6 | 31.4 → 36.1 | 10 → 10 | 255.1 → 254.7 |
-| 150 ms | Chromium Metal, 4× CPU slowdown | 214.9 → 190.5 | 18.9 → 19.4 | 32.6 → 33.1 | 10 → 10 | 364.1 → 347.8 |
-| 150 ms | Chromium SwiftShader, 4× CPU slowdown | 413.8 → 251.2 | 626.2 → 593.0 | 685.0 → 679.0 | 0 → 0 | 1147.5 → 1037.2 |
+```sh
+node tests/pixels/mip-time.mjs --device-page 0
+node tests/pixels/mip-time.mjs --device-page 150
+```
 
-All eight title medians improved. One of the 80 new titles finished inside 50 ms. An earlier title can leave more of the shader or image work for the first input. Immediate Chromium Metal responses were slower at the median, though the maximum fell from 213 to 139 ms. Other workloads were active on the M5 Pro. Median CPU idle was 0% during the immediate runs and 10.5% during the delayed runs, so compare within rows. A separate SwiftShader stress run missed the 10 s deadline with 6.8 s in the link query. All six launches of that experiment completed when repeated in isolation with the deadline unchanged. The software renderer and CPU slowdown cannot establish performance on an older handset.
+Open the printed HTML in a foreground browser with WebGL 2. Use a local test server if the phone previews downloaded HTML without running it. Each command creates a separate page under `.rend/qa/`. The default picture is generated. Pass a local 2048 × 2048 WebP or PNG before the interval to test that file. The page contains the picture, so keep it private. No data leaves the page. Use the same file for each comparison.
 
-In eight separate Chromium Metal pairs, the median of peak sampled renderer RSS fell from 143.88 to 137.75 MiB. Sampling started after attachment and ran roughly every 30 ms, so these figures exclude the GPU process and can miss short peaks. The adaptive offline page grew from 694,308 to 696,292 bytes. The ordinary small Walk export grew from 45,093 to 45,121 bytes.
+The test sends a synthetic key at the requested interval, checks the actual production draw list, waits for both GPU fences and the finest allocated mip, then displays the timings. Expand **Copyable measurements** to record the full result with the model, OS, browser, GPU, power mode and refresh rate. Keep fresh launches and reloads in separate groups. The inline measurement script adds some parsing work. No timing code ships in an ordinary export. A hidden page or failed startup gives no valid result.
+
+On iOS 26.5 simulator Safari the page measured a 750 × 376 sprite buffer. A single 150 ms trial returned 65 ms to the title and 33 ms from request to sprite. With the generated PNG and immediate input, the first run in another simulator took 834 ms to the sprite. In a fresh repeat, upload passed at 116 ms after input. The first link took 55 completion queries over 1,019 ms, and the sprite fence signaled at 1,067 ms after input. Two more immediate runs of that page took 63 and 43 ms. These were separate launches in the same simulator.
+
+A separate fresh simulator checked two minimal shader pairs without loading the game or drawing. Safari first reported completion at 2,405 and 104 ms after submission. Both linked successfully. The host had a median of 0% idle CPU during these diagnostics. The timings include driver startup and scheduling. A completion query reports when the result was observed, so the gap cannot be attributed entirely to compilation.
+
+The Android 36 emulator ran the WebP page in WebView 133 with a software GPU at 1082 × 541. It took 936.5 ms for an immediate request and 963.1 ms for a delayed request. The latter included 565.9 ms of late input and the link check blocked for 513.8 ms. All of the phone measurements here are from virtual devices.
+
+For the adaptive player, compare the frozen Walk export from `260fbcd` with `1c37fd3`. Ten pairs per row ran in fresh browser processes, alternating which export ran first. Both played the regular offline page with the same local 2048 × 2048 WebP, seed 2 and 4 MiB texture budget. Each title used a 128 × 64 buffer. Both sprites shared an 800 × 400 buffer after resize.
+
+Times are medians in milliseconds. The request starts at attachment or 150 ms later. Preview ends when the 256 × 256 mip passes the upload check. Title and sprite end at GPU fences. The final column starts at actual key delivery and ends when the finest allocated mip (1024 × 1024) passes its upload check. Counts are out of ten.
+
+| Requested input | Browser | Navigation to title | Request to preview | Request to sprite | Sprites under 50 ms | Navigation to sprite | Key to finest mip |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediate | WebKit | 101.0 → 83.0 | 34.5 → 29.0 | 43.5 → 41.5 | 7 → 8 | 136.5 → 116.5 | 273.0 → 322.5 |
+| Immediate | Chromium Metal | 92.2 → 81.4 | 35.8 → 34.9 | 47.3 → 48.7 | 8 → 6 | 120.1 → 118.5 | 143.3 → 135.9 |
+| Immediate | Chromium Metal, 4× CPU slowdown | 254.8 → 221.7 | 73.2 → 66.7 | 85.9 → 75.0 | 0 → 0 | 290.4 → 258.4 | 206.9 → 182.8 |
+| Immediate | Chromium SwiftShader, 4× CPU slowdown | 376.1 → 247.6 | 755.8 → 726.2 | 823.5 → 787.1 | 0 → 0 | 1050.0 → 1019.7 | 874.6 → 811.4 |
+| 150 ms | WebKit | 110.5 → 86.5 | 17.5 → 11.0 | 33.0 → 28.5 | 9 → 10 | 280.5 → 265.5 | 251.0 → 258.0 |
+| 150 ms | Chromium Metal | 84.6 → 79.4 | 15.9 → 19.1 | 32.4 → 36.7 | 10 → 10 | 250.9 → 254.8 | 122.5 → 124.0 |
+| 150 ms | Chromium Metal, 4× CPU slowdown | 210.4 → 187.4 | 21.1 → 19.6 | 33.9 → 33.9 | 10 → 10 | 353.9 → 340.4 | 122.4 → 121.6 |
+| 150 ms | Chromium SwiftShader, 4× CPU slowdown | 329.7 → 233.5 | 443.9 → 442.7 | 497.0 → 534.7 | 0 → 0 | 850.9 → 869.9 | 543.0 → 246.1 |
+
+All eight title medians improved. Only one of the 80 new titles finished inside 50 ms. With immediate input, the WebKit sprite appeared sooner at the median but the finest mip took another 49.5 ms. Chromium Metal lost two responses under 50 ms. Slowing the CPU 4× brought its median response from 85.9 to 75.0 ms while the slowest response rose from 120.4 to 277.3 ms. At the 150 ms interval, all 30 GPU-backed responses came in under 50 ms.
+
+Other workloads were active on the M5 Pro. Median CPU idle was 1% during immediate runs and 4% during delayed runs. Compare within rows. A separate SwiftShader stress run missed the 10 s deadline with 6.8 s in the link query. All six launches of that experiment completed in isolation with the deadline unchanged. Neither software rasterization nor CPU slowdown establishes performance on an older handset.
+
+A second set of ten fresh pairs per row used the same exports and instruments while the machine had more CPU time available. Median idle was 40.5% for immediate input and 54% for delayed input. The input response improved most on throttled Chromium with immediate input. The title still missed the 50 ms target on most launches.
+
+| Requested input | Browser | Navigation to title, ms | Request to sprite, ms | Sprites under 50 ms |
+| --- | --- | ---: | ---: | ---: |
+| Immediate | WebKit | 60.5 → 54.0 | 41.0 → 42.5 | 10 → 10 |
+| Immediate | Chromium Metal | 57.2 → 58.7 | 37.6 → 35.7 | 10 → 10 |
+| Immediate | Chromium Metal, 4× CPU slowdown | 169.3 → 142.5 | 52.7 → 45.5 | 2 → 6 |
+| 150 ms | WebKit | 55.0 → 50.0 | 29.5 → 32.5 | 10 → 10 |
+| 150 ms | Chromium Metal | 59.3 → 55.2 | 34.8 → 35.2 | 10 → 10 |
+| 150 ms | Chromium Metal, 4× CPU slowdown | 155.1 → 132.9 | 26.1 → 28.4 | 10 → 10 |
+
+In eight separate Chromium Metal pairs the median of peak sampled renderer RSS fell from 143.36 to 136.81 MiB. Sampling started after attachment and ran roughly every 30 ms, so these figures exclude the GPU process and can miss short peaks. The adaptive offline page grew from 694,308 to 697,129 bytes (527,562 → 528,525 bytes with gzip). The ordinary small Walk page shrank from 45,093 to 44,881 bytes. The ordinary Foxfire and Quiver pages each grew by eight bytes.
+
+We kept game module compilation in the player. In six additional triples, starting it immediately before or after opening WebGL cut the throttled Chromium Metal title from 224.8 to 207.0 or 207.7 ms. The immediate sprite response rose from 75.7 to 87.4 or 86.1 ms. The machine had a median of 0% CPU idle in that experiment.
 
 On macOS SDL with desktop GL, six pairs with immediate demand reduced the median title draw through readback from 11.3 to 3.5 ms. The first resident sprite then took 8.0 ms, up from 0.5 ms. At 150 ms the corresponding medians were 9.4 → 3.8 ms and 1.3 → 4.7 ms. Each process opened a hidden 64 × 64 surface and read a pixel after each draw. Initializing SDL, the window and the context took about 300–340 ms at the median. This probe isolates rendering and excludes input processing, downloads and image decoding.
 
-In a diagnostic build on Linux arm64, Mesa completed the compact program on the first query. An instrumented repeat withheld that result for 23 polls. Walk cleared a 960 × 480 viewport before submitting the shader and finished both runs at hash `412284216` after 480 recorded inputs. The older module skipped the clear and reached the same hash. The macOS player, iPhone simulator and Android emulator also verified this recording. The Android test launcher supplied the replay arguments with the exported libraries and assets unchanged. Physical handset timing remains unverified.
+In a diagnostic Linux arm64 build, we ran Walk on Mesa with the current cartridge and an older one that lacks the clear path. Each ran once with the real completion query and once with the result withheld for 23 polls. The current module cleared a 960 × 480 viewport before shader submission. The older module waited for its shader before drawing. In all four runs SDL swapped the window before consuming any recorded input and verified 480 inputs at hash `412284216`. The macOS player, iPhone simulator and Android emulator also verified this recording. The Android test launcher supplied the replay arguments with the exported libraries and assets unchanged. Physical handset timing remains unverified.
+
+On SwiftShader without a shader completion query, six further triples tested two alternatives to joining after the fence. Waiting for a new draw list cut median input lateness from 138.2 to 0.3 ms at the 150 ms interval, but the sprite still took 257.8 ms from the request, up from 254.4 ms. With immediate input it took 430.5 instead of 391.1 ms. Asking the browser for idle time gave 294.6 and 387.4 ms respectively. We retained the original fence schedule.
+
+For the same Walk artwork, the portable Mac zip grew from 3,115,187 to 3,118,259 bytes. The game data, atlas and two streamed files matched byte for byte. At `1c37fd3` the Windows x64 zip was 3,205,886 bytes, the Android arm64 APK 4,613,504 bytes and the iPhone arm64 zip 3,056,197 bytes. The change from `331c2ef` to `1c37fd3` alone cost 42 bytes on Mac, 88 on Windows and none on Android. The iPhone zip shrank by 154 bytes. Each package check ran 100 trials (240,000 ticks) with play hash `a4f1e756065bd707`. Windows execution remains unverified.
 
 For ordinary pages, ten alternating pairs per game and browser compared `b412032` and `f98a4b7`. Each opened a fresh browser at 960 × 540 with seed 2 and polled a GPU fence after the first frame. The table gives medians in milliseconds. Other builds were running and median CPU idle time was 7%.
 
@@ -437,6 +477,18 @@ For ordinary pages, ten alternating pairs per game and browser compared `b412032
 | Walk, Chromium Metal with 4× CPU slowdown | 7 → 1.6 | 192.2 → 195.3 |
 
 The shorter link wait did not guarantee a faster frame. We dropped a similar experiment on ordinary native GL. Across ten pairs its median from context creation through readback went from 77.9 to 78.9 ms on Riftfall and 28.4 to 30.8 ms on Walk. Every output pixel matched.
+
+The [stage renderer](../platform/web/renderer.mjs) used by Wispwake starts each shader as its source arrives. When it has both, it submits the link and flushes while the images decode. An installed game still uses its verified assets. A failed revision keeps the previous picture and releases new objects. Context loss invalidates pending shader queries and handles. Run `node --test tests/sprite-renderer.mjs tests/ota-web-assets.mjs tests/ota-web-restore.mjs` to check this with a held atlas, a failed replacement and a lost or destroyed context.
+
+A separate local harness compared `1c37fd3` with `6702610` using ten alternating pairs of fresh browser processes per row. Wispwake supplied 234 draw packets, its atlas, lake and both shaders. Each timer starts at renderer preparation with WebGL already open. The last column includes a 960 × 540 RGBA readback. All 60 frames had the same pixel digest. All 30 new links were submitted before both bitmaps finished decoding.
+
+| Wispwake | Time to link submission | Time to first readback | Faster pairs |
+| --- | ---: | ---: | ---: |
+| WebKit | 58.0 → 11.5 ms | 97.5 → 87.5 ms | 7/10 |
+| Chromium Metal | 30.2 → 6.9 ms | 50.6 → 45.0 ms | 6/10 |
+| Chromium Metal, 4× CPU slowdown | 48.0 → 13.8 ms | 80.0 → 77.7 ms | 7/10 |
+
+The historical 898-tick Driftline replay also exercises this renderer. The full site test passed on Chromium Metal and WebKit. Stock headless Chromium used SwiftShader and missed the 18 s deadline under load before passing a separate run with the deadline unchanged. In an isolated diagnostic, the previous renderer finished in 20.9 and 28.8 s and the new renderer in 17.7 and 16.0 s. All four reached tick 898. These runs show the effect of load on a timed playback check. They are too few to establish a change in steady-state speed.
 
 #### Artwork measurements
 
