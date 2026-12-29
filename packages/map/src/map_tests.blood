@@ -331,7 +331,10 @@ test "the alpha of water says how far the shore is" (seed: u64) {
         for x in 0..128i64 {
             let alpha = (out[(y * 128 + x).to_u64()] >> 24).to_f64()
             let it = red(bare[(y * 128 + x).to_u64()])
-            if (x - y).abs() < 4 { assert x != y || alpha == 255.0 } else if it == 0 { assert alpha == 255.0 } else if it == 255 {
+            if (x - y).abs() < 4 { if x == y { assert alpha == 255.0 } else if it == 0 { assert alpha == 255.0 } else if alpha != 255.0 && it == 255 {
+                // Beside the line the depth is the true one or none, and nothing between.
+                assert (alpha - 254.0 + std.num.min(away(closed, x * 32 + 16, y * 32 + 16).sqrt() / 32.0 / 9.0, 1.0) * 254.0).abs() < 2.5
+            } } else if it == 0 { assert alpha == 255.0 } else if it == 255 {
                 // A pixel has 32 units.
                 let want = 254.0 - std.num.min(away(closed, x * 32 + 16, y * 32 + 16).sqrt() / 32.0 / 9.0, 1.0) * 254.0
                 assert (alpha - want).abs() < 2.5
@@ -528,6 +531,9 @@ test "colors mix as they should" {
     assert out[0] == 0xffc08040
     let half = show(bytes, 8, Piece {}, [Rule { layer: "land", color: 0xff804080 }], [])?
     for (shift, want) in [(0u32, 128i64), (8, 64), (16, 32)] { assert ((half[0] >> shift & 255).to_i64() - want).abs() <= 1 }
+    // The alpha of water is its depth. A color that covers half of it or more takes it away, and a picture never does.
+    for (k, want) in [(0u32, 16u32), (127, 16), (128, 255), (256, 255)] { assert blend(0xffffffff, k, 0x10203040) >> 24 == want }
+    assert lay(0x80404040, 200, 0x10203040) >> 24 == 16 && cover_up(0x80404040, 0x10203040) >> 24 == 16
     // Any strength over any ground stays between the two.
     for a in 0..256u32 { for k in [0u32, 1, 127, 128, 255, 256] { for under in [0xff000000u32, 0xffffffff, 0xff0180fe] {
         let c = lay(a << 24 | a << 16 | a << 8 | a, k, under)

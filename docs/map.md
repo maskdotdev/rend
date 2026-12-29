@@ -32,7 +32,8 @@ painter.paint(ground, bytes, map.Piece { deeper: 1, x: 1, y: 0 }, 0x24495eff, ru
 | `width` | Makes it a line of so many 256ths of a pixel, up to 4096 pixels. Without one, areas are filled |
 | `dash`, `gap` | Along the line, in 256ths of a pixel. If both together are less than a pixel, the line is paler instead |
 | `round` | Whether a line ends round, by default yes |
-| `rim` | Draws the line along the rim of areas and only on their inside, so half of its width shows. Where a tile cuts an area off there is no rim |
+| `rim` | Draws the line along the rim of areas and only on their inside, so half of its width shows. No rim lies where a tile cuts an area off, or where two areas with a rim touch, such as a river and the sea |
+| `depth` | Writes into the alpha of areas how far each pixel is from their rim, see [below](#let-water-move) |
 | `picture`, `share` | The number of a picture over the color, from 1, and how much of it shows, up to 256 |
 
 A picture is premultiplied RGBA that repeats without a seam. It is fixed to the world and not to the tile, so give `tile_x` and `tile_y` in the piece and it goes on from one tile to the next. `repeat` says how many pixels wide one repeat is painted, smoothly larger or smaller. Clouds of light and shade hold no detail, so a small picture that is drawn eight times as large looks the same and needs a 64th of the memory. Do not shrink one to less than half, or its details flicker.
@@ -44,7 +45,7 @@ let pictures = [
 ]
 ```
 
-**A soft shore is a few rims on top of each other**, wide and pale first, narrow and bright last. Put rims of the same `layer` and `only` one after the other. Then the painter works out only once what lies inside.
+**A soft shore is a few rims on top of each other**, wide and pale first, narrow and bright last. Put rims of the same `layer` and `only` one after the other. The painter then works out once how far each pixel is from the shore, so eight lines cost as much as one, also along a coast full of docks. A rim reaches up to 512 pixels inwards.
 
 ```blood
 map.Rule { layer: "water", color: 0x54a4ba0c, width: 28 * 256, rim: true },
@@ -53,6 +54,23 @@ map.Rule { layer: "water", color: 0xdef3fa6b, width: 1 * 256, rim: true }
 ```
 
 **All shapes of one rule go down together.** Two houses that share a wall show no line between them, crossing roads of one rule do not darken each other, and 2,600 houses cost one pass. For a border around a road, paint it once in the darker color and a little wider, and then once more.
+
+### Let water move
+
+A picture stands still. For water that moves, leave the waves and the shore out of the rules and write the distance to the shore instead. It goes into the alpha, which is 255 everywhere else, so it needs no memory of its own.
+
+```blood
+map.Rule { layer: "water", color: 0x24495eff },
+map.Rule { layer: "water", depth: 80 * 256 },
+map.Rule { layer: "roads", color: 0x504f47ff, width: 20 * 256 }
+```
+
+The alpha of water is 254 right at the shore and 0 from 80 pixels on. A shader reads it with the color, leaves at once for all that is 255 and draws the rest: a line of foam at `fract(distance / 15.0 + time * 0.2)` runs towards every coast there is. What is painted later, such as a road on a bridge, takes the alpha back to 255. Pictures leave it as it is.
+
+- Use one `depth` rule for all waters that touch, not one for each kind, or a thin line can show between them.
+- The distance jumps beside a bridge. Between two such pixels a smooth texture gives values that mean nothing. If the smooth and the nearest one differ by much, take the nearest.
+- Keep the picture straight. A browser that is told to premultiply it turns deep water black.
+- Moving water draws the screen again and again. Do that at 30 pictures a second, stop when none is in view, and stand still for people who ask for less motion.
 
 The package does not draw names. Letters stay sharp only if the game draws them itself, at the size of the moment.
 
@@ -80,10 +98,10 @@ With two pictures over all the land, two over the water and a shore of eight rim
 
 | Tile, zoom 15 | Plain, native | Everything, native | Everything, WebAssembly in V8, with reading |
 | --- | ---: | ---: | ---: |
-| Midtown Manhattan | 11.0 ms | 14.8 ms | 21.9 ms |
-| Tokyo, many canals | 11.3 ms | 21.1 ms | 29.3 ms |
-| Central Park | 4.1 ms | 12.7 ms | 19.4 ms |
-| Open sea | 0.6 ms | 3.8 ms | 7.0 ms |
+| Midtown Manhattan | 11.0 ms | 15.4 ms | 21.7 ms |
+| Tokyo, many canals | 11.3 ms | 19.8 ms | 27.5 ms |
+| Central Park | 4.1 ms | 12.2 ms | 18.7 ms |
+| Open sea | 0.6 ms | 4.6 ms | 8.3 ms |
 
 A picture is painted in bands of at most 256 rows, every rule for one band and then the next. What is worked on stays in the cache that way, and a painter keeps about 1 MiB whatever the size of the picture.
 
