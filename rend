@@ -23,6 +23,7 @@
 #   ./rend runs GAME       see what they did, where they stopped and what they said
 #   ./rend devices GAME    play the same 10,000 ticks on every device and compare every bit
 #   ./rend pace GAME       measure how smoothly a device shows a game at its full resolution
+#   ./rend proof GAME      say what an exported version has shown on real devices and what is still open
 #   ./rend line SERVER     put a slow, uneven or breaking line between your page and its server
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
@@ -183,7 +184,7 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/new|help/games|help/pack|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/line|help/runs) shift; set -- "$1" --help ;;
+    help/new|help/games|help/pack|help/render|help/studio|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/proof|help/line|help/runs) shift; set -- "$1" --help ;;
 esac
 case ${1:-}/${2:-} in
     studio/--help|studio/-h|studio/help) cat "$root/studio/help.txt"; exit ;;
@@ -200,6 +201,8 @@ game_command=
 case ${1:-} in
     inspect|fork|check|tune|render) recording_command=1 ;;
     run|runs) game_command=1 ;;
+    # Only a note replays a recording, which needs the compiler.
+    proof) if [ "${2:-}" = note ]; then recording_command=1; fi ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay)
         if [ ! -f "${2:-}" ] && is_game "${2:-}"; then
@@ -520,7 +523,7 @@ case $project_command in
         shift
         exec "$fonts" "$root" "$@"
         ;;
-    new|games|pack|playtest|projects-path)
+    new|games|pack|playtest|proof|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood

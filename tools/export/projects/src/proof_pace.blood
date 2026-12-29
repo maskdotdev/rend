@@ -1,0 +1,254 @@
+namespace projects
+
+// How a measurement of ./rend pace holds up against the sustained target. Every number is counted again from the raw
+// rows. tools/pixels/pace.mjs wrote a summary into the same file, and this never reads it.
+
+priv const PROOF_HZ: f64 = 60.0
+priv const PROOF_SECONDS: f64 = 1200.0
+priv const PROOF_WINDOW: f64 = 120000.0 // ms at each end that are compared with each other
+priv const PROOF_MISSED: f64 = 0.01
+priv const PROOF_STALL: f64 = 100.0 // ms
+
+/// Statistics of a list of intervals in milliseconds. `missed` counts intervals of the target rate.
+@derive(Copy)
+priv struct ProofSpan { count: u64, ms: f64, p50: f64, p95: f64, worst: f64, missed: u64, stalls: u64 }
+
+/// `gaps` lie between the callbacks that asked for pictures and `seen` between pictures that the display reported.
+/// `unknown` counts receipts that never came although a later one did. `about` has everything but the raw lists.
+priv struct ProofPace {
+    about: std.json.Value,
+    gaps: Vec<f64>,
+    seen: Vec<f64>,
+    receipts: bool,
+    dropped: u64,
+    unknown: u64,
+    work: Vec<f64>,
+    card: Vec<f64>,
+}
+
+@derive(Copy, Eq)
+priv enum ProofState { Proven, Failed, Waived, Contested, Incomplete, Stale, Missing }
+
+/// One measurement with its verdict. `steady30` is a result of its own and never repairs the one at 60 Hz.
+priv struct ProofRun {
+    state: ProofState,
+    steady30: bool,
+    estimate: bool,
+    why: Vec<str>,
+    all: ProofSpan,
+    first: ProofSpan,
+    last: ProofSpan,
+}
+
+// ---- Reading ----
+
+priv fn proof_pace_read(bytes: [u8]) -> ProofPace fails { Invalid } {
+    try { proof_pace_parse(bytes)? } catch {
+        bad => fail Invalid { message: "it is no complete measurement (${bad.format()})" },
+    }
+}
+
+priv fn proof_pace_parse(bytes: [u8]) -> ProofPace fails { std.json.Bad } {
+    let p = std.json.Pull.new(bytes)
+    let about = std.json.object()
+    let found = ProofPace {
+        about: .Null, gaps: [], seen: [], receipts: false, dropped: 0, unknown: 0, work: [], card: [],
+    }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        let name = std.json.key_str(key)?
+        let kind = p.peek_kind()?
+        if kind == .Array && name == "rows" { proof_pace_rows(mut p, mut found)? }
+        else if kind == .Array && name == "receipts" { proof_pace_receipts(mut p, mut found)? }
+        else if kind == .Array && name == "card" {
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { found.card.push(p.read_f64()?) }
+        }
+        else { about.push(name, std.json.Value.parse_bytes(p.read_raw()?)?) }
+    }
+    found.about = about.finish()
+    found
+}
+
+priv fn proof_pace_rows(mut p: std.json.Pull, mut found: ProofPace) fails { std.json.Bad } {
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        p.enter_array()?
+        let work = 0.0
+        let i = 0u64
+        while p.next_elem_kind()? is .Some(_) {
+            let n = p.read_f64()?
+            if i == 0 { found.gaps.push(n) }
+            else if i < 4 { work += n }
+            i += 1
+        }
+        found.work.push(work)
+    }
+}
+
+// A dropped picture leaves a longer gap behind it. One without an answer ends the count, because nobody knows whether
+// it was seen. The last few have none when the player closes, and nothing follows them.
+priv fn proof_pace_receipts(mut p: std.json.Pull, mut found: ProofPace) fails { std.json.Bad } {
+    found.receipts = true
+    let last: Option<f64> = .None
+    let waiting = 0u64
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        p.enter_array()?
+        let i = 0u64
+        while p.next_elem_kind()? is .Some(kind) {
+            if i != 1 { p.skip_value()? }
+            else if kind == .Null {
+                p.read_null()?
+                last = .None
+                waiting += 1
+            }
+            else {
+                let at = p.read_f64()?
+                found.unknown += waiting
+                waiting = 0
+                if at == -1.0 { found.dropped += 1 }
+                else {
+                    if last is .Some(before) { found.seen.push(at - before) }
+                    last = .Some(at)
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+// ---- Counting ----
+
+/// The same rank as pace.mjs: the value below which `part` of the list lies.
+priv fn proof_rank(sorted: [f64], part: f64) -> f64 {
+    if sorted.len() == 0 { return 0.0 }
+    let at = std.f64.floor(part * sorted.len().to_f64()).to_u64()
+    sorted[if at < sorted.len() { at } else { sorted.len() - 1 }]
+}
+
+priv fn proof_span(gaps: [f64], hz: f64) -> ProofSpan {
+    let every = 1000.0 / hz
+    let sorted: Vec<f64> = []
+    let ms = 0.0
+    let missed = 0u64
+    let stalls = 0u64
+    for gap in gaps {
+        sorted.push(gap)
+        ms += gap
+        let beats = std.f64.floor(gap / every + 0.5)
+        if beats > 1.0 { missed += beats.to_u64() - 1 }
+        if gap > PROOF_STALL { stalls += 1 }
+    }
+    sorted.sort_by({ (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    ProofSpan {
+        count: gaps.len(), ms, p50: proof_rank(sorted, 0.5), p95: proof_rank(sorted, 0.95), worst: proof_rank(sorted, 1.0), missed, stalls,
+    }
+}
+
+priv fn proof_share(span: ProofSpan) -> f64 {
+    let all = span.count + span.missed
+    if all == 0 { 0.0 } else { span.missed.to_f64() / all.to_f64() }
+}
+
+/// Where the first two minutes end and the last two begin.
+priv fn proof_window(gaps: [f64]) -> (u64, u64) {
+    let first = 0u64
+    let sum = 0.0
+    while first < gaps.len() && sum < PROOF_WINDOW {
+        sum += gaps[first]
+        first += 1
+    }
+    let last = gaps.len()
+    sum = 0.0
+    while last > 0 && sum < PROOF_WINDOW {
+        last -= 1
+        sum += gaps[last]
+    }
+    (first, last)
+}
+
+// ---- Judging ----
+
+/// The facts without which a measurement belongs to no build and no device.
+priv fn proof_pace_missing(about: std.json.Value) -> Vec<str> {
+    let missing: Vec<str> = []
+    let host = field(about, "host")
+    let power = field(about, "power")
+    for (name, value) in [("content", field(about, "content")), ("target", field(about, "target")), ("time", field(about, "at")),
+        ("model", field(host, "model")), ("system", field(host, "os")), ("renderer", field(about, "gpu")), ("power source", field(power, "source"))] {
+        if (value.as_str() ?? "") == "" { missing.push(name.clone()) }
+    }
+    if field(about, "size").len() != 2 { missing.push("resolution") }
+    if field(about, "ticks").as_u64().is_none() { missing.push("simulated ticks") }
+    // Zero is the honest answer of a browser that cannot know.
+    if field(about, "refresh").as_f64().is_none() { missing.push("refresh rate") }
+    missing
+}
+
+priv fn proof_software(gpu: str) -> bool {
+    for name in ["SwiftShader", "llvmpipe", "softpipe", "Software", "Basic Render"] { if gpu.contains(name) { return true } }
+    false
+}
+
+/// `content` is the digest of the candidate. Whatever says that a run proves nothing comes before its numbers.
+priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
+    let about = pace.about
+    let shown = pace.receipts && pace.seen.len() > 0
+    let gaps = if shown { pace.seen.clone() } else { pace.gaps.clone() }
+    let all = proof_span(gaps, PROOF_HZ)
+    let window = proof_window(gaps)
+    let run = ProofRun {
+        state: .Incomplete, steady30: false, estimate: !shown, why: [], all,
+        first: proof_span(gaps[..window.0], PROOF_HZ), last: proof_span(gaps[window.1..], PROOF_HZ),
+    }
+    if (field(about, "schema").as_str() ?? "") != "rend.pace.1" {
+        run.why.push("an older format that names no build")
+        return run
+    }
+    let missing = proof_pace_missing(about)
+    if missing.len() > 0 {
+        run.why.push("it lacks the ${std.text.join(missing, ", ")}")
+        return run
+    }
+    if (field(about, "content").as_str() ?? "") != content {
+        run.state = .Stale
+        run.why.push("it measured other content")
+        return run
+    }
+    let host = field(about, "host")
+    if field(host, "physical").as_bool() != .Some(true) { run.why.push("nobody confirmed physical hardware") }
+    if field(about, "headless").as_bool() == .Some(true) { run.why.push("no display was attached to the browser") }
+    if proof_software(field(about, "gpu").as_str() ?? "") { run.why.push("no graphics card drew it") }
+    if field(about, "hidden").as_bool() != .Some(false) { run.why.push("it was in the background for a while") }
+    if gaps.len() == 0 { run.why.push("it has no pictures") }
+    if pace.unknown * 1000 > pace.seen.len() { run.why.push("${pace.unknown} pictures have no presentation result") }
+    // The rows cover the whole measurement. The first and last receipt can lie a few pictures inside it.
+    let seconds = proof_span(pace.gaps, PROOF_HZ).ms / 1000.0
+    if seconds < PROOF_SECONDS { run.why.push("it lasted ${report_fixed(seconds, 1)} of ${PROOF_SECONDS.to_u64()} seconds") }
+    else if shown && all.ms < seconds * 990.0 { run.why.push("presentation results cover only ${report_fixed(all.ms / 1000.0, 1)} seconds") }
+    if run.why.len() > 0 { return run }
+    // Other work on the same machine can make a good build look bad and is no reason for a good one either.
+    let cores = field(host, "cores").as_f64() ?? 0.0
+    let load = field(about, "loads")
+    if field(host, "local").as_bool() == .Some(true) {
+        let most = 0.0
+        for i in 0..load.len() { most = std.f64.max(most, (load.at(i) ?? .Null).as_f64() ?? 0.0) }
+        if cores <= 0.0 || load.len() == 0 || most > cores / 2.0 {
+            run.state = .Contested
+            run.why.push(if cores <= 0.0 || load.len() == 0 { "nobody noted how busy the computer was" }
+                else { "the computer was busy, with a load of ${report_fixed(most, 1)} on ${cores.to_u64()} processors" })
+            return run
+        }
+    }
+    let rate = (field(about, "ticks").as_u64() ?? 0).to_f64() / seconds
+    let steady = rate > PROOF_HZ * 0.99 && rate < PROOF_HZ * 1.01
+    if !steady { run.why.push("the game ran at ${report_fixed(rate, 2)} instead of 60 ticks a second") }
+    let share = proof_share(all)
+    if share >= PROOF_MISSED { run.why.push("${report_fixed(share * 100.0, 2)}% of the intervals at 60 Hz were missed") }
+    if all.stalls > 0 { run.why.push("${report_count(all.stalls, "wait")} took longer than 100 ms, up to ${report_fixed(all.worst, 1)}") }
+    run.state = if run.why.len() == 0 { .Proven } else { .Failed }
+    let slow = proof_span(gaps, 30.0)
+    run.steady30 = steady && all.stalls == 0 && proof_share(slow) < PROOF_MISSED && all.p50 > 30.0 && all.p50 < 37.0
+    run
+}

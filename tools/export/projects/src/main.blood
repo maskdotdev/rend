@@ -186,8 +186,9 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
             std.sys.Stdio.write_out(packed)?
             return 0
         }
-        if args.len() >= 3 && core_among(["new", "check", "tune"], args[2]) {
+        if args.len() >= 3 && core_among(["new", "check", "tune", "proof"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
+                else if args[2] == "proof" { proof_command(args[0], args[1], args[3..])? }
                 else { assessment_command(args[0], args[1], args[2], args[3..])? }
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
             return result.1
@@ -197,7 +198,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
         0
     } catch {
         Invalid { message } => {
-            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
+            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune", "proof"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
             else { std.sys.Stdio.eprintln(message) }
             1
         },
