@@ -39,7 +39,7 @@
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
 set -eu
 
-blood_version=0.0.19
+blood_version=0.0.26
 if [ -L "$0" ]; then
     entry=$(readlink -f "$0")
 else
