@@ -34,14 +34,14 @@ fi
 
 # A project outside the workspace and a catalog with only Blood sources and game data.
 mkdir -p "$dir/catalog/tools/export" "$dir/catalog/tools/pixels/worker" "$dir/catalog/examples"
-cp "$dir/src/rend" "$dir/catalog/"
+cp "$dir/src/rend" "$dir/src/package.lock" "$dir/catalog/"
 cp -R "$dir/src/tools/export/projects" "$dir/catalog/tools/export/"
 cp -R "$dir/src/tools/pixels/worker/src" "$dir/catalog/tools/pixels/worker/"
 cp tools/pixels/worker/package.blood tools/pixels/worker/*.blood.in "$dir/catalog/tools/pixels/worker/"
 cp -R "$dir/src/engine" "$dir/catalog/"
 cp -R engine/shaders "$dir/catalog/engine/"
 mkdir -p "$dir/catalog/platform"
-cp -R "$dir/src/platform/quads" "$dir/catalog/platform/"
+cp -R "$dir/src/platform/quads" "$dir/src/platform/agents" "$dir/catalog/platform/"
 cp -R templates/lantern "$dir/catalog/examples/"
 cp -R templates "$dir/catalog/"
 cp -R "$dir/src/examples/sunskip" "$dir/catalog/examples/"
@@ -65,11 +65,15 @@ cp tests/riftfall/cases/46-win.rfr tests/riftfall/cases/46-loss.rfr "$dir/catalo
 # The rules of the siege with the program that searches them. Its artwork stays behind too, so no page is built.
 mkdir -p "$dir/catalog/tools/siege"
 cp -R "$dir/src/tools/siege/worker" "$dir/src/tools/siege/lab" "$dir/src/tools/siege/bridge" "$dir/catalog/tools/siege/"
-cp -R "$dir/src/examples/siege" "$dir/catalog/examples/"
+# Include the game that depends on the siege library, as discovery rejects orphan packages.
+cp -R "$dir/src/examples/siege" "$dir/src/examples/emberfall" "$dir/catalog/examples/"
+cp examples/emberfall/export.json "$dir/catalog/examples/emberfall/"
+mkdir -p "$dir/catalog/examples/emberfall/assets"
+cp examples/emberfall/assets/pack.json "$dir/catalog/examples/emberfall/assets/"
 cp examples/siege/cases/last-stand.json "$dir/catalog/siege-stand.json"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
 cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
-printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
+printf '%s\n' 'Workspace { members: ["engine", "examples/siege", "examples/emberfall"] }' > "$dir/catalog/workspace.blood"
 
 # Blank atlas and bough for the native Foxfire generator. The three on-frame
 # eyes must come from the generator itself.
@@ -106,6 +110,7 @@ done
         ./rend games lantern --json > by-name
         wait "$reader"
         grep -qF '"name":"lantern"' games
+        grep -qF '"name":"emberfall"' games
         ./rend new "../my game" --quality light --json > created
         grep -qF '"name":"mygame"' created
         ./rend games "../my game" --json > fresh
@@ -299,8 +304,8 @@ done
         test "$(tail -n 1 answers | grep -cF '"ok":false')" = 1
         ./rend siege convert siege-short.json --save siege-short.emb > converted
         test -s siege-short.emb
-        ./rend siege build --target module > built
-        ./rend siege batch > library
+        CC="$BLOOD_CC" ./rend siege batch > library
+        grep -qF '"library":' library
         # A name that is taken, a changed result and options that mean nothing leave nothing behind.
         sed 's/a09d75701ae50685/a09d75701ae50686/' siege-short.json > siege-wrong.json
         for wrong in 'playtest --ticks 9 --save siege-short.json' 'replay siege-wrong.json' 'replay siege-absent.json' \
@@ -460,6 +465,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         PATH=$dir/bin
         BLOOD_WASM_LD=$wasm_ld
         export PATH BLOOD_WASM_LD
+        (cd "$dir/catalog" && ./rend siege build --target module > built && grep -qF '"wasm":' built)
         ./rend export --help > help
         grep -qF './rend export check' help
         ./rend new ../moth > created
