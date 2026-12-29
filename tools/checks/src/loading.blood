@@ -1,0 +1,309 @@
+// ./tools/checks/run loading [--browser] [--cost]
+// A walk through six rooms, each with the pictures of two files that arrive while it runs. Two of them fit at once. This part needs
+// no browser: settings, the finished page and its picture kernel, the rules with their messages and every command.
+namespace checks
+
+/// The message with the first two pictures: kind, length, then a place and a file for each.
+priv const ROOMS_BOTH: [u32; 6] = [4, 4, 0, 1, 1, 2]
+priv const ROOMS_PICTURES: u64 = 6
+
+priv fn loading(root: str, browser: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Net, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "loading", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("walk")?
+    if browser {
+        // Each browser has a game of its own, because one of its pictures changes while it runs.
+        let copy = b.fixture("walk")?
+        let (one, two) = all { rooms_open(b, "chromium", place)?, rooms_open(b, "webkit", copy)? }
+        say(one)
+        say(two)
+        return
+    }
+    let game = b.with(place, [])?
+    let (other, empty) = (b.fixture("walk")?, b.fixture("walk")?)
+    let _ = all { rooms_settings(b, other)?, rooms_download(b, place, game)?, rooms_shared(b, place, game)?, rooms_empty(b, empty)?, rooms_played(b, place, game)? }
+    say("Picture requests, malformed batches, empty pages, the picture kernel, replay, sheet and fork passed")
+}
+
+priv fn rooms_wanted(places: str, files: str) -> str { "{ \"places\": $places, \"files\": $files }" }
+
+/// What no game may ask for, then one with every kind of message at once.
+priv fn rooms_settings(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let files = r#"["one.png", "two.webp", "three.png", "four.webp", "five.webp", "six.png"]"#
+    for bad in [rooms_wanted("0", files), rooms_wanted("14", files), rooms_wanted("1.5", files), rooms_wanted("2", "[]"), rooms_wanted("2", r#"["../art.png"]"#),
+        rooms_wanted("2", r#"["art.jpg"]"#)] {
+        b.never(place, [("pictures", bad.clone())], "pictures")?
+    }
+    let atlas = std.text.join(["\"one.png\"" for _ in 0..13], ", ")
+    b.never(place, [("presentation", "{ \"atlas\": [$atlas] }")], "14 atlas")?
+    b.never(place, [("renderer", "\"pixels\"")], "quads")?
+
+    let mixed = b.with(place, [("messages", r#"{ "queue": 1, "words": 1 }"#), ("fingers", "1"), ("typing", r#"{ "fields": 1, "bytes": 4 }"#),
+        ("screen", r#"{ "min": [128, 64], "max": [128, 64] }"#)])?
+    // Typed text and a finger in the tick in which the pictures arrive.
+    write(b.kept("mixed-steps"), r#"[{"keys":1},{"keys":"none"},{"keys":"none","fingers":[[0,0,0]],"typed":{"field":1,"text":"ABCD"}}]"#)?
+    let run = b.report(["playtest", place.clone(), "--inputs", "mixed-steps", "--save", "mixed-run"])?
+    let world = b.machine(mixed)?
+    let tape = tape_read(mixed, bytes_of(b.kept("mixed-run"))?)?
+    let typed: Vec<u32> = [3, 4, 1, 0, 4, 0x44434241]
+    typed.append_move(ROOMS_BOTH.to_vec())
+    let mail = tape.ticks[2].mail.clone()
+    need(mail.len() == 15 && mail[..2].to_vec() == [2u32, 1].to_vec() && mail[3..].to_vec() == typed, "The mail with text and pictures is ${shown(mail)}")?
+    world.replay(tape)?
+    same(world.hash().to_u64(), count(run, "hash")?, "The end of the mixed run")?
+
+    match try { world.reset(1, ROOMS_BOTH)? } {
+        .Ok(_) => fail Wrong { message: "A run may not begin with pictures" },
+        .Err(Wrong { message }) => need(message.contains("refused"), message)?,
+    }
+    world.reset(1, [])?
+    world.tick(1, 0, 0, [])?
+    // Half messages, places and files that do not exist, a place twice and a file that nobody asked for.
+    let wrong: Vec<Vec<u32>> = [[4, 0], [4, 1, 0], [4, 2, 0, 0], [4, 2, 0, 2], [4, 2, 1, 7], [4, 4, 0, 1, 2, 2], [4, 4, 0, 1, 0, 1], [4, 4, 0, 1, 1, 1]]
+    for bad in wrong {
+        let all: Vec<u32> = [16, 1, 42]
+        all.append_cloned(bad)
+        world.refuses(all)?
+    }
+    // Every message of the engine and the whole queue of the adapter fit into one tick.
+    let full: Vec<u32> = [16, 1, 42, 1, 6, 128, 64, 0, 0, 0, 0, 2, 1, 0]
+    full.append_move(typed)
+    world.tick(0, 0, 0, full)?
+    same(world.state()[2..].to_vec(), [2u32, 1, 2].to_vec(), "The world with every message at once")?
+    world.refuses(ROOMS_BOTH)?
+}
+
+/// Another setting in the settings of a game.
+priv fn rooms_with(project: std.json.Value, name: str, value: u64) -> std.json.Value fails { Wrong } {
+    let all = std.json.object()
+    for one in names_in(project) { if one != name { all.push(one, at(project, one)?) } }
+    all.push(name, std.json.Value.from_u64(value))
+    all.finish()
+}
+
+/// The pictures in an offline page, still as text.
+priv fn rooms_embedded(page: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in page.split("id=\"picture")[1..] {
+        let from = part.find("\">") ?? continue
+        out.push(part[from + 2..part.find("<") ?? part.len()].clone())
+    }
+    out
+}
+
+/// The offline page holds the files as they are, and a damaged page is refused.
+priv fn rooms_download(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let targets = parsed(b.ask(["targets", ""], game.encode())?)?
+    need(targets.len() > 4, "The game goes nowhere: ${targets.encode()}")?
+    for i in 0..targets.len() {
+        let target = text(targets, "$i.target")?
+        same(text(targets, "$i.player")?, if target == "web" || target == "online" { "session" } else { "portable" }, "The player for $target")?
+    }
+    let mac = b.asked(["app-build"], "{\"project\":${game.encode()},\"options\":{}}")?
+    need(mac.code != 0 && mac.err.contains("--target macos"), "The Mac player cannot load pictures and says ${mac.err}")?
+
+    let file = b.kept("download.html")
+    let size = count(parsed(b.ask(["page-export", "web", "1", file.clone()], game.encode())?)?, "downloadBytes")?
+    let _ = b.ask(["page-check", "web", "1", file.clone()], game.encode())?
+    let large = b.asked(["page-check", "web", "1", file.clone()], rooms_with(game, "downloadLimit", size - 1)?.encode())?
+    need(large.code != 0 && large.err.contains("must stay under"), "A page of $size bytes passed a smaller limit: ${large.err}")?
+
+    let page = read(file)?
+    let shown = rooms_embedded(page)
+    let files = at(game, "pictures.files")?
+    same(shown.len(), ROOMS_PICTURES, "The pictures of the page")?
+    for i in 0..shown.len() {
+        let own = text(files, "$i")?
+        need(squares_plain(shown[i])? == bytes_of("$place/${own[(own.rfind("/") ?? 0) + 1..]}")?, "The page has another picture ${i + 1}")?
+    }
+    // A PNG that says it is 4097 pixels wide, a picture of another kind, one that ends early, nothing, and one that is not there.
+    let wide = squares_plain(shown[0])?
+    std.bytes.store_u32_be_slice(mut wide, 16, 4097)
+    let damaged: Vec<(str, str)> = [
+        (page.replace(shown[0], std.enc.base64_str(wide, .Standard)), "multiples of 8"),
+        (page.replace(shown[1], shown[0]), "PNG or WebP"), (page.replace(shown[1], shown[1][..shown[1].len() - 4]), "PNG or WebP"),
+        (page.replace(shown[1], "AAAA"), "PNG or WebP"), (page.replace("id=\"picture6\"", "id=\"missing\""), "missing pictures")]
+    let lanes = [i for i in 0..damaged.len()]
+    let told = std.tasks.par_map_dynamic(lanes, 1, { i => try { rooms_refused(b, game, damaged[i].0, damaged[i].1, "damaged-$i.html")? } })
+    for one in told { if one is .Err(Wrong { message }) { fail Wrong { message: message.clone() } } }
+    rooms_strips(page)?
+}
+
+priv fn rooms_refused(b: Bench, game: std.json.Value, page: str, word: str, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    write(b.kept(name), page)?
+    let done = b.asked(["page-check", "web", "1", b.kept(name)], game.encode())?
+    need(done.code != 0 && done.err.contains(word), "$name should be refused with '$word': ${done.err}")?
+}
+
+/// The page of ./rend share gets its pictures as files that a browser may keep.
+priv fn rooms_shared(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let file = text(parsed(b.ask(["page-pictures"], game.encode())?)?, "0")?
+    let s = b.serve(["share", place.clone(), "--port", "0"])?
+    defer serving_leave(move s)
+    let url = "${s.starts("http:")?.split(" ")[0]}/${text(game, "name")?}/"
+    let _ = s.starts("Ready: ")?
+    let own = b.kept("shared")
+    let policy = line_with(rooms_got(b, url, own)?, "content-security-policy:")
+    need(policy.contains("worker-src blob:"), "The shared page may start no worker: $policy")?
+    need(!read(own)?.contains("id=\"picture1\""), "The shared page has its pictures inside")?
+    need(line_with(rooms_got(b, "$url$file", own)?, "cache-control:").contains("immutable"), "A browser asks for a shared picture again")?
+    need(rooms_got(b, "${url}files/unknown.bin", own)?.split("\n")[0].contains(" 404"), "An unknown file is there")?
+}
+
+/// The head of an answer. Its body goes into the file.
+priv fn rooms_got(b: Bench, url: str, file: str) -> str needs { std.sys.Process } fails { Wrong } {
+    let got = ran("/usr/bin/curl", ["-sS", "-D", "-", "-o", file.clone(), "--max-time", "20", url.clone()], b.outside, [])?
+    need(got.code == 0, "$url: ${got.err}")?
+    got.out
+}
+
+/// The first line that begins like this, whatever its case.
+priv fn line_with(said: str, mark: str) -> str {
+    for line in said.split("\n") { if line.lower().starts_with(mark) { return line.trim().clone() } }
+    ""
+}
+
+/// Rules that draw a picture before it arrived, and others that want a seventh of six.
+priv fn rooms_empty(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let rules = "$place/src/walk.blood"
+    edited(rules, "w.ready[i] == 0", "false")?
+    b.refuses(["playtest", place.clone(), "--save", "empty-run"], "empty picture place")?
+    edited(rules, "if false", "if w.ready[i] == 0")?
+    edited(rules, "place) % 6 + 1", "place) % 6 + 2")?
+    b.refuses(["playtest", place.clone(), "--save", "empty-run"], "tick 4 refused keys 1")?
+    need(!there(b.kept("empty-run")), "A refused run was saved")?
+}
+
+/// The two pictures that the world wants. The high bit is set until they arrive, the one below it only in the tick that asked.
+pub fn Machine.wanted(m: Machine) -> Vec<u32> {
+    let past = m.see(m.past)
+    past[past.len() - whole(m.project, "pictures.places")..].to_vec()
+}
+
+priv fn rooms_played(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let world = b.machine(game)?
+    world.reset(1, [])?
+    world.tick(1, 0, 0, [])?
+    same(world.wanted(), [0xc0000001u32, 0xc0000002].to_vec(), "What the first room asks for in its first tick")?
+    world.tick(1, 0, 0, [])?
+    world.refuses(ROOMS_BOTH)?
+    world.tick(0, 0, 0, [])?
+    same(world.wanted(), [0x80000002u32, 0x80000003].to_vec(), "What the second room waits for")?
+    world.tick(0, 0, 0, [4, 4, 0, 2, 1, 3])?
+    same(world.draw()?[19..21].to_vec(), [2u32, 3].to_vec(), "The pictures of the frame")?
+    world.tick(2, 0, 0, [])?
+    same(world.draw()?[19..21].to_vec(), [0u32, 0].to_vec(), "The pictures of an empty frame")?
+
+    let run = b.report(["playtest", place.clone(), "--save", "run"])?
+    let hash = count(run, "hash")?
+    same(count(run, "metrics.arrivals")?, 12, "The pictures that arrived")?
+    let saved = tape_read(game, bytes_of(b.kept("run"))?)?
+    same(saved.ticks[2].mail.clone(), ROOMS_BOTH.to_vec(), "The first pictures in the recording")?
+    world.replay(saved)?
+    let (trial, replay, fork) = all {
+        b.report(["playtest", place.clone(), "--trials", "1"])?,
+        b.report(["replay", place.clone(), "run", "--sheet", "sheet.png"])?,
+        b.report(["fork", place.clone(), "run", "--at", "1", "--keys", "none", "--policy", "walk", "--save", "child"])?
+    }
+    for one in [("the same trial", trial), ("the replay", replay), ("the fork", fork)] { same(count(one.1, "hash")?, hash, "The end of ${one.0}")? }
+    // Flat pictures have few colors, so the sheet only has to differ from an empty one.
+    let sheet = picture_bytes(b.kept("sheet.png"))?
+    need(!likeness(sheet, Vec.filled(sheet.len(), 0u8), 128)?.alike, "The sheet is empty")?
+
+    // Good checksums, but a second batch in one tick and a batch longer than the game has places.
+    let twice = ROOMS_BOTH.to_vec()
+    twice.append_move(ROOMS_BOTH.to_vec())
+    let batches: Vec<(Vec<u32>, str)> = [(twice, "engine message"), ([4, 6, 0, 1, 1, 2, 0, 1], "too long")]
+    for i in 0..batches.len() {
+        let bad = tape_new(game, 1)?
+        for _ in 0..3 { bad.add(0, 0, 0, [])? }
+        bad.ticks[2].mail = batches[i].0.clone()
+        try { std.sys.Fs.write(b.kept("bad-$i"), bad.closed(0))? } catch { e => fail file_trouble(e) }
+        b.refuses(["replay", place.clone(), "bad-$i"], batches[i].1)?
+    }
+}
+
+// ---- The picture kernel ----
+
+priv struct Kernel { module: projects.WasmModule, run: projects.WasmMachine }
+
+pub fn Kernel.call(mut k: Kernel, name: str, given: [u64]) -> u64 fails { Wrong } {
+    let got = try { projects.wasm_call(k.module, mut k.run, name, given)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    got & 0xffffffff
+}
+
+pub fn Kernel.put(mut k: Kernel, at: u64, bytes: [u8]) { for i in 0..bytes.len() { k.run.memory[at + i] = bytes[i] } }
+
+/// Compares the kernel that a page ships with a calculation byte by byte. The picture is not square, its last strip is short, and
+/// it has every alpha from 0 to 255.
+priv fn rooms_strips(page: str) fails { Wrong } {
+    let program = try { projects.page_host(page)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let from = (program.find("strips:\"") ?? fail Wrong { message: "The page has no picture kernel" }) + 8
+    let packed = squares_plain(program[from..from + (program[from..].find("\"") ?? 0)])?
+    let code = std.compress.deflate.inflate_zlib(packed, std.compress.deflate.Options { max_out: 8192 }) ?? fail Wrong { message: "The kernel is damaged or has more than 8 KiB" }
+    let module = try { projects.wasm_read(code)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let run = try { projects.wasm_open(module, code)? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let k = Kernel { module, run }
+
+    let width = 520u64
+    let height = 536u64
+    let step = 504u64
+    let pixels = [((i * 71 + (i >> 7) * 43) & 255).to_u8() for i in 0..width * height * 4]
+    let expected = rooms_levels(pixels, width)
+    let place = k.call("blood_alloc", [width * step / 64 * 85 * 4, 16])?
+    let y = 0u64
+    while y < height {
+        let rows = std.num.min(height - y, step)
+        let words = width * rows / 64 * 85
+        let strip = pixels[y * width * 4..(y + rows) * width * 4].to_vec()
+        k.put(place, strip)
+        same(k.call("convert", [place, words - 1, width, rows, 0])?, 0, "A strip without room for its levels")?
+        same(k.call("convert", [place, words, width, rows, 0])?, 1, "A strip")?
+        let wanted: Vec<u8> = []
+        for l in 0..4u64 {
+            let start = (y >> l) * (width >> l) * 4
+            wanted.append_move(expected[l][start..start + (rows >> l) * (width >> l) * 4].to_vec())
+        }
+        same(wanted.len(), words * 4, "The bytes of all levels")?
+        need(k.run.memory[place..place + words * 4].to_vec() == wanted, "The kernel makes other levels of the rows from $y")?
+        // Blue first, already multiplied, and both.
+        for flags in [1u64, 2, 3] {
+            let given = if flags == 1 { strip.clone() } else { wanted[..strip.len()].to_vec() }
+            if flags & 1 != 0 { for i in 0..width * rows { let red = given[4 * i]; given[4 * i] = given[4 * i + 2]; given[4 * i + 2] = red } }
+            k.put(place, given)
+            need(k.call("probe", [place, width * rows])? != 0, "No pixel of the rows from $y says how they are stored")?
+            same(k.call("convert", [place, words, width, rows, flags])?, 1, "A strip with the flags $flags")?
+            need(k.run.memory[place..place + words * 4].to_vec() == wanted, "The flags $flags change the rows from $y")?
+        }
+        y += step
+    }
+    for one in [(0x800000ffu64, 1u64), (0x80000080, 2), (0x80000040, 0)] { same(k.call("alpha", [one.0, 1, 0x80ff0000])?, one.1, "How ${one.0} is stored")? }
+}
+
+/// The picture with its colors multiplied by alpha, and three times half as large.
+priv fn rooms_levels(pixels: [u8], width: u64) -> Vec<Vec<u8>> {
+    let base = pixels.to_vec()
+    for i in 0..base.len() / 4 {
+        let alpha = pixels[4 * i + 3].to_u32()
+        for k in 4 * i..4 * i + 3 { base[k] = ((pixels[k].to_u32() * alpha + 127) / 255).to_u8() }
+    }
+    let out: Vec<Vec<u8>> = [base]
+    for l in 1..4u64 {
+        let from = out[l - 1].clone()
+        let stride = (width >> (l - 1)) * 4
+        let to: Vec<u8> = []
+        let row = 0u64
+        while row < from.len() {
+            let x = row
+            while x < row + stride {
+                for k in x..x + 4 { to.push(((from[k].to_u32() + from[k + 4].to_u32() + from[k + stride].to_u32() + from[k + stride + 4].to_u32() + 2) >> 2).to_u8()) }
+                x += 8
+            }
+            row += 2 * stride
+        }
+        out.push(to)
+    }
+    out
+}

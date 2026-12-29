@@ -22,7 +22,7 @@ for test in messages screen fingers wheel facts; do
     else ./tools/checks/run "$test"
     fi
 done
-for test in typing online; do
+for test in typing online loading; do
     if "$live"; then ./tools/checks/run "$test" --browser
     else ./tools/checks/run "$test"
     fi
@@ -32,8 +32,6 @@ if "$live"; then
     node tests/connection/pages.mjs
     node tests/connection/pages.mjs --webkit
 fi
-node tests/games/loading.mjs
-if "$live"; then node tests/games/loading.mjs --browser; fi
 if "$full"; then
     if "$live"; then ./tools/checks/run switch --live
     else ./tools/checks/run switch
