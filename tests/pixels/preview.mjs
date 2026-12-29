@@ -202,6 +202,8 @@ async function play(name, browser) {
     }
     for (const edit of game.wire ?? []) change(edit)
     const members = packages.length ? packages.map(([dependency]) => dependency) : [name]
+    // The preview builds the copied artwork generator directly from this workspace.
+    if (existsSync(join(home, "art", "package.blood"))) members.push(`${name}/art`)
     writeFileSync(join(copy, "workspace.blood"),
       `Workspace { members: ["engine", ${members.map(member => `"examples/${member}"`).join(", ")}] }\n`)
     child = spawn(join(copy, "rend"), ["dev", name, "--target", target === "native" ? "macos" : target,
