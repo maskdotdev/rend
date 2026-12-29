@@ -88,16 +88,16 @@ static void late_surfaces(void) {
     for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
     __block bool stale = false;
     quads_ask(display);
-    expect(!quads_defer(display, 0, ^{ stale = true; }), "a 60 Hz refresh keeps its original surface budget");
+    expect(!quads_defer(display, 0, ^{ stale = true; }), "an opening refresh keeps its original surface budget");
     [display free];
-    expect(show(0.5), "the slower refresh consumes the same request");
-    expect(quads_defer(display, DBL_MAX, ^{ stale = true; }), "a new fast request can yield even without prefetch");
+    expect(show(0.5), "the opening refresh consumes the same request");
+    expect(quads_defer(display, DBL_MAX, ^{ stale = true; }), "a new request can yield even without prefetch");
     [display free];
     for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
     expect(!stale && quads_trim(true, CACurrentMediaTime()), "hiding before delivery cancels the pending picture");
-    expect(quads_defer(display, DBL_MAX, ^{ stale = true; }), "a fast refresh can wait again after reopening");
-    expect(!quads_defer(display, 0, ^{ stale = true; }), "a slower refresh takes over an outstanding surface request");
+    expect(quads_defer(display, DBL_MAX, ^{ stale = true; }), "an animated refresh can wait again after reopening");
+    expect(!quads_defer(display, 0, ^{ stale = true; }), "an opening refresh takes over an outstanding surface request");
     [display free];
     expect(show(0.5), "the new refresh uses that surface");
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
@@ -198,7 +198,7 @@ static void both_late(bool surface_first) {
     quads_delays = (QuadDelays){0};
     const int before = built;
     __block int calls = 0;
-    expect(quads_defer(display, DBL_MAX, ^{ ++calls; show(0); }), "a fast refresh yields to both resources");
+    expect(quads_defer(display, DBL_MAX, ^{ ++calls; show(0); }), "a refresh can yield to both resources");
     if (surface_first) {
         const int waiting = released;
         [display free];
@@ -249,11 +249,18 @@ int main(int argc, char **argv) {
         expect(quads_deadline(0, 1.0 / 30, 0, false) == quads_deadline(0, 1.0 / 60, 0, false),
                "a slow display gets no longer a wait than a 60 Hz one");
         // Before any display submission the clock of the last one is zero.
-        const double beat = 1.0 / 120;
-        expect(quads_earliest(beat, 2 * beat) == beat, "an on-time 120 Hz picture starts immediately");
-        const double start = quads_earliest(beat / 4, beat * 1.25);
-        expect(start > beat / 2 && start <= beat * 0.58, "a late submission leaves room before the next fast picture");
-        expect(quads_earliest(0, beat) == beat / 3, "the next picture keeps at least two thirds of its refresh");
+        for (int hz = 30; hz <= 120; hz *= 2) {
+            const double beat = 1.0 / hz;
+            QuadWindow opening = quads_window(0, beat, true);
+            expect(opening.earliest == 0 && opening.retry == 0, "opening or resuming keeps the startup allowance");
+            QuadWindow next = quads_window(beat, 2 * beat, false);
+            expect(next.earliest == beat, "an on-time picture starts immediately");
+            expect(next.retry == 2 * beat - beat / 4, "a delayed surface can resume with a quarter of a refresh left");
+            const double start = quads_window(beat / 4, beat * 1.25, false).earliest;
+            expect(start > beat / 2 && start <= beat * 0.58, "a late submission leaves room before the next picture");
+            expect(quads_window(0, beat, false).earliest == beat / 3, "the next picture keeps at least two thirds of its refresh");
+        }
+        expect(quads_window(1, 1, false).retry == 0, "a missing interval cannot schedule a retry");
         int shown = 0;
         for (int i = 0; i < 12; i++) { [display free]; shown += show(0.5); }
         expect(shown == 12, "every free picture is used");

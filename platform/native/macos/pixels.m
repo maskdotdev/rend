@@ -891,16 +891,17 @@ static bool current_frame(double timestamp) {
     return !closed && !display_link.paused && dirty && last == timestamp;
 }
 
-static void offer_frame(uint32_t alpha, double until, double now, double target, double began, bool fast) {
+static void offer_frame(uint32_t alpha, double until, double now, double target, double began, double retry) {
 #ifdef REND_QA
     const double elapsed = CACurrentMediaTime() - began;
 #else
     const double elapsed = 0;
 #endif
-    const double retry_until = target - (target - now) / (fast ? 4 : 8);
-    if (!display_link.paused && quads_defer(picture, fast ? retry_until : 0, ^{
+    if (!display_link.paused && quads_defer(picture, retry, ^{
         const double ready = CACurrentMediaTime();
-        if (current_frame(now) && ready < retry_until)
+        // An opening picture can still be waiting for its list, even without a prefetched surface.
+        const double deadline = retry > 0 ? retry : target - (target - now) / 8;
+        if (current_frame(now) && ready < deadline)
             send_frame(alpha, 0, target, ready - elapsed);
     })) return;
     send_frame(alpha, until, target, began);
@@ -910,8 +911,8 @@ static void offer_frame(uint32_t alpha, double until, double now, double target,
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
 #ifdef REND_QUADS
-    const bool fast_refresh = last && target > now && target - now < 1.0 / 80;
-    const CFTimeInterval until = quads_deadline(now, target, CACurrentMediaTime(), !last);
+    const bool first = !last;
+    const CFTimeInterval until = quads_deadline(now, target, CACurrentMediaTime(), first);
 #else
     const CFTimeInterval until = target;
 #endif
@@ -977,22 +978,22 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 #endif
     if (!dirty) return;
 #ifdef REND_QUADS
-    const double earliest = fast_refresh ? quads_earliest(now, target) : now;
-    if (earliest > now && !display_link.paused) {
+    const QuadWindow timing = quads_window(now, target, first);
+    if (timing.earliest > now && !display_link.paused) {
         const double arrived = CACurrentMediaTime();
-        const double delay = earliest - arrived;
+        const double delay = timing.earliest - arrived;
         if (delay > (target - now) / 32) {
             // Acquire in parallel. The main thread stays free, and a late timer cannot displace a newer picture.
             quads_ask(picture);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 const double ready = CACurrentMediaTime();
                 if (current_frame(now) && ready < target - (target - now) / 8)
-                    offer_frame(alpha, 0, now, target, began + (ready - arrived), true);
+                    offer_frame(alpha, 0, now, target, began + (ready - arrived), timing.retry);
             });
             return;
         }
     }
-    offer_frame(alpha, until, now, target, began, fast_refresh);
+    offer_frame(alpha, until, now, target, began, timing.retry);
 #else
     send_frame(alpha, until, target, began);
 #endif

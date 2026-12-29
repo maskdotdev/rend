@@ -12,8 +12,9 @@ void quads_start(void);
 void quads_ask(CAMetalLayer *layer);
 // One budget for both resources. If the last refresh already waited for this request, only poll.
 double quads_deadline(double timestamp, double target, double arrived, bool first);
-// A late submission can run into the following refresh. This is the earliest time to start the next draw.
-double quads_earliest(double timestamp, double target);
+// Space a new picture after the previous submission. A zero retry time keeps the startup wait.
+typedef struct { double earliest, retry; } QuadWindow;
+QuadWindow quads_window(double timestamp, double target, bool first);
 // Reserve a list. A positive surface deadline also asks for an asynchronous surface check. Only the latest
 // draw can run on the main thread, and it must still check its deadline. False means try the picture now.
 bool quads_defer(CAMetalLayer *layer, double surface_deadline, dispatch_block_t draw);

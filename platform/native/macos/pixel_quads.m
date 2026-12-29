@@ -600,11 +600,15 @@ double quads_deadline(double timestamp, double target, double arrived, bool firs
     return MIN(target, arrived + period / 6);
 }
 
-double quads_earliest(double timestamp, double target) {
+QuadWindow quads_window(double timestamp, double target, bool first) {
+    // There is no prefetched surface at startup. Once running, even a slow display should
+    // let the main thread take input while the previous picture is still in use.
+    if (first || !(target > timestamp)) return (QuadWindow){timestamp, 0};
     const double period = target - timestamp;
     // Leave a little over half a refresh between submissions. Never spend more than the first third of
     // this refresh on the previous picture, even if it went out right before the callback.
-    return MAX(timestamp, MIN(sent + period * 9 / 16, timestamp + period / 3));
+    const double earliest = MAX(timestamp, MIN(sent + period * 9 / 16, timestamp + period / 3));
+    return (QuadWindow){earliest, target - period / 4};
 }
 
 // Two pictures show a key sooner than three and take less memory. A game that draws for long needs
