@@ -36,8 +36,10 @@ priv fn live_folder(root: str, name: str, pid: str, asked: str) -> str needs { s
             let rest = entry.name[prefix.len()..].clone()
             let number = rest.split(".")[0].clone()
             let process = dev_whole(number) ?? 0
+            if process == 0 || pid != "" && pid != number { continue }
             // Signal 0 only asks whether the process is there.
-            if process == 0 || pid != "" && pid != number || !(try { std.sys.Process.kill(process, 0)?; true } catch { _ => false }) { continue }
+            let runs = try { std.sys.Process.kill(process, 0)?; true } catch { std.os.Errno { .. } => false }
+            if !runs { continue }
             found.push((number, "$base/${entry.name}"))
         }
     }

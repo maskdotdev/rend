@@ -495,7 +495,7 @@ priv fn dev_serve(mut s: Dev, mut run: DevRun, name: str, port: u16, open: bool)
             let command = std.sys.command(if player_mac() { "open" } else { "xdg-open" })
             std.sys.arg(mut command, address)
             // A computer without a browser still has the address.
-            dev_spawn(mut run, .Browser, DevRevision {}, command, "") catch { Invalid { .. } => () }
+            dev_spawn(mut run, .Browser, DevRevision {}, command, "") catch { Invalid { .. } => share_print("Open this address in a browser") }
         }
     }
     while !s.stopping {

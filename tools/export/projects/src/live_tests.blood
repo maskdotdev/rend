@@ -67,7 +67,7 @@ test "live: a picture has red first, whoever took it" {
     let turned = std.json.Value.parse("{\"width\":2,\"height\":1,\"image\":\"${html_base64([3, 2, 1, 4, 7, 6, 5, 8])}\"}")?
     assert live_picture("macos", turned)? == web
     for wrong in [r#"{"width":2,"height":2,"image":"AAAA"}"#, "{}", r#"{"width":1,"height":1,"image":"?"}"#] {
-        assert (try { live_picture("web", std.json.Value.parse(wrong)?)?; "" } catch { Invalid { message } => message, _ => "json" }) == "Missing or incomplete picture"
+        assert (try { live_picture("web", std.json.Value.parse(wrong) ?? .Null)?; "" } catch { Invalid { message } => message }) == "Missing or incomplete picture"
     }
 }
 
