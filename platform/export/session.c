@@ -61,6 +61,7 @@ typedef struct {
     Slice run, history, previous, output, wall, frame, art, pace;
 #ifdef REND_OPENING
     Slice clears;
+    bool presented;
 #endif
     uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
     bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done;
@@ -758,7 +759,10 @@ static bool present(Player *p, uint32_t alpha) {
     if (!p->done && quads_waiting(p->renderer)) { SDL_Delay(2); return true; }
 #endif
     int w, h;
-    if (!SDL_GetWindowSizeInPixels(p->window, &w, &h) || w < 1 || h < 1) return true;
+    if (!SDL_GetWindowSizeInPixels(p->window, &w, &h) || w < 1 || h < 1) {
+        SDL_Delay(2);
+        return true;
+    }
     if (CALL(VM_DRAW, WORLD(p->run), PART(p->history), WORLD(p->previous), PART(p->art), PART(p->wall),
             alpha, p->frame.at, SESSION_FRAME_SPAN, PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
     const uint32_t *pixels = vm_view(p->game, p->frame);
@@ -789,6 +793,7 @@ static bool present(Player *p, uint32_t alpha) {
         return problem(p, SDL_GetError());
     if (!SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
 #ifdef REND_OPENING
+    p->presented = true;
     if (cleared && !quads_submit(p->renderer, art, p->art.words, true, p->error)) return false;
 #endif
 #elif defined(REND_PACKED)
@@ -994,6 +999,11 @@ SDL_AppResult SDL_AppIterate(void *state) {
     Player *p = state;
     if (p->error[0]) return failure(p);
     if (p->suspended) { SDL_Delay(20); return SDL_APP_CONTINUE; }
+#ifdef REND_OPENING
+    // Keep servicing SDL and collecting presses, but don't consume the
+    // first tick behind a blank window. A clear counts as a real picture.
+    if (!p->presented) return present(p, 256) ? SDL_APP_CONTINUE : failure(p);
+#endif
     uint64_t now = SDL_GetTicksNS();
     double elapsed = p->last ? (double)(now - p->last) / 1e9 : 0;
     p->last = now;

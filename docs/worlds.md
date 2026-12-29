@@ -620,6 +620,8 @@ Packaged quad games with `pictures.residencyMiB` can show their first picture wh
 
 Blood checks the whole list before the player paints it. A fractional edge, sprite, text, clip, light or material sends the picture through the shader instead. Keep drawing the scene the game needs. There is no separate splash asset, extra simulation step or change to recorded input. The last presented picture stays visible while a replacement program is pending.
 
+The portable SDL player queues presses until its first window swap. If Blood can paint the opening, the game clock can start while the shader compiles. If the first picture needs a shader, its compilation time stays out of the simulation.
+
 Measure [the first picture and the first playable sprite](engineering-plan.md#asynchronous-shaders-and-the-opening-frame) separately. A driver can defer work until the first textured draw.
 
 #### Choose which files to keep

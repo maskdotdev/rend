@@ -17,6 +17,7 @@ import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { replay } from "../../tools/pixels/agent.mjs"
+import { tapeHeader } from "../../tools/pixels/tape.mjs"
 
 process.chdir(root)
 mkdirSync(".rend/qa", { recursive: true })
@@ -99,7 +100,7 @@ try {
         writeFileSync(join(dir,"a1.rgt"),gpuEncoder(1,0)(source))
       }
       const probe = join(dir, "probe")
-      const compile = [
+      const options = [
         "-O2",
         "-DGL_SILENCE_DEPRECATION",
         "-std=c11",
@@ -115,11 +116,12 @@ try {
         "-I" + dir,
         "-Iplatform/desktop",
         "-Iplatform/export",
+      ]
+      const link = [library, ...flags, ...openGL, "-o"]
+      const compile = [
+        ...options,
         mips ? "tests/pixels/native-mips.c" : "tests/pixels/native-gpu.c",
-        library,
-        ...flags,
-        ...openGL,
-        "-o",
+        ...link,
         probe,
       ]
       execFileSync("cc", compile)
@@ -133,6 +135,18 @@ try {
             console.log("native startup",JSON.stringify({ pair,delay,fast,...times }))
           }
         }
+      }
+      if (compact) {
+        const folder = join(dir, "game"), first = join(dir, "first")
+        mkdirSync(folder)
+        cpSync(join(dir, "quad.art"), join(folder, "game.bin"))
+        for (const name of ["a1.rgt", "p1.rpi", "p2.rpi"]) cpSync(join(dir, name), join(folder, name))
+        writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(project))
+        execFileSync("cc", [...options, "-DREND_SESSION", "-DREND_PACKED", "-DREND_QUADS",
+          "tests/pixels/native-opening.c", "platform/portable/native.c", "platform/desktop/quads.c",
+          "platform/export/pictures.c", ...link, first])
+        for (const args of [[], ["refuse"]]) execFileSync(first, args, { timeout: 30000 })
+        console.log("native first tap recorded after the opening swap with and without clears")
       }
       if (mips) {
         for (const warm of ["", "1"]) {
