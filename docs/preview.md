@@ -118,7 +118,7 @@ A batch accepts 1 to 10,000 actions and returns one result. Use the default `"al
 
 ## Set up a workstation
 
-The launcher selects Blood 0.0.19. See [compiler setup](../README.md) to use a local copy. The live tools use Node.js 20+ and require Clang 19 or newer and `wasm-ld` even for a native-only session, since verification uses WebAssembly. A linker in `.rend/llvm/bin/wasm-ld` also works. No JavaScript packages are required to play.
+The launcher selects Blood 0.0.19. See [compiler setup](../README.md) to use a local copy. The preview on this page uses Node.js 20+. `./rend dev GAME` needs none. Both require Clang 19 or newer and `wasm-ld` even for a native-only session, since verification uses WebAssembly. A linker in `.rend/llvm/bin/wasm-ld` also works. No JavaScript packages are required to play.
 
 For a native window use `pkg-config`, SDL 3.4 with its development headers, and an OpenGL driver. On Apple Silicon install Xcode Command Line Tools. On Ubuntu 24.04 arm64 the tested combination was SDL 3.4.20, Clang 20 and LLD 20.
 

@@ -1,0 +1,151 @@
+// One build for ./rend dev. The server runs it in a child of this program, so that it answers players meanwhile.
+namespace projects
+
+/// What a player is built with, so that changing one of these needs a new page or app. platform/web/pixel-preview.mjs
+/// decides the same for a page.
+priv const DEV_BUILT: [str; 31] = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings",
+    "controls", "typed", "messages", "screen", "pictures", "audio", "save", "art", "sounds", "music", "vibration", "settings", "buttons", "reader",
+    "typing", "demo", "pad", "touch", "backdrop", "tape"]
+/// The project that the app was started with, in the folder that it shares with the preview.
+priv const DEV_LAUNCHED: str = "launched.json"
+
+/// Says why a running session cannot become this revision, or nothing. The compiler wrote `layout`, which changes with
+/// every name, type and place in a typed world.
+priv fn dev_refusal(before: std.json.Value, after: std.json.Value) -> str {
+    if dev_part(before, "layout") != dev_part(after, "layout") {
+        return "the fields of World changed, and an old world would be read wrongly. Restart for a new run"
+    }
+    let fields: Vec<str> = []
+    for key in DEV_BUILT { if dev_part(before, key) != dev_part(after, key) { fields.push(key.clone()) } }
+    if dev_part(field(before, "presentation"), "largeAtlas") != dev_part(field(after, "presentation"), "largeAtlas") { fields.push("largeAtlas") }
+    if fields.is_empty() { "" } else { "export.json changed ${std.text.join(fields, ", ")}. Restart to use it" }
+}
+
+priv fn dev_part(project: std.json.Value, key: str) -> str { if has(project, key) { field(project, key).encode() } else { "" } }
+
+/// Twelve letters that change with the contents of these files.
+priv fn dev_contents(root: str, files: Vec<str>) -> str needs { std.sys.Fs } fails { Invalid } {
+    let hash = std.crypto.Sha256.new()
+    for file in files { hash.update(player_bytes(path_resolve(root, file))?) }
+    std.enc.hex_32(hash.finish())[..12].clone()
+}
+
+priv fn dev_marked(root: str, project: std.json.Value, part: str, files: Vec<str>) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    assess_with(project, part, assess_with(field(project, part), "revision", string_value(dev_contents(root, files)?)))
+}
+
+/// Adds what a page has to know about its other files. It can follow the rules, the shaders and the pictures, but its
+/// sounds and its adapter are part of the player.
+priv fn dev_project(root: str, given: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let project = given.clone()
+    let sounds = field(project, "sounds").clone()
+    if draw_truthy(sounds) {
+        let files: Vec<str> = [explain_text(sounds, "table")]
+        let recordings = field(sounds, "recordings")
+        for name in core_keys(recordings) { files.push(explain_text(recordings, name)) }
+        project = dev_marked(root, project, "sounds", files)?
+    }
+    let music = field(project, "music").clone()
+    if draw_truthy(music) {
+        project = dev_marked(root, project, "music", [explain_text(track, "file") for track in player_items(music, "tracks")])?
+    }
+    let adapter = explain_text(field(project, "messages"), "adapter")
+    if adapter != "" { project = dev_marked(root, project, "messages", [adapter])? }
+    if draw_truthy(field(project, "pictures")) { project = assess_with(project, "picturePaths", html_picture_paths(root, project)?) }
+    project
+}
+
+/// Builds the game and says what came out. `last` is the revision that everyone has. With `exchange` the Mac app gets
+/// its files there, unless it could not go on with them. Then `refused` says why.
+priv fn dev_build(root: str, name: str, home: str, native: bool, last: str, exchange: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let found = Found { name: name.clone(), home: home.clone() }
+    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
+    let module = player_checked(root, project, "web", "")?
+    let machine = if native { player_checked(root, project, "native", "")? } else { "" }
+    // A typed world has a size and a layout that only its build knows.
+    project = html_sized(project, if native { machine } else { module })?
+    let packed = art_build(root, project)?
+    let art = if packed == "" { let none: Vec<u8> = []; none } else { packet_prefix(player_bytes(packed)?)? }
+    project = dev_project(root, project)?
+    let archive = if native { player_bytes("$machine/game.a")? } else { let none: Vec<u8> = []; none }
+    let hash = std.crypto.Sha256.new()
+    hash.update(std.crypto.sha256(project.encode()))
+    hash.update(std.crypto.sha256(player_bytes("$module/game.wasm")?))
+    hash.update(std.crypto.sha256(archive))
+    hash.update(std.crypto.sha256(art))
+    let revision = std.enc.hex_32(hash.finish())[..12].clone()
+    let out = std.json.object()
+    if exchange != "" && revision != last {
+        let launched = std.json.Value.parse(path_read("$exchange/$DEV_LAUNCHED")?) ?? fail Invalid { message: "Cannot read $exchange/$DEV_LAUNCHED" }
+        let reason = dev_refusal(launched, project)
+        if reason != "" { out.push("refused", string_value(reason)) } else {
+            dev_link(root, "$machine/game.a", "$exchange/$revision.dylib")?
+            packet_publish("$exchange/$revision.art", art)?
+        }
+    }
+    out.push("project", project)
+    out.push("revision", string_value(revision))
+    out.push("wasm", string_value("$module/game.wasm"))
+    out.push("art", string_value(packed))
+    (move out).finish().encode()
+}
+
+/// Makes a library of a game, which a running app can load.
+priv fn dev_link(root: str, archive: str, file: str) needs { std.sys.Process } fails { Invalid } {
+    let args: Vec<str> = ["clang", "-dynamiclib", "-arch", "arm64", "-mmacosx-version-min=15.0"]
+    for option in ["-force_load", archive.clone(), "-dead_strip", "-exported_symbol", "_rend_*", "-exported_symbol", "_game_*"] {
+        args.push("-Xlinker")
+        args.push(option.clone())
+    }
+    args.push("-o")
+    args.push(file.clone())
+    let _ = app_run("xcrun", args, root)?
+}
+
+// ---- What to watch ----
+
+/// The folders outside its packages from which the pictures of a game come.
+priv fn dev_picture_folders(project: std.json.Value) -> Vec<str> {
+    let presentation = field(project, "presentation")
+    let folders: Vec<str> = []
+    if !draw_truthy(presentation) { return folders }
+    folders.push("engine/shaders")
+    for file in stage_strings(field(field(project, "pictures"), "files")) { folders.push(std.path.parent(file) ?? "") }
+    let from = explain_text(field(presentation, "atlas"), "from")
+    if from != "" { folders.push(path_join("examples", from)) }
+    let named: Vec<std.json.Value> = [field(presentation, "atlas").clone(), field(presentation, "background").clone(), field(presentation, "vertex").clone()]
+    for item in player_items(presentation, "fragment") { named.push(item.clone()) }
+    let files: Vec<str> = []
+    for item in named {
+        if item.as_str() is .Some(text) { files.push(text.clone()) }
+        for text in stage_strings(item) { files.push(text.clone()) }
+    }
+    for file in files { if file.starts_with("@") { folders.push(std.path.parent(file[1..]) ?? "") } }
+    folders
+}
+
+/// Everything in a folder that can be part of a game. A folder that is a repository also has a large .git.
+priv fn dev_below(folder: str, mut seen: Set<str>, mut files: Vec<Watched>) needs { std.sys.Fs } {
+    if seen.contains(folder) { return }
+    seen.insert(folder.clone())
+    files.push(watch_file(folder))
+    let entries = path_list(folder) ?? return
+    for entry in entries {
+        if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+        let path = path_join(folder, entry.name)
+        if entry.kind is .Dir { dev_below(path, mut seen, mut files) } else { files.push(watch_file(path)) }
+    }
+}
+
+/// The files that decide what a build of this game becomes, as they are now.
+priv fn dev_watch(root: str, game: Found) -> Vec<Watched> needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone()
+    let homes: Vec<str> = [game.home.clone()]
+    for package in player_items(source_plan(root, game, "game")?, "packages") { homes.push(explain_text(package, "home")) }
+    for folder in dev_picture_folders(project) { homes.push(folder.clone()) }
+    let seen: Set<str> = Set.new()
+    let files: Vec<Watched> = []
+    for home in homes { dev_below(path_resolve(root, home), mut seen, mut files) }
+    files
+}

@@ -199,6 +199,18 @@ game_command=
 case ${1:-} in
     inspect|fork|check|tune|render|runs|share) recording_command=1 ;;
     run) game_command=1 ;;
+    # Without a game these open and drive the shell and its page.
+    dev|live)
+        case $1/${2:-} in
+            dev/-*|live/-*) ;;
+            live/*) if is_game "${2:-}"; then recording_command=1; fi ;;
+            dev/[a-z]*|dev/*/*|dev/.|dev/..) recording_command=1 ;;
+        esac
+        case "$recording_command $* " in
+            1*" --server "*|1*" --duo "*)
+                command -v node >/dev/null 2>&1 || die 'The development server of a game requires Node.js 20 or newer.'
+                exec node "$root/tools/pixels/server.mjs" "$@" ;;
+        esac ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay)
         if [ ! -f "${2:-}" ] && is_game "${2:-}"; then
@@ -247,13 +259,10 @@ case ${1:-} in
         exec node "$root/tools/ota/cli.mjs" "$@"
         ;;
     dev|live)
-        command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
-        case $1/${2:-} in
-            dev/-*|live/-*) ;;
-            live/*) if is_game "${2:-}"; then shift; exec node "$root/tools/pixels/live.mjs" "$@"; fi ;;
-            dev/[a-z]*|dev/*/*|dev/.|dev/..) shift; exec node "$root/tools/pixels/preview.mjs" "$@" ;;
-        esac
-        exec node "$root/tools/preview/cli.mjs" "$@"
+        if [ -z "$recording_command" ]; then
+            command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
+            exec node "$root/tools/preview/cli.mjs" "$@"
+        fi
         ;;
 esac
 
