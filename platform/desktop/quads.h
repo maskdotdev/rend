@@ -32,7 +32,15 @@ void quads_hint(Quads *quads, bool simple);
 unsigned quads_blocks(void);
 #endif
 bool quads_places(Quads *q, unsigned first, unsigned count, char *error);
-void quads_rebase(Quads *q, unsigned page, unsigned base);
+// The old texture stays until level `until` of the new one is complete.
+void quads_rebase(Quads *q, unsigned page, unsigned base, unsigned until);
+bool quads_replacing(const Quads *q, unsigned page);
+void quads_undo(Quads *q, unsigned page);
+// Textures that no page shows. The renderer owns them, the caller counts.
+enum { PARKED = 5 };
+void quads_park(Quads *q, unsigned page, unsigned spare);
+void quads_unpark(Quads *q, unsigned page, unsigned spare, unsigned base);
+void quads_discard(Quads *q, unsigned spare);
 void quads_drop(Quads *q, unsigned page);
 bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, unsigned height,
                  unsigned compression, unsigned level, unsigned y, unsigned rows, const void *pixels, bool visible, int lod, char *error);

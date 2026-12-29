@@ -18,11 +18,21 @@ typedef struct {
     bool requested, ready;
 #ifdef SESSION_RESIDENCY
     unsigned base;
+    // The texture on screen: its base and whether all of it has arrived.
+    // The display thread changes these under the queue lock.
+    unsigned held;
+    bool whole, keep, undo;
 #endif
 #ifdef SESSION_MIP_FIRST
     unsigned resume, width, height, mode;
 #endif
 } Place;
+
+#ifdef SESSION_RESIDENCY
+// A texture without a place, newest first. Taken ones already belong to a
+// place again and stay in the list until the next plan has seen them.
+typedef struct { uint32_t file; unsigned base, slot, taken; bool gone; } Spare;
+#endif
 
 typedef struct {
     unsigned place, ticket, level, width, height, y, rows;
@@ -34,6 +44,7 @@ typedef struct {
     unsigned resume, mode;
 #ifdef SESSION_RESIDENCY
     unsigned base;
+    bool keep;
 #endif
 #endif
 #endif
@@ -60,7 +71,12 @@ struct Pictures {
     uint8_t *warm;
 #endif
 #ifdef SESSION_RESIDENCY
-    uint32_t plan[128];
+    uint32_t plan[160];
+    Spare spares[PARKED];
+    unsigned spared;
+    SDL_AtomicInt tidy; // The plan gave a texture up.
+    Uint64 due;
+    bool news;
     // Only the display thread touches previous. All grants and feedback
     // are protected by the queue lock. Never call the worker VM from GL.
     Uint64 previous;
@@ -360,7 +376,10 @@ void pictures_resize(Pictures *s, int w, int h, int pressure) {
     if (!s) return;
     SDL_LockMutex(s->lock);
     if (w > 0 && h > 0) s->plan[2] = (uint32_t)SDL_min((Uint64)w*h, 33554432);
-    if (pressure >= 0) s->plan[3] = pressure;
+    if (pressure >= 0) {
+        s->news |= s->plan[3] != (uint32_t)pressure;
+        s->plan[3] = pressure;
+    }
     s->dirty = true;
     SDL_SignalCondition(s->changed);
     SDL_UnlockMutex(s->lock);
@@ -375,17 +394,50 @@ static bool replan(Pictures *s, unsigned *next) {
         s->plan[8+4*i] = file;
         s->plan[9+4*i] = file <= SESSION_PICTURES ? areas[file] : 0;
     }
-    if (!choose(&s->decoder, s->plan, &s->guess)) return false;
+    s->plan[128] = (uint32_t)SDL_GetTicks();
+    unsigned offered = 0;
+    for (unsigned i = 0; i < s->spared; i++) {
+        const Spare *spare = &s->spares[i];
+        if (spare->gone) continue;
+        uint32_t *entry = &s->plan[140+4*offered++];
+        entry[0] = spare->file;
+        entry[1] = areas[spare->file];
+        entry[2] = spare->base;
+    }
+    s->plan[134] = offered;
+    uint32_t guess;
+    if (!choose(&s->decoder, s->plan, &guess)) return false;
+    // Quiet calls have no news about demand and leave the prediction alone.
+    if (s->news) s->guess = guess;
+    s->news = false;
     s->plan[5] = 0;
+    s->due = s->plan[129] ? SDL_GetTicks() + s->plan[129] : 0;
+    offered = 0;
+    unsigned left = 0;
+    for (unsigned i = 0; i < s->spared; i++) {
+        Spare spare = s->spares[i];
+        if (!spare.gone) {
+            uint32_t answer = s->plan[143+4*offered++];
+            if (spare.taken) continue;
+            spare.gone = answer != 1;
+        }
+        if (spare.gone) SDL_SetAtomicInt(&s->tidy, 1);
+        s->spares[left++] = spare;
+    }
+    s->spared = left;
     for (unsigned i = 0; i < SESSION_PLACES; i++) {
         Place *slot = &s->slots[i];
         unsigned base = s->plan[10+4*i];
         if (!slot->file || base == slot->base) continue;
         if (base > slot->base) *next = i;
+        slot->keep = (s->plan[136] >> i & 1) && slot->whole && slot->held >= slot->base;
         slot->base = base;
         slot->ticket++;
-        slot->requested = true;
         slot->resume = 0;
+        // The texture on screen may be the one the new plan wants.
+        slot->requested = !(slot->whole && slot->held == base);
+        slot->undo = !slot->requested;
+        if (slot->undo) SDL_SetAtomicInt(&s->tidy, 1);
     }
     return true;
 }
@@ -405,7 +457,8 @@ static int SDLCALL loader(void *context) {
     while (!s->quit) {
 #ifdef SESSION_RESIDENCY
         if (started) feedback(s);
-        if (s->dirty) {
+        if (s->dirty || (s->due && SDL_GetTicks() >= s->due)) {
+            s->due = 0;
             if (started) started = replan(s, &next);
             s->dirty = false;
         }
@@ -433,6 +486,11 @@ static int SDLCALL loader(void *context) {
         } else
 #endif
         if (idle) {
+#ifdef SESSION_RESIDENCY
+            const Uint64 now = SDL_GetTicks();
+            if (s->due) SDL_WaitConditionTimeout(s->changed, s->lock, s->due > now ? (Sint32)(s->due - now) : 1);
+            else
+#endif
             SDL_WaitCondition(s->changed, s->lock);
             continue;
         }
@@ -441,6 +499,7 @@ static int SDLCALL loader(void *context) {
 #ifdef SESSION_MIP_FIRST
 #ifdef SESSION_RESIDENCY
             b.base = slot->base;
+            b.keep = slot->keep;
 #endif
             b.resume = slot->resume;
             b.width = slot->width;
@@ -506,6 +565,7 @@ Pictures *pictures_open(const char *folder, Quads *renderer, char *error) {
         s->format = quads_blocks();
 #endif
 #ifdef SESSION_RESIDENCY
+        s->news = true;
         s->plan[0] = SESSION_PLACES;
         s->plan[1] = SESSION_RESIDENCY;
 #ifdef REND_MOBILE
@@ -527,21 +587,79 @@ Pictures *pictures_open(const char *folder, Quads *renderer, char *error) {
     return NULL;
 }
 
+#ifdef SESSION_RESIDENCY
+// The display thread frees what the plan gave up. Call it with the lock.
+static void tidy(Pictures *s, unsigned room) {
+    SDL_SetAtomicInt(&s->tidy, 0);
+    unsigned left = 0;
+    for (unsigned i = 0; i < s->spared; i++) {
+        const Spare spare = s->spares[i];
+        if (!spare.taken && (spare.gone || left >= room)) quads_discard(s->renderer, spare.slot);
+        else if (left < room) s->spares[left++] = spare;
+    }
+    s->spared = left;
+    for (unsigned i = 0; i < SESSION_PLACES; i++) {
+        if (s->slots[i].undo) quads_undo(s->renderer, SESSION_FIRST + i);
+        s->slots[i].undo = false;
+    }
+}
+
+// Nothing that is complete is thrown away before the plan has seen it.
+static void park(Pictures *s, unsigned place) {
+    Place *slot = &s->slots[place];
+    tidy(s, PARKED - 1);
+    for (unsigned i = 0; i < s->spared; i++) if (s->spares[i].taken == place + 1) {
+        SDL_memmove(&s->spares[i], &s->spares[i+1], (--s->spared - i) * sizeof *s->spares);
+        break;
+    }
+    unsigned used = 0, free = 0;
+    for (unsigned i = 0; i < s->spared; i++) if (!s->spares[i].taken) used |= 1u << s->spares[i].slot;
+    while (used >> free & 1) free++;
+    SDL_memmove(&s->spares[1], s->spares, s->spared++ * sizeof *s->spares);
+    s->spares[0] = (Spare){ .file = slot->file, .base = slot->held, .slot = free };
+    quads_park(s->renderer, SESSION_FIRST + place, free);
+    slot->whole = false;
+}
+
+static void adopt(Pictures *s, unsigned place) {
+    Place *slot = &s->slots[place];
+    for (unsigned i = 0; i < s->spared; i++) {
+        Spare *spare = &s->spares[i];
+        if (spare->taken || spare->gone || spare->file != slot->file) continue;
+        quads_unpark(s->renderer, SESSION_FIRST + place, spare->slot, spare->base);
+        spare->taken = place + 1;
+        slot->base = slot->held = spare->base;
+        slot->whole = slot->ready = true;
+        slot->requested = false;
+        return;
+    }
+}
+#endif
+
 void pictures_follow(Pictures *s, const uint32_t *wanted) {
     bool locked = false;
+#ifdef SESSION_RESIDENCY
+    uint32_t changed = 0;
+#endif
     for (unsigned i = 0; i < SESSION_PLACES; i++) {
         Place *slot = &s->slots[i];
         uint32_t file = wanted[i] & FILE_NUMBER;
         if (slot->file == file) continue;
-        if (slot->file) quads_drop(s->renderer, SESSION_FIRST + i);
         if (!locked) SDL_LockMutex(s->lock);
         locked = true;
+#ifdef SESSION_RESIDENCY
+        changed |= 1u << i;
+        if (slot->file && slot->whole) park(s, i);
+        else
+#endif
+        if (slot->file) quads_drop(s->renderer, SESSION_FIRST + i);
         slot->ticket++;
 #ifdef SESSION_MIP_FIRST
         slot->resume = 0;
 #ifdef SESSION_RESIDENCY
         slot->base = 0;
-        s->dirty = true;
+        slot->whole = slot->undo = slot->keep = false;
+        s->dirty = s->news = true;
 #ifdef SESSION_FORECAST
         if (file && file <= SESSION_PICTURES) s->plan[5] = forecast[file];
 #endif
@@ -558,6 +676,9 @@ void pictures_follow(Pictures *s, const uint32_t *wanted) {
         slot->ready = false;
     }
     if (locked) {
+#ifdef SESSION_RESIDENCY
+        for (unsigned i = 0; i < SESSION_PLACES; i++) if (changed >> i & 1 && s->slots[i].file) adopt(s, i);
+#endif
         SDL_SignalCondition(s->changed);
         SDL_UnlockMutex(s->lock);
     }
@@ -631,7 +752,11 @@ static bool transfer(Pictures *s, char *error, Uint64 until, unsigned *sent, uns
                 if (complete && b->reverse) lod = (int)b->level;
                 if (complete && !b->reverse && b->level == 2) lod = 0;
 #ifdef SESSION_RESIDENCY
-                if (b->level == 3 && !y) quads_rebase(s->renderer, SESSION_FIRST + b->place, b->base);
+                if (b->level == 3 && !y) {
+                    const Place *p = &s->slots[b->place];
+                    unsigned until = b->keep && p->whole ? SDL_max(p->held, b->base) : 3;
+                    quads_rebase(s->renderer, SESSION_FIRST + b->place, b->base, until);
+                }
                 if (lod == 0) lod = (int)b->base;
 #endif
                 last = lod == 3;
@@ -642,6 +767,15 @@ static bool transfer(Pictures *s, char *error, Uint64 until, unsigned *sent, uns
             if (!quads_strip(s->renderer, SESSION_FIRST + b->place, SESSION_CHANNELS, b->width, b->height,
                              b->format, b->level, y, rows, b->pixels + b->offset, visible, lod, error)) return false;
             if (last) s->slots[b->place].ready = true;
+#ifdef SESSION_RESIDENCY
+            if (b->early ? lod >= 0 && !quads_replacing(s->renderer, SESSION_FIRST + b->place) : last) {
+                Place *p = &s->slots[b->place];
+                SDL_LockMutex(s->lock);
+                p->held = b->base;
+                p->whole = !b->early || lod == (int)b->base;
+                SDL_UnlockMutex(s->lock);
+            }
+#endif
             b->offset += rows * pitch;
             budget -= rows * pitch;
 #ifdef SESSION_RESIDENCY
@@ -671,6 +805,13 @@ static bool transfer(Pictures *s, char *error, Uint64 until, unsigned *sent, uns
 }
 
 bool pictures_upload(Pictures *s, char *error) {
+#ifdef SESSION_RESIDENCY
+    if (SDL_GetAtomicInt(&s->tidy)) {
+        SDL_LockMutex(s->lock);
+        tidy(s, PARKED);
+        SDL_UnlockMutex(s->lock);
+    }
+#endif
     if (!SDL_GetAtomicInt(&s->queued)) {
 #ifdef SESSION_RESIDENCY
         s->previous = 0;

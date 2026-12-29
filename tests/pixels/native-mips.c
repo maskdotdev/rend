@@ -163,9 +163,9 @@ static void variants(const char *folder, char *error) {
     assert(first==queued && !q->pending.program && q->simple && !q->cover);
     glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,drawn);
     assert(!memcmp(drawn,cleared,sizeof drawn));
-    quads_rebase(q,1,2);
+    quads_rebase(q,1,2,3);
     publish_base(q,1);
-    quads_rebase(q,1,1); // No new pixels published yet.
+    quads_rebase(q,1,1,3); // No new pixels published yet.
     list[FIRST+7]=5;
     assert(!rend_opening(list,FIRST+WORDS,plan,CLEAR_WORDS,64,64));
     assert(quads_submit(q,art,size/4,false,error));
@@ -355,7 +355,26 @@ int main(int argc, char **argv) {
 #endif
     GLuint name=q.atlas[SESSION_FIRST];
     pictures_follow(s,empty);
-    assert(!glIsTexture(name) && !pictures_arrivals(s,waiting,inbox));
+    assert(!q.atlas[SESSION_FIRST] && !pictures_arrivals(s,waiting,inbox));
+#ifdef SESSION_RESIDENCY
+    // The page still fits. Coming back takes no transfer, and pressure ends it.
+    assert(glIsTexture(name));
+    uint32_t back[SESSION_PLACES]={0};
+    back[1]=0x80000000u|file;
+    pictures_follow(s,back);
+    assert(q.atlas[SESSION_FIRST+1]==name && pictures_arrivals(s,back,inbox)==4 && inbox[2]==1 && inbox[3]==file);
+    SDL_Delay(20);
+    assert(pictures_upload(s,error) && glIsTexture(name) && !SDL_GetAtomicInt(&s->queued));
+    pictures_follow(s,empty);
+    pictures_resize(s,1920,1080,1);
+    for (Uint64 since=SDL_GetTicksNS(); glIsTexture(name);) {
+        assert(SDL_GetTicksNS()-since<2000000000ull);
+        assert(pictures_upload(s,error));
+        SDL_DelayNS(100000);
+    }
+#else
+    assert(!glIsTexture(name));
+#endif
     pictures_close(s);
     glDeleteTextures(1,&q.blank);
     glDeleteVertexArrays(1,&vao);
