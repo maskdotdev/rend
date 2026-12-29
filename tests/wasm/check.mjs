@@ -254,7 +254,7 @@ pub fn main() -> u8 {
 }
 `)
     for (const [file, text] of files) writeFileSync(join(work, `wasm/src/${file}.blood`), change(text, file))
-    await start(compiler, ["build", "projects.main", "--release", "-o", tool], work)
+    await start(compiler, ["build", "--db", ".blood", "projects.main", "--release", "-o", tool], work)
     return tool
   }
   const parts = [single(), moving(), invented(seed * 1000000, 3000)], broken = [...forbidden, ...damaged(seed * 1000000, 3000)]

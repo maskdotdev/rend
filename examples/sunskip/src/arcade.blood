@@ -104,13 +104,13 @@ pub fn Screen.sprite(mut s: Screen, x: u32, y: u32, w: u32, h: u32, dx: i32, dy:
 /// The body of a game's `rend_frame` export. Returns 1, or the reason the request was refused:
 /// 2 buffer or ABI, 3 another schema, 4 checkpoint, 5 stale tick, 6 request.
 /// After a refusal, output words 0 to 39 are untouched and the packets are unspecified.
-pub fn arcade_frame<G: Game>(input: [u32], mut output: [u32]) -> u32 {
+pub fn arcade_frame<G: Game + std.Storable>(input: [u32], mut output: [u32]) -> u32 {
     let shown = try show_arcade<G>(input, mut output)
     if shown is .Err(refusal) { refusal.code() } else { 1 }
 }
 
 /// The body of a game's `rend_step` export: `arcade_frame` without the drawing. Its output is words 0 to 39.
-pub fn arcade_step<G: Game>(input: [u32], mut output: [u32]) -> u32 {
+pub fn arcade_step<G: Game + std.Storable>(input: [u32], mut output: [u32]) -> u32 {
     let stepped = try step_arcade<G>(input, mut output)
     if stepped is .Err(refusal) { refusal.code() } else { 1 }
 }
@@ -122,18 +122,18 @@ priv fn Refusal.code(r: Refusal) -> u32 {
     match r { .Buffer => 2, .Incompatible => 3, .Checkpoint => 4, .Stale => 5, .Request => 6 }
 }
 
-priv fn show_arcade<G: Game>(input: [u32], mut output: [u32]) fails { Refusal } {
+priv fn show_arcade<G: Game + std.Storable>(input: [u32], mut output: [u32]) fails { Refusal } {
     if output.len() != ARCADE_OUTPUT_WORDS { fail .Buffer }
     let a = restore_arcade<G>(input)?
     let pressed = a.play(input)
     let to = Screen { sprites: [Packet { kind: 0, x: 0, y: 0, w: 0, h: 0, color: 0 }; 64] }
-    G.draw(a, mut to)
+    Game.draw<G>(a, mut to)
     if !to.valid || to.count == 0 { fail .Buffer }
     to.write(mut output[ARCADE_HEADER_WORDS..])
     a.record(pressed, to.count.to_u32(), mut output)
 }
 
-priv fn step_arcade<G: Game>(input: [u32], mut output: [u32]) fails { Refusal } {
+priv fn step_arcade<G: Game + std.Storable>(input: [u32], mut output: [u32]) fails { Refusal } {
     if output.len() != ARCADE_HEADER_WORDS { fail .Buffer }
     let a = restore_arcade<G>(input)?
     let pressed = a.play(input)
@@ -141,7 +141,7 @@ priv fn step_arcade<G: Game>(input: [u32], mut output: [u32]) fails { Refusal } 
 }
 
 /// Checks the whole request and reads its checkpoint.
-priv fn restore_arcade<G: Game>(input: [u32]) -> Arcade<G> fails { Refusal } {
+priv fn restore_arcade<G: Game + std.Storable>(input: [u32]) -> Arcade<G> fails { Refusal } {
     if input.len() != ARCADE_REQUEST_WORDS || input[0] != ARCADE_ABI { fail .Buffer }
     let known = input[2] <= 4 || input[2] == 6 || input[2] == 7
     let touches = input[2] == 1 || input[2] == 2
@@ -151,12 +151,12 @@ priv fn restore_arcade<G: Game>(input: [u32]) -> Arcade<G> fails { Refusal } {
     a
 }
 
-priv fn load_arcade<G: Game>(words: [u32]) -> Arcade<G> fails { Refusal } {
+priv fn load_arcade<G: Game + std.Storable>(words: [u32]) -> Arcade<G> fails { Refusal } {
     let used = false
     for w in words {
         if w != 0 { used = true }
     }
-    if !used { return Arcade { game: G.start() } }
+    if !used { return Arcade { game: Game.start<G>() } }
     if words[0] != ARCADE_SCHEMA { fail .Incompatible }
     for i in ARCADE_GAME_END..words.len() {
         if words[i] != 0 { fail .Checkpoint }
@@ -168,9 +168,9 @@ priv fn load_arcade<G: Game>(words: [u32]) -> Arcade<G> fails { Refusal } {
     let free = words[4] == 0 && words[5] == 0 && words[10] <= 1
     if !counted || !scored || !(held || free) || words[8] != 0 || words[9] != 0 { fail .Checkpoint }
     let own = words[ARCADE_GAME_AT..ARCADE_GAME_END]
-    let .Some(game) = G.load(own) else { fail .Checkpoint }
+    let .Some(game) = Game.load<G>(own) else { fail .Checkpoint }
     // A word the game ignored would change on the next save.
-    let saved = G.save(game)
+    let saved = Game.save<G>(game)
     for i in 0..own.len() {
         if saved[i] != own[i] { fail .Checkpoint }
     }
@@ -185,7 +185,7 @@ priv fn Arcade.play<G: Game>(mut a: Arcade<G>, input: [u32]) -> bool {
     for _ in 0..input[1] {
         a.tick = std.num.min(a.tick, ARCADE_TICK_MAX - 1) + 1
         a.age = std.num.min(a.age, ARCADE_AGE_MAX - 1) + 1
-        G.tick(mut a)
+        Game.tick<G>(mut a)
         a.tally()
     }
     let pointer = input[5]
@@ -199,7 +199,7 @@ priv fn Arcade.play<G: Game>(mut a: Arcade<G>, input: [u32]) -> bool {
         },
         2 => { if pointer == a.pointer { a.pointer = 0 } },
         3 => { if pointer == 0 || pointer == a.pointer { a.pointer = 0 } },
-        4 => { a = Arcade { game: G.start(), best: a.best, suspended: a.suspended } },
+        4 => { a = Arcade { game: Game.start<G>(), best: a.best, suspended: a.suspended } },
         6 => {
             a.pointer = 0
             a.suspended = true
@@ -212,13 +212,13 @@ priv fn Arcade.play<G: Game>(mut a: Arcade<G>, input: [u32]) -> bool {
 
 priv fn Arcade.push<G: Game>(mut a: Arcade<G>) {
     if a.phase == Phase.Playing {
-        G.press(mut a)
+        Game.press<G>(mut a)
         a.tally()
         return
     }
     if a.phase == Phase.Over {
         if a.age < ARCADE_RETRY_AFTER { return }
-        a.game = G.start()
+        a.game = Game.start<G>()
         a.score = 0
     }
     a.enter(Phase.Playing)
@@ -248,7 +248,7 @@ priv fn Screen.write(s: Screen, mut words: [u32]) {
 /// Writes words 0 to 39 last, so a refused drawing changes none of them.
 priv fn Arcade.record<G: Game>(a: Arcade<G>, pressed: bool, count: u32, mut output: [u32]) {
     let phase: u32 = match a.phase { .Title => 0, .Playing => 1, .Over => 2 }
-    let g = G.save(a.game)
+    let g = Game.save<G>(a.game)
     let words: [u32; 40] = [
         ARCADE_SCHEMA, a.tick, a.score, a.best, flag(a.pointer != 0), a.pointer, phase, a.age,
         0, 0, flag(a.suspended), g[0], g[1], g[2], g[3], g[4],

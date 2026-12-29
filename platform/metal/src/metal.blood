@@ -45,9 +45,9 @@ pub struct Encoder {}
 @repr(C)
 pub struct Size { pub width: u64, pub height: u64, pub depth: u64 }
 
-/// A plain slice fills two C arguments, its address and its length. Blood 0.0.19 refuses one in an
-/// `@objc` operation, so those take `@ptr` and a length in bytes. This code passes only null for
-/// the optional pointers: a dispatch queue, a destructor block and each `NSError **`.
+/// A plain slice fills two C arguments, its address and its number of elements. The `@objc`
+/// operations here take `@ptr` and a length in bytes. This code passes only null for the optional
+/// pointers: a dispatch queue, a destructor block and each `NSError **`.
 pub extern service Metal {
     fn default_device() -> Option<Owned<Device>> = "MTLCreateSystemDefaultDevice";
     fn width(surface: Ref<Surface>) -> u64 = "IOSurfaceGetWidth";

@@ -22,7 +22,7 @@ pub const MAX_COUNT: u32 = 100000
 pub const MAX_JOBS: u32 = 64
 
 /// The whole program. Returns 0 for a finished batch, 1 for a failed one and 2 for bad arguments.
-pub fn launch<G: Game>(setup: Setup) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Cpu, std.os.ExitCleanup, std.tasks.Tasks } {
+pub fn launch(setup: Setup) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Cpu, std.os.ExitCleanup, std.tasks.Tasks, Lanes } {
     let args = std.os.args()
     let .Some(plan) = parse(setup, args) else {
         std.sys.Stdio.eprintln(usage(setup))
@@ -34,7 +34,7 @@ pub fn launch<G: Game>(setup: Setup) -> u8 needs { std.sys.Env, std.sys.Stdio, s
     let _ = std.os.ExitCleanup.register(2, "trials: stopped while playing seeds ${plan.seed} to $last\n", -1, 0) ?? 0
     let wall = std.sys.Clock.now()
     let cpu = Cpu.clock()
-    let result = try { run<G>(plan)? }
+    let result = try { run(plan)? }
     cpu = Cpu.clock() - cpu
     wall = std.sys.Clock.now() - wall
     let _ = std.os.ExitCleanup.clear()

@@ -40,7 +40,7 @@
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
 set -eu
 
-blood_version=0.0.19
+blood_version=0.0.26
 if [ -L "$0" ]; then
     entry=$(readlink -f "$0")
 else
@@ -423,7 +423,7 @@ test_game() {
     root=$("$projects" "$root" "$(pwd -P)" test "$1") || exit 1
     cd "$root"
     shift
-    run_blood_compiler test "$@"
+    run_blood_compiler test --db .blood "$@"
 }
 
 # These tools have no dependencies. Hash only its production sources, never game data.
@@ -436,6 +436,7 @@ projects_key() (
     for file in src/*.blood; do
         case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
     done
+    [ ! -f entry.blood.in ] || set -- "$@" entry.blood.in
     if command -v sha256sum >/dev/null 2>&1; then hash=sha256sum; else hash='shasum -a 256'; fi
     sources=$($hash "$@") || exit 1
     # A built resolver stays usable when the build tools are offline (e.g. export check).
@@ -477,8 +478,10 @@ build_tool() {
         case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
     done
     cp "$@" "$stage/$name/src/"
+    [ ! -f "$root/$folder/entry.blood.in" ] || cp "$root/$folder/entry.blood.in" "$stage/$name/"
     built=$(projects_key "$stage/$name")
-    (cd "$stage" && "$blood" build "$name.main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
+    [ ! -f "$stage/$name/entry.blood.in" ] || mv "$stage/$name/entry.blood.in" "$stage/$name/src/entry.blood"
+    (cd "$stage" && "$blood" build --db .blood "$name.main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
         { cat "$stage/log" >&2; die "$name tool build failed"; }
     select_tool "$name" "$folder"
     [ "$key" = "$built" ] || die "$name tool sources changed during the build. Try again."
