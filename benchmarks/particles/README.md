@@ -175,7 +175,7 @@ All 50,400 simulation states and interpolated draw lists matched across two layo
 
 ## GPU cost behind opaque walls
 
-On 29 December 2026 we compared `7bc9ff97` and `577f0e70` on the same M5 Pro with Blood 0.0.26. Three rebuilds with newer tools reproduced all 212 checked files across both builds. The last compared `33f9acb4` and `7a00706c`. The files include the signed Mac executables, the recorded lists and the mobile game libraries. These results use the same 25 pictures per scene on each side.
+On 29 December 2026 we compared `7bc9ff97` and `577f0e70` on the same M5 Pro with Blood 0.0.26. Four rebuilds with newer tools reproduced all 212 checked files across both builds. The last compared `bc01951a` and `72ff1b66`. The files include the signed Mac executables, the recorded lists and the mobile game libraries. These results use the same 25 pictures per scene on each side.
 
 Blood can reject a whole shape within the shared area of overlapping panels. On Metal, dense lists can also skip parts of a shape that disappear behind opaque solids. The [drawing rules](../../docs/drawing.md) explain when each path applies. To check both against unmasked pictures, run `node --test tests/pixels/paint.mjs` and, on a Mac, `node tests/pixels/metal.mjs masks`.
 
@@ -207,5 +207,15 @@ The stock and eight-wall recordings matched at all 50,400 simulated steps and th
 The signed arm64 Particles APK shrank from 1,844,160 to 1,827,776 bytes. The game library shrank from 110,264 to 97,040 bytes. Adding the Android stencil option left the default player’s instructions byte-identical. The Android surface fix added 16 bytes to the default player library. With `REND_ANDROID_STENCIL=ON`, the final player library grew by another 1,192 bytes, still inside the same APK size after alignment. Switching the setting on and then off in one build directory restored all packaged payloads. Each of eight package checks replayed 28,800 ticks to the same hash.
 
 On the Android 11 emulator, a paused game could leave a black surface until the player pressed a key. We installed seven signed builds. A separate test held Down and Left to show the four walls, took three different pictures, released both keys and sent the game to the background twice. Before `c6e22077`, all eight returns were blank after four seconds. After the change, all six returns showed the game at one second and four seconds. Each time the paused scene stayed identical and then moved after the next key. The [portable player check](../../docs/drawing.md) verifies the extra swap does not consume an input.
+
+We loaded the unmodified player libraries from the signed APKs into an offscreen OpenGL ES 3 test on the Metal-backed Android 11 emulator. The table compares the original with the final opt-in build. Changes are median ratios of paired draw times over eight rounds of 25 pictures per side. The timer includes graphics translation, scheduling and a completion wait used only by the test. The new build drew faster in 71 of the 72 wall pairs.
+
+| Target | Four walls | Six walls | Eight walls |
+| --- | ---: | ---: | ---: |
+| 320 × 180 | −29.3% | −18.0% | −54.7% |
+| 641 × 360 | −34.2% | −5.0% | −44.9% |
+| 1280 × 720 | −39.4% | −8.7% | −58.2% |
+
+The emulator supplied 24 depth bits and eight stencil bits even with the option off. Each of 1,925 pictures across three series matched in all four paths, including the fallback without stencil. In the earlier software-only run at 320 × 180 on SwiftShader, paired times changed by −4.1%, −2.1% and **+2.9%**. An older phone might pay extra for the attachment. Check memory, sustained frame times and battery use on the target before enabling the option.
 
 On Linux, `node tests/pixels/quads-native.mjs --stencil` checks 18 lists and 18 ordinary-order controls on each of four ES 3 buffer layouts. The comparisons are exact. Adding a stencil to a 24-bit depth buffer preserved every channel, as did changing the draw order on each layout. In Mesa 25.0.7 with llvmpipe, switching from color alone to a surface with another attachment moved a few channels by one or two levels even when every list used ordinary draw order. Keep the surface layout fixed when looking for a change in blending.
