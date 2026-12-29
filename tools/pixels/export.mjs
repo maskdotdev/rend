@@ -319,7 +319,7 @@ export function inspect(project, { target, arch, version, artifact, sha256: expe
 // seed, followed by a run of random input. Seed 1 also draws. Both print "policy seed tick hash" lines.
 const fold = (hash, word) => Math.imul(hash ^ word, 16777619) >>> 0
 
-function playModule(project, bytes, art, seeds) {
+export function playModule(project, bytes, art, seeds) {
   const module = new WebAssembly.Module(bytes)
   need(WebAssembly.Module.imports(module).length === 0, "game.wasm must not import anything")
   const { exports: game } = new WebAssembly.Instance(module)
