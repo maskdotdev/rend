@@ -124,3 +124,49 @@ node tests/games/screen.mjs --portable
 ```
 
 The same 50,400 recorded ticks matched across both layouts. All 800 fixed Metal picture pairs matched byte for byte and all 200 fixed OpenGL picture pairs matched by digest. A timing change can select a different blend at a given wall-clock instant. Compare images at equal state and blend.
+
+## Recovering the latest picture at 120 Hz
+
+On 29 December 2026 UTC we compared the Mac scheduling code and stopwatch from `d503331` with `d02c15a` on a shared M5 Pro Mac on AC power. We linked both to the same game, artwork and shaders. The change is in the native Metal presenter. Neither a late surface nor a GPU completion can advance simulation or read input.
+
+Above 80 Hz the player can wait for both a free draw list and a display surface without blocking the main thread. When a resource becomes available, the player retries only the latest valid picture and only if more than a quarter of the refresh remains. It can also spread two closely spaced submissions apart by delaying the second for at most a third of a refresh. At 120 Hz that is 2.78 ms. The two-list limit stays in place. Repeated surface misses can still enable a third surface.
+
+### Full-screen playback
+
+The signed players ran at **3024 × 1701 and 120 Hz** for 16 pairs. We alternated which build went first in each scene. Each launch had three seconds of warm-up and 4.8 measured seconds. All 32 launches stayed visible. The earlier 1920 × 1080 results above used a different display mode.
+
+| Scene | Pairs | Metal presentations/s | Missed at 120 Hz | Mean submission to presentation (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Four staggered walls | 8 | 119.48 → 119.66 | 20 → 13 | 24.28 → 24.42 |
+| Six joined walls | 4 | 119.32 → 119.79 | 13 → 4 | 22.78 → 22.74 |
+| Eight staggered walls | 4 | 99.75 → 106.74 | 386 → 253 | 32.60 → 33.54 |
+| All scenes | 16 | 114.51 → 116.47 | 419 → 270 | 25.70 → 26.08 |
+
+Four walls improved in three pairs, tied in four and worsened in one. Both builds were close to 120 Hz. Leaving out the first pair changes the seven-miss improvement to a two-miss loss. Across all scenes, leaving out any single pair still saves 85 to 156 missed refreshes. Eight walls accounted for 133 of the 149 fewer misses.
+
+Metal confirmed 8,760 → 8,911 presentations with zero reported drops. Another 52 → 51 receipts were pending and break the interval count. The longest confirmed gap fell from 25.00 to 16.67 ms. The new player resumed 5,527 submissions. Main-thread time inside resource checks fell from 47.115 to 0.002 ms/s. This excludes the time the main thread was free to do other work.
+
+### Offscreen controls
+
+We also ran 248 pairs and 104 additional runs of the older blocking control (`4ea5e06`). Each run used a real Metal queue, a simulated display clock, one second of warm-up and four seconds of measurement. We rounded each gap between GPU finishes to the nearest period and counted every period beyond the first as a miss. A finish by the next deadline is a separate measure. Neither clock tells us when a picture appeared on screen.
+
+| Cases | Pairs | Missed GPU intervals |
+| --- | ---: | ---: |
+| All at 30 Hz | 26 | 690 → 684 |
+| All at 60 Hz | 66 | 2,265 → 2,318 |
+| All at 120 Hz | 156 | 14,729 → 12,080 |
+| 120 Hz, every eighth callback late, 960 × 540 | 22 | 2,387 → 1,701 |
+| 120 Hz, GPU held twice a second, 960 × 540 | 22 | 1,405 → 1,308 |
+| 120 Hz, four walls without injected stalls, 1920 × 1080 | 22 | 619 → 662 |
+
+The last three rows are included in the 120 Hz total. The late callback arrived 85% of a period late. The GPU holds lasted 4.35 periods. At 120 Hz, 100 pairs improved, 16 tied and 40 worsened. CPU time per submitted picture rose from 0.727 to 0.738 ms. With GPU holds alone, nine pairs improved, four tied and nine worsened. The timer skipped some callbacks under load, so the two builds encountered 174 and 173 of the 176 scheduled holds respectively.
+
+At 30 and 60 Hz the earlier reduction in main-thread waits held. With delayed surfaces, median time spent checking resources on the main thread fell from 271.503 to 6.265 to 6.230 ms/s at 30 Hz and from 145.919 to 6.269 to 6.264 ms/s at 60 Hz. These compare the blocking control, prior player and new player in ten matched sets each. With a delayed GPU at 60 Hz the same comparison gave 33.222 → 0.003 → 0.004 ms/s. The short 60 Hz series still had 53 more misses than the prior player.
+
+In the short 1080p four-wall runs, the number of pictures finished by the next 120 Hz deadline fell from 9,202 to 8,653. We kept those results and ran a separate set of eight pairs per rate with 12 seconds of measurement. Misses fell from 7 to 5 at 30 Hz, 83 to 36 at 60 Hz and 378 to 312 at 120 Hz. At 120 Hz six pairs improved, but the number of pictures finished by the next deadline fell from 10,772 to 10,653. The longer runs saw lower host CPU use. They cannot isolate the effect of duration.
+
+Two conditions accounted for 44 of the 53 additional misses at 60 Hz. We repeated each separately in 12 pairs with six seconds of measurement. Each build ran first six times. The four-wall GPU hold at 960 × 540 recorded 740 → 738 misses, and steady eight-wall playback at 3024 × 1701 recorded 23 → 16. The earlier slowdown did not repeat. Removing a single pair can erase either improvement.
+
+### Correctness
+
+All 50,400 simulation states and interpolated draw lists matched across two layouts and seven recordings. All 800 fixed Metal pictures matched byte for byte. Forced stalls in Particles and Riftfall preserved the world and each of 12,970 submitted lists at its actual blend. The stripped Particles executable grew by 16 bytes. A separate build at `59c6ca2` passed the replay, image and pacing checks. Timings above use only the pinned builds. Physical older devices, energy use and end-to-end input latency remain unmeasured.
