@@ -8,7 +8,40 @@ static SDL_DisplayMode test_mode;
 static bool synced, missing;
 #define SDL_GL_SetSwapInterval(interval) ((interval) == 1 && synced)
 #define SDL_GetCurrentDisplayMode(id) (missing ? NULL : &test_mode)
+// A failed EGL choice can leave either no window or a window without a GL context.
+static int stencil, attempts;
+static bool fail_context;
+static SDL_Window *surface(int w, int h) {
+    assert(stencil == (attempts == 0));
+    if (++attempts == 1 && fail_context) {
+        SDL_Window *window = SDL_CreateWindow("No context", w, h, SDL_WINDOW_HIDDEN);
+        assert(window);
+        return window;
+    }
+    SDL_SetError("No surface");
+    return NULL;
+}
+#define REND_QUAD_STENCIL 1
+#define SDL_GL_SetAttribute(key, value) do { if ((key) == SDL_GL_STENCIL_SIZE) stencil = (value); } while (0)
+#define SDL_CreateWindow(name, w, h, flags) ((void)(flags), surface(w, h))
+#define SDL_GL_CreateContext(window) NULL
 #include "../../platform/export/session.c"
+#undef SDL_GL_SetAttribute
+#undef SDL_CreateWindow
+#undef SDL_GL_CreateContext
+
+static void fallback(void) {
+    for (int i = 0; i < 2; ++i) {
+        Player p = {0};
+        fail_context = i != 0;
+        attempts = 0;
+        stencil = -1;
+        assert(!open_window(&p) && attempts == 2 && !SDL_strcmp(p.error, "No surface"));
+        int count = -1;
+        SDL_free(SDL_GetWindows(&count));
+        assert(count == 0);
+    }
+}
 
 static void pacing(void) {
     Player p = {0};
@@ -158,6 +191,7 @@ int main(void) {
     assert(p && tape_open(&p->watch, file, bytes));
     SDL_SetMainReady();
     assert(SDL_Init(SDL_INIT_VIDEO));
+    fallback();
     pacing();
     p->access = REPLAY;
     p->source = RECORDING;

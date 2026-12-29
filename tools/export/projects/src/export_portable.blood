@@ -107,7 +107,12 @@ priv fn portable_bundle(job: ExportJob, target: ExportTarget, bundle: str) -> Po
     }
     build_write("$bundle/cartridge.h", "${portable_header(project, areas)?}${portable_identity(module)}")?
     build_write("$bundle/pixel_tape_format.h", app_tape(project))?
-    build_write("$bundle/session.cmake", portable_cmake(project, !atlases.is_empty(), library, player_output(code)))?
+    let config = portable_cmake(project, !atlases.is_empty(), library, player_output(code))
+    if target.name == "android" {
+        let stencil = portable_stencil(project, std.os.env("REND_ANDROID_STENCIL") ?? "OFF")?
+        config = "${config}set(REND_QUAD_STENCIL $stencil)\n"
+    }
+    build_write("$bundle/session.cmake", config)?
     if !core_among(["windows", "linux"], target.name) { portable_icon(root, project, "$bundle/icon.png")? }
     Portable { module, art, pages, atlases, code, stream }
 }
@@ -148,6 +153,13 @@ priv fn portable_player(job: ExportJob, target: ExportTarget, bundle: str, app: 
 }
 
 priv fn portable_on(yes: bool) -> str { if yes { "ON" } else { "OFF" } }
+
+/// An Android window can reserve a depth/stencil buffer for its whole lifetime.
+/// Ask only on explicit request, and only if the list can reach QUAD_MASK_AT.
+priv fn portable_stencil(project: std.json.Value, request: str) -> str fails { Invalid } {
+    if request != "ON" && request != "OFF" { fail Invalid { message: "Set REND_ANDROID_STENCIL to ON or OFF" } }
+    portable_on(request == "ON" && typed_whole(field(project, "presentation"), "quads") >= 1024)
+}
 
 /// Which parts of the player the build needs.
 priv fn portable_cmake(project: std.json.Value, atlases: bool, library: str, file: str) -> str {

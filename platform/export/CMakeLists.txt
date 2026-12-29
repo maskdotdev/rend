@@ -102,6 +102,9 @@ if(APPLE)
 endif()
 
 if(REND_SESSION)
+    if(ANDROID AND REND_QUADS AND REND_QUAD_STENCIL)
+        target_compile_definitions(${app} PRIVATE REND_QUAD_STENCIL=1)
+    endif()
     target_compile_definitions(${app} PRIVATE REND_SESSION=1
         $<$<BOOL:${REND_OPENING}>:REND_OPENING=1>
         $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_BAKED}>:REND_BAKED=1>

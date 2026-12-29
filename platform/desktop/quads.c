@@ -104,6 +104,9 @@ struct Quads {
     struct { GLuint array, buffer, clips; uint64_t room; } lists[FRAMES];
     unsigned turn, background;
     bool strips;
+#ifdef REND_QUAD_STENCIL
+    bool stencil;
+#endif
 };
 
 static bool fail(char *error, const char *why, const char *more) {
@@ -415,6 +418,11 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *f
     }
     q->pages = packed.count;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &q->shown);
+#ifdef REND_QUAD_STENCIL
+    GLint bits = 0;
+    glGetIntegerv(GL_STENCIL_BITS, &bits);
+    q->stencil = bits > 0;
+#endif
     bool deferred = false;
 #if defined(REND_STREAM) && defined(REND_BAKED)
     static const char marker[] = "#define REND_VARIANTS 1\n";
@@ -693,6 +701,28 @@ bool quads_draw(Quads *q, const uint32_t *art, uint32_t art_words, const uint32_
     const uint32_t start = fill ? 1 : 0;
     const bool glows = q->strips && quad_glows(list + FIRST, count, w, h, view.w, view.h);
     glClearColor((fill >> 24) / 255.0f, (fill >> 16 & 255) / 255.0f, (fill >> 8 & 255) / 255.0f, 1);
+#ifdef REND_QUAD_STENCIL
+    uint32_t begin, end;
+    if (q->stencil && !lit && q->strips && count >= QUAD_MASK_AT &&
+        quad_crowd(list + FIRST, count, w, h, view.w, glows) && quad_panels(list + FIRST, count, w, h, &begin, &end)) {
+        // Paint the opaque run once, marking just the samples it covers.
+        // Earlier glows keep their order outside that mask. Later effects see the whole stage.
+        glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_ALWAYS, 1, 1);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        draw_quads(begin, end - begin, glows);
+        glStencilFunc(GL_NOTEQUAL, 1, 1);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        draw_quads(start, begin - start, glows);
+        glDisable(GL_STENCIL_TEST);
+        draw_quads(end, count - end, glows);
+        // Drop the temporary mask before a tile-based GPU writes it to memory.
+        const GLenum mask = q->shown ? GL_STENCIL_ATTACHMENT : GL_STENCIL;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &mask);
+        return true;
+    }
+#endif
     glClear(GL_COLOR_BUFFER_BIT);
     if (lit) {
         draw_quads(start, lit - start, glows);

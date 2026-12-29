@@ -355,6 +355,10 @@ When a panel covers a whole edge and at least a quarter of a glow, the strip can
 
 On Apple GPUs, a dense glow list of at least 1,024 draws can also skip pixels behind an opaque wall. Metal looks for a run of hard solids among the last 32 draws, with at least one as large as 1/64 of the stage. It draws the run first, marking exactly those pixels in a temporary stencil on the GPU tile. Earlier draws blend in order outside that mask. Later effects draw over the result in their original order. The pass never reads the mask back or stores it beyond the picture. Lighting, a missing stencil or an unsupported device keeps the ordinary draw order.
 
+On Android, try the same mask with `REND_ANDROID_STENCIL=ON ./rend export particles --target android`. Leave the setting out or set it to `OFF` for the ordinary build. Both use the same Blood lists, shaders and recordings. Compare the two on the phones you support before enabling it for a game. A driver can reserve a depth and stencil buffer for the whole window, even when the scene has no walls.
+
+The Android exporter omits the option for players with room for fewer than 1,024 quads. If a phone cannot create the requested surface or context, the player retries without the request. It checks the available stencil bits once when the renderer opens and discards the mask after each use. On Linux, `node tests/pixels/quads-native.mjs --stencil` compares the ES 3 draw order with and without a mask across four buffer layouts. The Metal test uses the same lists.
+
 A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
 
 **One number that nobody sees can keep the card awake.** A bar whose rim pulses only when health is low should pass 0 at any other time, not a pulse that its material then ignores. `./rend pace` says at how many moments nothing moved between two ticks.

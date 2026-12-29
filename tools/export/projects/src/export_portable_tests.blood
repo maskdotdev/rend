@@ -45,6 +45,16 @@ test "portable: only what a game uses is compiled" {
         "REND_COMPILED \"/a b\"", "REND_COMPILED_FILE game.dll"] { assert much.contains("set($line)\n") }
 }
 
+test "portable: only a large enough quad player can opt into the Android stencil" {
+    let large = app_changed(r#"{"presentation":{"quads":1024}}"#)
+    let small = app_changed(r#"{"presentation":{"quads":1023,"clips":true}}"#)
+    assert (portable_stencil(large, "ON") ?? "invalid") == "ON"
+    assert (portable_stencil(large, "OFF") ?? "invalid") == "OFF"
+    assert (portable_stencil(small, "ON") ?? "invalid") == "OFF"
+    assert (portable_stencil(html_json("{}"), "ON") ?? "invalid") == "OFF"
+    assert (portable_stencil(large, "no") ?? "invalid") == "invalid"
+}
+
 /// Artwork that ends with this backdrop, after an atlas of three bytes.
 priv fn portable_block(back: [u8]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()

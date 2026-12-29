@@ -33,6 +33,37 @@ export function list({ width, height, clock = 0, dusk = 0, lit = 0, boxes = [] }
   return Uint32Array.from([...head, ...quads.flat(), ...lights.flat(), ...boxes.flat().map(n => n * 256)])
 }
 
+/** The Metal and ES 3 players must hide exactly the same parts of an ordered list. */
+export function maskCases() {
+  const stage = { width: 320, height: 180 }, jobs = []
+  const burst = Array.from({ length: 1024 }, (_, i) => quad({ kind: GLOW, flags: i % 3 ? ADD : 0, x: i * 71 % 320, y: i * 41 % 180,
+    w: 89, h: 77, color: i % 2 ? 0x5244ba07 : 0xc392120b }))
+  const panel = { x: 104.25, y: 64, w: 112, h: 124, color: 0x205c41ff }
+  const left = quad(panel), right = quad({ ...panel, x: 216.75, y: 106, color: 0x803936ff }), front = quad({ ...panel, x: 141, y: 87 })
+  const test = (name, tail, expected, w = 641, h = 397, scene = stage, behind = burst) => {
+    const quads = [quad({ x: 160, y: 90, w: 320, h: 180, color: 0x17202dff }), ...behind, ...tail]
+    // Invisible draws put all panels beyond the bounded search without moving an edge or changing glow strips.
+    const control = list(scene, [...quads, ...Array(32).fill(quad({ ...panel, color: 0 }))])
+    jobs.push({ name, expected, w, h, words: list(scene, quads), control })
+  }
+  test("overlapping colors", [left, right, front], 3, 320, 180)
+  test("half pixel gap", [left, right], 2, 960, 540)
+  test("late effects and a rule", [left, right, ...burst.slice(0, 3), quad({ ...panel, h: 1 })], 2)
+  test("bounded search", [left, ...burst.slice(0, 32)], 0)
+  test("translucent overlay", [right, quad({ ...panel, color: 0x80402070 })], 1)
+  test("bars and interrupted run", [left, ...burst.slice(2, 5), right], 1)
+  for (const [name, props] of Object.entries({ translucent: { color: 0x000000fe }, additive: { flags: ADD }, fine: { flags: FINE },
+    turned: { turn: 100 }, clipped: { clip: 1 }, tiny: { w: 3, h: 5 } }))
+    test(name, [quad({ ...panel, ...props })], 0, 641, 397, { ...stage, boxes: [[31, 16, 104, 126]] })
+  test("lit", [left], 0, 640, 360, { ...stage, lit: 100, dusk: 0x221122ff })
+  test("sparse", [left], 0, 320, 180, stage, burst.slice(0, 800))
+  test("just below threshold", [left], 0, 320, 180, stage, burst.slice(0, 1021))
+  test("at threshold", [left], 1, 320, 180, stage, burst.slice(0, 1022))
+  test("last searchable panel", [left, ...burst.slice(0, 31)], 1, 320, 180)
+  test("small screen", [left], 1, 128, 72)
+  return jobs
+}
+
 /** An atlas of 64 x 64: a plain white tile of 16 at (8, 8) with empty texels around it, colored noise of 24 at (32, 8) whose
  *  outer texels are empty, four texels of plain colors at (8, 40), and a letter O of 20 at (36, 38) as distances. */
 export function paint() {

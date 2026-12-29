@@ -1,6 +1,9 @@
 // Draws lists of rend.Canvas with platform/desktop/quads.c in a hidden window and writes each picture as RGBA from the
 // top left. quads ART TIMES [LIST WIDTH HEIGHT OUT]... With TIMES above 0 it also times that many pictures of the first.
 #include "quads.h"
+#ifdef REND_QUAD_STENCIL
+#define GL_GLEXT_PROTOTYPES
+#endif
 #include <SDL3/SDL_opengl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +26,20 @@ static int by_size(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+// In stencil tests the first letter selects a buffer layout. Each subsequent
+// digit says whether the corresponding picture should use the mask.
+static const char *masks;
+#ifdef REND_QUAD_STENCIL
+static GLenum attachment, format;
+#endif
+
+static void resize_screen(int width, int height) {
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+#ifdef REND_QUAD_STENCIL
+    if (masks) glRenderbufferStorage(GL_RENDERBUFFER, format, width, height);
+#endif
+}
+
 // A framebuffer of its own takes any size, whatever the desktop does to the window.
 static void open_screen(void) {
     PFNGLGENFRAMEBUFFERSPROC generate = (PFNGLGENFRAMEBUFFERSPROC)SDL_GL_GetProcAddress("glGenFramebuffers");
@@ -35,6 +52,16 @@ static void open_screen(void) {
     generate(1, &target);
     bind(GL_FRAMEBUFFER, target);
     attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+#ifdef REND_QUAD_STENCIL
+    if (masks) {
+        GLuint stencil;
+        glGenRenderbuffers(1, &stencil);
+        glBindRenderbuffer(GL_RENDERBUFFER, stencil);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment, GL_RENDERBUFFER, stencil);
+    }
+#endif
+    // The renderer checks the available stencil bits only when it opens.
+    resize_screen(64, 64);
 }
 
 static Quads *start(SDL_Window *window, SDL_GLContext *context, const uint32_t *art, uint32_t words) {
@@ -56,6 +83,20 @@ static void draw(Quads *quads, const uint32_t *art, uint32_t art_words, const ui
 
 int main(int argc, char **argv) {
     if (argc < 7 || argc % 4 != 3) stop("Usage: quads ART TIMES [LIST WIDTH HEIGHT OUT]...");
+    masks = SDL_getenv("REND_TEST_STENCIL");
+    if (masks) {
+#ifdef REND_QUAD_STENCIL
+        switch (*masks++) {
+        case 'D': attachment = GL_DEPTH_ATTACHMENT; format = GL_DEPTH_COMPONENT24; break;
+        case 'S': attachment = GL_STENCIL_ATTACHMENT; format = GL_STENCIL_INDEX8; break;
+        case 'P': attachment = GL_DEPTH_STENCIL_ATTACHMENT; format = GL_DEPTH24_STENCIL8; break;
+        default: stop("Unknown buffer layout");
+        }
+        if (SDL_strlen(masks) != (size_t)(argc - 3) / 4) stop("Wrong stencil expectation count");
+#else
+        stop("Rebuild with -DREND_MOBILE=ON for stencil checks");
+#endif
+    }
     if (!SDL_Init(SDL_INIT_VIDEO)) stop(SDL_GetError());
 #ifdef REND_MOBILE
     const int profile = SDL_GL_CONTEXT_PROFILE_ES, minor = 0;
@@ -73,7 +114,6 @@ int main(int argc, char **argv) {
     // The first context is lost after one picture. Nothing of it may be needed later.
     SDL_GLContext context;
     Quads *quads = start(window, &context, art, art_words);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     draw(quads, art, art_words, list, words, 64, 64);
     SDL_GL_DestroyContext(context);
     quads_forget(quads);
@@ -103,8 +143,15 @@ int main(int argc, char **argv) {
         const size_t row = (size_t)width * 4;
         list = load(argv[i], &words);
         unit(GL_TEXTURE0 + 16);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        resize_screen(width, height);
+        if (masks) glStencilFunc(GL_ALWAYS, 0, 255);
         draw(quads, art, art_words, list, words, width, height);
+        if (masks) {
+            GLint test;
+            glGetIntegerv(GL_STENCIL_FUNC, &test);
+            if (glIsEnabled(GL_STENCIL_TEST)) stop("The stencil test leaked out of a picture");
+            if (test != (masks[(i - 3) / 4] == '1' ? GL_NOTEQUAL : GL_ALWAYS)) stop("Unexpected stencil test");
+        }
         uint8_t *pixels = malloc(row * height);
         if (!pixels) stop("out of memory");
         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);

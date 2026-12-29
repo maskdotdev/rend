@@ -835,6 +835,18 @@ static void start_pacing(Player *p) {
     follow_display(p);
 }
 
+static bool open_surface(Player *p, SDL_WindowFlags flags, int w, int h) {
+    p->window = SDL_CreateWindow(SESSION_DISPLAY, w, h, flags);
+    if (!p->window) return false;
+#ifdef REND_PACKED
+    p->gl = SDL_GL_CreateContext(p->window);
+    return p->gl != NULL;
+#else
+    p->renderer = SDL_CreateRenderer(p->window, NULL);
+    return p->renderer != NULL;
+#endif
+}
+
 static bool open_window(Player *p) {
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #ifdef SDL_PLATFORM_IOS
@@ -867,15 +879,20 @@ static bool open_window(Player *p) {
 #endif
     int w = WIDTH >= HEIGHT ? 960 : 540;
     int h = (int)SDL_clamp((int64_t)w * HEIGHT / WIDTH, 180, 810);
-    p->window = SDL_CreateWindow(SESSION_DISPLAY, w, h, flags);
-    if (!p->window) return problem(p, SDL_GetError());
-#ifdef REND_PACKED
-    p->gl = SDL_GL_CreateContext(p->window);
-    if (!p->gl) return problem(p, SDL_GetError());
-#else
-    p->renderer = SDL_CreateRenderer(p->window, NULL);
-    if (!p->renderer) return problem(p, SDL_GetError());
+#ifdef REND_QUAD_STENCIL
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 1);
 #endif
+    bool opened = open_surface(p, flags, w, h);
+#ifdef REND_QUAD_STENCIL
+    // EGL chooses the buffer layout when it creates the window. A phone may
+    // have no matching surface or fail to allocate the extra attachment.
+    if (!opened) {
+        if (p->window) SDL_DestroyWindow(p->window);
+        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+        opened = open_surface(p, flags, w, h);
+    }
+#endif
+    if (!opened) return problem(p, SDL_GetError());
     start_pacing(p);
     if (!display(p)) return false;
 #ifdef SDL_PLATFORM_IOS

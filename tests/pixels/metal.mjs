@@ -19,7 +19,7 @@ import { backgroundBytes, opened, packAtlas, quadShader } from "../../tools/pixe
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { metal, water } from "../shade/scenes.mjs"
-import { ADD, BACKDROP, FINE, GLOW, crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
+import { BACKDROP, crowded, drawIn, facts, faults, flock, list, maskCases, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 const project = await sized(swarm()), art = await artwork(project), macos = join(root, "platform/native/macos")
 const parts = ["lists", "materials", "swarm", "faults", "pacing", "masks"], asked = process.argv.slice(2), named = asked.filter(word => !parts.includes(word)), others = named.length ? named : ["cpu", "webkit"]
@@ -171,33 +171,12 @@ if (wanted("masks")) {
     assert.ok(!readFileSync(short.exe).includes(selector), "small player still includes " + selector)
   }
   writeFileSync(file("art"), block(plain, ...small))
-  const stage = { width: 320, height: 180 }, args = [file("art")]
-  const burst = Array.from({ length: 1024 }, (_, i) => quad({ kind: GLOW, flags: i % 3 ? ADD : 0, x: i * 71 % 320, y: i * 41 % 180,
-    w: 89, h: 77, color: i % 2 ? 0x5244ba07 : 0xc392120b }))
-  const panel = { x: 104.25, y: 64, w: 112, h: 124, color: 0x205c41ff }
-  const left = quad(panel), right = quad({ ...panel, x: 216.75, y: 106, color: 0x803936ff }), front = quad({ ...panel, x: 141, y: 87 })
-  const test = (name, tail, expected, w = 641, h = 397, scene = stage, behind = burst) => {
-    const quads = [quad({ x: 160, y: 90, w: 320, h: 180, color: 0x17202dff }), ...behind, ...tail]
-    args.push(String(w), String(h), String(expected))
-    // Invisible draws put all panels beyond the bounded search without moving an edge or changing glow strips.
-    for (const control of [false, true]) {
-      const path = file(name + (control ? "-control" : ""))
-      if (control) quads.push(...Array(32).fill(quad({ ...panel, color: 0 })))
-      writeFileSync(path, Buffer.from(list(scene, quads).buffer))
-      args.push(path)
-    }
+  const args = [file("art")]
+  for (const { name, expected, w, h, words, control } of maskCases()) {
+    writeFileSync(file(name), words)
+    writeFileSync(file(name + "-control"), control)
+    args.push(String(w), String(h), String(expected), file(name), file(name + "-control"))
   }
-  test("overlapping colors", [left, right, front], 3, 320, 180)
-  test("half pixel gap", [left, right], 2, 960, 540)
-  test("late effects and a rule", [left, right, ...burst.slice(0, 3), quad({ ...panel, h: 1 })], 2)
-  test("bounded search", [left, ...burst.slice(0, 32)], 0)
-  test("translucent overlay", [right, quad({ ...panel, color: 0x80402070 })], 1)
-  test("bars and interrupted run", [left, ...burst.slice(2, 5), right], 1)
-  for (const [name, props] of Object.entries({ translucent: { color: 0x000000fe }, additive: { flags: ADD }, fine: { flags: FINE },
-    turned: { turn: 100 }, clipped: { clip: 1 }, tiny: { w: 3, h: 5 } }))
-    test(name, [quad({ ...panel, ...props })], 0, 641, 397, { ...stage, boxes: [[31, 16, 104, 126]] })
-  test("lit", [left], 0, 640, 360, { ...stage, lit: 100, dusk: 0x221122ff })
-  test("sparse", [left], 0, 320, 180, stage, burst.slice(0, 800))
   execFileSync(exe, args, { env: { ...process.env, MTL_DEBUG_LAYER: "1" }, stdio: "inherit" })
   console.log("Metal kept drawing order behind opaque panels through gaps, overlap, clipping, resize and trim")
 }
