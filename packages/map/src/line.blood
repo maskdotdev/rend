@@ -57,21 +57,35 @@ fn Cover.line(mut c: Cover, points: [Point], to: Scale, pen: Pen, on: f64, off: 
     }
 }
 
-fn Cover.stroke(mut c: Cover, points: [Point], to: Scale, pen: Pen) {
+fn Cover.stroke(mut c: Cover, points: [Point], to: Scale, pen: Pen) { c.draw(points, to, pen, points.len(), .None) }
+
+/// Draws along the rim of an area. Where a tile cuts an area off, its rim runs along the frame outside of the tile. That is
+/// no rim of the thing itself, so nothing is drawn there.
+fn Cover.rim(mut c: Cover, points: [Point], to: Scale, pen: Pen, extent: i32) {
+    if points.len() > 2 { c.draw(points, to, pen, points.len() + 1, .Some(extent)) }
+}
+
+fn framed(a: Point, b: Point, extent: i32) -> bool {
+    a.x == b.x && (a.x < 0 || a.x > extent) || a.y == b.y && (a.y < 0 || a.y > extent)
+}
+
+fn Cover.draw(mut c: Cover, points: [Point], to: Scale, pen: Pen, count: u64, frame: Option<i32>) {
     let from = to.spot(points[0])
     let side = Way { x: 0.0, y: 0.0 } // from the middle of the last box to its edge
     let begun = false
-    for i in 1..points.len() {
-        let next = to.spot(points[i])
+    for i in 1..count {
+        let point = points[if i < points.len() { i } else { 0 }]
+        let next = to.spot(point)
         if next == from { continue }
-        if pen.misses(from, next) {
+        let hidden = if frame is .Some(extent) { framed(points[i - 1], point, extent) } else { false }
+        if hidden || pen.misses(from, next) {
             // The next stretch in sight begins with an end of its own, which lies outside too.
             if begun { c.end(from, side, pen) }
             begun = false
             from = next
             continue
         }
-        let across = c.box(from, next, pen)
+        let across = c.sides(from, next, pen)
         if begun { c.corner(from, side, across, pen) } else { c.end(from, across.back(), pen) }
         begun = true
         side = across
@@ -103,51 +117,56 @@ fn Pen.shows(p: Pen, a: Spot, dx: f64, dy: f64) -> (f64, f64) {
     (from, to)
 }
 
-/// Draws a stretch and gives the way from its middle to its edge.
-fn Cover.box(mut c: Cover, a: Spot, b: Spot, pen: Pen) -> Way {
+/// Draws both sides of a stretch and gives the way from its middle to its edge.
+fn Cover.sides(mut c: Cover, a: Spot, b: Spot, pen: Pen) -> Way {
     let dx = (b.x - a.x).to_f64()
     let dy = (b.y - a.y).to_f64()
-    let long = (dx * dx + dy * dy).sqrt()
-    if long == 0.0 { return Way { x: 0.0, y: 0.0 } }
-    let by = pen.half / long
+    let by = pen.half / (dx * dx + dy * dy).sqrt()
     let n = Way { x: 0.0 - dy * by, y: dx * by }
-    let ox = near(n.x)
-    let oy = near(n.y)
-    c.edge(a.x + ox, a.y + oy, b.x + ox, b.y + oy)
-    c.edge(b.x - ox, b.y - oy, a.x - ox, a.y - oy)
-    // The ends go through the point itself, so that the round pieces have exactly these edges too.
-    c.edge(b.x + ox, b.y + oy, b.x, b.y)
-    c.edge(b.x, b.y, b.x - ox, b.y - oy)
-    c.edge(a.x - ox, a.y - oy, a.x, a.y)
-    c.edge(a.x, a.y, a.x + ox, a.y + oy)
+    c.between(a.go(n), b.go(n))
+    c.between(b.go(n.back()), a.go(n.back()))
     n
 }
 
+@inline
+fn Cover.between(mut c: Cover, a: Spot, b: Spot) { c.edge(a.x, a.y, b.x, b.y) }
+
 fn Cover.dash(mut c: Cover, a: Spot, b: Spot, n: Way) {
-    let ox = near(n.x)
-    let oy = near(n.y)
-    c.edge(a.x + ox, a.y + oy, b.x + ox, b.y + oy)
-    c.edge(b.x + ox, b.y + oy, b.x - ox, b.y - oy)
-    c.edge(b.x - ox, b.y - oy, a.x - ox, a.y - oy)
-    c.edge(a.x - ox, a.y - oy, a.x + ox, a.y + oy)
+    let m = n.back()
+    c.between(a.go(n), b.go(n))
+    c.between(b.go(n), b.go(m))
+    c.between(b.go(m), a.go(m))
+    c.between(a.go(m), a.go(n))
 }
 
-/// The wedge that is open on the outer side of a corner.
+/// Joins two stretches. Each ends in an edge through the point itself, and a round piece fills the wedge that stays open on
+/// the outer side. There its edges and theirs take each other away, so only the arc is drawn. On the inner side the
+/// stretches overlap and keep their edges, or a short stretch of a wide line would leave a hole.
 fn Cover.corner(mut c: Cover, at: Spot, m: Way, n: Way, pen: Pen) {
+    let a = at.go(m)
+    let b = at.go(n)
+    if a == b { return }
     let turn = m.x * n.y - m.y * n.x
-    if turn < 0.0 { c.fan(at, m, n, pen) } else if turn > 0.0 { c.fan(at, n.back(), m.back(), pen) }
+    if turn < 0.0 { c.arc(at, m, n, a, b, pen, 0) } else {
+        c.between(a, at)
+        c.between(at, b)
+    }
+    let p = at.go(n.back())
+    let q = at.go(m.back())
+    if turn > 0.0 { c.arc(at, n.back(), m.back(), p, q, pen, 0) } else {
+        c.between(p, at)
+        c.between(at, q)
+    }
 }
 
-fn Cover.end(mut c: Cover, at: Spot, n: Way, pen: Pen) { if pen.round { c.fan(at, n, n.back(), pen) } }
-
-/// Fills from one edge of a line around to another.
-fn Cover.fan(mut c: Cover, at: Spot, p: Way, q: Way, pen: Pen) {
-    if pen.misses(at, at) { return }
-    let a = at.go(p)
-    let b = at.go(q)
-    c.edge(at.x, at.y, a.x, a.y)
-    c.arc(at, p, q, a, b, pen, 0)
-    c.edge(b.x, b.y, at.x, at.y)
+/// Closes a line whose side is at `n`.
+fn Cover.end(mut c: Cover, at: Spot, n: Way, pen: Pen) {
+    let a = at.go(n)
+    let b = at.go(n.back())
+    if pen.round { c.arc(at, n, n.back(), a, b, pen, 0) } else {
+        c.between(a, at)
+        c.between(at, b)
+    }
 }
 
 /// The outer side of a round piece, with straight stretches where they are close enough to the circle.
@@ -155,7 +174,7 @@ fn Cover.arc(mut c: Cover, at: Spot, p: Way, q: Way, a: Spot, b: Spot, pen: Pen,
     let x = p.x + q.x
     let y = p.y + q.y
     let long = (x * x + y * y).sqrt()
-    if pen.half - long / 2.0 <= ROUND || bent == 6 { return c.edge(a.x, a.y, b.x, b.y) }
+    if pen.half - long / 2.0 <= ROUND || bent == 6 { return c.between(a, b) }
     // Straight back has no middle, so it goes around the end.
     let middle = if long < pen.half / 64.0 { Way { x: p.y, y: 0.0 - p.x } } else { Way { x: x * pen.half / long, y: y * pen.half / long } }
     let m = at.go(middle)

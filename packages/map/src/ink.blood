@@ -5,13 +5,92 @@ namespace map
 
 /// A picture that repeats without a seam, premultiplied RGBA in rows of `width`.
 @derive(Copy)
-pub struct Picture { pixels: [u32], width: u32 }
+pub struct Picture {
+    pixels: [u32], width: u32,
+    repeat: u32 = 0 // how many pixels wide one repeat is painted, smoothly larger or smaller. 0 keeps its own size
+}
+
+/// A picture for the piece that is painted.
+@derive(Copy)
+struct Drape { pixels: [u32], width: u64, height: u64, across: u64, down: u64 } // the last two are the size of a repeat
+
+fn drape(pictures: [Picture], number: u32) -> Option<Drape> {
+    if number == 0 || number.to_u64() > pictures.len() { return .None }
+    let from = pictures[number.to_u64() - 1]
+    let width = from.width.to_u64()
+    if width == 0 || from.pixels.len() == 0 || from.pixels.len() % width != 0 || width > LARGEST * 4 || from.repeat > 65536 { return .None }
+    let height = from.pixels.len() / width
+    let across = if from.repeat == 0 { width } else { from.repeat.to_u64() }
+    .Some(Drape { pixels: from.pixels, width, height, across, down: std.num.max(across * height / width, 1) })
+}
+
+/// Where a pixel of the world lies in a picture that is `size` texels long and `repeat` pixels wide: the texel before it,
+/// and in the lowest 8 bits how far it is to the next. Both are middles, so the first pixel can lie before the first texel.
+@overflow(wrap)
+fn texel(at: u64, size: u64, repeat: u64) -> u32 {
+    let u = (2 * (at % repeat) + 1) * size * 128 / repeat + size * 256 - 128
+    (u % (size * 256)).to_u32()
+}
+
+/// Two rows of texels, stretched to the width of what is painted. A picture that is drawn much larger than it is needs the
+/// same two for many rows.
+struct Loom { rows: Vec<u32> = [], held: [u64; 2] = [std.u64.MAX; 2] }
+
+/// Gives the half of `rows` that holds a row of the picture, from the pixel `from` on. The other half stays as it is if it
+/// holds `beside`.
+fn Loom.fetch(mut l: Loom, d: Drape, ways: [u32], from: u64, row: u64, beside: u64) -> u64 {
+    for i in 0..2u64 { if l.held[i] == row { return i } }
+    let half = if l.held[0] == beside { 1u64 } else { 0u64 }
+    l.held[half] = row
+    stretch(d.pixels[row * d.width..(row + 1) * d.width], ways[from..], mut l.rows.items.slice_mut(half * ways.len() + from, (half + 1) * ways.len()))
+    half
+}
+
+/// `ways` says for each pixel where it lies in the row of texels.
+@overflow(wrap)
+fn stretch(texels: [u32], ways: [u32], mut out: [u32]) {
+    let size = texels.len()
+    let held = std.u64.MAX
+    let a = 0u32
+    let b = 0u32
+    for i in 0..std.num.min(out.len(), ways.len()) {
+        let one = (ways[i] >> 8).to_u64()
+        // Several pixels in a row lie between the same two texels.
+        if one != held {
+            held = one
+            a = texels[one]
+            b = texels[if one + 1 == size { 0 } else { one + 1 }]
+        }
+        out[i] = between(a, b, ways[i] & 255)
+    }
+}
+
+/// A row of the world as a picture shows it: `part` 256ths of the way from `a` to `b`, which repeat. It begins at `at`.
+@derive(Copy)
+struct Thread { a: [u32], b: [u32], part: u32, at: u64 }
+
+@inline
+@overflow(wrap)
+fn Thread.pixel(t: Thread, x: u64) -> u32 {
+    let i = t.at + x
+    if i >= t.a.len() { i = i % t.a.len() }
+    if t.part == 0 { t.a[i] } else { between(t.a[i], t.b[i], t.part) }
+}
+
+/// `part` 256ths of the way from one premultiplied pixel to another.
+@inline
+@overflow(wrap)
+fn between(a: u32, b: u32, part: u32) -> u32 {
+    let rest = 256 - part
+    let rb = ((a & 0xff00ff) * rest + (b & 0xff00ff) * part + 0x800080) >> 8 & 0xff00ff
+    let ga = ((a >> 8 & 0xff00ff) * rest + (b >> 8 & 0xff00ff) * part + 0x800080) & 0xff00ff00
+    rb | ga
+}
 
 @derive(Copy)
 struct Ink {
     color: u32, strength: u32, // of the color, up to 256
-    picture: [u32], width: u64, share: u32, // of the picture, up to 256
-    left: u64, top: u64 // the pixel of the world at the upper left of what is painted
+    share: u32 // of the picture, up to 256
 }
 
 const OPAQUE: u32 = 0xff000000
@@ -20,16 +99,10 @@ const OPAQUE: u32 = 0xff000000
 @inline
 fn solid(color: u32) -> u32 { OPAQUE | (color >> 24) | ((color >> 8) & 0xff00) | ((color << 8) & 0xff0000) }
 
-/// The row of the picture that lies under a row of what is painted.
-fn Ink.row(i: Ink, y: u64) -> [u32] {
-    let at = (i.top + y) % (i.picture.len() / i.width) * i.width
-    i.picture[at..at + i.width]
-}
-
 @inline
 @overflow(wrap)
-fn Ink.over(i: Ink, texels: [u32], x: u64, much: u32, under: u32) -> u32 {
-    lay(texels[(i.left + x) % texels.len()], much * i.share >> 8, blend(i.color, much * i.strength >> 8, under))
+fn Ink.over(i: Ink, texel: u32, much: u32, under: u32) -> u32 {
+    lay(texel, much * i.share >> 8, blend(i.color, much * i.strength >> 8, under))
 }
 
 /// Fills a stretch that is covered alike with the color.
@@ -43,19 +116,37 @@ fn Ink.fill(i: Ink, much: u32, mut row: [u32]) {
     }
 }
 
-/// And then with the picture, for a stretch that begins at `from`.
+/// And then with the picture. `x` is where in the row the stretch begins.
 @overflow(wrap)
-fn Ink.stretch(i: Ink, texels: [u32], from: u64, much: u32, mut row: [u32]) {
+fn Ink.stretch(i: Ink, t: Thread, x: u64, much: u32, mut row: [u32]) {
     i.fill(much, mut row)
-    let share = much * i.share >> 8
-    let at = (i.left + from) % texels.len()
+    let k = much * i.share >> 8
+    let size = t.a.len()
+    let from = (t.at + x) % size
     let done = 0u64
     while done < row.len() {
-        let len = std.num.min(texels.len() - at, row.len() - done)
-        lay_row(texels[at..at + len], share, mut row[done..done + len])
+        let len = std.num.min(size - from, row.len() - done)
+        if t.part == 0 { lay_row(t.a[from..from + len], k, mut row[done..done + len]) } else {
+            lay_between(t.a[from..from + len], t.b[from..from + len], t.part, k, mut row[done..done + len])
+        }
         done += len
-        at = 0
+        from = 0
     }
+}
+
+/// `k` 256ths of a pixel of which only `inside` 255ths count.
+@inline
+@overflow(wrap)
+fn partly(k: u32, inside: u8) -> u32 {
+    let m = inside.to_u32()
+    k * (m + (m >> 7)) >> 8
+}
+
+/// Fills a stretch, of each pixel only as much as `inside` says.
+@overflow(wrap)
+fn Ink.fill_inside(i: Ink, much: u32, inside: [u8], mut row: [u32]) {
+    let k = much * i.strength >> 8
+    for n in 0..std.num.min(row.len(), inside.len()) { row[n] = blend(i.color, partly(k, inside[n]), row[n]) }
 }
 
 /// `k` 256ths of an opaque color over an opaque pixel. Red and blue share a word, 16 bits each, and nothing carries.
@@ -68,7 +159,18 @@ fn blend(color: u32, k: u32, under: u32) -> u32 {
     OPAQUE | rb & 0xff00ff | g
 }
 
-/// `k` 256ths of a premultiplied pixel over an opaque one.
+/// A premultiplied pixel over an opaque one.
+@inline
+@overflow(wrap)
+fn cover_up(over: u32, under: u32) -> u32 {
+    let a = over >> 24
+    let rest = 256 - a - (a >> 7)
+    let rb = (over & 0xff00ff) + (((under & 0xff00ff) * rest + 0x800080) >> 8 & 0xff00ff)
+    let g = (over & 0xff00) + ((under >> 8 & 0xff) * rest + 0x80 & 0xff00)
+    OPAQUE | rb & 0xff00ff | g & 0xff00
+}
+
+/// The same with `k` 256ths of it.
 @inline
 @overflow(wrap)
 fn lay(over: u32, k: u32, under: u32) -> u32 {
@@ -81,5 +183,18 @@ fn lay(over: u32, k: u32, under: u32) -> u32 {
 
 @overflow(wrap)
 fn lay_row(texels: [u32], k: u32, mut row: [u32]) {
+    if k == 256 {
+        for n in 0..std.num.min(row.len(), texels.len()) { row[n] = cover_up(texels[n], row[n]) }
+        return
+    }
     for n in 0..std.num.min(row.len(), texels.len()) { row[n] = lay(texels[n], k, row[n]) }
+}
+
+@overflow(wrap)
+fn lay_between(a: [u32], b: [u32], part: u32, k: u32, mut row: [u32]) {
+    if k == 256 {
+        for n in 0..std.num.min(row.len(), std.num.min(a.len(), b.len())) { row[n] = cover_up(between(a[n], b[n], part), row[n]) }
+        return
+    }
+    for n in 0..std.num.min(row.len(), std.num.min(a.len(), b.len())) { row[n] = lay(between(a[n], b[n], part), k, row[n]) }
 }

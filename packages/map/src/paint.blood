@@ -14,9 +14,13 @@ pub struct Rule {
     width: u32 = 0, // of a line, in 256ths of a pixel, up to 4096 pixels. Without one the rule fills areas
     dash: u32 = 0, gap: u32 = 0, // along a line, in 256ths of a pixel. Without them it is whole
     round: bool = true, // the ends of a line
+    rim: bool = false, // draw the line along the rim of areas, and only on their inside. Half of the width shows
     picture: u32 = 0, // the number of a picture over the color, counted from 1
     share: u32 = 256 // how much of that picture shows, up to 256
 }
+
+/// Whether a line has no dashes. Those closer than a pixel are a paler line instead.
+fn Rule.whole(r: Rule) -> bool { r.dash == 0 || r.gap == 0 || r.dash.to_u64() + r.gap.to_u64() < PIXEL.to_u64() }
 
 /// Which part of a tile. `deeper` cuts it into 2, 4, 8 parts a side, and `x` and `y` count them from the upper left.
 @derive(Copy)
@@ -26,7 +30,12 @@ pub struct Piece {
 }
 
 /// Paints pictures of one size. It keeps its memory from one to the next.
-pub struct Painter { priv cover: Cover }
+pub struct Painter {
+    priv cover: Cover,
+    priv inside: Vec<u8> = [], // how much of each pixel of a band lies inside the areas whose rim is drawn
+    priv ways: Vec<u32> = [], // for each picture where the pixels of a row lie in it
+    priv loom: Loom = Loom {}
+}
 
 /// `side` is that of a picture in pixels, up to 4096.
 pub fn painter(side: u32) -> Painter {
@@ -58,6 +67,7 @@ pub fn Painter.paint(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, grou
     assert out.len() == side * side && piece.deeper < 16 && side << piece.deeper <= 65536
     let left = ((piece.tile_x.to_u64() << piece.deeper) + piece.x.to_u64()) * side
     let top = ((piece.tile_y.to_u64() << piece.deeper) + piece.y.to_u64()) * side
+    p.unroll(pictures, left)
     // Every rule for one band and then the next, so that the pixels stay close by.
     let y = 0u64
     while y < side {
@@ -68,47 +78,79 @@ pub fn Painter.paint(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, grou
     }
 }
 
+/// Works out where the pixels of a row lie in each stretched picture, once for the whole piece.
+fn Painter.unroll(mut p: Painter, pictures: [Picture], left: u64) {
+    let side = p.cover.side
+    if pictures.len() == 0 { return }
+    if p.loom.rows.len() < 2 * side { p.loom.rows = Vec.filled(2 * side, 0) }
+    if p.ways.len() < pictures.len() * side { p.ways = Vec.filled(pictures.len() * side, 0) }
+    for i in 0..pictures.len() {
+        if drape(pictures, i.to_u32() + 1) is .Some(d) && d.across != d.width { for x in 0..side { p.ways[i * side + x] = texel(left + x, d.width, d.across) } }
+    }
+}
+
 fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u32, rules: [Rule], pictures: [Picture], left: u64, top: u64, y: u64, mut out: [u32]) {
     let empty = solid(ground)
     for pixel in mut out { pixel = empty }
-    for rule in rules {
-        let ink = Ink { color: solid(rule.color), strength: (rule.color & 255) + (rule.color >> 7 & 1), picture: [], width: 0,
-            share: std.num.min(rule.share, 256), left, top }
-        if rule.picture != 0 && rule.picture.to_u64() <= pictures.len() {
-            let from = pictures[rule.picture.to_u64() - 1]
-            let width = from.width.to_u64()
-            if width != 0 && from.pixels.len() != 0 && from.pixels.len() % width == 0 {
-                ink.picture = from.pixels
-                ink.width = width
-            }
-        }
-        // Dashes closer than a pixel are a paler line.
-        let turn = rule.dash.to_u64() + rule.gap.to_u64()
-        let whole = rule.dash == 0 || rule.gap == 0 || turn < PIXEL.to_u64()
-        if whole && rule.dash != 0 && rule.gap != 0 {
+    let side = p.cover.side
+    let kept: Option<u64> = .None // the rule for which `inside` was filled
+    let any = false // whether it has anything
+    for i in 0..rules.len() {
+        let rule = rules[i]
+        let ink = Ink { color: solid(rule.color), strength: (rule.color & 255) + (rule.color >> 7 & 1), share: std.num.min(rule.share, 256) }
+        let d = drape(pictures, rule.picture)
+        if rule.dash != 0 && rule.gap != 0 && rule.whole() {
+            let turn = rule.dash.to_u64() + rule.gap.to_u64()
             ink.strength = (ink.strength.to_u64() * rule.dash.to_u64() / turn).to_u32()
             ink.share = (ink.share.to_u64() * rule.dash.to_u64() / turn).to_u32()
         }
-        if ink.strength == 0 && ink.width == 0 { continue }
-        for layer in tile.layers {
-            if same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { p.cover.shapes(tile, layer, bytes, piece, rule, whole, y.to_i64() * 256) }
+        if ink.strength == 0 && (d.is_none() || ink.share == 0) { continue }
+        if rule.rim {
+            if rule.width == 0 { continue }
+            // Several lines along the same rim, as for a soft shore, ask only once what lies inside.
+            let same_rim = if kept is .Some(n) { rules[n].layer == rule.layer && rules[n].only == rule.only } else { false }
+            if !same_rim {
+                kept = .Some(i)
+                p.collect(tile, bytes, piece, rule, false, y)
+                any = p.cover.top < p.cover.bottom
+                if any {
+                    if p.inside.len() < side * p.cover.high { p.inside = Vec.filled(side * p.cover.high, 0) }
+                    p.cover.keep(mut p.inside.items.slice_mut(0, side * p.cover.deep))
+                }
+            }
+            if !any { continue }
+            p.collect(tile, bytes, piece, rule, true, y)
+            p.cover.paint_inside(ink, p.inside.view_of()[..side * p.cover.deep], mut out)
+            continue
         }
-        p.cover.paint(ink, y, mut out)
+        p.collect(tile, bytes, piece, rule, rule.width != 0, y)
+        if d is .Some(over) {
+            let first = (rule.picture.to_u64() - 1) * side
+            p.cover.paint_picture(ink, over, left, top + y, p.ways.view_of()[first..first + side], mut p.loom, mut out)
+        } else { p.cover.paint(ink, mut out) }
+    }
+}
+
+/// Adds what a rule finds, as areas or as lines.
+fn Painter.collect(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Rule, lines: bool, y: u64) {
+    for layer in tile.layers {
+        if same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { p.cover.shapes(tile, layer, bytes, piece, rule, lines, y.to_i64() * 256) }
     }
 }
 
 @inline(never)
-fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piece, rule: Rule, whole: bool, down: i64) {
+fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piece, rule: Rule, lines: bool, down: i64) {
     let side = c.side.to_i64() * 256
     let deep = c.deep.to_i64() * 256
     let extent = layer.extent.to_i64()
     let even = layer.extent & (layer.extent - 1) == 0 && layer.extent > 1
     let to = Scale { by: side << piece.deeper.to_i64(), extent, shift: if even { layer.extent.trailing_zeros().to_i64() } else { 0 },
         left: side * piece.x.to_i64(), top: side * piece.y.to_i64() + down }
-    let shape = if rule.width == 0 { AREAS } else { LINES }
-    let width = std.num.min(rule.width, LARGEST.to_u32() * PIXEL)
+    let shape = if lines && !rule.rim { LINES } else { AREAS }
+    let width = if lines { std.num.min(rule.width, LARGEST.to_u32() * PIXEL) } else { 0 }
     let more = if width == 0 { 0i64 } else { width.to_i64() / 2 + 256 } // how far a line reaches to its side
     let pen = Pen { half: width.to_f64() / 2.0, round: rule.round && width > 2 * PIXEL, far: side, deep, reach: more }
+    let whole = rule.whole()
     let on = if whole { 0.0 } else { rule.dash.to_f64() }
     let off = if whole { 0.0 } else { rule.gap.to_f64() }
     let asked = demands(rule.only, bytes, tile.keys.view_of()[layer.keys..layer.keys_end])
@@ -122,9 +164,7 @@ fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piec
         let from = if f.ring == 0 { 0u64 } else { tile.ends[f.ring.to_u64() - 1].to_u64() }
         for r in f.ring.to_u64()..(f.ring + f.rings).to_u64() {
             let end = tile.ends[r].to_u64()
-            if shape == LINES {
-                if end > from + 1 { c.line(points[from..end], to, pen, on, off) }
-            } else { c.ring(points[from..end], to, f.turned) }
+            if !lines { c.ring(points[from..end], to, f.turned) } else if rule.rim { c.rim(points[from..end], to, pen, layer.extent.to_i32()) } else if end > from + 1 { c.line(points[from..end], to, pen, on, off) }
             from = end
         }
     }

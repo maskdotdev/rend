@@ -228,9 +228,9 @@ fn share_out(mut sums: [i32], mut marks: [u64], mut rows: [u64], s: Size, row: u
 @overflow(wrap)
 fn share(sum: i32) -> u32 { (std.num.min(if sum < 0 { 0 - sum } else { sum }, FULL) >> 9).to_u32() }
 
-/// Paints what was added onto a band, `y` rows down the picture, and is empty again.
+/// Paints what was added onto a band and is empty again.
 @inline(never)
-fn Cover.paint(mut c: Cover, ink: Ink, y: u64, mut out: [u32]) {
+fn Cover.paint(mut c: Cover, ink: Ink, mut out: [u32]) {
     let side = c.side
     for row in c.top..c.bottom {
         let words = c.rows[row]
@@ -238,11 +238,81 @@ fn Cover.paint(mut c: Cover, ink: Ink, y: u64, mut out: [u32]) {
         c.rows[row] = 0
         let start = row * c.across
         let left = row * c.words
-        if ink.width == 0 {
-            sweep(words, mut c.marks.items.slice_mut(left, left + c.words), mut c.sums.items.slice_mut(start, start + c.across), ink, mut out[row * side..(row + 1) * side])
+        sweep(words, mut c.marks.items.slice_mut(left, left + c.words), mut c.sums.items.slice_mut(start, start + c.across), ink, mut out[row * side..(row + 1) * side])
+    }
+    c.top = c.high
+    c.bottom = 0
+}
+
+/// The first pixel of a row that anything in the band can touch.
+fn Cover.begins(c: Cover) -> u64 {
+    let words = 0u64
+    for row in c.top..c.bottom { words |= c.rows[row] }
+    if words == 0 { c.side } else { words.trailing_zeros() * 64 }
+}
+
+/// The same with a picture over the color. The band begins at `left` and `top` in the world.
+@inline(never)
+fn Cover.paint_picture(mut c: Cover, ink: Ink, d: Drape, left: u64, top: u64, ways: [u32], mut loom: Loom, mut out: [u32]) {
+    let side = c.side
+    let from = c.begins()
+    loom.held = [std.u64.MAX; 2]
+    for row in c.top..c.bottom {
+        let words = c.rows[row]
+        if words == 0 { continue }
+        c.rows[row] = 0
+        let start = row * c.across
+        let first = row * c.words
+        let t = if d.across == d.width {
+            let at = (top + row) % d.height * d.width
+            let texels = d.pixels[at..at + d.width]
+            Thread { a: texels, b: texels, part: 0, at: left % d.width }
         } else {
-            sweep_picture(words, mut c.marks.items.slice_mut(left, left + c.words), mut c.sums.items.slice_mut(start, start + c.across), ink, ink.row(y + row), mut out[row * side..(row + 1) * side])
+            let way = texel(top + row, d.height, d.down)
+            let one = (way >> 8).to_u64()
+            let two = if one + 1 == d.height { 0u64 } else { one + 1 }
+            let a = loom.fetch(d, ways, from, one, two)
+            let b = loom.fetch(d, ways, from, two, one)
+            let rows = loom.rows.view_of()
+            Thread { a: rows[a * side..(a + 1) * side], b: rows[b * side..(b + 1) * side], part: way & 255, at: 0 }
         }
+        sweep_picture(words, mut c.marks.items.slice_mut(first, first + c.words), mut c.sums.items.slice_mut(start, start + c.across), ink, t, mut out[row * side..(row + 1) * side])
+    }
+    c.top = c.high
+    c.bottom = 0
+}
+
+/// Paints only where `inside` has something, as much as it says.
+@inline(never)
+fn Cover.paint_inside(mut c: Cover, ink: Ink, inside: [u8], mut out: [u32]) {
+    let side = c.side
+    for row in c.top..c.bottom {
+        let words = c.rows[row]
+        if words == 0 { continue }
+        c.rows[row] = 0
+        let start = row * c.across
+        let left = row * c.words
+        sweep_inside(words, mut c.marks.items.slice_mut(left, left + c.words), mut c.sums.items.slice_mut(start, start + c.across), ink,
+            inside[row * side..(row + 1) * side], mut out[row * side..(row + 1) * side])
+    }
+    c.top = c.high
+    c.bottom = 0
+}
+
+/// Writes how much of each pixel is covered, up to 255, and is empty again.
+@inline(never)
+fn Cover.keep(mut c: Cover, mut out: [u8]) {
+    let side = c.side
+    for row in 0..c.deep {
+        let words = c.rows[row]
+        if words == 0 {
+            flood(0, mut out[row * side..(row + 1) * side])
+            continue
+        }
+        c.rows[row] = 0
+        let start = row * c.across
+        let left = row * c.words
+        sweep_out(words, mut c.marks.items.slice_mut(left, left + c.words), mut c.sums.items.slice_mut(start, start + c.across), mut out[row * side..(row + 1) * side])
     }
     c.top = c.high
     c.bottom = 0
@@ -274,9 +344,8 @@ fn sweep(words: u64, mut marks: [u64], mut sums: [i32], ink: Ink, mut row: [u32]
     if from < side && sum != 0 { ink.fill(share(sum), mut row[from..]) }
 }
 
-/// The same with a picture over the color.
 @overflow(wrap)
-fn sweep_picture(words: u64, mut marks: [u64], mut sums: [i32], ink: Ink, texels: [u32], mut row: [u32]) {
+fn sweep_picture(words: u64, mut marks: [u64], mut sums: [i32], ink: Ink, t: Thread, mut row: [u32]) {
     let left = words
     let side = row.len()
     let sum = 0i32
@@ -289,12 +358,65 @@ fn sweep_picture(words: u64, mut marks: [u64], mut sums: [i32], ink: Ink, texels
         while bits != 0 {
             let x = w * 64 + bits.trailing_zeros()
             bits &= bits - 1
-            if x > from && sum != 0 { ink.stretch(texels, from, share(sum), mut row[from..std.num.min(x, side)]) }
+            if x > from && sum != 0 { ink.stretch(t, from, share(sum), mut row[from..std.num.min(x, side)]) }
             sum += sums[x]
             sums[x] = 0
-            if x < side && sum != 0 { row[x] = ink.over(texels, x, share(sum), row[x]) }
+            if x < side { row[x] = ink.over(t.pixel(x), share(sum), row[x]) }
             from = x + 1
         }
     }
-    if from < side && sum != 0 { ink.stretch(texels, from, share(sum), mut row[from..]) }
+    if from < side && sum != 0 { ink.stretch(t, from, share(sum), mut row[from..]) }
+}
+
+@overflow(wrap)
+fn sweep_inside(words: u64, mut marks: [u64], mut sums: [i32], ink: Ink, inside: [u8], mut row: [u32]) {
+    let left = words
+    let side = row.len()
+    let sum = 0i32
+    let from = 0u64
+    while left != 0 {
+        let w = left.trailing_zeros()
+        left &= left - 1
+        let bits = marks[w]
+        marks[w] = 0
+        while bits != 0 {
+            let x = w * 64 + bits.trailing_zeros()
+            bits &= bits - 1
+            if x > from && sum != 0 { ink.fill_inside(share(sum), inside[from..std.num.min(x, side)], mut row[from..std.num.min(x, side)]) }
+            sum += sums[x]
+            sums[x] = 0
+            if x < side && inside[x] != 0 { row[x] = blend(ink.color, partly(share(sum) * ink.strength >> 8, inside[x]), row[x]) }
+            from = x + 1
+        }
+    }
+    if from < side && sum != 0 { ink.fill_inside(share(sum), inside[from..], mut row[from..]) }
+}
+
+/// A stretch that is covered alike.
+@inline
+@overflow(wrap)
+fn flood(sum: i32, mut row: [u8]) { row.fill((share(sum) * 255 >> 8).to_u8()) }
+
+@overflow(wrap)
+fn sweep_out(words: u64, mut marks: [u64], mut sums: [i32], mut row: [u8]) {
+    let left = words
+    let side = row.len()
+    let sum = 0i32
+    let from = 0u64
+    while left != 0 {
+        let w = left.trailing_zeros()
+        left &= left - 1
+        let bits = marks[w]
+        marks[w] = 0
+        while bits != 0 {
+            let x = w * 64 + bits.trailing_zeros()
+            bits &= bits - 1
+            if x > from { flood(sum, mut row[from..std.num.min(x, side)]) }
+            sum += sums[x]
+            sums[x] = 0
+            if x < side { row[x] = (share(sum) * 255 >> 8).to_u8() }
+            from = x + 1
+        }
+    }
+    if from < side { flood(sum, mut row[from..]) }
 }

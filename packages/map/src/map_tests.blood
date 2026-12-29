@@ -191,6 +191,9 @@ priv fn town() -> std.bytes.Bytes {
 priv fn look() -> Vec<Rule> {
     [Rule { layer: "land", color: 0x27352260 }, Rule { layer: "land", only: "kind=park|garden", color: 0x263922ff },
         Rule { layer: "land", only: "kind=wood level>=2", color: 0x1f2d1b80, picture: 1, share: 200 },
+        Rule { layer: "land", picture: 2, share: 180 },
+        Rule { layer: "land", only: "kind=park", color: 0x54a4ba50, width: 9000, rim: true }, Rule { layer: "land", only: "kind=park", color: 0xdef3faa0, width: 1100, rim: true },
+        Rule { layer: "land", only: "kind=wood", color: 0xdef3fa80, width: 5000, rim: true },
         Rule { layer: "roads", only: "kind=street", color: 0x504f47ff, width: 2900 },
         Rule { layer: "roads", only: "kind!=street", color: 0xffffffff, width: 700 }]
 }
@@ -202,11 +205,13 @@ priv fn leaves() -> Vec<u32> {
     }
     out
 }
+/// The same leaves in their own size, and drawn 130 pixels wide.
+priv fn both(art: Vec<u32>) -> [Picture; 2] { [Picture { pixels: art.view_of(), width: 48 }, Picture { pixels: art.view_of(), width: 48, repeat: 130 }] }
 
 test "pieces give the same pixels as the whole" {
     let bytes = town()
     let art = leaves()
-    let pictures = [Picture { pixels: art.view_of(), width: 48 }]
+    let pictures = both(art)
     let whole = show(bytes, 256, Piece { tile_x: 9651, tile_y: 12311 }, look(), pictures)?
     for deeper in 1..4u32 {
         let side = 256u32 >> deeper
@@ -225,12 +230,82 @@ test "a picture goes on from one tile to the next" {
     let s = sketch("land")
     draw(mut s, 3, [square(0, 0, 4096)], "")
     let art = leaves()
-    let rules = [Rule { layer: "land", picture: 1 }]
-    let pictures = [Picture { pixels: art.view_of(), width: 48 }]
     let bytes = one(s)
-    let wide = show(bytes, 128, Piece { tile_x: 5, tile_y: 7 }, rules, pictures)?
-    let near = show(bytes, 64, Piece { tile_x: 11, tile_y: 15 }, rules, pictures)? // the lower right quarter of the same ground
-    for y in 0..64u64 { for x in 0..64u64 { assert near[y * 64 + x] == wide[(64 + y) * 128 + 64 + x] } }
+    for picture in 1..3u32 {
+        let rules = [Rule { layer: "land", picture }]
+        let wide = show(bytes, 128, Piece { tile_x: 5, tile_y: 7 }, rules, both(art))?
+        let near = show(bytes, 64, Piece { tile_x: 11, tile_y: 15 }, rules, both(art))? // the lower right quarter of the same ground
+        for y in 0..64u64 { for x in 0..64u64 { assert near[y * 64 + x] == wide[(64 + y) * 128 + 64 + x] } }
+    }
+}
+
+priv fn six(column: u32, row: u32) -> f64 { ((row % 2 * 3 + column % 3) * 40).to_f64() }
+
+test "a stretched picture runs smoothly from texel to texel" {
+    let s = sketch("land")
+    draw(mut s, 3, [square(0, 0, 4096)], "")
+    let art = [n * 40 | 0xff000000 for n in 0..6u32] // 3 wide and 2 high
+    for (repeat, tile_x) in [(48u32, 0u32), (31, 5), (3, 1), (2, 3), (200, 40)] {
+        let out = show(one(s), 64, Piece { tile_x, tile_y: 9 }, [Rule { layer: "land", picture: 1 }], [Picture { pixels: art.view_of(), width: 3, repeat }])?
+        let down = std.num.max(repeat * 2 / 3, 1)
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                // The middle of the pixel, counted in texels from the middle of the first.
+                let u = (((tile_x * 64 + x) % repeat).to_f64() + 0.5) * 3.0 / repeat.to_f64() + 2.5
+                let v = (((9 * 64 + y) % down).to_f64() + 0.5) * 2.0 / down.to_f64() + 1.5
+                let right = u - u.floor()
+                let under = v - v.floor()
+                let c = u.floor().to_u32()
+                let r = v.floor().to_u32()
+                let want = (six(c, r) * (1.0 - right) + six(c + 1, r) * right) * (1.0 - under) + (six(c, r + 1) * (1.0 - right) + six(c + 1, r + 1) * right) * under
+                let off = red(out[(y * 64 + x).to_u64()]).to_f64() - want
+                assert off < 2.0 && off > 0.0 - 2.0
+            }
+        }
+    }
+}
+
+test "a rim lies inside of an area and around its holes, but not where the tile cuts it off" {
+    let s = sketch("water")
+    // A lake that goes on beyond the left end of the tile, with an island. A pixel has 32 units.
+    draw(mut s, 3, [[0 - 128, 1024, 3072, 1024, 3072, 3072, 0 - 128, 3072], [1024, 1792, 1024, 2304, 1536, 2304, 1536, 1792]], "")
+    let pond = square(3520, 3520, 256)
+    draw(mut s, 3, [pond], "kind=pond")
+    let out = show(one(s), 128, Piece {}, [Rule { layer: "water", only: "kind!=pond", color: RED, width: 8 * 256, rim: true }], [])?
+    for x in 0..90u64 {
+        assert red(out[31 * 128 + x]) == 0 && red(out[32 * 128 + x]) == 255 && red(out[35 * 128 + x]) == 255 && red(out[37 * 128 + x]) == 0 // the upper shore, right up to the end
+        assert red(out[96 * 128 + x]) == 0 && red(out[95 * 128 + x]) == 255 && red(out[92 * 128 + x]) == 255 && red(out[90 * 128 + x]) == 0 // and the lower one
+    }
+    for y in 40..88u64 {
+        assert red(out[y * 128 + 96]) == 0 && red(out[y * 128 + 95]) == 255 && red(out[y * 128 + 92]) == 255 && red(out[y * 128 + 90]) == 0
+        assert red(out[y * 128 + 0]) == 0 && red(out[y * 128 + 4]) == 0 // the lake goes on here
+    }
+    assert red(out[64 * 128 + 40]) == 0 && red(out[64 * 128 + 33]) == 0 && red(out[64 * 128 + 31]) == 255 && red(out[64 * 128 + 28]) == 255 && red(out[64 * 128 + 26]) == 0 // the island
+    assert red(out[112 * 128 + 112]) == 0 && red(out[112 * 128 + 111]) == 0 // the rule did not ask for the pond
+
+    // The frame lies 4 pixels to the left. A wide rim would show if it ran along it.
+    let broad = show(one(s), 128, Piece {}, [Rule { layer: "water", only: "kind!=pond", color: RED, width: 24 * 256, rim: true }], [])?
+    for y in 46..82u64 { assert red(broad[y * 128]) == 0 && red(broad[y * 128 + 5]) == 0 }
+
+    // Two rules after each other each keep to their own areas. All four sides of the pond have a rim.
+    let two = show(one(s), 128, Piece {}, [Rule { layer: "water", only: "kind!=pond", color: RED, width: 8 * 256, rim: true },
+        Rule { layer: "water", only: "kind=pond", color: RED, width: 2 * 256, rim: true }], [])?
+    for i in 110..118u64 {
+        let inner = i > 110 && i < 117
+        assert red(two[110 * 128 + i]) == 255 && red(two[117 * 128 + i]) == 255 && red(two[i * 128 + 110]) == 255 && red(two[i * 128 + 117]) == 255
+        assert !inner || red(two[111 * 128 + i]) == 0
+        assert red(two[109 * 128 + i]) == 0 && red(two[118 * 128 + i]) == 0 && red(two[i * 128 + 109]) == 0 && red(two[i * 128 + 118]) == 0
+    }
+
+    // Water that ends right on the border of the tile has a shore there.
+    let edge = sketch("water")
+    draw(mut edge, 3, [square(0, 1024, 1024)], "")
+    let shore = show(one(edge), 128, Piece {}, [Rule { layer: "water", color: RED, width: 4 * 256, rim: true }], [])?
+    for y in 40..56u64 { assert red(shore[y * 128]) == 255 && red(shore[y * 128 + 1]) == 255 && red(shore[y * 128 + 2]) == 0 }
+
+    // A narrow place between two shores is filled once.
+    let whole = show(one(s), 128, Piece {}, [Rule { layer: "water", only: "kind=pond", color: 0xff000080, width: 40 * 256, rim: true }], [])?
+    for y in 110..118u64 { for x in 110..118u64 { assert red(whole[y * 128 + x]) == 128 } }
 }
 
 test "lines have their width, and corners and ends are round" {
@@ -376,6 +451,7 @@ test "colors mix as they should" {
         }
         assert k != 0 || c == under
         assert a != 255 || k != 256 || c == 0xffffffff
+        assert k != 256 || c == cover_up(a << 24 | a << 16 | a << 8 | a, under) // the short way for all of a picture
     } } }
 }
 
@@ -412,13 +488,15 @@ test "a second picture allocates nothing" {
     let t = tile()
     let p = painter(64)
     let rules = look()
+    let art = leaves()
+    let pictures = both(art)
     let out = Vec.filled(64 * 64, 0u32)
     for _ in 0..2u64 {
         t.read(bytes.view_of())?
-        p.paint(t, bytes.view_of(), Piece {}, 255, rules, [], mut out)
+        p.paint(t, bytes.view_of(), Piece {}, 255, rules, pictures, mut out)
     }
     let before = std.perf.heap_allocs()
-    p.paint(t, bytes.view_of(), Piece { deeper: 1, x: 1 }, 255, rules, [], mut out)
+    p.paint(t, bytes.view_of(), Piece { deeper: 1, x: 1 }, 255, rules, pictures, mut out)
     assert std.perf.heap_allocs() == before
 }
 
@@ -486,13 +564,13 @@ test "rows of any width are swept to their end" {
         let deep = std.num.min(c.high, 40)
         let high = deep.to_i64() * 256
         let out = Vec.filled(side * deep, 0xff000000u32)
-        let ink = Ink { color: 0xffffffff, strength: 256, picture: [], width: 0, share: 0, left: 0, top: 0 }
+        let ink = Ink { color: 0xffffffff, strength: 256, share: 0 }
         for turned in [false, true] {
             for (ax, ay, bx, by) in [(0i64, 0i64, wide, high), (wide, high, 0, high), (0, high, 0, 0)] {
                 if turned { c.edge(wide - bx, by, wide - ax, ay) } else { c.edge(ax, ay, bx, by) }
             }
             for pixel in mut out { pixel = 0xff000000 }
-            c.paint(ink, 0, mut out)
+            c.paint(ink, mut out)
             for y in 0..deep {
                 for i in 0..side {
                     let x = if turned { side - 1 - i } else { i }
@@ -503,7 +581,7 @@ test "rows of any width are swept to their end" {
         }
         // It left nothing behind for the next shape.
         for pixel in mut out { pixel = 0xff000000 }
-        c.paint(ink, 0, mut out)
+        c.paint(ink, mut out)
         for pixel in out { assert pixel == 0xff000000 }
         for word in c.marks { assert word == 0 }
         for x in 0..side { assert c.sums[x] == 0 }
@@ -513,7 +591,7 @@ test "rows of any width are swept to their end" {
 test "bands fit, also when the last one is short" {
     let bytes = town()
     let art = leaves()
-    let pictures = [Picture { pixels: art.view_of(), width: 48 }]
+    let pictures = both(art)
     let whole = show(bytes, 600, Piece { tile_x: 3, tile_y: 4 }, look(), pictures)?
     for py in 0..2u32 {
         for px in 0..2u32 {

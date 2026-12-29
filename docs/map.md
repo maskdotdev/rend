@@ -32,9 +32,25 @@ painter.paint(ground, bytes, map.Piece { deeper: 1, x: 1, y: 0 }, 0x24495eff, ru
 | `width` | Makes it a line of so many 256ths of a pixel, up to 4096 pixels. Without one, areas are filled |
 | `dash`, `gap` | Along the line, in 256ths of a pixel. If both together are less than a pixel, the line is paler instead |
 | `round` | Whether a line ends round, by default yes |
+| `rim` | Draws the line along the rim of areas and only on their inside, so half of its width shows. Where a tile cuts an area off there is no rim |
 | `picture`, `share` | The number of a picture over the color, from 1, and how much of it shows, up to 256 |
 
-A picture is premultiplied RGBA that repeats without a seam. It is fixed to the world and not to the tile, so give `tile_x` and `tile_y` in the piece and it goes on from one tile to the next.
+A picture is premultiplied RGBA that repeats without a seam. It is fixed to the world and not to the tile, so give `tile_x` and `tile_y` in the piece and it goes on from one tile to the next. `repeat` says how many pixels wide one repeat is painted, smoothly larger or smaller. Clouds of light and shade hold no detail, so a small picture that is drawn eight times as large looks the same and needs a 64th of the memory. Do not shrink one to less than half, or its details flicker.
+
+```blood
+let pictures = [
+    map.Picture { pixels: shade, width: 512, repeat: 2048 },
+    map.Picture { pixels: leaves, width: 1024 }
+]
+```
+
+**A soft shore is a few rims on top of each other**, wide and pale first, narrow and bright last. Put rims of the same `layer` and `only` one after the other. Then the painter works out only once what lies inside.
+
+```blood
+map.Rule { layer: "water", color: 0x54a4ba0c, width: 28 * 256, rim: true },
+map.Rule { layer: "water", color: 0x54a4ba0c, width: 14 * 256, rim: true },
+map.Rule { layer: "water", color: 0xdef3fa6b, width: 1 * 256, rim: true }
+```
 
 **All shapes of one rule go down together.** Two houses that share a wall show no line between them, crossing roads of one rule do not darken each other, and 2,600 houses cost one pass. For a border around a road, paint it once in the darker color and a little wider, and then once more.
 
@@ -46,10 +62,10 @@ The package does not draw names. Letters stay sharp only if the game draws them 
 
 ```sh
 ./rend blood build map_bench.main --release -o .rend/map-bench
-.rend/map-bench TILE benchmarks/map/look.json 1024 1 0 0 25 out.rgba
+.rend/map-bench TILE benchmarks/map/look.json 1024 1 0 0 9651 12311 25 - out.rgba
 ```
 
-It prints the median times for reading and painting in microseconds, the slowest picture and a hash of the pixels. A change that is only about speed keeps the hash. `./tools/build-wasm map_bench.paint FILE.wasm` builds the same as a module, which has to give the same hash.
+The numbers are the side of the picture, `deeper`, `x`, `y`, `tile_x`, `tile_y` and how often to paint. The dash stands for a file with [pictures](../benchmarks/map/src/bench.blood). It prints the median times for reading and painting in microseconds, the fastest and the slowest picture and a hash of the pixels. Use the fastest on a busy computer. A change that is only about speed keeps the hash. `./tools/build-wasm map_bench.paint FILE.wasm` builds the same as a module, which has to give the same hash.
 
 On an i7-13700K under Linux, at 2048 × 2048 pixels for a whole tile (measured on December 29, 2026):
 
@@ -59,6 +75,15 @@ On an i7-13700K under Linux, at 2048 × 2048 pixels for a whole tile (measured o
 | Tokyo | 864 | 11.5 ms | 14.6 ms |
 | Central Park | 752 | 4.3 ms | 5.4 ms |
 | Open country | 15 | 0.9 ms | 1.0 ms |
+
+With two pictures over all the land, two over the water and a shore of eight rims the same tiles take longer. These are the fastest of 25 runs, since the computer had other work to do:
+
+| Tile, zoom 15 | Plain, native | Everything, native | Everything, WebAssembly in V8, with reading |
+| --- | ---: | ---: | ---: |
+| Midtown Manhattan | 11.0 ms | 14.8 ms | 21.9 ms |
+| Tokyo, many canals | 11.3 ms | 21.1 ms | 29.3 ms |
+| Central Park | 4.1 ms | 12.7 ms | 19.4 ms |
+| Open sea | 0.6 ms | 3.8 ms | 7.0 ms |
 
 A picture is painted in bands of at most 256 rows, every rule for one band and then the next. What is worked on stays in the cache that way, and a painter keeps about 1 MiB whatever the size of the picture.
 
