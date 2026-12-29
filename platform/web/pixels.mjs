@@ -619,7 +619,10 @@ const frame = guard((now) => {
   pace[TAPS] |= pad & ~padKeys;
   padKeys = pad;
 
-  const count = ask("rend_take", elapsed / 1000, false, paceAt, PACE);
+  const count = @VARIANTS@ && @TYPED@ && !@CONTINUOUS@ && !watch && !demo && !capture.length &&
+    (flags & (WAIT | WON | LOST)) === WAIT ?
+    ask("rend_take_waiting", elapsed / 1000, paceAt, PACE) :
+    ask("rend_take", elapsed / 1000, false, paceAt, PACE);
   if (@SCREEN@ && count && !pace[TAPS] && !deferred && !(@FINGERS@ && fingers.busy) &&
       !(@WHEEL@ && wheel.busy) && stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
     if (!capture.length) restart(saved, undefined, true);

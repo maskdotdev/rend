@@ -263,6 +263,39 @@ async function verify(browser, url, ref, w, h, mode) {
   } finally { await page.close() }
 }
 
+// A waiting, unplayed session starts on its first live tap. Drive only
+// refresh timestamps, so a slow shader or browser cannot make this pass.
+async function firstTap(browser, url) {
+  const page = await browser.newPage()
+  try {
+    await page.addInitScript(() => {
+      let pending = []
+      window.requestAnimationFrame = fn => pending.push(fn)
+      window.refresh = now => {
+        const list = pending
+        pending = []
+        for (const fn of list) fn(now)
+        return [rendTest.snapshot()[0], rendTest.snapshot()[1], rendTest.stats().recorded]
+      }
+    })
+    await page.goto(url)
+    await page.waitForFunction(() => !failure.hidden || !!window.rendTest, undefined, {polling:10})
+    const states = await page.evaluate(() => {
+      if (!failure.hidden) throw Error(failure.textContent)
+      const tap = () => {
+        for (const type of ["keydown","keyup"]) dispatchEvent(new KeyboardEvent(type,{code:"Space"}))
+      }
+      const result = [refresh(0)]
+      tap()
+      result.push(refresh(1))
+      tap()
+      result.push(refresh(2), refresh(18), refresh(35))
+      return result
+    })
+    assert.deepEqual(states, [[0,0,0],[1,1,1],[1,1,1],[2,1,2],[3,2,3]])
+  } finally { await page.close() }
+}
+
 process.chdir(root)
 mkdirSync(".rend/qa",{ recursive:true })
 const dir = mkdtempSync(join(root,".rend/qa/opening-"))
@@ -288,6 +321,7 @@ try {
     const browser = await engine.launch(engine === chromium ?
       { args:["--use-angle=swiftshader","--enable-unsafe-swiftshader"] } : {})
     try {
+      await firstTap(browser,url)
       for (const mode of ["decode","reject","restore"]) await decodeOverlap(browser,plain,mode)
       for (const mode of ["serial","serial-lose","serial-refuse"]) await verify(browser,url,ref,128,71,mode)
       await verify(browser,url,ref,133,75,"fractional")

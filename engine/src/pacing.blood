@@ -18,6 +18,15 @@ const WHOLE: u32 = 256
 /// Restarts the clock. Presses stay.
 pub fn start(mut p: [u32]) { p[OWED] = (START + TICK).to_u32() }
 
+/// Only before the first live tick of a run that waits for input. The
+/// press starts the clock. Time spent at the title cannot advance play.
+/// Leave the tap for keys() and the ordinary recorded step.
+pub fn take_waiting(elapsed: f64, mut p: [u32]) -> u32 {
+    if p[TAPS] == 0 { return take(elapsed, false, mut p) }
+    start(mut p)
+    1
+}
+
 /// Takes the ticks to run after `elapsed` seconds. With `early`, a tick due within a quarter of its
 /// length runs now, so that jitter on a slow display cannot alternate between none and two.
 pub fn take(elapsed: f64, early: bool, mut p: [u32]) -> u32 {

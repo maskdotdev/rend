@@ -58,6 +58,11 @@ pub fn rend_detail_wait(pending: u32, frames: u32) -> u32 { image_stream.detail_
 pub fn rend_residency(mut plan: [u32]) -> u32 { image_stream.residency(mut plan) }
 `
 const webBridge = `
+@export("rend_take_waiting")
+pub fn rend_take_waiting(elapsed: f64, mut p: [u32]) -> u32 {
+    rend.pacing.take_waiting(elapsed,mut p)
+}
+
 @export("rend_link_wait")
 pub fn rend_link_wait(polls: u32, query: u32) -> u32 { image_stream.link_wait(polls,query) }
 
