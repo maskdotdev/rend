@@ -354,8 +354,6 @@ tests/pixels/squares.mjs
 tests/pixels/still.mjs
 tests/pixels/stream-fixture.mjs
 tests/pixels/tune.mjs
-tests/pixels/updates-real.mjs
-tests/pixels/updates.mjs
 tests/pixels/upload.mjs
 tests/pixels/webp-stage.mjs
 tests/pixels/woff.mjs
@@ -506,7 +504,6 @@ tools/pixels/server.mjs
 tools/pixels/sources.mjs
 tools/pixels/tape.mjs
 tools/pixels/typing.mjs
-tools/pixels/updates.mjs
 tools/pixels/wheel.mjs
 tools/pixels/worker.mjs
 tools/pixels/world.mjs
