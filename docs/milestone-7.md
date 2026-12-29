@@ -4,7 +4,7 @@
 
 ## Play on a Mac
 
-On an Apple silicon Mac with Xcode, use the [offline export tools](milestone-6.md#build-for-a-platform). The build uses Blood 0.0.19 and WAMR 2.4.6. Building the Blood player alone skips SDL entirely.
+On an Apple silicon Mac with Xcode, use the [offline export tools](milestone-6.md#build-for-a-platform). The build uses Blood 0.0.26 and WAMR 2.4.6. Building the Blood player alone skips SDL entirely.
 
 ~~~sh
 ./rend export sunskip --target macos --player blood
@@ -15,7 +15,7 @@ open "$folder/Sunskip.app"
 
 Press **Space**, **↑** or click in the game to start. Jump just before the first crab. **R** restarts and keeps your best score. Close one player before opening the other. The two apps share the same game ID and save in `~/Library/Application Support/Rend/org.rend.sunskip/checkpoint.bin`.
 
-**Choose a player at export time.** The default `sdl` includes gamepads. The `blood` player handles keyboard and mouse for one-button sprite games with an 8-bit RGBA atlas. Use `both` to compile the game once and put the two downloads side by side. Each ZIP contains an ad hoc signed Mac app for local testing. The app targets macOS 12 or later. Only the listed hardware and OS were measured. There is no developer signature, notarization or public distribution.
+**Choose a player at export time.** The default `sdl` includes gamepads. The `blood` player handles keyboard and mouse for one-button sprite games with an 8-bit RGBA atlas. Use `both` to compile the game once and put the two downloads side by side. Each ZIP contains an ad hoc signed Mac app for local testing. The `sdl` app targets macOS 12 or later and the `blood` app macOS 14.4 or later. Only the listed hardware and OS were measured. There is no developer signature, notarization or public distribution.
 
 ~~~sh
 ./rend export sunskip --target macos --player both

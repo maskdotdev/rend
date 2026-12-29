@@ -415,8 +415,8 @@ test "a site and its page name the same files" {
 test "the compressor behind a receipt is the one that it names" {
     let text = std.text.join(["$i ${i * i % 97}" for i in 0..4000u64], "\n")
     let packed = std.compress.gzip.compress_level(std.bytes.of_str(text), 9)
-    assert EXPORT_GZIP == "blood-1"
-    assert "${packed.len()} ${export_sha(packed)[0..16]}" == "10039 14b785e954fdcd56"
+    assert EXPORT_GZIP == "blood-2"
+    assert "${packed.len()} ${export_sha(packed)[0..16]}" == "10039 eea0a21766d1479a"
 }
 
 priv fn export_compared(target: str, info: str, sizes: str) -> str {
@@ -426,9 +426,9 @@ priv fn export_compared(target: str, info: str, sizes: str) -> str {
 }
 
 test "a package measures as its receipt says" {
-    let sizes = r#"{"sha256":"a","compressedBytes":1000,"files":[{"name":"x","bytes":3}],"compressor":"blood-1"}"#
+    let sizes = r#"{"sha256":"a","compressedBytes":1000,"files":[{"name":"x","bytes":3}],"compressor":"blood-2"}"#
     assert export_compared("web", sizes, sizes) == "fine"
-    assert export_compared("web", r#"{"compressor":"blood-1","files":[{"bytes":3,"name":"x"}],"compressedBytes":1000,"sha256":"a"}"#, sizes) == "fine"
+    assert export_compared("web", r#"{"compressor":"blood-2","files":[{"bytes":3,"name":"x"}],"compressedBytes":1000,"sha256":"a"}"#, sizes) == "fine"
     assert export_compared("web", sizes.replace("1000", "1001"), sizes) == "web compressedBytes differs from the receipt"
     assert export_compared("web", sizes.replace("\"x\"", "\"y\""), sizes) == "web files differs from the receipt"
     // An older page was packed by another compressor, which comes close.
@@ -437,6 +437,12 @@ test "a package measures as its receipt says" {
     assert export_compared("web", older.replace("1100", "1200"), sizes) == "web compressedBytes differs from the receipt"
     assert export_compared("web", older.replace("\"a\"", "\"b\""), sizes) == "web sha256 differs from the receipt"
     assert export_compared("macos", older, sizes) == "macos compressedBytes differs from the receipt"
+    // So was one from before the last change of ours.
+    let earlier = sizes.replace("blood-2", "blood-1").replace("1000", "1100")
+    assert export_compared("web", earlier, sizes) == "fine"
+    assert export_compared("web", earlier.replace("1100", "1200"), sizes) == "web compressedBytes differs from the receipt"
+    assert export_compared("web", earlier.replace("\"a\"", "\"b\""), sizes) == "web sha256 differs from the receipt"
+    assert export_compared("web", earlier.replace("\"x\"", "\"y\""), sizes) == "web files differs from the receipt"
 }
 
 priv fn export_written(target: str, more: str) -> std.json.Value {

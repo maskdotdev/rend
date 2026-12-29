@@ -42,11 +42,11 @@ priv fn studio(root: str, cwd: str, args: [str]) -> u8
 }
 
 priv fn studio_test(s: Studio, args: [str])
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Invalid } {
     studio_stage(s, studio_kit_stamp(s)?, studio_files(s.root, true)?)?
     let command: Vec<str> = ["test", "studio", "studio/game"]
     for arg in args { command.push(arg.clone()) }
-    studio_run("${s.home}/build", s.blood, command)?
+    studio_run("${s.home}/build", s.blood, build_cached(command))?
 }
 
 /// The executable for the current sources. It is only built again after a change.
@@ -62,7 +62,7 @@ priv fn studio_build(s: Studio) -> str
     let version = build_fingerprint(by, made.files)
     if path_exists(binary) && (build_kept_text("${s.home}/version")? ?? "") == version { return binary }
     studio_stage(s, kit, made)?
-    studio_run("${s.home}/build", s.blood, ["build", "studio.main", "--release", "-o", "$binary.new"])?
+    studio_run("${s.home}/build", s.blood, build_cached(["build", "studio.main", "--release", "-o", "$binary.new"]))?
     build_rename("$binary.new", binary)?
     build_write("${s.home}/version", version)?
     binary
@@ -70,7 +70,7 @@ priv fn studio_build(s: Studio) -> str
 
 /// Writes the workspace. The compiler's cache and the UI packages stay in it between builds.
 priv fn studio_stage(s: Studio, kit: str, made: StudioFiles)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Invalid } {
     let build = "${s.home}/build"
     let members: Vec<str> = ["studio"]
     for package in made.game { members.push(package.clone()) }
@@ -88,6 +88,19 @@ priv fn studio_stage(s: Studio, kit: str, made: StudioFiles)
 
 priv fn studio_workspace(members: [str]) -> str { "Workspace { members: ${core_list(members).encode()} }\n" }
 
+/// Blood's UI packages bring one called `motion`, and a workspace takes each name once. Ours goes by `rend_motion` in
+/// this workspace alone. The sources that Studio keeps for exported games are read elsewhere and stay as written.
+priv fn studio_apart(text: str) -> str {
+    let parts = text.replace("name: \"motion\"", "name: \"rend_motion\"").replace("namespace motion\n", "namespace rend_motion\n").split("motion.")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        let before = if out.is_empty() { ' ' } else { out.byte(out.len() - 1) }
+        let inside = before == '.' || before == '_' || before >= 'a' && before <= 'z' || before >= 'A' && before <= 'Z' || before >= '0' && before <= '9'
+        out = "$out${if inside { "" } else { "rend_" }}motion.${parts[i]}"
+    }
+    out
+}
+
 /// Studio is a native host with C in it. Only its game goes through the game resolver.
 priv fn studio_files(root: str, tests: bool) -> StudioFiles needs { std.sys.Fs } fails { Invalid } {
     let files = Map.new<str, str>()
@@ -99,13 +112,19 @@ priv fn studio_files(root: str, tests: bool) -> StudioFiles needs { std.sys.Fs }
             let from = field(package, "home").as_str() ?? ""
             let settings = path_join(from, "package.blood")
             // Its tests may need what the game itself may not use, so they keep the manifest as written.
-            files.insert(settings.clone(), if tests && from == home { path_read("$root/$settings")? } else { stage_manifest(package) })
-            for path in stage_strings(field(package, "paths")) { files.insert(path.clone(), path_read("$root/$path")?) }
+            let manifest = if tests && from == home { path_read("$root/$settings")? } else { stage_manifest(package) }
+            files.insert(settings.clone(), studio_apart(manifest))
+            let moves = from == home || from == "engine/motion"
+            for path in stage_strings(field(package, "paths")) {
+                let text = path_read("$root/$path")?
+                files.insert(path.clone(), if moves { studio_apart(text) } else { text })
+            }
             game.push(from)
         }
     }
     stage_sizes(mut files, .Null)?
-    for path in ["studio/package.blood", "studio/code.c", "studio/alert.c"] { files.insert(path.clone(), path_read("$root/$path")?) }
+    files.insert("studio/package.blood", studio_apart(path_read("$root/studio/package.blood")?))
+    for path in ["studio/code.c", "studio/alert.c"] { files.insert(path.clone(), path_read("$root/$path")?) }
     for path in path_sources(root, "studio", "studio", tests)? { files.insert(path.clone(), path_read("$root/$path")?) }
     files.insert("studio/src/sources.blood", studio_embedded(root)?)
     StudioFiles { files, game }
