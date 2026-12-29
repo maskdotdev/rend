@@ -83,3 +83,37 @@ static inline uint32_t quad_stage_fill(const uint32_t *q, uint32_t width, uint32
     return q[0] == (x | (x >> 16) << 24) && q[1] == (y | (y >> 16) << 24) &&
            q[2] == ((x & 65535) | y << 16) ? q[5] : 0;
 }
+
+enum { QUAD_MASK_AT = 1024 };
+
+// The extra draw rarely pays on short lists. A smaller screen can still have a dense
+// crowd even when the extra glow vertices would cost too much.
+static inline bool quad_crowd(const uint32_t *first, uint32_t count, uint32_t width, uint32_t height, uint32_t w, bool glows) {
+    return glows || (w < width && quad_glows(first, count, width, height, width, height));
+}
+
+// Bound the search even for a list of nothing but solids. Require at least one
+// panel as large as 1/64 of the stage so a thin rule over a crowd costs nothing.
+// Return the half-open range [begin, stop) and keep any later effects in front.
+// Never move a solid through an intervening translucent draw.
+static inline bool quad_panels(const uint32_t *first, uint32_t count, uint32_t width, uint32_t height, uint32_t *begin, uint32_t *stop) {
+    const uint64_t stage = (uint64_t)width * height;
+    uint32_t end = count;
+    bool large = false;
+    uint32_t i = count;
+    while (i && count - i < 32) {
+        const uint32_t *q = first + (i - 1) * 8;
+        if (q[7] || q[6] || (q[5] & 255) != 255) {
+            if (large) break;
+            end = --i;
+            continue;
+        }
+        i--;
+        const uint64_t x = (q[2] & 65535) | (q[0] >> 24) << 16, y = (q[2] >> 16) | (q[1] >> 24) << 16;
+        large |= (x * y >> 8) >= stage; // Both sides in 128ths.
+    }
+    if (!large) return false;
+    *begin = i;
+    *stop = end;
+    return true;
+}

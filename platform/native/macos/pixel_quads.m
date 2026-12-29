@@ -15,8 +15,7 @@
 
 enum { SCHEMA, CLOCK, WALL = 17, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT, BOXES, FIRST = 40, QUAD = 8, QUAD_BYTES = QUAD * 4 };
 enum {
-    MASK_AT = 1024,
-    MASK_FITS = REND_FRAME_WORDS >= FIRST + QUAD * MASK_AT, // Omit the pipeline in players with shorter lists.
+    MASK_FITS = REND_FRAME_WORDS >= FIRST + QUAD * QUAD_MASK_AT, // Omit the pipeline in players with shorter lists.
     FRAMES = 2, // The card may still read the list of the picture before.
     LEVELS = 3, // Smaller copies of the atlas.
     COARSE = 4, // The light has a pixel for this many of the screen, along each side.
@@ -453,29 +452,12 @@ static bool prepare_list(char *error) {
     return true;
 }
 
-// Bound the search even for a list of nothing but solids. Require at least one
-// panel as large as 1/64 of the stage so a thin rule over a crowd costs nothing.
-// Keep any later effects in front. Never move a solid through an intervening translucent draw.
 typedef struct { uint32_t first, length; } Panels;
 static Panels panels(const uint32_t *words, uint32_t count, id<MTLTexture> target) {
     const Panels none = {count, 0};
     if (!masked || !mark || !outside) return none;
-    const uint64_t stage = (uint64_t)words[WIDTH] * words[HEIGHT];
-    uint32_t end = count;
-    bool large = false;
-    uint32_t i = count;
-    while (i && count - i < 32) {
-        const uint32_t *q = words + FIRST + (i - 1) * QUAD;
-        if (q[7] || q[6] || (q[5] & 255) != 255) {
-            if (large) break;
-            end = --i;
-            continue;
-        }
-        i--;
-        const uint64_t x = (q[2] & 65535) | (q[0] >> 24) << 16, y = (q[2] >> 16) | (q[1] >> 24) << 16;
-        large |= (x * y >> 8) >= stage; // Both sides in 128ths.
-    }
-    if (!large) return none;
+    uint32_t i, end;
+    if (!quad_panels(words + FIRST, count, words[WIDTH], words[HEIGHT], &i, &end)) return none;
     if (stencil.width != target.width || stencil.height != target.height) {
         MTLTextureDescriptor *form = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatStencil8
                                                                                          width:target.width height:target.height mipmapped:NO];
@@ -505,11 +487,9 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
         quad_stage_fill(words + FIRST, width, height) : 0;
     const uint32_t start = fill ? 1 : 0;
     const bool glows = strips && quad_glows(words + FIRST, count, width, height, at[2], at[3]);
-    // The extra draw rarely pays on short lists. A smaller screen can still have a dense crowd
-    // even when the extra glow vertices would cost too much. Never cross the lighting pass.
+    // Never move an opaque panel through the lighting pass.
     Panels front = {count, 0};
-    if (MASK_FITS && !lit && strips && count >= MASK_AT && (glows ||
-        (at[2] < width && quad_glows(words + FIRST, count, width, height, width, height)))) {
+    if (MASK_FITS && !lit && strips && count >= QUAD_MASK_AT && quad_crowd(words + FIRST, count, width, height, at[2], glows)) {
         front = panels(words, count, target);
     }
 #ifdef REND_QA
