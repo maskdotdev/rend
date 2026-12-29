@@ -9,6 +9,7 @@ import hashlib
 import json
 import pathlib
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -252,6 +253,49 @@ class Measure(unittest.TestCase):
                 self.assertIn(reason, answer["error"])
         self.assertEqual(changed, {"sha256": hashlib.sha256(bad).hexdigest()})
         self.assertEqual((last["sha256"], last["files"]), (digest, identities(SUNSKIP)))
+
+    def parts(self, target):
+        done = self.run_measure(target, self.artifact, "--parts")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        parts = json.loads(done.stdout)
+        self.assertEqual(sum(part["bytes"] for part in parts), self.artifact.stat().st_size)
+        self.assertEqual(parts, sorted(parts, key=lambda part: (-part["bytes"], part["name"])))
+        return {part["name"]: part["bytes"] for part in parts}
+
+    def test_parts_name_every_byte_of_a_package(self):
+        def stored(name, size, extra=b""):
+            entry = zipfile.ZipInfo(name)
+            entry.extra = extra
+            return entry, b"x" * size
+        library = "lib/arm64-v8a/"
+        self.export("android", extra=[
+            stored(library + "libmain.so", 5000), stored(library + "libSDL3.so", 9000, struct.pack("<HH40x", 0xD935, 40)),
+            stored(library + "libgame.so", 700), stored("resources.arsc", 60), stored("res/a.png", 50),
+            stored("assets/Notices.txt", 40), stored("META-INF/CERT.RSA", 30)])
+        parts = self.parts("android")
+        self.assertEqual({name: parts[name] for name in ("SDL", "player", "game machine code", "alignment", "icon", "notices", "signatures")},
+                         {"SDL": 9000, "player": 5000, "game machine code": 700, "alignment": 44, "icon": 50, "notices": 40, "signatures": 30})
+        self.assertEqual(parts["game rules"], deflated(SUNSKIP["game.wasm"]))
+        self.assertEqual(parts["Java"], deflated(b"dex" * 90))
+        for target in SHELLS:
+            with self.subTest(target=target):
+                self.export(target)
+                self.assertLessEqual({"game rules", "art", "ZIP directory"}, set(self.parts(target)))
+
+    def test_the_signature_block_of_an_apk_is_no_padding(self):
+        data = self.export("android")
+        # Signers put the block between the files and the directory, and move the directory's recorded start.
+        at = struct.unpack("<I", data[-6:-2])[0]
+        block = b"s" * 4080 + b"APK Sig Block 42"
+        self.artifact.write_bytes(data[:at] + block + data[at:-6] + struct.pack("<I", at + len(block)) + data[-2:])
+        parts = self.parts("android")
+        self.assertEqual((parts["signatures"], parts.get("alignment")), (4096, None))
+
+    def test_parts_need_an_archive(self):
+        self.artifact.write_bytes(b"<!doctype html>")
+        self.assertEqual(self.run_measure("web", self.artifact, "--parts").returncode, 2)
+        done = self.run_measure("android", self.artifact, "--parts")
+        self.assertEqual((done.returncode, done.stderr.count("\n")), (1, 1), done.stderr)
 
     def test_usage(self):
         for args in [], ["web"], ["console", self.artifact]:

@@ -6,6 +6,7 @@ import { crc32, inflateSync } from "node:zlib"
 import { backgroundPages } from "../../platform/web/quads.mjs"
 import { nativeEncoder, gpuEncoder, gpuAtlases, openAtlas } from "../pixels/lossless.mjs"
 import { backgroundBytes, pictureBytes, pictureArea } from "../pixels/packet-art.mjs"
+import { playerBudget } from "./budget.mjs"
 import { decodeWebP, iconRgb } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
@@ -200,6 +201,10 @@ export async function portable(project, platform, version, temp, run, native) {
   if (deliveredAtlases.length !== atlases.size || deliveredAtlases.some(f => atlases.get(f.name) !== f.sha256))
     throw Error("The package changed a permanent GPU page")
   if (pages.some((hash, i) => hash !== sizes.files[i + 2]?.sha256)) throw Error("The package changed a streamed picture")
+  // Only Android keeps a game's machine code in a file of its own, where it can be told from the player.
+  if (platform.name === "android") {
+    playerBudget("android", JSON.parse(run("python3", ["tools/export/measure.py", "android", temp, "--parts"])))
+  }
   if (!module.equals(code) || (art ? !delivered?.equals(art) : delivered)) throw Error("The package changed the game files")
   return { ...sizes, compiled: !!compiled }
 }

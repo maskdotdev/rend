@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { lightBudget } from "../tools/export/budget.mjs"
+import { lightBudget, playerBudget } from "../tools/export/budget.mjs"
 
 const home = mkdtempSync(join(tmpdir(), "rend-budget-"))
 after(() => rmSync(home, { recursive: true, force: true }))
@@ -107,4 +107,18 @@ test("only the two measured game files are accepted", () => {
   for (const sha256 of [undefined, "", "a".repeat(63), "A".repeat(64)]) {
     assert.throws(() => budget(caps, [wasm, { ...atlas, sha256 }]), /atlas\.r8 needs a SHA-256/)
   }
+})
+
+test("a player over its limit is refused with its largest parts, whatever the game weighs", () => {
+  // Quiver for Android at 3df8ba1, when SDL was a library of its own.
+  const before = Object.entries({ SDL: 1659440, player: 143288, "game machine code": 102528, Java: 45212, alignment: 29921,
+    "game rules": 14807, signatures: 7489, notices: 4667, metadata: 1901, "ZIP directory": 1558, icon: 1219 })
+    .map(([name, bytes]) => ({ name, bytes }))
+  assert.throws(() => playerBudget("android", before), { message: "The android player adds 1,894,695 bytes to the game and " +
+    "must stay under 700,000. Largest: SDL 1,659,440, player 143,288, Java 45,212, alignment 29,921, signatures 7,489" })
+  const after = [{ name: "art", bytes: 5e6 }, { name: "game rules", bytes: 4e6 }, { name: "game machine code", bytes: 3e6 }]
+  assert.equal(playerBudget("android", [...after, { name: "player", bytes: 699999 }]), 699999)
+  assert.throws(() => playerBudget("android", [...after, { name: "player", bytes: 700000 }]), /adds 700,000 bytes .* under 700,000/)
+  // An unknown part counts against the player, so a new file cannot slip past the limit.
+  assert.throws(() => playerBudget("android", [{ name: "player", bytes: 699999 }, { name: "surprise", bytes: 1 }]), /surprise 1/)
 })

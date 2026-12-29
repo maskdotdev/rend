@@ -2,6 +2,7 @@
 """Measure one exported game and identify the game files inside it.
 
   python3 tools/export/measure.py TARGET ARTIFACT [--player ARCH TITLE]
+  python3 tools/export/measure.py TARGET ARTIFACT --parts
   python3 tools/export/measure.py --batch < JOBS
 
 ARTIFACT is index.html for web, an APK for android, and otherwise a ZIP of the .app or of the
@@ -14,6 +15,9 @@ executable beside its game/ folder. Prints one JSON object:
   shellBytes       the rest of compressedBytes: player, icons, notices, signatures, ZIP headers
   expandedBytes    android only, sum of the unpacked entry sizes
   files            name, bytes and sha256 of each game file as the player reads it
+
+--parts prints a list instead, the largest first, of what the bytes of an APK or ZIP are spent on. The
+parts add up to the file, with alignment, signatures and the ZIP directory as parts of their own.
 
 --batch serves ./rend export. JOBS is a JSON array of {target, artifact, player: [ARCH, TITLE],
 sha256, wasm}, and each job gets one line of JSON, in order. It adds the artifact's sha256, the title
@@ -311,6 +315,54 @@ def measure_archive(target, data, payload_out=None, player=None):
     return {**sizes, "files": files}
 
 
+def part_of(name):
+    """What a file in a package is for. The names in tools/export/budget.mjs are these."""
+    file = name.rsplit("/", 1)[-1]
+    inside = re.search(r"(^|/)game/", name)
+    if file == NOTICES:
+        return "notices"
+    if inside:
+        return "game rules" if file == "game.wasm" else "art"
+    if file == "libgame.so":
+        return "game machine code"
+    if file == "libSDL3.so":
+        return "SDL"
+    if re.fullmatch(r"(lib)?stream\.(so|dll|dylib)", file):
+        return "picture decoder"
+    if file.endswith(".dex"):
+        return "Java"
+    if "/_CodeSignature/" in name or name.startswith("META-INF/"):
+        return "signatures"
+    if name.startswith("res/") or file.endswith((".icns", ".png", ".car")):
+        return "icon"
+    if file in ("AndroidManifest.xml", "resources.arsc", "PkgInfo") or file.endswith((".plist", ".lproj", ".strings")):
+        return "metadata"
+    return "player"
+
+
+def itemize(data):
+    """Attribute every byte of an archive to one part."""
+    parts = {}
+
+    def add(part, size):
+        if size:
+            parts[part] = parts.get(part, 0) + size
+
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        at, directory = 0, archive.start_dir
+        for entry in sorted(archive.infolist(), key=lambda entry: entry.header_offset):
+            name, extra = struct.unpack_from("<HH", data, entry.header_offset + 26)
+            add("alignment", entry.header_offset - at + extra)
+            add("ZIP directory", 30 + name)
+            add(part_of(entry.filename), entry.compress_size)
+            at = entry.header_offset + 30 + name + extra + entry.compress_size
+    # The only thing between the last file and the directory is the signature of an APK.
+    add("signatures" if data[directory - 16:directory] == b"APK Sig Block 42" else "alignment", directory - at)
+    add("ZIP directory", len(data) - directory)
+    require(sum(parts.values()) == len(data) and min(parts.values()) > 0, "the files in the ZIP overlap")
+    return [{"name": name, "bytes": size} for name, size in sorted(parts.items(), key=lambda part: (-part[1], part[0]))]
+
+
 def measure(target, data, player=None, with_wasm=False):
     contents = {}
     if target == "web":
@@ -354,9 +406,12 @@ def main():
     parser.add_argument("--player", nargs=2, metavar=("ARCH", "TITLE"),
                         help="Also check the packaged native player and processor.")
     parser.add_argument("--with-wasm", action="store_true", help="Include the packed game module as base64")
+    parser.add_argument("--parts", action="store_true", help="List what the bytes of an APK or ZIP are spent on")
     options = parser.parse_args()
+    if options.parts and options.target == "web":
+        parser.error("--parts reads an APK or ZIP. node tools/baseline.mjs splits a page")
     try:
-        result = measure(options.target, options.artifact.read_bytes(), options.player, options.with_wasm)
+        result = itemize(options.artifact.read_bytes()) if options.parts else measure(options.target, options.artifact.read_bytes(), options.player, options.with_wasm)
     except BAD_ARTIFACT as error:
         sys.exit(f"measure.py: {options.artifact}: {error}")
     print(json.dumps(result, indent=2))
