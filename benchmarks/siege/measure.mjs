@@ -5,10 +5,11 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pipeline } from "node:stream/promises"
 import { parseArgs } from "node:util"
-import { compile, demoPage, paths, run } from "../../tools/siege/build.mjs"
+import { built, compile, run } from "../../tools/siege/build.mjs"
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   browser: { type: "string" }, clock: { type: "boolean" },
@@ -37,8 +38,6 @@ const proof = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"))
 const grand = proof.fighters === 100000
 const demo = grand ? proof.native : proof.mac?.demo
 assert.ok((grand || proof.fighters === 10000) && demo?.frames?.at(-1).tick === 3600, "Use a full camera tour")
-const profile = grand ? "grand" : true
-const { out, page } = paths(profile)
 const report = { reference: proof.commit, field_sha256: (grand ? demo : proof.mac).field_sha256 }
 
 function verified(path, expected) {
@@ -49,8 +48,9 @@ function verified(path, expected) {
 
 if (values.browser) {
   const { browserType, measureBrowser } = await import("./visible.mjs")
+  const page = built("web", grand ? "grand" : true).web
   verified(page, proof.web.sha256)
-  const tour = demoPage(profile)
+  const tour = join(folder, grand ? "tour.html" : "native/demo/demo.html")
   verified(tour, demo.page_sha256)
   report.page_sha256 = demo.page_sha256
   const runTour = startSmooth => measureBrowser(values.browser, page, tour, demo.frames.at(-1),
@@ -62,8 +62,8 @@ if (values.browser) {
 } else {
   if (process.platform !== "darwin") throw new Error("The native lighting benchmark requires macOS")
   const samples = demo.frames.filter(({ tick }) => Number.isInteger(tick) && tick > 0 && tick < 3600)
-  const field = verified(join(out, "field.rpk"), report.field_sha256)
-  const dir = mkdtempSync(join(out, "lighting-"))
+  const field = verified(join(folder, "field.rpk"), report.field_sha256)
+  const dir = mkdtempSync(join(tmpdir(), "rend-lighting-"))
   try {
     compile(dir)
     const exe = join(dir, "lighting")

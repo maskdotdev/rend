@@ -386,7 +386,6 @@ tests/shade/painter.mjs
 tests/shade/scenes.mjs
 tests/shade/webgl.mjs
 tests/siege-agent.mjs
-tests/siege/aim.mjs
 tests/siege/art.mjs
 tests/siege/check.mjs
 tests/siege/clients.mjs
@@ -456,7 +455,6 @@ tools/pixels/facts.mjs
 tools/pixels/fingers.mjs
 tools/pixels/host.mjs
 tools/pixels/input.mjs
-tools/pixels/launch.mjs
 tools/pixels/lossless.mjs
 tools/pixels/machine.mjs
 tools/pixels/pace.mjs
@@ -499,13 +497,5 @@ tools/riftfall/plates.mjs
 tools/shade/compile.mjs
 tools/shade/glsl.mjs
 tools/shade/painter.mjs
-tools/siege/aim.mjs
 tools/siege/build.mjs
-tools/siege/cli.mjs
-tools/siege/compact.mjs
-tools/siege/recording.mjs
 tools/siege/rosters.mjs
-tools/siege/search.mjs
-tools/siege/session.mjs
-tools/siege/showcase.mjs
-tools/siege/tactics.mjs

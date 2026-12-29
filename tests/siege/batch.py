@@ -16,11 +16,13 @@ from examples.siege.planner import OPTIONS, plan, defend
 from examples.siege.tactics import AIMS, SPELLS, compare, explore, prepare, rank_fields, scan
 
 
-def replay(exe, seed, ticks, casts):
-    orders = [len(casts), *(value for cast in casts for value in cast)]
-    data = sp.check_output([exe, "snapshot", str(seed), str(ticks)],
-                           input=" ".join(map(str, orders)).encode())
-    return data.split(b"\n", 1)[1]
+def replay(exe, fighters, seed, ticks, casts):
+    names = ["rally", "fire", "frost"]
+    orders = [arg for at, spell, x, y in casts for arg in ("--cast", f"{at}:{names[spell - 1]}:{x}:{y}")]
+    with TemporaryDirectory() as folder:
+        file = Path(folder) / "state"
+        sp.check_output([exe, str(fighters), "state", "--seed", str(seed), "--ticks", str(ticks), *orders, "--save", file])
+        return file.read_bytes()
 
 
 def fill(actions, aims):
@@ -368,7 +370,7 @@ class BatchTest(unittest.TestCase):
             game.step(34, count=1)
             game.mark()
             game.restore()
-            before = replay(agent, 903, 34, [])
+            before = replay(agent, fighters, 903, 34, [])
             for i in range(7):
                 self.assertEqual(bytes(game._states[i]), before)
                 game.actions[i][:] = (FIRE, 660 + i * 38, 445)
@@ -377,7 +379,7 @@ class BatchTest(unittest.TestCase):
             self.assertEqual(bytes(game._states[6]), before)
             for i in range(6):
                 self.assertEqual(tuple(game.actions[i]), (0, 0, 0))
-                self.assertEqual(bytes(game._states[i]), replay(agent, 903, 41, [(34, FIRE, 660 + i * 38, 445)]))
+                self.assertEqual(bytes(game._states[i]), replay(agent, fighters, 903, 41, [(34, FIRE, 660 + i * 38, 445)]))
                 self.assertFalse(out[i].ready(FIRE))
                 self.assertEqual(out[i].advanced, 7)
                 self.assertEqual(out[i].slain, out[i].kills - out[6].kills)

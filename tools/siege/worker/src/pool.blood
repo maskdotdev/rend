@@ -1,0 +1,97 @@
+// Many sieges at once. Every worker keeps its own worlds and takes the next script or seed until none are left, so a
+// fast core plays more of them.
+namespace warden
+
+/// Processor time of the whole program, in microseconds.
+pub extern service Cpu { fn clock() -> i64 = "clock"; }
+
+pub enum Work {
+    /// Each script from a copy of one moment. They come in order of their first cast, with empty ones last, so a
+    /// worker plays the wait before that cast only once.
+    Branches { from: World, scripts: Vec<Vec<Cast>> },
+    /// The same orders or the commander on seeds in a row. Casts after the end of a siege are dropped.
+    Seeds { first: u32, commander: bool, orders: Vec<Cast> },
+}
+
+pub struct Batch { pub roster: Roster, pub count: u32, pub end: u32, pub jobs: u32, pub work: Work }
+
+/// `ticks` were really played. `wall` and `cpu` are nanoseconds from starting the workers to their end.
+pub struct Batched { pub outcomes: Vec<Outcome>, pub jobs: u32, pub ticks: u64, pub wall: u64, pub cpu: u64 }
+
+priv struct Lane { order: Vec<u32> = [], outcomes: Vec<Outcome> = [], ticks: u64 = 0, refused: Option<(u32, Refusal)> = .None }
+
+// A worker that meets a refusal lowers `end`, so that the others stop.
+priv struct Board { next: std.sync.Atomic<u32>, end: std.sync.Atomic<u32> }
+
+pub fn play_all(batch: Batch, cores: u32) -> Batched needs { std.tasks.Tasks, std.sys.Clock, Cpu } fails { Refusal } {
+    let jobs = std.num.max(1u32, std.num.min(batch.jobs, std.num.min(cores, batch.count)))
+    let board = Board { next: std.sync.Atomic.new(0u32), end: std.sync.Atomic.new(batch.count) }
+    let numbers = [i for i in 0..jobs]
+    let cpu = Cpu.clock()
+    let began = std.sys.Clock.now()
+    let lanes = std.tasks.par_map_dynamic(numbers, 1, { _ => lane(batch, board) })
+    let wall = std.sys.Clock.now() - began
+    let spent = Cpu.clock() - cpu
+    let all = Batched {
+        outcomes: Vec.filled(batch.count.to_u64(), Outcome {}), jobs, ticks: 0, wall: std.num.max(wall, 1u64),
+        cpu: std.num.max(spent, 0i64).to_u64() * 1000,
+    }
+    let first: Option<(u32, Refusal)> = .None
+    for l in lanes {
+        if l.refused is .Some(why) {
+            let earlier = if first is .Some(known) { why.0 < known.0 } else { true }
+            if earlier { first = .Some(why.clone()) }
+        }
+        all.ticks += l.ticks
+        for i in 0..l.order.len() { all.outcomes[l.order[i].to_u64()] = l.outcomes[i] }
+    }
+    if first is .Some(why) { fail why.1.clone() }
+    all
+}
+
+priv fn lane(batch: Batch, board: Board) -> Lane {
+    let out = Lane {}
+    let index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
+    if index >= board.end.load(std.sync.Ordering.Relaxed) { return out }
+    let world = World.new(batch.roster)
+    // For branches, the moment that is advanced to the first cast of each script.
+    let idle = match batch.work { .Branches { from, .. } => from.clone(), .Seeds { .. } => World { state: [] } }
+    while index < board.end.load(std.sync.Ordering.Relaxed) {
+        try {
+            let outcome = one(batch, index, mut world, mut idle, mut out.ticks)?
+            out.order.push(index)
+            out.outcomes.push(outcome)
+        } catch {
+            Refusal { message, status } => {
+                out.refused = .Some((index, Refusal { message, status }))
+                board.end.store(0, std.sync.Ordering.Relaxed)
+                break
+            },
+        }
+        index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
+    }
+    out
+}
+
+priv fn one(batch: Batch, index: u32, mut world: World, mut idle: World, mut ticks: u64) -> Outcome fails { Refusal } {
+    match batch.work {
+        .Seeds { first, commander, orders } => {
+            world.start(first + index, commander)?
+            let outcome = world.run(orders, batch.end)?
+            if commander { outcome.casts = world.seen[CASTS] }
+            ticks += outcome.tick.to_u64()
+            outcome
+        },
+        .Branches { scripts, .. } => {
+            let script = scripts[index.to_u64()]
+            let from = idle.seen[TICK]
+            let first = if script.is_empty() { batch.end } else { script[0].tick }
+            if first < from || first > batch.end { fail refused("script ${index + 1} is out of order") }
+            idle.wait(first, 0)?
+            world.become(idle)
+            let outcome = world.run(script, batch.end)?
+            if outcome.tick >= from { ticks += (outcome.tick - from).to_u64() }
+            outcome
+        },
+    }
+}

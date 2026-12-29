@@ -1,0 +1,142 @@
+// One siege in memory. The rules, the state and what a host may ask for all belong to the game, in
+// examples/siege/src/rollout.blood. This file sends it [spell, x, y] and names what it answers.
+namespace warden
+
+pub const WAIT: u32 = 0
+pub const RESET: u32 = 4 // [4, seed, 1 for the commander]
+pub const TAKE_COMMAND: u32 = 5
+
+// Places in an observation. A longer one ends with the view that its length asks for.
+pub const SEED: u64 = 1
+pub const TICK: u64 = 2
+pub const PHASE: u64 = 3
+pub const GATE: u64 = 4
+pub const KILLS: u64 = 5
+pub const LOSSES: u64 = 6
+pub const COOLDOWNS: u64 = 7
+pub const CASTS: u64 = 10
+pub const ADVANCED: u64 = 12
+pub const SCORE: u64 = 16
+pub const DIGESTS: u64 = 4
+pub const ORDERS: u64 = 4 * 372
+pub const FIGHTER: u64 = 2
+
+pub const DURATION: u32 = 3600
+pub const STAGE_WIDTH: u32 = 1536
+pub const STAGE_HEIGHT: u32 = 864
+pub const SPELLS: [str; 3] = ["rally", "fire", "frost"] // actions 1, 2 and 3
+pub const VERDICTS: [str; 3] = ["fighting", "held", "breached"]
+
+/// The sizes of one siege. `version` is the one of its case files.
+@derive(Copy, Eq)
+pub struct Roster { pub version: u32, pub fighters: u32, pub guards: u32, pub words: u64 }
+
+pub const ROSTERS: [Roster; 3] = [
+    Roster { version: 1, fighters: 1000, guards: 400, words: 16384 },
+    Roster { version: 2, fighters: 10000, guards: 4000, words: 32768 },
+    Roster { version: 3, fighters: 100000, guards: 40000, words: 301056 },
+]
+
+/// A request or a file that cannot be used has status 2. A recording that played differently has status 1.
+pub struct Refusal { pub message: str, pub status: u8 = 2 }
+
+pub fn refused(move message: str) -> Refusal { Refusal { message } }
+
+@derive(Copy, Eq, Hash)
+pub struct Cast { pub tick: u32, pub action: u32, pub x: u32, pub y: u32 }
+
+/// `casts` counts those made before the end. `fighters` covers the fighters alone and `battle` the whole siege.
+@derive(Copy, Eq)
+pub struct Outcome {
+    pub casts: u32 = 0, pub tick: u32 = 0, pub phase: u32 = 0, pub gate: u32 = 0, pub kills: u32 = 0, pub losses: u32 = 0,
+    pub cooldowns: [u32; 3] = [0; 3], pub fighters: u64 = 0, pub battle: u64 = 0,
+}
+
+/// The state and its latest observation.
+pub struct World { pub state: Vec<u32>, pub seen: [u32; 20] = [0; 20] }
+
+pub fn World.new(roster: Roster) -> World { World { state: Vec.filled(roster.words, 0u32) } }
+
+pub fn World.become(mut w: World, from: World) {
+    std.slice.copy_from(mut w.state[..], from.state)
+    w.seen = from.seen
+}
+
+/// Returns 1, or 2 for a spell that is not ready. Anything else changed nothing.
+pub fn World.act(mut w: World, ticks: u32, action: u32, x: u32, y: u32, view: u64) -> u32 {
+    siege.rollout(ticks, [action, x, y], mut w.state, mut w.seen[0..SCORE + view])
+}
+
+/// An observation with one of the longer views, which takes no time.
+pub fn World.look(mut w: World, view: u64) -> Vec<u32> fails { Refusal } {
+    let seen: Vec<u32> = Vec.filled(SCORE + view, 0u32)
+    w.observe(mut seen)?
+    seen
+}
+
+/// The same into room that was used before.
+pub fn World.observe(mut w: World, mut seen: [u32]) fails { Refusal } {
+    if siege.rollout(0, [WAIT, 0, 0], mut w.state, mut seen) != 1 { fail refused("the game refused it") }
+}
+
+/// A new siege. Clearing a state that was used before makes this the same as in a new process.
+pub fn World.start(mut w: World, seed: u32, commander: bool) fails { Refusal } {
+    std.slice.fill(mut w.state[..], 0u32)
+    if w.act(0, RESET, seed, if commander { 1 } else { 0 }, 0) != 1 { fail refused("starting: the game refused it") }
+}
+
+pub fn World.wait(mut w: World, tick: u32, view: u64) fails { Refusal } {
+    if w.act(tick - w.seen[TICK], WAIT, 0, 0, view) != 1 { fail refused("waiting: the game refused it") }
+}
+
+/// Plays on to `end`. Stops before a cast if the siege is over by then.
+pub fn World.run(mut w: World, casts: [Cast], end: u32) -> Outcome fails { Refusal } {
+    let made: u32 = 0
+    for c in casts {
+        if c.tick < w.seen[TICK] || c.tick > end { fail refused("cast ${made + 1} at tick ${c.tick} is out of order") }
+        w.wait(c.tick, 0)?
+        if w.seen[PHASE] != 0 { break }
+        // A cast is a spell. It can neither wait nor start another siege.
+        let status = if c.action == 0 || c.action > 3 { 0 } else { w.act(0, c.action, c.x, c.y, 0) }
+        if status == 2 { fail refused("cast ${made + 1} at tick ${c.tick} is not ready: its cooldown has not finished") }
+        if status != 1 { fail refused("casting: the game refused it") }
+        made += 1
+    }
+    w.wait(end, DIGESTS)?
+    let s = w.seen
+    Outcome {
+        casts: made, tick: s[TICK], phase: s[PHASE], gate: s[GATE], kills: s[KILLS], losses: s[LOSSES],
+        cooldowns: [s[COOLDOWNS], s[COOLDOWNS + 1], s[COOLDOWNS + 2]],
+        fighters: s[SCORE].to_u64() | s[SCORE + 1].to_u64() << 32, battle: s[SCORE + 2].to_u64() | s[SCORE + 3].to_u64() << 32,
+    }
+}
+
+/// Plays a new siege with these casts. All of them must happen before the siege ends.
+pub fn World.play(mut w: World, seed: u32, casts: [Cast], end: u32) -> Outcome fails { Refusal } {
+    w.start(seed, false)?
+    let outcome = w.run(casts, end)?
+    let made = outcome.casts.to_u64()
+    if made < casts.len() {
+        fail refused("cast ${made + 1} at tick ${casts[made].tick} comes too late: the siege ended at tick ${outcome.tick}")
+    }
+    outcome
+}
+
+/// The casts that the game accepted so far, from its own log.
+pub fn World.orders(mut w: World) -> Vec<Cast> fails { Refusal } {
+    let s = w.look(ORDERS)?
+    let casts: Vec<Cast> = []
+    for i in 0..s[CASTS].to_u64() {
+        let at = SCORE + 4 * i
+        casts.push(Cast { tick: s[at], action: s[at + 1], x: s[at + 2], y: s[at + 3] })
+    }
+    casts
+}
+
+/// The game's own commander plays. Its orders replay without it, so a recording stays useful if its policy changes.
+pub fn World.command(mut w: World, seed: u32, end: u32) -> (Vec<Cast>, Outcome) fails { Refusal } {
+    w.start(seed, true)?
+    let outcome = w.run([], end)?
+    outcome.casts = w.seen[CASTS]
+    (w.orders()?, outcome)
+}

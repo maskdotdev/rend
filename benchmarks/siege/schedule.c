@@ -29,7 +29,7 @@ static void check(uint32_t status) {
     }
 }
 
-// Digest of all fighters and the gameplay header, as in tools/siege/play.c.
+// Digest of all fighters and the gameplay header, as in tools/siege/worker/src/world.blood.
 static uint64_t hash(uint64_t h, const uint32_t *s, size_t n) {
     for (size_t i = 0; i < n; ++i) {
         h = (h ^ s[i]) * 0x100000001b3;

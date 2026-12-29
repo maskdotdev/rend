@@ -62,6 +62,11 @@ cp -R "$dir/src/examples/riftfall/src" "$dir/src/examples/riftfall/package.blood
 cp examples/riftfall/assets/pack.json "$dir/catalog/examples/riftfall/assets/"
 cp tools/riftfall/*.blood.in "$dir/catalog/tools/riftfall/"
 cp tests/riftfall/cases/46-win.rfr tests/riftfall/cases/46-loss.rfr "$dir/catalog/"
+# The rules of the siege with the program that searches them. Its artwork stays behind too, so no page is built.
+mkdir -p "$dir/catalog/tools/siege"
+cp -R "$dir/src/tools/siege/worker" "$dir/src/tools/siege/lab" "$dir/src/tools/siege/bridge" "$dir/catalog/tools/siege/"
+cp -R "$dir/src/examples/siege" "$dir/catalog/examples/"
+cp examples/siege/cases/last-stand.json "$dir/catalog/siege-stand.json"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
 cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
@@ -284,6 +289,37 @@ done
         test ! -e rift-new
         if ls -d .rend-run-* 2>/dev/null; then exit 1; fi
         ./rend riftfall replay rift-kited > verified
+        # The siege plays 1,000 to 100,000 fighters. The digests cover every one of them.
+        ./rend siege playtest --seed 1234 --ticks 600 --agent --save siege-short.json > played
+        grep -qF '"gate":1000,"kills":234,"losses":39,"digest":"a09d75701ae50685","saved":"siege-short.json"' played
+        ./rend siege replay siege-short.json > verified
+        grep -qF '"digest":"a09d75701ae50685"' verified
+        ./rend siege --legion replay siege-stand.json > verified
+        grep -qF '"gate":1,"kills":11920,"losses":10720,"digest":"2f4b5a83dfdd1fa0"' verified
+        ./rend siege --grand sweep --seed 1 --ticks 60 --trials 3 --jobs 2 --agent > swept
+        grep -qF '"checksum":"5dd1d3a70cfa2dc17d5b95b94da46b25cecef3bcfe464688c3dafd6c91959ede"' swept
+        ./rend siege search --seed 7 --ticks 900 --trials 40 --save siege-found.json > searched
+        grep -qF '"trials":{"requested":40,"ran":40,"distinctOutcomes":40,"sameAsBaseline":0,"beatBaseline":32}' searched
+        ./rend siege replay siege-found.json > verified
+        grep -qF '"gate":892,"kills":439,"losses":222,"digest":"2964ae453733a551"' verified
+        printf '%s\n' '{"op":"reset","seed":7}' '{"op":"mark","name":"a"}' '{"op":"advance","ticks":60}' '{"op":"restore","name":"a"}' '{"op":"wait"}' |
+            ./rend siege session > answers
+        test "$(grep -cF '"ok":true' answers)" = 4
+        test "$(tail -n 1 answers | grep -cF '"ok":false')" = 1
+        ./rend siege convert siege-short.json --save siege-short.emb > converted
+        test -s siege-short.emb
+        ./rend siege build --target module > built
+        ./rend siege batch > library
+        # A name that is taken, a changed result and options that mean nothing leave nothing behind.
+        sed 's/a09d75701ae50685/a09d75701ae50686/' siege-short.json > siege-wrong.json
+        for wrong in 'playtest --ticks 9 --save siege-short.json' 'replay siege-wrong.json' 'replay siege-absent.json' \
+                     'search --trials 0 --save siege-new.json' 'sweep --spell ice --save siege-new.json'; do
+            # The words of each line are the arguments.
+            # shellcheck disable=SC2086
+            if ./rend siege $wrong > invalid; then exit 1; fi
+            grep -qF '"ok":false' invalid
+        done
+        test ! -e siege-new.json
         # Exercise a real edit, a new invalid source and its deletion in the
         # isolated project compiler cache. Each successful build has a new key.
         src=tools/export/projects/src

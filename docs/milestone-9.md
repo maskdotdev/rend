@@ -55,7 +55,7 @@ Each result reports the battle tick, gate HP, kills, losses, casts, phase and tw
 
 - **Mac** unpacks from `.rend/exports/emberfall/v1/macos-arm64/Emberfall.zip`. The local build requires Apple silicon, macOS 15 or later and Xcode command line tools. It is ad hoc signed for local use.
 - **Web** opens directly from `.rend/exports/emberfall/v1/web/index.html`. The single file embeds WebAssembly and compressed art.
-- **Agent** needs Node.js 20+, a C compiler with POSIX threads and the pinned Blood compiler. The launcher prepares Blood. The `session` and web builds also need Clang with Wasm support and `wasm-ld`. An agent using only `playtest`, `search` and `replay` needs no graphics, browser, Wasm or Fractara assets.
+- **Agent** needs a C compiler and the pinned Blood compiler, which the launcher prepares. An agent that uses `playtest`, `search`, `session` and `replay` needs no Node.js, graphics, browser, Wasm or Fractara assets. The web build also needs Clang with Wasm support and `wasm-ld`.
 
 The art builder reads a local Fractara checkout at `~/code/games/fractara`. Set `FRACTARA_ROOT` to use a different checkout. It uses npm to install the locked image and font dependencies under `tools/art` if needed. Only the terrain and the code to pack the art are here. The [packer](../examples/siege/art.mjs) reads Breaker, Ranger, Cinder, Phase Skitterer, goblin archer and hobgoblin art locally. Generated atlases stay in `.rend/`.
 
@@ -135,9 +135,9 @@ A name has 1–32 letters, digits, underscores or hyphens. A request can contain
 ## Where the work happens
 
 - [Battle rules](../examples/siege/src/battle.blood) use fixed-point positions. Each tick builds rows of nearby fighters. Agents and players run the same combat and cooldown rules.
-- [Commands and the built-in agent](../examples/siege/src/control.blood) own every accepted cast. [Eleven checkpoints](../examples/siege/src/history.blood) accelerate rewinds. The [game](../examples/emberfall/src/emberfall.blood) maps key presses, clicks and recorded orders into these same commands. The [case importer](../tools/siege/recording.mjs) checks the original checksum, replays the converted tape and verifies the final score and digest.
+- [Commands and the built-in agent](../examples/siege/src/control.blood) own every accepted cast. [Eleven checkpoints](../examples/siege/src/history.blood) accelerate rewinds. The [game](../examples/emberfall/src/emberfall.blood) maps key presses, clicks and recorded orders into these same commands. The [case importer](../tools/siege/worker/src/cases.blood) checks the original checksum, replays the converted tape and verifies the final score and digest.
 - [Drawing](../examples/siege/src/armies.blood) orders fighters by screen row and paints through [Rend’s pixel operations](../engine/src/paint.blood). The [Mac](../platform/native/macos/pixels.m) and [web](../platform/web/pixels.mjs) players receive the same field. The [asset recipe](../examples/emberfall/assets/pack.json) selects the shared field packer.
-- [Search](../tools/siege/search.mjs) generates scripts and ranks [native results](../tools/siege/play.c). The [interactive session](../tools/siege/session.mjs) uses Wasm. Both call the same [Blood world entry point](../tools/siege/lab/src/main.blood) and read [observations](../examples/siege/src/rollout.blood). Neither needs artwork.
+- [Search](../tools/siege/worker/src/scripts.blood) generates scripts and ranks their results. The [interactive session](../tools/siege/worker/src/session.blood) keeps marks to return to. Both are part of one native program that calls the [rules](../examples/siege/src/rollout.blood) directly and needs no artwork. Python steps the same worlds through a [library](../tools/siege/lab/src/main.blood).
 
 ## Original measurements
 

@@ -100,7 +100,7 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     }
     let seed: Option<u64> = if ask.values.contains("seed") { .Some(ask.number("seed", "", 0, PLAY_SEEDS)?) } else { .None }
     let save = rift_free(cwd, ask.text("save"))?
-    let game = rift_game(root)?
+    let game = launch_game(root, "riftfall")?
 
     if command == "build" { return rift_build(root, cwd, game, target, ask.text("out"))? }
     if command == "native" || command == "web" { return rift_start(root, game, command, Launch { seed })? }
@@ -159,12 +159,6 @@ priv fn riftfall(root: str, cwd: str, args: [str])
     let found = run_recording(root, exe, search)?
     rift_publish(dir, save)?
     rift_report(assess_with(found, "saved", string_value(save)))?
-}
-
-/// The game of the catalog, for the renderer that was asked for.
-priv fn rift_game(root: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
-    let found = Found { name: "riftfall", home: "examples/riftfall" }
-    resolve_game(root, found, renderer_for(root, found), false, true)?.project
 }
 
 /// The recorder of the game with its searches.

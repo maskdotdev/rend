@@ -1,0 +1,152 @@
+// Prefix codes, as both formats have them: the lengths decide the codes, and a code is written from its highest bit on into a
+// stream that fills every byte from its lowest.
+namespace squeeze
+
+/// One bit in the prices that the searches compare.
+const CODES_BIT: i64 = 1024
+
+struct Bits { bytes: Vec<u8> = [], hold: u64 = 0, count: u64 = 0 }
+
+/// Adds the low `count` bits of a value, at most 32.
+fn bits_put(mut out: Bits, value: u64, count: u64) {
+    out.hold |= value << out.count
+    out.count += count
+    while out.count >= 8 {
+        out.bytes.push((out.hold & 255).to_u8())
+        out.hold >>= 8
+        out.count -= 8
+    }
+}
+
+/// Fills the last byte with zeros.
+fn bits_fill(mut out: Bits) { if out.count > 0 { bits_put(mut out, 0, 8 - out.count) } }
+
+/// The lengths of the shortest code for symbols that appear this often, none longer than `most` bits. A symbol that stands
+/// alone gets one bit.
+fn codes_lengths(counts: [u32], most: u64) -> Vec<u8> {
+    let out = Vec.filled(counts.len(), 0u8)
+    // The rarest first, each with its symbol in the low bits.
+    let order: Vec<u64> = []
+    for i in 0..counts.len() { if counts[i] > 0 { order.push(counts[i].to_u64() << 16 | i) } }
+    if order.is_empty() { return out }
+    if order.len() == 1 { out[order[0] & 0xffff] = 1; return out }
+    order.sort()
+    let n = order.len()
+    // Join the two rarest until one tree is left. New trees only get heavier, so two rows in order are enough.
+    let weight: Vec<u64> = Vec.filled(2 * n - 1, 0)
+    let parent: Vec<u32> = Vec.filled(2 * n - 1, 0)
+    for i in 0..n { weight[i] = order[i] >> 16 }
+    let leaf: u64 = 0
+    let node = n
+    for made in n..2 * n - 1 {
+        for _ in 0..2 {
+            let pick = leaf
+            if leaf < n && (node >= made || weight[leaf] <= weight[node]) { leaf += 1 } else { pick = node; node += 1 }
+            weight[made] += weight[pick]
+            parent[pick] = made.to_u32()
+        }
+    }
+    let depth: Vec<u32> = Vec.filled(2 * n - 1, 0)
+    let deepest: u32 = 0
+    for back in 1..2 * n - 1 {
+        let i = 2 * n - 2 - back
+        depth[i] = depth[parent[i].to_u64()] + 1
+        deepest = std.num.max(deepest, depth[i])
+    }
+    if deepest.to_u64() <= most {
+        for i in 0..n { out[order[i] & 0xffff] = depth[i].to_u8() }
+        return out
+    }
+    codes_short(order, most, mut out)
+    out
+}
+
+/// The same with a limit that the best code would pass, found by packing coins: every symbol is a coin of each size from half to
+/// 2^-most, and the cheapest coins that add up to n - 1 give each symbol one bit per coin.
+priv fn codes_short(order: [u64], most: u64, mut out: Vec<u8>) {
+    let n = order.len()
+    let single: Vec<Vec<bool>> = []
+    let before: Vec<u64> = []
+    for _ in 0..most {
+        let row: Vec<u64> = []
+        let coins: Vec<bool> = []
+        let leaf: u64 = 0
+        let pair: u64 = 0
+        loop {
+            let packed = 2 * pair + 1 < before.len()
+            if leaf == n && !packed { break }
+            let sum = if packed { before[2 * pair] + before[2 * pair + 1] } else { 0 }
+            if leaf < n && (!packed || order[leaf] >> 16 <= sum) { row.push(order[leaf] >> 16); coins.push(true); leaf += 1 } else { row.push(sum); coins.push(false); pair += 1 }
+        }
+        before = row
+        single.push(coins)
+    }
+    let take = 2 * n - 2
+    for back in 1..=most {
+        let leaves: u64 = 0
+        for i in 0..take { if single[most - back][i] { leaves += 1 } }
+        for i in 0..leaves { out[order[i] & 0xffff] += 1 }
+        take = 2 * (take - leaves)
+    }
+}
+
+/// The codes that belong to the lengths, already turned around for the stream.
+fn codes_made(lengths: [u8]) -> Vec<u16> {
+    let next: Vec<u32> = Vec.filled(17, 0)
+    for len in lengths { if len > 0 { next[len.to_u64() + 1] += 1 } }
+    for i in 1..17 { next[i] = next[i - 1] * 2 + next[i] * 2 }
+    let out: Vec<u16> = Vec.filled(lengths.len(), 0)
+    for i in 0..lengths.len() {
+        let len = lengths[i].to_u32()
+        if len == 0 { continue }
+        // next[len] holds the code in the length before, times two.
+        let code = next[len.to_u64()]
+        next[len.to_u64()] += 1
+        let turned: u32 = 0
+        for k in 0..len { turned |= (code >> k & 1) << (len - 1 - k) }
+        out[i] = turned.to_u16()
+    }
+    out
+}
+
+/// Evens out counts that are nearly alike. The code gets a little longer and its description often much shorter.
+fn codes_even(counts: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = [n for n in counts]
+    let end = counts.len()
+    while end > 0 && counts[end - 1] == 0 { end -= 1 }
+    if end == 0 { return out }
+    // Leave alone what already repeats.
+    let done = Vec.filled(end, false)
+    let run: u64 = 1
+    for i in 1..=end {
+        if i < end && counts[i] == counts[i - 1] { run += 1; continue }
+        if run >= (if counts[i - 1] == 0 { 5u64 } else { 7 }) { for k in 1..=run { done[i - k] = true } }
+        run = 1
+    }
+    let stride: u64 = 0
+    let sum: u64 = 0
+    let near = counts[0].to_u64()
+    for i in 0..=end {
+        let far = i == end || done[i] || std.num.max(counts[i].to_u64(), near) - std.num.min(counts[i].to_u64(), near) >= 4
+        if far {
+            if stride >= 4 || stride >= 3 && sum == 0 {
+                let even = if sum == 0 { 0 } else { std.num.max(1u64, (sum + stride / 2) / stride) }
+                for k in 1..=stride { out[i - k] = even.to_u32() }
+            }
+            stride = 0
+            sum = 0
+            near = if i + 3 < end { (counts[i].to_u64() + counts[i + 1].to_u64() + counts[i + 2].to_u64() + counts[i + 3].to_u64() + 2) / 4 } else if i < end { counts[i].to_u64() } else { 0 }
+        }
+        stride += 1
+        if i < end { sum += counts[i].to_u64() }
+    }
+    out
+}
+
+/// What each symbol costs when the counts are typical, in 1/CODES_BIT of a bit. One that never appeared stays possible.
+fn codes_prices(counts: [u32], mut out: Vec<u32>) {
+    let total: u64 = 0
+    for n in counts { total += n.to_u64() }
+    let all = std.num.max(total, 1u64).to_f64().log2()
+    for n in counts { out.push(((if n == 0 { all + 1.0 } else { all - n.to_f64().log2() }) * CODES_BIT.to_f64()).to_u32()) }
+}

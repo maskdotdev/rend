@@ -34,16 +34,14 @@ For a one-spell challenge, save an unfinished battle with at least one spell rea
 
 ### Offline ZIP
 
-The HTML file already works offline. For a smaller download, install the optional ZIP compressor once and give Rend a fresh output path.
+The HTML file already works offline. For a smaller download, give Rend a fresh output path that ends in `.zip`.
 
 ```sh
-python3 -m venv .rend/deps/legions-zip
-.rend/deps/legions-zip/bin/python -m pip install zopfli==0.4.3
 ./rend siege showcase --save Emberfall.zip
 unzip Emberfall.zip -d extracted
 ```
 
-Open `extracted/Emberfall.html` directly. The [ZIP builder](../tools/siege/compact.py) recompresses the embedded program and field and verifies their original bytes. It requires the whole archive to fit below 1 MiB (1,048,576 bytes). Set `REND_PYTHON` to use another Python environment with Zopfli. Players need only a modern browser.
+Open `extracted/Emberfall.html` directly. The [ZIP builder](../tools/export/projects/src/siege_pages.blood) packs the embedded program and field again with a [slower compressor](../tools/squeeze/src/deflate.blood) and compares them with the original bytes. It requires the whole archive to fit below 1 MiB (1,048,576 bytes). Players need only a modern browser.
 
 ### Static website
 
@@ -86,7 +84,7 @@ Try **T** on an archer. The outline marks your fighter, the bar shows health and
 
 Try clicking halfway along the sword under the clock after a victory. The battle resumes at 30 seconds and every later order still fires. A defeat uses the actual time the gate fell. Pause and click again to inspect a different moment. **A** hands you control from there. **Z** instead rewinds five seconds and discards the later orders. [Seeking](../examples/siege/src/watch.blood) reuses the existing five-second checkpoints only when the seed and every earlier order match.
 
-Build both offline players on a Mac with `./rend siege --legion build --target both`. Look under `.rend/siege/legion/` for `Emberfall Legions.app` and `Emberfall Legions.html`. These builds use the same [dependencies and local artwork](milestone-9.md#build-once-and-play-offline) as the original. The Mac app is ad hoc signed for local use. The single HTML file needs no server or network. Opening both starts two independent copies.
+Build both offline players on a Mac with `./rend siege --legion build --target both`. The reply has the paths of `Emberfall Legions.app` and `Emberfall Legions.html`. These builds use the same [dependencies and local artwork](milestone-9.md#build-once-and-play-offline) as the original. The Mac app is ad hoc signed for local use. The single HTML file needs no server or network. Opening both starts two independent copies.
 
 ## One last spell
 

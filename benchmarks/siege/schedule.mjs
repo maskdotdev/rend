@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { compile, compileAgent, run } from "../../tools/siege/build.mjs"
+import { built, compile, run } from "../../tools/siege/build.mjs"
 import { roster } from "../../tools/siege/rosters.mjs"
 
 const { values } = parseArgs({ options: {
@@ -24,7 +24,7 @@ assert.ok(ticks >= 60 && ticks <= 3600 && ticks % 60 === 0)
 assert.ok(Number.isInteger(repeats) && repeats >= 1 && repeats <= 20)
 
 const dir = mkdtempSync(join(tmpdir(), "rend-schedule-"))
-const sweep = join(dir, "sweep"), vector = join(dir, "vector")
+const { agent: worker } = built("agent", legion), vector = join(dir, "vector")
 const mac = process.platform === "darwin"
 const waitPolicy = process.env.OMP_WAIT_POLICY ?? "PASSIVE"
 
@@ -50,11 +50,24 @@ function measure(exe, args) {
   return { rows, usage }
 }
 
+// What the worker prints about a sweep, from the rows of the same battles: tick, phase, gate, kills, losses and digest.
+function totals(rows) {
+  const games = rows.map((row, i) => {
+    const [tick, phase, gate, kills, losses] = row.slice(0, 5).map(Number)
+    return { seed: i + 1, tick, phase, gate, kills, losses, digest: row[5] }
+  })
+  const gates = games.map(g => g.gate).sort((a, b) => a - b), half = gates.length / 2
+  const [worst] = [...games].sort((a, b) => a.gate - b.gate || b.losses - a.losses || a.kills - b.kills || a.seed - b.seed)
+  const ended = phase => games.filter(g => g.phase === phase).length
+  return { ticks: games.reduce((sum, g) => sum + g.tick, 0), outcomes: { held: ended(1), fighting: ended(0), breached: ended(2) },
+    gate: { min: gates[0], median: (gates[Math.floor(half - .5)] + gates[Math.floor(half)]) / 2, max: gates.at(-1) },
+    worst: { seed: worst.seed, digest: worst.digest } }
+}
+
 try {
   const common = ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-I", dir]
   const libs = [join(dir, "siege.a"), ...(mac ? ["-Wl,-dead_strip"] : ["-Wl,--gc-sections", "-ldl", "-lm"])]
   const cc = process.env.CC || "cc"
-  compileAgent(dir, legion, sweep)
   if (!values["sweep-only"]) {
     compile(dir)
     const omp = process.env.OMP_PREFIX ?? (mac ? execFileSync("brew", ["--prefix", "libomp"], { encoding: "utf8" }).trim() : "")
@@ -63,7 +76,7 @@ try {
     run(cc, [...common, "benchmarks/siege/schedule.c", ...openmp, ...libs, "-o", vector])
   }
 
-  let expected, sweepChecksum
+  let expected, sums, sweepChecksum
   const samples = []
   // A policy controlling the spells could collect observations at each
   // command opportunity, every 15 ticks (AGENT_EVERY in control.blood).
@@ -74,24 +87,30 @@ try {
   }
   for (let round = 0; round < repeats; round++) {
     for (const { batch, independent } of cases) {
-      const args = batch ? [count, worlds, jobs, ticks, batch] : ["sweep", 1, worlds, ticks, jobs, 1]
+      const args = batch ? [count, worlds, jobs, ticks, batch]
+        : [count, "sweep", "--agent", "--seed", 1, "--trials", worlds, "--ticks", ticks, "--jobs", jobs]
       if (independent) args.push("--independent")
-      const { rows, usage } = measure(batch ? vector : sweep, args)
-      const [threads, steps, ns, cpu] = rows.pop().split(" ").map(Number)
-      assert.equal(threads, jobs)
-      assert.equal(rows.length, worlds)
-      if (!batch) {
-        const hash = createHash("sha256").update(rows.join("\n")).digest("hex")
-        sweepChecksum ??= hash
-        assert.equal(hash, sweepChecksum, "sweep output changed between runs")
+      const { rows, usage } = measure(batch ? vector : worker, args)
+      let threads, steps, ns, cpu, said
+      if (batch) {
+        [threads, steps, ns, cpu] = rows.pop().split(" ").map(Number)
+        assert.equal(rows.length, worlds)
+        const outcomes = rows.map(row => row.split(" "))
+        expected ??= outcomes
+        assert.deepEqual(outcomes, expected, "battle changed with synchronization interval")
+        said = totals(outcomes)
+      } else {
+        const { timing, trials, outcomes, gate, worst, checksum } = JSON.parse(rows[0])
+        assert.equal(trials, worlds)
+        ;[threads, steps, ns, cpu] = [timing.jobs, timing.ticks, timing.ms * 1e6, timing.cpuMs * 1e6]
+        sweepChecksum ??= checksum
+        assert.equal(checksum, sweepChecksum, "sweep output changed between runs")
+        said = { ticks: steps, outcomes, gate, worst: { seed: worst.seed, digest: worst.digest } }
       }
-      const outcomes = rows.map(row => {
-        const parts = row.split(" ")
-        return batch ? parts : [...parts.slice(1, 6), parts[10]]
-      })
-      assert.equal(steps, outcomes.reduce((sum, o) => sum + Number(o[0]), 0))
-      expected ??= outcomes
-      assert.deepEqual(outcomes, expected, "battle changed with synchronization interval")
+      assert.equal(threads, jobs)
+      assert.equal(steps, said.ticks)
+      sums ??= said
+      assert.deepEqual(said, sums, "the sweep and the static schedule disagree")
       const sample = { round: round + 1, schedule: batch ? "static" : "sweep",
         batch_ticks: batch || ticks, barrier_ticks: independent ? null : batch || null,
         ticks: steps, wall_ms: ns / 1e6, cpu_ms: cpu / 1e6, world_ticks_per_second: steps * 1e9 / ns, ...usage }
@@ -100,7 +119,7 @@ try {
     }
     cases.reverse()
   }
-  const checksum = createHash("sha256").update(JSON.stringify(expected)).digest("hex")
+  const checksum = expected && createHash("sha256").update(JSON.stringify(expected)).digest("hex")
   console.log(JSON.stringify({ fighters: count, seed: 1, worlds, jobs, requested_ticks: ticks,
     omp_wait_policy: waitPolicy, checksum, sweep_checksum: sweepChecksum, samples }, null, 2))
 } finally { rmSync(dir, { recursive: true, force: true }) }

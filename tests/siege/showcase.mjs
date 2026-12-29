@@ -8,7 +8,7 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
-import { paths, root } from "../../tools/siege/build.mjs"
+import { root } from "../../tools/siege/build.mjs"
 import { driveClock } from "./clients.mjs"
 import { observe } from "./drill.mjs"
 
@@ -20,10 +20,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!folder || process.argv.length !== 4) throw new Error("Usage: node tests/siege/showcase.mjs PAGE RUN_DIR")
   const proof = JSON.parse(readFileSync(join(folder, "summary.json")))
   assert.ok(proof.fighters === 10000 && proof.mac?.demo?.frames && proof.web?.drill, "Use a full Legions run")
-  console.log(JSON.stringify(await checkShowcase(file, proof)))
+  console.log(JSON.stringify(await checkShowcase(file, proof, folder)))
 }
 
-export async function checkShowcase(file, proof) {
+export async function checkShowcase(file, proof, folder) {
   const source = readFileSync(file), html = source.toString()
   assert.ok(source.length < 1536 * 1024)
   // A release ZIP can encode either stream more tightly. The decompressed
@@ -31,7 +31,7 @@ export async function checkShowcase(file, proof) {
   const blocks = [...html.matchAll(/<script type="application\/octet-stream" id="(program|art)">([\w+/=]+)<\/script>/g)]
   assert.deepEqual(blocks.map(m => m[1]), ["program", "art"])
   assert.equal(sha(inflateSync(Buffer.from(blocks[0][2], "base64"))), proof.wasm.sha256)
-  const field = readFileSync(join(paths(true).out, "field.rpk"))
+  const field = readFileSync(join(folder, "field.rpk"))
   const art = Buffer.from(blocks[1][2], "base64")
   assert.equal(sha(field), proof.mac.field_sha256)
   assert.equal(art.readUInt32LE(), field.readUInt32LE())

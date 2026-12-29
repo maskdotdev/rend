@@ -5,8 +5,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileS
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { gzipSync } from "node:zlib"
-import { build, demoPage, paths, replayPage, run, seedPage } from "../../tools/siege/build.mjs"
-import { recording } from "../../tools/siege/search.mjs"
+import { packArt } from "../../examples/siege/art.mjs"
+import { built, run, seedPage, siege, tape as recording } from "../../tools/siege/build.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
 import { checkSweeps } from "./sweep.mjs"
@@ -33,34 +33,32 @@ if (values.grand && values.legion) throw new Error("Choose one siege size.")
 if (values.performance && !(values.grand && values.full)) throw new Error("Use --grand --live --full --performance with a 120 Hz display.")
 const legion = values.grand ? "grand" : !!values.legion
 const layout = roster(legion)
-const { out } = paths(legion)
 const base = resolve(values.evidence ?? ".rend/qa/milestone-9")
 mkdirSync(base, { recursive: true })
 const folder = mkdtempSync(join(base, (layout.folder || "siege") + "-"))
 console.log("Receipts in " + folder)
 const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
-const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...(legion ? ["--" + layout.folder] : []), ...args], { encoding: "utf8" }))
+const cli = (...args) => siege(legion, ...args)
 let art, codec
-const files = await build(values.live && legion ? "both" : "session", {
-  viewer: true,
-  proof: values.live, legion,
-  inspect(sheet, packed) {
-    art = checkField(sheet, packed, legion, (field, reference) => { codec = { field, reference } })
-  },
-})
-const wasm = files.wasm ?? join(out, "siege.wasm")
+const players = values.live && !!legion
+const files = players ? { ...built("both", legion), proof: built("proof", legion).native } : { ...built("agent", legion), ...built("module", legion) }
+// Pack the field here too. The players have to carry exactly these bytes.
+if (players) await packArt(folder, { legion, inspect(sheet, packed) {
+  art = checkField(sheet, packed, legion, (field, reference) => { codec = { field, reference } })
+} })
+const { wasm } = files
 if (!values.live || values.full) {
   run("./rend", ["blood", "test", "examples/siege", "--release", "--guard", "--format=compact"])
   run(process.execPath, ["tests/siege/pack.mjs"])
-  run(process.execPath, ["tests/siege/aim.mjs"])
+  run("./rend", ["blood", "test", "tools/siege/worker", "--format=compact"])
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
   if (legion === true) run(process.execPath, ["tests/siege/stream.mjs"])
-  checkSweeps(cli, folder, files.agent, legion)
+  checkSweeps(cli, folder, legion)
   if (values.full) run("python3", ["-B", "tests/siege/batch.py", String(layout.count), files.agent])
   if (!legion) {
     run(process.execPath, ["tests/siege-agent.mjs", files.agent])
     run(process.execPath, ["--test", "tests/siege/recording.mjs"])
-    run(process.execPath, ["tests/siege/session.mjs", (await build("session")).wasm, files.agent])
+    run(process.execPath, ["tests/siege/session.mjs", files.agent])
   }
 }
 
@@ -278,7 +276,7 @@ if (!legion) {
     .reduce((size, entry) => size + statSync(join(entry.parentPath, entry.name)).size, 0)
   const budget = 1.5 * 1024 ** 2
   assert.ok(bundle < budget, `Mac bundle is ${bundle} bytes, budget ${budget}`)
-  assert.equal(sha(field), sha(join(out, "field.rpk")))
+  assert.equal(sha(field), sha(join(folder, "field.rpk")))
   checkMac(mac)
   assert.ok(shell < 512 * 1024, "Mac executable exceeded 512 KiB")
   assert.equal(art.stored_bytes, content)
@@ -292,7 +290,9 @@ if (!legion) {
   const nativeReplay = join(dir, "replay")
   mkdirSync(nativeReplay)
   prove("--proof", nativeReplay, "--smooth", "--watch", tape.toString("base64"))
-  const playback = { file: replayPage(tape, legion), frames: macFrames(nativeReplay, [0, 60, 60.5, 300]) }
+  const recorded = join(dir, "replay.html")
+  cli("watch", short, "--save", recorded)
+  const playback = { file: recorded, frames: macFrames(nativeReplay, [0, 60, 60.5, 300]) }
   assert.equal(playback.frames.at(-1).kills, five.kills)
   const replayStats = JSON.parse(readFileSync(join(nativeReplay, "proof.json")))
   assert.equal(replayStats.frames_committed, 601)
@@ -346,7 +346,8 @@ if (!legion) {
       ? [0, 145, 160, 300, 600, 748, 748.5, 900, 1650, 1950, 2540, 3100, 3159, 3159.5, 3445, 3600]
       : [0, 145, 160, 300, 600, 748, 900])
     checkMac(report)
-    demo = { file: demoPage(), frames: macFrames(path, report.captured_ticks) }
+    demo = { file: join(path, "demo.html"), frames: macFrames(path, report.captured_ticks) }
+    cli("demo", "--save", demo.file)
     if (values.full) {
       assert.deepEqual(demo.frames.at(-1), summary.mac.campaign.frames.at(-1), "the camera must leave the outcome alone")
       for (const [i, frame] of demo.frames.entries()) if (!Number.isInteger(frame.tick)) {
@@ -372,7 +373,7 @@ if (!legion) {
     summary.web.drill = await checkDrill(folder, cli)
     const page = join(folder, "Emberfall.html")
     assert.deepEqual(cli("showcase", "--save", page), { ok: true, file: page })
-    summary.web.showcase = await checkShowcase(page, summary)
+    summary.web.showcase = await checkShowcase(page, summary, folder)
     console.log("The offline showcase matched the tour, three replays, touch controls and one-spell fork in both browsers.")
     summary.web.site = await checkSite(folder, summary, cli)
     console.log("Served " + summary.web.site.brotli_bytes + " bytes over local HTTPS. Both browsers matched the offline game and rejected damaged art.")

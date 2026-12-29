@@ -1,0 +1,130 @@
+namespace warden
+
+priv fn siege_of(fighters: u32) -> Roster {
+    for r in ROSTERS { if r.fighters == fighters { return r } }
+    ROSTERS[0]
+}
+
+/// The replies to these requests, each without its line end.
+priv fn told(mut s: Session, lines: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for line in lines {
+        let reply = std.bytes.Bytes.with_capacity(256)
+        s.reply(line, mut reply)
+        out.push((move reply).into_str_lossy().trim_end().clone())
+    }
+    out
+}
+
+priv fn why(reply: str) -> str {
+    let v = std.json.Value.parse(reply) ?? .Null
+    text_of(v, "message") ?? "it worked"
+}
+
+test "session: a bad line gets its reason and changes nothing" {
+    provide { std.sys.Host } {
+        let s = Session.new(siege_of(1000))?
+        let before = told(mut s, ["{\"op\":\"advance\",\"ticks\":60}", "{\"op\":\"observe\"}"])[1].clone()
+        for (line, reason) in [
+            ("", "the request is not JSON: it ends too early"), ("{\"op\":\"observe\"} x", "the request is not JSON: byte 18 is wrong"),
+            ("null", "a request must be a JSON object"), ("[]", "a request must be a JSON object"),
+            ("{}", "op must be one of observe, reset, advance, cast, mark, restore, save"),
+            ("{\"op\":\"toString\"}", "op must be one of observe, reset, advance, cast, mark, restore, save"),
+            ("{\"op\":\"observe\",\"x\":1}", "observe does not take \"x\""), ("{\"op\":\"advance\",\"ticks\":1,\"fighters\":true}", "advance does not take \"fighters\""),
+            ("{\"op\":\"observe\",\"survey\":null}", "survey must be true or false"), ("{\"op\":\"observe\",\"fighters\":1}", "fighters must be true or false"),
+            ("{\"op\":\"reset\"}", "seed must be a whole number from 0 to 4294967295"), ("{\"op\":\"reset\",\"seed\":4294967296}", "seed must be a whole number from 0 to 4294967295"),
+            ("{\"op\":\"advance\",\"ticks\":0}", "ticks must be a whole number from 1 to 3600"), ("{\"op\":\"advance\",\"ticks\":1.5}", "ticks must be a whole number from 1 to 3600"),
+            ("{\"op\":\"cast\",\"action\":\"storm\",\"x\":1,\"y\":1}", "action must be rally, fire or frost"),
+            ("{\"op\":\"cast\",\"action\":\"fire\",\"x\":1536,\"y\":1}", "x must be a whole number from 0 to 1535"),
+            ("{\"op\":\"cast\",\"action\":\"fire\",\"x\":1,\"y\":-1}", "y must be a whole number from 0 to 863"),
+            ("{\"op\":\"mark\",\"name\":\"a b\"}", "name must be 1 to 32 letters, digits, _ or -"), ("{\"op\":\"mark\",\"name\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}", "name must be 1 to 32 letters, digits, _ or -"),
+            ("{\"op\":\"restore\",\"name\":\"gone\"}", "there is no mark named gone"), ("{\"op\":\"save\",\"path\":\"a\\u0000b\"}", "path must be the path of a new file"),
+        ] {
+            assert why(told(mut s, [line.clone()])[0]) == reason
+        }
+        assert told(mut s, ["{\"op\":\"observe\"}"])[0] == before
+    }
+}
+
+test "session: a line may have 4096 characters, however many bytes they take" {
+    provide { std.sys.Host } {
+        let s = Session.new(siege_of(1000))?
+        let start = "{\"op\":\"observe\",\"note\":\""
+        for (letter, units) in [("y", 1u64), ("é", 1), ("字", 1), ("🏰", 2)] {
+            let room = (4096 - start.len() - 2) / units
+            let fits = "$start${letter.repeat(room)}\"}"
+            assert why(told(mut s, [fits.clone()])[0]) == "observe does not take \"note\""
+            assert why(told(mut s, ["${fits.clone()}   "])[0]) == "a request is at most 4096 characters"
+        }
+    }
+}
+
+test "session: a spell waits, a siege ends and a mark takes it back" {
+    provide { std.sys.Host } {
+        let s = Session.new(siege_of(1000))?
+        let fire = "{\"op\":\"cast\",\"action\":\"fire\",\"x\":790,\"y\":420}"
+        let said = told(mut s, ["{\"op\":\"mark\",\"name\":\"start\"}", "{\"op\":\"observe\"}", fire.clone(), fire, "{\"op\":\"advance\",\"ticks\":3600}",
+            "{\"op\":\"advance\",\"ticks\":1}", "{\"op\":\"restore\",\"name\":\"start\"}", "{\"op\":\"observe\"}"])
+        assert said[2].contains("\"casts\":1,")
+        assert why(said[3]).starts_with("fire is ready in ") && why(said[5]).starts_with("the siege ended at tick ")
+        assert said[7] == said[1]
+        // A summary that was asked for once is not used for a later moment.
+        let later = told(mut s, ["{\"op\":\"advance\",\"ticks\":30,\"survey\":false}", "{\"op\":\"observe\"}", "{\"op\":\"restore\",\"name\":\"start\"}",
+            "{\"op\":\"advance\",\"ticks\":30}"])
+        assert !later[0].contains("crowds")
+        assert later[1].replace("\"op\":\"observe\"", "") == later[3].replace("\"op\":\"advance\",\"advanced\":30", "")
+    }
+}
+
+test "session: marks are bounded and a name can be used again" {
+    provide { std.sys.Host } {
+        let s = Session.new(siege_of(1000))?
+        let lines = ["{\"op\":\"mark\",\"name\":\"m$i\",\"survey\":false}" for i in 0..33]
+        let said = told(mut s, lines)
+        assert said[31].starts_with("{\"ok\":true") && why(said[32]) == "all 32 marks are taken. Reuse a name"
+        assert told(mut s, [lines[3].clone()])[0].starts_with("{\"ok\":true")
+    }
+}
+
+/// Whether one changed place in the state stops a save, and leaves no file.
+priv fn changed_state(home: str) -> str needs { std.sys.Fs } {
+    let roster = siege_of(1000)
+    let path = "$home/changed.json"
+    let why = try {
+        let world = World.new(roster)
+        world.start(FIRST_SEED, false)?
+        world.wait(60, 0)?
+        world.state[128] += 1
+        let bytes = std.bytes.Bytes.with_capacity(4 * roster.words)
+        for word in world.state { bytes.push_u32_le(word) }
+        keep_state(roster, path, bytes.view_of())?
+    } catch { Refusal { message, .. } => message }
+    let kept = std.sys.Fs.exists(path) ?? true
+    "$why, $kept"
+}
+
+/// What a commander's siege becomes when its state is kept, and how the case plays.
+priv fn kept_state(home: str, roster: Roster) -> bool needs { std.sys.Fs } fails { Refusal } {
+    let path = "$home/kept-${roster.version}.json"
+    let world = World.new(roster)
+    world.start(77, true)?
+    world.wait(240, 0)?
+    let bytes = std.bytes.Bytes.with_capacity(4 * roster.words)
+    for word in world.state { bytes.push_u32_le(word) }
+    let _ = keep_state(roster, path, bytes.view_of())?
+    let c = proven(roster, path)?
+    let short = try { keep_state(roster, "$home/none", bytes.view_of()[4..])? } catch { Refusal { message, .. } => message }
+    c.seed == 77 && c.ticks == 240 && short == "Wrong world size for this roster"
+}
+
+test "session: only a state that its orders lead to can be kept" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-warden")?
+        let home = temp.path().clone()
+        let changed = changed_state(home)
+        let kept = [try { kept_state(home, r)? } catch { Refusal { .. } => false } for r in ROSTERS]
+        (move temp).close()?
+        assert changed == "the session and its replay disagree, false" || changed == "Invalid policy world, false"
+        assert kept == [true, true, true]
+    }
+}
