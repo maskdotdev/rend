@@ -35,7 +35,7 @@ extern void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>); // Just b
 extern double quads_waited; // Seconds spent waiting for the card or the display. The stopwatch sets it back.
 typedef struct {
     double list, longest; // The longest single wait can be much shorter than the sum over several refreshes.
-    unsigned list_misses, picture_misses, resumed;
+    unsigned list_misses, picture_misses, picture_checks, resumed;
 } QuadDelays;
 extern QuadDelays quads_delays;
 #endif

@@ -81,6 +81,7 @@ static void late_surfaces(void) {
     expect(deferred == 75 && retried == 16 && main_thread, "each delayed surface wakes just its latest refresh on the main thread");
     expect(built == before + 16, "each recovered surface produces one draw without waiting for the next refresh");
     expect(quads_delays.resumed == 16, "recovery counts submissions, even when several callbacks shared a request");
+    expect(quads_delays.picture_checks == quads_delays.picture_misses + 16, "a ready surface is checked just once per picture");
     expect(display.maximumDrawableCount == 2, "recoveries in the same refresh do not demand another surface");
 
     for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);

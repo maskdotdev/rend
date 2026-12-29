@@ -54,7 +54,7 @@ static double sent; // Last submission to the display, for retiring the idle com
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
 static dispatch_group_t answered; // The asking thread owns the drawable until its group finishes.
 static id<CAMetalDrawable> drawable;
-static enum { NO_REQUEST, ASKED, DEFERRED, LATE } request; // A request can outlive several refreshes.
+static enum { NO_REQUEST, ASKED, DEFERRED, LATE, READY } request; // A request can outlive several refreshes.
 static unsigned surface_pressure;
 static dispatch_block_t pending_draw;
 static bool needs_surface, listening_for_frame;
@@ -73,7 +73,10 @@ static long waited(dispatch_group_t resource, dispatch_time_t until) {
     if (resource != answered) {
         quads_delays.list += elapsed;
         if (missed) ++quads_delays.list_misses;
-    } else if (missed) ++quads_delays.picture_misses;
+    } else {
+        ++quads_delays.picture_checks;
+        if (missed) ++quads_delays.picture_misses;
+    }
     return missed;
 }
 #else
@@ -468,7 +471,7 @@ double quads_deadline(double timestamp, double target, double arrived, bool firs
 // the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
 // picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
 static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
-    if (waited(answered, latest)) {
+    if (request != READY && waited(answered, latest)) {
         if (request == ASKED) surface_pressure += 8;
         request = LATE;
         return false;
@@ -496,7 +499,11 @@ static bool take_list(dispatch_time_t latest) {
 
 static dispatch_group_t needed_resource(bool surface) {
     if (!take_list(DISPATCH_TIME_NOW)) return reading[(turn + 1) % FRAMES];
-    if (surface && request && waited(answered, DISPATCH_TIME_NOW)) return answered;
+    if (surface && request && request != READY) {
+        if (waited(answered, DISPATCH_TIME_NOW)) return answered;
+        // The main thread now owns this answer. Size and trial checks still happen when the draw takes it.
+        request = READY;
+    }
     return nil;
 }
 
