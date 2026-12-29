@@ -2,15 +2,17 @@
 // ./rend devices must notice when a device plays another game. Each fault here exists only in machine code, so Node plays
 // the right game and the device a wrong one. With Playwright it also asks a browser, and under WSL real Windows.
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { execFileSync, spawnSync } from "node:child_process"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { connect as dial } from "node:net"
-import { release } from "node:os"
+import { release, tmpdir } from "node:os"
+import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { decodeCourse, encodeCourse, play } from "../../platform/course/course.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { compareDevices, compareRuns, makeCourse, passed } from "../../tools/pixels/devices.mjs"
-import { sized } from "../../tools/pixels/build.mjs"
+import { library, sized } from "../../tools/pixels/build.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
 const { REND_DEVICES = "native,interpreter" } = process.env, chosen = REND_DEVICES.split(",") // such as native,windows,chromium
@@ -112,6 +114,23 @@ test("two phones on the page both count, and neither a bad address nor a lost co
   assert.deepEqual(results.map(({ game, same, agent }) => [game, same, agent]), [["quiver", true, "phone " + visits[0]], ["quiver", false, "phone " + visits[1]], ["foxfire", true, "phone " + visits[0]]])
   assert.deepEqual(said, results)
 })
+
+// Linking the library alone misses runtime functions the player calls after a trap.
+// Use the actual adapter even on a Mac with no phone connected or simulator running.
+if (process.platform === "darwin") for (const [sdk, target, triple] of [
+  ["iphoneos", "ios-arm64", "arm64-apple-ios17.0"],
+  ["iphonesimulator", "ios-simulator-arm64", "arm64-apple-ios17.0-simulator"],
+]) {
+  test(`the ${sdk} library links with the native player`, async t => {
+    if (spawnSync("xcrun", ["--sdk", sdk, "--show-sdk-path"]).status !== 0) return t.skip("Install the " + sdk + " SDK")
+    const lib = await library(await sized(readGame("particles")), target)
+    const dir = mkdtempSync(join(tmpdir(), "rend-link-"))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    execFileSync("xcrun", ["--sdk", sdk, "clang", "-target", triple, "-dynamiclib", "-DREND_NATIVE",
+      "-I", lib, "-I", "platform/desktop",
+      "platform/portable/native.c", join(lib, "game.a"), "-o", join(dir, "player.dylib")])
+  })
+}
 
 test("two unchanged games agree everywhere", async () => {
   const { results, broken } = await compareDevices(["quiver", "foxfire"], chosen, { ticks: 3000 })

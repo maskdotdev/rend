@@ -21,17 +21,19 @@ priv fn player_settings() -> std.json.Value needs { std.sys.Stdio } fails { Inva
 }
 
 /// A device that Blood compiles a game to machine code for, besides the computer that runs the compiler.
-priv struct PlayerDevice { triple: str, emit: str, file: str, full_lto: bool }
+priv struct PlayerDevice { triple: str, emit: str, file: str, lto: str }
 
 priv fn player_device(target: str) -> Option<PlayerDevice> {
-    let (triple, emit, file, full_lto) = match target {
-        "windows-x64" => ("x86_64-pc-windows-msvc", "cdylib", "game.dll", false),
-        "android-arm64" => ("aarch64-unknown-linux-android28", "cdylib", "libgame.so", true),
-        "ios-arm64" => ("ios-arm64", "staticlib", "game.a", true),
-        "ios-simulator-arm64" => ("ios-sim-arm64", "staticlib", "game.a", true),
+    // With this compiler full LTO on an Apple static library removes the runtime's
+    // game_last_trap_code and game_last_trap_msg. The portable player needs both.
+    let (triple, emit, file, lto) = match target {
+        "windows-x64" => ("x86_64-pc-windows-msvc", "cdylib", "game.dll", ""),
+        "android-arm64" => ("aarch64-unknown-linux-android28", "cdylib", "libgame.so", "full"),
+        "ios-arm64" => ("ios-arm64", "staticlib", "game.a", "thin"),
+        "ios-simulator-arm64" => ("ios-sim-arm64", "staticlib", "game.a", "thin"),
         _ => return .None,
     }
-    .Some(PlayerDevice { triple: triple.clone(), emit: emit.clone(), file: file.clone(), full_lto })
+    .Some(PlayerDevice { triple: triple.clone(), emit: emit.clone(), file: file.clone(), lto: lto.clone() })
 }
 
 /// The files of a build and the folders of its packages. `at` is the folder of the game, and `deps` are the packages
@@ -188,7 +190,7 @@ priv fn player_flags(target: str, mac: bool) -> Vec<str> {
     let args: Vec<str> = ["--opt", "3", "--emit"]
     if player_device(target) is .Some(known) {
         for flag in [known.emit, "--target", known.triple] { args.push(flag.clone()) }
-        if known.full_lto { args.push("--lto"); args.push("full") }
+        if known.lto != "" { args.push("--lto"); args.push(known.lto.clone()) }
     } else {
         args.push("staticlib")
         if mac { args.push("--lto"); args.push("thin") }
