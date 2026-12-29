@@ -1,10 +1,10 @@
 namespace image_stream
 
-// Yield one task before the first non-blocking poll. Long compiles get
-// at most one poll per 16 ms. If completion cannot be queried, allow the
-// first picture a refresh before the one unavoidable link check.
-pub fn link_wait(polls: u32, parallel: u32) -> u32 {
-    if parallel == 0 || polls >= 5 { return 16 }
+// Yield one task before checking the shader or the opening's queue fence.
+// Back off to one poll per 16 ms. If neither query is available, allow
+// the first picture a refresh before the one unavoidable link check.
+pub fn link_wait(polls: u32, query: u32) -> u32 {
+    if query == 0 || polls >= 5 { return 16 }
     if polls == 0 { return 0 }
     1u32 << (polls-1)
 }

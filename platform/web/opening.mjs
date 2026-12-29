@@ -38,13 +38,23 @@ export function firstFrame(game, words, scratch, redraw) {
   function monitor(gl) {
     const ext = gl.getExtension("KHR_parallel_shader_compile")
     return async (program, current, painted) => {
-      // Without the extension there is no readiness query. Give an
-      // already painted frame a chance to present before joining the link.
-      if (!ext && !painted) return
-      for (let i=0; current(); i++) {
-        const delay = game.rend_link_wait(i,ext ? 1 : 0)
-        await new Promise(resolve => setTimeout(resolve,delay))
-        if (!ext || !current() || gl.getProgramParameter(program,ext.COMPLETION_STATUS_KHR)) return
+      if (!current() || (!ext && !painted)) return
+      // A fence reports queue progress, never shader readiness. On drivers
+      // without KHR, keep the opening interactive until earlier commands
+      // have drained. The eventual link check can still block.
+      const fence = !ext && gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)
+      if (fence) gl.flush()
+      try {
+        for (let i=0; current(); i++) {
+          const delay = game.rend_link_wait(i,ext || fence ? 1 : 0)
+          await new Promise(resolve => setTimeout(resolve,delay))
+          if (!current()) return
+          if (ext) {
+            if (gl.getProgramParameter(program,ext.COMPLETION_STATUS_KHR)) return
+          } else if (!fence || gl.clientWaitSync(fence,0,0) !== gl.TIMEOUT_EXPIRED) return
+        }
+      } finally {
+        if (fence && (current() || gl.isSync(fence))) gl.deleteSync(fence)
       }
     }
   }

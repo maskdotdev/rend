@@ -17,8 +17,31 @@ function observe({ w, h, mode }) {
   const gl = WebGL2RenderingContext.prototype, get = gl.getExtension, query = gl.getProgramParameter
   const status = 0x91b1
   const old = new Set()
+  const serial = mode.startsWith("serial")
   let surface, lost = false
-  window.probe = { images:0, calls:[], stale:0, polls:0, draws:0, checks:0 }
+  window.probe = { images:0, calls:[], stale:0, polls:0, draws:0, checks:0, retired:0 }
+  if (serial) {
+    const fence = gl.fenceSync, wait = gl.clientWaitSync, drop = gl.deleteSync
+    let opening
+    gl.fenceSync = function() {
+      if (this.canvas !== surface || !old.size || lost || opening) return fence.apply(this,arguments)
+      if (mode === "serial-refuse") return null
+      return opening = fence.apply(this,arguments)
+    }
+    gl.clientWaitSync = function(sync,flags,timeout) {
+      if (sync === opening) {
+        if (lost) probe.stale++
+        if (flags || timeout) throw Error("The opening must never wait synchronously")
+        probe.polls++
+        if (!probe.release) return this.TIMEOUT_EXPIRED
+      }
+      return wait.apply(this,arguments)
+    }
+    gl.deleteSync = function(sync) {
+      if (sync === opening) probe.retired++
+      return drop.apply(this,arguments)
+    }
+  }
   if (["decode","reject","restore"].includes(mode)) {
     const decode = window.createImageBitmap
     const gate = new Promise(resolve => { window.release = resolve })
@@ -40,7 +63,7 @@ function observe({ w, h, mode }) {
   }
   gl.getExtension = function(name) {
     if (name === "KHR_parallel_shader_compile") {
-      if (mode === "serial") return null
+      if (serial) return null
       if (mode === "lose" || mode === "resize") return { COMPLETION_STATUS_KHR:status }
     }
     return get.apply(this,arguments)
@@ -164,15 +187,23 @@ async function verify(browser, url, ref, w, h, mode) {
         ["linkProgram","deleteProgram","linkProgram","deleteProgram"])
       return
     }
-    await page.waitForFunction(mode => !failure.hidden || window.rendTest &&
-      (mode === "lose" ? probe.polls : probe.checks),mode)
+    const losing = mode === "lose" || mode === "serial-lose"
+    if (mode === "serial" || mode === "serial-lose") {
+      await page.waitForFunction(() => !failure.hidden || window.rendTest && (probe.polls >= 2 || probe.checks))
+      assert.deepEqual(await page.evaluate(() => [probe.checks,probe.retired]),[0,0])
+      if (!losing) await page.evaluate(() => { probe.release = true })
+    }
+    await page.waitForFunction(held => !failure.hidden || window.rendTest &&
+      (held ? probe.polls : probe.checks),losing)
     const before = await compare(page,ref,w,h)
     if (mode === "fractional") {
       assert.deepEqual(before.calls,["linkProgram","clear","drawArraysInstanced"])
       return
     }
     assert.deepEqual(before.calls,["clear","clear","clear","clear","linkProgram"])
-    if (mode !== "lose") return
+    if (mode === "serial") assert.equal(before.retired,1)
+    if (mode === "serial-refuse") assert.equal(before.checks,1)
+    if (!losing) return
     assert.equal(before.checks,0)
     await page.evaluate(restore)
     await page.waitForFunction(() => !failure.hidden || probe.draws > 0)
@@ -208,7 +239,7 @@ try {
       { args:["--use-angle=swiftshader","--enable-unsafe-swiftshader"] } : {})
     try {
       for (const mode of ["decode","reject","restore"]) await decodeOverlap(browser,plain,mode)
-      await verify(browser,url,ref,128,71,"serial")
+      for (const mode of ["serial","serial-lose","serial-refuse"]) await verify(browser,url,ref,128,71,mode)
       await verify(browser,url,ref,133,75,"fractional")
       await verify(browser,url,ref,171,80,"lose")
       await verify(browser,url,ref,128,64,"error")
