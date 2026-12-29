@@ -8,6 +8,7 @@ import { painter, Refused } from "../shade/painter.mjs"
 import { artwork, root } from "./build.mjs"
 import { opened, packetFiles, shaderParts } from "./packet-art.mjs"
 import { quadPainter } from "./quads.mjs"
+import { nameShader } from "./presentation.mjs"
 import { backgroundPages } from "../../platform/web/quads.mjs"
 
 async function decode(bytes, name) {
@@ -147,7 +148,7 @@ export async function darkroom(project, view, use) {
     }
   } catch (error) {
     if (!(error instanceof Refused)) throw error
-    const { pictures } = await import("./pictures.mjs"), failed = cause => Error(`${error.message}. Chromium could not draw it either. ${cause.message}`, { cause })
+    const { pictures } = await import("./pictures.mjs"), failed = cause => Error(`${error.message}. Chromium could not draw it either. ${nameShader(cause.message, project)}`, { cause })
     let open = false
     try {
       return await pictures(project, (present, gpu) => {

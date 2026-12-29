@@ -10,6 +10,7 @@ import { machine } from "./machine.mjs"
 import { ownPolicy } from "./press.mjs"
 import { artwork } from "./build.mjs"
 import { withPatch } from "./patch.mjs"
+import { nameShader } from "./presentation.mjs"
 
 const requests = createInterface({ input: process.stdin, crlfDelay: Infinity })[Symbol.asyncIterator]()
 const { project: raw, xs, ys } = JSON.parse((await requests.next()).value)
@@ -61,7 +62,7 @@ async function fallback() {
     batches = chromium.batches
     reason = ""
   } catch (error) {
-    reason += `. Chromium could not draw ${[project.presentation.fragment].flat().join(", ")} either. ${chromium.pageError(error)}`
+    reason += `. Chromium could not draw ${[project.presentation.fragment].flat().join(", ")} either. ${nameShader(chromium.pageError(error), project)}`
   }
 }
 

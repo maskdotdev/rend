@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
 import { tapeText } from "./tape.mjs"
+import { nameShader } from "./presentation.mjs"
 import { sources, watchSources } from "./sources.mjs"
 import { refusal } from "../../platform/web/pixel-preview.mjs"
 
@@ -142,7 +143,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
       for await (const chunk of req) if ((body += chunk).length > 4096) return send("text/plain", "Too large.", 413)
       const { revision, error } = JSON.parse(body)
       // Printed to a terminal, so drop anything that could control it.
-      report("web", String(revision).replace(/[^a-f0-9]/g, ""), error && String(error).replace(/[^\x20-\x7e]/g, " "))
+      report("web", String(revision).replace(/[^a-f0-9]/g, ""), error && nameShader(String(error), current.project).replace(/[^\x20-\x7e]/g, " "))
       return send("text/plain", "")
     }
     if (req.method !== "GET") return send("text/plain", "Not allowed.", 405)

@@ -185,7 +185,7 @@ const parts = {
     assert.equal(flash(still).status, "clear", flash(still).unchecked.join(" "))
     assert.match(flash(still).tried.join(" "), drawn)
     assert.doesNotMatch(flash(still).tried.join(" "), /on the CPU/)
-    await unchecked(water("switch (which) { default: return nothing; }"), /Chromium could not draw own\.frag either\. A shader does not compile\. .*line 2\b.*nothing/)
+    await unchecked(water("switch (which) { default: return nothing; }"), /Chromium could not draw own\.frag either\. A shader does not compile\. .*line 2 of own\.frag.*nothing/)
   },
   async traps() {
     await expect(moth(change(["        w.tick += 1\n", "        w.tick += 1\n        if input.x == 319 && input.y == 179 { w.passed = w.passed - 100000 }\n"])), "trap", /trapped at seed/, { stops: true })
