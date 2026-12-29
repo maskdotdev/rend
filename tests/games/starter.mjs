@@ -1,13 +1,16 @@
 // node tests/games/starter.mjs [--browser]
 // Follows docs/first-game.md outside the repository. Only creation and our edits can write into the game.
-// --browser also exercises the custom material in a real Chromium replay.
+// --browser also replays the custom material in Chromium and plays the export there as its player would, from a
+// folder of its own and without a network: a loss, another try, and the best score after the browser was closed.
 import assert from "node:assert/strict"
 import { execFile, spawn } from "node:child_process"
 import { once } from "node:events"
+import { createRequire } from "node:module"
 import { createInterface } from "node:readline"
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { readGame } from "../../tools/export/project.mjs"
 import { pageHost } from "../../tools/lib/embed.mjs"
@@ -143,7 +146,7 @@ async function download(folder = ".") {
   assert.match(script(made.artifact), /tone:\[587\]/)
   assert.equal(made.downloadBytes, page.length)
   assert.ok(made.compressedBytes > 0 && made.compressedBytes < 50_000)
-  return [page.length, made.compressedBytes]
+  return [page.length, made.compressedBytes, made.artifact]
 }
 
 async function variants(tape, played, standard, cheap) {
@@ -172,6 +175,81 @@ async function variants(tape, played, standard, cheap) {
     assert.ok(gzip <= standard[1] + 2048, tier + " adds over 2 KiB compressed")
     console.log(tier, { size, gzip, screens: times.toFixed(2) })
   }
+}
+
+/** The export as somebody gets it. The page has no test hook, so the recordings that V saves are the evidence, and the
+ *  Blood player says what happened in them. */
+async function takenHome(artifact) {
+  const found = createRequire(import.meta.url).resolve("playwright", { paths: [join(root, ".rend/qa"), root] })
+  const { default: { chromium } } = await import(pathToFileURL(found).href)
+  const folder = kept("Für Mina"), page = join(folder, "Lantern.html"), key = "org.example." + name + ".best"
+  mkdirSync(folder)
+  copyFileSync(artifact, page)
+  const visit = async play => {
+    const browser = await chromium.launchPersistentContext(kept("profile"), { headless: true, offline: true, viewport: { width: 960, height: 540 } })
+    try {
+      const tab = await browser.newPage(), failures = []
+      tab.on("pageerror", error => failures.push(error))
+      await tab.goto(pathToFileURL(page).href)
+      const best = () => tab.evaluate(key => Number(localStorage.getItem(key)), key)
+      const saved = async file => {
+        const [download] = await Promise.all([tab.waitForEvent("download"), tab.keyboard.press("KeyV")])
+        await download.saveAs(kept(file))
+        return Number(download.suggestedFilename().match(/-(\d+)\.lantern$/)[1])
+      }
+      const result = await play({ tab, best, saved })
+      assert.deepEqual(failures, [])
+      return result
+    } finally { await browser.close() }
+  }
+  /** Plays until the recording no longer grows, which ends within the thirty seconds of a night. */
+  const over = async ({ tab, saved }, file, keys) => {
+    for (let before = 0, turn = 0; turn < 60; turn++) {
+      const key = keys[turn % keys.length]
+      if (key) await tab.keyboard.down(key)
+      await tab.waitForTimeout(700)
+      if (key) await tab.keyboard.up(key)
+      const length = await saved(file)
+      if (length === before) return length
+      before = length
+    }
+    assert.fail("the night never ended")
+  }
+
+  const first = await visit(async at => {
+    assert.equal(await at.best(), 0)
+    await at.tab.keyboard.press("Space")
+    // Sparks fall alone at first. Whoever then stands still meets three thorns.
+    for (let turn = 0; !await at.best(); turn++) {
+      assert.ok(turn < 60, "no spark in " + turn + " turns")
+      const key = turn % 2 ? "ArrowLeft" : "ArrowRight"
+      await at.tab.keyboard.down(key)
+      await at.tab.waitForTimeout(500)
+      await at.tab.keyboard.up(key)
+      await at.tab.keyboard.press("Space") // begins another night if this one is over
+    }
+    const length = await over(at, "lost.lantern", [null])
+    await at.tab.screenshot({ path: kept("lost.png") })
+    const best = await at.best()
+    await at.tab.keyboard.press("Space")
+    await at.tab.waitForTimeout(700)
+    const again = await at.saved("again.lantern")
+    assert.ok(again > 0 && again < length, `another try has ${again} inputs after ${length}`)
+    return { best, length }
+  })
+  const lost = await report("replay", ".", kept("lost.lantern"))
+  assert.deepEqual([lost.outcome, lost.inputs, lost.metrics.best], ["loss", first.length, first.best])
+
+  // Closed and opened again. The new run knows the best score of the last visit.
+  await visit(async at => {
+    assert.equal(await at.best(), first.best)
+    await at.tab.keyboard.press("Space")
+    await at.tab.waitForTimeout(700)
+    await at.saved("reopened.lantern")
+  })
+  const reopened = await report("inspect", ".", kept("reopened.lantern"), "--at", 0, "--json")
+  assert.equal(reopened.at.world.record, first.best)
+  return first
 }
 
 /** Whatever goes wrong in the first hour names the author's own file, the line and one thing to do that works. The
@@ -283,6 +361,10 @@ try {
   const [bytes, tests, [much, little]] = await Promise.all([download(), rend("test", ".", "--format=compact"), recording(tape, played), players(), checked(), failures()])
   assert.match(tests, /passed=[1-9]\d* failed=0 skipped=0 refused=0/)
   assert.deepEqual([files(home), contents()], before, "a command wrote into the game's folder")
+  if (process.argv.includes("--browser")) {
+    const { best, length } = await takenHome(bytes[2])
+    console.log(`Chromium lost a night after ${length} inputs, tried again and still had the best score of ${best} when it was reopened.`)
+  }
   await variants(tape, played, bytes, little)
   change()
   const edited = kept("changed.lantern")
