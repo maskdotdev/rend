@@ -5,6 +5,7 @@
 #include <stdatomic.h>
 
 static atomic_int taken; // How many pictures the display has set aside for a caller.
+static atomic_int released; // How many have passed the display gate.
 
 // A layer without a window that hands out a picture only when told, and otherwise blocks for a second like any other.
 @interface Display : CAMetalLayer
@@ -20,7 +21,9 @@ static atomic_int taken; // How many pictures the display has set aside for a ca
     @synchronized(self) { if (!_free) _free = dispatch_semaphore_create(0); }
     id<CAMetalDrawable> next = [super nextDrawable];
     atomic_fetch_add(&taken, 1);
-    return dispatch_semaphore_wait(_free, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) ? nil : next;
+    if (dispatch_semaphore_wait(_free, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) return nil;
+    atomic_fetch_add(&released, 1);
+    return next;
 }
 @end
 
@@ -72,7 +75,6 @@ static void late_surfaces(void) {
             });
         }
         [display free];
-        if (!deferred) { show(0.5); break; }
         for (int k = 0; k < 500 && retried == i; ++k) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
         if (!i) expect(newest == 59, "only the latest picture can use a long-delayed surface");
     }
@@ -92,10 +94,16 @@ static void late_surfaces(void) {
     for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
     expect(!stale && quads_trim(true, CACurrentMediaTime()), "hiding before delivery cancels the pending picture");
+    expect(quads_defer(display, true, ^{ stale = true; }), "a fast refresh can wait again after reopening");
+    expect(!quads_defer(display, false, ^{ stale = true; }), "a slower refresh takes over an outstanding surface request");
+    [display free];
+    expect(show(0.5), "the new refresh uses that surface");
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    expect(!stale, "the old surface notification cannot draw over the new refresh");
     expect(quads_delays.resumed == 16, "an immediate draw and a cancelled draw do not count as recoveries");
 }
 
-static void both_late(void) {
+static void both_late(bool surface_first) {
     gate = [quads_card() newSharedEvent];
     quads_watch = hold;
     [display free];
@@ -107,12 +115,21 @@ static void both_late(void) {
     const int before = built;
     __block int calls = 0;
     expect(quads_defer(display, true, ^{ ++calls; show(0); }), "a fast refresh yields to both resources");
-    gate.signaledValue = 1;
-    for (int i = 0; i < 500 && !calls && !quads_delays.picture_misses; ++i)
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
-    expect(!calls && quads_delays.picture_misses && quads_delays.list_misses,
-           "the GPU finishing alone cannot spend a refresh waiting for the display");
-    [display free];
+    if (surface_first) {
+        const int waiting = released;
+        [display free];
+        for (int i = 0; i < 500 && released == waiting; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        expect(released > waiting && !calls && quads_delays.list_misses && built == before,
+               "a surface alone cannot reuse a busy GPU list");
+        gate.signaledValue = 1;
+    } else {
+        gate.signaledValue = 1;
+        for (int i = 0; i < 500 && !calls && !quads_delays.picture_misses; ++i)
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        expect(!calls && quads_delays.picture_misses && quads_delays.list_misses,
+               "the GPU finishing alone cannot spend a refresh waiting for the display");
+        [display free];
+    }
     for (int i = 0; i < 500 && !calls; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
     expect(calls == 1 && built == before + 1, "the second resource delivers a single complete picture");
     expect(quads_delays.resumed == 1, "two late resources recover just one submission");
@@ -244,7 +261,8 @@ int main(int argc, char **argv) {
         expect(quads_trim(true, CACurrentMediaTime()), "all reservations return after both kinds of stall");
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
         expect(draws == 1, "a free list has no deferred draw and a second completion cannot retry twice");
-        both_late();
+        both_late(false);
+        both_late(true);
         return wrong != 0;
     }
 }
