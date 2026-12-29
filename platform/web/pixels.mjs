@@ -14,7 +14,7 @@ const recording = "@TAPE@";
 
 const { title, width: WIDTH, height: HEIGHT, words: WORDS, span: SPAN, history: HISTORY = 0, bindings, controls, audio: sound } = project;
 const { primary, secondary, point: POINT, blur: BLUR, confirm, left, right, up, down: below } = controls;
-const PIXELS = WIDTH * HEIGHT, WALL = project.backdrop ? PIXELS : 0, OUTPUTS = 16;
+const PIXELS = WIDTH * HEIGHT, WALL = project.backdrop ? PIXELS : @VARIANTS@ ? 1 : 0, OUTPUTS = 16;
 const ART_LIMIT = 64 * 1024 * 1024, MAX_VOICES = 16;
 const SAVE_KEY = project.save?.web;
 
@@ -33,6 +33,7 @@ const SHARPEST = 1920; // pixels on the longer side of a picture that a GPU draw
 const PAD_DEAD = 0.45, PAD_BUTTONS = 0xfff; // every button except the directional pad
 
 const canvas = document.getElementById("game");
+const decoder = @VARIANTS@ && document.getElementById("decoder");
 const failure = document.getElementById("failure");
 const app = document.getElementById("app");
 // The element takes input and has a place on the page. The surface has pixels. In Chrome on Android they are two things.
@@ -61,7 +62,7 @@ const server = @SERVER@ ? createServer(project, @ADAPTER@, fail, () => ask("rend
 const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server.connect : @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
-let buffer, run, out, pace, events, picture; // the game's memory and our views of it
+let buffer, run, out, pace, events, picture, shaderHint; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
 let screen = 0; // names what the player is looking at, for hit testing
 
@@ -82,6 +83,7 @@ function look() {
   if (@SERVER@) server.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
+  if (@VARIANTS@) shaderHint = new Uint32Array(buffer, wallAt, 1);
   pace = new Uint32Array(buffer, paceAt, PACE);
   if (@SOUNDS@ || @VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
@@ -559,16 +561,31 @@ function step(delay, input, restoring) {
   if (@PACE@) stopwatch.mark("tick");
 }
 
-function draw(alpha) {
+function packFrame(alpha) {
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
     alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
   if (@PACE@) stopwatch.mark("draw");
+}
+
+function draw(alpha) {
+  packFrame(alpha);
+  showFrame(alpha);
+}
+
+function showFrame(alpha) {
+  // A shader in flight can keep the previous picture on screen. Keep its
+  // hit targets too. The presenter requests a fresh frame when it can draw.
+  let drew;
+  if (@VARIANTS@ && (drew = presenter.draw(picture, shaderHint[0] === 1, resized && resizeSurface)) === null) {
+    dirty = false;
+    return;
+  }
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
   if (@SCREEN@) stage.show(picture);
   if (@TYPING@ && !watch && !demo) form.show();
-  let drew;
-  if (@PACKETS@) drew = presenter.draw(picture, context);
+  if (@QUADS@) { if (!@VARIANTS@) drew = presenter.draw(picture); }
+  else if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
   if (@PACE@) stopwatch.mark("show");
   if (@QUADS@ && drew) display.drawn();
@@ -605,6 +622,11 @@ function hold(on) {
   last = -1;
 }
 
+function resizeSurface() {
+  [surface.width, surface.height] = resized;
+  resized = undefined;
+}
+
 const frame = guard((now) => {
   if (@MESSAGES@ && (document.hidden || messages.lost)) {
     last = -1;
@@ -614,8 +636,7 @@ const frame = guard((now) => {
   if (@PICTURES@) pictures.upload();
   // A new size empties the canvas, so it waits for the picture that fills it again.
   if (resized) {
-    [surface.width, surface.height] = resized;
-    resized = undefined;
+    if (!@VARIANTS@) resizeSurface();
     dirty = true;
   }
   if (@PREVIEW@ && paused || @PLAYTEST@ && held) {
@@ -651,7 +672,10 @@ const frame = guard((now) => {
   pace[TAPS] |= pad & ~padKeys;
   padKeys = pad;
 
-  const count = ask("rend_take", elapsed / 1000, false, paceAt, PACE);
+  const count = @VARIANTS@ && @TYPED@ && !@CONTINUOUS@ && !watch && !demo && !capture.length &&
+    (flags & (WAIT | WON | LOST)) === WAIT ?
+    ask("rend_take_waiting", elapsed / 1000, paceAt, PACE) :
+    ask("rend_take", elapsed / 1000, false, paceAt, PACE);
   if (@SCREEN@ && count && !pace[TAPS] && !deferred && !(@FINGERS@ && fingers.busy) &&
       !(@WHEEL@ && wheel.busy) && stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
     if (!capture.length) restart(saved, undefined, true);
@@ -975,6 +999,7 @@ function install({ game: next, at, size }, paths) {
 const listeners = new AbortController();
 
 function fail(cause) {
+  if (@VARIANTS@) decoder?.close?.();
   if (@MUSIC@) music?.pause();
   if (@QUADS@) display.stop(raf);
   else cancelAnimationFrame(raf);
@@ -1098,14 +1123,14 @@ function sharpen() {
     const { inlineSize, blockSize } = @QUADS@ && exact?.[0] || {};
     const near = (one, other) => Math.abs(one - other * ratio) <= 1 + ratio / 2; // w and h are rounded to whole CSS pixels
     if (near(inlineSize, w) && near(blockSize, h)) size.splice(0, 2, inlineSize, blockSize);
-    const [wide, high] = resized ?? [surface.width, surface.height];
-    if (size[0] !== wide || size[1] !== high) resized = size;
+    resized = size[0] === surface.width && size[1] === surface.height ? undefined : size;
   });
   // Safari does not know the exact size.
   try { observer.observe(canvas, @QUADS@ ? { box: "device-pixel-content-box" } : undefined); } catch { observer.observe(canvas); }
 }
 
 async function start() {
+  if (@VARIANTS@) decoder.remove();
   // Pixel games send frames from the CPU. A test and a preview read the picture back.
   if (!@QUADS@) {
     context = canvas.getContext("2d", { alpha: false, willReadFrequently: !@PACKETS@ || testing || @PREVIEW@ });
@@ -1119,11 +1144,19 @@ async function start() {
   const [code, images] = @ONLINE@ ? files.map(openFile) : [data.subarray(0, codeLength), data.subarray(codeLength, codeLength + imagesLength)];
   if (@ONLINE@) images?.catch(() => {}); // it fails where the start waits for it
   el.remove();
-  game = (await WebAssembly.instantiate(await inflate(await code), {})).instance.exports;
+  // Adaptive pages already opened the context in the bootstrap. Start
+  // their one prediction without waiting for code or artwork to arrive.
+  const preserve = testing || @PREVIEW@;
+  const early = @VARIANTS@ && quadContext(surface, preserve);
+  const mips = @VARIANTS@ && primePictures(project.pictures, decoder.worker, early, listeners.signal);
+  const module = inflate(await code).then(bytes => WebAssembly.instantiate(bytes, {}));
+  const graphics = @VARIANTS@ ? early : @QUADS@ && quadContext(surface, preserve);
+  game = (await module).instance.exports;
   game.__wasm_call_ctors();
   // The art comes last, so no later allocation can grow memory and detach or copy it.
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
+  const scratch = @VARIANTS@ && allocate(40);
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@READER@) {
     reader = createReader(project, stage, canvas, activate, guard);
@@ -1133,7 +1166,12 @@ async function start() {
     form = createForm(project, stage, canvas, listen, () => { down.clear(); release(); });
     formAt = allocate(form.size);
   }
-  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); });
+  if (@VARIANTS@) {
+    if (decoder.failure) throw Error(decoder.failure);
+    decoder.worker.onerror = event => fail(Error(event.message || "The picture decoder stopped"));
+  }
+  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); },
+    @VARIANTS@ && { game, at:allocate(128), worker:decoder.worker, mips });
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, surface, listen, route));
   if (project.art) await unpackArt(await images);
   else artAt = allocate(1);
@@ -1141,8 +1179,8 @@ async function start() {
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
-    presenter = @QUADS@ ? quadPresenter(surface, { ...hooks, pictures, preserve: testing || @PREVIEW@ }, @MATERIALS@) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
-    (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
+    presenter = @QUADS@ ? quadPresenter(surface, { ...hooks, pictures, baked: @BAKED@, gl: graphics, preserve }, @MATERIALS@) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
+    if (!@VARIANTS@) (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (@SCREEN@ || !testing) sharpen();
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads,
@@ -1184,7 +1222,15 @@ async function start() {
     while (watch) step(0);
     if (!(flags & REMATCH)) throw Error("The game offers no practice at the end of this replay.");
   }
-  draw(256);
+  if (@VARIANTS@) {
+    // The first list chooses the program and, for a small opaque picture,
+    // can go straight to the surface while that program links.
+    packFrame(256);
+    const first = firstFrame(game, picture, scratch, () => { dirty = true; });
+    const page = await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4), shaderHint[0] === 1, first);
+    await page.commit();
+    showFrame(256);
+  } else draw(256);
   if (@READER@) reader.show(0);
   attach();
   if (testing) {

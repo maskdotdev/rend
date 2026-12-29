@@ -1,55 +1,23 @@
-// Decode one file at a time, then transfer all four levels without copying their bytes.
-function decodePictures(options) {
+// Decode one file at a time, then transfer its levels without copying their bytes.
+// Each worker gets exactly one decoder. The host transfers fetched bytes
+// or supplies the offline base64 once, keyed by the original file number.
+function decodePictures(options, start, baked) {
   const files = []
-  let onPage = false
-  self.onmessage = async ({ data: { place, ticket, file, bytes, bitmap } }) => {
-    if (place === undefined) { files[file] = bytes; return }
+  function base64(encoded) {
+    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(encoded)
+    const text = atob(encoded), raw = new Uint8Array(text.length)
+    for (let i = 0; i < raw.length; i++) raw[i] = text.charCodeAt(i)
+    return raw
+  }
+  const decode = start(options, baked, base64)
+  self.onmessage = async ({ data }) => {
+    const { place, ticket, file, bitmap } = data
+    if (place === undefined) { files[file] = data.bytes; return }
     try {
-      if (bitmap) onPage = true
-      else {
-        if (!bytes) {
-          const text = atob(files[file]), raw = new Uint8Array(text.length)
-          for (let i = 0; i < raw.length; i++) raw[i] = text.charCodeAt(i)
-          bytes = raw.buffer
-        }
-        const type = new Uint8Array(bytes)[0] === 82 ? "image/webp" : "image/png"
-        const blob = new Blob([bytes], { type })
-        // Some WebKit workers cannot open a blob from a local page. Remember a successful
-        // fallback, so a damaged file alone never moves later work onto the player thread.
-        if (!onPage) {
-          try { bitmap = await createImageBitmap(blob, options) } catch {}
-        }
-        if (!bitmap) { self.postMessage({ place, ticket, blob }); return }
+      if (!bitmap && !data.bytes) {
+        data.bytes = base64(files[file]).buffer
       }
-      const { width, height } = bitmap
-      if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
-        throw Error("Make both sides of the picture multiples of 8 up to 4096.")
-      }
-      const canvas = new OffscreenCanvas(width, height)
-      const context = canvas.getContext("2d", { willReadFrequently: true })
-      context.drawImage(bitmap, 0, 0)
-      bitmap.close()
-      const pixels = new Uint8Array(context.getImageData(0, 0, width, height).data.buffer)
-      canvas.width = 0
-      // Premultiply before taking the mean of four neighbors.
-      for (let i = 0; i < pixels.length; i += 4) {
-        const alpha = pixels[i + 3]
-        if (alpha === 255) continue
-        for (let c = i; c < i + 3; c++) pixels[c] = (pixels[c] * alpha + 127) / 255 | 0
-      }
-      const levels = [pixels]
-      for (let level = 1; level <= 3; level++) {
-        const from = levels[level - 1], row = (width >> level) * 8
-        const to = new Uint8Array(from.length / 4)
-        let at = 0
-        for (let y = 0; y < from.length; y += 2 * row) {
-          for (let x = y; x < y + row; x += 8) {
-            for (let k = x; k < x + 4; k++) to[at++] = (from[k] + from[k + 4] + from[k + row] + from[k + row + 4] + 2) >> 2
-          }
-        }
-        levels.push(to)
-      }
-      self.postMessage({ place, ticket, width, height, levels }, levels.map(level => level.buffer))
+      await decode(data)
     } catch (error) {
       bitmap?.close()
       self.postMessage({ place, ticket, error: String(error) })
@@ -57,22 +25,481 @@ function decodePictures(options) {
   }
 }
 
+// Blood has already extracted alpha. Feed the browser inflater in small
+// pieces to bound queued output. Do not publish until the checksum passes.
+function masks() {
+  return async ({ place, ticket, bytes }) => {
+    let offset = 0
+    const reader = new ReadableStream({
+      pull(controller) {
+        if (offset === bytes.byteLength) return controller.close()
+        const n = Math.min(4096, bytes.byteLength - offset)
+        controller.enqueue(new Uint8Array(bytes, offset, n))
+        offset += n
+      },
+    }).pipeThrough(new DecompressionStream("deflate")).getReader()
+    const header = new Uint8Array(8)
+    let used = 0, width, height, mask
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        let from = 0
+        if (!mask) {
+          from = Math.min(value.length, header.length - used)
+          header.set(value.subarray(0, from), used)
+          used += from
+          if (used < header.length) continue
+          const head = new DataView(header.buffer)
+          width = head.getUint16(4, true)
+          height = head.getUint16(6, true)
+          if (head.getUint32(0) !== 0x52384431 || !width || !height || width % 8 || height % 8 ||
+              Math.max(width, height) > 4096) throw Error("Invalid font page")
+          mask = new Uint8Array(width * height)
+          used = 0
+        }
+        mask.set(value.subarray(from), used)
+        used += value.length - from
+      }
+      if (!mask || used !== mask.length) throw Error("Incomplete font page")
+    } catch (error) {
+      await reader.cancel().catch(() => {})
+      throw error
+    }
+    // Undo the row differences directly in the transferable R8 bytes.
+    // Width is a multiple of eight. Sum four low seven-bit lanes
+    // without carries between bytes, then restore their high bits.
+    const words = new Uint32Array(mask.buffer), row = width >>> 2
+    for (let i = row; i < words.length; i++) {
+      const a = words[i], b = words[i - row]
+      words[i] = ((a & 0x7f7f7f7f) + (b & 0x7f7f7f7f)) ^ ((a ^ b) & 0x80808080)
+    }
+    self.postMessage({ place, ticket, width, height, levels: [mask] }, [mask.buffer])
+  }
+}
+
+function colors(options, baked, base64) {
+  let onPage = false, boot, mip, at, capacity = 0
+  async function compile() {
+    const code = base64(options.strips)
+    const stream = new Response(code).body.pipeThrough(new DecompressionStream("deflate"))
+    return WebAssembly.compile(await new Response(stream).arrayBuffer())
+  }
+  // Overlap worker startup with play for opted-in games. Leave linear
+  // memory and scratch unallocated until a real request or prediction.
+  const prepared = options.early && compile()
+  if (prepared) prepared.catch(() => {})
+  async function start() {
+    const module = await WebAssembly.instantiate(await (prepared || compile()))
+    const api = module.exports
+    // A prediction can arrive while the decoder is awaiting a bitmap copy.
+    // Reserve its scratch before handing any views of memory to the browser.
+    if (options.early) mip = api.blood_alloc(70000 + 262144,16)
+    return api
+  }
+  return async ({ place, ticket, bytes, bitmap, format, base = 0, refine }) => {
+    const kernel = await (boot ??= start())
+    if (place === -1) return baked(kernel,mip,place,ticket,bytes,format)
+    if (baked && bytes && new DataView(bytes).getUint32(0,true) === 0x32495052) {
+      const needed = 70000 + 262144
+      if (capacity < needed) {
+        if (capacity) kernel.blood_free(at,capacity)
+        at = kernel.blood_alloc(needed,16)
+        capacity = needed
+      }
+      return baked(kernel,at,place,ticket,bytes,format,base)
+    }
+    if (bitmap) onPage = true
+    else {
+      const type = new Uint8Array(bytes)[0] === 82 ? "image/webp" : "image/png"
+      const blob = new Blob([bytes], { type })
+      // Some WebKit workers cannot open a blob from a local page. Remember a successful
+      // fallback, so a damaged file alone never moves later work onto the player thread.
+      if (!onPage) {
+        try { bitmap = await createImageBitmap(blob, options) } catch {}
+      }
+      if (!bitmap) { self.postMessage({ place, ticket, blob, format }); return }
+    }
+    const { width, height } = bitmap
+    let canvas, channel, frame
+    try {
+      if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
+        throw Error("Make both sides of the picture multiples of 8 up to 4096.")
+      }
+      // Up to 1 MiB of base pixels. Eight rows align every mip level.
+      // Align every mip to 4x4, including level 3. Smaller or odd pages
+      // retain the original upload path without padding their coordinates.
+      if (width % 32 || height % 32) format = 0
+      const align = format ? 32 : 8
+      const step = Math.min(height, Math.floor(262144 / width / align) * align)
+      const needed = step * width / 64 * 85 * 4
+      if (needed > capacity) {
+        if (capacity) kernel.blood_free(at, capacity)
+        at = kernel.blood_alloc(needed, 16)
+        capacity = needed
+      }
+      // A native copy writes into Blood memory, avoiding one ImageData
+      // allocation per strip. Keep small pictures on the cheaper canvas path.
+      let blue = 0, alpha = 0, context
+      if (step < height && typeof VideoFrame !== "undefined") {
+        try {
+          frame = new VideoFrame(bitmap, { timestamp: 0 })
+          if (frame.format === "BGRA") blue = 1
+          else if (frame.format !== "RGBA") { frame.close(); frame = null }
+        } catch {}
+      }
+      function read(x, y, w, h) {
+        if (!canvas || canvas.width < w || canvas.height < h) {
+          canvas = new OffscreenCanvas(w, h)
+          context = canvas.getContext("2d", { willReadFrequently: true })
+          context.globalCompositeOperation = "copy"
+        }
+        context.drawImage(bitmap, x, y, w, h, 0, 0, w, h)
+        return context.getImageData(0, 0, w, h).data
+      }
+      // Two strips can fill the opening frame's MiB even across strip boundaries.
+      // Stop drawing when the card is behind, including while the tab is hidden.
+      let free = 2, wake, stopped = false
+      const recycled = []
+      if (step < height) {
+        channel = new MessageChannel()
+        channel.port1.onmessage = ({ data }) => {
+          if (!data) stopped = true
+          else recycled.push(data)
+          free++
+          wake?.()
+          wake = null
+        }
+      }
+      for (let y = 0; y < height; y += step) {
+        if (!free) await new Promise(resolve => { wake = resolve })
+        if (stopped) { self.postMessage({ place, ticket, cancelled: true }); return }
+        free--
+        const rows = Math.min(step, height - y), n = width * rows
+        const size = n / 64 * 85
+        const view = new Uint8Array(kernel.memory.buffer, at, size * 4)
+        if (frame) {
+          try {
+            await frame.copyTo(view, { rect: { x: 0, y, width, height: rows }, layout: [{ offset: 0, stride: width * 4 }] })
+            // The format names only the channel order. Check the first
+            // informative pixel against the bitmap, once per image.
+            if (!alpha) {
+              const i = kernel.probe(at, n) - 1
+              if (i >= 0) {
+                const pixel = read(i % width, y + Math.floor(i / width), 1, 1)
+                alpha = kernel.alpha(new Uint32Array(view.buffer, at, n)[i], blue, new Uint32Array(pixel.buffer)[0])
+                if (!alpha) { frame.close(); frame = null }
+              }
+            }
+          } catch { frame.close(); frame = null }
+        }
+        if (!frame) view.set(read(0, y, width, rows))
+        const flags = frame ? blue | (alpha & 2) : 0
+        if (!kernel.convert(at, size, width, rows, flags)) throw Error("Invalid picture strip")
+        const stride = n * (format ? 1 : 4)
+        const end = refine ? 3 : 4
+        const skip = base === 2 ? stride*5/4 : base ? stride : 0
+        const length = stride*(refine ? 84 : 85)/64 - skip
+        if (format) {
+          const written = refine ? kernel.rend_detail(at,size,width,rows,0,format,base) :
+            kernel.blocks(at,size,width,rows,0,format)
+          if (written !== length) throw Error("Invalid GPU blocks")
+        }
+        const buffer = recycled.pop() ?? new ArrayBuffer(length)
+        const from = format ? 0 : skip
+        new Uint8Array(buffer,0,length).set(view.subarray(from,from+length))
+        const levels = []
+        for (let level=base, offset=0; level<end; level++) {
+          const bytes = stride >> (2*level)
+          levels[level] = new Uint8Array(buffer,offset,bytes)
+          offset += bytes
+        }
+        const port = y === 0 ? channel?.port2 : undefined
+        self.postMessage({ place, ticket, width, height, y, rows, levels, port, format, more: y + rows < height },
+          port ? [buffer, port] : [buffer])
+      }
+    } finally {
+      frame?.close()
+      bitmap.close()
+      if (canvas) canvas.width = 0
+      channel?.port1.close()
+    }
+  }
+}
+
+// RPI2 carries either all four levels or the three finer levels. A message holds one
+// bounded record. Credits return with the transferred storage.
+async function bakedBands(kernel, at, place, ticket, bytes, format, base = 0) {
+  const view = new DataView(bytes)
+  const u32 = offset => view.getUint32(offset, true)
+  const width = u32(4), height = u32(8)
+  const early = place === -1, reverse = u32(12) === 33
+  if (early ? u32(0) !== 0x31504d52 || u32(12) !== 1 || u32(16) !== bytes.byteLength-24 :
+      !(reverse || u32(12) === 17)) throw Error("Invalid GPU header")
+  if (!width || !height || width%32 || height%32 || Math.max(width,height)>4096) {
+    throw Error("Invalid baked picture")
+  }
+  // A portable web download contains BC3. Blood expands a single record
+  // on other devices or after a driver refuses the compressed upload.
+  const packed = format === 1, channel = !early && new MessageChannel(), spare = []
+  const preview = early && new Uint8Array(width*height/64*(packed ? 1 : 4))
+  let free = packed ? 16 : 2, wake, stopped = false, offset = early ? 24 : 16
+  if (channel) channel.port1.onmessage = ({data}) => {
+    if (!data) stopped = true
+    else spare.push(data)
+    free++
+    wake?.()
+    wake = null
+  }
+  try {
+    for (const level of early ? [3] : reverse ? [2,1,0].slice(0,3-base) : [0,1,2,3]) {
+      const w = width >> level, h = height >> level, step = (65536/w) & ~3
+      for (let y = 0; y < h; y += step) {
+        if (!early && !free) await new Promise(resolve => { wake = resolve })
+        if (stopped) { self.postMessage({ place, ticket, cancelled: true }); return }
+        if (!early) free--
+        const rows = Math.min(step,h-y), n = u32(offset), crc = u32(offset+4)
+        if (!n || n > 70000 || offset+8+n > bytes.byteLength) throw Error("Truncated GPU record")
+        new Uint8Array(kernel.memory.buffer,at,n).set(new Uint8Array(bytes,offset+8,n))
+        if (!kernel.unbake(at,n,at+70000,65536,w,rows,+!packed,crc)) throw Error("Damaged GPU record")
+        const port = offset === 16 ? channel.port2 : undefined
+        offset += 8+n
+        const more = level !== (reverse ? base : 3) || y+rows !== h
+        if (!more && !base && offset !== bytes.byteLength) throw Error("Trailing bytes in GPU picture")
+        if (early) {
+          const stride = w*(packed ? 1 : 4)
+          preview.set(new Uint8Array(kernel.memory.buffer,at+70000,stride*rows),y*stride)
+          if (!more) self.postMessage({ place,ticket,width,height,format:+packed,preview },[preview.buffer])
+          continue
+        }
+        const buffer = spare.pop() ?? new ArrayBuffer(packed ? 65536 : 262144)
+        const levels = []
+        levels[level] = new Uint8Array(buffer,0,w*rows*(packed ? 1 : 4))
+        levels[level].set(new Uint8Array(kernel.memory.buffer,at+70000,levels[level].length))
+        self.postMessage({ place, ticket, width, height, y:y<<level, rows:rows<<level, levels, port,
+          format:+packed, more, level, reverse, baked:true }, port ? [buffer,port] : [buffer])
+      }
+    }
+  } finally { if (channel) channel.port1.close() }
+}
+
+// Only one undemanded prefix. It never owns a texture, slot or arrival.
+// Tickets for these messages are independent of the game's place tickets.
+function predictions({ paths, previews, forecast }, worker) {
+  let warm, serial = 0, started = false
+  const pending = new Map()
+  if (!paths) previews.forEach((id, i) => {
+    if (!id) return
+    const tag = document.getElementById(id)
+    worker.postMessage({ file: -i-1, bytes: tag.textContent })
+    tag.remove()
+  })
+
+  function load(file, format, guess, reload) {
+    const controller = new AbortController(), ticket = ++serial
+    const { signal } = controller
+    const timer = setTimeout(() => controller.abort(), 30000)
+    const result = (async () => {
+      try {
+        let bytes
+        if (paths) {
+          const response = await fetch(previews[file-1], { signal, priority: guess ? "low" : "auto", cache: reload ? "reload" : "default" })
+          if (!response.ok) throw Error("Cannot fetch mip " + file)
+          // Four 64 KiB block records at most, including deflate overhead.
+          const limit = 24 + 4 * (70000 + 8)
+          if (Number(response.headers.get("content-length")) > limit) {
+            controller.abort()
+            throw Error("Oversized mip")
+          }
+          bytes = await response.arrayBuffer()
+          if (bytes.byteLength > limit) throw Error("Oversized mip")
+        }
+        if (signal.aborted) return
+        return await new Promise(resolve => {
+          pending.set(ticket, resolve)
+          signal.addEventListener("abort", () => resolve(), { once:true })
+          worker.postMessage({ place:-1, ticket, file:-file, bytes, format }, bytes ? [bytes] : [])
+        })
+      } catch (error) { return {error:String(error)} }
+      finally { clearTimeout(timer); pending.delete(ticket) }
+    })()
+    return { controller, result, file, format }
+  }
+  return {
+    receive(data) { pending.get(data.ticket)?.(data) },
+    demand(file, format, retries) {
+      if (warm?.file === file && warm.format === format && !retries) {
+        const hit = warm
+        warm = null
+        return hit
+      }
+      return load(file, format, false, retries)
+    },
+    follow(from, slots, format, guess) {
+      if (guess === undefined && (!forecast || (started && !from))) return
+      started = true
+      const file = guess ?? forecast[from || 0]
+      const eligible = previews[file-1] && !slots.some(slot => slot.file === file)
+      if (eligible && warm?.file === file && warm.format === format) return
+      warm?.controller.abort()
+      warm = null
+      if (!eligible) return
+      const task = warm = load(file, format, true, false)
+      task.result.then(data => { if (!data?.preview && warm === task) warm = null })
+    },
+    clear() { warm?.controller.abort(); warm = null; started = false },
+  }
+}
+
+// Only adaptive exports include the viewport and residency controller.
+function residency(game, at, { areas, residencyMiB, forecast }, slots, listen, apply) {
+  // Private presentation history. Rebind after memory growth. No reference
+  // to a world, session, tape or worker buffer crosses this boundary.
+  new Uint32Array(game.memory.buffer, at, 128).fill(0)
+  let timer, pressure = false, ready = false, hint = forecast?.[0] || 0
+  function submit(from) {
+    if (from) hint = forecast?.[from] || 0
+    const pixels = Math.min(33554432, innerWidth * innerHeight * devicePixelRatio ** 2)
+    const plan = new Uint32Array(game.memory.buffer, at, 128)
+    plan.set([slots.length,residencyMiB,pixels,+pressure,+(apply.format() === 1),hint])
+    for (const { place, file } of slots) {
+      plan[8+4*place] = file
+      plan[9+4*place] = areas[file-1] || 0
+    }
+    const guess = game.rend_residency(at, 128)
+    hint = 0
+    // Release detail before promoting other slots.
+    for (const reduce of [true,false]) for (const slot of slots) {
+      const base = plan[10+4*slot.place]
+      if (slot.file && slot.base !== base && (base > slot.base) === reduce) {
+        slot.base = base
+        apply.request(slot)
+      }
+    }
+    apply.predict(guess)
+  }
+  listen(window, "resize", () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => { if (ready) submit() }, 100)
+  })
+  // Hidden tabs can stop receiving frames. Never start replacement I/O
+  // just because a tab is suspended. A driver refusal can lower the budget.
+  function reduce() {
+    if (pressure || !ready) return false
+    pressure = true
+    submit()
+    return true
+  }
+  listen(window, "memorypressure", reduce)
+  listen(window, "pageshow", () => {
+    if (pressure && ready) { pressure = false; submit() }
+  })
+  const programs = []
+  return {
+    reduce,
+    sample(program, old) {
+      if (old) programs.splice(programs.indexOf(old), 1)
+      programs.push(program)
+    },
+    publish(gl, name, base) {
+      for (const each of programs) if (each[name]) {
+        gl.useProgram(each.program)
+        gl.uniform2f(each[name], (1 << base)-1, base)
+      }
+    },
+    lost() { ready = false; programs.length = 0 },
+    follow(changed, from) {
+      if (!ready || changed) submit(from)
+      ready = true
+    },
+  }
+}
+
+// Leave the worker's single decode slot occupied while the preview draws.
+// A cancellation retires that slot without opening the obsolete bitmap.
+export async function yieldDetail(decide, slot, ticket, wanted) {
+  let frames = 0, wait
+  while ((wait = decide(wanted[slot.place] >>> 31, frames++))) {
+    await new Promise(requestAnimationFrame)
+    if (slot.ticket !== ticket) return false
+    if (wait === 1) break
+  }
+  return true
+}
+
+// The packer bundles this entry separately. The browser can compile the
+// Blood decoder while parsing the rest of the page and opening WebGL.
+export function adaptiveDecoder(strips) {
+  decodePictures({ early:true, strips, premultiplyAlpha:"premultiply", colorSpaceConversion:"none" }, colors, bakedBands)
+  self.postMessage(0) // The bootstrap can release the script even if the first page never needs a picture.
+}
+
+function blockFormat(gl) {
+  return gl.getExtension("WEBGL_compressed_texture_s3tc") ? 1 :
+    gl.getExtension("WEBGL_compressed_texture_astc") ? 3 :
+    gl.getExtension("WEBGL_compressed_texture_etc") ? 2 : 0
+}
+
+// Start only the authored prefix, while the game module is still opening.
+// The first Blood plan adopts or cancels it. Like later predictions it
+// cannot create a texture or send an arrival before a real demand.
+export function primePictures(config, worker, gl, signal) {
+  const mips = predictions(config, worker)
+  if (config.forecast?.[0] && gl && !document.hidden && !gl.isContextLost()) {
+    worker.onmessage = ({ data }) => mips.receive(data)
+    signal.addEventListener("abort", mips.clear, { once:true })
+    mips.follow(0, [], config.blocks ? blockFormat(gl) : 0)
+  }
+  return mips
+}
+
+export function createAdaptive(project, listen, redraw, { game, at, worker, mips }) {
+  return pictures(project, listen, redraw, worker, mips, residency.bind(null,game,at),
+    game.rend_upload, yieldDetail.bind(null,game.rend_detail_wait))
+}
+
+export function createProgressive(project, listen, redraw) {
+  const worker = launch(project, colors, bakedBands, true)
+  return pictures(project, listen, redraw, worker, predictions(project.pictures, worker))
+}
+
+export function createBaked(project, listen, redraw) {
+  return pictures(project, listen, redraw, launch(project, colors, bakedBands))
+}
+
 export function createPictures(project, listen, redraw) {
-  const { places, first, kind } = project.pictures
+  return pictures(project, listen, redraw, launch(project, colors))
+}
+
+export function createMasks(project, listen, redraw) {
+  return pictures(project, listen, redraw, launch(project, masks))
+}
+
+function launch(project, decoder, baked, early = false) {
+  const options = { early, strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
+  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + decoder.toString() + (baked ? "," + baked.toString() : "") + ")"
+  const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+  const worker = new Worker(url)
+  // WebKit can still be reading the script when the constructor returns.
+  worker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true })
+  return worker
+}
+
+function pictures(project, listen, redraw, worker, mips, adaptive, schedule, detailWait) {
+  // The presenter keeps the feedback words. The Blood call has scalar
+  // arguments only and never sees the game, the tape or a decoder buffer.
+  const grants = schedule && [schedule(0,0,0,0,0), schedule(0,0,0,0,1)]
+  let previousUpload = 0, nextUpload = 0
+  const { places, first, kind, fonts } = project.pictures
   const slots = Array.from({ length: places }, (_, place) => ({
     place, unit: first + place + 2, file: 0, ticket: 0, failures: 0,
   }))
   const warned = new Set()
   const batch = new Uint32Array(2 + 2 * places)
   batch[0] = kind
+  let idleUpload, confirming
   let opened = false // whether everything the game first asked for has been there
-  let paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
-  const options = { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
-  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + ")"
-  const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
-  const worker = new Worker(url)
-  // WebKit can still be reading the script when the constructor returns.
-  worker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true })
+  let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
   if (!paths) {
     // Move the packed text once at startup. Copying several MB to the worker at a room change
     // would block the main thread. Only the worker unpacks it, on demand.
@@ -81,38 +508,60 @@ export function createPictures(project, listen, redraw) {
       tag.remove()
     }
   }
+  const policy = adaptive?.(project.pictures, slots, listen, {
+    request, format: () => format, predict: guess => mips.follow(0,slots,format,guess),
+  })
   worker.onmessage = async ({ data }) => {
     const { place, ticket, blob } = data, slot = slots[place]
+    if (place === -1) return mips.receive(data)
     if (blob && slot.ticket === ticket) {
       try {
-        const bitmap = await createImageBitmap(blob, options)
+        // A page-side bitmap decode can monopolize the next refresh.
+        // Only yield for detail with a preview. The normal game loop
+        // alone advances the clock and records picture arrivals.
+        if (detailWait && slot.upload?.early && !await detailWait(slot, ticket, wanted)) {
+          decoding = false
+          decode()
+          return
+        }
+        const bitmap = await createImageBitmap(blob, { premultiplyAlpha:"premultiply", colorSpaceConversion:"none" })
         if (slot.ticket === ticket) {
-          worker.postMessage({ place, ticket, bitmap }, [bitmap])
+          worker.postMessage({ place, ticket, bitmap, format: data.format, base:slot.base, refine:!!policy && !!slot.upload?.early }, [bitmap])
           return
         }
         bitmap.close()
       } catch (error) { data.error = String(error) }
     }
-    decoding = false
-    if (slot.ticket === data.ticket) {
-      if (data.error) failed(slot, data.error)
-      else if (Math.max(data.width, data.height) > largest) failed(slot, "Reduce each side to " + largest + " pixels.")
-      else slot.upload = { ...data, level: 0, row: 0 }
+    decoding = !!data.more
+    if (slot.ticket !== ticket) {
+      data.port?.postMessage(false)
+    } else if (data.error || Math.max(data.width, data.height) > largest ||
+      (!data.cancelled && (Boolean(data.reverse) !== Boolean(data.baked && slot.upload?.early) ||
+        (slot.upload?.early && (slot.upload.width !== data.width || slot.upload.height !== data.height ||
+          slot.upload.format !== data.format))))) {
+      data.port?.postMessage(false)
+      cancel(slot)
+      failed(slot, data.error || "Invalid picture dimensions or mip format.")
+    } else if (!data.cancelled) {
+      slot.upload ||= { queue: [] }
+      if (data.port) slot.upload.port = data.port
+      slot.upload.detail = true
+      if (!policy && slot.upload.early && !data.baked) data.levels.length = 3
+      slot.upload.queue.push({ level: slot.base || 0, ...data, row: 0 })
     }
     decode()
   }
 
   // Fetch in parallel. Decode one at a time so abandoned work cannot pile up, and at most two ahead of the card.
-  // An opened picture takes 21 MB where its file took one, and a phone has to hold all that wait.
   function decode() {
-    if (decoding || slots.filter(slot => slot.upload).length > 1) return
+    if (decoding || slots.filter(slot => slot.upload?.detail).length > 1) return
     for (const slot of slots) {
       if (!slot.pending) continue
       const { place, ticket, file, bytes } = slot
       slot.pending = false
       slot.bytes = null
       decoding = true
-      worker.postMessage({ place, ticket, file, bytes }, bytes ? [bytes] : [])
+      worker.postMessage({ place, ticket, file, bytes, base:slot.base, refine:!!policy && !!slot.upload?.early, format: slot.upload?.format ?? format }, bytes ? [bytes] : [])
       return
     }
   }
@@ -123,14 +572,68 @@ export function createPictures(project, listen, redraw) {
   }
 
   function cancel(slot) {
+    if (confirming?.slot === slot) {
+      gl.deleteSync(confirming.fence)
+      confirming = null
+    }
     slot.ticket++
     slot.controller?.abort()
     clearTimeout(slot.timeout)
     clearTimeout(slot.retry)
-    if (slot.upload?.page) gl.deleteTexture(slot.upload.page)
+    slot.upload?.port?.postMessage(false)
+    slot.upload?.port?.close()
+    if (slot.upload?.page && slot.upload.page !== slot.page) gl.deleteTexture(slot.upload.page)
     slot.pending = false
     slot.upload = slot.retry = slot.controller = slot.bytes = null
     decode()
+  }
+
+  // A synchronous error query during shader startup can stall the game.
+  // Poll only one fence at a time so uploads cannot consume each other's
+  // errors. Cancellation retires the fence along with its texture.
+  function publish(slot, job) {
+    if (slot.page && slot.page !== job.page) gl.deleteTexture(slot.page)
+    slot.page = job.page
+    slot.publishedBase = job.base
+    policy?.publish(gl, "uMip"+(first+slot.place), job.base)
+    if (job.base === 3) slot.upload = null
+  }
+
+  function confirmMip() {
+    const { slot, fence } = confirming
+    const state = gl.clientWaitSync(fence, 0, 0)
+    if (state === gl.TIMEOUT_EXPIRED) return false
+    confirming = null
+    gl.deleteSync(fence)
+    const job = slot.upload
+    const error = gl.getError()
+    if (error !== gl.NO_ERROR || state === gl.WAIT_FAILED) {
+      rejected(slot, job, error)
+      return false
+    }
+    publish(slot, job)
+    job.lod = 3-job.base
+    bind(slot, slot.page)
+    redraw()
+    return true
+  }
+
+  function rejected(slot, job, error) {
+    if (job.page === slot.page) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, job.lod)
+    bind(slot, slot.page || blank)
+    if (policy && error === gl.OUT_OF_MEMORY) {
+      cancel(slot)
+      slot.base = undefined
+      if (!policy.reduce()) failed(slot, "Texture memory exhausted")
+    } else if (job.compressed) {
+      format = 0
+      if (policy) {
+        cancel(slot)
+        slot.base = undefined
+        policy.follow(true)
+      } else request(slot)
+    }
+    else { cancel(slot); failed(slot, "Texture upload refused") }
   }
 
   function failed(slot, error) {
@@ -148,6 +651,26 @@ export function createPictures(project, listen, redraw) {
     const { ticket, file } = slot
     try {
       let bytes
+      if (mips && project.pictures.previews[file-1]) {
+        const task = mips.demand(file, format, slot.failures)
+        slot.controller = task.controller
+        const data = await task.result
+        if (slot.ticket !== ticket) return
+        slot.controller = null
+        if (!data || data.error || Math.max(data.width,data.height) > largest) throw Error(data?.error || "Invalid mip")
+        const {width,height,preview} = data
+        slot.upload = { early:true, width, height, format:data.format, queue:[
+          { width, height, format:data.format, baked:true, coarse:true, level:3, row:0, more:true, levels:[,,,preview] }
+        ] }
+        // Spend an unused upload pass as soon as the preview is ready.
+        // Never add a second allowance to a frame already moving bytes.
+        if (idleUpload && !document.hidden && !gl.isContextLost()) {
+          idleUpload.upload()
+          if (slot.ticket !== ticket) return
+        }
+        redraw()
+        if (slot.base === 3) return
+      }
       if (paths) {
         const controller = slot.controller = new AbortController()
         slot.timeout = setTimeout(() => controller.abort(), 30000)
@@ -171,15 +694,17 @@ export function createPictures(project, listen, redraw) {
   listen(document, "visibilitychange", () => { if (!document.hidden) retry() })
 
   function change(slot, file) {
-    if (!file) cancel(slot)
+    if (!file || policy) cancel(slot)
     if (slot.page) {
       bind(slot, blank)
+      if (slot.upload?.page === slot.page) slot.upload.page = null
       gl.deleteTexture(slot.page)
       slot.page = null
     }
     slot.file = file
     slot.failures = 0
-    if (file) request(slot)
+    if (policy) slot.base = undefined
+    else if (file) request(slot)
   }
 
   return {
@@ -187,13 +712,22 @@ export function createPictures(project, listen, redraw) {
       wanted = new Uint32Array(buffer, at + 4 * (project.history - places), places)
     },
     /** Tells a program where each place is. It has to be the current one. */
-    sample(gl, program) {
-      for (const slot of slots) gl.uniform1i(program["uPage" + (first + slot.place)] ?? null, slot.unit)
+    sample(gl, program, old) {
+      policy?.sample(program, old)
+      for (const slot of slots) {
+        const page = first + slot.place
+        gl.uniform1i(program["uPage" + page] ?? null, slot.unit)
+        // The replacement may still be loading at another resolution.
+        if (policy && slot.page && slot.publishedBase) {
+          gl.uniform2f(program["uMip" + page] ?? null, (1 << slot.publishedBase)-1, slot.publishedBase)
+        }
+      }
     },
     attach(context, make) {
       gl = context
       texture = make
       largest = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+      if (project.pictures.blocks) format = blockFormat(gl)
       if (!blank) {
         blank = texture(slots[0].unit, null, 0)
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1)
@@ -202,6 +736,11 @@ export function createPictures(project, listen, redraw) {
       this.follow()
     },
     lost() {
+      idleUpload = null
+      policy?.lost()
+      previousUpload = nextUpload = 0
+      if (grants) grants.fill(0)
+      mips?.clear()
       blank = null
       for (const slot of slots) {
         cancel(slot)
@@ -218,10 +757,20 @@ export function createPictures(project, listen, redraw) {
       }
     },
     follow() {
+      // An adaptive player packs the first frame before attaching GL.
+      // attach() follows the final requests with the actual GPU format.
+      if (!gl) return
+      let next, changed = false
       for (let i = 0; i < places; i++) {
         const file = wanted[i] & 0x3fffffff
-        if (file !== slots[i].file) change(slots[i], file)
+        if (file !== slots[i].file) {
+          changed = true
+          change(slots[i], file)
+          if (file) next = file
+        }
       }
+      if (policy) policy.follow(changed, next)
+      else mips?.follow(next, slots, format)
     },
     queue(messages) {
       let n = 0
@@ -251,39 +800,118 @@ export function createPictures(project, listen, redraw) {
       }
       return waiting
     },
-    // One budget for all places together. Keep a partial texture out of the shader. Four times as much may go while the
-    // game opens, when a picture that is late looks worse than a frame that is.
+    // Share one allowance among the places. Adaptive pages rotate the
+    // first slot so a large refinement cannot starve a small fallback.
     upload() {
+      if (confirming && !confirmMip()) return
+      if (mips) idleUpload = this
       opened ||= slots.every(slot => slot.page || !slot.file) && slots.some(slot => slot.page)
       let budget = (opened ? 256 : 1024) * 1024, until = 0
-      for (let i = 0; i < places; i++) {
-        const slot = slots[i], job = slot.upload
-        if (!job) continue
-        if (!until) until = performance.now() + (opened ? 1.5 : 4)
-        else if (!budget || performance.now() >= until) return
-        if (!job.page) {
-          job.page = texture(slot.unit, null, 3)
-          gl.texStorage2D(gl.TEXTURE_2D, 4, gl.RGBA8, job.width, job.height)
-        } else bind(slot, job.page)
-        while (job.level < 4) {
-          const w = job.width >> job.level, h = job.height >> job.level
-          // Even on a slow device, only one small copy can overrun the time budget.
-          const rows = Math.min(h - job.row, Math.floor(Math.min(budget, 64 * 1024) / (4 * w)))
-          if (!rows || performance.now() >= until) {
-            bind(slot, slot.page || blank)
-            return
+      let began = 0, kind = 0, granted = 0
+      try {
+        // Finish requested previews before spending this frame on detail.
+        const firstSlot = nextUpload
+        for (let pass = mips ? 0 : 1; pass < 2; pass++) for (let i = 0; i < places; i++) {
+          const slot = slots[firstSlot ? (firstSlot+i)%places : i], job = slot.upload
+          if (mips && !!job?.queue[0]?.coarse !== (pass === 0)) continue
+          if (!job?.queue.length) continue
+          if (!until) {
+            idleUpload = null
+            began = performance.now()
+            until = began + (opened || schedule ? 1.5 : 4)
+            if (schedule) {
+              nextUpload = (slot.place+1)%places
+              kind = +!!job.queue[0].format
+              grants[kind] ||= schedule(0,0,0,0,kind)
+              granted = budget = (grants[kind] & 31) * 65536
+            } else if ((mips || project.pictures.bake) && job.queue[0].format) budget = 1024 * 1024
+          } else if (!budget || performance.now() >= until) return
+          // Keep the ordinary in-play allowance when a compressed page
+          // finishes just before an RGBA fallback in another slot.
+          if (schedule && kind !== +!!job.queue[0].format) return
+          if (opened && !job.queue[0].format && budget > 256 * 1024) return
+          if (!job.page) {
+            const { levels, width, height, baked } = job.queue[0]
+            job.base = slot.base || 0
+            const count = (baked ? 4 : levels.length) - job.base
+            job.page = texture(slot.unit, null, count - 1)
+            const mode = job.queue[0].format
+            job.compressed = mode === 1 ? 0x83f3 : mode === 2 ? 0x9278 : mode === 3 ? 0x93b0 : 0
+            gl.texStorage2D(gl.TEXTURE_2D, count, job.compressed || (fonts ? gl.R8 : gl.RGBA8), width >> job.base, height >> job.base)
+          } else bind(slot, job.page)
+          while (job.queue.length) {
+            const band = job.queue[0]
+            const w = band.width >> band.level, h = (band.rows || band.height) >> band.level
+            // Even on a slow device, only one small copy can overrun the time budget.
+            const stride = w * (fonts || job.compressed ? 1 : 4)
+            let rows = Math.min(h - band.row, Math.floor(Math.min(budget, 64 * 1024) / stride))
+            if (job.compressed) rows &= ~3
+            if (!rows || (budget !== granted && performance.now() >= until)) break
+            const y = (band.y >> band.level) + band.row
+            if (job.compressed) {
+              gl.compressedTexSubImage2D(gl.TEXTURE_2D, band.level-job.base, 0, y, w, rows, job.compressed,
+                band.levels[band.level], stride * band.row, stride * rows)
+            } else gl.texSubImage2D(gl.TEXTURE_2D, band.level-job.base, 0, y, w, rows,
+              fonts ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, band.levels[band.level], stride * band.row)
+            budget -= rows * stride
+            band.row += rows
+            if (band.row !== h) continue
+            band.row = 0
+            if (++band.level !== band.levels.length) continue
+            job.queue.shift()
+            // Expose only complete levels, numbered from the physical base.
+            const promote = band.coarse || (band.reverse && band.y+band.rows === band.height) || (job.early && !band.more)
+            // A rejected refinement must leave the last complete mip usable.
+            const lod = band.coarse ? 3-job.base : band.reverse ? band.level-1-job.base : 0
+            if (promote) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_LOD, lod)
+            if (band.coarse) {
+              const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+              if (fence) {
+                confirming = { slot, fence }
+                bind(slot, slot.page || blank)
+                gl.flush()
+                // WebGL only signals a new sync after returning to the event
+                // loop. Try once between frames, then only at frame cadence.
+                setTimeout(() => {
+                  if (confirming?.fence === fence && !document.hidden) confirmMip()
+                }, 3)
+                return
+              }
+            }
+            if (promote || (!band.more && job.compressed)) {
+              const error = gl.getError()
+              if (error !== gl.NO_ERROR) return rejected(slot, job, error)
+            }
+            if (promote && band.more) {
+              job.lod = lod
+              if (slot.page !== job.page) publish(slot, job)
+              redraw()
+              if (band.coarse) break
+            }
+            if (band.more) {
+              const buffer = band.levels[band.levels.length - 1].buffer
+              job.port.postMessage(buffer, [buffer])
+            } else {
+              job.port?.close()
+              if (slot.page !== job.page) publish(slot, job)
+              slot.upload = slot.controller = null
+              decode()
+              redraw()
+            }
           }
-          gl.texSubImage2D(gl.TEXTURE_2D, job.level, 0, job.row, w, rows, gl.RGBA, gl.UNSIGNED_BYTE,
-            job.levels[job.level], 4 * w * job.row)
-          budget -= rows * w * 4
-          job.row += rows
-          if (job.row === h) { job.levels[job.level++] = null; job.row = 0 }
+          if (slot.upload) {
+            bind(slot, slot.page || blank)
+            if (job.queue.length && !job.early) return
+          }
         }
-        if (slot.page) gl.deleteTexture(slot.page)
-        slot.page = job.page
-        slot.upload = slot.controller = null
-        decode()
-        redraw()
+      } finally {
+        if (schedule) {
+          if (granted > budget) {
+            const gap = previousUpload ? (began-previousUpload)*1000 : 0
+            grants[kind] = schedule(grants[kind], granted-budget, (performance.now()-began)*1000, gap, kind)
+            previousUpload = began
+          } else previousUpload = 0
+        }
       }
     },
   }

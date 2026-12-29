@@ -127,6 +127,16 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.stage()
 }
 
+// During packing only. With no clip stack this slot is scratch. Clear it
+// before publishing the list, including on an unsuccessful finish.
+fn classify(mut lists: [Canvas]) {
+    if CLIPS == 0 && rend.play.PLACES > 0 { lists[0].rest[DEPTH] = 1 }
+}
+
+fn shader_hint(lists: [Canvas]) -> u32 {
+    if CLIPS == 0 { lists[0].rest[DEPTH] } else { 0 }
+}
+
 /// Each list identifies its own pictures, even after the next tick changes them.
 // Pass the slice through. Taking another Canvas value here exceeds the stack for large lists.
 fn picture_pages(mut lists: [Canvas], places: [u32]) {
@@ -151,7 +161,7 @@ pub fn Canvas.finish(mut c: Canvas) -> bool {
     let from = c.room() - c.lights.to_u64()
     let to = c.count.to_u64()
     if from != to { for i in 0..c.lights.to_u64() { c.quads[to + i] = c.quads[from + i] } }
-    if CLIPS != 0 { c.pack_boxes() }
+    if CLIPS != 0 { c.pack_boxes() } else { c.rest[DEPTH] = 0 }
     c.refused == 0
 }
 
@@ -661,10 +671,21 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
         return
     }
     if c.plain == 0 { c.free = 1 }
+    if CLIPS == 0 && rend.play.PLACES > 0 {
+        c.rest[DEPTH] &= simple_quad(q.kind, q.effect)
+    }
     c.quads[at] = Quad.fill(x, y, w, h, q)
     if clip != 0 { c.quads[at].effect |= clip << 24 }
     if ATLAS_PAGES > 1 && q.part != 0 { c.quads[at].effect |= c.sheet & 0xf00000 }
     c.count += 1
+}
+
+// Turns, tint, additive blending, filtering, mirrors and flash use the
+// same code in both programs. Higher kinds, unknown flags and outlines
+// must reach the full shader. Fold this into packing, never rescan a list.
+@inline(always)
+fn simple_quad(kind: u32, effect: u32) -> u32 {
+    if (kind & 0xffff & ~(SPRITE | ADD | FINE | MIRROR)) == 0 && (effect & 0xffc00) == 0 { 1 } else { 0 }
 }
 
 fn in_atlas(from: Rect) -> bool {

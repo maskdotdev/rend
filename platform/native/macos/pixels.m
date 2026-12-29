@@ -1535,6 +1535,9 @@ int main(int argc, char **argv) {
         }
         [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @NO}];
         [NSApplication sharedApplication];
+#ifdef REND_QUADS
+        quads_start();
+#endif
         host = [Host new];
         NSApp.delegate = host;
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]; // Also outside an app bundle.

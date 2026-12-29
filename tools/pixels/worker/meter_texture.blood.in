@@ -1,0 +1,31 @@
+namespace worker_entry
+
+fn meter_page(path: str, atlas: bool) -> Texture needs { std.sys.Fs } fails { ProbeBroken } {
+    let image = meter_texture(path, atlas)?
+    if atlas && (image.width % 8 != 0 || image.height % 8 != 0) {
+        fail ProbeBroken { message: "Both sides of the atlas need a multiple of 8" }
+    }
+    let count = image.pixels.len()
+    let pixels = Vec.filled(if atlas { count / 64 * 85 } else { count }, 0u32)
+    for i in 0..count {
+        let rgba = image.pixels[i]
+        let a = rgba >> 24
+        let r = ((rgba & 255) * a + 127) / 255
+        let g = (((rgba >> 8) & 255) * a + 127) / 255
+        let b = (((rgba >> 16) & 255) * a + 127) / 255
+        pixels[i] = r | (g << 8) | (b << 16) | (a << 24)
+    }
+    if atlas && worker_entry.quads.prepare(mut pixels, image.width.to_u32()) != 1 {
+        fail ProbeBroken { message: "Cannot prepare atlas $path" }
+    }
+    Texture { width: image.width, height: image.height, pixels }
+}
+
+fn MeterLens.load(mut lens: MeterLens) needs { std.sys.Fs } fails { ProbeBroken } {
+    let atlas = meter_page(@ATLAS@, true)?
+    let back = meter_page(@BACKGROUND@, false)?
+    lens.atlas_width = atlas.width.to_u32()
+    lens.back_width = back.width.to_u32()
+    lens.atlas = move atlas.pixels
+    lens.back = move back.pixels
+}

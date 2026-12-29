@@ -5,6 +5,9 @@
 #   ./rend build           print the path to the current release binary
 #   ./rend new DIR         create a standalone playable Blood game
 #   ./rend games           list projects and their recording formats
+#   ./rend render GAME     render packet frames on stdin to RGBA on stdout
+#   ./rend pack GAME       pack a file-based presentation and print its path
+#   ./rend font TYPE PATH OPTIONS   generate an atlas or square pages and print the Blood table
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend dev GAME        play a game while you edit its rules and art
 #   ./rend run GAME        play a game on this computer
@@ -158,7 +161,7 @@ if [ "${1:-}" = --renderer ]; then
     shift 2
     case $1 in
         export) if [ "$2" = check ]; then REND_RENDERER_GAME=${3:-}; else REND_RENDERER_GAME=$2; fi ;;
-        dev|run|live|playtest|replay|fork|check|pace|devices|inspect|test|share) REND_RENDERER_GAME=$2 ;;
+        dev|run|live|pack|render|playtest|replay|fork|check|pace|devices|inspect|test|share) REND_RENDERER_GAME=$2 ;;
         riftfall) REND_RENDERER_GAME=riftfall ;;
         *) die 'Choose a game command, such as ./rend --renderer quads run riftfall.' ;;
     esac
@@ -170,7 +173,7 @@ if [ "${1:-}" = --renderer ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/new|help/games|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/line|help/runs) shift; set -- "$1" --help ;;
+    help/new|help/games|help/pack|help/render|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/line|help/runs) shift; set -- "$1" --help ;;
 esac
 # Tells a game from a file or a command that older tools take in the same place.
 is_game() {
@@ -182,7 +185,7 @@ is_game() {
 recording_command=
 game_command=
 case ${1:-} in
-    inspect|fork|check|tune) recording_command=1 ;;
+    inspect|fork|check|tune|render) recording_command=1 ;;
     run|runs) game_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay)
@@ -345,24 +348,24 @@ run_blood_compiler() {
 fingerprint() (
     cd "$root" || exit 1
     if command -v sha256sum >/dev/null 2>&1; then
-        set -- sha256sum
+        hash=sha256sum
     else
-        set -- shasum -a 256
+        hash='shasum -a 256'
     fi
-    sources=$(find workspace.blood package.lock engine examples/targets tools/cli \
+    sources=$(find workspace.blood package.lock "$@" \
         -type f \( -name '*.blood' -o -name package.lock -o -name '*.[chm]' \) \
-        -exec "$@" {} +) || exit 1
+        -exec $hash {} +) || exit 1
     key=$({
         printf '%s\n' "$toolchain"
         uname -sm
         printf '%s\n' "$sources" | LC_ALL=C sort
-    } | "$@") || exit 1
+    } | $hash) || exit 1
     printf '%s\n' "${key%% *}"
 )
 
 # Sets cli to a binary built from the current sources, or exits.
 select_cli() {
-    key=$(fingerprint) || die 'could not read the sources. Try again.'
+    key=$(fingerprint engine examples/targets tools/cli) || die 'could not read the sources. Try again.'
     cli=$state/bin/$key/rend
 }
 
@@ -434,11 +437,13 @@ projects_key() (
     if command -v sha256sum >/dev/null 2>&1; then hash=sha256sum; else hash='shasum -a 256'; fi
     sources=$($hash "$@") || exit 1
     # A built resolver stays usable when the build tools are offline (e.g. export check).
-    digest=$({ uname -sm; printf '%s\n' "$blood_version" "$sources"; } | $hash) || exit 1
+    digest=$({ printf '%s\n' "$project_platform" "$blood_version" "$sources"; } | $hash) || exit 1
     printf '%s\n' "${digest%% *}"
 )
 
 select_projects() {
+    # The resolver cache and worker target must describe the same host.
+    project_platform=$(uname -sm) || die 'could not identify host'
     key=$(projects_key "$root/tools/export/projects") || die 'could not read project tool sources'
     projects=$state/projects/$key/projects
 }
@@ -470,10 +475,39 @@ build_projects() {
     mv -f "$stage/resolver" "$projects"
 }
 
+# Font generation alone needs the locked Blood Brotli decoder.
+select_fonts() {
+    key=$(toolchain=$blood_version fingerprint tools/art/fonts tools/export/projects/src tools/export/projects/package.blood) || die 'could not read font sources'
+    fonts=$state/fonts/$key/fonts
+}
+
+build_fonts() {
+    select_fonts
+    [ ! -x "$fonts" ] || return 0
+    need_clang 16 'Native builds'
+    prepare_packages
+    built=$key
+    mkdir -p "$state/fonts/$built"
+    (cd "$root" && "$blood" build fonts.main --release -o "$state/fonts/$built/new") </dev/null >&2 || die 'font tool build failed'
+    select_fonts
+    [ "$key" = "$built" ] || die 'font sources changed during the build. Try again.'
+    mv -f "$state/fonts/$key/new" "$fonts"
+}
+
 project_command=${1:-}
 if [ -n "$recording_command" ]; then project_command=playtest; fi
 case $project_command in
-    new|games|playtest|projects-path)
+    font|font-path)
+        select_fonts
+        if [ ! -x "$fonts" ]; then
+            find_blood
+            with_build_lock build_fonts
+        fi
+        if [ "$1" = font-path ]; then printf '%s\n' "$fonts"; exit; fi
+        shift
+        exec "$fonts" "$root" "$@"
+        ;;
+    new|games|pack|playtest|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood
@@ -483,10 +517,20 @@ case $project_command in
         if [ "$project_command" = playtest ]; then
             [ -n "${blood:-}" ] || find_blood
             REND_BLOOD=$blood
-            case $(uname -s) in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; *) REND_OS=$(uname -s) ;; esac
-            case $(uname -m) in arm64|aarch64) REND_ARCH=arm64 ;; x86_64) REND_ARCH=x64 ;; *) REND_ARCH=$(uname -m) ;; esac
-            REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+            REND_OS=${project_platform% *}
+            case $REND_OS in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; esac
+            REND_ARCH=${project_platform##* }
+            case $REND_ARCH in arm64|aarch64) REND_ARCH=arm64 ;; x86_64) REND_ARCH=x64 ;; esac
+            if [ "$1" != render ]; then
+                REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+            fi
             export REND_BLOOD REND_OS REND_ARCH REND_PROCESSORS
+        fi
+        if [ "$1" = render ] && [ "${2:-}" != --help ] && [ "${2:-}" != -h ]; then
+            worker=$("$projects" "$root" "$(pwd -P)" "$@" </dev/null) || exit $?
+            cd "$root"
+            if [ "${3:-}" = --stream ]; then exec "$worker" paint-stream; fi
+            exec "$worker" paint-frames
         fi
         exec "$projects" "$root" "$(pwd -P)" "$@"
         ;;

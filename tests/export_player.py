@@ -158,6 +158,17 @@ class Player(unittest.TestCase):
         for player in "sdl", "both", "", ["blood"]:
             self.refuse(f"no {player!r} player for macos arm64", "macos", "arm64", player=player)
 
+    def test_separate_stream_decoder(self):
+        for target, arch, name, library, wrong, program in [
+            ("windows", "arm64", "stream.dll", pe(0xAA64, flags=0x2022), pe(0x8664, flags=0x2022), PE_ARM),
+            ("macos", "x64", "Sunskip.app/Contents/Frameworks/stream.dylib",
+             mach_o(0x01000007, 6), mach_o(0x0100000C, 6), MACH_X64),
+        ]:
+            self.check(target, arch, {name: library}, stream_library=True)
+            self.refuse("there is no", target, arch, stream_library=True)
+            self.refuse("is built for", target, arch, {name: wrong}, stream_library=True)
+            self.refuse("is not a", target, arch, {name: program}, stream_library=True)
+
     def test_unknown_requests_are_refused(self):
         with zipfile.ZipFile(io.BytesIO(), "w") as archive:
             for target, arch, reason in ("web", "x64", "no native player"), ("linux", "x86", "unknown architecture"):

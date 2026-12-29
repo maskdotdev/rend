@@ -1,6 +1,7 @@
 // node tests/games/pictures.mjs [GAME...]
 // Compares the pictures that tools/shade draws with those of the players' own presenter in Chromium, for every game that
 // draws packets and for the Moth of docs/worlds.md. Needs Playwright in .rend/qa. What differs lands in .rend/qa/runs.
+import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -21,6 +22,8 @@ import { differ } from "../shade/webgl.mjs"
 const MEAN = 0.01, OFF = 0.0005, MOVED = 0.005, MOMENTS = 12
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), chosen = process.argv.slice(2), light = moth()
+const native = chosen[0] === "--blood"
+if (native) chosen.shift()
 process.chdir(root)
 const games = [...catalog().filter(({ presentation }) => presentation), light], label = game => game === light ? "moth" : game.name
 for (const name of chosen) if (!games.some(game => label(game) === name)) throw Error(`Choose from ${games.map(label).join(", ")}`)
@@ -39,7 +42,8 @@ try {
     for (const policy of policies.slice(0, 2).keys()) {
       const { bytes, inputs } = playtest(world, { seed: policy + 1, policy, limit: 7200 })
       const { shots } = capture(world, world.codec.openTape(bytes), spread(inputs, MOMENTS), () => world.draw())
-      const frames = shots.map(({ pixels }) => pixels), { pictures: ours, drawnBy } = await develop(game, frames)
+      const frames = shots.map(({ pixels }) => pixels)
+      const { pictures: ours, drawnBy } = native ? nativeFrames(game, frames) : await develop(game, frames)
       if (drawnBy) throw Error(`${name} was drawn by ${drawnBy}`)
       await pictures(game, async present => {
         for (const [i, frame] of frames.entries()) {
@@ -67,3 +71,13 @@ try {
     else console.log(`${summary}, largest ${most("most")}, average up to ${most("mean").toFixed(4)}, up to ${(100 * most("off")).toFixed(3)}% of pixels off by more than 1, up to ${(100 * most("moved")).toFixed(3)}% one pixel over`)
   }
 } finally { tidy() }
+
+// Require the Blood renderer itself. A host fallback would test a different implementation.
+function nativeFrames(game, frames) {
+  const size = game.width * game.height * 4
+  const data = execFileSync("./rend", ["render", game.home], {
+    input: Buffer.concat(frames), maxBuffer: size * frames.length + 1024,
+  })
+  if (data.length !== size * frames.length) throw Error("Incomplete native frame batch")
+  return { pictures: frames.map((_, i) => data.subarray(i * size, (i + 1) * size)) }
+}

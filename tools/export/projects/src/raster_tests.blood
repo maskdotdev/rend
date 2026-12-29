@@ -1,0 +1,28 @@
+namespace projects
+
+test "the native rasterizer follows the fragment source and refuses a changed projection" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let raw = std.json.Value.parse(r#"{"home":"examples/wispwake","renderer":"stage","width":960,"height":540,"presentation":{"material":[0,1,1,0]}}"#)?
+        let (stage, smooth, _) = raster_program(root, raw)?
+        assert stage.contains("fn shade_square(") && !smooth
+        let shaders = std.json.Value.parse(r#"{"material":[0,1,1,0],"fragment":["@engine/shaders/draw.frag","@engine/shaders/plain.frag"]}"#)?
+        let other = assess_with(raw, "presentation", shaders)
+        let (plain, _, _) = raster_program(root, other)?
+        assert plain != stage
+        let vertex = assess_with(shaders, "vertex", string_value("@engine/shaders/quads.vert"))
+        let refused = try {
+            let _ = raster_program(root, assess_with(raw, "presentation", vertex))?
+            ""
+        } catch { Invalid { message } => message }
+        assert refused.starts_with("engine/shaders/quads.vert:1:")
+    }
+}
+
+test "an unsupported material names its part and line" {
+    let refused = try {
+        let _ = shade_compile([("header.frag", "out vec4 oColor;"), ("game.frag", "void main(){\n  switch(1){}\n}")])?
+        ""
+    } catch { Invalid { message } => message }
+    assert refused.starts_with("game.frag:2: Rend cannot draw switch")
+}

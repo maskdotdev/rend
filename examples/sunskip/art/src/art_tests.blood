@@ -1,0 +1,115 @@
+namespace sunskip_art
+
+// The committed pictures came from the JavaScript recipe. They are the reference for this one.
+
+/// The cells in which two atlases of the same size differ, with the first pixel of each.
+priv fn differing(cells: [Cell], drawn: Canvas, rows: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for cell in cells {
+        let count = 0u64
+        let first = ""
+        for y in cell.y..cell.y + cell.height {
+            for x in cell.x..cell.x + cell.width {
+                let at = (y * (drawn.width * 4 + 1) + 1 + x * 4).to_u64()
+                if std.bytes.load_u32_be(rows, at) != drawn.data[(y * drawn.width + x).to_u64()] {
+                    if count == 0 { first = "${x - cell.x},${y - cell.y}" }
+                    count += 1
+                }
+            }
+        }
+        if count > 0 { out.push("${cell.name}: ${count} pixels from ${first}") }
+    }
+    out
+}
+
+test "the committed atlas shows what the recipe draws" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let cells = atlas_cells()?
+        let atlas = draw_atlas(cells)?
+        let bytes = std.sys.Fs.read("${root}/examples/sunskip/assets/atlas.png")?
+        let .Some(saved) = png_open(bytes, 512 * 256 * 4 + 256) else { return assert false }
+        assert saved.head == png_head(atlas, false)
+        assert std.text.join(differing(cells, atlas, saved.rows), "\n") == ""
+        // Everything outside the cells is empty as well.
+        assert png_shows(bytes, atlas, false)?
+    }
+}
+
+test "the committed icons show what the recipe draws" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let view = draw_favicon()?
+        assert png_shows(std.sys.Fs.read("${root}/examples/sunskip/assets/favicon.png")?, view, true)?
+        assert png_shows(std.sys.Fs.read("${root}/examples/sunskip/assets/icon.png")?, draw_icon(view)?, true)?
+    }
+}
+
+priv fn tiny(color: u32) -> Picture {
+    let c = canvas_new(3, 2)
+    put(mut c, 1, 0, color)
+    put_alpha(mut c, 2, 1, 0x4a1f55, 40)
+    Picture { file: "tiny.png", canvas: c, opaque: false }
+}
+
+test "a file that shows its picture keeps its bytes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/a")?
+        let drawn = [tiny(0xff8a4c)]
+        assert prepare("/a", drawn, true)?.len() == 1
+        assert !std.sys.Fs.exists("/a/tiny.png")?
+        assert prepare("/a", drawn, false)?.len() == 1
+        assert prepare("/a", drawn, false)?.len() == 0
+        // The same rows from another compressor. A new package for them would only empty the caches.
+        let other = png_packed(drawn[0].canvas, false, std.compress.deflate.deflate_zlib_level(png_rows(drawn[0].canvas, false)?, 0))
+        assert other != std.sys.Fs.read("/a/tiny.png")?
+        std.sys.Fs.write("/a/tiny.png", other)?
+        assert prepare("/a", drawn, false)?.len() == 0
+        assert std.sys.Fs.read("/a/tiny.png")? == other
+    }
+}
+
+test "a changed or damaged file is drawn again" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/a")?
+        let before = [tiny(0xff8a4c)]
+        let after = [tiny(0xff8a4d)]
+        assert prepare("/a", before, false)?.len() == 1
+        let old = std.sys.Fs.read("/a/tiny.png")?
+        // One step of one channel is another picture. Checking for it writes nothing.
+        assert prepare("/a", after, true)?.len() == 1
+        assert std.sys.Fs.read("/a/tiny.png")? == old
+        assert prepare("/a", after, false)?.len() == 1
+        assert std.sys.Fs.read("/a/tiny.png")? != old
+        for size in [0u64, 7, 40, old.len() - 1] {
+            std.sys.Fs.write("/a/tiny.png", old.slice(0, size))?
+            assert prepare("/a", before, false)?.len() == 1
+            assert std.sys.Fs.read("/a/tiny.png")? == old
+        }
+    }
+}
+
+test "a picture with a hole cannot be opaque" {
+    let told = try {
+        let _ = png_rows(tiny(0xff8a4c).canvas, true)?
+        "drawn"
+    } catch { Invalid { message } => message }
+    assert told == "Pixel 0,0 is not opaque"
+}
+
+test "a sprite cannot leave its canvas" {
+    let small = canvas_new(4, 4)
+    let told = try {
+        blit(mut small, canvas_new(2, 2), 3, 0, 1)?
+        "copied"
+    } catch { Invalid { message } => message }
+    assert told == "2x2 at 3,0 leaves the 4x4 canvas"
+}
+
+test "dice and rounding match JavaScript" {
+    // The published first value of mulberry32 for the seed 0.
+    let dice = Dice { state: 0 }
+    assert roll(mut dice) == 0.26642920868471265
+    assert nearest(2.5) == 3 && nearest(-2.5) == -2 && nearest(-0.4) == 0 && nearest(0.49999999999999994) == 0
+    assert distance(3.0, -4.0) == 5.0 && distance(0.0, 0.0) == 0.0
+}

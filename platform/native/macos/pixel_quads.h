@@ -4,6 +4,10 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include "pixel_packets.h"
 
+// Optionally start the device and shaders while the host opens the game.
+// Only packet_prepare or packet_close may follow until that work is joined.
+void quads_start(void);
+
 // Request the next display surface ahead of time during animation. At most one request is outstanding.
 void quads_ask(CAMetalLayer *layer);
 // One budget for both resources. If the last refresh already waited for this request, only poll.

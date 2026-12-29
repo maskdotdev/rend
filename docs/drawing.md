@@ -58,7 +58,7 @@ Mix pages freely in one draw call. Each page takes four bytes per pixel on the g
 
 ## Load pictures during play
 
-For a typed game on the web, reserve places after the permanent atlas pages.
+For a typed game on the web or in a native SDL export, reserve places after the permanent atlas pages.
 Put `pictures` beside `presentation` in `export.json`.
 
 ```json
@@ -75,6 +75,14 @@ Ask for a file by [number in the world](worlds.md#ask-for-a-picture). A place st
 empty and becomes empty again the tick its request changes. Until the world
 hears that the file has arrived, choosing that page refuses the picture. Keep
 drawing the old room from one place while asking for the next room in another.
+
+[Optional GPU compression](worlds.md#compress-streamed-textures) is lossy. Blood
+builds the levels from premultiplied pixels before compressing each level.
+Inspect alpha edges, fine text and sharp color changes on each target before
+enabling it. The headless reference uses the original colors. Quad games
+can opt into build-time compression for permanent atlas pages with
+`presentation.blocks`. Backdrops and single-channel font masks keep their
+existing formats.
 
 ## Draw from the world
 
@@ -179,11 +187,17 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 Letters are sharp at every size and turn, and come from the atlas like any sprite. Put a font into free space there once:
 
 ```sh
-npm --prefix tools/art ci
-node tools/art/font.mjs examples/GAME/assets/atlas.png '{"x":0,"y":512,"w":512,"h":512,"namespace":"GAME"}' > examples/GAME/src/face.blood
+npm --prefix tools/art ci --omit=dev
+./rend font latin examples/game/assets/atlas.png '{"x":0,"y":512,"w":512,"h":512,"namespace":"game"}' > examples/game/src/face.blood
 ```
 
-The atlas grows when the area reaches past it, and everything else in it stays. The Blood file holds the constant `FACE`, which `namespace` makes complete. Without it the command prints the constant alone, to paste. `family` and `weight` choose a font from `tools/art/package.json`, by default Fira Sans at 600. It covers ASCII and À to ÿ. List others in `more`, such as `"“”’…—€"`. `em` is the size of the letters in the atlas. The default of 48 texels suits text of 12 to 200 pixels. All 159 letters take 512 by 503 texels and about 103 kB. For less, 40 takes 512 by 394 and 85 kB, and its corners get rounder in large letters.
+The install supplies two Fontsource families. The native Blood command reads the WOFF2 directory, decompresses Brotli, reconstructs the quadratic outlines, measures the supported kerning pairs, rasterizes the glyphs and computes their signed distances. The tools target the pinned subsets. For a font supplied directly in a game recipe, use a [TrueType file](pixels.md). To run the independent Canvas comparisons or rebuild older artwork, use `npm --prefix tools/art ci --include=dev`.
+
+The atlas grows when the area reaches past it, and everything else in it stays. The Blood file holds the constant `FACE`, which `namespace` makes complete. Without it the command prints the constant alone, to paste. `family` and `weight` choose a font from `tools/art/package.json`, by default Fira Sans at 600. It covers ASCII and À to ÿ. List others in `more`, such as `"“”’…—€"`. `em` is the size of the letters in the atlas. The default of 48 texels suits text of 12 to 200 pixels. All 159 letters use 512 by 503 texels. A new 512 by 512 font-only PNG takes about 88 kB. With `em` set to 40, the letters use 512 by 394 texels and the PNG takes about 73 kB. The corners get rounder in large letters.
+
+For a dedicated Latin atlas, `"sharp": true` in the quads presentation avoids allocating smaller copies. The distance shader always reads level zero. A 512 by 512 RGBA texture then takes 1 MiB. The switch also affects every sprite, so leave it off on a mixed atlas that needs smooth downscaling.
+
+To stamp outlined capitals for `Canvas.text` into an existing image, run `./rend font letters atlas.png '{"x":0,"y":0,"w":20,"h":27,"columns":18}'`. It prints a `rend.Letters` value. Both atlas commands replace only the selected rectangle and publish the finished PNG atomically.
 
 ```blood
 c.centered(FACE, "Night falls", 480, 200, 64, 0xffffffff)
@@ -209,15 +223,17 @@ For a web game, keep the Latin font in the atlas and [load pictures](#load-pictu
 
 ```sh
 npm --prefix ../../tools/art/noto ci
-node ../../tools/art/squares.mjs art '{"language":"jp","namespace":"game","letters":"新しい冒険を始める"}' > src/jp.blood
+../../rend font squares art '{"language":"jp","namespace":"game","letters":"新しい冒険を始める"}' > src/jp.blood
 ```
 
 Use your package name for `namespace`. The second command writes numbered WebP files, prints their paths on standard error and writes the constant `JP` into the Blood file. Put the paths in `export.json` in that order.
 
 ```json
 "presentation": { "squares": true },
-"pictures": { "places": 2, "files": ["art/jp-1.webp"] }
+"pictures": { "places": 2, "fonts": true, "files": ["art/jp-1.webp"] }
 ```
+
+Set `pictures.fonts` only when every streamed file is a square-letter page. Blood extracts the alpha mask at build time. Both served and offline games deliver compressed row differences, so the worker can recover the mask without a browser bitmap or a color canvas. WebGL stores it in one R8 level. The letter shader reads that level at every size. A full page at the default settings is 992 × 992 and uses 984,064 bytes of texture storage. Static atlases keep their colors. Leave the flag out when a streamed page can also supply a sprite or a material. These settings leave the picture numbers and the recording protocol unchanged.
 
 - Choose `jp`, `kr`, `sc` or `tc` for Noto Sans Japanese, Korean, simplified Chinese or traditional Chinese. The default `weight` is 500. `name` changes the constant's name.
 - List just the square characters in `letters`, including punctuation. The tool names any it cannot paint. For chat, replace `letters` with `"set":"all"` for all the square letters in that font, or `"set":"hangul"` for the 11,172 Korean syllables. Use precomposed letters.
@@ -251,12 +267,14 @@ Each square takes one full step on the same baseline as the Latin letters. A squ
 
 `paragraph` and `fit` can break between ideographs and kana. They keep an opening bracket with what follows, and closing marks and small kana with what precedes, even if that group is wider than the line. Korean and Latin break at spaces. A word longer than the line is cut. This draws horizontal text without shaping or ruby.
 
-**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. With the defaults, a full 992 × 992 picture holds 361 letters and takes 4.99 MiB on the card with its smaller copies. Here are the downloads for the most common kana and ideographs.
+**Cost.** The table in the module takes six bytes per character, 18,000 for 3,000 letters and 42,000 for 7,000. The tool packs Fontsource's common groups first. A full default page holds 361 letters. Two resident 992 × 992 pages with `pictures.fonts` take 1.88 MiB of texture data together. The general color path takes 4.99 MiB per page including smaller copies. The worker also needs temporary space during [decoding and upload](engineering-plan.md#font-memory-budgets). These are the compressed mask bytes for the first two full pages of each common group at the default size, before base64 encoding in an offline game.
 
 | Language | First 361 letters | Next 361 |
 | --- | ---: | ---: |
-| Japanese | 188,848 bytes | 216,096 |
-| Simplified Chinese | 189,530 bytes | 215,288 |
+| Japanese | 160,575 | 185,064 |
+| Korean | 123,192 | 130,669 |
+| Simplified Chinese | 162,690 | 186,947 |
+| Traditional Chinese | 172,357 | 197,986 |
 
 A line with rare letters may ask for many more files. Watch `w.pages.short`. A served game fetches only the files it asks for. An offline export carries them all. See [the four menus and chat](../tests/games/library/src/library.blood) and [the test that makes their pictures](../tests/games/squares.mjs).
 
@@ -525,6 +543,7 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 | 36, 37 | Width and height of the stage |
 | 38 | How many clip boxes follow the lights, 0 to 255 |
 
+For adaptive streamed pictures without clipping or custom materials, Blood can certify a list of solids and sprites without outlines while it packs the quads. A typed host may supply one word of presenter scratch in the otherwise unused wall buffer. A value of 1 permits the simple shader. A missing hint or any other value selects the full shader. The draw list, world and recording are identical either way.
 
 In the 44-byte RPA1 footer for quads only, the word at byte 28 equals 1 for an all-sharp atlas. Zero keeps the usual three smaller copies. The list already contains the chosen filtering for each sprite.
 

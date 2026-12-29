@@ -1,0 +1,158 @@
+namespace projects
+
+// Count straight RGBA in six-bit bins. Fit the palette in premultiplied
+// space so nearly invisible colors don't displace more useful ones.
+priv struct PaletteSpot {
+    count: u64 = 0, weight: f64 = 0.0, color: [f64;4] = [0.0f64;4], near: u64 = 0
+}
+priv struct PaletteGroup {
+    ids: Vec<u64>, center: [f64;4] = [0.0f64;4], variance: f64 = 0.0, axis: u64 = 0
+}
+priv fn palette_key(src: [u8], i: u64) -> u32 {
+    if src[i+3] < 4 { return 0 }
+    1+((src[i].to_u32()>>2)<<18)+((src[i+1].to_u32()>>2)<<12)+((src[i+2].to_u32()>>2)<<6)+(src[i+3].to_u32()>>2)
+}
+priv fn palette_group(spots: [PaletteSpot], move ids: Vec<u64>) -> PaletteGroup {
+    let group = PaletteGroup { ids:move ids }
+    let weight = 0.0f64
+    let squares = [0.0f64;4]
+    for i in group.ids.view_of() {
+        let w = spots[i].weight
+        weight += w
+        for c in 0..4 {
+            let v = spots[i].color[c]
+            group.center[c] += w*v
+            squares[c] += w*(v*v)
+        }
+    }
+    for c in 0..4 {
+        let m = group.center[c]
+        group.center[c] = m/weight
+        let variance = squares[c]-m*m/weight
+        if variance > group.variance { group.variance = variance; group.axis = c }
+    }
+    group
+}
+priv fn palette_split(spots: [PaletteSpot]) -> Vec<[f64;4]> {
+    let groups: Vec<PaletteGroup> = [palette_group(spots,move [i for i in 0..spots.len()])]
+    // Stable ties matter. New children precede all older groups.
+    let order: Vec<u64> = [0]
+    while order.len() < 256 {
+        for i in 1..order.len() {
+            let id = order[i]
+            let j = i
+            while j > 0 && groups[order[j-1]].variance < groups[id].variance {
+                order[j] = order[j-1]
+                j -= 1
+            }
+            order[j] = id
+        }
+        let id = order[0]
+        if groups[id].variance <= 0.0 { break }
+        let axis = groups[id].axis
+        let cut = groups[id].center[axis]
+        let low: Vec<u64> = []
+        let high: Vec<u64> = []
+        for i in groups[id].ids.view_of() {
+            if spots[i].color[axis] <= cut { low.push(i) } else { high.push(i) }
+        }
+        if low.is_empty() || high.is_empty() { break }
+        groups[id] = palette_group(spots,move low)
+        order.push(0)
+        let j = order.len()-1
+        while j > 1 { order[j] = order[j-1]; j -= 1 }
+        order[1] = groups.len()
+        groups.push(palette_group(spots,move high))
+    }
+    [groups[i].center for i in order.view_of()]
+}
+priv fn palette_fit(mut spots: Vec<PaletteSpot>, mut centers: Vec<[f64;4]>) {
+    for _ in 0..6 {
+        let sums = [[0.0f64;4];256]
+        let weights = [0.0f64;256]
+        for i in 0..spots.len() {
+            let p = spots[i].color
+            let best = 1.0e30f64
+            let near = 0u64
+            for j in 0..centers.len() {
+                let a = p[0]-centers[j][0]
+                let b = p[1]-centers[j][1]
+                let c = p[2]-centers[j][2]
+                let d = p[3]-centers[j][3]
+                let score = a*a+b*b+c*c+d*d
+                if score < best { best = score; near = j }
+            }
+            spots[i].near = near
+            let w = spots[i].weight
+            weights[near] += w
+            for c in 0..4 { sums[near][c] += w*p[c] }
+        }
+        for j in 0..centers.len() {
+            if weights[j] > 0.0 {
+                for c in 0..4 { centers[j][c] = sums[j][c]/weights[j] }
+            }
+        }
+    }
+}
+
+priv fn palette_png(src: [u8]) -> Vec<u8> fails { Invalid } {
+    if src.len() < 8 { fail packet_invalid("Missing palette dimensions") }
+    let width = packet_u32(src,0)
+    let height = packet_u32(src,4)
+    if width == 0 || height == 0 || width > 4096 || height > 4096 || src.len() != 8+width*height*4 {
+        fail packet_invalid("Invalid palette image dimensions")
+    }
+    let spots: Vec<PaletteSpot> = []
+    let index = Map.new<u32,u64>()
+    let pixels = Vec.filled<u32>(width*height,0)
+    for n in 0..pixels.len() {
+        let pos = 8+n*4
+        let key = palette_key(src,pos)
+        let i = index.lookup(key) ?? spots.len()
+        if i == spots.len() {
+            index.insert(key,i)
+            spots.push(PaletteSpot {})
+        }
+        pixels[n] = i.to_u32()
+        spots[i].count += 1
+        if key != 0 {
+            for c in 0..4 { spots[i].color[c] += src[pos+c].to_f64() }
+        }
+    }
+    for i in 0..spots.len() {
+        let n = spots[i].count.to_f64()
+        spots[i].weight = std.f64.sqrt(n)
+        let alpha = spots[i].color[3]/n
+        spots[i].color[3] = alpha
+        for c in 0..3 { spots[i].color[c] = spots[i].color[c]/n*alpha/255.0 }
+    }
+    let centers = palette_split(spots)
+    palette_fit(mut spots,mut centers)
+    let color = std.bytes.Bytes.new()
+    let alpha = std.bytes.Bytes.new()
+    for p in centers.view_of() {
+        for c in 0..3 {
+            let x = if p[3] > 0.0 { p[c]*255.0/p[3] } else { 0.0f64 }
+            color.push_byte(if x >= 255.0 { 255u8 } else { (x+0.5).to_u8() })
+        }
+        alpha.push_byte((p[3]+0.5).to_u8())
+    }
+    let rows = Vec.filled<u8>((width+1)*height,0)
+    for y in 0..height {
+        for x in 0..width { rows[y*(width+1)+1+x] = spots[pixels[y*width+x].to_u64()].near.to_u8() }
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(width.to_u32())
+    head.push_u32_be(height.to_u32())
+    head.push_bytes([8,3,0,0,0])
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([137,80,78,71,13,10,26,10])
+    packet_chunk("IHDR",head.view_of(),mut out)
+    packet_chunk("PLTE",color.view_of(),mut out)
+    packet_chunk("tRNS",alpha.view_of(),mut out)
+    let stream: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_zlib_level_into(rows,9,mut stream)
+    packet_chunk("IDAT",stream,mut out)
+    packet_chunk("IEND",[],mut out)
+    std.bytes.Bytes.into_vec(move out)
+}

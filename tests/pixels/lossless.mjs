@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { deflateSync, inflateSync } from "node:zlib"
 import { atlasPages } from "../../platform/web/quads.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
-import { alike, encoder, lighter, smaller } from "../../tools/pixels/lossless.mjs"
+import { alike, lighter, smaller, fontPage } from "../../tools/pixels/lossless.mjs"
 import { packAtlas } from "../../tools/pixels/packet-art.mjs"
 
 const width = 64, height = 40
@@ -28,7 +28,7 @@ function packed(pages) {
 }
 const art = block => inflateSync(block.subarray(4))
 
-test("pages get smaller and show the same", { skip: !encoder() && "FFmpeg with libwebp is missing" }, () => {
+test("pages get smaller and show the same", () => {
   const [a, b] = [png(disk(250)), png(disk(40))], one = smaller(a)
   assert.ok(one.length < a.length && one.toString("latin1", 8, 12) === "WEBP")
   // A page that no pipe takes at once. Browsers refuse one that says another length than it has.
@@ -53,4 +53,21 @@ test("another number of pages or another shader is not alike", () => {
   const a = png(disk(250)), one = art(packed([a])), changed = Buffer.from(one)
   changed[6] ^= 1
   assert.ok(alike(one, Buffer.from(one)) && !alike(one, changed) && !alike(one, art(packed([a, a]))))
+})
+
+test("Blood extracts only alpha from a PNG or lossless WebP for a streamed font", () => {
+  const pixels = disk(250), file = png(pixels), webp = smaller(file)
+  const mask = fontPage(file)
+  assert.deepEqual(fontPage(png(disk(40))), mask)
+  assert.deepEqual(fontPage(webp), mask)
+  const raw = inflateSync(mask)
+  assert.equal(raw.toString("latin1", 0, 4), "R8D1")
+  assert.deepEqual([raw.readUInt16LE(4), raw.readUInt16LE(6)], [width, height])
+  const alpha = raw.subarray(8)
+  for (let i = width; i < alpha.length; i++) alpha[i] += alpha[i - width]
+  assert.deepEqual(alpha, pixels.filter((_, i) => i % 4 === 3))
+  pixels[3] = 127
+  assert.notDeepEqual(fontPage(png(pixels)), mask)
+  assert.throws(() => fontPage(file.subarray(0, 24)), /PNG|page/i)
+  assert.throws(() => fontPage(encodePng({ width: 9, height: 8, data: Buffer.alloc(288) })), /multiples of 8/)
 })

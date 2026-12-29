@@ -1,7 +1,8 @@
 // Pictures of a game without a window. A game that draws its own pixels has them already. For one that draws packets this
 // opens the block that packet-art.mjs packs, the same one that every player gets, and hands it to tools/shade.
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { decodeWebP } from "../export/resolver.mjs"
 import { decodePng } from "../lib/png.mjs"
 import { painter, Refused } from "../shade/painter.mjs"
 import { artwork, root } from "./build.mjs"
@@ -12,18 +13,8 @@ import { backgroundPages } from "../../platform/web/quads.mjs"
 async function decode(bytes, name) {
   if (!bytes.length) return undefined
   if (bytes.toString("latin1", 0, 4) !== "RIFF") return decodePng(bytes, name)
-  // Only a WebP needs the canvas that tools/art already uses.
-  if (!existsSync(join(root, "tools/art/node_modules/@napi-rs/canvas"))) {
-    console.error(`rend: Reading ${name} needs the picture tools of tools/art. Installing them once with npm ci --prefix tools/art`)
-  }
-  try {
-    const { createCanvas, loadImage } = (await import("../art/pack.mjs")).loadCanvas()
-    const image = await loadImage(bytes), { width, height } = image, c = createCanvas(width, height).getContext("2d")
-    c.drawImage(image, 0, 0)
-    return { width, height, data: Buffer.from(c.getImageData(0, 0, width, height).data.buffer) }
-  } catch (error) {
-    throw Error(`${name} could not be read. It needs the picture tools of tools/art, so run npm ci --prefix tools/art. ${error.message.split("\n")[0]}`, { cause: error })
-  }
+  try { return decodeWebP(bytes) }
+  catch (error) { throw Error(`${name} could not be read. ${error.message}`, { cause: error }) }
 }
 
 /** The painter of a game with packets. See painter.mjs for `spots`. */

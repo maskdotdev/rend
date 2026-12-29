@@ -13,7 +13,7 @@ import { stampLetters } from "../../tools/art/letters.mjs"
 import { palettePng } from "../../tools/art/palette.mjs"
 
 const require = createRequire(new URL("../../tools/art/package.json", import.meta.url))
-const { createCanvas, loadImage, GlobalFonts } = require("@napi-rs/canvas")
+const { createCanvas, loadImage } = require("@napi-rs/canvas")
 const path = fileURLToPath(new URL("assets/atlas.png", import.meta.url))
 const palm = await loadImage(readFileSync(new URL("art/palm.png", import.meta.url)))
 const frames = fileURLToPath(new URL("../../.rend/driftline-cars/", import.meta.url))
@@ -218,5 +218,5 @@ function at(x, y, w, h, draw) {
   g.restore()
 }
 at(888, 454, 134, 56, barrier)
-console.log(stampLetters(g, GlobalFonts, { x: 888, y: 0, w: 22, h: 29, columns: 6, family: "fira-sans", weight: 800 }))
+console.log(stampLetters(g, { x: 888, y: 0, w: 22, h: 29, columns: 6, family: "fira-sans", weight: 800 }))
 writeFileSync(path, palettePng(g.getImageData(0, 0, WIDE, TALL).data, WIDE, TALL))

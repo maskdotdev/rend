@@ -40,20 +40,17 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { createRequire } from "node:module"
 import { extname, isAbsolute, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { deflateSync, inflateSync } from "node:zlib"
-import { decodeCue, encodeCue } from "../lib/cue.mjs"
-import { packPlate } from "../lib/plates.mjs"
-import { packTiles } from "../lib/tiles.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const here = fileURLToPath(new URL("./", import.meta.url))
 const require = createRequire(new URL("./package.json", import.meta.url))
 const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-  "lib/cue.mjs", "lib/plates.mjs", "lib/rans.mjs", "lib/tiles.mjs"].map(name => join(root, "tools", name))
+  "export/projects/src/packet_bytes.blood", "export/projects/src/packet_webp.blood", "export/projects/src/packet_vp.blood", "export/projects/src/packet_vp_kernel.blood", "export/projects/src/packet_rows.blood", "export/projects/src/packet_vp_tables.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_ttf.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
+  "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"].map(name => join(root, "tools", name))
 
-const MAGIC = 0x31544652, VERSION = 6
-const PLATES = 4, SPRITES = 16, SOUNDS = 24, WIDTHS = 48, IMAGES = 64
-const MAX_PLATES = 6, MAX_SOUNDS = 12, MAX_SIDE = 256, MAX_BYTES = 6 * 1024 * 1024
+const VERSION = 6
+const SOUNDS = 24
+const MAX_PLATES = 6, MAX_SOUNDS = 12, MAX_SIDE = 256
 
 function check(ok, where, why) {
   if (!ok) throw Error(where + " " + why)
@@ -172,11 +169,15 @@ function load({ home, width, height, audio } = {}) {
     }
     return { where, path: file(entry.file, where + ".file", ".webp", ".png"), width, height, count, scaled, smooth, diamond }
   })
-  const installed = JSON.parse(readFileSync(join(here, "package.json"), "utf8")).devDependencies
   list("fonts", Infinity, (entry, where) => {
+    if (entry?.file !== undefined) {
+      object(entry, where, ["file", "size"])
+      whole(entry.size, where + ".size", 4, 128)
+      return { where, path: file(entry.file, where + ".file", ".ttf"), size: entry.size }
+    }
     object(entry, where, ["family", "size"])
     const { family, size } = entry
-    check(typeof family === "string" && Object.hasOwn(installed, "@fontsource/" + family), where + ".family",
+    check(typeof family === "string" && ["cinzel", "fira-sans"].includes(family), where + ".family",
       `is not a font in tools/art/package.json: ${family}`)
     whole(size, where + ".size", 4, 128)
     return { where, family, size }
@@ -197,7 +198,12 @@ function load({ home, width, height, audio } = {}) {
 // Every file that can change the packed bytes. The lockfile covers fonts and the canvas.
 // `prepared` is the file made for a recipe that asks for one.
 export function artInputs(project, prepared) {
-  return [...new Set([...tools, ...load(project).files, ...(prepared ? [prepared] : [])])]
+  const { files, fonts } = load(project)
+  return [...new Set([...tools, ...files, ...fontInputs(fonts), ...(prepared ? [prepared] : [])])]
+}
+
+export function fontInputs(fonts) {
+  return [...new Set(fonts.filter(font => font.family).map(({ family }) => join(here, "strikes", family + ".rfs")))]
 }
 
 // Games without sprites or letters never need the canvas library.
@@ -231,26 +237,6 @@ export function wavSamples(wav, rate) {
   header.writeUInt32LE(size, 40)
   if (!header.equals(wav.subarray(0, 44))) throw Error(`Expected a plain mono 16-bit PCM WAV at ${rate} Hz`)
   return wav.subarray(44)
-}
-
-// Keep the original PCM whenever the predictor misses a sharp transient.
-// Test every clip against the actual 16-bit signal before including it.
-function soundBlock(pcm) {
-  for (const width of [5, 6, 7]) {
-    const stream = encodeCue(pcm, width)
-    if (stream.length >= pcm.length) break
-    const decoded = decodeCue(stream, pcm.length / 2, width)
-    let noise = 0, energy = 0, peak = 0
-    for (let at = 0; at < pcm.length; at += 2) {
-      const x = pcm.readInt16LE(at)
-      const error = x - decoded.readInt16LE(at)
-      peak = Math.max(peak, Math.abs(error))
-      noise += error * error
-      energy += x * x
-    }
-    if (peak < 1000 && noise * 1585 <= energy) return { stream, width }
-  }
-  return { stream: pcm, width: 0 }
 }
 
 function sized(image, where) {
@@ -352,19 +338,25 @@ function letters({ createCanvas }, { where, family, size }) {
 }
 
 // The game receives the stream as it was compressed. Only the length in front becomes a count of bytes.
-function repack(path) {
-  const bytes = readFileSync(path)
-  const { buffer: raw, engine } = inflateSync(bytes.subarray(4), { info: true, maxOutputLength: MAX_BYTES })
-  const length = bytes.readUInt32LE(0)
-  if (!raw.length || raw.length % 4 || ![raw.length, raw.length / 4].includes(length)) throw Error("its length is wrong")
-  if (engine.bytesWritten !== bytes.length - 4) throw Error("it has data after the art")
-  bytes.writeUInt32LE(raw.length)
-  return { bytes, report: { prepared: { bytes: raw.length, compressed: bytes.length - 4 } } }
+async function repack(path, output) {
+  const { projects } = await import("../export/resolver.mjs")
+  const length = projects("pack-prepared", [path, output])
+  const bytes = readFileSync(output)
+  return { bytes, report: { prepared: { bytes: length, compressed: bytes.length - 4 } } }
 }
 
 // Presentation adapters can use the same trimmed sprites and glyph masks
 // before packing, without decoding the pixel stream a second time.
-export function pictureCells(project) {
+export async function pictureCells(project) {
+  const { path } = load(project)
+  if (existsSync(path)) {
+    const { readPictureCells } = await import("../export/resolver.mjs")
+    return readPictureCells(project)
+  }
+  return canvasCells(project)
+}
+
+export function canvasCells(project) {
   const { sprites, fonts } = load(project)
   return cells(sprites, fonts)
 }
@@ -379,89 +371,53 @@ async function cells(sprites, fonts) {
   return { tiles, type }
 }
 
-export async function pack(project, prepared) {
-  const { path: recipe, width, height, rate, backdrops, sprites, fonts, sounds } = load(project)
+export async function pack(project, prepared, output) {
+  const { path: recipe } = load(project)
   if (preparation(project.home)) {
     check(prepared, recipe, "needs its prepared art")
-    return reading(prepared, repack)
+    return reading(prepared, path => repack(path, output))
   }
+  if (existsSync(recipe)) {
+    const { packRecipe } = await import("../export/resolver.mjs")
+    return unpackReport(packRecipe(project))
+  }
+  return packCanvas(project)
+}
+
+// Independent canvas reference for parity tests.
+export async function packCanvas(project) {
+  const { path: recipe, width, height, rate, backdrops, sprites, fonts, sounds } = load(project)
   const { tiles, type } = await cells(sprites, fonts)
 
-  const words = new Uint32Array(IMAGES + 4 * (tiles.length + type.length))
-  words[0] = MAGIC
-  words[2] = VERSION
-  const parts = [Buffer.from(words.buffer)]
-  let next = words.length, image = IMAGES
-  function push(data) {
-    const offset = next, pad = -data.length & 3
-    parts.push(data)
-    if (pad) parts.push(Buffer.alloc(pad))
-    next += (data.length + pad) / 4
-    return offset
+  const { packCells } = await import("../export/resolver.mjs")
+  const parts = []
+  const words = (...values) => {
+    const bytes = Buffer.alloc(values.length * 4)
+    values.forEach((value, index) => bytes.writeUInt32LE(value, index * 4))
+    parts.push(bytes)
   }
-  function add(offset, { width, height, advance = 0 }) {
-    words.set([offset, width, height, advance], image)
-    image += 4
+  const blob = bytes => { words(bytes.length); parts.push(bytes) }
+  words(width, height, backdrops.length, tiles.length, type.length, sounds.length)
+  for (const path of backdrops) blob(await reading(path, readFileSync))
+  for (const tile of tiles) { words(tile.width, tile.height, tile.stored); blob(tile.rgba) }
+  for (const letter of type) {
+    words(letter.width, letter.height, letter.advance)
+    blob(letter.mask)
   }
-  // Smaller deflate blocks adapt to the different distributions of the
-  // entropy-coded plates, sprites, type masks and sound samples.
-  const compress = bytes => deflateSync(bytes, { level: 9, memLevel: 6 })
+  for (const path of sounds) blob(await reading(path, () => wavSamples(readFileSync(path), rate)))
+  let packed
+  try { packed = packCells(Buffer.concat(parts)) }
+  catch (error) {
+    const why = error.message.replace(/^Clip (\d+) /, (_, i) => sounds[i] + " ")
+    throw Error(`${recipe}: ${why.replace(/^Backdrop (\d+) /, (_, i) => "Cannot read " + backdrops[i] + ": ")}`, { cause: error })
+  }
+  return unpackReport(packed)
+}
+
+function unpackReport(packed) {
   const report = {}
-  let part = 1
-  function measured(name) {
-    const bytes = Buffer.concat(parts.slice(part))
-    report[name] = { bytes: bytes.length, compressed: bytes.length && compress(bytes).length }
-    part = parts.length
+  for (const [i, name] of ["rooms", "fightersAndItems", "type", "effects"].entries()) {
+    report[name] = { bytes: packed.readUInt32LE(i * 8), compressed: packed.readUInt32LE(i * 8 + 4) }
   }
-
-  for (const [i, path] of backdrops.entries()) {
-    const bytes = await reading(path, () => packPlate(inflateSync(readFileSync(path)), width, height))
-    words.set([push(bytes), bytes.length / 4], PLATES + i * 2)
-  }
-  measured("rooms")
-
-  let decoded = 0, stored = 0
-  for (const tile of tiles) {
-    add(next + stored, tile)
-    decoded += tile.width * tile.height
-    stored += tile.stored
-  }
-  if (decoded > width * height) {
-    throw Error(`${recipe}: sprites have ${decoded} texels. The player's ${width} × ${height} scratch frame holds ` +
-      `${width * height}. Use fewer or smaller sprites.`)
-  }
-  const stream = tiles.length ? packTiles(tiles) : Buffer.alloc(0)
-  // The player expands the entropy-coded stream in its scratch frame, then
-  // writes the trimmed rows over this region once. The code tables alone take
-  // 772 bytes, so the stream of a tiny sprite is longer than its rows. Deflate
-  // represents the empty tail at ~1 byte per KiB.
-  words.set([next, stream.length / 4, stored], SPRITES)
-  push(stream)
-  push(Buffer.alloc(Math.max(0, stored * 4 - stream.length)))
-  measured("fightersAndItems")
-
-  for (const letter of type) add(push(letter.mask), letter)
-  measured("type")
-
-  for (const [i, path] of sounds.entries()) {
-    const pcm = await reading(path, () => wavSamples(readFileSync(path), rate))
-    const { stream, width: bits } = soundBlock(pcm)
-    if (bits && Math.ceil(stream.length / 4) > width * height) {
-      throw Error(`${path} is too long to unpack in the player's ${width} × ${height} scratch frame.`)
-    }
-    const region = Buffer.alloc(pcm.length)
-    stream.copy(region)
-    words.set([push(region), pcm.length / 2], SOUNDS + 2 * i)
-    words[WIDTHS + i] = bits
-  }
-  measured("effects")
-
-  words[1] = next
-  const raw = Buffer.concat(parts)
-  if (raw.length > MAX_BYTES) {
-    throw Error(`${recipe}: assets take ${raw.length} bytes unpacked. The player's limit is ${MAX_BYTES}. Use fewer or smaller ones.`)
-  }
-  const size = Buffer.alloc(4)
-  size.writeUInt32LE(raw.length)
-  return { bytes: Buffer.concat([size, compress(raw)]), report }
+  return { bytes: packed.subarray(32), report }
 }

@@ -6,11 +6,11 @@ import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { gzipSync, inflateSync } from "node:zlib"
+import { crc32, gzipSync, inflateSync } from "node:zlib"
 import { embedded, pageHost } from "../lib/embed.mjs"
 import { artwork, native, root, wasm, web } from "./build.mjs"
-import { alike, encoder, lighter } from "./lossless.mjs"
-import { checkPictureFile } from "./packet-art.mjs"
+import { alike, openAtlas, lighter, fontPage, webGpuPage } from "./lossless.mjs"
+import { checkPictureFile, pictureBytes } from "./packet-art.mjs"
 import { machine, pictureMessage, usedWords } from "./machine.mjs"
 import { playerFor, players } from "../export/targets.mjs"
 import { called } from "../export/project.mjs"
@@ -43,7 +43,24 @@ export async function firstPictures(project) {
     world.tick(0, 0, 0, world.arrivals())
     for (const place of world.places) if (place & 0x3fffffff) asked.add(place & 0x3fffffff)
   }
-  return { count: asked.size, bytes: [...asked].reduce((sum, id) => sum + statSync(join(root, project.pictures.files[id - 1])).size, 0) }
+  let bytes = 0
+  for (const id of asked) {
+    const file = project.pictures.files[id - 1]
+    bytes += project.pictures.bake ? webGpuPage(pictureBytes(file), project.pictures.bake, project.pictures.mipFirst).length : project.pictures.fonts ? fontPage(pictureBytes(file)).length : statSync(join(root, file)).size
+  }
+  const route = project.pictures.forecast
+  if (route) {
+    let prefetchBytes = 0
+    // An unused route hint fetches just its prefix. Charge it against the
+    // first-second allowance even if the game requests no pictures at all.
+    for (const id of new Set([route[0], ...Array.from(asked, file => route[file])])) {
+      if (!id || asked.has(id)) continue
+      const data = webGpuPage(pictureBytes(project.pictures.files[id-1]), project.pictures.bake, true)
+      if (data.toString("ascii",0,4) === "RMP1") prefetchBytes += 24 + data.readUInt32LE(16)
+    }
+    return { count: asked.size, bytes: bytes + prefetchBytes, prefetchBytes }
+  }
+  return { count: asked.size, bytes }
 }
 
 /** Writes one package to `temp` and returns its measurements. */
@@ -56,7 +73,6 @@ export async function make(project, target, version, temp, run, nativeBundle) {
   if (browser) {
     const online = name === "online", source = await web(project, { online }), page = readFileSync(source, "utf8")
     need(page.split("<title>").length === 2, "The page needs one title")
-    if (project.presentation?.quads && !encoder()) console.error("The artwork travels as PNG. With FFmpeg and its libwebp on this computer it would take about a third less, without losing anything.")
     if (online) cpSync(join(dirname(source), "files"), join(temp, "files"), { recursive: true })
     writeFileSync(online ? join(temp, "index.html") : temp, page.replace("<title>", stamp(project, version) + "\n<title>"))
     files = [file("game.wasm", readFileSync(await wasm(project))), ...packed]
@@ -71,6 +87,66 @@ export async function make(project, target, version, temp, run, nativeBundle) {
     need(isDeepStrictEqual(sizes.files, files), `${name} changed the game files during packaging`)
     return { ...sizes, ...first }
   })
+}
+
+// Check the bytes actually delivered. This path must work with the
+// compiler and source artwork absent, including malformed downloads.
+// The checker runs with neither the source images nor the compiler.
+// Check all records, including mips that a particular replay never sampled.
+function checkBaked(bytes, prefix = false) {
+  const codec = bytes.readUInt32LE(12)
+  need(prefix ? codec === 1 && bytes.readUInt32LE(16) === bytes.length-24 : codec === 17 || codec === 33,
+    "invalid browser block format")
+  const w = bytes.readUInt32LE(4), h = bytes.readUInt32LE(8)
+  need(w && h && w <= 4096 && h <= 4096 && !(w%32 || h%32), "invalid GPU dimensions")
+  let at = prefix ? 24 : 16
+  for (const level of prefix ? [3] : codec === 33 ? [2,1,0] : [0,1,2,3]) {
+    const width = w >> level, height = h >> level, step = (65536/width) & ~3
+    for (let y = 0; y < height; y += step) {
+      need(at+8 <= bytes.length, "truncated GPU picture")
+      const size = bytes.readUInt32LE(at), band = bytes.subarray(at+8,at+8+size)
+      need(size && size <= 70000 && band.length === size && crc32(band) === bytes.readUInt32LE(at+4), "damaged GPU strip")
+      const {buffer,engine} = inflateSync(band, {info:true,maxOutputLength:65536})
+      need(buffer.length === width*Math.min(step,height-y) && engine.bytesWritten === size, "invalid GPU strip length")
+      at += size+8
+    }
+  }
+  need(at === bytes.length, "unexpected bytes after GPU picture")
+}
+
+function checkAtlases(page, art) {
+  const { pages, info } = openAtlas(art)
+  const levels = info.readUInt32LE(28) ? 1 : 4
+  const seen = new Set()
+  for (const [,index,size,encoded] of page.matchAll(/<script type="application\/octet-stream" id="atlas(\d+)" data-bytes="(\d+)">([^<]*)<\/script>/g)) {
+    const compressed = Buffer.from(encoded, "base64")
+    const { buffer: raw, engine } = inflateSync(compressed, { info: true, maxOutputLength: 4096*4096*85/64+28 })
+    need(engine.bytesWritten === compressed.length, "unexpected data after GPU atlas")
+    need(!seen.has(index) && pages[index] && raw.length === Number(size) && raw.length >= 28, "invalid GPU atlas")
+    seen.add(index)
+    const w = raw.readUInt32LE(4), h = raw.readUInt32LE(8)
+    need(raw.toString("ascii",0,4) === "RGT1" && w && h && w <= 4096 && h <= 4096 && !(w%32 || h%32) &&
+      raw.readUInt32LE(12) === 1 && raw.readUInt32LE(16) === levels && raw.length === 28+w*h*(levels===1 ? 1 : 85/64) &&
+      raw.readUInt32LE(20) === crc32(pages[index]) && raw.readUInt32LE(raw.length-4) === crc32(raw.subarray(0,-4)), "damaged GPU atlas")
+  }
+}
+
+function checkDownload(project, name, bytes, prefix) {
+  const blocks = bytes.toString("ascii",0,4) === "RPI2"
+  if (prefix) {
+    need(project.pictures.mipFirst && prefix.toString("ascii",0,4) === "RMP1" &&
+      prefix.readUInt32LE(20) === crc32(bytes), "mismatched preview")
+    checkBaked(prefix, true)
+    if (blocks) need(bytes.readUInt32LE(12) === 33 && bytes.subarray(4,12).equals(prefix.subarray(4,12)), "wrong mip detail")
+  } else if (blocks) need(bytes.readUInt32LE(12) !== 33, "missing mip preview")
+  if (project.pictures.bake && bytes.toString("ascii",0,4) === "RPI2") return checkBaked(bytes)
+  if (!project.pictures.fonts) return checkPictureFile(name, bytes)
+  const { buffer, engine } = inflateSync(bytes, { info: true, maxOutputLength: 8 + 4096 * 4096 })
+  need(engine.bytesWritten === bytes.length && buffer.length >= 8 && buffer.readUInt32BE() === 0x52384431,
+    "invalid font page stream")
+  const w = buffer.readUInt16LE(4), h = buffer.readUInt16LE(6)
+  need(w && h && !(w % 8 || h % 8) && w <= 4096 && h <= 4096 && buffer.length === 8 + w * h,
+    "invalid font page dimensions")
 }
 
 function inspectPage(project, version, data, site) {
@@ -111,18 +187,26 @@ function inspectPage(project, version, data, site) {
   }
   need(bundle.length - end < 6 && bundle.subarray(end).every(byte => byte === 0), "the bundle has data after the game")
   const files = [file("game.wasm", module.bytes), ...(art ? [file("game.rpk", art.packed)] : [])]
+  if (project.presentation?.blocks) checkAtlases(page,art.bytes)
   if (site) return { module: module.bytes, art: art?.bytes, sizes: { files, ...inspectSite(project, page, pieces, site) } }
   const compressedBytes = gzipSync(data, { level: 9 }).length
-  let shell = page.replace(text, "")
+  let shell = page.replace(text, "").replace(/<script type="application\/octet-stream" id="atlas\d+" data-bytes="\d+">[^<]*<\/script>/g, "")
   if (project.pictures) {
+    const prefixes = new Map()
+    shell = shell.replace(/<script type="application\/octet-stream" id="mip(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
+      need(!prefixes.has(id), "duplicate mip preview")
+      prefixes.set(id, Buffer.from(data, "base64"))
+      return ""
+    })
     let count = 0
     shell = shell.replace(/<script type="application\/octet-stream" id="picture(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
       const file = project.pictures.files[count++]
       need(file && Number(id) === count, "the page has a missing or invalid picture")
-      checkPictureFile(file, Buffer.from(data, "base64"))
+      checkDownload(project, file, Buffer.from(data, "base64"), prefixes.get(id))
+      prefixes.delete(id)
       return ""
     })
-    need(count === project.pictures.files.length, "the page is missing pictures")
+    need(!prefixes.size && count === project.pictures.files.length, "the page is missing pictures")
   }
   if (project.music) {
     let count = 0
@@ -146,13 +230,22 @@ function inspectSite(project, page, pieces, { files, read }) {
   const opening = { page: files[0].bytes }
   for (const [i, [name, size]] of pieces.entries()) if (page.includes(`<link rel="preload" href="${name}"`)) opening[["code", project.art || project.presentation ? "artwork" : "sounds", "sounds"][i]] = size
   const script = pageHost(page)
-  const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3)/g) ?? []
+  const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3|r8|rpi|mip)/g) ?? []
   const named = new Set([...asked, ...page.match(/files\/[0-9a-f]{24}\.bin/g)])
   need(named.size === files.length - 1 && files.slice(1).every(({ name }) => named.has(name)), "the page and the files beside it disagree")
-  const pictures = asked.filter(name => !name.endsWith(".mp3")), music = asked.filter(name => name.endsWith(".mp3"))
+  const pictures = asked.filter(name => !/\.(mp3|mip)$/.test(name)), music = asked.filter(name => name.endsWith(".mp3"))
   need(pictures.length === (project.pictures?.files.length ?? 0), "the page is missing pictures")
   need(music.length >= (project.music?.tracks.length ?? 0), "the page is missing music")
-  for (const name of pictures) checkPictureFile(name, read(name))
+  // Preserve the file-to-preview association, even for repeated pictures.
+  // A bag of valid checksums would also accept two swapped URLs.
+  const prefixes = project.pictures?.mipFirst
+    ? JSON.parse(script.match(/\bpreviews:(\[[^\]]*\])/)?.[1] ?? "[]") : []
+  need(!project.pictures?.mipFirst || prefixes.length === pictures.length, "missing mip table")
+  need(isDeepStrictEqual(prefixes.filter(Boolean), asked.filter(name => name.endsWith(".mip"))), "invalid mip table")
+  for (const [i,name] of pictures.entries()) {
+    need(name.endsWith(".r8") === !!project.pictures.fonts, "wrong picture type")
+    checkDownload(project, name, read(name), prefixes[i] && read(prefixes[i]))
+  }
   for (const name of music) need(read(name).readUInt16BE() === 0xfffb, "the page has an invalid music piece")
   const downloadBytes = files.reduce((sum, { bytes }) => sum + bytes, 0), contentBytes = downloadBytes - files[0].bytes
   const shellBytes = gzipSync(page, { level: 9 }).length

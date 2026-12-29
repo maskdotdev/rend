@@ -1,0 +1,136 @@
+namespace image_stream
+
+// State is local to one loader, never to the game. The first 4100 bytes
+// hold the length and bytes of the page's VP8 probability header. Each
+// column needs 13 context bytes, 448 YUV bytes and 256 alpha bytes.
+priv fn resume(data: [u8], at: u64, partition: [u8]) -> VPBits fails { Invalid } {
+    let range = data[at].to_u64()
+    let extra = data[at+1].to_u64()
+    let window = std.bytes.load_u64_le(data,at+2)
+    if range < 128 || extra > 39 || window >= 1u64<<extra || window<<8 >= range<<extra { fail vp_bad() }
+    VPBits { bytes:partition.to_vec(),range,extra,window }
+}
+
+// Keep the previous filtered row, its unfiltered bottom line (prediction)
+// and the preceding chroma line (upsampling). Only the next macroblock
+// row can finish filtering the previous one. An empty record flushes it.
+priv fn vp_row(data: [u8], mut state: [u8], mut out: [u32], w: u64, h: u64, row: u64) fails { Invalid } {
+    let blocks = (w+15)/16
+    let rows = (h+15)/16
+    if state.len() < 4100+717*blocks || row > rows { fail vp_bad() }
+    let flush = row == rows
+    let my = std.num.min(row,2u64)
+    let area = blocks*256*(my+1)
+    let planes = [Vec.filled<u8>(area,0),Vec.filled<u8>(area/4,0),Vec.filled<u8>(area/4,0)]
+    let base = 4100+13*blocks
+    let alpha = base+448*blocks
+    let pos = base
+    if row > 0 {
+        for c in 0..3 {
+            let size = if c == 0 { 16u64 } else { 8u64 }
+            let stride = blocks*size
+            let end = stride*size*my
+            // The complete line includes the above-right samples of 4x4 blocks.
+            planes[c].copy_from_slice(end-stride,state,pos+(size+1)*stride,stride)
+            pos += stride*(size+2)
+        }
+    }
+    let filters: Vec<VPFilter> = []
+    let header = VPHeader {}
+    let a = 0u64
+    if !flush {
+        if data.len() < 28 { fail vp_bad() }
+        a = std.bytes.load_u32_le(data,0).to_u64()
+        if a+28 > data.len() { fail vp_bad() }
+        let start = a+4
+        let split = a+28+std.bytes.load_u32_le(data,start+20).to_u64()
+        let n = std.bytes.load_u32_le(state,0).to_u64()
+        if n > 4096 || split > data.len() { fail vp_bad() }
+        let prefix = VPBits { bytes:state[4..4+n].to_vec() }
+        header = vp_header(mut prefix)?
+        let b = resume(data,start,data[start+24..split])?
+        let tokens = resume(data,start+10,data[split..])?
+        let left = VPContext {}
+        for x in 0..blocks {
+            let above = VPContext {}
+            let k = 4100+13*x
+            if row > 0 {
+                for i in 0..4 { above.modes[i] = state[k+i].to_u64() }
+                for i in 0..9 { above.nz[i] = state[k+4+i].to_u64() }
+            }
+            filters.push(vp_block(mut b,mut tokens,header,mut above,mut left,mut planes,x,my,blocks)?)
+            for i in 0..4 { state[k+i] = above.modes[i].to_u8() }
+            for i in 0..9 { state[k+4+i] = above.nz[i].to_u8() }
+        }
+        if b.pos < b.bytes.len() || tokens.pos < tokens.bytes.len() { fail vp_bad() }
+    } else if data.len() != 0 { fail vp_bad() }
+
+    pos = base
+    for c in 0..3 {
+        let size = if c == 0 { 16u64 } else { 8u64 }
+        let stride = blocks*size
+        let span = stride*size
+        let end = span*my
+        if row > 0 {
+            let count = if row == 1 { span } else { span+stride }
+            planes[c].copy_from_slice(end-count,state,pos+span+stride-count,count)
+        }
+        if !flush {
+            let _ = std.slice.copy_from(mut state[pos+span+stride..pos+span+stride*2],planes[c].view_of()[end+span-stride..end+span])
+            vp_filter(mut planes[c],stride,blocks,size,filters,header,my)
+            let count = if row == 0 { span } else { span+stride }
+            let _ = std.slice.copy_from(mut state[pos+span+stride-count..pos+span+stride],planes[c].view_of()[end+span-count..end+span])
+        }
+        pos += stride*(size+2)
+    }
+    if row > 0 {
+        let first = (my-1)*16
+        let height = std.num.min(16u64,h-(row-1)*16)
+        let end = first+height
+        vp_colors(planes,blocks*16,w,if flush { end } else { end+1 },first,end,mut out)
+        for i in 0..w*height {
+            if state[alpha+i] != 255 { out[i] = multiply((out[i]&0xffffff)|(state[alpha+i].to_u32()<<24)) }
+        }
+        mipmaps(mut out,w,height)
+    }
+    if !flush {
+        let n = w*std.num.min(16u64,h-row*16)
+        if a == 0 { for i in 0..n { state[alpha+i] = 255 } }
+        else {
+            let mask = inflate(data[4..4+a],n)?
+            for y in 0..n/w {
+                let left = 0u32
+                for x in 0..w {
+                    let k = y*w+x
+                    left = (left+mask[k].to_u32())&255
+                    state[alpha+k] = left.to_u8()
+                }
+            }
+        }
+    }
+}
+
+// Codec 1 carries four distance bytes per word, 4 carries premultiplied
+// color, 8 carries the VP8 partitions. All output is in level order.
+pub fn unpack(data: [u8], mut state: [u8], mut out: [u32], width: u32, height: u32, index: u32, codec: u32) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || data.len() > 280000 { return 0 }
+    // @BAKED@
+    if w%8 != 0 { return 0 }
+    if codec == 8 {
+        if h%8 != 0 || out.len() < w*16/64*85 { return 0 }
+        let _ = vp_row(data,mut state,mut out,w,h,index.to_u64()) ?? return 0
+    } else {
+        if codec != 1 && codec != 4 { return 0 }
+        let words = w*codec.to_u64()/4
+        if words*h > 65536 || out.len() < words*h { return 0 }
+        if codec == 4 && (h%8 != 0 || out.len() < words*h/64*85) { return 0 }
+        let pitch = words*4+1
+        let raw = inflate(data,pitch*h) ?? return 0
+        for y in 0..h { if raw[y*pitch] > 4 { return 0 } }
+        texture_rows(raw,mut out,words,h,4,0)
+        if codec == 4 { mipmaps(mut out,w,h) }
+    }
+    1
+}

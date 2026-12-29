@@ -12,7 +12,15 @@
 #elif defined(__APPLE__)
 #include <OpenGL/gl3.h>
 #elif defined(_WIN32)
+#if defined(REND_BLOCKS) || defined(REND_ATLAS_BLOCKS)
+#define BLOCK_FUNCTIONS(X) \
+    X(PFNGLCOMPRESSEDTEXIMAGE2DPROC, glCompressedTexImage2D) \
+    X(PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC, glCompressedTexSubImage2D)
+#else
+#define BLOCK_FUNCTIONS(X)
+#endif
 #define GL_FUNCTIONS(X) \
+    BLOCK_FUNCTIONS(X) \
     X(ActiveTextureProc, glActiveTexture) \
     X(PFNGLATTACHSHADERPROC, glAttachShader) \
     X(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation) \
@@ -72,9 +80,25 @@ enum {
     COARSE = 4, // The light has a pixel for this many of the screen, along each side.
 };
 
+typedef struct { GLuint program, shaders[2]; } Link;
+
 struct Quads {
     GLuint program, cover, atlas[MAX_PAGES], back, light, target;
+#ifdef REND_OPENING
+    Link pending;
+    bool compact, parallel, polling;
+#endif
+#if defined(REND_STREAM) && defined(REND_BAKED)
+    GLuint previous[MAX_PAGES];
+    unsigned base[MAX_PAGES], places;
+    uint8_t published[MAX_PAGES];
+    bool simple, hint;
+    bool staging[MAX_PAGES];
+#endif
     unsigned pages;
+#ifdef REND_STREAM
+    GLuint blank;
+#endif
     GLint stage, screen, time, shown; // Three uniforms, then the framebuffer of the window, which is not 0 on iOS.
     int across, down; // The size of the light.
     struct { GLuint array, buffer, clips; uint64_t room; } lists[FRAMES];
@@ -87,29 +111,44 @@ static bool fail(char *error, const char *why, const char *more) {
     return false;
 }
 
-static GLuint link_program(Part vertex, Part fragment, char *error) {
+static Link submit(Part vertex, Part fragment, bool simple) {
     const Part sources[] = {vertex, fragment};
-    char log[REND_ERROR - 64] = "";
-    GLuint program = glCreateProgram();
-    GLint fine = GL_FALSE;
+    Link job = {.program = glCreateProgram()};
     for (int i = 0; i < 2; i++) {
         GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-        glShaderSource(shader, 2, (const GLchar *[]){HEAD, sources[i].bytes}, (GLint[]){-1, (GLint)sources[i].size});
+        const char *prefix = simple && i ? HEAD "#define REND_SIMPLE 1\n" : HEAD;
+        glShaderSource(shader, 2, (const GLchar *[]){prefix, sources[i].bytes}, (GLint[]){-1, (GLint)sources[i].size});
         glCompileShader(shader);
-        glGetShaderiv(shader, GL_COMPILE_STATUS, &fine);
-        if (!fine && !log[0]) glGetShaderInfoLog(shader, sizeof log, NULL, log);
-        glAttachShader(program, shader);
+        job.shaders[i] = shader;
+        glAttachShader(job.program, shader);
         glDeleteShader(shader); // It goes along with the program.
     }
-    glBindAttribLocation(program, 0, "aPlace");
-    glBindAttribLocation(program, 1, "aStyle");
-    glLinkProgram(program);
+    glBindAttribLocation(job.program, 0, "aPlace");
+    glBindAttribLocation(job.program, 1, "aStyle");
+    glLinkProgram(job.program);
+    return job;
+}
+
+static GLuint finish_link(Link job, char *error) {
+    char log[REND_ERROR - 64] = "";
+    const GLuint program = job.program;
+    GLint fine = GL_FALSE;
     glGetProgramiv(program, GL_LINK_STATUS, &fine);
     if (fine) return program;
+    // A successful link implies both shaders compiled. Avoid draining the
+    // driver queue between vertex and fragment compilation on the hot path.
+    for (int i = 0; i < 2 && !log[0]; i++) {
+        glGetShaderiv(job.shaders[i], GL_COMPILE_STATUS, &fine);
+        if (!fine) glGetShaderInfoLog(job.shaders[i], sizeof log, NULL, log);
+    }
     if (!log[0]) glGetProgramInfoLog(program, sizeof log, NULL, log);
     glDeleteProgram(program);
     fail(error, "A shader does not compile. ", log);
     return 0;
+}
+
+static GLuint link_variant(Part vertex, Part fragment, bool simple, char *error) {
+    return finish_link(submit(vertex, fragment, simple), error);
 }
 
 static GLuint new_texture(GLenum unit, GLint smaller) {
@@ -123,6 +162,70 @@ static GLuint new_texture(GLenum unit, GLint smaller) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smaller);
     return made;
 }
+
+#if defined(REND_BLOCKS) || defined(REND_ATLAS_BLOCKS)
+// ES 3 guarantees ETC2. Desktop GL may emulate it in RGBA memory,
+// so prefer BC3 and otherwise leave the original pixels alone.
+unsigned quads_blocks(void) {
+#ifdef REND_MOBILE
+    return SDL_GL_ExtensionSupported("GL_KHR_texture_compression_astc_ldr") ? 3 : 2;
+#else
+    return SDL_GL_ExtensionSupported("GL_EXT_texture_compression_s3tc") ? 1 : 0;
+#endif
+}
+
+static GLenum block_format(unsigned mode) {
+    return mode == 3 ? 0x93B0 : mode == 2 ? 0x9278 : 0x83F3; // ASTC 4x4, ETC2 RGBA or BC3
+}
+#endif
+
+#ifdef REND_ATLAS_BLOCKS
+// The original packet is still the reference for simulations and updates.
+// Read just a band at a time and discard the texture if either CRC fails.
+static GLuint load_blocks(const char *folder, unsigned page, GLenum unit, Part png, unsigned levels) {
+    const unsigned mode = quads_blocks();
+    char name[REND_PATH];
+    if (!folder || !mode || SDL_snprintf(name, sizeof name, "%sa%u.rgt", folder, page+1) >= REND_PATH) return 0;
+    SDL_IOStream *in = SDL_IOFromFile(name, "rb");
+    if (!in) return 0;
+    GLuint made = 0;
+    uint32_t header[6], checksum;
+    uint8_t *band = NULL;
+    if (SDL_ReadIO(in, header, sizeof header) != sizeof header || SDL_memcmp(header, "RGT1", 4) ||
+        header[3] != mode || header[4] != levels+1 || header[5] != SDL_crc32(0, png.bytes, png.size)) goto done;
+    const unsigned w = header[1], h = header[2];
+    if (!w || !h || w > 4096 || h > 4096 || w%32 || h%32 ||
+        SDL_GetIOSize(in) != 28 + (levels ? w*h/64*85 : w*h)) goto done;
+    band = SDL_malloc(SDL_min(65536u, w*h));
+    if (!band) goto done;
+    uint32_t crc = SDL_crc32(0, header, sizeof header);
+    made = new_texture(unit, levels ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    const GLenum format = block_format(mode);
+    for (unsigned i = 0; i <= levels; ++i) {
+        const unsigned width = w>>i, height = h>>i;
+        glCompressedTexImage2D(GL_TEXTURE_2D, i, format, width, height, 0, width*height, NULL);
+        for (unsigned y = 0; y < height;) {
+            unsigned rows = SDL_min(height-y, (65536 / width) & ~3u);
+            unsigned bytes = rows*width;
+            if (SDL_ReadIO(in, band, bytes) != bytes) goto reject;
+            crc = SDL_crc32(crc, band, bytes);
+            glCompressedTexSubImage2D(GL_TEXTURE_2D, i, 0, y, width, rows, format, bytes, band);
+            y += rows;
+        }
+        if (glGetError() != GL_NO_ERROR) goto reject;
+    }
+    if (SDL_ReadU32LE(in, &checksum) && checksum == crc) goto done;
+reject:
+    glDeleteTextures(1, &made);
+    made = 0;
+done:
+    SDL_free(band);
+    SDL_CloseIO(in);
+    return made;
+}
+#endif
 
 static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
     SDL_Surface *decoded = SDL_LoadPNG_IO(SDL_IOFromConstMem(png.bytes, png.size), true);
@@ -149,12 +252,153 @@ static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
     return made;
 }
 
-static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) {
+static GLuint link_program(Part vertex, Part fragment, char *error) {
+    return link_variant(vertex, fragment, false, error);
+}
+
+static void use_program(Quads *q, GLuint program) {
+    glUseProgram(program);
+    if (q->program) glDeleteProgram(q->program);
+    q->program = program;
+    q->stage = glGetUniformLocation(program, "uStage");
+    q->screen = glGetUniformLocation(program, "uScreen");
+    q->time = glGetUniformLocation(program, "uTime");
+    glUniform1i(glGetUniformLocation(program, "uBack"), 1);
+    for (unsigned i = 0; i < q->pages; i++) {
+        char name[24] = "uAtlas";
+        if (i) snprintf(name, sizeof name, "uPage%u", i);
+        glUniform1i(glGetUniformLocation(program, name), i ? (GLint)i + 2 : 0);
+    }
+}
+
+#if defined(REND_STREAM) && defined(REND_BAKED)
+void quads_hint(Quads *q, bool simple) {
+    q->hint = simple;
+}
+
+#ifdef REND_OPENING
+bool quads_first(const Quads *q) { return !q->program && !q->pending.program; }
+
+bool quads_clear(const uint32_t *plan, unsigned count, StageRect view, int width, int height) {
+    if (!count || count > CLEAR_WORDS / 5) return false;
+    // Nothing crosses the VM boundary unchecked, including an updated
+    // module's final command. Keep GL state untouched on any refusal.
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *p = plan + 5 * i;
+        if (p[0] >= p[2] || p[2] > (unsigned)view.w || p[1] >= p[3] ||
+            p[3] > (unsigned)view.h || (p[4] & 255) != 255) return false;
+    }
+    // The first command may cover the entire framebuffer by itself.
+    const unsigned scissor_from = !view.x && !view.y && !plan[0] && !plan[1] &&
+                                  plan[2] == (unsigned)width && plan[3] == (unsigned)height ? 1 : 0;
+    if (!scissor_from) {
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t *p = plan + 5 * i;
+        if (i == scissor_from) glEnable(GL_SCISSOR_TEST);
+        if (i >= scissor_from) glScissor(view.x + (int)p[0], height - view.y - (int)p[3],
+                                         (int)(p[2] - p[0]), (int)(p[3] - p[1]));
+        const uint32_t color = p[4];
+        glClearColor((color >> 24) / 255.f, ((color >> 16) & 255) / 255.f, ((color >> 8) & 255) / 255.f, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    if (count > scissor_from) glDisable(GL_SCISSOR_TEST);
+    return true;
+}
+
+static void cancel_link(Quads *q) {
+    glDeleteProgram(q->pending.program);
+    q->pending.program = 0;
+    q->polling = false;
+}
+
+bool quads_submit(Quads *q, const uint32_t *art, uint32_t words, bool simple, char *error) {
+    if (q->program && (!q->simple || simple)) return true;
+    if (q->pending.program) {
+        if (!q->compact || simple) return true;
+        // The first demand already needs effects. Don't install a
+        // superseded compact shader or carry any of its sampler bindings.
+        cancel_link(q);
+    }
+    QuadArt packed;
+    if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
+    q->compact = simple;
+    q->pending = submit(packed.parts[VERTEX], packed.parts[FRAGMENT], simple);
+    if (!q->pending.program) return fail(error, "Cannot create the quad program", "");
+    q->polling = q->parallel;
+    glFlush();
+    return true;
+}
+
+bool quads_waiting(Quads *q) {
+    if (!q->polling) return false;
+    // GL_COMPLETION_STATUS_KHR and _ARB are the same token. Older SDKs
+    // need not define either. No link status or uniform queries here.
+    GLint done = GL_TRUE;
+    glGetProgramiv(q->pending.program, 0x91B1, &done);
+    if (done) q->polling = false;
+    return q->polling;
+}
+#endif
+
+static bool select_program(Quads *q, const uint32_t *art, uint32_t words, bool simple, char *error) {
+    // The VM may move its artwork. Borrow it only during the link.
+    QuadArt packed;
+    if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
+    const Part *parts = packed.parts;
+    GLuint program;
+#ifdef REND_OPENING
+    // A synchronous caller can demand effects after submitting a compact
+    // opening, too. Never install that compact program for this list.
+    if (q->pending.program && q->compact && !simple) cancel_link(q);
+    if (q->pending.program) {
+        simple = q->compact;
+        program = finish_link(q->pending, error);
+        q->pending.program = 0;
+        q->polling = false;
+    } else
+#endif
+    program = link_variant(parts[VERTEX], parts[FRAGMENT], simple, error);
+    if (!program && simple) {
+        simple = false;
+        error[0] = 0;
+        program = link_program(parts[VERTEX], parts[FRAGMENT], error);
+    }
+    if (!program) return false;
+    use_program(q, program);
+    q->simple = simple;
+    for (unsigned i = q->pages; i < q->pages + q->places; i++) {
+        char name[24];
+        snprintf(name, sizeof name, "uPage%u", i);
+        glUniform1i(glGetUniformLocation(program, name), (GLint)i + 2);
+        // During refinement the sampled texture may still be the old one.
+        unsigned base = q->published[i];
+        snprintf(name, sizeof name, "uMip%u", i);
+        glUniform2f(glGetUniformLocation(program, name), (1u << base) - 1, base);
+    }
+    return true;
+}
+#endif
+
+static bool prepare_cover(Quads *q, char *error) {
     // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
     static const char cover[] = "out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); "
         "gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }";
     static const char lay[] = "uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; "
         "void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }";
+    q->cover = link_program((Part){cover, sizeof cover - 1}, (Part){lay, sizeof lay - 1}, error);
+    if (!q->cover) return false;
+    glUseProgram(q->cover);
+    glUniform1i(glGetUniformLocation(q->cover, "uLight"), 2);
+    return true;
+}
+
+static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *folder, char *error) {
+#ifndef REND_ATLAS_BLOCKS
+    (void)folder;
+#endif
     QuadArt packed;
     if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
     q->strips = packed.strips;
@@ -171,25 +415,33 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) 
     }
     q->pages = packed.count;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &q->shown);
-    if (!(q->program = link_program(parts[VERTEX], parts[FRAGMENT], error)) ||
-        !(q->cover = link_program((Part){cover, sizeof cover - 1}, (Part){lay, sizeof lay - 1}, error)) ||
-        !(q->back = load_picture(GL_TEXTURE1, packed.backgrounds[0], 0, error))) return false;
-    q->stage = glGetUniformLocation(q->program, "uStage");
-    q->screen = glGetUniformLocation(q->program, "uScreen");
-    q->time = glGetUniformLocation(q->program, "uTime"); // -1 without a material of the game, and OpenGL ignores that.
-    glUseProgram(q->program);
+    bool deferred = false;
+#if defined(REND_STREAM) && defined(REND_BAKED)
+    static const char marker[] = "#define REND_VARIANTS 1\n";
+    deferred = parts[FRAGMENT].size >= sizeof marker - 1 &&
+               !memcmp(parts[FRAGMENT].bytes, marker, sizeof marker - 1);
+#ifdef REND_OPENING
+    if (deferred) q->parallel = SDL_GL_ExtensionSupported("GL_KHR_parallel_shader_compile") ||
+                                SDL_GL_ExtensionSupported("GL_ARB_parallel_shader_compile");
+#endif
+#endif
+    if (!deferred) {
+        GLuint program = link_program(parts[VERTEX], parts[FRAGMENT], error);
+        if (!program) return false;
+        use_program(q, program);
+    }
+    q->back = load_picture(GL_TEXTURE1, packed.backgrounds[0], 0, error);
+    if (!q->back) return false;
     for (unsigned i = 0; i < q->pages; i++) {
         const unsigned unit = i ? i + 2 : 0;
-        q->atlas[i] = load_picture(GL_TEXTURE0 + unit, packed.pages[i], packed.sharp ? 0 : LEVELS, error);
+        const unsigned levels = packed.sharp ? 0 : LEVELS;
+#ifdef REND_ATLAS_BLOCKS
+        q->atlas[i] = load_blocks(folder, i, GL_TEXTURE0 + unit, packed.pages[i], levels);
+#endif
+        if (!q->atlas[i]) q->atlas[i] = load_picture(GL_TEXTURE0 + unit, packed.pages[i], levels, error);
         if (!q->atlas[i]) return false;
-        char name[24] = "uAtlas";
-        if (i) snprintf(name, sizeof name, "uPage%u", i);
-        glUniform1i(glGetUniformLocation(q->program, name), (GLint)unit);
     }
-    glUniform1i(glGetUniformLocation(q->program, "uBack"), 1);
-    glUseProgram(q->cover);
-    glUniform1i(glGetUniformLocation(q->cover, "uLight"), 2);
-    const bool clips = glGetUniformBlockIndex(q->program, "Clips") != GL_INVALID_INDEX;
+    const bool clips = !deferred && glGetUniformBlockIndex(q->program, "Clips") != GL_INVALID_INDEX;
     for (int i = 0; i < FRAMES; i++) {
         if (clips) {
             glGenBuffers(1, &q->lists[i].clips);
@@ -209,7 +461,7 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) 
     return glGetError() == GL_NO_ERROR || fail(error, "The graphics card refused the artwork", "");
 }
 
-Quads *quads_open(const uint32_t *art, uint32_t words, char *error) {
+Quads *quads_open(const uint32_t *art, uint32_t words, const char *folder, char *error) {
 #if defined(_WIN32) && !defined(REND_MOBILE)
     const char *missing = load_gl();
     if (missing) {
@@ -219,12 +471,130 @@ Quads *quads_open(const uint32_t *art, uint32_t words, char *error) {
 #endif
     Quads *q = calloc(1, sizeof *q);
     if (!q) fail(error, "Out of memory for the renderer", "");
-    else if (!prepare(q, art, words, error)) {
+    else if (!prepare(q, art, words, folder, error)) {
         quads_close(q);
         q = NULL;
     }
     return q;
 }
+
+#ifdef REND_STREAM
+bool quads_places(Quads *q, unsigned first, unsigned count, char *error) {
+    if (first != q->pages || count > MAX_PAGES - first) return fail(error, "Wrong number of picture places", "");
+#ifdef REND_BAKED
+    q->places = count;
+#endif
+    if (q->program) glUseProgram(q->program);
+    const uint32_t clear = 0;
+    q->blank = new_texture(GL_TEXTURE0 + first + 2, GL_LINEAR);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &clear);
+    for (unsigned i = first; i < first + count; i++) {
+        char name[24];
+        snprintf(name, sizeof name, "uPage%u", i);
+        if (q->program) glUniform1i(glGetUniformLocation(q->program, name), (GLint)i + 2);
+        quads_drop(q, i);
+    }
+    return (q->blank && glGetError() == GL_NO_ERROR) || fail(error, "Cannot bind picture places", "");
+}
+
+#ifdef REND_BAKED
+void quads_rebase(Quads *q, unsigned page, unsigned base) {
+    if (q->staging[page]) glDeleteTextures(1, &q->atlas[page]);
+    else q->previous[page] = q->atlas[page];
+    q->atlas[page] = 0;
+    q->staging[page] = true;
+    q->base[page] = base;
+}
+
+static void publish_base(Quads *q, unsigned page) {
+    char name[24];
+    snprintf(name, sizeof name, "uMip%u", page);
+    q->published[page] = (uint8_t)q->base[page];
+    if (q->program) {
+        glUseProgram(q->program);
+        glUniform2f(glGetUniformLocation(q->program, name), (1u << q->base[page])-1, q->base[page]);
+    }
+    glDeleteTextures(1, &q->previous[page]);
+    q->previous[page] = 0;
+    q->staging[page] = false;
+}
+#endif
+
+void quads_drop(Quads *q, unsigned page) {
+#ifdef REND_BAKED
+    if (q->base[page] || q->staging[page]) {
+        q->base[page] = 0;
+        publish_base(q, page);
+    }
+#endif
+    glActiveTexture(GL_TEXTURE0 + page + 2);
+    glBindTexture(GL_TEXTURE_2D, q->blank);
+    glDeleteTextures(1, &q->atlas[page]);
+    q->atlas[page] = 0;
+}
+
+bool quads_strip(Quads *q, unsigned page, unsigned channels, unsigned width, unsigned height,
+                 unsigned compression, unsigned level, unsigned y, unsigned rows, const void *pixels, bool visible, int lod, char *error) {
+    const GLenum unit = GL_TEXTURE0 + page + 2;
+    GLenum format = channels == 1 ? GL_RED : GL_RGBA;
+    unsigned count = channels;
+#ifdef REND_BAKED
+    unsigned base = q->base[page];
+    count -= base;
+    width >>= base;
+    height >>= base;
+    level -= base;
+    if (lod >= 0) lod -= (int)base;
+#endif
+#ifdef REND_BLOCKS
+    const GLenum compressed = block_format(compression);
+#else
+    (void)compression;
+#endif
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (!q->atlas[page]) {
+        q->atlas[page] = new_texture(unit, channels == 1 ? GL_LINEAR : GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)count - 1);
+        for (unsigned i = 0; i < count; ++i) {
+#ifdef REND_BLOCKS
+            if (compression) {
+                glCompressedTexImage2D(GL_TEXTURE_2D, i, compressed, width >> i, height >> i, 0,
+                                       (width >> i) * (height >> i), NULL);
+                continue;
+            }
+#endif
+            glTexImage2D(GL_TEXTURE_2D, (GLint)i, channels == 1 ? GL_R8 : GL_RGBA8,
+                         width >> i, height >> i, 0, format, GL_UNSIGNED_BYTE, NULL);
+        }
+    } else {
+        glActiveTexture(unit);
+        glBindTexture(GL_TEXTURE_2D, q->atlas[page]);
+    }
+#ifdef REND_BLOCKS
+    if (compression) {
+        glCompressedTexSubImage2D(GL_TEXTURE_2D, level, 0, y, width >> level, rows, compressed,
+                                  (width >> level) * rows, pixels);
+    } else
+#endif
+    glTexSubImage2D(GL_TEXTURE_2D, level, 0, y, width >> level, rows, format, GL_UNSIGNED_BYTE, pixels);
+    // MIN_LOD is relative to the physical base. Publish only complete previews.
+#ifdef REND_BAKED
+    if (lod >= 0) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, lod);
+    if (q->staging[page]) {
+        if (lod >= 0) publish_base(q, page);
+        else {
+            glBindTexture(GL_TEXTURE_2D, q->previous[page] ? q->previous[page] : q->blank);
+            visible = true;
+        }
+    }
+#else
+    (void)lod;
+#endif
+    if (!visible) glBindTexture(GL_TEXTURE_2D, q->blank);
+    return (q->atlas[page] && glGetError() == GL_NO_ERROR) || fail(error, "The graphics card refused a picture strip", "");
+}
+#endif
 
 static void draw_quads(uint32_t from, uint32_t count, bool glows) {
     if (!count) return;
@@ -271,6 +641,12 @@ bool quads_draw(Quads *q, const uint32_t *art, uint32_t art_words, const uint32_
     const uint32_t boxes = list[BOXES];
     if (boxes > 255 || FIRST + all * WORDS + 4 * boxes > words || (boxes && !q->lists[0].clips))
         return fail(error, "Check the clip boxes and enable presentation.clips.", "");
+#if defined(REND_STREAM) && defined(REND_BAKED)
+    const bool simple = q->hint;
+    q->hint = false;
+    if ((!q->program || (q->simple && !simple)) &&
+        !select_program(q, art, art_words, simple, error)) return false;
+#endif
     const uint32_t background = list[17] & 0xffff;
     if (background != q->background) {
         QuadArt packed;
@@ -316,6 +692,7 @@ bool quads_draw(Quads *q, const uint32_t *art, uint32_t art_words, const uint32_
     glClear(GL_COLOR_BUFFER_BIT);
     if (lit) {
         draw_quads(start, lit - start, glows);
+        if (!q->cover && !prepare_cover(q, error)) return false;
         glUseProgram(q->cover);
         glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR); // Twice the color times the light.
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -334,9 +711,20 @@ void quads_close(Quads *q) {
         glDeleteBuffers(1, &q->lists[i].buffer);
         glDeleteBuffers(1, &q->lists[i].clips);
     }
+#ifdef REND_STREAM
+    glDeleteTextures(1, &q->blank);
+    glDeleteTextures(MAX_PAGES, q->atlas);
+#ifdef REND_BAKED
+    glDeleteTextures(MAX_PAGES, q->previous);
+#endif
+#else
     glDeleteTextures((GLsizei)q->pages, q->atlas);
+#endif
     glDeleteTextures(2, (GLuint[]){q->back, q->light});
     glDeleteFramebuffers(1, &q->target);
+#ifdef REND_OPENING
+    if (q->pending.program) cancel_link(q);
+#endif
     if (q->program) glDeleteProgram(q->program);
     if (q->cover) glDeleteProgram(q->cover);
     free(q);

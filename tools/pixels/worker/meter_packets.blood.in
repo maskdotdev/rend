@@ -1,0 +1,136 @@
+namespace worker_entry
+
+// The stock stage and sprite vertices map integral packet edges to logical pixels.
+// Sorted sample coordinates let us skip an entire packet before preparing its varyings.
+struct MeterLens {
+    xs: Vec<u64>, ys: Vec<u64>, shown: Vec<u32>,
+    atlas: Vec<u32>, back: Vec<u32>, aw: u32 = @AW@, ah: u32 = @AH@, bw: u32 = 1, bh: u32 = 1
+}
+
+fn meter_lens(xs: [u64], ys: [u64]) -> MeterLens {
+    packet_lens(xs, ys, xs.len() * ys.len())
+}
+
+fn packet_lens(xs: [u64], ys: [u64], length: u64) -> MeterLens {
+    let size = if xs.is_empty() || @HASATLAS@ { 0u64 } else { @AW@u64 * @AH@u64 }
+    MeterLens { xs: xs.to_vec(), ys: ys.to_vec(), shown: Vec.filled(length, 0u32),
+        atlas: Vec.filled(size, 0xff000000u32), back: [0xff000000u32] }
+}
+
+fn meter_words() -> u64 { 40 + 12 * 1024 }
+
+fn meter_bound(axis: [u64], edge: i64) -> u64 {
+    let lo = 0u64
+    let hi = axis.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if axis[mid].to_i64() < edge { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+@inline
+fn meter_mix(old: u32, rgba: [f32; 4]) -> u32 {
+    if rgba[3] == 0.0 { return old }
+    if rgba[3] == 1.0 {
+        return 0xff000000u32 | (rgba[0] * 255.0).round_ties_even().to_u32() |
+            ((rgba[1] * 255.0).round_ties_even().to_u32() << 8) | ((rgba[2] * 255.0).round_ties_even().to_u32() << 16)
+    }
+    let rest = 1.0f32 - rgba[3]
+    let out = 0xff000000u32
+    for i in 0u64..3 {
+        let shift = i.to_u32() * 8
+        let under = ((old >> shift) & 255).to_f32()
+        let value = rgba[i] * 255.0 * rgba[3] + under * rest
+        out = out | (value.round_ties_even().to_u32() << shift)
+    }
+    out
+}
+
+fn meter_draw(lens: MeterLens, frame: [u32], mut shown: [u32], first: u64, last: u64) fails { Refused } {
+    let count = frame[32].to_u64()
+    if count == 0 || count > 1024 || frame.len() < 40 + count * 12 {
+        fail Refused { message: "The game drew no valid frame" }
+    }
+    if frame[36].to_u64() != METER_WIDTH || frame[37].to_u64() != METER_HEIGHT {
+        fail Refused { message: "The stage dimensions changed" }
+    }
+    std.slice.fill(mut shown, 0xff000000u32)
+    for n in 0..count {
+        let k = 40 + n * 12
+        let left = frame[k+1].to_i32().to_i64() - 4096
+        let top = frame[k+2].to_i32().to_i64() - 4096
+        let width = frame[k+3].to_i64()
+        let height = frame[k+4].to_i64()
+        let x0 = meter_bound(lens.xs, left)
+        let x1 = meter_bound(lens.xs, left + width)
+        if x0 == x1 { continue }
+        let y0 = std.num.max(first, meter_bound(lens.ys, top))
+        let y1 = std.num.min(last, meter_bound(lens.ys, top + height))
+        if y0 >= y1 { continue }
+        let sx = frame[k+5].to_i64()
+        let sy = frame[k+6].to_i64()
+        let sw = frame[k+7].to_i64()
+        let sh = frame[k+8].to_i64()
+        let c = frame[k+9]
+        let p = ShadeInputs {
+            gl_FragCoord: [0.0, 0.0, 0.5, 1.0], frame_height: METER_HEIGHT.to_f32(),
+            left: left.to_f32(), top: top.to_f32(), vLocal: [0.0,0.0],
+            vLocal_dx: [1.0 / width.to_f32(),0.0], vLocal_dy: [0.0,1.0 / height.to_f32()],
+            vTexel: [sx.to_f32(),sy.to_f32()], vTexel_dx: [sw.to_f32()/width.to_f32(),0.0],
+            vTexel_dy: [0.0,sh.to_f32()/height.to_f32()], vKind: frame[k].to_i32(),
+            vRegion: [sx.to_i32(),sy.to_i32(),(sx+sw-1).to_i32(),(sy+sh-1).to_i32()],
+            vColor: [(c >> 24).to_f32()/255.0, ((c >> 16)&255).to_f32()/255.0,
+                ((c >> 8)&255).to_f32()/255.0,(c&255).to_f32()/255.0],
+            vRadius: [width.to_f32()*0.5,height.to_f32()*0.5],
+            vEffect: [frame[k+10].to_f32()/1000.0, frame[k+11].to_f32()/1000.0],
+            uTime: frame[1].to_f32()/60.0, uStage: [METER_WIDTH.to_f32(), METER_HEIGHT.to_f32()],
+            uMaterial: @MATERIAL@,
+            uAtlas: ShadePicture { texels: lens.atlas.view_of(), width: lens.aw, height: lens.ah, smooth: false },
+            uLake: ShadePicture { texels: lens.back.view_of(), width: lens.bw, height: lens.bh, smooth: @SMOOTH@ }
+        }
+        // A whole picture can use all four SIMD lanes together. Align from
+        // the top of the screen so derivatives agree at odd packet edges.
+        if lens.xs.len() == METER_WIDTH && lens.ys.len() == METER_HEIGHT {
+            let row = y0 - y0 % 2
+            while row < y1 {
+                p.gl_FragCoord[1] = METER_HEIGHT.to_f32() - (row.to_f32() + 0.5)
+                let col = x0 - x0 % 2
+                while col < x1 {
+                    p.gl_FragCoord[0] = col.to_f32() + 0.5
+                    let square = shade_square(p)
+                    for lane in 0u64..4 {
+                        let x = col + lane % 2
+                        let y = row + lane / 2
+                        if x >= x0 && x < x1 && y >= y0 && y < y1 {
+                            let at = (y-first) * METER_WIDTH + x
+                            shown[at] = meter_mix(shown[at], square[lane])
+                        }
+                    }
+                    col += 2
+                }
+                row += 2
+            }
+            continue
+        }
+        for y in y0..y1 {
+            p.gl_FragCoord[1] = METER_HEIGHT.to_f32() - (lens.ys[y].to_f32() + 0.5)
+            let base = y * lens.xs.len()
+            for x in x0..x1 {
+                p.gl_FragCoord[0] = lens.xs[x].to_f32() + 0.5
+                shown[base+x] = meter_mix(shown[base+x], shade_color(p))
+            }
+        }
+    }
+}
+
+fn ProbeMeter.expose(mut m: ProbeMeter, mut run: @PREFIX@RendRun)@NEEDS@ fails { Refused } {
+    if !run.picture(m.before, mut m.frame) { fail Refused { message: "The game refused to draw" } }
+    let pixels = std.mem.replace(mut m.lens.shown, [])
+    meter_draw(m.lens, m.frame, mut pixels, 0, m.lens.ys.len())?
+    m.lens.shown = move pixels
+}
+
+fn ProbeMeter.measure(mut m: ProbeMeter) -> Option<std.json.Value> {
+    flash_read(mut m.detector, [], m.lens.shown, false)
+}

@@ -82,7 +82,7 @@ priv fn check_samples(mut s: CheckState)
         defer { probe_close(move queue) }
         let why = if typed_flag(s.project, "nativeOnly") { "WebAssembly was skipped by --native." } else { "WebAssembly was unavailable." }
         s.parts[CHECK_SAME].unchecked.push("$why Only native runs were compared.")
-        if !s.paint { s.parts[CHECK_FLASH].unchecked.push("This renderer needs the picture host, which did not run.") }
+        if !s.paint { s.parts[CHECK_FLASH].unchecked.push(field(s.project, "paintReason").as_str() ?? "This renderer needs the picture host, which did not run.") }
         for i in 0..s.jobs.len() {
             let sample = probe_next(mut queue, mut s, i)?
             check_repeat(mut s, sample.job, sample.row, sample.result)?

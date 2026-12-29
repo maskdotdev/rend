@@ -1,0 +1,37 @@
+namespace fonts
+
+// Outlined capitals for the fixed Canvas.text grid.
+priv fn letters(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fails { projects.Invalid } {
+    let family = family_name(obj,"cinzel")?
+    let weight = number(obj,"weight",900)?
+    let x = number(obj,"x",4097)?
+    let y = number(obj,"y",4097)?
+    let w = number(obj,"w",0)?
+    let h = number(obj,"h",0)?
+    let cols = number(obj,"columns",0)?
+    let size = number(obj,"size",(h*78+50)/100)?
+    if w < 4 || h < 4 || cols < 1 || size < 4 || size > 128 { fail bad("Invalid letter grid or size.") }
+    let width = cols*w
+    let height = ((58+cols)/cols)*h
+    if x+width > 4096 || y+height > 4096 { fail bad("The letters do not fit in the atlas.") }
+    let face = read_face("$root/tools/art/node_modules/@fontsource/$family/files/$family-latin-$weight-normal.woff2")?
+    let codes: Vec<u64> = []
+    for c in 32..91 { codes.push(c) }
+    let batch = std.bytes.Bytes.new()
+    for n in [2u64,size,w,h] { batch.push_u32_le(n.to_u32()) }
+    group(mut batch,face,codes,false)
+    let data = projects.glyph_batch(batch.view_of())?
+    let rgba = std.bytes.Bytes.new()
+    rgba.resize(width*height*4,0)
+    let table = std.bytes.Bytes.new()
+    table.push_str("rend.Letters { x: $x, y: $y, w: $w, h: $h, columns: $cols, widths: [")
+    for i in 0..59 {
+        let at = 12+i*(20+4*w*h)
+        if i%20 == 0 { table.push_str("\n        ") } else { table.push_byte(32) }
+        table.push_str("${word(data,at+12)},")
+        let start = (i/cols)*h*width+(i%cols)*w
+        for row in 0..h { rgba.copy_from_slice(4*(start+row*width),data,at+20+4*row*w,4*w) }
+    }
+    table.push_str("\n    ] }")
+    Patch { x,y,w:width,h:height,source:std.text.from_utf8_lossy(table.view_of()),rgba:std.bytes.Bytes.into_vec(move rgba) }
+}

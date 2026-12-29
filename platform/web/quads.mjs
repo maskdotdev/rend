@@ -14,6 +14,7 @@ const COARSE = 4 // the light has a pixel for this many of the screen, along eac
 // A game's own materials get a program of their own. A card reserves room for the largest way through a program, so in one with
 // everything each letter and sprite would pay for them. A game can part them once more for the same reason, with REND_SPLIT.
 const OWN = "#define REND_MATERIAL 1\n", ONLY = OWN + "#define REND_ONLY_MATERIAL 1\n", KIND = 7, MATERIALS = 128
+const VARIANTS = "#define REND_VARIANTS 1\n", SIMPLE = "#define REND_SIMPLE 1\n"
 const SPLIT = /^#define REND_SPLIT (\d+)$/m, HALVES = ["#define REND_BELOW 1\n", "#define REND_ABOVE 1\n"]
 
 const HEAD = "#version 300 es\nprecision highp float; precision highp int;\nprecision highp sampler2D;\n"
@@ -241,15 +242,18 @@ export function atlasPages(bytes) {
   return pages
 }
 
+export function quadContext(canvas, preserve = false) {
+  return canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
+}
+
 export function createQuads(canvas, options) { return renderer(canvas, options, materials) }
 
-function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
-  const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
-    preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
+function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserve) } = {}, arrange) {
   if (!gl) return null
-  let program, programs = [], custom, cover, lists, textures, light, backgrounds, page, turn = 0
+  let opening, replaceProgram, program, programs = [], custom, cover, lists, textures, light, backgrounds, page, turn = 0
 
-  function link(vertex, fragment, inputs) {
+  function submit(vertex, fragment, inputs) {
     const made = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].map(([type, text]) => {
       const shader = gl.createShader(type)
       gl.shaderSource(shader, text)
@@ -260,6 +264,10 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     })
     inputs.forEach((name, at) => gl.bindAttribLocation(made, at, name))
     gl.linkProgram(made)
+    return { made, shaders }
+  }
+
+  function finish({ made, shaders }) {
     if (!gl.getProgramParameter(made, gl.LINK_STATUS)) {
       if (gl.isContextLost()) throw Error("The browser took the graphics card away while the game was loading")
       const logs = [...shaders.map(shader => gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(made)].map(log => (log ?? "").replace(/\0/g, "").trim())
@@ -274,14 +282,58 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     return { program: made, ...uniforms }
   }
 
+  function link(vertex, fragment, inputs) {
+    return finish(submit(vertex, fragment, inputs))
+  }
+
+  const header = () => gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
+  // With a Blood hint submit just that variant. Without one submit the
+  // regular shader and all passes needed by the game's own materials.
+  function begin(vertex, fragment, simple) {
+    if (gl.isContextLost()) return
+    const head = header()
+    const shader = source => submit(head + vertex, head + source, ["aPlace", "aStyle"])
+    if (simple === undefined) {
+      // An ordinary page can link all of its material passes together.
+      // Defer every status and uniform query until the images are decoded.
+      const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment
+      if (painted && !arrange) throw Error("Rebuild the player for custom materials.")
+      const programs = [], paint = CUSTOM && painted ? arrange(gl, quads, programs, rest) : null
+      opening = { jobs: (paint?.ways ?? [""]).map(way => shader(way + rest)), programs, paint }
+      return
+    }
+    const job = shader((simple ? SIMPLE : "") + fragment)
+    opening = job
+    return {
+      program: job.made,
+      current: () => job === opening && !gl.isContextLost(),
+      install() {
+        opening = undefined
+        let linked
+        try { linked = finish(job) }
+        catch (error) {
+          if (!simple && !gl.isContextLost()) throw error
+          return false
+        }
+        replaceProgram(linked)
+        return true
+      },
+    }
+  }
+  function discard() {
+    if (opening) for (const job of opening.jobs ?? [opening]) gl.deleteProgram(job.made)
+    opening = undefined
+  }
+
   function texture(unit, image, levels) {
-    const made = gl.createTexture()
+    if (image?.unused) return null
+    const made = image?.gpu ?? gl.createTexture()
     gl.activeTexture(gl.TEXTURE0 + unit)
     gl.bindTexture(gl.TEXTURE_2D, made)
     for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
-    if (image) {
+    if (image && !image.gpu) {
       gl.texStorage2D(gl.TEXTURE_2D, levels + 1, gl.RGBA8, image.width, image.height)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image)
       if (levels) gl.generateMipmap(gl.TEXTURE_2D)
@@ -302,37 +354,49 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
         throw Error(`This graphics card takes pictures of ${most} pixels a side at most, and the game has one of ${image.width} x ${image.height}`)
       }
     }
-    const head = gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
-    const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment
-    if (painted && !arrange) throw Error("Rebuild the player for custom materials.")
-    const next = [], paint = CUSTOM && painted ? arrange(gl, quads, next, rest) : null
-    try {
-      for (const way of paint?.ways ?? [""]) next.push(link(head + vertex, head + way + rest, ["aPlace", "aStyle"]))
-      cover ??= link(COVER, LAY, [])
-    } catch (error) {
-      for (const linked of next) gl.deleteProgram(linked.program)
-      throw error
+    if (!opening) begin(vertex, fragment)
+    const next = opening?.programs ?? []
+    const paint = opening?.paint
+    if (opening?.jobs) {
+      try {
+        while (opening.jobs.length) next.push(finish(opening.jobs.shift()))
+      } catch (error) {
+        for (const linked of next) gl.deleteProgram(linked.program)
+        discard()
+        throw error
+      }
+      opening = undefined
     }
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
     for (const old of programs) gl.deleteProgram(old.program)
     programs = next
-    program = next[0]
     custom = paint
-    program.strips = vertex.startsWith("const int GLOW_STRIP = 4;")
-    program.clips = CLIPS && gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
+    program = next[0]
+    const strips = vertex.startsWith("const int GLOW_STRIP = 4;")
+    if (program) {
+      program.strips = strips
+      program.clips = CLIPS && gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
+    }
     backgrounds = pages
     page = 0
     textures = { back: texture(1, backgrounds[0], 0) }
     for (let i = 0; i < atlas.length; i++) textures[i] = texture(i ? i + 2 : 0, atlas[i], sharp ? 0 : LEVELS) // 1 is the background and 2 the light
-    for (const each of next) {
+    function use(each, old) {
       gl.useProgram(each.program)
       for (let i = 0; i < atlas.length; i++) gl.uniform1i((i ? each["uPage" + i] : each.uAtlas) ?? null, i ? i + 2 : 0)
-      if (PICTURES) pictures?.sample(gl, each)
+      PICTURES && pictures?.sample(gl, each, old)
       gl.uniform1i(each.uBack ?? null, 1)
     }
-    if (PICTURES) pictures?.attach(gl, texture)
-    gl.useProgram(cover.program)
-    gl.uniform1i(cover.uLight, 2)
+    for (const each of next) use(each)
+    // Only an initial link submitted before image decoding can install
+    // variants. Other pages and a restored context load the full program.
+    replaceProgram = opening ? made => {
+      use(made, program)
+      if (program) gl.deleteProgram(program.program)
+      made.strips = strips
+      programs[0] = program = made
+    } : null
+    PICTURES && pictures?.attach(gl, texture)
     gl.disable(gl.DITHER)
     gl.enable(gl.BLEND)
     lists ??= Array.from({ length: FRAMES }, () => {
@@ -346,7 +410,7 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
       return { vao, buffer, room: 0 }
     })
     // WebGL needs the whole block bound even for a picture without clips. Its default binding is zero.
-    if (CLIPS && program.clips) for (const list of lists) {
+    if (CLIPS && program?.clips) for (const list of lists) {
       if (list.clips) continue
       list.clips = gl.createBuffer()
       gl.bindBuffer(gl.UNIFORM_BUFFER, list.clips)
@@ -441,7 +505,11 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
     if (lit) {
       if (CUSTOM && custom) custom.scene(start, true, glows, words, lit)
       else quads(start, lit - start, glows)
-      gl.useProgram(cover.program)
+      if (!cover) {
+        cover = link(COVER, LAY, [])
+        gl.useProgram(cover.program)
+        gl.uniform1i(cover.uLight, 2)
+      } else gl.useProgram(cover.program)
       gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR) // twice the color times the light
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.useProgram(program.program)
@@ -455,11 +523,12 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
   function forget() {
     if (PICTURES) pictures?.lost()
-    program = custom = cover = lists = textures = light = backgrounds = undefined
+    opening = replaceProgram = program = custom = cover = lists = textures = light = backgrounds = undefined
     programs = []
   }
 
   function destroy() {
+    discard()
     for (const old of programs) gl.deleteProgram(old.program)
     if (cover) gl.deleteProgram(cover.program)
     for (const t of Object.values(textures ?? {})) gl.deleteTexture(t)
@@ -475,7 +544,7 @@ function renderer(canvas, { preserve = false, pictures } = {}, arrange) {
   /** Whether a material of the game moves by itself. */
   const timed = () => programs.some(each => each.uTime)
 
-  return { gl, load, draw, timed, forget, destroy }
+  return { gl, begin, discard, load, draw, timed, forget, destroy }
 }
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
@@ -493,11 +562,11 @@ function single(bytes) {
 }
 export function singlePagePresenter(canvas, options, arrange) { return present(canvas, options, single, single, arrange) }
 
-function present(canvas, { display, preserve, lost, restored, fail, pictures } = {}, sheetsOf, backgroundsOf, arrange) {
-  const quads = renderer(canvas, { preserve, pictures }, arrange)
+function present(canvas, { display, preserve, gl, lost, restored, fail, pictures, baked } = {}, sheetsOf, backgroundsOf, arrange) {
+  const quads = renderer(canvas, { preserve, pictures, gl }, arrange)
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
-  let shown, ready = false
+  let shown, ready = false, startup
   // The list on the canvas, how long it is and for which size it was drawn. While a game stands still, every list is like the one
   // before. The canvas then keeps its picture and the graphics card sleeps.
   const still = new Uint32Array(STILL)
@@ -507,17 +576,25 @@ function present(canvas, { display, preserve, lost, restored, fail, pictures } =
     for (let i = 0; i < length; i++) if (words[i] !== still[i] && (i !== CLOCK || quads.timed())) return false
     return true
   }
-  /** Says whether the graphics card got something to do. */
-  function draw(words) {
-    if (!ready || again(words)) return false
-    length = 0
-    quads.draw(words)
+  function remember(words) {
     const used = FIRST + (words[COUNT] + words[LIGHTS]) * WORDS + words[BOXES] * 4
-    if (used > STILL) return true
+    if (used > STILL) return
     still.set(words.subarray(0, used))
     length = used
     across = canvas.width
     down = canvas.height
+  }
+  // True for a GPU submission, false for an unchanged list. While a different
+  // shader links, null leaves both the last picture and its hit targets intact.
+  function draw(words, simple = false, resize) {
+    if (!ready) return false
+    const same = again(words)
+    if (same && !resize) return false
+    if (startup?.waiting(simple)) return same ? false : null
+    length = 0
+    resize?.()
+    quads.draw(words)
+    remember(words)
     return true
   }
   const picture = bytes => createImageBitmap(new Blob([bytes], { type: bytes[0] === 82 ? "image/webp" : "image/png" }),
@@ -526,7 +603,7 @@ function present(canvas, { display, preserve, lost, restored, fail, pictures } =
     art?.atlas.forEach(image => image.close())
     art?.back.forEach(image => image.close())
   }
-  async function prepare(bytes) {
+  async function prepare(bytes, simple, first) {
     if (bytes.length < 44) throw Error("Invalid artwork for quads")
     const info = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 44, 44)
     if (info.getUint32(0) !== 0x52504131 || info.getUint32(8, true) !== 3) throw Error("Invalid artwork for quads")
@@ -538,37 +615,72 @@ function present(canvas, { display, preserve, lost, restored, fail, pictures } =
     if (sharp > 1) throw Error("Invalid atlas filter")
     const sheets = sheetsOf(parts[2])
     const files = [...sheets, ...backgroundsOf(parts[3])]
-    const decoded = await Promise.allSettled(files.map(picture))
+    const vertex = text(parts[0]), fragment = text(parts[1])
+    // The packet's shader marker and the real Blood list must both agree.
+    // A successful clear is the actual first frame, including letterboxing.
+    const start = !shown && first && fragment.startsWith(VARIANTS) ? first.begin(quads, vertex, fragment, simple, fail) : undefined
+    if (!shown && !start) {
+      quads.begin(vertex, fragment)
+      quads.gl.flush()
+    }
+    if (start?.replay) remember(first.words)
+    // Only one deflated atlas may occupy staging memory at a time.
+    let previous = Promise.resolve()
+    const decoded = await Promise.allSettled(files.map((file, i) => {
+      const blank = start?.blank(file, i < sheets.length, files.length - sheets.length)
+      if (blank) return blank
+      if (!baked || i >= sheets.length) return picture(file)
+      previous = previous.then(() => baked(quads.gl, file, i, sharp, picture))
+      return previous
+    }))
     const failed = decoded.find(result => result.status === "rejected")
     if (failed) {
+      quads.discard()
       for (const result of decoded) result.value?.close()
       throw failed.reason
     }
     const images = decoded.map(result => result.value)
     const atlas = images.slice(0, sheets.length), back = images.slice(sheets.length)
-    const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas, back, sharp }
-    return { abort() { close(next) }, commit() {
+    const next = { vertex, fragment, atlas, back, sharp }
+    return { abort() { quads.discard(); close(next) }, commit() {
       const old = shown
-      length = 0
+      if (!start?.replay) length = 0
       // Without a card everything waits for `webglcontextrestored` below.
       try { quads.load(next); ready = true } catch (error) {
+        quads.discard()
         if (!quads.gl.isContextLost()) { close(next); throw error }
         ready = false
       }
       shown = next
       close(old)
+      startup = ready ? start : undefined
+      return startup?.commit()
     } }
   }
   // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
-  const onLost = event => { event.preventDefault(); ready = false; length = 0; quads.forget(); lost?.() }
-  const onRestore = () => {
-    if (shown) try { quads.load(shown); ready = true; restored?.() } catch (error) { fail?.(error) }
+  const onLost = event => { event.preventDefault(); ready = false; length = 0; startup = undefined; quads.forget(); lost?.() }
+  const onRestore = async () => {
+    const art = shown
+    if (art) try {
+      for (let i = 0; i < art.atlas.length; i++) {
+        if (!art.atlas[i].restore) continue
+        const page = await art.atlas[i].restore()
+        if (art !== shown || quads.gl.isContextLost()) { page.close(); return }
+        art.atlas[i] = page
+      }
+      quads.load(art)
+      ready = true
+      restored?.()
+    } catch (error) { fail?.(error) }
   }
   canvas.addEventListener("webglcontextlost", onLost)
   canvas.addEventListener("webglcontextrestored", onRestore)
   /** The picture on the canvas as RGBA from the top left. Without `preserve` only right after a draw. */
   function read() {
-    if (!preserve && length) quads.draw(still.subarray(0, length)) // the browser may have taken what a list like this one left
+    if (!preserve && length) {
+      if (startup?.replay) startup.replay()
+      else quads.draw(still.subarray(0, length))
+    }
     const { gl } = quads, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, row = w * 4
     const found = new Uint8Array(row * h), turned = new Uint8ClampedArray(row * h)
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, found)
@@ -579,6 +691,7 @@ function present(canvas, { display, preserve, lost, restored, fail, pictures } =
     canvas.removeEventListener("webglcontextlost", onLost)
     canvas.removeEventListener("webglcontextrestored", onRestore)
     ready = false
+    startup = undefined
     close(shown)
     shown = undefined
     quads.destroy()

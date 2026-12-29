@@ -2,11 +2,13 @@
 // WAMR interpreter. Replaying the extracted Wasm in Node alone cannot test them.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { readGame } from "../../tools/export/project.mjs"
+import { encodePng } from "../../tools/lib/png.mjs"
+import { gradient } from "../pixels/stream-fixture.mjs"
 import { catalog } from "../../tools/pixels/catalog.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
@@ -16,7 +18,7 @@ const { values: { packages }, positionals: selected } = parseArgs({
 })
 if (packages === undefined) assert(["macos", "linux"].includes(host), "Run the portable window checks on macOS or Linux")
 else assert(packages.trim(), "Choose a comma-separated list of export targets")
-const games = selected.length ? selected.map(readGame) : catalog(), compiles = ["linux-x64", "linux-arm64", "darwin-arm64"].includes(`${process.platform}-${process.arch}`)
+const compiles = ["linux-x64", "linux-arm64", "darwin-arm64"].includes(`${process.platform}-${process.arch}`)
 function execute(program, args, refuse = false) {
   const child = spawnSync(program, args, { encoding: "utf8", timeout: program === "./rend" ? 600000 : 90000 })
   if (child.error) throw child.error
@@ -28,14 +30,26 @@ const cli = (...args) => JSON.parse(execute("./rend", args).stdout)
 mkdirSync(".rend/qa", { recursive: true })
 const dir = mkdtempSync(join(process.cwd(), ".rend/qa/portable-"))
 try {
+  const games = selected.length ? selected.filter(n => n !== "walk").map(readGame) : catalog()
+  const walk = join(dir, "fixtures/walk")
+  if (!selected.length || selected.includes("walk")) {
+    cpSync("tests/games/walk", walk, { recursive: true })
+    // One page takes multiple upload frames. Both VMs must hold the same tick.
+    const width = 520, height = 536, data = Buffer.alloc(width * height * 4)
+    for (let i = 0; i < data.length; i++) data[i] = 47 * i + (i >>> 9) * 23
+    writeFileSync(join(walk, "one.png"), encodePng({ width, height, data }))
+    writeFileSync(join(walk, "two.webp"), gradient)
+    games.push(readGame(walk))
+  }
   const inputs = join(dir, "inputs.json")
   writeFileSync(inputs, JSON.stringify([{ keys: "none", ticks: 32 }]))
   for (const game of games) {
     const { name, title, policies, renderer } = game
+    const called = name === "walk" ? walk : name
     const targets = packages ?? "web," + host
     const player = packages ? "session" : "portable"
-    const { exports } = cli("export", name, "--targets", targets, "--player", player, "--out", dir, "--json")
-    const { results, play: checked } = cli("export", "check", name, "--out", dir, "--runs", "2", "--json")
+    const { exports } = cli("export", called, "--targets", targets, "--player", player, "--out", dir, "--json")
+    const { results, play: checked } = cli("export", "check", called, "--out", dir, "--runs", "2", "--json")
     assert.deepEqual(exports.map(e => e.target).sort(), targets.split(",").map(t => t.trim()).sort())
     assert.deepEqual(results.map(e => e.artifact).sort(), exports.map(e => e.artifact).sort())
     assert(checked.ticks > 0)
@@ -44,8 +58,13 @@ try {
       continue
     }
     const folder = join(dir, name), tape = join(dir, name + ".tape")
-    const pick = policies.length ? ["--policy", policies[0], "--ticks", "32"] : ["--inputs", inputs]
-    const play = cli("playtest", name, "--seed", "2", ...pick, "--save", tape)
+    const pick = policies.length ? ["--policy", policies[0], "--ticks", name === "walk" ? "480" : "32"] : ["--inputs", inputs]
+    const play = cli("playtest", called, "--seed", "2", ...pick, "--save", tape)
+    if (name === "walk") {
+      assert.equal(play.inputs, 480)
+      assert.equal(play.metrics.arrivals, 12)
+      assert.equal(play.hash, 412284216)
+    }
     const { artifact, compiled } = exports.find(entry => entry.target === host)
     execute("unzip", ["-q", artifact, "-d", folder])
     const app = join(folder, title + ".app")
@@ -57,9 +76,19 @@ try {
     }
     assert.equal(compiled, compiles, "Blood compiles for this computer, so the package must have machine code")
     verified(compiled ? "machine code" : "the interpreter")
+    const assets = join(host === "macos" ? join(app, "Contents/Resources") : folder, "game")
+    if (name === "walk") {
+      const page = join(assets, "p1.rpi"), bytes = readFileSync(page)
+      const damaged = Buffer.from(bytes)
+      damaged[damaged.length - 1] ^= 1
+      writeFileSync(page, damaged)
+      const stopped = execute(program, ["--watch", tape], true)
+      assert.match(stopped.stdout + stopped.stderr, /damaged picture 1/)
+      writeFileSync(page, bytes)
+    }
     if (compiled) {
       // An update brings another module. One with an extra note at its end plays the same, so only its bytes differ.
-      const module = join(host === "macos" ? join(app, "Contents/Resources") : folder, "game/game.wasm"), own = readFileSync(module)
+      const module = join(assets, "game.wasm"), own = readFileSync(module)
       writeFileSync(module, Buffer.concat([own, Buffer.from([0, 5, 4, ...Buffer.from("note")])]))
       verified("the interpreter")
       writeFileSync(module, own)

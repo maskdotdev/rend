@@ -5,15 +5,13 @@ priv fn delivery(mut list: buf<std.json.Value>, game: std.json.Value, target: st
     let row = std.json.object()
     row.push("target", string_value(target))
     row.push("arch", string_value(arch))
-    let native = !portable && target == "macos" && arch == "arm64"
+    let native = !portable && !has(game, "pictures") && !has(field(game,"presentation"),"blocks") && target == "macos" && arch == "arm64"
     if target == "online" && !(field(game, "typed").as_bool() ?? false) {
         row.push("refused", string_value("The online target needs a game with a typed world. Use --target web for this one."))
     } else if target == "web" || target == "online" {
         row.push("player", string_value("session"))
     } else if !native && has(field(game, "save"), "words") {
         row.push("refused", string_value("Bounded saves need the web or native Apple silicon player."))
-    } else if has(game, "pictures") {
-        row.push("refused", string_value("SDL and Mac players cannot load pictures during play yet. Use --target web or online."))
     } else if has(game, "typing") {
         row.push("refused", string_value("SDL and Mac players have no text fields yet. Use --target web or online."))
     } else if native && (field(field(game, "messages"), "queue").as_u64() ?? 0) > 0 {

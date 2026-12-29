@@ -2,6 +2,14 @@
 // Reads back what tools/art/font.mjs writes, the way engine/src/font.blood does. It needs the packages of tools/art.
 import assert from "node:assert/strict"
 import test from "node:test"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { decodePng, encodePng } from "../../tools/lib/png.mjs"
+import { stampLetters } from "../../tools/art/letters.mjs"
+import { createHash } from "node:crypto"
+import { paintGroups, squarePage, subset } from "./woff.mjs"
 import { stampFont } from "../../tools/art/font.mjs"
 
 const number = text => [...text].reduce((n, c) => { const six = c.charCodeAt(0) - 40; return n * 64 + (six > 52 ? six - 1 : six) }, 0)
@@ -51,4 +59,78 @@ test("what cannot work is refused", () => {
   assert.throws(() => stampFont(old(), { ...area, more: "漢" }), /has no 漢/)
   assert.throws(() => stampFont(old(), { ...area, h: 100 }), /need \d+ rows/)
   assert.throws(() => stampFont(old(), { ...area, weight: 450 }), /no fira-sans of weight 450/)
+})
+
+// Before the port these tables came from measuring each pair twice in
+// Canvas. Includes the #& contextual ligature and the Latin-extended subset.
+test("WOFF2 advances, placements and pair tables match the reference", () => {
+  assert.equal(createHash("sha256").update(made.source).digest("hex"),
+    "76f425461aa420716874af2c7f3fbe84b6ddf660e75f557269836094b0fb3290")
+  const other = stampFont(old(), { ...area, h: 1024, family: "cinzel", weight: 900, em: 42 })
+  assert.equal(createHash("sha256").update(other.source).digest("hex"),
+    "6607087e75b5c93cb3f3e2b33e23c44d1b57b96614e5dfdfb9d62da2581e3ab0")
+})
+
+test("transformed outlines reject missing bytes, bad stream lengths and invalid component data", () => {
+  const tables = subset(new URL("../../tools/art/node_modules/@fontsource/fira-sans/files/fira-sans-latin-600-normal.woff2", import.meta.url))
+  const draw = glyf => paintGroups([{ codes: [65, 192], tables: { ...tables, glyf } }], 48)
+  for (const size of [0, 35, tables.glyf.length - 1]) assert.throws(() => draw(tables.glyf.subarray(0, size)), /WOFF2|TrueType/)
+  for (let i = 8; i < 36; i += 4) {
+    const copy = Buffer.from(tables.glyf)
+    copy.writeUInt32BE(0xffffffff, i)
+    assert.throws(() => draw(copy), /WOFF2/)
+  }
+  const copy = Buffer.from(tables.glyf)
+  copy.writeUInt16BE(0xffff, 36)
+  assert.throws(() => draw(copy), /WOFF2|TrueType/)
+  assert.ok(draw(tables.glyf).get(192).alpha.some(v => v > 128))
+})
+
+test("a page fits exactly its grid and keeps subset order", () => {
+  const tables = subset(new URL("../../tools/art/node_modules/@fontsource/fira-sans/files/fira-sans-latin-600-normal.woff2", import.meta.url))
+  const batch = codes => ({ tables, codes })
+  const together = squarePage([batch([65, 66, 67, 68])], 40, 2)
+  assert.equal(together.toString("ascii", 8, 12), "WEBP")
+  assert.deepEqual(squarePage([batch([65]), batch([66, 67, 68])], 40, 2), together)
+  assert.notDeepEqual(squarePage([batch([66, 67, 68]), batch([65])], 40, 2), together)
+  assert.throws(() => squarePage([], 40, 1), /WOFF2/)
+  assert.throws(() => squarePage([batch([65, 66])], 40, 1), /WOFF2/)
+  assert.throws(() => squarePage([batch([65])], 96, 19), /WOFF2/)
+})
+
+test("native atlas commands preserve neighboring paint and leave failed stamps untouched", t => {
+  const dir = mkdtempSync(join(tmpdir(), "rend-font-")), path = join(dir, "face.png")
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const run = (mode, obj) => execFileSync("./rend", ["font", mode, path, JSON.stringify(obj)],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  const read = () => decodePng(readFileSync(path), path)
+  const plain = { x: 0, y: 0, w: 512, h: 512 }
+  const face = stampFont(old(), plain)
+  assert.equal(run("latin", plain), face.source)
+  assert.deepEqual(read().data, face.image.data)
+  const initial = readFileSync(path)
+  run("latin", plain)
+  assert.deepEqual(readFileSync(path), initial)
+
+  // A nonzero origin used to switch a gray atlas to RGBA on its second build.
+  rmSync(path)
+  const padded = { ...plain, x: 8, y: 8 }
+  run("latin", padded)
+  const offset = readFileSync(path)
+  run("latin", padded)
+  assert.deepEqual(readFileSync(path), offset)
+
+  const painted = old()
+  painted.data.set([50, 100, 150, 0, 80, 30, 5, 64])
+  writeFileSync(path, encodePng(painted))
+  const expected = stampFont(painted, area)
+  assert.equal(run("latin", area), expected.source)
+  assert.deepEqual(read().data, expected.image.data)
+  const grid = { x: 4, y: 7, w: 20, h: 27, columns: 18 }
+  assert.equal(run("letters", grid), stampLetters(expected.image, grid) + "\n")
+  assert.deepEqual(read().data, expected.image.data)
+  const saved = readFileSync(path)
+  assert.throws(() => run("letters", { ...grid, x: 500 }), /do not fit/)
+  assert.throws(() => run("latin", { ...plain, more: "漢" }), /has no 漢/)
+  assert.deepEqual(readFileSync(path), saved)
 })

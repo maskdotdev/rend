@@ -1,0 +1,252 @@
+namespace projects
+
+// Four premultiplied pixels per output word. BC3, ETC2/EAC and ASTC
+// retain alpha and use 16 bytes per 4x4 block. The caller chooses only
+// among formats the current graphics context actually exposes.
+@inline(always)
+priv fn gpu_r(p: u32) -> u32 { p&255 }
+@inline(always)
+priv fn gpu_g(p: u32) -> u32 { (p>>8)&255 }
+@inline(always)
+priv fn gpu_b(p: u32) -> u32 { (p>>16)&255 }
+@inline(always)
+priv fn gpu_swap(p: u32) -> u32 {
+    (p<<24)|((p&65280)<<8)|((p>>8)&65280)|(p>>24)
+}
+
+priv fn gpu_565(p: u32) -> u32 {
+    ((gpu_r(p)*31+127)/255<<11)|((gpu_g(p)*63+127)/255<<5)|((gpu_b(p)*31+127)/255)
+}
+
+// Pick an axis between two distant colors. A second pass along that
+// axis avoids the false hues of a componentwise bounding box.
+@inline(always)
+priv fn gpu_dot(p: u32, r: i32, g: i32, b: i32) -> i32 {
+    gpu_r(p).to_i32()*r+gpu_g(p).to_i32()*g+gpu_b(p).to_i32()*b
+}
+@inline(always)
+priv fn gpu_far(p: [u32;16], q: u32) -> u32 {
+    let best = 0
+    let color = q
+    for pixel in p {
+        let r = gpu_r(pixel).to_i32()-gpu_r(q).to_i32()
+        let g = gpu_g(pixel).to_i32()-gpu_g(q).to_i32()
+        let b = gpu_b(pixel).to_i32()-gpu_b(q).to_i32()
+        let d = r*r+g*g+b*b
+        if d > best { best = d; color = pixel }
+    }
+    color
+}
+
+priv fn gpu_bc(p: [u32;16], low: u32, high: u32) -> [u32;4] {
+    // A transparent texel with nonzero RGB adds light under premultiplied
+    // blending. Pin one endpoint to black for blocks crossing a silhouette.
+    let a = if low == 0 { 0u32 } else { gpu_far(p,p[0]) }
+    let b = gpu_far(p,a)
+    let r = gpu_r(b).to_i32()-gpu_r(a).to_i32()
+    let g = gpu_g(b).to_i32()-gpu_g(a).to_i32()
+    let z = gpu_b(b).to_i32()-gpu_b(a).to_i32()
+    let origin = gpu_dot(a,r,g,z)
+    let span = gpu_dot(b,r,g,z)-origin
+    let alpha = high.to_u64()|(low.to_u64()<<8)
+    let colors = 0u32
+    for i in 0..16 {
+        let d = (gpu_dot(p[i],r,g,z)-origin)*6
+        let selector = if d <= span { 0u32 } else if d <= span*3 { 2u32 } else if d <= span*5 { 3u32 } else { 1u32 }
+        colors |= selector<<(i.to_u32()*2)
+        if high != low {
+            let k = ((high-(p[i]>>24))*7+(high-low)/2)/(high-low)
+            let index = if k == 0 { 0u32 } else if k == 7 { 1u32 } else { k+1 }
+            alpha |= index.to_u64()<<(16+3*i)
+        }
+    }
+    [alpha.to_u32(),(alpha>>32).to_u32(),gpu_565(a)|(gpu_565(b)<<16),colors]
+}
+
+priv const GPU_INNER: [i32;8] = [2,5,9,13,18,24,33,47]
+priv const GPU_OUTER: [i32;8] = [8,17,29,42,60,80,106,183]
+
+// ETC individual mode. Select the split with the larger difference
+// between the two half-block means. Selectors are column-major.
+priv fn gpu_etc(p: [u32;16], low: u32, high: u32) -> [u32;4] {
+    let alpha = low.to_u64()<<56
+    if high != low {
+        // EAC table 11: -2,-5,-7,-10,+1,+4,+6,+9.
+        let m = (high-low+18)/19
+        let base = (low+high+m)/2
+        alpha = (base.to_u64()<<56)|((m.to_u64()*16+11)<<48)
+        for i in 0..16 {
+            let d = (p[i]>>24).to_i32()-base.to_i32()
+            let v = if d < 0 { (-d-1).to_u32() } else { d.to_u32() }
+            let k = if p[i]>>24 == 0 { 3u64 } else if v*2 <= m*5 { 0u64 } else if v <= m*5 { 1u64 } else if v*2 <= m*15 { 2u64 } else { 3u64 }
+            let n = (i%4)*4+i/4
+            alpha |= (if d < 0 { k } else { k+4 })<<(45-3*n)
+        }
+    }
+    let left = 0i32
+    let top = 0i32
+    let lum: [i32;16] = [0;16]
+    for i in 0..16 {
+        let v = gpu_dot(p[i],1,1,1)
+        lum[i] = v
+        left += if i%4 < 2 { v } else { -v }
+        top += if i < 8 { v } else { -v }
+    }
+    let flip = top*top > left*left
+    let header = if flip { 1u32 } else { 0u32 }
+    let bits = 0u32
+    for side in 0..2 {
+        let r = 0u32
+        let g = 0u32
+        let b = 0u32
+        let lo = 765i32
+        let hi = 0i32
+        for j in 0..8 {
+            let i = if flip { side*8+j } else { side*2+(j/2)*4+j%2 }
+            r += gpu_r(p[i]); g += gpu_g(p[i]); b += gpu_b(p[i])
+            lo = std.num.min(lo,lum[i]); hi = std.num.max(hi,lum[i])
+        }
+        r = (r+68)/136; g = (g+68)/136; b = (b+68)/136
+        // Keep black in the sub-block palette. The largest ETC modifier
+        // is 183, so the largest usable four-bit base is 10 (170).
+        let edge = low == 0 && lo == 0
+        if edge {
+            r = std.num.min(r,10); g = std.num.min(g,10); b = std.num.min(b,10)
+        }
+        let middle = (r+g+b).to_i32()*17
+        let peak = std.num.max(hi-middle,middle-lo)
+        let t = 0u64
+        while t < 7 && peak*2 > (GPU_OUTER[t]+GPU_OUTER[t+1])*3 { t += 1 }
+        if edge {
+            let largest = std.num.max(r,std.num.max(g,b)).to_i32()*17
+            while GPU_OUTER[t] < largest { t += 1 }
+        }
+        header |= ((r<<16)|(g<<8)|b)<<(12-4*side.to_u32())
+        header |= t.to_u32()<<(5-3*side.to_u32())
+        let cut = (GPU_OUTER[t]+GPU_INNER[t])*3
+        for j in 0..8 {
+            let i = if flip { side*8+j } else { side*2+(j/2)*4+j%2 }
+            if edge && lum[i] == 0 {
+                bits |= 65537u32<<((i%4)*4+i/4).to_u32()
+                continue
+            }
+            let d = (lum[i]-middle)*2
+            let s = if d < 0 || middle == 0 { 65536u32 } else { 0u32 }
+            if d < -cut || d > cut { s |= 1 }
+            bits |= s<<((i%4)*4+i/4).to_u32()
+        }
+    }
+    [gpu_swap((alpha>>32).to_u32()),gpu_swap(alpha.to_u32()),gpu_swap(header),gpu_swap(bits)]
+}
+
+// ASTC LDR, one partition with direct 8-bit RGBA endpoints. A weight
+// per texel keeps every texel on the same lattice as the BC3 encoder.
+// Include alpha in the projection, even on a black silhouette.
+@inline(always)
+priv fn gpu_distance(p: u32, q: u32) -> i32 {
+    let r = gpu_r(p).to_i32()-gpu_r(q).to_i32()
+    let g = gpu_g(p).to_i32()-gpu_g(q).to_i32()
+    let b = gpu_b(p).to_i32()-gpu_b(q).to_i32()
+    let a = (p>>24).to_i32()-(q>>24).to_i32()
+    r*r+g*g+b*b+a*a
+}
+
+priv fn gpu_astc(p: [u32;16], low: u32) -> [u32;4] {
+    let a = 0u32
+    if low != 0 {
+        let far = -1
+        for v in p {
+            let d = gpu_distance(v,p[0])
+            if d > far { far = d; a = v }
+        }
+    }
+    let b = a
+    let span = 0
+    for v in p {
+        let d = gpu_distance(v,a)
+        if d > span { span = d; b = v }
+    }
+    // Reversed RGB sums signal blue contraction to a hardware decoder.
+    if gpu_dot(a,1,1,1) > gpu_dot(b,1,1,1) {
+        let swap = a
+        a = b
+        b = swap
+    }
+    let r = gpu_r(b).to_i32()-gpu_r(a).to_i32()
+    let g = gpu_g(b).to_i32()-gpu_g(a).to_i32()
+    let z = gpu_b(b).to_i32()-gpu_b(a).to_i32()
+    let alpha = (b>>24).to_i32()-(a>>24).to_i32()
+    let base = gpu_dot(a,r,g,z)+(a>>24).to_i32()*alpha
+    let bits = 0u32
+    for v in p {
+        // Weights 0,21,43,64. Emit each pair least significant bit
+        // first starting at bit 127, opposite the endpoint stream.
+        let d = (gpu_dot(v,r,g,z)+(v>>24).to_i32()*alpha-base)*128
+        let k = if d <= 21*span { 0u32 } else if d <= 64*span { 2u32 } else if d <= 107*span { 1u32 } else { 3u32 }
+        bits = (bits<<2)|k
+    }
+    let rg = gpu_r(a)|(gpu_r(b)<<8)|(gpu_g(a)<<16)|(gpu_g(b)<<24)
+    let ba = gpu_b(a)|(gpu_b(b)<<8)|((a>>24)<<16)|((b>>24)<<24)
+    [0x18042|(rg<<17),(rg>>15)|(ba<<17),ba>>15,bits]
+}
+
+// Input is one band of four consecutive RGBA levels. Pack forward over
+// pixels that have already been read. Native bands can end partway through
+// a 4-row block at levels 2 and 3. Keep those rows in the final 4608 words.
+// Web workers supply aligned bands and need no trailing space.
+pub fn blocks(mut pixels: [u32], width: u32, height: u32, start: u32, format: u32) -> u32 {
+    blocks_between(mut pixels,width,height,start,format,0,4)
+}
+
+// A progressive upload already has level 3. Compact sources still need
+// all preceding colors for downsampling, but only encode the retained band.
+pub fn blocks_between(mut pixels: [u32], width: u32, height: u32, start: u32,
+        format: u32, first: u32, end: u32) -> u32 {
+    if first >= end || end > 4 { return 0 }
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let y = start.to_u64()
+    if w == 0 || w > 4096 || w%32 != 0 || h == 0 || h > 4096 || h%8 != 0 || y%8 != 0 || y+h > 4096 { return 0 }
+    if format < 1 || format > 3 { return 0 }
+    let need = w*h/64*85
+    if pixels.len() < need || ((h|y)%32 != 0 && pixels.len() < need+4608) { return 0 }
+    let dst = 0u64
+    let src = 0u64
+    for level in 0..end.to_u64() {
+        let stride = w>>level
+        let count = h>>level
+        if level < first.to_u64() { src += count*stride; continue }
+        let prior = (y>>level)%4
+        let lines = count+prior
+        let tail = if level < 2 || (h|y)%32 == 0 { 0u64 } else if level == 2 { pixels.len()-4608 } else { pixels.len()-1536 }
+        for block in 0..lines/4 {
+            for col in 0..stride/4 {
+                let colors: [u32;16] = [0;16]
+                let low = 255u32
+                let high = 0u32
+                for j in 0..4 {
+                    let line = block*4+j
+                    let from = (if line < prior { tail+line*stride } else { src+(line-prior)*stride })+col*4
+                    for x in 0..4 {
+                        let p = pixels[from+x]
+                        colors[j*4+x] = p
+                        low = std.num.min(low,p>>24)
+                        high = std.num.max(high,p>>24)
+                    }
+                }
+                let words = if high == 0 {
+                    if format == 3 { [0x18042u32,0,0,0] } else { [0u32,0,0,if format == 1 { 0u32 } else { 65535u32 }] }
+                } else if format == 1 { gpu_bc(colors,low,high) } else if format == 2 { gpu_etc(colors,low,high) } else { gpu_astc(colors,low) }
+                for k in 0..4 { pixels[dst+k] = words[k] }
+                dst += 4
+            }
+        }
+        for line in lines-lines%4..lines {
+            if line >= prior {
+                for x in 0..stride { pixels[tail+(line%4)*stride+x] = pixels[src+(line-prior)*stride+x] }
+            }
+        }
+        src += count*stride
+    }
+    (dst*4).to_u32()
+}

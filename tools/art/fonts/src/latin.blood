@@ -1,0 +1,176 @@
+namespace fonts
+
+// The batch retains the alpha masks and per-subset kerning tables. Sort
+// small records containing offsets, never the pixels themselves.
+priv struct Mark {
+    code: u64, step: u64, w: u64, h: u64, x: u64, y: u64, alpha: u64,
+    pairs: u64 = 0, n: u64, index: u64, left: u64 = 0, top: u64 = 0
+}
+priv struct Book { marks: Vec<Mark>, data: Vec<u8>, rise: u64, line: u64 }
+priv fn thousand(n: u64, d: u64) -> u64 { (1000*n+d/2)/d }
+priv fn book(root: str, family: str, weight: u64, em: u64, more: str) -> Book needs { std.sys.Fs } fails { projects.Invalid } {
+    let missing: Vec<u64> = []
+    for code in 32..127 { missing.push(code) }
+    for code in 192..256 { missing.push(code) }
+    for c in more.chars() {
+        if !missing.contains(c.to_u64()) { missing.push(c.to_u64()) }
+        if missing.len() > 2048 { fail bad("Too many letters for one atlas") }
+    }
+    let batch = std.bytes.Bytes.new()
+    batch.push_u32_le(0)
+    batch.push_u32_le(em.to_u32())
+    let sets: Vec<Vec<u64>> = []
+    for script in ["latin","latin-ext","greek","greek-ext","cyrillic","cyrillic-ext","vietnamese"] {
+        if missing.is_empty() { break }
+        let file = "$root/tools/art/node_modules/@fontsource/$family/files/$family-$script-$weight-normal.woff2"
+        if !exists(file) { continue }
+        let face = read_face(file)?
+        let map = coverage(face)?
+        let codes: Vec<u64> = []
+        let rest: Vec<u64> = []
+        for c in missing.view_of() {
+            if projects.tt_id(map,c)? == 0 { rest.push(c) } else { codes.push(c) }
+        }
+        if codes.is_empty() { continue }
+        missing = move rest
+        if sets.is_empty() { codes.push(127) }
+        group(mut batch,face,codes,true)
+        sets.push(move codes)
+    }
+    if sets.is_empty() { fail bad("There is no $family of weight $weight in tools/art/package.json.") }
+    if !missing.is_empty() {
+        let msg = "$family has no"
+        for c in more.chars() { if missing.contains(c.to_u64()) { msg.push_char(std.text.Char(32)); msg.push_char(c) } }
+        fail bad(msg)
+    }
+    let data = projects.glyph_batch(batch.view_of())?
+    let above = word(data,4)
+    let total = above+((65536-word(data,8))&65535)
+    if total == 0 { fail broken() }
+    let rise = thousand(above,total)
+    let line = thousand(total,word(data,0))
+    let marks: Vec<Mark> = []
+    let at = 0u64
+    for codes in sets.view_of() {
+        let units = word(data,at)
+        at += 12
+        let base = marks.len()
+        for i in 0..codes.len() {
+            let w = word(data,at+4)
+            let h = word(data,at+8)
+            marks.push(Mark { code:codes[i], step:thousand(word(data,at),units), w, h,
+                x:word(data,at+12), y:word(data,at+16), alpha:at+20, n:codes.len(), index:i })
+            at += 20+w*h
+        }
+        for i in base..marks.len() { marks[i].pairs = at }
+        at += codes.len()*codes.len()
+    }
+    marks.sort_by_key(|m| m.code)
+    Book { marks:move marks, data:move data, rise, line }
+}
+
+priv fn pack(mut marks: Vec<Mark>, width: u64) -> u64 fails { projects.Invalid } {
+    let order: Vec<u64> = []
+    for i in 0..marks.len() { if marks[i].w != 0 { order.push(i) } }
+    order.sort_by_key(|i| ((512-marks[i].h)*513+512-marks[i].w)*marks.len()+i)
+    let skyline = Vec.filled<u64>(width,0)
+    let used = 0u64
+    for i in order.view_of() {
+        let w = marks[i].w
+        if w > width { fail bad("A letter is wider than the area.") }
+        let best = 0xffffffffu64
+        let left = 0u64
+        for x in 0..width-w+1 {
+            // A window can only improve when its tallest column drops out.
+            if x > 0 && skyline[x] >= skyline[x-1] { continue }
+            let y = 0u64
+            for j in x..x+w {
+                y = std.num.max(y,skyline[j])
+                if y >= best { break }
+            }
+            if y < best { best = y; left = x }
+            if best == 0 { break }
+        }
+        marks[i].left = left
+        marks[i].top = best
+        let bottom = best+marks[i].h
+        for j in left..left+w { skyline[j] = bottom }
+        used = std.num.max(used,bottom)
+    }
+    used
+}
+
+priv fn pair(data: [u8], a: Mark, b: Mark) -> u8 {
+    if a.pairs != b.pairs { return 48 }
+    data[a.pairs+a.index*a.n+b.index]
+}
+// Compare rows and columns directly. No second quadratic matrix.
+priv struct Classes { ids: Vec<u64>, reps: Vec<u64> }
+priv fn classes(b: Book, row: bool) -> Classes {
+    let result = Classes { ids:[], reps:[] }
+    for i in 0..b.marks.len() {
+        let index = 0u64
+        while index < result.reps.len() {
+            let j = result.reps[index]
+            let same = for m in b.marks.view_of() {
+                if row {
+                    if pair(b.data,b.marks[i],m) != pair(b.data,b.marks[j],m) { break false }
+                } else if pair(b.data,m,b.marks[i]) != pair(b.data,m,b.marks[j]) { break false }
+            } else { true }
+            if same { break }
+            index += 1
+        }
+        if index == result.reps.len() { result.reps.push(i) }
+        result.ids.push(index)
+    }
+    move result
+}
+
+priv fn latin(root: str, obj: std.json.Value) -> Patch needs { std.sys.Fs } fails { projects.Invalid } {
+    let family = family_name(obj,"fira-sans")?
+    let weight = number(obj,"weight",600)?
+    let em = number(obj,"em",48)?
+    if em < 4 || em > 128 { fail bad("Choose an em from 4 to 128.") }
+    let x = number(obj,"x",4097)?
+    let y = number(obj,"y",4097)?
+    let w = number(obj,"w",0)?
+    let h = number(obj,"h",0)?
+    if w == 0 || h == 0 || x+w > 4096 || y+h > 4096 { fail bad("The area must lie within 4096 by 4096 texels.") }
+    let b = book(root,family,weight,em,text(obj,"more","")?)?
+    let used = pack(mut b.marks,w)?
+    if used > h { fail bad("The letters need $used rows in an area $w wide. It has $h.") }
+    let rows = classes(b,true)
+    let cols = classes(b,false)
+    let prefix = source_prefix(obj,"FACE","$family $weight, written by tools/art/font.mjs. Its letters are in the atlas at $x, $y, $w by $used.")?
+    let out = std.bytes.Bytes.new()
+    out.push_str("$prefix: rend.Font = rend.Font {\n    em: $em, rise: ${b.rise}, line: ${b.line}, kinds: ${cols.reps.len()},\n    marks: \"")
+    let rgba = Vec.filled<u8>(w*h*4,0)
+    let count = 0u64
+    let texels = 0u64
+    for i in 0..b.marks.len() {
+        let m = b.marks[i]
+        if i != 0 { out.push_byte(10) }
+        digits(mut out,m.code,3)?
+        for v in [x+m.left,y+m.top,m.w,m.h,m.step,m.x,m.y,rows.ids[i],cols.ids[i]] { digits(mut out,v,2)? }
+        if m.w == 0 { continue }
+        count += 1
+        texels += m.w*m.h
+        for j in 0..m.h {
+            let dst = 4*((m.top+j)*w+m.left)
+            for k in 0..m.w {
+                let pos = dst+k*4
+                rgba[pos] = 255
+                rgba[pos+1] = 255
+                rgba[pos+2] = 255
+                rgba[pos+3] = b.data[m.alpha+j*m.w+k]
+            }
+        }
+    }
+    out.push_str("\",\n    kerns: \"")
+    for i in rows.reps.view_of() {
+        if i != 0 { out.push_byte(10) }
+        for j in cols.reps.view_of() { digits(mut out,pair(b.data,b.marks[i],b.marks[j]).to_u64(),1)? }
+    }
+    out.push_str("\"\n}\n")
+    Patch { x,y,w,h,used,count,texels,source:std.text.from_utf8_lossy(out.view_of()),rgba:move rgba }
+}

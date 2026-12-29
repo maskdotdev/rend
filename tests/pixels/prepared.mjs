@@ -1,10 +1,10 @@
 // node --test tests/pixels/prepared.mjs
 // Makes art with a small module in a private copy of the tools. Checks what reaches the game, which
-// changes run the module again, and what a recipe cannot name. Needs no compiler, canvas or network.
+// changes run the module again, and what a recipe cannot name. Uses the native resolver and needs no canvas or network.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { delimiter, dirname, join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -16,6 +16,12 @@ const dir = mkdtempSync(join(root, ".rend/prepared-test-"))
 after(() => rmSync(dir, { recursive: true, force: true }))
 for (const path of ["tools/pixels", "tools/art", "tools/lib", "platform/web"]) {
   cpSync(join(root, path), join(dir, path), { recursive: true, filter: file => !file.includes("node_modules") })
+}
+
+// Keep the generated art private while reusing the real compiler and its cache.
+mkdirSync(join(dir, "tools/export"))
+for (const item of ["resolver.mjs", "projects"]) {
+  symlinkSync(join(root, "tools/export", item), join(dir, "tools/export", item))
 }
 
 const put = (file, data) => {
@@ -35,6 +41,7 @@ const icon = block(0, Buffer.from("icon"))
 const source = `import { appendFileSync, copyFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { name } from "./name.mjs"
+import { artGenerator } from "../../tools/pixels/build.mjs"
 export async function packArt(out) {
   const input = join(process.env.PAINTS || ${JSON.stringify(join(dir, "paints"))}, "field")
   appendFileSync(${JSON.stringify(join(dir, "runs"))}, ".")
@@ -83,7 +90,8 @@ test("two games share the art, and only a real change makes it again", async () 
   const before = runs()
   await artwork(one)
   await artwork(two)
-  assert.equal(runs(), before)
+  await artwork(two, { PATH: dir + delimiter + process.env.PATH })
+  assert.equal(runs(), before, "the player launcher path is not a recipe input")
 
   put("paints/field", block(2, stream("new text")))
   assert.deepEqual(await artwork(one), block(8, stream("new text")), "an input changed")

@@ -1,8 +1,8 @@
 // Native tools and JS hosts resolve exactly the same settings. Keep only the executable
 // path for this process. Previews must see edits to manifests and assets on the next read.
 import { spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
-import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from "node:fs"
 import { machine, type } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -34,6 +34,108 @@ function run(file, args, input) {
 }
 
 export function projects(op, args = [], settings) {
+  // Never publish art under a new source digest with an earlier packer from this process.
+  if ((op === "pack-packets" || op === "pack-prepared") && binary && cachedResolver() !== binary) binary = undefined
   binary ??= cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   return JSON.parse(run(binary, [root, process.cwd(), op, ...args], JSON.stringify(settings)))
 }
+
+
+// Plate streams, masks and PCM can be larger than command-line limits.
+export function packRecipe(project) { return packBinary("pack-recipe", JSON.stringify(project)) }
+export const pictureStream = project => packBinary("picture-cells", JSON.stringify(project))
+export function readPictureCells(project) {
+  const bytes = pictureStream(project)
+  let offset = 0
+  const word = () => { const n = bytes.readUInt32LE(offset); offset += 4; return n }
+  const count = word(), glyphs = word()
+  const read = glyph => {
+    const width = word(), height = word(), value = word(), length = word()
+    const pixels = bytes.subarray(offset, offset + length)
+    offset += length
+    if (pixels.length !== length || length !== (glyph ? Math.ceil(width * height / 2) : width * height * 4)) {
+      throw Error("Invalid picture cell")
+    }
+    return glyph ? { width, height, advance: value, mask: pixels } : { width, height, stored: value, rgba: pixels }
+  }
+  const tiles = Array.from({ length: count }, () => read(false))
+  const type = Array.from({ length: glyphs }, () => read(true))
+  if (offset !== bytes.length) throw Error("Unexpected data after picture cells")
+  return { tiles, type }
+}
+export function packCells(input) { return packBinary("pack-cells", input) }
+
+export function fitRow(files, { width, height, count = files.length, cellWidth = 0, cellHeight = 0, percent = 100, mirror = false, threshold = 32 }) {
+  if (files.length !== 1 && files.length !== count) throw Error("Expected one picture or a picture for each sprite")
+  function words(...values) {
+    const bytes = Buffer.alloc(4 * values.length)
+    values.forEach((v, i) => bytes.writeUInt32LE(v, 4 * i))
+    return bytes
+  }
+  const header = words(width, height, count, cellWidth, cellHeight, percent, Number(mirror), threshold)
+  const input = Buffer.concat([header, ...files.flatMap(file => [words(file.length), file])])
+  return packBinary("fit-row", input)
+}
+
+export const pngRows = input => packBinary("png-rows", input)
+export const iconRgb = input => packBinary("icon-rgb", input)
+export const paintPlate = input => packBinary("paint-plate", input)
+export const muralWords = input => packBinary("mural-words", input)
+export const paletteImage = input => packBinary("palette-png", input)
+export const fontGlyphs = input => packBinary("font-glyphs", input)
+export const fontDistances = input => packBinary("font-distances", input)
+export const nativePage = (input, mask) => packBinary(mask ? "native-mask" : "native-page", input)
+export const webMask = input => packBinary("web-mask", input)
+export const webPage = input => packBinary("web-page", input)
+export const webColors = input => packBinary("web-colors", input)
+export function decodeWebP(input) {
+  const raw = webColors(input)
+  return { width: raw.readUInt32LE(0), height: raw.readUInt32LE(4), data: raw.subarray(8) }
+}
+
+function packBinary(op, input) {
+  binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
+  const args = [root, process.cwd(), op]
+  const maxBuffer = op === "bake-gpu" || op === "native-page" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
+  return runArtBinary(binary, args, input, maxBuffer)
+}
+
+export function runArtBinary(binary, args, input, maxBuffer = 32 << 20) {
+  let result
+  // On macOS even a 3x3 PNG can leave a synchronous socket waiting for
+  // EOF. Use a private, unlinked descriptor for every artwork command.
+  if (process.platform === "darwin") {
+    const path = join(root, ".rend", randomUUID())
+    const fd = openSync(path, "wx+", 0o600)
+    try {
+      unlinkSync(path)
+      const data = Buffer.isBuffer(input) ? input : Buffer.from(input)
+      for (let at = 0; at < data.length;) at += writeSync(fd, data, at, data.length - at, at)
+      result = spawnSync(binary, args, { stdio: [fd, "pipe", "pipe"], maxBuffer })
+    } finally { closeSync(fd) }
+  } else result = spawnSync(binary, args, { input, maxBuffer })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw Error(result.stderr.toString().trim() || "Blood could not assemble the artwork")
+  return result.stdout
+}
+
+export function packPlates(files, width, height) {
+  const word = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }
+  const input = [word(width), word(height)]
+  for (const file of files) {
+    const data = readFileSync(file)
+    input.push(word(data.length), data)
+  }
+  const output = packBinary("pack-plates", Buffer.concat(input))
+  let at = 0
+  const plates = files.map(() => {
+    const n = output.readUInt32LE(at)
+    at += 4 + n
+    return output.subarray(at - n, at)
+  })
+  if (at !== output.length) throw Error("Incomplete Blood plate batch")
+  return plates
+}
+
+// One-byte texture family and layout, followed by an untouched PNG or WebP.
+export const bakeGpu = (input, format, layout) => packBinary("bake-gpu", Buffer.concat([Buffer.from([format, layout]), input]))

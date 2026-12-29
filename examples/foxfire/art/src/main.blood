@@ -1,0 +1,67 @@
+namespace foxfire_art
+
+// Turn the branch through 60 degrees, sampling its edge colors with
+// premultiplied alpha. Clip only the destination square.
+priv fn bough(src: [u8], x: u64, y: u64) -> u32 {
+    let px = (x.to_f64()+0.5-221.0)/0.82
+    let py = (y.to_f64()+0.5+22.0)/0.82
+    let u = px*0.5+py*0.8660254037844386-0.5
+    let v = py*0.5-px*0.8660254037844386-0.5
+    if u <= -1.0 || u >= 342.0 || v <= -1.0 || v >= 190.0 { return 0 }
+    let left = std.f64.floor(u)
+    let top = std.f64.floor(v)
+    let color = [0.0f64;4]
+    for j in 0..2 {
+        let sy = top+j.to_f64()
+        if sy < 0.0 || sy >= 190.0 { continue }
+        for i in 0..2 {
+            let sx = left+i.to_f64()
+            if sx < 0.0 || sx >= 342.0 { continue }
+            let at = 4*(sy.to_u64()*342+sx.to_u64())
+            let a = src[at+3].to_f64()*(1.0-(sx-u).abs())*(1.0-(sy-v).abs())
+            color[3] += a
+            for c in 0..3 { color[c] += a*src[at+c].to_f64() }
+        }
+    }
+    if color[3] < 0.5 { return 0 }
+    let pixel = (color[3]+0.5).to_u32()<<24
+    for c in 0..3 { pixel |= (color[c]/color[3]+0.5).to_u32()<<(8*c).to_u32() }
+    pixel
+}
+priv fn draw(mut atlas: Vec<u8>, branch: [u8]) {
+    for y in 0..238 {
+        for x in 0..342 {
+            let at = 4*(y*1024+x)
+            if x >= 100 && x < 338 { atlas.put_u32_le(at,bough(branch,x,y)) }
+            else if y < 138 || (x < 40 && y < 186) { atlas.put_u32_le(at,0) }
+        }
+    }
+    let poses = [-38.0f64,-6.0,34.0]
+    for i in 0..3 {
+        let frame = crow(poses[i])
+        for y in 0..88 {
+            for x in 0..112 {
+                let at = 4*((248+y)*1024+i*112+x)
+                let p = frame[y*112+x]
+                atlas[at] = ((p>>16)&255).to_u8()
+                atlas[at+1] = ((p>>8)&255).to_u8()
+                atlas[at+2] = (p&255).to_u8()
+                atlas[at+3] = (p>>24).to_u8()
+            }
+        }
+    }
+}
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let size = 1024u64*512*4
+        let data = std.sys.Stdio.read_all_bytes(size+342*190*4)?
+        if data.len() != size+342*190*4 {
+            std.sys.Stdio.eprintln("Expected the Foxfire atlas and bough in RGBA")
+            return 1
+        }
+        let atlas = data.view_of()[0..size].to_vec()
+        draw(mut atlas,data.view_of()[size..])
+        std.sys.Stdio.write_out(atlas)?
+        0
+    } catch { std.sys.IoError { .. } => 2 }
+}

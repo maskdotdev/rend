@@ -22,14 +22,17 @@ node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
 node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
 node tests/pixels/worlds.mjs
+node tests/shade/native.mjs
 node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mjs tests/pixels/samples.mjs
 node --test tests/pixels/closeups.mjs tests/pixels/motion.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
-node --test tests/pixels/pace.mjs tests/pixels/font.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/paint.mjs tests/pixels/line.mjs
+node --test tests/pixels/pace.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/native-pages.mjs tests/pixels/blocks.mjs tests/pixels/baked.mjs tests/pixels/residency.mjs tests/pixels/upload.mjs tests/pixels/paint.mjs tests/pixels/line.mjs
 if [ ! -d tools/art/noto/node_modules ]; then
+    python3 tests/font_memory.py --latin-only
     echo 'Skipped Japanese, Korean and Chinese letters. Their fonts need npm --prefix tools/art/noto ci.'
 else
+    python3 tests/font_memory.py --full
     node --test tests/pixels/squares.mjs
     if [ "${1:-}" = --live ]; then node tests/games/squares.mjs --browser
     else node tests/games/squares.mjs
@@ -41,7 +44,9 @@ else node tests/pixels/check.mjs
 fi
 node tests/pixels/tune.mjs
 node tests/pixels/inspect.mjs
-node --test tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
+NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/foxfire-art.mjs tests/painting.mjs tests/font-distances.mjs
+node --test tests/webp.mjs tests/pixels/webp-stage.mjs tests/palette.mjs tests/mural.mjs
+node --test tests/pixels/packet-pack.mjs tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
 node tests/pixels/quiver.mjs "$@"
 
 if [ "${1:-}" = --live ]; then
@@ -49,6 +54,12 @@ if [ "${1:-}" = --live ]; then
     node tests/shade/chromium.mjs
     node tests/pixels/quads.mjs chromium webkit
     node tests/pixels/samples-web.mjs
+    node tests/pixels/gpu.mjs --browser
+    node tests/pixels/gpu.mjs --browser --baked
+    node tests/pixels/gpu.mjs --browser --mips
+    node tests/pixels/gpu.mjs --browser --adaptive
+    node tests/pixels/gpu.mjs --browser --compact
+    node tests/pixels/opening.mjs
     node tests/pixels/still.mjs
     node tests/pixels/display.mjs
     node tests/pixels/metal.mjs

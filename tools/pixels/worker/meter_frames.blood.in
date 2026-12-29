@@ -1,0 +1,95 @@
+namespace worker_entry
+
+// A batch of packet frames from an independent player. The pictures go straight
+// to the caller in RGBA, one at a time. No world or simulation runs in this path.
+fn meter_frames(stream: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    try {
+        let stride = meter_words() * 4
+        let xs: Vec<u64> = [x for x in 0..METER_WIDTH]
+        let ys: Vec<u64> = [y for y in 0..METER_HEIGHT]
+        let lens = packet_lens(xs, ys, 0)
+        @LOAD@
+        if stream {
+            // A one-byte count precedes each batch. Retain any read-ahead for the next request.
+            let buffer = std.bytes.Bytes.new()
+            while std.sys.Stdio.read_in(mut buffer)? > 0 {
+                while !buffer.is_empty() {
+                    let count = buffer.view_of()[0].to_u64()
+                    if count == 0 || count > 64 { fail Refused { message: "Expected 1 to 64 frames" } }
+                    let size = 1 + count * stride
+                    if buffer.len() < size { break }
+                    meter_batch(lens, buffer.view_of()[1..size], stride)?
+                    buffer.consume(size)
+                }
+            }
+            if !buffer.is_empty() { fail Refused { message: "Expected whole packet frames" } }
+        } else {
+            let input = std.sys.Stdio.read_all_bytes(64 * stride)?
+            if input.len() == 0 || input.len() % stride != 0 {
+                fail Refused { message: "Expected whole packet frames" }
+            }
+            meter_batch(lens, input, stride)?
+        }
+        0
+    } catch {
+        Refused { message } => { std.sys.Stdio.eprintln(message); 1 },
+        @BROKEN@
+        std.sys.IoError { .. } => 2,
+    }
+}
+
+struct MeterPicture { bytes: Vec<u8>, message: str }
+
+fn meter_picture(lens: MeterLens, input: [u8], offset: u64, band: u64, bands: u64) -> MeterPicture {
+    // Most frames use only a few of the 1,024 packet slots. Keep the original
+    // count for validation but never allocate from an unchecked count.
+    let count = std.bytes.load_u32_le(input, offset + 32 * 4).to_u64()
+    let frame = Vec.filled(40 + 12 * std.num.min(count, 1024), 0u32)
+    for i in 0..frame.len() { frame[i] = std.bytes.load_u32_le(input, offset + i * 4) }
+    // Keep derivative quads inside one job, even for odd stage heights.
+    let pairs = (METER_HEIGHT + 1) / 2
+    let first = 2 * (pairs * band / bands)
+    let last = std.num.min(METER_HEIGHT, 2 * (pairs * (band+1) / bands))
+    let shown = Vec.filled(METER_WIDTH * (last-first), 0u32)
+    try { meter_draw(lens, frame, mut shown, first, last)? } catch {
+        Refused { message } => return MeterPicture { bytes: [], message }
+    }
+    let bytes = Vec.filled(shown.len() * 4, 0u8)
+    for i in 0..shown.len() { bytes.put_u32_le(i * 4, shown[i]) }
+    MeterPicture { bytes: move bytes, message: "" }
+}
+
+fn meter_batch(lens: MeterLens, input: [u8], stride: u64) needs { std.sys.Stdio, std.tasks.Tasks } fails { Refused, std.sys.IoError } {
+    // Bound simultaneous color and output buffers to 24 MiB for ordinary frames.
+    let budget = 3u64 * 1024 * 1024 / (METER_WIDTH * METER_HEIGHT)
+    let limit = if budget == 0 { 1u64 } else if budget > 12 { 12u64 } else { budget }
+    let count = input.len() / stride
+    // Within a request the lens is immutable. Compare every byte (including
+    // time and uniforms), and retain only run boundaries, never prior pictures.
+    let runs: Vec<u64> = [0u64]
+    for i in 1..count {
+        if input[(i-1)*stride..i*stride] != input[i*stride..(i+1)*stride] { runs.push(i) }
+    }
+    let distinct = runs.len()
+    runs.push(count)
+    let start = 0u64
+    while start < distinct {
+        let end = if start + limit < distinct { start + limit } else { distinct }
+        let frames = end-start
+        let bands = if METER_WIDTH * METER_HEIGHT < 65536 { 1u64 } else { std.num.min((METER_HEIGHT+1)/2, 12/frames) }
+        let indices = [n for n in 0..frames*bands]
+        let results = std.tasks.par_map_dynamic(indices, 1, { n =>
+            meter_picture(lens, input, runs[start+n/bands]*stride, n%bands, bands)
+        })
+        for i in start..end {
+            for _ in runs[i]..runs[i+1] {
+                for band in 0..bands {
+                    let index = (i-start)*bands + band
+                    if results[index].message != "" { fail Refused { message: results[index].message.clone() } }
+                    std.sys.Stdio.write_out(results[index].bytes)?
+                }
+            }
+        }
+        start = end
+    }
+}

@@ -1,14 +1,16 @@
 // Packs small throwaway games. Only the tests that draw need the canvas library.
 // Usage: node --test tests/art.mjs
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { delimiter, join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { inflateSync } from "node:zlib"
-import { artInputs, pack, soundLayout } from "../tools/art/pack.mjs"
+import { crc32, inflateSync } from "node:zlib"
+import { encodePng } from "../tools/lib/png.mjs"
+import { packRecipe } from "../tools/export/resolver.mjs"
+import { artInputs, canvasCells, pack, packCanvas, pictureCells, soundLayout } from "../tools/art/pack.mjs"
 import { packPlate } from "../tools/lib/plates.mjs"
 import { packTiles } from "../tools/lib/tiles.mjs"
 
@@ -63,11 +65,12 @@ const bare = join(scratch, "bare")
 for (const dir of ["tools/art", "tools/lib"]) {
   cpSync(join(root, dir), join(bare, dir), { recursive: true, filter: path => !path.includes("node_modules") })
 }
+symlinkSync(join(root, "tools/export"), join(bare, "tools/export"))
 mkdirSync(join(bare, "bin"))
 writeFileSync(join(bare, "bin/npm"), `#!/bin/sh\necho "$@" >> "${bare}/npm.log"\nexit 1\n`, { mode: 0o755 })
-function packBare(project) {
+function packBare(project, reference = false) {
   rmSync(join(bare, "npm.log"), { force: true })
-  const script = `const { pack } = await import(process.argv[1])
+  const script = `const { ${reference ? "packCanvas" : "pack"}: pack } = await import(process.argv[1])
     process.stdout.write((await pack(JSON.parse(process.argv[2]))).bytes)`
   const run = () => execFileSync(process.execPath, ["--input-type=module", "-e", script,
     pathToFileURL(join(bare, "tools/art/pack.mjs")).href, JSON.stringify(project)],
@@ -99,14 +102,33 @@ test("a game without packed assets still gets a valid block", async () => {
   }
 })
 
-test("drawing installs the locked packages, but only for a valid recipe", () => {
+test("the canvas reference installs the locked packages, but only for a valid recipe", () => {
   const sheet = { file: "a.png", width: 8, height: 8 }
-  const good = packBare(game({ sprites: [sheet] }, { "a.png": "" }))
+  const good = packBare(game({ sprites: [sheet] }, { "a.png": "" }), true)
   assert.throws(good.run)
   assert.equal(good.log(), "ci --prefix tools/art --no-fund --no-audit")
   const bad = packBare(game({ sprites: [{ ...sheet, width: 0 }] }, { "a.png": "" }))
   assert.throws(bad.run, /width must be a whole number/)
   assert.equal(bad.log(), "")
+})
+
+test("native packing uses bitmap fonts and smoothing without installing canvas", () => {
+  const png = readFileSync(join(root, "examples/sunskip/assets/favicon.png"))
+  const project = game({ sprites: [{ file: "a.png", width: 128, height: 128, scaled: [59, 61], smooth: true }],
+    fonts: [{ family: "cinzel", size: 19 }, { family: "fira-sans", size: 16 }] }, { "a.png": png })
+  const { run, log } = packBare(project)
+  assert.deepEqual(run(), packRecipe(project).subarray(32))
+  assert.equal(log(), "")
+  assert.equal(artInputs(project).filter(name => name.endsWith(".rfs")).length, 2)
+})
+
+test("Blood font masks and metrics match canvas at both limits and in mixed order", drawing, async () => {
+  for (const family of ["fira-sans", "cinzel"]) {
+    const project = game({ fonts: [128, 4, 11, 30, 11].map(size => ({ family, size })) })
+    assert.deepEqual(await pack(project), await packCanvas(project))
+  }
+  assert.throws(() => packRecipe(game({ fonts: [{ family: "../cinzel", size: 16 }] })), /Unknown font family/)
+  assert.throws(() => packRecipe(game({ fonts: [{ family: "cinzel", size: 129 }] })), /Expected size/)
 })
 
 test("inputs list the recipe, every asset once and the packer", () => {
@@ -117,7 +139,8 @@ test("inputs list the recipe, every asset once and the packer", () => {
   assert.deepEqual(inputs.filter(path => path.startsWith(home)),
     ["pack.json", "a.png", "s.wav"].map(name => join(home, "assets", name)))
   const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
-    "lib/cue.mjs", "lib/plates.mjs", "lib/rans.mjs", "lib/tiles.mjs"]
+    "export/projects/src/packet_bytes.blood", "export/projects/src/packet_webp.blood", "export/projects/src/packet_vp.blood", "export/projects/src/packet_vp_kernel.blood", "export/projects/src/packet_rows.blood", "export/projects/src/packet_vp_tables.blood", "export/projects/src/packet_fonts.blood", "export/projects/src/packet_ttf.blood", "export/projects/src/packet_recipe.blood", "export/projects/src/packet_smooth.blood", "export/projects/src/texture.blood",
+    "export/projects/src/packet_cells.blood", "export/projects/src/packet_cue.blood", "export/projects/src/packet.blood", "export/projects/src/packet_plate.blood", "export/projects/src/packet_tiles.blood", "export/projects/src/packet_rans.blood"]
   assert.deepEqual(inputs.filter(path => !path.startsWith(home)).sort(), tools.map(name => join(root, "tools", name)).sort())
   // A path from the repository root names the same files.
   assert.deepEqual(artInputs({ home: home.slice(root.length), ...rest }), inputs)
@@ -243,6 +266,51 @@ const solid = (width, height, [r, g, b], inside = () => true) => ({ width, heigh
     return [r / 17, g / 17, b / 17, visible ? 15 : 0][i & 3]
   }) })
 
+test("Blood smooths at sheet boundaries and across cells like canvas", drawing, async () => {
+  const { createCanvas } = createRequire(join(root, "tools/art/package.json"))("@napi-rs/canvas")
+  const c = createCanvas(32, 24).getContext("2d")
+  c.fillStyle = "#ef7733"
+  c.fillRect(0, 0, 16, 24)
+  c.fillStyle = "#3399cc80"
+  c.fillRect(16, 0, 16, 24)
+  for (const png of [paint().png, c.canvas.toBuffer("image/png")]) {
+    const project = game({ sprites: [{ file: "a.png", width: 16, height: 12, count: 3, smooth: true }] }, { "a.png": png })
+    const expected = await packCanvas(project)
+    assert.deepEqual(packRecipe(project).subarray(32), expected.bytes)
+    assert.deepEqual(await pack(project, undefined, true), expected)
+  }
+})
+
+test("quad adapters get the same trimmed sprite rows and glyphs directly from Blood", drawing, async () => {
+  const project = game({
+    sprites: [{ file: "sheet.png", width: 16, height: 12, smooth: true, count: 3, scaled: [31, 19] }],
+    fonts: [{ family: "cinzel", size: 19 }]
+  }, { "sheet.png": paint().png })
+  const reference = await canvasCells(project)
+  const native = await pictureCells(project)
+  assert.deepEqual(native.type, reference.type)
+  // A clear texel has no visible color. The quad adapter zeros all its channels.
+  const visible = ({ rgba, ...geometry }) => {
+    const pixels = Buffer.from(rgba)
+    for (let i = 0; i < pixels.length; i += 4) if (!pixels[i + 3]) pixels.writeUInt32LE(0, i)
+    return { ...geometry, pixels }
+  }
+  assert.deepEqual(native.tiles.map(visible), reference.tiles.map(visible))
+})
+
+test("Blood resolves filter half ties at original size and handles resized PNG cells", drawing, async () => {
+  const png = readFileSync(join(root, "examples/sunskip/assets/favicon.png"))
+  const project = game({ sprites: [{ file: "cell.png", width: 128, height: 128, smooth: true }] }, { "cell.png": png })
+  for (const scaled of [[128, 128], [63, 60], [161, 158]]) {
+    writeFileSync(join(project.home, "assets/pack.json"), JSON.stringify({
+      sprites: [{ file: "cell.png", width: 128, height: 128, scaled, smooth: true }]
+    }))
+    const reference = await packCanvas(project)
+    assert.deepEqual(packRecipe(project).subarray(32), reference.bytes)
+    assert.deepEqual(await pack(project, undefined, true), reference)
+  }
+})
+
 test("a different game gets its own layout, sizes and pixels", drawing, async () => {
   const { png, colors } = paint()
   const sheet = { file: "a.png", width: 16, height: 12, count: 3 }
@@ -250,7 +318,7 @@ test("a different game gets its own layout, sizes and pixels", drawing, async ()
     sprites: [sheet, { ...sheet, count: 1, scaled: [32, 24] }, { ...sheet, diamond: { frame: 1, radius: 5 } }] }, { "a.png": png })
   execFileSync(process.execPath, ["tools/art/plate.mjs", join(project.home, "assets/a.png"),
     join(project.home, "assets/sky.mrl"), "--size", "320x180", "--quality", "60"], { cwd: root })
-  const { raw, words } = open((await pack(project)).bytes)
+  const { raw, words } = open((await packCanvas(project)).bytes)
 
   const plate = packPlate(inflateSync(readFileSync(join(project.home, "assets/sky.mrl"))), 320, 180)
   const images = 7 + 95, first = 64 + 4 * images
@@ -337,4 +405,192 @@ test("sheets must fit their grid and the player", drawing, async () => {
   await refuse({ scaled: [800, 600] }, /The limit is 256 × 256/)
   await refuse({ scaled: [160, 120] }, /pack\.json: sprites have .* 32 × 32 scratch frame holds 1024\. Use fewer/, { width: 32, height: 32 })
   await assert.rejects(pack(game({ sprites: [sheet] }, { "a.png": "not a picture" })), /Cannot read .*a\.png/)
+})
+
+test("Blood emits the same cue widths and bytes as the independent PCM reference", async () => {
+  const { packCells } = await import("../tools/export/resolver.mjs")
+  const { encodeCue, decodeCue } = await import("../tools/lib/cue.mjs")
+  const word = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }
+  const clips = [Buffer.alloc(2), Buffer.alloc(4), Buffer.alloc(400), wav(tone(400)).subarray(44),
+    ...["fallen", "room-door", "sword-swing-a", "hit-a", "ui-deny"].map(name =>
+      readFileSync(join(root, "examples/riftfall/assets/audio", name + ".wav")).subarray(44))]
+  const input = Buffer.concat([...[960, 540, 0, 0, 0, clips.length].map(word),
+    ...clips.flatMap(pcm => [word(pcm.length), pcm])])
+  const { words, raw } = open(packCells(input).subarray(32))
+  clips.forEach((pcm, i) => {
+    let expected = pcm, bits = 0
+    for (const width of [5, 6, 7]) {
+      const coded = encodeCue(pcm, width)
+      if (coded.length >= pcm.length) break
+      const decoded = decodeCue(coded, pcm.length / 2, width)
+      let peak = 0, noise = 0, energy = 0
+      for (let at = 0; at < pcm.length; at += 2) {
+        const sample = pcm.readInt16LE(at), error = sample - decoded.readInt16LE(at)
+        peak = Math.max(peak, Math.abs(error))
+        noise += error * error
+        energy += sample * sample
+      }
+      if (peak < 1000 && noise * 1585 <= energy) { expected = coded; bits = width; break }
+    }
+    const at = words[24 + 2 * i] * 4
+    assert.equal(words[48 + i], bits)
+    assert.ok(raw.subarray(at, at + expected.length).equals(expected))
+    assert.ok(raw.subarray(at + expected.length, at + pcm.length).every(x => !x))
+  })
+  assert.throws(() => packCells(input.subarray(0, -1)), /Incomplete art data/)
+  assert.throws(() => packCells(Buffer.concat([input, word(0)])), /Unexpected data/)
+})
+
+test("rend pack builds a PNG sheet and a WAV without a recipe host and observes edits", drawing, async () => {
+  const { encodePng } = await import("../tools/lib/png.mjs")
+  const sheet = { file: "sheet.png", width: 8, height: 8, diamond: { frame: 1, radius: 3 } }
+  const recipe = { sprites: [sheet], sounds: ["click.wav"] }
+  const project = game(recipe, { "click.wav": wav(tone(400)) }, audio(1))
+  const { home } = project
+  const name = "atlas_" + scratch.split("-").at(-1).toLowerCase()
+  const config = JSON.parse(readFileSync(join(root, "examples/quiver/export.json")))
+  writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, art: true, audio: { rate: 11025 } }))
+  writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [] }`)
+  mkdirSync(join(home, "src"))
+  writeFileSync(join(home, "src/main.blood"), `namespace ${name}\n`)
+  const draw = color => {
+    const data = Buffer.alloc(16 * 8 * 4)
+    for (let y = 1; y < 7; y++) for (let x = 1; x < 15; x++) data.writeUInt32BE(color, (y * 16 + x) * 4)
+    writeFileSync(join(home, "assets/sheet.png"), encodePng({width:16,height:8,data}))
+  }
+  const build = () => execFileSync("./rend", ["pack", home], { cwd: root, encoding: "utf8", stdio: "pipe" }).trim()
+  try {
+    draw(0x112233ff)
+    const file = build()
+    const viaHost = await packCanvas(project)
+    assert.deepEqual(readFileSync(file), viaHost.bytes)
+    assert.deepEqual(await pack(project, undefined, join(home, "game.rpk")), viaHost)
+    draw(0x445566ff)
+    const changed = build()
+    assert.notEqual(changed, file)
+    assert.deepEqual(readFileSync(changed), (await packCanvas(project)).bytes)
+    draw(0x112233ff)
+    assert.equal(build(), file)
+    sheet.scaled = [4, 5]
+    const saveRecipe = () => writeFileSync(join(home, "assets/pack.json"), JSON.stringify(recipe))
+    saveRecipe()
+    assert.deepEqual(readFileSync(build()), (await packCanvas(project)).bytes)
+    // Two cells together exercise every combination of a channel and alpha.
+    delete sheet.scaled
+    delete sheet.diamond
+    sheet.width = 256
+    sheet.height = 128
+    project.height = 256
+    writeFileSync(join(home, "export.json"), JSON.stringify({ ...config, height: 256, art: true, audio: { rate: 11025 } }))
+    const data = Buffer.alloc(256 * 256 * 4)
+    for (let i = 0; i < 65536; i++) data.writeUInt32BE((i % 256) * 0x1010100 + (i >> 8), 4 * i)
+    writeFileSync(join(home, "assets/sheet.png"), encodePng({width:256,height:256,data}))
+    saveRecipe()
+    assert.ok(readFileSync(build()).equals((await packCanvas(project)).bytes), "all 65,536 color and alpha pairs")
+    if (spawnSync("cwebp", ["-version"]).status === 0) {
+      const path = join(home, "assets/sheet.png"), webp = join(home, "assets/sheet.webp")
+      execFileSync("cwebp", ["-quiet", "-lossless", "-exact", path, "-o", webp])
+      sheet.file = "sheet.webp"
+      saveRecipe()
+      assert.ok(readFileSync(build()).equals((await packCanvas(project)).bytes), "WebP and canvas decode agree")
+      sheet.smooth = true
+      for (const scaled of [[256, 128], [91, 65], [213, 141]]) {
+        sheet.scaled = scaled
+        saveRecipe()
+        const reference = await packCanvas(project)
+        assert.ok(readFileSync(build()).equals(reference.bytes), "smoothed WebP " + scaled)
+        assert.deepEqual(await pack(project, undefined, true), reference)
+      }
+      writeFileSync(webp, Buffer.alloc(32))
+      assert.throws(build, /not a WebP/)
+    }
+    sheet.file = "../sheet.png"
+    writeFileSync(join(home, "assets/pack.json"), JSON.stringify(recipe))
+    assert.throws(build, /inside assets/)
+  } finally { rmSync(join(root, ".rend/pixels", name), { recursive: true, force: true }) }
+})
+
+// Synthetic, unhinted "O", followed by a composite that moves it one pixel.
+// All distances are design units, one per pixel at 16 px.
+function outlineFixture() {
+  const words = (...values) => {
+    const buf = Buffer.alloc(2 * values.length)
+    values.forEach((v, i) => buf.writeUInt16BE(v & 65535, i * 2))
+    return buf
+  }
+  const simple = Buffer.concat([words(2, 0, 0, 8, 8, 3, 7, 0), Buffer.alloc(8, 1),
+    words(0, 8, 0, -8, 2, 0, 4, 0), words(0, 0, 8, 0, -6, 4, 0, -4)])
+  const composite = words(-1, 1, 0, 9, 8, 3, 1, 1, 0)
+  const tables = {
+    head: Buffer.alloc(54), maxp: words(1, 0, 3), hhea: Buffer.alloc(36), hmtx: words(10, 0, 0, 1),
+    cmap: words(0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 4, 1, 0, 78, 65535, 0, 77, 65535, -76, 1, 0, 0),
+    loca: words(0, 0, simple.length / 2, (simple.length + composite.length) / 2),
+    glyf: Buffer.concat([simple, composite])
+  }
+  tables.head.writeUInt16BE(16, 18)
+  tables.hhea.writeUInt16BE(1, 34)
+  const directory = Buffer.alloc(12 + 16 * Object.keys(tables).length)
+  directory.writeUInt32BE(65536)
+  directory.writeUInt16BE(Object.keys(tables).length, 4)
+  let at = directory.length, i = 12
+  for (const [tag, table] of Object.entries(tables)) {
+    directory.write(tag, i)
+    directory.writeUInt32BE(at, i + 8)
+    directory.writeUInt32BE(table.length, i + 12)
+    at += table.length
+    i += 16
+  }
+  return Buffer.concat([directory, ...Object.values(tables)])
+}
+
+test("native TrueType rasterization preserves holes, metrics and composite offsets", async () => {
+  const font = outlineFixture(), recipe = { fonts: [{ file: "face.ttf", size: 16 }] }
+  const project = game(recipe, { "face.ttf": font })
+  const { type } = await pictureCells(project)
+  assert.equal(type.length, 95)
+  for (const offset of [0, 1]) {
+    const { width, height, advance, mask } = type[77 - 32 + offset]
+    assert.deepEqual([width, height, advance], [14, 24, 10])
+    for (let i = 0; i < width * height; i++) {
+      const x = i % width - 2 - offset, y = Math.floor(i / width) - 8
+      const ink = x >= 0 && x < 8 && y >= 0 && y < 8 && (x < 2 || x >= 6 || y < 2 || y >= 6)
+      assert.equal(mask[i >> 1] >> (i % 2 * 4) & 15, ink ? 15 : 0)
+    }
+  }
+  assert.deepEqual(artInputs(project).filter(p => /\.(ttf|rfs)$/.test(p)), [join(project.home, "assets/face.ttf")])
+  assert.deepEqual(packBare(project).run(), packRecipe(project).subarray(32))
+  for (const end of [0, 12, font.length - 1]) {
+    assert.throws(() => packRecipe(game(recipe, { "face.ttf": font.subarray(0, end) })), /TrueType/)
+  }
+})
+
+test("quadratic outlines have partial coverage and cyclic components fail", async () => {
+  const recipe = { fonts: [{ file: "face.ttf", size: 16 }] }
+  const face = outlineFixture()
+  // The final two tables contain 56 bytes of simple contours and an
+  // 18-byte composite. Mark two adjacent points off-curve for an implied midpoint.
+  const simple = face.length - 18 - 56
+  face.fill(0, simple + 16, simple + 18)
+  const { type } = await pictureCells(game(recipe, { "face.ttf": face }))
+  const { mask } = type[77 - 32]
+  assert.ok(mask.some(byte => (byte & 15) > 0 && (byte & 15) < 15))
+  assert.deepEqual((await pictureCells(game(recipe, { "face.ttf": face }))).type, type)
+  face.writeUInt16BE(2, face.length - 6)
+  assert.throws(() => packRecipe(game(recipe, { "face.ttf": face })), /TrueType/)
+})
+
+test("a 16-bit source painting can still be imported for a mural", drawing, () => {
+  // Two 8-bit RGBA pixels occupy the same row as one 16-bit pixel.
+  const png = encodePng({ width: 2, height: 1, data: Buffer.from([75, 75, 115, 115, 155, 155, 255, 255]) })
+  png.writeUInt32BE(1, 16)
+  png[24] = 16
+  png.writeUInt32BE(crc32(png.subarray(12, 29)), 29)
+  const normal = encodePng({ width: 1, height: 1, data: Buffer.from([75, 115, 155, 255]) })
+  function mural(bytes) {
+    const file = join(scratch, "source.png"), output = join(scratch, "source.mrl")
+    writeFileSync(file, bytes)
+    execFileSync(process.execPath, ["tools/art/plate.mjs", file, output, "--size", "32x32"], { cwd: root })
+    return inflateSync(readFileSync(output))
+  }
+  assert.deepEqual(mural(png), mural(normal))
 })

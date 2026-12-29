@@ -64,7 +64,18 @@ priv fn assessment_command(root: str, cwd: str, op: str, args: [str]) -> (str, u
     let game = play_project(own, given.lookup("screen"), patch)?
     let project = assess_with(game, "called", string_value(name))
     if given.contains("native") { project = assess_with(project, "nativeOnly", .Bool { value: true }) }
-    if single_draws(project) { project = assess_with(project, "measure", .Bool { value: true }) }
+    if check && single_draws(project) {
+        let ready = true
+        if single_packets(project) {
+            try { let _ = raster_program(root, project)? } catch {
+                Invalid { message } => {
+                    ready = false
+                    project = assess_with(project, "paintReason", string_value(message))
+                },
+            }
+        }
+        if ready { project = assess_with(project, "measure", .Bool { value: true }) }
+    }
     let recordings: Vec<str> = []
     for file in files[1..] {
         if !check_hears(project) { fail Invalid { message: "$name has no messages of its own, so check has no use for a recording" } }

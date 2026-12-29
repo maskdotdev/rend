@@ -15,11 +15,6 @@ function chunk(type, body) {
 export function encodePng({ width, height, data, channels = 4, soft = false, level = 9 }) {
   const stride = width * channels
   if (data.length !== stride * height) throw Error(`A ${width}×${height} PNG needs ${stride * height} bytes of pixels`)
-  const header = Buffer.alloc(13)
-  header.writeUInt32BE(width, 0)
-  header.writeUInt32BE(height, 4)
-  header.set([8, channels === 4 ? 6 : 2, 0, 0, 0], 8) // RGBA or RGB, no interlace
-
   // The byte before each row selects its filter, 0 for "none" and 2 for "up".
   const rows = Buffer.alloc((stride + 1) * height)
   for (let y = 0; y < height; y++) rows.set(data.subarray(y * stride, (y + 1) * stride), y * (stride + 1) + 1)
@@ -28,10 +23,20 @@ export function encodePng({ width, height, data, channels = 4, soft = false, lev
     rows[at] = 2
     for (let i = 0; y && i < stride; i++) rows[at + 1 + i] -= data[(y - 1) * stride + i]
   }
+  return encodeRows(width, height, channels, rows, { level })
+}
+
+export function encodeRows(width, height, channels, rows, { level = 9, strategy = 0 } = {}) {
+  if (rows.length !== (width * channels + 1) * height) throw Error("Wrong PNG row length")
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header.set([8, channels === 4 ? 6 : 2, 0, 0, 0], 8) // RGBA or RGB, no interlace
+
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", header),
-    chunk("IDAT", deflateSync(rows, { level })),
+    chunk("IDAT", deflateSync(rows, { level, strategy })),
     chunk("IEND", Buffer.alloc(0)),
   ])
 }

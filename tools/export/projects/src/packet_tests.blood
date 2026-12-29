@@ -1,0 +1,459 @@
+namespace projects
+
+// The expected text and footers are written from tools/pixels/packet-art.mjs. Nothing here runs it, so a comparison
+// of whole packages belongs to the host that still has Node.
+
+const PACKET_SHADERS: str = r#"{"engine/shaders/quads.vert":"qv // a\n","engine/shaders/quads.frag":"  // @PAGE@ p@N@;\n// @CLIPS@ clip\nqf\n","engine/shaders/sprites.vert":"sv\n","engine/shaders/sprites.frag":"sf\n","engine/shaders/stage.vert":"tv\n","engine/shaders/stage.frag":"tf\n","g/own.vert":"ov","g/a.frag":"// @PAGE@ x\na","g/b.frag":"b // c","g/assets/material.json":"{\"water\":9,\"water\":1,\"glow\":0.5,\"exposure\":-0.0,\"hue\":2}"}"#
+
+/// The parts of a finished package, read by the footer alone.
+struct PacketSeen { own: Vec<u8>, kind: u64, vertex: str, fragment: str, atlas: Vec<u8>, lake: Vec<u8>, material: Vec<u64>, size: u64 }
+
+fn packet_seen(bytes: [u8]) -> PacketSeen needs { std.test.Asserts } fails { std.compress.deflate.Error } {
+    let raw = std.compress.deflate.inflate_zlib(bytes[4..bytes.len()], std.compress.deflate.Options { max_out: 16 << 20 })?
+    assert raw.len() == packet_u32(bytes, 0)
+    assert raw.len() % 4 == 0
+    let foot = raw.len() - 44
+    assert packet_has(raw, foot, "RPA1")
+    let at = packet_u32(raw, foot + 4)
+    let own = raw.slice(0, at)
+    let parts: Vec<Vec<u8>> = []
+    for i in 0..4u64 {
+        let size = packet_u32(raw, foot + 12 + 4 * i)
+        parts.push(raw.slice(at, at + size))
+        at += size
+    }
+    assert foot - at < 4
+    while at < foot {
+        assert raw[at] == 0
+        at += 1
+    }
+    let material: Vec<u64> = []
+    for i in 0..4u64 { material.push(packet_u32(raw, foot + 28 + 4 * i)) }
+    PacketSeen {
+        own, kind: packet_u32(raw, foot + 8), vertex: std.text.from_utf8_lossy(parts[0]), fragment: std.text.from_utf8_lossy(parts[1]),
+        atlas: parts[2].clone(), lake: parts[3].clone(), material, size: raw.len(),
+    }
+}
+
+fn packet_seed() needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
+    media_put("/r", PACKET_SHADERS)?
+    std.sys.Fs.make_dir_all("/r/g/assets")?
+    std.sys.Fs.make_dir_all("/r/.rend")?
+    for picture in [("a", 16u64, 8u64), ("b", 8, 24), ("odd", 12, 8), ("sprites", 512, 256), ("stage", 1024, 512), ("large", 2048, 1024), ("wide", 4104, 8), ("flat", 0, 8)] {
+        std.sys.Fs.write("/r/g/${picture.0}.png", packet_empty(picture.1, picture.2))?
+    }
+    std.sys.Fs.write("/r/.rend/made.png", packet_empty(24, 24))?
+    std.sys.Fs.write("/r/g/lake.webp", packet_webp(960, 540))?
+}
+
+fn packet_webp(width: u64, height: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("RIFF")
+    b.push_u32_le(32)
+    b.push_str("WEBPVP8 ")
+    b.push_bytes([20, 0, 0, 0, 0, 0, 0, 0x9d, 0x01, 0x2a])
+    // The two highest bits of a side ask for a scale.
+    b.push_bytes([(width & 255).to_u8(), (width >> 8 | 64).to_u8(), (height & 255).to_u8(), (height >> 8 | 128).to_u8()])
+    b.push_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    b.view_of().to_vec()
+}
+
+/// What packing answers, "packed" for a package.
+fn packet_told(root: str, project: str, prefix: [u8], prepared: str) -> str needs { std.sys.Fs } fails { std.json.Bad } {
+    let value = std.json.Value.parse(project)?
+    try {
+        let _ = packet_block(root, value, prefix, prepared)?
+        "packed"
+    } catch { Invalid { message } => message }
+}
+
+fn packet_game(renderer: str, presentation: str) -> str {
+    "{\"home\":\"g\",\"renderer\":\"${renderer}\",\"width\":960,\"height\":540,\"presentation\":${presentation}}"
+}
+
+fn packet_packed(renderer: str, presentation: str, prepared: str) -> PacketSeen needs { std.sys.Fs, std.test.Asserts } fails { Invalid, std.json.Bad, std.compress.deflate.Error } {
+    packet_seen(packet_pack("/r", std.json.Value.parse(packet_game(renderer, presentation))?, [], prepared)?)?
+}
+
+fn packet_wrapped(raw: [u8], size: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(size.to_u32())
+    b.push_bytes(std.compress.deflate.deflate_zlib_level(raw, 9))
+    b.view_of().to_vec()
+}
+
+test "marked lines follow the pages and clips of a game" {
+    let text = "  // @PAGES@ flat uint v;\n// @PAGE@ u@N@ @N@;\n    // @PICK@ r@N@;\n // @CLIPS@ c // d\nrest"
+    assert packet_quads(text, 1, false) == "rest"
+    assert packet_quads(text, 1, true) == " c // d\nrest"
+    assert packet_quads(text, 2, false) == "  flat uint v;\nu1 1;\n    if (vPage > 0u) {\n        r1;\n    }\nrest"
+    assert packet_quads("// @PICK@ r@N@;\n", 5, false) ==
+        "if (vPage > 0u) {\n    if (vPage < 3u) {\n        if (vPage < 2u) {\n            r1;\n        }\n        r2;\n    }\n    if (vPage < 4u) {\n        r3;\n    }\n    r4;\n}\n"
+}
+
+test "only a whole marked line counts" {
+    for text in ["// @PAGE@ x", "// @PAGE@ x\r\n", "// @PAGE@ x\u{2028}\n", "\t// @PAGE@ x\n", "a // @PAGE@ x\n", "// @PAGE@x\n", "// @PICKS@ x\n", "//  @PAGE@ x\n"] {
+        assert packet_quads(text, 3, true) == text
+    }
+    assert packet_quads("a\r// @PAGE@ x\n\u{2029}// @PAGE@ y@N@\n", 2, false) == "a\rx\n\u{2029}y1\n"
+}
+
+test "comments go and lines stay" {
+    for pair in [
+        ("a // b\n  // c\nd", "a\n\nd"), ("a \t// b // c\r\nx  \n", "a\r\nx  \n"), ("a / b\n/", "a / b\n/"),
+        ("a//b\u{2028}c // d\u{2029}", "a\u{2028}c\u{2029}"), ("é // ü\n", "é\n"), ("///", ""), ("", ""),
+    ] {
+        assert std.text.from_utf8_lossy(packet_lean(pair.0)) == pair.1
+    }
+}
+
+test "zeros compress to the bytes of zlib" {
+    // Known streams of zlib at level 9 for black RGB scanlines.
+    assert std.text.to_hex(packet_zeros(100)) == "78da6360a03d000000640001"
+    assert std.text.to_hex(packet_zeros(1000)) == "78da63601805a360140c77000003e80001"
+    assert std.text.to_hex(packet_zeros(2 + 258 * 3000 + 120)).starts_with("78daedc13101000000c2a0f54f6d0c1fa000")
+}
+
+test "every size of zeros unpacks again" {
+    let sizes: Vec<u64> = [4, 200, 393472, 1573376, 4227000]
+    for size in 0..1100u64 { sizes.push(size) }
+    for size in 5000..5300u64 { sizes.push(size) }
+    for size in sizes {
+        let out = std.compress.deflate.inflate_zlib(packet_zeros(size), std.compress.deflate.Options { max_out: 5 << 20 })?
+        let zeros = out.len() == size
+        for byte in out { if byte != 0 { zeros = false } }
+        assert "${size} ${zeros}" == "${size} true"
+    }
+}
+
+test "an empty picture is a black RGB PNG" {
+    for side in [(1u64, 1u64), (8, 8), (512, 256), (1024, 512)] {
+        let png = packet_empty(side.0, side.1)
+        assert png.view_of()[0..16] == PACKET_PNG
+        assert packet_side(png, 16) == side.0 && packet_side(png, 20) == side.1
+        assert std.text.to_hex(png.slice(24, 29)) == "0802000000"
+        let at = 8u64
+        let kinds = ""
+        while at < png.len() {
+            let size = packet_side(png, at)
+            let named = png.view_of()[at + 4..at + 8 + size]
+            assert packet_side(png, at + 8 + size) == std.hash.crc32(named).to_u64()
+            let kind = std.text.from_utf8_lossy(named[0..4])
+            kinds.push(kind)
+            if kind == "IDAT" {
+                let rows = std.compress.deflate.inflate_zlib(named[4..named.len()], std.compress.deflate.Options { max_out: 2 << 20 })?
+                assert rows.len() == (side.0 * 3 + 1) * side.1
+            }
+            at += size + 12
+        }
+        assert at == png.len() && kinds == "IHDRIDATIEND"
+    }
+    // The checksum of an IEND chunk is the same in every PNG.
+    let small = packet_empty(1, 1)
+    assert std.text.to_hex(small.slice(small.len() - 12, small.len())) == "0000000049454e44ae426082"
+}
+
+test "each renderer packs its own shaders pictures and material" {
+    provide { std.sys.MemFs } {
+        packet_seed()?
+        let sprites = packet_packed("sprites", r#"{"background":"none.png"}"#, "")?
+        assert sprites.kind == 1 && sprites.vertex == "sv\n" && sprites.fragment == "sf\n"
+        assert sprites.atlas == packet_empty(512, 256) && sprites.lake.is_empty()
+        assert sprites.material == [0, 0, 0, 0] && sprites.own.is_empty()
+
+        // The last of two equal names counts, and a negative zero keeps its sign.
+        let stage = packet_packed("stage", r#"{}"#, "")?
+        assert stage.kind == 0 && stage.vertex == "tv\n" && stage.fragment == "tf\n"
+        assert stage.atlas == packet_empty(1024, 512) && stage.lake == packet_empty(1, 1)
+        assert stage.material == [0x3f800000, 0x3f000000, 0x80000000, 0x40000000]
+
+        let own = packet_packed("stage", r#"{"vertex":"own.vert","fragment":["@engine/shaders/stage.frag","a.frag","b.frag"],"material":[0,1.5,0.1,-2],"largeAtlas":true,"atlas":"large.png","background":"lake.webp"}"#, "")?
+        assert own.kind == 2 && own.vertex == "ov" && own.fragment == "tf\n\n#line 4\n\na\n#line 4\nb"
+        assert own.atlas == packet_empty(2048, 1024) && own.lake == packet_webp(960, 540)
+        assert own.material == [0, 0x3fc00000, 0x3dcccccd, 0xc0000000]
+
+        let quads = packet_packed("quads", r#"{"quads":16}"#, "")?
+        assert quads.kind == 3 && quads.vertex == "qv\n" && quads.fragment == "qf\n"
+        assert quads.atlas == packet_empty(8, 8) && quads.lake == packet_empty(1, 1) && quads.material == [0, 0, 0, 0]
+
+        let sharp = packet_packed("quads", r#"{"quads":16,"sharp":true,"clips":true,"atlas":["a.png","b.png","a.png"]}"#, "")?
+        assert sharp.fragment == "  p1;\n  p2;\nclip\nqf\n" && sharp.material == [1, 0, 0, 0]
+        let a = packet_empty(16, 8)
+        let b = packet_empty(8, 24)
+        assert packet_u32(sharp.atlas, 0) == 3 && packet_u32(sharp.atlas, 4) == a.len()
+        assert packet_u32(sharp.atlas, 8) == b.len() && packet_u32(sharp.atlas, 12) == a.len()
+        assert sharp.atlas.slice(16, 16 + a.len()) == a && sharp.atlas.slice(16 + a.len(), 16 + a.len() + b.len()) == b
+        assert sharp.atlas.len() == 16 + 2 * a.len() + b.len()
+
+        // Only the shared shader has marks.
+        let custom = packet_packed("quads", r#"{"quads":16,"fragment":["a.frag"],"background":["a.png","lake.webp"]}"#, ".rend/made.png")?
+        assert custom.fragment == "#define REND_MATERIAL 1\n#line 4\nqf\n\n#line 4\n\na" && custom.atlas == packet_empty(24, 24)
+        assert packet_has(custom.lake, 0, "RBG1") && packet_u32(custom.lake, 4) == 2 && packet_u32(custom.lake, 8) == a.len()
+        assert packet_u32(custom.lake, 12) == 40 && custom.lake.len() == 16 + a.len() + 40
+        let one = packet_packed("quads", r#"{"quads":16,"background":["a.png"]}"#, "")?
+        assert packet_has(one.lake, 0, "RBG1") && one.lake.len() == 12 + a.len()
+    }
+}
+
+test "places for pictures count as pages and other sizes get a define" {
+    provide { std.sys.MemFs } {
+        packet_seed()?
+        let places = std.json.Value.parse(r#"{"home":"g","renderer":"quads","width":960,"height":540,"pictures":{"places":2},"presentation":{"quads":1}}"#)?
+        assert packet_seen(packet_pack("/r", places, [], "")?)?.fragment == "  p1;\n  p2;\nqf\n"
+        for row in [
+            ("stage", r#"{}"#, "#define REND_SIZED_STAGE 1\ntv\n"), ("stage", r#"{"vertex":"own.vert"}"#, "ov"),
+            ("sprites", r#"{}"#, "sv\n"), ("quads", r#"{"quads":1}"#, "qv\n"),
+        ] {
+            let project = packet_game(row.0, row.1).replace("\"height\":540", "\"height\":720")
+            assert packet_seen(packet_pack("/r", std.json.Value.parse(project)?, [], "")?)?.vertex == row.2
+        }
+    }
+}
+
+test "the game's own artwork stays at offset zero" {
+    provide { std.sys.MemFs } {
+        packet_seed()?
+        let project = packet_game("sprites", "{}")
+        let own = std.bytes.of_str("RPK1 atlas and sound")
+        let whole = packet_wrapped(own, own.len())
+        let seen = packet_seen(packet_pack("/r", std.json.Value.parse(project)?, whole, "")?)?
+        assert seen.own == own && seen.vertex == "sv\n"
+        let after = whole.clone()
+        after.push(7)
+        assert packet_told("/r", project, after, "")? == "packed"
+        assert packet_told("/r", project, packet_wrapped(own, 24), "")? == "Invalid game artwork size"
+        assert packet_told("/r", project, packet_wrapped(own.slice(0, 19), 19), "")? == "Invalid game artwork size"
+        assert packet_told("/r", project, own.slice(0, 3), "")? == "Invalid game artwork size"
+        assert packet_told("/r", project, whole.slice(0, whole.len() - 6), "")? == "The game's own artwork is damaged"
+        let bad = whole.clone()
+        bad[bad.len() - 1] ^= 1
+        assert packet_told("/r", project, bad, "")? == "The game's own artwork is damaged"
+        let much = std.bytes.of_str("\0".repeat((16 << 20) + 4))
+        assert packet_told("/r", project, packet_wrapped(much, much.len()), "")? == "The game's own artwork exceeds 16 MiB"
+        let full = std.bytes.of_str("\0".repeat(16 << 20))
+        assert packet_told("/r", project, packet_wrapped(full, full.len()), "")? == "Combined game and presentation assets exceed 16 MiB"
+    }
+}
+
+test "inputs come in the order of a package" {
+    provide { std.sys.MemFs } {
+        packet_seed()?
+        for row in [
+            ("sprites", r#"{"atlas":"sprites.png","background":"none.png"}"#, "", "engine/shaders/sprites.vert engine/shaders/sprites.frag g/sprites.png"),
+            ("stage", r#"{"background":"lake.webp"}"#, "", "engine/shaders/stage.vert engine/shaders/stage.frag g/lake.webp g/assets/material.json"),
+            ("stage", r#"{"atlas":{"from":"cast"},"material":[0,0,0,0]}"#, ".rend/made.png", "engine/shaders/stage.vert engine/shaders/stage.frag .rend/made.png"),
+            ("quads", r#"{"quads":1,"fragment":["a.frag","@g/b.frag"],"atlas":["a.png","b.png"],"background":["a.png","lake.webp"]}"#, "", "engine/shaders/quads.vert engine/shaders/quads.frag g/a.frag g/b.frag g/a.png g/b.png g/a.png g/lake.webp"),
+            ("quads", r#"{"quads":1}"#, "", "engine/shaders/quads.vert engine/shaders/quads.frag"),
+        ] {
+            let listed = ""
+            for file in packet_inputs("/r", std.json.Value.parse(packet_game(row.0, row.1))?, row.2)? {
+                if !listed.is_empty() { listed.push(" ") }
+                listed.push(file)
+            }
+            assert listed == row.3
+        }
+    }
+}
+
+test "a missing or linked input is named" {
+    provide { std.sys.MemFs } {
+        packet_seed()?
+        std.sys.Fs.symlink("/r/g/a.png", "/r/g/link.png")?
+        std.sys.Fs.symlink("/r/g", "/r/alias")?
+        for row in [
+            (r#"{"quads":1,"atlas":"none.png"}"#, "ENOENT: no such file or directory, lstat '/r/g/none.png'"),
+            (r#"{"quads":1,"atlas":"link.png"}"#, "g/link.png must be in the repository without links"),
+            (r#"{"quads":1,"atlas":"@alias/a.png"}"#, "alias/a.png must be in the repository without links"),
+            (r#"{"quads":1,"atlas":{"from":"cast"}}"#, "The presentation needs file names. Pack a prepared atlas first"),
+            ("null", "The project needs a presentation to package"),
+        ] {
+            assert packet_told("/r", packet_game("quads", row.0), [], "")? == row.1
+        }
+        // The root itself may be reached through a link.
+        std.sys.Fs.symlink("/r", "/shortcut")?
+        assert packet_told("/shortcut", packet_game("quads", r#"{"quads":1,"atlas":"a.png"}"#), [], "")? == "packed"
+    }
+}
+
+test "links on a real disk are refused too" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-packet")?
+        let root = temp.path().clone()
+        let seen = try {
+            media_put(root, PACKET_SHADERS)?
+            std.sys.Fs.write("${root}/g/a.png", packet_empty(8, 8))?
+            std.sys.Fs.symlink("${root}/g/a.png", "${root}/g/link.png")?
+            let plain = packet_told(root, packet_game("quads", r#"{"quads":1,"atlas":"a.png"}"#), [], "")?
+            let linked = packet_told(root, packet_game("quads", r#"{"quads":1,"atlas":"link.png"}"#), [], "")?
+            "${plain}, ${linked}"
+        } catch { std.sys.IoError { .. } => "io", std.json.Bad { .. } => "json" }
+        temp.close()?
+        assert seen == "packed, g/link.png must be in the repository without links"
+    }
+}
+
+test "pictures and shaders that no player takes are refused" {
+    provide { std.sys.MemFs } {
+        packet_seed()?
+        let short = packet_empty(8, 8)
+        std.sys.Fs.write("/r/g/short.png", short.slice(0, 31))?
+        std.sys.Fs.write("/r/g/text.png", std.bytes.of_str("x".repeat(40)))?
+        let cut = packet_webp(8, 8)
+        cut.push(0)
+        std.sys.Fs.write("/r/g/cut.webp", cut)?
+        std.sys.Fs.write("/r/g/none.webp", packet_webp(0, 8))?
+        let heavy = packet_empty(1024, 512)
+        let heavier = packet_empty(8, 8)
+        while heavy.len() <= 4 << 20 { heavy.push(0) }
+        while heavier.len() <= 12 << 20 { heavier.push(0) }
+        std.sys.Fs.write("/r/g/heavy.png", heavy)?
+        std.sys.Fs.write("/r/g/heavier.png", heavier)?
+        std.sys.Fs.write("/r/g/half.png", heavier.slice(0, 9 << 20))?
+        std.sys.Fs.write("/r/g/nul.frag", [65, 0])?
+        std.sys.Fs.write("/r/g/long.frag", std.bytes.of_str("x".repeat(256 << 10)))?
+        std.sys.Fs.write("/r/g/empty.vert", std.bytes.of_str("// nothing"))?
+        for row in [
+            ("quads", r#"{"quads":1,"atlas":"short.png"}"#, "Invalid texture size at g/short.png"),
+            ("quads", r#"{"quads":1,"atlas":"text.png"}"#, "Expected a PNG atlas or a PNG or WebP background at g/text.png"),
+            ("quads", r#"{"quads":1,"atlas":"lake.webp"}"#, "Expected a PNG atlas or a PNG or WebP background at g/lake.webp"),
+            ("quads", r#"{"quads":1,"background":"cut.webp"}"#, "Expected a PNG atlas or a PNG or WebP background at g/cut.webp"),
+            ("quads", r#"{"quads":1,"background":"none.webp"}"#, "Invalid dimensions at g/none.webp"),
+            ("quads", r#"{"quads":1,"atlas":"flat.png"}"#, "Invalid dimensions at g/flat.png"),
+            ("quads", r#"{"quads":1,"atlas":"wide.png"}"#, "Invalid dimensions at g/wide.png"),
+            ("quads", r#"{"quads":1,"atlas":"odd.png"}"#, "Invalid 12x8 atlas at g/odd.png. Both sides need a multiple of 8"),
+            ("sprites", r#"{"atlas":"stage.png"}"#, "Invalid 1024x512 atlas at g/stage.png"),
+            ("stage", r#"{"atlas":"large.png"}"#, "Invalid 2048x1024 atlas at g/large.png"),
+            ("stage", r#"{"atlas":"sprites.png","largeAtlas":true}"#, "Invalid 512x256 atlas at g/sprites.png"),
+            ("stage", r#"{"atlas":"heavy.png"}"#, "Reduce g/heavy.png to at most 4 MiB"),
+            ("quads", r#"{"quads":1,"atlas":"heavier.png"}"#, "Reduce g/heavier.png to at most 12 MiB"),
+            ("quads", r#"{"quads":1,"atlas":["half.png","half.png"]}"#, "Reduce the atlas pages to fit the 16 MiB artwork limit"),
+            ("quads", r#"{"quads":1,"atlas":[]}"#, "Supply 1 to 14 pages for the atlas."),
+            ("quads", r#"{"quads":1,"background":[]}"#, "Invalid background list"),
+            ("quads", r#"{"quads":1,"background":["half.png","half.png"]}"#, "Invalid background list"),
+            ("stage", r#"{"fragment":["nul.frag"]}"#, "Invalid shader size or encoding"),
+            ("stage", r#"{"fragment":["long.frag"]}"#, "packed"),
+            ("stage", r#"{"fragment":["long.frag","a.frag"]}"#, "Invalid shader size or encoding"),
+            ("stage", r#"{"vertex":"empty.vert"}"#, "Invalid shader size or encoding"),
+            ("stage", r#"{"material":[0,1,2,1e39]}"#, "Invalid stage material"),
+            ("stage", r#"{"material":[0,1,2,"3"]}"#, "Invalid stage material"),
+        ] {
+            assert "${row.1} ${packet_told("/r", packet_game(row.0, row.1), [], "")?}" == "${row.1} ${row.2}"
+        }
+        let pages = "\"a.png\",".repeat(14)
+        assert packet_told("/r", packet_game("quads", "{\"quads\":1,\"atlas\":[${pages}\"b.png\"]}"), [], "")? =="Supply 1 to 14 pages for the atlas."
+        std.sys.Fs.write("/r/g/assets/material.json", std.bytes.of_str(r#"{"water":1,"glow":1,"exposure":1}"#))?
+        assert packet_told("/r", packet_game("stage", "{}"), [], "")? == "Invalid stage material"
+    }
+}
+
+test "the repository's own shaders and games pack" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        // Pages and clips fill every kind of mark in the shared shaders.
+        for pages in [1u64, 2, 14] {
+            for file in ["engine/shaders/quads.vert", "engine/shaders/quads.frag"] {
+                let code = std.text.from_utf8_lossy(packet_code(root, file, pages, true)?)
+                assert !code.contains("//") && !code.contains("@")
+                assert code.contains("vPage") == (pages > 1)
+                assert code.contains("vEdges")
+                assert code.contains("uPage13") == (pages == 14)
+                assert !std.text.from_utf8_lossy(packet_code(root, file, pages, false)?).contains("vEdges")
+            }
+        }
+        for row in [
+            ("sunskip", "sprites", r#"{"atlas":"assets/atlas.png"}"#, 1u64),
+            ("wispwake", "stage", r#"{"atlas":"assets/atlas.png","background":"assets/lake.png"}"#, 0),
+        ] {
+            let project = std.json.Value.parse("{\"home\":\"examples/${row.0}\",\"renderer\":\"${row.1}\",\"width\":960,\"height\":540,\"presentation\":${row.2}}")?
+            let seen = packet_seen(packet_pack(root, project, [], "")?)?
+            assert seen.kind == row.3
+            assert seen.atlas == std.sys.Fs.read("${root}/examples/${row.0}/assets/atlas.png")?
+            assert !seen.vertex.contains("//") && seen.fragment.contains("main")
+            if row.0 == "wispwake" { assert seen.lake == std.sys.Fs.read("${root}/examples/wispwake/assets/lake.png")? }
+        }
+    }
+}
+
+test "prepared streams keep their bytes but always announce a byte length" {
+    let raw = [1u8,2,3,4,5,6,7,8]
+    let words = packet_wrapped(raw, 2)
+    assert packet_prepared(mut words)? == 8
+    assert words == packet_wrapped(raw, 8)
+    assert packet_prepared(mut words)? == 8
+    words.push(0)
+    assert (packet_prepared(mut words) ?? 0) == 0
+    let wrong = packet_wrapped(raw, 3)
+    assert (packet_prepared(mut wrong) ?? 0) == 0
+}
+
+test "lossless browser pages preserve every channel including clear colors" {
+    for w in [1u64,7,47,256] {
+        let pixels: Vec<u32> = []
+        for i in 0..w*23 {
+            let color = (i%41).to_u32()*0x030509
+            pixels.push(if i%3 == 0 { color } else { color|0x7f000000 })
+        }
+        let image = Texture { width: w, height: 23, pixels }
+        for mode in [0u32,12] {
+            let bytes = page_encode(image,mode)
+            let got = recipe_webp("page",bytes)?
+            assert got.width == w && got.height == 23 && got.pixels == image.pixels
+        }
+    }
+}
+
+test "lossless decoder rejects short headers and truncated code trees" {
+    let image = Texture { width: 7, height: 12, pixels: Vec.filled(84,0x5000aacdu32) }
+    let page = page_encode(image,12)
+    let n = packet_u32(page,16)
+    for size in 0..n {
+        let bad = web_lossless(page.view_of()[20..20+size]) ?? Texture { width: 0, height: 0, pixels: [] }
+        assert bad.width == 0
+    }
+}
+
+test "single-channel font pages match the RGBA encoder through padding and palette thresholds" {
+    for levels in [1u64, 16, 17, 52] {
+        let mask: Vec<u8> = []
+        let pixels = Vec.filled<u32>(88*56,0)
+        for i in 0..5u64*28*28 {
+            let value = (i*13+i/17)%levels*5
+            mask.push(value.to_u8())
+            let x = i/784%3*28+i%28
+            let y = i/784/3*28+i/28%28
+            pixels[y*88+x] = value.to_u32()<<24
+        }
+        let image = Texture { width:88, height:56, pixels:move pixels }
+        let gradient = page_encode(image,12)
+        let palette = page_encode(image,0)
+        let expected = if gradient.len() <= palette.len() { gradient } else { palette }
+        assert glyph_page(mask,28,3)? == expected
+    }
+}
+
+test "stock shader folds only missing pictures and keeps the authored and prepared paths" {
+    provide { std.sys.MemFs } {
+        packet_seed()?
+        let atlas = "textureLod(uAtlas, place / vSheet, level)"
+        let back = "textureLod(uBack, vAt.xy / (2.0 * vSize.xy) + 0.5, 0.0)"
+        std.sys.Fs.write("/r/engine/shaders/quads.frag", std.bytes.of_str("uniform sampler2D uAtlas;\nuniform sampler2D uBack;\n${atlas}\n${back}\n"))?
+        let extra = "uniform sampler2D uAtlas;\n${atlas}\ntextureSize(uAtlas,0)\n"
+        assert packet_black(extra, "uAtlas", atlas) == extra
+        for row in [
+            (r#"{"quads":1}"#, "", false, false),
+            (r#"{"quads":1}"#, ".rend/made.png", true, false),
+            (r#"{"quads":1,"background":["a.png"]}"#, "", false, true),
+            (r#"{"quads":1,"atlas":"a.png","background":"b.png"}"#, "", true, true),
+            (r#"{"quads":1,"clips":true}"#, "", true, true),
+            (r#"{"quads":1,"vertex":"own.vert"}"#, "", true, true),
+            (r#"{"quads":1,"fragment":["a.frag"]}"#, "", true, true)
+        ] {
+            let text = packet_game("quads", row.0).replace("\"height\":540", "\"height\":540,\"pictures\":{\"residencyMiB\":4}")
+            let result = packet_seen(packet_pack("/r", std.json.Value.parse(text)?, [], row.1)?)?.fragment
+            assert result.contains(atlas) == row.2
+            assert result.contains(back) == row.3
+            assert result.contains("#define REND_BLACK_ATLAS 1") == !row.2
+            assert result.contains("#define REND_BLACK_BACK 1") == !row.3
+        }
+    }
+}

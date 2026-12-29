@@ -101,6 +101,25 @@ An agent can ask once instead. Each batch names its `rules`. After an edit, pass
 
 Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used. Single runs reuse native builds in `.rend/recorders`. The first build also checks a typed world for padding and reset errors. Removing these caches between runs forces a rebuild and discards the earlier rules available to `--against`. Saved recordings live at the paths you chose.
 
+## Pack and draw with Blood
+
+Run `./rend pack sunskip` to make a presentation without Node or Bun. The command prints the path of the finished `game.rpk` under `.rend/pixels/`. It reads the selected renderer, shader parts, material, atlas pages and backgrounds. For games with `"art": true`, Blood reads `assets/pack.json`. It accepts plain PNG sprite grids with optional `count`, nearest-neighbor `scaled` sizes and `diamond`, MRL backdrops and mono PCM16 WAV cues. An empty recipe produces the version-six header. Blood decodes still WebP sprite sheets directly, including lossy VP8 with raw or compressed alpha and lossless VP8L. Images are limited to 4096 × 4096 and lossless streams to 1024 entropy groups. Browser packages retain the original backgrounds. Blood smooths PNG and WebP sheets with a Mitchell filter at original or scaled sizes. It samples across neighboring cells and clamps at the sheet boundary. The two bundled bitmap fonts, `cinzel` and `fira-sans`, support sizes 4 through 128. Blood reads the requested sizes from [the font data](../tools/art/strikes/README.md) and includes only the selected glyphs and metrics. Both paths use the same Blood sprite, backdrop and sound encoders.
+
+For a project font put a TrueType file inside `assets/` and use `"fonts": [{"file": "face.ttf", "size": 24}]` in the recipe. Blood rasterizes printable ASCII at build time with nonzero winding and four-bit coverage. It reads Unicode cmap 4 or 12 and quadratic glyf outlines, including composites. It ignores hinting and uses the default outlines of variable fonts. WOFF2 and CFF containers are unsupported here. The player receives only the masks and advances. Keep a bundled family for exact historical pixels.
+
+The export host uses the same packer after running any required artwork recipe. For a recipe that already produced its files, pass `--art PATH.rpk` for the game block and `--atlas PATH.png` for a generated atlas when the presentation declares one. Blood validates the exact zlib stream, normalizes a word count to bytes and keeps the original compressed bytes for standalone blocks. Producing those files from a JavaScript recipe still needs its host.
+
+For raw frame capture, pipe **one to 64 complete frames** from a sprite or stage session into `./rend render GAME`. This is a binary interface. A frame contains 12,328 little-endian 32-bit words, including unused packet slots, as in the [preview protocol](preview-protocol.md). Each output picture has width × height × 4 bytes in RGBA order, top row first. Provide a fresh output file. A recording contains inputs and needs replay before it can supply frames.
+
+```sh
+./rend render sunskip < packets.bin > frames.rgba
+./rend check sunskip --native
+```
+
+Use `./rend render GAME --stream` for a long-running tool. Prefix each batch with a single unsigned byte holding the number of frames (1–64). Read exactly that many complete pictures in input order before sending another batch. There is no output header. Close stdin at a batch boundary to finish. The worker loads textures once, so restart it after an artwork or shader edit.
+
+The native renderer compiles the fragment program into the recorder. It recognizes the stock sprite and stage vertex projections and reads PNG textures and single WebP backgrounds. A change to the fragment program rebuilds the measured worker. A changed picture is read on the next launch. Use the browser or the reference host for custom vertex projections, multiple background pages and generated artwork. The replay sheet command still uses the reference host. The raw renderer refuses unsupported input and the native check reports missing coverage.
+
 ## Check that it is not broken
 
 ```sh
@@ -112,7 +131,7 @@ Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used
 
 The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for every game. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
 
-Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels and typed quad games with no external artwork, custom material or dynamic screen. When Node and the WebAssembly toolchain are available, the default command also plays the independent Wasm build. Its picture host supplies the other renderers, including artwork and supported shaders. When the CPU refuses a custom quad material, the host tries one headless [Chromium](preview.md#set-up-a-workstation) session for the batch. The same WebGL presenter as the player draws each sampled frame. Only the selected pixels return to the Blood flash meter. A missing browser, failed shader or interrupted draw leaves the check incomplete.
+Blood plays the batches, records samples and replays them in used memory. It can measure games that draw their own pixels, typed quads with a single PNG atlas and background, and [sprite and stage shaders](#pack-and-draw-with-blood) with standard vertices. Dynamic screens, custom quad materials and artwork recipes still need host support. When Node and the WebAssembly toolchain are available, the default command also plays the independent Wasm build. Its picture host supplies the other renderers, including artwork and supported shaders. When the CPU refuses a custom quad material, the host tries one headless [Chromium](preview.md#set-up-a-workstation) session for the batch. The same WebGL presenter as the player draws each sampled frame. Only the selected pixels return to the Blood flash meter. A missing browser, failed shader or interrupted draw leaves the check incomplete.
 
 Use **`--native`** for a fast local pass with just Blood and a native compiler. The report lists the skipped Wasm comparison and any missing picture coverage. When Node or the host source is absent, the command runs that native path automatically. Run the default command with the web tools installed before claiming cross-target agreement.
 

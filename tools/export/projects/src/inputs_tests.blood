@@ -14,6 +14,20 @@ test "the inbox accounts for every engine and game message and picture place" {
         assert field(got,"messages").encode() == r#"{"words":4,"queue":2,"continuous":false,"engineWords":33}"#
         assert field(got,"typing").encode() == r#"{"fields":2,"bytes":9,"kind":3,"words":6}"#
         assert field(got,"pictures").encode() == r#"{"places":2,"first":1,"kind":4,"files":["games/x/a.png"]}"#
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":true}}"#)? ==
+            "game needs presentation.squares for pictures.fonts"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":1}}"#)? ==
+            "game needs true or false for pictures.fonts"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"bake":true}}"#)? ==
+            "game needs pictures.blocks for pictures.bake"
+        let compact = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":true,"bake":"smaller"}}"#)?
+        assert field(field(std.json.Value.parse(compact)?,"pictures"),"bake").as_str() == .Some("smaller")
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":true,"bake":"anything"}}"#)? ==
+            "game needs true, false or smaller for pictures.bake"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"blocks":1}}"#)? ==
+            "game needs true or false for pictures.blocks"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.webp"],"fonts":true,"blocks":true}}"#)? ==
+            "game cannot use pictures.blocks for font masks"
         assert configured(r#"{"wheel":false}"#)? == r#"{"history":32}"#
         // 32 words of its own, 2 + 4 of the inbox, 23 of the facts with their heading of 2, and what a server keeps in the history.
         path_put("/work/games/x/page.mjs", "adapter")?
@@ -34,5 +48,27 @@ test "refuse overfull inputs and settings the selected renderer cannot use" {
         assert configured(r#"{"messages":{"queue":2,"words":4,"connection":true}}"#)?.starts_with("game needs ")
         assert configured(r#"{"typing":{"bytes":1.1,"fields":2}}"#)? == "game needs typing.bytes from 1 to 4096"
         assert configured(r#"{"renderer":"quads","presentation":{"atlas":["a.png","b.png"]},"pictures":{"places":13}}"#)? == "game needs at most 14 atlas pages and picture places together"
+    }
+}
+
+test "prefetch compiles a bounded route without changing the history" {
+    provide { std.sys.MemFs } {
+        let a = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png","b.png","c.png"],"blocks":true,"bake":"smaller","mipFirst":true,"prefetch":[3,1,2]}}"#)?
+        let game = std.json.Value.parse(a)?
+        assert field(field(game,"pictures"),"forecast").encode() == "[3,2,0,1]"
+        assert field(game,"history").as_u64() == .Some(39)
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"mipFirst":true}}"#)? ==
+            "game needs pictures.bake for pictures.mipFirst"
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png","b.png"],"blocks":true,"bake":true,"mipFirst":true,"prefetch":[1,1]}}"#)? ==
+            "game repeats a file in pictures.prefetch"
+    }
+}
+
+test "residency budgets only apply to mip-first color pages" {
+    provide { std.sys.MemFs } {
+        let data = configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"blocks":true,"bake":true,"mipFirst":true,"residencyMiB":16}}"#)?
+        assert field(field(std.json.Value.parse(data)?,"pictures"),"residencyMiB").as_u64() == .Some(16)
+        assert configured(r#"{"renderer":"quads","pictures":{"places":1,"files":["a.png"],"residencyMiB":8}}"#)? ==
+            "game needs pictures.mipFirst for pictures.residencyMiB"
     }
 }

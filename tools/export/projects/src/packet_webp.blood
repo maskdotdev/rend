@@ -1,0 +1,406 @@
+namespace projects
+
+// VP8L, https://developers.google.com/speed/webp/docs/webp_lossless_bitstream_specification
+// Internal pixels are ARGB words until the last transform has been undone.
+priv struct WebBits { bytes: Vec<u8>, pos: u64 = 0, end: u64 }
+priv fn web_bad() -> Invalid { packet_invalid("Invalid lossless WebP bitstream") }
+
+priv fn WebBits.take(mut b: WebBits, n: u64) -> u64 fails { Invalid } {
+    if b.pos+n > b.end { fail web_bad() }
+    let word = std.bytes.load_u32_le(b.bytes.view_of(), b.pos/8).to_u64()
+    let x = (word >> (b.pos%8)) & ((1u64 << n)-1)
+    b.pos += n
+    x
+}
+
+priv struct WebTree { quick: Vec<u32>, nodes: Vec<u32> }
+
+// Odd entries are leaves. A branch names a pair of children. The first
+// eight bits resolve common symbols without walking from the root.
+priv fn web_tree(lens: [u64]) -> WebTree fails { Invalid } {
+    let counts = [0u64; 16]
+    let single = 0u64
+    for i in 0..lens.len() {
+        counts[lens[i]] += 1
+        if lens[i] != 0 { single = i }
+    }
+    if counts[0]+1 == lens.len() { return WebTree { quick: [], nodes: [single.to_u32()] } }
+    let next = [0u64; 16]
+    let code = 0u64
+    for i in 1..16 {
+        next[i] = code
+        code = (code+counts[i])*2
+    }
+    if code != 65536 { fail web_bad() }
+    let nodes: Vec<u32> = [0,0]
+    let quick = Vec.filled(256,0u32)
+    for i in 0..lens.len() {
+        let n = lens[i]
+        if n == 0 { continue }
+        let bits = next[n]
+        next[n] += 1
+        let base = 0u64
+        let rev = 0u64
+        for k in 0..n {
+            let bit = (bits >> (n-1-k)) & 1
+            rev |= bit << k
+            let at = base+bit
+            if k+1 == n {
+                nodes[at] = (2*i+1).to_u32()
+                if n <= 8 {
+                    while rev < 256 {
+                        quick[rev] = (i*16+n).to_u32()
+                        rev += 1u64 << n
+                    }
+                }
+            } else {
+                if nodes[at] == 0 {
+                    nodes[at] = nodes.len().to_u32()
+                    nodes.push(0)
+                    nodes.push(0)
+                }
+                base = nodes[at].to_u64()
+                if k == 7 { quick[rev] = (base*16).to_u32() }
+            }
+        }
+    }
+    WebTree { quick, nodes }
+}
+
+priv fn WebBits.symbol(mut b: WebBits, tree: WebTree) -> u64 fails { Invalid } {
+    if tree.quick.is_empty() { return tree.nodes[0].to_u64() }
+    let peek = std.bytes.load_u32_le(b.bytes.view_of(), b.pos/8).to_u64() >> (b.pos%8)
+    let entry = tree.quick[peek & 255].to_u64()
+    let n = entry & 15
+    if n != 0 {
+        b.pos += n
+        if b.pos > b.end { fail web_bad() }
+        return entry >> 4
+    }
+    b.pos += 8
+    let node = entry >> 4
+    while node%2 == 0 { node = tree.nodes[node+b.take(1)?].to_u64() }
+    node >> 1
+}
+
+priv const WEB_ORDER: [u64; 19] = [17,18,0,1,2,3,4,5,16,6,7,8,9,10,11,12,13,14,15]
+priv fn WebBits.tree(mut b: WebBits, size: u64) -> WebTree fails { Invalid } {
+    let lengths = Vec.filled(size,0u64)
+    if b.take(1)? != 0 {
+        let two = b.take(1)?
+        let n = 1+7*b.take(1)?
+        let a = b.take(n)?
+        if a >= size { fail web_bad() }
+        lengths[a] = 1
+        if two != 0 {
+            let other = b.take(8)?
+            if other >= size || other == a { fail web_bad() }
+            lengths[other] = 1
+        }
+    } else {
+        let meta = [0u64; 19]
+        let used = 4+b.take(4)?
+        for i in 0..used { meta[WEB_ORDER[i]] = b.take(3)? }
+        let decoder = web_tree(meta)?
+        let limit = size
+        if b.take(1)? != 0 {
+            let n = 2+2*b.take(3)?
+            limit = 2+b.take(n)?
+            if limit > size { fail web_bad() }
+        }
+        let prev = 8u64
+        let at = 0u64
+        for _ in 0..limit {
+            if at == size { break }
+            let v = b.symbol(decoder)?
+            if v < 16 {
+                lengths[at] = v
+                if v != 0 { prev = v }
+                at += 1
+            } else {
+                let run = if v == 16 { 3+b.take(2)? } else if v == 17 { 3+b.take(3)? } else { 11+b.take(7)? }
+                if at+run > size { fail web_bad() }
+                if v == 16 { for j in at..at+run { lengths[j] = prev } }
+                at += run
+            }
+        }
+    }
+    web_tree(lengths)?
+}
+
+priv fn WebBits.expand(mut b: WebBits, code: u64) -> u64 fails { Invalid } {
+    if code < 4 { return code+1 }
+    let n = code/2-1
+    ((2+(code&1)) << n)+b.take(n)?+1
+}
+
+// 16*y + 8 - x in the scan order of the 120 short distances.
+priv const WEB_NEAR: [u64; 120] = [
+    24,7,23,25,40,6,39,41,22,26,38,42,56,5,55,
+    57,21,27,54,58,37,43,72,4,71,73,20,28,53,59,
+    70,74,36,44,88,69,75,52,60,3,87,89,19,29,86,
+    90,35,45,68,76,85,91,51,61,104,2,103,105,18,30,
+    102,106,34,46,84,92,67,77,101,107,50,62,120,1,119,
+    121,83,93,17,31,100,108,66,78,118,122,33,47,117,123,
+    49,63,99,109,82,94,0,116,124,65,79,16,32,98,110,
+    48,115,125,81,95,64,114,126,97,111,80,113,127,96,112,
+]
+
+priv fn web_div(n: u64, bits: u64) -> u64 { ((n-1) >> bits)+1 }
+
+priv fn WebBits.image(mut b: WebBits, w: u64, h: u64, main: bool) -> Vec<u32> fails { Invalid } {
+    let bits = if b.take(1)? == 0 { 0u64 } else {
+        let n = b.take(4)?
+        if n == 0 || n > 11 { fail web_bad() }
+        n
+    }
+    let size = if bits == 0 { 0u64 } else { 1u64 << bits }
+    let cache = Vec.filled(size,0u32)
+    let shift = 0u64
+    let map: Vec<u32> = []
+    let groups = 1u64
+    if main && b.take(1)? != 0 {
+        shift = 2+b.take(3)?
+        map = b.image(web_div(w,shift),web_div(h,shift),false)?
+        for v in map { groups = std.num.max(groups,1+((v>>8)&65535).to_u64()) }
+        if groups > 1024 { fail packet_invalid("Too many WebP entropy groups") }
+    }
+    let trees: Vec<WebTree> = []
+    for _ in 0..groups {
+        for n in [280+size,256,256,256,40] { trees.push(b.tree(n)?) }
+    }
+    let out = Vec.filled(w*h,0u32)
+    let at = 0u64
+    while at < out.len() {
+        let group = if map.is_empty() { 0u64 } else {
+            let cell = ((at/w)>>shift)*web_div(w,shift)+((at%w)>>shift)
+            5*((map[cell]>>8)&65535).to_u64()
+        }
+        let g = b.symbol(trees[group])?
+        let start = at
+        if g < 256 {
+            let r = b.symbol(trees[group+1])?
+            let blue = b.symbol(trees[group+2])?
+            let a = b.symbol(trees[group+3])?
+            out[at] = (a<<24 | r<<16 | g<<8 | blue).to_u32()
+            at += 1
+        } else if g < 280 {
+            let len = b.expand(g-256)?
+            let d = b.symbol(trees[group+4])?
+            let dist = b.expand(d)?
+            if dist <= 120 {
+                let xy = WEB_NEAR[dist-1]
+                dist = std.num.max((xy&15)+1,(xy>>4)*w+8)-(xy&15)
+            } else { dist -= 120 }
+            if dist > at || at+len > out.len() { fail web_bad() }
+            for _ in 0..len { out[at] = out[at-dist]; at += 1 }
+        } else { out[at] = cache[g-280]; at += 1 }
+        if size != 0 {
+            for k in start..at {
+                let p = out[k]
+                cache[(p.wrapping_mul(0x1e35a7bd) >> (32-bits).to_u32()).to_u64()] = p
+            }
+        }
+    }
+    out
+}
+
+priv fn web_add(x: u32, y: u32) -> u32 {
+    let mask = 0x00ff00ffu32
+    (((x&mask)+(y&mask))&mask) | ((((x>>8)&mask)+((y>>8)&mask))&mask)<<8
+}
+
+priv fn web_avg(x: u32, y: u32) -> u32 { (x&y)+(((x^y)&0xfefefefe)>>1) }
+
+priv fn web_predict(mode: u32, l: u32, t: u32, tl: u32, tr: u32) -> u32 fails { Invalid } {
+    if mode == 0 { return 0xff000000 }
+    if mode == 1 { return l }
+    if mode == 2 { return t }
+    if mode == 3 { return tr }
+    if mode == 4 { return tl }
+    if mode == 5 { return web_avg(web_avg(l,tr),t) }
+    if mode == 6 { return web_avg(l,tl) }
+    if mode == 7 { return web_avg(l,t) }
+    if mode == 8 { return web_avg(tl,t) }
+    if mode == 9 { return web_avg(t,tr) }
+    if mode == 10 { return web_avg(web_avg(l,tl),web_avg(t,tr)) }
+    if mode > 13 { fail web_bad() }
+    let diff = 0i64
+    let pixel = 0u32
+    for shift in [0u32,8,16,24] {
+        let a = ((l>>shift)&255).to_i64()
+        let b = ((t>>shift)&255).to_i64()
+        let c = ((tl>>shift)&255).to_i64()
+        if mode == 11 { diff += (a-c).abs()-(b-c).abs() }
+        else {
+            let mid = (a+b)/2
+            let value = if mode == 12 { a+b-c } else { mid+(mid-c)/2 }
+            pixel |= std.num.max(0i64,std.num.min(255i64,value)).to_u32()<<shift
+        }
+    }
+    if mode == 11 { if diff > 0 { l } else { t } } else { pixel }
+}
+
+priv fn web_delta(a: u32, b: u32) -> u32 {
+    let x = ((a&255)^128).to_i64()-128
+    let y = ((b&255)^128).to_i64()-128
+    ((x*y+32768)/32).to_u32() & 255
+}
+
+priv struct WebTransform { kind: u64, w: u64, bits: u64, map: Vec<u32> }
+priv fn web_inverse(tr: WebTransform, mut pixels: Vec<u32>, h: u64) fails { Invalid } {
+    let w = tr.w
+    let pitch = web_div(w,tr.bits)
+    if tr.kind == 3 {
+        let per = 1u64 << tr.bits
+        let n = 8/per
+        let mask = (1u64<<n)-1
+        let expanded = Vec.filled(w*h,0u32)
+        for y in 0..h {
+            for x in 0..w {
+                let index = (pixels[y*pitch+x/per].to_u64() >> (8+(x%per)*n)) & mask
+                if index < tr.map.len() { expanded[y*w+x] = tr.map[index] }
+            }
+        }
+        pixels = move expanded
+        return
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let at = y*w+x
+            let p = pixels[at]
+            let g = (p>>8)&255
+            if tr.kind == 2 { pixels[at] = web_add(p,g | g<<16); continue }
+            let m = tr.map[(y>>tr.bits)*pitch+(x>>tr.bits)]
+            if tr.kind == 1 {
+                let r = ((p>>16)+web_delta(m,g))&255
+                let blue = (p&255)+web_delta(m>>8,g)+web_delta(m>>16,r)
+                pixels[at] = (p&0xff00ff00) | r<<16 | (blue&255)
+            } else {
+                let prediction = if at == 0 { 0xff000000u32 } else if y == 0 { pixels[at-1] }
+                    else if x == 0 { pixels[at-w] }
+                    else { web_predict((m>>8)&15,pixels[at-1],pixels[at-w],pixels[at-w-1],pixels[at-w+1])? }
+                pixels[at] = web_add(p,prediction)
+            }
+        }
+    }
+}
+
+priv fn web_lossless(payload: [u8]) -> Texture fails { Invalid } {
+    if payload.len() < 5 || payload[0] != 47 { fail web_bad() }
+    let header = packet_u32(payload,1)
+    let width = (header&16383)+1
+    let height = ((header>>14)&16383)+1
+    if header>>29 != 0 || width > TEXTURE_SIDE || height > TEXTURE_SIDE { fail web_bad() }
+    let data = payload.to_vec()
+    for _ in 0..4 { data.push(0) }
+    let b = WebBits { bytes: move data, pos: 40, end: payload.len()*8 }
+    let w = width
+    let seen = [false;4]
+    let steps: Vec<WebTransform> = []
+    while b.take(1)? != 0 {
+        let kind = b.take(2)?
+        if seen[kind] { fail web_bad() }
+        seen[kind] = true
+        let original = w
+        let bits = 0u64
+        let map: Vec<u32> = []
+        if kind < 2 {
+            bits = 2+b.take(3)?
+            map = b.image(web_div(w,bits),web_div(height,bits),false)?
+        } else if kind == 3 {
+            let colors = b.take(8)?+1
+            bits = if colors <= 2 { 3u64 } else if colors <= 4 { 2u64 } else if colors <= 16 { 1u64 } else { 0u64 }
+            map = b.image(colors,1,false)?
+            for i in 1..colors { map[i] = web_add(map[i],map[i-1]) }
+            w = web_div(w,bits)
+        }
+        steps.push(WebTransform { kind, w: original, bits, map: move map })
+    }
+    let pixels = b.image(w,height,true)?
+    for i in 0..steps.len() { web_inverse(steps[steps.len()-1-i],mut pixels,height)? }
+    for i in 0..pixels.len() {
+        let p = pixels[i]
+        pixels[i] = (p&0xff00ff00) | ((p&255)<<16) | ((p>>16)&255)
+    }
+    Texture { width, height, pixels: move pixels }
+}
+
+priv fn recipe_webp(name: str, bytes: [u8]) -> Texture fails { Invalid } {
+    let unused: Vec<Vec<u8>> = []
+    web_chunks(name,bytes,false,mut unused)?
+}
+
+priv fn web_chunks(name: str, bytes: [u8], stream: bool, mut chunks: Vec<Vec<u8>>) -> Texture fails { Invalid } {
+    if bytes.len() < 20 || !packet_has(bytes,0,"RIFF") || !packet_has(bytes,8,"WEBP") || packet_u32(bytes,4)+8 != bytes.len() {
+        fail packet_invalid("$name is not a WebP image")
+    }
+    let at = 12u64
+    let alpha = 0u64
+    let limit = 0u64
+    let extended = false
+    let lossy = false
+    let start = 0u64
+    let end = 0u64
+    while at+8 <= bytes.len() {
+        let length = packet_u32(bytes,at+4)
+        if at+8+length > bytes.len() { fail web_bad() }
+        if packet_has(bytes,at,"VP8L") || packet_has(bytes,at,"VP8 ") {
+            lossy = packet_has(bytes,at,"VP8 ")
+            if start != 0 { fail web_bad() }
+            start = at+8
+            end = start+length
+        } else if packet_has(bytes,at,"VP8X") {
+            if at != 12 || length != 10 || bytes[20]&2 != 0 { fail packet_invalid("$name needs a still WebP") }
+            extended = true
+        } else if packet_has(bytes,at,"ALPH") {
+            if !extended || alpha != 0 || start != 0 || bytes[20]&16 == 0 { fail vp_bad() }
+            alpha = at+8
+            limit = alpha+length
+        } else if packet_has(bytes,at,"ANIM") || packet_has(bytes,at,"ANMF") {
+            fail packet_invalid("$name needs a still WebP")
+        }
+        at += 8+length+length%2
+    }
+    if start == 0 || at != bytes.len() { fail web_bad() }
+    let image = if lossy { vp_frame(bytes[start..end],stream,mut chunks)? } else { web_lossless(bytes[start..end])? }
+    if extended && ((packet_u32(bytes,24)&0xffffff)+1 != image.width ||
+        (packet_u32(bytes,27)&0xffffff)+1 != image.height) { fail vp_bad() }
+    if alpha != 0 {
+        if !lossy { fail vp_bad() }
+        web_alpha(mut image,bytes[alpha..limit])?
+    }
+    image
+}
+
+// ALPH carries either bytes or a headerless lossless image. Its green
+// channel contains the deltas, with a separate spatial predictor.
+priv fn web_alpha(mut image: Texture, src: [u8]) fails { Invalid } {
+    let width = image.width
+    let height = image.height
+    if src.len() < 2 || src[0] & 0xe2 != 0 { fail vp_bad() }
+    let compressed = src[0]&1 != 0
+    let filter = (src[0]>>2)&3
+    let delta: Vec<u32> = []
+    if compressed {
+        let data = std.bytes.Bytes.new()
+        data.push_byte(47)
+        data.push_u32_le(((width-1)|((height-1)<<14)).to_u32())
+        data.push_bytes(src[1..src.len()])
+        let mask = web_lossless(data.view_of())?
+        delta = move mask.pixels
+    } else if src.len() != 1+width*height { fail vp_bad() }
+    for i in 0..width*height {
+        let a = if compressed { (delta[i]>>8)&255 } else { src[i+1].to_u32() }
+        let predict = 0u32
+        if filter != 0 && i > 0 {
+            if i < width || (filter == 1 && i%width != 0) { predict = image.pixels[i-1]>>24 }
+            else if i%width == 0 || filter == 2 { predict = image.pixels[i-width]>>24 }
+            else {
+                predict = vp_byte((image.pixels[i-1]>>24).to_i64()+(image.pixels[i-width]>>24).to_i64()-
+                    (image.pixels[i-width-1]>>24).to_i64()).to_u32()
+            }
+        }
+        image.pixels[i] = (image.pixels[i]&0xffffff)|(((predict+a)&255)<<24)
+    }
+}

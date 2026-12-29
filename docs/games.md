@@ -121,7 +121,7 @@ For sprites and stages, [the painter](../tools/shade/painter.mjs) runs the game'
 
 `node tests/games/pictures.mjs` compares the painter with the players' presenter in Chromium. At 108 moments of Clash, Driftline, Foxfire, Sunskip, Wispwake and the Moth, the average difference was at most 0.006 of 255 levels and at most 0.005% of the pixels were off by more than one. Up to 0.3% in Wispwake, whose pixel art is stretched by uneven amounts, showed the edge of a texel one pixel over. GL leaves that to the driver, so real graphics cards differ there too. Fractara needs its own artwork for a picture and says so.
 
-A WebP background needs the picture tools in `tools/art`. The first command that meets one says so and installs them with `npm ci`. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
+Blood decodes still WebP backgrounds without installing canvas. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
 
 For cross-player evidence, run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. The players must agree on the world and logical drawing. Pixel surfaces compare exactly. The [GPU comparison](../tools/pixels/pictures.mjs) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
 
@@ -355,7 +355,7 @@ Serve the contents of `.rend/exports/foxfire/v1/online/site/` at any path ending
 - Send `Cache-Control: no-cache` for `index.html`, so the browser asks for the latest page on every visit.
 - Upload `files/` first, then `index.html`. Leave old files in place for anyone who still has the old page open.
 
-The first visit fetches the page, code and packed art. Together they must fit `downloadLimit`, and the export says how much each of them takes. Recorded sounds follow after the first picture. For a game that [loads pictures](worlds.md#ask-for-a-picture) the export also says how many it asks for in its first second, before a player or a server has said anything. A picture that only some players see does not belong there. Pictures and music come as needed. With FFmpeg and its libwebp on the computer that builds the page, the atlas of a game with quads travels as lossless WebP, which takes about a third less than PNG. Rend compares every pixel before it uses one. After a change to the rules only the page and code need to travel again. A [message adapter](worlds.md#hear-from-a-server) travels in the page and chooses its own server.
+The first visit fetches the page, code and packed art. Together they must fit `downloadLimit`, and the export says how much each of them takes. Recorded sounds follow after the first picture. For a game that [loads pictures](worlds.md#ask-for-a-picture) the export also says how many it asks for in its first second, before a player or a server has said anything. A picture that only some players see does not belong there. Pictures and music come as needed. Blood encodes each quad atlas page as lossless WebP and keeps the PNG whenever it is smaller or the same size. Rend compares every pixel before it uses one. After a change to the rules only the page and code need to travel again. A [message adapter](worlds.md#hear-from-a-server) travels in the page and chooses its own server.
 
 ## Keep the paths together
 

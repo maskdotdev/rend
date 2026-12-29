@@ -1,0 +1,196 @@
+namespace sunskip_art
+
+// A tiny pixel canvas: straight-alpha RGBA, shape fills, outlines and dithering. The arithmetic follows the original generator
+// operation by operation, because the last bit of a number can decide which color a dithered pixel gets.
+
+pub struct Invalid { pub message: str }
+
+/// One word a pixel, with red in the high byte and alpha in the low one.
+priv struct Canvas { width: i64, height: i64, data: Vec<u32> }
+
+/// The color of a pixel where nothing was drawn.
+priv const CLEAR: i64 = -1
+/// What a painter answers to leave a pixel alone.
+priv const SKIP: u32 = 0xffffffff
+priv const PI: f64 = 3.141592653589793
+
+priv fn canvas_new(width: i64, height: i64) -> Canvas {
+    Canvas { width, height, data: Vec.filled<u32>((width * height).to_u64(), 0u32) }
+}
+
+priv fn put_alpha(mut c: Canvas, x: i64, y: i64, color: u32, alpha: u32) {
+    if x < 0 || y < 0 || x >= c.width || y >= c.height { return }
+    let at = (y * c.width + x).to_u64()
+    c.data[at] = ((color & 0xffffff) << 8) | alpha
+}
+
+priv fn put(mut c: Canvas, x: i64, y: i64, color: u32) { put_alpha(mut c, x, y, color, 255) }
+
+priv fn look(c: Canvas, x: i64, y: i64) -> i64 {
+    if x < 0 || y < 0 || x >= c.width || y >= c.height { return CLEAR }
+    let value = c.data[(y * c.width + x).to_u64()]
+    if (value & 255) == 0 { CLEAR } else { (value >> 8).to_i64() }
+}
+
+/// Asks for the color of every pixel, with its center and its column and row. Centers are divided by `scale`, so one
+/// drawing serves the small sprites and the large icon.
+priv fn paint(mut c: Canvas, scale: f64, ink: |f64, f64, i64, i64| -> u32) {
+    for y in 0i64..c.height {
+        for x in 0i64..c.width {
+            let color = ink((x.to_f64() + 0.5) / scale, (y.to_f64() + 0.5) / scale, x, y)
+            if color != SKIP { put(mut c, x, y, color) }
+        }
+    }
+}
+
+/// Stamps rows of characters. The color of a character is at its place in `key`. Others stay transparent.
+priv fn stamp(mut c: Canvas, rows: [str], left: i64, top: i64, key: str, colors: [u32]) {
+    let y = top
+    for row in rows {
+        for i in 0..row.len() {
+            let color = keyed(key, colors, row.byte(i))
+            if color != SKIP { put(mut c, left + i.to_i64(), y, color) }
+        }
+        y += 1
+    }
+}
+
+priv fn keyed(key: str, colors: [u32], letter: u8) -> u32 {
+    for i in 0..key.len() { if key.byte(i) == letter { return colors[i] } }
+    SKIP
+}
+
+priv fn outline(mut c: Canvas, color: u32, width: i64) {
+    for _ in 0i64..width {
+        let source = Canvas { width: c.width, height: c.height, data: c.data.clone() }
+        for y in 0i64..c.height {
+            for x in 0i64..c.width {
+                if look(source, x, y) != CLEAR { continue }
+                if look(source, x - 1, y) != CLEAR || look(source, x + 1, y) != CLEAR ||
+                    look(source, x, y - 1) != CLEAR || look(source, x, y + 1) != CLEAR { put(mut c, x, y, color) }
+            }
+        }
+    }
+}
+
+/// Copies drawn pixels. Every copy must fit, so a sprite can never leave its cell.
+priv fn blit(mut c: Canvas, source: Canvas, left: i64, top: i64, scale: i64) fails { Invalid } {
+    let width = source.width * scale
+    let height = source.height * scale
+    if left < 0 || top < 0 || left + width > c.width || top + height > c.height {
+        fail Invalid { message: "${width}x${height} at ${left},${top} leaves the ${c.width}x${c.height} canvas" }
+    }
+    for y in 0i64..height {
+        for x in 0i64..width {
+            let value = source.data[(y / scale * source.width + x / scale).to_u64()]
+            if (value & 255) != 0 {
+                let at = ((top + y) * c.width + left + x).to_u64()
+                c.data[at] = value
+            }
+        }
+    }
+}
+
+// Shapes
+
+@derive(Copy)
+priv struct Oval { cx: f64, cy: f64, rx: f64, ry: f64, cos: f64, sin: f64 }
+
+priv fn tilted(cx: f64, cy: f64, rx: f64, ry: f64, degrees: f64) -> Oval {
+    let turn = degrees * PI / 180.0
+    Oval { cx, cy, rx, ry, cos: std.f64.cos(turn), sin: std.f64.sin(turn) }
+}
+
+priv fn oval(cx: f64, cy: f64, rx: f64, ry: f64) -> Oval { Oval { cx, cy, rx, ry, cos: 1.0, sin: 0.0 } }
+
+priv fn inside_oval(o: Oval, x: f64, y: f64) -> bool {
+    let u = ((x - o.cx) * o.cos + (y - o.cy) * o.sin) / o.rx
+    let v = ((y - o.cy) * o.cos - (x - o.cx) * o.sin) / o.ry
+    u * u + v * v <= 1.0
+}
+
+/// Whether a point lies in a polygon, by the even-odd rule.
+priv fn within(points: [(f64, f64)], x: f64, y: f64) -> bool {
+    let inside = false
+    let j = points.len() - 1
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[j]
+        if (a.1 > y) != (b.1 > y) {
+            if x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 { inside = !inside }
+        }
+        j = i
+    }
+    inside
+}
+
+/// Whether a point lies in round-capped segments through knots of x, y and radius, tapering between them.
+priv fn along(knots: [(f64, f64, f64)], x: f64, y: f64) -> bool {
+    for i in 1..knots.len() {
+        let a = knots[i - 1]
+        let b = knots[i]
+        let dx = b.0 - a.0
+        let dy = b.1 - a.1
+        let length = dx * dx + dy * dy
+        let t = std.f64.min(1.0, std.f64.max(0.0, ((x - a.0) * dx + (y - a.1) * dy) / length))
+        if std.f64.hypot(x - a.0 - dx * t, y - a.1 - dy * t) <= a.2 + (b.2 - a.2) * t { return true }
+    }
+    false
+}
+
+// Numbers. Everything the drawings take from a math library is here.
+
+priv fn sine(x: f64) -> f64 { std.f64.sin(x) }
+priv fn cosine(x: f64) -> f64 { std.f64.cos(x) }
+priv fn growth(x: f64) -> f64 { std.f64.exp(x) }
+priv fn power(x: f64, y: f64) -> f64 { std.f64.pow(x, y) }
+
+/// The length of x, y with the compensated sum of Math.hypot in V8. Another method can differ in the last bit.
+priv fn distance(x: f64, y: f64) -> f64 {
+    let most = std.f64.max(x.abs(), y.abs())
+    if most == 0.0 { return 0.0 }
+    let sum = 0.0f64
+    let lost = 0.0f64
+    for side in [x.abs(), y.abs()] {
+        let part = side / most
+        let term = part * part - lost
+        let next = sum + term
+        lost = (next - sum) - term
+        sum = next
+    }
+    std.f64.sqrt(sum) * most
+}
+
+// Tone
+
+priv const BAYER: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+/// Picks from a ramp by fractional level, dithering only close to each boundary.
+priv fn dither(ramp: [u32], level: f64, x: i64, y: i64) -> u32 {
+    let last = ramp.len() - 1
+    let at = std.f64.min(last.to_f64(), std.f64.max(0.0, level))
+    let base = std.f64.floor(at)
+    let mix = (at - base - 0.5) * 1.7 + 0.5
+    let threshold = (BAYER[((y & 3) * 4 + (x & 3)).to_u64()].to_f64() + 0.5) / 16.0
+    let pick = base.to_u64() + (if mix > threshold { 1u64 } else { 0u64 })
+    ramp[std.num.min(last, pick)]
+}
+
+/// The nearest whole number. Halves go up, as Math.round does it.
+priv fn nearest(x: f64) -> i64 {
+    let low = std.f64.floor(x)
+    if x - low >= 0.5 { low.to_i64() + 1 } else { low.to_i64() }
+}
+
+priv fn down(x: f64) -> i64 { std.f64.floor(x).to_i64() }
+
+/// Mulberry32. Each layer takes its own seed, so edits to one never move another.
+priv struct Dice { state: u32 }
+
+priv fn roll(mut d: Dice) -> f64 {
+    d.state = d.state.wrapping_add(0x6d2b79f5)
+    let s = d.state
+    let n = (s ^ (s >> 15)).wrapping_mul(1 | s)
+    n = n.wrapping_add((n ^ (n >> 7)).wrapping_mul(61 | n)) ^ n
+    (n ^ (n >> 14)).to_f64() / 4294967296.0
+}

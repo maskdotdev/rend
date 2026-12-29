@@ -22,6 +22,14 @@ find engine examples tools platform benchmarks \
 tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
 tar -xf "$dir/src.tar" -C "$dir/src"
 
+# Font packages contain data only. The generator must work with just
+# one pinned subset and no JavaScript host or system fonts.
+subset=tools/art/node_modules/@fontsource/fira-sans/files/fira-sans-latin-600-normal.woff2
+if [ -f "$subset" ]; then
+    mkdir -p "$dir/src/${subset%/*}"
+    cp "$subset" "$dir/src/$subset"
+fi
+
 # A project outside the workspace and a catalog with only Blood sources and game data.
 mkdir -p "$dir/catalog/tools/export" "$dir/catalog/tools/pixels/worker" "$dir/catalog/examples"
 cp "$dir/src/rend" "$dir/catalog/"
@@ -29,18 +37,33 @@ cp -R "$dir/src/tools/export/projects" "$dir/catalog/tools/export/"
 cp -R "$dir/src/tools/pixels/worker/src" "$dir/catalog/tools/pixels/worker/"
 cp tools/pixels/worker/package.blood tools/pixels/worker/*.blood.in "$dir/catalog/tools/pixels/worker/"
 cp -R "$dir/src/engine" "$dir/catalog/"
+cp -R engine/shaders "$dir/catalog/engine/"
 mkdir -p "$dir/catalog/platform"
 cp -R "$dir/src/platform/quads" "$dir/catalog/platform/"
 cp -R templates/lantern "$dir/catalog/examples/"
 cp -R templates "$dir/catalog/"
+cp -R "$dir/src/examples/sunskip" "$dir/catalog/examples/"
+cp examples/sunskip/*.json "$dir/catalog/examples/sunskip/"
+mkdir -p "$dir/catalog/examples/sunskip/assets"
+cp examples/sunskip/assets/*.png "$dir/catalog/examples/sunskip/assets/"
+mkdir "$dir/drawn"
+mkdir -p "$dir/catalog/tools/art/strikes"
+cp tools/art/strikes/*.rfs "$dir/catalog/tools/art/strikes/"
+cp examples/riftfall/assets/skitter.webp "$dir/skitter.webp"
+cp examples/riftfall/assets/chambers/1.webp "$dir/chamber.webp"
+cp examples/riftfall/assets/audio/hit-a.wav "$dir/effect.wav"
 cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
 cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
 cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
 
+# Blank atlas and bough for the native Foxfire generator. The three on-frame
+# eyes must come from the generator itself.
+dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=1 2>/dev/null
+
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
-for tool in sh cp cat cmp uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
+for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls tail sort grep sed find sha256sum shasum lockf flock \
             xcrun xcode-select clang ld as ar dsymutil; do
     if path=$(command -v "$tool"); then ln -s "$path" "$dir/bin/$tool"; fi
 done
@@ -48,6 +71,20 @@ done
     cd "$dir/src"
     PATH=$dir/bin
     export PATH
+    if [ -f "$subset" ]; then
+        ./rend font latin "$dir/atlas.png" '{"x":0,"y":0,"w":512,"h":512}' > "$dir/face.blood"
+        grep -q 'const FACE: rend.Font' "$dir/face.blood"
+        test -s "$dir/atlas.png"
+        echo 'Blood-only font atlas and table passed'
+    else
+        echo 'Skipped font data check. Install with npm --prefix tools/art ci --omit=dev.'
+    fi
+    ./rend blood build foxfire_art.main --release -o "$dir/foxfire-art"
+    "$dir/foxfire-art" < "$dir/empty.rgba" > "$dir/crows.rgba"
+    ./rend blood build sunskip_art.main --release -o "$dir/sunskip-art"
+    "$dir/sunskip-art" --check "$dir/catalog/examples/sunskip/assets"
+    "$dir/sunskip-art" "$dir/drawn"
+    "$dir/sunskip-art" --check "$dir/drawn"
     (cd "$dir/catalog"
         # Two cold readers must see a complete binary. Then remove compiler access.
         ./rend games --json > games &
@@ -59,6 +96,23 @@ done
         grep -qF '"name":"mygame"' created
         ./rend games "../my game" --json > fresh
         grep -qF 'org.example.mygame' fresh
+        # Native build-time GPU encoding and selection with no script host.
+        # Use the Blood-generated page, never a game's source asset.
+        packer=$(./rend projects-path)
+        for mode in 1 3; do
+            # printf reads octal. 11, 13 and 14 are mip-first layouts 9, 11 and 12.
+            for layout in 0 1 3 11 13 14; do
+                { printf '%b' "\\00$mode\\00$layout"; cat "$dir/drawn/atlas.png"; } |
+                    "$packer" "$PWD" "$PWD" bake-gpu > "$dir/gpu"
+                case "$layout" in
+                    0) printf RGT1 ;;
+                    1|3) printf RPI2 ;;
+                    *) printf RMP1 ;;
+                esac > "$dir/magic"
+                dd if="$dir/gpu" bs=4 count=1 2>/dev/null | cmp - "$dir/magic"
+            done
+        done
+        echo 'Blood-only BC3, ASTC, mip-first and compact stream selection passed'
         # No JS runtime, player module or cached worker. Concurrent recorders must agree,
         # and an existing recording must survive another attempt to use its name.
         ./rend playtest lantern --policy pilot --seed 27 --save one > single &
@@ -142,10 +196,27 @@ done
         grep -qF 'WebAssembly was unavailable' checked
         grep -qF 'native tick' checked
         grep -qF '4,386 frames drawn by the native recorder' checked
+        # The measured worker can open a PNG without a JS image or canvas library.
+        printf '%b' "\211\120\116\107\015\012\032\012\000\000\000\015\111\110\104\122\000\000\000\010\000\000\000\010\010\006\000\000\000\304\017\276\213\000\000\000\017\111\104\101\124\170\332\143\150\040\000\030\106\206\002\000\004\346\200\001\252\342\070\216\000\000\000\000\111\105\116\104\256\102\140\202" > examples/lantern/page.png
+        sed 's/"quads": 2048/"quads": 2048, "atlas": "page.png"/' examples/lantern/export.json > presented
+        mv examples/lantern/export.json original-manifest
+        mv presented examples/lantern/export.json
+        packed=$(./rend pack lantern)
+        test -s "$packed"
+        test "$(./rend pack lantern)" = "$packed"
+        cp "$packed" intact.rpk
+        printf 'bad' > "$packed"
+        test "$(./rend pack lantern)" = "$packed"
+        cmp intact.rpk "$packed"
         ./rend check lantern --native --json > checked
         grep -qF '"passed":true' checked
         grep -qF 'frames drawn by the native recorder' checked
         grep -qF 'Its quads were drawn on the CPU' checked
+        mv original-manifest examples/lantern/export.json
+        rm examples/lantern/page.png
+        ./rend check sunskip --native --json > shaded
+        grep -qF 'Its shaders ran without a browser' shaded
+        grep -qF 'frames drawn by the native recorder' shaded
         printf '%s\n' '{"goals":{"snap wins":"38..55%"},"knobs":{"GOAL":"1..5"}}' > goal.json
         ./rend tune quiver --plan goal.json --seconds 1 --json > tuned
         grep -qF '"status":"found"' tuned
@@ -184,6 +255,51 @@ done
         cmp by-name rebuilt
         mv original-help "$src/assessment_command.blood"
         [ "$(./rend projects-path)" = "$original_cli" ]
+        # Use only the generated PNG and an original local sound effect.
+        mkdir -p examples/quiver/assets
+        cp "$dir/drawn/favicon.png" examples/quiver/assets/cell.png
+        cp "$dir/effect.wav" examples/quiver/assets/effect.wav
+        sed '1s/^{/{ "art": true, "audio": { "rate": 22050 },/' examples/quiver/export.json > art-config
+        mv art-config examples/quiver/export.json
+        printf '%s\n' '{"sprites":[{"file":"cell.png","width":128,"height":128}],"sounds":["effect.wav"]}' > examples/quiver/assets/pack.json
+        artwork=$(./rend pack quiver)
+        test -s "$artwork"
+        test "$(./rend pack quiver)" = "$artwork"
+        recipe=examples/quiver/assets/pack.json
+        cp "$recipe" valid-recipe
+        # Refuse invalid geometry before opening a decoder, even for missing files.
+        sed 's/cell.png/missing.webp/;s/"width":128/"scaled":[0,128],"width":128/' valid-recipe > "$recipe"
+        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        grep -qF 'Invalid scaled dimensions' reason
+        sed 's/"height":128/"smooth":true,"height":32,"count":1/' valid-recipe > "$recipe"
+        test -s "$(./rend pack quiver)"
+        sed 's/"width":128/"smooth":true,"scaled":[64,64],"width":128/' valid-recipe > "$recipe"
+        test -s "$(./rend pack quiver)"
+        sed 's/"sprites"/"fonts":[{"family":"cinzel","size":19},{"family":"fira-sans","size":12}],"sprites"/' valid-recipe > "$recipe"
+        lettered=$(./rend pack quiver)
+        test -s "$lettered"
+        test "$lettered" != "$artwork"
+        mv tools/art/strikes/cinzel.rfs original-font
+        printf 'RFS1' > tools/art/strikes/cinzel.rfs
+        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        grep -qF 'Invalid bitmap font header' reason
+        mv original-font tools/art/strikes/cinzel.rfs
+        test "$(./rend pack quiver)" = "$lettered"
+        # Decode from source with neither a WebP tool nor prebuilt cache.
+        cp "$dir/chamber.webp" examples/quiver/assets/cell.webp
+        printf '%s\n' '{"sprites":[{"file":"cell.webp","width":480,"height":270,"scaled":[120,68]}],"sounds":["effect.wav"]}' > "$recipe"
+        test -s "$(./rend pack quiver)"
+        cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
+        printf '%s\n' '{"sprites":[{"file":"cell.webp","width":64,"height":44,"smooth":true,"scaled":[24,16]}],"sounds":["effect.wav"]}' > "$recipe"
+        decoded=$(./rend pack quiver)
+        test -s "$decoded"
+        printf 'broken' >> examples/quiver/assets/cell.webp
+        if ./rend pack quiver > invalid 2> reason; then exit 1; fi
+        grep -qF 'not a WebP image' reason
+        cp "$dir/skitter.webp" examples/quiver/assets/cell.webp
+        test "$(./rend pack quiver)" = "$decoded"
+        mv valid-recipe "$recipe"
+        test "$(./rend pack quiver)" = "$artwork"
         export BLOOD="$dir/no-compiler"
         (cd examples/lantern && ../../rend games . --json) > by-folder
         cmp by-name by-folder
@@ -208,5 +324,10 @@ done
     ./rend retry sample.rendcase --candidate working --repeat 100 --json > retry
     grep -qF '"assertion_passed":true,' retry
 )
+test "$(wc -c < "$dir/crows.rgba")" -eq $((4 * 1024 * 512))
+printf '\377\351\250\377' > "$dir/eye.rgba"
+for x in 28 140 252; do
+    dd if="$dir/crows.rgba" bs=4 skip=$((286 * 1024 + x)) count=1 2>/dev/null | cmp "$dir/eye.rgba" -
+done
 cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
 echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

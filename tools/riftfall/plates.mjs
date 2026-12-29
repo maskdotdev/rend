@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { deflateSync } from "node:zlib"
 import { loadCanvas } from "../art/pack.mjs"
-import { packMural } from "../lib/mural.mjs"
+import { packMurals } from "../lib/mural.mjs"
 
 const [paintings, arenas, out] = process.argv.slice(2)
 if (!out) throw Error("Supply the paintings, original 960x540 frames and output directory")
@@ -43,14 +43,16 @@ if (existsSync(cover)) {
   background(canvas, 0)
 }
 
+const sheets = []
 for (const [at, room] of rooms.entries()) {
   const ctx = createCanvas(480, 270).getContext("2d")
   ctx.imageSmoothingQuality = "high"
   const file = typeof room === "string" ? join(paintings, room + ".png") : join(arenas, "plate-" + room + ".png")
   ctx.drawImage(await loadImage(file), 0, 0, 480, 270)
   background(ctx.canvas, at + 1)
-  const quality = 68
-  const pixels = ctx.getImageData(0, 0, 480, 270).data
-  const data = packMural(pixels, 480, 270, quality, { chromaQuality: quality - 6, lumaMargin: 0.16, chromaMargin: 0.23 })
+  sheets.push(ctx.getImageData(0, 0, 480, 270).data)
+}
+const murals = packMurals(sheets, 480, 270, 68, { chromaQuality: 62, lumaMargin: 0.16, chromaMargin: 0.23 })
+for (const [at, data] of murals.entries()) {
   writeFileSync(join(plates, (at + 1) + ".mrl"), deflateSync(Buffer.from(data.buffer), { level: 9 }))
 }

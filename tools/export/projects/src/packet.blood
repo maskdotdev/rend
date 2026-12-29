@@ -1,0 +1,281 @@
+namespace projects
+
+// A packet presenter travels with a game like any other artwork. The game's own atlas and sound table stay at
+// offset zero. The footer names the four blobs behind them by size. This writes the same contents as packPackets
+// in tools/pixels/packet-art.mjs. Never package a source directory or consult a network asset at runtime.
+
+priv const PACKET_LIMIT: u64 = 16 << 20
+priv const PACKET_SHADER_LIMIT: u64 = 256 << 10
+priv const PACKET_SIZED: str = "#define REND_SIZED_STAGE 1\n"
+priv const PACKET_MATERIAL: str = "#define REND_MATERIAL 1\n"
+priv const PACKET_PNG: [u8; 16] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]
+
+/// The files of a package from the repository. An empty name stands for a picture that the game does not have.
+priv struct PacketFiles { vertex: str, fragment: Vec<str>, atlas: Vec<str>, lake: Vec<str>, lakes: bool, material: str }
+
+/// The files that decide a package, from the repository and in the order of packetFiles. A cache has to hash these,
+/// the resolved project and the game's own artwork. `prepared` is the atlas that a tool made, or empty.
+priv fn packet_inputs(root: str, project: std.json.Value, prepared: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    packet_listed(packet_files(root, project, prepared)?)
+}
+
+priv fn packet_listed(files: PacketFiles) -> Vec<str> {
+    let out: Vec<str> = [files.vertex.clone()]
+    for list in [files.fragment.clone(), files.atlas.clone(), files.lake.clone(), [files.material.clone()]] {
+        for file in list { if !file.is_empty() { out.push(file.clone()) } }
+    }
+    out
+}
+
+priv fn packet_files(root: str, project: std.json.Value, prepared: str) -> PacketFiles needs { std.sys.Fs } fails { Invalid } {
+    let p = field(project, "presentation")
+    if !p.is_object() { fail packet_invalid("The project needs a presentation to package") }
+    let .Some(home) = field(project, "home").as_str() else { fail packet_invalid("The project needs its folder to package a presentation") }
+    let renderer = field(project, "renderer").as_str() ?? ""
+    if !core_among(["quads", "sprites", "stage"], renderer) {
+        fail packet_invalid("The '${renderer}' renderer has no presentation to package")
+    }
+    let shader = "engine/shaders/${renderer}"
+    let quads = draw_truthy(field(p, "quads"))
+
+    // A game's own shader replaces the one for packets and adds a material to the one for quads.
+    let vertex = if draw_truthy(field(p, "vertex")) { packet_source(home, field(p, "vertex"))? } else { "${shader}.vert" }
+    let own = field(p, "fragment")
+    let fragment: Vec<str> = []
+    if quads || !draw_truthy(own) { fragment.push("${shader}.frag") }
+    if !own.is_null() { packet_sources(home, own, mut fragment)? }
+
+    let atlas: Vec<str> = []
+    let pages = field(p, "atlas")
+    if pages.is_array() { packet_sources(home, pages, mut atlas)? }
+    else if !prepared.is_empty() { atlas.push(prepared.clone()) }
+    else { atlas.push(if draw_truthy(pages) { packet_source(home, pages)? } else { "" }) }
+
+    let lake: Vec<str> = []
+    let background = field(p, "background")
+    let stage = renderer != "sprites"
+    if stage && background.is_array() { packet_sources(home, background, mut lake)? }
+    else if stage && draw_truthy(background) { lake.push(packet_source(home, background)?) }
+    let material = if stage && !quads && !draw_truthy(field(p, "material")) { path_join(home, "assets/material.json") } else { "" }
+
+    let files = PacketFiles { vertex, fragment, atlas, lake, lakes: stage && background.is_array(), material }
+    let base = try { std.sys.Fs.resolve(root)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", root) }
+    for file in packet_listed(files) {
+        let path = path_join(base, file)
+        let real = try { std.sys.Fs.resolve(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", path) }
+        if real != path { fail packet_invalid("${file} must be in the repository without links") }
+        if !path_exists(path) { fail path_failure(.NotFound, "lstat", path) }
+    }
+    files
+}
+
+priv fn packet_source(home: str, file: std.json.Value) -> str fails { Invalid } {
+    let .Some(name) = file.as_str() else { fail packet_invalid("The presentation needs file names. Pack a prepared atlas first") }
+    source_path(home, name)
+}
+
+priv fn packet_sources(home: str, files: std.json.Value, mut out: Vec<str>) fails { Invalid } {
+    let .List { items } = files else { fail packet_invalid("The presentation needs a list of files") }
+    for item in items.view_of() { out.push(packet_source(home, item)?) }
+}
+
+priv fn packet_read(root: str, file: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    let path = path_join(root, file)
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
+}
+
+/// The finished game.rpk, a size and a zlib stream. `prefix` holds the bytes of the game's own packed artwork as
+/// tools/art/pack.mjs writes them, or none. `prepared` is the atlas that a tool made, or empty.
+priv fn packet_pack(root: str, project: std.json.Value, prefix: [u8], prepared: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    packet_compress(packet_block(root, project, prefix, prepared)?)
+}
+
+priv fn packet_compress(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for shift in [0u64, 8, 16, 24] { out.push(((raw.len() >> shift) & 255).to_u8()) }
+    let _ = std.compress.deflate.deflate_zlib_level_into(raw, 9, mut out)
+    out
+}
+
+/// What the package holds once it is unpacked.
+priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepared: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    let root = try { std.sys.Fs.resolve(folder)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", folder) }
+    let files = packet_files(root, project, prepared)?
+    let p = field(project, "presentation")
+    let sprites = (field(project, "renderer").as_str() ?? "") == "sprites"
+    let quads = draw_truthy(field(p, "quads"))
+    let clips = draw_truthy(field(p, "clips"))
+    let large = draw_truthy(field(p, "largeAtlas"))
+    let material = packet_material(root, p, files.material, sprites || quads)?
+
+    let black_atlas = files.atlas.len() == 1 && files.atlas[0].is_empty()
+    let pages: Vec<Vec<u8>> = []
+    for file in files.atlas { pages.push(packet_page(root, file, quads, sprites, large)?) }
+    let lake: Vec<u8> = if files.lakes {
+        let images: Vec<Vec<u8>> = []
+        for file in files.lake { images.push(packet_texture(root, file, true)?) }
+        packet_backgrounds(images)?
+    } else if files.lake.len() > 0 { packet_texture(root, files.lake[0], true)? }
+        else if sprites { [] } else { packet_empty(1, 1) }
+    let atlas = packet_atlas(pages)?
+
+    let count: u64 = if quads { pages.len() + (field(field(project, "pictures"), "places").as_u64() ?? 0) } else { 0 }
+    // Keep the original filtering and projection at the reference size. Other dimensions use the session's
+    // logical stage, just like the sprite shader.
+    let usual = field(project, "width").as_u64() == .Some(960) && field(project, "height").as_u64() == .Some(540)
+    let vertex = std.bytes.Bytes.new()
+    if !sprites && !quads && !draw_truthy(field(p, "vertex")) && !usual { vertex.push_str(PACKET_SIZED) }
+    let adaptive = quads && draw_truthy(field(field(project,"pictures"),"residencyMiB"))
+    let variants = adaptive && !clips && !draw_truthy(field(p, "vertex")) && !draw_truthy(field(p, "fragment"))
+    let code = packet_code(root, files.vertex, count, clips)?
+    // The vertex shader asks for the size before the pixel reads the atlas. Only skip
+    // the empty texture when neither stage has any other use for it.
+    if variants && black_atlas {
+        let body = std.text.from_utf8_lossy(code).replace("uniform sampler2D uAtlas;", "").replace("vec2(textureSize(uAtlas, 0))", "vec2(8.0)")
+        if body.contains("uAtlas") { black_atlas = false }
+        else { code = std.bytes.of_str(body) }
+    }
+    vertex.push_bytes(code)
+    let fragment = std.bytes.Bytes.new()
+    if quads && draw_truthy(field(p, "fragment")) { fragment.push_str("${PACKET_MATERIAL}${PACKET_NEXT}") }
+    let fonts = quads && draw_truthy(field(field(project, "pictures"), "fonts"))
+    let outlines = field(p, "outlines").as_bool() ?? true
+    fragment.push_bytes(packet_fragment(root, files.fragment, count, clips, outlines,
+        if fonts { pages.len() } else { 0 }, if adaptive { pages.len() } else { 0 },
+        PacketVariants {
+            enabled: variants,
+            black_atlas, black_back: files.lake.is_empty()
+        })?)
+    for code in [vertex.view_of(), fragment.view_of()] {
+        let valid = code.len() > 0 && code.len() <= PACKET_SHADER_LIMIT
+        if valid { for byte in code { if byte == 0 { valid = false } } }
+        if !valid { fail packet_invalid("Invalid shader size or encoding") }
+    }
+
+    let own = packet_prefix(prefix)?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(own)
+    for part in [vertex.view_of(), fragment.view_of(), atlas.view_of(), lake.view_of()] { out.push_bytes(part) }
+    while out.len() % 4 != 0 { out.push_byte(0) }
+    out.push_str("RPA1")
+    out.push_u32_le(own.len().to_u32())
+    out.push_u32_le(if quads { 3 } else if sprites { 1 } else if large { 2 } else { 0 })
+    for size in [vertex.len(), fragment.len(), atlas.len(), lake.len()] { out.push_u32_le(size.to_u32()) }
+    // A sharp atlas has no custom material, only level zero.
+    let sharp = quads && draw_truthy(field(p, "sharp"))
+    for i in 0..4u64 { out.push_u32_le(if sharp && i == 0 { 1 } else { std.f32.to_bits(material[i]) }) }
+    if out.len() > PACKET_LIMIT { fail packet_invalid("Combined game and presentation assets exceed 16 MiB") }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The game's own artwork without its size and compression.
+priv fn packet_prefix(prefix: [u8]) -> Vec<u8> fails { Invalid } {
+    let own: Vec<u8> = []
+    if prefix.is_empty() { return own }
+    if prefix.len() < 4 { fail packet_invalid("Invalid game artwork size") }
+    if packet_u32(prefix, 0) > PACKET_LIMIT { fail packet_invalid("The game's own artwork exceeds 16 MiB") }
+    let options = std.compress.deflate.Options { max_out: PACKET_LIMIT, size_hint: packet_u32(prefix, 0) }
+    // Node also ignores what follows the stream.
+    let _ = try { std.compress.deflate.inflate_zlib_consumed_into(prefix[4..prefix.len()], options, mut own)? } catch {
+        std.compress.deflate.Error.OutputTooLarge => fail packet_invalid("The game's own artwork exceeds 16 MiB"),
+        _ => fail packet_invalid("The game's own artwork is damaged"),
+    }
+    if own.len() != packet_u32(prefix, 0) || own.len() % 4 != 0 { fail packet_invalid("Invalid game artwork size") }
+    own
+}
+
+/// The four numbers that shade a stage, from the project or from the file beside its artwork.
+priv fn packet_material(root: str, p: std.json.Value, file: str, none: bool) -> Vec<f32> needs { std.sys.Fs } fails { Invalid } {
+    let given: Vec<std.json.Value> = []
+    if !file.is_empty() {
+        let text = std.text.from_utf8_lossy(packet_read(root, file)?)
+        let saved = try { std.json.Value.parse(text)? } catch { bad => fail packet_invalid("${file} — ${bad.format()}") }
+        if field(p, "material").is_null() && !none {
+            for name in ["water", "glow", "exposure", "hue"] { given.push(packet_last(saved, name)) }
+        }
+    }
+    if field(p, "material") is .List { items } { for item in items.view_of() { given.push(item.clone()) } }
+    else if none { for _ in 0..4u64 { given.push(std.json.Value.from_u64(0)) } }
+    let out: Vec<f32> = []
+    for value in given {
+        if value.as_f64() is .Some(n) { if std.f32.is_finite(n.to_f32()) { out.push(n.to_f32()) } }
+    }
+    if given.len() != 4 || out.len() != 4 { fail packet_invalid("Invalid stage material") }
+    out
+}
+
+/// The last of two equal keys counts in JavaScript.
+priv fn packet_last(value: std.json.Value, name: str) -> std.json.Value {
+    let out: std.json.Value = .Null
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) == name { out = values.get(i).clone() } }
+    }
+    out
+}
+
+/// One page of the atlas. Its size has to fit the renderer.
+priv fn packet_page(root: str, file: str, quads: bool, sprites: bool, large: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    if file.is_empty() {
+        return if quads { packet_empty(8, 8) } else if sprites { packet_empty(512, 256) } else { packet_empty(1024, 512) }
+    }
+    let page = packet_texture(root, file, false)?
+    let width = packet_side(page, 16)
+    let height = packet_side(page, 20)
+    // Its copies of a half, a quarter and an eighth of the size need whole texels.
+    let valid = if quads { width % 8 == 0 && height % 8 == 0 }
+        else if sprites { width == 512 && height == 256 }
+        else if large { width >= 1024 && height >= 512 && width <= 2048 && height <= 2048 }
+        else { width == 1024 && height == 512 }
+    if !valid {
+        let why = if quads { ". Both sides need a multiple of 8" } else { "" }
+        fail packet_invalid("Invalid ${width}x${height} atlas at ${file}${why}")
+    }
+    let most: u64 = if quads { 12 } else { 4 }
+    if page.len() > most << 20 { fail packet_invalid("Reduce ${file} to at most ${most} MiB") }
+    page
+}
+
+/// A PNG, or a lossy WebP where a background is wanted. The players decode the original file.
+priv fn packet_texture(root: str, file: str, background: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    let bytes = packet_read(root, file)?
+    if bytes.len() < 32 || bytes.len() > PACKET_LIMIT { fail packet_invalid("Invalid texture size at ${file}") }
+    let png = bytes.view_of()[0..16] == PACKET_PNG
+    let webp = background && packet_has(bytes, 0, "RIFF") && packet_has(bytes, 8, "WEBPVP8 ") &&
+        packet_u32(bytes, 4) == bytes.len() - 8
+    if !png && !webp { fail packet_invalid("Expected a PNG atlas or a PNG or WebP background at ${file}") }
+    let width = if png { packet_side(bytes, 16) } else { packet_u32(bytes, 26) & 16383 }
+    let height = if png { packet_side(bytes, 20) } else { packet_u32(bytes, 28) & 16383 }
+    if width == 0 || height == 0 || width > 4096 || height > 4096 { fail packet_invalid("Invalid dimensions at ${file}") }
+    bytes
+}
+
+/// A side of a PNG, whose highest byte comes first.
+priv fn packet_side(bytes: [u8], at: u64) -> u64 {
+    bytes[at].to_u64() << 24 | bytes[at + 1].to_u64() << 16 | bytes[at + 2].to_u64() << 8 | bytes[at + 3].to_u64()
+}
+
+/// One PNG as before, or a count and one byte length per PNG, all little-endian, then the PNGs.
+priv fn packet_atlas(pages: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
+    if pages.len() < 1 || pages.len() > 14 { fail packet_invalid("Supply 1 to 14 pages for the atlas.") }
+    if pages.len() == 1 { return pages[0].clone() }
+    packet_table("", pages, "Reduce the atlas pages to fit the 16 MiB artwork limit")?
+}
+
+/// Keep a single background in its original format. A list has a directory followed by independent images so
+/// that changing scenes never requires decoding a whole sheet.
+priv fn packet_backgrounds(images: [Vec<u8>]) -> Vec<u8> fails { Invalid } {
+    if images.len() < 1 || images.len() > 64 { fail packet_invalid("Invalid background list") }
+    packet_table("RBG1", images, "Invalid background list")?
+}
+
+priv fn packet_table(magic: str, images: [Vec<u8>], large: str) -> Vec<u8> fails { Invalid } {
+    let size = magic.len() + 4 + 4 * images.len()
+    for image in images { size += image.len() }
+    if size > PACKET_LIMIT { fail packet_invalid(large) }
+    let out = std.bytes.Bytes.with_capacity(size)
+    out.push_str(magic)
+    out.push_u32_le(images.len().to_u32())
+    for image in images { out.push_u32_le(image.len().to_u32()) }
+    for image in images { out.push_bytes(image) }
+    std.bytes.Bytes.into_vec(move out)
+}

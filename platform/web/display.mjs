@@ -9,9 +9,12 @@ const SPAN = 240, MISSED = 8 // of so many pictures this many may miss their ref
 const STILL = 60 // after so many refreshes without a new picture the page's own pace is enough
 const CHECK = 1000, STUCK = 500, REST = 20_000 // ms
 
+// The early bootstrap must leave transferable canvases untouched until followDisplay runs.
+export function workerDisplay(canvas) { return !!canvas.transferControlToOffscreen && /Android.+Chrome\//.test(navigator.userAgent) }
+
 /** `surface` is the canvas to draw on and to size, `ask(frame)` calls back once like requestAnimationFrame, and `drawn()`
  *  hears of every new picture. */
-export function followDisplay(canvas, held = /Android.+Chrome\//.test(navigator.userAgent)) {
+export function followDisplay(canvas, held = workerDisplay(canvas)) {
   let clock
   if (held && canvas.transferControlToOffscreen) try {
     clock = new Worker("data:text/javascript," + encodeURIComponent(BEATS))

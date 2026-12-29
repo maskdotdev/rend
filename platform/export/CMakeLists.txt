@@ -44,6 +44,15 @@ if(REND_SESSION)
     set(sources session.c ../portable/interpreter.c)
     if(REND_QUADS)
         list(APPEND sources ../desktop/quads.c)
+        if(REND_STREAM)
+            list(APPEND sources pictures.c)
+            if(EXISTS "${REND_BUNDLE}/stream${CMAKE_SHARED_LIBRARY_SUFFIX}")
+                configure_file("${REND_BUNDLE}/stream_game.h" stream_game.h COPYONLY)
+                set(REND_STREAM_LIBRARY "${REND_BUNDLE}/stream${CMAKE_SHARED_LIBRARY_SUFFIX}")
+            elseif(NOT REND_COMPILED)
+                configure_file("${REND_BUNDLE}/stream_code.h" stream_code.h COPYONLY)
+            endif()
+        endif()
     elseif(REND_PACKED)
         list(APPEND sources ../desktop/draw.c ../desktop/packet_resources.c)
     endif()
@@ -89,7 +98,10 @@ if(APPLE)
 endif()
 
 if(REND_SESSION)
-    target_compile_definitions(${app} PRIVATE REND_SESSION=1 $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
+    target_compile_definitions(${app} PRIVATE REND_SESSION=1
+        $<$<BOOL:${REND_OPENING}>:REND_OPENING=1>
+        $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_BAKED}>:REND_BAKED=1>
+        $<$<BOOL:${REND_BLOCKS}>:REND_BLOCKS=1> $<$<BOOL:${REND_STREAM}>:REND_STREAM=1> $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
         $<$<BOOL:${REND_FACTS}>:REND_FACTS=1>
         $<$<BOOL:${REND_QUADS}>:REND_QUADS=1> $<$<BOOL:${REND_LARGE_ATLAS}>:REND_LARGE_ATLAS=1>)
 endif()
@@ -101,6 +113,11 @@ target_compile_definitions(${app} PRIVATE REND_PLAYER=1 $<$<BOOL:${REND_SPRITES}
 configure_file("${REND_BUNDLE}/cartridge.h" cartridge.h COPYONLY)
 target_include_directories(${app} PRIVATE ../desktop "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(${app} PRIVATE rend_wamr)
+if(REND_STREAM_LIBRARY)
+    target_compile_definitions(${app} PRIVATE REND_STREAM_LIBRARY=1)
+    target_link_libraries(${app} PRIVATE "${REND_STREAM_LIBRARY}")
+    set_target_properties(${app} PROPERTIES SKIP_BUILD_RPATH TRUE)
+endif()
 if(REND_COMPILED)
     target_compile_definitions(${app} PRIVATE REND_COMPILED=1)
     target_include_directories(${app} PRIVATE "${REND_COMPILED}")

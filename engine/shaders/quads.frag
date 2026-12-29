@@ -50,12 +50,15 @@ vec4 sprite(vec4 tint, float flash, float outline) {
     }
     vec4 color = atlas(place, vSize.z) * tint;
     color.rgb = mix(color.rgb, vec3(color.a), flash);
+    // @FULL@
     // @OUTLINES@ if (outline > 0.0) {
-    // @OUTLINES@     float around = max(
-    // @OUTLINES@         max(max(near(place + vec2(-2, 0)), near(place + vec2(2, 0))), max(near(place + vec2(0, -2)), near(place + vec2(0, 2)))),
-    // @OUTLINES@         max(max(near(place + vec2(-1, -1)), near(place + vec2(1, -1))), max(near(place + vec2(-1, 1)), near(place + vec2(1, 1)))));
+    // @OUTLINES@     const vec2 taps[8] = vec2[8](vec2(-2, 0), vec2(2, 0), vec2(0, -2), vec2(0, 2),
+    // @OUTLINES@         vec2(-1, -1), vec2(1, -1), vec2(-1, 1), vec2(1, 1));
+    // @OUTLINES@     float around = 0.0;
+    // @OUTLINES@     for (int i = 0; i < 8; i++) around = max(around, near(place + taps[i]));
     // @OUTLINES@     color += vec4(OUTLINE, 1.0) * (around * outline * tint.a * (1.0 - color.a));
     // @OUTLINES@ }
+    // @END_FULL@
     return color;
 }
 
@@ -80,6 +83,7 @@ float letter(float weight, float blur) {
     float soft = min(max(0.125 / min(grown.x, grown.y), blur), 1.0);
     // Far outside is always empty and far inside always full, however bold or thin.
     float edge = clamp(1.0 - weight, 0.5 * soft, 1.0 - 0.5 * soft);
+    // @FONTS@ if (vPage >= @N@u) return clamp((atlas(vAt.zw, 0.0).r - edge) / soft + 0.5, 0.0, 1.0);
     return clamp((atlas(vAt.zw, 0.0).a - edge) / soft + 0.5, 0.0, 1.0);
 }
 
@@ -109,11 +113,13 @@ void main() {
 #endif
     if (kind == 1u) oColor = sprite(color, effect, extra);
     else if (kind == 0u) oColor = (vQuad.w & FINE) == 0u ? color : color * (covered(vAt.x, vSize.x) * covered(vAt.y, vSize.y));
+    // @FULL@
     else if (kind == 2u) oColor = textureLod(uBack, vAt.xy / (2.0 * vSize.xy) + 0.5, 0.0) * color;
     else if (kind == 3u) {
         float fall = max(1.0 - dot(vAt.zw, vAt.zw), 0.0);
         oColor = color * (fall * fall * fall);
     } else if (kind == 6u) oColor = color * letter(effect, extra);
     else oColor = color * curved(kind == 4u ? effect : 1e6);
+    // @END_FULL@
     if ((vQuad.w & ADD) != 0u) oColor.a = 0.0;
 }

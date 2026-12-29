@@ -8,6 +8,9 @@ typedef enum { VM_OPEN, VM_ADVANCE, VM_PREPARE, VM_DRAW, VM_ROUTE, VM_START, VM_
 #ifdef REND_FACTS // a game with messages.facts
                VM_FACTS,
 #endif
+#ifdef REND_OPENING
+               VM_OPENING,
+#endif
                VM_METHODS } Method;
 typedef struct { uint32_t at, words; } Slice;
 bool vm_slice(Game *game, const char *name, uint32_t words, Slice *slice, char *error);

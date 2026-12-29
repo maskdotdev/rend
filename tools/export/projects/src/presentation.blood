@@ -106,7 +106,7 @@ priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, config:
         fail draw_bad(config, "needs a renderer (quads, pixels, sprites or stage)")
     }
     if !given.is_object() { fail draw_bad(config, "needs presentation settings") }
-    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp"] }
+    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp", "blocks"] }
         else if stage { ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] }
         else if renderer == "sprites" { ["atlas"] } else { [] }
     for name in core_keys(given) {
@@ -177,6 +177,10 @@ priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, config:
         draw_put(mut out, "background", background)
         draw_put(mut out, "fragment", fragment)
         out.push("quads", std.json.Value.from_u64(most))
+        if draw_switch(given, "blocks", config, "presentation.blocks")? {
+            if squares { fail draw_bad(config, "cannot compress square-letter atlases") }
+            out.push("blocks", .Bool { value: true })
+        }
         if sharp { out.push("sharp", .Bool { value: true }) }
         if clips { out.push("clips", .Bool { value: true }) }
         if !outlines { out.push("outlines", .Bool { value: false }) }

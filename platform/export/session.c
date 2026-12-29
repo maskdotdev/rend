@@ -7,12 +7,17 @@
 #include "../native/macos/pixel_tape.h"
 #ifdef TAPE_MESSAGE_WORDS
 #include "messages.h"
-enum { NOTES = 32, REQUEST = NOTES + 2, INBOX = REQUEST + TAPE_MESSAGE_WORDS };
-#ifdef SESSION_SERVER // the last part of the history, as engine/src/server.blood lays it out
-enum { TURN = INBOX + TAPE_BATCH, ASKED, ASKS, FACTS = ASKS + SESSION_ASKS };
-_Static_assert(SESSION_HISTORY == TURN + SESSION_SERVER, "wrong message buffers");
+#ifdef REND_STREAM
+#include "pictures.h"
 #else
-_Static_assert(SESSION_HISTORY == INBOX + TAPE_BATCH, "wrong message buffers");
+#define SESSION_PLACES 0
+#endif
+enum { NOTES = 32, REQUEST = NOTES + 2, INBOX = REQUEST + TAPE_MESSAGE_WORDS };
+#ifdef SESSION_SERVER // after the inbox and before the picture places, as engine/src/server.blood lays it out
+enum { TURN = INBOX + TAPE_BATCH, ASKED, ASKS, FACTS = ASKS + SESSION_ASKS };
+_Static_assert(SESSION_HISTORY == TURN + SESSION_SERVER + SESSION_PLACES, "wrong message buffers");
+#else
+_Static_assert(SESSION_HISTORY == INBOX + TAPE_BATCH + SESSION_PLACES, "wrong message buffers");
 #endif
 #endif
 #ifdef SESSION_FACTS
@@ -62,6 +67,10 @@ typedef struct {
 typedef struct {
     Game *game;
     Slice run, history, previous, output, wall, frame, art, pace;
+#ifdef REND_OPENING
+    Slice clears;
+    bool presented;
+#endif
     uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
     bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done, use_timer;
     Finger fingers[10];
@@ -102,6 +111,9 @@ typedef struct {
     SDL_GLContext gl;
 #ifdef REND_QUADS
     Quads *renderer;
+#ifdef REND_STREAM
+    Pictures *pictures;
+#endif
 #else
     Renderer *renderer;
 #endif
@@ -183,9 +195,17 @@ static bool load_game(Player *p) {
         }
     }
 #define BUFFER(name, words) vm_slice(p->game, #name, (words), &p->name, p->error)
-    bool ready = BUFFER(run, SESSION_WORDS) && BUFFER(history, SESSION_HISTORY) &&
+    unsigned wall = SESSION_BACKDROP ? WIDTH * HEIGHT : 0;
+#ifdef SESSION_RESIDENCY
+    wall = 1; // Typed quad games have no backdrop in this buffer.
+#endif
+    bool ready =
+#ifdef REND_OPENING
+        BUFFER(clears, CLEAR_WORDS) &&
+#endif
+        BUFFER(run, SESSION_WORDS) && BUFFER(history, SESSION_HISTORY) &&
         BUFFER(previous, SESSION_WORDS) && BUFFER(output, OUTPUTS) && BUFFER(pace, PACE) &&
-        BUFFER(wall, SESSION_BACKDROP ? WIDTH * HEIGHT : 0) && BUFFER(frame, SESSION_FRAME_WORDS) &&
+        BUFFER(wall, wall) && BUFFER(frame, SESSION_FRAME_WORDS) &&
         BUFFER(art, (uint32_t)(bytes / 4));
 #undef BUFFER
     if (ready && data) memcpy(vm_view(p->game, p->art), data, bytes);
@@ -302,6 +322,24 @@ static uint32_t queue_facts(Player *p, uint32_t n) {
 }
 #endif
 
+#ifdef REND_STREAM
+static uint32_t *wanted(Player *p) {
+    return vm_view(p->game, p->history) + SESSION_HISTORY - SESSION_PLACES;
+}
+
+// Peek at the validated tape without consuming a run, message or input edge.
+static int ready(Player *p) {
+    PixelTape *t = &p->watch;
+    const uint32_t *batch = NULL;
+    uint32_t count = 0;
+    if (p->source == RECORDING && t->cursor < t->used && t->messages[t->cursor] == p->played) {
+        batch = t->messages + t->cursor + 2;
+        count = batch[-1];
+    }
+    return pictures_ready(p->pictures, wanted(p), batch, count);
+}
+#endif
+
 static bool restart(Player *p) {
 #ifdef TAPE_WHEEL
     memset(p->turns, 0, sizeof p->turns);
@@ -334,6 +372,9 @@ static bool restart(Player *p) {
     p->capture.version = version;
 #ifdef TAPE_MESSAGE_WORDS
     report_rest(p);
+#endif
+#ifdef REND_STREAM
+    if (p->pictures) pictures_follow(p->pictures, wanted(p));
 #endif
     p->played = 0;
     p->dirty = true;
@@ -516,6 +557,9 @@ static bool step(Player *p) {
 #ifdef TAPE_WHEEL
     if (p->source == PLAYER) n += queue_wheel(p, h + INBOX + n);
 #endif
+#ifdef REND_STREAM
+    if (p->source != RECORDING) n += pictures_arrivals(p->pictures, wanted(p), h + INBOX + n);
+#endif
 #ifdef SESSION_FACTS
     enum { WAITS = 1024, OVER = 16384 | 32768 }; // A run that is over takes nothing, and one that waits goes on only with a new press.
     if (p->source == PLAYER && !(p->out[FLAGS] & OVER) &&
@@ -548,6 +592,9 @@ static bool step(Player *p) {
     if (flags & RECORD) {
         h = vm_view(p->game, p->history);
         tape_record(&p->capture, p->out[KEYS], x, y, h + INBOX, n);
+#ifdef REND_STREAM
+        pictures_follow(p->pictures, wanted(p));
+#endif
 #ifdef TAPE_FINGERS
         consumed_contacts(p, h + INBOX, n);
 #endif
@@ -728,10 +775,32 @@ static void touch(Player *p, const SDL_TouchFingerEvent *event) {
     }
 }
 
+#ifdef SESSION_RESIDENCY
+static void picture_budget(Player *p, int pressure) {
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(p->window, &w, &h);
+    pictures_resize(p->pictures, w, h, pressure);
+}
+#endif
+
 static bool display(Player *p) {
 #if defined(REND_QUADS)
-    p->renderer = quads_open(vm_view(p->game, p->art), p->art.words, p->error);
+#if defined(REND_STREAM) || defined(REND_ATLAS_BLOCKS)
+    char folder[REND_PATH];
+    if (!path(folder, "")) return problem(p, "Cannot locate pictures");
+#else
+    const char *folder = NULL;
+#endif
+    p->renderer = quads_open(vm_view(p->game, p->art), p->art.words, folder, p->error);
     if (!p->renderer) return false;
+#ifdef REND_STREAM
+    p->pictures = pictures_open(folder, p->renderer, p->error);
+    if (!p->pictures) return false;
+#ifdef SESSION_RESIDENCY
+    picture_budget(p, 0);
+#endif
+    pictures_follow(p->pictures, wanted(p));
+#endif
 #elif defined(REND_PACKED)
     p->renderer = renderer_create(p->error);
     if (!p->renderer || !packet_assets(p->renderer, vm_view(p->game, p->art), p->art.words, p->error)) return false;
@@ -815,14 +884,49 @@ static bool open_window(Player *p) {
 }
 
 static bool present(Player *p, uint32_t alpha) {
+#ifdef REND_OPENING
+    // Keep ticking while the driver links. Leave both the last visible
+    // picture and its input route alone. Always finish a replay's last draw.
+    if (!p->done && quads_waiting(p->renderer)) { SDL_Delay(2); return true; }
+#endif
     int w, h;
-    if (!SDL_GetWindowSizeInPixels(p->window, &w, &h) || w < 1 || h < 1) return true;
+    if (!SDL_GetWindowSizeInPixels(p->window, &w, &h) || w < 1 || h < 1) {
+        SDL_Delay(2);
+        return true;
+    }
     if (CALL(VM_DRAW, WORLD(p->run), PART(p->history), WORLD(p->previous), PART(p->art), PART(p->wall),
             alpha, p->frame.at, SESSION_FRAME_SPAN, PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
     const uint32_t *pixels = vm_view(p->game, p->frame);
 #if defined(REND_QUADS)
-    if (!quads_draw(p->renderer, vm_view(p->game, p->art), p->art.words, pixels, p->frame.words, w, h, p->error) ||
-        !SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
+#ifdef SESSION_RESIDENCY
+    const bool simple = vm_view(p->game, p->wall)[0] == 1;
+    quads_hint(p->renderer, simple);
+#endif
+    bool cleared = false;
+#ifdef REND_OPENING
+    if (simple && quads_first(p->renderer) && p->frame.words >= 40 &&
+        pixels[36] && pixels[36] <= STAGE_MAX && pixels[37] && pixels[37] <= STAGE_MAX) {
+        const StageRect view = stage_viewport((StagePoint){(int)pixels[36], (int)pixels[37]}, w, h);
+        const unsigned count = CALL(VM_OPENING, PART(p->frame), PART(p->clears), view.w, view.h);
+        if (p->error[0]) return false;
+        pixels = vm_view(p->game, p->frame);
+        cleared = quads_clear(vm_view(p->game, p->clears), count, view, w, h);
+    }
+#endif
+    const uint32_t *art = vm_view(p->game, p->art);
+#ifdef REND_OPENING
+    if (!cleared) {
+        if (!quads_submit(p->renderer, art, p->art.words, simple, p->error)) return false;
+        if (!p->done && quads_waiting(p->renderer)) { p->dirty = true; return true; }
+    }
+#endif
+    if (!cleared && !quads_draw(p->renderer, art, p->art.words, pixels, p->frame.words, w, h, p->error))
+        return problem(p, SDL_GetError());
+    if (!SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
+#ifdef REND_OPENING
+    p->presented = true;
+    if (cleared && !quads_submit(p->renderer, art, p->art.words, true, p->error)) return false;
+#endif
 #elif defined(REND_PACKED)
     if (!pixels[32] || pixels[32] > 1024) return problem(p, "Invalid draw count");
     if (!renderer_draw(p->renderer, pixels, w, h, NULL, p->error) ||
@@ -915,8 +1019,15 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             return p->until_end && !p->done ? SDL_APP_FAILURE : SDL_APP_SUCCESS;
-        case SDL_EVENT_WINDOW_EXPOSED:
-        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: p->dirty = true; break;
+#ifdef SESSION_RESIDENCY
+        case SDL_EVENT_LOW_MEMORY: picture_budget(p, 1); break;
+#endif
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+#ifdef SESSION_RESIDENCY
+            picture_budget(p, -1);
+#endif
+            p->dirty = true; break;
+        case SDL_EVENT_WINDOW_EXPOSED: p->dirty = true; break;
         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: follow_display(p); break;
         case SDL_EVENT_WINDOW_FOCUS_LOST: leave(p); break;
@@ -924,6 +1035,9 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_WINDOW_MINIMIZED: p->suspended = true; leave(p); break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
         case SDL_EVENT_WINDOW_RESTORED:
+#ifdef SESSION_RESIDENCY
+            picture_budget(p, 0);
+#endif
             p->suspended = false;
             follow_display(p);
             p->last = 0;
@@ -934,6 +1048,10 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             break;
         case SDL_EVENT_RENDER_DEVICE_RESET:
 #if defined(REND_QUADS)
+#ifdef REND_STREAM
+            pictures_close(p->pictures);
+            p->pictures = NULL;
+#endif
             quads_forget(p->renderer);
             p->renderer = NULL;
 #elif defined(REND_PACKED)
@@ -1038,6 +1156,11 @@ SDL_AppResult SDL_AppIterate(void *state) {
     Player *p = state;
     if (p->error[0]) return failure(p);
     if (p->suspended) { SDL_Delay(20); return SDL_APP_CONTINUE; }
+#ifdef REND_OPENING
+    // Keep servicing SDL and collecting presses, but don't consume the
+    // first tick behind a blank window. A clear counts as a real picture.
+    if (!p->presented) return present(p, 256) ? SDL_APP_CONTINUE : failure(p);
+#endif
     uint64_t now = SDL_GetTicksNS();
     double elapsed = p->last ? (double)(now - p->last) / 1e9 : 0;
     p->last = now;
@@ -1046,7 +1169,20 @@ SDL_AppResult SDL_AppIterate(void *state) {
     pads(p);
     uint32_t count = CALL(VM_TAKE, seconds[0], seconds[1], 0, PART(p->pace));
     if (p->error[0] || count > 5) return failure(p);
-    for (uint32_t i = 0; i < count && !p->done; ++i) if (!step(p)) return failure(p);
+#ifdef REND_STREAM
+    if (!pictures_upload(p->pictures, p->error)) return failure(p);
+#endif
+    for (uint32_t i = 0; i < count && !p->done; ++i) {
+#ifdef REND_STREAM
+        int status = ready(p);
+        if (status < 0) {
+            problem(p, "Replay names a picture that was not requested");
+            return failure(p);
+        }
+        if (!status) { count = i; break; }
+#endif
+        if (!step(p)) return failure(p);
+    }
     bool smooth = fast_display(p, elapsed) && (p->out[FLAGS] & SMOOTH) && !p->done;
     uint32_t alpha = CALL(VM_BLEND, count, p->shown, smooth, PART(p->pace));
     if (p->error[0]) return failure(p);
@@ -1068,6 +1204,9 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
 #endif
 #ifdef REND_PACKED
 #ifdef REND_QUADS
+#ifdef REND_STREAM
+    pictures_close(p->pictures);
+#endif
     quads_close(p->renderer);
 #else
     if (p->renderer) renderer_destroy(p->renderer);

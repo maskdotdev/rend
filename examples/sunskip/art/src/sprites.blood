@@ -1,0 +1,279 @@
+namespace sunskip_art
+
+// The cast. The sandpiper is described once on a 32 x 32 grid and painted at any scale, so the player sprite and the
+// app icon are the same bird.
+
+priv const INK: u32 = 0x2a1648
+priv const FEATHER: [u32; 5] = [0xa58fc4, 0xd3c0dd, 0xf3e8ec, 0xfffaf0, 0xffffff]
+priv const WING: [u32; 4] = [0x7d4560, 0xb06a62, 0xd99a6c, 0xf3c78e]
+priv const SCARF: [u32; 4] = [0x0b6f86, 0x14a3a8, 0x3fd3c4, 0xa2f5df]
+priv const CORAL: [u32; 5] = [0xa3264f, 0xdc3f51, 0xff6657, 0xff9a74, 0xffd0a0]
+priv const BLUSH: u32 = 0xffa3a0
+
+/// Stepped light on a rounded form, lit from the sun at the upper right.
+priv fn rounded(o: Oval, ramp: [u32], steps: [f64], x: f64, y: f64) -> u32 {
+    let light = 0.35 * (x - o.cx) / o.rx - 0.9 * (y - o.cy) / o.ry
+    let passed = 0u64
+    for step in steps { if light > step { passed += 1 } }
+    ramp[passed]
+}
+
+// The sandpiper
+
+/// Legs are hip, knee, heel and toe. `tilt` leans the whole body in degrees. The first point of a wing is the shoulder
+/// and the fifth is the wingtip.
+priv struct Pose {
+    lift: f64, tilt: f64, startled: bool,
+    wing: Vec<(f64, f64)>, scarf: Vec<(f64, f64)>, far: Vec<(f64, f64)>, near: Vec<(f64, f64)>,
+}
+
+priv fn wing_folded() -> Vec<(f64, f64)> { [(17.4, 14.2), (18.0, 17.6), (14.6, 20.6), (8.5, 20.8), (2.6, 18.4), (7.0, 15.4), (12.0, 13.4)] }
+priv fn wing_raised() -> Vec<(f64, f64)> { [(17.0, 16.6), (12.6, 19.0), (8.4, 16.6), (6.2, 10.6), (7.4, 3.4), (11.4, 7.2), (15.0, 12.0)] }
+priv fn wing_flung() -> Vec<(f64, f64)> { [(17.0, 17.0), (13.0, 20.0), (8.0, 19.0), (3.6, 14.4), (3.6, 8.6), (8.4, 9.6), (13.0, 12.6)] }
+
+priv fn pose_named(name: str) -> Pose fails { Invalid } {
+    if name == "stride" {
+        return Pose {
+            lift: 0.0, tilt: 0.0, startled: false, wing: wing_folded(),
+            scarf: [(15.5, 13.2), (11.0, 10.2), (7.0, 10.6), (2.5, 8.2)],
+            far: [(12.5, 22.0), (9.5, 25.5), (6.0, 28.0), (4.0, 26.6)],
+            near: [(15.0, 22.0), (18.8, 25.6), (20.5, 31.4), (23.4, 31.4)],
+        }
+    }
+    if name == "gather" {
+        return Pose {
+            lift: -1.0, tilt: 0.0, startled: false, wing: wing_folded(),
+            scarf: [(15.5, 13.2), (11.0, 11.4), (7.0, 8.8), (2.5, 10.4)],
+            far: [(15.0, 22.0), (18.4, 24.6), (15.4, 27.6), (17.8, 28.6)],
+            near: [(13.0, 22.0), (12.2, 26.6), (13.5, 31.4), (16.5, 31.4)],
+        }
+    }
+    if name == "leap" {
+        return Pose {
+            lift: 0.0, tilt: -14.0, startled: false, wing: wing_raised(),
+            scarf: [(15.5, 13.2), (11.5, 11.0), (7.5, 12.6), (3.8, 11.2)],
+            far: [(11.5, 22.0), (8.6, 25.0), (4.8, 26.4), (2.4, 28.2)],
+            near: [(14.0, 22.5), (13.4, 26.2), (9.0, 27.8), (6.8, 29.8)],
+        }
+    }
+    if name == "crash" {
+        return Pose {
+            lift: 1.0, tilt: -10.0, startled: true, wing: wing_flung(),
+            scarf: [(15.5, 13.2), (11.5, 10.0), (10.5, 6.0), (6.5, 3.4)],
+            far: [(12.0, 23.0), (8.4, 26.0), (6.4, 31.4), (3.6, 31.4)],
+            near: [(15.5, 23.0), (20.0, 26.2), (23.0, 31.4), (26.0, 30.2)],
+        }
+    }
+    fail Invalid { message: "The bird has no pose called ${name}" }
+}
+
+/// Where the body stands. It turns around 15, 17.
+@derive(Copy)
+priv struct Stance { scale: f64, lift: f64, cos: f64, sin: f64 }
+
+/// Paints in the bird's own coordinates.
+priv fn posed(mut c: Canvas, s: Stance, ink: |f64, f64| -> u32) {
+    for row in 0i64..c.height {
+        for column in 0i64..c.width {
+            let dx = (column.to_f64() + 0.5) / s.scale - 15.0
+            let dy = (row.to_f64() + 0.5) / s.scale - s.lift - 17.0
+            let color = ink(15.0 + dx * s.cos + dy * s.sin, 17.0 + dy * s.cos - dx * s.sin)
+            if color != SKIP { put(mut c, column, row, color) }
+        }
+    }
+}
+
+priv fn posed_oval(mut c: Canvas, s: Stance, o: Oval, color: u32) {
+    posed(mut c, s, |x, y| if inside_oval(o, x, y) { color } else { SKIP })
+}
+
+priv fn posed_shape(mut c: Canvas, s: Stance, points: [(f64, f64)], color: u32) {
+    posed(mut c, s, |x, y| if within(points, x, y) { color } else { SKIP })
+}
+
+priv fn plume(wing: [(f64, f64)], reach: f64, x: f64, y: f64) -> u32 {
+    let far = std.f64.hypot(x - wing[0].0, y - wing[0].1) / reach
+    if (far - 0.58).abs() < 0.05 { return FEATHER[3] }
+    if far > 0.8 { WING[0] } else if far > 0.58 { WING[1] } else if far > 0.3 { WING[2] } else { WING[3] }
+}
+
+priv fn draw_bird(name: str, scale: i64) -> Canvas fails { Invalid } {
+    let pose = pose_named(name)?
+    let c = canvas_new(32 * scale, 32 * scale)
+    let body = canvas_new(32 * scale, 32 * scale)
+    let turn = pose.tilt * PI / 180.0
+    let s = Stance { scale: scale.to_f64(), lift: pose.lift, cos: std.f64.cos(turn), sin: std.f64.sin(turn) }
+
+    let torso = tilted(14.0, 17.2, 8.0, 5.7, -14.0)
+    let rump: Vec<(f64, f64)> = [(8.0, 13.4), (1.6, 14.6), (2.0, 17.2), (9.0, 21.6)]
+    let neck: Vec<(f64, f64)> = [(13.0, 13.0), (16.5, 8.0), (25.0, 11.0), (21.4, 18.0)]
+    let head = oval(20.4, 8.6, 5.1, 4.9)
+    let chest = oval(14.0, 17.2, 8.0, 5.7)
+    let crown = oval(20.0, 6.0, 5.0, 4.0)
+    posed(mut body, s, |x, y| {
+        if inside_oval(torso, x, y) || within(rump, x, y) || within(neck, x, y) { rounded(chest, FEATHER, [-0.62, -0.2, 0.3, 0.95], x, y) } else { SKIP }
+    })
+    posed(mut body, s, |x, y| if inside_oval(head, x, y) { rounded(head, FEATHER, [-1.2, -0.72, -0.3, 0.6], x, y) } else { SKIP })
+    // A sandy cap and a pale brow above the eye.
+    posed(mut body, s, |x, y| {
+        if inside_oval(head, x, y) && y < 6.6 + (x - 20.0) * -0.28 { rounded(crown, WING, [-0.6, -0.1, 0.5], x, y) } else { SKIP }
+    })
+
+    // The wing carries its own contour so it reads against the white body.
+    let wing = pose.wing.clone()
+    let reach = std.f64.hypot(wing[0].0 - wing[4].0, wing[0].1 - wing[4].1)
+    let plumage = canvas_new(32 * scale, 32 * scale)
+    posed(mut plumage, s, |x, y| if within(wing, x, y) { plume(wing, reach, x, y) } else { SKIP })
+    outline(mut plumage, WING[0], 1)
+    blit(mut body, plumage, 0, 0, 1)?
+
+    let wide: [f64; 4] = [1.5, 1.35, 1.45, 1.1]
+    let thin: [f64; 4] = [1.0, 0.8, 0.8, 0.5]
+    let tail: Vec<(f64, f64, f64)> = []
+    let under: Vec<(f64, f64, f64)> = []
+    for i in 0..pose.scarf.len() {
+        let knot = pose.scarf[i]
+        tail.push((knot.0, knot.1, wide[i]))
+        under.push((knot.0, knot.1 + 0.8, thin[i]))
+    }
+    posed(mut body, s, |x, y| if along(tail, x, y) { SCARF[2] } else { SKIP })
+    posed(mut body, s, |x, y| if along(tail, x, y) && along(under, x, y) { SCARF[1] } else { SKIP })
+    let band: Vec<(f64, f64)> = [(15.0, 11.4), (18.6, 13.0), (24.4, 13.0), (24.0, 15.4), (18.4, 15.8), (14.2, 14.0)]
+    posed(mut body, s, |x, y| {
+        if !within(band, x, y) { SKIP }
+        else if y > 14.6 { SCARF[1] } else if y < 13.4 && x > 19.0 { SCARF[3] } else { SCARF[2] }
+    })
+
+    outline(mut body, INK, std.num.max(1i64, nearest(scale.to_f64() * 0.6)))
+
+    // Bill and eye come after the contour, which would thicken them.
+    if pose.startled {
+        posed_shape(mut body, s, [(25.0, 8.6), (27.6, 7.8), (27.2, 10.6), (25.0, 10.2)], CORAL[2])
+        posed_shape(mut body, s, [(24.6, 6.8), (30.4, 4.6), (30.6, 5.8), (25.0, 9.0)], INK)
+        posed_shape(mut body, s, [(24.6, 9.6), (29.8, 11.2), (29.4, 12.4), (24.0, 11.6)], INK)
+        posed_oval(mut body, s, oval(21.6, 8.2, 2.3, 2.3), INK)
+        posed_oval(mut body, s, oval(21.6, 8.2, 1.6, 1.6), 0xffffff)
+        posed_oval(mut body, s, oval(22.0, 8.3, 0.75, 0.75), INK)
+    } else {
+        posed_shape(mut body, s, [(24.6, 8.0), (30.8, 10.8), (31.0, 12.0), (24.4, 11.2)], INK)
+        posed_shape(mut body, s, [(25.0, 8.4), (29.0, 10.1), (29.0, 10.7), (25.0, 9.8)], 0x7b5a96)
+        posed_oval(mut body, s, oval(22.2, 8.4, 1.25, 1.55), INK)
+        posed_oval(mut body, s, oval(22.6, 7.6, 0.65, 0.65), 0xffffff)
+        posed_oval(mut body, s, oval(20.6, 11.0, 1.3, 0.75), BLUSH)
+    }
+
+    draw_leg(mut c, pose.far, 0x7b4a78, scale)
+    draw_leg(mut c, pose.near, INK, scale)
+    blit(mut c, body, 0, 0, 1)?
+    c
+}
+
+/// Legs stand on the ground, so they do not lean with the body.
+priv fn draw_leg(mut c: Canvas, leg: [(f64, f64)], color: u32, scale: i64) {
+    let knots: Vec<(f64, f64, f64)> = []
+    for joint in leg { knots.push((joint.0, joint.1, 0.62)) }
+    paint(mut c, scale.to_f64(), |x, y, _, _| if along(knots, x, y) { color } else { SKIP })
+}
+
+// The crab
+
+priv fn limb(mut c: Canvas, knots: [(f64, f64, f64)], color: u32) {
+    paint(mut c, 1.0, |x, y, _, _| if along(knots, x, y) { color } else { SKIP })
+}
+
+priv fn pincer(mut c: Canvas, o: Oval) {
+    paint(mut c, 1.0, |x, y, _, _| if inside_oval(o, x, y) { rounded(o, CORAL, [-0.7, -0.25, 0.35, 0.8], x, y) } else { SKIP })
+}
+
+priv fn draw_crab(step: u32) -> Canvas {
+    let c = canvas_new(24, 20)
+    // Hip, knee and foot of each leg.
+    let legs: Vec<[(f64, f64); 3]> = if step != 0 {
+        [[(8.0, 15.0), (4.0, 16.0), (3.0, 19.0)], [(11.0, 16.0), (9.0, 17.0), (8.0, 19.0)],
+            [(16.0, 16.0), (18.0, 17.0), (17.0, 19.0)], [(18.0, 15.0), (21.0, 15.0), (22.0, 19.0)]]
+    } else {
+        [[(8.0, 15.0), (5.0, 16.0), (5.0, 19.0)], [(11.0, 16.0), (10.0, 17.0), (11.0, 19.0)],
+            [(16.0, 16.0), (16.0, 17.0), (14.0, 19.0)], [(18.0, 15.0), (20.0, 15.0), (20.0, 19.0)]]
+    }
+
+    // Arms, then pincers. The leading claw is the big one.
+    limb(mut c, [(7.0, 13.0, 1.1), (3.8, 11.5, 1.0)], CORAL[1])
+    limb(mut c, [(19.0, 13.0, 1.1), (21.4, 10.5, 0.9)], CORAL[1])
+    pincer(mut c, oval(4.0, 7.4, 3.1, 3.4))
+    pincer(mut c, oval(21.0, 8.0, 2.1, 2.5))
+    // Eye stalks.
+    limb(mut c, [(10.5, 9.0, 0.8), (10.0, 5.0, 0.8)], CORAL[2])
+    limb(mut c, [(15.5, 9.0, 0.8), (16.0, 5.0, 0.8)], CORAL[2])
+    let left = oval(10.0, 4.0, 1.8, 2.0)
+    let right = oval(16.0, 4.0, 1.8, 2.0)
+    paint(mut c, 1.0, |x, y, _, _| if inside_oval(left, x, y) || inside_oval(right, x, y) { 0xffffffu32 } else { SKIP })
+    let shell = oval(13.0, 12.8, 7.6, 4.6)
+    let dome = oval(13.0, 11.0, 5.6, 3.6)
+    let light = oval(13.0, 12.0, 7.6, 5.0)
+    paint(mut c, 1.0, |x, y, _, _| {
+        if inside_oval(shell, x, y) || inside_oval(dome, x, y) { rounded(light, CORAL, [-0.72, -0.3, 0.2, 0.68], x, y) } else { SKIP }
+    })
+    outline(mut c, INK, 1)
+    // Dark notches split the pincers. The leading one snaps wider on each other step.
+    if step != 0 { stamp(mut c, ["KKK", "KK.", ".KK"], 2, 4, "K", [INK]) }
+    else { stamp(mut c, [".K.", ".K.", ".K."], 2, 4, "K", [INK]) }
+    stamp(mut c, ["K", "K"], 21, 6, "K", [INK])
+
+    for leg in legs {
+        limb(mut c, [(leg[0].0 + 0.5, leg[0].1 + 0.5, 0.7), (leg[1].0 + 0.5, leg[1].1 + 0.5, 0.6), (leg[2].0 + 0.5, leg[2].1 + 0.5, 0.6)], INK)
+    }
+    // Pupils look left over a wide grin, with freckles on the shell.
+    stamp(mut c, ["KK....KK", "KK....KK"], 8, 3, "K", [INK])
+    stamp(mut c, ["K......K", ".KKKKKK."], 9, 12, "K", [INK])
+    stamp(mut c, ["o..", "..o"], 16, 10, "o", [CORAL[4]])
+    c
+}
+
+// Effects
+
+priv fn draw_spark() -> Canvas {
+    let c = canvas_new(10, 10)
+    stamp(mut c, [
+        "....gg....",
+        "....yy....",
+        ".o..yy..o.",
+        "..gywwyg..",
+        "gyywwwwyyg",
+        "gyywwwwyyg",
+        "..gywwyg..",
+        ".o..yy..o.",
+        "....yy....",
+        "....gg....",
+    ], 0, 0, "ogyw", [0xff8a4c, 0xffb638, 0xffe58a, 0xffffff])
+    c
+}
+
+priv fn draw_flock() -> Canvas {
+    let c = canvas_new(28, 12)
+    let colors: [u32; 4] = [0x4a2a74, 0xfff4e4, 0xcdb2dc, 0xff9d5c]
+    stamp(mut c, [
+        ".KKK.........KKK",
+        "KwwwKK.....KKwwK",
+        ".KKswwK...KwwsK.",
+        "...KKswKKKwsKK..",
+        ".....KwwwwwKo...",
+        "......KKKKK.....",
+    ], 10, 1, "Kwso", colors)
+    stamp(mut c, ["KK...KK", ".wK.Kw.", "..KwK.."], 1, 0, "Kwso", colors)
+    stamp(mut c, ["KK...KK", ".wK.Kw.", "..KwK.."], 3, 8, "Kwso", colors)
+    c
+}
+
+priv fn draw_shadow() -> Canvas {
+    let c = canvas_new(20, 6)
+    // The rings do not add up. An inner one replaces what is below it.
+    for (rx, ry, alpha) in [(10.0f64, 3.0f64, 40u32), (8.0, 2.3, 80), (5.5, 1.4, 120)] {
+        let ring = oval(10.0, 3.0, rx, ry)
+        for y in 0i64..6 {
+            for x in 0i64..20 {
+                if inside_oval(ring, x.to_f64() + 0.5, y.to_f64() + 0.5) { put_alpha(mut c, x, y, 0x4a1f55, alpha) }
+            }
+        }
+    }
+    c
+}

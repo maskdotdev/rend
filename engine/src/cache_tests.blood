@@ -56,3 +56,34 @@ test "a tie leaves the pictures that are here in place" {
     p.choose(n, 3)
     assert p.picture(0) == 5 && p.picture(1) == 1
 }
+
+test "texture budget charges pending files, trims oldest first and never evicts this tick" {
+    let p = Pictures { first: 1, count: 3 }
+    p.want[0] = 7
+    let costs = [100u32, 50, 25]
+    for i in 1..4 {
+        let n = Needs {}
+        n.add(i.to_u32())
+        p.choose(n,i.to_u32())
+    }
+    p.loaded(1,1)
+    assert p.trim(3,75,costs) == 75
+    assert p.picture(1) == 0 && p.page(1) == .None && p.picture(2) == 2
+    assert p.trim(3,0,costs) == 25
+    p.loaded(2,2)
+    assert p.page(2) == .None && p.picture(3) == 3 && p.want[0] == 7
+    p.choose(Needs {},4)
+    assert p.trim(4,0,costs) == 0
+}
+
+test "texture age uses the simulation clock across tick wrap" {
+    let p = Pictures { count: 2 }
+    let n = Needs {}
+    n.add(1)
+    p.choose(n,0xffffffff)
+    n = Needs {}
+    n.add(2)
+    p.choose(n,0)
+    assert p.trim(0,1,[1u32,1]) == 1
+    assert p.picture(0) == 0 && p.picture(1) == 2
+}

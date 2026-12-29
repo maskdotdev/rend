@@ -180,6 +180,80 @@ const blobs = (names) => Object.fromEntries(Object.entries(names).map(([key, nam
 const MANIFEST = blobs({ vert: "vert", frag: "frag", atlas: "atlas" });
 const FILES = { vert: "", frag: SMALL, atlas: png(512, 256) };
 
+test("a stage links while decoding, then discards an unchecked link if the new atlas fails", async () => {
+  const { canvas, gl } = browser({ ...FILES, next: SMALL, other: FILES.atlas });
+  const renderer = createRenderer(canvas, EXPORTED);
+  const decode = globalThis.createImageBitmap, read = gl.getProgramParameter;
+  const events = [];
+  gl.compileShader = () => events.push("compile");
+  gl.linkProgram = () => events.push("link");
+  gl.flush = () => events.push("flush");
+  gl.getProgramParameter = (program, key) => {
+    if (key === gl.LINK_STATUS) events.push("status");
+    return read(program, key);
+  };
+  async function hold(manifest) {
+    let enter, release;
+    const entered = new Promise(resolve => { enter = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    globalThis.createImageBitmap = async blob => {
+      enter();
+      if (!await gate) throw Error("bad atlas");
+      return decode(blob);
+    };
+    const pending = renderer.prepare(manifest);
+    await entered;
+    await new Promise(setImmediate); // Finish reading both in-memory shader responses.
+    return { pending, release };
+  }
+  try {
+    const first = await hold(MANIFEST);
+    const before = events.splice(0);
+    first.release(true);
+    (await first.pending).commit();
+    assert.deepEqual(before, ["compile", "compile", "link", "flush"]);
+    assert.deepEqual(events.splice(0), ["status"]);
+    const active = new Set(gl.live);
+    const update = await hold({ ...MANIFEST, ...blobs({ frag: "next", atlas: "other" }) });
+    update.release(false);
+    await assert.rejects(update.pending, /atlas PNG could not be decoded/);
+    assert.deepEqual(events, ["compile", "link", "flush"]);
+    assert.deepEqual(gl.live, active);
+    renderer.draw(output(SPRITE));
+    assert.equal(gl.draws, 1);
+  } finally {
+    globalThis.createImageBitmap = decode;
+    renderer.destroy();
+  }
+  assert.equal(gl.live.size, 0);
+});
+
+for (const reason of ["destroyed", "lost"]) {
+  test(`a ${reason} stage stops polling its pending shader`, async () => {
+    const { canvas, gl } = browser(FILES);
+    gl.getExtension = () => ({ COMPLETION_STATUS_KHR: "completion" });
+    const renderer = createRenderer(canvas, EXPORTED);
+    let polls = 0, stale = 0;
+    gl.getProgramParameter = (_, key) => {
+      assert.equal(key, "completion");
+      if (++polls > 1) return true;
+      if (reason === "destroyed") renderer.destroy();
+      else {
+        // The driver can restore the context before the next timer fires.
+        canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+        gl.live.clear();
+        gl.deleteShader = gl.deleteProgram = () => { stale++; };
+      }
+      return false;
+    };
+    await assert.rejects(renderer.prepare(MANIFEST), new RegExp(reason));
+    assert.equal(polls, 1);
+    assert.equal(stale, 0);
+    renderer.destroy();
+    assert.equal(gl.live.size, 0);
+  });
+}
+
 test("the sprite-only renderer loads three files, sets two uniforms and draws", async () => {
   const page = browser(FILES);
   const renderer = createRenderer(page.canvas, EXPORTED);

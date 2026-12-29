@@ -1,0 +1,85 @@
+namespace fonts
+
+// For a new font-only image all three colors are identical, including
+// the transparent gutters. Stream gray + alpha straight into scanlines.
+priv fn encode(w: u64, h: u64, kind: u8, rows: [u8]) -> Vec<u8> {
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(w.to_u32())
+    head.push_u32_be(h.to_u32())
+    head.push_bytes([8,kind,0,0,0])
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([137,80,78,71,13,10,26,10])
+    projects.packet_chunk("IHDR",head.view_of(),mut out)
+    let stream: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_zlib_level_into(rows,9,mut stream)
+    projects.packet_chunk("IDAT",stream,mut out)
+    projects.packet_chunk("IEND",[],mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// A repeat stamp must not change an atlas's encoding, ancillary chunks
+// or file timestamp. Compare all four channels, even for clear pixels.
+priv fn matches(image: projects.Texture, p: Patch) -> bool {
+    for y in 0..p.h {
+        let start = (y+p.y)*image.width+p.x
+        for x in 0..p.w {
+            if image.pixels[start+x] != std.bytes.load_u32_le(p.rgba,4*(y*p.w+x)) { return false }
+        }
+    }
+    true
+}
+
+priv fn atlas(path: str, p: Patch, grow: bool) -> Option<Vec<u8>> needs { std.sys.Fs } fails { projects.Invalid } {
+    let w = (p.x+p.w+7)/8*8
+    let h = (p.y+p.h+7)/8*8
+    let old = if exists(path) {
+        let bytes = std.sys.Fs.read(path) ?? fail bad("Cannot read atlas $path")
+        projects.texture_png(bytes,path)?
+    } else {
+        if !grow { fail bad("Cannot read atlas $path") }
+        projects.Texture { width:0,height:0,pixels:[] }
+    }
+    let need_w = if grow { w } else { p.x+p.w }
+    let need_h = if grow { h } else { p.y+p.h }
+    if old.width >= need_w && old.height >= need_h && matches(old,p) { return .None }
+    if grow && (old.width == 0 || (p.x == 0 && p.y == 0 && old.width <= p.w && old.height <= p.h)) {
+        let rows = Vec.filled<u8>((2*w+1)*h,0)
+        for y in 0..p.h {
+            let start = (y+p.y)*(2*w+1)+1+2*p.x
+            for x in 0..p.w {
+                let at = 4*(y*p.w+x)
+                rows[start+2*x] = p.rgba[at]
+                rows[start+2*x+1] = p.rgba[at+3]
+            }
+        }
+        // Up predicts the smooth distance field. Work backwards to
+        // keep the previous unfiltered row available without a copy.
+        let stride = 2*w+1
+        let row = h
+        while row > 1 {
+            row -= 1
+            let at = row*stride
+            rows[at] = 2
+            for i in at+1..at+stride { rows[i] = rows[i].wrapping_sub(rows[i-stride]) }
+        }
+        return .Some(encode(w,h,4,rows))
+    }
+    if grow {
+        w = std.num.max(old.width,w)
+        h = std.num.max(old.height,h)
+    } else {
+        w = old.width
+        h = old.height
+        if p.x+p.w > w || p.y+p.h > h { fail bad("The letters do not fit in the atlas.") }
+    }
+    let raw = std.bytes.Bytes.with_capacity(w*h*4+8)
+    raw.push_u32_le(w.to_u32())
+    raw.push_u32_le(h.to_u32())
+    for y in 0..old.height {
+        for x in 0..old.width { raw.push_u32_le(old.pixels[y*old.width+x]) }
+        raw.resize(8+(y+1)*w*4,0)
+    }
+    raw.resize(8+w*h*4,0)
+    for y in 0..p.h { raw.copy_from_slice(8+4*((y+p.y)*w+p.x),p.rgba,4*y*p.w,4*p.w) }
+    .Some(encode(w,h,6,projects.png_rows(raw.view_of())?))
+}

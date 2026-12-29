@@ -937,3 +937,14 @@ test "a window needs a positive area and a place on the stack" {
     for _ in 0..256 { c.clip(DOT) }
     assert !c.finish() && c.refused == FULL_CLIPS
 }
+
+test "the compact shader accepts only solids and sprites without outlines" {
+    for flags in [0u32, 0xffff0000, 0xffff0700] {
+        assert simple_quad(flags, 0) == 1
+        assert simple_quad(flags | 1, 1000) == 1
+        assert simple_quad(flags | 1, 1 << 10) == 0
+        for kind in [2u32, 3, 4, 5, 6, 127, 128, 255, 2048, 32768] {
+            assert simple_quad(flags | kind, 0) == 0
+        }
+    }
+}

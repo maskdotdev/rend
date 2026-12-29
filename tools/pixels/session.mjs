@@ -8,6 +8,7 @@ import { spawn } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { streamSources, streamBridge, blockBridge, presenterFiles, presenterBridge } from "./stream.mjs"
 import { natives } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
@@ -198,7 +199,9 @@ pub fn rend_window_draw(token: u32, hover: u32, full: u32, mut pixels: [u32]) ->
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
     PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",
-    DRAW: project.presentation?.quads && typed ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h)`
+    DRAW: project.presentation?.quads && typed && project.pictures?.residencyMiB
+      ? `rend.play.present_list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h, mut wall)`
+      : project.presentation?.quads && typed ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h)`
       : `${call}${project.presentation?.quads ? "list" : "draw"}<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
@@ -220,6 +223,17 @@ export async function compile(project, dir, target, developer = false, room = jo
   if (!packages.some(({ name }) => name === "rend")) throw Error(`${home}/package.blood needs Dep { name: "rend" }`)
   if (files.has(join(at, "src", generated))) throw Error(`${generated} is reserved for the generated session`)
   const main = { ...packages[0] }, homes = packages.map(({ at }) => at)
+  const stream = !module && project.pictures
+  const adaptive = project.pictures?.residencyMiB
+  if (stream || adaptive) {
+    const library = { name: "image_stream", deps: [] }, folder = "platform/stream"
+    if (packages.some(p => p.name === library.name || p.at === folder)) throw Error("image_stream belongs to the picture loader")
+    main.deps = [...main.deps, library]
+    homes.push(folder)
+    files.set(join(folder, "package.blood"), manifest(library))
+    if (stream) for (const [file, text] of streamSources(stream.blocks, stream.bake, adaptive)) files.set(join(folder, file), text)
+    if (adaptive) for (const file of presenterFiles(target)) files.set(file, readFileSync(join(root, file), "utf8"))
+  }
   if (developer === "press") {
     // Only this one file. The rest of the worker needs threads and a clock.
     if (packages.some(({ name }) => name === "trials")) throw Error("The package name trials belongs to the worker")
@@ -270,7 +284,8 @@ export async function compile(project, dir, target, developer = false, room = jo
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}` +
       (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
 
-    writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target))
+    writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target) +
+      (stream ? streamBridge : "") + (stream?.blocks ? blockBridge : "") + (adaptive ? presenterBridge(target) : ""))
 
     mkdirSync(out, { recursive: true })
     if (module) {

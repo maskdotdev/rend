@@ -1,0 +1,67 @@
+namespace fonts
+
+// Fontsource ships transformed glyf + loca. Decode a single subset at
+// a time and pass only the tables the existing outline reader consumes.
+priv struct Face { data: Vec<u8>, start: [u64; 63], end: [u64; 63] }
+priv fn broken() -> projects.Invalid { bad("Invalid or unsupported WOFF2 font") }
+priv fn base128(src: [u8], mut at: u64) -> u64 fails { projects.Invalid } {
+    let n = 0u64
+    for i in 0..5 {
+        if at >= src.len() || n > 0x1ffffff { fail broken() }
+        let b = src[at].to_u64()
+        if i == 0 && b == 128 { fail broken() }
+        at += 1
+        n = n*128+(b&127)
+        if b < 128 { return n }
+    }
+    fail broken()
+}
+priv fn unpack(src: [u8]) -> Face fails { projects.Invalid } {
+    if src.len() < 48 || projects.tt_u32(src,0)? != 0x774f4632 ||
+        projects.tt_u32(src,4)? != 65536 || projects.tt_u32(src,8)? != src.len() { fail broken() }
+    let face = Face { data:[], start:[0u64;63], end:[0u64;63] }
+    let total = 0u64
+    let seen = 0u64
+    let at = 48u64
+    for _ in 0..projects.tt_u16(src,12)? {
+        if at >= src.len() || src[at] >= 64 { fail broken() }
+        let id = src[at].to_u64()
+        at += 1
+        if id == 63 { at += 4 }
+        let original = base128(src,mut at)?
+        let size = if id == 10 || id == 11 { base128(src,mut at)? } else { original }
+        if total+size > 32*1024*1024 { fail broken() }
+        if id != 63 {
+            if (seen & (1u64<<id)) != 0 { fail broken() }
+            seen |= 1u64<<id
+            face.start[id] = total
+            face.end[id] = total+size
+        }
+        total += size
+    }
+    let end = at+projects.tt_u32(src,20)?
+    if total == 0 || end > src.len() || (seen&1039) != 1039 { fail broken() }
+    face.data = brotli.decompress(src[at..end],total) ?? fail broken()
+    if face.data.len() != total { fail broken() }
+    move face
+}
+
+priv fn read_face(file: str) -> Face needs { std.sys.Fs } fails { projects.Invalid } {
+    let bytes = std.sys.Fs.read(file) ?? fail bad("Cannot read $file")
+    unpack(bytes) ?? fail bad("Invalid or unsupported WOFF2 font $file")
+}
+priv fn coverage(face: Face) -> [u8] fails { projects.Invalid } {
+    projects.tt_cmap(face.data.view_of()[face.start[0]..face.end[0]])?
+}
+
+priv fn group(mut batch: std.bytes.Bytes, face: Face, codes: [u64], latin: bool) {
+    batch.push_u32_le((4*codes.len()).to_u32())
+    for code in codes { batch.push_u32_le(code.to_u32()) }
+    // head, hhea, hmtx, cmap, glyf, GPOS, GSUB
+    for id in [1u64,2,3,0,10,27,28] {
+        if id >= 27 && !latin { batch.push_u32_le(0); continue }
+        let data = face.data.view_of()[face.start[id]..face.end[id]]
+        batch.push_u32_le(data.len().to_u32())
+        batch.push_bytes(data)
+    }
+}

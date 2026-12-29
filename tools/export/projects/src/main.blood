@@ -52,6 +52,23 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let op = args[2].clone()
     if core_among(["fork", "replay", "inspect"], op) { return recording_command(root, cwd, op, args[3..])? }
     if op == "playtest" { return playtest(root, cwd, args[3..])? }
+    if op == "render" {
+        let usage = "Usage: ./rend render GAME [--stream] < packets.bin > frames.rgba\nRead up to 64 whole sprite or stage frames, in little-endian words. With --stream prefix each batch with its one-byte frame count."
+        if args.len() != 4 && !(args.len() == 5 && args[4] == "--stream") { fail Invalid { message: usage } }
+        if args[3] == "--help" || args[3] == "-h" { return usage }
+        let found = find_game(root, cwd, args[3])?
+        let game = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+        if !single_packets(game) || !single_draws(game) { fail Invalid { message: "Native frame input needs a sprite or stage presentation with optional PNG textures" } }
+        let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend to select the compiler" }
+        return build_worker(root, assess_with(game, "measure", .Bool { value: true }), compiler, true)?
+    }
+    if op == "pack-prepared" && args.len() == 5 {
+        let bytes = std.sys.Fs.read(args[3]) ?? fail packet_invalid("Cannot read prepared artwork")
+        let length = packet_prepared(mut bytes)?
+        std.sys.Fs.write_atomic(args[4], bytes) ?? fail packet_invalid("Cannot write prepared artwork")
+        return "${length}"
+    }
+    if op == "pack" { return packet_command(root, cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }
     if op == "sources" && args.len() == 6 {
@@ -59,9 +76,19 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     }
     if op == "catalog" { return catalog(root, true, true)? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
-    if settings || (op == "targets" && args.len() == 4) {
+    let packing = op == "pack-packets" && args.len() == 6
+    if packing || settings || (op == "targets" && args.len() == 4) {
         let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail Invalid { message: "Cannot read project settings" }
         let raw = std.json.Value.parse_bytes(input.view_of()) ?? fail Invalid { message: "Invalid project JSON" }
+        if packing {
+            let prefix: Vec<u8> = []
+            if args[3] != "" { prefix = std.sys.Fs.read(args[3]) ?? fail Invalid { message: "Cannot read game artwork" } }
+            let block = packet_pack(root, raw, prefix, args[4])?
+            try { std.sys.Fs.write_atomic(args[5], block)? } catch {
+                std.sys.IoError { .. } => fail Invalid { message: "Cannot write packed artwork" }
+            }
+            return "${block.len()}"
+        }
         if op == "targets" { return targets(raw, args[3] == "portable" || args[3] == "sdl").encode() }
         let project = canonical(raw)
         let home = path_relative(root, args[4])
@@ -90,6 +117,75 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
 
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
     try {
+        if args.len() == 3 && core_among(["palette-png","mural-words","png-rows"],args[2]) {
+            let input = std.sys.Stdio.read_all_bytes((64 << 20)+40)?
+            if args[2] == "mural-words" { std.sys.Stdio.write_out(mural_batch(input)?)? }
+            else if args[2] == "png-rows" { std.sys.Stdio.write_out(png_rows(input)?)? }
+            else { std.sys.Stdio.write_out(palette_png(input)?)? }
+            return 0
+        }
+        if args.len() == 3 && args[2] == "icon-rgb" {
+            let input = std.sys.Stdio.read_all_bytes(16 << 20)?
+            std.sys.Stdio.write_out(icon_rgb(input)?)?
+            return 0
+        }
+        if args.len() == 3 && args[2] == "paint-plate" {
+            let input = std.sys.Stdio.read_all_bytes(72 << 20)?
+            std.sys.Stdio.write_out(paint_plate(input)?)?
+            return 0
+        }
+        if args.len() == 3 && args[2] == "fit-row" {
+            let input = std.sys.Stdio.read_all_bytes(64 << 20)?
+            std.sys.Stdio.write_out(fit_row(input)?)?
+            return 0
+        }
+        if args.len() == 3 && args[2] == "font-glyphs" {
+            let input = std.sys.Stdio.read_all_bytes(32 << 20)?
+            std.sys.Stdio.write_out(glyph_batch(input)?)?
+            return 0
+        }
+        if args.len() == 3 && args[2] == "font-distances" {
+            let input = std.sys.Stdio.read_all_bytes(16 << 20)?
+            std.sys.Stdio.write_out(distance_batch(input)?)?
+            return 0
+        }
+        if args.len() == 3 && args[2] == "bake-gpu" {
+            let input = std.sys.Stdio.read_all_bytes(32 << 20)?
+            std.sys.Stdio.write_out(bake_request(input)?)?
+            return 0
+        }
+        if args.len() == 3 && core_among(["web-page", "web-colors", "web-mask", "native-page", "native-mask"], args[2]) {
+            let input = std.sys.Stdio.read_all_bytes(32 << 20)?
+            if args[2] == "native-page" || args[2] == "native-mask" {
+                std.sys.Stdio.write_out(native_page(input,args[2] == "native-mask")?)?
+            }
+            else if args[2] == "web-mask" { std.sys.Stdio.write_out(mask_page(input)?)? }
+            else if args[2] == "web-page" { std.sys.Stdio.write_out(page_smaller(input)?)? }
+            else {
+                let texture = recipe_webp("Atlas page",input)?
+                let out = std.bytes.Bytes.new()
+                out.push_u32_le(texture.width.to_u32())
+                out.push_u32_le(texture.height.to_u32())
+                for pixel in texture.pixels { out.push_u32_le(pixel) }
+                std.sys.Stdio.write_out(out.view_of())?
+            }
+            return 0
+        }
+        if args.len() == 3 && core_among(["pack-recipe", "picture-cells"], args[2]) {
+            let input = std.sys.Stdio.read_all_bytes(16 << 20)?
+            let game = std.json.Value.parse_bytes(input.view_of()) ?? fail packet_invalid("Expected project settings")
+            let home = field(game, "home").as_str() ?? fail packet_invalid("Expected a game folder")
+            let folder = path_relative(args[0], path_resolve(args[0], home))
+            std.sys.Stdio.write_out(recipe_pack(args[0], folder, game, args[2] == "picture-cells")?)?
+            return 0
+        }
+        if args.len() == 3 && core_among(["pack-cells", "pack-plates"], args[2]) {
+            let data = std.sys.Stdio.read_all_bytes(32 << 20)?
+            let reader = CellInput { data: move data }
+            let packed = if args[2] == "pack-cells" { cell_pack(mut reader)? } else { cell_plates(mut reader)? }
+            std.sys.Stdio.write_out(packed)?
+            return 0
+        }
         if args.len() >= 3 && core_among(["new", "check", "tune"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
                 else { assessment_command(args[0], args[1], args[2], args[3..])? }

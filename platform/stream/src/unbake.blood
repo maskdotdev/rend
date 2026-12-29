@@ -1,0 +1,67 @@
+namespace image_stream
+
+// Decode only the two exact layouts produced by bake_gpu. A portable
+// release contains one set of blocks, even on a GPU without that format.
+priv fn expand565(v: u32) -> u32 {
+    let r = v>>11
+    let g = (v>>5)&63
+    let b = v&31
+    ((r<<3)|(r>>2)) | (((g<<2)|(g>>4))<<8) | (((b<<3)|(b>>2))<<16)
+}
+
+priv fn restore_bc(src: [u8], mut dst: [u32], w: u64) {
+    let alpha = std.bytes.load_u64_le(src,0)
+    let hi = src[0].to_u32()
+    let lo = src[1].to_u32()
+    let pair = std.bytes.load_u32_le(src,8)
+    let a = expand565(pair&65535)
+    let b = expand565(pair>>16)
+    let colors = [a,b,0u32,0u32]
+    for i in 0..3u32 {
+        let x = (a>>(i*8))&255
+        let y = (b>>(i*8))&255
+        colors[2] |= ((2*x+y+1)/3)<<(i*8)
+        colors[3] |= ((x+2*y+1)/3)<<(i*8)
+    }
+    let bits = std.bytes.load_u32_le(src,12).to_u64()
+    for i in 0..16 {
+        let k = ((alpha>>(16+i*3))&7).to_u32()
+        let opacity = if k == 0 { hi } else if k == 1 { lo } else { ((8-k)*hi+(k-1)*lo+3)/7 }
+        dst[i/4*w+i%4] = colors[(bits>>(i*2))&3]|(opacity<<24)
+    }
+}
+
+priv fn restore_astc(src: [u8], mut dst: [u32], w: u64) {
+    let bits = std.bytes.load_u32_le(src,12)
+    let weights = [0u32,43,21,64]
+    let colors = [0u32;4]
+    for c in 0..4 {
+        let a = (std.bytes.load_u32_le(src,2+c*2)>>1)&255
+        let b = (std.bytes.load_u32_le(src,2+c*2)>>9)&255
+        for k in 0..4 {
+            let t = weights[k]
+            let v = ((a*(64-t)+b*t)*257+32)>>14
+            colors[k] |= v<<(c.to_u32()*8)
+        }
+    }
+    for i in 0..16 {
+        let k = (bits>>(30-i.to_u32()*2))&3
+        dst[i/4*w+i%4] = colors[k.to_u64()]
+    }
+}
+
+priv fn baked_strip(data: [u8], mut out: [u32], w: u64, h: u64, expand: u32, codec: u32) -> u32 {
+    let n = w*h
+    if w%4 != 0 || h%4 != 0 || n > 65536 || expand > 1 || out.len() < (if expand == 1 { n } else { n/4 }) { return 0 }
+    let raw = inflate(data,n) ?? return 0
+    if expand == 0 {
+        for i in 0..n/4 { out[i] = std.bytes.load_u32_le(raw,i*4) }
+    } else {
+        for i in 0..n/16 {
+            let at = i/(w/4)*4*w+i%(w/4)*4
+            if codec == 17 { restore_bc(raw[i*16..],mut out[at..],w) }
+            else { restore_astc(raw[i*16..],mut out[at..],w) }
+        }
+    }
+    1
+}

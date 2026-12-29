@@ -1,0 +1,90 @@
+namespace fonts
+
+// Fontsource numbers the most common subsets last. Read the actual
+// Unicode map, in order, so requests and duplicate characters cannot
+// change a cell index or the contents of an existing page.
+@derive(Copy)
+priv struct Cell { code: u64, part: u64, index: u64 }
+priv struct Selection {
+    cells: Vec<Cell>, flags: Vec<u8>, left: u64 = 0, set: str
+}
+priv fn square(c: u64) -> bool {
+    (c >= 0x3001 && c <= 0x301f) || (c >= 0x3041 && c <= 0x3096) ||
+    (c >= 0x309d && c <= 0x30ff) || (c >= 0x3105 && c <= 0x312f) ||
+    (c >= 0x3131 && c <= 0x318e) || (c >= 0x31f0 && c <= 0x31ff) ||
+    (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+    (c >= 0xac00 && c <= 0xd7a3) || (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0xff01 && c <= 0xff60) || (c >= 0x20000 && c <= 0x2a6df) ||
+    (c >= 0x2a700 && c <= 0x2ee5d) || (c >= 0x2f800 && c <= 0x2fa1f) ||
+    (c >= 0x30000 && c <= 0x33479)
+}
+priv fn select_map(mut s: Selection, part: u64, map: [u8]) fails { projects.Invalid } {
+    let wide = projects.tt_u16(map,0)? == 12
+    let count = if wide { projects.tt_u32(map,12)? } else { projects.tt_u16(map,6)?/2 }
+    let previous = 0u64
+    for i in 0..count {
+        let start = if wide { projects.tt_u32(map,16+i*12)? } else { projects.tt_u16(map,16+2*count+2*i)? }
+        let end = if wide { projects.tt_u32(map,20+i*12)? } else { projects.tt_u16(map,14+2*i)? }
+        if end > 0x10ffff || start > end || start < previous { fail broken() }
+        previous = end+1
+        for code in start..end+1 {
+            if code >= s.flags.len() || s.flags[code] != 1 || !square(code) { continue }
+            if projects.tt_id(map,code)? == 0 { continue }
+            s.flags[code] = 2
+            if s.set == "" { s.left -= 1 }
+            s.cells.push(Cell { code,part,index:s.cells.len() })
+        }
+    }
+}
+
+priv fn parts(folder: str, weight: u64) -> Vec<u64> needs { std.sys.Fs } fails { projects.Invalid } {
+    let entries = try { std.sys.Fs.list(std.sys.Fs.resolve(folder)?)? } catch {
+        _ => fail bad("Install the fonts for square letters with npm --prefix tools/art/noto ci")
+    }
+    let numbers: Vec<u64> = []
+    for entry in entries.view_of() {
+        if !entry.name.ends_with("-$weight-normal.woff2") { continue }
+        let fields = entry.name.split("-")
+        if fields.len() != 6 { continue }
+        let part = std.num.parse_u64(fields[3]) ?? continue
+        numbers.push(part)
+    }
+    numbers.sort_by(|a,b| { if a > b { .Less } else if a < b { .Greater } else { .Equal } })
+    numbers
+}
+
+priv fn select(root: str, obj: std.json.Value, family: str, weight: u64) -> Vec<Cell> needs { std.sys.Fs } fails { projects.Invalid } {
+    let set = text(obj,"set","")?
+    let letters = text(obj,"letters","")?
+    if set == "hangul" && family != "noto-sans-kr" { fail bad("Choose language \"kr\" for the Hangul set.") }
+    if (set == "" && (obj.get_view("letters").is_none() || obj.get_view("set") is .Some(_))) ||
+       (set != "" && (obj.get_view("letters") is .Some(_) || (set != "all" && set != "hangul"))) {
+        fail bad("Give letters or a set of \"all\" or \"hangul\".")
+    }
+    let flags = Vec.filled<u8>(0x40000,if set == "all" { 1 } else { 0 })
+    let left = 0u64
+    if set == "hangul" { for c in 0xac00..0xd7a4 { flags[c] = 1 } }
+    for c in letters.chars() {
+        let code = c.to_u64()
+        if code >= flags.len() { fail bad("$family has no square for $letters") }
+        if flags[code] == 0 { flags[code] = 1; left += 1 }
+    }
+    let s = Selection { cells:[], flags:move flags, left, set:set.clone() }
+    let folder = "$root/files"
+    let available = parts(folder,weight)?
+    if available.is_empty() { fail bad("No $family of weight $weight. Choose 100 to 900 in hundreds.") }
+    for part in available.view_of() {
+        if set == "" && s.left == 0 { break }
+        let face = read_face("$folder/$family-$part-$weight-normal.woff2")?
+        select_map(mut s,part,coverage(face)?)?
+    }
+    if s.left > 0 {
+        let msg = "$family has no square for"
+        for c in letters.chars() {
+            if s.flags[c.to_u64()] == 1 { msg.push_char(std.text.Char(32)); msg.push_char(c) }
+        }
+        fail bad(msg)
+    }
+    if s.cells.is_empty() { fail bad("Choose some letters in this language.") }
+    s.cells
+}
