@@ -1,0 +1,150 @@
+// What the residency policy promises a player, without a browser or a compiled module. tools/check-blood puts this beside
+// ../src/residency.blood in a package of its own, because no other package needs either.
+namespace image_stream
+
+priv const PAGE: u32 = 0xc0400000 // a scalable page in blocks, 2048 pixels wide
+priv const ROOM: u64 = 5          // spares
+
+/// A presenter without a graphics card. It keeps textures as the real ones do and counts the bytes it had to load.
+priv struct Shelf { plan: Vec<u32>, now: u32 = 1000, due: u32 = 0, files: Vec<u32> = [], spares: Vec<(u32, u32)> = [], moved: u32 = 0 }
+
+priv fn shelf(limit: u32) -> Shelf {
+    let plan = [0u32 for _ in 0..160u64]
+    plan[1] = limit
+    plan[2] = 1920 * 1080
+    plan[4] = 1
+    Shelf { plan }
+}
+
+/// Asks for these files, and checks the memory that the answer takes.
+priv fn show(mut s: Shelf, files: [u32]) {
+    let kept: Vec<(u32, u32)> = []
+    for i in 0..s.files.len() { if s.files[i] != 0 && s.files[i] != files[i] { kept.push((s.files[i], s.plan[10 + 4 * i])) } }
+    for old in s.spares { kept.push(old) }
+    let before = s.plan.clone()
+    let offered = std.num.min(kept.len(), ROOM)
+    s.plan[0] = files.len().to_u32()
+    for i in 0..files.len() {
+        s.plan[8 + 4 * i] = files[i]
+        s.plan[9 + 4 * i] = if files[i] != 0 { PAGE } else { 0 }
+    }
+    s.plan[128] = s.now
+    s.plan[134] = offered.to_u32()
+    for n in 0..offered {
+        s.plan[140 + 4 * n] = kept[n].0
+        s.plan[141 + 4 * n] = PAGE
+        s.plan[142 + 4 * n] = kept[n].1
+    }
+    let _ = residency(mut s.plan)
+    assert s.plan[7] <= s.plan[6]
+    assert s.plan[7] + s.plan[135] <= s.plan[6]
+    assert s.plan[7] + s.plan[135] + s.plan[137] <= s.plan[1] << 20
+    for i in 0..files.len() {
+        if files[i] == 0 { continue }
+        let base = s.plan[10 + 4 * i]
+        let had = before[11 + 4 * i] == files[i] && before[10 + 4 * i] == base
+        for n in 0..offered { if s.plan[143 + 4 * n] == 2 + i.to_u32() && kept[n].1 == base { had = true } }
+        if !had { s.moved += resident_cost(PAGE, base, true) }
+    }
+    s.spares = [kept[n] for n in 0..offered if s.plan[143 + 4 * n] == 1]
+    s.files = files.to_vec()
+    s.due = if s.plan[129] == 0 { 0 } else { s.now + s.plan[129] }
+}
+
+/// Lets time pass and asks again whenever the plan wants that.
+priv fn rest(mut s: Shelf, ms: u32) {
+    let end = s.now + ms
+    while s.due != 0 && s.due <= end {
+        s.now = s.due
+        let files = s.files.clone()
+        show(mut s, files)
+    }
+    s.now = end
+}
+
+priv fn press_memory(mut s: Shelf, on: bool) {
+    s.plan[3] = if on { 1 } else { 0 }
+    let files = s.files.clone()
+    show(mut s, files)
+}
+
+test "a look into the next room and back loads nothing twice" {
+    for limit in [4u32, 6, 8, 64] {
+        let s = shelf(limit)
+        show(mut s, [1, 0])
+        rest(mut s, 3000)
+        show(mut s, [1, 2])
+        rest(mut s, 700)
+        let moved = s.moved
+        for i in 0..8u32 {
+            show(mut s, [1, if i % 2 == 0 { 0 } else { 2 }])
+            rest(mut s, 700)
+        }
+        assert s.moved == moved
+    }
+}
+
+test "pressure takes detail at once, gives it back once and then waits" {
+    let s = shelf(8)
+    show(mut s, [1, 0])
+    rest(mut s, 3000)
+    assert s.plan[10] == 0
+    press_memory(mut s, true)
+    assert s.plan[10] == 1 && s.plan[6] == 2097152
+    rest(mut s, 600)
+    press_memory(mut s, false)
+    assert s.plan[10] == 0 && s.plan[129] == 0
+    rest(mut s, 900)
+    press_memory(mut s, true)
+    rest(mut s, 600)
+    // The same again within seconds is a machine at its limit.
+    press_memory(mut s, false)
+    assert s.plan[10] == 1 && s.plan[129] > 800
+    let moved = s.moved
+    rest(mut s, 800)
+    assert s.moved == moved
+    rest(mut s, 6400)
+    assert s.plan[10] == 0 && s.plan[129] == 0
+}
+
+test "somebody who runs past gets previews, and detail on arrival" {
+    let s = shelf(8)
+    show(mut s, [1, 0])
+    rest(mut s, 3000)
+    for file in 2..6u32 {
+        show(mut s, [file, 0])
+        rest(mut s, 50)
+    }
+    assert s.plan[10] == 3
+    rest(mut s, 200)
+    assert s.plan[10] == 0 && s.plan[129] == 0
+}
+
+test "any way through the pages stays within memory and repeats exactly" {
+    for limit in [1u32, 4, 8, 64] {
+        let a = shelf(limit)
+        let b = shelf(limit)
+        let seed = 42u32 + limit
+        for _ in 0..600u32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            let files = [(seed >> 8) % 7, (seed >> 12) % 7]
+            if files[0] == files[1] { files[1] = 0 }
+            let pause = (seed >> 16) % 1500
+            a.plan[3] = if (seed >> 27) == 0 { 1 } else { 0 }
+            b.plan[3] = a.plan[3]
+            show(mut a, files)
+            show(mut b, files)
+            rest(mut a, pause)
+            rest(mut b, pause)
+            assert a.plan == b.plan
+        }
+        a.plan[3] = 0
+        // Whoever stays gets the same picture, whatever came before.
+        show(mut a, [1, 2])
+        rest(mut a, 30000)
+        let fresh = shelf(limit)
+        show(mut fresh, [1, 2])
+        rest(mut fresh, 30000)
+        assert a.plan[10] == fresh.plan[10] && a.plan[14] == fresh.plan[14] && a.plan[129] == 0
+    }
+}
