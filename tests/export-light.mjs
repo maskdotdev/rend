@@ -83,7 +83,8 @@ before(async () => {
   }
   writeFileSync(join(root, "tools/export/native"), packager)
   const module = name => import(pathToFileURL(join(root, "tools/export", name)))
-  budget = (await module("budget.mjs")).lightBudget
+  const { projects } = await module("resolver.mjs")
+  budget = files => projects("light-budget", ["examples/sunskip"], files)
   process.chdir(root)
   project = (await module("project.mjs")).readProject("sunskip")
   const mixed = passes(["sunskip", "--targets", "macos,web", "--player", "light"]).exports
@@ -104,8 +105,9 @@ function forged(item, change, body) {
     assert.equal(status, 0)
     const { page, ...sizes } = JSON.parse(stdout)
     assert.equal(sizes.error, undefined)
-    const memory = item.player === "light" ? budget(project, sizes.files) : undefined
-    edited(item.receipt, set({ ...sizes, memory }), body)
+    const memory = item.player === "light" ? budget(sizes.files) : undefined
+    // Python's gzip differs from the one in Blood, so this receipt names no compressor, like those from before it.
+    edited(item.receipt, set({ ...sizes, memory, compressor: undefined }), body)
   })
 }
 /** Replaces one file in the light app's game folder. */
@@ -148,7 +150,7 @@ test("light gets a folder, two game files and a memory budget of its own", optio
   assert.partialDeepStrictEqual(light, { target: "macos", arch: "arm64", player: "light", file: "Sunskip.zip" })
   assert.deepEqual(light.files.map(f => f.name), ["game.wasm", "atlas.r8"])
   assert.equal(light.files[1].bytes, 132_096)
-  assert.deepEqual(json(light.receipt).memory, budget(project, light.files))
+  assert.deepEqual(json(light.receipt).memory, budget(light.files))
   assert.equal("memory" in json(page.receipt), false)
   assert.deepEqual(page.files.map(f => f.name), ["game.wasm", "atlas.png", "stage.vert", "stage.frag"])
   const [kind, target, build, ...bundle] = readFileSync(env.LOG, "utf8").trimEnd().split(" ")
@@ -211,7 +213,7 @@ test("a packager cannot add to or change the light files, and the last good expo
   const kept = [light.artifact, light.receipt].map(path => readFileSync(path))
   const again = ["sunskip", "--target", "macos", "--player", "light"]
   fails(again, /unexpected .*game\/atlas\.png/, { ...env, EXTRA: "atlas.png" })
-  fails(again, /macos changed the game files during packaging/, { ...env, DAMAGE: "atlas.r8" })
+  fails(again, /macos-arm64-light changed the game files during packaging/, { ...env, DAMAGE: "atlas.r8" })
   assert.deepEqual([light.artifact, light.receipt].map(path => readFileSync(path)), kept)
   assert.ok(readdirSync(release).every(name => !name.startsWith(".")))
 })

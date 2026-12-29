@@ -1,10 +1,8 @@
 // ./rend export: makes the packages of a release, writes their receipts and says how large they are. Pages and
-// Mac apps are made and opened here, and export_portable.blood packs the other players. Compact cartridges go through
-// tools/export/players.mjs.
+// Mac apps are made and opened here, export_portable.blood packs the other players and cartridge.blood compact cartridges.
 namespace projects
 
 priv const EXPORT_FORMAT: str = "rend.export.1"
-priv const EXPORT_PLAYERS: str = "tools/export/players.mjs"
 
 /// One game on its way into a release. `bundle` holds the built files of a compact cartridge and is empty for a session.
 priv struct ExportJob { root: str, project: std.json.Value, options: ExportOptions, release: str, bundle: str }
@@ -46,7 +44,7 @@ priv fn export_run(root: str, cwd: str, options: ExportOptions)
     }
     let job = ExportJob { root: root.clone(), project, options: options.clone(), release, bundle: "" }
     if options.check {
-        if session { export_verify(job, called(root, found)?)? } else { export_cartridges(job)? }
+        if session { export_verify(job, called(root, found)?)? } else { export_cartridges(job, called(root, found)?)? }
         return
     }
     if session {
@@ -67,30 +65,20 @@ priv fn export_compact(job: ExportJob)
     if (blood || light) && !(draw_truthy(field(job.project, "sprites")) && draw_truthy(field(job.project, "arcade"))) {
         fail Invalid { message: "The ${if blood { "Blood" } else { "light" }} player needs a one-button sprite game, and ${explain_text(job.project, "title")} is not one" }
     }
+    if blood {
+        let atlas = player_bytes("${cart_home(job.root, job.project)}/assets/atlas.png")?
+        if atlas.len() < 26 || atlas[24] != 8 || atlas[25] != 6 {
+            fail Invalid { message: "The Blood player needs an 8-bit RGBA atlas.png to preserve the original pixels" }
+        }
+    }
     let bundle = export_scratch(job.root, "game")?
     defer { let _ = try build_clear(bundle) }
-    let ask = export_asked_for(job)
-    ask.push("bundle", string_value(bundle))
-    ask.push("blood", .Bool { value: blood })
-    ask.push("light", .Bool { value: light })
-    ask.push("usual", .Bool { value: std.slice.any(targets, { one => one.player != "light" }) })
-    let _ = export_ask(job.root, "build", (move ask).finish(), bundle, false)?
+    let _ = player_ask("${job.root}/rend", ["tools", "wasm"], job.root, player_tools(job.root, "portable")?.env)?
+    if std.slice.any(targets, { one => one.player != "light" }) { cart_build(job.root, job.project, bundle, false)? }
+    if light { cart_build(job.root, job.project, "$bundle/light", true)? }
     let next = job.clone()
     next.bundle = bundle.clone()
     export_report(next)?
-}
-
-/// A compact release is opened, measured and played by the tools that made it. They print their own report, but leave
-/// a failure to this command.
-priv fn export_cartridges(job: ExportJob)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    let folder = export_scratch(job.root, "check")?
-    defer { let _ = try build_clear(folder) }
-    let ask = export_asked_for(job)
-    ask.push("out", string_value(job.options.out))
-    ask.push("runs", std.json.Value.from_u64(job.options.runs))
-    ask.push("json", .Bool { value: job.options.json })
-    let _ = export_ask(job.root, "verify", (move ask).finish(), folder, true)?
 }
 
 /// A private folder for one run of this command.
@@ -98,42 +86,6 @@ priv fn export_scratch(root: str, name: str) -> str needs { std.sys.Fs, std.sys.
     let folder = "$root/.rend/export/$name-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     build_make(folder)?
     folder
-}
-
-/// What every request to the adapter begins with.
-priv fn export_asked_for(job: ExportJob) -> std.json.ObjectBuilder {
-    let ask = std.json.object()
-    ask.push("project", job.project)
-    ask.push("version", std.json.Value.from_u64(job.options.version))
-    ask.push("verbose", .Bool { value: job.options.verbose })
-    ask
-}
-
-/// Runs one step of the adapter and returns its answer. With `aloud` it prints its own report instead, and writes why
-/// it failed over its request.
-priv fn export_ask(root: str, op: str, ask: std.json.Value, folder: str, aloud: bool) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
-    let node = art_node()
-    if node == "" {
-        fail Invalid { message: "Exports of compact cartridges still need Node.js. Install version 22.16 or newer, or use --player session." }
-    }
-    let file = "$folder/$op.json"
-    build_write(file, ask.encode())?
-    let command = std.sys.command(node)
-    for arg in ["$root/$EXPORT_PLAYERS", op.clone(), file.clone()] { std.sys.arg(mut command, arg) }
-    std.sys.in_dir(mut command, root)
-    command.stderr = .Inherit
-    if aloud { command.stdout = .Inherit }
-    let done = try { std.sys.Process.run_status(command)? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", node)
-    }
-    let fine = match done.status { .Code { code } => code == 0, _ => false }
-    if aloud && fine { return .Null }
-    let answer = std.json.Value.parse(if aloud { path_read(file)? } else { done.stdout }) ?? .Null
-    let reason = explain_text(answer, "error")
-    if reason != "" { fail Invalid { message: reason } }
-    if !fine || !answer.is_object() { fail Invalid { message: "$EXPORT_PLAYERS stopped during $op" } }
-    answer
 }
 
 /// Packs each target and prints its path and size, or one JSON object at the end.
@@ -338,21 +290,6 @@ priv fn export_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
     let _ = try { std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})? } catch {
         std.sys.IoError { kind, path } => fail path_failure(kind, "copy", path)
     }
-}
-
-/// Has the adapter pack a compact cartridge for a platform, in the stage of this package.
-priv fn export_cartridge(job: ExportJob, target: ExportTarget, stage: str, temp: str) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
-    let place = std.json.object()
-    place.push("name", string_value(target.name))
-    place.push("arch", string_value(target.arch))
-    if target.player != "" { place.push("player", string_value(target.player)) }
-    place.push("key", string_value(target.key))
-    let ask = export_asked_for(job)
-    ask.push("target", (move place).finish())
-    ask.push("temp", string_value(temp))
-    ask.push("bundle", string_value(job.bundle))
-    export_ask(job.root, "cartridge", (move ask).finish(), stage, false)?
 }
 
 /// What the site and the tests ask for: one page or Mac app without a release around it. `page-export TARGET VERSION FILE`
