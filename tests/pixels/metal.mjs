@@ -57,15 +57,17 @@ async function program(name, code, edit) {
 /** Returns a function that draws jobs, { words, w, h }, with Metal. */
 async function player(code, edit) {
   const { folder, exe } = await program("metal", code, edit)
-  return (pictures, jobs) => {
+  return (pictures, jobs, rejected) => {
     const file = name => join(folder, name)
     writeFileSync(file("art"), block(code, ...pictures))
+    if (rejected) writeFileSync(file("bad"), block(code, ...rejected))
     const args = jobs.flatMap(({ words, w, h }, i) => {
       writeFileSync(file(i + ".list"), Buffer.from(words.buffer, words.byteOffset, words.byteLength))
       return [file(i + ".list"), w, h, file(i + ".bgra")]
     })
     // Metal's own checks stop the program at any wrong call.
-    execFileSync(exe, [file("art"), ...args].map(String), { env: { ...process.env, MTL_DEBUG_LAYER: "1" }, stdio: ["ignore", "inherit", "pipe"] })
+    execFileSync(exe, [file("art"), ...(rejected ? [file("bad")] : []), ...args].map(String),
+      { env: { ...process.env, MTL_DEBUG_LAYER: "1" }, stdio: ["ignore", "inherit", "pipe"], timeout: 60000 })
     return jobs.map((_, i) => {
       const pixels = readFileSync(file(i + ".bgra"))
       for (let at = 0; at < pixels.length; at += 4) [pixels[at], pixels[at + 2]] = [pixels[at + 2], pixels[at]]
@@ -120,8 +122,13 @@ if (wanted("lists")) {
   for (const [i, frame] of frames.entries()) assert.deepEqual(frame, Buffer.alloc(64 * 32 * 4, colors[order[i]]))
   assert.throws(() => draw([small[0], bank], [job(2)]), /missing background page/)
   assert.throws(() => draw([small[0], bank.subarray(0, -1)], [job(0)]), /Invalid artwork for quads/)
-  assert.throws(() => draw([small[0], backgroundBytes([pages[0], Buffer.of(0)])], [job(0)]), /decode a background page/)
-  console.log("Metal selected and returned to each background, refused missing and corrupt pages")
+  const broken = [small[0], backgroundBytes([pages[0], Buffer.of(0)])]
+  assert.throws(() => draw(broken, [job(0)]), /decode a background page/)
+  assert.deepEqual(draw([small[0], bank], order.map(job), broken), frames)
+  const invalid = await player(plain, text => text + "\n#warning " + "a".repeat(600) + "\n#error RendDeliberateShaderError\n")
+  for (const files of [[small[0], bank], broken])
+    assert.throws(() => invalid(files, [job(0)]), /the shaders do not compile: [\s\S]*RendDeliberateShaderError/)
+  console.log("Metal retained backgrounds through failed reloads, retried a cold load and reported shader errors")
   const known = Object.entries(facts).map(([name, { words, size: [w, h] = [64, 32] }]) => ({ name, words, w, h })), { ours } = await both(plain, "", painted, [...known, ...crowds])
   const sheets = paged()
   await both({ vertex: shader("vert", 14), fragment: shader("frag", 14), atlas: sheets.atlas }, "", sheets,

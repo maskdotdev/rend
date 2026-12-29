@@ -212,7 +212,14 @@ static bool setup(char *error) {
     if (quads) lights = pipeline(places, colors, @"rend", MTLPixelFormatRGB10A2Unorm, MTLBlendFactorBlendColor, MTLBlendFactorOne, &problem);
     // Twice the color times the light.
     if (lights) cover = pipeline(laying, laying, @"cover", screen, MTLBlendFactorDestinationColor, MTLBlendFactorSourceColor, &problem);
-    if (!cover) return refuse(error, [@"the shaders do not compile: " stringByAppendingString:problem.localizedDescription ?: @""]);
+    if (!cover) {
+        // A warning can fill the host's entire 512-byte diagnostic before
+        // the first error. Keep its source location and the compiler's text.
+        NSString *log = problem.localizedDescription ?: @"";
+        const NSRange failure = [log rangeOfString:@": error:"];
+        if (failure.location != NSNotFound) log = [log substringFromIndex:[log lineRangeForRange:failure].location];
+        return refuse(error, [@"the shaders do not compile: " stringByAppendingString:log]);
+    }
     for (unsigned i = 0; i < 2; i++) {
         MTLSamplerDescriptor *form = [MTLSamplerDescriptor new];
         form.minFilter = form.magFilter = MTLSamplerMinMagFilterLinear;
@@ -230,28 +237,66 @@ static bool setup(char *error) {
     return true;
 }
 
-bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_t height, char error[512]) {
-    QuadArt packed;
-    if (!quad_art(art, words, &packed)) return refuse(error, @"Invalid artwork for quads. Rebuild the game.");
+// The worker exclusively owns the device and pipelines until packet_prepare joins it.
+// It never sees the session, artwork, display layer or input.
+static dispatch_block_t starting;
+static char start_error[512];
+
+void quads_start(void) {
+    if (starting || unread) return;
+    starting = dispatch_block_create(0, ^{
+        @autoreleasepool { setup(start_error); }
+    });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), starting);
+}
+
+static void join_start(void) {
+    dispatch_block_wait(starting, DISPATCH_TIME_FOREVER);
+    starting = nil;
+}
+
+static bool read_art(const uint32_t *art, uint32_t words, QuadArt *packed, char error[512]) {
+    if (!quad_art(art, words, packed)) return refuse(error, @"Invalid artwork for quads. Rebuild the game.");
     uLong sum = 0;
-    for (unsigned i = VERTEX; i <= FRAGMENT; i++) sum = crc32(sum, packed.parts[i].bytes, packed.parts[i].size);
+    for (unsigned i = VERTEX; i <= FRAGMENT; i++) sum = crc32(sum, packed->parts[i].bytes, packed->parts[i].size);
     // The player holds the translated ones, so a reload cannot bring others.
     if (sum != REND_QUADS_SUM) return refuse(error, @"The shaders changed. Restart the preview to draw with them on the Mac.");
-    if (!unread && !setup(error)) return false;
-    if (!packed.sharp && !open_queue(error)) return false;
+    return true;
+}
+
+static NSArray<NSData *> *read_backgrounds(const QuadArt *packed) {
     // Each view borrows the immutable session art until reload or close.
-    NSMutableArray<NSData *> *bank = [NSMutableArray arrayWithCapacity:packed.rooms];
-    for (unsigned i = 0; i < packed.rooms; i++) {
-        const Part image = packed.backgrounds[i];
+    NSMutableArray<NSData *> *bank = [NSMutableArray arrayWithCapacity:packed->rooms];
+    for (unsigned i = 0; i < packed->rooms; i++) {
+        const Part image = packed->backgrounds[i];
         [bank addObject:[NSData dataWithBytesNoCopy:(void *)image.bytes length:image.size freeWhenDone:NO]];
     }
     // Check every image before committing a reload. Release the scratch pixels one page at a time.
     for (NSUInteger i = 1; i < bank.count; ++i) @autoreleasepool {
         size_t w, h;
         uint8_t *bytes = decode(bank[i], &w, &h);
-        if (!bytes) return refuse(error, @"could not decode a background page");
+        if (!bytes) return nil;
         free(bytes);
     }
+    return bank;
+}
+
+bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_t height, char error[512]) {
+    QuadArt packed;
+    const bool valid = read_art(art, words, &packed, error);
+    NSArray<NSData *> *bank = valid ? read_backgrounds(&packed) : nil;
+    if (starting) {
+        // Join on failure too. No shader job can outlive a refused load.
+        join_start();
+        if (valid && !unread) {
+            strlcpy(error, start_error, 512);
+            return false;
+        }
+    }
+    if (!valid) return false;
+    if (!unread && !setup(error)) return false;
+    if (!bank) return refuse(error, @"could not decode a background page");
+    if (!packed.sharp && !open_queue(error)) return false;
     // Texture 0 is page 0 and 1 the background, as before. Every other page uses the filter of page 0.
     id<MTLTexture> next[MAX_PAGES + 1];
     for (unsigned i = 0; i <= packed.count; i++) {
@@ -513,6 +558,7 @@ id<MTLTexture> quads_snapshot(const uint32_t *frame, char error[512]) {
 #endif
 
 void packet_close(void) {
+    if (starting) join_start();
     backgrounds = nil;
     // The card may still read its own resources. The system takes them back with the process.
 }

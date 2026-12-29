@@ -4,6 +4,10 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include "pixel_packets.h"
 
+// Optionally start the device and shaders while the host opens the game.
+// Only packet_prepare or packet_close may follow until that work is joined.
+void quads_start(void);
+
 // Memory for the next list, which the graphics card later reads where it is. The list shown last stays intact. Returns
 // null when the card still reads the other one after this many seconds.
 uint32_t *quads_list(double seconds);
