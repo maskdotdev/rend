@@ -90,19 +90,6 @@ export function tapeCodec(project) {
   } }
 }
 
-// For a web player. Declares Tape, openTape and worldHash in the page's module.
-// Literal settings let the minifier fold them, as if the player had been written for one game.
-export function tapeScript(project) {
-  const format = tapeFormat(project)
-  const inline = fn => String(fn).replace(/\bformat\.(\w+)/g, (_, key) => {
-    if (!Object.hasOwn(format, key)) throw Error(`pixel-tape.mjs reads an unknown setting '${key}'`)
-    return JSON.stringify(format[key])
-  })
-  const base = `(${inline(pixelTape)})()`
-  const player = project.messages ? `(${inline(messageTape)})(${base})` : base
-  return `const { Tape, openTape, worldHash } = ${player};\n`
-}
-
 // For a C player. Save it as pixel_tape_format.h on the include path of pixel_tape.h.
 export function tapeHeader(project) {
   const format = tapeFormat(project)

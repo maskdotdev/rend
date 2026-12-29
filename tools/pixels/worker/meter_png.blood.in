@@ -1,8 +1,6 @@
 namespace worker_entry
 
 // Only a measured sample opens pictures. Keep these out of the compiled session and replay.
-struct Invalid { message: str }
-
 fn meter_texture(path: str, atlas: bool) -> Texture needs { std.sys.Fs } fails { ProbeBroken } {
     if path == "" {
         let side = if atlas { 8u64 } else { 1u64 }

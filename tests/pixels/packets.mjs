@@ -16,7 +16,7 @@ import { readGame } from "../../tools/export/project.mjs"
 import { playtest } from "../../tools/pixels/agent.mjs"
 import { web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { preview } from "../../tools/pixels/preview.mjs"
+import { dev } from "../games/dev.mjs"
 import { practiceFixture } from "./practice.mjs"
 import { moth, tidy, tiles } from "./moth.mjs"
 import { pier, pond } from "./water.mjs"
@@ -719,8 +719,7 @@ async function clips(browser) {
 /** Both pages have to survive losing the card. Saving just the second PNG must reach the running game. */
 async function pages(browser) {
   const { game, repaint } = tiles()
-  const tools = { ...await import("../../tools/pixels/build.mjs"), readGame: () => game }
-  const dev = await preview(game.name, { tools, target: "web", seed: 5, open: false })
+  const session = await dev(game.home, { seed: 5 })
   const page = await browser.newPage({ viewport: { width: 640, height: 360 } })
   try {
     const expect = async color => page.waitForFunction(color => {
@@ -729,7 +728,7 @@ async function pages(browser) {
       const pixels = test.pixels(), at = 4 * (40 * document.querySelector("#game").width + 120)
       return pixels[0] === 255 && pixels[1] === 0 && pixels[at] === 0 && pixels[at + color] === 255
     }, color)
-    await page.goto(dev.url + "&test")
+    await page.goto(session.url + "&test")
     await expect(1)
     await page.evaluate(() => {
       const gl = document.getElementById("game").getContext("webgl2")
@@ -745,7 +744,7 @@ async function pages(browser) {
     await expect(2)
   } finally {
     await page.close()
-    await dev.close()
+    await session.close()
   }
 }
 

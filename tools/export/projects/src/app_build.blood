@@ -1,0 +1,167 @@
+// Builds the Mac player around a game: compiles the shared Objective-C with the game's machine code, puts the artwork
+// beside it and signs the app for this computer.
+namespace projects
+
+priv const APP_MAC: str = "platform/native/macos"
+/// The code of this tool that decides what an app becomes.
+priv const APP_CODE: [str; 7] = ["app_", "metal", "shade_read", "shade_types", "html_tape", "html_text", "packet"]
+
+priv struct AppAsk { practice: bool, qa: bool, header: str, version: u64, preview: bool, updates: bool }
+
+/// What a caller asks for. `given` is the project and `options` may hold `rematch`, `qa`, `qaHeader`, `version`,
+/// `preview` and `updates`.
+priv fn app_asked(given: std.json.Value, options: std.json.Value, silicon: bool) -> AppAsk fails { Invalid } {
+    let qa = draw_truthy(field(options, "qa"))
+    let preview = draw_truthy(field(options, "preview"))
+    let updates = draw_truthy(field(options, "updates"))
+    let header = explain_text(options, "qaHeader")
+    let practice = draw_truthy(field(given, "typed")) && draw_truthy(field(options, "rematch"))
+    let version = if has(options, "version") { core_integer(field(options, "version")) ?? 0 } else { 1 }
+    let why = if draw_truthy(field(field(given, "save"), "words")) && updates { "The Mac update trial cannot isolate bounded saves yet." }
+        else if draw_truthy(field(given, "typing")) { "The Mac player has no text fields yet. Use --target web." }
+        else if draw_truthy(field(given, "pictures")) { "The standalone Metal player cannot stream pictures. Export with --target macos for SDL or --target web." }
+        else if draw_truthy(field(field(given, "messages"), "queue")) { "The native Mac player cannot run games with messages yet. Use the web or portable player." }
+        else if !silicon { "${explain_text(given, "title")} for Mac requires macOS 15 on Apple silicon. Build the web player here." }
+        else if qa != (header != "") { "A QA build needs both qa and qaHeader" }
+        else if qa && preview || qa && updates || preview && updates { "Choose only one of QA, preview and updates" }
+        else if version < 1 || version > 99999999 { "version must be from 1 to 99999999" }
+        else if practice && (preview || updates) { "Practice needs a standalone recording" }
+        else { "" }
+    if why != "" { fail Invalid { message: why } }
+    AppAsk { practice, qa, header, version, preview, updates }
+}
+
+/// Whether this is a Mac with Apple silicon.
+priv fn app_silicon(root: str) -> bool needs { std.sys.Process } fails { Invalid } {
+    player_mac() && app_run("/usr/bin/uname", ["-m"], root)? == "arm64"
+}
+
+/// Runs a tool of the Mac and returns what it prints. What it says about an error becomes the error.
+priv fn app_run(program: str, args: Vec<str>, root: str) -> str needs { std.sys.Process } fails { Invalid } {
+    let done = build_run(program, args, root)?
+    if done.killed || done.status != 0 {
+        let said = "${done.out}${done.err}".trim()
+        fail Invalid { message: if said == "" { "$program ${args.get(0) ?? ""} failed" } else { said.clone() } }
+    }
+    done.out.trim().clone()
+}
+
+/// The path of the finished app.
+priv fn app_build(root: str, given: std.json.Value, options: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let ask = app_asked(given, options, app_silicon(root)?)?
+    let started = if ask.practice { assess_with(given, "typedPractice", .Bool { value: true }) } else { given.clone() }
+    let game = player_checked(root, started, "native", "")?
+    let art = art_build(root, given)?
+    let project = html_sized(given, game)?
+    let icon = if draw_truthy(field(project, "icon")) { art_icon(root, project)? } else { "" }
+    let home = "$root/$APP_MAC"
+
+    let inputs: Vec<str> = ["$game/game.a", "$game/game.h"]
+    for entry in path_list(home)? {
+        let name = entry.name.clone()
+        if name.starts_with("pixel") && (name.ends_with(".m") || name.ends_with(".h") || name.ends_with(".c") || name.ends_with(".plist")) { inputs.push("$home/$name") }
+    }
+    inputs.sort()
+    if draw_truthy(field(project, "presentation")) {
+        for file in ["$APP_MAC/image.c", "$APP_MAC/image.h", "platform/desktop/draw.c", "platform/desktop/stage.h", "platform/desktop/quad_art.h",
+            "platform/desktop/packet_resources.c", "platform/desktop/packet_resources.h"] { inputs.push("$root/$file") }
+    }
+    if ask.qa { inputs.push(path_resolve(root, ask.header)) }
+    for file in [art.clone(), icon.clone()] { if file != "" { inputs.push(file.clone()) } }
+
+    let settings = kept_hash([project.encode(), "${ask.version} ${ask.qa} ${ask.preview} ${ask.updates} ${ask.practice}", kept_hash(kept_code(root, APP_CODE)?),
+        app_run("xcrun", ["clang", "--version"], root)?, app_run("xcrun", ["--show-sdk-version"], root)?])
+    let title = explain_text(project, "title")
+    let kind = if ask.qa { "qa" } else if ask.updates { "updates" } else { "mac" }
+    let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/$kind", title,
+        || kept_hash([settings.clone(), kept_contents(inputs)? ?? ""]),
+        { dir => app_make(root, dir, project, ask, game, art, icon)? })?
+    "$dir/${app_name(project, ask)}"
+}
+
+priv fn app_name(project: std.json.Value, ask: AppAsk) -> str {
+    if ask.qa { "${explain_text(project, "title")} Test.app" } else { "${explain_text(project, "display")}.app" }
+}
+
+/// Writes the app into `dir`. `game` is the folder with game.a and game.h, `art` and `icon` are files or empty.
+priv fn app_make(root: str, dir: str, project: std.json.Value, ask: AppAsk, game: str, art: str, icon: str)
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let title = explain_text(project, "title")
+    let bundle = "$dir/${app_name(project, ask)}"
+    let contents = "$bundle/Contents"
+    let include = "$dir/include"
+    let exe = "$contents/MacOS/$title"
+    for folder in ["$contents/MacOS", "$contents/Resources", include.clone()] { build_make(folder)? }
+    build_write("$include/project.h", app_header(project)?)?
+    build_write("$include/pixel_tape_format.h", app_tape(project))?
+    let packed = if art == "" { let none: Vec<u8> = []; none } else { player_bytes(art)? }
+    let presentation = field(project, "presentation")
+    if draw_truthy(field(presentation, "quads")) {
+        // The names are for errors, so the atlas does not have to be there.
+        let files = packet_files(root, assess_with(project, "presentation", assess_with(presentation, "atlas", .Null)), "")?
+        build_write("$include/quads_metal.h", app_shaders(packet_prefix(packed)?, files)?)?
+    }
+    if ask.qa { packet_publish("$include/pixel_qa.h", player_bytes(path_resolve(root, ask.header))?)? }
+    if art != "" { packet_publish("$contents/Resources/game.rpk", packed)? }
+    if icon != "" { packet_publish("$contents/Resources/Game.icns", app_icon(icon, player_bytes(icon)?)?)? }
+    build_write("$contents/Info.plist", app_plist(path_read("$root/$APP_MAC/pixels.plist")?, project, ask, icon != "")?)?
+    let _ = app_run("xcrun", app_flags(root, project, ask, include, game, exe), root)?
+    let _ = app_run("xcrun", ["strip", "-x", exe.clone()], root)?
+    build_clear(include)?
+    let _ = app_run("codesign", ["--force", "--sign", "-", "--timestamp=none", bundle.clone()], root)?
+    let _ = app_run("codesign", ["--verify", "--strict", "--deep", bundle.clone()], root)?
+}
+
+/// An ICNS begins with its name and its own length, high byte first.
+priv fn app_icon(file: str, move bytes: Vec<u8>) -> Vec<u8> fails { Invalid } {
+    let whole = bytes.len() >= 8 && std.text.from_utf8_lossy(bytes[0..4]) == "icns" &&
+        (bytes[4].to_u64() << 24 | bytes[5].to_u64() << 16 | bytes[6].to_u64() << 8 | bytes[7].to_u64()) == bytes.len()
+    if !whole { fail Invalid { message: "$file made no ICNS" } }
+    bytes
+}
+
+priv fn app_plist(template: str, project: std.json.Value, ask: AppAsk, icon: bool) -> str fails { Invalid } {
+    let values = Map.new<str, str>()
+    values.insert("DISPLAY", html_escape(explain_text(project, "display")))
+    values.insert("TITLE", explain_text(project, "title"))
+    values.insert("ID", "${explain_text(project, "id")}${if ask.updates { ".updates" } else { "" }}")
+    values.insert("VERSION", "${ask.version}")
+    values.insert("ICON", if icon { "<key>CFBundleIconFile</key><string>Game.icns</string>" } else { "" })
+    html_fill("$APP_MAC/pixels.plist", template, values)?
+}
+
+/// Everything after `xcrun`. Metal draws the quads, so size decides for its window and device code. The game, the
+/// shaders and the drawing on the processor are not affected.
+priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str, game: str, exe: str) -> Vec<str> {
+    let presentation = field(project, "presentation")
+    let quads = draw_truthy(field(presentation, "quads"))
+    let shown = draw_truthy(presentation)
+    let mac = "$root/$APP_MAC"
+    let desktop = "$root/platform/desktop"
+    let out: Vec<str> = ["clang", "-std=gnu11", if quads { "-Oz" } else { "-O3" }, "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
+        "-mmacosx-version-min=15.0", "-Wl,-dead_strip",
+        // A finished app can be replayed through its session without opening the window.
+        "-Wl,-exported_symbol,_rend_*", "-I", include.clone(), "-I", game.clone()]
+    if ask.qa { out.push("-DREND_QA") }
+    if ask.preview { out.push("-DREND_PREVIEW") } else if ask.updates { out.push("-DREND_TRIAL") }
+    if ask.practice { out.push("-DREND_TYPED_PRACTICE") }
+    if draw_truthy(field(presentation, "clips")) { out.push("-DREND_CLIPS") }
+    if draw_truthy(field(presentation, "detail")) { out.push("-DREND_DETAIL") }
+    if quads {
+        for flag in ["-DREND_PACKED", "-DREND_QUADS", "-I", mac.clone(), "$mac/pixel_quads.m", "$mac/image.c"] { out.push(flag.clone()) }
+    } else if shown {
+        for flag in ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION"] { out.push(flag.clone()) }
+        if explain_text(project, "renderer") == "sprites" { out.push("-DREND_SPRITES") }
+        if draw_truthy(field(presentation, "largeAtlas")) { out.push("-DREND_LARGE_ATLAS") }
+        for file in ["$desktop/draw.c", "$desktop/packet_resources.c", "$mac/pixel_packets.c", "$mac/image.c"] { out.push(file.clone()) }
+    }
+    for file in ["$mac/pixels.m", "$mac/pixel_devices.m", "$game/game.a"] { out.push(file.clone()) }
+    let frameworks: Vec<str> = ["Cocoa", "QuartzCore", "IOSurface"]
+    if shown { for name in [if quads { "Metal" } else { "OpenGL" }, "ImageIO", "CoreGraphics"] { frameworks.push(name.clone()) } }
+    if draw_truthy(field(project, "audio")) { frameworks.push("AudioToolbox") }
+    if draw_truthy(field(project, "pad")) { frameworks.push("IOKit") }
+    for name in frameworks { out.push("-framework"); out.push(name.clone()) }
+    for flag in ["-lz", "-o", exe.clone()] { out.push(flag.clone()) }
+    out
+}

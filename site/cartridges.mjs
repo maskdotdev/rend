@@ -140,15 +140,7 @@ export async function arcadeAssets(file, value) {
     copyFileSync("platform/web/pixel-tape.mjs", join(dir, "tape.mjs"))
     writeFileSync(join(dir, "machine.mjs"), browserMachine())
     const dest = join(dir, "standalone.js")
-    execFileSync("bun", [
-      "--no-env-file",
-      "build",
-      join(dir, "play.mjs"),
-      "--target=browser",
-      "--minify",
-      "--outfile",
-      dest,
-    ])
+    execFileSync("./rend", ["bundle", join(dir, "play.mjs"), "--out", dest])
     value("/standalone.js", read(dest))
   } finally {
     rmSync(dir, { recursive: true, force: true })

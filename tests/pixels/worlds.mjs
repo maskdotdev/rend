@@ -24,7 +24,7 @@ import { opened, packAtlas } from "../../tools/pixels/packet-art.mjs"
 import { atlasPages } from "../../platform/web/quads.mjs"
 import { block, forget, moth, tidy, tiles, unique } from "./moth.mjs"
 import { arrivals, practice, tries } from "./practice.mjs"
-import { layouts, locate, NOTES } from "../../tools/pixels/world.mjs"
+import { layouts } from "../../tools/pixels/world.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
 process.chdir(root)
@@ -78,6 +78,8 @@ async function example() {
   const heavier = await machine(moth(change("1 + rend.below(seed ^ 0x9a3d", "2 + rend.below(seed ^ 0x9a3d")))
   assert.throws(() => replay(heavier, tape), /diverged/)
 }
+
+const NOTES = 32 // words a bot may keep, as rend.play.NOTES
 
 /** The host's promise to a bot: it reads the world and changes only its notes. */
 async function notes(project, policy) {
@@ -137,9 +139,9 @@ function names() {
   const header = "typedef uint8_t g_Kind;\ntypedef struct g_Foe {\n    int32_t x;\n    g_Kind kind;\n    bool on[2];\n} g_Foe;\n" + guard("g_Foe", 8, 4) +
     "typedef struct g_World {\n    uint32_t tick;\n    g_Foe foes[2][3];\n    double far;\n} g_World;\n" + guard("g_World", 64, 8)
   const world = layouts(header).get("g_World")
-  for (const [byte, expected] of [[0, { field: "tick" }], [4, { field: "foes[0][0].x" }], [8, { field: "foes[0][0].kind" }],
-    [10, { field: "foes[0][0].on[1]" }], [11, { after: "foes[0][0].on" }], [51, { after: "foes[1][2].on" }],
-    [52, { after: "foes" }], [63, { field: "far" }]]) assert.deepEqual(locate(world, byte), expected, `byte ${byte}`)
+  const places = type => type.fields.map(({ name, at, counts, type }) => [name, at, type.size, ...counts])
+  assert.deepEqual(places(world), [["tick", 0, 4], ["foes", 4, 8, 2, 3], ["far", 56, 8]])
+  assert.deepEqual(places(world.fields[1].type), [["x", 0, 4], ["kind", 4, 1], ["on", 5, 1, 2]])
   // A layout that disagrees with the compiler's own numbers is not used.
   assert.equal(layouts(header.replace("== 64", "== 72")).get("g_World"), undefined)
   assert.equal(layouts(header.replace("double far", "g_Odd far")).get("g_World"), undefined)
@@ -415,6 +417,11 @@ async function adoption() {
   assert.equal(first.words, swapped.words, "the size cannot tell these two apart")
   assert.match(refusal(first, swapped), /fields of World changed/)
   assert.match(refusal(first, { ...faster, keys: 7 }), /export.json changed keys/)
+  // The page and the preview each decide what needs a restart, so their lists must be the same.
+  const [page, preview] = [["platform/web/pixel-preview.mjs", /const BUILT = \[([^\]]*)\]/], ["tools/export/projects/src/dev_build.blood", /DEV_BUILT: \[str; \d+\] = \[([^\]]*)\]/]]
+    .map(([file, list]) => readFileSync(new URL("../../" + file, import.meta.url), "utf8").match(list)[1].match(/\w+/g))
+  assert.deepEqual(preview, page)
+  assert(page.length > 20)
 
   const live = await load(first, first.code, []), view = name => new Uint32Array(live.game.memory.buffer, live.at[name], live.size[name])
   const session = [live.at.run, 1, live.at.history, NOTES, live.at.previous, 1, live.at.output, 16]

@@ -1,0 +1,134 @@
+namespace bundle
+
+/// The page that these files make. The first one is the program.
+fn made_of(files: [(str, str)], options: Options) -> str needs { std.sys.Fs } fails { Invalid } {
+    for one in files {
+        std.sys.Fs.make_dir_all(folder(one.0)) ?? fail Invalid { message: "cannot make a folder for ${one.0}" }
+        std.sys.Fs.write_atomic(one.0, one.1) ?? fail Invalid { message: "cannot write ${one.0}" }
+    }
+    bundle(files[0].0, options)?
+}
+
+fn page(files: [(str, str)]) -> str {
+    provide { std.sys.MemFs } { try { made_of(files, Options {})? } catch { Invalid { message } => "refused: $message" } }
+}
+
+/// What becomes of one module without imports.
+fn just(text: str) -> str { page([("a.mjs", text.clone())]) }
+
+fn script(text: str) -> str {
+    provide { std.sys.MemFs } {
+        try { made_of([("a.mjs", text.clone())], Options { module: false })? } catch { Invalid { message } => "refused: $message" }
+    }
+}
+
+test "bundle: only what is used comes into the page, in the order in which the modules run" {
+    assert page([
+        ("a.mjs", "import { two as b } from './lib/b.mjs'\nconsole.log(b())"),
+        ("lib/b.mjs", "import './c.mjs'\nexport const one = 'gone'\nexport function two() { return 2 }\nexport class Three {}"),
+        ("lib/c.mjs", "console.log('first')")
+    ]) == "console.log(\"first\");function o(){return 2}console.log(o())"
+}
+
+test "bundle: names stay apart, also those of the browser" {
+    assert page([
+        ("a.mjs", "import { name } from './b.mjs'\nconst own = 1\nconsole.log(own + own, name, o)"),
+        ("b.mjs", "const own = window.x\nexport const name = own + own + own")
+    ]) == "let $=window.x,l=$+$+$;console.log(2,l,o)"
+}
+
+test "bundle: a file imported twice is there once, and a circle works" {
+    assert page([
+        ("a.mjs", "import { f } from './b.mjs'\nexport const g = n => n ? f(n - 1) : 'end'\nconsole.log(f(3))"),
+        ("b.mjs", "import { g } from './a.mjs'\nimport './c.mjs'\nexport function f(n) { return g(n) }"),
+        ("c.mjs", "import './b.mjs'\nconsole.log('c')")
+    ]) == "console.log(\"c\");function o($){return n($)}let n=$=>$?o($-1):\"end\";console.log(o(3));export{n as g};\n"
+}
+
+test "bundle: given values decide what stays" {
+    let text = "if (import.meta.PREVIEW !== false) console.log('preview')\nconst F = import.meta.SIZE * 2\nconsole.log(F, process.env.NODE_ENV)"
+    provide { std.sys.MemFs } {
+        assert made_of([("a.mjs", text)], Options { defines: [("import.meta.PREVIEW", "false"), ("import.meta.SIZE", "21")] })?
+            == "console.log(42,\"production\")"
+    }
+    assert just("const process = { env: { NODE_ENV: 'own' } }\nconsole.log(process, process.env.NODE_ENV)").contains("own")
+}
+
+test "bundle: text that nothing uses goes, however it is put together" {
+    assert just("const A = 'a', B = A + 'b', C = `$${B}c` + 1, D = C + B\nconsole.log(1)") == "console.log(1)"
+    assert just("const A = 'a', B = A + 'b', C = `$${B}c` + 1, D = C + B\nconsole.log(D)").contains("1")
+    // Joining an object asks it for its text, and mixing 1n with 1 is a mistake that has to stay one.
+    assert just("const loud = { toString() { alert(1) } }, A = loud + 'a'\nconsole.log(1)").contains("alert(1)")
+    assert just("const loud = { toString() { alert(1) } }, A = `$${loud}`\nconsole.log(1)").contains("alert(1)")
+    assert just("const A = 1n + 1\nconsole.log(1)").contains("1n+1")
+}
+
+test "bundle: a table in JSON is read and never run, and only its used parts stay" {
+    assert page([
+        ("a.mjs", "import { rows } from './t.json'\nconsole.log(rows[1])"),
+        ("t.json", "{\"rows\": [1, {\"two words\": -2}], \"other\": \"gone\"}")
+    ]) == "let o=[1,{\"two words\":-2}];console.log(o[1])"
+    assert page([("a.mjs", "import all from './t.json'\nconsole.log(all)"), ("t.json", "{\"b\": alert()}")]) != ""
+}
+
+test "bundle: a package gives its module for a browser" {
+    let files = [
+        ("a.mjs", "import { a } from 'p'\nimport { b } from '@who/q/lib/x'\nconsole.log(a, b)"),
+        ("node_modules/p/package.json", "{\"exports\": {\".\": {\"node\": \"./no.js\", \"import\": \"./yes\"}}}"),
+        ("node_modules/p/yes.js", "export const a = 1"),
+        ("node_modules/@who/q/package.json", "{\"exports\": {\"./lib/*\": \"./deep/*.js\"}}"),
+        ("node_modules/@who/q/deep/x.js", "export const b = 2")
+    ]
+    assert page(files) == "console.log(1,2)"
+    files[4].1 = "module.exports = { b: 2 }"
+    assert page(files).starts_with("refused: node_modules/@who/q/deep/x.js is a CommonJS module")
+}
+
+test "bundle: a plain script keeps its names to itself and cannot wait outside of a function" {
+    assert script("export const a = 1\nconsole.log(a)") == "(()=>{\"use strict\";console.log(1)})();\n"
+    assert script("\nawait 1") == "refused: a.mjs:2:1: 'await' outside of a function needs a page with a module, not --script"
+}
+
+test "bundle: a mistake is named with its place" {
+    for one in [
+        ("let a = 1\nlet a = 2", "a.mjs:2:5: 'a' is declared twice"),
+        ("function f(a) { let a }", "a.mjs:1:21: 'a' is declared twice"),
+        ("import { f } from './b.mjs'\nconst f = 1", "a.mjs imports ./b.mjs"),
+        ("{ function a() {} function a() {} }", "a.mjs:1:28: 'a' is declared twice"),
+        ("{ let a; { var a } }", "a.mjs:1:16: 'a' is declared twice"),
+        ("let a = (1", "a.mjs:1:11: "),
+        ("import { b } from './none.mjs'", "a.mjs imports ./none.mjs, and there is no none.mjs"),
+        ("import fs from 'node:fs'", "a.mjs imports node:fs, which a web page does not have"),
+        ("import x from 'nowhere'", "a.mjs imports nowhere, which is not installed beside it"),
+        ("import { c } from './a.mjs'", "a.mjs:1:10: a.mjs exports no 'c'"),
+        ("\n  eval('1')", "a.mjs:2:3: 'eval' is not supported"),
+        ("const b = await import('./b.mjs')", "a.mjs:1:17: import(\"./b.mjs\") would load a file")
+    ] {
+        let said = just(one.0)
+        let start = "refused: ${one.1}"
+        assert (if said.len() < start.len() { said } else { said[..start.len()].clone() }) == start
+    }
+}
+
+test "bundle: what may be declared twice still can" {
+    for text in ["function f(a) { var a; function b() {} function b() {} var b; return b }\nf()", "for (const a of b) { let a = 1; c(a) }",
+        "try { a() } catch (e) { const f = 1; b(f) }", "try { a() } catch (e) { let f = 1; f++; b(f) }", "function f(a) { { let a = 1; a++; g(a) } }\nf()"] {
+        assert !just(text).starts_with("refused")
+    }
+    assert just("try { a() } catch (e) { let f = 1; f++; b(f) }") == "try{a()}catch{let t=1;t++,b(t)}"
+}
+
+test "bundle: shorter forms mean the same" {
+    for one in [
+        ("console.log(1 + 2 * 3, 0.5, 1e21, 0xff, -0)", "console.log(7,.5,1e21,255,-0)"),
+        ("console.log('it\\'s', \"a\\nb\")", "console.log('it\\'s',\"a\\nb\")"),
+        ("if (a) { b() } else { c() }", "a?b():c()"),
+        ("if (a) b()\nif (a) return_()", "a&&b(),a&&return_()"),
+        ("if (false) { gone() } else stays()", "stays()"),
+        ("(0, a.b)()", "(0,a.b)()"),
+        ("a['b'] = { 'c': 1, 'd e': 2 }", "a.b={c:1,\"d e\":2}"),
+        ("export const f = function named() { return 1; other() }", "let t=function(){return 1};export{t as f};\n")
+    ] {
+        assert "${one.0} became ${just(one.0)}" == "${one.0} became ${one.1}"
+    }
+}

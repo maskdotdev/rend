@@ -8,8 +8,8 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { replay } from "../../tools/pixels/agent.mjs"
 import { root, web } from "../../tools/pixels/build.mjs"
-import { line } from "../../tools/pixels/line.mjs"
-import { preview } from "../../tools/pixels/preview.mjs"
+import { line } from "../connection/line.mjs"
+import { dev } from "./dev.mjs"
 
 const STEERS = "Space", ANEW = "KeyN"
 
@@ -147,7 +147,7 @@ async function play(browser, game, world, file) {
 /** The rules change under a running game. The world stays, and so does what it holds. */
 async function rules(browser, game, source) {
   let receipt = Promise.withResolvers()
-  const session = await preview(game.home, { target: "web", seed: 7, open: false, report(target, revision, error) {
+  const session = await dev(game.home, { report(target, revision, error) {
     if (error) receipt.reject(Error(error)); else if (target === "web") receipt.resolve()
   } })
   try {

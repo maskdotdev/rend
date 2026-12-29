@@ -222,3 +222,12 @@ test "a usual picture may be a link but not a broken one" {
         assert draw_told("bare", r#"{"renderer":"quads"}"#, "quads")?.1 == r#"{"frameWords":8232,"frameSpan":1,"presentation":{"atlas":"assets/atlas.png","quads":1024}}"#
     }
 }
+
+test "a broken material is called by its file" {
+    let two = std.json.Value.parse(r#"{"presentation":{"fragment":["@engine/shaders/water.frag","own.frag"]}}"#) ?? .Null
+    assert draw_named("line 3 of material file 1: a\nline 12 of material file 2", two) == "line 3 of @engine/shaders/water.frag: a\nline 12 of own.frag"
+    // Whatever names no file of the game stays as it was said.
+    for text in ["", "line 3", "of material file ", "of material file 0", "of material file 3 and", "of material file 99999999999999999999999"] {
+        assert draw_named(text, two) == text && draw_named(text, .Null) == text
+    }
+}

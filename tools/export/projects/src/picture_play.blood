@@ -1,0 +1,174 @@
+// Plays a recording for pictures. The module of the game says what to draw at a moment, or draws it, and picture_paint.blood
+// turns that into pixels. A sheet or a video is only kept once the recording has ended as it did for the player.
+namespace projects
+
+// The first word that a session puts out has this when a picture between two ticks makes sense.
+priv const PICTURE_SMOOTH: u64 = 16
+priv const PICTURE_DIVERGED: str = "Replay diverged from the recorded state."
+priv const PICTURE_FULL: u64 = 256 // the world after a tick. Less is on the way there from the one before
+
+/// What a module needs to draw: its own artwork, a background in pixels, and where the picture or the list of a frame goes.
+priv struct PictureView {
+    art: ModulePart, wall: ModulePart, screen: ModulePart, draw: u64,
+    /// The size that the function gets, whether a frame can be shorter than its memory, and whether outlines are left out.
+    size: u64, list: bool, plain: bool,
+}
+
+/// How close the pictures of one moment are. With `between` above 1 there are as many for each tick, as a fast display would
+/// show them. `fill` repeats a picture where players show nothing between two ticks. `look` has the detail and calm of a device
+/// in the bits of docs/drawing.md, and 0 is what every game draws without a choice.
+priv struct PicturePace { between: u64 = 1, fill: bool = false, look: u64 = 0 }
+
+/// The world at a moment. `part` counts the pictures on the way to a tick, and is 0 for the tick itself. Only that one has an
+/// outcome. `whole` says that players show nothing in between.
+priv struct PictureShot {
+    tick: u64, part: u64, whole: bool, press: Option<Press>, outcome: str = "", metrics: Vec<u32> = [], hash: u32 = 0, frame: Vec<u8>,
+}
+
+/// A build that plays a recording from moment to moment. `next` and `part` say which picture comes now. After a picture that
+/// the game did not draw, `trouble` says why and the rest is played without pictures, because a recording that ends
+/// differently explains more.
+priv struct PictureReel { seat: RunsSeat, view: PictureView, tick: u64 = 0, next: u64 = 0, part: u64 = 0, trouble: str = "" }
+
+/// How a recording ended.
+priv struct PictureEnd { outcome: str, metrics: Vec<u32>, hash: u32 }
+
+/// Why a game's own drawing was refused, by the word that it leaves behind.
+priv fn picture_refused(why: u64) -> str {
+    match why {
+        1 => "Raise presentation.quads.",
+        2 => "World.draw drew a side below 0 or an effect over 1000.",
+        3 => "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
+        4 => "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
+        5 => "Use at most 255 different clip boxes and open at most 255 at once.",
+        6 => "World.draw chose an empty picture place. Wait for World.loaded before choosing that page.",
+        7 => "Enable presentation.squares and pictures to draw square letters.",
+        _ => "Wasm refused rend_draw",
+    }
+}
+
+priv fn picture_room(m: WasmModule, mut machine: WasmMachine, words: u64) -> ModulePart fails { Invalid } {
+    let at = wasm_call(m, mut machine, "blood_alloc", [std.num.max(words, 1) * 4, 16])? & 0xffff_ffff
+    if at == 0 || at % 16 != 0 || at + 4 * words > machine.memory.len() { fail Invalid { message: "game.wasm could not allocate its buffers" } }
+    ModulePart { at, words }
+}
+
+/// The artwork that a game reads itself, or nothing. Every other picture belongs to its presentation.
+priv fn picture_art(root: str, project: std.json.Value) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    if !draw_truthy(field(project, "art")) { return [] }
+    let packed = player_bytes(art_build(root, project)?)?
+    if packed.len() < 4 { fail packet_invalid("Invalid game artwork size") }
+    let own = try { std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: PACKET_LIMIT })? } catch {
+        _ => fail packet_invalid("The game's own artwork is damaged"),
+    }
+    if own.len() % 4 != 0 { fail Invalid { message: "The artwork must contain whole words." } }
+    own
+}
+
+/// Opens a build. `live` plays the whole session, which knows what lies between two ticks.
+priv fn picture_reel(m: WasmModule, bytes: [u8], project: std.json.Value, art: [u8], tape: Recording, live: bool) -> PictureReel fails { Invalid } {
+    let names = core_keys(field(project, "metrics"))
+    // An earlier build may have measured something else.
+    if !names.is_empty() && !runs_measures(m, bytes, project, names)? { names = [] }
+    let seat = runs_seat(m, bytes, project, names, true, live, true)?
+    let area = typed_whole(project, "width") * typed_whole(project, "height")
+    let pixels = field(project, "frameWords").as_u64() ?? area
+    let sprites = picture_room(m, mut seat.machine, art.len() / 4)?
+    let wall = picture_room(m, mut seat.machine, if typed_flag(project, "backdrop") { area } else { 0 })?
+    let screen = picture_room(m, mut seat.machine, pixels)?
+    seat.machine.memory.copy_from_slice(sprites.at, art, 0, art.len())
+    if wasm_call(m, mut seat.machine, "rend_prepare", [sprites.at, sprites.words, wall.at, wall.words])? != 1 {
+        fail Invalid { message: "Wasm refused rend_prepare" }
+    }
+    let size = field(project, "frameSpan").as_u64()
+    let view = PictureView { art: sprites, wall, screen, draw: module_export(m, "rend_draw")?, size: size ?? pixels, list: size.is_some(),
+        plain: field(field(project, "presentation"), "outlines").as_bool() == .Some(false) }
+    let initial = if tape.until > tape.first { [word for word in tape.data[tape.first..tape.until]] } else { seat.game.initial.clone() }
+    runs_open(m, mut seat, tape.seed, tape.profile, tape.version.to_u64(), initial)?
+    let reel = PictureReel { seat, view }
+    picture_before(mut reel)
+    reel
+}
+
+/// Keeps the world before a tick for the pictures. A whole session does that itself.
+priv fn picture_before(mut reel: PictureReel) {
+    let room = reel.seat.room
+    if reel.seat.game.kept > 0 || room.before.words == 0 { return }
+    reel.seat.machine.memory.copy_within(room.before.at, room.world.at, 4 * room.world.words)
+}
+
+priv fn picture_step(m: WasmModule, mut reel: PictureReel, tape: Recording) fails { Invalid } {
+    let press = tape.input(reel.tick.to_u32())
+    picture_before(mut reel)
+    runs_step(m, mut reel.seat, press, tape.data[press.start..press.end])?
+    reel.tick += 1
+}
+
+/// What the game draws now, as bytes: packets, a list of quads or RGBA.
+priv fn picture_frame(m: WasmModule, mut reel: PictureReel, alpha: u64) -> Vec<u8> {
+    if reel.trouble != "" { return [] }
+    try { picture_drawn(m, mut reel, alpha)? } catch { Invalid { message } => { reel.trouble = message; [] } }
+}
+
+priv fn picture_drawn(m: WasmModule, mut reel: PictureReel, alpha: u64) -> Vec<u8> fails { Invalid } {
+    let v = reel.view
+    let r = reel.seat.room
+    let span = reel.seat.game.span
+    let drawn = runs_call(m, mut reel.seat.machine, "rend_draw", v.draw, [r.world.at, span, r.past.at, r.past.words, r.before.at, span,
+        v.art.at, v.art.words, v.wall.at, v.wall.words, alpha, v.screen.at, v.size, r.answer.at, RUNS_ANSWER])?
+    let memory = reel.seat.machine.memory.view_of()
+    if drawn != 1 { let why = if v.list { module_word(memory, v.screen.at, 2) } else { 0 }
+        // Rules from before a game had detail refuse the bits of a choice.
+        fail Invalid { message: if why == 0 && alpha > PICTURE_FULL { "This build offers no detail or calm. Leave out --detail and --calm to show it" } else { picture_refused(why) } }
+     }
+    let used = if v.list { module_used(memory, v.screen) } else { v.screen.words }
+    if used > v.screen.words { fail Invalid { message: "Invalid packet count" } }
+    if v.plain && picture_outlined(memory[v.screen.at..v.screen.at + 4 * used]) {
+        fail Invalid { message: "World.draw gave a sprite an outline. Take outlines out of presentation to show it." }
+    }
+    memory[v.screen.at..v.screen.at + 4 * used].to_vec()
+}
+
+/// Whether a sprite of a list has an outline, which a game can leave out of its shaders.
+priv fn picture_outlined(list: [u8]) -> bool {
+    for i in 0..module_word(list, 0, 32) {
+        let at = 40 + 8 * i
+        if module_word(list, 0, at + 7) & 255 == 1 && module_word(list, 0, at + 6) >> 10 & 1023 != 0 { return true }
+    }
+    false
+}
+
+/// How far the next picture is on the way to this tick after `part` others, or nothing when the tick itself comes next.
+priv fn picture_alpha(tick: u64, part: u64, whole: bool, pace: PicturePace) -> Option<u64> {
+    // Nothing comes before the start.
+    if tick == 0 || part + 1 >= pace.between || (whole && !pace.fill) { return .None }
+    .Some(if whole { PICTURE_FULL } else { (2 * PICTURE_FULL * (part + 1) + pace.between) / (2 * pace.between) })
+}
+
+/// Plays to the next of these moments and gives a picture of it, or nothing when all have been there.
+priv fn picture_next(m: WasmModule, mut reel: PictureReel, tape: Recording, moments: [u64], pace: PicturePace) -> Option<PictureShot> fails { Invalid } {
+    if reel.next == moments.len() { return .None }
+    let goal = moments[reel.next]
+    while reel.tick < goal { picture_step(m, mut reel, tape)? }
+    let tick = reel.tick
+    let whole = pace.between > 1 && (tick == 0 || module_word(reel.seat.machine.memory, reel.seat.room.answer.at, 0) & PICTURE_SMOOTH == 0)
+    if picture_alpha(tick, reel.part, whole, pace) is .Some(alpha) {
+        reel.part += 1
+        return .Some(PictureShot { tick, part: reel.part, whole, press: .None, frame: picture_frame(m, mut reel, alpha | pace.look) })
+    }
+    reel.part = 0
+    reel.next += 1
+    let press: Option<Press> = if tick < tape.length.to_u64() { .Some(tape.input(tick.to_u32())) } else { .None }
+    .Some(PictureShot { tick, part: 0, whole, press, outcome: runs_outcome(m, mut reel.seat)?, metrics: runs_observe(m, mut reel.seat)?,
+        hash: runs_hash(reel.seat), frame: picture_frame(m, mut reel, PICTURE_FULL | pace.look) })
+}
+
+/// Plays the rest and compares the end with that of the recording.
+priv fn picture_end(m: WasmModule, mut reel: PictureReel, tape: Recording) -> PictureEnd fails { Invalid } {
+    while reel.tick < tape.length.to_u64() { picture_step(m, mut reel, tape)? }
+    let hash = runs_hash(reel.seat)
+    if hash != tape.final_hash { fail Invalid { message: PICTURE_DIVERGED } }
+    if reel.trouble != "" { fail Invalid { message: reel.trouble.clone() } }
+    PictureEnd { outcome: runs_outcome(m, mut reel.seat)?, metrics: runs_observe(m, mut reel.seat)?, hash }
+}

@@ -1,0 +1,313 @@
+namespace projects
+
+/// Why this text names no moments of a recording with 10 inputs.
+priv fn pictures_unnamed(text: str) -> str { try { "${sheet_moments(text, 10)?.len()} moments" } catch { Invalid { message } => message.clone() } }
+
+/// Options as name, value, name, value.
+priv fn pictures_options(words: [str]) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for i in 0..words.len() / 2 { out.insert(words[2 * i].clone(), words[2 * i + 1].clone()) }
+    out
+}
+
+priv fn pictures_close(words: [str]) -> str {
+    let made = try { shots_close(pictures_options(words))? } catch { Invalid { message } => return message.clone() }
+    let close = made ?? return "the usual sheet"
+    let view = if close.view is .Some(v) { "${v.x},${v.y},${v.w},${v.h} x${v.zoom}" } else { "all" }
+    "${if close.video { "video" } else { "sheet" }} between ${close.between} slow ${close.slow} of $view"
+}
+
+priv fn pictures_film(move named: Option<Vec<u64>>, length: u64, between: u64) -> str {
+    try { "${shots_footage(move named, length, between)?.len()} ticks" } catch { Invalid { message } => message.clone() }
+}
+
+/// Every picture of these moments as TICK:ALPHA, with a ! where players show nothing between two ticks. `stands` begins with the
+/// first tick that nobody blends.
+priv fn pictures_paced(moments: [u64], stands: u64, pace: PicturePace) -> str {
+    let out = ""
+    for tick in moments {
+        let whole = pace.between > 1 && (tick == 0 || tick >= stands)
+        let part = 0u64
+        while picture_alpha(tick, part, whole, pace) is .Some(alpha) {
+            part += 1
+            out = "$out ${sheet_when(tick, part, pace.between)}:$alpha${if whole { "!" } else { "" }}"
+        }
+        out = "$out $tick${if whole { "!" } else { "" }}"
+    }
+    out.trim().clone()
+}
+
+/// A picture of one color in red, green and blue.
+priv fn pictures_plain(width: u64, height: u64, level: u8) -> Vec<u8> { Vec.filled(3 * width * height, level) }
+
+/// Whether this level is gray in exactly this box of a page.
+priv fn pictures_has(s: Sheet, level: u8, x: u64, y: u64, w: u64, h: u64) -> bool {
+    let found = 0u64
+    for i in 0..s.width * s.height {
+        if s.data[3 * i] != level || s.data[3 * i + 1] != level || s.data[3 * i + 2] != level { continue }
+        let column = i % s.width
+        let row = i / s.width
+        if column < x || column >= x + w || row < y || row >= y + h { return false }
+        found += 1
+    }
+    found == w * h
+}
+
+priv fn pictures_run() -> SheetRun { SheetRun { game: "lamp", seed: 3, inputs: 10, outcome: "win" } }
+
+test "pictures: the usual moments show the whole run and then its end from closer" {
+    assert sheet_story(3600) == [0, 696, 1392, 2088, 2784, 3480, 3540, 3570, 3600]
+    let short = sheet_story(80)
+    assert short.len() == 9 && short[0] == 0 && short[8] == 80
+    // A short run repeats nothing.
+    assert sheet_story(2) == [0, 1, 2] && sheet_story(1) == [0, 1]
+    assert sheet_spread(10, 1) == [10] && sheet_spread(10, 2) == [0, 10] && sheet_spread(10, 3) == [0, 5, 10]
+}
+
+test "pictures: ranges, steps and single moments mix in any order and repeat nothing" {
+    assert sheet_moments("7,2-4, 0 ,3", 10)? == [0, 2, 3, 4, 7]
+    assert sheet_moments("0-10/4", 10)? == [0, 4, 8] && sheet_moments("5-5", 10)? == [5] && sheet_moments("9-10/3", 10)? == [9]
+    assert sheet_moments("0-10/99999999999999999999999", 10)? == [0]
+    for text in ["", "1-", "1-2-3", "1-4/", "-1", "1.5", "8-11"] { assert pictures_unnamed(text).starts_with("--at must be a whole number from 0 to 10") }
+    for text in ["4-1", "1-4/0"] { assert pictures_unnamed(text) == "--at $text names no moments. Write FROM-TO or FROM-TO/STEP" }
+}
+
+test "pictures: those between two ticks lead up to the tick, and only where players show them" {
+    assert pictures_paced([2, 3], 9, PicturePace { between: 4 }) == "1.25:64 1.5:128 1.75:192 2 2.25:64 2.5:128 2.75:192 3"
+    // Nothing comes before the first moment, and a world that players do not blend has whole ticks.
+    assert pictures_paced([0, 4, 5], 5, PicturePace { between: 2 }) == "0! 3.5:128 4 5!"
+    assert pictures_paced([6], 5, PicturePace { between: 2, fill: true }) == "5.5:256! 6!"
+    assert pictures_paced([2, 6], 5, PicturePace {}) == "2 6"
+    assert pictures_paced([0, 1], 5, PicturePace { between: 2, fill: true }) == "0! 0.5:128 1"
+    assert pictures_paced([1], 5, PicturePace { between: 3 }) == "0.333:85 0.667:171 1"
+    for between in [1u64, 2, 3, 8] { for moments in [[0u64, 1, 2], [4u64, 5, 7]] {
+        assert shots_count(moments, between) == pictures_paced(moments, 9, PicturePace { between, fill: true }).split(" ").len()
+    } }
+}
+
+test "pictures: options that do nothing here are refused" {
+    assert pictures_close(["sheet", "a.png"]) == "the usual sheet"
+    assert pictures_close(["sheet", "a.png", "crop", "1, 2,3,4"]) == "sheet between 1 slow 1 of 1,2,3,4 x1"
+    assert pictures_close(["sheet", "a.MP4", "slow", "4", "between", "2"]) == "video between 2 slow 4 of all"
+    for one in [("zoom", "2", "Add --crop"), ("slow", "2", "ends in .mp4"), ("crop", "1,2,3", "X,Y,WIDTH,HEIGHT"), ("crop", "1,2,0,4", "crop width must be a whole number from 1 "),
+        ("crop", "-1,2,3,4", "crop X must be"), ("between", "0", "--between must be"), ("between", "9", "--between must be")] {
+        assert pictures_close(["sheet", "a.png", one.0.clone(), one.1.clone()]).contains(one.2)
+    }
+    assert pictures_close(["sheet", "a.png", "crop", "0,0,9,9", "zoom", "9"]).contains("--zoom must be a whole number from 1 to 8")
+}
+
+/// The bits for a device, or why there are none.
+priv fn pictures_look(words: [str], shown: str) -> str {
+    let project = std.json.Value.parse("{\"title\":\"Moth\",\"presentation\":$shown}") ?? .Null
+    let given = pictures_options(words)
+    try { shots_offered(given, project)?; "${shots_look(given)?}" } catch { Invalid { message } => message.clone() }
+}
+
+test "pictures: a device draws only what its game offers" {
+    let offered = r#"{"detail":true}"#
+    for (words, bits) in [(["detail", "high"].to_vec(), "0"), (["detail", "balanced"].to_vec(), "65536"), (["detail", "low"].to_vec(), "131072"),
+        (["calm", ""].to_vec(), "262144"), (["detail", "low", "calm", ""].to_vec(), "393216")] {
+        for kind in ["frame", "sheet"] {
+            let all = words.clone()
+            all.push(kind.clone())
+            all.push("a.png")
+            assert pictures_look(all, offered) == bits
+        }
+        assert pictures_look(words, offered) == "--detail and --calm go with --frame or --sheet"
+    }
+    assert pictures_look(["frame", "a.png", "detail", "ultra"], offered) == "--detail must be high, balanced or low"
+    assert pictures_look(["frame", "a.png", "calm", "", "target", "web"], offered) == "--detail and --calm draw without a player. Leave out --target"
+    for shown in ["null", "{}", r#"{"detail":false}"#] {
+        assert pictures_look(["frame", "a.png", "calm", ""], shown) == "Moth draws the same everywhere. Set presentation.detail in its export.json to offer a choice"
+    }
+    for op in ["fork", "inspect"] { for key in LOOK_OPTIONS { assert !recording_option(op, key) && recording_option("replay", key) } }
+}
+
+test "pictures: a video is one stretch without gaps and has an end" {
+    assert shots_footage(.None, 2, 1)? == [0, 1, 2] && shots_footage(.Some([4, 5]), 9, 8)? == [4, 5]
+    assert pictures_film(.Some([1, 3]), 9, 1) == "A video shows one stretch without gaps. Write --at FROM-TO"
+    assert pictures_film(.None, 3600, 1).contains("up to 3600 pictures, and these are 3601.")
+    // The start has no picture before it.
+    assert pictures_film(.None, 514, 7) == "515 ticks"
+    assert pictures_film(.Some([1, 2, 3]), 9, 1201).contains("these are 3603.")
+}
+
+test "pictures: a sheet holds every moment, its label and nothing outside its edges" {
+    for count in [1u64, 2, 5, 11] {
+        let size = sheet_cells(40, 20, count)
+        let cells: Vec<SheetCell> = [SheetCell { tick: i, keys: "Space", facts: ["sum $i"], picture: pictures_plain(size.width, size.height, (i + 100).to_u8()) } for i in 0..count]
+        let page = sheet_layout(pictures_run(), ["sum 21"], "", cells, size)
+        assert page.data.len() == 3 * page.width * page.height && page.width <= SHEET_WIDE
+        assert size.width >= 480 && size.height == size.width / 2
+        let tall = size.height + 2 * SHEET_LINE + 2 * SHEET_GAP
+        let top = page.height - (count + size.columns - 1) / size.columns * tall
+        for i in 0..count {
+            assert pictures_has(page, (i + 100).to_u8(), 8 + i % size.columns * (size.width + 8), top + i / size.columns * tall, size.width, size.height)
+        }
+        let ink = 0u64
+        for i in 0..page.width * page.height { if page.data[3 * i] == 236 && page.data[3 * i + 2] == 240 { ink += 1 } }
+        assert ink > 1000
+    }
+    // One picture keeps its size.
+    let one = sheet_cells(1200, 600, 1)
+    assert one.columns == 1 && one.width == 1200 && one.height == 600
+}
+
+test "pictures: close-ups keep their size, fill the sheet from the left and say how many fit" {
+    assert sheet_grid(99, 100, 50, 1).columns == 14 && sheet_grid(3, 100, 50, 1).columns == 3
+    assert sheet_grid(3, 20, 20, 1).cell == 96 && sheet_grid(1, 2000, 50, 1).most == 0
+    for rows in [1u64, 2] {
+        let most = sheet_grid(1, 100, 50, rows).most
+        let row: Vec<SheetCell> = [SheetCell { tick: 1, picture: pictures_plain(100, 50, 200) } for _ in 0..rows]
+        let shots: Vec<Vec<SheetCell>> = [row.clone() for _ in 0..most]
+        let names: Vec<str> = if rows > 1 { ["a", "b"] } else { [] }
+        let full = sheet_strip(pictures_run(), shots, 1, 100, 50, names, [])
+        assert full.width <= SHEET_WIDE && full.height <= SHEET_TALL && full.height > 2800
+    }
+    let shots: Vec<Vec<SheetCell>> = [[SheetCell { tick: i, picture: pictures_plain(100, 50, (i + 200).to_u8()) }] for i in 0..16]
+    let one = sheet_strip(pictures_run(), shots, 1, 100, 50, [], [])
+    let tall = 50u64 + 2 * 20 + 2 * 8
+    let top = one.height - 2 * tall
+    assert pictures_has(one, 200, 8, top, 100, 50) && pictures_has(one, 213, 8 + 13 * 108, top, 100, 50)
+    assert pictures_has(one, 215, 116, top + tall, 100, 50)
+    let pairs: Vec<Vec<SheetCell>> = [[SheetCell { tick: i, picture: pictures_plain(100, 50, (200 + 2 * i + n).to_u8()) } for n in 0..2] for i in 0..2]
+    let two = sheet_strip(pictures_run(), pairs, 1, 100, 50, ["build one", "against two"], [])
+    // Every row has a line above it for the name of its build.
+    let high = two.height - 2 * (tall + 20) + 20
+    assert pictures_has(two, 200, 8, high, 100, 50) && pictures_has(two, 202, 116, high, 100, 50)
+    assert pictures_has(two, 201, 8, high + tall + 20, 100, 50) && pictures_has(two, 203, 116, high + tall + 20, 100, 50)
+}
+
+test "pictures: a video has even sides and two builds beside each other" {
+    let versions: Vec<SheetCell> = [SheetCell { tick: 2, part: 1, picture: pictures_plain(75, 33, (200 + n).to_u8()) } for n in 0..2]
+    let film = sheet_still(versions, 4, 75, 33, ["one", "two"])
+    assert film.width % 2 == 0 && film.height % 2 == 0 && film.data.len() == 3 * film.width * film.height
+    assert (film.width, film.height) == sheet_still_size(75, 33, 2)
+    assert pictures_has(film, 200, 8, 28, 75, 33) && pictures_has(film, 201, 8 + 104, 28, 75, 33)
+}
+
+test "pictures: one is averaged, repeated or kept, and never shifted" {
+    // The same sums written plainly, for sizes that no whole number connects.
+    for one in [(1027u64, 5u64, 512u64, 2u64), (700, 3, 512, 2), (320, 4, 512, 6), (200, 2, 400, 4), (9, 9, 9, 9), (1024, 4, 512, 2)] {
+        let (w, h, wide, high) = one
+        let from: Vec<u8> = [((i * 37 + (i >> 5)) & 255).to_u8() for i in 0..4 * w * h]
+        let made = sheet_fit(from, w, h, wide, high)
+        assert made.len() == 3 * wide * high
+        for y in 0..high { for x in [0u64, 1, 7, wide / 2, wide - 1] { for k in 0..3u64 {
+            if x >= wide { continue }
+            // In whole parts: each old pixel is `wide` parts wide and `high` parts high, and a new one covers w x h of them.
+            let sum = 0u64
+            for line in 0..h { for at in 0..w {
+                let down = std.num.min((line + 1) * high, (y + 1) * h).saturating_sub(std.num.max(line * high, y * h))
+                let across = std.num.min((at + 1) * wide, (x + 1) * w).saturating_sub(std.num.max(at * wide, x * w))
+                sum += from[4 * (line * w + at) + k].to_u64() * down * across
+            } }
+            let found = made[3 * (y * wide + x) + k].to_u64()
+            // Halves may fall to either side.
+            assert 2 * w * h * found <= 2 * sum + w * h + 1 && 2 * sum <= 2 * w * h * found + w * h + 1
+        } } }
+    }
+    // White and black columns become gray.
+    let columns: Vec<u8> = [if i / 4 % 2 == 0 { 200u8 } else { 0u8 } for i in 0..16384u64]
+    assert sheet_fit(columns, 1024, 4, 512, 2) == Vec.filled(3 * 512 * 2, 100u8)
+}
+
+test "pictures: a PNG holds the same pixels" {
+    for channels in [3u64, 4] {
+        let data: Vec<u8> = [((i * 91 + (i >> 3)) & 255).to_u8() for i in 0..7 * 5 * channels]
+        let back = texture_png(sheet_png(7, 5, data, channels), "a.png")?
+        assert back.width == 7 && back.height == 5
+        for i in 0..35u64 {
+            for k in 0..3u64 { assert (back.pixels[i] >> (8 * k).to_u32()) & 255 == data[i * channels + k].to_u32() }
+            assert back.pixels[i] >> 24 == if channels == 4 { data[4 * i + 3].to_u32() } else { 255 }
+        }
+    }
+}
+
+test "pictures: labels stay short enough for their picture" {
+    assert sheet_short("Space Left", 120) == "Space Left" && sheet_short("Space Left Up", 120) == "Space Le.."
+    assert sheet_wrap(["one", "two", "three"], 12 * 8) == ["one  two", "three"]
+    assert sheet_when(7, 0, 4) == "7" && sheet_when(488, 1, 4) == "487.25" && sheet_when(1, 7, 8) == "0.875"
+    assert sheet_tick(488, 1, 4) == 487.25 && sheet_tick(7, 0, 4) == 7.0
+}
+
+/// Asks a program that opened a browser the way its page does, except for what `more` changes.
+priv fn pictures_ask(mut b: Browser, more: ServeRequest) -> str needs { std.sys.Fs } {
+    let request = more.clone()
+    if request.method == "" { request.method = "GET" }
+    if request.host == "" { request.host = b.url[7..].clone() }
+    let reply = browser_route(mut b, request) ?? return "waits"
+    "${reply.status} ${reply.kind} ${std.num.min(reply.body.len(), 100)}"
+}
+
+/// Finds a browser among these files of a computer, or says which programs would do.
+priv fn pictures_found(files: [str], names: [(str, str)]) -> str fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from(names)?) } {
+        for file in files { path_put(file, "x")? }
+        try { browser_find()? } catch { Invalid { message } => message.clone() }
+    }
+}
+
+priv fn pictures_mac(asked: str) -> Vec<(str, str)> { [("HOME", "/h"), ("REND_OS", "darwin"), ("REND_BROWSER", asked.clone())] }
+
+test "pictures: the browser that is asked for comes first, then the newest small one and then what is installed" {
+    let cache = "/h/Library/Caches/ms-playwright"
+    let old = "$cache/chromium_headless_shell-1187/chrome-mac/headless_shell"
+    let new = "$cache/chromium_headless_shell-1200/chrome-headless-shell-mac-arm64/chrome-headless-shell"
+    let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    let own = "/h/Applications/Chromium.app/Contents/MacOS/Chromium"
+    let mac = pictures_mac("")
+    assert pictures_found([old.clone(), new.clone(), "$cache/chromium-1300/chrome-mac/Chromium", chrome.clone()], mac)? == new
+    assert pictures_found([old.clone(), chrome.clone()], pictures_mac("/my/own"))? == "/my/own"
+    assert pictures_found([own.clone(), chrome.clone()], mac)? == chrome && pictures_found([own.clone()], mac)? == own
+    assert pictures_found([], mac)?.contains("REND_BROWSER")
+    let linux = "/p/chromium_headless_shell-9/chrome-linux/headless_shell"
+    assert pictures_found([linux.clone()], [("HOME", "/h"), ("REND_OS", "linux"), ("PLAYWRIGHT_BROWSERS_PATH", "/p")])? == linux
+}
+
+test "pictures: only the page that was opened hears from the program, and only what it needs" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let project = parse_settings(r#"{"name":"lamp","width":40,"height":20,"renderer":"quads","presentation":{"quads":8},"pictures":{"first":2,"places":3,"files":["engine/shaders/draw.frag"]}}"#)?
+        let b = browser_start(root, project, [1, 2, 3], "/usr/bin/false", [])?
+        let home = b.path.clone()
+        let own = b.url.clone()
+        let said: Vec<str> = []
+        for path in ["$home", "${home}art", "${home}quads.mjs", "${home}picture/1", "/", "/art", "${home}picture/2", "${home}picture/0", "${home}../../rend", "${home}surface.mjs"] {
+            said.push(pictures_ask(mut b, ServeRequest { path: path.clone() }))
+        }
+        let refused: Vec<str> = []
+        for host in ["127.0.0.1", "localhost${own[16..]}", "evil.example"] { refused.push(pictures_ask(mut b, ServeRequest { path: "${home}art", host: host.clone() })) }
+        for origin in ["null", "https://evil.example"] { refused.push(pictures_ask(mut b, ServeRequest { method: "POST", path: "${home}next", origin: .Some(origin.clone()) })) }
+        let unheard = b.waits.is_none()
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("ab")
+        let part = pictures_ask(mut b, ServeRequest { method: "POST", path: "${home}part", origin: .Some(own.clone()), body: bytes.clone() })
+        let next = pictures_ask(mut b, ServeRequest { link: 7, method: "POST", path: "${home}next", origin: .Some(own), body: move bytes })
+        let heard = b.said.to_str() ?? ""
+        let waits = b.waits
+        browser_close(move b)
+        assert said[0] == "200 text/html; charset=utf-8 100" && said[1] == "200 application/octet-stream 3"
+        assert said[2] == "200 text/javascript 100" && said[3] == "200 image/png 100"
+        for i in 4..said.len() { assert said[i].starts_with("404 ") }
+        for one in refused { assert one.starts_with("403 ") }
+        assert unheard && part.starts_with("200 ") && next == "waits" && heard == "abab" && waits == .Some(7)
+    }
+}
+
+test "pictures: a browser that is missing or ends by itself is named, and leaves nothing behind" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let project = parse_settings(r#"{"name":"lamp","width":40,"height":20,"renderer":"quads","presentation":{"quads":8}}"#)?
+        for file in ["/usr/bin/false", "/nowhere/to/be/found"] {
+            let b = browser_start(root, project, [], file, [])?
+            let dir = b.dir.clone()
+            let why = match try { browser_ready(move b)? } {
+                .Ok(made) => { browser_close(move made); "" },
+                .Err(Invalid { message }) => message,
+            }
+            assert why.starts_with("The browser ended by itself.") && !(std.sys.Fs.exists(dir)?)
+            assert file == "/usr/bin/false" || why.contains(file)
+        }
+    }
+}

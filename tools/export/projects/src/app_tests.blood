@@ -1,0 +1,98 @@
+namespace projects
+
+// The settings of the Mac player. tests/pixels/packets.mjs and its neighbors open the apps that come out of them.
+
+priv const APP_TEST: str = r#"{"name":"moth","title":"Moth","display":"Moth & \"Lamp\" \\","id":"dev.rend.moth","width":320,"height":180,"words":40,
+    "history":3,"keys":255,"home":"games/moth","renderer":"quads","demo":true,"bindings":{"Space":1,"KeyA":4,"KeyB":0},
+    "controls":{"primary":1,"secondary":2,"point":3,"blur":4,"confirm":5,"left":6,"right":7,"up":8,"down":9},
+    "tape":{"magic":["MOT1","MOT2"],"profile":255,"extension":"rmt"},"save":{"mac":"moth.save"},"presentation":{"quads":true,"clips":true}}"#
+
+priv fn app_changed(changes: str) -> std.json.Value {
+    let project = html_json(APP_TEST)
+    let given = html_json(changes)
+    for name in core_keys(given) { project = assess_with(project, name, field(given, name)) }
+    project
+}
+
+priv fn app_told(changes: str, options: str) -> str {
+    try { "version ${app_asked(app_changed(changes), html_json(options), true)?.version}" } catch { Invalid { message } => message.clone() }
+}
+
+test "the C code gets the names, sizes and keys of a project" {
+    let text = try { app_header(app_changed("{}"))? } catch { Invalid { message } => message.clone() }
+    for line in [
+        "#pragma once\n#define REND_NAME \"moth\"\n", "REND_DISPLAY \"Moth & \\\"Lamp\\\" \\\\\"\n", "REND_FRAME_WORDS 57600\n", "REND_FRAME_SPAN 57600\n",
+        "REND_WORDS 40\n", "REND_WORLD_SPAN 40\n", "REND_ART 1\n", "REND_DEMO 1\n", "REND_PAD 0\n", "REND_CUES 0\n",
+        "REND_KEYS {[49] = 1u, [0] = 4u}\n", "REND_TAPE_VERSION 2\n", "REND_TAPE_EXTENSION \"rmt\"\n", "REND_SAVE \"moth.save\"\n", "REND_DOWN 9u\n",
+    ] { assert text.contains(line) }
+    assert !text.contains("REND_GAME_ID")
+    let kept = try { app_header(app_changed(r#"{"typed":true,"frameWords":9,"bindings":{},"save":{"words":4,"schema":2},"audio":{"count":3,"table":5,"rate":8000}}"#))? } catch { Invalid { message } => message.clone() }
+    for line in ["REND_FRAME_WORDS 9\n#define REND_FRAME_SPAN 9\n", "REND_WORLD_SPAN 1\n", "REND_KEYS {0}\n", "REND_SAVE \"\"\n",
+        "REND_GAME_ID \"dev.rend.moth\"\n", "REND_SAVE_SCHEMA 2u\n", "REND_CUES 3\n", "REND_CUE_RATE 8000\n"] { assert kept.contains(line) }
+    let reserved = try { app_header(app_changed(r#"{"bindings":{"KeyV":1}}"#))? } catch { Invalid { message } => message.clone() }
+    assert reserved == "KeyV is reserved for saving a replay"
+}
+
+test "the C code gets the recording format" {
+    let plain = app_tape(app_changed("{}"))
+    for line in ["#define TAPE_MAGICS 827608909u, 844386125u\n", "TAPE_VERSIONS 2u\n", "TAPE_WORLD_WORDS 40u\n", "TAPE_WIDTH 320u\n", "TAPE_MAX_KEYS 255u\n",
+        "TAPE_MAX_TICKS 216000u\n", "TAPE_Y_SHIFT 10u\n", "TAPE_RUN_SHIFT 20u\n", "TAPE_FINAL_HASH, TAPE_CHECKSUM, TAPE_HEADER_WORDS };\n"] { assert plain.contains(line) }
+    assert !plain.contains("TAPE_ENGINE")
+    let heard = app_tape(app_changed(r#"{"messages":{"words":8,"queue":4},"fingers":10,"wheel":true,"screen":{"kind":1,"words":6,"max":[2048,1200]},"save":{"words":4}}"#))
+    for line in ["TAPE_ENGINE [1] = 6, [2] = 10, ", "[7] = 4\n", "TAPE_MESSAGE_WORDS 8u\n", "TAPE_QUEUE 4u\n", "TAPE_BAG 7u\n", "TAPE_SCREEN 7u\n", "TAPE_FINGERS 10u\n",
+        "TAPE_WIDTH 2048u\n", "TAPE_Y_SHIFT 11u\n", "TAPE_RUN_SHIFT 22u\n"] { assert heard.contains(line) }
+}
+
+test "a Mac app that cannot exist is refused" {
+    let cases: Vec<(str, str, str)> = [
+        ("{}", "{}", "version 1"), ("{}", r#"{"version":99999999}"#, "version 99999999"),
+        ("{}", r#"{"version":0}"#, "version must be from 1 to 99999999"), ("{}", r#"{"version":1.5}"#, "version must be from 1 to 99999999"),
+        ("{}", r#"{"qa":true}"#, "A QA build needs both qa and qaHeader"), ("{}", r#"{"qaHeader":"a.h"}"#, "A QA build needs both qa and qaHeader"),
+        ("{}", r#"{"preview":true,"updates":true}"#, "Choose only one of QA, preview and updates"),
+        (r#"{"typed":true}"#, r#"{"rematch":true,"preview":true}"#, "Practice needs a standalone recording"),
+        ("{}", r#"{"rematch":true,"preview":true}"#, "version 1"),
+        (r#"{"save":{"words":2}}"#, r#"{"updates":true}"#, "The Mac update trial cannot isolate bounded saves yet."),
+        (r#"{"typing":{"kind":3}}"#, "{}", "The Mac player has no text fields yet. Use --target web."),
+        (r#"{"pictures":{}}"#, "{}", "The standalone Metal player cannot stream pictures. Export with --target macos for SDL or --target web."),
+        (r#"{"messages":{"queue":2}}"#, "{}", "The native Mac player cannot run games with messages yet. Use the web or portable player."),
+    ]
+    for one in cases { assert app_told(one.0, one.1) == one.2 }
+    let elsewhere = try { "version ${app_asked(app_changed("{}"), html_json("{}"), false)?.version}" } catch { Invalid { message } => message.clone() }
+    assert elsewhere == "Moth for Mac requires macOS 15 on Apple silicon. Build the web player here."
+}
+
+test "each kind of app gets its own flags and name" {
+    let plain = AppAsk { practice: false, qa: false, header: "", version: 3, preview: false, updates: false }
+    let project = app_changed("{}")
+    let flags = std.text.join(app_flags("/r", project, plain, "/i", "/g", "/x"), " ")
+    for part in [" -Oz ", " -DREND_CLIPS -DREND_PACKED -DREND_QUADS ", "/pixel_quads.m ", " -framework Metal ", " /g/game.a ", " -lz -o /x"] { assert flags.contains(part) }
+    for part in ["REND_QA", "REND_PREVIEW", "REND_TRIAL", "OpenGL", "IOKit", "AudioToolbox"] { assert !flags.contains(part) }
+    assert app_name(project, plain) == "Moth & \"Lamp\" \\.app"
+    let tested = AppAsk { qa: true, practice: true, ..plain.clone() }
+    assert app_name(project, tested) == "Moth Test.app"
+    let sprites = std.text.join(app_flags("/r", app_changed(r#"{"renderer":"sprites","pad":true,"audio":{"count":1},"presentation":{"largeAtlas":true}}"#), tested, "/i", "/g", "/x"), " ")
+    for part in [" -O3 ", " -DREND_QA ", " -DREND_TYPED_PRACTICE ", " -DREND_SPRITES -DREND_LARGE_ATLAS ", "/draw.c ", " -framework OpenGL ", "IOKit", "AudioToolbox"] { assert sprites.contains(part) }
+    let bare = std.text.join(app_flags("/r", app_changed(r#"{"presentation":null}"#), AppAsk { updates: true, ..plain.clone() }, "/i", "/g", "/x"), " ")
+    assert !flags.contains("REND_DETAIL")
+    let choice = app_flags("/r", app_changed(r#"{"presentation":{"quads":64,"detail":true}}"#), plain, "/i", "/g", "/x")
+    assert core_among(choice, "-DREND_DETAIL") && !core_among(choice, "-DREND_CLIPS")
+    assert bare.contains(" -DREND_TRIAL ") && !bare.contains("REND_PACKED") && !bare.contains("ImageIO")
+}
+
+test "the shaders of an app name their files and come with a sum" {
+    let parts = app_parts("#define REND_MATERIAL 1\n#line 4\nshared\n#line 4\nown", ["quads.frag", "water.frag"])
+    assert parts == [("tools/export/projects/src/packet.blood", "#define REND_MATERIAL 1\n"), ("quads.frag", "shared\n"), ("water.frag", "own")]
+    assert app_parts("a\n#line 4\nb", ["one"]) == [("one", "a\n"), ("the shader", "b")]
+}
+
+priv fn app_iconed(bytes: Vec<u8>) -> str { try { "${app_icon("a.icns", bytes.clone())?.len()} bytes" } catch { Invalid { message } => message.clone() } }
+
+test "an app takes only a whole icon" {
+    let name = std.bytes.of_str("icns")
+    let whole: Vec<u8> = [name[0], name[1], name[2], name[3], 0, 0, 0, 9, 1]
+    assert app_iconed(whole) == "9 bytes"
+    whole.push(2)
+    assert app_iconed(whole) == "a.icns made no ICNS"
+    assert app_iconed([0, 0, 0, 0, 0, 0, 0, 8]) == "a.icns made no ICNS"
+    assert app_iconed([]) == "a.icns made no ICNS"
+}

@@ -89,15 +89,7 @@ for (const [name, pkg, weight] of [
 }
 value("/machine.mjs", browserMachine())
 console.log("Preparing the local Rend exhibits…")
-execFileSync("bun", [
-  "--no-env-file",
-  "build",
-  "site/editor.mjs",
-  "--target=browser",
-  "--minify",
-  "--outfile",
-  join(output, "editor.mjs"),
-])
+execFileSync("./rend", ["bundle", "site/editor.mjs", "--out", join(output, "editor.mjs")])
 file("/editor.mjs", join(output, "editor.mjs"))
 for (const [name, game] of Object.entries(games)) {
   const path = await wasm(game, true)

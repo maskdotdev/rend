@@ -329,3 +329,18 @@ priv fn draw_prepared(atlas: std.json.Value) -> bool {
     if !draw_word(from, false) || from.len() > 48 || from.byte(0) < 97 { return false }
     !art.contains("/") && is_file(art, ["png"])
 }
+
+/// What a browser said about a broken shader, with the name of the file instead of its number. platform/web/quads.mjs
+/// counts the files of a material from one.
+priv fn draw_named(message: str, project: std.json.Value) -> str {
+    let parts = message.split("of material file ")
+    let files = stage_strings(field(field(project, "presentation"), "fragment"))
+    let out = parts[0].clone()
+    for part in parts[1..] {
+        let end = 0u64
+        while end < part.len() && part[end..end + 1] >= "0" && part[end..end + 1] <= "9" { end += 1 }
+        let n = std.num.parse_u64(part[..end]) ?? 0
+        out = "$out${if n == 0 || n > files.len() { "of material file ${part[..end]}" } else { "of ${files[n - 1]}" }}${part[end..]}"
+    }
+    out
+}
