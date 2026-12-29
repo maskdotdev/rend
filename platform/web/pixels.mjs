@@ -1177,7 +1177,7 @@ async function start() {
     decoder.worker.onerror = event => fail(Error(event.message || "The picture decoder stopped"));
   }
   if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); },
-    @VARIANTS@ && { game, at:allocate(128), worker:decoder.worker, mips });
+    @VARIANTS@ && { game, at:allocate(160), worker:decoder.worker, mips });
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, surface, listen, route));
   if (project.art) await unpackArt(await images);
   else artAt = allocate(1);

@@ -137,13 +137,13 @@ static const uint8_t *encode_detail(Decoder *d, unsigned w, unsigned h, unsigned
 static bool choose(Decoder *d, uint32_t *plan, uint32_t *guess) {
 #if defined(REND_COMPILED) || defined(REND_STREAM_LIBRARY)
     (void)d;
-    *guess = rend_residency(plan, 128);
+    *guess = rend_residency(plan, 160);
 #else
     wasm_function_inst_t fn = wasm_runtime_lookup_function(d->instance, "rend_residency");
-    uint32_t args[] = {d->address, 128};
-    SDL_memcpy(input(d), plan, 512);
+    uint32_t args[] = {d->address, 160};
+    SDL_memcpy(input(d), plan, 640);
     if (!fn || !wasm_runtime_call_wasm(d->env, fn, 2, args)) return false;
-    SDL_memcpy(plan, input(d), 512);
+    SDL_memcpy(plan, input(d), 640);
     *guess = args[0];
 #endif
     return true;

@@ -1,0 +1,225 @@
+// Measures texture streaming on a fixed way through large pages and writes down what every texture did:
+//
+//     ./rend blood run streaming.main -- OUT.json [NAME=FOLDER ...] [--rounds 5] [--sizes 4,6,8,64] [--webkit] [--slow]
+//
+// Without folders it builds this checkout. With folders of frozen pages, called route-SIZE.html and foxfire-SIZE.html, it
+// alternates them in one browser. Foxfire replays its pilot in the budgets of 4 and 8 MiB. Bytes of textures are what the page
+// asked for, not the memory of a card.
+namespace projects
+
+/// Walks through all phases in the page, so no message from outside delays a frame.
+priv const FLOW_WALK: str = r#"(async () => {
+  const wait = ms => new Promise(done => setTimeout(done, ms)), send = type => dispatchEvent(new Event(type))
+  const settled = async () => { for (let still = 0, moved = -1; still < 18;) { await wait(50); still = flow.moved === moved ? still + 1 : 0; moved = flow.moved } }
+  const phase = async (name, act) => { flow.say("begin", name); await act(); await settled(); flow.say("end") }
+  for (const [name, stops, ms] of [["open", 1, 600], ["look", 8, 700], ["walk", 5, 900], ["back", 6, 700], ["run", 9, 50]]) await phase(name, () => flow.press("Space", stops, ms))
+  // Recovery may wait longer after each repetition. Let it finish.
+  await phase("pressure", async () => { for (let i = 0; i < 2; i++) { send("memorypressure"); await wait(600); send("pageshow"); await wait(900) } await wait(2500) })
+  return "done" })()"#
+/// Watches the recording to its last tick. Then the player takes over, which must not count.
+priv const FLOW_REPLAY: str = r#"new Promise(done => {
+  const end = performance.now() + 120000
+  flow.say("begin", "foxfire")
+  requestAnimationFrame(function look() {
+    const wrong = document.getElementById("failure")?.textContent || (performance.now() > end ? "It takes longer than two minutes" : "")
+    if (!wrong && rendTest.stats().watching) return requestAnimationFrame(look)
+    flow.say("end")
+    done(wrong || "done") }) })"#
+
+priv struct FlowTimes { out: str = "", builds: Vec<(str, str)> = [], rounds: u64 = 5, sizes: Vec<u64> = [4, 6, 8, 64], webkit: bool = false, slow: bool = false }
+
+/// What a phase came to. Times add up both places and are in microseconds. `reduced` is time below the finest level that a stop
+/// reached, `levels` the levels times how long they showed, and `down` how often a place lost detail without a new stop.
+@derive(Copy)
+priv struct FlowSums { moved: u64, wasted: u64, peak: u64, blank: u64 = 0, preview: u64 = 0, reduced: u64 = 0, levels: u64 = 0, down: u64 = 0, missed: u64 = 0, worst: u64 = 0, time: u64 = 0 }
+
+priv struct FlowSample { engine: str, size: u64, build: str, names: Vec<str>, sums: Vec<FlowSums> }
+
+priv fn flow_options(args: [str]) -> FlowTimes fails { Invalid } {
+    let o = FlowTimes {}
+    let i = 0u64
+    while i < args.len() {
+        let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        match args[i] {
+            "--webkit" => o.webkit = true,
+            "--slow" => o.slow = true,
+            "--rounds" => {
+                o.rounds = std.num.parse_u64(next) ?? 0
+                if o.rounds == 0 { fail flow_wrong("--rounds needs a number from 1") }
+                i += 1
+            },
+            "--sizes" => {
+                o.sizes = []
+                for size in next.split(",") {
+                    let budget = std.num.parse_u64(size) ?? 0
+                    if budget == 0 { fail flow_wrong("--sizes needs budgets in MiB, such as 4,8") }
+                    o.sizes.push(budget)
+                }
+                i += 1
+            },
+            other => if other.starts_with("--") { fail flow_wrong("Unknown option $other") } else if o.out == "" { o.out = other.clone() } else {
+                let cut = other.find("=") ?? fail flow_wrong("$other needs a name and a folder, such as before=.rend/qa/before")
+                o.builds.push((other[..cut].clone(), other[cut + 1..].clone()))
+            },
+        }
+        i += 1
+    }
+    if o.out == "" || o.out.contains("=") { fail flow_wrong("Name a file for the samples first") }
+    o
+}
+
+/// Works out the phases of a page from its frames.
+priv fn flow_sums(m: FlowMeter, refresh: u64) -> Vec<FlowSums> {
+    let out: Vec<FlowSums> = []
+    for phase in m.phases {
+        let sum = FlowSums { moved: phase.moved, wasted: phase.wasted, peak: phase.peak }
+        // The finest level that a stop reached is its final picture.
+        let best: Vec<(u64, Vec<u64>)> = []
+        let where: Vec<u64> = []
+        for frame in phase.frames {
+            let at = best.len()
+            for i in 0..best.len() { if best[i].0 == frame.stop { at = i } }
+            if at == best.len() { best.push((frame.stop, frame.levels.clone())) }
+            for i in 0..frame.levels.len() { best[at].1[i] = std.num.min(best[at].1[i], frame.levels[i]) }
+            where.push(at)
+        }
+        for n in 0..phase.frames.len() {
+            let frame = phase.frames[n]
+            sum.time += frame.time
+            sum.worst = std.num.max(sum.worst, frame.time)
+            let screens = (frame.time + refresh / 2) / std.num.max(refresh, 1)
+            if screens > 1 { sum.missed += screens - 1 }
+            for i in 0..frame.levels.len() {
+                let level = frame.levels[i]
+                if n > 0 && phase.frames[n - 1].stop == frame.stop && level > phase.frames[n - 1].levels[i] { sum.down += 1 }
+                let finest = best[where[n]].1[i]
+                if finest == FLOW_NONE { continue }
+                if level == FLOW_NONE { sum.blank += frame.time } else if level == 3 { sum.preview += frame.time }
+                if level > finest { sum.reduced += frame.time }
+                sum.levels += frame.time * (if level == FLOW_NONE { 4 } else { level })
+            }
+        }
+        out.push(sum)
+    }
+    out
+}
+
+priv fn flow_middle(list: Vec<u64>) -> u64 {
+    let sorted = list.clone()
+    sorted.sort()
+    if sorted.is_empty() { 0 } else { sorted[sorted.len() / 2] }
+}
+
+/// The median time between two frames, which is what a display of this computer takes.
+priv fn flow_refresh(m: FlowMeter) -> u64 {
+    let gaps: Vec<u64> = []
+    for phase in m.phases { for frame in phase.frames { gaps.push(frame.time) } }
+    flow_middle(gaps)
+}
+
+priv fn flow_ms(time: u64) -> str { report_fixed(time.to_f64() / 1000.0, 2) }
+
+/// A sample as JSON, with the levels that each stop ended with.
+priv fn flow_json(m: FlowMeter, sums: [FlowSums], head: str, refresh: u64, card: u64) -> str {
+    let phases: Vec<str> = []
+    for i in 0..sums.len() {
+        let s = sums[i]
+        let final: Vec<str> = []
+        let frames = m.phases[i].frames
+        for n in 0..frames.len() {
+            if n + 1 < frames.len() && frames[n + 1].stop == frames[n].stop { continue }
+            final.push("\"${frames[n].stop}\":[${std.text.join(["$level" for level in frames[n].levels], ",")}]")
+        }
+        phases.push(std.text.join(["\"${m.phases[i].name}\":{\"moved\":${s.moved},\"wasted\":${s.wasted},\"peak\":${s.peak},\"blank\":${flow_ms(s.blank)},\"preview\":${flow_ms(s.preview)},",
+            "\"reduced\":${flow_ms(s.reduced)},\"levels\":${flow_ms(s.levels)},\"regress\":${s.down},\"missed\":${s.missed},\"worst\":${flow_ms(s.worst)},\"ms\":${flow_ms(s.time)},\"final\":{${std.text.join(final, ",")}}}"], ""))
+    }
+    "{$head,\"refresh\":${flow_ms(refresh)},\"peak\":${m.peak},\"moved\":${m.moved},\"wasted\":${m.wasted},\"made\":${m.made},\"error\":$card,\"phases\":{${std.text.join(phases, ",")}}}"
+}
+
+/// Plays one page from the start and returns its meter and the last error of the card.
+priv fn flow_measured(mut c: Chrome, file: str, size: u64, rooms: bool, slow: bool) -> (FlowMeter, u64) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let view: Vec<u64> = if size == 4 { [640, 360] } else if size == 64 { [1280, 720] } else { [960, 540] }
+    let tab = c.open(view, FLOW_PAGE)?
+    if slow && !c.kit { let _ = c.order(tab, "Emulation.setCPUThrottlingRate", "{\"rate\":4}")? }
+    c.go(tab, "file://$file?test")?
+    c.until(tab, "window.rendTest ? \"ready\" : \"\"", "ready")?
+    let m = FlowMeter { room: if rooms { FLOW_ROOM } else { 0 } }
+    let said = c.say(tab, if rooms { FLOW_REPLAY } else { FLOW_WALK })?
+    if said != "done" { fail flow_wrong("$file stopped. $said") }
+    c.meter(tab, mut m)?
+    let card = explain_number(c.ask(tab, "document.getElementById(\"game\").getContext(\"webgl2\").getError()")?)
+    let _ = c.go(tab, "about:blank")?
+    (m, card)
+}
+
+/// The pages of this checkout in `dir`.
+priv fn flow_pages(root: str, dir: str, sizes: [u64]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    build_make(dir)?
+    for size in sizes {
+        flow_built(root, flow_route(root, "flowtime", size)?, "$dir/route-$size.html")?
+        if size != 4 && size != 8 { continue }
+        let project = flow_foxfire(root, "flowrooms", size)?
+        let world = flow_world(root, project)?
+        flow_built(root, project, "$dir/foxfire-$size.html", flow_pilot(mut world)?)?
+    }
+}
+
+/// Median and worst of one column.
+priv fn flow_column(sums: [FlowSums], unit: f64, places: u64, of: |FlowSums| -> u64) -> str {
+    let list: Vec<u64> = [of(sum) for sum in sums]
+    let most = 0u64
+    for one in list { most = std.num.max(most, one) }
+    let cells: Vec<str> = [if places == 0 { "${(one.to_f64() / unit + 0.5).to_u64()}" } else { report_fixed(one.to_f64() / unit, places) } for one in [flow_middle(list), most]]
+    std.text.join(cells, "/")
+}
+
+priv fn flow_table(samples: [FlowSample], o: FlowTimes) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = [["browser", "MiB", "phase", "build", "n", "moved MB", "wasted MB", "peak MB", "blank ms", "preview ms", "reduced ms", "steps down", "missed", "worst ms"].to_vec()]
+    for engine in ["chromium", "webkit"] { for size in o.sizes { for phase in ["open", "look", "walk", "back", "run", "pressure", "foxfire"] { for build in o.builds {
+        let own: Vec<FlowSums> = []
+        for each in samples {
+            if each.engine != engine || each.size != size || each.build != build.0 { continue }
+            for i in 0..each.names.len() { if each.names[i] == phase { own.push(each.sums[i]) } }
+        }
+        if own.is_empty() { continue }
+        rows.push([engine.clone(), "$size", phase.clone(), build.0.clone(), "${own.len()}", flow_column(own, 1e6, 1, { s => s.moved }), flow_column(own, 1e6, 1, { s => s.wasted }),
+            flow_column(own, 1e6, 2, { s => s.peak }), flow_column(own, 1e3, 0, { s => s.blank }), flow_column(own, 1e3, 0, { s => s.preview }), flow_column(own, 1e3, 0, { s => s.reduced }),
+            flow_column(own, 1.0, 0, { s => s.down }), flow_column(own, 1.0, 0, { s => s.missed }), flow_column(own, 1e3, 1, { s => s.worst })])
+    } } } }
+    rows
+}
+
+/// Measures and returns the table.
+pub fn flow_time(args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
+    let o = flow_options(args)?
+    let root = std.sys.Fs.resolve(".")?
+    if o.builds.is_empty() {
+        flow_pages(root, "$root/.rend/qa/flowtime-pages", o.sizes)?
+        o.builds = [("checkout", "$root/.rend/qa/flowtime-pages")]
+    }
+    let samples: Vec<FlowSample> = []
+    let texts: Vec<str> = []
+    let engines: Vec<str> = if o.webkit { ["chromium", "webkit"] } else { ["chromium"] }
+    for engine in engines {
+        let c = chrome_open(engine)?
+        let done = try {
+            for round in 0..o.rounds { for size in o.sizes { for game in ["route", "foxfire"] { for i in 0..o.builds.len() {
+                let build = o.builds[if round % 2 == 1 { o.builds.len() - 1 - i } else { i }].clone()
+                let named = path_resolve(root, "${build.1}/$game-$size.html")
+                if !path_exists(named) { continue }
+                let (m, card) = flow_measured(mut c, named, size, game == "foxfire", o.slow)?
+                let refresh = flow_refresh(m)
+                let sums = flow_sums(m, refresh)
+                texts.push(flow_json(m, sums, "\"engine\":\"$engine\",\"slow\":${o.slow},\"round\":$round,\"game\":\"$game\",\"size\":$size,\"name\":${page_quoted(build.0)}", refresh, card))
+                samples.push(FlowSample { engine: engine.clone(), size, build: build.0.clone(), names: [phase.name.clone() for phase in m.phases], sums })
+                build_write(o.out, "[${std.text.join(texts, ",\n")}]\n")?
+            } } } }
+        }
+        let said = "${match done { .Ok(_) => "", .Err(Invalid { message }) => message.clone() }}${chrome_close(move c)}"
+        if said != "" { fail flow_wrong(said) }
+    }
+    if samples.is_empty() { fail flow_wrong("The folders have no route-SIZE.html or foxfire-SIZE.html for these sizes") }
+    let lines: Vec<str> = ["Each cell is the median and the worst."]
+    explain_table(flow_table(samples, o), mut lines)
+    "${std.text.join(lines, "\n")}\n"
+}
