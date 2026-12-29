@@ -135,4 +135,4 @@ The workspace check exercises the public executable from Python 3.10+. Add `--fu
 
 ## License
 
-The code and documentation are available under the [MIT License](LICENSE). The artwork and audio are not. See [their terms](LICENSE-ASSETS.md).
+The [MIT License](LICENSE) covers code and documentation text only. All artwork and audio, including **Fractara artwork**, have [separate terms](LICENSE-ASSETS.md).
