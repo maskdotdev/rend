@@ -4,7 +4,7 @@ import { after, test } from "node:test"
 import { sources } from "../../tools/pixels/sources.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { readFileSync, writeFileSync } from "node:fs"
-import { portableArt } from "../../tools/export/portable.mjs"
+import { portableArt } from "../../tools/export/resolver.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { presentation } from "../../tools/pixels/presentation.mjs"
 import { backgroundBytes, opened } from "../../tools/pixels/packet-art.mjs"
@@ -27,7 +27,7 @@ test("desktop artwork converts each WebP and preserves page order, filters and P
   footer.writeUInt32LE(bank.length, 24)
   footer.writeUInt32LE(1, 28)
   const raw = Buffer.concat([bank, Buffer.alloc(-bank.length & 3), footer])
-  const result = await portableArt({ presentation: { quads: 1024 } }, raw)
+  const result = portableArt(raw)
   const tail = result.subarray(-44)
   const pages = backgroundPages(result.subarray(0, tail.readUInt32LE(24)))
   assert.equal(pages.length, 3)
@@ -35,7 +35,7 @@ test("desktop artwork converts each WebP and preserves page order, filters and P
   assert.deepEqual(pages[0], png)
   assert.deepEqual(pages[2], png)
   assert.equal(decodePng(pages[1]).width, webp.readUInt16LE(26) & 16383)
-  assert.deepEqual(await portableArt({ presentation: { quads: 1024 } }, result), result)
+  assert.deepEqual(portableArt(result), result)
 })
 
 const select = (background, renderer = "quads") =>
