@@ -465,7 +465,7 @@ test "inspect: among many recordings a bad one neither hides nor stops the other
 
         let one = "$good/0.moth"
         assert refused(root, ["replay", m.home.clone(), empty])?.contains("has no recordings that end in")
-        assert refused(root, ["replay", m.home.clone(), one.clone(), "${m.home}/missing"])?.contains("no such file")
+        assert refused(root, ["replay", m.home.clone(), one.clone(), "${m.home}/missing"])?.contains("There is no recording at ${m.home}/missing\nTry ./rend playtest ")
         let none = "${m.home}/none.png"
         let options: Vec<Vec<str>> = [["--at", "1"], ["--frame", none.clone()], ["--sheet", none.clone()], ["--target", "web"], ["--rematch"]]
         for option in options {
