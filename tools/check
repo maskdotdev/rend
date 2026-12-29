@@ -17,7 +17,10 @@ export BLOOD_NO_VERDICT_CACHE=1
 # Campaigns simulate thousands of ticks with 1,000 fighters. Run them once
 # with allocation guards, either here or in the full release suite below.
 check_phase 'Blood tests'
-./rend blood test --skip-tag campaign --format=compact
+# The signed update tests require the disposable tree made by
+# ./tools/check-updates (--web for browsers alone). check-pixels --live
+# runs that suite with Mac windows too. Keep both passes here headless.
+./rend blood test --skip-tag campaign,browser,app --format=compact
 if [ "${1:-}" != --full ]; then
     ./rend blood test --tag campaign --release --guard --format=compact
 fi
@@ -28,12 +31,12 @@ cli=$(./rend build)
 check_phase 'Game contracts'
 ./tools/check-games "$@"
 if [ "${1:-}" = --full ]; then
-    # Blood requires a VM for generated tapes. Everything else also runs
+    # Blood requires a VM for generated tapes. Other headless tests also run
     # in an optimized build with allocation guards.
     check_phase 'Generated tapes'
     ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
     check_phase 'Guarded release tests'
-    ./rend blood test --skip-tag tape --release --guard --format=compact
+    ./rend blood test --skip-tag tape,browser,app --release --guard --format=compact
     check_phase 'Bench and soak'
     python3 tests/play.py --rend "$cli" --bench --soak
     check_phase 'Clean Blood-only build'
