@@ -123,6 +123,17 @@ priv fn read_alpha(p: [u32], block: u64, i: u64, format: u32) -> f64 {
     std.num.clamp(value,0,2047).to_f64()*255.0/2047.0
 }
 
+test "a color that lies before both ends of its block harms no other" {
+    // From the first end the way to the fifth pixel leads away from the second.
+    let picture = Vec.filled(16,0xff005000u32)
+    for (i,v) in [(0u64,0xff000032u32),(1,0xff000064),(2,0xff005064),(3,0xff005000),(4,0xff002878)] { picture[i] = v }
+    let off = missed(picture,4,4)
+    assert off.0 <= 80 && off.1 < 12.0
+    let p = picture.clone()
+    let _ = painted_blocks(mut p,4,4,4)
+    for i in 5..16u64 { assert read_bc7(p.view_of(),0,i)[0] <= 1 }
+}
+
 test "an alpha of its own stays exact where it matters" {
     // Land, a pier of one pixel, a bridge, and water whose depth grows away from them.
     let picture: Vec<u32> = []

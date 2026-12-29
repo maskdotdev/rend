@@ -180,19 +180,16 @@ priv fn farthest(c: Channels, q: u32) -> (u64, i32) {
     let qg = gpu_g(q).to_i32()
     let qb = gpu_b(q).to_i32()
     let qa = (q>>24).to_i32()
-    let d: [i32;16] = [0;16]
-    let most = 0i32
+    // The place goes into the low bits, so that the first of several wins.
+    let best = 0i32
     for i in 0..16 {
         let r = c.r[i]-qr
         let g = c.g[i]-qg
         let b = c.b[i]-qb
         let a = c.a[i]-qa
-        d[i] = r*r+g*g+b*b+a*a
-        most = std.num.max(most,d[i])
+        best = std.num.max(best,((r*r+g*g+b*b+a*a)<<4)|(15-i.to_i32()))
     }
-    let at = 0u64
-    while d[at] != most { at += 1 }
-    (at,most)
+    ((15-(best&15)).to_u64(),best>>4)
 }
 
 // How far along the way from a to b each color lies, times its length.
@@ -253,7 +250,8 @@ priv fn gpu_bc7(p: [u32;16]) -> [u32;4] {
     let k: [i32;16] = [7;16]
     if end.1 != 0 {
         let step = 15.0f32/end.1.to_f32()
-        for i in 0..16 { k[i] = (d[i].to_f32()*step+0.5).to_i32() }
+        // A color can lie before a or behind b.
+        for i in 0..16 { k[i] = std.num.clamp((d[i].to_f32()*step+0.5).to_i32(),0,15) }
     }
     // The first index has no top bit, so it lies in the first half.
     if k[0] > 7 {
@@ -282,7 +280,8 @@ priv fn seven(v: u32, low: u32) -> u64 { std.num.min((std.num.max(v,low)-low)>>1
 // Takes the alpha out of a painted picture, for a texture of its own. There
 // it is worth more, since a block of color and alpha has one line for both.
 // Formats are 0 for a byte each, 5 for BC4 and 6 for EAC R11, which take
-// eight bytes a block. The picture gets opaque. Nobody asks for the color
+// eight bytes a block. Beside a value far below, one just under 255 can come
+// out as 255. The picture gets opaque. Nobody asks for the color
 // under an alpha, so there it takes that of an opaque neighbor, which leaves
 // the block's colors to those that show.
 @overflow(wrap)
@@ -295,12 +294,26 @@ pub fn alpha_apart(mut pixels: [u32], width: u32, height: u32, format: u32, mut 
         for x in 0..w/4 {
             let at = y*w*4+x*4
             let colors: [u32;16] = [0;16]
+            let all = 0xffffffffu32
+            for row in 0..4u64 {
+                for i in 0..4u64 {
+                    let p = pixels[at+row*w+i]
+                    colors[row*4+i] = p
+                    all &= p
+                }
+            }
+            if all>>24 == 255 { // as most blocks are
+                let to = (y*w/4+x)*2
+                if format == 0 { for row in 0..4u64 { out[at/4+row*w/4] = 0xffffffff } } else {
+                    out[to] = if format == 5 { 0xffffu32 } else { 0xffff0dffu32 }
+                    out[to+1] = if format == 5 { 0u32 } else { 0xffffffffu32 }
+                }
+                continue
+            }
             let low = 255u32
             let high = 0u32
             let clear = 0u32
-            for i in 0..16 {
-                let p = pixels[at+i/4*w+i%4]
-                colors[i] = p
+            for p in colors {
                 low = std.num.min(low,p>>24)
                 high = std.num.max(high,p>>24)
                 if p>>24 == 255 { clear = p }
@@ -309,14 +322,12 @@ pub fn alpha_apart(mut pixels: [u32], width: u32, height: u32, format: u32, mut 
                 for row in 0..4u64 { out[at/4+row*w/4] = colors[row*4]>>24|colors[row*4+1]>>24<<8|colors[row*4+2]>>24<<16|colors[row*4+3]>>24<<24 }
             } else {
                 let block = if format == 5 { bc_alpha(colors,low,high) } else if low != high { etc_alpha(colors,low,high) } else {
-                    // One value: no steps in table 13, or nine to reach the brightest.
-                    low.to_u64()<<56|13u64<<48|(if low == 255 { 0xffffffffffffu64 } else { 0x924924924924 })
+                    low.to_u64()<<56|13u64<<48|0x924924924924 // one value, and no step from it in table 13
                 }
                 let to = (y*w/4+x)*2
                 out[to] = if format == 5 { block.to_u32() } else { gpu_swap((block>>32).to_u32()) }
                 out[to+1] = if format == 5 { (block>>32).to_u32() } else { gpu_swap(block.to_u32()) }
             }
-            if low == 255 { continue }
             for i in 0..16 { if colors[i]>>24 != 255 { pixels[at+i/4*w+i%4] = if clear != 0 { clear } else { colors[i]|0xff000000 } } }
         }
     }
