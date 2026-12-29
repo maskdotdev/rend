@@ -21,17 +21,17 @@ priv fn player_settings() -> std.json.Value needs { std.sys.Stdio } fails { Inva
 }
 
 /// A device that Blood compiles a game to machine code for, besides the computer that runs the compiler.
-priv struct PlayerDevice { triple: str, emit: str, file: str }
+priv struct PlayerDevice { triple: str, emit: str, file: str, full_lto: bool }
 
 priv fn player_device(target: str) -> Option<PlayerDevice> {
-    let (triple, emit, file) = match target {
-        "windows-x64" => ("x86_64-pc-windows-msvc", "cdylib", "game.dll"),
-        "android-arm64" => ("aarch64-unknown-linux-android28", "cdylib", "libgame.so"),
-        "ios-arm64" => ("ios-arm64", "staticlib", "game.a"),
-        "ios-simulator-arm64" => ("ios-sim-arm64", "staticlib", "game.a"),
+    let (triple, emit, file, full_lto) = match target {
+        "windows-x64" => ("x86_64-pc-windows-msvc", "cdylib", "game.dll", false),
+        "android-arm64" => ("aarch64-unknown-linux-android28", "cdylib", "libgame.so", true),
+        "ios-arm64" => ("ios-arm64", "staticlib", "game.a", true),
+        "ios-simulator-arm64" => ("ios-sim-arm64", "staticlib", "game.a", true),
         _ => return .None,
     }
-    .Some(PlayerDevice { triple: triple.clone(), emit: emit.clone(), file: file.clone() })
+    .Some(PlayerDevice { triple: triple.clone(), emit: emit.clone(), file: file.clone(), full_lto })
 }
 
 /// The files of a build and the folders of its packages. `at` is the folder of the game, and `deps` are the packages
@@ -181,29 +181,33 @@ priv fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir:
     }
 }
 
+// Let the mobile compiler specialize the hot calls from a game into its engine packages.
+// Choose this by target, even when building an Android library on a Mac.
+priv fn player_flags(target: str, mac: bool) -> Vec<str> {
+    if player_module(target) { return ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"] }
+    let args: Vec<str> = ["--opt", "3", "--emit"]
+    if player_device(target) is .Some(known) {
+        for flag in [known.emit, "--target", known.triple] { args.push(flag.clone()) }
+        if known.full_lto { args.push("--lto"); args.push("full") }
+    } else {
+        args.push("staticlib")
+        if mac { args.push("--lto"); args.push("thin") }
+    }
+    args.push("--rt-prefix")
+    args.push("game")
+    args
+}
+
 priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: str, work: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Invalid } {
     build_sync(work, stage.files)?
     let defines = player_defines(job, by, work)?
     build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}")?
     build_make(dir)?
-    let device = player_device(job.target)
     let header = "$dir/game.h"
     let module = player_module(job.target)
     let args: Vec<str> = ["build", "${job.name}.rend_open", "--release"]
-    if module {
-        for flag in ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"] { args.push(flag.clone()) }
-    } else {
-        for flag in ["--opt", "3", "--emit"] { args.push(flag.clone()) }
-        if device is .Some(known) {
-            for flag in [known.emit, "--target", known.triple] { args.push(flag.clone()) }
-        } else {
-            args.push("staticlib")
-            if player_mac() { args.push("--lto"); args.push("thin") }
-        }
-        args.push("--rt-prefix")
-        args.push("game")
-    }
+    args.append_cloned(player_flags(job.target, player_mac()))
     if job.typed || !module { args.push("--emit-header"); args.push(header.clone()) }
     let file = "$dir/${player_output(job.target)}"
     args.push("-o")
