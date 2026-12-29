@@ -1,16 +1,17 @@
 namespace projects
 
-test "device builds optimize the game across packages without changing the other players" {
+test "Apple and Android builds specialize calls across game and engine packages" {
     for mac in [false, true] {
         let phone = std.text.join(player_flags("ios-arm64", mac), " ")
         let simulator = std.text.join(player_flags("ios-simulator-arm64", mac), " ")
-        assert phone == "--opt 3 --emit staticlib --target ios-arm64 --lto thin --rt-prefix game"
-        assert simulator == "--opt 3 --emit staticlib --target ios-sim-arm64 --lto thin --rt-prefix game"
+        assert phone == "--opt 3 --emit staticlib --target ios-arm64 --lto full --rt-prefix game"
+        assert simulator == "--opt 3 --emit staticlib --target ios-sim-arm64 --lto full --rt-prefix game"
         let android = std.text.join(player_flags("android-arm64", mac), " ")
         let windows = std.text.join(player_flags("windows-x64", mac), " ")
         assert android == "--opt 3 --emit cdylib --target aarch64-unknown-linux-android28 --lto full --rt-prefix game"
         assert windows == "--opt 3 --emit cdylib --target x86_64-pc-windows-msvc --rt-prefix game"
-        assert std.text.join(player_flags("native", mac), " ").contains("--lto thin") == mac
+        let native = std.text.join(player_flags("native", mac), " ")
+        assert native == if mac { "--opt 3 --emit staticlib --lto full --rt-prefix game" } else { "--opt 3 --emit staticlib --rt-prefix game" }
         for target in ["web", "portable"] {
             assert std.text.join(player_flags(target, mac), " ") == "--target wasm32-unknown-unknown --emit cdylib"
         }

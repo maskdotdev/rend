@@ -21,19 +21,17 @@ priv fn player_settings() -> std.json.Value needs { std.sys.Stdio } fails { Inva
 }
 
 /// A device that Blood compiles a game to machine code for, besides the computer that runs the compiler.
-priv struct PlayerDevice { triple: str, emit: str, file: str, lto: str }
+priv struct PlayerDevice { triple: str, emit: str, file: str, lto: bool }
 
 priv fn player_device(target: str) -> Option<PlayerDevice> {
-    // With this compiler full LTO on an Apple static library removes the runtime's
-    // game_last_trap_code and game_last_trap_msg. The portable player needs both.
     let (triple, emit, file, lto) = match target {
-        "windows-x64" => ("x86_64-pc-windows-msvc", "cdylib", "game.dll", ""),
-        "android-arm64" => ("aarch64-unknown-linux-android28", "cdylib", "libgame.so", "full"),
-        "ios-arm64" => ("ios-arm64", "staticlib", "game.a", "thin"),
-        "ios-simulator-arm64" => ("ios-sim-arm64", "staticlib", "game.a", "thin"),
+        "windows-x64" => ("x86_64-pc-windows-msvc", "cdylib", "game.dll", false),
+        "android-arm64" => ("aarch64-unknown-linux-android28", "cdylib", "libgame.so", true),
+        "ios-arm64" => ("ios-arm64", "staticlib", "game.a", true),
+        "ios-simulator-arm64" => ("ios-sim-arm64", "staticlib", "game.a", true),
         _ => return .None,
     }
-    .Some(PlayerDevice { triple: triple.clone(), emit: emit.clone(), file: file.clone(), lto: lto.clone() })
+    .Some(PlayerDevice { triple: triple.clone(), emit: emit.clone(), file: file.clone(), lto })
 }
 
 /// The files of a build and the folders of its packages. `at` is the folder of the game, and `deps` are the packages
@@ -183,18 +181,19 @@ priv fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir:
     }
 }
 
-// Let the mobile compiler specialize the hot calls from a game into its engine packages.
-// Choose this by target, even when building an Android library on a Mac.
+// Full LTO lets hot calls from a game specialize the engine code they use.
+// Only native builds depend on the host. Cross builds choose by device.
 priv fn player_flags(target: str, mac: bool) -> Vec<str> {
     if player_module(target) { return ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"] }
     let args: Vec<str> = ["--opt", "3", "--emit"]
-    if player_device(target) is .Some(known) {
+    let lto = if player_device(target) is .Some(known) {
         for flag in [known.emit, "--target", known.triple] { args.push(flag.clone()) }
-        if known.lto != "" { args.push("--lto"); args.push(known.lto.clone()) }
+        known.lto
     } else {
         args.push("staticlib")
-        if mac { args.push("--lto"); args.push("thin") }
+        mac
     }
+    if lto { args.push("--lto"); args.push("full") }
     args.push("--rt-prefix")
     args.push("game")
     args

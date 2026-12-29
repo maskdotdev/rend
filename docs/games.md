@@ -168,7 +168,7 @@ A recording, a link or a match between two people is only worth something if the
 
 Windows code can be built on any computer. The linker's libraries come from the pinned LLVM-MinGW, so a game needs nothing that Windows does not already have. Under WSL the course runs on Windows itself. `android` needs the Android NDK and a phone that `adb` can reach. If `adb` has several, choose one with `ANDROID_SERIAL`.
 
-For ARM64 game libraries Blood uses full link-time optimization on Android and ThinLTO on iPhone and the iPhone simulator. This lets the compiler optimize calls between a game and the engine. Measure the linked game for size. On iPhone the intermediate `game.a` can grow even when the app gets smaller. Exercise `interpreter` separately to check the update path.
+Blood uses full link-time optimization for the native Mac game library and the ARM64 libraries for Android, iPhone and the iPhone simulator. This lets the compiler optimize calls between a game and the engine. Measure the linked game for size. On iPhone the intermediate `game.a` can grow even when the app gets smaller. Exercise `interpreter` separately to check the update path.
 
 **On a phone** the course can also be a small app, one for each game, in [platform/course/](../platform/course). It plays once when it opens and says in words whether it was the same as on the computer. It knows the digests it should end with, so it needs no connection for that.
 
