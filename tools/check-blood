@@ -368,6 +368,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp -R engine/shaders "$dir/src/engine/"
     cp tools/pixels/*.in "$dir/src/tools/pixels/"
     cp tools/pixels/worker/*.in "$dir/src/tools/pixels/worker/"
+    cp tools/pixels/painter/*.in "$dir/src/tools/pixels/painter/"
     cp tools/export/help.txt "$dir/src/tools/export/"
     cp platform/native/macos/pixels.plist "$dir/src/platform/native/macos/"
     (
@@ -392,6 +393,21 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         REND_SHARE_DIR=$dir/runs
         export REND_SHARE_DIR
         ./rend playtest ../moth --policy pilot --seed 27 --save flown > flight
+        # See the run as a page of moments and as one picture. A recording that ends differently leaves none.
+        ./rend replay ../moth flown --sheet sheet.png > drawn
+        grep -qF '"hash":3160438426,"verified":true,"build":' drawn
+        grep -qF 'sheet.png","moments":[{"tick":0,' drawn
+        ./rend replay ../moth flown --at 60 --frame moment.png > drawn
+        grep -qF '"at":{"tick":60,' drawn
+        ./rend replay ../moth flown --sheet close.png --at 60-62 --between 2 --crop 100,60,80,40 --zoom 2 > drawn
+        grep -qF '{"tick":61.5}' drawn
+        printf '\211PNG\r\n\032\n' > magic
+        for picture in sheet.png moment.png close.png; do dd if="$picture" bs=8 count=1 2>/dev/null | cmp - magic; done
+        if ./rend replay ../moth flown --at 60 --frame moment.png > invalid 2> reason; then exit 1; fi
+        grep -qF 'moment.png already exists' reason
+        { dd if=flown bs=1 count=60 2>/dev/null; printf '\377'; dd if=flown bs=1 skip=61 2>/dev/null; } > damaged
+        if ./rend replay ../moth damaged --sheet none.png > invalid 2> reason; then exit 1; fi
+        [ ! -s invalid ] && [ ! -e none.png ] || exit 1
         ./rend share ../moth --port 0 > said &
         server=$!
         trap 'kill "$server"' EXIT
@@ -453,7 +469,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         if ./rend export ../moth --target windows --version 3 2> reason; then exit 1; fi
         grep -qF 'without Node.js' reason
     )
-    pages='A new game became a page and a site that passed their checks. A run played on its shared page came back and replayed. An open page got an edit and answered a command.'
+    pages='A new game became a page and a site that passed their checks. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command.'
 else
     pages='Skipped web exports. Install wasm-ld, as docs/preview.md describes.'
 fi

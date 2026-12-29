@@ -45,7 +45,7 @@ priv fn selection(root: str, cwd: str, asked: [str]) -> str needs { std.sys.Fs, 
 
 // Private operations let the remaining hosts consume the same resolved project. The root and the
 // caller's directory are separate so that ./rend games . works in a project outside the checkout.
-priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     if args.len() < 3 { fail Invalid { message: USAGE } }
     let root = args[0].clone()
     let cwd = args[1].clone()

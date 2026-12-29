@@ -1,0 +1,50 @@
+// The camera for games that draw packets with their own shaders. The renderer is the one of the native recorder, in
+// tools/pixels/worker/meter_packets.blood.in.
+namespace painter
+
+const METER_WIDTH: u64 = @WIDTH@
+const METER_HEIGHT: u64 = @HEIGHT@
+
+struct Camera { lens: MeterLens }
+
+fn Camera.new() -> Camera {
+    let xs: Vec<u64> = [x for x in 0..METER_WIDTH]
+    let ys: Vec<u64> = [y for y in 0..METER_HEIGHT]
+    Camera { lens: packet_lens(xs, ys, 0) }
+}
+
+fn Camera.page(mut c: Camera, index: u64, width: u64, height: u64, move pixels: Vec<u32>) fails { Refused } {
+    let valid = if @LARGE@ { width >= 1024 && height >= 512 && width <= 2048 && height <= 2048 } else { width == @AW@ && height == @AH@ }
+    if index != 0 || !valid || pixels.len() != width * height { fail Refused { message: "Invalid atlas size" } }
+    c.lens.aw = width.to_u32()
+    c.lens.ah = height.to_u32()
+    c.lens.atlas = move pixels
+}
+
+fn Camera.back(mut c: Camera, index: u64, width: u64, height: u64, move pixels: Vec<u32>) fails { Refused } {
+    if index != 0 || pixels.is_empty() || pixels.len() != width * height { fail Refused { message: "Missing or empty background page" } }
+    c.lens.bw = width.to_u32()
+    c.lens.bh = height.to_u32()
+    c.lens.back = move pixels
+}
+
+fn Camera.ready(mut c: Camera) fails { Refused } {}
+
+fn Camera.draw(c: Camera, shot: Shot, first: u64, last: u64) -> Vec<u8> fails { Refused } {
+    if shot.width != METER_WIDTH || shot.height != METER_HEIGHT { fail Refused { message: "The stage dimensions changed" } }
+    let list = shot.list.view_of()
+    if list.len() < 40 { fail Refused { message: "The game drew no valid frame" } }
+    // The renderer works in squares of two pixels from the top.
+    let start = first - first % 2
+    let shown = Vec.filled(METER_WIDTH * (last - start), 0u32)
+    meter_draw(c.lens, list, mut shown, start, last)?
+    let out = Vec.filled((last - first) * shot.w * 4, 0u8)
+    let at = 0u64
+    for y in first..last {
+        for x in shot.x..shot.x + shot.w {
+            out.put_u32_le(at, shown[(y - start) * METER_WIDTH + x])
+            at += 4
+        }
+    }
+    out
+}

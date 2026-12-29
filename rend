@@ -218,7 +218,9 @@ case ${1:-} in
             previous=
             for arg in "$@"; do
                 case "$previous/$arg" in
-                    */--frame|*/--frame=*|*/--sheet|*/--sheet=*|*/--rematch|*/--evidence|*/--browser|*/--target=web|*/--target=macos|*/--target=both|--target/web|--target/macos|--target/both) game_command=1 ;;
+                    # None of these opens a player, and the Blood command says so.
+                    */--sheet|*/--sheet=*|*/--practice|*/--practice=*|*/--rules|*/--rules=*) game_command=; break ;;
+                    */--rematch|*/--evidence|*/--browser|*/--target=web|*/--target=macos|*/--target=both|--target/web|--target/macos|--target/both) game_command=1 ;;
                 esac
                 previous=$arg
             done
