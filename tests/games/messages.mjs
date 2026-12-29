@@ -52,7 +52,10 @@ async function check() {
   }
   writeFileSync(config, JSON.stringify(raw))
   await assert.rejects(native(game), /native Mac player cannot/)
-  assert.throws(() => cli("devices", "relay", "--on", "native"), error => /cannot carry messages/.test(error.stdout))
+  // Devices play messages from a recording. Without one nothing plays, and the command must not pass.
+  assert.throws(() => cli("devices", "relay", "--on", "native"), { status: 1, stdout:
+    "relay       not played, This game hears messages, and only a recording has some. Add --recording FILE.\n" +
+    "0 of 0 agree with the reference after 10000 ticks. 1 not played.\n" })
   const { createMessages } = await load("platform/web/messages.mjs")
   const queue = createMessages({ words: 1, queue: 3 }, ({ deliver, room }) => {
     for (const left of [3, 2, 1]) { assert.equal(room(), left); deliver(16, new Uint32Array(1)) }
