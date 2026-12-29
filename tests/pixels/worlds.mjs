@@ -417,6 +417,11 @@ async function adoption() {
   assert.equal(first.words, swapped.words, "the size cannot tell these two apart")
   assert.match(refusal(first, swapped), /fields of World changed/)
   assert.match(refusal(first, { ...faster, keys: 7 }), /export.json changed keys/)
+  // The page and the preview each decide what needs a restart, so their lists must be the same.
+  const [page, preview] = [["platform/web/pixel-preview.mjs", /const BUILT = \[([^\]]*)\]/], ["tools/export/projects/src/dev_build.blood", /DEV_BUILT: \[str; \d+\] = \[([^\]]*)\]/]]
+    .map(([file, list]) => readFileSync(new URL("../../" + file, import.meta.url), "utf8").match(list)[1].match(/\w+/g))
+  assert.deepEqual(preview, page)
+  assert(page.length > 20)
 
   const live = await load(first, first.code, []), view = name => new Uint32Array(live.game.memory.buffer, live.at[name], live.size[name])
   const session = [live.at.run, 1, live.at.history, NOTES, live.at.previous, 1, live.at.output, 16]

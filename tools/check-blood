@@ -66,7 +66,7 @@ dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
 for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls sleep tail sort grep sed find sha256sum shasum lockf flock \
-            curl base64 tr xcrun xcode-select clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
+            curl base64 tr xcrun xcode-select codesign clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
             objcopy llvm-objcopy "llvm-objcopy${compiler##*clang}"; do
     if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
 done
@@ -371,6 +371,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp tools/pixels/*.in "$dir/src/tools/pixels/"
     cp tools/pixels/worker/*.in "$dir/src/tools/pixels/worker/"
     cp tools/export/help.txt "$dir/src/tools/export/"
+    cp platform/native/macos/pixels.plist "$dir/src/platform/native/macos/"
     (
         cd "$dir/src"
         PATH=$dir/bin
@@ -411,6 +412,38 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         grep -qF '"says":"Fun"' report
         kept=$(find "$dir/runs/moth" -type f ! -name '*.json')
         cmp flown "$kept"
+        # Edit the game while its page is open. This is the page: it asks for commands and says how it stands.
+        ./rend dev ../moth --target web --no-open --paused --seed 5 > said &
+        server=$!
+        trap 'kill "$server"' EXIT
+        soon() { for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do ! "$@" || return 0; sleep 1; done; return 1; }
+        soon grep -q '^http' said
+        address=$(sed -n 's|^\(http://127[0-9.:]*\)/?seed=5&paused=1$|\1|p' said)
+        curl -fsS "$address/?seed=5" > opened
+        grep -qF 'id="preview"' opened
+        tab=00000000-0000-4000-8000-000000000001
+        ordered() { curl -fsS "$address/preview?tab=$tab" > asked && grep -qF '"command":' asked; }
+        given() { sed -n "s/^.*\"$1\":\"\([0-9a-f-]*\)\".*$/\1/p" asked; }
+        ./rend live ../moth status > stands &
+        asking=$!
+        soon ordered
+        first=$(sed -n 's/^.* \([0-9a-f]*\) seed 5 pid .*$/\1/p' said)
+        [ "${#first}" = 12 ]
+        printf '{"id":"%s","paused":true,"seed":5,"inputs":0,"hash":1,"revision":"%s"}' "$(given id)" "$first" > sent
+        curl -fsS -H "Origin: $address" -H 'Content-Type: application/json' --data-binary @sent "$address/answer?tab=$tab"
+        wait "$asking"
+        grep -qF '"clients":{"web":{"paused":true,"seed":5,"inputs":0,"hash":1,' stands
+        cp ../moth/src/lantern.blood kept
+        printf '%s\n' 'fn unfinished(' >> ../moth/src/lantern.blood
+        soon grep -q "^build  $first kept the running game" said
+        sed 's/w.score += 10 \* worth/w.score += 11 * worth/' kept > ../moth/src/lantern.blood
+        renewed() { curl -fsS "$address/preview?tab=$tab" > asked && ! grep -qF "$first" asked; }
+        soon renewed
+        cp kept ../moth/src/lantern.blood
+        kill "$server"
+        trap - EXIT
+        wait "$server"
+        [ -z "$(find .rend/pixels -maxdepth 1 -name '.live-*')" ]
         page=.rend/exports/moth/v2/web/index.html
         printf ' ' >> "$page"
         if ./rend export check ../moth --version 2 2> reason; then exit 1; fi
@@ -422,9 +455,23 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         if ./rend export ../moth --target windows --version 3 2> reason; then exit 1; fi
         grep -qF 'without Node.js' reason
     )
-    pages='A new game became a page and a site that passed their checks. A run played on its shared page came back and replayed.'
+    pages='A new game became a page and a site that passed their checks. A run played on its shared page came back and replayed. An open page got an edit and answered a command.'
 else
     pages='Skipped web exports. Install wasm-ld, as docs/preview.md describes.'
+fi
+# The same game as a signed app, which ./rend run and ./rend dev open.
+if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
+    (
+        cd "$dir/src"
+        PATH=$dir/bin
+        export PATH
+        tool=$(./rend projects-path)
+        printf '{"project":%s,"options":{"preview":true}}' "$("$tool" "$PWD" "$PWD" game ../moth)" > sent
+        app=$("$tool" "$PWD" "$PWD" app-build < sent)
+        codesign --verify --strict "$app"
+        test -x "$app/Contents/MacOS/$(ls "$app/Contents/MacOS")"
+    )
+    pages="$pages It also became a signed Mac app."
 fi
 # A stage keeps the cache itself, or every edit of a game would leave one behind for good.
 left=$(caches | while IFS= read -r origin; do grep -LF "\"$dir/src\"" "$origin" || :; done)

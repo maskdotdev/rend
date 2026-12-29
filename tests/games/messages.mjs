@@ -11,6 +11,7 @@ import { createMessages } from "../../platform/web/messages.mjs"
 import { tapeCodec } from "../../tools/pixels/tape.mjs"
 import { root, tapeScript } from "../../tools/pixels/build.mjs"
 import { tools } from "../../tools/lib/tools.mjs"
+import { dev } from "./dev.mjs"
 
 process.chdir(root)
 process.env.BLOOD = execFileSync("./rend", ["blood-path"], { encoding: "utf8" }).trim()
@@ -324,9 +325,8 @@ async function browser(game, online, bytes, world, web) {
     replaySaved(full)
     await play.close()
 
-    const { preview } = await load("tools/pixels/preview.mjs")
     const receipt = Promise.withResolvers()
-    const session = await preview("relay", { target: "web", seed: 7, open: false, report(target, revision, error) {
+    const session = await dev("relay", { in: dir, report(target, revision, error) {
       if (error) receipt.reject(Error(error))
       else if (target === "web") receipt.resolve()
     } })

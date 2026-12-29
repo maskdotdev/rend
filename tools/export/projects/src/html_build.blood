@@ -101,13 +101,12 @@ priv fn html_command(root: str) -> str
     html_build(root, field(asked, "project"), field(asked, "options"))?
 }
 
-/// The command behind `picturePaths` there: the files that a running page of a game asks for, as it converts them.
-priv fn html_served(root: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Invalid } {
-    let project = player_settings()?
+/// The files that a running page of a game asks for, as it converts them.
+priv fn html_picture_paths(root: str, project: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
     let dir = "$root/.rend/pixels/${explain_text(project, "name")}"
     let paths: Vec<std.json.Value> = []
     for one in html_picture_list(root, project, pages_open(root)?, false)? {
         paths.push(string_value(html_beside(dir, one.bytes, one.extension)?))
     }
-    media_list(move paths).encode()
+    media_list(move paths)
 }

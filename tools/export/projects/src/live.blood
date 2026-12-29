@@ -1,0 +1,172 @@
+// ./rend live GAME COMMAND: what somebody types. The preview that ./rend dev started does it, see live_control.blood.
+namespace projects
+
+priv const LIVE_USAGE: str = "Usage: ./rend live GAME COMMAND [options]
+
+Control the players opened by ./rend dev GAME. Use --paused at startup for tick zero.
+  status, inspect    report seed, input count, hash, pause and window suspension
+  pause, resume      stop or start the simulation clock
+  step [N]           apply --keys and --point for 1 to 600 ticks while paused
+  checkpoint         keep the current input sequence for a local branch
+  branch, return     replay the checkpoint or restore the untouched original
+  worlds             show the current position and the two restore points
+  reset              restart with the preview seed and clear local branches
+  record --save FILE save a recording verified from its starting seed
+  capture            save a paused picture of each player
+  verify             capture and check each player's recording by replaying it
+  --target NAME      web, macos or both (default: the preview's targets)
+  --keys KEYS        a mask, none, or bindings such as KeyA+Space
+  --point X,Y        a point in game pixels
+  --out FOLDER       directory for pictures (default: .rend/qa/runs)
+  --pid PID          select one of several previews of this game
+  --json             print one JSON result (the default)
+
+For a shared world use ./rend live GAME --server COMMAND, or --duo for two seats.
+A local branch has no server effects.
+"
+
+/// The folder of the preview that runs this game. Its name has the number of its process.
+priv fn live_folder(root: str, name: str, pid: str, asked: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let base = "$root/.rend/pixels"
+    let prefix = ".live-$name."
+    let found: Vec<(str, str)> = []
+    if path_exists(base) {
+        for entry in path_list(base)? {
+            if !entry.name.starts_with(prefix) { continue }
+            let rest = entry.name[prefix.len()..].clone()
+            let number = rest.split(".")[0].clone()
+            let process = dev_whole(number) ?? 0
+            // Signal 0 only asks whether the process is there.
+            if process == 0 || pid != "" && pid != number || !(try { std.sys.Process.kill(process, 0)?; true } catch { _ => false }) { continue }
+            found.push((number, "$base/${entry.name}"))
+        }
+    }
+    if found.is_empty() { fail Invalid { message: "No active preview for $name. Start ./rend dev $asked --paused first." } }
+    if found.len() > 1 { fail Invalid { message: "Choose --pid from ${std.text.join([number.clone() for (number, _) in found], ", ")}" } }
+    found[0].1.clone()
+}
+
+/// Hands a command to the preview and waits for what came of it.
+priv fn live_request(folder: str, ask: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Invalid } {
+    let file = "$folder/${live_id()?}.ask"
+    build_write(file, ask)?
+    // Not at the end of a scope, since a file that stays only waits for a preview that has ended.
+    let reply = try { live_wait(file)? }
+    build_clear(file)?
+    build_clear("$file.reply")?
+    match reply { .Ok(value) => value, .Err(Invalid { message }) => fail Invalid { message } }
+}
+
+priv fn live_wait(file: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock } fails { Invalid } {
+    let started = std.sys.Clock.now()
+    loop {
+        let asked = path_exists(file) // before the look for a reply, which comes first
+        if build_kept_text("$file.reply")? is .Some(text) {
+            let reply = std.json.Value.parse(text) ?? fail Invalid { message: "The preview gave no answer that can be read" }
+            let error = explain_text(reply, "error")
+            if error != "" { fail Invalid { message: error } }
+            return reply
+        }
+        if !asked { fail Invalid { message: "The preview closed" } }
+        if std.sys.Clock.now() - started > 4 * LIVE_LIMIT + 5000 * DEV_MS { fail Invalid { message: "No preview response. Inspect before retrying." } }
+        std.sys.Clock.sleep(std.time.millis(30))
+    }
+}
+
+/// Writes a file that must not exist yet.
+priv fn live_write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_bytes(file), .CreateNew, 0x1a4)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", file) }
+}
+
+/// An RGBA picture as a PNG. The Mac app gives its pixels with blue first.
+priv fn live_picture(player: str, client: std.json.Value) -> Vec<u8> fails { Invalid } {
+    let width = typed_whole(client, "width")
+    let height = typed_whole(client, "height")
+    let data = html_unbase64(explain_text(client, "image")) ?? []
+    if data.is_empty() || data.len() != width * height * 4 { fail Invalid { message: "Missing or incomplete picture" } }
+    let red = if player == "macos" { 2u64 } else { 0u64 }
+    let rows: Vec<u8> = Vec.with_capacity(data.len() + height)
+    for y in 0..height {
+        rows.push(0) // no filter
+        for x in 0..width {
+            let at = (y * width + x) * 4
+            rows.push(data[at + red])
+            rows.push(data[at + 1])
+            rows.push(data[at + 2 - red])
+            rows.push(data[at + 3])
+        }
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(width.to_u32())
+    head.push_u32_be(height.to_u32())
+    head.push_bytes([8, 6, 0, 0, 0]) // 8 bits, RGBA, no interlace
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    packet_chunk("IHDR", head.view_of(), mut out)
+    packet_chunk("IDAT", html_deflate(rows), mut out)
+    packet_chunk("IEND", [], mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Saves the pictures and the recording of a reply. What remains of it can be printed.
+priv fn live_save(name: str, reply: std.json.Value, save: str, folder: str) -> std.json.Value needs { std.sys.Fs, std.sys.Random } fails { Invalid } {
+    let clients = field(reply, "clients")
+    let players = core_keys(clients)
+    if save != "" {
+        let tape = if players.is_empty() { "" } else { explain_text(field(clients, players[0]), "tape") }
+        if tape == "" { fail Invalid { message: "Play at least one input before saving a recording" } }
+        for player in players {
+            if explain_text(field(clients, player), "tape") != tape { fail Invalid { message: "The recordings differ. Choose one --target." } }
+        }
+        live_write(save, html_unbase64(tape) ?? fail Invalid { message: "The preview gave no recording" })?
+    }
+    let shown = std.json.object()
+    for player in players {
+        let client = field(clients, player)
+        let out = std.json.object()
+        for key in core_keys(client) {
+            if key == "tape" { continue }
+            if key != "image" { out.push(key, field(client, key)); continue }
+            let file = "$folder/$name-$player-${live_id()?}.png"
+            build_make(folder)?
+            live_write(file, live_picture(player, client)?)?
+            out.push("image", string_value(file))
+        }
+        shown.push(player, (move out).finish())
+    }
+    let result = assess_with(reply, "clients", (move shown).finish())
+    if save == "" { result } else { assess_with(result, "saved", string_value(save)) }
+}
+
+/// Returns what to print.
+priv fn live_line(root: str, cwd: str, args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Invalid } {
+    let given = dev_given("live", args, ["--target", "--pid", "--keys", "--point", "--save", "--out"], ["--json"])?
+    if given.values.contains("--help") { return LIVE_USAGE.trim_end().clone() }
+    let count = given.words.len()
+    if count < 2 || count > 3 || !core_among(LIVE_OPERATIONS, given.words[1]) { fail Invalid { message: LIVE_USAGE.trim_end().clone() } }
+    let name = find_game(root, cwd, given.words[0])?.name.clone()
+    let command = given.words[1].clone()
+    let has_input = count == 3 || given.values.contains("--keys") || given.values.contains("--point")
+    if has_input && command != "step" { fail Invalid { message: "Inputs go with step" } }
+    let pictures = command == "verify" || command == "capture"
+    if given.values.contains("--out") && !pictures { fail Invalid { message: "Use --out with verify or capture" } }
+    let save = given.values.lookup("--save") ?? ""
+    if (command == "record") != (save != "") { fail Invalid { message: "Use record --save FILE" } }
+    if save != "" {
+        save = path_resolve(cwd, save)
+        if path_exists(save) { fail Invalid { message: "Choose an unused recording path" } }
+    }
+    let folder = live_folder(root, name, given.values.lookup("--pid") ?? "", given.words[0])?
+    let ask = std.json.object()
+    ask.push("command", string_value(command))
+    if count == 3 { ask.push("count", string_value(given.words[2])) }
+    for key in ["target", "keys", "point"] { if given.values.lookup("--$key") is .Some(value) { ask.push(key, string_value(value)) } }
+    let reply = live_request(folder, (move ask).finish().encode())?
+    let out = given.values.lookup("--out") ?? ""
+    live_save(name, reply, save, if out == "" { "$root/.rend/qa/runs" } else { path_resolve(cwd, out) })?.encode()
+}

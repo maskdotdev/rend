@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url"
 import { pageHost } from "../../tools/lib/embed.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { difference, loadPlaywright } from "../../tools/pixels/pictures.mjs"
+import { dev } from "./dev.mjs"
 import { share } from "../pixels/sharing.mjs"
 
 process.chdir(root)
@@ -386,15 +387,14 @@ async function cost(readGame, { createCanvas, loadImage }) {
   writeFileSync(path, readFileSync(path, "utf8").replace("one.png", "one.webp"))
   const game = readGame("walk")
   const { web } = await load("pixels/build")
-  const { preview } = await load("pixels/preview")
-  const dev = await preview(game.name, { target: "web", seed: 1, open: false })
+  const session = await dev(game.name, { in: dir, seed: 1 })
   console.log("2048 × 2048 WebP bytes", bytes.length)
   try {
     const offline = pathToFileURL(await web(game)).href + "?test"
-    await measure(chromium, dev.url + "&test")
+    await measure(chromium, session.url + "&test")
     await measure(chromium, offline, true)
     await measure(webkit, offline)
-  } finally { await dev.close() }
+  } finally { await session.close() }
 
   async function measure(engine, url, force = false) {
     const client = await engine.launch(engine === chromium ? { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] } : {})
@@ -455,10 +455,9 @@ async function browser(engine, game, world) {
   const { web, picturePaths } = await load("pixels/build")
   const { quadCamera } = await load("pixels/camera")
   const { replay } = await load("pixels/agent")
-  const { preview } = await load("pixels/preview")
   const paths = await picturePaths(game), camera = await quadCamera(game)
   assert(paths.every(path => /^files\/[0-9a-f]{24}\.(png|webp)$/.test(path)))
-  const dev = await preview(game.name, { target: "web", seed: 1, open: false })
+  const session = await dev(game.name, { in: dir, seed: 1 })
   const client = await engine.launch()
   const warnings = [], errors = []
   const open = async () => {
@@ -508,7 +507,7 @@ async function browser(engine, game, world) {
   const one = join(home, "one.png"), original = readFileSync(one)
   try {
     for (const [i, path] of paths.entries()) {
-      const response = await fetch(new URL(path, dev.url))
+      const response = await fetch(new URL(path, session.url))
       assert.match(response.headers.get("cache-control"), /immutable/)
       assert.equal(response.headers.get("content-type"), path.endsWith(".webp") ? "image/webp" : "image/png")
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(join(dir, game.pictures.files[i])))
@@ -521,7 +520,7 @@ async function browser(engine, game, world) {
       return attempts.length <= 2 ? route.fulfill({ status: 503 }) : route.continue()
     })
     await page.route("**/" + paths[1], route => ++damaged === 1 ? route.fulfill({ body: "bad" }) : route.continue())
-    await start(page, dev.url + "&test")
+    await start(page, session.url + "&test")
     assert.equal(attempts.length, 0)
     await page.keyboard.press("Space")
     assert.deepEqual(await page.evaluate(() => advance(5)), words(5, 1, 0, 0, 0))
@@ -557,7 +556,7 @@ async function browser(engine, game, world) {
     const first = Array.from({ length: tape.length }, (_, i) => tape.at(i)[3]).findIndex(Boolean)
     assert(first >= 5)
     // Stop the server at the first arrival. Both download order and wall time may differ from play.
-    const cold = await open(), url = new URL(dev.url)
+    const cold = await open(), url = new URL(session.url)
     const html = readFileSync(await web(game, { preview: true, tape: bytes }))
     await cold.route(url.origin + "/cold*", route => route.fulfill({ contentType: "text/html", body: html }))
     await cold.route("**/pixel-preview.mjs", route => route.fulfill({ contentType: "text/javascript", body: "export function connect(){}" }))
@@ -607,7 +606,7 @@ async function browser(engine, game, world) {
     let resume
     const wait = new Promise(done => { resume = done })
     await fast.route("**/" + paths[0], async route => { await wait; await route.continue().catch(() => {}) })
-    await start(fast, dev.url + "&test")
+    await start(fast, session.url + "&test")
     await fast.keyboard.press("Space")
     await fast.evaluate(() => advance(2))
     await fast.keyboard.press("Space")
@@ -667,7 +666,7 @@ async function browser(engine, game, world) {
     console.log(engine.name(), "retry, recorded wait, offline, restore, hot reload and 200 changes of both textures passed")
   } finally {
     await client.close()
-    await dev.close()
+    await session.close()
     writeFileSync(one, original)
   }
 }
