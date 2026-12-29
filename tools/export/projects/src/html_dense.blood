@@ -378,7 +378,8 @@ priv fn dense_cut(from: u64, steps: [u32], tables: DenseTables) -> Vec<DenseBloc
     out
 }
 
-priv fn dense_drop<T>(mut list: Vec<T>, at: u64) { try { let _ = list.remove(at)? } catch { std.NotFound { .. } => {} } }
+/// Removes a group that must exist. Going on without the removal would leave the lists of `dense_cut` out of step.
+priv fn dense_drop<T>(mut list: Vec<T>, at: u64) { try { let _ = list.remove(at)? } catch { std.NotFound { .. } => assert false } }
 
 priv fn dense_sum(one: DenseCounts, two: DenseCounts) -> DenseCounts {
     let out = one.clone()
