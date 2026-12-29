@@ -4,7 +4,7 @@
 namespace projects
 
 /// A game with one run in progress.
-pub struct Witness { m: WasmModule, agent: u64, seat: RunsSeat }
+pub struct Witness { m: WasmModule, agent: u64, seat: RunsSeat, build: str }
 
 /// The rules of a game as they are now, in a folder or by name.
 pub fn witness(root: str, game: str) -> Witness
@@ -15,8 +15,11 @@ pub fn witness(root: str, game: str) -> Witness
     let bytes = player_bytes("$folder/game.wasm")?
     let m = wasm_read(bytes)?
     let seat = runs_seat(m, bytes, html_sized(project, folder)?, [])?
-    Witness { agent: module_export(m, "rend_agent")?, m, seat }
+    Witness { agent: module_export(m, "rend_agent")?, m, seat, build: runs_last(folder) }
 }
+
+/// The name of the build, which stands for these rules in a page and in the runs that it sends.
+pub fn Witness.rules(w: Witness) -> str { w.build.clone() }
 
 /// Starts a run of a game that hears no messages.
 pub fn Witness.open(mut w: Witness, seed: u32, profile: u32) fails { Invalid } {

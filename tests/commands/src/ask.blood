@@ -9,10 +9,12 @@ fn broken(why: str) -> Broken { assert why == ""; Broken { message: why.clone() 
 
 struct Said { code: u8, out: str, err: str }
 
-fn run(exe: str, args: [str], home: str = "/") -> Said needs { std.sys.Process } fails { Broken } {
+/// Runs a program, for at most this many seconds if there is a limit.
+fn run(exe: str, args: [str], home: str = "/", limit: u64 = 0) -> Said needs { std.sys.Process } fails { Broken } {
     let command = std.sys.command(exe)
     for arg in args { std.sys.arg(mut command, arg) }
     if home != "/" { std.sys.in_dir(mut command, home) }
+    if limit > 0 { std.sys.timeout(mut command, limit * 1000000000) }
     let done = std.sys.Process.run_status(command) ?? fail broken("cannot start $exe")
     let code: u8 = match done.status { .Code { code } => code, _ => 255 }
     Said { code, out: std.text.from_utf8_lossy(done.stdout), err: std.text.from_utf8_lossy(done.stderr) }
