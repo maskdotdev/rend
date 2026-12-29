@@ -44,8 +44,8 @@ if "$full"; then
         fi
     else node tests/games/bounded.mjs
     fi
-    if "$live"; then node tests/games/starter.mjs --browser
-    else node tests/games/starter.mjs
+    if "$live"; then ./tools/checks/run starter --browser
+    else ./tools/checks/run starter
     fi
 fi
 if "$live"; then

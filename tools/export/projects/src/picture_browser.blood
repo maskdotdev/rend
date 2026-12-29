@@ -54,6 +54,9 @@ priv fn browser_find() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid 
     fail Invalid { message: "Install Chrome, Chromium or Edge, or name the program of one in REND_BROWSER" }
 }
 
+/// The browser that pictures are drawn with, for checks that play in one.
+pub fn installed_browser() -> str needs { std.sys.Fs, std.sys.Env } fails { Invalid } { browser_find()? }
+
 /// What the page has to know about a game.
 priv fn browser_options(project: std.json.Value) -> std.json.Value {
     let pictures = field(project, "pictures")

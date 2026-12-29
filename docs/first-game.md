@@ -175,7 +175,7 @@ All three examples used the project name `lantern` and produced a byte-identical
 | Light | 50,596 | 46,560 | 3.07 screens |
 | Shader | 52,204 | 48,060 | 5.22 screens |
 
-The area estimate adds the rectangles drawn at 24 moments, including overlaps. Light reduces that work by 42%. Shader math also costs time per pixel. Use [`./rend pace ../my-game`](games.md#measure-how-smoothly-it-runs) to measure actual timing on a device.
+The area estimate comes from `./rend replay ../my-game FILE --paint`, which adds the rectangles drawn at moments all over a recording, including overlaps. Light reduces that work by 42%. Shader math also costs time per pixel. Use [`./rend pace ../my-game`](games.md#measure-how-smoothly-it-runs) to measure actual timing on a device.
 
 In one check of the shader project on an M5 Pro, Chromium 151 drew 5,472 frames for seed 1 and sampled 20,736 pixels per frame. The software run took 676 seconds and the Metal run took 31 seconds. Both cleared all seven checks. Other tests were running, so treat these as observed check times only. The Mac sampler now requests Metal first. This choice affects the developer tool only.
 
@@ -183,4 +183,4 @@ For one Mac comparison, `./rend pace ../my-game --on mac --seconds 10` ran the p
 
 ## Repeat the checks
 
-`node tests/games/starter.mjs` follows this page outside the repository. It breaks the game in each way described here, creates all three builds, compares the recording bytes and checks the export sizes. Add `--browser` to replay the shader version in Chromium and to play the export there: a loss, another try and the best score after the browser was closed.
+`./tools/checks/run starter` follows this page outside the repository. It breaks the game in each way described here, creates all three builds, compares the recording bytes and checks the export sizes. Add `--browser` to replay the shader version in Chromium and to play the export there: a loss, another try and the best score after the browser was closed. The check is [written in Blood](../tools/checks/src/starter.blood) and runs without Node. With `--browser` it drives an installed Chromium or Chrome itself, and only the replay of the shader version, which `./rend replay --evidence` witnesses, still needs Node and Playwright.

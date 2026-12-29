@@ -1,0 +1,199 @@
+// What every check needs: running a command as a person would, reading its report and saying what was wrong. The checks use the
+// public commands and share no code with what they test, apart from the readers of pictures and pages.
+namespace checks
+
+pub struct Wrong { message: str }
+
+priv fn need(fine: bool, message: str) fails { Wrong } { if !fine { fail Wrong { message: message.clone() } } }
+
+priv fn same<T: std.Eq + std.Show>(got: T, want: T, what: str) fails { Wrong } {
+    if got != want { fail Wrong { message: "$what is $got and not $want" } }
+}
+
+priv fn file_trouble(e: std.sys.IoError) -> Wrong { Wrong { message: "$e" } }
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+// ---- Text and files ----
+
+/// Whether all of these are in the text, one after the other.
+priv fn in_order(text: str, parts: [str]) -> bool {
+    let at = 0u64
+    for part in parts { at = (std.text.find_from(text, part, at) ?? return false) + part.len() }
+    true
+}
+
+/// Puts another value in place of the digits behind `mark`.
+priv fn renumber(text: str, mark: str, value: str) -> str fails { Wrong } {
+    let from = (text.find(mark) ?? fail Wrong { message: "'$mark' is missing" }) + mark.len()
+    let to = from
+    while to < text.len() && text.byte(to) >= 48 && text.byte(to) <= 57 { to += 1 }
+    need(to > from, "No number follows '$mark'")?
+    "${text[..from]}$value${text[to..]}"
+}
+
+/// The number of the first line with this text, counted from one.
+priv fn line_of(text: str, part: str) -> u64 fails { Wrong } {
+    let lines = text.split("\n")
+    for i in 0..lines.len() { if lines[i].contains(part) { return i + 1 } }
+    fail Wrong { message: "No line has '$part'" }
+}
+
+priv fn read(file: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { kind, path } => fail file_trouble(std.sys.io(kind, path)),
+        std.Malformed { .. } => fail Wrong { message: "$file is no text" },
+    }
+}
+
+priv fn bytes_of(file: str) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.read(file)? } catch { e => fail file_trouble(e) }
+}
+
+priv fn write(file: str, text: str) needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.write(file, std.bytes.of_str(text))? } catch { e => fail file_trouble(e) }
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Every file and folder below this one, sorted, and what the files hold.
+priv fn everything(folder: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { Wrong } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let found = try { std.fs_ops.walk_dir(folder)? } catch { e => fail file_trouble(e) }
+    for one in found {
+        let name = if one.path.starts_with("$folder/") { one.path[folder.len() + 1..].clone() } else { one.path.clone() }
+        if name != "" { out.push((name, if one.is_dir { [] } else { bytes_of("$folder/$name")? })) }
+    }
+    out.sort_by({ (a: (str, Vec<u8>), b: (str, Vec<u8>)) -> Ordering => a.0.cmp(b.0) })
+    out
+}
+
+// ---- Reports ----
+
+/// A value in a report by its place, such as `at.world.score` or `exports.0.artifact`.
+priv fn at(report: std.json.Value, place: str) -> std.json.Value fails { Wrong } {
+    let here = report.clone()
+    for part in place.split(".") {
+        let next = if here.is_array() { here.at_view(std.num.parse_u64(part) ?? 0) } else { here.get_view(part) }
+        here = (next ?? fail Wrong { message: "The report has no $place: ${report.encode()}" }).to_owned()
+    }
+    here
+}
+
+priv fn text(report: std.json.Value, place: str) -> str fails { Wrong } {
+    at(report, place)?.as_str() ?? fail Wrong { message: "$place is no text in ${report.encode()}" }
+}
+
+priv fn count(report: std.json.Value, place: str) -> u64 fails { Wrong } {
+    at(report, place)?.as_u64() ?? fail Wrong { message: "$place is no whole number in ${report.encode()}" }
+}
+
+priv fn number(report: std.json.Value, place: str) -> f64 fails { Wrong } {
+    at(report, place)?.as_f64() ?? fail Wrong { message: "$place is no number in ${report.encode()}" }
+}
+
+priv fn yes(report: std.json.Value, place: str) -> bool fails { Wrong } { at(report, place)?.as_bool() == .Some(true) }
+
+priv fn parsed(said: str) -> std.json.Value fails { Wrong } {
+    std.json.Value.parse(said) ?? fail Wrong { message: "This should be JSON: $said" }
+}
+
+// ---- Commands ----
+
+priv fn spoken(args: [str]) -> str { std.text.join(args.to_vec(), " ") }
+
+priv struct Ran { code: u64, out: str, err: str }
+
+/// Runs a program to its end. `env` holds NAME=VALUE for this one alone.
+priv fn ran(program: str, args: [str], cwd: str, env: [str]) -> Ran needs { std.sys.Process } fails { Wrong } {
+    let cmd = std.sys.command("/usr/bin/env")
+    for word in env { std.sys.arg(mut cmd, word) }
+    std.sys.arg(mut cmd, program)
+    for word in args { std.sys.arg(mut cmd, word) }
+    std.sys.in_dir(mut cmd, cwd)
+    let done = try { std.sys.Process.run_status(cmd)? } catch { e => fail file_trouble(e) }
+    let code = match done.status { .Code { code } => code.to_u64(), _ => 256 }
+    Ran { code, out: done.stdout, err: done.stderr }
+}
+
+/// One new game and where the check keeps what it makes. `made` are the names of its games, which own folders in .rend.
+pub struct Bench { root: str, outside: str, home: str, name: str, browser: bool, made: Vec<str> }
+
+pub fn Bench.kept(b: Bench, file: str) -> str { "${b.outside}/$file" }
+
+/// What ./rend prints when it is called in the folder of the game. It has to work.
+pub fn Bench.rend(b: Bench, args: [str]) -> str needs { std.sys.Process } fails { Wrong } {
+    let done = ran("${b.root}/rend", args, b.home, [])?
+    need(done.code == 0, "./rend ${spoken(args)} ended with ${done.code}\n${done.out}${done.err}")?
+    done.out
+}
+
+pub fn Bench.report(b: Bench, args: [str]) -> std.json.Value needs { std.sys.Process } fails { Wrong } { parsed(b.rend(args)?)? }
+
+/// The report of a command that has to fail, beside the folder of the game.
+pub fn Bench.refused(b: Bench, args: [str]) -> std.json.Value needs { std.sys.Process } fails { Wrong } {
+    refusal(args, ran("${b.root}/rend", args, b.outside, [])?)?
+}
+
+priv fn refusal(args: [str], done: Ran) -> std.json.Value fails { Wrong } {
+    same(done.code, 1, "The exit status of ./rend ${spoken(args)}")?
+    let problem = parsed(done.out)?
+    need(at(problem, "ok")?.as_bool() == .Some(false), "./rend ${spoken(args)} is not marked as failed")?
+    problem
+}
+
+/// The same for a command that also tells people the cause as text.
+pub fn Bench.explained(b: Bench, args: [str], env: [str]) -> std.json.Value needs { std.sys.Process } fails { Wrong } {
+    let done = ran("${b.root}/rend", args, b.outside, env)?
+    let said = done.err.clone()
+    let problem = refusal(args, done)?
+    same(text(problem, "feature")?, args[0], "The feature of ./rend ${spoken(args)}")?
+    need(said.contains(text(problem, "cause")?), "./rend ${spoken(args)} gives people another cause: $said")?
+    problem
+}
+
+/// Runs a printed command as somebody would who copies it into a terminal at the checkout.
+pub fn Bench.shell(b: Bench, line: str) -> str needs { std.sys.Process } fails { Wrong } {
+    let done = ran("/bin/sh", ["-c", line.clone()], b.root, [])?
+    need(done.code == 0, "$line ended with ${done.code}\n${done.err}")?
+    done.out
+}
+
+priv fn bench_open(root: str, prefix: str, browser: bool) -> Bench needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Wrong } {
+    let mark = std.enc.hex_str(std.sys.Random.bytes(5) ?? fail Wrong { message: "This computer gave no random numbers" })
+    let made = "${std.sys.temp_dir()}/rend-$prefix-$mark"
+    // A Mac's temporary folder is behind a link, and reports name the real place.
+    let outside = try { std.sys.Fs.create_dir_mode(made, 448)?; std.sys.Fs.resolve(made)? } catch { e => fail file_trouble(e) }
+    let name = "$prefix$mark"
+    Bench { root: root.clone(), home: "$outside/my game", outside, browser, made: [name.clone()], name }
+}
+
+/// Removes the games of this check and what ./rend built for them. The names are random, so nothing else can have them.
+priv fn bench_close(b: Bench) needs { std.sys.Fs } {
+    for kind in std.sys.Fs.list("${b.root}/.rend") ?? [] {
+        for name in b.made {
+            let folder = "${b.root}/.rend/${kind.name}/$name"
+            if there(folder) { let _ = try std.sys.Fs.remove_tree(folder) }
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(b.outside)
+}
+
+// ---- Pictures ----
+
+/// A picture that shows more than an empty stage.
+priv fn pictured(file: str) -> projects.Texture needs { std.sys.Fs } fails { Wrong } {
+    let picture = try { projects.texture_png(bytes_of(file)?, file)? } catch {
+        projects.Invalid { message } => fail Wrong { message },
+        Wrong { message } => fail Wrong { message },
+    }
+    let seen = Vec.filled(262144, 0u64)
+    let colors = 0u64
+    for pixel in picture.pixels {
+        let color = (pixel & 0xffffff).to_u64()
+        let bit = 1u64 << (color & 63)
+        if seen[color >> 6] & bit == 0 { seen[color >> 6] |= bit; colors += 1 }
+    }
+    need(colors > 1000, "$file has only $colors colors")?
+    picture
+}

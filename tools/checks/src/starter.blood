@@ -1,0 +1,351 @@
+// ./tools/checks/run starter [--browser]
+// Follows docs/first-game.md outside the repository. Only creation and our edits can write into the game.
+// --browser also replays the custom material in Chromium and plays the export there as its player would, from a
+// folder of its own and without a network: a loss, another try, and the best score after the browser was closed.
+namespace checks
+
+priv const STARTER_BARE: str = "PATH=/usr/bin:/bin"
+
+priv struct StarterPage { bytes: u64, gzip: u64, file: str }
+
+/// The first run of the bot, which everything later is compared with.
+priv struct StarterRun { tape: str, hash: u64 }
+
+priv fn starter(root: str, browser: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "lantern", browser)?
+    b.made.push("naecht${b.name}")
+    for tier in ["light", "shader"] { b.made.push("${b.name}$tier") }
+    defer bench_close(b)
+    create(b)?
+    sounds(b)?
+    let before = everything(b.home)?
+    let tape = b.kept("first.lantern")
+    // The first command builds the game for all that follow.
+    let played = b.report(["playtest", ".", "--policy", "pilot", "--seed", "1", "--save", tape.clone()])?
+    same(text(played, "game")?, b.name, "The game of the first run")?
+    same(text(played, "outcome")?, "win", "Its outcome")?
+    same(count(played, "inputs")?, 1800, "Its length")?
+    let first = StarterRun { tape, hash: count(played, "hash")? }
+    // Building the page and the tests each wait for the compiler. The rest only plays.
+    let (page, _, paints, _, _, _) = all { download(b, ".")?, tested(b)?, recording(b, first)?, players(b)?, checked(b)?, failures(b)? }
+    need(everything(b.home)? == before, "A command wrote into the game's folder")?
+    if browser {
+        let (best, length) = taken_home(b, page.file)?
+        say("Chromium lost a night after $length inputs, tried again and still had the best score of $best when it was reopened.")
+    }
+    let _ = all { variant(b, first, page, "light", paints.1)?, variant(b, first, page, "shader", paints.1)? }
+    changed(b, first)?
+    say("Created, tested, played, drew, checked, broke, repaired and exported the starter, ${page.bytes} bytes (${page.gzip} with gzip).")
+    say("A picture paints its screen ${tenths(paints.0)} times over, and ${tenths(paints.1)} times with DETAIL at 0.")
+}
+
+priv fn tenths(times: f64) -> str { let n = (times * 10.0 + 0.5).to_u64(); "${n / 10}.${n % 10}" }
+
+// ---- A new game ----
+
+priv fn create(b: Bench) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let made = ran("${b.root}/rend", ["new", "my game", "--name", b.name.clone(), "--json"], b.outside, [])?
+    let created = parsed(made.out)?
+    need(yes(created, "ok")?, "./rend new failed: ${made.out}")?
+    for (key, want) in [("target", b.home.clone()), ("name", b.name.clone()), ("quality", "standard")] { same(text(created, key)?, want, key)? }
+    need(text(created, "next")?.ends_with("'${b.home}'"), "The next step does not name the folder")?
+    let config = parsed(read("${b.home}/export.json")?)?
+    let id = "org.example.${b.name}"
+    same(text(config, "id")?, id, "The id")?
+    same(text(config, "save.web")?, "$id.best", "The save of a page")?
+    same(text(config, "save.mac")?, text(config, "title")?, "The save of a Mac")?
+    let before = everything(b.home)?
+    for asked in [["my game"].to_vec(), ["new", "--name", "quiver"].to_vec(), ["new", "--name", "X!"].to_vec(), ["new", "--name", "fn"].to_vec(), ["new", "--quality", "ultra"].to_vec()] {
+        let args = ["new"].to_vec()
+        for word in asked { args.push(word.clone()) }
+        args.push("--json")
+        let problem = b.refused(args)?
+        same(text(problem, "target")?, b.kept(asked[0]), "The refused folder")?
+        need(text(problem, "error")? != "" && text(problem, "next")? != "", "${problem.encode()} gives no reason or no next step")?
+    }
+    need(!there(b.kept("new")), "A refused game left a folder")?
+    need(everything(b.home)? == before, "A refused game changed the one that was there")?
+}
+
+/// The sounds are data, all code is Blood, and a mistake in the data has a name before anything is built.
+priv fn sounds(b: Bench) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    for (file, _) in everything(b.home)? {
+        need(!file.contains(".") || file.ends_with(".blood") || file.ends_with(".json"), "$file is neither Blood nor JSON")?
+    }
+    let table = read("${b.home}/sound.json")?
+    let rules = read("${b.home}/src/lantern.blood")?
+    let listed = rules.split("sound.json answers these numbers.\n")
+    need(listed.len() == 2, "The rules no longer list their events")?
+    let cues = at(parsed(table)?, "cues")?
+    let events = 0u64
+    for line in listed[1].split("\n\n")[0].split("\n") {
+        let words = line.split(" ")
+        let event = words[words.len() - 1].clone()
+        let _ = std.num.parse_u64(event) ?? continue
+        events += 1
+        need(cues.get_view(event).is_some(), "Event $event has no sound")?
+    }
+    need(events > 0 && events == cues.len(), "${cues.len()} sounds answer $events events")?
+    let broken: Vec<(str, Vec<str>)> = [
+        (table.replace("[587],", "[587]"), ["sound.json — ", "line 4 column "]),
+        ("[]", [r#"sound.json needs { "cues""#]),
+        (r#"{"cues":{},"voice":{}}"#, ["Only a .mjs table can have a voice"]),
+        (r#"{"cues":{"32":{"tone":[440]}}}"#, ["cue '32'", "from 1 to 31"]),
+        (r#"{"cues":{"3":[]}}"#, ["at least one part in cue 3"]),
+        (r#"{"cues":{"3":{"gain":1}}}"#, ["one of sound, tone and noise in each part of cue 3"]),
+        (r#"{"cues":{"3":[{"tone":[440],"gian":1}]}}"#, ["unsupported 'gian' in cue 3"]),
+        (r#"{"cues":{"3":{"tone":440}}}"#, ["for tone in cue 3"]),
+        (r#"{"cues":{"3":{"noise":[900,0]}}}"#, ["for noise in cue 3"]),
+        (r#"{"cues":{"3":{"sound":"bell"}}}"#, ["name of a recording", " for sound in cue 3"]),
+    ]
+    for (wrong, says) in broken {
+        write("${b.home}/sound.json", wrong)?
+        let error = text(b.refused(["games", b.home.clone(), "--json"])?, "error")?
+        need(in_order(error, says), "$wrong gives '$error' and not '${std.text.join(says, " … ")}'")?
+    }
+    write("${b.home}/sound.json", table)?
+}
+
+// ---- What the commands make of it ----
+
+priv fn tested(b: Bench) needs { std.sys.Process } fails { Wrong } {
+    let said = b.rend(["test", ".", "--format=compact"])?
+    need(said.contains(" failed=0 skipped=0 refused=0") && said.contains("passed=") && !said.contains("passed=0 "), "The game's own tests: $said")?
+}
+
+/// Verifies the recording, draws it with and without detail and leaves it. Returns how often each paints its screen.
+priv fn recording(b: Bench, first: StarterRun) -> (f64, f64) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let file = "src/scene.blood"
+    let text_now = read("${b.home}/$file")?
+    need(text_now.contains("const DETAIL: u32 = 1\n"), "$file has no DETAIL")?
+    write(b.kept("plain.blood"), text_now.replace("const DETAIL: u32 = 1\n", "const DETAIL: u32 = 0\n"))?
+    let patch = ran("/usr/bin/diff", ["-u", "-L", "a/$file", "-L", "b/$file", "${b.home}/$file", b.kept("plain.blood")], b.outside, [])?
+    let light = b.kept("light.patch")
+    write(light, patch.out)?
+    let tape = first.tape.clone()
+    let (whole, full, cheap, other) = all {
+        b.report(["replay", ".", tape.clone(), "--sheet", b.kept("sheet.png")])?,
+        b.report(["replay", ".", tape.clone(), "--at", "900", "--frame", b.kept("full.png"), "--paint"])?,
+        b.report(["replay", ".", tape.clone(), "--patch", light.clone(), "--at", "900", "--frame", b.kept("light.png"), "--paint"])?,
+        b.report(["fork", ".", tape.clone(), "--at", "200", "--keys", "ArrowLeft", "--policy", "pilot", "--save", b.kept("other.lantern")])?
+    }
+    // Fewer shapes change the picture and nothing else.
+    for one in [whole, full.clone(), cheap.clone()] { same(count(one, "hash")?, first.hash, "The end of the recording")? }
+    need(count(other, "hash")? != first.hash, "A fork ended like the recording")?
+    let _ = pictured(b.kept("sheet.png"))?
+    let one = pictured(b.kept("full.png"))?
+    let two = pictured(b.kept("light.png"))?
+    same(one.width * 360, one.height * 640, "The shape of the picture")?
+    same(two.width, one.width, "The width without detail")?
+    need(one.pixels != two.pixels, "Less detail draws the same picture")?
+    let much = number(full, "paint.times")?
+    let little = number(cheap, "paint.times")?
+    need(little < 0.7 * much, "Less detail still paints ${tenths(little)} screens instead of ${tenths(much)}")?
+    (much, little)
+}
+
+priv fn players(b: Bench) needs { std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let (pilot, still) = all {
+        b.report(["playtest", ".", "--policy", "pilot", "--trials", "100"])?,
+        b.report(["playtest", ".", "--policy", "still", "--trials", "100"])?
+    }
+    need(count(pilot, "wins")? >= 90, "The pilot won ${count(pilot, "wins")?} of 100")?
+    same(count(still, "losses")?, 100, "The losses of a player who never moves")?
+    need(number(pilot, "metrics.score")? > 10.0 * number(still, "metrics.score")?, "Playing well hardly pays")?
+}
+
+priv fn checked(b: Bench) needs { std.sys.Process } fails { Wrong } {
+    let found = b.report(["check", ".", "--json"])?
+    need(yes(found, "passed")?, found.encode())?
+}
+
+/// The program of a page, which carries the sounds and the controls.
+priv fn program(file: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let page = read(file)?
+    try { projects.page_program(page)? } catch { projects.Invalid { message } => fail Wrong { message: "$file: $message" } }
+}
+
+priv fn download(b: Bench, folder: str) -> StarterPage needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let made = b.report(["export", folder.clone(), "--version", "1", "--json"])?
+    let _ = b.report(["export", "check", folder.clone(), "--version", "1", "--json"])?
+    let file = text(made, "exports.0.artifact")?
+    let bytes = bytes_of(file)?.len()
+    let gzip = count(made, "exports.0.compressedBytes")?
+    need(bytes < 100000, "The page has $bytes bytes")?
+    need(program(file)?.contains("tone:[587]"), "The page has no sound for a spark")?
+    same(count(made, "exports.0.downloadBytes")?, bytes, "The size in the report")?
+    need(gzip > 0 && gzip < 50000, "The page has $gzip bytes with gzip")?
+    StarterPage { bytes, gzip, file }
+}
+
+// ---- The other two looks ----
+
+priv fn variant(b: Bench, first: StarterRun, standard: StarterPage, tier: str, cheap: f64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let name = "${b.name}$tier"
+    let folder = b.kept(name)
+    let made = b.report(["new", folder.clone(), "--quality", tier.clone(), "--json"])?
+    same(text(made, "name")?, name, "The name")?
+    same(text(made, "quality")?, tier, "The quality")?
+    let shader = tier == "shader"
+    let settings = b.report(["games", folder.clone(), "--json"])?
+    let fragment = at(settings, "project.presentation.fragment") ?? .Null
+    same(fragment.encode(), if shader { r#"["pond.frag"]"# } else { "null" }, "The shader of $tier")?
+    let again = b.kept("$tier.lantern")
+    let run = b.report(["playtest", folder.clone(), "--policy", "pilot", "--seed", "1", "--save", again.clone()])?
+    same(count(run, "hash")?, first.hash, "The end of the same run in $tier")?
+    need(bytes_of(again)? == bytes_of(first.tape)?, "$tier records other bytes")?
+    let paint = at(b.report(["replay", folder.clone(), first.tape.clone(), "--paint"])?, "paint")?
+    if shader {
+        let parts = at(paint, "parts")?
+        let share = number(parts, "material 0")?
+        need((share - 50.0 / 360.0).abs() < 0.000001 && !parts.encode().contains("material 1"), "The pond covers $share of the screen")?
+        if b.browser {
+            let seen = b.report(["replay", folder.clone(), first.tape.clone(), "--target", "web", "--browser", "chromium", "--evidence", b.kept("proof")])?
+            same(text(seen, "evidence.chromium.recording")?, "identical", "The recording that Chromium played")?
+        }
+    } else { same(tenths(number(paint, "times")?), tenths(cheap), "What light paints")? }
+    let page = download(b, folder)?
+    need(page.gzip <= standard.gzip + 2048, "$tier adds over 2 KiB compressed")?
+    say("$tier has ${page.bytes} bytes (${page.gzip} with gzip) and paints its screen ${tenths(number(paint, "times")?)} times over.")
+}
+
+// ---- The five edits of "Change something" ----
+
+/// Changes the text of a file as the guide says, and fails when the guide no longer fits the file.
+priv fn edit(b: Bench, file: str, from: str, to: str) needs { std.sys.Fs } fails { Wrong } {
+    let now = read("${b.home}/$file")?
+    need(now.contains(from), "$file has no $from")?
+    write("${b.home}/$file", now.replace(from, to))?
+}
+
+priv fn changed(b: Bench, first: StarterRun) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    edit(b, "src/lantern.blood", "GLIDE: i32 = 1180", "GLIDE: i32 = 1500")?
+    edit(b, "src/scene.blood", "0x2b8583ff", "0x7a4a8cff")?
+    edit(b, "src/lantern.blood", "beat == 6", "beat % 3 == 0")?
+    edit(b, "sound.json", r#""tone": [587]"#, r#""tone": [392]"#)?
+    edit(b, "export.json", r#""KeyA": 1"#, r#""KeyJ": 1"#)?
+    let tape = b.kept("changed.lantern")
+    let (run, _) = all { b.report(["playtest", ".", "--policy", "pilot", "--seed", "1", "--save", tape.clone()])?, edited_pages(b)? }
+    need(count(run, "hash")? != first.hash, "The edits changed nothing")?
+    let end = b.report(["inspect", ".", tape.clone(), "--json"])?
+    same(count(end, "hash")?, count(run, "hash")?, "The end that inspect sees")?
+    same(count(end, "at.tick")?, count(run, "inputs")?, "Its moment")?
+    same(count(end, "at.world.score")?, count(run, "metrics.score")?, "Its score")?
+}
+
+/// The edited game has its new sound and controls in both forms of the player.
+priv fn edited_pages(b: Bench) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let made = at(b.report(["export", ".", "--version", "2", "--targets", "web,online", "--json"])?, "exports")?
+    same(made.len(), 2, "The number of exports")?
+    for i in 0..2u64 {
+        let file = text(made, "$i.artifact")?
+        if !file.ends_with(".html") { file = "$file/index.html" }
+        let code = program(file)?
+        need(code.contains("tone:[392]") && !code.contains("tone:[587]"), "$file has the old sound")?
+        need(code.contains("KeyJ:1,") || code.contains("KeyJ:1}"), "$file has the old controls")?
+    }
+}
+
+// ---- A player at home ----
+
+/// Presses V until the page saves the recording, keeps it and says how many inputs it has.
+priv fn saved(b: Bench, mut c: Chromium, file: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    // V has nothing to save before the first tick, which a busy computer can delay. Then it is pressed again.
+    for _ in 0..6u64 {
+        c.press("KeyV")?
+        let got = c.download(10 * CHROMIUM_SECOND)? ?? continue
+        let _ = try { std.sys.Fs.copy_file(b.kept("downloads/${got.1}"), b.kept(file))? } catch { e => fail file_trouble(e) }
+        let name = got.0.replace(".lantern", "")
+        need(got.0.ends_with(".lantern"), "The recording is called ${got.0}")?
+        return std.num.parse_u64(name[(name.rfind("-") ?? 0) + 1..]) ?? fail Wrong { message: "The recording is called ${got.0}" }
+    }
+    fail Wrong { message: "V saved no recording" }
+}
+
+priv fn best(mut c: Chromium, key: str) -> u64 needs { std.sys.Clock } fails { Wrong } {
+    c.look("Number(localStorage.getItem(${quoted(key)}))")?.as_u64() ?? fail Wrong { message: "The best score is no number" }
+}
+
+/// Opens the page and waits until it asks for a key, since it would not hear an earlier one.
+priv fn arrive(b: Bench, page: str) -> Chromium needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let c = chromium_open(b.kept("profile"), b.kept("downloads"), 960, 540)?
+    errdefer chromium_close(move c)
+    c.visit(file_url(page))?
+    c.reads("#note", "Press Space to start")?
+    c
+}
+
+/// A loss and the start of another try. Returns the best score and the length of the loss.
+priv fn first_visit(b: Bench, page: str, key: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let c = arrive(b, page)?
+    defer chromium_close(move c)
+    same(best(mut c, key)?, 0, "The best score before the first try")?
+    c.press("Space")?
+    // Sparks fall alone at first. Whoever then stands still meets three thorns.
+    let turn = 0u64
+    while best(mut c, key)? == 0 {
+        need(turn < 60, "No spark in $turn turns")?
+        let way = if turn % 2 == 1 { "ArrowLeft" } else { "ArrowRight" }
+        c.down(way)?
+        c.pass(500)
+        c.up(way)?
+        c.press("Space")? // begins another night if this one is over
+        turn += 1
+    }
+    // It is over when the recording no longer grows, within the thirty seconds of a night.
+    let length = 0u64
+    turn = 0
+    loop {
+        need(turn < 60, "The night never ended")?
+        c.pass(700)
+        let now = saved(b, mut c, "lost.lantern")?
+        if now == length { break }
+        length = now
+        turn += 1
+    }
+    c.picture(b.kept("lost.png"))?
+    let score = best(mut c, key)?
+    c.press("Space")?
+    c.pass(700)
+    let again = saved(b, mut c, "again.lantern")?
+    need(again > 0 && again < length, "Another try has $again inputs after $length")?
+    let wrong = c.failures()?
+    need(wrong.is_empty(), "The page failed: ${std.text.join(wrong, "\n")}")?
+    (score, length)
+}
+
+/// The export as somebody gets it. The page has no test hook, so the recordings that V saves are the evidence, and the
+/// Blood player says what happened in them.
+priv fn taken_home(b: Bench, artifact: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let page = b.kept("Für Mina/Lantern.html")
+    try {
+        std.sys.Fs.make_dir_all(b.kept("Für Mina"))?
+        std.sys.Fs.make_dir_all(b.kept("downloads"))?
+        let _ = std.sys.Fs.copy_file(artifact, page)?
+    } catch { e => fail file_trouble(e) }
+    let key = "org.example.${b.name}.best"
+    let (score, length) = first_visit(b, page, key)?
+    let _ = pictured(b.kept("lost.png"))?
+    let lost = b.report(["replay", ".", b.kept("lost.lantern")])?
+    same(text(lost, "outcome")?, "loss", "The outcome of the first night")?
+    same(count(lost, "inputs")?, length, "The inputs of the first night")?
+    same(count(lost, "metrics.best")?, score, "The best score in the recording")?
+    // Closed and opened again. The new run knows the best score of the last visit.
+    second_visit(b, page, key, score)?
+    let reopened = b.report(["inspect", ".", b.kept("reopened.lantern"), "--at", "0", "--json"])?
+    same(count(reopened, "at.world.record")?, score, "The record after the page was closed")?
+    (score, length)
+}
+
+priv fn second_visit(b: Bench, page: str, key: str, score: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let c = arrive(b, page)?
+    defer chromium_close(move c)
+    same(best(mut c, key)?, score, "The best score after the page was closed")?
+    c.press("Space")?
+    c.pass(700)
+    let _ = saved(b, mut c, "reopened.lantern")?
+    let wrong = c.failures()?
+    need(wrong.is_empty(), "The page failed: ${std.text.join(wrong, "\n")}")?
+}

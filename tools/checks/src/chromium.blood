@@ -1,0 +1,208 @@
+// A browser without a window that a check drives as a player would. It speaks the DevTools protocol of any Chromium over two
+// pipes: JSON with a zero byte behind each message. Nothing has to be installed beside the browser.
+namespace checks
+
+priv const CHROMIUM_SECOND: u64 = 1000000000
+priv const CHROMIUM_PATIENCE: u64 = 30 * CHROMIUM_SECOND
+/// The browser hears orders on its third pipe, answers on the fourth and ends when the first of them closes.
+priv const CHROMIUM_SHELL: str = r#"log=$1; shift; exec "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$log""#
+
+pub struct Chromium {
+    child: std.sys.IoChild, got: std.bytes.Bytes = std.bytes.Bytes.new(), cursor: u64 = 0,
+    /// The number of the last order, the page that hears them, and what happened that nobody has asked for yet.
+    last: u64 = 0, page: str = "", events: Vec<std.json.Value> = [],
+}
+
+priv struct ChromiumKey { code: str, key: str, number: u64, text: str = "" }
+
+priv fn chromium_key(code: str) -> ChromiumKey fails { Wrong } {
+    match code {
+        "Space" => ChromiumKey { code: "Space", key: " ", number: 32, text: " " },
+        "ArrowLeft" => ChromiumKey { code: "ArrowLeft", key: "ArrowLeft", number: 37 },
+        "ArrowRight" => ChromiumKey { code: "ArrowRight", key: "ArrowRight", number: 39 },
+        "KeyV" => ChromiumKey { code: "KeyV", key: "v", number: 86, text: "v" },
+        _ => fail Wrong { message: "chromium_key does not know $code yet" },
+    }
+}
+
+priv fn quoted(text: str) -> str { std.json.Value.Str { value: text.clone() }.encode() }
+
+/// The address of a file on this computer.
+priv fn file_url(path: str) -> str {
+    let out = "file://"
+    for byte in std.bytes.of_str(path) {
+        let plain = byte >= 97 && byte <= 122 || byte >= 65 && byte <= 90 || byte >= 48 && byte <= 57 || byte == 47 || byte == 45 || byte == 46 || byte == 95
+        if plain { out.push_byte(byte) } else { out.push("%${std.enc.hex_str([byte])}") }
+    }
+    out
+}
+
+/// Opens an empty page. `profile` keeps what pages store, and downloads get random names in the folder `into`. Without a network
+/// only files can be opened.
+priv fn chromium_open(profile: str, into: str, width: u64, height: u64) -> Chromium
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Wrong } {
+    let program = try { projects.installed_browser()? } catch { projects.Invalid { message } => fail Wrong { message } }
+    let cmd = std.sys.command("/bin/sh")
+    for word in ["-c", CHROMIUM_SHELL.clone(), "sh", "$profile.log", program.clone(), "--headless", "--remote-debugging-pipe", "--user-data-dir=$profile",
+        "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking", "--disable-component-update",
+        "--disable-default-apps", "--disable-sync", "--mute-audio", "--hide-scrollbars", "--use-mock-keychain", "--password-store=basic",
+        "--enable-unsafe-swiftshader", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--no-startup-window"] { std.sys.arg(mut cmd, word) }
+    if std.sys.Env.var("REND_OS") != .Some("darwin") { std.sys.arg(mut cmd, "--no-sandbox") }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { e => fail file_trouble(e) }
+    let c = Chromium { child: move child }
+    errdefer chromium_close(move c)
+    let target = text(c.browser("Target.createTarget", r#"{"url":"about:blank"}"#)?, "targetId")?
+    c.page = text(c.browser("Target.attachToTarget", "{\"targetId\":${quoted(target)},\"flatten\":true}")?, "sessionId")?
+    let _ = c.browser("Browser.setDownloadBehavior", "{\"behavior\":\"allowAndName\",\"downloadPath\":${quoted(into)},\"eventsEnabled\":true}")?
+    for method in ["Page.enable", "Runtime.enable", "Network.enable"] { let _ = c.ask(method, "{}")? }
+    let _ = c.ask("Network.emulateNetworkConditions", r#"{"offline":true,"latency":0,"downloadThroughput":-1,"uploadThroughput":-1}"#)?
+    let _ = c.ask("Emulation.setDeviceMetricsOverride", "{\"width\":$width,\"height\":$height,\"deviceScaleFactor\":1,\"mobile\":false}")?
+    c
+}
+
+/// Closes the browser as a person does, so that it still writes down what pages stored.
+priv fn chromium_close(move c: Chromium) needs { std.sys.Process, std.sys.Clock } {
+    let _ = try c.browser("Browser.close", "{}")
+    let Chromium { child, .. } = move c
+    child.close_stdin()
+    if (child.wait_within(10 * CHROMIUM_SECOND) ?? .None).is_some() { let _ = child.close_exit() ?? .Unknown } else { child.abort() }
+}
+
+// ---- Orders and events ----
+
+pub fn Chromium.browser(mut c: Chromium, method: str, params: str) -> std.json.Value needs { std.sys.Clock } fails { Wrong } {
+    c.order(method, params, "")?
+}
+
+/// Asks the page and returns its answer.
+pub fn Chromium.ask(mut c: Chromium, method: str, params: str) -> std.json.Value needs { std.sys.Clock } fails { Wrong } {
+    let page = ",\"sessionId\":${quoted(c.page)}"
+    c.order(method, params, page)?
+}
+
+pub fn Chromium.order(mut c: Chromium, method: str, params: str, page: str) -> std.json.Value needs { std.sys.Clock } fails { Wrong } {
+    c.last += 1
+    let id = c.last
+    let line = std.bytes.Bytes.new()
+    line.push_str("{\"id\":$id,\"method\":\"$method\",\"params\":$params$page}")
+    line.push_bytes([0])
+    if try { c.child.write_all(line.view_of())? } is .Err(_) { fail Wrong { message: "The browser ended before $method" } }
+    let until = std.sys.Clock.now() + CHROMIUM_PATIENCE
+    loop {
+        let said = c.hear(until)? ?? fail Wrong { message: "The browser gave no answer to $method" }
+        if said.get_view("id") is .None { c.events.push(said); continue }
+        if count(said, "id")? != id { continue }
+        if said.get_view("error") is .Some(why) { fail Wrong { message: "$method: ${why.encode()}" } }
+        break at(said, "result")?
+    }
+}
+
+/// The next message, or nothing when none comes until then.
+pub fn Chromium.hear(mut c: Chromium, until: u64) -> Option<std.json.Value> needs { std.sys.Clock } fails { Wrong } {
+    let from = c.cursor
+    loop {
+        let held = c.got.view_of()
+        while from < held.len() && held[from] != 0 { from += 1 }
+        if from < held.len() {
+            let said = std.json.Value.parse_bytes(held[c.cursor..from]) ?? fail Wrong { message: "The browser sent something other than JSON" }
+            c.cursor = from + 1
+            return .Some(said)
+        }
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(held[c.cursor..])
+        c.got = rest
+        c.cursor = 0
+        from = c.got.len()
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        let more = try { c.child.read_stdout_within(mut c.got, until - now)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return .None,
+            std.sys.IoError { kind, path } => fail file_trouble(std.sys.io(kind, path)),
+        }
+        if more == 0 { fail Wrong { message: "The browser ended by itself" } }
+    }
+}
+
+/// What the next event of this name says, or nothing when it does not happen within this time.
+pub fn Chromium.event(mut c: Chromium, method: str, within: u64) -> Option<std.json.Value> needs { std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + within
+    loop {
+        for i in 0..c.events.len() {
+            if text(c.events[i], "method")? == method {
+                let found = c.events.remove(i) ?? break
+                return .Some(at(found, "params")?)
+            }
+        }
+        c.events.push(c.hear(until)? ?? return .None)
+    }
+}
+
+/// The mistakes in the page's own program up to now.
+pub fn Chromium.failures(mut c: Chromium) -> Vec<str> needs { std.sys.Clock } fails { Wrong } {
+    // An answer comes after everything that happened before the question.
+    let _ = c.look("0")?
+    [event.encode() for event in c.events if text(event, "method")? == "Runtime.exceptionThrown"]
+}
+
+// ---- What a player sees and does ----
+
+pub fn Chromium.visit(mut c: Chromium, url: str) needs { std.sys.Clock } fails { Wrong } {
+    let went = c.ask("Page.navigate", "{\"url\":${quoted(url)}}")?
+    if went.get_view("errorText") is .Some(why) { fail Wrong { message: "Cannot open $url: ${why.encode()}" } }
+    need(c.event("Page.loadEventFired", CHROMIUM_PATIENCE)?.is_some(), "$url did not finish loading")?
+}
+
+/// The value of an expression in the page.
+pub fn Chromium.look(mut c: Chromium, expression: str) -> std.json.Value needs { std.sys.Clock } fails { Wrong } {
+    let told = c.ask("Runtime.evaluate", "{\"expression\":${quoted(expression)},\"returnByValue\":true,\"awaitPromise\":true}")?
+    if told.get_view("exceptionDetails") is .Some(why) { fail Wrong { message: "$expression: ${why.encode()}" } }
+    at(told, "result.value") ?? .Null
+}
+
+/// Waits until an element is on the page with this text.
+pub fn Chromium.reads(mut c: Chromium, selector: str, words: str) needs { std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + CHROMIUM_PATIENCE
+    let found = "(e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&e.textContent.includes(${quoted(words)}))(document.querySelector(${quoted(selector)}))"
+    while c.look(found)?.as_bool() != .Some(true) {
+        need(std.sys.Clock.now() < until, "$selector never said '$words'")?
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+pub fn Chromium.down(mut c: Chromium, code: str) needs { std.sys.Clock } fails { Wrong } {
+    let k = chromium_key(code)?
+    let typed = if k.text == "" { "" } else { ",\"text\":${quoted(k.text)}" }
+    let kind = if k.text == "" { "rawKeyDown" } else { "keyDown" }
+    let _ = c.ask("Input.dispatchKeyEvent", "{\"type\":\"$kind\",\"code\":\"${k.code}\",\"key\":${quoted(k.key)},\"windowsVirtualKeyCode\":${k.number}$typed}")?
+}
+
+pub fn Chromium.up(mut c: Chromium, code: str) needs { std.sys.Clock } fails { Wrong } {
+    let k = chromium_key(code)?
+    let _ = c.ask("Input.dispatchKeyEvent", "{\"type\":\"keyUp\",\"code\":\"${k.code}\",\"key\":${quoted(k.key)},\"windowsVirtualKeyCode\":${k.number}}")?
+}
+
+pub fn Chromium.press(mut c: Chromium, code: str) needs { std.sys.Clock } fails { Wrong } { c.down(code)?; c.up(code)? }
+
+/// Lets the page go on for a while.
+pub fn Chromium.pass(mut c: Chromium, millis: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(millis)) }
+
+/// The name that the page gave to its next download and the name it has in the folder, once it is all there. Nothing when none
+/// starts within this time.
+pub fn Chromium.download(mut c: Chromium, within: u64) -> Option<(str, str)> needs { std.sys.Clock } fails { Wrong } {
+    let begun = c.event("Browser.downloadWillBegin", within)? ?? return .None
+    let id = text(begun, "guid")?
+    loop {
+        let news = c.event("Browser.downloadProgress", CHROMIUM_PATIENCE)? ?? fail Wrong { message: "A download never ended" }
+        if text(news, "guid")? != id || text(news, "state")? == "inProgress" { continue }
+        same(text(news, "state")?, "completed", "The state of the download")?
+        break .Some((text(begun, "suggestedFilename")?, id))
+    }
+}
+
+/// Writes what the page shows to a PNG.
+pub fn Chromium.picture(mut c: Chromium, file: str) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    let shot = text(c.ask("Page.captureScreenshot", r#"{"format":"png"}"#)?, "data")?
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(shot), .Standard) ?? fail Wrong { message: "The picture of the page is damaged" }
+    try { std.sys.Fs.write(file, bytes)? } catch { e => fail file_trouble(e) }
+}
