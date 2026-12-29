@@ -10,7 +10,7 @@ import { once } from "node:events"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { networkInterfaces, tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { inflateSync } from "node:zlib"
@@ -23,14 +23,15 @@ import { choose, simulatorID } from "../preview/devices.mjs"
 import { artwork, browserMachine, library, out, root, sized, wasm } from "./build.mjs"
 import { catalog } from "./catalog.mjs"
 import { appId, appLink, packAndroid, packIphone } from "./course-apps.mjs"
-import { plain, readFields, viewOf } from "./fields.mjs"
+import { keyNames, plain, readFields, viewOf } from "./fields.mjs"
 import { worldSpan } from "./host.mjs"
 import { number } from "./input.mjs"
 import { fromModule, machine } from "./machine.mjs"
 import { ownPolicy, policyNumber } from "./press.mjs"
+import { tapeCodec } from "./tape.mjs"
 import { layouts } from "./world.mjs"
 
-const usage = `Usage: ./rend devices [GAME...] [--on DEVICE,...] [--ticks N] [--host ADDRESS] [--port N] [--json]
+const usage = `Usage: ./rend devices [GAME...] [--on DEVICE,...] [--ticks N] [--recording FILE] [--draw N,...] [--host ADDRESS] [--port N] [--json]
 
 Play the same ${(10000).toLocaleString("en")} ticks on every device and say whether each one ends in the same world and draws the same pictures.
 Without a game it takes every game that builds here. Without --on it takes what this computer can run.
@@ -45,6 +46,9 @@ Without a game it takes every game that builds here. Without --on it takes what 
                   chrome, edge the browsers installed on this computer
                   page         any browser that opens the address printed here, such as one on a phone
   --ticks N       length of the course (default 10000)
+  --recording FILE   play this recording of one game instead, with every message in it. Repeat it for more
+  --draw N,...    ticks between pictures (default 10). 0 draws none and 1 draws all. With several numbers the course is
+                  played once for each, and the worlds and sessions have to be the same every time
   --host ADDRESS  with page or android-app, an address of this computer that the device can reach
   --port N        with page or android-app, a port that stays the same
   --json          print one JSON report
@@ -52,13 +56,14 @@ Without a game it takes every game that builds here. Without --on it takes what 
 The first difference is named by its tick and, in a typed world, by its field.
 `
 const EVERY = 10, REPORT = 1000 // ticks between pictures and between digests in the report
+const LONGEST = 2e6 // ticks in a course of recordings
 const LEG = 4000, AFTER = 30 // the longest run of the game's own policy, and ticks played once a run is over
 const PATIENCE = 600e3, HOUR = 3600e3 // ms for machine code or a browser, and for the interpreter or a person with a phone
 const exec = promisify(execFile)
 const code = "platform/course/course.c", portable = "platform/portable"
 const read = file => readFileSync(join(root, file))
 // Everything a program of the course is compiled from, besides the game, the compiler and the interpreter's library.
-const sources = [code, ...["native.c", "interpreter.c", "session.h"].map(file => `${portable}/${file}`), "platform/desktop/stage.h", "platform/desktop/files.h", "tools/pixels/devices.mjs",
+const compiled = [code, ...["native.c", "interpreter.c", "session.h"].map(file => `${portable}/${file}`), "platform/desktop/stage.h", "platform/desktop/files.h", "tools/pixels/devices.mjs",
   "platform/course/app.h", ...["main.m", "Info.plist"].map(file => "platform/course/ios/" + file),
   ...["AndroidManifest.xml", "CourseActivity.java", "course.c"].map(file => "platform/course/android/" + file), "tools/pixels/course-apps.mjs"]
 
@@ -82,9 +87,47 @@ export async function makeCourse(project, ticks) {
       else runs.push([keys, x, y, 1])
       left--
     }
-    legs.push({ seed, profile, version: project.tape.magic.length, runs })
+    legs.push({ seed, profile, version: project.tape.magic.length, every: EVERY, runs, opening: new Uint32Array(0), mail: [] })
   }
   return legs
+}
+
+/** A recording as a leg. It keeps the hash of the last world that the file promises. */
+async function recordedLeg(project, file) {
+  const tape = tapeCodec(project).openTape(readFileSync(file)), runs = [], mail = []
+  for (let tick = 0; tick < tape.length; tick++) {
+    const [keys, x, y, batch] = tape.at(tick), last = runs.at(-1)
+    if (batch) mail.push([tick, batch])
+    if (last && keys === last[0] && x === last[1] && y === last[2]) last[3]++
+    else runs.push([keys, x, y, 1])
+  }
+  return { file, promised: tape.finalHash, seed: tape.seed, profile: tape.profile, version: tape.version, every: EVERY, runs, opening: tape.first ?? project.initial ?? new Uint32Array(0), mail }
+}
+
+const drawn = every => every ? `drawing every ${every === 1 ? "tick" : every + " ticks"}` : "drawing nothing"
+/** What was played in a leg, for a person. */
+const legName = ({ file, seed, every }) => `${file ?? "seed " + seed}, ${drawn(every)}`
+
+/** Why the legs do not even agree in Node, or nothing. A recording has to end as it says, and drawing must not change a run. */
+export function compareLegs(legs, ends) {
+  for (let i = 0; i < legs.length; i++) {
+    const { file, promised, source } = legs[i], first = legs.findIndex(leg => leg.source === source)
+    if (promised !== undefined && ends[i][0] !== promised) return `${file} ends in world hash ${ends[i][0]}, and the recording names ${promised}. See why with ./rend replay GAME ${file}`
+    const part = ["last world", "worlds", "sessions"].find((_, part) => ends[i][part] !== ends[first][part])
+    if (part) return `The ${part} of ${legName(legs[i])}, are not those of ${legName(legs[first])}. A picture must only read the world`
+  }
+}
+
+/** The leg that holds a tick of the course, and the input of that leg which made it. */
+export function whereIn(legs, tick) {
+  for (const leg of legs) {
+    const length = leg.runs.reduce((sum, run) => sum + run[3], 0)
+    if (tick > length) { tick -= length; continue }
+    for (let i = 0, at = 0; i < leg.runs.length; i++) {
+      const [keys, x, y, n] = leg.runs[i]
+      if ((at += n) >= tick) return { leg, input: tick - 1, keys, x, y }
+    }
+  }
 }
 
 /** A folder that `write` fills once. It appears whole or not at all, also when two commands make it at the same time. */
@@ -100,21 +143,26 @@ function whole(dir, write) {
 }
 
 /** Everything a device needs besides its own code, in one folder. */
-async function prepare(name, ticks, readProject) {
+async function prepare(name, ticks, readProject, recordings, draw) {
   const game = readProject(name)
-  if (game.messages) throw Error("Device courses cannot carry messages yet. Use replay to check a recording.")
+  if (game.messages && !recordings.length) throw Error("This game hears messages, and only a recording has some. Add --recording FILE.")
   const module = await wasm(game), project = await sized(game), packed = await artwork(game)
   const art = packed ? inflateSync(readFileSync(packed).subarray(4)) : Buffer.alloc(0)
-  const bytes = encodeCourse(await makeCourse(project, ticks), { every: EVERY, report: REPORT, words: project.words })
-  const { width, height, history } = project
+  const sources = recordings.length ? await Promise.all(recordings.map(file => recordedLeg(project, file))) : await makeCourse(project, ticks)
+  const legs = draw.flatMap(every => sources.map((leg, source) => ({ ...leg, every, source })))
+  const bytes = encodeCourse(legs, { report: REPORT, words: project.words }), course = decodeCourse(bytes)
+  if (course.ticks > LONGEST) throw Error(`These recordings have ${course.ticks} ticks. Play at most ${LONGEST} at once.`)
+  const { width, height, history, messages } = project
+  // The inbox lies behind the notes, two lengths and the request, and before what a server and pictures keep.
+  const inbox = messages ? 34 + messages.words : 0, batch = messages ? history - (project.pictures?.places ?? 0) - (messages.server?.part ?? 0) - inbox : 0
   const settings = { WORLD: project.words, SPAN: worldSpan(project), HISTORY: history, WIDTH: width, HEIGHT: height,
-    FRAME: project.frameWords ?? width * height, ART: Number(!!art.length), BACKDROP: Number(!!project.backdrop), PACKETS: Number(!!project.presentation), LIST: Number(!!project.frameSpan) }
+    FRAME: project.frameWords ?? width * height, ART: Number(!!art.length), BACKDROP: Number(!!project.backdrop), PACKETS: Number(!!project.presentation), LIST: Number(!!project.frameSpan), INBOX: inbox, BATCH: batch }
   const header = ["#pragma once", ...Object.entries(settings).map(([key, value]) => `#define COURSE_${key} ${value}`), ""].join("\n")
-  const key = createHash("sha256").update(header).update(bytes).update(art).update(sources.map(read).join("\0")).digest("hex").slice(0, 24)
+  const key = createHash("sha256").update(header).update(bytes).update(art).update(compiled.map(read).join("\0")).digest("hex").slice(0, 24)
   const dir = whole(join(out(project), "devices", key), stage => {
     for (const [file, data] of [["project.h", header], ["course.bin", bytes], ["art.bin", art]]) writeFileSync(join(stage, file), data)
   })
-  return { name, project, module, art, bytes, course: decodeCourse(bytes), dir }
+  return { name, project, module, art, bytes, legs, course, dir }
 }
 
 async function inNode({ project, art, course }, file, options) {
@@ -350,8 +398,8 @@ async function serve(jobs, judge, { host: chosenHost, port = 0 } = {}) {
     const job = jobs.get(name)
     if (!job || !chosen.includes(name)) return send("text/plain", "Not found.", 404)
     if (part === "settings") {
-      const { typed, words, history, width, height, frameWords, frameSpan, backdrop, tape, presentation } = job.project
-      return send("application/json", JSON.stringify({ typed, words, history, width, height, frameWords, frameSpan, backdrop, tape, presentation: !!presentation }))
+      const { typed, words, history, width, height, frameWords, frameSpan, backdrop, tape, presentation, messages, pictures } = job.project
+      return send("application/json", JSON.stringify({ typed, words, history, width, height, frameWords, frameSpan, backdrop, tape, presentation: !!presentation, messages, pictures }))
     }
     if (part === "game.wasm") return send("application/wasm", readFileSync(job.module))
     if (part === "course.apk" && app) return send("application/vnd.android.package-archive", readFileSync(app))
@@ -438,6 +486,8 @@ export function compareRuns(expected, found) {
     const differs = parts.filter((_, part) => expected.checkpoints[i][part + 1] !== found.checkpoints[i][part + 1])
     if (differs.length) return { parts: differs, after: i ? expected.checkpoints[i - 1][0] : 0, before: expected.checkpoints[i][0] }
   }
+  // The digests above cover all of this. It also asks a device for the hash that a recording keeps.
+  if (JSON.stringify(found.ends) !== JSON.stringify(expected.ends)) return { parts: ["end"], after: 0, before: expected.ticks }
 }
 
 /** A tick after which a program's world is not Node's, and what differs there. Usually it is the first one. A world that
@@ -455,7 +505,7 @@ async function locate(job, device, { after, before }) {
   if (word < 0) return
   const found = { tick: high, word, here: worlds[0][word], there: worlds[1][word] }
   if (!job.project.typed) return found
-  const type = layouts(readFileSync(join(dirname(job.module), "game.h"), "utf8")).get(job.name + "_World"), views = worlds.map(viewOf)
+  const type = layouts(readFileSync(join(dirname(job.module), "game.h"), "utf8")).get(job.project.name + "_World"), views = worlds.map(viewOf)
   for (const { path, kind, read } of readFields(type).fields) {
     const [here, there] = views.map(view => plain(read(view), kind))
     if (here !== there) return { tick: high, field: path, here, there }
@@ -463,14 +513,19 @@ async function locate(job, device, { after, before }) {
   return found
 }
 
-export async function compareDevices(names, on, { ticks = 10000, host, port, report = () => {}, read = readGame } = {}) {
+export async function compareDevices(names, on, { ticks = 10000, host, port, report = () => {}, read = readGame, recordings = [], draw = [EVERY] } = {}) {
   const jobs = new Map(), broken = []
   for (const name of names) {
-    try { jobs.set(name, await prepare(name, ticks, read)) }
+    try { jobs.set(name, await prepare(name, ticks, read, recordings, draw)) }
     catch (error) { broken.push({ game: name, error: error.message.trim().split("\n")[0] }) }
   }
   const expected = new Map()
-  for (const [name, job] of jobs) expected.set(name, job.expected = await inNode(job, job.module))
+  for (const [name, job] of jobs) {
+    job.expected = await inNode(job, job.module)
+    const error = compareLegs(job.legs, job.expected.ends)
+    if (error) { broken.push({ game: name, error: error.replace("GAME", name) }); jobs.delete(name) }
+    else expected.set(name, job.expected)
+  }
   const judge = (name, result) => result.error ? "it stopped. " + result.error : compareRuns(expected.get(name), result) ? "not the same" : "the same in every tick"
   const server = await serve(jobs, judge, { host, port }), results = []
   try {
@@ -485,6 +540,11 @@ export async function compareDevices(names, on, { ticks = 10000, host, port, rep
             const differs = compareRuns(expected.get(name), found)
             Object.assign(entry, { same: !differs, ...differs && { differs }, digests: found.checkpoints.at(-1).slice(1), tickMs: found.tickMs, slowestMs: found.slowestMs, drawMs: found.drawMs })
             if (differs?.parts.includes("world") && Object.hasOwn(programs, device)) entry.first = await locate(job, device, differs)
+            if (differs) {
+              const { leg, input, keys, x, y } = whereIn(job.legs, entry.first?.tick ?? differs.before)
+              const again = leg.file ? `--recording ${leg.file} --draw ${leg.every}` : `--ticks ${Math.max(REPORT, entry.first?.tick ?? differs.before)}` + (draw.length > 1 || draw[0] !== EVERY ? ` --draw ${draw}` : "")
+              Object.assign(entry, { leg: legName(leg), command: `./rend devices ${name} --on ${device} ${again}`, ...entry.first && { input: { tick: input, keys, x, y, names: keyNames(job.project, keys) } } })
+            }
           }
         } catch (error) {
           const why = error instanceof Skip ? { skipped: error.message } : { error: (error.stderr?.trim() || error.message).split("\n").slice(0, 4).join(" ") }
@@ -498,12 +558,15 @@ export async function compareDevices(names, on, { ticks = 10000, host, port, rep
       }
     }))
   } finally { await server.close() }
-  return { ticks, games: [...expected].map(([game, { checkpoints, tickMs, drawMs }]) => ({ game, digests: checkpoints.at(-1)?.slice(1), tickMs, drawMs })), broken, results }
+  // Several games play a course of the same length. Recordings have their own.
+  const played = [...expected.values()][0]?.ticks ?? ticks
+  return { ticks: played, games: [...expected].map(([game, { checkpoints, ends, tickMs, drawMs }]) => ({ game, digests: checkpoints.at(-1)?.slice(1), tickMs, drawMs,
+    legs: jobs.get(game).legs.map((leg, i) => ({ ...leg.file && { recording: leg.file }, seed: leg.seed, every: leg.every, hash: ends[i][0], worlds: ends[i][1], sessions: ends[i][2] })) })), broken, results }
 }
 
-const line = ({ game, device, same, differs, first, skipped, error, tickMs, drawMs, agent }) => `${game.padEnd(11)} ${device.padEnd(13)} ` + (
+const line = ({ game, device, same, differs, first, input, leg, command, skipped, error, tickMs, drawMs, agent }) => `${game.padEnd(11)} ${device.padEnd(13)} ` + (
   skipped ? "not run, " + skipped : error ? "FAILED, " + error : same ? `the same, ${(tickMs * 1000).toFixed(1)} µs a tick, ${drawMs.toFixed(2)} ms a picture`
-    : `DIFFERENT ${differs.parts.join(" and ")} between ticks ${differs.after} and ${differs.before}` + (first ? `. After tick ${first.tick} ${first.field ?? "word " + first.word} is ${first.there} there and ${first.here} in Node` : "")) + (["page", "android-app"].includes(device) && agent ? `, ${agent}` : "")
+    : `DIFFERENT ${differs.parts.join(" and ")} between ticks ${differs.after} and ${differs.before}` + (first ? `. After tick ${first.tick} ${first.field ?? "word " + first.word} is ${first.there} there and ${first.here} in Node, made by input ${input.tick} (${input.names}) of ${leg}` : "")) + (["page", "android-app"].includes(device) && agent ? `, ${agent}` : "") + (command ? `\nRepeat it with ${command}` : "")
 
 /** Whether every device that ran agrees. Without a name the command takes what builds here, and a game may need artwork
  *  that is elsewhere. A game that was asked for by name has to play. */
@@ -511,17 +574,20 @@ export const passed = ({ results, broken }, named) => results.some(({ same }) =>
 
 async function main(args) {
   const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    on: { type: "string" }, ticks: { type: "string" }, host: { type: "string" }, port: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
+    on: { type: "string" }, ticks: { type: "string" }, host: { type: "string" }, port: { type: "string" }, json: { type: "boolean" }, recording: { type: "string", multiple: true }, draw: { type: "string" }, help: { type: "boolean", short: "h" },
   } })
   if (o.help) return console.log(usage.trimEnd())
-  const asked = positionals.map(gameArgument)
+  const asked = positionals.map(gameArgument), recordings = (o.recording ?? []).map(file => resolve(file))
+  if (recordings.length && (asked.length !== 1 || o.ticks)) throw Error("--recording takes one game and plays its whole length, so leave out --ticks")
+  const draw = (o.draw ?? String(EVERY)).split(",").map(text => number(text, "draw", 0, 1000))
+  if (new Set(draw).size !== draw.length || draw.length > 8) throw Error("--draw takes up to 8 different numbers")
   process.chdir(root)
   const games = new Map((asked.length ? readGames(asked) : catalog()).map(game => [game.name, game]))
   const on = o.on?.split(",") ?? ["native", ...wsl || process.platform === "win32" ? ["windows"] : [], "chromium", "firefox", "webkit"]
   for (const device of on) if (!Object.hasOwn(devices, device)) throw Error(`--on takes ${Object.keys(devices).join(", ")}`)
   const own = Object.values(networkInterfaces()).flat().filter(({ family }) => family === "IPv4").map(({ address }) => address)
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)
-  const found = await compareDevices([...games.keys()], on, { read: name => games.get(name), ticks: number(o.ticks ?? "10000", "ticks", REPORT, 1e6), host: o.host,
+  const found = await compareDevices([...games.keys()], on, { read: name => games.get(name), ticks: number(o.ticks ?? "10000", "ticks", REPORT, 1e6), host: o.host, recordings, draw,
     port: number(o.port ?? "0", "port", 0, 65535), report: entry => o.json || console.log(line(entry)) })
   const bad = found.results.filter(({ same, skipped }) => !same && !skipped), played = found.results.filter(({ same }) => same)
   if (!passed(found, positionals.length > 0)) process.exitCode = 1

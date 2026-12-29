@@ -10,7 +10,9 @@
 #include <string.h>
 #include <time.h>
 
-enum { MAGIC = 0x31524352, HEAD = 6, LEG = 4, OUTPUTS = 16, SEEDED = 0, RECORDING = 2, WHOLE = 256 };
+enum { MAGIC = 0x32524352, HEAD = 5, LEG = 7, OUTPUTS = 16, SEEDED = 0, RECORDING = 2, WHOLE = 256, NOTES = 32,
+       DIRTY = 8 }; // the bit of the first output word that waits for a picture. Only drawing clears it.
+#define FRESH 2166136261u
 
 typedef struct { uint32_t *words; size_t count; } File;
 
@@ -35,6 +37,13 @@ static inline uint32_t mix(uint32_t hash, uint32_t word) {
 
 static uint32_t digest(uint32_t hash, const uint32_t *words, size_t count) {
     for (size_t i = 0; i < count; i++) hash = mix(hash, words[i]);
+    return hash;
+}
+
+// The hash that a recording keeps of its last world.
+static uint32_t recorded(const uint32_t *words, size_t count) {
+    uint32_t hash = FRESH;
+    for (size_t i = 0; i < count; i++) hash = (hash ^ words[i]) * 16777619u;
     return hash;
 }
 
@@ -76,6 +85,20 @@ static int stopped(const char *why) {
 #define CALL(method, ...) (vm_call(game, method, memcpy(cells, (uint32_t[]){__VA_ARGS__}, sizeof((uint32_t[]){__VA_ARGS__})), \
     sizeof((uint32_t[]){__VA_ARGS__}) / 4, error) && cells[0] == 1)
 
+// Puts the messages of the next call where the session reads them. Without any, their count is 0.
+static bool deliver(Game *game, Slice history, const uint32_t *words, uint32_t count) {
+#if COURSE_BATCH
+    if (count > COURSE_BATCH) return false;
+    uint32_t *h = vm_view(game, history);
+    h[NOTES] = count;
+    if (count) memcpy(h + COURSE_INBOX, words, count * sizeof *h);
+    return true;
+#else
+    (void)game, (void)history, (void)words;
+    return !count;
+#endif
+}
+
 /** Writes the line to `to`. `world_at` names a tick after which to print the world itself instead, or is 0. */
 int course(FILE *to, const char *module, const char *path, const char *art_path, uint32_t world_at) {
     static char error[REND_ERROR];
@@ -86,8 +109,8 @@ int course(FILE *to, const char *module, const char *path, const char *art_path,
     File plan, art = {0};
     if (!read_file(path, &plan) || plan.count < HEAD || plan.words[0] != MAGIC) return stopped("cannot read the course");
     if (COURSE_ART && !read_file(art_path, &art)) return stopped("cannot read the artwork");
-    const uint32_t total = plan.words[1], legs = plan.words[2], every = plan.words[3], report = plan.words[4];
-    if (plan.words[5] != COURSE_WORLD || !every || !report) return stopped("the course belongs to another build");
+    const uint32_t total = plan.words[1], legs = plan.words[2], report = plan.words[3];
+    if (plan.words[4] != COURSE_WORLD || !report) return stopped("the course belongs to another build");
 
     Game *game = game_load(module, error);
     Slice run, history, before, output, wall, frame, sprites;
@@ -99,18 +122,32 @@ int course(FILE *to, const char *module, const char *path, const char *art_path,
     if (art.count) memcpy(vm_view(game, sprites), art.words, art.count * 4);
     if (!CALL(VM_PREPARE, PART(sprites), PART(wall))) return stopped(error[0] ? error : "rend_prepare refused the artwork");
 
-    uint32_t tick = 0, worlds = 2166136261u, pictures = worlds, screens = worlds, frames = 0;
+    uint32_t tick = 0, pictures = FRESH, frames = 0, past_worlds = FRESH, past_screens = FRESH;
+    uint32_t (*ends)[3] = calloc(legs ? legs : 1, sizeof *ends);
+    if (!ends) return stopped("there is no memory left for the course");
     double ticking = 0, drawing = 0, slowest = 0;
     if (!world_at) begun = fprintf(out, "{\"checkpoints\":[") > 0;
     const uint32_t *next = plan.words + HEAD, *end = plan.words + plan.count;
     for (uint32_t leg = 0; leg < legs; leg++) {
-        if (end - next < LEG || (size_t)(end - next - LEG) / 3 < next[2]) return stopped("the course ends early");
-        const uint32_t runs = next[2], version = next[3];
+        if (end - next < LEG || (uint64_t)(end - next - LEG) < 3 * (uint64_t)next[4] + next[5] + next[6]) return stopped("the course ends early");
+        const uint32_t version = next[2], every = next[3], runs = next[4], opened = next[5], sent = next[6];
+        const uint32_t *opening = next + LEG + 3 * (size_t)runs, *post = opening + opened, *posted = post + sent;
+        uint32_t worlds = FRESH, screens = FRESH, quiet = FRESH, step = 0; // quiet leaves out DIRTY
+        if (!deliver(game, history, opening, opened)) return stopped("the course opens with too many message words");
         if (!CALL(VM_OPEN, next[0], next[1], version, SEEDED, WORLD(run), PART(history), WORLD(before), PART(output)))
             return stopped(error[0] ? error : "rend_open refused a leg");
         next += LEG;
         for (uint32_t i = 0; i < runs; i++, next += 3) {
             for (uint32_t n = next[2]; n--;) {
+                uint32_t heard = 0;
+                const uint32_t *batch = post;
+                if (posted - post > 2 && post[0] == step) {
+                    heard = post[1];
+                    batch = post + 2;
+                    if (heard > (size_t)(posted - batch)) return stopped("the course ends inside a message");
+                    post = batch + heard;
+                }
+                if (!deliver(game, history, batch, heard)) return stopped("the course has too many message words");
                 const double from = now();
                 if (!CALL(VM_ADVANCE, next[0], next[1] & 0xffff, next[1] >> 16, RECORDING, WORLD(run), PART(history), WORLD(before), PART(output)))
                     return stopped(error[0] ? error : "rend_advance refused an input");
@@ -118,18 +155,27 @@ int course(FILE *to, const char *module, const char *path, const char *art_path,
                 ticking += took;
                 if (took > slowest) slowest = took;
                 tick++;
+                step++;
                 worlds = digest(worlds, vm_view(game, run), COURSE_WORLD);
-                screens = digest(screens, vm_view(game, output), OUTPUTS);
+                const uint32_t *o = vm_view(game, output);
+                screens = digest(screens, o, OUTPUTS);
+                quiet = digest(mix(quiet, o[0] & ~(uint32_t)DIRTY), o + 1, OUTPUTS - 1);
+#if COURSE_BATCH // what it asks the world outside
+                const uint32_t *h = vm_view(game, history);
+                if (h[NOTES + 1] > COURSE_INBOX - NOTES - 2) return stopped("the game wrote a request that is too long");
+                screens = digest(screens, h + NOTES + 2, h[NOTES + 1]);
+                quiet = digest(quiet, h + NOTES + 2, h[NOTES + 1]);
+#endif
                 if (tick == world_at) {
                     const uint32_t *w = vm_view(game, run);
                     for (uint32_t j = 0; j < COURSE_WORLD; j++) fprintf(out, "%08x\n", w[j]);
                     return 0;
                 }
-                if (tick % every == 0) {
+                if (every && step % every == 0) {
                     const double start = now();
                     // A new blend for every frame, as on a screen that refreshes at its own pace.
                     if (!CALL(VM_DRAW, WORLD(run), PART(history), WORLD(before), PART(sprites), PART(wall),
-                              tick / every * 37 % (WHOLE + 1), frame.at, COURSE_LIST ? 1 : frame.words, PART(output)))
+                              step / every * 37 % (WHOLE + 1), frame.at, COURSE_LIST ? 1 : frame.words, PART(output)))
                         return stopped(error[0] ? error : "rend_draw refused a frame");
                     drawing += now() - start;
                     frames++;
@@ -137,12 +183,20 @@ int course(FILE *to, const char *module, const char *path, const char *art_path,
                     pictures = picture_digest(pictures, shown, COURSE_LIST ? 40 + 8 * (size_t)(shown[32] + shown[33]) + 4 * (size_t)shown[38] : COURSE_FRAME);
                 }
                 if (tick % report == 0 || tick == total) {
-                    fprintf(out, "%s[%u,\"%08x\",\"%08x\",\"%08x\"]", tick <= report ? "" : ",", tick, worlds, pictures, screens);
+                    fprintf(out, "%s[%u,\"%08x\",\"%08x\",\"%08x\"]", tick <= report ? "" : ",", tick, mix(past_worlds, worlds), pictures, mix(past_screens, screens));
                 }
             }
         }
+        if (post != posted) return stopped("the course has messages after its last tick");
+        next = posted;
+        memcpy(ends[leg], (uint32_t[]){recorded(vm_view(game, run), COURSE_WORLD), worlds, quiet}, sizeof *ends);
+        past_worlds = mix(past_worlds, worlds);
+        past_screens = mix(past_screens, screens);
     }
     if (tick != total) return stopped("the course has another length");
+    fprintf(out, "],\"ends\":[");
+    for (uint32_t leg = 0; leg < legs; leg++) fprintf(out, "%s[%u,\"%08x\",\"%08x\"]", leg ? "," : "", ends[leg][0], ends[leg][1], ends[leg][2]);
+    free(ends);
     fprintf(out, "],\"ticks\":%u,\"frames\":%u,\"tickMs\":%.6f,\"slowestMs\":%.4f,\"drawMs\":%.4f}\n",
            tick, frames, ticking / tick, slowest, frames ? drawing / frames : 0);
     game_destroy(game);

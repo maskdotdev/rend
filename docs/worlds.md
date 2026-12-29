@@ -337,7 +337,7 @@ Use `w.screen` in `describe` too. The `screen` argument of `touch` is still the 
 
 The page waits for 150 ms of quiet after a change to the visible window, browser bars, keyboard or safe area. It waits for fingers and mouse buttons to lift and the last tap to reach the game. While waiting to start, it can replace the opening picture. During a pause it holds the recorded size until play continues. Touch buttons sit over the bottom of a stage that fills the screen.
 
-No server, adapter or `messages` setting is needed. The web player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL and native Mac players start live play at the default size with clear edges. The Mac player still cannot run a game with its own `messages`. Device courses cannot carry messages yet.
+No server, adapter or `messages` setting is needed. The web player and `--screen` record the first size with input zero. With no size there, play starts at the project’s default. Each later change is recorded with the tick that used it. Replaying on a different screen keeps those sizes and fits the pictures as usual. The SDL and native Mac players start live play at the default size with clear edges. The Mac player still cannot run a game with its own `messages`. `./rend devices GAME --recording FILE` plays such a recording on other devices with every size in it.
 
 A bot also gets the default size and clear edges. Choose another size in stage pixels to try both layouts. A saved recording needs no further options.
 
@@ -551,7 +551,7 @@ An older game can have `send` in place of `rend.Server`. It writes one request a
 
 After an hour of ticks, 8 MiB of message history or a reload of the rules, the player can no longer save this recording. Play goes on. The game still receives every delivery and can still ask.
 
-`./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. The native Mac player and `./rend devices` refuse games with messages for now.
+`./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. If a later message no longer fits the changed world, the fork stops, names that input and saves nothing. The native Mac player refuses games with messages for now. `./rend devices` plays them from a [recording](games.md#play-the-same-on-every-device).
 
 ### Keep the connection
 

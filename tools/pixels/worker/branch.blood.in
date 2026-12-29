@@ -103,6 +103,13 @@ fn write_tape(tape: Tape, t: Recording, hash: u32, save: str) needs { std.sys.Fs
     }
 }
 
+/// Why the rest of a recording does not fit behind a change, and how to go on without it.
+fn parting(at: u32, later: u32, answered: bool, message: str) -> str {
+    let why = if answered { "It carries messages that answered the recorded world, not this one. " } else { "" }
+    let stop = if later > at + 1 { " End before it with --ticks ${later} or" } else { " You can" }
+    "After the change at input ${at} the game refused the recorded input ${later}. ${message}. ${why}Nothing was saved.${stop} let a bot go on with --policy NAME instead of --recorded"
+}
+
 /// Replaces the input at `at`. Then the recorded inputs or a policy finish the run.
 fn fork(mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, press: Press, policy: Option<u32>,
         limit: u32, save: str) -> str needs { std.sys.Fs@SERVICE@ } fails { Refused } {
@@ -119,7 +126,9 @@ fn fork(mut run: @PREFIX@RendRun, t: Recording, start: Moment, at: u32, press: P
     } else {
         for later in at + 1..limit {
             let next = t.input(later)
-            replay_step(mut run, t, next)?
+            try { replay_step(mut run, t, next)? } catch {
+                Refused { message } => fail Refused { message: parting(at, later, next.end != next.start, message) },
+            }
             tape.append_first(next.keys, next.x, next.y, t.data.view_of()[next.start..next.end], [])?
         }
     }
