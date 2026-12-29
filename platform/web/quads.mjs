@@ -404,6 +404,8 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
       gl.bindVertexArray(vao)
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
       for (const at of [0, 1]) {
+        // A clear can leave the lighting pass as the first draw on this list.
+        gl.vertexAttribIPointer(at, 4, gl.UNSIGNED_INT, BYTES, at * 16)
         gl.enableVertexAttribArray(at)
         gl.vertexAttribDivisor(at, 1)
       }

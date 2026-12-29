@@ -451,7 +451,11 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, const char *f
         glGenVertexArrays(1, &q->lists[i].array);
         glGenBuffers(1, &q->lists[i].buffer);
         glBindVertexArray(q->lists[i].array);
+        // A clear can replace the only lit quad. The cover then draws first,
+        // and every enabled attribute must already point to a buffer.
+        glBindBuffer(GL_ARRAY_BUFFER, q->lists[i].buffer);
         for (GLuint at = 0; at < 2; at++) {
+            glVertexAttribIPointer(at, 4, GL_UNSIGNED_INT, BYTES, (const void *)(uintptr_t)(at * (BYTES / 2)));
             glEnableVertexAttribArray(at);
             glVertexAttribDivisor(at, 1);
         }

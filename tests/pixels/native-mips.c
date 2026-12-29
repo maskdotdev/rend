@@ -180,9 +180,17 @@ static void variants(const char *folder, char *error) {
     list[FIRST+7]=0;
     list[LIT]=1;
     list[DUSK]=0x808080ff;
+    assert(glGetError()==GL_NO_ERROR);
     quads_hint(q,true);
     assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
-    assert(q->program==full && q->cover && glGetError()==GL_NO_ERROR);
+    assert(q->program==full && q->cover);
+    assert(glGetError()==GL_NO_ERROR);
+    // The first quad can be a clear. The light pass still has to run even
+    // when there are no other vertices or light sprites on a fresh list.
+    list[DUSK]=0x000000ff;
+    assert(quads_draw(q,art,size/4,list,FIRST+WORDS,64,64,error));
+    glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,drawn);
+    assert(glGetError()==GL_NO_ERROR && !drawn[0] && !drawn[1] && !drawn[2]);
     printf("native exact opening, parallel compile %s, ",q->parallel?"available":"unavailable");
     quads_close(q);
     q=quads_open(art,size/4,folder,error);
