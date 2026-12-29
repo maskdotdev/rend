@@ -313,7 +313,7 @@ Without settings, `assets/atlas.png` and `assets/lake.png` are used when they ex
 
 The web player adds `buttons` on a touch screen and `sounds` made from events for [a project that asks](worlds.md#add-art-and-sound). It draws packets at the resolution of the display.
 
-The [manifest reader](../tools/export/projects/src/resolve.blood) creates one project and the [session generator](../tools/pixels/session.mjs) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
+The [manifest reader](../tools/export/projects/src/resolve.blood) creates one project and the [session generator](../tools/export/projects/src/player_text.blood) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
 
 ## Build and update
 

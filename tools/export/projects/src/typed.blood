@@ -80,13 +80,8 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
             build_write(path_join(beside, "world.json"), "${known.finish().encode()}\n")?
         }
     }
-    let types = typed_layouts(text)
+    let (types, size) = typed_shape(project, text)?
     let world = "${name}_World"
-    let size = typed_number(text, "sizeof", world) ?? 0
-    if typed_padding(types, world, size) is .Some(message) { fail Invalid { message: "$home: $message" } }
-    if types.contains("rend_Server") && !has(field(project, "messages"), "server") {
-        fail Invalid { message: "$home: World keeps a rend.Server, which nobody listens to. Say in export.json what it needs: messages.requests, messages.facts or both." }
-    }
     if recorder == "" && size / 4 > room { fail Invalid { message: "$home: World needs ${size / 4} words, but this worker has room for $room" } }
 
     try { std.sys.write_text(path_join(source, TYPED_MANIFEST), typed_manifest(name, true))? }
@@ -107,6 +102,20 @@ priv fn typed_check(project: std.json.Value, compiler: str, source: str, out: st
         fail Invalid { message: "$home: ${typed_problem(project, types, played.stdout)}" }
     }
     fail Invalid { message: "$home: World could not be checked. ${played.stderr.trim()}" }
+}
+
+/// Reads the layout of a world. Refuses one with bytes that belong to no field, one that is no whole number of words
+/// and one that waits for a server that the settings do not name.
+priv fn typed_shape(project: std.json.Value, header: str) -> (Map<str, TypedLayout>, u64) fails { Invalid } {
+    let home = explain_text(project, "home")
+    let world = "${explain_text(project, "name")}_World"
+    let types = typed_layouts(header)
+    let size = typed_number(header, "sizeof", world) ?? 0
+    if typed_padding(types, world, size) is .Some(message) { fail Invalid { message: "$home: $message" } }
+    if types.contains("rend_Server") && !has(field(project, "messages"), "server") {
+        fail Invalid { message: "$home: World keeps a rend.Server, which nobody listens to. Say in export.json what it needs: messages.requests, messages.facts or both." }
+    }
+    (types, size)
 }
 
 priv fn typed_build(compiler: str, args: [str], source: str) needs { std.sys.Process } fails { Invalid } {
@@ -131,50 +140,58 @@ priv fn typed_run(program: str, args: [str], cwd: str) -> std.sys.Output
     }
 }
 
-// The settings of the session, as tools/pixels/session.mjs writes them for a player.
+// The settings of the session, as player_text.blood writes them for a player.
+
+/// The settings of a session, as rend.play.Rules.
+priv fn typed_rules(project: std.json.Value) -> str {
+    let controls = field(project, "controls")
+    let masks: Vec<str> = []
+    for key in ["primary", "secondary", "confirm", "left", "right", "up", "down"] { masks.push("$key: ${typed_whole(controls, key)}") }
+    let blur = typed_whole(controls, "blur")
+    let quiet = typed_whole(controls, "point") | blur
+    std.text.join([
+        "width: ${typed_whole(project, "width")}, height: ${typed_whole(project, "height")}",
+        "keys: ${typed_whole(project, "keys")}, policies: ${field(project, "policies").len()}",
+        "blurs: ${blur != 0}, quiet: $quiet, packets: ${has(project, "presentation")}, art: ${typed_flag(project, "art")}",
+        "demos: ${typed_flag(project, "demo")}, saves: ${has(project, "save")}",
+        "controls: rend.pixels.Controls { ${std.text.join(masks, ", ")} }",
+    ], ", ")
+}
+
+/// What may arrive from outside, as rend.play.Inbox. It is empty for a game without messages.
+priv fn typed_inbox(project: std.json.Value) -> str {
+    if !has(project, "messages") { return "" }
+    let messages = field(project, "messages")
+    let inbox: Vec<str> = []
+    for key in ["words", "queue"] { inbox.push("$key: ${typed_whole(messages, key)}") }
+    inbox.push("continuous: ${typed_flag(messages, "continuous")}")
+    inbox.push("engine: ${typed_whole(messages, "engineWords")}")
+    let small = field(field(project, "screen"), "min")
+    let large = field(field(project, "screen"), "max")
+    if small.is_array() {
+        inbox.push("min_w: ${typed_at(small, 0)}, min_h: ${typed_at(small, 1)}, max_w: ${typed_at(large, 0)}, max_h: ${typed_at(large, 1)}")
+    }
+    std.text.join(inbox, ", ")
+}
 
 priv fn typed_entry(template: str, project: std.json.Value) -> str {
     let name = field(project, "name").as_str() ?? ""
     let shown = field(project, "presentation")
     let packets = has(project, "presentation")
     let list = has(shown, "quads")
-    let controls = field(project, "controls")
-    let width = typed_whole(project, "width")
-    let height = typed_whole(project, "height")
-    let policies = field(project, "policies").len()
-    let masks: Vec<str> = []
-    for key in ["primary", "secondary", "confirm", "left", "right", "up", "down"] { masks.push("$key: ${typed_whole(controls, key)}") }
-    let blur = typed_whole(controls, "blur")
-    let quiet = typed_whole(controls, "point") | blur
-    let rules = std.text.join([
-        "width: $width, height: $height, keys: ${typed_whole(project, "keys")}, policies: $policies",
-        "blurs: ${blur != 0}, quiet: $quiet, packets: $packets, art: ${typed_flag(project, "art")}",
-        "demos: ${typed_flag(project, "demo")}, saves: ${has(project, "save")}",
-        "controls: rend.pixels.Controls { ${std.text.join(masks, ", ")} }",
-    ], ", ")
     let messages = field(project, "messages")
-    let inbox: Vec<str> = []
-    if has(project, "messages") {
-        for key in ["words", "queue"] { inbox.push("$key: ${typed_whole(messages, key)}") }
-        inbox.push("engine: ${typed_whole(messages, "engineWords")}")
-        inbox.push("continuous: ${typed_flag(messages, "continuous")}")
-        if has(project, "screen") {
-            let small = field(field(project, "screen"), "min")
-            let large = field(field(project, "screen"), "max")
-            inbox.push("min_w: ${typed_at(small, 0)}, min_h: ${typed_at(small, 1)}, max_w: ${typed_at(large, 0)}, max_h: ${typed_at(large, 1)}")
-        }
-    }
+    let policies = field(project, "policies").len()
     let world = "$name.World"
     let draw = if list { "rend.play.list<$world>(RULES, r, none, 256, mut frame, mut o, h)" }
         else { "let wall: [u32; 0] = []\n    rend.play.draw<$world>(RULES, r, h, none, [], mut wall, 256, mut frame, mut o)" }
-    let frame = if list { "std.mem.size_of<rend.Canvas>() / 4" } else if packets { "rend.play.FRAME" } else { "${width * height}" }
+    let frame = if list { "std.mem.size_of<rend.Canvas>() / 4" } else if packets { "rend.play.FRAME" } else { "${typed_whole(project, "width") * typed_whole(project, "height")}" }
     // Where a refused tick says why. Without a server nothing is there.
     let part = typed_whole(field(messages, "server"), "part")
     let ended = typed_whole(project, "history") - typed_whole(field(project, "pictures"), "places")
     let out = template.clone()
     for (key, value) in [
         ("REASON", if part == 0 { "0u32" } else { "side.notes[${ended - part + 1}]" }),
-        ("GAME", name.clone()), ("RULES", rules), ("INBOX", std.text.join(inbox, ", ")),
+        ("GAME", name.clone()), ("RULES", typed_rules(project)), ("INBOX", typed_inbox(project)),
         ("KEYS", "${typed_whole(project, "keys")}"), ("POLICIES", "$policies"),
         ("HISTORY", "${typed_whole(project, "history")}"), ("PROFILE", "${typed_whole(field(project, "tape"), "profile")}"),
         ("PICTURE", if list { "rend.Canvas" } else { "u32" }), ("DRAW", draw), ("FRAME", frame),

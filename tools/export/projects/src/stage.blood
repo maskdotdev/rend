@@ -45,6 +45,8 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
     needs { std.sys.Fs } fails { Invalid } {
     let name = field(project, "name").as_str() ?? ""
     let home = field(project, "home").as_str() ?? ""
+    // Text to build in place of a file, by the path that the file has in the workspace.
+    let edits = field(project, "edits")
     let members: Vec<str> = []
     if field(plan, "packages") is .List { items } {
         for package in items.view_of() {
@@ -53,7 +55,9 @@ priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tes
             let manifest = if tests && from == home { path_read(path_resolve(root, settings))? } else { stage_manifest(package) }
             files.insert(stage_path(root, name, home, settings), manifest)
             for path in stage_strings(field(package, "paths")) {
-                files.insert(stage_path(root, name, home, path), path_read(path_resolve(root, path))?)
+                let to = stage_path(root, name, home, path)
+                let text = if field(edits, to).as_str() is .Some(edited) { edited } else { path_read(path_resolve(root, path))? }
+                files.insert(to, text)
             }
             members.push(stage_path(root, name, home, from))
         }

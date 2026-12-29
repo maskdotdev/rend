@@ -76,6 +76,16 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         return source_plan(root, Found { name: args[3].clone(), home: args[4].clone() }, args[5])?.encode()
     }
     if op == "catalog" { return catalog(root, true, true)? }
+    if op == "player-build" && args.len() == 5 {
+        let to = player_built(player_job(root, player_settings()?, args[3], args[4]))?
+        if player_module(args[3]) && player_size("$to/game.wasm") > PLAYER_LIMIT { fail Invalid { message: "game.wasm exceeds 8 MiB" } }
+        return to
+    }
+    if op == "player-compile" && args.len() == 7 {
+        let job = player_job(root, player_settings()?, args[3], args[4])
+        player_compile(job, player_files(job)?, player_tools(root, job.target)?, path_resolve(args[1], args[5]), path_resolve(args[1], args[6]))?
+        return ""
+    }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
     let packing = op == "pack-packets" && args.len() == 6
     if packing || settings || (op == "targets" && args.len() == 4) {

@@ -1,6 +1,6 @@
 // Native tools and JS hosts resolve exactly the same settings. Keep only the executable
 // path for this process. Previews must see edits to manifests and assets on the next read.
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { closeSync, existsSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from "node:fs"
 import { machine, type } from "node:os"
@@ -40,6 +40,25 @@ export function projects(op, args = [], settings) {
   return JSON.parse(run(binary, [root, process.cwd(), op, ...args], JSON.stringify(settings)))
 }
 
+/** Runs a long command of the same tool without holding up this process, so several can run at once. `env` adds to the
+ *  environment. Its output comes back without the last line break. */
+export function building(op, args, settings, env = {}) {
+  // Like the packers above, a build must never come from an earlier tool.
+  binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
+  return new Promise((done, failed) => {
+    const child = spawn(binary, [root, process.cwd(), op, ...args], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] })
+    const said = { stdout: "", stderr: "" }
+    for (const name of ["stdout", "stderr"]) child[name].setEncoding("utf8").on("data", part => { said[name] += part })
+    child.on("error", failed)
+    child.stdin.on("error", () => {}) // it ended first, and says why
+    child.on("close", (status, signal) => {
+      if (status !== 0) return failed(Error(said.stderr.trimEnd() || `The build failed (${signal ?? status})`))
+      process.stderr.write(said.stderr)
+      done(said.stdout.trimEnd())
+    })
+    child.stdin.end(JSON.stringify(settings))
+  })
+}
 
 // Plate streams, masks and PCM can be larger than command-line limits.
 export function packRecipe(project) { return packBinary("pack-recipe", JSON.stringify(project)) }

@@ -7,10 +7,11 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { streamFiles, streamSources, policyFile, detailFile, presenterFiles, uploadFile, blockFile, restoreFile, inflateFile } from "./stream.mjs"
+import { streamFiles, streamSources, policyFile, detailFile, uploadFile, blockFile, restoreFile, inflateFile } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed, OPEN } from "../lib/embed.mjs"
+import { building } from "../export/resolver.mjs"
 import { natives, windows } from "../lib/natives.mjs"
 import { compilerStamp, tools as find } from "../lib/tools.mjs"
 
@@ -19,7 +20,7 @@ export const out = project => join(root, ".rend/pixels", project.name)
 const here = file => resolve(root, file)
 const read = file => readFileSync(here(file))
 const silicon = process.platform === "darwin" && process.arch === "arm64"
-const macos = "platform/native/macos", MODULE_LIMIT = 8 << 20, ART_LIMIT = 16 << 20
+const macos = "platform/native/macos", ART_LIMIT = 16 << 20
 
 function run(command, args) {
   execFileSync(command, args, { cwd: root, stdio: ["ignore", 2, 2] })
@@ -107,38 +108,25 @@ export async function artGenerator(name) {
   return join(dir, "draw")
 }
 
-const described = ({ typed }) => typed ? ["world.json"] : []
+/** Runs the build in Blood. `developer` is true for inspection in the browser and "press" for local tools. */
+function player(op, project, target, developer, ...places) {
+  const settings = project.edits ? { ...project, edits: Object.fromEntries(project.edits) } : project
+  return building(op, [target, developer === true ? "yes" : developer || "", ...places], settings, natives[target]?.env())
+}
 
-async function blood(project, target, files, tools, developer = false, outside = {}) {
-  const session = "tools/pixels/session.mjs", { compile, sources, players } = await load(session)
-  const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
-  const stream = project.pictures && !["portable", "web"].includes(target)
-  const adaptive = project.pictures?.residencyMiB
-  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session),
-    ...(stream ? streamFiles : []), ...(stream && adaptive ? [policyFile, detailFile] : []), ...(adaptive ? presenterFiles(target) : []),
-    ...(stream && project.pictures.blocks ? [blockFile] : []), ...(stream && project.pictures.bake ? [restoreFile] : []), ...(developer === "press" ? [players] : [])],
-    JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood-path", ...tools()))
-  return cached(project, target, key, async dir => {
-    await compile(project, dir, target, developer)
-    for (const file of files) {
-      if (!existsSync(join(dir, file)) || !readFileSync(join(dir, file)).length) throw Error(`The compiler wrote no ${file}`)
-    }
-  })
+/** Compiles a session into `dir` without keeping it. The sources are staged in `room`, which a caller who may have to
+ *  stop this can remove. */
+export async function compile(project, dir, target, developer = false, room = out(project)) {
+  mkdirSync(room, { recursive: true })
+  await player("player-compile", project, target, developer, dir, room)
 }
 
 /** The folder with game.h and the game in machine code, as game.a for this computer or for a device in natives.mjs. */
-export function library(project, target = "native") {
-  const device = natives[target]
-  return blood(project, target, [device ? device.file : "game.a", "game.h", ...described(project)],
-    () => process.platform === "darwin" ? ["xcrun clang --version"] : [], false, device ? device.env() : {})
-}
+export const library = (project, target = "native") => player("player-build", project, target)
 
 /** The path of game.wasm. `developer` is true for inspection in the browser. Use headless for local tools. */
-export async function wasm(project, developer = false, portable = false) {
-  const file = join(await blood(project, portable ? "portable" : "web", ["game.wasm", ...described(project)], () => [linker() + " --version"], developer), "game.wasm")
-  if (readFileSync(file).length > MODULE_LIMIT) throw Error("game.wasm exceeds 8 MiB")
-  return file
-}
+export const wasm = async (project, developer = false, portable = false) =>
+  join(await player("player-build", project, portable ? "portable" : "web", developer), "game.wasm")
 
 /** Local commands share one inspection module, including the inputs needed by check and devices.
  *  The site uses wasm(project, true) to leave those players out of its download. */
@@ -320,7 +308,7 @@ export async function prepared(project, recipe) {
 }
 
 /** The project with the size of its world, which only the compiler knows for a typed one, and the layout and fields
- *  that describeWorld in world.mjs found. `dir` names the folder of a build that exists already. */
+ *  that player_world.blood found. `dir` names the folder of a build that exists already. */
 export async function sized(project, dir) {
   if (!project.typed || project.layout) return project
   return { ...project, ...JSON.parse(readFileSync(join(dir ?? dirname(await wasm(project)), "world.json"), "utf8")) }

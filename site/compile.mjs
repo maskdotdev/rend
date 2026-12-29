@@ -6,7 +6,7 @@ import { writeFileSync } from "node:fs"
 import { make } from "../tools/pixels/export.mjs"
 import { join, resolve } from "node:path"
 import { execFileSync } from "node:child_process"
-import { compile } from "../tools/pixels/session.mjs"
+import { compile } from "../tools/pixels/build.mjs"
 import { readGame } from "../tools/export/project.mjs"
 import { sources, workspace, writeFiles } from "../tools/pixels/sources.mjs"
 const home = process.argv[2]

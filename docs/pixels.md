@@ -325,7 +325,7 @@ pub fn window(screen: u32, hover: u32, full: bool, mut pixels: [u32]) -> u32 {
 - **Screens and controls** can supply `describe`, `pointer`, `touch` and `pad`. A screen change releases held keys. Pointer hits use the last presented screen. A pad receives its device layout explicitly. See [Riftfall's input rules](../examples/riftfall/src/session.blood).
 - **Practice** in a [typed world](worlds.md#take-over-a-loss-in-a-player) works from a recording with no extra game hooks. A game with numbered words reserves `history` words. Implement `open_history`, `live` and `practice` to keep a branch distinct from the genuine run. A jump changes its stamp and resets interpolation. [Last Light](../examples/riftfall/src/last_light.blood) uses this to replay a defeat.
 
-[The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/pixels/session.mjs) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
+[The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/export/projects/src/player_text.blood) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
 
 ## Build and verify
 
