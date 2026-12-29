@@ -352,7 +352,7 @@ In a separate six-pair Chromium Metal run, the median of the highest renderer RS
 
 #### Cold WebGL setup and the first draw
 
-An adaptive export starts the browser context on the game canvas while decompressing the host, before the parser reaches the embedded pictures. The player waits for the document, reuses that context and submits the first real Blood draw list. Preview pages keep their previous startup path. Opening the context early changes when the driver works. It adds no draw or tick.
+The measurements in this section describe the page of that time. It opened the browser context on the game canvas while decompressing the host, then waited for the whole document. [Play during the download](#play-during-the-download) replaced both steps. Preview pages keep their own startup path.
 
 For an adaptive stock shader without clips, the Blood packer replaces a missing atlas or backdrop lookup with opaque black. Each replacement preserves shader line numbers. The packer leaves the sampler alone if another read remains. Authored and prepared pages, custom shaders and streamed slots keep their samplers. On the initial web load, Blood also compares the entire PNG against the packer's default bytes. Only the combination of a match and a marked shader lets WebGL skip decoding and allocation. The empty Walk fixture now needs just one transparent texture shared by the streaming slots. The native GL player gets the shader simplification but retains its own context and texture setup.
 
