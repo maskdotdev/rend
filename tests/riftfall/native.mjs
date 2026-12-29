@@ -6,8 +6,8 @@ import { randomUUID } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { native, project } from "../../tools/riftfall/build.mjs"
-import { openTape } from "../../tools/riftfall/world.mjs"
+import { native, project } from "./build.mjs"
+import { openTape } from "./world.mjs"
 import { verifyNative } from "./evidence.mjs"
 
 const MiB = 1 << 20

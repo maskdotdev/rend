@@ -6,8 +6,8 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { fixture } from "./last-light.mjs"
-import { root, web } from "../../tools/riftfall/build.mjs"
-import { machine, openTape, play, worldHash } from "../../tools/riftfall/world.mjs"
+import { root, web } from "./build.mjs"
+import { machine, openTape, play, worldHash } from "./world.mjs"
 
 const require = createRequire(import.meta.url)
 const url = file => pathToFileURL(file).href

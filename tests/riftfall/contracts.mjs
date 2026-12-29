@@ -4,8 +4,8 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { journey } from "./dungeons.mjs"
-import { trials, wasm } from "../../tools/riftfall/build.mjs"
-import { Tape, machine, names, openTape, play, policies, summary, worldHash } from "../../tools/riftfall/world.mjs"
+import { trials, wasm } from "./build.mjs"
+import { Tape, machine, names, openTape, play, policies, summary, worldHash } from "./world.mjs"
 
 const root = fileURLToPath(new URL("../..", import.meta.url))
 const pipes = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
