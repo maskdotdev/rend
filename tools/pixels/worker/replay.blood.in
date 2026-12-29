@@ -8,7 +8,7 @@ fn replay_open(mut run: @PREFIX@RendRun, t: Recording)@NEEDS@ fails { Refused } 
 
 fn replay_step(mut run: @PREFIX@RendRun, t: Recording, p: Press)@NEEDS@ fails { Refused } {
     let _ = deliver(mut run.notes, t.data.view_of()[p.start..p.end], false)?
-    if !run.advance(p.keys, p.x, p.y) { fail Refused { message: "The game refused rend_advance" } }
+    if !run.advance(p.keys, p.x, p.y) { fail Refused { message: refused(run.notes, "The game refused rend_advance") } }
 }
 
 fn press_json(t: Recording, p: Press) -> str {

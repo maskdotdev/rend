@@ -21,13 +21,27 @@ const ART_LIMIT = 16 << 20
 /** How many words of a drawn frame count, whether it holds a list or packets. */
 export const usedWords = frame => 40 + (frame[0] === 5 ? 8 * (frame[32] + frame[33]) + 4 * frame[38] : 12 * frame[32])
 
+/** Whether a sprite of a list has an outline, which a game can leave out of its shaders. */
+export function outlined(list) {
+  for (let at = 40, end = at + 8 * list[32]; at < end; at += 8) if ((list[at + 7] & 255) === 1 && list[at + 6] >>> 10 & 1023) return true
+  return false
+}
+
 // Word 2 of a refused list tells the author what to change.
 export const drawErrors = {
+  1: "Raise presentation.quads.",
+  2: "World.draw drew a side below 0 or an effect over 1000.",
   3: "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
   4: "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
   5: "Use at most 255 different clip boxes and open at most 255 at once.",
   6: "World.draw chose an empty picture place. Wait for World.loaded before choosing that page.",
   7: "Enable presentation.squares and pictures to draw square letters.",
+}
+
+// Why a world with a rend.Server refused a tick, by the word that it leaves in place of its requests.
+export const askErrors = {
+  0xffffffff: "World asked for more in one tick than messages.requests in export.json allows. Raise it, up to 64, or ask for less.",
+  0xfffffffe: "World asked for something with more words than messages.words in export.json allows. Raise it, up to 1024.",
 }
 
 // The first tick marks a request as new. Only a file still pending on the next tick can arrive.
@@ -103,7 +117,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
   const s = view(room), past = view(journal), previous = view(earlier), o = view(output), metrics = view(measured)
   // A typed history starts with 32 bot notes, then the two lengths and the request and input buffers.
   const places = project.pictures && past.subarray(-project.pictures.places)
-  const inbox = project.messages && past.subarray(34 + project.messages.words, history - (places?.length ?? 0))
+  const server = project.messages?.server, tail = history - (places?.length ?? 0) - (server?.part ?? 0)
+  const inbox = project.messages && past.subarray(34 + project.messages.words, tail)
   function deliver(batch) {
     if (batch !== undefined) {
       if (!inbox || !(batch instanceof Uint32Array) || batch.length > inbox.length) throw Error("Invalid message batch for this game.")
@@ -128,7 +143,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
       const why = drawErrors[view(screen)[2]]
       if (why) throw Error(why)
     }
-    throw Error("Wasm refused " + name)
+    const lost = server && name === "rend_advance" && askErrors[past[tail + 1]]
+    throw Error(lost || "Wasm refused " + name)
   }
   if (visual) check("rend_prepare", ...sprites, ...wall)
 
@@ -149,6 +165,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     check("rend_draw", ...run, ...session.slice(0, 2), ...before,
       ...sprites, ...wall, alpha, screen[0], project.frameSpan ?? pixels, ...output)
     const shown = view(screen)
+    if (project.presentation?.outlines === false && outlined(shown)) throw Error("World.draw gave a sprite an outline. Take outlines out of presentation to show it.")
     return project.frameSpan ? shown.subarray(0, usedWords(shown)) : shown // a list may be shorter than its memory
   }
 
@@ -209,6 +226,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
       if (!inbox) throw Error("This game has no messages.")
       return past.subarray(34, 34 + past[33])
     },
+    // Adds the message that makes true what facts.mjs wrote into the history.
+    facts: () => ask("rend_facts", ...run, ...journal),
     agent: policy => ask("rend_agent", ...run, policy, ...journal),
     profile: () => ask("rend_profile", ...run),
     startProfile: policy => typed ? 0 : ask("rend_start_profile", policy),

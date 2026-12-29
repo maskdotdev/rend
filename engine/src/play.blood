@@ -23,11 +23,12 @@ const SCHEMA: u32 = 4
 
 // A practice checkpoint lives outside the running session, so the word for jumps is free.
 const SAVE_SCHEMA: u32 = 0 // specialized by the project, zero keeps the word profile
-const SAVED_WORLD: u32 = 6 // only in the opening batch of a recording
+const SAVED_WORLD: u32 = 7 // only in the opening batch of a recording
 const PICTURES: u32 = 0
 const SCREEN: u32 = 0 // the project's message kind, zero for a fixed stage
 const WHEEL: u32 = 0 // the project's message kind, zero without a wheel
 const TYPING: u32 = 0 // the project's message kind, zero without text fields
+const SERVER: u64 = 0 // words of the history for requests and facts, zero without them
 const STAGE: u64 = rend.pixels.RECALL // width and height of the last accepted size
 const SIDES: u64 = rend.pixels.VERSION
 const ENDS: u64 = rend.pixels.LOADED
@@ -96,10 +97,17 @@ pub trait Game {
     fn fields(w: Self, mut form: rend.Form) {}
     /// A complete UTF-8 line. Copy what you need into the world before returning.
     fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {}
+    /// Somebody tapped into a field and may type now. Make room for the keyboard here.
+    fn focused(mut w: Self, field: u32) {}
     /// Messages arrive in order just before step. Check their contents before using them.
     fn receive(mut w: Self, kind: u32, words: [u32]) {}
-    /// One request after step. Return the number of words written, or zero for none.
+    /// One request after step. Return the number of words written, or zero for none. `rend.Server` takes several.
     fn send(w: Self, mut words: [u32]) -> u32 { 0 }
+    /// Always `{ w.server.pass(part, mut words) }` in a world that keeps a rend.Server, by the name of its field. Only the game
+    /// knows where it is. The build asks for this line where a project has messages.requests or messages.facts.
+    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { 1 }
+    /// The adapter changed this fact or list. Comes first in a tick, when all that changed is already there.
+    fn told(mut w: Self, fact: u32) {}
     /// The screen that is showing. `clock` also drives the time in the shader.
     fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
 
@@ -163,6 +171,7 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
         for note in mut h { note = 0 }
     }
     W.resize(mut r[0], size)
+    if SERVER != 0 { begin<W>(mut r, mut h) }
 
     for i in 0..OUTPUT { o[i] = 0 }
     if SCREEN != 0 { remember(size, mut o) }
@@ -235,7 +244,7 @@ priv fn wake(quiet: u32, keys: u32, over: bool, mut o: [u32]) -> bool {
 // Only the host keeps messages between ticks. A waiting tick consumes nothing.
 priv fn history(box: Inbox) -> u64 {
     if box.queue == 0 && box.engine == 0 { return NOTES }
-    NOTES + 2 + box.words.to_u64() + box.queue.to_u64() * (2 + box.words.to_u64()) + box.engine + PLACES
+    NOTES + 2 + box.words.to_u64() + box.queue.to_u64() * (2 + box.words.to_u64()) + box.engine + SERVER + PLACES
 }
 
 // A recording repeats the opening size with its first input. Only a change should move the camera.
@@ -255,7 +264,7 @@ priv fn current(o: [u32]) -> Screen {
 priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = false) -> bool {
     let at = NOTES + 2 + box.words.to_u64()
     let end = at + h[NOTES].to_u64()
-    if end > h.len() - PLACES { return false }
+    if end > h.len() - PLACES - SERVER { return false }
     let count: u32 = 0
     let kinds: u32 = 0
     let points: u64 = 0
@@ -286,7 +295,7 @@ priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = 
                 if opening || !valid_line(h[at + 2..at + 2 + n]) { return false }
             } else if kind == PICTURES {
                 if opening || !arrivals(h[h.len() - PLACES..], h[at + 2..at + 2 + n]) { return false }
-            } else { return false }
+            } else if SERVER == 0 || kind != rend.TOLD || opening { return false }
         }
         at += 2 + n
     }
@@ -357,6 +366,7 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
         if !messages { return 0 }
         h[NOTES + 1] = 0
     }
+    if SERVER != 0 && !sound_facts<W>(box, mut r, mut h) { return 0 }
     let start = h.len() - PLACES
     if SCREEN != 0 {
         if x >= size.width.to_u32() || y >= size.height.to_u32() { return 0 }
@@ -364,10 +374,12 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
 
     if p.len() == 0 {
         if source != rend.pixels.SOURCE_SCRIPT { return 0 }
+        if SERVER != 0 { hear<W>(box, mut r, mut h, mut o) }
         if messages { receive<W>(box, size, mut r[0], mut h, mut o) }
         W.step(mut r[0], Input { keys, x, y })
         if PLACES != 0 && !pictures<W>(r[0], mut h[start..]) { return 0 }
         if box.queue != 0 && !send<W>(box.words, r[0], mut h) { return 0 }
+        if SERVER != 0 && !leave<W>(mut r, mut h) { return 0 }
         o[rend.pixels.FLAGS] = rend.pixels.RECORD | rend.pixels.DIRTY
         o[rend.pixels.KEYS] = keys
         o[rend.pixels.HELD] = keys
@@ -393,10 +405,12 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
     if player && was & (rend.pixels.WAIT | OVER) != 0 && !wake(rules.quiet, keys, was & OVER != 0, mut o) { return 1 }
 
     W.keep(r[0], mut p[0])
+    if SERVER != 0 { hear<W>(box, mut r, mut h, mut o) }
     if messages { receive<W>(box, size, mut r[0], mut h, mut o) }
     W.step(mut r[0], input)
     if PLACES != 0 && !pictures<W>(r[0], mut h[start..]) { return 0 }
     if box.queue != 0 && !send<W>(box.words, r[0], mut h) { return 0 }
+    if SERVER != 0 && !leave<W>(mut r, mut h) { return 0 }
     o[rend.pixels.KEYS] = input.keys
     o[rend.pixels.HELD] = input.keys
     let flags = o[rend.pixels.FLAGS] & rend.pixels.DIRTY | rend.pixels.RECORD

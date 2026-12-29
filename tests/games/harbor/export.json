@@ -1,0 +1,18 @@
+{
+  "renderer": "quads",
+  "id": "games.test.harbor",
+  "title": "Harbor",
+  "display": "Harbor",
+  "description": "Ships that a server knows, and five ways to ask for something in one tick.",
+  "width": 320,
+  "height": 240,
+  "keys": 15,
+  "bindings": { "Space": 1, "KeyB": 2, "KeyN": 4 },
+  "controls": { "primary": 1, "point": 8 },
+  "metrics": { "ships": "last", "fleet": "last", "waiting": "last" },
+  "fingers": 2,
+  "typing": { "fields": 1, "bytes": 40 },
+  "tape": { "magic": ["HRB1"], "extension": "hrb" },
+  "messages": { "words": 8, "queue": 4, "continuous": true, "adapter": "server.mjs", "requests": 6,
+    "facts": { "ships": { "rows": 10000, "words": 8 }, "tide": { "words": 2 }, "crew": { "rows": 3, "words": 1 } } }
+}

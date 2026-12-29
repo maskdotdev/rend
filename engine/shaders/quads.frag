@@ -15,6 +15,7 @@ flat in float vMargin;
 in vec4 vAt;
 flat in uvec4 vQuad;
 flat in vec3 vSize;
+flat in vec2 vSheet;
 
 out vec4 oColor;
 
@@ -28,16 +29,17 @@ vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
 vec4 atlas(vec2 place, float level) {
     vec2 from = halves(vQuad.x), part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level - 0.0009765625))), 0.5 * part);
     place = clamp(place, from + rim, from + part - rim);
-    // @PICK@ return textureLod(uPage@N@, place / vec2(textureSize(uPage@N@, 0)), level);
-    return textureLod(uAtlas, place / vec2(textureSize(uAtlas, 0)), level);
+    // @PICK@ return textureLod(uPage@N@, place / vSheet, level);
+    return textureLod(uAtlas, place / vSheet, level);
 }
 
-// How much of the sprite is near this place, for its outline. What lies outside is empty.
-float near(vec2 place) {
-    vec2 from = halves(vQuad.x);
-    if (any(lessThan(place, from)) || any(greaterThan(place, from + halves(vQuad.y)))) return 0.0;
-    return atlas(place, 0.0).a;
-}
+// How much of the sprite is near this place, for its outline. What lies outside is empty. A game without outlines leaves
+// these lines out, as a card keeps room for all eight reads in every sprite and letter.
+// @OUTLINES@ float near(vec2 place) {
+// @OUTLINES@     vec2 from = halves(vQuad.x);
+// @OUTLINES@     if (any(lessThan(place, from)) || any(greaterThan(place, from + halves(vQuad.y)))) return 0.0;
+// @OUTLINES@     return atlas(place, 0.0).a;
+// @OUTLINES@ }
 
 vec4 sprite(vec4 tint, float flash, float outline) {
     vec2 place = vAt.zw;
@@ -48,12 +50,12 @@ vec4 sprite(vec4 tint, float flash, float outline) {
     }
     vec4 color = atlas(place, vSize.z) * tint;
     color.rgb = mix(color.rgb, vec3(color.a), flash);
-    if (outline > 0.0) {
-        float around = max(
-            max(max(near(place + vec2(-2, 0)), near(place + vec2(2, 0))), max(near(place + vec2(0, -2)), near(place + vec2(0, 2)))),
-            max(max(near(place + vec2(-1, -1)), near(place + vec2(1, -1))), max(near(place + vec2(-1, 1)), near(place + vec2(1, 1)))));
-        color += vec4(OUTLINE, 1.0) * (around * outline * tint.a * (1.0 - color.a));
-    }
+    // @OUTLINES@ if (outline > 0.0) {
+    // @OUTLINES@     float around = max(
+    // @OUTLINES@         max(max(near(place + vec2(-2, 0)), near(place + vec2(2, 0))), max(near(place + vec2(0, -2)), near(place + vec2(0, 2)))),
+    // @OUTLINES@         max(max(near(place + vec2(-1, -1)), near(place + vec2(1, -1))), max(near(place + vec2(-1, 1)), near(place + vec2(1, 1)))));
+    // @OUTLINES@     color += vec4(OUTLINE, 1.0) * (around * outline * tint.a * (1.0 - color.a));
+    // @OUTLINES@ }
     return color;
 }
 

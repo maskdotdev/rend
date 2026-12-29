@@ -22,7 +22,9 @@ function shaded(own) {
 }
 const plain = "vec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(uv, 0.0, 1.0); }\n", moving = plain.replace("uv, 0.0", "uv, fract(uTime)")
 
-for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["chromium", "webkit"]) {
+const names = process.argv.length > 2 ? process.argv.slice(2) : ["chromium", "webkit"]
+// Chrome on Android draws into a canvas that was handed over. See platform/web/display.mjs.
+for (const [name, handed] of names.flatMap(name => name === "chromium" ? [[name, false], [name, true]] : [[name, false]])) {
   const browser = await engines[name].launch()
   try {
     const page = await browser.newPage()
@@ -30,8 +32,9 @@ for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["chromium"
       ? route.fulfill({ contentType: "text/javascript", body: readFileSync(join(root, "platform/web/quads.mjs")) })
       : route.fulfill({ contentType: "text/html", body: "<canvas width=320 height=180></canvas>" }))
     await page.goto("http://renderer.local/")
-    const seen = await page.evaluate(async ({ list, arts }) => {
-      const canvas = document.querySelector("canvas"), { quadPresenter, pagedPresenter, singlePagePresenter, orderedMaterials } = await import("/quads.mjs")
+    const seen = await page.evaluate(async ({ list, arts, handed }) => {
+      const element = document.querySelector("canvas"), canvas = handed ? element.transferControlToOffscreen() : element
+      const { quadPresenter, pagedPresenter, singlePagePresenter, orderedMaterials } = await import("/quads.mjs")
       const presenter = quadPresenter(canvas), gl = canvas.getContext("webgl2")
       const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0)), clear = gl.clear.bind(gl), found = {}
       let draws = 0
@@ -119,9 +122,9 @@ for (const name of process.argv.length > 2 ? process.argv.slice(2) : ["chromium"
         found.restored = count(() => presenter.draw(words))
       }
       return found
-    }, { list, arts: [art, shaded(plain), shaded(moving)].map(art => art.toString("base64")) })
+    }, { list, arts: [art, shaded(plain), shaded(moving)].map(art => art.toString("base64")), handed })
     assert.deepEqual(seen, { first: 1, same: 0, clock: 0, read: true, other: 1, back: 1, woken: 1, resized: 1, long: 2, material: 1, timed: 2, ...("restored" in seen && { restored: 1 }) })
-    console.log(name, "drew each picture once and slept in between")
+    console.log(name + (handed ? " with a canvas that was handed over" : ""), "drew each picture once and slept in between")
   } finally { await browser.close() }
 }
 process.exit(0)

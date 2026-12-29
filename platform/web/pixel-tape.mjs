@@ -203,10 +203,10 @@ export function messageTape(base, format, opening) {
   const flag = 0x80000000;
   const engine = format.engine;
   // The tail grows by whole blocks. Copying megabytes of it to a larger array would cost a picture.
-  const room = format.first === 6 ? size + 4 : 1 << 16;
+  const room = format.first === 7 ? size + 4 : 1 << 16;
 
   function validate(data, start, end, tick) {
-    if (format.first === 6 && (tick !== 0 || !data[start + 1])) throw Error("A save belongs only at the start of a recording.");
+    if (format.first === 7 && (tick !== 0 || !data[start + 1])) throw Error("A save belongs only at the start of a recording.");
     let count = 0, seen = 0, first;
     for (let at = start; at < end;) {
       const kind = data[at], n = data[at + 1];

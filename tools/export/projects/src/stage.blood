@@ -114,6 +114,13 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         let typed = stage_text(files, line)?.replace("; 200]", "; ${bytes}]")
         files.insert(line, typed)
     }
+    let messages = field(project, "messages")
+    if has(messages, "server") && files.contains(play) {
+        facts_files(mut files, messages)
+        stage_set(mut files, play, "SERVER: u64 = ", "0", stage_number(field(messages, "server"), "part", 0))?
+        // Without its default the compiler asks for the one line that joins the world to the session.
+        files.insert(play.clone(), stage_bare(stage_text(files, play)?, "fn server("))
+    }
     let squares = "engine/src/squares.blood"
     if files.contains(squares) {
         let page: u64 = if core_empty(field(presentation, "squares")) { 0 } else { first }
@@ -186,8 +193,11 @@ priv fn stage_entry(root: str, project: std.json.Value, name: str, typed: bool, 
     values.insert("GAME", name.clone())
     values.insert("PLACES", if places > 0 { ", places: [u32; ${places}] = [0; ${places}]" } else { "" })
     values.insert("CLEAR", if places > 0 { "\n        g.places = [0; ${places}]" } else { "" })
-    values.insert("PLAY", if places > 0 { "rend.play.delayed<${name}.World>(mut g.world, mut g.places, input)" }
-        else { "${name}.World.step(mut g.world, input)\n    true" })
+    // Without a server every request of a tick is lost, as in every other host that has none.
+    let asks = if has(field(project, "messages"), "server") { " && rend.play.unheard<${name}.World>(mut g.world)" } else { "" }
+    let play = if places > 0 { "rend.play.delayed<${name}.World>(mut g.world, mut g.places, input)" }
+        else { "${name}.World.step(mut g.world, input)\n    true" }
+    values.insert("PLAY", "$play$asks")
     values.insert("OBSERVE", if fields.len() > 0 { "${name}.observe(version, g.world, mut fields)" } else { "0" })
     values.insert("ROOM", "${room}")
     values.insert("GUARD", if typed {
@@ -243,6 +253,18 @@ priv fn stage_text(files: Map<str, str>, path: str) -> str fails { Invalid } {
 priv fn stage_set(mut files: Map<str, str>, path: str, before: str, usual: str, value: u64) fails { Invalid } {
     let text = stage_text(files, path)?
     files.insert(path.clone(), stage_first(text, "${before}${usual}", "${before}${value}"))
+}
+
+/// Takes the body { 1 } from the first line that has one after `start`.
+priv fn stage_bare(text: str, start: str) -> str {
+    let lines: Vec<str> = []
+    let done = false
+    for line in text.split("\n") {
+        let found = !done && line.contains(start) && line.contains(" -> u32 { 1 }")
+        lines.push(if found { stage_first(line, " -> u32 { 1 }", " -> u32") } else { line.clone() })
+        if found { done = true }
+    }
+    std.text.join(lines, "\n")
 }
 
 /// Like JavaScript's `replace` with a string. Only the first match changes.

@@ -90,6 +90,16 @@ test("two late resources can recover the same picture without missing its refres
   assert.equal(summarize({ rows: rows.map(r => r.slice(0, 11)) }).stalls.resumed, undefined)
 })
 
+test("a display that changes its rhythm is told apart from one that misses a picture", () => {
+  const rows = [...beats(480, 1000 / 120), ...beats(600, 1000 / 60)], found = summarize({ rows }), text = extra => explain({ on: "page", size: [1, 1], gpu: "", hidden: false, ...found, ...extra })
+  assert.deepEqual(found.rhythms.map(({ hz, seconds }) => [hz, Math.round(seconds)]), [[120, 4], [60, 10]])
+  assert.match(text(), /changed its rhythm: 120 pictures a second for 4\.0 s, 60 pictures a second for 10\.0 s/)
+  assert.match(text({ quick: true }), /A worker listened/)
+  const steady = beats(1200, 1000 / 120)
+  for (let i = 10; i < 1200; i += 100) steady[i] = row(2000 / 120)
+  assert.deepEqual(summarize({ rows: steady }).rhythms.map(({ hz }) => hz), [120])
+})
+
 test("the difference of two pictures counts pixels and finds the one square that is wrong", () => {
   const wide = 100, picture = new Uint8Array(4 * wide * 100).fill(100), other = picture.slice(), set = (x, y, ...rgb) => other.set(rgb, 4 * (y * wide + x))
   assert.deepEqual(difference(picture, other, wide), { mean: 0, worst: 0, off: 0, square: 0, same: true })

@@ -29,6 +29,10 @@ test "stage: a worker gets its own workspace and entry" {
         assert text.starts_with("@derive(Copy) ant 4096 ant.World.step(mut g.world, input)\n    true\n")
         assert text.contains("if SIZE / 4 > 4096 {\n        std.sys.Stdio.eprintln(\"$${SIZE / 4}\")\n        return 3\n    }\n    SIZE / 4 3")
         assert (typed.lookup("worker_entry/package.blood") ?? "").contains("\"rend\"")
+        // A world that asks for too much ends its tick, also where nobody listens.
+        let asking = worker_files("/repo", stage_project(r#","typed":true,"messages":{"words":4,"queue":2,"server":{"requests":3}}"#), 4096)?
+        assert (asking.lookup("worker_entry/src/main.blood") ?? "").contains("&& rend.play.unheard<ant.World>(mut g.world)\n")
+        assert !text.contains("unheard")
     }
 }
 
@@ -65,6 +69,12 @@ test "stage: settings size the engine's own files" {
     assert files.lookup("engine/src/typing.blood") == .Some("[u8; 10] [u8; 10]")
     assert files.lookup("engine/src/canvas.blood") == .Some("ATLAS_PAGES: u32 = 2 CLIPS: u64 = 255 355 355 const SHARP_ATLAS: bool = true")
     assert files.lookup("engine/src/reader.blood") == .Some("[Entry; 7] [u8; 8] 1_024")
+    let served = Map.new<str, str>()
+    served.insert("engine/src/play.blood", "SERVER: u64 = 0\n    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { 1 }\n    fn typed(w: Self) -> u32 { 1 }")
+    stage_sizes(mut served, stage_project(r#","messages":{"words":4,"queue":2,"server":{"requests":2,"asks":12,"facts":[],"all":0,"places":2,"most":0,"heads":0,"part":14,"message":0}}"#))?
+    // The usual answer goes, so a world that forgets to keep a rend.Server does not compile.
+    assert served.lookup("engine/src/play.blood") == .Some("SERVER: u64 = 14\n    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32\n    fn typed(w: Self) -> u32 { 1 }")
+    assert served.contains("engine/src/room.blood") && served.contains("engine/src/facts.blood")
     files.insert("engine/src/canvas.blood", "1_279")
     let refused = try { stage_sizes(mut files, .Null)?; "" } catch { Invalid { message } => message }
     assert refused == "engine/src/canvas.blood must name its room for quads twice as 1_279"

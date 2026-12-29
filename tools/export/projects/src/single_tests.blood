@@ -57,7 +57,14 @@ test "single run knows a typed game's messages, stage and pictures" {
         // The recording has room for the largest stage, whatever --screen chose.
         ("YSHIFT", "11"), ("RUNSHIFT", "22"), ("OPENINGS", "8"), ("OPENING", "1, 6, 800, 600, 0, 0, 0, 0"),
         ("MAGIC", "826823757"), ("PROFILE", "255"), ("POLICIES", "2"), ("METRICS", "2"), ("LABELS", "\"hits\", \"far\""),
+        ("REASON", "\"\""),
     ])
+    // With a server the last words before the places are its own, and the first after its head says why a tick was refused.
+    let served = std.json.Value.parse(SINGLE_TYPED.replace("\"history\":49", "\"history\":70").replace("\"engineWords\":16", "\"engineWords\":21,\"server\":{\"requests\":2,\"part\":16,\"message\":3}"))?
+    let told = single_values(Map.new<str, str>(), served, "moth", "examples/moth", true)?
+    single_expect(told, [("INBOXAT", "38"), ("INBOXROOM", "13"), ("PLACES", "3")])
+    let why = told.lookup("REASON") ?? ""
+    assert why.starts_with("match notes[notes.len() - PLACES - 15] { 0xffffffff => \"World asked for more in one tick")
 }
 
 test "single run calls a word game's own functions" {
@@ -103,6 +110,8 @@ test "single run replaces the campaign's entry" {
                 assert body.starts_with("namespace worker_entry") && !single_left(body)
             }
             assert files.contains("worker_entry/src/trace.blood") == (sample.0 == SINGLE_TYPED)
+            // Only this game hears messages that ./rend check can move. Nothing else pays for that.
+            assert files.contains("worker_entry/src/order.blood") == (sample.0 == SINGLE_TYPED)
             let main = files.lookup("worker_entry/src/main.blood") ?? ""
             let package = files.lookup("worker_entry/package.blood") ?? ""
             assert main.starts_with("namespace worker_entry\n") && !single_left(main)
@@ -113,10 +122,13 @@ test "single run replaces the campaign's entry" {
                 assert session.contains("words: 4, queue: 2, engine: 16, continuous: false, min_w: 300, min_h: 200, max_w: 1920, max_h: 1080")
                 assert session.contains("Vec.filled(WORLD / 4, 0u32)") && !session.contains("World {}")
                 assert main.contains("return validate()") && package.contains("rend_check_*")
+                assert main.contains("shake(t, args[2..])") && session.contains("rend_check_picture")
+                assert !single_left(files.lookup("worker_entry/src/order.blood") ?? "@NOTHING@")
             } else {
                 let session = files.lookup("${sample.1}/src/rend_session.blood") ?? ""
                 assert session.starts_with("namespace ${sample.2}\n") && !single_left(session)
                 assert !main.contains("return validate()") && !package.contains("rend_check_*")
+                assert !main.contains("shake(")
             }
         }
     }

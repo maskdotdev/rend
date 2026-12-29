@@ -4,8 +4,9 @@
 // computer that served the page. No other page contains this.
 const { warm, seconds } = Object.fromEntries(new URLSearchParams(location.search)), WARM = Number(warm ?? 3) * 1000, LONG = Number(seconds ?? 20) * 1000
 
-/** `stage` has the width and height of the game's own picture. `look()` gives the list and the pixels of the picture that was just drawn, or nothing. */
-export function createPace(canvas, stage, look, replay) {
+/** `stage` has the width and height of the game's own picture. `look()` gives the list and the pixels of the picture that was
+ *  just drawn, or nothing. `replay()` says how far a recording came, and `quick()` whether a worker keeps the time. */
+export function createPace(canvas, stage, look, replay, quick = () => false) {
   const names = ["tick", "draw", "show"], rows = [], spent = { tick: 0, draw: 0, show: 0 }, note = document.createElement("output")
   let first = -1, measured = -1, last = 0, from = 0, hidden = false, done = false, shown
   document.getElementById("app").append(note)
@@ -13,7 +14,8 @@ export function createPace(canvas, stage, look, replay) {
   // A phone shows a wide picture whole only sideways, a tall one only upright, and either without the bars of its browser, which
   // takes a finger to ask for.
   const shape = (w, h) => w > 1.2 * h ? 1 : h > 1.2 * w ? -1 : 0, wide = () => shape(stage.width, stage.height)
-  let asked = !matchMedia("(pointer: coarse)").matches
+  const handheld = matchMedia("(pointer: coarse)").matches // nobody turns the screen of a computer
+  let asked = !handheld
   const say = text => { if (note.textContent !== text) note.textContent = text }
   if (!asked) {
     const button = document.createElement("button")
@@ -41,7 +43,7 @@ export function createPace(canvas, stage, look, replay) {
 
   async function finish() {
     const name = gl?.getExtension("WEBGL_debug_renderer_info")
-    const result = { rows, card, hidden, replay: replay(), pictured: !!shown, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
+    const result = { rows, card, hidden, quick: quick(), replay: replay(), pictured: !!shown, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
       gpu: name ? gl.getParameter(name.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER) }
     try {
       const reply = await fetch("result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(result) })
@@ -62,7 +64,7 @@ export function createPace(canvas, stage, look, replay) {
         if (shown === undefined) { shown = null; finish() } // the last picture was the same as the one before, so nothing was drawn
         return
       }
-      const turn = shape(innerWidth, innerHeight) * wide() < 0
+      const turn = handheld && shape(innerWidth, innerHeight) * wide() < 0
       if (first < 0 && (turn || !asked)) {
         say(!asked ? "This takes about half a minute." : wide() > 0 ? "Please hold the phone sideways." : "Please hold the phone upright.")
         return false // Do not consume a recording while the player is getting ready.

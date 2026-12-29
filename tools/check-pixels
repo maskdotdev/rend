@@ -26,7 +26,7 @@ node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mj
 node --test tests/pixels/closeups.mjs tests/pixels/motion.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
-node --test tests/pixels/pace.mjs tests/pixels/font.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/paint.mjs
+node --test tests/pixels/pace.mjs tests/pixels/font.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/paint.mjs tests/pixels/line.mjs
 if [ ! -d tools/art/noto/node_modules ]; then
     echo 'Skipped Japanese, Korean and Chinese letters. Their fonts need npm --prefix tools/art/noto ci.'
 else
@@ -50,6 +50,7 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/quads.mjs chromium webkit
     node tests/pixels/samples-web.mjs
     node tests/pixels/still.mjs
+    node tests/pixels/display.mjs
     node tests/pixels/metal.mjs
     node tests/games/pictures.mjs
     node tests/pixels/reader.mjs

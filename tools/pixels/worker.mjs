@@ -61,7 +61,7 @@ export function readWorker(project) {
       if (unknown !== undefined) fail(`text.${kind} has no column '${unknown}'`)
     }
   }
-  return { name, home, edits: project.edits, typed, words, keys: project.keys ?? 0, width: project.width ?? 1, height: project.height ?? 1, policies, fields, observations, maxTicks, text }
+  return { name, home, edits: project.edits, typed, words, asks: !!project.messages?.server, keys: project.keys ?? 0, width: project.width ?? 1, height: project.height ?? 1, policies, fields, observations, maxTicks, text }
 }
 
 const quote = names => names.map(name => JSON.stringify(name)).join(", ")
@@ -75,12 +75,12 @@ function room(name) {
   catch (error) { if (error.code === "ENOENT") return 1024; throw error }
 }
 
-function entry({ name, typed, words, keys, width, height, policies, fields, observations, maxTicks, text }, places) {
+function entry({ name, typed, words, asks, keys, width, height, policies, fields, observations, maxTicks, text }, places) {
   const read = file => readFileSync(join(root, library, file + ".blood.in"), "utf8"), space = typed && room(name)
   return (read(typed ? "typed" : "entry") + read("main")).replace(/@([A-Z]+)@/g, (_, key) => ({
     PLACES: places ? `, places: [u32; ${places}] = [0; ${places}]` : "",
     CLEAR: places ? `\n        g.places = [0; ${places}]` : "",
-    PLAY: places ? `rend.play.delayed<${name}.World>(mut g.world, mut g.places, input)` : `${name}.World.step(mut g.world, input)\n    true`,
+    PLAY: (places ? `rend.play.delayed<${name}.World>(mut g.world, mut g.places, input)` : `${name}.World.step(mut g.world, input)\n    true`) + (asks ? ` && rend.play.unheard<${name}.World>(mut g.world)` : ""),
     OBSERVE: fields.length ? name + ".observe(version, g.world, mut fields)" : "0",
     ROOM: space, KEYS: keys, WIDTH: width, HEIGHT: height, GUARD: typed ? `if SIZE / 4 > ${space} {
         std.sys.Stdio.eprintln("\${SIZE / 4}")

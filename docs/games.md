@@ -185,7 +185,9 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ./rend pace foxfire --replay run.fox             # the same run on every device and after every change
 ```
 
-The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background.
+The game plays itself at the full resolution of the screen. After three seconds of warming up, the next twenty seconds measure when the display asked for each picture and how long the ticks, drawing and showing took. The report flags any time in the background. If the display changed its rhythm, it says how many pictures it got for how long.
+
+**Do not touch the phone while it measures.** A touch makes many phones faster for a few seconds, and then the number is not that of a game that is only watched. A phone that shows 60 this way can still show 120 right after a tap.
 
 Compare missed intervals against a fixed target. A steady 30 pictures a second misses one interval per picture at 60 Hz (`lateAt60`) and three at 120 Hz. The Mac also reports `lateAtMax` against the screen's stated maximum (`refresh`). A variable refresh screen can run below that maximum. These counts estimate missed opportunities from gaps between submissions. They cannot tell you how often the panel actually refreshed. The median interval gives the observed rhythm (`display` in Hz), so a steady 30 can show zero misses against its own rhythm (`late`).
 
@@ -205,7 +207,7 @@ The estimate adds up quad rectangles on the stage after [occlusion culling](draw
 
 On a phone the recording waits for you to tap and turn the screen the right way. Both browsers and the Mac player report how many inputs they played and the hash of the world they reached. Rend checks that exact point against a headless replay before saving a measurement. If you take over from the recording, start the measurement again.
 
-For a game with [quads](drawing.md), the headless survey also checks the complete recording against its final world before timing. A browser sends the last list with the pixels it drew, and this computer draws the same list on the CPU at the same size. One visit from a phone tells you whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device.
+For a game with [quads](drawing.md), the headless survey also checks the complete recording against its final world before timing. A browser sends the last list with the pixels it drew, and this computer draws the same list on the CPU at the same size. One visit from a phone tells you whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device. The CPU does not know [a game's own materials](drawing.md#a-shader-of-your-own), so such a game hears that nobody compared its picture.
 
 `swarm` is no game to win. It is [a flock of 100,000 birds](../benchmarks/swarm), each with its own place, speed, turn and color, and it exists for this measurement. A browser without a window has no display to keep up with. Its milliseconds mean something and its lateness little.
 

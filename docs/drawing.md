@@ -44,6 +44,8 @@ c.centered(FACE, "Night falls", 480, 200, 64, 0xffffffff)
 c.page(0)
 ```
 
+An area without a width or height draws nothing, such as a health bar at zero. One with a side below zero refuses the picture, and so does an effect above 1000 or a source outside its page.
+
 Every picture starts on page 0. `page` chooses the page for all sprites and letters that follow, including particles and turned poses. Changing the camera leaves it alone. A page outside the list refuses the picture. Older packet players can draw only from page 0.
 
 Mix pages freely in one draw call. Each page takes four bytes per pixel on the graphics card, plus about a third for its smaller copies. A small page costs only its own size.
@@ -118,6 +120,8 @@ A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in
 
 For a pixel art atlas, `"sharp": true` in the quads presentation sets `sharp` on every `put`. The GPU then needs only the original atlas. Leave it off for smoothly filtered sprites or a custom fragment shader, which can sample smaller copies.
 
+**Set `"outlines": false` in the quads presentation if no sprite ever has an `outline`.** An outline reads the atlas eight more times. A graphics card keeps room for them in every sprite and letter, also where `outline` is 0. In a game with 14 pages, a tenth of the drawing time went there. Every headless picture then refuses an outline, so a test finds one that you forgot. `./rend pace` says when a run shows none.
+
 Nothing outside a source is ever read, so neighbors in the atlas cannot bleed in. A picture that turns or moves needs a soft edge of its own. Leave one empty texel around it, inside the source. If it is ever drawn with fine filtering smaller than its painting, its source should also start and end at a multiple of 8.
 
 Use `sprite` and `solid` for tiles and floors. Areas that share an edge in the world share it on the screen, whatever the camera does. `put`, `bar` and `line` have soft edges, and two of those side by side let a little of the ground through.
@@ -146,6 +150,29 @@ The list checks each quad against the box in stage pixels, allowing half a pixel
 A picture can have 255 different boxes and as many open at once. Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
 
 `light` and `dusk` still light the whole scene. Their small picture is smoothed over the stage, so it cannot give a hard edge. For a light that stops at the window use `glow` with `add` after dusk.
+
+### Scroll it with a finger
+
+[`rend.Scroll`](../engine/src/scroll.blood) is a list that follows a finger, goes on after a flick and stops at both ends. Keep one in the world for each window. All its lengths are 64ths of a stage pixel, apart from how far a finger went.
+
+```blood
+fn fingers(mut w: Self, list: [rend.play.Finger]) {
+    for f in list {
+        match f.phase {
+            .Landed => { w.stopped = if w.scroll.hold() { 1 } else { 0 }; w.last = f.y },
+            .Down => { w.scroll.drag(f.y - w.last, most(w)); w.last = f.y },
+            _ => w.scroll.let_go()
+        }
+    }
+}
+fn step(mut w: Self, input: rend.play.Input) { w.scroll.tick(most(w)) }
+fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+    let top = w.scroll.between(before.scroll, blend)
+    ...
+}
+```
+
+`most` is the height of the list without that of its window. **Draw only the rows inside the window**, and let a press count only while the finger stayed within a few pixels of where it landed. `hold` says whether the finger stopped a list that was moving, and such a touch should press nothing. `reveal` brings one row into the window, for a keyboard or a controller.
 
 ## Text
 
@@ -311,6 +338,18 @@ When a panel covers a whole edge and at least a quarter of a glow, the strip can
 A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
 
 **One number that nobody sees can keep the card awake.** A bar whose rim pulses only when health is low should pass 0 at any other time, not a pulse that its material then ignores. `./rend pace` says at how many moments nothing moved between two ticks.
+
+## A fast display on Android
+
+**Chrome on Android gives a page at most 60 pictures a second on a display of 120 Hz, except while a finger moves.** Chrome does not hold back a worker, so there Rend lets [a worker listen to the display](../platform/web/display.mjs) and draws into a canvas that was handed over. Every game with quads gets this, and a game has nothing to do for it.
+
+- A device that misses more than 8 of 240 pictures goes back to an even 60 for 20 seconds and then tries again, each time after twice as long. A picture that stays the same for 60 refreshes needs no more than 60 either, until something moves.
+- A site has to allow workers from `data:` if it sends a `Content-Security-Policy`, with `worker-src data:`. Otherwise the game runs at 60.
+- An adapter or a page around the game must not draw into the canvas `#game` or change its size. In this browser it only shows what the game drew.
+
+**The phone itself may still slow its screen down.** A Galaxy Fold shows 120 pictures a second for three seconds after each touch and then 60, whatever the page draws. So the first seconds after a tap are twice as smooth with this, and a long look without a finger is not.
+
+Other browsers keep their own pace. `./rend pace` says when a display changed its rhythm in the middle and whether a worker kept the time.
 
 ## Sparks, smoke and trails
 

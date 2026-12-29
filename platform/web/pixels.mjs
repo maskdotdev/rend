@@ -35,6 +35,8 @@ const PAD_DEAD = 0.45, PAD_BUTTONS = 0xfff; // every button except the direction
 const canvas = document.getElementById("game");
 const failure = document.getElementById("failure");
 const app = document.getElementById("app");
+// The element takes input and has a place on the page. The surface has pixels. In Chrome on Android they are two things.
+const display = @QUADS@ ? followDisplay(canvas) : null, surface = @QUADS@ ? display.surface : canvas;
 
 const query = new URLSearchParams(location.search), hash = new URLSearchParams(location.hash.slice(1));
 const option = (name) => query.get(name) ?? hash.get(name);
@@ -55,7 +57,8 @@ let reader, readerAt, deferred, pictures;
 let form, formAt;
 const wheel = @WHEEL@ ? trackWheel() : null;
 const fingers = @FINGERS@ ? trackFingers(project) : null;
-const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
+const server = @SERVER@ ? createServer(project, @ADAPTER@, fail, () => ask("rend_facts", runAt, SPAN, historyAt, HISTORY)) : null;
+const messages = @MESSAGES@ ? createMessages(project.messages, @SERVER@ ? server.connect : @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let buffer, run, out, pace, events, picture; // the game's memory and our views of it
@@ -76,6 +79,7 @@ function look() {
   if (@FINGERS@) fingers.bind(buffer, historyAt);
   if (@PICTURES@) pictures.bind(buffer, historyAt);
   if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
+  if (@SERVER@) server.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
@@ -98,6 +102,10 @@ function call(name, ...values) {
   const status = ask(name, ...values);
   if (@QUADS@ && status !== 1 && name === "rend_draw") {
     const why = project.drawErrors[picture[2]];
+    if (why) throw Error(why);
+  }
+  if (@SERVER@ && status !== 1 && name === "rend_advance") {
+    const why = project.askErrors[server.lost()];
     if (why) throw Error(why);
   }
   if (status !== 1) throw new Error(`${name} returned ${status}`);
@@ -379,7 +387,8 @@ function activate(stagePoint) {
 
 // Clock
 
-let raf = 0, last = -1;
+let raf = 0, last = -1, resized;
+const wait = () => { raf = @QUADS@ ? display.ask(frame) : requestAnimationFrame(frame); };
 let interval = 1000 / 60; // smoothed ms between frames
 let dirty = true, shownAlpha = 256, loadedWall = false;
 let frames = 0, ticks = 0, workMs = 0;
@@ -404,6 +413,7 @@ function restart(profile, first, resizing = false) {
   const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
   call("rend_open", seed, profile, version, access, ...session);
   if (@BOUNDED@ && checkpoints && opening && !watch) checkpoints.record(new Uint32Array(buffer, historyAt, HISTORY));
+  if (@SERVER@) server.open();
   if (@PICTURES@) pictures.follow();
   accept();
   if (@READER@) {
@@ -473,6 +483,9 @@ function step(delay, input, restoring) {
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
     if (@BOUNDED@ && !input && !demo && !capture.length && opening) messages.add(opening, opening.length);
+    // A run that is over takes nothing, and one that waits goes on only with a new press.
+    if (@SERVER@ && !@PRACTICE@ && !demo && !input && !(flags & (WON | LOST)) &&
+        (!(flags & WAIT) || keys & ~(out[HELD] | POINT | BLUR))) server.queue(messages);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
     if (@WHEEL@ && !demo && !input) wheel.queue(messages);
@@ -505,11 +518,13 @@ function step(delay, input, restoring) {
   }
   if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
     messages.consumed();
+    if (@SERVER@ && !@PRACTICE@) server.consumed();
     if (@TYPING@) form.consumed();
     reportRest();
     if (!@PRACTICE@) { // practice never reaches a live service
       messages.start(); // the first live tick after a replay or demo
       if (!@BOUNDED@) messages.dispatch();
+      if (@SERVER@) server.dispatch();
     }
   }
   if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
@@ -552,10 +567,11 @@ function draw(alpha) {
   screen = out[ROUTE];
   if (@SCREEN@) stage.show(picture);
   if (@TYPING@ && !watch && !demo) form.show();
-  if (@QUADS@) presenter.draw(picture);
-  else if (@PACKETS@) presenter.draw(picture, context);
+  let drew;
+  if (@PACKETS@) drew = presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
   if (@PACE@) stopwatch.mark("show");
+  if (@QUADS@ && drew) display.drawn();
   shownAlpha = alpha;
   dirty = false;
   frames++;
@@ -592,14 +608,20 @@ function hold(on) {
 const frame = guard((now) => {
   if (@MESSAGES@ && (document.hidden || messages.lost)) {
     last = -1;
-    raf = requestAnimationFrame(frame);
+    wait();
     return;
   }
   if (@PICTURES@) pictures.upload();
+  // A new size empties the canvas, so it waits for the picture that fills it again.
+  if (resized) {
+    [surface.width, surface.height] = resized;
+    resized = undefined;
+    dirty = true;
+  }
   if (@PREVIEW@ && paused || @PLAYTEST@ && held) {
     if (dirty) draw(256);
     if (@READER@) reader.show(now);
-    raf = requestAnimationFrame(frame);
+    wait();
     return;
   }
   if (@PRACTICE@ && (practice.seeking || practice.loss)) {
@@ -610,12 +632,12 @@ const frame = guard((now) => {
     if (@SOUNDS@) ear.follow(run, false);
     tellPractice();
     last = -1;
-    raf = requestAnimationFrame(frame);
+    wait();
     return;
   }
   const begun = performance.now();
   if (@PACE@ && stopwatch.picture(now, @QUADS@ ? picture[32] : 0) === false) {
-    raf = requestAnimationFrame(frame);
+    wait();
     return;
   }
   const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
@@ -655,7 +677,7 @@ const frame = guard((now) => {
   if (@SETTINGS@) settings.show(!@TYPED@ || @CONTINUOUS@ || !!(flags & WAIT)); // some games never wait
   if (@MUSIC@) music.follow(!!(flags & WAIT), focused);
   workMs += performance.now() - begun;
-  raf = requestAnimationFrame(frame);
+  wait();
 });
 
 // Practice from a recorded loss of a typed world. Only ./rend replay --rematch asks for it and other pages drop it all.
@@ -898,11 +920,11 @@ function status(op) {
     result.width = stage.width;
     result.height = stage.height;
     // The page may show it larger than the game draws it.
-    const shown = [canvas.width, canvas.height];
-    [canvas.width, canvas.height] = [result.width, result.height];
+    const shown = [surface.width, surface.height];
+    [surface.width, surface.height] = [result.width, result.height];
     draw(256);
     result.image = @QUADS@ ? presenter.read() : context.getImageData(0, 0, WIDTH, HEIGHT).data;
-    [canvas.width, canvas.height] = shown;
+    [surface.width, surface.height] = shown;
     draw(256);
   }
   return result;
@@ -954,7 +976,8 @@ const listeners = new AbortController();
 
 function fail(cause) {
   if (@MUSIC@) music?.pause();
-  cancelAnimationFrame(raf);
+  if (@QUADS@) display.stop(raf);
+  else cancelAnimationFrame(raf);
   listeners.abort();
   if (@VIBRATION@) vibration?.stop();
   console.error(cause);
@@ -1075,9 +1098,8 @@ function sharpen() {
     const { inlineSize, blockSize } = @QUADS@ && exact?.[0] || {};
     const near = (one, other) => Math.abs(one - other * ratio) <= 1 + ratio / 2; // w and h are rounded to whole CSS pixels
     if (near(inlineSize, w) && near(blockSize, h)) size.splice(0, 2, inlineSize, blockSize);
-    if (size[0] === canvas.width && size[1] === canvas.height) return;
-    [canvas.width, canvas.height] = size;
-    dirty = true;
+    const [wide, high] = resized ?? [surface.width, surface.height];
+    if (size[0] !== wide || size[1] !== high) resized = size;
   });
   // Safari does not know the exact size.
   try { observer.observe(canvas, @QUADS@ ? { box: "device-pixel-content-box" } : undefined); } catch { observer.observe(canvas); }
@@ -1112,14 +1134,14 @@ async function start() {
     formAt = allocate(form.size);
   }
   if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); });
-  if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, listen, route));
+  if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, surface, listen, route));
   if (project.art) await unpackArt(await images);
   else artAt = allocate(1);
   look();
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
-    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, preserve: testing || @PREVIEW@ }, @MATERIALS@) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
+    presenter = @QUADS@ ? quadPresenter(surface, { ...hooks, pictures, preserve: testing || @PREVIEW@ }, @MATERIALS@) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (@SCREEN@ || !testing) sharpen();
   }
@@ -1137,8 +1159,8 @@ async function start() {
     screenPad = createButtons({ keys: {}, change: guard(press) });
     createPads(project, screenPad);
   }
-  if (@PACE@) stopwatch = createPace(canvas, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() },
-    () => watch && { ticks: played, hash: worldHash(run) });
+  if (@PACE@) stopwatch = createPace(surface, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() },
+    () => watch && { ticks: played, hash: worldHash(run) }, @QUADS@ ? display.quick : undefined);
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
@@ -1180,7 +1202,7 @@ async function start() {
         recorded: capture.length, watching: !!watch, played, ...(@PRACTICE@ ? { practiceAt: practice.start.at } : {}) }),
     });
   }
-  raf = requestAnimationFrame(frame);
+  wait();
   if (@SOUNDS@) ear.fetch(); // the first picture did not wait for them
   if (@PREVIEW@) import(location.origin + "/pixel-preview.mjs").then(({ connect }) => connect({ read, install, presenter, control }));
 }

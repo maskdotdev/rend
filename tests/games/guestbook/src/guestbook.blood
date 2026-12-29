@@ -18,7 +18,7 @@ fn Note.set(mut line: Note, text: [u8]) {
 @derive(Copy) @repr(C)
 pub struct World {
     tick: u32 = 0, keys: u32 = 0, edits: u32 = 0, sent: u32 = 0, left: u32 = 0, scene: u32 = 1,
-    name: Note = Note {}, chat: Note = Note {}, last: Note = Note {}
+    name: Note = Note {}, chat: Note = Note {}, last: Note = Note {}, met: u32 = 0, at: u32 = 0
 }
 
 fn line(y: i32) -> rend.Area { rend.area(40, y, 400, 40) }
@@ -69,6 +69,7 @@ impl rend.play.Game for World {
         if state == .Editing { w.edits += 1 }
         if state == .Left { w.left += 1 }
     }
+    fn focused(mut w: Self, field: u32) { w.met += 1; w.at = field }
     fn observe(w: Self, mut fields: [u32]) -> u32 {
         fields[0] = w.edits
         fields[1] = w.sent

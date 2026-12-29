@@ -1,5 +1,5 @@
 // The layout of rend.Form. Only this page owns focus, selection and uncommitted text.
-const HEADER = 3, LINE = 12, EDITING = 0, FINISHED = 1, LEFT = 2
+const HEADER = 3, LINE = 12, EDITING = 0, FINISHED = 1, LEFT = 2, FOCUSED = 3, MIDDLE = 256, BOLD = 512, FRAMED = 1024
 const keyboards = ["text", "numeric", "search", "email"]
 const color = word => "#" + word.toString(16).padStart(8, "0")
 
@@ -32,13 +32,20 @@ export function createForm(project, stage, canvas, listen, release) {
   }
   if (!project.screen && view) listen(view, "resize scroll", reveal)
 
+  const room = () => { if (pending.length === 64) throw Error("Too many text fields are waiting. Resume play before typing more.") }
+  /** The game may make room before the first letter. It gets no text, since it may be about to change its own. */
+  function meet(line) {
+    room()
+    pending.push({ line, state: FOCUSED, data: Uint32Array.of(kind, 3, line.id, FOCUSED, 0) })
+  }
   function submit(line, state) {
     const node = line.node
     // encodeInto stops before a scalar that would cross the limit. Leave selection alone on ordinary edits.
     const value = line.composing ? line.committed : node.value
     const edit = pending.at(-1)
-    const replace = edit?.line === line && edit.state === EDITING
-    if (!replace && pending.length === 64) throw Error("Too many text fields are waiting. Resume play before typing more.")
+    // Whoever leaves before the game heard that they came was never there.
+    const replace = edit?.line === line && (edit.state === EDITING || edit.state === FOCUSED && state === LEFT)
+    if (!replace) room()
     const data = new Uint32Array(5 + Math.ceil(line.bytes / 4))
     const { read, written } = encoder.encodeInto(value, new Uint8Array(data.buffer, 20, line.bytes))
     if (read !== value.length || line.composing) node.value = value.slice(0, read)
@@ -56,6 +63,7 @@ export function createForm(project, stage, canvas, listen, release) {
       release()
       active = line
       line.committed = node.value
+      meet(line)
       reveal()
     })
     listen(node, "compositionstart", () => { line.composing = true })
@@ -158,7 +166,7 @@ export function createForm(project, stage, canvas, listen, release) {
         const value = decoder.decode(text.subarray(list[i + 10], list[i + 11]))
         start = list[i + 11]
         if (!label.trim() || /[\r\n]/.test(value)) throw Error("Give each field a label and one line of text.")
-        const keyboard = keyboards[list[i + 8]]
+        const look = list[i + 8], keyboard = keyboards[look & 255]
         line.bytes = list[i + 9]
         if (node.inputMode !== keyboard) {
           node.inputMode = keyboard
@@ -166,10 +174,14 @@ export function createForm(project, stage, canvas, listen, release) {
         }
         if (node.ariaLabel !== label) node.ariaLabel = label
         const css = `left:${100 * x / width}%;top:${100 * y / height}%;width:${100 * w / width}%;height:${100 * h / height}%;` +
-          `font-size:${100 * size / width}cqw;color:${color(list[i + 6])};background:${color(list[i + 7])}`
+          `font-size:${100 * size / width}cqw;color:${color(list[i + 6])};background:${color(list[i + 7])}` +
+          (look & MIDDLE ? ";text-align:center" : "") + (look & BOLD ? ";font-weight:700" : "") + (look & FRAMED ? ";outline:none" : "")
         if (css !== line.css) {
           node.style.cssText = line.css = css
-          if (line === active) moved = true
+          // Another color moves nothing, so nobody has to measure for it.
+          const place = [x, y, w, h].join()
+          if (line === active && place !== line.place) moved = true
+          line.place = place
         }
         // An older echo never replaces a newer edit. A changed value after delivery is the game's reply.
         if (!line.pending && !line.composing && (line !== active || value !== line.value) && node.value !== value) {

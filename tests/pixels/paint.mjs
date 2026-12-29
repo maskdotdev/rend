@@ -8,6 +8,7 @@ import { readGame } from "../../tools/export/project.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { quadCamera } from "../../tools/pixels/camera.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
+import { quadShader } from "../../tools/pixels/packet-art.mjs"
 import { explain, painted, survey } from "../../tools/pixels/paint.mjs"
 
 process.chdir(root)
@@ -114,4 +115,15 @@ test("a clock that stands still is named, and one that runs is not", async () =>
   assert.match(explain(bad), /clock that does not grow/)
   assert.ok(good.times > 1 && good.parts[0][0] === "sprites")
   assert.equal(await survey(readGame("foxfire")), null)
+})
+test("a game without outlines hears that it pays for them, and one that left them out cannot draw one", async () => {
+  const swarm = readGame("swarm"), file = "benchmarks/swarm/src/swarm.blood", source = readFileSync(join(root, file), "utf8"), loop = "        for i in 0..BIRDS {\n            let b = w.birds[i]\n            let was = before"
+  assert.equal(source.split(loop).length, 2)
+  const lined = { edits: new Map([[file, source.replace(loop, "        c.sprite(rend.area(0, 0, 512, 512), rend.Rect { x: 8, y: 8, w: 32, h: 32 }, 0xffffffff, 0, 500)\n" + loop)]]) }
+  const plain = { presentation: { ...swarm.presentation, outlines: false } }
+  assert.match(explain(await survey(swarm)), /"outlines": false/)
+  assert.doesNotMatch(explain(await survey({ ...swarm, ...lined })), /outlines/)
+  assert.doesNotMatch(explain(await survey({ ...swarm, ...plain })), /outlines/)
+  await assert.rejects(survey({ ...swarm, ...plain, ...lined }), /Take outlines out of presentation/)
+  assert.doesNotMatch(quadShader(readFileSync(join(root, "engine/shaders/quads.frag"), "utf8"), 14, false, false), /near\(/)
 })

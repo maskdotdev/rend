@@ -1,0 +1,380 @@
+namespace rend
+
+// Requests and facts of a game that talks to a server.
+//
+// A request waits in the world until the tick is over. Then the session moves all of them to the host.
+//
+// A row of a list has a slot, which keeps its words, and the order says which slot stands where. A new sorting changes only the
+// order, and a row that a search leaves out is still in its slot when it comes back. A host never says what changed. It says
+// what a list should be, and `compare` finds the difference to what this very world holds. So nothing has to remember what
+// was sent, and no restart, takeover or reload can bring the two out of step.
+//
+// All that changed travels in one message with one tick, so a world never holds half of it. The message has each fact at most
+// once, in rising order:
+//   a fact   its number, then its words
+//   a list   its number and the count of new rows from bit 8, the length of the whole list, then the place in the order from which
+//            it changed and from bit 16 how many places go. After them each new row as its slot and its words, and at last
+//            the slots of the places that come instead, two in a word.
+//
+// The session's part of the history, at the end of it: the turn, the used words of the requests or why one was lost, room for the
+// requests, the length of each list that the host wants plus one, its words, and room to compare.
+
+const PART_CHECK: u32 = 1 // whether the message can be taken, without a change
+const PART_TAKE: u32 = 2 // returns one bit for each fact in it
+const PART_LEAVE: u32 = 3 // the requests of this tick
+const PART_COMPARE: u32 = 4 // adds a message to the batch and returns its length
+const PART_OPEN: u32 = 5 // a new world, which has asked for nothing yet
+
+const LATEST: u32 = 0x80000000
+/// In place of the words of the requests.
+const ASKED_TOO_MANY: u32 = 0xffffffff
+const ASKED_TOO_LONG: u32 = 0xfffffffe
+const NO_SLOT: u32 = 0xffffffff
+/// So many rows are looked for one by one, more of them with a table.
+const FEW: u64 = 4
+/// The kind of the message with facts.
+const TOLD: u32 = 6
+
+/// For the default of its field. Its words are private, so no game can bring them out of step with its adapter.
+pub fn Server.new() -> Server { Server {} }
+
+/// Asks the server for something. The adapter hears it once, after this tick and in the order of asking. Returns its number,
+/// which counts from 1 in each run, so the game knows the answer to it. A run that asks for more in one tick than
+/// messages.requests allows stops with an error.
+pub fn Server.ask(mut s: Server, words: [u32]) -> u32 { s.add(words, 0) }
+
+/// Like `ask`, for what is worth nothing once a newer one is there, such as where the player steers. An adapter may leave
+/// out an old one when its line is slow.
+pub fn Server.latest(mut s: Server, words: [u32]) -> u32 { s.add(words, LATEST) }
+
+priv fn Server.add(mut s: Server, words: [u32], mark: u32) -> u32 {
+    if words.len() > SERVER_WORDS { s.lost = ASKED_TOO_LONG; return 0 }
+    if s.many == SERVER_REQUESTS { s.lost = ASKED_TOO_MANY; return 0 }
+    s.many += 1
+    s.number += 1
+    let at = s.used.to_u64()
+    s.asks[at] = words.len().to_u32() | mark
+    s.asks[at + 1] = s.number
+    for i in 0..words.len() { s.asks[at + 2 + i] = words[i] }
+    s.used += 2 + words.len().to_u32()
+    s.number
+}
+
+/// How many rows of a list are here. Of a fact that is no list, 1 once the adapter has told it.
+pub fn Server.count(s: Server, fact: u32) -> u32 { s.counts[fact.to_u64()] }
+
+/// How long the whole list is. More than `count` when it does not fit.
+pub fn Server.total(s: Server, fact: u32) -> u32 { s.totals[fact.to_u64()] }
+
+/// The words of one row, counted from 0.
+pub fn Server.row(s: Server, list: u32, index: u32) -> [u32] {
+    let k = list.to_u64()
+    assert index < s.counts[k]
+    let slot = if SERVER_ROWS[k] == 0 { 0 } else { s.order[SERVER_FIRST[k].to_u64() + index.to_u64()].to_u64() }
+    let at = SERVER_START[k].to_u64() + slot * SERVER_WIDE[k].to_u64()
+    s.words[at..at + SERVER_WIDE[k].to_u64()]
+}
+
+/// The words of a fact that is no list. They are zero until the adapter has told it.
+pub fn Server.fact(s: Server, fact: u32) -> [u32] {
+    let at = SERVER_START[fact.to_u64()].to_u64()
+    s.words[at..at + SERVER_WIDE[fact.to_u64()].to_u64()]
+}
+
+/// Tells a fact, or a whole list with the words of all rows behind each other, as if an adapter had set it. For the tests of a
+/// game, which have no page around them. In a page the adapter has the last word.
+pub fn Server.learn(mut s: Server, fact: u32, words: [u32]) {
+    let k = fact.to_u64()
+    assert k < SERVER_FACTS
+    let wide = SERVER_WIDE[k].to_u64()
+    let room = SERVER_ROWS[k].to_u64()
+    let rows = words.len() / wide
+    assert words.len() == rows * wide && (room != 0 || rows == 1)
+    let count = if room == 0 { 1 } else { std.num.min(rows, room) }
+    let start = SERVER_START[k].to_u64()
+    for i in 0..count * wide { s.words[start + i] = words[i] }
+    if room != 0 { for i in 0..count { s.order[SERVER_FIRST[k].to_u64() + i] = i.to_u16() } }
+    s.counts[k] = count.to_u32()
+    s.totals[k] = rows.to_u32()
+    s.known[k] = std.num.max(s.known[k], count.to_u32())
+    s.turn = s.turn.wrapping_add(1) // so a page looks at all of it again
+}
+
+/// Takes the oldest request that nobody has heard yet, writes its words and returns how many there are. For the tests of a game too.
+pub fn Server.hear(mut s: Server, mut words: [u32]) -> Option<u32> {
+    if s.many == 0 { return .None }
+    let count = (s.asks[0] & ~LATEST).to_u64()
+    for i in 0..count { words[i] = s.asks[2 + i] }
+    s.many -= 1
+    s.used -= 2 + count.to_u32()
+    for i in 0..s.used.to_u64() { s.asks[i] = s.asks[2 + count + i] }
+    .Some(count.to_u32())
+}
+
+/// The one line that every game writes hands over here. Only the session knows the parts.
+pub fn Server.pass(mut s: Server, part: u32, mut words: [u32]) -> u32 {
+    match part {
+        PART_CHECK => if s.valid(words) { 1 } else { 0 },
+        PART_TAKE => s.take(words),
+        PART_LEAVE => s.leave(mut words),
+        PART_COMPARE => s.compare(mut words),
+        PART_OPEN => { words[0] = s.turn; words[1] = 0; 1 },
+        _ => 0,
+    }
+}
+
+// Two words alone are room enough where nobody listens.
+priv fn Server.leave(mut s: Server, mut part: [u32]) -> u32 {
+    part[0] = s.turn
+    part[1] = if s.lost != 0 { s.lost } else { s.used }
+    if s.lost != 0 { return 0 }
+    if part.len() > 2 { for i in 0..s.used.to_u64() { part[2 + i] = s.asks[i] } }
+    for i in 0..s.used.to_u64() { s.asks[i] = 0 } // what was asked is no part of the world any more
+    s.many = 0
+    s.used = 0
+    1
+}
+
+// One list or fact of a message. `rows`, `places` and `end` are where its parts are in it.
+priv struct Change {
+    k: u64, wide: u64, fresh: u64, rows: u64, places: u64, end: u64,
+    count: u64 = 1, total: u32 = 1, from: u64 = 0, gone: u64 = 0, come: u64 = 0
+}
+
+priv fn half(data: [u32], at: u64, i: u64) -> u32 { data[at + i / 2] >> (i % 2 * 16).to_u32() & 65535 }
+
+priv fn Server.change(s: Server, data: [u32], at: u64) -> Option<Change> {
+    let left = data.len() - at
+    let k = (data[at] & 255).to_u64()
+    if k >= SERVER_FACTS { return .None }
+    let fresh = (data[at] >> 8).to_u64()
+    let wide = SERVER_WIDE[k].to_u64()
+    let room = SERVER_ROWS[k].to_u64()
+    if room == 0 {
+        if fresh != 0 || left < 1 + wide { return .None }
+        return .Some(Change { k, wide, fresh, rows: at + 1, places: at, end: at + 1 + wide })
+    }
+    if left < 3 || fresh > room { return .None }
+    let total = data[at + 1]
+    let count = std.num.min(total.to_u64(), room)
+    let from = (data[at + 2] & 65535).to_u64()
+    let gone = (data[at + 2] >> 16).to_u64()
+    let was = s.counts[k].to_u64()
+    if from + gone > was || count < was - gone { return .None }
+    let come = count - (was - gone)
+    let rows = at + 3
+    let places = rows + fresh * (1 + wide)
+    let end = places + (come + 1) / 2
+    if left < end - at { return .None }
+    .Some(Change { k, wide, fresh, rows, places, end, count, total, from, gone, come })
+}
+
+priv fn Server.valid(s: Server, data: [u32]) -> bool {
+    if data.len() == 0 { return false }
+    let at: u64 = 0
+    let next: u64 = 0
+    while at < data.len() {
+        let .Some(c) = s.change(data, at) else { return false }
+        if c.k < next { return false }
+        next = c.k + 1
+        for i in 0..c.fresh { if data[c.rows + i * (1 + c.wide)] >= SERVER_ROWS[c.k] { return false } }
+        for i in 0..c.come { if half(data, c.places, i) >= SERVER_ROWS[c.k] { return false } }
+        if c.come % 2 != 0 && data[c.end - 1] >> 16 != 0 { return false }
+        at = c.end
+    }
+    true
+}
+
+priv fn Server.take(mut s: Server, data: [u32]) -> u32 {
+    let told: u32 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let .Some(c) = s.change(data, at) else { return 0 }
+        let base = SERVER_START[c.k].to_u64()
+        if SERVER_ROWS[c.k] == 0 { for j in 0..c.wide { s.words[base + j] = data[c.rows + j] } }
+        for i in 0..c.fresh {
+            let row = c.rows + i * (1 + c.wide)
+            let slot = base + data[row].to_u64() * c.wide
+            for j in 0..c.wide { s.words[slot + j] = data[row + 1 + j] }
+            s.known[c.k] = std.num.max(s.known[c.k], data[row] + 1)
+        }
+        let first = SERVER_FIRST[c.k].to_u64()
+        let stay = s.counts[c.k].to_u64()
+        if c.gone != c.come {
+            std.slice.copy_within(mut s.order, first + c.from + c.come, first + c.from + c.gone, stay - c.from - c.gone)
+        }
+        for i in 0..c.come { s.order[first + c.from + i] = half(data, c.places, i).to_u16() }
+        s.counts[c.k] = c.count.to_u32()
+        s.totals[c.k] = c.total
+        told |= 1 << c.k.to_u32()
+        at = c.end
+    }
+    s.turn = s.turn.wrapping_add(1)
+    told
+}
+
+// `h` is the session's history behind the notes: the length of the batch, that of a request, room for it, the batch and at
+// the end the part described above.
+priv fn Server.compare(s: Server, mut h: [u32]) -> u32 {
+    let wanted = h.len() - SERVER_PART + 2 + SERVER_ASKS
+    let start = 2 + SERVER_WORDS + h[0].to_u64()
+    let at = start + 2
+    for k in 0..SERVER_FACTS {
+        if h[wanted + k] == 0 { continue }
+        let total = h[wanted + k] - 1
+        h[wanted + k] = 0
+        at = if SERVER_ROWS[k] == 0 { s.compare_fact(k, mut h, wanted, at) } else { s.compare_list(k, total, mut h, wanted, at) }
+    }
+    if at == start + 2 { return 0 }
+    h[start] = TOLD
+    h[start + 1] = (at - start - 2).to_u32()
+    h[0] += (at - start).to_u32()
+    (at - start).to_u32()
+}
+
+// A window on each side needs its bounds checked only once.
+priv fn alike(a: [u32], b: [u32]) -> bool {
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+priv fn Server.same(s: Server, at: u64, h: [u32], from: u64, wide: u64) -> bool { alike(s.words[at..at + wide], h[from..from + wide]) }
+
+// The low bits choose a chain, so every bit of a word has to reach them.
+@overflow(wrap)
+priv fn stir(sum: u32, word: u32) -> u32 {
+    let x = (sum ^ word) * 0x9e3779b1
+    x ^ x >> 15
+}
+priv fn stirred(row: [u32]) -> u64 {
+    let sum: u32 = 0
+    for word in row { sum = stir(sum, word) }
+    sum.to_u64()
+}
+
+priv fn Server.compare_fact(s: Server, k: u64, mut h: [u32], wanted: u64, at: u64) -> u64 {
+    let wide = SERVER_WIDE[k].to_u64()
+    let base = SERVER_START[k].to_u64()
+    let want = wanted + SERVER_FACTS + base
+    if s.counts[k] != 0 && s.same(base, h, want, wide) { return at }
+    h[at] = k.to_u32()
+    for j in 0..wide { h[at + 1 + j] = h[want + j] }
+    at + 1 + wide
+}
+
+priv fn Server.compare_list(s: Server, k: u64, total: u32, mut h: [u32], wanted: u64, at: u64) -> u64 {
+    let wide = SERVER_WIDE[k].to_u64()
+    let base = SERVER_START[k].to_u64()
+    let first = SERVER_FIRST[k].to_u64()
+    let room = SERVER_ROWS[k].to_u64()
+    let want = wanted + SERVER_FACTS + base
+    let slots = wanted + SERVER_FACTS + SERVER_ALL // which slot each new row has
+    let taken = slots + SERVER_MOST // whether a new row has this slot
+    let next = taken + SERVER_MOST // the next slot in the same chain
+    let heads = next + SERVER_MOST
+    let was = s.counts[k].to_u64()
+    let count = std.num.min(total.to_u64(), room)
+    let known = s.known[k].to_u64()
+    for i in 0..known { h[taken + i] = 0 }
+
+    // Most rows stand where they stood, counted from the start or, behind one that came or went, from the end.
+    let missing: u64 = 0
+    for i in 0..count {
+        h[slots + i] = NO_SLOT
+        if i < was {
+            let slot = s.order[first + i].to_u64()
+            if s.same(base + slot * wide, h, want + i * wide, wide) { h[slots + i] = slot.to_u32(); h[taken + slot] = 1; continue }
+        }
+        if count != was && i + was >= count && i + was - count < was {
+            let slot = s.order[first + i + was - count].to_u64()
+            if s.same(base + slot * wide, h, want + i * wide, wide) { h[slots + i] = slot.to_u32(); h[taken + slot] = 1; continue }
+        }
+        missing += 1
+    }
+    if missing == 0 && count == was && total == s.totals[k] {
+        let i: u64 = 0
+        while i < count && s.order[first + i].to_u32() == h[slots + i] { i += 1 }
+        if i == count { return at }
+    }
+
+    // Others stand elsewhere, or were left out for a while. Look for them by their words among all slots.
+    if missing != 0 && missing <= FEW {
+        for i in 0..count {
+            if missing == 0 { break }
+            if h[slots + i] != NO_SLOT { continue }
+            let from = want + i * wide
+            for slot in 0..known {
+                if s.words[base + slot * wide] != h[from] || !s.same(base + slot * wide, h, from, wide) { continue }
+                h[slots + i] = slot.to_u32()
+                h[taken + slot] = 1
+                break
+            }
+        }
+        missing = 0
+        for i in 0..count { if h[slots + i] == NO_SLOT { missing += 1 } }
+    } else if missing != 0 && known != 0 {
+        let size: u64 = 1
+        while size < known { size *= 2 }
+        for i in 0..size { h[heads + i] = NO_SLOT }
+        for slot in 0..known {
+            let row = s.words[base + slot * wide..base + (slot + 1) * wide]
+            let chain = heads + (stirred(row) & (size - 1))
+            let before = h[chain]
+            // Of equal rows one is enough. Thousands of them in one chain would make every look at it long.
+            if before != NO_SLOT && alike(row, s.words[base + before.to_u64() * wide..base + (before.to_u64() + 1) * wide]) { continue }
+            h[next + slot] = before
+            h[chain] = slot.to_u32()
+        }
+        for i in 0..count {
+            if h[slots + i] != NO_SLOT { continue }
+            let slot = h[heads + (stirred(h[want + i * wide..want + (i + 1) * wide]) & (size - 1))]
+            while slot != NO_SLOT && !s.same(base + slot.to_u64() * wide, h, want + i * wide, wide) { slot = h[next + slot.to_u64()] }
+            if slot == NO_SLOT { continue }
+            h[slots + i] = slot
+            h[taken + slot.to_u64()] = 1
+            missing -= 1
+        }
+    }
+
+    // The rest is new. A row that changed keeps its slot, so the order stays too. Otherwise take one that was never used, and
+    // only then the slot of a row that is not in the list. There are as many slots as rows, so one is always free.
+    let end = at + 3
+    let fresh: u32 = 0
+    let unused = known
+    let free: u64 = 0
+    for i in 0..count {
+        if missing == 0 { break }
+        if h[slots + i] != NO_SLOT { continue }
+        let slot = if i < was { s.order[first + i].to_u64() } else { room }
+        if slot == room || h[taken + slot] != 0 {
+            if unused < room { slot = unused; unused += 1 } else {
+                while h[taken + free] != 0 { free += 1 }
+                slot = free
+            }
+        }
+        h[slots + i] = slot.to_u32()
+        h[taken + slot] = 1
+        h[end] = slot.to_u32()
+        for j in 0..wide { h[end + 1 + j] = h[want + i * wide + j] }
+        end += 1 + wide
+        fresh += 1
+        missing -= 1
+    }
+
+    // Only the middle of the order travels, between what stays at both ends.
+    let both = std.num.min(was, count)
+    let from: u64 = 0
+    while from < both && s.order[first + from].to_u32() == h[slots + from] { from += 1 }
+    let tail: u64 = 0
+    while tail < both - from && s.order[first + was - 1 - tail].to_u32() == h[slots + count - 1 - tail] { tail += 1 }
+    let gone = was - from - tail
+    let come = count - from - tail
+    if fresh == 0 && gone == 0 && come == 0 && total == s.totals[k] { return at }
+    h[at] = k.to_u32() | fresh << 8
+    h[at + 1] = total
+    h[at + 2] = from.to_u32() | gone.to_u32() << 16
+    for i in 0..come {
+        let slot = h[slots + from + i]
+        if i % 2 == 0 { h[end + i / 2] = slot } else { h[end + i / 2] |= slot << 16 }
+    }
+    end + (come + 1) / 2
+}

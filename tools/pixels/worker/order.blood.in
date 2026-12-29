@@ -1,0 +1,118 @@
+namespace worker_entry
+
+// Plays a recording again with the game's own messages later, twice or never, for ./rend check GAME FILE. What the
+// player did and what the engine says stay where they were. Only recorders of typed games that hear messages have
+// this file. check_order.blood chooses the rounds and writes the sentences.
+
+const SHAKE_LATER: u32 = 60 // ticks that a message can be late
+const SHAKE_SEEN: u32 = 240 // ticks after a message in which every other picture is drawn
+const SHAKE_DRAWS: bool = @DRAWS@
+
+/// One round. The tape holds the inputs as they were played, the one that failed included. `drawn` says why a picture
+/// was refused, in the numbers of Canvas.
+struct Shake { tape: Tape, seed: u32, random: u32, moved: u32 = 0, frames: u32 = 0, drawn: Option<u32> = .None }
+
+/// A message of the recording that waits for its tick. It is data[start..end], with its kind and length.
+@derive(Copy)
+struct Late { tick: u32, start: u64, end: u64 }
+
+/// Plays `count` rounds from `seed` on and stops at the first that fails. Its recording is PREFIX-SEED.EXTENSION.
+fn shake(t: Recording, args: [str]) -> str needs { std.sys.Fs, Session, ProbeTrap } fails { Refused } {
+    let bad = Refused { message: "Invalid message check" }
+    if args.len() != 5 { fail bad }
+    let seed = whole(args[1], 0, 0xffffff00) ?? fail bad
+    let count = whole(args[2], 1, 240) ?? fail bad
+    let run = RendRun.new()
+    let before = run.world.clone()
+    let frame = filled(if SHAKE_DRAWS { @FRAME@ } else { 1 }, 0)
+    let moved = 0u64
+    let frames = 0u64
+    for i in 0..count {
+        let s = Shake { tape: Tape { keep: true, magic: t.magic }, seed: seed + i, random: seed + i }
+        let why = try { shake_round(mut s, mut run, t, mut before, mut frame)?; "" } catch { Refused { message } => message }
+        moved += s.moved.to_u64()
+        frames += s.frames.to_u64()
+        if why == "" { continue }
+        if probe_trapped() { why = probe_reason() }
+        // It did not even open, so moving messages has shown nothing.
+        if s.tape.length == 0 { fail Refused { message: why } }
+        let file = "${args[3]}-${s.seed}.${args[4]}"
+        try { std.sys.Fs.write(file, s.tape.encode(t.seed, t.profile, run.hash()))? } catch {
+            std.sys.IoError { .. } => fail Refused { message: "Cannot write the recording to $file." },
+        }
+        let drawn = if s.drawn is .Some(code) { ",\"drawn\":$code" } else { "" }
+        return "{\"moved\":$moved,\"frames\":$frames,\"seed\":${s.seed},\"tick\":${s.tape.length - 1},\"error\":${std.json.encode<str>(why)}$drawn}\n"
+    }
+    "{\"moved\":$moved,\"frames\":$frames}\n"
+}
+
+/// Goes on with the last keys until every message was heard. A recording that is full ends the round without a fault.
+fn shake_round(mut s: Shake, mut run: RendRun, t: Recording, mut before: [u32], mut frame: [u32]) needs { Session } fails { Refused } {
+    replay_open(mut run, t)?
+    let last = t.input(t.length - 1)
+    let waiting: Vec<Late> = []
+    let look = 0u32 // the first tick that is not drawn any more
+    while s.tape.length < t.length || !waiting.is_empty() {
+        let tick = s.tape.length
+        let p = if tick < t.length { t.input(tick) } else { Press { keys: last.keys, x: last.x, y: last.y, start: 0, end: 0 } }
+        let batch: Vec<u32> = []
+        let at = p.start
+        while at < p.end {
+            let end = at + 2 + t.data[at + 1].to_u64()
+            if t.data[at] >= 16 { s.moves(mut waiting, tick, at, end) }
+            // A picture arrives once this round has asked for it.
+            else if t.data[at] != PICTURES { for i in at..end { batch.push(t.data[i]) } }
+            at = end
+        }
+        let heard = 0u32
+        if !waiting.is_empty() {
+            let rest: Vec<Late> = []
+            for one in waiting {
+                if one.tick > tick || heard == DECODE_QUEUE { rest.push(one); continue }
+                for i in one.start..one.end { batch.push(t.data[i]) }
+                heard += 1
+            }
+            waiting = rest
+        }
+        let count = deliver(mut run.notes, batch, true)?
+        if tick >= TICKS || (count != 0 && s.tape.words + count + 2 > TAIL) { return }
+        s.tape.append_first(p.keys, p.x, p.y, run.notes.view_of()[INBOX..INBOX + count], [])?
+        if heard != 0 { look = tick + SHAKE_SEEN }
+        // The next round draws the other half.
+        let drawing = SHAKE_DRAWS && tick < look && (tick ^ s.seed) & 1 == 1
+        if drawing { for i in 0..before.len() { before[i] = run.world[i] } }
+        if !run.advance(p.keys, p.x, p.y) {
+            fail Refused { message: refused(run.notes, "The game refused keys ${p.keys} at ${p.x},${p.y}") }
+        }
+        if drawing { s.look(mut run, before, mut frame)? }
+    }
+}
+
+/// One in ten is lost and one in ten comes twice. Half of the rest is late.
+fn Shake.moves(mut s: Shake, mut waiting: Vec<Late>, tick: u32, start: u64, end: u64) {
+    s.moved += 1
+    let fate = s.roll(10)
+    if fate == 0 { return }
+    let late = if s.roll(2) == 0 { 0 } else { s.roll(SHAKE_LATER) }
+    waiting.push(Late { tick: tick + late, start, end })
+    if fate == 9 { waiting.push(Late { tick: tick + s.roll(SHAKE_LATER), start, end }) }
+}
+
+/// The same numbers for the same seed, after mulberry32.
+@overflow(wrap)
+fn Shake.roll(mut s: Shake, sides: u32) -> u32 {
+    s.random = s.random + 0x6d2b79f5
+    let t = (s.random ^ (s.random >> 15)) * (1 | s.random)
+    t = (t + (t ^ (t >> 7)) * (61 | t)) ^ t
+    (t ^ (t >> 14)) % sides
+}
+
+fn Shake.look(mut s: Shake, mut run: RendRun, before: [u32], mut frame: [u32]) needs { Session } fails { Refused } {
+    let shown = run.picture(before, mut frame)
+    s.frames += 1
+    if Session.trapped() == 0 {
+        if shown && (!@PACKETS@ || frame[32] != 0) { return }
+        s.drawn = .Some(if !shown && @LIST@ { frame[2] & 255 } else { 0 })
+    }
+    fail Refused { message: "The picture was refused" }
+}

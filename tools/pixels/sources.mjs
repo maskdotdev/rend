@@ -6,6 +6,7 @@ import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { projects } from "../export/resolver.mjs"
 import { WHEEL } from "./wheel.mjs"
+import { serverFiles } from "./facts.mjs"
 import { clipSlots } from "./presentation.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -20,7 +21,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
  *  keeps its test files and its own manifest, which declares what they may use. A package has its folder in `home`, and
  *  in `at` the one it gets in a build's workspace. They only differ for a game outside this repository, which is built
  *  in games/NAME. The files go by that second path, and so does `edits`, the text to build in place of some of them. */
-export function sources({ name, home, edits, presentation, reader, save, screen, fingers, wheel, typing, pictures }, mode = "game") {
+export function sources({ name, home, edits, presentation, reader, save, screen, fingers, wheel, typing, pictures, messages }, mode = "game") {
   const { packages, adapter, worker } = projects("sources", [name, home, mode])
   const staged = path => outside(path) ? join("games", name, relative(resolve(root, home), resolve(root, path))) : path
   const files = new Map()
@@ -47,6 +48,12 @@ export function sources({ name, home, edits, presentation, reader, save, screen,
     files.set(form, files.get(form).replace("BYTES: u64 = 200", "BYTES: u64 = " + bytes)
       .replace("[Line; 4]", `[Line; ${fields}]`).replace("1_824", fields * (bytes + 256)))
     files.set(line, files.get(line).replaceAll("; 200]", `; ${bytes}]`))
+  }
+  if (messages?.server && files.has(play)) {
+    for (const [path, text] of serverFiles(messages)) files.set(path, text)
+    // Without its default the compiler asks for the one line that joins the world to the session.
+    files.set(play, files.get(play).replace("SERVER: u64 = 0", "SERVER: u64 = " + messages.server.part)
+      .replace(/(fn server\(.*?\) -> u32) \{ 1 \}/, "$1"))
   }
   const squares = "engine/src/squares.blood"
   if (files.has(squares)) {

@@ -1,0 +1,131 @@
+namespace projects
+
+// messages.requests and messages.facts in export.json, for a world that keeps a rend.Server. engine/src/server.blood explains
+// the words. A build writes two files of the engine anew, since Blood wants the length of an array as a number. Their text
+// names the build, so it must match tools/pixels/facts.mjs byte for byte.
+
+priv const FACTS_ROOM: str = "engine/src/room.blood"
+priv const FACTS_NAMES: str = "engine/src/facts.blood"
+
+/// What the project asks for, with every size that follows from it. Nothing without either setting.
+priv fn facts_settings(m: std.json.Value, words: u64, config: str) -> Option<std.json.Value> fails { Invalid } {
+    let given = m.get_view("facts")
+    if m.get_view("requests").is_none() && given.is_none() { return .None }
+    let requests = 0u64
+    if m.get_view("requests") is .Some(value) { requests = core_whole(value, "messages.requests", 1, 64, config)? }
+    if given is .Some(value) { core_record(value, "messages.facts", [], config)? }
+    let named = field(m, "facts")
+    let names = core_keys(named)
+    if (given.is_some() && names.is_empty()) || names.len() > 32 { fail Invalid { message: "$config needs 1 to 32 names in messages.facts" } }
+    let list = std.buf.new<std.json.Value>()
+    let all = 0u64 // the words of every fact
+    let most = 0u64 // the rows of the longest list
+    let order = 0u64
+    let message = 0u64
+    for name in names {
+        if !core_word(name, CORE_LOWER, CORE_LETTER | CORE_DIGIT, 32) {
+            fail Invalid { message: "$config has an invalid name '$name' in messages.facts. Use letters and digits, such as goods" }
+        }
+        let what = "messages.facts.$name"
+        let one = field(named, name)
+        core_record(one, what, ["rows", "words"], config)?
+        let rows = 0u64
+        if one.get_view("rows") is .Some(value) { rows = core_whole(value, "$what.rows", 1, 65535, config)? }
+        let wide = core_whole(field(one, "words"), "$what.words", 1, 1024, config)?
+        all += std.num.max(rows, 1) * wide
+        most = std.num.max(most, rows)
+        order += rows + rows % 2
+        message += if rows > 0 { 3 + rows * (1 + wide) + (rows + 1) / 2 } else { 1 + wide }
+        let fact = std.json.object()
+        fact.push("name", string_value(name))
+        fact.push("rows", std.json.Value.from_u64(rows))
+        fact.push("wide", std.json.Value.from_u64(wide))
+        list.push(fact.finish())
+    }
+    if all > 1_048_576 { fail Invalid { message: "$config needs at most 1048576 words in messages.facts, got $all" } }
+    let heads = if most > 0 { 1u64 } else { 0u64 }
+    while heads < most { heads *= 2 }
+    let count = names.len()
+    let asks = requests * (2 + words)
+    // The order of the rows, two in a word. The whole is always a multiple of 8 bytes, so another fact never opens a gap in a
+    // world that has a wider field.
+    let places = std.num.max(2, order)
+    if (5u64 + std.num.max(1, asks) + 3 * std.num.max(1, count) + std.num.max(1, all) + places / 2) % 2 == 1 { places += 2 }
+    let out = std.json.object()
+    out.push("requests", std.json.Value.from_u64(requests))
+    out.push("asks", std.json.Value.from_u64(asks))
+    out.push("facts", .List { items: move list })
+    for (name, value) in [("all", all), ("places", places), ("most", most), ("heads", heads),
+        ("part", 2 + asks + count + all + 3 * most + heads), // the end of the history
+        ("message", message)] { out.push(name, std.json.Value.from_u64(value)) }
+    .Some(out.finish())
+}
+
+/// A name such as openGate as the constant OPEN_GATE.
+priv fn facts_constant(name: str) -> str {
+    let out = ""
+    for i in 0..name.len() {
+        if core_kind(name.byte(i)) == CORE_UPPER { out.push("_") }
+        out.push(name[i..i + 1])
+    }
+    std.text.upper(out)
+}
+
+/// The two files of the engine for this project.
+priv fn facts_files(mut files: Map<str, str>, messages: std.json.Value) {
+    let server = field(messages, "server")
+    let facts = field(server, "facts")
+    let count = std.num.max(1, facts.len())
+    let names = ""
+    let rows: Vec<str> = []
+    let wide: Vec<str> = []
+    let start: Vec<str> = []
+    let first: Vec<str> = []
+    let at = 0u64
+    let place = 0u64
+    for i in 0..facts.len() {
+        let fact = facts.at(i) ?? .Null
+        let lines = stage_number(fact, "rows", 0)
+        let cells = stage_number(fact, "wide", 0)
+        names.push("pub const ${facts_constant(explain_text(fact, "name"))}: u32 = $i\n")
+        rows.push("$lines")
+        wide.push("$cells")
+        start.push("$at")
+        first.push("$place")
+        at += std.num.max(1, lines) * cells
+        place += lines + lines % 2
+    }
+    let all = stage_number(server, "all", 0)
+    let asks = stage_number(server, "asks", 0)
+    let cells = std.num.max(1, all)
+    let room = std.num.max(1, asks)
+    let places = stage_number(server, "places", 0)
+    files.insert(FACTS_NAMES.clone(), "namespace rend.facts\n\n$names")
+    files.insert(FACTS_ROOM.clone(), std.text.join([
+        "namespace rend\n",
+        "const SERVER_REQUESTS: u32 = ${stage_number(server, "requests", 0)}",
+        "const SERVER_WORDS: u64 = ${stage_number(messages, "words", 0)}",
+        "const SERVER_FACTS: u64 = ${facts.len()}",
+        "const SERVER_ROWS: ${facts_each(rows)}",
+        "const SERVER_WIDE: ${facts_each(wide)}",
+        "const SERVER_START: ${facts_each(start)}",
+        "const SERVER_FIRST: ${facts_each(first)}",
+        "const SERVER_ALL: u64 = $all",
+        "const SERVER_MOST: u64 = ${stage_number(server, "most", 0)}",
+        "const SERVER_HEADS: u64 = ${stage_number(server, "heads", 0)}",
+        "const SERVER_PART: u64 = ${stage_number(server, "part", 0)}",
+        "const SERVER_ASKS: u64 = $asks\n",
+        "@derive(Copy, Eq) @repr(C)",
+        "pub struct Server {",
+        "    priv turn: u32 = 0, priv number: u32 = 0, priv many: u32 = 0, priv used: u32 = 0, priv lost: u32 = 0,",
+        "    priv asks: [u32; $room] = [0; $room],",
+        "    priv counts: [u32; $count] = [0; $count], priv totals: [u32; $count] = [0; $count], priv known: [u32; $count] = [0; $count],",
+        "    priv words: [u32; $cells] = [0; $cells], priv order: [u16; $places] = [0; $places]",
+        "}\n",
+    ], "\n"))
+}
+
+/// Blood has no array without an entry, so a game that only asks keeps one zero.
+priv fn facts_each(numbers: Vec<str>) -> str {
+    if numbers.is_empty() { "[u32; 1] = [0]" } else { "[u32; ${numbers.len()}] = [${std.text.join(numbers, ", ")}]" }
+}

@@ -1,0 +1,7 @@
+namespace rend.facts
+
+// The build writes the names of the project's own facts here, from messages.facts in its export.json. These serve the
+// engine's tests.
+pub const GOODS: u32 = 0
+pub const PURSE: u32 = 1
+pub const FRIENDS: u32 = 2

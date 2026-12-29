@@ -38,6 +38,14 @@ export function createSound({ cues, voice, load }) {
         samples[name] = await context.decodeAudioData(await load(name))
       }),
     )
+    // A browser builds the table of a wave when it first needs one, and noise has to be made. On a phone that takes as long
+    // as two pictures, which nobody may notice now and everybody would in the middle of a fight.
+    const parts = Object.values(cues).flat()
+    for (const wave of new Set(parts.filter((part) => part.tone).map((part) => part.wave ?? "sine"))) {
+      context.createOscillator().type = wave
+      await new Promise((done) => setTimeout(done))
+    }
+    if (parts.some((part) => part.noise)) hiss = noise()
   }
   /** A second of noise, for a game that has any. */
   function noise() {

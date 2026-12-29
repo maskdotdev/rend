@@ -107,6 +107,7 @@ Campaign builds stay in `.rend/workers` so an earlier rules ID can still be used
 ./rend check quiver
 ./rend check quiver --native
 ./rend check riftfall --full
+./rend check GAME run.tape another.tape   # for a game that hears from a server
 ```
 
 The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for every game. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
@@ -124,6 +125,9 @@ Use **`--native`** for a fast local pass with just Blood and a native compiler. 
 | The odds are honest | A profile changes a win or a loss and `export.json` does not say so |
 | It does not flash dangerously | More than three flashes within a second over a quarter of a 341 × 256 area, on a picture 1024 pixels wide ([WCAG 2.3.1](https://www.w3.org/WAI/WCAG21/Understanding/three-flashes-or-below-threshold.html)) |
 | It never stops working | A trap or a refused input |
+| It takes its messages at any moment | The same, while a recording plays with the game's [messages](worlds.md#pass-messages-with-a-tick) later, twice or never |
+
+**A game that hears messages needs recordings for the last one**, since no player here can say what a server does. In a recording everything came in one order, and a game can rely on it without knowing. An arrow that takes longer than a bite may land after it, and the difference of the two is below zero. So the check plays each recording 24 times, or until one of them stops, and draws what follows on a message. Every message of a kind from 16 comes up to a second later, twice or never, while the inputs and the facts of the server stay in place. The world ends up elsewhere, which is fine. It must not stop. Use a recording in which much happens.
 
 Each line gives its sample size, and what could not be checked is listed as **not checked**. A slow game gets fewer runs. The flashing is not checked of a game whose artwork is missing, though everything else still runs. `--full` plays about ten times as long, `--seed N` starts from other seeds and `--json` prints one report for a tool.
 

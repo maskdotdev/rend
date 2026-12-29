@@ -3,7 +3,7 @@
 export function createMessages({ words, queue }, connect, fail) {
   const pending = new Uint32Array(queue * (words + 2)), request = new Uint32Array(words);
   let count = 0, used = 0, send, history, input, output;
-  let resting = false, notify;
+  let resting = false, notify, ticking;
 
   function refuse(reason) {
     const error = Error(reason);
@@ -33,6 +33,11 @@ export function createMessages({ words, queue }, connect, fail) {
     notify(resting);
   }
 
+  function onTick(handler) {
+    if (ticking || typeof handler !== "function") refuse("Pass one function to onTick.");
+    ticking = handler;
+  }
+
   return {
     lost: false,
     length: 0,
@@ -43,7 +48,7 @@ export function createMessages({ words, queue }, connect, fail) {
     },
     start() {
       if (!connect) return;
-      connect({ deliver, onSend, onRest, room: () => queue - count });
+      connect({ deliver, onSend, onRest, onTick, room: () => queue - count });
       connect = null;
     },
     bind(buffer, at, room) {
@@ -52,6 +57,7 @@ export function createMessages({ words, queue }, connect, fail) {
       input = history.subarray(2 + words);
     },
     before(live, batch) {
+      if (live && !resting) ticking?.();
       const data = live ? pending : batch;
       const length = live ? used : batch?.length ?? 0;
       this.length = history[0] = length;

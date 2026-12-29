@@ -157,7 +157,7 @@ fn Probe.step(mut g: Probe, mut run: @PREFIX@RendRun, keys: u32, x: u32, y: u32,
     // Without a recording that reaches it, a picture could not be shown to anyone.
     let drawing = kept && g.meter.wants(g.tape.length)
     if drawing { g.meter.keep(run.world) }
-    if !run.advance(keys, x, y) { fail Refused { message: "The game refused keys ${keys} at ${x},${y}" } }
+    if !run.advance(keys, x, y) { fail Refused { message: refused(run.notes, "The game refused keys ${keys} at ${x},${y}") } }
     if g.traced { probe_tell("${run.hash()}") }
     if drawing { g.look(mut run)? }
 }

@@ -1,5 +1,5 @@
 // node tests/pixels/pace-replay.mjs [--browser]
-// Time a recording in the Mac player and on a phone page, including turning the phone.
+// Time a recording in the Mac player and on a phone page, which asks for the right side of a phone and of nothing else.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, rmSync } from "node:fs"
@@ -58,5 +58,11 @@ try {
     assert.equal(reply.status, 400)
     assert.equal(found, answer, "never count an unverified replay")
   }
+  // Nobody turns the screen of a computer, whatever the shape of its window.
+  found = undefined
+  const desk = await browser.newPage({ viewport: { width: 390, height: 780 } })
+  await desk.goto(server.url)
+  await desk.getByText("Thank you").waitFor({ timeout: 60_000 })
+  assert.ok(summarize(found).pictures > 0)
 } finally { await browser.close(); server.close(); rmSync(dir, { recursive: true, force: true }) }
 console.log("The recorded run was measured on a phone's page")

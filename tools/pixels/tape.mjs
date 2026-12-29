@@ -2,11 +2,13 @@
 // settings and C players as a generated header. Each project lists its supported rule versions, oldest first.
 import { WHEEL } from "./wheel.mjs"
 import { FINGERS } from "./fingers.mjs"
+import { TOLD } from "./facts.mjs"
 import { pixelTape, messageTape } from "../../platform/web/pixel-tape.mjs"
 
 // Header words in file order. Each run after them holds its keys, then x, y and its length - 1.
 const header = ["magic", "seed", "profile", "length", "finalHash", "checksum"]
 const messageLimit = 2 << 20 // words of messages in one run
+const SAVED = 7 // the kind of a save at the start of a recording, as in engine/src/play.blood
 const ticks = 60 * 60 * 60 // One hour at 60 ticks per second.
 
 // Round the largest file up to whole MiB. Text travels as base64 in preview and playtest requests.
@@ -49,11 +51,12 @@ export function tapeFormat({ words, width, height, keys, tape, save, messages, s
   // Keep the original ten bits per axis for existing recordings. Larger
   // surfaces borrow high bits from the run length, down to eight bits.
   const engine = screen ? { [screen.kind]: screen.words } : {}
-  if (save?.words) engine[6] = save.words
+  if (save?.words) engine[SAVED] = save.words
   if (fingers) engine[FINGERS] = fingers
   if (wheel) engine[WHEEL] = 4
   if (typing) engine[typing.kind] = typing.words
   if (pictures) engine[pictures.kind] = 2 * pictures.places
+  if (messages?.server?.message) engine[TOLD] = messages.server.message
   const engineWords = Object.values(engine).reduce((sum, n) => sum + 2 + n, 0)
   if (screen) [width, height] = screen.max
   integer("width", width, 1, 4096)
@@ -66,7 +69,7 @@ export function tapeFormat({ words, width, height, keys, tape, save, messages, s
     ...Object.fromEntries(header.map((name, i) => [name + "Word", i])),
     headerWords: header.length, yShift, runShift, ticks,
     ...messages && { messageWords: messages.words, queue: messages.queue, messageLimit,
-      engine, engineWords, first: save?.words ? 6 : screen?.kind ?? 0 },
+      engine, engineWords, first: save?.words ? SAVED : screen?.kind ?? 0 },
     // Until a typed world is built its size is unknown. No world has 0 words, so nothing can be encoded yet.
     words: words === undefined ? 0 : integer("words", words, 1, 1 << 24),
     width, height,

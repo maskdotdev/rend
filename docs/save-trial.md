@@ -16,7 +16,7 @@ Implement three callbacks on `rend.play.Game`. See [the bag](../tests/games/satc
 2. `snapshot(w: Self, mut words: [u32]) -> u32` writes the current schema and payload and returns their total length. At startup Rend reloads this result after reset and requires an identical second snapshot before a migration can be stored.
 3. `checkpoint(w: Self) -> bool` signals a safe save point such as clearing a room. Only live play can request a write. The player copies the words before the next tick. If a write is busy, the latest waiting checkpoint replaces the previous waiting one.
 
-**Recordings contain the original opening words.** Keep private data and credentials out of them. Engine message 6 is reserved for input zero. Opening the session applies it once. Replaying, forking or practicing uses the recording without reading or writing the local slot. A fresh run with no save needs no message. Keep the original build for recordings whose rules or world layout have changed.
+**Recordings contain the original opening words.** Keep private data and credentials out of them. Engine message 7 is reserved for input zero. Opening the session applies it once. Replaying, forking or practicing uses the recording without reading or writing the local slot. A fresh run with no save needs no message. Keep the original build for recordings whose rules or world layout have changed.
 
 ## Player storage
 

@@ -1,0 +1,214 @@
+namespace rend
+
+// `Wire` plays the host: it writes down what it wants, lets the engine compare and hands the message over.
+struct Wire { h: [u32; 140] = [0; 140], sent: u32 = 0 }
+
+fn Wire.want(mut n: Wire, fact: u32, total: u32, words: [u32]) {
+    let at = n.h.len() - SERVER_PART + 2 + SERVER_ASKS
+    n.h[at + fact.to_u64()] = total + 1
+    let to = at + SERVER_FACTS + SERVER_START[fact.to_u64()].to_u64()
+    for i in 0..words.len() { n.h[to + i] = words[i] }
+}
+
+/// Returns the words of the message, or none if the world already holds everything.
+fn Wire.send(mut n: Wire, mut s: Server) -> u32 {
+    n.h[0] = 0
+    let before = s
+    n.sent = s.pass(PART_COMPARE, mut n.h)
+    assert s == before && n.h[0] == n.sent
+    if n.sent == 0 { return 0 }
+    let start = 2 + SERVER_WORDS
+    assert n.h[start] == TOLD && n.h[start + 1] == n.sent - 2
+    let end = start + n.sent.to_u64()
+    assert s.pass(PART_CHECK, mut n.h[start + 2..end]) == 1 && s == before
+    assert s.pass(PART_TAKE, mut n.h[start + 2..end]) != 0
+    // Nothing is left to say, whoever asks again.
+    n.sent
+}
+
+fn holds(s: Server, list: u32, rows: [u32]) -> bool {
+    let wide = SERVER_WIDE[list.to_u64()].to_u64()
+    if s.count(list).to_u64() * wide != rows.len() { return false }
+    for i in 0..rows.len() { if s.row(list, (i / wide).to_u32())[i % wide] != rows[i] { return false } }
+    true
+}
+
+const G: u32 = rend.facts.GOODS
+const A: [u32; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+test "several requests of one tick leave once, in order, with numbers that go on" {
+    let s = Server {}
+    assert s.ask([10, 11]) == 1 && s.latest([20]) == 2 && s.ask([]) == 3
+    let part: [u32; 30] = [9; 30]
+    assert s.pass(PART_LEAVE, mut part) == 1
+    assert part[1] == 9 && part[2] == 2 && part[3] == 1 && part[4] == 10 && part[5] == 11
+    assert part[6] == (1 | LATEST) && part[7] == 2 && part[8] == 20 && part[9] == 0 && part[10] == 3
+    assert s.pass(PART_LEAVE, mut part) == 1 && part[1] == 0
+    assert s.ask([1, 2, 3, 4]) == 4
+}
+
+test "one request too many or too long is an error and stays one" {
+    let s = Server {}
+    for i in 0..3u32 { assert s.ask([i]) == i + 1 }
+    assert s.ask([9]) == 0
+    let part: [u32; 30] = [0; 30]
+    assert s.pass(PART_LEAVE, mut part) == 0 && part[1] == ASKED_TOO_MANY
+    assert s.pass(PART_LEAVE, mut part) == 0 && part[1] == ASKED_TOO_MANY
+    let t = Server {}
+    assert t.latest([1, 2, 3, 4, 5]) == 0
+    assert t.pass(PART_LEAVE, mut part) == 0 && part[1] == ASKED_TOO_LONG
+}
+
+test "a list becomes what the host wants, and a second look finds nothing to do" {
+    let s = Server {}
+    let n = Wire {}
+    n.want(G, 3, A)
+    assert n.send(mut s) == 2 + 3 + 3 * 4 + 2 && holds(s, G, A) && s.total(G) == 3
+    n.want(G, 3, A)
+    assert n.send(mut s) == 0
+}
+
+test "a new order sends no row, and one changed row sends no order" {
+    let s = Server {}
+    let n = Wire {}
+    n.want(G, 3, A)
+    assert n.send(mut s) != 0
+    let turned: [u32; 9] = [7, 8, 9, 4, 5, 6, 1, 2, 3]
+    n.want(G, 3, turned)
+    assert n.send(mut s) == 2 + 3 + 2 && holds(s, G, turned)
+    turned[4] = 50
+    n.want(G, 3, turned)
+    assert n.send(mut s) == 2 + 3 + 4 && holds(s, G, turned)
+}
+
+test "a row that was left out comes back without its words" {
+    let s = Server {}
+    let n = Wire {}
+    n.want(G, 3, A)
+    assert n.send(mut s) != 0
+    n.want(G, 1, A[3..6])
+    assert n.send(mut s) == 2 + 3 + 1 && holds(s, G, A[3..6])
+    n.want(G, 0, [])
+    assert n.send(mut s) == 2 + 3 && s.count(G) == 0
+    n.want(G, 3, A)
+    assert n.send(mut s) == 2 + 3 + 2 && holds(s, G, A)
+}
+
+test "a list that is too long keeps its first rows and says how many there are" {
+    let s = Server {}
+    let n = Wire {}
+    let rows: [u32; 18] = [0; 18]
+    for i in 0..18 { rows[i] = i.to_u32() }
+    n.want(G, 1000, rows)
+    assert n.send(mut s) != 0 && holds(s, G, rows) && s.count(G) == 6 && s.total(G) == 1000
+    n.want(G, 1001, rows)
+    assert n.send(mut s) == 2 + 3 && s.total(G) == 1001
+}
+
+test "all facts of one tick travel together, and equal rows count as many" {
+    let s = Server {}
+    let n = Wire {}
+    n.want(rend.facts.FRIENDS, 5, [8, 8, 3, 8, 3])
+    n.want(rend.facts.PURSE, 1, [120, 0xffffffff])
+    assert s.count(rend.facts.PURSE) == 0 && s.fact(rend.facts.PURSE)[0] == 0
+    n.want(G, 1, A[..3])
+    assert n.send(mut s) == 2 + (3 + 4 + 1) + 3 + (3 + 10 + 3)
+    assert holds(s, rend.facts.FRIENDS, [8, 8, 3, 8, 3]) && holds(s, G, A[..3])
+    assert s.fact(rend.facts.PURSE)[1] == 0xffffffff && s.count(rend.facts.PURSE) == 1
+    n.want(rend.facts.FRIENDS, 5, [8, 4, 3, 8, 3]) // one of three equal rows changes
+    assert n.send(mut s) != 0 && holds(s, rend.facts.FRIENDS, [8, 4, 3, 8, 3])
+}
+
+test "one row that comes or goes anywhere leaves the others where they are" {
+    let s = Server {}
+    let n = Wire {}
+    let rows: [u32; 18] = [0; 18]
+    for i in 0..18 { rows[i] = 100 + i.to_u32() }
+    n.want(G, 5, rows[..15])
+    assert n.send(mut s) != 0
+    n.want(G, 4, rows[3..15]) // the first one goes
+    assert n.send(mut s) == 2 + 3 && holds(s, G, rows[3..15])
+    n.want(G, 5, rows[..15]) // and is back, still in its slot
+    assert n.send(mut s) == 2 + 3 + 1 && holds(s, G, rows[..15])
+    n.want(G, 4, rows[..12])
+    assert n.send(mut s) == 2 + 3 && holds(s, G, rows[..12])
+}
+
+test "a fact of zeros is not the same as none" {
+    let s = Server {}
+    let n = Wire {}
+    n.want(rend.facts.PURSE, 1, [0, 0])
+    assert n.send(mut s) == 2 + 3 && s.count(rend.facts.PURSE) == 1
+}
+
+test "any list follows any other" {
+    // A small random walk among rows that repeat, with words that differ only in their highest bits.
+    let s = Server {}
+    let n = Wire {}
+    let seed: u32 = 7
+    for turn in 0..600u32 {
+        let rows: [u32; 18] = [0; 18]
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+        let count = (seed >> 8) % 7
+        for i in 0..count.to_u64() * 3 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            rows[i] = if i % 3 == 0 { (seed >> 9 & 7) << 29 } else { 0 }
+        }
+        n.want(G, count, rows[..count.to_u64() * 3])
+        let _ = n.send(mut s)
+        assert holds(s, G, rows[..count.to_u64() * 3])
+        n.want(G, count, rows[..count.to_u64() * 3])
+        assert n.send(mut s) == 0
+    }
+}
+
+fn refuses(s: Server, data: [u32]) -> bool {
+    let copy: [u32; 24] = [0; 24]
+    for i in 0..data.len() { copy[i] = data[i] }
+    let own = s
+    let end = data.len()
+    own.pass(PART_CHECK, mut copy[..end]) == 0
+}
+
+test "a message that is wrong anywhere is refused whole" {
+    let s = Server {}
+    let n = Wire {}
+    n.want(G, 3, A)
+    assert n.send(mut s) != 0
+    let before = s
+    assert refuses(s, []) && refuses(s, [3, 0]) && refuses(s, [1, 5]) && refuses(s, [1 | 1 << 8, 5, 6]) // no words, no such fact, too short, rows of a fact
+    assert refuses(s, [1, 5, 6, 1, 5, 6]) && refuses(s, [1, 5, 6, 0, 3, 0]) // twice, and in falling order
+    assert refuses(s, [0, 3]) && refuses(s, [0 | 1 << 8, 3, 0, 1, 2]) // cut off
+    assert refuses(s, [0 | 1 << 8, 3, 0, 6, 1, 2, 3]) // a slot behind the last one
+    assert refuses(s, [0, 3, 2 | 2 << 16]) && refuses(s, [0, 1, 0]) // more places than there are, and rows that nobody took away
+    assert refuses(s, [0, 3, 1 << 16, 6]) && refuses(s, [0, 3, 1 << 16, 1 | 1 << 16]) && refuses(s, [0, 4, 3]) // no such slot, a hidden one, a missing one
+    assert refuses(s, [0, 3, 0, 0]) // one word too many
+    assert !refuses(s, [0, 3, 0, 1, 5, 6]) && s == before
+}
+
+test "a game's own test tells facts and hears requests without a host" {
+    let s = Server {}
+    s.learn(G, A[..])
+    s.learn(rend.facts.PURSE, [7, 8])
+    assert holds(s, G, A[..]) && s.total(G) == 3 && s.fact(rend.facts.PURSE)[1] == 8
+    s.learn(G, [4, 5, 6])
+    assert holds(s, G, [4, 5, 6])
+    let long: [u32; 24] = [3; 24]
+    s.learn(G, long[..])
+    assert s.count(G) == 6 && s.total(G) == 8
+    // What a host wants afterwards replaces it as everywhere.
+    let n = Wire {}
+    n.want(G, 3, A[..])
+    assert n.send(mut s) != 0 && holds(s, G, A[..])
+
+    let _ = s.ask([10, 11])
+    let _ = s.latest([])
+    let _ = s.ask([12])
+    let words: [u32; 4] = [0; 4]
+    assert s.hear(mut words) == .Some(2) && words[0] == 10 && words[1] == 11
+    assert s.hear(mut words) == .Some(0)
+    let _ = s.ask([13, 14, 15])
+    assert s.hear(mut words) == .Some(1) && words[0] == 12
+    assert s.hear(mut words) == .Some(3) && words[2] == 15
+    assert s.hear(mut words) == .None
+}

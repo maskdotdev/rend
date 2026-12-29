@@ -8,7 +8,15 @@
 #ifdef TAPE_MESSAGE_WORDS
 #include "messages.h"
 enum { NOTES = 32, REQUEST = NOTES + 2, INBOX = REQUEST + TAPE_MESSAGE_WORDS };
+#ifdef SESSION_SERVER // the last part of the history, as engine/src/server.blood lays it out
+enum { TURN = INBOX + TAPE_BATCH, ASKED, ASKS, FACTS = ASKS + SESSION_ASKS };
+_Static_assert(SESSION_HISTORY == TURN + SESSION_SERVER, "wrong message buffers");
+#else
 _Static_assert(SESSION_HISTORY == INBOX + TAPE_BATCH, "wrong message buffers");
+#endif
+#endif
+#ifdef SESSION_FACTS
+static const uint32_t rows_of[SESSION_FACTS] = SESSION_ROWS, wide_of[SESSION_FACTS] = SESSION_WIDE;
 #endif
 #if defined(REND_QUADS)
 #include "quads.h"
@@ -68,10 +76,20 @@ typedef struct {
 #ifdef TAPE_SCREEN
     int width, height;
 #endif
-    uint32_t pending[TAPE_BATCH], used, count;
+    uint32_t pending[(2 + TAPE_MESSAGE_WORDS) * TAPE_QUEUE + 1], used, count; // zero without a queue
     RendSend send;
     RendRest rest;
     bool resting;
+#endif
+#ifdef SESSION_SERVER
+    RendAsked asked;
+    uint32_t runs;
+#endif
+#ifdef SESSION_FACTS
+    uint32_t wanted[SESSION_FACT_WORDS], totals[SESSION_FACTS];
+    uint32_t told, fresh; // one bit for each, ever and since the last tick
+    bool known; // whether the world is the one that `turn` counts for
+    uint32_t turn, before, sent;
 #endif
     uint32_t played, saved;
     char error[REND_ERROR], folder[REND_PATH];
@@ -221,6 +239,69 @@ static void recording(Player *p) {
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Recording saved", file, p->window);
 }
 
+#ifdef SESSION_SERVER
+void rend_on_ask(void *state, RendAsked asked) {
+    Player *p = state;
+    p->asked = asked;
+}
+
+bool rend_answer(void *state, uint32_t run, uint32_t number, uint32_t kind, const uint32_t *words, uint32_t count) {
+    Player *p = state;
+    if (run != p->runs) return false;
+    uint32_t message[TAPE_MESSAGE_WORDS] = { number };
+    if (count >= TAPE_MESSAGE_WORDS || (count && !words)) return problem(p, "Check the length of the answer against messages.words.");
+    if (count) memcpy(message + 1, words, count * sizeof *words);
+    return rend_deliver(p, kind, message, count + 1);
+}
+
+static bool dispatch(Player *p) {
+    const uint32_t *h = vm_view(p->game, p->history), end = ASKS + h[ASKED];
+    for (uint32_t at = ASKS; at < end;) {
+        RendAsk ask = { .run = p->runs, .number = h[at + 1], .count = h[at] & INT32_MAX, .latest = h[at] >> 31, .words = h + at + 2 };
+        if (!p->asked) return problem(p, "Register rend_on_ask to handle the game's requests.");
+        at += 2 + ask.count;
+        p->asked(p, &ask);
+    }
+    return true;
+}
+#endif
+
+#ifdef SESSION_FACTS
+bool rend_fact(void *state, uint32_t fact, const uint32_t *words, uint32_t rows) {
+    Player *p = state;
+    if (fact >= SESSION_FACTS || rows == UINT32_MAX || (rows && !words)) return problem(p, "Check the number of the fact against messages.facts.");
+    if (!rows_of[fact] && rows != 1) return problem(p, "A fact that is no list has one row.");
+    uint32_t at = 0, room = rows_of[fact] ? rows_of[fact] : 1;
+    for (uint32_t i = 0; i < fact; i++) at += (rows_of[i] ? rows_of[i] : 1) * wide_of[i];
+    if (rows) memcpy(p->wanted + at, words, SDL_min(rows, room) * wide_of[fact] * sizeof *words);
+    p->totals[fact] = rows;
+    p->told |= 1u << fact;
+    p->fresh |= 1u << fact;
+    return true;
+}
+
+// Blood compares what is wanted with the world itself and adds a message to the batch of `n` words. Another turn means another
+// world, such as after a restart or a replay.
+static uint32_t queue_facts(Player *p, uint32_t n) {
+    uint32_t *h = vm_view(p->game, p->history), at = FACTS + SESSION_FACTS, from = 0;
+    p->sent = 0;
+    p->before = h[TURN];
+    const uint32_t send = p->known && p->before == p->turn ? p->fresh : p->told;
+    if (!send) return n;
+    for (uint32_t i = 0; i < SESSION_FACTS; i++) {
+        uint32_t room = (rows_of[i] ? rows_of[i] : 1) * wide_of[i];
+        if (send >> i & 1) {
+            memcpy(h + at + from, p->wanted + from, SDL_min((uint64_t)p->totals[i] * wide_of[i], room) * sizeof *h);
+            h[FACTS + i] = p->totals[i] + 1;
+        }
+        from += room;
+    }
+    h[NOTES] = n;
+    p->sent = CALL(VM_FACTS, WORLD(p->run), PART(p->history));
+    return n + p->sent;
+}
+#endif
+
 static bool restart(Player *p) {
 #ifdef TAPE_WHEEL
     memset(p->turns, 0, sizeof p->turns);
@@ -241,6 +322,12 @@ static bool restart(Player *p) {
 #endif
     if (CALL(VM_OPEN, p->seed, profile, version, p->access, STATE) != 1) return problem(p, "rend_open refused the profile");
     memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
+#ifdef SESSION_SERVER
+    p->runs++; // another run numbers its requests anew
+#endif
+#ifdef SESSION_FACTS
+    p->known = false;
+#endif
     uint32_t start = CALL(VM_PROFILE, WORLD(p->run));
     if (p->error[0]) return false;
     tape_start(&p->capture, p->seed, start);
@@ -429,9 +516,24 @@ static bool step(Player *p) {
 #ifdef TAPE_WHEEL
     if (p->source == PLAYER) n += queue_wheel(p, h + INBOX + n);
 #endif
+#ifdef SESSION_FACTS
+    enum { WAITS = 1024, OVER = 16384 | 32768 }; // A run that is over takes nothing, and one that waits goes on only with a new press.
+    if (p->source == PLAYER && !(p->out[FLAGS] & OVER) &&
+        (!(p->out[FLAGS] & WAITS) || (keys & ~(p->out[HELD] | SESSION_POINT | SESSION_BLUR)))) {
+        n = queue_facts(p, n);
+        h = vm_view(p->game, p->history);
+    }
+#endif
     h[NOTES] = n;
 #endif
-    if (CALL(VM_ADVANCE, keys, x, y, p->source, STATE) != 1) return problem(p, "rend_advance refused the input");
+    if (CALL(VM_ADVANCE, keys, x, y, p->source, STATE) != 1) {
+#ifdef SESSION_SERVER
+        const uint32_t lost = vm_view(p->game, p->history)[ASKED];
+        if (lost == UINT32_MAX) return problem(p, "World asked for more in one tick than messages.requests allows.");
+        if (lost == UINT32_MAX - 1) return problem(p, "World asked for something with more words than messages.words allows.");
+#endif
+        return problem(p, "rend_advance refused the input");
+    }
     memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
     uint32_t flags = p->out[FLAGS];
     if (flags & RESTART) {
@@ -451,11 +553,19 @@ static bool step(Player *p) {
 #endif
         if (p->source == PLAYER) {
             p->used = p->count = 0;
+#ifdef SESSION_FACTS
+            p->known = true;
+            p->turn = p->before + (p->sent != 0);
+            p->fresh = 0;
+#endif
             report_rest(p);
             if (h[NOTES + 1]) {
                 if (!p->send) return problem(p, "Register rend_on_send to handle the game's requests.");
                 p->send(p, h + REQUEST, h[NOTES + 1]);
             }
+#ifdef SESSION_SERVER
+            if (!dispatch(p)) return false;
+#endif
         }
     }
 #else

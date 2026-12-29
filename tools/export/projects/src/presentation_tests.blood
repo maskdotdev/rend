@@ -60,6 +60,10 @@ test "written settings keep their order and lists of one atlas become a file" {
             r#"{"frameWords":2208,"frameSpan":1,"presentation":{"atlas":"a.png","background":["a.png","b.webp"],"quads":16,"sharp":true,"clips":true,"squares":true}}"#
         assert draw_settings("quads", r#"{"quads":1048576,"atlas":["a.png","b.png"],"clips":false}"#)? ==
             r#"[{"name":"quads","default":true,"backdrop":false,"frameWords":8388648,"presentation":{"atlas":["a.png","b.png"],"quads":1048576}}]"#
+        // Only a project that says no differs from one that says nothing.
+        assert draw_told("bare", r#"{"renderer":"quads","presentation":{"outlines":true}}"#, "quads")?.1 == draw_told("bare", r#"{"renderer":"quads"}"#, "quads")?.1
+        assert draw_told("bare", r#"{"renderer":"quads","presentation":{"outlines":false,"clips":true}}"#, "quads")?.1 ==
+            r#"{"frameWords":10272,"frameSpan":1,"presentation":{"quads":1024,"clips":true,"outlines":false}}"#
     }
 }
 

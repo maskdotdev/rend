@@ -167,6 +167,10 @@ pub fn rend_read(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<Worl
 @export("rend_fields")
 pub fn rend_fields(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World>(r[0], mut form[0]) }
 ` : ""
+  const facts = messages?.server?.facts.length ? `
+@export("rend_facts")
+pub fn rend_facts(mut r: [World], mut h: [u32]) -> u32 { rend.play.facts<World>(mut r, mut h) }
+` : ""
   // Only the Mac player manages its window. A game of words may draw its own buttons over the finished picture.
   const own = defines.has("window")
   const frame = target === "native" ? `
@@ -199,7 +203,7 @@ pub fn rend_window_draw(token: u32, hover: u32, full: u32, mut pixels: [u32]) ->
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
-    TAIL: practice + events + music + reader + form + frame + (developer ? inspection(project, defines) : "") + (developer === "press" ? pressing : ""),
+    TAIL: practice + events + music + reader + form + facts + frame + (developer ? inspection(project, defines) : "") + (developer === "press" ? pressing : ""),
   }
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }
@@ -276,7 +280,7 @@ export async function compile(project, dir, target, developer = false, room = jo
       if (typed) {
         const text = readFileSync(header, "utf8")
         await checkWorld(project, readFileSync(file), text)
-        writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text)) + "\n")
+        writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text, project.messages?.server)) + "\n")
       }
     } else {
       await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", device ? device.emit : "staticlib",
@@ -286,7 +290,7 @@ export async function compile(project, dir, target, developer = false, room = jo
         const header = join(out, "game.h"), text = readFileSync(header, "utf8")
         if (typed) {
           checkPadding(project, text)
-          writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text)) + "\n")
+          writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text, project.messages?.server)) + "\n")
         }
         // Players hold every world and picture as words, so they see one interface whatever its type.
         writeFileSync(header, text.replace(/^extern \w+ rend_.*$/gm, line => line.replaceAll(/\w+_(World|Canvas) \*/g, "uint32_t *")))

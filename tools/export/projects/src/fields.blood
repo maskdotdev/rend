@@ -5,19 +5,24 @@ namespace projects
 
 /// One number of a world. `kind` is its C type and `at` the byte where it starts. Other files call its methods, which
 /// neither a private type nor a private method allows.
-struct Lens { path: str, kind: str, at: u64 }
+struct Lens { path: str, kind: str, at: u64, row: Option<LensRow> = .None }
+/// The number belongs to row `index` of a list from a server. The byte `count` starts the number of rows and the byte `order`
+/// the place that this row has now, out of `room` places of `wide` bytes. Then `at` is where it would start in the first place.
+@derive(Copy)
+struct LensRow { index: u64, count: u64, order: u64, wide: u64, room: u64 }
 /// Numbers in memory order. `left` counts the entries that were not listed by the name of their array.
 priv struct Lenses { fields: Vec<Lens>, left: std.json.Value }
 
-/// Every number of a world. With `most` above 0, an array shows only that many entries.
-priv fn read_lenses(types: Map<str, TypedLayout>, world: str, most: u64) -> Lenses fails { Invalid } {
+/// Every number of a world. With `most` above 0, an array shows only that many entries. `facts` are those that the world was
+/// built with. They name what a rend.Server holds. Without them it is a struct like any other.
+priv fn read_lenses(types: Map<str, TypedLayout>, world: str, most: u64, facts: std.json.Value = .Null) -> Lenses fails { Invalid } {
     let fields: Vec<Lens> = []
     let left = std.json.object()
-    lens_add(types, world, 0, "", most, mut fields, mut left)?
+    lens_add(types, facts, world, 0, "", most, mut fields, mut left)?
     Lenses { fields, left: left.finish() }
 }
 
-priv fn lens_add(types: Map<str, TypedLayout>, kind: str, at: u64, path: str, most: u64,
+priv fn lens_add(types: Map<str, TypedLayout>, facts: std.json.Value, kind: str, at: u64, path: str, most: u64,
     mut fields: Vec<Lens>, mut left: std.json.ObjectBuilder) fails { Invalid } {
     let .Some(layout) = types.get_view(kind) else {
         fail Invalid { message: "The compiler's header has no layout of $kind that can be read" }
@@ -28,21 +33,62 @@ priv fn lens_add(types: Map<str, TypedLayout>, kind: str, at: u64, path: str, mo
         fields.push(Lens { path: path.clone(), kind: plain, at })
         return
     }
+    if kind == "rend_Server" && facts.len() > 0 { return lens_server(layout, facts, at, path, most, mut fields, mut left)? }
     for member in layout.fields {
         let name = if path == "" { member.name.clone() } else { "$path.${member.name}" }
-        lens_entries(types, member, 0, at + member.at, name, most, mut fields, mut left)?
+        lens_entries(types, facts, member, 0, at + member.at, name, most, mut fields, mut left)?
     }
 }
 
-/// The entries of one dimension of an array, or the field itself after the last one.
-priv fn lens_entries(types: Map<str, TypedLayout>, member: TypedField, depth: u64, at: u64, path: str, most: u64,
+/// What a rend.Server knows, by the names in export.json: server.tide[0] is a word of one fact and server.goods[3][1] a word
+/// of the fourth row as the list stands, next to server.goods.count and server.goods.total. engine/src/room.blood, which
+/// facts.blood writes, has the places.
+priv fn lens_server(layout: TypedLayout, facts: std.json.Value, at: u64, path: str, most: u64,
     mut fields: Vec<Lens>, mut left: std.json.ObjectBuilder) fails { Invalid } {
-    if depth == member.counts.len() { return lens_add(types, member.kind, at, path, most, mut fields, mut left)? }
+    let starts = Map.new<str, u64>()
+    for member in layout.fields {
+        starts.insert(member.name.clone(), at + member.at)
+        if member.counts.is_empty() { fields.push(Lens { path: "$path.${member.name}", kind: member.kind.clone(), at: at + member.at }) }
+    }
+    let known: Vec<u64> = []
+    for name in ["words", "order", "counts", "totals"] {
+        known.push(starts.lookup(name) ?? fail Invalid { message: "The compiler's header has no $name in rend_Server" })
+    }
+    let words = known[0]
+    let order = known[1]
+    for k in 0..facts.len() {
+        let fact = facts.at(k) ?? .Null
+        let own = "$path.${explain_text(fact, "name")}"
+        let room = field(fact, "rows").as_u64() ?? 0
+        let wide = field(fact, "wide").as_u64() ?? 0
+        let count = known[2] + 4 * k
+        let across = lens_most(wide, most)
+        fields.push(lens_word("$own.count", count))
+        if room > 0 { fields.push(lens_word("$own.total", known[3] + 4 * k)) }
+        else { for j in 0..across { fields.push(lens_word("$own[$j]", words + 4 * j)) } }
+        for i in 0..lens_most(room, most) {
+            let row = LensRow { index: i, count, order: order + 2 * i, wide: 4 * wide, room }
+            for j in 0..across { fields.push(Lens { path: "$own[$i][$j]", kind: "uint32_t", at: words + 4 * j, row: .Some(row) }) }
+        }
+        let all = if room > 0 { room } else { wide }
+        if lens_most(all, most) < all { left.push(own, std.json.Value.from_u64(all - most)) }
+        words += 4 * std.num.max(room, 1) * wide
+        order += 2 * (room + room % 2)
+    }
+}
+
+priv fn lens_word(path: str, at: u64) -> Lens { Lens { path: path.clone(), kind: "uint32_t", at } }
+priv fn lens_most(count: u64, most: u64) -> u64 { if most > 0 && count > most { most } else { count } }
+
+/// The entries of one dimension of an array, or the field itself after the last one.
+priv fn lens_entries(types: Map<str, TypedLayout>, facts: std.json.Value, member: TypedField, depth: u64, at: u64, path: str, most: u64,
+    mut fields: Vec<Lens>, mut left: std.json.ObjectBuilder) fails { Invalid } {
+    if depth == member.counts.len() { return lens_add(types, facts, member.kind, at, path, most, mut fields, mut left)? }
     let size = match types.get_view(member.kind) { .Some(layout) => layout.size, .None => 0 }
     for i in depth + 1..member.counts.len() { size *= member.counts[i] }
     let count = member.counts[depth]
-    let shown = if most > 0 && count > most { most } else { count }
-    for i in 0..shown { lens_entries(types, member, depth + 1, at + i * size, "$path[$i]", most, mut fields, mut left)? }
+    let shown = lens_most(count, most)
+    for i in 0..shown { lens_entries(types, facts, member, depth + 1, at + i * size, "$path[$i]", most, mut fields, mut left)? }
     if count > shown { left.push(path, std.json.Value.from_u64(count - shown)) }
 }
 
@@ -57,20 +103,30 @@ priv fn lens_size(kind: str) -> u64 {
     }
 }
 
+/// The byte where a number starts now, or nothing while its list has no such row.
+fn Lens.place(f: Lens, words: [u32]) -> Option<u64> {
+    let .Some(row) = f.row else { return .Some(f.at) }
+    if row.index >= words[row.count / 4].to_u64() { return .None }
+    .Some(f.at + (words[row.order / 4] >> (if row.order % 4 == 0 { 0 } else { 16 }) & 0xffff).to_u64() * row.wide)
+}
+
 /// The bits of a field, without its sign.
 priv fn Lens.bits(f: Lens, words: [u32]) -> u64 {
+    let at = f.place(words) ?? return 0
     let size = lens_size(f.kind)
-    let word = words[f.at / 4].to_u64()
-    if size == 8 { return word | (words[f.at / 4 + 1].to_u64() << 32) }
+    let word = words[at / 4].to_u64()
+    if size == 8 { return word | (words[at / 4 + 1].to_u64() << 32) }
     if size == 4 { return word }
-    (word >> (f.at % 4 * 8)) & (if size == 1 { 0xff } else { 0xffff })
+    (word >> (at % 4 * 8)) & (if size == 1 { 0xff } else { 0xffff })
 }
 
 /// Every whole number has a size and a side of zero, so that all 64 bits compare exactly. `Huge` is a number in a
 /// condition that no field of whole numbers can hold.
 priv enum LensNumber { Whole { below: bool, size: u64 }, Real { value: f64 }, Huge { value: std.bigint.BigInt } }
 
+/// A row that is not there reads as no number, which differs from everything.
 priv fn Lens.read(f: Lens, words: [u32]) -> LensNumber {
+    if f.place(words).is_none() { return .Real { value: std.f64.NAN } }
     let bits = f.bits(words)
     match f.kind {
         "bool" => .Whole { below: false, size: if bits != 0 { 1 } else { 0 } },
@@ -87,8 +143,9 @@ priv fn Lens.read(f: Lens, words: [u32]) -> LensNumber {
 }
 
 /// A field's value as JSON can hold it. A 64-bit number too large for JSON becomes text, and a float the shortest
-/// number that means the same to the field.
+/// number that means the same to the field. A row that is not there has none.
 fn Lens.value(f: Lens, words: [u32]) -> std.json.Value {
+    if f.place(words).is_none() { return .Null }
     match f.read(words) {
         .Whole { below, size } => {
             if f.kind == "bool" { return .Bool { value: size != 0 } }
@@ -128,6 +185,7 @@ fn Lens.number(f: Lens, words: [u32]) -> f64 {
 
 /// Whether a field did not change. A float that is no number stays the same, and 0 differs from -0.
 fn Lens.same(f: Lens, a: [u32], b: [u32]) -> bool {
+    if f.row.is_some() && f.place(a).is_some() != f.place(b).is_some() { return false }
     let one = f.bits(a)
     let two = f.bits(b)
     if one == two { return true }
@@ -455,7 +513,7 @@ priv fn lens_test(fields: [Lens], text: str, tokens: [LensToken], mut next: u64,
             for i in 0..list.len() {
                 let f = list[i]
                 lens_use(mut used, f)
-                if f.at != (first + i) * 4 || (f.kind != "int32_t" && f.kind != "uint32_t") { dense = false }
+                if f.row.is_some() || f.at != (first + i) * 4 || (f.kind != "int32_t" && f.kind != "uint32_t") { dense = false }
             }
             if dense { return .Words { first, end: first + list.len() } }
             return .Changed { list: list.clone() }
@@ -476,7 +534,9 @@ priv fn lens_test(fields: [Lens], text: str, tokens: [LensToken], mut next: u64,
 priv struct LensSelection { fields: Vec<Lens>, seen: Set<u64> }
 
 priv fn lens_use(mut used: LensSelection, f: Lens) {
-    if used.seen.insert(f.at) { used.fields.push(f.clone()) }
+    // The numbers of one column start at the same byte. A world has less than 2 to the 40th of them.
+    let row = match f.row { .Some(row) => row.index + 1, .None => 0 }
+    if used.seen.insert(f.at | row << 40) { used.fields.push(f.clone()) }
 }
 
 /// The one field that an operand names, or nothing for a number.

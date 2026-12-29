@@ -5,6 +5,9 @@ namespace projects
 
 priv const SINGLE_FOLDER: str = "tools/pixels/worker"
 priv const SINGLE_NOTES: u64 = 32 // rend.play.NOTES
+// The kinds of a save and of facts, as in engine/src/play.blood and engine/src/server.blood.
+priv const SINGLE_SAVED: u64 = 7
+priv const SINGLE_TOLD: u64 = 6
 
 priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Value)
     needs { std.sys.Fs } fails { Invalid } {
@@ -28,12 +31,15 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
         files.insert("worker_entry/src/${file}.blood", text)
     }
     if measured { single_meter(mut files, root, project, values)? }
+    // Only a typed game hears messages. ./rend check moves those of its recordings.
+    let hears = typed && check_hears(project)
+    if hears { files.insert("worker_entry/src/order.blood", typed_entry(single_template(root, "order")?, project)) }
     files.insert("worker_entry/src/press.blood", single_players(root)?)
     if typed {
         let check = typed_entry(single_template(root, "validate")?, project)
         let run = single_template(root, "single_typed")?
         let text = "${check}${run}"
-        if measured {
+        if measured || hears {
             text = single_change(text, SINGLE_TRAPPED, "${SINGLE_SHOWN}${SINGLE_TRAPPED}")?
             text.push(single_picture(single_template(root, "meter_typed")?, project))
         }
@@ -89,6 +95,7 @@ fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) fails { Refused, ProbeBrok
 "#
 priv const SINGLE_PROBE: str = "if args.len() == 6 && (args[0] == \"probe\""
 priv const SINGLE_PAINT: str = "if args.len() == 8 && (args[0] == \"probe-paint\" || args[0] == \"probe-run\" || args[0] == \"probe-trace\") { return probe(args) }\n    "
+priv const SINGLE_ORDER: str = "\n            if args[2] == \"order\" { std.sys.Stdio.write_out(shake(t, args[2..])?)?; return 0 }"
 priv const SINGLE_TRAPPED: str = "    fn trapped() -> i32"
 priv const SINGLE_SHOWN: str = "    fn picture(@ptr r: [u32], one: std.ffi.CSize, h: [u32], @ptr p: [u32], earlier: std.ffi.CSize, @ptr mut frame: [u32], pictures: std.ffi.CSize, mut o: [u32]) -> u32 = \"rend_check_picture\"\n"
 priv const SINGLE_PICTURE: str = r#"
@@ -191,8 +198,11 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let inbox = messages is .Object { .. }
     let places = single_number(field(project, "pictures"), "places")
     let history = if typed { std.num.max(single_number(project, "history"), SINGLE_NOTES) } else { 0u64 }
+    let server = field(messages, "server")
+    // The facts of a server and what the world asks it for stand between the messages and the places of the pictures.
+    let part = single_number(server, "part")
     let start = if inbox { SINGLE_NOTES + 2 + single_number(messages, "words") } else { 0u64 }
-    if start + places > history { fail Invalid { message: "${name} has no room for its messages" } }
+    if start + places + part > history { fail Invalid { message: "${name} has no room for its messages" } }
     let opening: Vec<str> = []
     let initial = field(project, "initial")
     for i in 0..initial.len() { opening.push("${single_side(initial, i)}") }
@@ -227,12 +237,13 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let screen = field(project, "screen")
     let typing = field(project, "typing")
     let saved = single_number(field(project, "save"), "words")
-    if saved != 0 { engine[6] = saved }
+    if saved != 0 { engine[SINGLE_SAVED] = saved }
     if !screen.is_null() { engine[1] = single_number(screen, "words") }
     engine[SCRIPT_FINGERS] = single_number(project, "fingers")
     if typed_flag(project, "wheel") { engine[SCRIPT_WHEEL] = 4 }
     if !typing.is_null() { engine[single_number(typing, "kind")] = single_number(typing, "words") }
     if places != 0 { engine[single_number(field(project, "pictures"), "kind")] = 2 * places }
+    engine[SINGLE_TOLD] = single_number(server, "message")
     out.insert("MAGIC", "${recording_code(magic)}")
     out.insert("MAGICS", std.text.join(codes, ", "))
     out.insert("MAGICNAMES", std.json.encode<str>(std.text.join(names, " or ")))
@@ -241,16 +252,18 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("BOUNDY", "${if stage.is_array() { single_side(stage, 1) } else { height }}")
     out.insert("QUEUE", "${single_number(messages, "queue")}")
     out.insert("MESSAGEWORDS", "${single_number(messages, "words")}")
-    out.insert("FIRST", if saved != 0 { "6" } else { "${single_number(screen, "kind")}" })
+    out.insert("FIRST", if saved != 0 { "${SINGLE_SAVED}" } else { "${single_number(screen, "kind")}" })
     out.insert("ENGINE", std.text.join(["${n}" for n in engine.view_of()], ", "))
     out.insert("POINT", "${single_number(field(project, "controls"), "point")}")
-    out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" || args[2] == \"why\" { return question(t, args[2..])? }" } else { "" })
+    let order = if typed && check_hears(project) { SINGLE_ORDER.clone() } else { "" }
+    out.insert("QUESTIONS", if typed { "if args[2] == \"trace\" || args[2] == \"why\" { return question(t, args[2..])? }$order" } else { "" })
     out.insert("PROFILE", "${single_number(tape, "profile")}")
     out.insert("YSHIFT", "${x_bits}")
     out.insert("RUNSHIFT", "${x_bits + y_bits}")
     out.insert("INBOXAT", "${start}")
-    out.insert("INBOXROOM", "${if inbox { history - places - start } else { 0u64 }}")
+    out.insert("INBOXROOM", "${if inbox { history - places - part - start } else { 0u64 }}")
     out.insert("PLACES", "${places}")
+    out.insert("REASON", if part != 0 { single_reason(part) } else { "\"\"" })
     out.insert("PICTURES", "${single_number(field(project, "pictures"), "kind")}")
     out.insert("OPENINGS", "${opening.len()}")
     out.insert("OPENING", std.text.join(opening, ", "))
@@ -262,6 +275,11 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let observations = if has(project, "observations") { single_number(project, "observations") } else { 1u64 }
     out.insert("OBSERVE", if metrics.len() == 0 { "0" } else { "observe(${observations}, g.world, mut fields)" })
     out
+}
+
+// The word that a world with a rend.Server leaves in place of its requests when it refuses a tick, as a sentence.
+priv fn single_reason(part: u64) -> str {
+    "match notes[notes.len() - PLACES - ${part - 1}] { 0xffffffff => ${string_value(TYPED_ASKS_MORE).encode()}, 0xfffffffe => ${string_value(TYPED_ASKS_LONG).encode()}, _ => \"\" }"
 }
 
 // Whether the game's own namespace defines an optional function. The compiler would answer too, at the price of a run.

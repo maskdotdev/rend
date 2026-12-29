@@ -110,6 +110,12 @@ fn deliver(mut notes: [u32], batch: [u32], arrivals: bool) -> u64 fails { Refuse
     count
 }
 
+/// What the author has to change after the game refused an input, or the usual sentence.
+fn refused(notes: [u32], usual: str) -> str {
+    let why = @REASON@
+    if why == "" { usual.clone() } else { why }
+}
+
 fn open(mut run: @PREFIX@RendRun, seed: u32, profile: u32)@NEEDS@ fails { Refused } {
     let _ = deliver(mut run.notes, OPENING, false)?
     if !run.open(seed, profile) { fail Refused { message: "The game refused to open seed ${seed} with profile ${profile}." } }
@@ -121,7 +127,7 @@ fn tick(mut run: @PREFIX@RendRun, mut tape: Tape, keys: u32, x: u32, y: u32, bat
     // The recording repeats the chosen stage with its first input, which leaves no room for another one.
     if OPENING.len() != 0 && tape.length == 0 && names(batch, OPENING[0]) { fail Refused { message: "Invalid engine message." } }
     if !run.advance(keys, x, y) {
-        fail Refused { message: "The game refused input ${tape.length} with keys ${keys} at ${x},${y}." }
+        fail Refused { message: refused(run.notes, "The game refused input ${tape.length} with keys ${keys} at ${x},${y}.") }
     }
     tape.append(keys, x, y, run.notes.view_of()[INBOX..INBOX + count])?
 }

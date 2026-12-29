@@ -118,7 +118,7 @@ fn Try.play(mut g: Try, mut run: @PREFIX@RendRun, t: Recording, at: u32, keys: u
         count = deliver(mut run.notes, g.batch, false)?
     }
     if !run.advance(keys, x, y) {
-        fail Refused { message: "The game refused input ${now} with keys ${keys} at ${x},${y}." }
+        fail Refused { message: refused(run.notes, "The game refused input ${now} with keys ${keys} at ${x},${y}.") }
     }
     if g.tape.keep {
         try { g.tape.append_first(keys, x, y, run.notes.view_of()[INBOX..INBOX + count], [])? } catch {

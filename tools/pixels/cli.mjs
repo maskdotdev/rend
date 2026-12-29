@@ -38,12 +38,13 @@ const usage = `Usage
   ./rend inspect GAME FILE --against OTHER [--fields NAMES] [--json]
   ./rend inspect GAME FILE --why --policy NAME [--seconds N] [--json]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] [--policy NAME|--recorded] [--ticks N] [--save FILE]
-  ./rend check GAME [--seed N] [--full] [--json]
+  ./rend check GAME [FILE...] [--seed N] [--full] [--json]
   ./rend tune GAME --goal 'POLICY MEASURE LOW..HIGH' --knob NAME:LOW..HIGH [--seed N] [--seconds N] [--json]
   ./rend tune GAME --plan FILE.json
   ./rend runs [GAME] [--last N] [--json]
 
-Check plays the game with its own agents and with simple ones, says what is broken and fails if anything is.
+Check plays the game with its own agents and with simple ones, says what is broken and fails if anything is. With
+recordings it also plays those with the game's messages later, twice or never.
 Tune looks for values of the constants you name that make the game as hard as you ask, and changes no file.
 Runs says what people did on the pages of ./rend share, and names the moments worth a look. Without a game it lists
 what was played.

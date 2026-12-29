@@ -43,11 +43,11 @@ priv fn inspect_changes(mut out: std.json.ObjectBuilder, fields: [Lens], before:
     if count > limit { out.push("changedLeftOut", std.json.Value.from_u64(count - limit)) }
 }
 
-priv fn inspect_at(mut t: Trace, q: Query, fields: [Lens], types: Map<str, TypedLayout>, world: str) -> std.json.Value
+priv fn inspect_at(mut t: Trace, q: Query, fields: [Lens], types: Map<str, TypedLayout>, world: str, facts: std.json.Value) -> std.json.Value
     needs { std.sys.Process } fails { Invalid } {
     let pattern = q.given.lookup("fields")
     let view = if pattern is .Some(text) { Lenses { fields: select_lenses(fields, text)?, left: .Null } }
-        else { read_lenses(types, world, 16)? }
+        else { read_lenses(types, world, 16, facts)? }
     let at = if q.given.lookup("at") is .Some(text) { play_whole(text, "at", 0, t.length.to_u64())? } else { t.length.to_u64() }
     let before: Vec<u32> = []
     let by: Vec<u32> = []
@@ -65,7 +65,10 @@ priv fn inspect_at(mut t: Trace, q: Query, fields: [Lens], types: Map<str, Typed
         else { inspect_changes(mut row, fields, before, t.words, 24) }
     }
     let values = std.json.object()
-    for f in view.fields { values.push(f.path, f.value(t.words)) }
+    for f in view.fields {
+        let value = f.value(t.words)
+        if !value.is_null() { values.push(f.path, value) }
+    }
     row.push("world", values.finish())
     if view.left.len() > 0 { row.push("leftOut", view.left) }
     out.push("at", row.finish())
@@ -114,6 +117,13 @@ priv fn inspect_why(root: str, exe: str, rules: str, q: Query, fields: [Lens]) -
 
 priv fn recorded_dir(exe: str) -> str { std.path.parent(exe) ?? "" }
 
+/// The names and sizes of the facts that a build was made with. An older build of the rules can have others.
+priv fn recorded_facts(exe: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let file = "${recorded_dir(exe)}/world.json"
+    if !path_exists(file) { return .Null }
+    field(std.json.Value.parse(path_read(file)?) ?? fail Invalid { message: "$file is not valid JSON" }, "facts")
+}
+
 priv fn recorded_name(exe: str) -> str {
     let parts = path_parts(recorded_dir(exe))
     parts[parts.len() - 1][..12].clone()
@@ -127,17 +137,20 @@ priv fn start_trace(exe: str, file: str, at: str, old: bool, used: Vec<u64>) -> 
     Trace { child, rules: recorded_name(exe), old, used: used.clone() }
 }
 
-priv fn inspect_pair(mut current: Trace, q: Query, fields: [Lens], world: str, other: str, recordings: bool, exe: str)
+priv fn inspect_pair(mut current: Trace, q: Query, fields: [Lens], memory: Vec<Lens>, world: str, other: str, recordings: bool, exe: str)
     -> std.json.Value needs { std.sys.Process, std.sys.Fs } fails { Invalid } {
     let file = if recordings { other.clone() } else { q.file.clone() }
     let second = start_trace(exe, file, "*", !recordings || current.old, [])?
     let result = try {
         second.start()?
-        if recordings { inspect_against(mut current, mut second, q.project, fields, fields, q.given.lookup("fields"), true)? }
+        if recordings { inspect_against(mut current, mut second, q.project, fields, fields, q.given.lookup("fields"), true, memory)? }
         else {
             let past = typed_layouts(path_read("${recorded_dir(exe)}/game.h")?)
-            let prior = read_lenses(past, world, 0)?
-            inspect_against(mut second, mut current, q.project, prior.fields, fields, q.given.lookup("fields"), false)?
+            let prior = read_lenses(past, world, 0, recorded_facts(exe)?)?
+            // An engine that keeps its facts in other places has no memory to compare.
+            let same = !memory.is_empty() && against_alike(read_lenses(past, world, 0)?.fields, memory)
+            let shared: Vec<Lens> = if same { memory.clone() } else { [] }
+            inspect_against(mut second, mut current, q.project, prior.fields, fields, q.given.lookup("fields"), false, shared)?
         }
     }
     finish_trace(move second, move result)?
@@ -147,7 +160,8 @@ priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
     let world = "${field(q.project, "name").as_str() ?? ""}_World"
     let types = typed_layouts(path_read("${recorded_dir(exe)}/game.h")?)
-    let all = read_lenses(types, world, 0)?
+    let facts = recorded_facts(exe)?
+    let all = read_lenses(types, world, 0, facts)?
     if mode == "why" { return inspect_why(root, exe, recorded_name(exe), q, all.fields)? }
     let at = if mode == "at" { q.given.lookup("at") ?? "-" } else { "*" }
     if q.given.contains("at") { play_whole(at, "at", 0, PLAY_MOST_TICKS)? }
@@ -165,10 +179,11 @@ priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe
             let recordings = path_exists(other)
             if recordings { recording_file(q.project, other)? }
             let second = if recordings { exe.clone() } else { recording_build(root, q.project, compiler, .Some(text))? }
-            inspect_pair(mut t, q, all.fields, world, other, recordings, second)?
+            let memory: Vec<Lens> = if facts.len() > 0 { read_lenses(types, world, 0)?.fields } else { [] }
+            inspect_pair(mut t, q, all.fields, memory, world, other, recordings, second)?
         } else if asked is .Some(c) { inspect_when(mut t, q.project, c, text)? }
         else if mode == "track" { inspect_track(mut t, q.project, chosen, text)? }
-        else { inspect_at(mut t, q, all.fields, types, world)? }
+        else { inspect_at(mut t, q, all.fields, types, world, facts)? }
     }
     finish_trace(move t, move result)?
 }

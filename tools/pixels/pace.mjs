@@ -68,7 +68,18 @@ export function summarize({ rows, card = [], refresh, receipts }) {
       ...(maximum && { lateAtMax: intervals.length ? missed(1000 / refresh, intervals) : null }),
       latency: latency.length ? of(latency) : null }
   }
-  return { pictures: rows.length, seconds: all / 1000, rate: rows.length * 1000 / all, display: 1000 / beat, late: missed(beat), lateAt60: missed(1000 / 60),
+  // A browser or a phone can change its mind in the middle, and then no single number is true. A late picture is no other rhythm.
+  const paces = [24, 30, 48, 60, 72, 80, 90, 100, 120, 144, 165, 240], long = new Map()
+  let run = [], pace
+  const close = () => { if (run.length >= 12) long.set(pace, (long.get(pace) ?? 0) + run.reduce((a, b) => a + b, 0) / 1000); run = [] }
+  for (const gap of gaps) {
+    const next = paces.reduce((best, hz) => Math.abs(gap - 1000 / hz) < Math.abs(gap - 1000 / best) ? hz : best)
+    if (next !== pace) { close(); pace = next }
+    run.push(gap)
+  }
+  close()
+  const rhythms = [...long].map(([hz, seconds]) => ({ hz, seconds })).sort((a, b) => b.hz - a.hz)
+  return { pictures: rows.length, seconds: all / 1000, rate: rows.length * 1000 / all, display: 1000 / beat, rhythms, late: missed(beat), lateAt60: missed(1000 / 60),
     ...(maximum && { lateAtMax: missed(1000 / refresh) }),
     ...(presented && { presented }),
     ...(rows[0]?.length >= 11 && { stalls: { list: of(column(6)), drawable: of(rows.map(row => row[5] - row[6])),
@@ -79,9 +90,11 @@ export function summarize({ rows, card = [], refresh, receipts }) {
 }
 
 const ms = ({ mean, p99 }) => `${mean.toFixed(2)} ms (99% under ${p99.toFixed(2)})`
-export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
+export const explain = ({ on, size, gpu, hidden, agent, quick, ...s }) => [
   `${on}: ${s.rate.toFixed(1)} pictures a second at ${size.join(" x ")}, typical interval ${(1000 / s.display).toFixed(2)} ms, ${s.quads.least === s.quads.most ? s.quads.most.toLocaleString("en")
     : s.quads.least.toLocaleString("en") + " to " + s.quads.most.toLocaleString("en")} quads`,
+  ...(s.rhythms.length > 1 ? [`  It changed its rhythm: ${s.rhythms.map(({ hz, seconds }) => `${hz} pictures a second for ${seconds.toFixed(1)} s`).join(", ")}`] : []),
+  ...(quick ? ["  A worker listened to the display, because this browser holds a page at 60"] : []),
   `  ${s.pictures} pictures, ${s.late} missed intervals at the observed pace, ${s.lateAt60} at 60 Hz` +
     (s.lateAtMax === undefined ? "" : `, ${s.lateAtMax} at the ${s.refresh} Hz screen maximum`) + `, longest wait ${s.longest.toFixed(1)} ms`,
   `  work ${ms(s.work)}: ticks ${ms(s.tick)}, list ${ms(s.draw)}, showing ${ms(s.show)}`,
@@ -130,10 +143,10 @@ export async function serve(project, take, see, { host = "127.0.0.1", port = 0, 
       if (pathname !== "/result" || req.method !== "POST") return send("text/plain", "Not found.", 404)
       let body = ""
       for await (const chunk of req) if ((body += chunk).length > LIMIT) return send("text/plain", "Too large.", 413)
-      const { rows, card, size, gpu, hidden, pictured, ...rest } = JSON.parse(body), plain = text => String(text).replace(/[^\x20-\x7e]/g, "").slice(0, 200)
+      const { rows, card, size, gpu, hidden, pictured, quick, ...rest } = JSON.parse(body), plain = text => String(text).replace(/[^\x20-\x7e]/g, "").slice(0, 200)
       const numbers = list => Array.isArray(list) && list.every(Number.isFinite)
       if (!Array.isArray(rows) || !rows.length || !rows.every(row => numbers(row) && row.length === 5) || !numbers(card) || !numbers(size)) throw Error("bad answer")
-      const answer = { rows, card, size, gpu: plain(gpu), hidden: !!hidden, pictured: !!pictured, screen: rest.screen, ratio: rest.ratio, agent: plain(req.headers["user-agent"]) }
+      const answer = { rows, card, size, gpu: plain(gpu), hidden: !!hidden, pictured: !!pictured, quick: !!quick, screen: rest.screen, ratio: rest.ratio, agent: plain(req.headers["user-agent"]) }
       if (tape) {
         try { answer.replay = await checkedReplay(project, recording, rest.replay, "browser") }
         catch (error) {
@@ -219,6 +232,10 @@ async function main(args) {
       if (!same) process.exitCode = 1
       const said = `The picture of ${size.join(" x ")} is ${same ? "the same as the CPU's within the limits" : "NOT the same as the CPU's"}: ` +
         `${mean.toFixed(3)} of 255 apart on average, ${(off * 100).toFixed(3)}% of the pixels by more than 8, the worst square of 8 x 8 by ${square.toFixed(1)}.`
+      if (!o.json) console.log("  " + said)
+      return said + " You can close this page."
+    } catch (error) {
+      const said = `Nothing here draws the same list to compare it. ${error.message}.`
       if (!o.json) console.log("  " + said)
       return said + " You can close this page."
     } finally { answered?.resolve() }

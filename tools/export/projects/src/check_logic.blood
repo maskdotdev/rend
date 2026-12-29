@@ -33,6 +33,7 @@ priv struct CheckState {
     jobs: Vec<CheckJob>, refused: Vec<u64>, rules: str, total: CheckCount,
     first: Option<(str, u64, u64)>, // policy, ticks and seed of the first run that any batch finished
     ticks: u64, frames: u64, compared: u64, frozen: u64, profiles: std.json.Value,
+    files: Vec<str> = [], // absolute paths of recordings with messages
 }
 
 priv fn check_state(root: str, project: std.json.Value, compiler: str, folder: str, seed: u64, full: bool) -> CheckState {
@@ -40,17 +41,19 @@ priv fn check_state(root: str, project: std.json.Value, compiler: str, folder: s
         root: root.clone(), project: project.clone(), compiler: compiler.clone(), folder: folder.clone(), exe: "",
         game: assess_called(project), policies: check_strings(field(project, "policies")), typed: typed_flag(project, "typed"),
         seed, full, slow: if full { 10.0 } else { 1.0 }, span: if full { CHECK_WATCHED } else { CHECK_FRAMES },
-        visual: false, judged: false, parts: check_parts(), seen: Map.new<str, (u64, u64)>(), stems: Map.new<str, u64>(),
+        visual: false, judged: false, parts: check_parts(check_hears(project)), seen: Map.new<str, (u64, u64)>(), stems: Map.new<str, u64>(),
         jobs: [], refused: [], rules: "", total: CheckCount { runs: 0, wins: 0, losses: 0, unfinished: 0 }, first: .None,
         ticks: 0, frames: 0, compared: 0, frozen: 0, profiles: .Null,
     }
 }
 
-/// `folder` is relative to the repository and receives the recordings that show a problem.
-priv fn check_game(root: str, project: std.json.Value, compiler: str, folder: str, seed: u64, full: bool) -> std.json.Value
+/// `folder` is relative to the repository and receives the recordings that show a problem. `files` are recordings whose
+/// messages are moved.
+priv fn check_game(root: str, project: std.json.Value, compiler: str, folder: str, seed: u64, full: bool, files: Vec<str> = []) -> std.json.Value
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
     let started = std.sys.Clock.now()
     let s = check_state(root, project, compiler, folder, seed, full)
+    s.files = files.clone()
     s.paint = typed_flag(project, "measure")
     s.visual = s.paint
     s.judged = s.paint
@@ -88,6 +91,7 @@ priv fn check_unbuilt(mut s: CheckState, problem: str) {
 
 priv fn check_run(mut s: CheckState)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
+    check_heard(mut s)?
     check_samples(mut s)?
     check_summary(mut s)
 }

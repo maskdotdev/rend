@@ -166,3 +166,35 @@ test "against: a side carries the end of its run" {
     assert against_side("abc", 7, 1, end).encode()
         == r#"{"rules":"abc","seed":7,"profile":1,"outcome":"trapped","inputs":4,"recorded":false}"#
 }
+
+test "against: a row that left the list still tells two worlds apart" {
+    let fields = served_fields()?
+    let memory = read_lenses(served_types(), "g_World", 0)?.fields
+    let s = against_start(fields, fields, .None, true, memory)?
+    assert s.named == fields.len() && s.pairs.len() == s.named + memory.len()
+    let a = served_words(2, 2, 0)
+    let b = a.clone()
+    b[20] = 99
+    let gone = a.clone()
+    let other = b.clone()
+    gone[7] = 1
+    gone[26] = 0
+    other[7] = 1
+    other[26] = 0
+    against_see(mut s, against_project(), 0, a, b, [0, 0, 0], [0, 0, 0])
+    against_see(mut s, against_project(), 1, gone, other, [], [])
+    let report = against_text(s, .None)
+    assert field(field(report, "worlds"), "fields").encode() == r#"{"server.ships[0][0]":[30,99]}"#
+    assert field(report, "spread").encode() == r#"[{"tick":1,"differ":1,"added":["server.words[8]"]}]"#
+    assert field(report, "stretches").encode() == "[[0,2]]"
+    // One that asks for a field gets an answer about that field.
+    let asked = against_start(fields, fields, .Some("server.ships"), true, memory)?
+    against_see(mut asked, against_project(), 0, gone, other, [], [])
+    assert field(against_text(asked, .Some("server.ships")), "worlds").is_null()
+    // A row in one world only differs, even from zero.
+    let late = against_start(fields, fields, .Some("server.ships[1][0]"), true)?
+    b[14] = 0
+    a[7] = 1
+    against_see(mut late, against_project(), 0, a, b, [], [])
+    assert field(field(against_text(late, .None), "worlds"), "fields").encode() == r#"{"server.ships[1][0]":[null,0]}"#
+}

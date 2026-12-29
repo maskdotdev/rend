@@ -11,6 +11,7 @@ priv const CHECK_SAME: u64 = 3
 priv const CHECK_ODDS: u64 = 4
 priv const CHECK_FLASH: u64 = 5
 priv const CHECK_TRAP: u64 = 6
+priv const CHECK_ORDER: u64 = 7 // only of a game that hears messages
 
 priv const CHECK_MEANING: str = "Passing means no check found it broken. It does not mean the game is good."
 
@@ -21,7 +22,7 @@ priv struct CheckPart {
     id: str, title: str, tried: Vec<str> = [], findings: Vec<CheckFinding> = [], notes: Vec<str> = [], unchecked: Vec<str> = [],
 }
 
-priv fn check_parts() -> Vec<CheckPart> {
+priv fn check_parts(hears: bool = false) -> Vec<CheckPart> {
     let parts: Vec<CheckPart> = []
     for (id, title) in [
         ("end", "It can end"),
@@ -32,6 +33,7 @@ priv fn check_parts() -> Vec<CheckPart> {
         ("flash", "It does not flash dangerously"),
         ("trap", "It never stops working"),
     ] { parts.push(CheckPart { id: id.clone(), title: title.clone() }) }
+    if hears { parts.push(CheckPart { id: "order", title: "It takes its messages at any moment" }) }
     parts
 }
 

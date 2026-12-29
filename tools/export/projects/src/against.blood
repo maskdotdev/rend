@@ -9,19 +9,21 @@ priv const AGAINST_AHEAD: u64 = 600 // moments to follow a difference, ten secon
 /// One field in both worlds. `size` is its length in bytes if both have the same kind, and otherwise 0.
 priv struct AgainstPair { one: Lens, two: Lens, size: u64, seen: bool }
 
-/// What the comparison has found so far. `alike` says that both worlds have the same fields in the same places.
+/// What the comparison has found so far. `alike` says that both worlds have the same fields in the same places. The first
+/// `named` pairs are the fields that were asked for, and the others the plain memory of worlds with a rend.Server.
 priv struct Against {
-    pairs: Vec<AgainstPair>, apart: Vec<u64>, alike: bool, recordings: bool,
+    pairs: Vec<AgainstPair>, named: u64, apart: Vec<u64>, alike: bool, recordings: bool,
     only_one: Vec<std.json.Value>, only_two: Vec<std.json.Value>,
     by_one: Vec<u32>, by_two: Vec<u32>,
     inputs: Option<std.json.Value>, worlds: Option<std.json.Value>, spread: Vec<std.json.Value>,
     stretches: Vec<(u64, u64)>, open: bool, followed: u64, moments: u64,
 }
 
-/// `first` and `second` are all fields of each game in order. `a` and `b` have not shown a moment yet.
+/// `first` and `second` are all fields of each game in order. `a` and `b` have not shown a moment yet. `memory` has the fields
+/// of the first world without the names of its facts, or nothing if it has none.
 priv fn inspect_against(mut a: Trace, mut b: Trace, project: std.json.Value, first: [Lens], second: [Lens],
-    pattern: Option<str>, recordings: bool) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
-    let found = against_start(first, second, pattern, recordings)?
+    pattern: Option<str>, recordings: bool, memory: Vec<Lens> = []) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+    let found = against_start(first, second, pattern, recordings, memory)?
     loop {
         // Both take the step even if the first has ended.
         let one = Trace.next(mut a)?
@@ -37,16 +39,23 @@ priv fn inspect_against(mut a: Trace, mut b: Trace, project: std.json.Value, fir
     against_report(found, project, pattern, sides)
 }
 
-priv fn against_start(first: [Lens], second: [Lens], pattern: Option<str>, recordings: bool) -> Against fails { Invalid } {
+/// Whether two worlds have the same fields. Their places follow from that.
+priv fn against_alike(first: [Lens], second: [Lens]) -> bool {
+    if first.len() != second.len() { return false }
+    for i in 0..first.len() { if first[i].path != second[i].path || first[i].kind != second[i].kind { return false } }
+    true
+}
+
+priv fn against_start(first: [Lens], second: [Lens], pattern: Option<str>, recordings: bool, memory: Vec<Lens> = [])
+    -> Against fails { Invalid } {
     let places = Map.with_capacity<str, u64>(second.len())
     for i in 0..second.len() { places.insert(second[i].path.clone(), i) }
     let names = Set.with_capacity<str>(first.len())
-    let alike = first.len() == second.len()
+    let alike = against_alike(first, second)
     let only_one: Vec<std.json.Value> = []
     for i in 0..first.len() {
         names.insert(first[i].path.clone())
         if !places.contains(first[i].path) { only_one.push(string_value(first[i].path)) }
-        if alike && (first[i].path != second[i].path || first[i].kind != second[i].kind) { alike = false }
     }
     let only_two: Vec<std.json.Value> = []
     for i in 0..second.len() {
@@ -59,8 +68,12 @@ priv fn against_start(first: [Lens], second: [Lens], pattern: Option<str>, recor
         },
         .None => against_pairs(first, second, places),
     }
+    let named = pairs.len()
+    if alike && pattern.is_none() {
+        for lens in memory { pairs.push(AgainstPair { one: lens.clone(), two: lens.clone(), size: against_size(lens.kind), seen: false }) }
+    }
     Against {
-        pairs, apart: [], alike, recordings, only_one, only_two, by_one: [], by_two: [],
+        pairs, named, apart: [], alike, recordings, only_one, only_two, by_one: [], by_two: [],
         inputs: .None, worlds: .None, spread: [], stretches: [], open: false, followed: 0, moments: 0,
     }
 }
@@ -98,8 +111,11 @@ priv fn against_see(mut s: Against, project: std.json.Value, tick: u64, one: [u3
 priv fn against_follow(mut s: Against, project: std.json.Value, tick: u64, one: [u32], two: [u32]) {
     s.apart.clear()
     if !(s.alike && one == two) {
-        for i in 0..s.pairs.len() {
-            if against_differs(s.pairs[i], one, two) { s.apart.push(i) }
+        for i in 0..s.named { if against_differs(s.pairs[i], one, two) { s.apart.push(i) } }
+        // Worlds can differ where a rend.Server keeps something that no name shows, such as a row that left the list. Then
+        // its memory says where.
+        if s.apart.is_empty() {
+            for i in s.named..s.pairs.len() { if against_differs(s.pairs[i], one, two) { s.apart.push(i) } }
         }
     }
     let count = s.apart.len()
@@ -146,8 +162,12 @@ priv fn against_follow(mut s: Against, project: std.json.Value, tick: u64, one: 
 /// Compares as != does in JavaScript, where 0 equals -0 and a 64-bit integer equals an ordinary one. Here NaN also
 /// equals NaN.
 priv fn against_differs(pair: AgainstPair, one: [u32], two: [u32]) -> bool {
+    // Two rows that are not there are the same.
+    let (.Some(first), .Some(second)) = (pair.one.place(one), pair.two.place(two)) else {
+        return pair.one.place(one).is_some() != pair.two.place(two).is_some()
+    }
     // Most fields hold the same bits.
-    if pair.size > 0 && against_bits(one, pair.one.at, pair.size) == against_bits(two, pair.two.at, pair.size) { return false }
+    if pair.size > 0 && against_bits(one, first, pair.size) == against_bits(two, second, pair.size) { return false }
     if against_wide(pair.one.kind) || against_wide(pair.two.kind) {
         return match (against_whole(pair.one, one), against_whole(pair.two, two)) {
             (.Some(x), .Some(y)) => x != y,

@@ -1,7 +1,7 @@
 // Checks that every byte of a typed world belongs to the game. Hosts hash, copy and compare worlds as plain
 // memory, so a byte nobody writes would make two equal runs look different.
 import { createHash } from "node:crypto"
-import { drawErrors } from "./machine.mjs"
+import { askErrors, drawErrors } from "./machine.mjs"
 
 const ONE = 1, OUTPUT_WORDS = 16, SCRIPTED = 3
 export const NOTES = 32 // words a bot may keep. They take the place of a history. The same as rend.play.NOTES
@@ -26,7 +26,7 @@ export function layouts(header) {
       at += found.size * counts.reduce((a, b) => a * b, 1)
     }
     // The compiler's own numbers decide whether this was read correctly.
-    if (known && most === align && Math.ceil(at / align) * align === size) types.set(name, { size, align, fields })
+    if (known && most === align && Math.ceil(at / align) * align === size) types.set(name, { name, size, align, fields })
   }
   return types
 }
@@ -64,22 +64,26 @@ export function checkPadding(project, header) {
         "Store the smaller field as u32, or put fields of the same size next to each other.")
     }
   }
+  if (!project.messages?.server && /\brend_Server\b/.test(header)) {
+    fail("World keeps a rend.Server, which nobody listens to. Say in export.json what it needs: messages.requests, messages.facts or both.")
+  }
   if (!size || size % 4) fail(`World has ${size} bytes. It needs a multiple of 4, for example one u32.`)
 }
 
 /**
  * What a host may know about a World without running it. `words` is its size and `fields` the word and type of
  * each number at its top level. `layout` changes with the name, type or place of any field. A session must never
- * move into a world with another layout, even one of the same size.
+ * move into a world with another layout, even one of the same size. `facts` are the names and sizes that a rend.Server was built with.
  */
-export function describeWorld(name, header) {
+export function describeWorld(name, header, server) {
   const size = sizeOf(name, header)
   const types = header.slice(header.indexOf('extern "C"'), header.search(/^extern \w+ rend_/m)).replaceAll(name + "_", "")
   const body = types.match(new RegExp(`^typedef struct \\w+ \\{\\n([^}]*)\\} World;$`, "m"))?.[1] ?? ""
   const simple = new Map([...body.matchAll(/^ +(u?int32_t|float) (\w+);$/gm)].map(([, type, field]) => [field, type]))
   const fields = (layouts(header).get(name + "_World")?.fields ?? []).filter(({ name }) => simple.has(name))
   return { words: size / 4, layout: createHash("sha256").update(types).digest("hex").slice(0, 16),
-    fields: Object.fromEntries(fields.map(({ name, at }) => [name, [at / 4, simple.get(name)]])) }
+    fields: Object.fromEntries(fields.map(({ name, at }) => [name, [at / 4, simple.get(name)]])),
+    ...(server?.facts.length && { facts: server.facts.map(({ name, rows, wide }) => ({ name, rows, wide })) }) }
 }
 
 // Blood refuses a bool that is not 0 or 1 and an enum without that value, so dirty memory needs a legal one.
@@ -122,6 +126,7 @@ export async function checkWorld(project, bytes, header) {
   const session = ({ run, output, notes }) => [run, ONE, notes, history, run, 0, output, OUTPUT_WORDS]
   function same(when, hint) {
     const [zeros, ones] = sides.map(({ run }) => view(run, size))
+    if (!Buffer.compare(zeros, ones)) return // much quicker than the search, and a world may be large
     const byte = zeros.findIndex((value, i) => value !== ones[i])
     if (byte < 0) return
     const field = type && locate(type, byte).field
@@ -144,7 +149,9 @@ export async function checkWorld(project, bytes, header) {
       for (const side of sides) {
         const input = held ?? call(side, `Policy ${policies[policy]} at tick ${tick}`, "rend_agent", side.run, ONE, policy, side.notes, history)
         if (call(side, `Tick ${tick}`, "rend_advance", input, 0, 0, SCRIPTED, ...session(side)) !== 1) {
-          fail(`tick ${tick} refused ${policy < 0 ? "keys" : "policy " + policies[policy]} ${input}`)
+          const { server } = project.messages ?? {}, end = history - (project.pictures?.places ?? 0)
+          const why = server && askErrors[new Uint32Array(game.memory.buffer, side.notes, history)[end - server.part + 1]]
+          fail(why || `tick ${tick} refused ${policy < 0 ? "keys" : "policy " + policies[policy]} ${input}`)
         }
       }
       same(`before tick ${tick}`, "A step may only store values it worked out from the world and the input.")

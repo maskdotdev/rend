@@ -348,7 +348,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     rendBackgrounds: !!preview || directories, rendClips: !!preview || !!presentation.clips,
     rendMaterials: !!arrange, rendPictures: !!pictures,
   } : {}
-  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, quads, "platform/web/quads.mjs"],
+  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, quads, "platform/web/quads.mjs"], [presentation?.quads, `{ followDisplay }`, "platform/web/display.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
@@ -359,10 +359,13 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [pictures, `{ createPictures }`, "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [project.save?.words, `{ openCheckpoints }`, "platform/web/checkpoints.mjs"],
-    [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
+    [messages?.server, `{ createServer }`, "platform/web/facts.mjs"],
+    [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter],
+    [messages?.connection, `{ withConnection }`, "platform/web/connection.mjs"]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   const pages = presentation?.quads && await load("tools/pixels/lossless.mjs")
   if (pages) parts.push("tools/pixels/machine.mjs", "tools/pixels/lossless.mjs")
+  else if (messages?.server) parts.push("tools/pixels/machine.mjs")
   if (pictures) parts.push(...pictures.files)
   if (music) {
     parts.push("tools/pixels/music.mjs")
@@ -389,6 +392,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       if (!preview && !pictures) delete settings.drawErrors[6] // empty picture place
       if (!preview && !presentation.clips) delete settings.drawErrors[5] // clip box limit
     }
+    if (messages?.server) settings.askErrors = (await load("tools/pixels/machine.mjs")).askErrors
     let inline = ""
     if (pictures) {
       const { files, ...options } = pictures
@@ -407,7 +411,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       QUADS: String(!!presentation?.quads), MATERIALS: arrange || "undefined", SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
       WHEEL: String(!!project.wheel),
       FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
-      SCREEN: String(!!screen), MESSAGES: String(!!messages), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.adapter ? "connectMessages" : "null",
+      SCREEN: String(!!screen), MESSAGES: String(!!messages), SERVER: String(!!messages?.server), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.connection ? "withConnection(connectMessages)" : messages?.adapter ? "connectMessages" : "null",
       PRACTICE: String(practice), PRACTICEAT: String(at ?? 0xffffffff), TYPED: String(typed), BUTTONS: String(pads), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save && !project.save.words), BOUNDED: String(!!project.save?.words), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",

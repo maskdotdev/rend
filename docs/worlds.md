@@ -204,7 +204,7 @@ The Moth's complete offline page fits in [a budget of 32,000 bytes](../tests/pix
 ./rend inspect moth lost.moth --why --policy dodger
 ```
 
-A condition compares fields with numbers or each other, or says that a field `changed`. `and` binds before `or`, and there are no parentheses. Long arrays show 16 entries and the text says how to see the rest. The recording is played to its end first, and one that ends in another world gets no answer.
+A condition compares fields with numbers or each other, or says that a field `changed`. `and` binds before `or`, and there are no parentheses. Long arrays show 16 entries and the text says how to see the rest. What a [`rend.Server`](#know-what-the-server-knows) knows has the names of `export.json`. `server.goods[3][1]` is word 1 in the fourth row as the list stands, next to `server.goods.count` and `server.goods.total`. The recording is played to its end first, and one that ends in another world gets no answer.
 
 For example, Driftline's `daring` bot wins 199 of the first 200 seeds. Why does it lose seed 73?
 
@@ -379,66 +379,225 @@ A wheel never presses a key. Turns while waiting, paused or hidden are forgotten
 
 ## Hear from a server
 
-When a fact comes from outside the game, put it in a message. The player records the fact with the input that used it. Anyone can play the run again with the server gone.
+Whatever comes from outside enters the world with the input of a tick, and the player records it there. Anyone can play the run again with the server gone.
 
-Give `export.json` a limit in each direction and enough room for the messages that can arrive between two ticks.
+Say in `export.json` how much there can be of each. Nothing is left out without a word when it is more.
 
 ```json
-"messages": { "words": 8, "queue": 16, "adapter": "server.mjs", "continuous": true }
+"messages": { "words": 8, "queue": 16, "adapter": "server.mjs", "continuous": true, "requests": 4,
+  "facts": { "wind": { "words": 1 }, "goods": { "rows": 500, "words": 3 } } }
 ```
 
 - **`words`** is the most unsigned 32-bit words in one message or one request, from 1 to 1,024. The kind and length of a message cost no room in this limit.
 - **`queue`** is the most messages that may wait, from 1 to 64. A full queue stops the run with an error. Slow the sender or raise the limit.
 - **`continuous`** starts the run at once. Losing focus releases the keys and play goes on. The game can use **Escape**. Leave it out for the usual wait for a press.
 - **`adapter`** names a local web module in your game. Leave it out if the page needs no connection. Refresh the page after editing it.
+- **`connection`** gives the adapter [a connection that looks after itself](#keep-the-connection).
+- **`requests`** is the most that the game may [ask for](#ask-for-something) in one tick, from 1 to 64.
+- **`facts`** names what the adapter [keeps true](#know-what-the-server-knows) in the world, up to 32 of them. `words` is their length, up to 1,024. With `rows`, up to 65,535, it is a list.
 
-Add either or both of these functions to `impl rend.play.Game for World`. Here a game asks for a wind speed every second and accepts a speed from 0 to 10.
+For requests and facts keep one `rend.Server` in the world and add the line that joins it to the session. Without that line the game does not compile.
+
+```blood
+pub struct World { tick: u32 = 0, waiting: u32 = 0, server: rend.Server = rend.Server.new() }
+
+fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { w.server.pass(part, mut words) }
+```
+
+There are three ways between a world and its adapter. Something that is true for a while is a fact. Something that happened is a message. Something that the game wants is a request.
+
+### Ask for something
+
+Ask wherever it happens: in `step`, `typed`, `focused`, `receive`, `fingers` or any other function that may change the world.
+
+```blood
+if input.keys & BUY != 0 && w.waiting == 0 { w.waiting = w.server.ask([BUY, 7]) }
+if input.keys & STEER != 0 { let _ = w.server.latest([STEER, input.x, input.y]) }
+```
+
+After the tick each request reaches the adapter once, in the order of asking. There is nothing to clear and nothing to put off until the next tick. Asking for more than `messages.requests` in one tick, or for more words than `messages.words`, stops the run and says which limit to raise.
+
+`ask` returns the number of the request, counted from 1 in each run. Keep it if you wait for an answer. `latest` is for what is worth nothing once a newer one is there, such as where a player steers. The engine hands over every one of them. It only tells the adapter that it may leave out an old one when the line is slow.
+
+```js
+export function connect({ onAsk, deliver }) {
+  onAsk(async request => {
+    const { run, number, latest, words } = request
+    const bought = await buy(words)
+    request.answer(20, [bought])
+  })
+}
+```
+
+Register one `onAsk` handler. A request is yours to keep, to send later and to send again. `run` counts the runs since the page opened. **`run` and `number` together name a request, and stay the same however often you send it.** [The connection](#keep-the-connection) sends a request until it has an answer. In one of your own, send both along with a random name for the page, and a server can tell a repeated request from a new one.
+
+`answer(kind, words)` delivers a message that begins with the number of the request. If the run that asked is over by then, it delivers nothing and returns `false`. So an answer never reaches the wrong run.
 
 ```blood
 fn receive(mut w: Self, kind: u32, words: [u32]) {
-    if kind == 16 && words.len() == 1 && words[0] <= 10 { w.wind = words[0] }
+    if kind == 20 && words.len() == 2 && words[0] == w.waiting { w.waiting = 0; w.bought = words[1] }
 }
+```
 
-fn send(w: Self, mut words: [u32]) -> u32 {
-    if w.tick % 60 != 0 { return 0 }
-    words[0] = w.tick
-    1
+### Know what the server knows
+
+The adapter says what a fact or a list is now, as often as it likes. Rend brings the world there.
+
+```js
+export function connect({ facts }) {
+  const goods = [[7, 3, 120], [9, 1, 45]] // one array of 3 whole numbers for each row
+  facts.wind.set([4])
+  facts.goods.set(goods)
+  facts.goods.set(goods.toSorted((a, b) => a[2] - b[2]))
+}
+```
+
+The world reads it by the same names, in capitals. `friendList` becomes `FRIEND_LIST`. A name that is not in `export.json` does not compile.
+
+```blood
+let wind = w.server.fact(rend.facts.WIND)[0]
+for i in 0..w.server.count(rend.facts.GOODS) {
+    let row = w.server.row(rend.facts.GOODS, i)
+    c.number(BODY, row[1], 40, 60 + i.to_i32() * 20, 16, 0xffffffff)
+}
+if w.server.total(rend.facts.GOODS) > w.server.count(rend.facts.GOODS) { c.text(BODY, "and more", 40, 20, 16, 0xffffffff) }
+```
+
+- **All that changed comes with one tick.** The world shows the whole old list or the whole new one, and facts set together arrive together. They need no `room()` and take no place in the queue.
+- **Only what changed travels.** `set` may get the same list again and again. Of several between two ticks, the newest counts. A new sorting sends the order and no row. A row that a search leaves out keeps its words in the world, so it comes back without them.
+- **The world cannot get out of step.** Rend compares the list with what this very world holds, and not with what it sent before. After a restart, a reload of the rules, a rest or a takeover, and even if the game throws its own world away, the next tick brings what is missing. The adapter has nothing to do for that.
+- **A list longer than its room** keeps its first rows. `total` says how long it is, so the game can say so.
+- A fact is zero until the adapter first sets it, and `count` tells whether it did. Rows can also come as one `Uint32Array` with all words in a row. A negative number arrives as the same 32 bits, so read it with `.to_i32()`. A fraction or a row of the wrong length stops the game and names the row.
+
+To act on a change, add `told`. It comes first in a tick, before every message, when all facts of the tick are already there.
+
+```blood
+fn told(mut w: Self, fact: u32) { if fact == rend.facts.GOODS { w.scroll.at = 0 } }
+```
+
+The list is part of the world, and a world is copied once a tick. 10,000 rows of 8 words take 0.006 ms for that on a PC. These are times for `set` and the tick that brings the change, in Chromium on the same PC. A phone takes several times as long.
+
+| Rows of 8 words | A new sorting shows after | One changed row | A new sorting | Words that travel for it |
+| --- | --- | --- | --- | --- |
+| 160 | 1 tick | under 0.01 ms | 0.02 ms | 85 |
+| 600 | 1 tick | 0.01 ms | 0.04 ms | 305 |
+| 2,000 | 1 tick | 0.04 ms | 0.13 ms | 1,005 |
+| 10,000 | 1 tick | 0.19 ms | 0.73 ms | 5,005 |
+
+A row that comes, goes or changes sends itself and a few words. Two changes far apart in one tick also send the order between them, one word for two rows. A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `node tests/games/facts.mjs --cost`.
+
+**Say when something ends, not how long is left.** What is left is another number in every tick, and a row that is told once more would begin its wait anew. Give the row the server's time instead. Tell the clock itself as a fact now and then, and let the world count on between. Count its milliseconds from the start of the session, since a word holds only 49 days of them.
+
+**Point at a row by a key, not by its place.** Rows move up when one goes, so the fourth creature is soon another one. Put a number that nobody else gets into each row and look for that. For a few dozen rows a list may instead have fixed places, with zeros in an empty one, which saves the search. Even there the key has to tell whether the place was taken again.
+
+In your own Blood tests, `w.server.learn(rend.facts.GOODS, words)` tells the world a list, all rows behind each other, and `w.server.hear(mut words)` takes the oldest request that it asked. `learn` calls no `told`, so call it yourself where it matters.
+
+**A card game** asks seldom and waits. The hand is a list, whose turn it is a fact, and `ask` returns the number that the answer brings back. **An arena** steers with `latest` in every tick and shoots with `ask`. The other players are a list that the adapter sets whenever the server speaks. When its line is slow, [the connection](#keep-the-connection) leaves out what is `latest`.
+
+### Tell what happened
+
+What happened only once is a message, such as a blow, a chat line or an answer. `deliver(kind, words)` hands it over and `receive` gets it.
+
+```blood
+fn receive(mut w: Self, kind: u32, words: [u32]) {
+    if kind == 16 && words.len() == 1 && words[0] <= 10 { w.gust = words[0] }
 }
 ```
 
 Before `step`, the session checks the whole batch and calls `receive` once per message, in arrival order. Use kinds 16 through 4294967295. Zero is invalid and 1 through 15 are reserved for Rend. A message can be empty. **Check the exact length and every value before you use it.** Keep secrets and personal data out of messages. A recording contains every word you accepted, even one the game ignored.
 
-After `step`, `send` writes one request and returns its length, or returns zero for none. Put everything it needs in the world. The live player passes that request to your adapter once, even when several ticks share a picture. A redraw sends nothing. A replay computes the same request and sends nothing.
+Put everything that a request needs into its words. The live player passes it to your adapter once, even when several ticks share a picture. A redraw sends nothing. A replay computes the same requests and sends nothing.
 
-Here is a `server.mjs` that answers on the same page. The reply reaches the next tick at the earliest.
+Here is a whole `server.mjs` that answers on the same page. The reply reaches the next tick at the earliest.
 
 ```js
-export function connect({ deliver, onSend, onRest }) {
-  const speed = new Uint32Array(1)
+export function connect({ facts, onAsk, onRest }) {
   let paused
   onRest(resting => { paused = resting })
-  onSend((words, count) => {
-    if (count !== 1) throw Error("Expected a tick")
-    if (paused) return
-    speed[0] = (words[0] / 60) % 11
-    deliver(16, speed)
+  facts.goods.set([[7, 3, 120], [9, 1, 45]])
+  onAsk(request => {
+    if (!paused) facts.wind.set([request.number % 11])
   })
 }
 ```
 
-Register one `onSend` handler. Read only its first `count` words during the call. The player reuses the array. `deliver(kind, words)` copies a `Uint32Array` before returning. Keep connections, credentials and the wire format in your adapter. Start work inside `connect`. The module can load on a replay page but the player calls `connect` only for live play. A takeover connects at the end of the first tick the player plays, before handing over its request.
+`deliver(kind, words)` copies a `Uint32Array` before returning. Keep connections, credentials and the wire format in your adapter. Start work inside `connect`. The module can load on a replay page but the player calls `connect` only for live play. A takeover connects at the end of the first tick the player plays, before handing over its requests.
 
 **Try an adapter at the address that a phone opens.** A page from another computer without https is no secure context. `crypto.randomUUID`, the clipboard, service workers and the wake lock are then missing, while everything works at `localhost`. `crypto.getRandomValues` and `WebSocket` are there in both.
 
 `connect` also gets `room`. `room()` says how many more messages fit before the next tick takes them. A full queue stops the game, so a busy sender asks first and keeps the rest for later. On a fast display several pictures pass between two ticks.
 
+**`onTick` calls its handler right before each tick of live play takes its messages.** A tick that ends a rest takes what waited and does not ask. Hand over there what arrived in the meantime, and look at a clock. A loop of your own with `requestAnimationFrame` runs after the player's, so whatever it delivers waits for one more tick, and it goes on when the game rests.
+
 `onRest` calls its handler at once with the current state, then at each change. It reports `true` when play stops and `false` when it resumes. Even a continuous game stops while the page is hidden, has lost its picture or is held for a playtest note or a preview command. A wait for a press, the end of a run or a failed page also stops play. Stop asking for updates during a rest. You can close the connection and ask for a fresh state on return.
 
-A message delivered during a rest waits for the next tick of play. The queue keeps its order across a reload of the rules and even a restart. **Number your runs** so the game can ignore a reply meant for an earlier run. A full queue is still an error during a rest.
+A message delivered during a rest waits for the next tick of play. The queue keeps its order across a reload of the rules and even a restart. A reply through `request.answer` never reaches a later run. Give any other message a number of its run if it must not. A full queue is still an error during a rest.
 
-After an hour of ticks, 8 MiB of message history or a reload of the rules, the player can no longer save this recording. Play goes on. The game still receives every delivery and can still send a request each tick.
+An older game can have `send` in place of `rend.Server`. It writes one request after each tick and returns its length, or zero for none, and the adapter registers `onSend((words, count) => …)`. The player reuses that array, so read only its first `count` words during the call. Both ways work side by side, so a game can change over piece by piece. In a new game use `ask`, which holds more than one.
+
+After an hour of ticks, 8 MiB of message history or a reload of the rules, the player can no longer save this recording. Play goes on. The game still receives every delivery and can still ask.
 
 `./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. The native Mac player and `./rend devices` refuse games with messages for now.
+
+### Keep the connection
+
+Add `"connection": true` to `messages` and the adapter gets `open`. It finds a line that died, comes back and repeats what must happen. The server follows [a page of rules](connection.md), in any language and without a library.
+
+```js
+const STATES = ["connecting", "connected", "returning", "elsewhere", "refused"], HERE = 3
+
+export function connect({ open, onAsk, facts }) {
+  const server = open({
+    url: "/play", who: { token },
+    onState: state => facts.line.set([STATES.indexOf(state)]),
+    onSaid: news => { for (const name in news) facts[name].set(news[name]) },
+  })
+  onAsk(async ({ words, latest, answer }) => {
+    if (words[0] === HERE) return server.retry()
+    const got = await server.ask(words, latest)
+    if (!latest) answer(20, got ?? []) // nothing when nobody knows
+  })
+}
+```
+
+- **`url`** counts from the page, so `/play` finds the server that the page came from. **`who`** is sent with every greeting. Pass a function, which can be `async`, if a token gets old.
+- **`onState(state)`** says what is going on. It begins with `connecting`, then comes `connected`. `returning` means that it is coming back by itself. `elsewhere` means that the player opened another page, and `refused` that the server said no. In these two it does nothing until you call **`retry()`**, so let the player ask for it. Wait half a second before you show `returning`, since most breaks are over by then or soon after.
+- **`onSaid(what)`** gets everything that the server says, once and in order. After a break the server either goes on where it stopped or says everything anew. **`onAnew()`** comes before the second kind. Forget there what you keep yourself.
+- **`ask(what)`** happens once, however often the line breaks, and resolves with the server's answer. It waits as long as it takes. `undefined` means that nobody knows whether it happened, because the server lost its memory. Look at what the server says next.
+- **`ask(what, true)`** is for what only counts now. It is left out when the line is gone. While the line is full, the newest that begins with the same word waits for up to a second. It resolves with `true` if it went out and `false` if not, so a game that already shows it can take it back. Ask in every tick for as long as it is true, since the server stops a player who says nothing for a second.
+- **`time()`** is the server's clock in milliseconds and `undefined` before the first answer. To tell the world, take off a moment that you chose at the start, because so many milliseconds do not fit into a word. **`until(moment)`** says how long it is until then. A game that hears of a blow before it lands turns that into ticks: `deliver(BLOW, Uint32Array.of(x, y, Math.round(server.until(at) * 60 / 1000)))`.
+- **`keep: "a name"`** lets a request outlive a reload of the page. The new page sends it on, under its old name. The game starts from the beginning then, so its answer goes to `onLeft(what, answer)`. Give each player a name of their own there.
+- **`speak`** translates for [a server that speaks something else](connection.md#a-server-that-speaks-something-else).
+
+After a break the first attempt comes within two seconds and later ones within up to fifteen, at a random moment, so that a thousand pages do not return in the same second. If a fight cannot wait that long and the server can take everybody at once, pass a shorter time for the first one, such as `spread: 250`. It connects at once when somebody looks at the page again, the network returns or the player asks for it. A page out of sight says so and then nothing more. The server hangs up after half a minute, and nobody connects until somebody looks.
+
+What the server says waits outside while the game's own queue is half full, so a burst after a break stops nothing. One `onSaid` must not deliver more than the other half. When 10,000 messages wait outside, the page drops them and gets everything anew. While the game rests, facts still go in, but leave out what only happened: `onRest` says when.
+
+A page with it is 4,268 bytes larger and one without it stays the same. On a PC one steering takes 0.7 µs in the page and the server's rules together, and a request with its answer 1.9 µs. The sockets come on top. A page with nothing to do wakes its phone every five seconds. `node tests/connection/cost.mjs` measures both.
+
+### Try a bad connection
+
+**A replay and a playtest never see the connection.** They begin where a message reaches the game, so a run can be perfect while the page around it drops out every few seconds. Try the adapter on the line that a phone has.
+
+```sh
+./rend line http://127.0.0.1:4000 --delay 200 --uneven 150 --cut 40
+```
+
+It prints an address that leads to your server: 200 ms longer there and back, up to 150 more and never the same, and broken off after 40 seconds. With `--still 40` nothing passes after 40 seconds and nobody is told, as when a phone loses its network. Any page and any headless client can use it in place of the real address. In a test of your own, `line` in [line.mjs](../tools/pixels/line.mjs) does the same.
+
+[The connection](#keep-the-connection) takes care of all this. One of your own has to do it itself, so try each and count the connections that every page opens:
+
+- **Two pages of one player.** If the page that lost its player comes back by itself, the two take them from each other for ever, and each shows a line that breaks every few seconds. Let it wait until the player asks for it.
+- **A request in flight when the line breaks.** Send it again until the server has answered, always under the same name, and have the server remember what it did.
+- **A line that is dead without a word.** The browser says nothing for minutes. Ask the server for a sign of life every few seconds. A phone that stopped the page's timers looks the same, so after a gap in your own timers ask once more before you give up.
+- **A page out of sight.** Its timers may not run, so the server has to end the wait.
+- **Many pages that lose their line together.** Wait longer before each attempt, by a random part of the time, and begin anew after a connection that held.
+- **A finger that never rests.** Send 50 requests a second at 200 ms. Each has to arrive once, in its order. One that is `latest` must not wait behind others in a full line.
+- **The server's time.** Take it from an answer, between the question and its arrival. A device that slept or a server that started again has another clock.
+
+**What the connection cannot do for you:** choose between `ask` and `latest`, show the player what is going on, and follow the rules on the server. Try your own server with it at 0, 80 and 200 ms, with `--cut 3` and `--still 10`, and stop and start it in the middle of a purchase.
+
+The rules for coming back need no real server and no waiting. [The connection's own tests](../tests/connection/checks.mjs) let pages, lines and a server run in a world whose clock is a number. An hour in which everything breaks takes a twentieth of a second, and `node tests/connection/hours.mjs` plays 40 of them with new seeds each time. `real.mjs` beside it uses real sockets over this line, `pages.mjs` a browser, and `faults.mjs` breaks the connection in many ways to see whether the tests notice.
 
 ## Let someone type
 
@@ -470,8 +629,10 @@ fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
 - List the visible fields after each tick. Keep a different positive id for each one. Give it a label of up to 256 UTF-8 bytes and its current value. Both can be string literals. A new scene id in `describe` or removing the field closes the editor.
 - Use `"text"` (the default), `"number"`, `"search"` or `"email"` to suggest a keyboard. Search asks for a Search key. The others ask for Done. Check the contents yourself. A player can paste anything.
 - Draw the whole line inside its rectangle every time, even while the player types. The page puts a transparent input over it. On focus the input paints its own opaque background, text and caret over the game. On blur it becomes transparent again. Use the same background and letter size in stage pixels in both places.
+- The page's line starts at the left of its rectangle, in the letters of the device. Set `middle` to center it and `bold` for heavy letters. A focused field has an outline in its text color. Set `framed` when the game draws its own.
 - Tapping the input opens the phone keyboard. Selection, paste and composition belong to the browser. Held game keys release on focus. Tab visits fields in order, then the [reader controls](#let-someone-read-the-screen). Play keeps its usual clock. While waiting for a press, the game gets the text when play resumes.
 - Before `step`, `typed` gets the whole line as borrowed UTF-8 bytes. Copy what you need. The state is `.Editing` for changes, `.Finished` for Enter or `.Left` for Escape, Tab or a tap away. Composition waits for commitment. Edits to one line before a tick travel together as its latest value. Finishing or leaving ends that group. Up to 64 groups can wait, one delivered per tick.
+- `fn focused(mut w: Self, field: u32)` is called when somebody taps into a field, before the first letter. Use it to make room for the keyboard. It has no text because the field still shows what the world says.
 - An unfocused input follows the world. During editing, an unchanged world leaves the player alone. A change after delivery replaces the line, unless a newer edit or composition is waiting. After Enter or leaving, the world has the last word. For example, clear a chat line in `.Finished`. See [Guestbook](../tests/games/guestbook/src/guestbook.blood).
 - The page cuts at a whole Unicode character before it exceeds `typing.bytes`. A field can ask for a smaller limit with `bytes`. Blood checks the project limit and UTF-8 before changing the world. Check the field id and any smaller limit in `typed` too. Scripts and recordings never need to ask for the form.
 
@@ -668,10 +829,11 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **`resize`** gives the [stage size and safe area](#follow-the-screen) after reset and on each change.
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
-- **`receive`** and **`send`** take [messages](#hear-from-a-server) before a tick and report a request after it.
+- **`server`** is one line that every game with a `rend.Server` has. **`told`** hears that [a fact changed](#know-what-the-server-knows), first in the tick.
+- **`receive`** takes [messages](#tell-what-happened) before a tick. **`send`** reports one request after it, in an older game.
 - **`picture`** asks for [a picture](#ask-for-a-picture) after a tick. **`loaded`** hears when the place holds it.
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
-- **`fields`** lists [text fields](#let-someone-type) for the page. **`typed`** receives the whole line before a tick.
+- **`fields`** lists [text fields](#let-someone-type) for the page. **`focused`** hears when somebody taps into one and **`typed`** receives the whole line, both before a tick.
 - **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
 - **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time. **While it stands still, a fast display shows only 60 pictures a second**, since a picture between two ticks needs `action` and a clock that grew by one. In a hit-stop, [give it a clock that goes on](drawing.md#swings-bounces-and-drawn-movements).
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
@@ -695,11 +857,11 @@ When you change the fields of a world, change `tape.magic` and give the reason a
 
 ### Pass messages with a tick
 
-The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batch, allow)`. A batch is a `Uint32Array` of consecutive messages, each a kind, a word count and that many words. For instance `new Uint32Array([16, 1, 5, 17, 0])` carries a 5 followed by an empty message. Omit the batch when there is none. On an interactive machine, pass `false` for `allow` to play recorded input. `request()` borrows the last request until the next tick. The machine never dispatches it.
+The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batch, allow)`. A batch is a `Uint32Array` of consecutive messages, each a kind, a word count and that many words. For instance `new Uint32Array([16, 1, 5, 17, 0])` carries a 5 followed by an empty message. Omit the batch when there is none. On an interactive machine, pass `false` for `allow` to play recorded input. `request()` borrows the last request of `send` until the next tick. The machine never dispatches it. In [facts.mjs](../tools/pixels/facts.mjs), `factsBatch(world, { goods: rows })` returns the batch that makes these facts true, and `asked(world)` lists what the game asked for in the last tick.
 
-In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. The portable player runs no JavaScript adapter.
+In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. For a `rend.Server` there are `rend_on_ask`, `rend_answer` and `rend_fact`, which do the same as `onAsk`, `answer` and `set`. The portable player runs no JavaScript adapter.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot.
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot. For `requests` and `facts` see [below](#compare-facts-with-a-world).
 
 | Word | Contents |
 | --- | --- |
@@ -710,13 +872,27 @@ For a host calling Blood directly, let W be `messages.words` and Q be `messages.
 
 Write the batch and its length before `rend_advance`. A waiting tick leaves it alone. On `RECORD`, remove the batch from your queue and append it to the recording if there is room. Blood clears word 32 on consumption. Dispatch a nonempty request once for each live tick with `RECORD`, even after the recording fills up. Clear the queue before dispatch so a reply can wait there.
 
-For `typing`, send `[3, 3 + ceil(N / 4), id, state, N, ...text]` at most once per tick. Use state 0 for editing, 1 for finished and 2 for left. Pack N bytes of UTF-8 low byte first with zero padding. A line has no CR or LF. Only the live page calls `rend_fields`, with one zeroed `rend.Form` kept between calls. It takes 12 bytes plus `304 + typing.bytes` per field, rounded up at the end to whole words.
+For `typing`, send `[3, 3 + ceil(N / 4), id, state, N, ...text]` at most once per tick. Use state 0 for editing, 1 for finished and 2 for left. State 3 says that the field got the focus and has N = 0. Pack N bytes of UTF-8 low byte first with zero padding. A line has no CR or LF. Only the live page calls `rend_fields`, with one zeroed `rend.Form` kept between calls. It takes 12 bytes plus `304 + typing.bytes` per field, rounded up at the end to whole words.
 
 For `screen`, send `[1, 6, width, height, top, right, bottom, left]` at most once per tick, anywhere in the batch. The session checks the whole batch and the point before calling the game. The size must fit the limits and leave at least one safe pixel. Only `resize` hears about this kind.
 
 For `pictures`, read the last P words after each tick. The low 30 bits give the file number, bit 31 means it is pending and bit 30 marks the first tick of a request. Send `[4, 2 * N, place, file, …]` once for all N arrivals at a tick. Each pair must name a different place with that file pending. Never send an empty list or an arrival at open. The session checks the whole batch before calling `loaded` in order.
 
 Before `rend_open`, put the first screen message alone in the inbox, or set the length to zero for the default. Record the same message with the first input. The session calls `resize` only once for that size. On the headless machine pass `tape.first` as the fourth argument to `reset` when replaying a recording.
+
+#### Compare facts with a world
+
+With `requests` or `facts`, the session has a part of its own at the end of the history, only followed by the picture places. With R requests, F facts, A words in all their rows, M rows in the longest list and H the next power of two, it takes `2 + R * (2 + W) + F + A + 3 * M + H` words. The message with the facts has its room in the batch, `1 + words` for a fact and `3 + rows * (1 + words) + rows / 2` for a list, rounded up, plus 2.
+
+| Word | Contents |
+| --- | --- |
+| 0 | How often facts came into this world |
+| 1 | Used words of the requests. 4294967295 says that there were too many and 4294967294 that one was too long, after the tick was refused |
+| 2 | The requests in order: the length, with bit 31 for `latest`, the number, then the words |
+| 2 + R * (2 + W) | For each fact 0, or one more than the rows it should have |
+| after that | The rows it should have, as many as fit, one fact after the other |
+
+Before a live tick write what each fact should be and call `rend_facts` with the world and the history. It adds one message to the batch, with kind 6, and returns its length. It is 0 when the world already holds everything. Then advance and record as usual. Call it only when a fact was set or when word 0 is not what you expect: one more after each message with facts, else the same. Any other number belongs to another world, so write every fact you know. After `rend_open` do that always. [server.blood](../engine/src/server.blood) describes the message.
 
 For `rend_route` put the width and height of the last list in the high 16 bits of x and y respectively. The recording reserves bits for coordinates up to the project's maximum size.
 

@@ -130,7 +130,7 @@ fn decode(bytes: [u8]) -> Recording fails { Refused } {
                 fail Refused { message: "Invalid replay message tick or length." }
             }
             let screen = decode_batch(data, at + 2, at + 2 + n)?
-            if DECODE_FIRST == 6 && (tick != 0 || screen == 0 || data[screen + 1] == 0) {
+            if DECODE_FIRST == 7 && (tick != 0 || screen == 0 || data[screen + 1] == 0) {
                 fail Refused { message: "A save belongs only at the start of a recording." }
             }
             if tick == 0 && screen != 0 {

@@ -62,6 +62,9 @@ test "the checking program has the settings of the game" {
     let quads = typed_entry("@GAME@ @KEYS@ @POLICIES@ @HISTORY@ @PROFILE@ @PICTURE@ @DRAWS@ @PACKETS@ @LIST@ [@INBOX@]", typed_game())
     assert quads == "g 7 2 32 255 rend.Canvas true true true []"
     let rules = typed_entry("@RULES@", typed_game())
+    assert typed_entry("[@REASON@]", typed_game()) == "[0u32]"
+    let asking = std.json.Value.parse(r#"{"name":"g","history":70,"pictures":{"places":3},"messages":{"words":2,"queue":4,"server":{"part":16}}}"#)?
+    assert typed_entry("@REASON@", asking) == "side.notes[52]"
     assert rules.contains("width: 320, height: 180, keys: 7, policies: 2")
     assert rules.contains("saves: true")
     assert rules.contains("primary: 4, secondary: 0, confirm: 0, left: 1, right: 2, up: 0, down: 0")
@@ -78,6 +81,9 @@ test "a problem becomes the sentence that the web build has" {
         ("closed", "the world refused to open"),
         ("refused 5 2 8", "tick 5 refused policy still 8"),
         ("refused 6 0 3", "tick 6 refused keys 3"),
+        ("refused 6 0 3 0", "tick 6 refused keys 3"),
+        ("refused 6 0 3 4294967295", "World asked for more in one tick than messages.requests in export.json allows. Raise it, up to 64, or ask for less."),
+        ("refused 6 0 3 4294967294", "World asked for something with more words than messages.words in export.json allows. Raise it, up to 1024."),
         ("reset 8", "World.foes[0][0].kind depends on what the memory held before the run. reset must assign every field. The surest way is w = World { seed }."),
         ("step 0 12", "World.tick depends on what the memory held before tick 12. A step may only store values it worked out from the world and the input."),
         ("profile 0 3", "World.profile gives 0 for a run that opened with profile 3, and reset builds another world from it. Return the bits of tape.profile that reset reads."),

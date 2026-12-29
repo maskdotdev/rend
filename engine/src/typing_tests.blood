@@ -9,6 +9,9 @@ test "a line has one byte count, no hidden suffix and complete UTF-8" {
     assert !valid_line([7, 0, 1, 13])
     assert !valid_line([7, 0, 1, 10])
     assert !valid_line([7, 0, 0xffffffff])
-    assert !valid_line([7, 3, 0])
+    assert valid_line([7, 3, 0])
+    assert !valid_line([7, 3, 1, 0x61]) // the focus has no text
+    assert !valid_line([7, 3, 0, 0])
+    assert !valid_line([7, 4, 0])
     assert !valid_line([0, 0, 0])
 }

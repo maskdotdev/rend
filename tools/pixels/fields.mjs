@@ -16,11 +16,32 @@ export const viewOf = words => new DataView(words.buffer, words.byteOffset, word
 
 /**
  * Every number of a world in memory order, as { path, kind, read(view) }. With `most`, an array shows only that
- * many entries and `left` counts the others by the name of their array.
+ * many entries and `left` counts the others by the name of their array. `facts` are those that the world was built with.
+ * They name what a rend.Server holds: server.goods[3][1] is a word of the fourth row, and undefined while the list is shorter.
  */
-export function readFields(type, most = Infinity) {
+export function readFields(type, most = Infinity, facts = []) {
   const fields = [], left = {}
+  function server(type, at, path) {
+    const kind = "uint32_t", place = name => at + type.fields.find(field => field.name === name).at, word = at => view => view.getUint32(at, true)
+    let words = place("words"), order = place("order")
+    for (const field of type.fields.filter(({ counts }) => !counts.length)) entries(field.type, field.counts, at + field.at, `${path}.${field.name}`)
+    for (const [k, { name, rows, wide }] of facts.entries()) {
+      const own = `${path}.${name}`, count = place("counts") + 4 * k, across = Math.min(wide, most)
+      fields.push({ path: own + ".count", kind, read: word(count) })
+      if (rows) fields.push({ path: own + ".total", kind, read: word(place("totals") + 4 * k) })
+      for (let i = 0; i < Math.min(rows || 1, most); i++) for (let j = 0; j < across; j++) {
+        const slot = order + 2 * i, column = words + 4 * j, step = 4 * wide
+        fields.push(rows ? { path: `${own}[${i}][${j}]`, kind, read: view => i < view.getUint32(count, true) ? view.getUint32(column + step * view.getUint16(slot, true), true) : undefined }
+          : { path: `${own}[${j}]`, kind, read: word(column) })
+      }
+      if (rows > most) left[own] = rows - most
+      if (!rows && wide > most) left[own] = wide - most
+      words += 4 * (rows || 1) * wide
+      order += 2 * (rows + rows % 2)
+    }
+  }
   function add(type, at, path) {
+    if (type.name === "rend_Server" && facts.length) return server(type, at, path)
     if (!type.fields) {
       const read = readers[type.kind]
       fields.push({ path, kind: type.kind, read: view => read(view, at) })
@@ -41,6 +62,7 @@ export function readFields(type, most = Infinity) {
 /** A field's value as JSON can hold it. A 64-bit number too large for JSON becomes text, and a float the shortest
  *  number that means the same to the field. */
 export function plain(value, kind) {
+  if (value === undefined) return null // a row that is not there
   if (typeof value === "bigint") return Number.isSafeInteger(Number(value)) ? Number(value) : String(value)
   if (typeof value !== "number") return value
   if (!Number.isFinite(value)) return String(value)

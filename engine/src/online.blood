@@ -1,0 +1,57 @@
+namespace rend.play
+
+// Between the session and the rend.Server in a world. Only a project with messages.requests or messages.facts compiles it.
+
+priv fn server_part(words: u64) -> u64 { words - PLACES - SERVER }
+
+// Where the facts are in the batch, which has at most one such message, and where they end.
+priv fn facts_at(box: Inbox, h: [u32]) -> (u64, u64) {
+    let at = NOTES + 2 + box.words.to_u64()
+    let end = at + h[NOTES].to_u64()
+    while at < end {
+        let next = at + 2 + h[at + 1].to_u64()
+        if h[at] == rend.TOLD { return (at + 2, next) }
+        at = next
+    }
+    (0, 0)
+}
+
+// These take the slice with the world and not the world. The compiler keeps room for a whole one in the frame of whoever passes it, even
+// in a branch that never runs, and a world can have megabytes.
+fn sound_facts<W: Game>(box: Inbox, mut r: [W], mut h: [u32]) -> bool {
+    let (at, end) = facts_at(box, h)
+    at == 0 || W.server(mut r[0], rend.PART_CHECK, mut h[at..end]) != 0
+}
+
+// Facts come before every other message of the tick, wherever they are in the batch, so what arrives with them can speak of them.
+fn hear<W: Game>(box: Inbox, mut r: [W], mut h: [u32], mut o: [u32]) {
+    let (at, end) = facts_at(box, h)
+    if at == 0 { return }
+    o[rend.pixels.FLAGS] |= rend.pixels.DIRTY
+    let told = W.server(mut r[0], rend.PART_TAKE, mut h[at..end])
+    for fact in 0..32u32 { if told >> fact & 1 != 0 { W.told(mut r[0], fact) } }
+}
+
+fn begin<W: Game>(mut r: [W], mut h: [u32]) {
+    let at = server_part(h.len())
+    let _ = W.server(mut r[0], rend.PART_OPEN, mut h[at..])
+}
+
+fn leave<W: Game>(mut r: [W], mut h: [u32]) -> bool {
+    let at = server_part(h.len())
+    W.server(mut r[0], rend.PART_LEAVE, mut h[at..]) != 0
+}
+
+/// A campaign worker has no adapter. What a game asks for goes nowhere there, but too much is an error as everywhere.
+pub fn unheard<W: Game>(mut w: W) -> bool {
+    let part: [u32; 2] = [0; 2]
+    W.server(mut w, rend.PART_LEAVE, mut part) != 0
+}
+
+/// Adds a message to the batch that turns the facts of this world into those which the host wants, and returns its length. It is 0
+/// when the world already holds them. The world itself stays as it is until the tick takes the batch.
+pub fn facts<W: Game>(mut r: [W], mut h: [u32]) -> u32 {
+    if SERVER == 0 || r.len() != 1 || h.len() < NOTES + SERVER + PLACES { return 0 }
+    let end = h.len() - PLACES
+    W.server(mut r[0], rend.PART_COMPARE, mut h[NOTES..end])
+}

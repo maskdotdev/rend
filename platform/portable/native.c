@@ -62,6 +62,9 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
     static const uint8_t cells[VM_METHODS] = {
         [VM_OPEN] = 12, [VM_ADVANCE] = 12, [VM_PREPARE] = 4, [VM_DRAW] = 15, [VM_ROUTE] = 4, [VM_START] = 2,
         [VM_TAKE] = 5, [VM_PROFILE] = 2, [VM_BLEND] = 5, [VM_KEYS] = 5, [VM_CANCEL] = 4, [VM_REST] = 2,
+#ifdef REND_FACTS
+        [VM_FACTS] = 4,
+#endif
     };
     if ((unsigned)method >= VM_METHODS || count != cells[method]) return fail(error, "invalid session call");
 #define S(i) vm_view(game, (Slice){c[i], 0}), c[(i) + 1]
@@ -84,6 +87,9 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
     case VM_KEYS: result = rend_keys(c[0], c[1], c[2], S(3)); break;
     case VM_CANCEL: rend_cancel(c[0], c[1], S(2)); break;
     case VM_REST: rend_rest(S(0)); break;
+#ifdef REND_FACTS
+    case VM_FACTS: result = rend_facts(S(0), S(2)); break;
+#endif
     default: break;
     }
 #undef S

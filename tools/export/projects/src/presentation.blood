@@ -106,7 +106,7 @@ priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, config:
         fail draw_bad(config, "needs a renderer (quads, pixels, sprites or stage)")
     }
     if !given.is_object() { fail draw_bad(config, "needs presentation settings") }
-    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "squares", "sharp"] }
+    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp"] }
         else if stage { ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] }
         else if renderer == "sprites" { ["atlas"] } else { [] }
     for name in core_keys(given) {
@@ -117,6 +117,7 @@ priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, config:
     let squares = draw_switch(given, "squares", config, "presentation.squares")?
     if squares && !pictures { fail draw_bad(config, "needs pictures for presentation.squares") }
     let clips = draw_switch(given, "clips", config, "clips")?
+    let outlines = given.get_view("outlines").is_none() || draw_switch(given, "outlines", config, "outlines")?
     let sharp = draw_switch(given, "sharp", config, "sharp")?
     if sharp && draw_truthy(given.get("fragment") ?? .Null) {
         fail draw_bad(config, "cannot use a custom shader with a sharp atlas")
@@ -178,6 +179,7 @@ priv fn draw_shown(renderer: str, given: std.json.Value, pictures: bool, config:
         out.push("quads", std.json.Value.from_u64(most))
         if sharp { out.push("sharp", .Bool { value: true }) }
         if clips { out.push("clips", .Bool { value: true }) }
+        if !outlines { out.push("outlines", .Bool { value: false }) }
         if squares { out.push("squares", .Bool { value: true }) }
         // The list of rend.Canvas, a header and then the quads.
         let slots = if clips { DRAW_CLIP_SLOTS } else { 0 }

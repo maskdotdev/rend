@@ -1,6 +1,9 @@
 namespace rend.play
 
-// A message carries a field, a state and a byte count, then the UTF-8 line, low byte first.
+const FOCUSED: u32 = 3
+
+// A message carries a field, a state and a byte count, then the UTF-8 line, low byte first. A field that has just got the focus
+// has no line with it, since the world may change its own before the message is there.
 priv fn unpack_line(data: [u32], mut text: [u8]) {
     for i in 0..text.len() {
         text[i] = ((data[3 + i / 4] >> ((i % 4).to_u32() * 8)) & 255).to_u8()
@@ -8,8 +11,9 @@ priv fn unpack_line(data: [u32], mut text: [u8]) {
 }
 
 fn valid_line(data: [u32]) -> bool {
-    if data.len() < 3 || data[0] == 0 || data[1] > 2 { return false }
+    if data.len() < 3 || data[0] == 0 || data[1] > FOCUSED { return false }
     let n = data[2].to_u64()
+    if data[1] == FOCUSED { return n == 0 && data.len() == 3 }
     let text: [u8; 200] = [0; 200]
     if n > text.len() || data.len() != 3 + (n + 3) / 4 { return false }
     if n % 4 != 0 && data[data.len() - 1] >> ((n % 4).to_u32() * 8) != 0 { return false }
@@ -19,6 +23,7 @@ fn valid_line(data: [u32]) -> bool {
 }
 
 fn type_line<W: Game>(mut w: W, data: [u32]) {
+    if data[1] == FOCUSED { W.focused(mut w, data[0]); return }
     let n = data[2].to_u64()
     let text: [u8; 200] = [0; 200]
     unpack_line(data, mut text[..n])

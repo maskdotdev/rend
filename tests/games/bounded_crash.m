@@ -20,7 +20,7 @@ static int interrupted_rename(int from, const char *old, int to, const char *nex
 #define REND_GAME_ID "games.test.satchel"
 #define REND_SAVE "SatchelTrial"
 #define REND_SAVE_SCHEMA 2
-#define TAPE_BAG 6
+#define TAPE_BAG 7
 #define TAPE_MESSAGE_WORDS 16
 #define renameat interrupted_rename
 #include "../../platform/native/macos/pixel_saves.h"
