@@ -1,4 +1,4 @@
-// node tests/pixels/metal.mjs [lists|materials|swarm|faults|pacing ...] [cpu|webkit|chrome|chromium|firefox|edge ...]
+// node tests/pixels/metal.mjs [lists|materials|swarm|faults|pacing|masks ...] [cpu|webkit|chrome|chromium|firefox|edge ...]
 // Draws lists with the Mac player's Metal renderer and compares every pixel with the CPU reference and with the web
 // renderer in a browser, within the limits of docs/drawing.md. The swarm and the faults also plant mistakes and
 // expect the comparison to find each. Pacing plants a slow display and checks how the player waits for it. Every part
@@ -18,10 +18,10 @@ import { backgroundBytes, opened, packAtlas, quadShader } from "../../tools/pixe
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { water } from "../shade/scenes.mjs"
-import { BACKDROP, crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
+import { ADD, BACKDROP, FINE, GLOW, crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 const project = await sized(swarm()), art = await artwork(project), macos = join(root, "platform/native/macos")
-const parts = ["lists", "materials", "swarm", "faults", "pacing"], asked = process.argv.slice(2), named = asked.filter(word => !parts.includes(word)), others = named.length ? named : ["cpu", "webkit"]
+const parts = ["lists", "materials", "swarm", "faults", "pacing", "masks"], asked = process.argv.slice(2), named = asked.filter(word => !parts.includes(word)), others = named.length ? named : ["cpu", "webkit"]
 const wanted = part => asked.includes(part) || !asked.some(word => parts.includes(word))
 const dir = mkdtempSync(join(tmpdir(), "rend-metal-")), kept = join(root, ".rend/qa/metal")
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }))
@@ -49,7 +49,7 @@ async function program(name, code, edit) {
   writeFileSync(join(folder, "project.h"), header(project))
   writeFileSync(join(folder, "quads_metal.h"), shaders({ ...code, metal: text }))
   execFileSync("xcrun", ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
-    ...(name === "pacing" ? ["-DREND_QA"] : []), ...(code.vertex.includes("uBoxes") ? ["-DREND_CLIPS"] : []),
+    ...(name === "pacing" || name === "masks" ? ["-DREND_QA"] : []), ...(code.vertex.includes("uBoxes") ? ["-DREND_CLIPS"] : []),
     "-I", folder, "-I", macos, join(root, `tests/pixels/${name}.m`), join(macos, "pixel_quads.m"), join(macos, "image.c"),
     ...["Foundation", "Metal", "QuartzCore", "ImageIO", "CoreGraphics"].flatMap(name => ["-framework", name]), "-lz", "-o", exe], { stdio: "inherit" })
   return { folder, exe }
@@ -156,6 +156,36 @@ if (wanted("faults")) {
   const edits = { "everything is upside down": text => text.replace(/\(1\.0f - (\(place_\d+\.y \* 2\.0f\))\)/, "($1 - 1.0f)"),
     "sprites are read half a texel away": text => text.replace(/clamp\(place_\d+,/, "0.5f + $&") }
   await Promise.all(Object.entries(edits).map(async ([name, edit]) => found(name, right, (await player(plain, edit))(small, [job])[0], job.w)))
+}
+if (wanted("masks")) {
+  const { folder, exe } = await program("masks", plain), file = name => join(folder, name)
+  writeFileSync(file("art"), block(plain, ...small))
+  const stage = { width: 320, height: 180 }, args = [file("art")]
+  const burst = Array.from({ length: 1024 }, (_, i) => quad({ kind: GLOW, flags: i % 3 ? ADD : 0, x: i * 71 % 320, y: i * 41 % 180,
+    w: 89, h: 77, color: i % 2 ? 0x5244ba07 : 0xc392120b }))
+  const panel = { x: 104.25, y: 64, w: 112, h: 124, color: 0x205c41ff }
+  const left = quad(panel), right = quad({ ...panel, x: 216.75, y: 106, color: 0x803936ff }), front = quad({ ...panel, x: 141, y: 87 })
+  const test = (name, tail, expected, w = 641, h = 397, scene = stage, behind = burst) => {
+    const quads = [quad({ x: 160, y: 90, w: 320, h: 180, color: 0x17202dff }), ...behind, ...tail]
+    args.push(String(w), String(h), String(expected))
+    // An invisible last quad prevents a solid suffix without moving any edge or changing the glow strips.
+    for (const control of [false, true]) {
+      const path = file(name + (control ? "-control" : ""))
+      if (control) quads.push(quad({ ...panel, color: 0 }))
+      writeFileSync(path, Buffer.from(list(scene, quads).buffer))
+      args.push(path)
+    }
+  }
+  test("overlapping colors", [left, right, front], 3, 320, 180)
+  test("half pixel gap", [left, right], 2, 960, 540)
+  test("bars and interrupted run", [left, ...burst.slice(2, 5), right], 1)
+  for (const [name, props] of Object.entries({ translucent: { color: 0x000000fe }, additive: { flags: ADD }, fine: { flags: FINE },
+    turned: { turn: 100 }, clipped: { clip: 1 }, tiny: { w: 3, h: 5 } }))
+    test(name, [quad({ ...panel, ...props })], 0, 641, 397, { ...stage, boxes: [[31, 16, 104, 126]] })
+  test("lit", [left], 0, 640, 360, { ...stage, lit: 100, dusk: 0x221122ff })
+  test("sparse", [left], 0, 320, 180, stage, burst.slice(0, 800))
+  execFileSync(exe, args, { env: { ...process.env, MTL_DEBUG_LAYER: "1" }, stdio: "inherit" })
+  console.log("Metal kept drawing order behind opaque panels through gaps, overlap, clipping, resize and trim")
 }
 if (wanted("pacing")) {
   const { folder, exe } = await program("pacing", plain), files = ["art", "list", "broken"].map(name => join(folder, name))

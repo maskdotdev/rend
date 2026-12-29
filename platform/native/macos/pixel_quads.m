@@ -38,7 +38,9 @@ typedef struct { float stage[2], screen[2], time, unused; } Uniforms; // Metal r
 
 static id<MTLDevice> card;
 static id<MTLCommandQueue> queue;
-static id<MTLRenderPipelineState> quads, lights, cover;
+static id<MTLRenderPipelineState> quads, lights, cover, masked;
+static id<MTLDepthStencilState> mark, outside;
+static id<MTLTexture> stencil;
 static id<MTLSamplerState> samplers[MAX_PAGES + 1]; // For the atlas and its copies, and for a picture without any.
 static id<MTLTexture> pictures[MAX_PAGES + 1], light, away;
 static unsigned pages;
@@ -65,6 +67,7 @@ void (^quads_timed)(double seconds);
 void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>);
 double quads_waited;
 QuadDelays quads_delays;
+unsigned quads_masked;
 static bool resuming;
 static long waited(dispatch_group_t resource, dispatch_time_t until) {
     const double began = CACurrentMediaTime();
@@ -157,6 +160,17 @@ static id<MTLLibrary> library(NSString *source, MTLMathMode mode, NSError **erro
     return [card newLibraryWithSource:source options:options error:error];
 }
 
+// The last opaque panels write both their color and a 1. Everything behind them
+// keeps its own blend order but only passes where the stencil is still clear.
+static id<MTLDepthStencilState> stencil_state(bool writing) {
+    MTLStencilDescriptor *test = [MTLStencilDescriptor new];
+    test.stencilCompareFunction = writing ? MTLCompareFunctionAlways : MTLCompareFunctionNotEqual;
+    if (writing) test.depthStencilPassOperation = MTLStencilOperationReplace;
+    MTLDepthStencilDescriptor *form = [MTLDepthStencilDescriptor new];
+    form.frontFaceStencil = form.backFaceStencil = test;
+    return [card newDepthStencilStateWithDescriptor:form];
+}
+
 static id<MTLRenderPipelineState> pipeline(id<MTLLibrary> places, id<MTLLibrary> colors, NSString *name, MTLPixelFormat format,
                                            MTLBlendFactor source, MTLBlendFactor under, NSError **error) {
     MTLRenderPipelineDescriptor *form = [MTLRenderPipelineDescriptor new];
@@ -178,7 +192,15 @@ static id<MTLRenderPipelineState> pipeline(id<MTLLibrary> places, id<MTLLibrary>
         quad.layouts[1].stepFunction = MTLVertexStepFunctionPerInstance;
         form.vertexDescriptor = quad;
     }
-    return [card newRenderPipelineStateWithDescriptor:form error:error];
+    id<MTLRenderPipelineState> state = [card newRenderPipelineStateWithDescriptor:form error:error];
+    if (state && [name isEqual:@"rend"] && format == MTLPixelFormatBGRA8Unorm && [card supportsFamily:MTLGPUFamilyApple1]) {
+        // Optional, with exactly the same shaders and blend. A device without tile storage uses the ordinary pass.
+        form.stencilAttachmentPixelFormat = MTLPixelFormatStencil8;
+        masked = [card newRenderPipelineStateWithDescriptor:form error:NULL];
+        mark = stencil_state(true);
+        outside = stencil_state(false);
+    }
+    return state;
 }
 
 static bool open_queue(char *error) {
@@ -203,6 +225,7 @@ bool quads_trim(bool hidden, double now) {
     for (unsigned i = 0; i < FRAMES; ++i) if (dispatch_group_wait(reading[i], DISPATCH_TIME_NOW)) return false;
     queue = nil;
     light = nil;
+    stencil = nil;
     away = nil;
     return true;
 }
@@ -344,12 +367,18 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
     return true;
 }
 
-static id<MTLRenderCommandEncoder> onto(id<MTLCommandBuffer> work, id<MTLTexture> target, MTLClearColor color) {
+static id<MTLRenderCommandEncoder> onto(id<MTLCommandBuffer> work, id<MTLTexture> target, MTLClearColor color,
+                                          id<MTLTexture> mask) {
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = target;
     pass.colorAttachments[0].loadAction = MTLLoadActionClear;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     pass.colorAttachments[0].clearColor = color;
+    if (mask) {
+        pass.stencilAttachment.texture = mask;
+        pass.stencilAttachment.loadAction = MTLLoadActionClear;
+        pass.stencilAttachment.storeAction = MTLStoreActionDontCare;
+    }
     return [work renderCommandEncoderWithDescriptor:pass];
 }
 
@@ -394,7 +423,7 @@ static void shine(id<MTLCommandBuffer> work, Uniforms uniforms, uint32_t from, u
     }
     uniforms.screen[0] = across;
     uniforms.screen[1] = down;
-    id<MTLRenderCommandEncoder> to = onto(work, light, MTLClearColorMake(part(dusk, 24), part(dusk, 16), part(dusk, 8), 1));
+    id<MTLRenderCommandEncoder> to = onto(work, light, MTLClearColorMake(part(dusk, 24), part(dusk, 16), part(dusk, 8), 1), nil);
     place(to, lights, &uniforms);
     [to setBlendColorRed:0.5 green:0.5 blue:0.5 alpha:0.5];
     draw(to, from, count, false);
@@ -421,6 +450,30 @@ static bool prepare_list(char *error) {
     return true;
 }
 
+// Bound the search even for a list of nothing but solids. Require at least one
+// panel as large as 1/64 of the stage so a thin rule over a crowd costs nothing.
+static uint32_t panels(const uint32_t *words, uint32_t count, id<MTLTexture> target) {
+    if (!masked || !mark || !outside) return 0;
+    const uint64_t stage = (uint64_t)words[WIDTH] * words[HEIGHT];
+    uint32_t n = 0;
+    bool large = false;
+    for (; n < MIN(count, 32u); n++) {
+        const uint32_t *q = words + FIRST + (count - 1 - n) * QUAD;
+        if (q[7] || q[6] || (q[5] & 255) != 255) break;
+        const uint64_t x = (q[2] & 65535) | (q[0] >> 24) << 16, y = (q[2] >> 16) | (q[1] >> 24) << 16;
+        large |= (x * y >> 8) >= stage; // Both sides in 128ths.
+    }
+    if (!large) return 0;
+    if (stencil.width != target.width || stencil.height != target.height) {
+        MTLTextureDescriptor *form = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatStencil8
+                                                                                         width:target.width height:target.height mipmapped:NO];
+        form.storageMode = MTLStorageModeMemoryless;
+        form.usage = MTLTextureUsageRenderTarget;
+        stencil = [card newTextureWithDescriptor:form];
+    }
+    return stencil ? n : 0;
+}
+
 // On screen the layer already fits the stage. Fitting it twice can lose a pixel on odd sizes.
 // A capture keeps the requested rectangle, including the bars.
 static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *error) {
@@ -440,10 +493,26 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
         quad_stage_fill(words + FIRST, width, height) : 0;
     const uint32_t start = fill ? 1 : 0;
     const bool glows = strips && quad_glows(words + FIRST, count, width, height, at[2], at[3]);
+    // The extra draw rarely pays on short lists. A smaller screen can still have a dense crowd
+    // even when the extra glow vertices would cost too much. Never cross the lighting pass.
+    uint32_t front = 0;
+    if (!lit && strips && count >= 1024 && (glows ||
+        (at[2] < width && quad_glows(words + FIRST, count, width, height, width, height)))) {
+        front = panels(words, count, target);
+    }
+#ifdef REND_QA
+    quads_masked = front;
+#endif
     id<MTLRenderCommandEncoder> to = onto(work, target, MTLClearColorMake(
-        (fill >> 24) / 255.0, (fill >> 16 & 255) / 255.0, (fill >> 8 & 255) / 255.0, 1));
+        (fill >> 24) / 255.0, (fill >> 16 & 255) / 255.0, (fill >> 8 & 255) / 255.0, 1), front ? stencil : nil);
     [to setViewport:(MTLViewport){at[0], at[1], at[2], at[3], 0, 1}];
-    place(to, quads, &uniforms);
+    place(to, front ? masked : quads, &uniforms);
+    if (front) {
+        [to setStencilReferenceValue:1];
+        [to setDepthStencilState:mark];
+        draw(to, count - front, front, glows);
+        [to setDepthStencilState:outside];
+    }
     if (lit) {
         draw(to, start, lit - start, glows);
         [to setRenderPipelineState:cover];
@@ -453,7 +522,7 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
         place(to, quads, &uniforms);
     }
     const uint32_t from = lit ? lit : start;
-    draw(to, from, count - from, glows);
+    draw(to, from, count - front - from, glows);
     [to endEncoding];
     dispatch_group_t done = reading[turn];
     [work addCompletedHandler:^(id<MTLCommandBuffer> finished) {

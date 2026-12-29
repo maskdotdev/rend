@@ -44,4 +44,5 @@ typedef struct {
     unsigned list_misses, picture_misses, picture_checks, resumed;
 } QuadDelays;
 extern QuadDelays quads_delays;
+extern unsigned quads_masked; // Panels drawn first in the stencil pass.
 #endif
