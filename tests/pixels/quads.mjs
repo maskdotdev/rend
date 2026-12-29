@@ -123,19 +123,30 @@ try {
   }
   const split = fragment.includes("#define REND_SPLIT ")
   quads.load({ vertex, fragment, atlas: images, back: split ? [images[0], back] : back })
-  // A bad second material must leave the old programs and both backgrounds playable.
+  // Either material can fail. Discard both completed and still unqueried
+  // jobs, leaving the old programs and both backgrounds playable.
   if (split) {
     const created = new Set(), make = gl.createProgram.bind(gl), drop = gl.deleteProgram.bind(gl)
     gl.createProgram = () => { const p = make(); created.add(p); return p }
     gl.deleteProgram = p => { if (!created.delete(p)) throw Error("Deleted a live program"); drop(p) }
-    let rejected = false
-    try {
-      quads.load({ vertex, fragment: fragment + "\\n#ifdef REND_ABOVE\\n#error bad replacement\\n#endif\\n", atlas: images, back })
-    } catch (error) {
-      if (!error.message.includes("shader does not compile")) throw error
-      rejected = true
+    const link = gl.linkProgram.bind(gl), query = gl.getProgramParameter.bind(gl)
+    for (const pass of ["REND_BELOW","REND_ABOVE"]) {
+      let links = 0, rejected = false
+      gl.linkProgram = p => { links++; link(p) }
+      gl.getProgramParameter = (p,key) => {
+        if (key === gl.LINK_STATUS && links !== 3) throw Error("Waited before submitting all material passes")
+        return query(p,key)
+      }
+      try {
+        quads.load({ vertex, fragment: fragment + "\\n#ifdef " + pass + "\\n#error bad replacement\\n#endif\\n", atlas: images, back })
+      } catch (error) {
+        if (!error.message.includes("shader does not compile")) throw error
+        rejected = true
+      }
+      if (!rejected || created.size) throw Error("Did not discard all replacement programs")
     }
-    if (!rejected || created.size) throw Error("Did not discard all replacement programs")
+    gl.linkProgram = link
+    gl.getProgramParameter = query
     gl.createProgram = make
     gl.deleteProgram = drop
   }

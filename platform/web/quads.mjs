@@ -177,11 +177,22 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
 
   const header = () => gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
   let opening
+  // With a Blood hint submit just that variant. Without one submit the
+  // regular shader and all passes needed by the game's own materials.
   function begin(vertex, fragment, simple) {
     if (gl.isContextLost()) return
     const head = header()
-    const job = submit(head + vertex, head + (simple ? SIMPLE : "") + fragment, ["aPlace", "aStyle"])
-    job.head = head
+    const shader = source => submit(head + vertex, head + source, ["aPlace", "aStyle"])
+    if (simple === undefined) {
+      // An ordinary page can link all of its material passes together.
+      // Defer every status and uniform query until the images are decoded.
+      const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment
+      const parted = Number(SPLIT.exec(rest)?.[1] ?? Infinity)
+      const ways = ["", ...(painted ? parted < Infinity ? HALVES.map(half => ONLY + half) : [ONLY] : [])]
+      opening = { jobs: ways.map(way => shader(way + rest)), split: MATERIALS + parted }
+      return
+    }
+    const job = shader((simple ? SIMPLE : "") + fragment)
     opening = job
     return {
       program: job.made,
@@ -200,7 +211,7 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
     }
   }
   function discard() {
-    if (opening) gl.deleteProgram(opening.made)
+    if (opening) for (const job of opening.jobs ?? [opening]) gl.deleteProgram(job.made)
     opening = undefined
   }
 
@@ -233,21 +244,22 @@ export function createQuads(canvas, { preserve, pictures, gl = quadContext(canva
         throw Error(`This graphics card takes pictures of ${most} pixels a side at most, and the game has one of ${image.width} x ${image.height}`)
       }
     }
-    const head = opening?.head ?? header()
-    const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment, parted = Number(SPLIT.exec(rest)?.[1] ?? Infinity)
-    const ways = ["", ...(painted ? parted < Infinity ? HALVES.map(half => ONLY + half) : [ONLY] : [])]
-    const compile = way => link(head + vertex, head + way + rest, ["aPlace", "aStyle"])
+    if (!opening) begin(vertex, fragment)
     const next = []
-    try {
-      if (!opening) for (const way of ways) next.push(compile(way))
-    } catch (error) {
-      for (const linked of next) gl.deleteProgram(linked.program)
-      throw error
+    if (opening?.jobs) {
+      try {
+        while (opening.jobs.length) next.push(finish(opening.jobs.shift()))
+      } catch (error) {
+        for (const linked of next) gl.deleteProgram(linked.program)
+        discard()
+        throw error
+      }
+      split = opening.split
+      opening = undefined
     }
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
     for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
     ;[program, ...own] = next
-    split = MATERIALS + parted
     if (program) program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
     backgrounds = pages
     page = 0
@@ -482,6 +494,10 @@ export function quadPresenter(canvas, { display, preserve, gl, lost, restored, f
     // The packet's shader marker and the real Blood list must both agree.
     // A successful clear is the actual first frame, including letterboxing.
     const start = !shown && first && fragment.startsWith(VARIANTS) ? first.begin(quads, vertex, fragment, simple, fail) : undefined
+    if (!shown && !start) {
+      quads.begin(vertex, fragment)
+      quads.gl.flush()
+    }
     if (start?.replay) remember(first.words)
     // Only one deflated atlas may occupy staging memory at a time.
     let previous = Promise.resolve()

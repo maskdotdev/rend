@@ -18,7 +18,17 @@ function observe({ w, h, mode }) {
   const status = 0x91b1
   const old = new Set()
   let surface, lost = false
-  window.probe = { calls:[], stale:0, polls:0, draws:0, checks:0 }
+  window.probe = { images:0, calls:[], stale:0, polls:0, draws:0, checks:0 }
+  if (["decode","reject","restore"].includes(mode)) {
+    const decode = window.createImageBitmap
+    const gate = new Promise(resolve => { window.release = resolve })
+    window.createImageBitmap = async function(...args) {
+      const first = ++probe.images === 1
+      await gate
+      if (first && mode === "reject") throw Error("Rejected test bitmap")
+      return decode(...args)
+    }
+  }
   HTMLCanvasElement.prototype.getContext = function(type) {
     if (!surface && type === "webgl2" && this.id === "game") {
       surface = this
@@ -39,7 +49,6 @@ function observe({ w, h, mode }) {
     if (old.has(program) && lost) probe.stale++
     if ((mode === "lose" || mode === "resize") && key === status && !lost) {
       probe.polls++
-      old.add(program)
       return !!probe.release
     }
     if (key === this.LINK_STATUS) probe.checks++
@@ -55,11 +64,47 @@ function observe({ w, h, mode }) {
     gl[call] = function() {
       if (this.canvas === surface) {
         probe.calls.push(call)
+        if (call === "linkProgram" && !lost) old.add(arguments[0])
         if (call === "drawArraysInstanced") probe.draws++
       }
       return original.apply(this,arguments)
     }
   }
+}
+
+function restore() {
+  const extension = game.getContext("webgl2").getExtension("WEBGL_lose_context")
+  if (!extension) throw Error("Cannot test context restoration")
+  game.addEventListener("webglcontextlost", () => setTimeout(() => extension.restoreContext(),50), { once:true })
+  extension.loseContext()
+}
+
+// Keep both real bitmaps pending. A normal quad page submits its single
+// program first, and can drop it without a status query on decode failure.
+async function decodeOverlap(browser, url, mode) {
+  const page = await browser.newPage()
+  try {
+    await page.addInitScript(observe,{ w:128, h:64, mode })
+    await page.goto(url)
+    await page.waitForFunction(() => !failure.hidden || probe.images === 2)
+    assert.deepEqual(await page.evaluate(() => [probe.calls,probe.checks]),[["linkProgram"],0])
+    if (mode === "restore") {
+      await page.evaluate(() => game.addEventListener("webglcontextrestored", () => { probe.restored = true }, { once:true }))
+      await page.evaluate(restore)
+      await page.waitForFunction(() => probe.restored)
+    }
+    await page.evaluate(() => release())
+    await page.waitForFunction(() => !failure.hidden || window.rendTest)
+    const state = await page.evaluate(() => [probe.calls,probe.checks,failure.textContent])
+    if (mode === "reject") {
+      assert.deepEqual(state.slice(0,2),[["linkProgram","deleteProgram"],0])
+      assert.match(state[2],/Rejected test bitmap/)
+    } else {
+      const links = mode === "restore" ? ["linkProgram","linkProgram"] : ["linkProgram"]
+      assert.deepEqual(state,[[...links,"clear","drawArraysInstanced"],1,""])
+      assert.equal(await page.evaluate(() => probe.stale),0)
+    }
+  } finally { await page.close() }
 }
 
 // A real player has a non-preserving drawing buffer and a ResizeObserver.
@@ -129,12 +174,7 @@ async function verify(browser, url, ref, w, h, mode) {
     assert.deepEqual(before.calls,["clear","clear","clear","clear","linkProgram"])
     if (mode !== "lose") return
     assert.equal(before.checks,0)
-    await page.evaluate(() => {
-      const extension = game.getContext("webgl2").getExtension("WEBGL_lose_context")
-      if (!extension) throw Error("Cannot test context restoration")
-      game.addEventListener("webglcontextlost", () => setTimeout(() => extension.restoreContext(),50), { once:true })
-      extension.loseContext()
-    })
+    await page.evaluate(restore)
     await page.waitForFunction(() => !failure.hidden || probe.draws > 0)
     const after = await compare(page,ref,w,h)
     assert.equal(after.stale,0)
@@ -148,6 +188,7 @@ const dir = mkdtempSync(join(root,".rend/qa/opening-"))
 try {
   const home = join(dir,"walk"), manifest = join(home,"export.json"), file = join(home,"src/walk.blood")
   cpSync("tests/games/walk",home,{ recursive:true })
+  const plain = pathToFileURL(await web(readGame(home))).href+"?test"
   const config = JSON.parse(readFileSync(manifest))
   Object.assign(config.pictures,{ blocks:true,bake:true,mipFirst:true,residencyMiB:4 })
   writeFileSync(manifest,JSON.stringify(config))
@@ -166,12 +207,13 @@ try {
     const browser = await engine.launch(engine === chromium ?
       { args:["--use-angle=swiftshader","--enable-unsafe-swiftshader"] } : {})
     try {
+      for (const mode of ["decode","reject","restore"]) await decodeOverlap(browser,plain,mode)
       await verify(browser,url,ref,128,71,"serial")
       await verify(browser,url,ref,133,75,"fractional")
       await verify(browser,url,ref,171,80,"lose")
       await verify(browser,url,ref,128,64,"error")
       await resize(browser,url)
-      console.log(engine.name(),"exact clear, scissor, letterbox and shader pixels, lost and rejected links")
+      console.log(engine.name(),"image and shader overlap, exact clear, scissor, letterbox and shader pixels, lost and rejected links")
     } finally { await browser.close() }
   }
 } finally { rmSync(dir,{ recursive:true,force:true }) }
