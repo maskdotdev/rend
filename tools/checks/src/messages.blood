@@ -31,7 +31,7 @@ priv fn messages(root: str, browser: bool, portable: bool)
     need(wrong.code != 0 && wrong.err.contains("native Mac player cannot"), "The Mac player took a server: ${wrong.err}")?
     let devices = ran("${b.root}/rend", ["devices", place.clone(), "--on", "native"], b.outside, b.env)?
     // Devices play messages from a recording. Without one nothing plays, and the command must not pass.
-    need(devices.code == 1 && devices.out == "relay       not played, This game hears messages, and only a recording has some. Add --recording FILE.\n0 of 0 agree with the reference after 10000 ticks. 1 not played.\n",
+    need(devices.code == 1 && devices.out == "${text(plain, "name")?} not played, This game hears messages, and only a recording has some. Add --recording FILE.\n0 of 0 agree with the reference after 10000 ticks. 1 not played.\n",
         "./rend devices took a server: ${devices.out}${devices.err}")?
     let game = b.sized(plain)?
     let long = with_fields(game, parsed("{\"messages\":${at(far, "messages")?.encode()}}")?)

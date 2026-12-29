@@ -226,7 +226,7 @@ priv fn run(args: [str]) -> u8
         }
         if args.len() >= 3 && core_among(["new", "check", "tune", "proof", "fork", "replay", "inspect"], args[2]) {
             let result = if args[2] == "new" { starter(args[0], args[1], args[3..])? }
-                else if core_among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], args[3..])? }
+                else if core_among(["fork", "replay", "inspect"], args[2]) { recording_command(args[0], args[1], args[2], diagnose_args(args)[3..])? }
                 else if args[2] == "proof" { proof_command(args[0], args[1], args[3..])? }
                 else { assessment_command(args[0], args[1], args[2], args[3..])? }
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?

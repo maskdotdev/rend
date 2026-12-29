@@ -47,24 +47,23 @@ priv fn found(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.
     let project = b.project(b.home)?
     same(text(project, "name")?, name, "The name")?
     same(b.ask(["find", "${b.root}/examples/quiver"], "")?, b.ask(["find", "quiver"], "")?, "A game by its folder")?
-    let sources: Vec<str> = ["sources", name.clone(), text(project, "home")?, "game"]
-    let packages = at(parsed(b.ask(sources, "")?)?, "packages")?
+    let packages = at(parsed(b.ask(["staged", "game"], project.encode())?)?, "packages")?
     let homes: Vec<str> = []
     for i in 0..packages.len() { homes.push(text(packages, "$i.home")?) }
     need(homes.len() == 3 && homes[0].ends_with("/night garden") && homes[1] == "engine" && homes[2].ends_with("/night garden/luck"),
         "The game is made of ${std.text.join(homes, ", ")}")?
 
     let manifest = read("${b.home}/package.blood")?
-    wrong_manifest(b, sources, manifest.replace(name, "quiver"), "has the name of examples/quiver")?
-    wrong_manifest(b, sources, manifest.replace(name, "Moth"), "needs a lowercase name")?
+    wrong_manifest(b, manifest.replace(name, "quiver"), "has the name of examples/quiver")?
+    wrong_manifest(b, manifest.replace(name, "Moth"), "needs a lowercase name")?
     // The name can stand anywhere in the record.
     write("${b.home}/package.blood", "// name: \"old\"\n${manifest.replace("name: \"$name\", ", "").replace("] }\n", "], name: \"$name\" }\n")}")?
     same(text(b.project(b.home)?, "name")?, name, "A name at the end of the record")?
     copied("${b.home}/luck", b.kept("luck"))?
-    wrong_manifest(b, sources, manifest.replace(r#"path: "luck""#, r#"path: "../luck""#), "must be in this repository or the game's folder")?
+    wrong_manifest(b, manifest.replace(r#"path: "luck""#, r#"path: "../luck""#), "must be in this repository or the game's folder")?
     let link = "${b.home}/src/link.blood"
     need(ran("/bin/ln", ["-s", b.kept("luck/src/luck.blood"), link.clone()], b.outside, [])?.code == 0, "Cannot make a link")?
-    let linked = b.asked(sources, "")?
+    let linked = b.asked(["staged", "game"], project.encode())?
     need(linked.code != 0 && in_order(linked.err, ["link.blood must be ", " without links"]), "A link is no source: ${linked.err}")?
     try { std.sys.Fs.remove(link)? } catch { e => fail file_trouble(e) }
     let nothing = b.asked(["game", b.outside.clone()], "")?
@@ -80,12 +79,12 @@ priv fn found(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.
     try { std.sys.Fs.remove_tree(twin)? } catch { e => fail file_trouble(e) }
 }
 
-priv fn wrong_manifest(b: Bench, sources: [str], text: str, says: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+priv fn wrong_manifest(b: Bench, text: str, says: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     let file = "${b.home}/package.blood"
     let before = read(file)?
     write(file, text)?
     let game = b.asked(["game", b.home.clone()], "")?
-    let done = if game.code == 0 { b.asked(sources, "")? } else { game }
+    let done = if game.code == 0 { b.asked(["staged", "game"], game.out)? } else { game }
     write(file, before)?
     need(done.code != 0 && done.err.contains(says), "This manifest should be refused with '$says': $text ${done.err}")?
 }
