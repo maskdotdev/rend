@@ -377,6 +377,33 @@ Removing bitmap decoding also exposed more link wait. The first changed launches
 
 The small adaptive fixture gained 1,046 bytes offline, 636 bytes in the online index and 4 bytes in the macOS zip. Six other pairs on Chromium Metal used 1,114,112 bytes of Wasm memory each. Median peak renderer RSS was 143.72 → 143.40 MiB. Sampling began at player readiness and continued every 30 ms through image loading, excluding the GPU process and earlier startup allocations.
 
+#### Asynchronous shaders and the opening frame
+
+On an ordinary web export the quad renderer submits the base shader and every required material pass before decoding the first bitmaps. It flushes once and waits for the images before asking for status or uniforms. A failed image drops every pending program. If a material fails, the renderer releases both the completed and the unchecked programs from that batch. A live replacement keeps the last working materials until the entire new batch succeeds.
+
+For [adaptive quad exports](worlds.md#show-the-opening-frame-during-shader-compilation), the web and portable players use [one Blood function](../platform/stream/src/clears.blood) to examine the actual first draw list. They supply the fitted viewport and 40 words of scratch space. At most eight opaque rectangles qualify. The plan preserves order, clips to the viewport and joins adjacent same-color tiles. Every visible edge must be integral. A single refusal discards the whole plan. The regular shaders handle other pictures, including sprites, lettering, lights and materials.
+
+The web player flushes an accepted picture before submitting the shader. The native GL player swaps the window first. Neither advances the game to obtain a cheaper frame. If the driver supports parallel compilation, the player checks completion before asking for link status or uniforms. The [web delay](../platform/stream/src/opening.blood) starts at zero and increases to 16 ms. An unsupported browser gives an already painted picture one 16 ms interval before checking the link. Without a completion query, native GL joins the shader at the next draw that needs it. Either driver may still block inside a compile, link or draw call.
+
+The last visible picture keeps its input route while a program is pending. The player draws the current state when it can replace that picture. A failed compact shader falls back to the full program, and a failed full program reports the driver diagnostics. A lost context discards its jobs. Older portable modules without the opening export still use the shader. No tape, save or message format changed.
+
+Run `node --test tests/pixels/upload.mjs` to compare both compiled Blood paths with independent CPU pixels. `node tests/pixels/opening.mjs` checks real Chromium and WebKit surfaces including resizing, context loss and rejected links. `node tests/pixels/gpu.mjs --compact --gl --browser` holds programs pending across picture arrivals and checks the recorded run independently. Add `--startup` to the GL probe to time each opening in a fresh process. Use `node tests/pixels/mip-time.mjs FILE.webp 0 --startup --completion` with a local 2048 × 2048 image for input at player attachment. Replace `0` with `150` for a short title interval or add `--slow-cpu` for Chromium's 4× CPU slowdown.
+
+In a diagnostic build on Linux arm64, Mesa completed the compact program on the first query. An instrumented repeat withheld that result for 23 polls. Walk cleared a 960 × 480 viewport before submitting the shader and finished both runs at hash `412284216` after 480 recorded inputs. The older module skipped the clear and reached the same hash. The macOS player, iPhone simulator and Android emulator also verified this recording. The Android test launcher supplied the replay arguments with the exported libraries and assets unchanged. Physical handset timing remains unverified.
+
+For ordinary pages, ten alternating pairs per game and browser compared `b412032` and `f98a4b7`. Each opened a fresh browser at 960 × 540 with seed 2 and polled a GPU fence after the first frame. The table gives medians in milliseconds. Other builds were running and median CPU idle time was 7%.
+
+| Ordinary web export | Time inside the first link check | Navigation to first completed picture |
+| --- | ---: | ---: |
+| Riftfall, WebKit | 6 → 0 | 204 → 188 |
+| Riftfall, Chromium Metal | 5.7 → 1.4 | 119.9 → 116.1 |
+| Riftfall, Chromium Metal with 4× CPU slowdown | 8.7 → 2.5 | 421.4 → 385.4 |
+| Walk, WebKit | 6.5 → 0 | 98 → 82 |
+| Walk, Chromium Metal | 5.5 → 1.3 | 76.7 → 79.3 |
+| Walk, Chromium Metal with 4× CPU slowdown | 7 → 1.6 | 192.2 → 195.3 |
+
+The shorter link wait did not guarantee a faster frame. We dropped a similar experiment on ordinary native GL. Across ten pairs its median from context creation through readback went from 77.9 to 78.9 ms on Riftfall and 28.4 to 30.8 ms on Walk. Every output pixel matched.
+
 #### Artwork measurements
 
 Local Apple silicon medians compare the Canvas tools from `8aa6500` with the Blood tools from `0062055`. Alternate the order each round, use warm compiler caches and start a fresh Node process for every run. Peak RSS is the Node host high-water mark. It excludes separate Blood workers. These timings measure offline asset preparation.

@@ -614,6 +614,14 @@ The same setting enables [adaptive uploads](engineering-plan.md#adaptive-uploads
 
 With this setting, the loader also learns repeated file transitions. It can predict one preview even without a `prefetch` list. A route supplies a starting guess and a fallback. Pressure suppresses new predictions. The prediction history lives in the presenter and never enters a recording.
 
+#### Show the opening frame during shader compilation
+
+Packaged quad games with `pictures.residencyMiB` can show their first picture while the graphics driver links the shader. Keep the opening list to at most eight opaque, axis-aligned `solid` rectangles if that suits the scene. Their visible edges must land on whole pixels at the actual display size. A single solid covering the stage works at any normal window size.
+
+Blood checks the whole list before the player paints it. A fractional edge, sprite, text, clip, light or material sends the picture through the shader instead. Keep drawing the scene the game needs. There is no separate splash asset, extra simulation step or change to recorded input. The last presented picture stays visible while a replacement program is pending.
+
+Measure [the first picture and the first playable sprite](engineering-plan.md#asynchronous-shaders-and-the-opening-frame) separately. A driver can defer work until the first textured draw.
+
 #### Choose which files to keep
 
 For a changing set of pictures, put `pages: rend.Pictures = rend.Pictures {}` in `World` in place of your arrays. It manages all the places by default. To keep place 0 for the game and let it manage places 1 and 2, use `rend.Pictures { first: 1, count: 2 }` and handle place 0 yourself in both callbacks.
