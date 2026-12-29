@@ -612,7 +612,7 @@ The budget adapts to the display and pressure signals. Treat it as a target for 
 
 The same setting enables [adaptive uploads](engineering-plan.md#adaptive-uploads). The player measures time spent submitting pixels and reduces the amount it sends when submissions are expensive or a frame is late. Compressed pages and RGBA fallbacks have separate limits. The player keeps the last complete level visible while finer detail arrives. Timing changes how quickly the picture sharpens. A replay still waits for the recorded arrival.
 
-With this setting, the loader also learns repeated file transitions. It can predict one preview even without a `prefetch` list. A route supplies a starting guess and a fallback. Pressure suppresses new predictions. The prediction history lives in the presenter and never enters a recording.
+With this setting, the loader also learns repeated file transitions. It can predict one preview even without a `prefetch` list. A route supplies a starting guess and a fallback. On the web, the loader can prepare the first preview while the game module opens. The first memory plan can reuse or cancel that work. [Measure when the first pictures and their finer versions finish drawing](engineering-plan.md#time-to-both-opening-pictures). Pressure suppresses new predictions. The prediction history lives in the presenter and never enters a recording.
 
 #### Show the opening frame during shader compilation
 
