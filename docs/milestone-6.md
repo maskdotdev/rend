@@ -19,7 +19,7 @@ For **Wispwake**, run `./rend export wispwake --player cartridge`. Tap the two s
 
 For the [lightweight Apple silicon player](milestone-7.md), add `--target macos --player blood` to a Sunskip export. It needs only WAMR from the two native libraries below. Use `--player both` for paired downloads. The default and the measurements on this page use SDL.
 
-Start with [Blood 0.0.26](../README.md#find-and-replay-a-bug-without-a-display), [Clang and wasm-ld](preview.md#set-up-a-workstation). The compact cartridges on this page also need Node.js 22.16+ and Python 3.9+. Native builds use Git, CMake 3.21+, a target compiler and `zip`. The first native build fetches pinned [SDL 3.4.20 and WAMR 2.4.6](../tools/lib/portable.sh). Set `SDL_SOURCE` and `WAMR_SOURCE` to existing Git checkouts of those commits to build with local sources. Later exports reuse each platform's build directory.
+Start with [Blood 0.0.26](../README.md#find-and-replay-a-bug-without-a-display), [Clang and wasm-ld](preview.md#set-up-a-workstation). `./rend export` and `./rend export check` need no Node.js. The measurements and tests on this page use Node.js 22.16+ and Python 3.9+. Native builds use Git, CMake 3.21+, a target compiler and `zip`. The first native build fetches pinned [SDL 3.4.20 and WAMR 2.4.6](../tools/lib/portable.sh). Set `SDL_SOURCE` and `WAMR_SOURCE` to existing Git checkouts of those commits to build with local sources. Later exports reuse each platform's build directory.
 
 ~~~sh
 # One compilation of the game, several independent packages on a Mac
@@ -56,7 +56,7 @@ The format below is frozen with Sunskip. **Start a new game as [a typed world](w
 
 1. Copy `examples/sunskip` to `examples/cove` and add `"examples/cove"` to `workspace.blood`. Change `sunskip` to `cove` in `package.blood` and the Blood namespaces. Keep the two exports `rend_frame` and `rend_step`. Update the namespace in `session.blood` too, and give the new game its own recording magic, extension and save names in `session.json`.
 2. Set `export.json` to `{"title":"Cove","id":"org.example.cove","renderer":"sprites","controls":"button"}`. Keep the ID unique and stable. It selects the save. The title names the executable. Use letters and digits, beginning with a letter.
-3. Edit the rules and tests, then run `./rend export cove --player cartridge` and `./rend export check cove`. A new game gets a frame and fast-step comparison. Add a game-specific playthrough to [the corpus](../tools/export/corpus.mjs) to enable `--runs`.
+3. Edit the rules and tests, then run `./rend export cove --player cartridge` and `./rend export check cove`. A new game gets a frame and fast-step comparison. Add a game-specific playthrough to [the corpus](../tools/export/projects/src/cartridge_corpus.blood) to enable `--runs`.
 
 The [arcade loop](../examples/sunskip/src/arcade.blood) owns the title, restart timing, button capture, suspension, score and best score. Implement `start`, `press`, `tick`, `draw`, `save` and `load`. The game gets eight private words inside a 32-word checkpoint. Put every value that determines the next action there. Time advances in 60 Hz ticks. Draw on a 320 × 180 canvas in back-to-front order with a 512 × 256 atlas. The renderer scales those coordinates to a 960 × 540 stage.
 
@@ -110,7 +110,7 @@ The sampler compares the installed APK with the receipt before sending any input
 ### Optional perspective scene
 
 ~~~sh
-node benchmarks/perspective/build.mjs
+benchmarks/perspective/build.sh
 node tests/export-depth.mjs .rend/perspective .rend/qa/runs/depth
 ~~~
 
@@ -147,7 +147,7 @@ The optional depth example was 66,373 bytes, or 37,289 bytes with gzip. Switchin
 
 ### Playing what shipped
 
-The [package checker](../tools/export/verify.mjs) played 40 downloads, ten targets for each game at two versions. Each download got one run comparing drawing and fast steps, then 99 fast runs checking each action against the first. All 4,000 runs matched. The [scripts](../tools/export/corpus.mjs) cover a cancelled press followed by a late release, a relaunch and three refusal cases per download. The refusal cases use a stale tick, a wrong schema and a damaged checkpoint.
+The [package checker](../tools/export/projects/src/cartridge_check.blood) played 40 downloads, ten targets for each game at two versions. Each download got one run comparing drawing and fast steps, then 99 fast runs checking each action against the first. All 4,000 runs matched. The [scripts](../tools/export/projects/src/cartridge_corpus.blood) cover a cancelled press followed by a late release, a relaunch and three refusal cases per download. The refusal cases use a stale tick, a wrong schema and a damaged checkpoint.
 
 | Game | Actions | Ticks | Final score | Frame hash |
 | --- | ---: | ---: | ---: | ---: |

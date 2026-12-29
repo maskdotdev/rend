@@ -19,7 +19,7 @@ priv fn export_portable(job: ExportJob, target: ExportTarget, stage: str, temp: 
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     let bundle = "$stage/session"
     let made = portable_bundle(job, target, bundle)?
-    portable_player(job, target, bundle, "$stage/app", temp)?
+    portable_player(job, target, bundle, "$stage/app", temp, [])?
     let opened = export_inside(job.project, target, temp, "", made.code != "", made.stream, true)?
     let files: Vec<ExportFile> = [export_file("game.wasm", made.module)]
     if !made.art.is_empty() { files.push(export_file("game.bin", made.art)) }
@@ -123,8 +123,8 @@ priv fn portable_code(target: ExportTarget, interpret: bool) -> str needs { std.
     if player_device(name) is .Some(_) { name } else { "" }
 }
 
-/// Compiles the player around a bundle and packs it to `temp`.
-priv fn portable_player(job: ExportJob, target: ExportTarget, bundle: str, app: str, temp: str)
+/// Compiles the player around a bundle and packs it to `temp`. `more` holds what only one kind of player reads.
+priv fn portable_player(job: ExportJob, target: ExportTarget, bundle: str, app: str, temp: str, more: [str])
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Invalid } {
     let build = "${job.root}/.rend/export/build/${target.key}"
     build_make(app)?
@@ -134,8 +134,9 @@ priv fn portable_player(job: ExportJob, target: ExportTarget, bundle: str, app: 
     let jobs = std.num.min(8u64, std.num.max(1u64, build_number(std.os.env("REND_PROCESSORS") ?? "1")))
     let tall = typed_whole(project, "height") > typed_whole(project, "width")
     let env: Vec<str> = ["REND_ID=${explain_text(project, "id")}", "REND_TITLE=$title", "REND_ARCH=${target.arch}", "REND_TARGET=${target.name}",
-        "REND_PLAYER_KIND=sdl", "REND_PORTRAIT=${portable_on(tall)}", "REND_VERSION=${job.options.version}",
+        "REND_PLAYER_KIND=${if core_among(["blood", "light"], target.player) { target.player.clone() } else { "sdl" }}", "REND_PORTRAIT=${portable_on(tall)}", "REND_VERSION=${job.options.version}",
         "REND_SPRITES=${portable_on(explain_text(project, "renderer") == "sprites")}", "REND_BUNDLE=$bundle", "REND_BUILD=$build", "REND_OUT=$app", "REND_JOBS=$jobs"]
+    for one in more { env.push(one.clone()) }
     let done = export_ran(PORTABLE_NATIVE, [], job.root, env)?
     if job.options.verbose { let _ = try std.sys.Stdio.write_err_bytes("${done.out}${done.err}") }
     if target.name == "android" {

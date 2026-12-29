@@ -1,0 +1,703 @@
+namespace projects
+
+// The host of the cartridges plays a game that answers what a test wrote into its memory. Whether the two real games
+// follow their rules is checked by ./tools/check-blood, also with rules that it breaks on purpose.
+
+priv const CART_ANSWER: u64 = 65536 // where the answer lies
+priv const CART_SAYS: u64 = 512 // what the game returns
+priv const CART_STOPS: u64 = 516 // anything but 0 stops the game
+
+priv fn cart_leb(value: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let left = value
+    loop {
+        let low = (left & 127).to_u8()
+        left = left >> 7
+        // Bit 6 of the last byte is the sign.
+        if left == 0 && low < 64 { out.push(low); return out }
+        out.push(low | 128)
+    }
+}
+
+/// rend_frame and rend_step copy as many words from CART_ANSWER as their output holds. blood_alloc gives `input` to the
+/// first buffer and `output` to the second. `names` are the exports with their kinds and places.
+priv fn cart_fake(input: u64, output: u64, names: [(str, u8, u8)]) -> Vec<u8> {
+    let frame: Vec<u8> = [0u8, 0x41]
+    frame.push_bytes(cart_leb(CART_STOPS))
+    frame.push_bytes([0x28u8, 2, 0, 0x04, 0x40, 0, 0x0b, 0x20, 2, 0x41])
+    frame.push_bytes(cart_leb(CART_ANSWER))
+    frame.push_bytes([0x20u8, 3, 0x41, 2, 0x74, 0xfc, 0x0a, 0, 0, 0x41])
+    frame.push_bytes(cart_leb(CART_SAYS))
+    frame.push_bytes([0x28u8, 2, 0, 0x0b])
+    let place: Vec<u8> = [0u8, 0x41]
+    place.push_bytes(cart_leb(input))
+    place.push(0x41)
+    place.push_bytes(cart_leb(output))
+    place.push_bytes([0x20u8, 0, 0x41])
+    place.push_bytes(cart_leb(CART_INPUT * 4))
+    place.push_bytes([0x46u8, 0x1b, 0x0b])
+    let code: Vec<u8> = [10u8, 2]
+    for body in [frame, place] { code.push(body.len().to_u8()); code.push_bytes(body) }
+    let out: Vec<u8> = [7u8, names.len().to_u8()]
+    for one in names { out.push(one.0.len().to_u8()); out.push_str(one.0); out.push(one.1); out.push(one.2) }
+    wasm_sample([[1u8, 2, 0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 1, 0x7f], [3u8, 2, 0, 1], [5u8, 1, 0, 3], out, code])
+}
+
+priv fn cart_plain() -> Vec<u8> { cart_fake(64, 1024, [("memory", 2u8, 0u8), ("rend_frame", 0, 0), ("rend_step", 0, 0), ("blood_alloc", 0, 1)]) }
+
+/// The answer of a game with this schema that shows one solid of one pixel.
+priv fn cart_answer(schema: u32) -> Vec<u32> {
+    let out = Vec.filled(CART_DRAWS + CART_DRAW * 2, 0u32)
+    out[0] = schema
+    out[32] = 1
+    if schema != 1 { out[36] = 960; out[37] = 540 }
+    out[CART_DRAWS + 3] = 1
+    out[CART_DRAWS + 4] = 1
+    out
+}
+
+/// The input that goes with it: a render without ticks, from the state that the answer has.
+priv fn cart_question(answer: [u32]) -> Vec<u32> {
+    let out = Vec.filled(CART_INPUT, 0u32)
+    out[0] = 2
+    for i in 0..CART_KEPT { out[CART_STATE + i] = answer[i] }
+    out
+}
+
+/// What the host says to an answer. An empty text means that it accepts it.
+priv fn cart_reply(answer: [u32], question: [u32], status: u32, stepping: bool, sprites: bool) -> str {
+    try {
+        let game = cart_game(cart_plain(), sprites)?
+        let cart = cart_start(game)?
+        for i in 0..answer.len() { std.bytes.store_u32_le_slice(mut cart.machine.memory, CART_ANSWER + 4 * i, answer[i]) }
+        std.bytes.store_u32_le_slice(mut cart.machine.memory, CART_SAYS, status)
+        cart_call(game, mut cart, question, stepping)?
+        ""
+    } catch { Invalid { message } => message }
+}
+
+/// The same for a frame, with one word of the answer changed in the state too.
+priv fn cart_with(schema: u32, sprites: bool, word: u64, value: u32) -> str {
+    let answer = cart_answer(schema)
+    answer[word] = value
+    cart_reply(answer, cart_question(answer), 1, false, sprites)
+}
+
+priv fn cart_refusal(names: [(str, u8, u8)], input: u64, output: u64) -> str {
+    try { let _ = cart_start(cart_game(cart_fake(input, output, names), false)?)?; "" } catch { Invalid { message } => message }
+}
+
+test "cartridge: a module needs its entries, its memory and two buffers" {
+    let all: [(str, u8, u8); 4] = [("memory", 2u8, 0u8), ("rend_frame", 0, 0), ("blood_alloc", 0, 1), ("rend_step", 0, 0)]
+    assert cart_refusal(all, 64, 1024) == ""
+    assert cart_refusal(all[..3], 64, 1024) == "" // rend_step is only needed to play without drawing
+    assert cart_refusal(all[1..], 64, 1024) == "game does not export memory memory"
+    assert cart_refusal([("memory", 2u8, 0u8), ("blood_alloc", 0, 1)], 64, 1024) == "game does not export function rend_frame"
+    assert cart_refusal([("memory", 2u8, 0u8), ("rend_frame", 2, 0), ("blood_alloc", 0, 1)], 64, 1024) == "game does not export function rend_frame"
+    assert cart_refusal([("memory", 2u8, 0u8), ("rend_frame", 0, 0), ("blood_alloc", 0, 1), ("rend_step", 2, 0)], 64, 1024) ==
+        "game exports rend_step, but not as a function"
+    assert cart_refusal([("memory", 2u8, 0u8), ("rend_frame", 0, 1), ("blood_alloc", 0, 1)], 64, 1024) == "rend_frame takes 2 parameters, expected 4"
+    assert cart_refusal([("memory", 2u8, 0u8), ("rend_frame", 0, 0), ("blood_alloc", 0, 0)], 64, 1024) == "blood_alloc takes 4 parameters, expected 2"
+    assert cart_refusal(all, 0, 1024) == "game could not allocate its input buffer"
+    assert cart_refusal(all, 64, 0) == "game could not allocate its output buffer"
+    assert cart_refusal(all, 66, 1024) == "game placed its input buffer at 66, unaligned or outside memory"
+    assert cart_refusal(all, 64, 147300) == "game placed its output buffer at 147300, unaligned or outside memory"
+    assert cart_refusal(all, 64, 147296) == "" // ends with the memory
+    assert cart_refusal(all, 1020, 1024) == "game input and output buffers overlap"
+    assert cart_refusal(all, 864, 1024) == ""
+    let large = try { let _ = cart_game(Vec.filled(CART_MODULE + 1, 0u8), false)?; "" } catch { Invalid { message } => message }
+    assert large == "game module has 8388609 bytes, the limit is 8388608"
+}
+
+test "cartridge: every status but the first is a refusal, and a trap starts anew" {
+    let answer = cart_answer(1)
+    let said = ["", "bad buffer or ABI", "restart required: the game cannot continue from this state", "invalid checkpoint",
+        "stale input: the game has moved past the expected tick", "invalid request", "game returned unknown status 7"]
+    for stepping in [false, true] {
+        if stepping { answer[32] = 0 }
+        for i in 0..7u64 { assert cart_reply(answer, cart_question(answer), i.to_u32() + 1, stepping, false) == said[i] }
+        assert cart_reply(answer, cart_question(answer), 0, stepping, false) == "game trapped"
+    }
+
+    let game = cart_game(cart_plain(), false)?
+    let cart = cart_start(game)?
+    std.bytes.store_u32_le_slice(mut cart.machine.memory, CART_STOPS, 1)
+    let first = try { cart_call(game, mut cart, cart_question(answer), false)?; "" } catch { Invalid { message } => message }
+    assert first.starts_with("game trapped: ")
+    assert cart.trapped && cart.status == 0
+    // The flag was in the memory of the copy that stopped. The new one has an empty memory and returns 0.
+    let second = try { cart_call(game, mut cart, cart_question(answer), false)?; "" } catch { Invalid { message } => message }
+    assert second == "game trapped"
+    assert !cart.trapped
+}
+
+test "cartridge: the words before the draws have limits" {
+    for schema in [1u32, 3, 4] {
+        assert cart_with(schema, false, 11, 0xffff_ffff) == "" // words of the game are its own
+        assert cart_with(schema, false, 10, 1) == ""
+        assert cart_with(schema, false, 10, 2) == "suspended flag is 2, expected 0 or 1"
+        assert cart_with(schema, false, 35, 2) == "pause request is 2, expected 0 or 1"
+        assert cart_with(schema, false, 32, 0) == "draw count is 0, expected 1 to 1024"
+        assert cart_with(schema, false, 32, 1025) == "draw count is 1025, expected 1 to 1024"
+    }
+    assert cart_with(1, false, 6, 1) == ""
+    assert cart_with(1, false, 6, 2) == "help flag is 2, expected 0 or 1"
+    assert cart_with(3, false, 6, 2) == ""
+    assert cart_with(1, false, 34, 2) == ""
+    assert cart_with(1, false, 34, 3) == "unknown game command 3"
+    assert cart_with(3, false, 34, 65535) == ""
+    assert cart_with(3, false, 34, 65536) == "unknown game command 65536"
+    assert cart_with(1, false, 36, 1) == "reserved word 36 is 1, expected 0"
+    assert cart_with(1, false, 39, 1) == "reserved word 39 is 1, expected 0"
+    assert cart_with(3, false, 38, 1) == "reserved word 38 is 1, expected 0"
+    for word in [36u64, 37] {
+        assert cart_with(3, false, word, 1) == "" && cart_with(3, false, word, 4096) == ""
+        assert cart_with(3, false, word, 0) == "stage ${if word == 36 { "0 x 540" } else { "960 x 0" }} is outside 1 to 4096"
+        assert cart_with(4, false, word, 4097) == "stage ${if word == 36 { "4097 x 540" } else { "960 x 4097" }} is outside 1 to 4096"
+    }
+    assert cart_with(0, false, 11, 0) == "game reported success without a checkpoint"
+    assert cart_with(2, false, 11, 0) == "restart required: checkpoint schema is 2, expected 1, 3 or 4"
+    assert cart_with(5, false, 11, 0) == "restart required: checkpoint schema is 5, expected 1, 3 or 4"
+}
+
+priv fn cart_heard(low: u32, high: u32) -> bool { try { cart_events(low, high)?; true } catch { Invalid { message } => false } }
+
+test "cartridge: events have an id, come once and leave no gap" {
+    assert cart_heard(0, 0) && cart_heard(0x0000_0008, 0) && cart_heard(0x2018_100f, 0x4038_3028)
+    for pair in [(0x0000_0007u32, 0u32), (0x0000_0800, 0), (0, 8), (0x0008_0010, 0), (0x0000_0908, 0), (0x2018_100f, 0x0f38_3028)] {
+        assert !cart_heard(pair.0, pair.1)
+    }
+}
+
+test "cartridge: a draw stays on the stage and in its atlas" {
+    let sprite: Vec<u32> = [1u32, 8191, 8191, 4096, 4096, 1023, 511, 1, 1, 0xffff_ffff, 1000, 1000]
+    let small: Vec<u32> = [1u32, 0, 0, 1, 1, 511, 255, 1, 1, 0, 0, 0]
+    let solid: Vec<u32> = [0u32, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+    // The draw, the word to change, its value, whether only sprites are allowed, whether the game has events, the reason.
+    let rows: [(Vec<u32>, u64, u32, bool, bool, str); 27] = [
+        (sprite.clone(), 0, 1, false, false, ""), (small.clone(), 0, 1, true, false, ""), (solid.clone(), 0, 0, true, false, ""),
+        (solid.clone(), 0, 5, false, false, ""), (solid.clone(), 0, 6, false, false, "unknown kind 6"),
+        (solid.clone(), 0, 2, true, false, "kind 2 is not available in a sprite-only game"),
+        (sprite.clone(), 1, 8192, false, false, "position 8192, 8191 is over 8191"), (sprite.clone(), 2, 8192, false, false, "position 8191, 8192 is over 8191"),
+        (sprite.clone(), 3, 0, false, false, "size 0 x 4096 is outside 1 to 4096"), (sprite.clone(), 4, 4097, false, false, "size 4096 x 4097 is outside 1 to 4096"),
+        (sprite.clone(), 5, 1024, false, false, "source 1024, 511, 1 x 1 is outside the atlas"), (sprite.clone(), 6, 0xffff_ffff, false, false, "source 1023, 4294967295, 1 x 1 is outside the atlas"),
+        (sprite.clone(), 7, 0, false, false, "source 1023, 511, 0 x 1 is outside the atlas"), (sprite.clone(), 8, 2, false, false, "source 1023, 511, 1 x 2 is outside the atlas"),
+        (small.clone(), 5, 512, true, false, "source 512, 255, 1 x 1 is outside the atlas"), (small.clone(), 6, 256, true, false, "source 511, 256, 1 x 1 is outside the atlas"),
+        (small.clone(), 10, 1, true, false, "effect 1, extra 0 is over 0, 0"), (small.clone(), 11, 1, true, false, "effect 0, extra 1 is over 0, 0"),
+        (solid.clone(), 5, 1, false, false, "kind 0 must not have a source"), (solid.clone(), 8, 1, false, false, "kind 0 must not have a source"),
+        (sprite.clone(), 10, 1001, false, false, "effect 1001, extra 1000 is over 1000, 1000"), (sprite.clone(), 11, 1001, false, true, "effect 1000, extra 1001 is over 1000, 1000"),
+        (solid.clone(), 10, 1, false, false, "effect 1, extra 0 is over 0, 0"),
+        ([4u32, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1000, 0], 0, 4, false, false, ""), ([4u32, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1000, 0], 11, 1, false, false, "effect 1000, extra 1 is over 1000, 0"),
+        ([2u32, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1000, 1000], 0, 2, false, true, ""), ([2u32, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0], 0, 2, false, false, "effect 1, extra 0 is over 0, 0"),
+    ]
+    for row in rows {
+        let draw = row.0.clone()
+        draw[row.1] = row.2
+        let said = try { cart_draw(draw, 7, row.3, row.4)?; "" } catch { Invalid { message } => message }
+        assert said == (if row.5 == "" { "" } else { "draw 7: ${row.5}" })
+    }
+
+    // Every draw of a frame is looked at, and a game of sprites has to say how large its stage is.
+    let answer = cart_answer(3)
+    answer[32] = 2
+    assert cart_reply(answer, cart_question(answer), 1, false, true) == "draw 1: size 0 x 0 is outside 1 to 4096"
+    assert cart_with(1, true, 11, 0) == "a sprite-only game must report its stage"
+    assert cart_with(3, true, 11, 0) == ""
+}
+
+test "cartridge: a step has no draws and writes nothing behind its words" {
+    let answer = cart_answer(3)
+    let question = cart_question(answer)
+    assert cart_reply(answer, question, 1, true, true) == "step has draw count 1, expected 0"
+    answer[32] = 0
+    assert cart_reply(answer, question, 1, true, true) == ""
+
+    let game = cart_game(cart_plain(), true)?
+    let cart = cart_start(game)?
+    for i in 0..CART_DRAWS { std.bytes.store_u32_le_slice(mut cart.machine.memory, CART_ANSWER + 4 * i, answer[i]) }
+    std.bytes.store_u32_le_slice(mut cart.machine.memory, CART_SAYS, 1)
+    cart_call(game, mut cart, question, true)?
+    assert cart.out[..] == answer[..CART_DRAWS]
+    assert std.bytes.load_u32_le(cart.machine.memory, cart.output + 4 * CART_DRAWS) == 0xffff_ffff
+}
+
+test "cartridge: only ticks and operations change the state" {
+    for schema in [1u32, 3, 4] {
+        let answer = cart_answer(schema)
+        for word in 1..CART_KEPT {
+            let question = cart_question(answer)
+            question[CART_STATE + word] = 9
+            assert cart_reply(answer, question, 1, false, false) == "render changed state word $word from 9 to 0"
+            question[1] = 1
+            assert cart_reply(answer, question, 1, false, false) == ""
+            question[1] = 0
+            question[2] = 1
+            assert cart_reply(answer, question, 1, false, false) == ""
+        }
+        let other = cart_question(answer)
+        other[CART_STATE] = if schema == 1 { 3 } else { 1 }
+        other[1] = 1
+        assert cart_reply(answer, other, 1, false, false) == "restart required: checkpoint schema changed from ${other[CART_STATE]} to $schema"
+        // Schema 0 asks for a new game, which may look like anything.
+        answer[7] = 5
+        assert cart_reply(answer, Vec.filled(CART_INPUT, 0u32), 1, false, false) == ""
+    }
+    let loud = cart_answer(4)
+    loud[38] = 8
+    assert cart_reply(loud, cart_question(loud), 1, false, false) == "render reported events"
+}
+
+/// What the host says when a resize finds `given` in a word of the state and leaves `found`.
+priv fn cart_resized(word: u64, given: u32, found: u32) -> str {
+    let answer = cart_answer(3)
+    let question = cart_question(answer)
+    question[2] = 9
+    if word < CART_KEPT { question[CART_STATE + word] = given }
+    answer[word] = found
+    cart_reply(answer, question, 1, false, false)
+}
+
+test "cartridge: a resize keeps the time and may only cancel a press" {
+    assert cart_resized(11, 1, 2) == ""
+    assert cart_resized(1, 5, 6) == "resize changed state word 1 from 5 to 6"
+    assert cart_resized(10, 1, 0) == "resize changed state word 10 from 1 to 0"
+    assert cart_resized(4, 1, 1) == "" && cart_resized(4, 1, 0) == "" && cart_resized(5, 7, 0) == ""
+    assert cart_resized(4, 0, 1) == "resize changed the held press without cancelling it"
+    assert cart_resized(5, 7, 8) == "resize changed the held press without cancelling it"
+    for word in [33u64, 34, 35] { assert cart_resized(word, 0, 1) == "resize activated a control, issued a command or requested a pause" }
+}
+
+test "cartridge: one wrong bit in any word is a difference" {
+    let header: Vec<u32> = [(i * 2654435761 & 0xffff_ffff).to_u32() for i in 0..CART_DRAWS]
+    assert cart_differs(header, header).is_none()
+    for word in 0..CART_DRAWS { for bit in 0..32u32 {
+        let other = header.clone()
+        other[word] = other[word] ^ 1 << bit
+        assert (cart_differs(other, header) ?? "") == "rend_step returned ${other[word]} in word $word, expected ${header[word]}"
+    } }
+}
+
+test "cartridge: the hash covers the header and the draws in use" {
+    let game = cart_game(cart_plain(), false)?
+    let cart = cart_start(game)?
+    let answer = cart_answer(3)
+    let hashes: Vec<u32> = []
+    // Nothing changed, the color of the draw in use, the second draw, which is not.
+    for word in [CART_DRAWS + 5, CART_DRAWS + 9, CART_DRAWS + CART_DRAW + 9] {
+        let words = answer.clone()
+        if word != CART_DRAWS + 5 { words[word] = 1 }
+        for i in 0..words.len() { std.bytes.store_u32_le_slice(mut cart.machine.memory, CART_ANSWER + 4 * i, words[i]) }
+        std.bytes.store_u32_le_slice(mut cart.machine.memory, CART_SAYS, 1)
+        cart_call(game, mut cart, cart_question(answer), false)?
+        hashes.push(cart_hash(cart))
+    }
+    assert hashes[0] != hashes[1] && hashes[0] == hashes[2]
+    assert hashes[0] == cart_digest(answer[..CART_DRAWS + CART_DRAW])
+}
+
+priv fn cart_scripted(name: str, move bytes: Vec<u8>) -> str {
+    try { let _ = cart_corpus(name, move bytes, 1)?; "" } catch { Invalid { message } => message }
+}
+
+test "cartridge: a script exists for two games and names every word that it uses" {
+    assert cart_known("sunskip") && cart_known("wispwake") && !cart_known("toString") && !cart_known("")
+    assert cart_scripted("cove", []) == "No corpus for 'cove'. Expected sunskip or wispwake"
+    assert cart_scripted("sunskip", []).starts_with("sunskip corpus, launch: ")
+    // A module that is one but does nothing.
+    assert cart_scripted("wispwake", cart_plain()) == "wispwake corpus, action 1 (render at tick 0): game trapped"
+    let words = cart_words(CART_SUNSKIP)
+    assert words.len() == 15 && words[14].name == "height" && words[14].value == 37
+    for one in words { assert one.value.to_u64() < CART_DRAWS }
+}
+
+// The atlas of the light player.
+
+priv fn light_far(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Rows of an RGBA picture whose pixel i is `color(i)`, each with the filter that `choose` names.
+priv fn light_rows(color: |u64| -> u32, choose: |u64| -> u8) -> Vec<u8> {
+    let stride = LIGHT_WIDTH * 4
+    let flat = Vec.filled(stride * LIGHT_HEIGHT, 0u8)
+    for i in 0..LIGHT_WIDTH * LIGHT_HEIGHT { std.bytes.store_u32_le_slice(mut flat, 4 * i, color(i)) }
+    let out: Vec<u8> = []
+    for y in 0..LIGHT_HEIGHT {
+        let filter = choose(y)
+        out.push(filter)
+        for x in 0..stride {
+            let left = if x < 4 { 0u64 } else { flat[y * stride + x - 4].to_u64() }
+            let up = if y == 0 { 0u64 } else { flat[(y - 1) * stride + x].to_u64() }
+            let corner = if x < 4 || y == 0 { 0u64 } else { flat[(y - 1) * stride + x - 4].to_u64() }
+            let guess = match filter {
+                0 => 0u64,
+                1 => left,
+                2 => up,
+                3 => (left + up) / 2,
+                _ => {
+                    // The nearest to left + up - corner. The first of equals, in this order.
+                    let (a, b, c) = (light_far(left + corner, left + up), light_far(up + corner, left + up), light_far(2 * corner, left + up))
+                    if a <= b && a <= c { left } else if b <= c { up } else { corner }
+                }
+            }
+            out.push((flat[y * stride + x].to_u64() + 256 - guess & 255).to_u8())
+        }
+    }
+    out
+}
+
+priv fn light_shade(i: u64, count: u64) -> u32 {
+    let n = i % count
+    (n & 255 | (n * 7 & 255) << 8 | n >> 8 << 16 | 255 - (n & 255) << 24).to_u32()
+}
+
+/// 256 colors without an order.
+priv fn light_mixed(i: u64) -> u32 { light_shade((i ^ i >> 7).wrapping_mul(2654435761) >> 24 & 255, 256) }
+
+priv fn light_png(rows: [u8]) -> Vec<u8> { texture_file(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6, [], rows) }
+priv fn light_says(png: [u8]) -> str { try { let _ = light_atlas(png)?; "" } catch { Invalid { message } => message } }
+
+test "light: the atlas has colors in the order of their appearance, then one index a pixel" {
+    // Clear colors stay apart, and nothing is multiplied by alpha. In memory red comes first.
+    let rows = light_rows({ i => match i { 1 => 0x003264fau32, 512 => 0, 131071 => 0xff3264fa, _ => 0x04030201 } }, { _ => 0u8 })
+    let atlas = light_atlas(light_png(rows))?
+    assert atlas.len() == LIGHT_ATLAS
+    assert atlas[..16] == [3u8, 2, 1, 4, 50, 100, 250, 0, 0, 0, 0, 0, 50, 100, 250, 255][..]
+    assert !std.slice.any(atlas[16..1024], { byte => byte != 0 })
+    let sum = 0u64
+    for index in atlas[1024..] { sum += index.to_u64() }
+    assert sum == 6 && atlas[1024] == 0 && atlas[1025] == 1 && atlas[1024 + LIGHT_WIDTH] == 2 && atlas[LIGHT_ATLAS - 1] == 3
+}
+
+test "light: every filter gives the same pixels, 256 colors fit and 257 do not" {
+    let plain = light_atlas(light_png(light_rows({ i => light_mixed(i) }, { _ => 0u8 })))?
+    for i in 0..LIGHT_WIDTH * LIGHT_HEIGHT {
+        let at = plain[1024 + i].to_u64() * 4
+        let read = plain[at + 2].to_u32() | plain[at + 1].to_u32() << 8 | plain[at].to_u32() << 16 | plain[at + 3].to_u32() << 24
+        if read != light_mixed(i) { assert i == u64.MAX }
+    }
+    for filter in [1u8, 2, 3, 4] { assert light_atlas(light_png(light_rows({ i => light_mixed(i) }, { _ => filter })))? == plain }
+    assert light_atlas(light_png(light_rows({ i => light_mixed(i) }, { y => ((y * 3 + 4) % 5).to_u8() })))? == plain
+    assert light_says(light_png(light_rows({ i => light_shade(i, 257) }, { _ => 0u8 }))) ==
+        "atlas.png has more than 256 colors, counting each alpha value. Reduce its palette."
+}
+
+priv fn light_begin() -> TextureChunk { texture_chunk("IHDR", texture_header(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6)) }
+priv fn light_flip(png: [u8], at: u64) -> Vec<u8> { let bytes = png.to_vec(); bytes[at] = bytes[at] ^ 1; bytes }
+priv fn light_packed(bytes: [u8]) -> Vec<u8> { texture_wrap([light_begin(), texture_chunk("IDAT", bytes), texture_chunk("IEND", [])]) }
+
+/// These pixels behind a header with another byte.
+priv fn light_headed(pixels: [u8], place: u64, value: u8) -> Vec<u8> {
+    let head = texture_header(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6)
+    head[place] = value
+    texture_wrap([texture_chunk("IHDR", head), texture_chunk("IDAT", pixels), texture_chunk("IEND", [])])
+}
+
+test "light: a damaged or unsupported picture is refused with its reason" {
+    let rows = light_rows({ i => light_shade(i, 3) }, { _ => 0u8 })
+    let data = std.compress.deflate.deflate_zlib(rows)
+    let head = texture_header(LIGHT_WIDTH, LIGHT_HEIGHT, 8, 6)
+    let good = texture_wrap([light_begin(), texture_chunk("IDAT", data), texture_chunk("IEND", [])])
+    assert light_says(good) == ""
+    // Pixels in several parts, and chunks that say nothing about them.
+    assert light_atlas(texture_wrap([light_begin(), texture_chunk("gAMA", [0u8, 1, 0, 0]), texture_chunk("PLTE", [0u8, 0, 0]), texture_chunk("IDAT", data[..1]),
+        texture_chunk("IDAT", []), texture_chunk("IDAT", data[1..40]), texture_chunk("IDAT", data[40..]), texture_chunk("tEXt", [97u8, 0, 98]), texture_chunk("IEND", [])]))? == light_atlas(good)?
+
+    let long = good.clone()
+    for i in 33..37u64 { long[i] = 255 }
+    let row = rows.clone()
+    row[(LIGHT_WIDTH * 4 + 1) * 7] = 5
+    let more = rows.clone()
+    more.push(0)
+    let sum = data.clone()
+    sum[data.len() - 1] = sum[data.len() - 1] ^ 1
+    let twice = data.clone()
+    twice.push_bytes(data)
+    let huge = good.clone()
+    huge.push_bytes(Vec.filled(PACKET_LIMIT, 0u8))
+    let cases: [(Vec<u8>, str); 33] = [
+        ([], "is not a PNG"), (light_flip(good, 0), "is not a PNG"), (huge, "is over 16 MiB"),
+        (good[..8].to_vec(), "is cut short. Save it again."), (good[..good.len() - 1].to_vec(), "is cut short. Save it again."),
+        (texture_wrap([light_begin(), texture_chunk("IDAT", data)]), "is cut short. Save it again."), (long, "is cut short. Save it again."),
+        (light_flip(good, 16), "has a damaged \"IHDR\" chunk at byte 8. Save it again."), (light_flip(good, 60), "has a damaged \"IDAT\" chunk at byte 33. Save it again."),
+        (light_flip(good, good.len() - 1), "has a damaged \"IEND\" chunk at byte ${good.len() - 12}. Save it again."),
+        (texture_wrap([texture_chunk("IDAT", data), light_begin(), texture_chunk("IEND", [])]), "must begin with its only IHDR chunk"), (texture_wrap([light_begin(), light_begin(), texture_chunk("IDAT", data), texture_chunk("IEND", [])]), "must begin with its only IHDR chunk"),
+        (texture_wrap([texture_chunk("IHDR", head[..12]), texture_chunk("IDAT", data), texture_chunk("IEND", [])]), "has a 12-byte IHDR chunk, expected 13"),
+        (texture_wrap([light_begin(), texture_chunk("IDAT", data), texture_chunk("IEND", [0u8])]), "has an IEND chunk that is not empty"),
+        (texture_wrap([light_begin(), texture_chunk("IDAT", data), texture_chunk("IEND", []), texture_chunk("IEND", [])]), "has data after its end"), (texture_wrap([light_begin(), texture_chunk("IEND", [])]), "has no pixels"),
+        (texture_wrap([light_begin(), texture_chunk("IDAT", data), texture_chunk("tEXt", []), texture_chunk("IDAT", data), texture_chunk("IEND", [])]), "has other chunks between its IDAT chunks"),
+        (texture_wrap([light_begin(), texture_chunk("QUIZ", []), texture_chunk("IDAT", data), texture_chunk("IEND", [])]), "needs the unknown chunk \"QUIZ\""),
+        (light_headed(data, 2, 1), "is 256×256, expected 512×256"), (light_headed(data, 4, 128), "is 512×2147483904, expected 512×256"),
+        (light_headed(data, 9, 2), "has bit depth 8 and color type 2. Save it as 8-bit RGBA (color type 6)."),
+        (light_headed(data, 8, 16), "has bit depth 16 and color type 6. Save it as 8-bit RGBA (color type 6)."),
+        (light_headed(data, 10, 1), "has compression 1 and filter method 0, expected 0"), (light_headed(data, 11, 1), "has compression 0 and filter method 1, expected 0"),
+        (light_headed(data, 12, 1), "is interlaced. Save it without interlacing."), (light_png(row), "has unknown filter 5 in row 7"),
+        (light_png(rows[1..]), "has 524543 bytes of pixels, expected 524544"), (light_png(more), "has more than 524544 bytes of pixels"),
+        (light_png(Vec.filled(64 << 20, 0u8)), "has more than 524544 bytes of pixels"), (light_packed(data[..data.len() - 5]), "has damaged pixels. Save it again."),
+        (light_packed(sum), "has damaged pixels. Save it again."), (light_packed(twice), "has extra data after its pixels"), (light_packed([]), "has no pixels"),
+    ]
+    for one in cases { assert light_says(one.0) == "atlas.png ${one.1}" }
+}
+
+/// A module with one memory. A section without a meaning brings it to `size` bytes.
+priv fn light_sample(limits: Vec<u8>, name: str, size: u64) -> Vec<u8> {
+    let memory: Vec<u8> = [5u8, 1]
+    memory.push_bytes(limits)
+    let named: Vec<u8> = [7u8, 1, name.len().to_u8()]
+    named.push_str(name)
+    named.push_bytes([2u8, 0])
+    let out = wasm_sample([memory, named])
+    if size == 0 { return out }
+    let left = size - out.len() - 4 // its id and three bytes of length
+    out.push_bytes([0u8, (left & 127 | 128).to_u8(), (left >> 7 & 127 | 128).to_u8(), (left >> 14).to_u8()])
+    out.push_bytes(Vec.filled(left, 0u8))
+    out
+}
+
+priv fn light_fits(bytes: [u8]) -> str { try { light_module(bytes)?; "" } catch { Invalid { message } => message } }
+
+test "light: a module is small and has a memory of exactly two pages" {
+    let grows = "game.wasm can grow its memory past 131072 bytes. Link it with tools/export/light-link."
+    assert light_fits(light_sample([1u8, 2, 2], "memory", 0)) == ""
+    assert light_fits(light_sample([1u8, 2, 2], "memory", 16384)) == ""
+    assert light_fits(light_sample([1u8, 2, 2], "memory", 16385)) == "game.wasm is 16385 bytes. The light player accepts at most 16384."
+    assert light_fits(light_sample([1u8, 2, 3], "memory", 0)) == grows && light_fits(light_sample([0u8, 2], "memory", 0)) == grows
+    assert light_fits(light_sample([1u8, 1, 2], "memory", 0)) == "game.wasm starts with 65536 bytes of memory, expected 131072"
+    assert light_fits(light_sample([1u8, 3, 3], "memory", 0)) == "game.wasm starts with 196608 bytes of memory, expected 131072"
+    assert light_fits(light_sample([1u8, 2, 2], "heap", 0)) == "game.wasm must export its memory"
+    assert light_fits([1u8]).starts_with("game.wasm: This is not a WebAssembly module")
+    assert light_fits(wasm_sample([[1u8, 1, 0x60, 0, 0], [2u8, 1, 1, 97, 1, 98, 0, 0], [5u8, 1, 1, 2, 2]])).ends_with(": it imports something, and a game must not")
+}
+
+// The memory budget.
+
+priv const LIGHT_USUAL: str = r#"{"namedLimitBytes":1572864,"headlessLimitBytes":1363148,"activeLimitBytes":10485760,"peakLimitBytes":10485760,"poolLimitBytes":114688}"#
+
+priv fn light_file(name: str, bytes: str, hash: str) -> str { "{\"name\":\"$name\",\"bytes\":$bytes,\"sha256\":\"$hash\"}" }
+priv fn light_digest(byte: str) -> str { std.text.join([byte.clone() for _ in 0..64u64], "") }
+
+/// The budget as text, or why there is none.
+priv fn light_told(settings: str, files: Vec<str>) -> str {
+    try {
+        let listed = std.json.Value.parse("[${std.text.join(files, ",")}]") ?? .Null
+        light_memory("m.json", light_limits("m.json", settings)?, listed)?.encode()
+    } catch { Invalid { message } => message }
+}
+
+priv fn light_pair(module: str, atlas: str) -> Vec<str> {
+    [light_file("game.wasm", module, light_digest("a")), light_file("atlas.r8", atlas, light_digest("b"))]
+}
+
+/// The usual settings with another value for one of them.
+priv fn light_set(key: str, value: str) -> str {
+    let usual = typed_whole(std.json.Value.parse(LIGHT_USUAL) ?? .Null, key)
+    LIGHT_USUAL.replace("\"$key\":$usual", "\"$key\":$value")
+}
+
+test "light: a budget lists every buffer, the total and each ceiling" {
+    let usual = light_told(LIGHT_USUAL, light_pair("9952", "132096"))
+    assert usual == r#"{"namedBytes":1223712,"namedLimitBytes":1572864,"headlessLimitBytes":1363148,"activeLimitBytes":10485760,"peakLimitBytes":10485760,"poolLimitBytes":114688,"buffers":{"module":9952,"atlas":132096,"guest":131072,"interpreterPool":114688,"frames":98624,"display":737280}}"#
+    // Neither the order of the settings nor that of the files changes it.
+    let other = r#"{"poolLimitBytes":114688,"peakLimitBytes":10485760,"activeLimitBytes":10485760,"headlessLimitBytes":1363148,"namedLimitBytes":1572864}"#
+    let files = light_pair("9952", "132096")
+    assert light_told(other, [files[1].clone(), files[0].clone()]) == usual
+}
+
+test "light: a game can lower each ceiling and raise none" {
+    for limit in LIGHT_LIMITS {
+        let key = limit.0.clone()
+        let most = limit.1
+        let lower = light_set(key, "${most - 1}")
+        if key == "peakLimitBytes" { lower = lower.replace("\"activeLimitBytes\":10485760", "\"activeLimitBytes\":10485759") }
+        assert light_told(lower, light_pair("9952", "132096")).contains("\"$key\":${most - 1}")
+        assert light_told(light_set(key, "${most + 1}"), light_pair("9952", "132096")) ==
+            "m.json sets $key to ${typed_commas(most + 1)}. The light player allows at most ${typed_commas(most)} bytes."
+        for value in ["0", "-1", "1.5", "\"1024\"", "null", "true", "[1024]", "{}", "1e99"] {
+            assert light_told(light_set(key, value), light_pair("9952", "132096")) == "m.json needs $key as a positive whole number of bytes"
+        }
+        assert light_told(LIGHT_USUAL.replace("\"$key\"", "\"x\""), light_pair("9952", "132096")) == "m.json has an unsupported setting 'x'"
+        assert light_told("{\"$key\":1,${LIGHT_USUAL[1..]}", light_pair("9952", "132096")) == "m.json repeats a setting"
+    }
+    assert light_told("{}", []) == "m.json is missing namedLimitBytes"
+    assert light_told(light_set("namedLimitBytes", "1223712"), light_pair("9952", "132096")).starts_with("{\"namedBytes\":1223712,")
+    assert light_told(light_set("namedLimitBytes", "1223711"), light_pair("9952", "132096")) ==
+        "The game needs 1,223,712 bytes, 1 over namedLimitBytes in m.json (module 9,952, atlas 132,096, guest 131,072, interpreterPool 114,688, frames 98,624, display 737,280)"
+    assert light_told(light_set("peakLimitBytes", "9000000"), light_pair("9952", "132096")).starts_with("m.json allows more active than peak memory.")
+    assert light_told(light_set("poolLimitBytes", "65536"), light_pair("9952", "132096")) ==
+        "m.json needs poolLimitBytes above the 65,536 byte interpreter stack inside the pool"
+    assert light_told(light_set("poolLimitBytes", "65537"), light_pair("9952", "132096")).contains("\"interpreterPool\":65537")
+    for text in ["null", "[]", "1"] { assert light_told(text, []).starts_with("m.json needs an object with namedLimitBytes, ") }
+    for text in ["", "{"] { assert light_told(text, []) == "m.json: this is not JSON" }
+}
+
+test "light: a budget counts exactly the two measured files" {
+    for size in ["1", "16384"] { assert light_told(LIGHT_USUAL, light_pair(size, "132096")).contains("\"module\":$size,") }
+    assert light_told(LIGHT_USUAL, light_pair("16385", "132096")) == "game.wasm is 16,385 bytes. The light player allows at most 16,384."
+    for size in ["132095", "132097"] { assert light_told(LIGHT_USUAL, light_pair("9952", size)).ends_with("The light player needs exactly 132,096.") }
+    for size in ["0", "-1", "0.5", "\"9952\"", "null"] {
+        assert light_told(LIGHT_USUAL, light_pair(size, "132096")) == "game.wasm needs a positive whole number of bytes"
+    }
+    let a = light_file("game.wasm", "9952", light_digest("a"))
+    let b = light_file("atlas.r8", "132096", light_digest("b"))
+    let c = light_file("atlas.png", "132096", light_digest("b"))
+    let lists: [(Vec<str>, str); 7] = [([], "no files"), ([a.clone()], "game.wasm"), ([b.clone()], "atlas.r8"), ([a.clone(), a.clone()], "game.wasm, game.wasm"),
+        ([a.clone(), c.clone()], "atlas.png, game.wasm"), ([a.clone(), b.clone(), c.clone()], "atlas.png, atlas.r8, game.wasm"),
+        ([a.clone(), b.clone(), b.clone()], "atlas.r8, atlas.r8, game.wasm")]
+    for one in lists { assert light_told(LIGHT_USUAL, one.0.clone()) == "The light player holds exactly game.wasm and atlas.r8, found ${one.1}" }
+    for hash in ["", "aaa", light_digest("A"), light_digest("g")] {
+        assert light_told(LIGHT_USUAL, [a.clone(), light_file("atlas.r8", "132096", hash)]) == "atlas.r8 needs a SHA-256 hash"
+    }
+}
+
+// Pictures, material, pages and receipts.
+
+priv fn cart_shown(png: [u8], width: u64, height: u64) -> str { try { cart_png("a.png", png, width, height)?; "" } catch { Invalid { message } => message } }
+priv fn cart_sized(width: u64, height: u64) -> Vec<u8> { texture_wrap([texture_chunk("IHDR", texture_header(width, height, 8, 6))]) }
+
+test "cartridge: a picture has the size of its renderer" {
+    assert cart_shown(cart_sized(1024, 512), 1024, 512) == ""
+    assert cart_shown(cart_sized(1024, 512), 512, 256) == "a.png is 1024×512. Expected 512×256."
+    assert cart_shown(cart_sized(4096, 1), 0, 0) == "" && cart_shown(cart_sized(4097, 1), 0, 0) == "a.png is 4097×1. Expected at most 4096×4096."
+    assert cart_shown(cart_sized(0, 1), 0, 0) == "a.png is 0×1. Expected at most 4096×4096."
+    let png = cart_sized(1024, 512)
+    for bytes in [png[..32].to_vec(), png[1..].to_vec(), texture_wrap([texture_chunk("IDAT", texture_header(1024, 512, 8, 6))])] {
+        assert cart_shown(bytes, 1024, 512) == "Expected a PNG of at most 16 MiB at a.png"
+    }
+}
+
+priv fn cart_shone(text: str) -> str { if cart_lit(text) is .Some(parts) { std.text.join(parts, " ") } else { "refused" } }
+
+test "cartridge: a material has four numbers in their ranges" {
+    assert cart_shone(r#"{"hue":-0.05,"water":1,"glow":0.0,"exposure":2}"#) == "1 0 2 -0.05"
+    for text in ["", "null", "[]", r#"{"water":1,"glow":0,"exposure":1}"#, r#"{"water":4.01,"glow":0,"exposure":1,"hue":0}"#,
+        r#"{"water":-0.01,"glow":0,"exposure":1,"hue":0}"#, r#"{"water":1,"glow":0,"exposure":0.19,"hue":0}"#,
+        r#"{"water":1,"glow":0,"exposure":1,"hue":3.15}"#, r#"{"water":"1","glow":0,"exposure":1,"hue":0}"#] { assert cart_shone(text) == "refused" }
+}
+
+priv const CART_PROJECT: str = r#"{"id":"org.rend.dot","name":"dot","title":"Dot","renderer":"sprites","controls":"button","arcade":true,"sprites":true}"#
+priv const CART_SAID: str = r#"{"id":"org.rend.dot","version":3,"arcade":true,"sprites":true}"#
+
+priv const CART_OTHER: str = "the page does not match the project or version"
+
+priv fn cart_held() -> str {
+    let out = std.json.object()
+    for name in cart_files(true, false) { out.push(name, string_value(html_base64(std.bytes.of_str(name)))) }
+    (move out).finish().encode()
+}
+
+priv fn cart_document(title: str, said: str, held: str) -> str {
+    "<!doctype html><title>$title</title>${cart_script("game")}$said</script>${cart_script("cartridge")}$held</script><script>play()</script></html>\n"
+}
+
+priv fn cart_opened(page: str) -> str {
+    try {
+        let project = std.json.Value.parse(CART_PROJECT) ?? .Null
+        cart_web(project, 3, std.bytes.of_str(page), "abc")?.sizes.encode()
+    } catch { Invalid { message } => message }
+}
+
+test "cartridge: a page holds its game once and exactly" {
+    let held = cart_held()
+    let good = cart_document("Dot", CART_SAID, held)
+    let sizes = std.json.Value.parse(cart_opened(good)) ?? .Null
+    assert typed_whole(sizes, "downloadBytes") == good.len()
+    assert typed_whole(sizes, "shellBytes") + typed_whole(sizes, "contentBytes") == typed_whole(sizes, "compressedBytes")
+    assert typed_whole(sizes, "contentBytes") > 0
+    assert explain_text(explain_item(field(sizes, "files"), 3), "sha256") == export_sha(std.bytes.of_str("stage.frag"))
+
+    let atlas = html_base64(std.bytes.of_str("atlas.png"))
+    let cases: [(str, str); 26] = [
+        (cart_document("Dots", CART_SAID, held), CART_OTHER.clone()), ("$good<title>Dot</title>", CART_OTHER.clone()), ("$good<title>x</title>", CART_OTHER.clone()),
+        (cart_document("Dot", CART_SAID.replace("org.rend.dot", "org.rend.dash"), held), CART_OTHER.clone()), (cart_document("Dot", CART_SAID.replace("3", "4"), held), CART_OTHER.clone()),
+        (cart_document("Dot", CART_SAID.replace("\"arcade\":true", "\"arcade\":false"), held), CART_OTHER.clone()), (cart_document("Dot", CART_SAID.replace("\"sprites\":true", "\"sprites\":1"), held), CART_OTHER.clone()),
+        (cart_document("Dot", "", held), CART_OTHER.clone()), (cart_document("Dot", "null", held), CART_OTHER.clone()),
+        ("$good${cart_script("game")}$CART_SAID</script>", "expected one ${cart_script("game")} and no other game id, found 2"),
+        ("$good${cart_script("cartridge")}$held</script>", "expected one ${cart_script("cartridge")} and no other cartridge id, found 2"),
+        ("$good<p id=\"cartridge\">", "expected one ${cart_script("cartridge")} and no other cartridge id, found 1"),
+        ("", "expected one ${cart_script("cartridge")} and no other cartridge id, found 0"),
+        ("${cart_script("cartridge")}$held", "cartridge script is not closed"),
+        (cart_document("Dot", CART_SAID, "{"), "cartridge is not JSON"), (cart_document("Dot", CART_SAID, "[]"), "cartridge is not a JSON object"),
+        (cart_document("Dot", CART_SAID, "{\"atlas.png\":\"$atlas\",${held[1..]}"), "cartridge repeats 'atlas.png'"),
+        (cart_document("Dot", CART_SAID, "{\"notes.txt\":\"\",${held[1..]}"), "cartridge has an unexpected file 'notes.txt'"),
+        (cart_document("Dot", CART_SAID, "{\"atlas.r8\":\"\",${held[1..]}"), "cartridge has an unexpected file 'atlas.r8'"),
+        (cart_document("Dot", CART_SAID, "{\"lake.png\":\"\",${held[1..]}"), "this game has no lake.png"),
+        (cart_document("Dot", CART_SAID, "{\"atlas.png\":\"$atlas\"}"), "missing game files: game.wasm, stage.vert, stage.frag"),
+        (cart_document("Dot", CART_SAID, held.replace(atlas, "${atlas[..4]}\\n${atlas[4..]}")), "cartridge file 'atlas.png' is not canonical base64"),
+        (cart_document("Dot", CART_SAID, held.replace(atlas, "YQ")), "cartridge file 'atlas.png' is not canonical base64"),
+        (cart_document("Dot", CART_SAID, held.replace(atlas, "YR==")), "cartridge file 'atlas.png' is not canonical base64"),
+        (cart_document("Dot", CART_SAID, held.replace("\"$atlas\"", "5")), "cartridge file 'atlas.png' is not text"),
+        (cart_document("Dot", CART_SAID, held.replace(html_base64(std.bytes.of_str("game.wasm")), "")), "game.wasm must be 1 byte to 8 MiB unpacked"),
+    ]
+    for one in cases { assert cart_opened(one.0) == one.1 }
+}
+
+priv fn cart_within(target: str, shell: u64, content: u64) -> str {
+    let sizes = std.json.Value.parse("{\"shellBytes\":$shell,\"contentBytes\":$content}") ?? .Null
+    try { cart_fits(target, sizes)?; "" } catch { Invalid { message } => message }
+}
+
+priv fn cart_allows(name: str, size: u64, light: bool) -> bool { try { cart_size(name, size, light)?; true } catch { Invalid { message } => false } }
+
+test "cartridge: a package stays within its limits" {
+    assert cart_within("web", 1048576, 8388608) == "" && cart_within("macos", 8388608, 8388608) == ""
+    assert cart_within("web", 1048577, 1) == "web shell exceeds its 1048576 byte budget"
+    assert cart_within("macos", 8388609, 1) == "macos shell exceeds its 8388608 byte budget"
+    assert cart_within("web", 1, 8388609) == "web content exceeds its 8 MiB budget"
+    assert cart_allows("game.wasm", 8388608, false) && !cart_allows("game.wasm", 8388609, false) && !cart_allows("game.wasm", 0, false)
+    assert cart_allows("game.wasm", 16384, true) && !cart_allows("game.wasm", 16385, true)
+    assert cart_allows("atlas.r8", LIGHT_ATLAS, true) && !cart_allows("atlas.r8", LIGHT_ATLAS - 1, true)
+}
+
+/// What is said about a compact APK with this player and this SDL beside it. Empty bytes leave a file out.
+priv fn cart_android(main: [u8], sdl: [u8]) -> str {
+    let files: Vec<InsideMade> = [inside_made("assets/game/$name", std.bytes.of_str(name)) for name in cart_files(true, false)]
+    files.push(InsideMade { name: "assets/game/", mode: 0x41ed, bytes: [] })
+    files.push(InsideMade { name: "lib/", mode: 0x41ed, bytes: [] })
+    files.push(inside_made("AndroidManifest.xml", [3]))
+    files.push(inside_made("classes.dex", std.bytes.of_str("dex\n035\0")))
+    if !main.is_empty() { files.push(inside_made(INSIDE_MAIN, main)) }
+    if !sdl.is_empty() { files.push(inside_made(INSIDE_SDL, sdl)) }
+    let one = ExportTarget { name: "android", arch: "arm64", player: "", key: "android-arm64" }
+    try { let _ = cart_archive(html_json(CART_PROJECT), one, inside_zip(files), "abc")?; "" } catch { Invalid { message } => message }
+}
+
+test "cartridge: SDL for Android is in the player or beside it" {
+    let bare = inside_elf_head(3, 183, 0)
+    let half = inside_library(16, [("SDL_Init", 0x12, 0, 0), ("SDL_main", 0x12, 0, 1)])
+    // The symbols lie behind the part of a file that is kept.
+    let whole = inside_library(INSIDE_HEAD + 16, [("JNI_OnLoad", 0x12, 0, 1), ("SDL_main", 0x12, 0, 1)])
+    let cases: Vec<(str, str)> = [
+        (cart_android(whole, []), ""),
+        (cart_android(whole, bare), ""),
+        (cart_android(half, bare), ""),
+        (cart_android(half, []), INSIDE_ALONE.clone()),
+        (cart_android(bare, []), INSIDE_ALONE.clone()),
+        (cart_android([], bare), "the player is incomplete, there is no 'lib/arm64-v8a/libmain.so'"),
+        (cart_android(whole, [1, 2, 3]), "'lib/arm64-v8a/libSDL3.so' is not a 64-bit ELF file"),
+    ]
+    for one in cases {
+        if one.0 != one.1 { dbg((one.0.clone(), one.1.clone())) }
+        assert one.0 == one.1
+    }
+}
+
+priv fn cart_reads(name: str, text: str) -> bool {
+    cart_receipted(std.json.Value.parse(CART_PROJECT) ?? .Null, 3, name, std.json.Value.parse(text) ?? .Null).is_some()
+}
+
+test "cartridge: a receipt belongs to its folder, its game and its version" {
+    let hash = light_digest("c")
+    let web = r#"{"format":"rend.export.1","id":"org.rend.dot","version":3,"target":"web","arch":"wasm32","renderer":"sprites","controls":"button","file":"index.html","sha256":"HASH"}"#.replace("HASH", hash)
+    let light = web.replace("\"web\"", "\"macos\"").replace("wasm32", "arm64").replace("index.html", "Dot.zip").replace("{\"format\"", "{\"player\":\"light\",\"format\"")
+    assert cart_reads("web", web) && cart_reads("macos-arm64-light", light) && cart_reads("macos-arm64-blood", light.replace("\"light\"", "\"blood\""))
+    assert cart_reads("macos-arm64", light.replace("\"player\":\"light\",", ""))
+    for change in [("rend.export.1", "rend.export.2"), ("dot", "dash"), (":3", ":4"), (":3", ":\"3\""), ("wasm32", "arm64"), ("\"sprites\"", "\"quads\""), ("button", "keys"),
+        ("index.html", "../index.html"), (hash.clone(), hash[1..].clone()), (hash.clone(), light_digest("C")), ("\"web\"", "\"online\"")] {
+        assert !cart_reads("web", web.replace(change.0, change.1))
+    }
+    assert !cart_reads("macos-arm64", light) && !cart_reads("web", light) && !cart_reads("web2", web)
+    for other in ["sdl", "", "x"] { assert !cart_reads("macos-arm64-$other", light.replace("\"light\"", "\"$other\"")) }
+    assert !cart_reads("macos-x64-light", light.replace("arm64", "x64"))
+    // Only a one-button game of sprites has these players.
+    let two = std.json.Value.parse(CART_PROJECT.replace("\"arcade\":true", "\"arcade\":false")) ?? .Null
+    assert cart_receipted(two, 3, "macos-arm64-light", std.json.Value.parse(light) ?? .Null).is_none()
+    assert cart_receipted(two, 3, "web", std.json.Value.parse(web) ?? .Null).is_some()
+}
