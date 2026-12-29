@@ -6,7 +6,7 @@ namespace route
 @derive(Copy) @repr(C)
 pub struct World {
     tick: u32 = 0, stop: u32 = 0, arrivals: u32 = 0,
-    ready: [u32; 2] = [0; 2], zoom: u32 = 0
+    ready: [u32; 2] = [0; 2], zoom: u32 = 0, still: u32 = 0
 }
 
 // The first and the second place, as two decimal digits.
@@ -33,16 +33,21 @@ impl rend.play.Game for World {
         if w.tick >= 36000 { return }
         w.tick += 1
         if input.keys & 2 != 0 { w.zoom = 1-w.zoom }
+        if input.keys & 4 != 0 { w.still = 1-w.still }
         if input.keys & 1 != 0 {
+            // A picture that stays in its place does not arrive again.
+            let from = stop_at(w.stop)
+            let to = stop_at(w.stop+1)
             w.stop += 1
-            w.ready = [0; 2]
+            if from / 10 != to / 10 { w.ready[0] = 0 }
+            if from % 10 != to % 10 { w.ready[1] = 0 }
         }
     }
 
     // The camera moves on every tick, so a level of detail never hides
-    // behind a picture that was not drawn again.
+    // behind a picture that was not drawn again. A key holds it for a comparison.
     fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
-        let pan = w.tick % 512
+        let pan = if w.still != 0 { 128 } else { w.tick % 512 }
         for i in 0..2 {
             let area = rend.area(i.to_i32() * 320, 0, 320, 360)
             if w.ready[i] == 0 { c.solid(area, 0x102030ff); continue }
