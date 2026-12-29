@@ -14,13 +14,17 @@ pub struct Rule {
     width: u32 = 0, // of a line, in 256ths of a pixel, up to 4096 pixels. Without one the rule fills areas
     dash: u32 = 0, gap: u32 = 0, // along a line, in 256ths of a pixel. Without them it is whole
     round: bool = true, // the ends of a line
-    rim: bool = false, // draw the line along the rim of areas, and only on their inside. Half of the width shows
+    rim: bool = false, // draw the line along the rim of areas, and only on their inside. Half of the width shows, and
+                       // none where two areas with a rim touch
     picture: u32 = 0, // the number of a picture over the color, counted from 1
     share: u32 = 256 // how much of that picture shows, up to 256
 }
 
 /// Whether a line has no dashes. Those closer than a pixel are a paler line instead.
 fn Rule.whole(r: Rule) -> bool { r.dash == 0 || r.gap == 0 || r.dash.to_u64() + r.gap.to_u64() < PIXEL.to_u64() }
+
+/// Whether two rules find the same things.
+fn Rule.asks_like(r: Rule, other: Rule) -> bool { r.layer == other.layer && r.only == other.only }
 
 /// Which part of a tile. `deeper` cuts it into 2, 4, 8 parts a side, and `x` and `y` count them from the upper left.
 @derive(Copy)
@@ -34,7 +38,7 @@ pub struct Painter {
     priv cover: Cover,
     priv inside: Vec<u8> = [], // how much of each pixel of a band lies inside the areas whose rim is drawn
     priv ways: Vec<u32> = [], // for each picture where the pixels of a row lie in it
-    priv loom: Loom = Loom {}
+    priv loom: Loom = Loom {}, priv seams: Seams = Seams {}
 }
 
 /// `side` is that of a picture in pixels, up to 4096.
@@ -68,6 +72,7 @@ pub fn Painter.paint(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, grou
     let left = ((piece.tile_x.to_u64() << piece.deeper) + piece.x.to_u64()) * side
     let top = ((piece.tile_y.to_u64() << piece.deeper) + piece.y.to_u64()) * side
     p.unroll(pictures, left)
+    p.seams.find(tile, bytes, rules)
     // Every rule for one band and then the next, so that the pixels stay close by.
     let y = 0u64
     while y < side {
@@ -108,8 +113,8 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
         if rule.rim {
             if rule.width == 0 { continue }
             // Several lines along the same rim, as for a soft shore, ask only once what lies inside.
-            let same_rim = if kept is .Some(n) { rules[n].layer == rule.layer && rules[n].only == rule.only } else { false }
-            if !same_rim {
+            let asked = if kept is .Some(n) { rules[n].asks_like(rule) } else { false }
+            if !asked {
                 kept = .Some(i)
                 p.collect(tile, bytes, piece, rule, false, y)
                 any = p.cover.top < p.cover.bottom
@@ -134,12 +139,12 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
 /// Adds what a rule finds, as areas or as lines.
 fn Painter.collect(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Rule, lines: bool, y: u64) {
     for layer in tile.layers {
-        if same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { p.cover.shapes(tile, layer, bytes, piece, rule, lines, y.to_i64() * 256) }
+        if same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { p.cover.shapes(tile, layer, bytes, piece, rule, lines, p.seams, y.to_i64() * 256) }
     }
 }
 
 @inline(never)
-fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piece, rule: Rule, lines: bool, down: i64) {
+fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piece, rule: Rule, lines: bool, seams: Seams, down: i64) {
     let side = c.side.to_i64() * 256
     let deep = c.deep.to_i64() * 256
     let extent = layer.extent.to_i64()
@@ -156,15 +161,21 @@ fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piec
     let asked = demands(rule.only, bytes, tile.keys.view_of()[layer.keys..layer.keys_end])
     let points = tile.points.view_of()
     let values = tile.values.view_of()[layer.values..layer.values_end]
-    for f in tile.features.view_of()[layer.first..layer.last] {
+    for n in layer.first..layer.last {
+        let f = tile.features[n]
         if f.shape != shape { continue }
         if to.at(f.right) - to.left < 0 - more || to.at(f.bottom) - to.top < 0 - more ||
             to.at(f.left) - to.left > side + more || to.at(f.top) - to.top > deep + more { continue }
         if !asked.met(rule.only, tile.tags.view_of()[f.tag.to_u64()..(f.tag + f.tags).to_u64()], bytes, values) { continue }
+        if lines && rule.rim {
+            let rim = seams.rims[n]
+            for r in rim.first.to_u64()..rim.last.to_u64() { c.stroke(seams.points.view_of()[(if r == 0 { 0u64 } else { seams.ends[r - 1].to_u64() })..seams.ends[r].to_u64()], to, pen) }
+            continue
+        }
         let from = if f.ring == 0 { 0u64 } else { tile.ends[f.ring.to_u64() - 1].to_u64() }
         for r in f.ring.to_u64()..(f.ring + f.rings).to_u64() {
             let end = tile.ends[r].to_u64()
-            if !lines { c.ring(points[from..end], to, f.turned) } else if rule.rim { c.rim(points[from..end], to, pen, layer.extent.to_i32()) } else if end > from + 1 { c.line(points[from..end], to, pen, on, off) }
+            if !lines { c.ring(points[from..end], to, f.turned) } else if end > from + 1 { c.line(points[from..end], to, pen, on, off) }
             from = end
         }
     }

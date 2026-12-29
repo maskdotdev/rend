@@ -308,6 +308,29 @@ test "a rim lies inside of an area and around its holes, but not where the tile 
     for y in 110..118u64 { for x in 110..118u64 { assert red(whole[y * 128 + x]) == 128 } }
 }
 
+test "no rim lies between two areas that both have one" {
+    // The sea, and a river that comes down into it. Their borders do not quite meet. A pixel has 32 units.
+    let s = sketch("water")
+    // A pier of a quarter of a pixel reaches from the coast into the sea, which lies on both sides of it.
+    draw(mut s, 3, [[0 - 128, 2048, 512, 2048, 512, 2600, 520, 2600, 520, 2048, 4224, 2048, 4224, 4224, 0 - 128, 4224]], "kind=ocean")
+    draw(mut s, 3, [[1536, 0 - 128, 2560, 0 - 128, 2560, 2044, 2000, 2052, 1536, 2043]], "kind=river")
+    draw(mut s, 3, [[3200, 1024, 3840, 1024, 3840, 1984, 3200, 1984]], "kind=lake") // behind a dam of two pixels
+    let old = s.clone()
+    let color = 0xff0000ffu32
+    let rules = [Rule { layer: "water", only: "kind=ocean", color: 0xffffff00, width: 9 * 256, rim: true }, // cannot be seen
+        Rule { layer: "water", only: "kind=ocean", color, width: 8 * 256, rim: true },
+        Rule { layer: "water", only: "kind=river|lake", color, width: 8 * 256, rim: true }]
+    let out = show(one(s), 128, Piece {}, rules, [])?
+    for x in 53..75u64 { for y in 56..72u64 { assert red(out[y * 128 + x]) == 0 } } // the mouth of the river
+    for y in 0..56u64 { assert red(out[y * 128 + 48]) == 255 && red(out[y * 128 + 79]) == 255 && red(out[y * 128 + 47]) == 0 } // its banks
+    for x in 0..44u64 { assert x == 16 || red(out[64 * 128 + x]) == 255 && red(out[63 * 128 + x]) == 0 } // the coast
+    for y in 70..80u64 { for x in [13u64, 14, 15, 17, 18, 19] { assert red(out[y * 128 + x]) == 255 } } // the pier
+    for x in 104..116u64 { assert red(out[64 * 128 + x]) == 255 && red(out[61 * 128 + x]) == 255 && red(out[63 * 128 + x]) == 0 } // both sides of the dam
+    // On its own the sea has a rim there too.
+    let alone = show(one(old), 128, Piece {}, rules[1..2], [])?
+    for x in 53..75u64 { assert red(alone[65 * 128 + x]) == 255 }
+}
+
 test "lines have their width, and corners and ends are round" {
     let s = sketch("roads")
     draw(mut s, 2, [[1024, 1024, 3072, 1024, 3072, 3072]], "")

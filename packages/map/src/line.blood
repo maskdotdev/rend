@@ -57,28 +57,14 @@ fn Cover.line(mut c: Cover, points: [Point], to: Scale, pen: Pen, on: f64, off: 
     }
 }
 
-fn Cover.stroke(mut c: Cover, points: [Point], to: Scale, pen: Pen) { c.draw(points, to, pen, points.len(), .None) }
-
-/// Draws along the rim of an area. Where a tile cuts an area off, its rim runs along the frame outside of the tile. That is
-/// no rim of the thing itself, so nothing is drawn there.
-fn Cover.rim(mut c: Cover, points: [Point], to: Scale, pen: Pen, extent: i32) {
-    if points.len() > 2 { c.draw(points, to, pen, points.len() + 1, .Some(extent)) }
-}
-
-fn framed(a: Point, b: Point, extent: i32) -> bool {
-    a.x == b.x && (a.x < 0 || a.x > extent) || a.y == b.y && (a.y < 0 || a.y > extent)
-}
-
-fn Cover.draw(mut c: Cover, points: [Point], to: Scale, pen: Pen, count: u64, frame: Option<i32>) {
+fn Cover.stroke(mut c: Cover, points: [Point], to: Scale, pen: Pen) {
     let from = to.spot(points[0])
     let side = Way { x: 0.0, y: 0.0 } // from the middle of the last box to its edge
     let begun = false
-    for i in 1..count {
-        let point = points[if i < points.len() { i } else { 0 }]
-        let next = to.spot(point)
+    for i in 1..points.len() {
+        let next = to.spot(points[i])
         if next == from { continue }
-        let hidden = if frame is .Some(extent) { framed(points[i - 1], point, extent) } else { false }
-        if hidden || pen.misses(from, next) {
+        if pen.misses(from, next) {
             // The next stretch in sight begins with an end of its own, which lies outside too.
             if begun { c.end(from, side, pen) }
             begun = false

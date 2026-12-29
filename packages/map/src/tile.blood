@@ -20,7 +20,7 @@ struct Text { at: u32, len: u32 }
 @derive(Copy)
 struct Value { text: Text, number: f64, is_text: bool }
 
-@derive(Copy)
+@derive(Copy, Eq)
 struct Point { x: i32, y: i32 }
 
 /// Where the things, keys and values of a layer lie in those of the tile.

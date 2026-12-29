@@ -1,0 +1,181 @@
+namespace map
+
+// Works out where areas have a rim. The sea and a river that runs into it are two areas in a tile, but no shore lies
+// between them. Where a tile cuts an area off there is none either.
+//
+// Two such areas rarely share their corners, since each was made simpler on its own. So the question is asked again and
+// again along every edge: does another area with a rim lie just outside? All of it happens in the units of the tile, which
+// gives every piece and every band the same lines.
+
+const STRIPS: u64 = 256 // of a tile, from top to bottom. A place looks only at the edges in its own
+const LISTED: u64 = 1048576 // more than any real tile has. Beyond that areas have a rim everywhere
+const PARTS: f64 = 256.0 // the most that one edge is cut into
+
+/// An edge. The area lies on its right, or for -1 on its left. An outline and its holes have the same `area`.
+@derive(Copy)
+struct Side { a: Point, b: Point, turn: i32, area: u32 }
+
+/// Which of the lines belong to a thing of the tile.
+@derive(Copy)
+struct Rim { first: u32 = 0, last: u32 = 0, asked: bool = false }
+
+struct Seams {
+    rims: Vec<Rim> = [], // for each thing of the tile
+    points: Vec<Point> = [], ends: Vec<u32> = [], // the lines, and where the points of each end
+    sides: Vec<Side> = [], areas: u32 = 0,
+    listed: Vec<u32> = [], strips: Vec<u32> = [] // the edges that cross each strip, and where those of a strip end
+}
+
+fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule]) {
+    if !rules.any({ r => r.rim }) { return }
+    s.rims.clear()
+    s.points.clear()
+    s.ends.clear()
+    s.areas = 0
+    for _ in 0..tile.features.len() { s.rims.push(Rim {}) }
+    for layer in tile.layers {
+        s.sides.clear()
+        for i in 0..rules.len() {
+            let rule = rules[i]
+            // Several rims of the same areas count once.
+            if rule.rim && !(i > 0 && rules[i - 1].rim && rules[i - 1].asks_like(rule)) && same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { s.gather(tile, layer, bytes, rule.only) }
+        }
+        if s.sides.len() == 0 { continue }
+        let sorted = s.sort(layer.extent)
+        for n in layer.first..layer.last {
+            let rim = s.rims[n]
+            if !rim.asked { continue }
+            let first = s.ends.len().to_u32()
+            for i in rim.first.to_u64()..rim.last.to_u64() { s.trace(s.sides[i], layer.extent, sorted) }
+            s.lift()
+            s.rims[n] = Rim { first, last: s.ends.len().to_u32(), asked: true }
+        }
+    }
+}
+
+/// Takes the edges of all that a rule finds.
+fn Seams.gather(mut s: Seams, tile: Tile, layer: Layer, bytes: [u8], only: str) {
+    let asked = demands(only, bytes, tile.keys.view_of()[layer.keys..layer.keys_end])
+    let values = tile.values.view_of()[layer.values..layer.values_end]
+    for n in layer.first..layer.last {
+        let f = tile.features[n]
+        if f.shape != AREAS || s.rims[n].asked || !asked.met(only, tile.tags.view_of()[f.tag.to_u64()..(f.tag + f.tags).to_u64()], bytes, values) { continue }
+        let first = s.sides.len().to_u32()
+        let turn = if f.turned { 0i32 - 1 } else { 1 }
+        let from = if f.ring == 0 { 0u64 } else { tile.ends[f.ring.to_u64() - 1].to_u64() }
+        for r in f.ring.to_u64()..(f.ring + f.rings).to_u64() {
+            let end = tile.ends[r].to_u64()
+            if leans(tile.points.view_of()[from..end]) * turn.to_i64() > 0 { s.areas += 1 } // or it is a hole in the one before
+            for i in from..end { s.sides.push(Side { a: tile.points[if i == from { end - 1 } else { i - 1 }], b: tile.points[i], turn, area: s.areas }) }
+            from = end
+        }
+        s.rims[n] = Rim { first, last: s.sides.len().to_u32(), asked: true }
+    }
+}
+
+fn strip(y: i32, extent: u32) -> u64 { std.num.clamp(y.to_i64() * STRIPS.to_i64() / extent.to_i64(), 0, STRIPS.to_i64() - 1).to_u64() }
+
+/// Lists for each strip the edges that cross it. Returns false if there are too many.
+fn Seams.sort(mut s: Seams, extent: u32) -> bool {
+    s.strips.clear()
+    for _ in 0..STRIPS + 1 { s.strips.push(0) }
+    let count = 0u64
+    for side in s.sides {
+        let from = strip(std.num.min(side.a.y, side.b.y), extent)
+        let to = strip(std.num.max(side.a.y, side.b.y), extent)
+        count += to + 1 - from
+        if count > LISTED { return false }
+        for i in from..to + 1 { s.strips[i + 1] += 1 }
+    }
+    for i in 0..STRIPS { s.strips[i + 1] += s.strips[i] }
+    while s.listed.len() < count { s.listed.push(0) }
+    for n in 0..s.sides.len() {
+        let side = s.sides[n]
+        for i in strip(std.num.min(side.a.y, side.b.y), extent)..strip(std.num.max(side.a.y, side.b.y), extent) + 1 {
+            s.listed[s.strips[i].to_u64()] = n.to_u32()
+            s.strips[i] += 1
+        }
+    }
+    true
+}
+
+/// Goes along an edge and draws where it is free.
+fn Seams.trace(mut s: Seams, side: Side, extent: u32, sorted: bool) {
+    if side.a == side.b { return }
+    if side.framed(extent.to_i32()) { return s.lift() }
+    if !sorted {
+        s.start(side.a)
+        return s.points.push(side.b)
+    }
+    let dx = (side.b.x - side.a.x).to_f64()
+    let dy = (side.b.y - side.a.y).to_f64()
+    let long = (dx * dx + dy * dy).sqrt()
+    let parts = std.num.clamp((long * 128.0 / extent.to_f64()).ceil(), 1.0, PARTS)
+    let free = false
+    let k = 0.5f64
+    while k < parts {
+        let now = s.free(side, k / parts, long, extent)
+        if now && !free { s.start(if k < 1.0 { side.a } else { s.border(side, k, parts, long, extent) }) } else if !now && free { s.points.push(s.border(side, k, parts, long, extent)) }
+        if !now { s.lift() }
+        free = now
+        k += 1.0
+    }
+    if free { s.points.push(side.b) }
+}
+
+/// The place between two samples where an edge begins or stops to be free.
+fn Seams.border(s: Seams, side: Side, k: f64, parts: f64, long: f64, extent: u32) -> Point {
+    let from = (k - 1.0) / parts
+    let to = k / parts
+    let before = s.free(side, from, long, extent)
+    for _ in 0..4u64 {
+        let middle = (from + to) / 2.0
+        if s.free(side, middle, long, extent) == before { from = middle } else { to = middle }
+    }
+    Point { x: side.a.x + near((side.b.x - side.a.x).to_f64() * to).to_i32(), y: side.a.y + near((side.b.y - side.a.y).to_f64() * to).to_i32() }
+}
+
+fn Seams.start(mut s: Seams, p: Point) {
+    if s.points.len() > s.done() && s.points[s.points.len() - 1] == p { return }
+    s.lift()
+    s.points.push(p)
+}
+
+/// Ends the line that is being drawn.
+fn Seams.lift(mut s: Seams) { if s.points.len() > s.done() { s.ends.push(s.points.len().to_u32()) } }
+
+fn Seams.done(s: Seams) -> u64 { if s.ends.len() == 0 { 0 } else { s.ends[s.ends.len() - 1].to_u64() } }
+
+/// Whether no other area lies just outside of an edge, `part` of the way along it.
+fn Seams.free(s: Seams, side: Side, part: f64, long: f64, extent: u32) -> bool {
+    let dx = (side.b.x - side.a.x).to_f64()
+    let dy = (side.b.y - side.a.y).to_f64()
+    for far in [4096.0f64 / 4.0, 4096.0 / 12.0] {
+        // Twice the size, so that most places do not fall on a corner.
+        let out = 2.0 * std.num.max(extent.to_f64() / far, 1.0) * side.turn.to_f64() / long
+        if s.inside(2 * side.a.x.to_i64() + near(2.0 * dx * part + dy * out), 2 * side.a.y.to_i64() + near(2.0 * dy * part - dx * out), side.area, extent) { return false }
+    }
+    true
+}
+
+/// Whether a place, which is given in half units, lies in any area but its own. Counts how often the edges on the left run
+/// around it.
+fn Seams.inside(s: Seams, x: i64, y: i64, own: u32, extent: u32) -> bool {
+    let i = strip((y >> 1).to_i32(), extent)
+    let turns = 0i32
+    for n in s.listed.view_of()[(if i == 0 { 0u64 } else { s.strips[i - 1].to_u64() })..s.strips[i].to_u64()] {
+        let e = s.sides[n.to_u64()]
+        let ay = 2 * e.a.y.to_i64()
+        let by = 2 * e.b.y.to_i64()
+        if (ay <= y) == (by <= y) || e.area == own { continue }
+        let ax = 2 * e.a.x.to_i64()
+        let left = (2 * e.b.x.to_i64() - ax) * (y - ay) - (x - ax) * (by - ay)
+        if (left < 0) == (by > ay) { turns += if by > ay { e.turn } else { 0 - e.turn } }
+    }
+    turns != 0
+}
+
+/// Whether an edge runs along the frame outside of the tile.
+fn Side.framed(s: Side, extent: i32) -> bool {
+    s.a.x == s.b.x && (s.a.x < 0 || s.a.x > extent) || s.a.y == s.b.y && (s.a.y < 0 || s.a.y > extent)
+}
