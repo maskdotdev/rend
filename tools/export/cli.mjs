@@ -11,7 +11,7 @@ import { targets as platforms, playerFor } from "./targets.mjs"
 import { projects } from "./resolver.mjs"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
-import { buildGame, gameArgument, readGame, sha256 } from "./project.mjs"
+import { called, buildGame, gameArgument, readGame, sha256 } from "./project.mjs"
 import { downloadName, inspect, packageKey, siteFiles, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
@@ -245,7 +245,7 @@ async function report(project, opts, gameFor, make, contentOf) {
         console.log(`  Named buffers use ${bytes(namedBytes)} of ${bytes(namedLimitBytes)} bytes. Headless check passed.`)
         console.log("  Use a live check to measure foreground memory.")
       }
-      if (platform.pace) console.log(`  It plays by itself for ${platform.pace.seconds} seconds and leaves pace.json. Then run ./rend pace ${project.called ?? project.name} --from pace.json --hardware physical --power battery`)
+      if (platform.pace) console.log(`  It plays by itself for ${platform.pace.seconds} seconds and leaves pace.json. Then run ./rend pace ${called(project)} --from pace.json --hardware ${platform.name === "ios-simulator" ? "simulator" : "physical --power battery"}`)
       if (platform.name === "ios") console.log("  Sign and provision the device app before installing it.")
     }
   }
