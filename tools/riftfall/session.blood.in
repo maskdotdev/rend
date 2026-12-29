@@ -1,0 +1,82 @@
+namespace @GAME@
+
+// What the searches of ./rend riftfall need from inside the game. tools/export/projects/src/single.blood stages this
+// beside the session of the recorder. It opens the session as the players do, with Last Light's journal, and passes on
+// the choices of search.blood.
+
+struct RiftSession { unused: u32 = 0 }
+
+// Words that the session answers with. The hosts in platform/ read them at the same places.
+priv const RIFT_FLAGS: u64 = 0
+priv const RIFT_VISIBLE: u64 = 4 // where the practiced world lies in the journal
+priv const RIFT_RECALL: u64 = 7
+
+impl rend.pixels.Game for RiftSession {
+    fn words() -> u64 { @WORDS@ }
+    fn history() -> u64 { @HISTORY@ }
+    fn width() -> u32 { @WIDTH@ }
+    fn height() -> u32 { @HEIGHT@ }
+    fn versions() -> u32 { @VERSIONS@ }
+    fn keys() -> u32 { @KEYS@ }
+    fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { reset(seed, profile, mut s) }
+    fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { @TICK@ }
+    fn open_history(version: u32, mut h: [u32]) -> u32 { open_history(version, mut h) }
+    fn live(keys: u32, x: u32, y: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 { live(keys, x, y, allow, mut s, mut h) }
+    fn practice(s: [u32], h: [u32]) -> rend.pixels.Practice { practice(s, h) }
+}
+
+/// The choices that the game makes for a search, by the indices in search.blood.
+pub fn rift_choose(index: u32, a: u32, b: u32, c: u32) -> u32 { search_action(index, a, b, c) }
+
+/// What a run started with this world would carry into the next one.
+pub fn rift_profile(world: [u32]) -> u32 { profile(world) }
+
+/// A run with a journal, so that a defeat can be rewound.
+pub struct RiftRun { pub world: Vec<u32>, history: Vec<u32>, before: Vec<u32>, output: Vec<u32> }
+
+/// Everything a practice changes. The lost run stays as it is.
+pub struct RiftMark { history: Vec<u32>, before: Vec<u32>, output: Vec<u32> }
+
+pub fn RiftRun.open(seed: u32, profile: u32, version: u32) -> Option<RiftRun> {
+    let run = RiftRun {
+        world: Vec.filled(@WORDS@, 0u32), history: Vec.filled(@HISTORY@, 0u32), before: Vec.filled(@WORDS@, 0u32),
+        output: Vec.filled(rend.pixels.OUTPUT, 0u32),
+    }
+    if rend.pixels.open<RiftSession>(seed, profile, version, 0, mut run.world, mut run.history, mut run.before, mut run.output) != 1 { return .None }
+    .Some(run)
+}
+
+/// Plays a recorded input. The keys that open practice mean nothing here.
+pub fn RiftRun.replay(mut g: RiftRun, keys: u32, x: u32, y: u32) -> bool {
+    rend.pixels.advance<RiftSession>(keys, x, y, 2, mut g.world, mut g.history, mut g.before, mut g.output) == 1
+}
+
+/// Presses keys as a player would.
+pub fn RiftRun.press(mut g: RiftRun, keys: u32) -> bool {
+    rend.pixels.advance<RiftSession>(keys, 0, 0, 0, mut g.world, mut g.history, mut g.before, mut g.output) == 1
+}
+
+/// Whether practice is on the screen instead of the run.
+pub fn RiftRun.practicing(g: RiftRun) -> bool { g.output[RIFT_FLAGS] & rend.pixels.DISPOSABLE != 0 }
+
+/// Whether the last press advanced the run itself.
+pub fn RiftRun.recorded(g: RiftRun) -> bool { g.output[RIFT_FLAGS] & rend.pixels.RECORD != 0 }
+
+/// How many ticks before the defeat the journal goes back.
+pub fn RiftRun.recall(g: RiftRun) -> u32 { g.output[RIFT_RECALL] }
+
+/// Where the practiced world lies in the journal.
+pub fn RiftRun.shown(g: RiftRun) -> [u32] {
+    let at = g.output[RIFT_VISIBLE].to_u64()
+    g.history.view_of()[at..at + @WORDS@]
+}
+
+pub fn RiftRun.mark(g: RiftRun) -> RiftMark {
+    RiftMark { history: g.history.clone(), before: g.before.clone(), output: g.output.clone() }
+}
+
+pub fn RiftRun.restore(mut g: RiftRun, mark: RiftMark) {
+    let _ = std.slice.copy_from(mut g.history, mark.history)
+    let _ = std.slice.copy_from(mut g.before, mark.before)
+    let _ = std.slice.copy_from(mut g.output, mark.output)
+}

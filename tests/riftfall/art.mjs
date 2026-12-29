@@ -12,7 +12,7 @@ import { fitRow } from "../../tools/export/resolver.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { packPlate } from "../../tools/lib/plates.mjs"
 import { buildAtlas } from "../../examples/riftfall/art.mjs"
-import { project, root } from "../../tools/riftfall/build.mjs"
+import { project, root } from "./build.mjs"
 
 const canvas = existsSync(join(root, "tools/art/node_modules/@napi-rs/canvas"))
 const assets = join(root, project.home, "assets")

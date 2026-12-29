@@ -22,6 +22,7 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
 
     let measured = typed_flag(project, "measure")
     if measured && !single_draws(project) { fail Invalid { message: "${name} cannot be drawn by its native recorder" } }
+    let searched = has(project, "search")
     let values = single_values(files, project, name, at, typed)?
     for template in ["single", "decode", "replay", "branch", "probe", "trace", "why"] {
         if !typed && template == "why" { continue }
@@ -31,9 +32,11 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
             text = single_change(text, "    if g.profile > PROFILE", "    if order.count != 0 { g.meter.lens.load()? }\n    if g.profile > PROFILE")?
         }
         if template == "single" && measured { text = single_change(text, SINGLE_PROBE, "${SINGLE_PAINT}${SINGLE_PROBE}")? }
+        if template == "single" && searched { text = single_change(text, SINGLE_PROBE, "${SINGLE_SEARCH}${SINGLE_PROBE}")? }
         files.insert("worker_entry/src/${file}.blood", text)
     }
     if measured { single_meter(mut files, root, project, values)? }
+    if searched { single_search(mut files, root, project, at, values)? }
     // Only a typed game hears messages. ./rend check moves those of its recordings.
     let hears = typed && check_hears(project)
     if hears { files.insert("worker_entry/src/order.blood", typed_entry(single_template(root, "order")?, project)) }
@@ -55,6 +58,20 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     files.insert(session, stage_fill(single_template(root, "single_words")?, values)?)
     files.insert("worker_entry/package.blood",
         "Package { name: \"worker_entry\", entry: \"worker_entry.main\", deps: [Dep { name: \"${name}\" }] }\n")
+}
+
+// The private setting `search` names a folder whose session.blood.in and search.blood.in add the mode `search` to the
+// recorder of a game with a world of words. ./rend riftfall uses it. Other recorders do not contain it.
+priv fn single_search(mut files: Map<str, str>, root: str, project: std.json.Value, at: str, values: Map<str, str>)
+    needs { std.sys.Fs } fails { Invalid } {
+    let folder = "${root}/${explain_text(project, "search")}"
+    let names = [std.json.encode<str>(policy) for policy in stage_strings(field(project, "policies")).view_of()]
+    let own = Map.new<str, str>()
+    for key in values.keys_view() { own.insert(key.clone(), values.lookup(key) ?? "") }
+    own.insert("HISTORY", "${single_number(project, "history")}")
+    own.insert("NAMES", std.text.join(names, ", "))
+    files.insert("${at}/src/rend_search.blood", stage_fill(path_read("${folder}/session.blood.in")?, own)?)
+    files.insert("worker_entry/src/search.blood", stage_fill(path_read("${folder}/search.blood.in")?, own)?)
 }
 
 priv fn single_template(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
@@ -100,6 +117,17 @@ fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) fails { Refused, ProbeBrok
 "#
 priv const SINGLE_PROBE: str = "if args.len() == 6 && (args[0] == \"probe\""
 priv const SINGLE_PAINT: str = "if args.len() == 8 && (args[0] == \"probe-paint\" || args[0] == \"probe-run\" || args[0] == \"probe-trace\") { return probe(args) }\n    "
+priv const SINGLE_SEARCH: str = r#"if args.len() >= 2 && args[0] == "search" {
+        try {
+            let report = search(args[1..])?
+            std.sys.Stdio.write_out("${report}\n")?
+            return 0
+        } catch {
+            Refused { message } => { std.sys.Stdio.eprintln(message); return 1 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("${path}: ${kind.message()}"); return 1 },
+        }
+    }
+    "#
 priv const SINGLE_ORDER: str = "\n            if args[2] == \"order\" { std.sys.Stdio.write_out(shake(t, args[2..])?)?; return 0 }"
 priv const SINGLE_TRAPPED: str = "    fn trapped() -> i32"
 priv const SINGLE_SHOWN: str = "    fn picture(@ptr r: [u32], one: std.ffi.CSize, h: [u32], @ptr p: [u32], earlier: std.ffi.CSize, @ptr mut frame: [u32], pictures: std.ffi.CSize, mut o: [u32]) -> u32 = \"rend_check_picture\"\n"
