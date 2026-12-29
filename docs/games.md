@@ -271,7 +271,7 @@ Battery power and Low Power Mode slow a Mac down, so name them with the result. 
 - **Evidence belongs to one build.** Every receipt names the digest of the game's rules, art and sound. An edit makes the old receipts `stale`. A note from a device names the digest of the package it used. A damaged or incomplete receipt is listed with the reason and counts for nothing.
 - **A simulator is no phone.** `ios-simulator` never fills the row of `ios`, and an emulator never counts as launched or played. A script can show that a game launches and recovers, but never that somebody played it.
 - **A failure stands** until the same device passes. Another device that passes does not repair it, and a waiver cannot hide it.
-- **`contested`** means that the computer was busy with other work, with a load above half its processors. Measure again.
+- **`contested`** means that the computer was busy with other work, with a load above half its processors, or that a desktop did not note it. The stopwatch of the portable package notes it on Windows, Linux and the Mac. Measure again.
 
 **The judge counts every interval again** from the raw rows and compares the first two minutes with the last two. On the Mac it uses the times at which Metal reported each picture as presented. A browser and any other player only know when the display asked for a picture, so their intervals are an estimate, and the report says so. The time from a press to its picture is an estimate everywhere. `pace` builds a player with a stopwatch around the same content. It is not the package itself, and its receipt names the digest of what it ran.
 

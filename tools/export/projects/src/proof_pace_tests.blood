@@ -95,3 +95,16 @@ test "a run that belongs elsewhere proves nothing" {
     let bytes: [u8] = whole
     assert (try { proof_pace_read(bytes[..bytes.len() - 40])? }) is .Err(_)
 }
+
+test "a desktop that only sent its file must still say how busy it was" {
+    let sent = proof_test_pace(proof_test_beats(72100, 16.667), 72101, "").replace("\"local\":true", "\"local\":false")
+    for target in ["macos", "windows", "linux"] {
+        let there = sent.replace("\"target\":\"macos\"", "\"target\":\"$target\"")
+        assert proof_test_run(there)?.state == .Proven
+        assert proof_test_run(there.replace("\"loads\":[2,3]", "\"loads\":[2,56]"))?.state == .Contested
+        assert proof_test_run(there.replace("\"loads\":[2,3]", "\"loads\":[]"))?.state == .Contested
+    }
+    // A phone cannot know, and shows one app at a time.
+    let phone = sent.replace("\"target\":\"macos\"", "\"target\":\"android\"").replace("\"loads\":[2,3]", "\"loads\":[]")
+    assert proof_test_run(phone)?.state == .Proven
+}

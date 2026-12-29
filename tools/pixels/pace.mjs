@@ -232,11 +232,11 @@ export function measured(id, folder) {
 export function stopwatch(text, find, { device = "", os = "", power = "", hardware } = {}) {
   let found
   try { found = JSON.parse(text) } catch { throw Error("The measurement is cut off or no JSON") }
-  const { format, id, content, model, os: system, simulated, rows, samples, size, refresh, cores, ticks, hidden, gpu, startup } = found
+  const { format, id, content, model, os: system, simulated, rows, samples, size, refresh, cores, ticks, hidden, gpu, startup, loads = [] } = found
   const numbers = (list, length) => Array.isArray(list) && list.length === length && list.every(n => Number.isFinite(n) && n >= 0)
   if (format !== "rend.stopwatch.1" || !hex(id, 32) || !hex(content, 64)) throw Error("This is no measurement of a package made with --pace")
   if (!Array.isArray(rows) || !rows.length || !rows.every(row => numbers(row, 6)) || !numbers(size, 2) || !Number.isInteger(ticks) || !Number.isFinite(refresh) || typeof simulated !== "boolean" ||
-      typeof hidden !== "boolean" || !Array.isArray(samples) || !samples.every(row => row.length === 5 && numbers(row.slice(0, 3), 3))) throw Error("The measurement is incomplete")
+      typeof hidden !== "boolean" || !Array.isArray(samples) || !samples.every(row => row.length === 5 && numbers(row.slice(0, 3), 3)) || !numbers(loads, loads?.length)) throw Error("The measurement is incomplete")
   const receipt = find(id)
   if (receipt.content !== content) throw Error("The measurement and its package name different content")
   const seconds = rows.reduce((sum, [gap]) => sum + gap, 0) / 1000
@@ -244,7 +244,7 @@ export function stopwatch(text, find, { device = "", os = "", power = "", hardwa
   if (!hardware) throw Error("Say with --hardware physical or simulator what it ran on")
   if (hardware === "physical" && (simulated || receipt.target === "ios-simulator")) throw Error("The device says that it is an emulator or a simulator")
   const memory = samples.map(row => row[2])
-  return { target: receipt.target, build: receipt.sha256, content, size, refresh, ticks, hidden, gpu, rows, samples, footprint: memory.at(-1) ?? 0, peak: Math.max(0, ...memory),
+  return { target: receipt.target, build: receipt.sha256, content, size, refresh, ticks, hidden, gpu, loads, rows, samples, footprint: memory.at(-1) ?? 0, peak: Math.max(0, ...memory),
     ...(startup && { startup }), host: { local: false, model: device || model, os: os || system, cores, physical: hardware === "physical" }, power: { source: power } }
 }
 
@@ -273,7 +273,7 @@ async function main(args) {
   if (o.window && !on.some(name => ["chrome", "edge"].includes(name))) throw Error("--window goes with chrome or edge")
   if (from) {
     const { rows, samples, ...about } = stopwatch(from.text, id => measured(id, join(root, ".rend/measure", project.name)), o)
-    const result = { schema: "rend.pace.1", game: project.name, on: about.target, at: from.at, loads: [], revision: revision(), plays: "its bot from seed 1",
+    const result = { schema: "rend.pace.1", game: project.name, on: about.target, at: from.at, revision: revision(), plays: "its bot from seed 1",
       headless: false, ...about, ...summarize({ rows, samples, refresh: about.refresh }) }
     keep("pace", project.name, { ...result, rows, samples })
     if (about.content !== await content(project)) console.error("The game has changed since. This measurement belongs to other content.")

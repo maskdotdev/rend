@@ -151,6 +151,9 @@ test("a measurement from a device belongs to one package and never makes a simul
   assert.deepEqual([all.lateAt60, all.work.mean, all.waiting.mean, all.resources.all.milliwatts], [0, 6, 9, null])
   assert.doesNotMatch(explain({ on: "android", ...found, ...all }), /NaN|null|undefined/)
   assert.equal(read({ simulated: true }, { hardware: "simulator" }).host.physical, false)
+  assert.deepEqual([found.loads, read({ loads: [2.5, 56] }).loads], [[], [2.5, 56]])
+  assert.throws(() => read({ loads: [2, null] }), /incomplete/)
+  assert.throws(() => read({ loads: null }), /incomplete/)
   assert.equal(read({ model: "" }, { hardware: "physical", device: "Bench 3" }).host.model, "Bench 3")
 
   assert.throws(() => read({ simulated: true }), /emulator or a simulator/)

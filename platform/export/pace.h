@@ -29,7 +29,7 @@
 enum { PACE_ROWS = 1 << 18, PACE_SAMPLES = 1 << 12, PACE_WARM = 3 }; // Half an hour at 120 Hz, a sample a second.
 static struct {
     float rows[PACE_ROWS][6]; // interval, ticks, list, showing, quads, waiting for the swap
-    double samples[PACE_SAMPLES][4]; // when, processor time, memory, thermal state or -1
+    double samples[PACE_SAMPLES][5]; // when, processor time, memory, thermal state or -1, load of a desktop or -1
     uint32_t count, looks, ticks, before;
     double tick, draw, drawn; // seconds since the last picture, and when its list was ready
     double first, last, measured, startup; // seconds of SDL's clock, startup in milliseconds
@@ -68,6 +68,20 @@ static void pace_about(void) {
     if (build[0]) SDL_snprintf(pace.os, sizeof pace.os, "Windows build %s", build);
 }
 static int pace_thermal(void) { return -1; }
+// Windows keeps no load average, so this averages the busy processors over a minute as the others do.
+static double pace_load(void) {
+    static double idle, all, load = -1;
+    FILETIME rest, kernel, user;
+    if (!GetSystemTimes(&rest, &kernel, &user)) return -1;
+    const double rested = pace_filetime(rest), total = pace_filetime(kernel) + pace_filetime(user); // The kernel's time holds the idle time.
+    if (all > 0 && total > all) {
+        const double busy = (1 - (rested - idle) / (total - all)) * SDL_GetNumLogicalCPUCores();
+        load = load < 0 ? busy : load + (busy - load) / 60;
+    }
+    idle = rested;
+    all = total;
+    return load;
+}
 #else
 static double pace_processor(void) {
     struct rusage use;
@@ -105,6 +119,14 @@ static void pace_about(void) {
 static int pace_thermal(void) {
     id info = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("NSProcessInfo"), sel_registerName("processInfo"));
     return (int)((long (*)(id, SEL))objc_msgSend)(info, sel_registerName("thermalState"));
+}
+static double pace_load(void) {
+#if TARGET_OS_OSX
+    double load;
+    return getloadavg(&load, 1) == 1 ? load : -1;
+#else
+    return -1;
+#endif
 }
 #else
 static bool pace_file(const char *name, char *text, size_t room) {
@@ -157,6 +179,7 @@ static int pace_thermal(void) {
     const int now = manager ? status(manager) : -1;
     return now < 0 ? -1 : now < 2 ? now : now == 2 ? 1 : now == 3 ? 2 : 3;
 }
+static double pace_load(void) { return -1; }
 #else
 static void pace_about(void) {
     char text[2048];
@@ -167,6 +190,10 @@ static void pace_about(void) {
     pace.os[strcspn(pace.os, "\"")] = 0;
 }
 static int pace_thermal(void) { return -1; }
+static double pace_load(void) {
+    char text[128];
+    return pace_file("/proc/loadavg", text, sizeof text) ? strtod(text, NULL) : -1;
+}
 #endif
 #endif
 #endif
@@ -243,6 +270,9 @@ static bool pace_write(Player *p) {
         if (look[3] < 0) SDL_IOprintf(out, "null]");
         else SDL_IOprintf(out, "%.0f]", look[3]);
     }
+    // How busy the whole computer was. A phone does not say, and stays without any.
+    SDL_IOprintf(out, "],\"loads\":[");
+    for (uint32_t i = 0, n = 0; i < pace.looks; ++i) if (pace.samples[i][4] >= 0) SDL_IOprintf(out, "%s%.2f", n++ ? "," : "", pace.samples[i][4]);
     SDL_IOprintf(out, "]}\n");
     const bool whole = SDL_GetIOStatus(out) != SDL_IO_STATUS_ERROR;
     if (!SDL_CloseIO(out) || !whole || !SDL_RenamePath(temp, file)) return problem(p, SDL_GetError());
@@ -276,6 +306,7 @@ static bool pace_picture(Player *p, bool (*swap)(Player *)) {
             look[1] = pace_processor();
             look[2] = pace_memory();
             look[3] = pace_thermal();
+            look[4] = pace_load();
         }
         float *row = pace.rows[pace.count++];
         row[0] = (float)((now - pace.last) * 1e3);

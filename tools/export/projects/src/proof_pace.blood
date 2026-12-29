@@ -231,7 +231,10 @@ priv fn proof_pace_judge(pace: ProofPace, content: str) -> ProofRun {
     // Other work on the same machine can make a good build look bad and is no reason for a good one either.
     let cores = field(host, "cores").as_f64() ?? 0.0
     let load = field(about, "loads")
-    if field(host, "local").as_bool() == .Some(true) {
+    // Every desktop says so, also one that only sent its file. A phone runs one app at a time and cannot know.
+    let target = field(about, "target").as_str() ?? ""
+    let desktop = target.starts_with("macos") || target.starts_with("windows") || target.starts_with("linux")
+    if desktop || field(host, "local").as_bool() == .Some(true) {
         let most = 0.0
         for i in 0..load.len() { most = std.f64.max(most, (load.at(i) ?? .Null).as_f64() ?? 0.0) }
         if cores <= 0.0 || load.len() == 0 || most > cores / 2.0 {
