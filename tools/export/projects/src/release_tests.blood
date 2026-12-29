@@ -1,0 +1,148 @@
+namespace projects
+
+// The key pair of the first test in RFC 8032, which everybody knows.
+priv const RELEASE_SEED: str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+priv const RELEASE_PUBLIC: str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+/// What Node signed for a page with `<canvas>` in it.
+priv const RELEASE_LAMP: str = r#"{"format":"rend-pixels-1","title":"lamp","channel":"internal","sequence":1,"expires":1700000000000,"action":"update","contract":{"abi":1,"id":"org.rend.lamp","title":"Lamp","width":64,"height":32,"save":{"mac":"Lamp","web":"rend.lamp"},"keys":3,"bindings":{"Enter":2,"KeyA":1,"Space":1},"controls":{"primary":1,"secondary":0,"point":0,"blur":0,"confirm":2,"left":0,"right":0,"up":0,"down":0},"capabilities":["demo","pad","save"]},"targets":{"web":[{"path":"Lamp.html","size":8,"sha256":"ae1df0f4f1b4349e57f0f70feb3313f089f16db76d10e92794c15cd17ca41235","executable":false}]}}"#
+priv const RELEASE_LAMP_SIGNATURE: str = "4ksPZfJKEj4OJA6RsC7FGXw8-ddxOFuZzbaTJR-M-1QRDtMH8Aqnlb9sLwAjSMKPb2nLwFYXZYqLzj9M4206CA"
+priv const RELEASE_LAMP_DIGEST: str = "5d74a6eb451b376139a904a9f68812cbb8c4a32f57a57dd3452e20e5634e0ec3"
+
+priv fn release_hex(text: str) -> Vec<u8> { std.enc.hex_decode_vec(text) ?? [] }
+
+priv fn release_seed() -> [u8; 32] {
+    let out = [0u8; 32]
+    let bytes = release_hex(RELEASE_SEED)
+    for i in 0..32 { out[i] = bytes[i] }
+    out
+}
+
+/// Signs any text as the payload of a head.
+priv fn release_forged(payload: str) -> str {
+    let secret = release_secret(std.bytes.of_str(release_pem(release_seed()))) ?? return ""
+    let head = release_sign(payload, secret)
+    (move secret).wipe()
+    head
+}
+
+priv fn release_says(head: str) -> str { release_told(std.bytes.of_str(head), release_hex(RELEASE_PUBLIC)) }
+
+priv fn release_told(head: [u8], key: [u8]) -> str { try { let _ = release_open(head, key)?; "" } catch { Invalid { message } => message } }
+
+/// What a client says about the lamp with one part of its payload replaced.
+priv fn release_changed(old: str, new: str) -> str {
+    if !RELEASE_LAMP.contains(old) { return "nothing changed" }
+    release_says(release_forged(RELEASE_LAMP.replace(old, new)))
+}
+
+priv fn release_lamp() -> std.json.Value {
+    std.json.Value.parse(r#"{"name":"lamp","id":"org.rend.lamp","title":"Lamp","width":64,"height":32,"save":{"mac":"Lamp","web":"rend.lamp"},"keys":3,
+        "bindings":{"Space":1,"Enter":2,"KeyA":1},"controls":{"primary":1,"confirm":2},"demo":true,"pad":true,"typed":true,"history":true}"#) ?? .Null
+}
+
+test "release: signs the same bytes as Node did" {
+    let file = ReleaseFile { path: "Lamp.html", size: 8, sha256: export_sha(std.bytes.of_str("<canvas>")), executable: false }
+    let payload = release_payload("lamp", 1, 1700000000000, false, release_contract(release_lamp()), [("web", [file])])
+    assert payload == RELEASE_LAMP
+    let head = release_forged(payload)
+    assert head == release_envelope(std.enc.base64_str(std.bytes.of_str(RELEASE_LAMP), .UrlNoPad), RELEASE_LAMP_SIGNATURE)
+    let release = release_open(std.bytes.of_str(head), release_hex(RELEASE_PUBLIC))?
+    assert release.digest == RELEASE_LAMP_DIGEST && release.revision == "5d74a6eb451b3761" && release.head == head
+    assert release.title == "lamp" && release.sequence == 1 && release.expires == 1700000000000 && !release.withdraw
+    assert release.targets.len() == 1 && release.targets[0].1[0].path == "Lamp.html" && release.targets[0].1[0].size == 8
+}
+
+test "release: a key in the file that Node and OpenSSL write" {
+    let pem = release_pem(release_seed())
+    // Without the lines around it, so that no scanner takes this for a secret.
+    assert pem.split("\n")[1] == "MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g"
+    assert pem.starts_with(RELEASE_PEM_START) && pem.ends_with(RELEASE_PEM_END) && pem.split("\n").len() == 4
+    let secret = release_secret(std.bytes.of_str(pem))?
+    let public = secret.ed25519_public()
+    (move secret).wipe()
+    assert public == release_hex(RELEASE_PUBLIC)
+    for damaged in ["", "key", pem[0..pem.len() - 1].clone(), pem.replace("MC4C", "MC4D"), pem.replace("n9g", "n9"), pem.replace("Znv", "Z v")] {
+        let refused = if damaged == pem { true } else {
+            try { (move release_secret(std.bytes.of_str(damaged))?).wipe(); false } catch { Invalid { message } => message == "private.pem is not an Ed25519 key" }
+        }
+        assert refused
+    }
+}
+
+test "release: a head counts only with the signature of this key" {
+    let head = release_forged(RELEASE_LAMP)
+    let other = release_hex(RELEASE_SEED)
+    assert release_told(std.bytes.of_str(head), other) == "head signature does not match the public key"
+    assert release_told(std.bytes.of_str(head), other[0..31]) == "public key must be 32 raw bytes"
+    assert release_says(head.replace("eyJmb3JtYXQi", "eyJmb3JtYXQj")) == "head signature does not match the public key"
+    assert release_says(head.replace("\"signature\":\"4", "\"signature\":\"5")) == "head signature does not match the public key"
+    assert release_says("") == "head is 0 bytes, expected 1 to 16384"
+    assert release_says(std.text.join(["x" for _ in 0..16385u64], "")) == "head is 16385 bytes, expected 1 to 16384"
+    assert release_told([255, 254], release_hex(RELEASE_PUBLIC)) == "head is not valid UTF-8"
+    assert release_says("{") == "head is not valid JSON"
+    assert release_says("[]") == "head must be an object"
+    assert release_says("{}") == "head must have a payload and a signature"
+    assert release_says(r#"{"payload":"","signature":7}"#) == "head must have a payload and a signature"
+    assert release_says("$head ") == "head is not canonical JSON"
+    assert release_says(head.replace("{", r#"{"more":1,"#)) == "head is not canonical JSON"
+    assert release_says(r#"{"payload":"","signature":""}"#) == "head payload is not canonical base64url"
+    assert release_says(r#"{"payload":"a+b/","signature":""}"#) == "head payload is not base64url"
+    assert release_says(r#"{"payload":"e31","signature":""}"#) == "head payload is not canonical base64url"
+    assert release_says(r#"{"payload":"e30","signature":"e30"}"#) == "head signature must be 64 bytes"
+}
+
+test "release: a signed payload still has to be a release" {
+    assert release_says(release_forged("no")) == "manifest is not valid JSON"
+    assert release_says(release_forged("[1]")) == "manifest must be an object"
+    let cases: Vec<(str, str, str)> = [
+        ("rend-pixels-1", "rend-update-1", "release format must be rend-pixels-1"),
+        (r#""action":"update","#, "", "release is missing action"),
+        (r#""action":"update","#, r#""action":"update","more":1,"#, "release has unknown key \"more\""),
+        (r#""title":"lamp""#, r#""title":"../lamp""#, "release title must be the name of a game"),
+        ("internal", "stable", "release channel must be internal"),
+        (r#""action":"update""#, r#""action":"downgrade""#, "release action must be \"update\" or \"withdraw\""),
+        (r#""sequence":1"#, r#""sequence":0"#, "release sequence must be a positive safe integer"),
+        (r#""sequence":1"#, r#""sequence":"1""#, "release sequence must be a positive safe integer"),
+        (r#""sequence":1"#, r#""sequence":9007199254740992"#, "release sequence must be a positive safe integer"),
+        ("1700000000000", "1.5", "release expires must be a positive safe integer"),
+        (r#""abi":1,"#, "", "release contract is missing abi"),
+        (r#"{"web":["#, r#"{"tv":["#, "release targets must be among macos, web"),
+        (r#""executable":false}]"#, r#""executable":false}],"macos":[]"#, "macos must have 1 to 64 files"),
+        (r#""size":8,"#, "", "web file is missing size"),
+        ("Lamp.html", "../Lamp.html", "web has an unsafe path \"../Lamp.html\""),
+        ("Lamp.html", ".Lamp.html", "web has an unsafe path \".Lamp.html\""),
+        ("Lamp.html", "/Lamp.html", "web has an unsafe path \"/Lamp.html\""),
+        ("Lamp.html", "Lämp.html", "web has an unsafe path \"Lämp.html\""),
+        (r#""size":8"#, r#""size":-8"#, "Lamp.html size must be a positive safe integer"),
+        (r#""size":8"#, r#""size":16777217"#, "Lamp.html has 16777217 bytes. The limit is 16777216."),
+        ("ae1df0", "AE1df0", "Lamp.html has an invalid description"),
+        (r#""executable":false"#, r#""executable":0"#, "Lamp.html has an invalid description"),
+        ("Lamp.html", "Lamp.txt", "web must be one HTML file"),
+        ("Lamp.html", "a/Lamp.html", "web must be one HTML file"),
+        (r#""web":["#, r#""macos":["#, "macos must be one app bundle"),
+        (r#"{"format""#, r#"{ "format""#, "manifest is not canonical JSON"),
+        (r#""width":64"#, r#""width":064"#, "manifest is not valid JSON"),
+        (r#""width":64"#, r#""width":6.4e1"#, "manifest is not canonical JSON"),
+        (r#""width":64"#, r#""width":64,"width":64"#, "manifest is not canonical JSON"),
+        (r#""KeyA":1"#, r#""KeyA":1,"KeyA":1"#, "manifest is not canonical JSON"),
+        (r#""Lamp","width""#, r#""\u004camp","width""#, "manifest is not canonical JSON"),
+        (r#""width":64"#, r#""width":65"#, "")]
+    for one in cases { assert "${one.1} ${release_changed(one.0, one.1)}" == "${one.1} ${one.2}" }
+    let file = r#"{"path":"Lamp.html","size":8,"sha256":"ae1df0f4f1b4349e57f0f70feb3313f089f16db76d10e92794c15cd17ca41235","executable":false}"#
+    assert release_changed(file, "$file,${file.replace("Lamp", "lamp")}") == "web has two files at lamp.html"
+}
+
+test "release: only what an installation keeps for life is in the contract" {
+    let contract = release_contract(release_lamp())
+    assert core_keys(contract) == RELEASE_CONTRACT
+    // A typed game leaves out its history, and an untyped one has it.
+    assert field(contract, "capabilities").encode() == r#"["demo","pad","save"]"#
+    let plain = assess_with(release_lamp(), "typed", .Bool { value: false })
+    assert field(release_contract(plain), "capabilities").encode() == r#"["demo","history","pad","save"]"#
+    // The order of its keys and what else a project says make no difference.
+    let turned = assess_with(release_lamp(), "bindings", std.json.Value.parse(r#"{"KeyA":1,"Space":1,"Enter":2}"#)?)
+    assert release_contract(assess_with(turned, "words", std.json.Value.from_u64(9))).encode() == contract.encode()
+    // A game without a save says so, and one that keeps it elsewhere names no slot.
+    assert field(release_contract(assess_with(release_lamp(), "save", .Null)), "save").is_null()
+    assert field(release_contract(assess_with(release_lamp(), "save", .Bool { value: true })), "save").encode() == "{}"
+}

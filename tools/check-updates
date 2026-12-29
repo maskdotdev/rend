@@ -1,0 +1,29 @@
+#!/bin/sh
+# Try signed updates of real games through ./rend ota game. Five games go through six releases each, and two of those are
+# broken on purpose. Web releases run in an installed Chromium, and WebKit is tried with small pages. On Apple silicon the
+# games also run as Mac apps, which opens small windows and needs an unlocked screen. Leave that out with --web.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+case "$#:${1:-}" in 0:|1:--web) ;; *) printf '%s\n' 'Usage: ./tools/check-updates [--web]' >&2; exit 2 ;; esac
+tags=browser
+case $(uname -s) in Darwin) REND_OS=darwin ;; *) REND_OS=linux ;; esac
+if [ "$REND_OS:$(uname -m):${1:-}" = darwin:arm64: ]; then tags=browser,app; fi
+
+BLOOD=$(./rend blood-path)
+tool=$(./rend projects-path)
+export BLOOD REND_OS
+mkdir -p .rend/qa
+dir=$(mktemp -d "$PWD/.rend/qa/updates-only.XXXXXX")
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Every game gets a copy of this copy, so no edit, key, save or preference of a real game is involved.
+mkdir "$dir/tree"
+tar -cf - --exclude .git --exclude .rend --exclude .blood --exclude node_modules --exclude ./docs . | tar -xf - -C "$dir/tree"
+if [ -d tools/art/node_modules ]; then ln -s "$PWD/tools/art/node_modules" "$dir/tree/tools/art/node_modules"; fi
+mkdir -p "$dir/tree/.rend/projects"
+cp -R "${tool%/*}" "$dir/tree/.rend/projects/"
+if [ -d .rend/llvm ]; then ln -s "$PWD/.rend/llvm" "$dir/tree/.rend/llvm"; fi
+
+REND_UPDATES_TREE=$dir/tree BLOOD_NO_VERDICT_CACHE=1 ./rend blood test tools/export/projects --tag "$tags" --format=compact
