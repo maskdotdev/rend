@@ -229,7 +229,9 @@ function inspectPage(project, version, data, site) {
 function inspectSite(project, page, pieces, { files, read }) {
   const opening = { page: files[0].bytes }
   for (const [i, [name, size]] of pieces.entries()) if (page.includes(`<link rel="preload" href="${name}"`)) opening[["code", project.art || project.presentation ? "artwork" : "sounds", "sounds"][i]] = size
-  const script = inflateSync(Buffer.from(page.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+  const host = page.match(/(?:atob\(|const encodedHost=)"([A-Za-z0-9+/=]+)"/)
+  need(host, "the page is missing its player")
+  const script = inflateSync(Buffer.from(host[1], "base64")).toString()
   const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3|r8|rpi|mip)/g) ?? []
   const named = new Set([...asked, ...page.match(/files\/[0-9a-f]{24}\.bin/g)])
   need(named.size === files.length - 1 && files.slice(1).every(({ name }) => named.has(name)), "the page and the files beside it disagree")

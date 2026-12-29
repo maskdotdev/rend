@@ -12,6 +12,7 @@ import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { decodePng } from "../../tools/lib/png.mjs"
 
 function observe({ w, h, mode }) {
+  if (mode === "serial") Object.defineProperty(Uint8Array,"fromBase64",{ value:undefined })
   const open = HTMLCanvasElement.prototype.getContext
   const gl = WebGL2RenderingContext.prototype, get = gl.getExtension, query = gl.getProgramParameter
   const status = 0x91b1

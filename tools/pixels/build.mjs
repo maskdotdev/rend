@@ -386,6 +386,14 @@ function minify(dir, source) {
 // The two offline payloads are independent. A verifier can unpack the code
 // and assets without running any page script.
 function bootstrap(source, context) {
+  // The adaptive loader runs before context creation. Avoid building a
+  // JS string and iterating once per byte on browsers with a byte decoder.
+  const packed = pack(Buffer.from(source))
+  const decode = context ? `const encodedHost="${packed}"
+let bytes
+if(Uint8Array.fromBase64)bytes=Uint8Array.fromBase64(encodedHost)
+else{const raw=atob(encodedHost);bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)}` :
+    `const bytes=Uint8Array.from(atob("${packed}"),c=>c.charCodeAt(0))`
   // Start decompressing before the parser reaches inline pictures. Open
   // the real canvas in parallel. The player gets this same context back
   // from getContext, with the same readback policy for tests.
@@ -395,7 +403,7 @@ child.textContent=await decoded
 if(document.readyState==="loading")await new Promise(r=>document.addEventListener("DOMContentLoaded",r,{once:true}))` :
     "child.textContent=await new Response(stream).text()"
   const body = `try{
-const bytes=Uint8Array.from(atob("${pack(Buffer.from(source))}"),c=>c.charCodeAt(0))
+${decode}
 const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))
 const child=document.createElement("script")
 child.type="module"

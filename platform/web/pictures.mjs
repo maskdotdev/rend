@@ -3,19 +3,19 @@
 // or supplies the offline base64 once, keyed by the original file number.
 function decodePictures(options, start, baked) {
   const files = []
-  const decode = start(options, baked)
+  function base64(encoded) {
+    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(encoded)
+    const text = atob(encoded), raw = new Uint8Array(text.length)
+    for (let i = 0; i < raw.length; i++) raw[i] = text.charCodeAt(i)
+    return raw
+  }
+  const decode = start(options, baked, base64)
   self.onmessage = async ({ data }) => {
     const { place, ticket, file, bitmap } = data
     if (place === undefined) { files[file] = data.bytes; return }
     try {
       if (!bitmap && !data.bytes && !data.plan) {
-        const encoded = files[file]
-        if (Uint8Array.fromBase64) data.bytes = Uint8Array.fromBase64(encoded).buffer
-        else {
-          const text = atob(encoded), raw = new Uint8Array(text.length)
-          for (let i = 0; i < raw.length; i++) raw[i] = text.charCodeAt(i)
-          data.bytes = raw.buffer
-        }
+        data.bytes = base64(files[file]).buffer
       }
       await decode(data)
     } catch (error) {
@@ -78,10 +78,10 @@ function masks() {
   }
 }
 
-function colors(options, baked) {
+function colors(options, baked, base64) {
   let onPage = false, boot, mip, state, at, capacity = 0
   async function compile() {
-    const code = Uint8Array.from(atob(options.strips), c => c.charCodeAt(0))
+    const code = base64(options.strips)
     const stream = new Response(code).body.pipeThrough(new DecompressionStream("deflate"))
     return WebAssembly.compile(await new Response(stream).arrayBuffer())
   }
