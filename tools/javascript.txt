@@ -394,6 +394,7 @@ tests/preview-service.mjs
 tests/preview-verify.mjs
 tests/riftfall/art.mjs
 tests/riftfall/browser.mjs
+tests/riftfall/build.mjs
 tests/riftfall/check.mjs
 tests/riftfall/compare.mjs
 tests/riftfall/contracts.mjs
@@ -406,6 +407,7 @@ tests/riftfall/reference-tape.mjs
 tests/riftfall/renderers.mjs
 tests/riftfall/suite.mjs
 tests/riftfall/uncapped.mjs
+tests/riftfall/world.mjs
 tests/shade/chromium.mjs
 tests/shade/metal.mjs
 tests/shade/native.mjs
@@ -526,12 +528,7 @@ tools/preview/replay.mjs
 tools/preview/serve.mjs
 tools/preview/targets.mjs
 tools/preview/verify.mjs
-tools/riftfall/build.mjs
-tools/riftfall/cli.mjs
-tools/riftfall/explore.mjs
 tools/riftfall/plates.mjs
-tools/riftfall/rescue.mjs
-tools/riftfall/world.mjs
 tools/shade/compile.mjs
 tools/shade/glsl.mjs
 tools/shade/painter.mjs

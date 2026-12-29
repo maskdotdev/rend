@@ -1,0 +1,535 @@
+namespace worker_entry
+
+// The searches of ./rend riftfall. The game ranks its runs and chooses the keys, in examples/riftfall/src/search.blood.
+// This file walks the tree of cards, rewinds a defeat and reports with the names below. riftfall.blood in
+// tools/export/projects/src/ checks what the player asked for and keeps the recordings.
+
+const RIFT_MODES: [str; 9] = ["home", "play", "draft", "pause", "loss", "win", "armory", "guide", "map"]
+const RIFT_PLAY: u32 = 1
+const RIFT_DRAFT: u32 = 2
+const RIFT_LOSS: u32 = 4
+const RIFT_WIN: u32 = 5
+const RIFT_PLACES: [str; 13] = ["campaign", "breach", "eclipse", "ancestral-pit", "under-city-works", "iron-monastery",
+    "fracture-point", "mother-tree", "hunters-blind", "drowned-altar", "dragon-lair", "anchor-crucible", "bloom-conservatory"]
+const RIFT_DUNGEONS: u32 = 10 // the last places, which the eclipse has once more
+const RIFT_BOONS: [str; 12] = ["Tempered Iron", "Long Edge", "Quick Tempo", "Echo Strike", "Ember Trail", "Blink Step",
+    "Deep Well", "Captive Sun", "Stout Heart", "Glass Crown", "Blood Feast", "Thorn Ward"]
+const RIFT_POLICIES: [str; @POLICIES@] = [@NAMES@]
+const RIFT_CARDS: u64 = 3
+
+// The indices of search_action in the game.
+const PICK_CARD: u32 = 1
+const PICK_SCORE: u32 = 2
+const PICK_WATCH: u32 = 3
+const PICK_LEAVE: u32 = 4
+const PICK_KEYS: u32 = 5
+const PICK_RESULT: u32 = 6
+const PICK_TIMING: u32 = 7
+const PICK_BUTTON: u32 = 8
+
+// ---- What a search sees ----
+
+/// The row of observations, in the order of `observe` in the game.
+@derive(Copy)
+struct Seen {
+    mode: u32, room: u32, ticks: u32, health: u32, kills: u32, shards: u32, peak: u32, picked: u32, perfect: u32, seed: u32,
+    most: u32, bank: u32, place: u32, ended: bool, opened: bool, cards: u32, left: u32, progress: u32, dash: u32,
+    heading: u32, cooldown: u32, stance: u32, turned: bool,
+}
+
+fn look(world: [u32]) -> Seen fails { Refused } {
+    let f: [u32; 23] = [0; 23]
+    if @GAME@.observe(1, world, mut f) != 23 { fail Refused { message: "The game did not measure what its searches need." } }
+    Seen {
+        mode: f[0], room: f[1] + 1, ticks: f[2], health: f[3], kills: f[4], shards: f[5], peak: f[6], picked: f[7], perfect: f[8],
+        seed: f[9], most: f[10], bank: f[11], place: f[12], ended: f[13] != 0, opened: f[14] != 0, cards: f[15], left: f[16],
+        progress: f[17], dash: f[18], heading: f[19], cooldown: f[20], stance: f[21], turned: f[22] != 0,
+    }
+}
+
+fn hashed(world: [u32]) -> u32 {
+    let hash: u32 = 2166136261
+    for word in world { hash = fold(hash, word) }
+    hash
+}
+
+/// The game's name for a number, which reports use instead of it.
+fn called(names: [str], index: u32) -> str fails { Refused } {
+    if index.to_u64() >= names.len() { fail Refused { message: "The game answered ${index}, which has no name here." } }
+    names[index.to_u64()].clone()
+}
+
+fn place(index: u32) -> str fails { Refused } {
+    let known = RIFT_PLACES.len().to_u32()
+    if index < known { called(RIFT_PLACES, index)? } else { "${called(RIFT_PLACES, index - RIFT_DUNGEONS)?}-eclipse" }
+}
+
+/// Picks and cards are packed as one hex digit each, the id plus one, with the first in front.
+fn boons(packed: u32) -> Vec<str> fails { Refused } {
+    let out: Vec<str> = []
+    let shift: u32 = 32
+    while shift > 0 {
+        shift -= 4
+        let id = packed >> shift & 15
+        if id != 0 { out.push(called(RIFT_BOONS, id - 1)?) }
+    }
+    out
+}
+
+fn quoted(names: [str]) -> str {
+    let out: Vec<str> = [("\"${name}\"") for name in names]
+    "[${std.text.join(out, ",")}]"
+}
+
+/// The end of a run, as the members of a JSON object.
+fn summary(world: [u32]) -> str fails { Refused } {
+    let s = look(world)?
+    let run = "\"seed\":${s.seed},\"mode\":\"${called(RIFT_MODES, s.mode)?}\",\"room\":${s.room},\"ticks\":${s.ticks}"
+    let hero = "\"health\":${s.health},\"challenge\":\"${place(s.place)?}\",\"perfectDodges\":${s.perfect},\"maxHealth\":${s.most}"
+    let won = "\"kills\":${s.kills},\"shards\":${s.shards},\"bank\":${s.bank},\"peakEnemies\":${s.peak}"
+    "${run},${hero},${won},\"boons\":${quoted(boons(s.picked)?)},\"hash\":${hashed(world)}"
+}
+
+// ---- Runs and their drafts ----
+
+/// A choice of three cards that opened before this input.
+struct Drafted { room: u32, tick: u32, hash: u32, cards: Vec<str> }
+
+fn drafted(s: Seen, tick: u32, world: [u32]) -> Drafted fails { Refused } {
+    Drafted { room: s.room, tick, hash: hashed(world), cards: boons(s.cards)? }
+}
+
+fn Drafted.json(d: Drafted) -> str { "{\"room\":${d.room},\"tick\":${d.tick},\"hash\":${d.hash},\"cards\":${quoted(d.cards)}}" }
+
+/// The drafts of the inputs before `length`. One that only opened with the last input was never on offer in this run.
+fn drafts_json(drafts: [Drafted], length: u32) -> str {
+    let out: Vec<str> = []
+    for d in drafts { if d.tick < length { out.push(d.json()) } }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// A verified recording. `world` is the run at the opening of the draft that was asked for, or empty.
+struct Walked { drafts: Vec<Drafted> = [], end: str = "", world: Vec<u32> = [], output: Vec<u32> = [] }
+
+fn walk(t: Recording, draft: u32) -> Walked fails { Refused } {
+    let run = @PREFIX@RendRun.new()
+    let out = Walked {}
+    replay_open(mut run, t)?
+    for tick in 0..t.length + 1 {
+        let now = look(run.world)?
+        if now.opened {
+            out.drafts.push(drafted(now, tick, run.world)?)
+            if out.drafts.len() == draft.to_u64() {
+                out.world = run.world.clone()
+                out.output = run.output.clone()
+            }
+        }
+        if tick < t.length { replay_step(mut run, t, t.input(tick))? }
+    }
+    if run.hash() != t.final_hash { fail Refused { message: "Replay diverged from the recorded state." } }
+    out.end = summary(run.world)?
+    out
+}
+
+fn rift_play(seed: u32, policy: u32, limit: u32, save: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let run = @PREFIX@RendRun.new()
+    let tape = Tape { keep: save != "-" }
+    let profile = @PREFIX@RendRun.read_start_profile(policy)
+    open(mut run, seed, profile)?
+    let drafts: Vec<Drafted> = []
+    while tape.length < limit {
+        let now = look(run.world)?
+        if now.ended { break }
+        if now.opened { drafts.push(drafted(now, tape.length, run.world)?) }
+        let keys = run.read_agent(policy)
+        tick(mut run, mut tape, keys, 0, 0, [])?
+    }
+    if save != "-" { keep(tape.encode(seed, profile, run.hash()), save)? }
+    "{${summary(run.world)?},\"drafts\":${drafts_json(drafts, limit)},\"inputs\":${tape.length}}"
+}
+
+fn keep(bytes: Vec<u8>, save: str) needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.write(save, bytes)? } catch {
+        std.sys.IoError { .. } => fail Refused { message: "Cannot write the recording to ${save}." },
+    }
+}
+
+fn rift_replay(t: Recording) -> str fails { Refused } {
+    let walked = walk(t, 0)?
+    "{${walked.end},\"drafts\":${drafts_json(walked.drafts, t.length)},\"inputs\":${t.length}}"
+}
+
+/// Plays on from a draft with another card. The recorded inputs before it stay as they are.
+fn rift_fork(t: Recording, draft: u32, card: u32, policy: u32, limit: u32, save: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let walked = walk(t, draft)?
+    let missing = Refused { message: "The run did not reach draft ${draft} within the tick limit." }
+    if walked.world.is_empty() { fail missing }
+    let drafts = walked.drafts
+    drafts.truncate(draft.to_u64())
+    let at = drafts[draft.to_u64() - 1].tick
+    if at >= limit { fail missing }
+    if at + 2 > limit { fail Refused { message: "Too few ticks to choose a card at draft ${draft}." } }
+    let prefix = drafts[draft.to_u64() - 1].json()
+
+    let run = @PREFIX@RendRun.new()
+    replay_open(mut run, t)?
+    resume(mut run, walked.world, walked.output)
+    let tape = Tape { keep: save != "-", magic: t.magic }
+    copy_prefix(mut tape, t, at)?
+    // Let go of the last swing first, so that the card is a fresh press.
+    let presses: [u32; 2] = [0, @PREFIX@rift_choose(PICK_CARD, card - 1, 0, 0)]
+    while tape.length < limit {
+        let first = tape.length - at
+        let now = look(run.world)?
+        if first > 0 && now.ended { break }
+        if first > 0 && now.opened { drafts.push(drafted(now, tape.length, run.world)?) }
+        let keys = if first < 2 { presses[first.to_u64()] } else { run.read_agent(policy) }
+        tick(mut run, mut tape, keys, 0, 0, [])?
+    }
+    if save != "-" { keep(tape.encode(t.seed, t.profile, run.hash()), save)? }
+    let end = "${summary(run.world)?},\"drafts\":${drafts_json(drafts, limit)},\"inputs\":${tape.length}"
+    "{${end},\"parent\":${t.final_hash},\"prefix\":${prefix},\"card\":${card}}"
+}
+
+fn resume(mut run: @PREFIX@RendRun, world: [u32], output: [u32]) {
+    let _ = std.slice.copy_from(mut run.world, world)
+    let _ = std.slice.copy_from(mut run.output, output)
+}
+
+// ---- Every path of cards from a draft ----
+
+struct Option3 {
+    boon: str, press: u32, wins: u32 = 0, losses: u32 = 0, timeouts: u32 = 0, kills: u32 = 0,
+    score: Option<u32> = .None, fastest: u32 = 0, health: u32 = 0, // of the best win
+}
+
+/// `limit` and every `inputs` or `fastest` count recorded ticks from the start of the tape, prefix included. A path that
+/// ends before its last draft is one path, so there are at most 3^7 of them. They share all ticks they have in common.
+struct Explorer {
+    run: @PREFIX@RendRun, policy: u32, limit: u32, start: u32, depth: u32, // how many drafts the run can still open
+    cards: Vec<Option3>, keys: Vec<u32> = [], path: Vec<u32> = [],
+    paths: u64 = 0, simulated: u64 = 0, full: u64 = 0,
+    score: Option<u32> = .None, best_keys: Vec<u32> = [], best_path: Vec<u32> = [], best: Vec<u32> = [],
+}
+
+fn Explorer.step(mut g: Explorer, keys: u32) fails { Refused } {
+    if !g.run.advance(keys, 0, 0) { fail Refused { message: "The game refused input ${g.start + g.keys.len().to_u32()} with keys ${keys} at 0,0." } }
+    g.keys.push(keys)
+    g.simulated += 1
+}
+
+fn Explorer.tick(g: Explorer) -> u32 { g.start + g.keys.len().to_u32() }
+
+/// Full ties keep the path found first, so the result never depends on anything but the inputs.
+fn Explorer.finish(mut g: Explorer, now: Seen, first: u64) {
+    let end = g.tick()
+    let score = @PREFIX@rift_choose(PICK_SCORE, now.progress, end, 0)
+    g.paths += 1
+    g.full += end.to_u64()
+    g.cards[first].kills = std.num.max(g.cards[first].kills, now.kills)
+    if now.mode == RIFT_WIN {
+        g.cards[first].wins += 1
+        if g.cards[first].score is .None || score > (g.cards[first].score ?? 0) {
+            g.cards[first].score = .Some(score)
+            g.cards[first].fastest = end
+            g.cards[first].health = now.health
+        }
+    } else if now.mode == RIFT_LOSS { g.cards[first].losses += 1 } else { g.cards[first].timeouts += 1 }
+    if g.score is .None || score > (g.score ?? 0) {
+        g.score = .Some(score)
+        g.best_keys = g.keys.clone()
+        g.best_path = g.path.clone()
+        g.best = g.run.world.clone()
+    }
+}
+
+/// Fights until something other than a fight comes, then opens the next draft or ends the path.
+fn Explorer.fight(mut g: Explorer, first: u64) fails { Refused } {
+    let now = look(g.run.world)?
+    while now.mode == RIFT_PLAY && g.tick() < g.limit {
+        let keys = g.run.read_agent(g.policy)
+        g.step(keys)?
+        now = look(g.run.world)?
+    }
+    if now.opened && g.limit - g.tick() >= 2 { g.branch(.Some(first))? } else { g.finish(now, first) }
+}
+
+/// Later runs are never entered, so the drafts left in this one bound the tree.
+fn Explorer.branch(mut g: Explorer, first: Option<u64>) fails { Refused } {
+    if g.path.len() >= g.depth.to_u64() { fail Refused { message: "The run opened more drafts than it has chambers." } }
+    g.step(0)? // let go of the last swing, so the card is a fresh press
+    let world = g.run.world.clone()
+    let output = g.run.output.clone()
+    let length = g.keys.len()
+    for card in 0..g.cards.len() {
+        if card > 0 {
+            resume(mut g.run, world, output)
+            g.keys.truncate(length)
+        }
+        g.path.push(card.to_u32() + 1)
+        let press = g.cards[card].press
+        g.step(press)?
+        g.fight(first ?? card)?
+        g.path.truncate(g.path.len() - 1)
+    }
+}
+
+fn rift_explore(t: Recording, draft: u32, policy: u32, limit: u32, save: str) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let walked = walk(t, draft)?
+    let began = std.sys.Clock.now()
+    if walked.world.is_empty() { fail Refused { message: "No branch at draft ${draft}: the recording reaches ${walked.drafts.len()}." } }
+    let start = walked.drafts[draft.to_u64() - 1].tick
+    // A branch needs one tick to release the keys and one to press a card.
+    if limit < start + 2 { fail Refused { message: "A limit of ${limit} ticks is too small to branch at draft ${draft}." } }
+    let root = look(walked.world)?
+    let hash = hashed(walked.world)
+    let cards: Vec<Option3> = []
+    for boon in boons(root.cards)? {
+        cards.push(Option3 { boon: boon.clone(), press: @PREFIX@rift_choose(PICK_CARD, cards.len().to_u32(), 0, 0) })
+    }
+    if cards.len() != RIFT_CARDS { fail Refused { message: "The draft offers ${cards.len()} cards." } }
+    let run = @PREFIX@RendRun.new()
+    replay_open(mut run, t)?
+    resume(mut run, walked.world, walked.output)
+    let g = Explorer { run: move run, policy, limit, start, depth: root.left, cards: move cards, simulated: start.to_u64() }
+    g.branch(.None)?
+
+    let tape = Tape { keep: true, magic: t.magic }
+    copy_prefix(mut tape, t, start)?
+    for keys in g.best_keys { tape.append_first(keys, 0, 0, [], [])? }
+    let bytes = tape.encode(t.seed, t.profile, hashed(g.best))
+    let took = std.sys.Clock.now() - began
+    // What is reported and saved has to be a run that anybody can replay.
+    let again = walk(decode(bytes)?, draft)?
+    if again.world != walked.world { fail Refused { message: "Could not reproduce best path." } }
+    if save != "-" { keep(bytes, save)? }
+
+    let options: Vec<str> = []
+    for i in 0..g.cards.len() {
+        let c = g.cards[i]
+        let best = if c.wins == 0 { "\"fastest\":null,\"health\":null" } else { "\"fastest\":${c.fastest},\"health\":${c.health}" }
+        options.push("{\"card\":${i + 1},\"boon\":\"${c.boon}\",\"wins\":${c.wins},\"losses\":${c.losses},\"timeouts\":${c.timeouts},${best},\"kills\":${c.kills}}")
+    }
+    let won = boons(look(g.best)?.picked)?
+    let picks: Vec<str> = []
+    for i in 0..g.best_path.len() {
+        picks.push("{\"card\":${g.best_path[i]},\"boon\":\"${won[won.len() - g.best_path.len() + i]}\"}")
+    }
+    let origin = "\"fork\":${draft},\"tick\":${start},\"room\":${root.room},\"hash\":${hash},\"policy\":\"${called(RIFT_POLICIES, policy)?}\""
+    let best = "${summary(g.best)?},\"inputs\":${tape.length},\"picks\":[${std.text.join(picks, ",")}]"
+    // `full` is what the same paths would cost if each were replayed from its first tick.
+    let stats = "\"paths\":${g.paths},\"simulated\":${g.simulated},\"full\":${g.full},\"saved\":${g.full - g.simulated}"
+    let found = "\"origin\":{${origin}},\"options\":[${std.text.join(options, ",")}],\"best\":{${best}},\"stats\":{${stats}}"
+    "{${found},\"parent\":${t.final_hash},\"searchMs\":${millis(took)}}"
+}
+
+/// Nanoseconds as milliseconds with up to three decimals.
+fn millis(time: u64) -> str {
+    let micros = (time + 500) / 1000
+    let rest = "${micros % 1000 + 1000}"[1..].clone()
+    while rest.ends_with("0") { rest = rest[..rest.len() - 1].clone() }
+    if rest.is_empty() { "${micros / 1000}" } else { "${micros / 1000}.${rest}" }
+}
+
+// ---- Last-second escapes from a defeat ----
+
+const RESCUE_LEAD: u32 = 8 // the ticks before the defeat to try, one after the other
+const RESCUE_MOVES: [(str, str); 9] = [("E", "D+X"), ("SE", "S+D+X"), ("S", "S+X"), ("SW", "S+A+X"), ("W", "A+X"),
+    ("NW", "W+A+X"), ("N", "W+X"), ("NE", "W+D+X"), ("stand", "")] // the game's options. The first eight are its headings too
+const RESCUE_STANCES: [str; 4] = ["open", "swing", "queued", "dash"]
+const RESCUE_ENDS: [str; 4] = ["win", "draft", "play", "loss"]
+
+/// One try. The game's two scores rank it. Full ties keep the first one tried.
+@derive(Copy)
+struct Rescue {
+    lead: u32, option: u32, mode: u32, health: u32, kills: u32, perfect: u32, stance: u32 = 0,
+    dodged: u32 = 0, heading: u32 = 0, turned: bool = false, ticks: u32, result: u32 = 0, timing: u32 = 0, order: u32 = 0,
+}
+
+fn Rescue.json(r: Rescue) -> str fails { Refused } {
+    let heading = r.heading.to_u64()
+    let dodge = if r.dodged == 0 { "null" } else {
+        "{\"tick\":${r.dodged},\"move\":${if heading < RESCUE_MOVES.len() { "\"${RESCUE_MOVES[heading].0}\"" } else { "null" }}}"
+    }
+    let past = if r.ticks < r.lead { "-${r.lead - r.ticks}" } else { "${r.ticks - r.lead}" }
+    let what = "\"lead\":${r.lead},\"move\":\"${RESCUE_MOVES[r.option.to_u64()].0}\",\"outcome\":\"${called(RIFT_MODES, r.mode)?}\""
+    let how = "\"health\":${r.health},\"kills\":${r.kills},\"perfect\":${r.perfect},\"stance\":\"${called(RESCUE_STANCES, r.stance)?}\",\"dodge\":${dodge}"
+    "{${what},${how},\"echoTurned\":${r.turned},\"ticks\":${r.ticks},\"pastDeath\":${past}}"
+}
+
+fn Rescue.hint(r: Rescue) -> str {
+    let press = RESCUE_MOVES[r.option.to_u64()].1
+    let act = if press.is_empty() { "hold Z" } else { "tap ${press} together, then hold Z" }
+    if @PREFIX@rift_choose(PICK_BUTTON, r.lead, 0, 0) == 3 { return "On the defeat screen press 3 (Last dodge), then ${act}." }
+    "On the defeat screen press 1 (Replay my fall), and ${r.lead} ticks (${(r.lead * 1000 + 30) / 60} ms) before death ${act}."
+}
+
+fn rescue_before(a: Rescue, b: Rescue) -> bool {
+    if a.result != b.result { return a.result > b.result }
+    if a.timing != b.timing { return a.timing > b.timing }
+    a.order < b.order
+}
+
+/// The best first.
+fn ranked(tried: [Rescue]) -> Vec<Rescue> {
+    let out: Vec<Rescue> = [one for one in tried]
+    out.sort_by({ (a: Rescue, b: Rescue) -> Ordering => if rescue_before(a, b) { .Less } else if rescue_before(b, a) { .Greater } else { .Equal } })
+    out
+}
+
+fn rescue_counts(rows: [Rescue]) -> str fails { Refused } {
+    let out: Vec<str> = []
+    for end in RESCUE_ENDS {
+        let n: u32 = 0
+        for row in rows { if called(RIFT_MODES, row.mode)? == end { n += 1 } }
+        out.push("\"${end}\":${n}")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+fn rescue_moves(rows: [Rescue], mode: u32) -> str {
+    let out: Vec<str> = []
+    for row in rows { if row.mode == mode { out.push(RESCUE_MOVES[row.option.to_u64()].0.clone()) } }
+    quoted(out)
+}
+
+/// `best` and its `hint`, when the best try is no defeat.
+fn rescue_best(rows: [Rescue]) -> str fails { Refused } {
+    if rows[0].mode == RIFT_LOSS { "\"best\":null,\"hint\":null" } else { "\"best\":${rows[0].json()?},\"hint\":\"${rows[0].hint()}\"" }
+}
+
+fn practiced(mut run: @GAME@.RiftRun, keys: u32) fails { Refused } {
+    if !run.press(keys) { fail Refused { message: "The game refused keys ${keys} during practice." } }
+    if !run.practicing() { fail Refused { message: "Practice closed during the search." } }
+}
+
+/// The first tick makes the move. The game answers later ones with the sword key alone.
+fn rescue_try(mut run: @GAME@.RiftRun, start: Seen, lead: u32, option: u32, limit: u32) -> Rescue fails { Refused } {
+    let now = start
+    let dash = start.dash
+    let echo = start.turned
+    let out = Rescue { lead, option, mode: 0, health: 0, kills: 0, perfect: 0, ticks: 0 }
+    while out.ticks < limit && now.mode == RIFT_PLAY {
+        practiced(mut run, @PREFIX@rift_choose(PICK_KEYS, option, out.ticks, 0))?
+        out.ticks += 1
+        now = look(run.shown())?
+        if out.ticks == 1 { out.stance = now.stance }
+        // A cooldown or hit stop can delay the dodge, and an earlier request can take its place. Record the dash that
+        // really began. Its counter only rises when one starts.
+        if out.dodged == 0 && now.dash > dash {
+            out.dodged = out.ticks
+            out.heading = now.heading
+        }
+        dash = now.dash
+        if !echo && now.turned { out.turned = true }
+        echo = now.turned
+    }
+    if now.mode != RIFT_WIN && now.mode != RIFT_DRAFT && now.mode != RIFT_PLAY && now.mode != RIFT_LOSS {
+        fail Refused { message: "Practice reached an unexpected mode: ${called(RIFT_MODES, now.mode)?}." }
+    }
+    out.mode = now.mode
+    out.health = now.health
+    out.kills = now.kills - start.kills
+    out.perfect = now.perfect - start.perfect
+    out.result = @PREFIX@rift_choose(PICK_RESULT, now.mode, now.health, out.kills)
+    out.timing = @PREFIX@rift_choose(PICK_TIMING, now.mode, out.ticks, lead)
+    out
+}
+
+/// Everything happens in the practice of Last Light. The lost run, its bank and its profile are only read.
+fn rift_rescue(t: Recording, limit: u32) -> str needs { std.sys.Clock } fails { Refused } {
+    let began = std.sys.Clock.now()
+    let run = @GAME@.RiftRun.open(t.seed, t.profile, t.version) ?? fail Refused { message: "The game refused rend_open" }
+    for tick in 0..t.length {
+        let press = t.input(tick)
+        if !run.replay(press.keys, press.x, press.y) { fail Refused { message: "The game refused rend_advance" } }
+    }
+    if hashed(run.world) != t.final_hash { fail Refused { message: "Replay diverged from the recorded state." } }
+    if look(run.world)?.mode != RIFT_LOSS { fail Refused { message: "Rescue needs a recording that ends in defeat." } }
+    let recall = run.recall()
+    let profile = @PREFIX@rift_profile(run.world)
+    if recall == 0 { fail Refused { message: "This defeat has no combat left to rewind." } }
+    practiced(mut run, @PREFIX@rift_choose(PICK_WATCH, 0, 0, 0))?
+
+    let all: Vec<Rescue> = []
+    let leads: Vec<str> = []
+    let watched: u32 = 0
+    let branched: u64 = 0
+    let lead = std.num.min(RESCUE_LEAD, recall)
+    while lead > 0 {
+        while watched < recall - lead {
+            practiced(mut run, 0)?
+            watched += 1
+        }
+        let start = look(run.shown())?
+        if start.mode != RIFT_PLAY { fail Refused { message: "The rewound fight ended before its recorded death." } }
+        let mark = run.mark()
+        let tried: Vec<Rescue> = []
+        for option in 0..RESCUE_MOVES.len().to_u32() {
+            let one = rescue_try(mut run, start, lead, option, limit)?
+            one.order = all.len().to_u32()
+            branched += one.ticks.to_u64()
+            tried.push(one)
+            all.push(one)
+            run.restore(mark) // after the last option back to watching, for the next lead
+        }
+        let rows = ranked(tried)
+        let perfect: u32 = 0
+        for row in rows { if row.perfect > 0 { perfect += 1 } }
+        let here = "\"lead\":${lead},\"stance\":\"${called(RESCUE_STANCES, start.stance)?}\",\"dodgeCooldown\":${start.cooldown},\"counts\":${rescue_counts(rows)?},\"perfect\":${perfect}"
+        let moves = "\"wins\":${rescue_moves(rows, RIFT_WIN)},\"drafts\":${rescue_moves(rows, RIFT_DRAFT)},\"survives\":${rescue_moves(rows, RIFT_PLAY)}"
+        leads.push("{${here},${moves},${rescue_best(rows)?}}")
+        lead -= 1
+    }
+
+    // Left alone, the rewound fight must still end in the recorded death.
+    while watched < recall {
+        practiced(mut run, 0)?
+        watched += 1
+    }
+    if look(run.shown())?.mode != RIFT_LOSS { fail Refused { message: "The rewound fight did not repeat its recorded death." } }
+    if !run.press(@PREFIX@rift_choose(PICK_LEAVE, 0, 0, 0)) || run.practicing() || run.recorded() {
+        fail Refused { message: "Practice did not return to the lost run." }
+    }
+    if hashed(run.world) != t.final_hash || @PREFIX@rift_profile(run.world) != profile { fail Refused { message: "Practice changed the lost run." } }
+
+    let rows = ranked(all)
+    let furthest = "null"
+    if rows[0].mode == RIFT_LOSS {
+        let longest = rows[0]
+        // The time after the recorded death can be negative, so compare what both sides gain by adding the leads.
+        for row in rows { if row.ticks + longest.lead > longest.ticks + row.lead { longest = row } }
+        furthest = longest.json()?
+    }
+    let tries: Vec<str> = []
+    for row in rows { tries.push(row.json()?) }
+    let head = "\"seed\":${t.seed},\"hash\":${t.final_hash},\"limit\":${limit},\"verdict\":\"${called(RIFT_MODES, rows[0].mode)?}\",${rescue_best(rows)?},\"furthest\":${furthest}"
+    let body = "\"counts\":${rescue_counts(rows)?},\"leads\":[${std.text.join(leads, ",")}],\"rows\":[${std.text.join(tries, ",")}]"
+    let stats = "\"attempts\":${rows.len()},\"originalInputs\":${t.length},\"watched\":${watched},\"branched\":${branched}"
+    "{${head},${body},\"stats\":{${stats}},\"searchMs\":${millis(std.sys.Clock.now() - began)}}"
+}
+
+// ---- Commands ----
+
+/// play SEED POLICY LIMIT SAVE|-, replay FILE, fork FILE DRAFT CARD POLICY LIMIT SAVE|-, explore FILE DRAFT POLICY LIMIT SAVE|-
+/// and rescue FILE TICKS. The numbers were checked before, so a wrong one is a mistake of the caller.
+fn search(args: [str]) -> str needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let bad = Refused { message: "The search does not know these arguments." }
+    let sizes: [(str, u64); 5] = [("play", 5), ("replay", 2), ("fork", 7), ("explore", 6), ("rescue", 3)]
+    let known = false
+    for (name, count) in sizes { if name == args[0] && args.len() == count { known = true } }
+    if !known { fail bad }
+    if args[0] == "play" {
+        return rift_play(numbered(args[1])?, numbered(args[2])?, numbered(args[3])?, args[4])?
+    }
+    let t = decode(std.sys.Fs.read(args[1])?)?
+    if args[0] == "replay" { return rift_replay(t)? }
+    if args[0] == "rescue" { return rift_rescue(t, numbered(args[2])?)? }
+    if args[0] == "fork" { return rift_fork(t, numbered(args[2])?, numbered(args[3])?, numbered(args[4])?, numbered(args[5])?, args[6])? }
+    rift_explore(t, numbered(args[2])?, numbered(args[3])?, numbered(args[4])?, args[5])?
+}
+
+fn numbered(text: str) -> u32 fails { Refused } {
+    whole(text, 0, 0xffffffff) ?? fail Refused { message: "The search needs a number instead of ${text}." }
+}

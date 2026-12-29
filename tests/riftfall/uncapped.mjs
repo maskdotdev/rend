@@ -8,7 +8,7 @@ import { tapeHeader } from "../../tools/pixels/tape.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { artwork, library, out, root } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { openTape, worldHash } from "../../tools/riftfall/world.mjs"
+import { openTape, worldHash } from "./world.mjs"
 import { percentile } from "./evidence.mjs"
 
 // This benchmark reads the BGRA buffer and the cached wall directly, even if the

@@ -2,7 +2,7 @@
 // headless API and the optional journal that ships in the desktop and web hosts.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { machine, openTape, play, Tape, worldHash } from "../../tools/riftfall/world.mjs"
+import { machine, openTape, play, Tape, worldHash } from "./world.mjs"
 
 export const fixture = name => readFileSync(new URL("./cases/" + name + ".rfr", import.meta.url))
 const WATCH = 512, REWIND = 1024, LAST_DODGE = 2048, BACK = 256, MUTE = 8192, BLUR = 65536
