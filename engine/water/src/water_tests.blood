@@ -17,8 +17,8 @@ priv fn tree(up: i32 = 0) -> rend.Put { rend.Put { x: 300 * 256, y: LEVEL - (40 
 priv fn edges(q: rend.Quad) -> (i32, i32) { ((q.y & 0xffffff).to_i32() - (q.size >> 16).to_i32(), (q.y & 0xffffff).to_i32() + (q.size >> 16).to_i32()) }
 priv fn middle(q: rend.Quad) -> i32 { (q.x & 0xffffff).to_i32() }
 
-test "high mirrors with one material, balanced with strips and low with one sprite" {
-    for (detail, count, kind) in [(rend.Detail.High, 1u32, 128u32), (rend.Detail.Balanced, 10, 1), (rend.Detail.Low, 1, 1)] {
+test "high mirrors with one material, balanced with strips and low with fewer" {
+    for (detail, count, kind) in [(rend.Detail.High, 1u32, 128u32), (rend.Detail.Balanced, 10, 1), (rend.Detail.Low, 4, 1)] {
         let c = sheet(detail)
         pond().mirror(mut c, TREE, tree())
         assert c.finish() && c.drawn() == count
@@ -29,28 +29,37 @@ test "high mirrors with one material, balanced with strips and low with one spri
 test "every tier mirrors the same rows in the same place" {
     for up in [-90i32, -79, -33, -1, 0, 1, 17, 50, 95, 96, 200] {
         let high = sheet(.High)
-        let low = sheet(.Low)
         pond().mirror(mut high, TREE, tree(up))
-        pond().mirror(mut low, TREE, tree(up))
-        assert high.finish() && low.finish() && high.drawn() == low.drawn()
-        assert (high.drawn() == 1) == (up > -80 && up < 96)
-        if high.drawn() == 1 {
-            let a = high.quads[0]
-            let b = low.quads[0]
-            assert a.from == b.from && a.part == b.part && edges(a) == edges(b)
-            // A material is a little wider, so its middle can round to the next 256th of a pixel.
-            assert middle(a) - middle(b) < 2 && middle(b) - middle(a) < 2
-            assert edges(a).0 == LEVEL + std.num.max(up, 0) * 256
-            // The strips share their edges and end where the whole does.
-            let strips = sheet(.Balanced)
+        assert high.finish() && (high.drawn() == 1) == (up > -80 && up < 96)
+        for detail in [rend.Detail.Balanced, .Low] {
+            let strips = sheet(detail)
             pond(77777).mirror(mut strips, TREE, tree(up))
+            assert strips.finish() && (strips.drawn() == 0) == (high.drawn() == 0)
+            if high.drawn() == 0 { continue }
+            let a = high.quads[0]
+            assert edges(a).0 == LEVEL + std.num.max(up, 0) * 256
+            // The strips share their edges, on the picture and in the atlas, and end where the whole does.
             let end = edges(a).1
+            let row = a.from >> 16
             for q in strips.quads[..strips.drawn().to_u64()] {
-                assert edges(q).1 == end
+                assert edges(q).1 == end && q.from >> 16 == row
                 end = edges(q).0
+                row += q.part >> 16
+                // A material is a little wider, so its middle can round to the next 256th of a pixel.
+                if detail == .Low { assert middle(a) - middle(q) < 2 && middle(q) - middle(a) < 2 }
             }
-            assert end == edges(a).0
+            assert end == edges(a).0 && row == (a.from >> 16) + (a.part >> 16)
         }
+    }
+}
+
+test "a tall reflection fades before it is cut on every tier without a material" {
+    for detail in [rend.Detail.Balanced, .Low] {
+        let c = sheet(detail)
+        pond().mirror(mut c, rend.Rect { x: 0, y: 0, w: 40, h: 200 }, rend.Put { x: 0, y: LEVEL - 100 * 256 })
+        // The first strip lies the deepest.
+        assert c.finish() && c.quads[0].color & 255 < 40
+        assert c.quads[c.drawn().to_u64() - 1].color & 255 > 190
     }
 }
 

@@ -14,6 +14,8 @@ const REACH: i64 = 16 // one step of `reach`
 const WAVE: u32 = 64 // one step of `waves`
 const STRIPS: i64 = 12
 const STRIP: i64 = 8 // the least height of a strip in pixels
+const BANDS: i64 = 4 // what low makes of a tall piece, so that its far end fades
+const BAND: i64 = 24
 
 /// A pond for one picture. `level` is the y of the shore in units of the camera and `unit` how many of those make a
 /// pixel, as in `look`. `time` is in 256ths of a tick, from `rend.moment`. A reflection is gone `reach` pixels below
@@ -120,7 +122,8 @@ pub fn Water.mirror(w: Water, mut c: rend.Canvas, from: rend.Rect, at: rend.Put)
     }
 
     let tall = high / unit
-    let count = if c.detail() == .Low { 1 } else { std.num.clamp(std.num.min((tall + STRIP - 1) / STRIP, rows), 1, STRIPS) }
+    let (least, most) = if c.detail() == .Low { (BAND, BANDS) } else { (STRIP, STRIPS) }
+    let count = std.num.clamp(std.num.min((tall + least - 1) / least, rows), 1, most)
     for i in 0..count {
         // From the far end up, as the rows of the piece go down.
         let start = rows * i / count
