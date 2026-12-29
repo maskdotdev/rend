@@ -82,7 +82,6 @@ test "devices: a receipt names the content and the hardware, and keeps what diff
     let kept = devices_receipts(1000, jobs, results, "2026-12-29T10:00:00.000Z", html_json(r#"{"platform":"darwin"}"#), html_json(r#"{"commit":"c","edited":false}"#))
     // A game that changed meanwhile and one that nothing played leave no receipt.
     assert kept.len() == 1 && kept[0].0 == "a"
-    let ran = r#""digests":["00000001","00000002","00000003"],"tickMs":0.0015,"slowestMs":1,"drawMs":0.25"#
     let (native, chrome, rest) = (devices_ran(1), devices_ran(2), r#"{"device":"webkit","agent":"webkit","error":"it broke"}"#)
     let ran = r#""tickMs":0.0015,"slowestMs":1,"drawMs":0.25"#
     let rows: Vec<str> = [

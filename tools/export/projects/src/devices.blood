@@ -272,9 +272,9 @@ priv fn devices_receipts(ticks: u64, jobs: [DeviceJob], results: [DeviceEntry], 
         if job.content == "" || rows.is_empty() { continue }
         let one = std.json.object()
         for (name, value) in [("schema", "rend.devices.1"), ("game", job.name.clone()), ("at", at.clone()), ("content", job.content.clone())] { one.push(name, string_value(value)) }
-        one.push("revision", revision.clone())
+        one.push("revision", revision)
         one.push("ticks", std.json.Value.from_u64(ticks))
-        one.push("host", host.clone())
+        one.push("host", host)
         one.push("digests", devices_digests(job.expected))
         one.push("results", devices_list(rows))
         out.push((job.name.clone(), one.finish()))
@@ -332,8 +332,11 @@ priv fn devices_command(root: str, cwd: str, args: [str]) -> (str, u8)
     // Only a copy of the environment may go to other threads.
     let results = provide { std.sys.Env.Snapshot } { devices_run(root, jobs, on, asked)? }
     let code: u8 = if devices_passed(results, broken.len(), !asked.games.is_empty()) { 0 } else { 1 }
-    // The digest is taken again, so that an edit during the run cannot lend its name to the old game.
-    for job in mut jobs { if (try { content_digest(root, job.game)? } catch { Invalid { .. } => "" }) != job.content { job.content = "" } }
+    // The digest is taken again, so that an edit during the run cannot lend its name to the old game. An edit may also end the build.
+    for job in mut jobs {
+        let same = match try { content_digest(root, job.game)? } { .Ok(now) => now == job.content, .Err(_) => false }
+        if !same { job.content = "" }
+    }
     // Several games play a course of the same length. Recordings have their own.
     let played = if jobs.is_empty() { ticks } else { jobs[0].plan.ticks.to_u64() }
     let at = std.time.format_rfc3339(std.sys.Clock.wall())
