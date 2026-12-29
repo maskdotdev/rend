@@ -515,9 +515,9 @@ Three other ways lost.
 
 - **A binary archive.** `MTLBinaryArchive` holds machine code for one GPU family. One pipeline took 44 KB for each family, 21 KB compressed, and an archive written on the player's Mac repeats what macOS already keeps.
 - **Pipelines made in parallel.** Riftfall was faster in 6 of 12 cold and 3 of 12 moved launches, which is no gain.
-- **Program binaries in OpenGL.** Apple's driver offers no format for them. It keeps programs itself, so the first draw fell from about 100 ms to 2 to 4 ms in the next process.
+- **Program binaries in OpenGL.** Apple's driver offers no format for them. It keeps programs itself, so the median first draw fell from 154 ms to 3.6 ms in the next process, in 15 pairs on a busy Mac.
 
-WebGL has no call for program binaries. Chromium and WebKit keep programs on their own, and a page can neither control nor inspect that. Program binaries on Android, iOS, Linux and Windows are untested, and those players still compile their text.
+WebGL has no call for program binaries, and a page can neither control nor inspect what a browser keeps. On this Mac the programs of the quad renderer took a median of 104 ms to link in Chromium and 144 ms in WebKit when nobody had compiled them before. A new process needed 2.6 and 4 ms, and one with an empty profile 3.5 and 4 ms, because macOS keeps them too. These are 10 rounds with a new shader each. One Chromium process of the ten compiled again and took 89 ms. Program binaries on Android, iOS, Linux and Windows are untested, and those players still compile their text.
 
 Run `node tests/pixels/metal.mjs library` to compare every picture of the library with the text, byte by byte, and to damage the library on purpose.
 
