@@ -168,6 +168,8 @@ A recording, a link or a match between two people is only worth something if the
 
 Windows code can be built on any computer. The linker's libraries come from the pinned LLVM-MinGW, so a game needs nothing that Windows does not already have. Under WSL the course runs on Windows itself. `android` needs the Android NDK and a phone that `adb` can reach. If `adb` has several, choose one with `ANDROID_SERIAL`.
 
+Blood uses full link-time optimization for the ARM64 game library on Android, iPhone and the iPhone simulator. This lets the compiler optimize calls between a game and the engine. Measure the linked game for size. On iPhone the intermediate `game.a` can grow even when the app gets smaller. Exercise `interpreter` separately to check the update path.
+
 **On a phone** the course can also be a small app, one for each game, in [platform/course/](../platform/course). It plays once when it opens and says in words whether it was the same as on the computer. It knows the digests it should end with, so it needs no connection for that.
 
 - `android-app` also needs the Android SDK with platform and build-tools 35 or newer and a JDK. It installs the app through `adb`, starts it, waits for its result and removes it. With `--host` it needs no cable. Open the printed address on a phone in the same private network, install the app from that page and tap the link that plays the course. The app sends its result only to a private address. To find the tick of a difference, play the game again with `--on android`.
@@ -234,7 +236,9 @@ The benchmark marks completion as a win after 3,600 ticks regardless of input. E
 
 Use this computer's local address for `--host`, then open the printed page on the phone. The Mac player and browsers can take any of the seven recordings. Omit `--replay` for the default policy.
 
-`mac` opens the Mac player over the whole screen. It adds GPU time and process memory. Read these three measurements together.
+`mac` opens the Mac player over the whole screen. It adds GPU time and process memory. The Metal quad player starts with two display surfaces. After repeated delays it can ask for a third. Once both drawing buffers and a surface are regularly ready, it tries two again to reduce the queue and memory use. That takes at least 120 ready callbacks. If the smaller pool falls behind again within two seconds the player waits longer before another try, up to 1,920 ready callbacks.
+
+Read these three measurements together.
 
 - `waiting` adds all waits since the previous submission, including failed refreshes. `stalls.list` measures time spent checking or waiting for a reusable buffer. `stalls.drawable` measures the same for a display surface. Time spent doing other work before a resource calls back is excluded. `stalls.longest` is the largest **single** wait in milliseconds. The two miss counts include unsuccessful polls. A picture can miss both resources and still go out in the same refresh. `stalls.resumed` counts each such submission once, including recoveries from just one late resource. `unusedLists` counts lists built and discarded before a successful submission.
 - `presented` counts images that Metal reported as displayed or dropped. Callbacks still outstanding at the end stay pending. The gap calculation spans a known drop and stops at an unknown result. `presented.latency` measures submission to reported presentation. Measuring a physical button press through to a change on the panel needs a separate test.
