@@ -9,6 +9,7 @@ case "$*" in
     *) echo 'Usage: ./tools/check [--full]' >&2; exit 2 ;;
 esac
 
+./tools/check-javascript
 check_phase 'Toolchain, workspace and lint'
 ./rend tools check >/dev/null
 export BLOOD_NO_VERDICT_CACHE=1

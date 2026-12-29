@@ -2,7 +2,7 @@
 
 The engine and the sample game are Blood. Start with [the quickstart](README.md), [live preview](docs/preview.md) and [headless playtesting](docs/playtesting.md). Source files and commands are the authoring interface.
 
-Follow [Blood self-sufficiency](docs/engineering-plan.md#blood-self-sufficiency). Put portable behavior in Blood, keep platform calls at the edges and compare performance, memory, recordings and shipped bytes before replacing a working path. Run `./tools/check-blood` for native CLI and launcher changes. It exercises Lantern, Swarm and the Targets fixture from a clean build without JavaScript, Node or Bun.
+Follow [Blood self-sufficiency](docs/engineering-plan.md#blood-self-sufficiency). Add [no new JavaScript or TypeScript](docs/engineering-plan.md#no-new-javascript), also not in tests. `./tools/check-javascript` refuses it, and only the owner adds a line to `tools/javascript.txt`. Put portable behavior in Blood, keep platform calls at the edges and compare performance, memory, recordings and shipped bytes before replacing a working path. Run `./tools/check-blood` for native CLI and launcher changes. It exercises Lantern, Swarm and the Targets fixture from a clean build without JavaScript, Node or Bun.
 
 ## Find the owner
 
