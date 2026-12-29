@@ -154,6 +154,15 @@ priv fn path_failure(kind: std.sys.IoKind, call: str, path: str) -> Invalid {
     Invalid { message }
 }
 
+/// Says why a command ended early, unless whoever read its output had simply left. Its exit code is 2.
+priv fn path_stopped(kind: std.sys.IoKind, path: str) -> u8 needs { std.sys.Stdio } {
+    match kind {
+        .BrokenPipe => {},
+        _ => std.sys.Stdio.eprintln("rend: ${path_failure(kind, "finish with", if path == "" { "the output" } else { path }).message}"),
+    }
+    2
+}
+
 /// Follows links, so one that leads nowhere does not count.
 priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     try {

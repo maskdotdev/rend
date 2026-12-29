@@ -489,11 +489,9 @@ tools/ota/serve.mjs
 tools/ota/supervisor.mjs
 tools/ota/wasm.mjs
 tools/pixels/agent.mjs
-tools/pixels/app.mjs
 tools/pixels/build.mjs
 tools/pixels/camera.mjs
 tools/pixels/catalog.mjs
-tools/pixels/cli.mjs
 tools/pixels/course-apps.mjs
 tools/pixels/devices.mjs
 tools/pixels/evidence.mjs

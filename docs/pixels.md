@@ -272,7 +272,7 @@ pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
 }
 ```
 
-Run `./rend dev yourname --target web` and hold **Space**. The screen turns amber. Change `0xffb070` to another color, save the file and press Space again. Use `./rend run yourname` to play without watching for edits. It opens a native window on Apple silicon or the web player elsewhere.
+Run `./rend dev yourname --target web` and hold **Space**. The screen turns amber. Change `0xffb070` to another color, save the file and press Space again. Use `./rend run yourname` to play without watching for edits. It opens a native window on Apple silicon or the web player elsewhere and needs no Node.js. An open page keeps its address and its save when you build it again.
 
 `reset` must initialize every word, including when handed a previous run's state. At 60 ticks per second, `tick` receives held keys and pointer coordinates in game pixels. To detect release, store the previous key mask in the world. [Quiver's rules](../examples/quiver/src/quiver.blood) do this for the bow.
 

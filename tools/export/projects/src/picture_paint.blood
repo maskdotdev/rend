@@ -74,6 +74,18 @@ priv fn picture_stop(move host: PictureHost) needs { std.sys.Process } {
     child.abort()
 }
 
+/// Gives a program one line of JSON and returns the one that it answers. Its input stays open until then, so it hears when this
+/// command ends before it does.
+priv fn picture_asked(root: str, exe: str, args: [str], title: str, order: std.json.Value) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
+    let host = picture_host(root, exe, args, title)?
+    errdefer picture_stop(move host)
+    host.say(std.bytes.of_str("${order.encode()}\n"))?
+    while (host.child.read_stdout_some(mut host.got) ?? 0) != 0 {}
+    let told = std.json.Value.parse_bytes(host.got.view_of()) ?? fail host.wrong()
+    picture_leave(move host)
+    told
+}
+
 priv fn picture_message(kind: u32, words: u64, rest: [u64]) -> Vec<u8> {
     let out = Vec.filled(32, 0u8)
     out.put_u32_le(0, kind)
@@ -136,7 +148,7 @@ priv fn picture_watch(mut host: PictureHost, project: std.json.Value, art: [u8],
         let outcome = ["running", "win", "loss"][std.num.min(at[5], 2)].clone()
         if at[0] != 1 {
             if at[4].to_u32() != tape.final_hash { fail Invalid { message: PICTURE_DIVERGED } }
-            return PictureEnd { outcome, metrics, hash: at[4].to_u32() }
+            return PictureEnd { outcome, metrics, hash: at[4].to_u32(), flags: at[1].to_u32() }
         }
         let frame = host.take(4 * pixels)?.to_vec()
         let own = at[2] == 0

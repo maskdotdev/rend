@@ -112,6 +112,16 @@ test "pictures: a device draws only what its game offers" {
             all.push(kind.clone())
             all.push("a.png")
             assert pictures_look(all, offered) == bits
+            let headless = all.clone()
+            headless.push("target")
+            headless.push("headless")
+            assert pictures_look(headless, offered) == bits
+            for key in PLAYER_OPTIONS {
+                let player = all.clone()
+                player.push(key.clone())
+                player.push("")
+                assert pictures_look(player, offered) == "--detail and --calm draw without a player. Leave out --$key"
+            }
         }
         assert pictures_look(words, offered) == "--detail and --calm go with --frame or --sheet"
     }

@@ -50,6 +50,8 @@ priv fn shots_offered(given: Map<str, str>, project: std.json.Value) fails { Inv
     }
     let _ = shots_look(given)?
     if (given.lookup("target") ?? "headless") != "headless" { fail Invalid { message: "--detail and --calm draw without a player. Leave out --target" } }
+    // A player takes the choice from its own settings. --rematch opens one even without a target.
+    for key in PLAYER_OPTIONS { if given.contains(key) { fail Invalid { message: "--detail and --calm draw without a player. Leave out --$key" } } }
 }
 
 /// How many pictures these moments make when every tick has all of its own.
@@ -255,7 +257,7 @@ priv fn shots_write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Invalid
 }
 
 /// ./rend replay GAME FILE --frame FILE.png
-priv fn shots_frame(root: str, q: Query) -> str
+priv fn shots_frame(root: str, q: Query) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     let dir = if q.given.lookup("rules") is .Some(rules) { runs_earlier(root, q.project, rules)? } else { player_checked(root, q.project, "web", "press")? }
     let tape = tape_open(tape_format(q.project), player_bytes(q.file)?)?
@@ -284,7 +286,7 @@ priv fn shots_frame(root: str, q: Query) -> str
     out.push("verified", .Bool { value: true })
     if drawn_by != "" { out.push("drawnBy", string_value(drawn_by)) }
     out.push("frame", string_value(file))
-    out.finish().encode()
+    out.finish()
 }
 
 /// ./rend replay GAME FILE --sheet FILE.png or FILE.mp4
