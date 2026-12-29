@@ -19,5 +19,12 @@ impl trials.Game for Entry {
     }
     fn outcome(g: Self) -> u32 { @GAME@.outcome(g.world) }
     fn observe(g: Self, version: u32, mut fields: [u32]) -> u32 { @OBSERVE@ }
-    fn hash(g: Self) -> u32 { trials.digest(g.world) }
 }
+
+layer Entry.Lanes: trials.Lanes {
+    fn play(plan: trials.Plan, board: trials.Board) -> trials.Lane {
+        trials.work<Entry>(plan, board, { g => trials.digest(g.world) })
+    }
+}
+
+bundle Host = { Entry.Lanes }

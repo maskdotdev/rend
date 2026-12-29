@@ -18,10 +18,10 @@ priv fn studio_kit_stamp(s: Studio) -> str needs { std.sys.Fs } fails { Invalid 
     build_hex(std.crypto.sha256(std.text.join(parts, "\0")))
 }
 
-/// Blood 0.0.19's Linux host uses inline assembly to declare optional system libraries, so it only builds as a
-/// workspace member. Fetch and verify every package, then put them beside the staged sources.
+/// Studio patches its UI packages, so they build as members of its own workspace. Fetches and verifies every package,
+/// then puts them beside the staged sources.
 priv fn studio_packages(s: Studio, stamp: str) -> Vec<str>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Invalid } {
     let lock = path_read("${s.root}/studio/deps/package.lock")?
     let locked = studio_locked(lock)
     let paths: Vec<str> = []
@@ -36,13 +36,17 @@ priv fn studio_packages(s: Studio, stamp: str) -> Vec<str>
     build_write("$deps/package.blood", path_read("${s.root}/studio/deps/package.blood")?)?
     // --frozen refuses to download, so it only works on a computer that has the packages already.
     // A plain fetch gets them and checks each against its hash. It must not choose others.
-    studio_run(deps, s.blood, ["pkg", "fetch"])?
+    // Blood keeps packages in one cache for the whole computer, outside any checkout. Naming it here lets the copy below
+    // read from the same place.
+    let cache = std.os.env("BLOOD_PKG_CACHE") ?? ""
+    if cache == "" { cache = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs" }
+    studio_run(deps, "env", ["BLOOD_PKG_CACHE=$cache", "${s.blood}", "pkg", "fetch"])?
     if path_read("$deps/package.lock")? != lock { fail Invalid { message: "Fetching the UI packages changed studio/deps/package.lock" } }
     build_clear("$build/pkg")?
-    for (hash, path) in locked { studio_copy("$deps/.blood/pkgs/$hash", "$build/$path")? }
+    for (hash, path) in locked { studio_copy("$cache/$hash", "$build/$path")? }
     if s.system == "linux" { studio_gpu(s)? }
-    // Patch only the staged Blood 0.0.19 hosts. Both smooth enlarged pictures, which blurs pixel art.
-    // The Linux backend also drops key releases and pointer modifiers.
+    // Patch only the staged Blood 0.0.26 hosts. Both smooth enlarged pictures, which blurs pixel art.
+    // The Linux backend also drops key releases.
     studio_run(s.root, "git", ["apply", "--no-index", "--directory=.rend/studio/build/pkg/ui", studio_patch(s)])?
     build_write(ready, "")?
     paths

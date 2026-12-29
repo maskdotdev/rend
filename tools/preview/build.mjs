@@ -15,7 +15,7 @@ const SOURCE_LIMIT = 4 * MiB
 const IMAGE_SIDE = 4096
 
 export const PREVIEW_WORKSPACE = gameProfile("wispwake").workspace
-// Blood 0.0.19's unoptimized dev backend emits invalid Wasm for this scene.
+// Blood 0.0.19 wrote invalid Wasm for this scene without --opt 1. 0.0.26 writes valid Wasm, but nobody has played it.
 // Keep the two compiler stores separate and use the fast valid profile for each.
 const NATIVE = ["--dev", "--opt", "1"]
 const PORTABLE = ["--dev", "--opt", "1", "--target", "wasm32-unknown-unknown"]
@@ -105,7 +105,7 @@ export function createBuilder({ root, dir, native, interpreter = false, game = "
           await run(rend, ["tools", target], { env }).catch(({ message }) => {
             throw new Error(message.replace(/^[^]*?\nrend: /, ""))
           })
-          await run(compiler, ["build", profile.entry, ...flags, "--emit", "cdylib", "-o", file], { cwd, env })
+          await run(compiler, ["build", "--db", ".blood", profile.entry, ...flags, "--emit", "cdylib", "-o", file], { cwd, env })
           await checkModule(file, target === "wasm" ? WASM_START : undefined)
           timing[target + 'CompileMs'] = Math.round(performance.now() - start)
         })

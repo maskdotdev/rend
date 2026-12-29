@@ -1,10 +1,10 @@
 --- a/package.blood
 +++ b/package.blood
-@@ -28,4 +28,5 @@
+@@ -32,4 +32,5 @@
          // entries without forcing `-l<lib>` on headless builds where the headers/libs are absent.
          linux: Link {
 +            lib_dirs: ["linux/third_party"]
-             c_sources: ["linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c"]
+             c_sources: ["linux/wayland_stubs.c", "linux/shell_linux.c", "linux/wgpu_linux.c", "linux/text_linux.c", "linux/a11y_linux.c", "linux/protocols_linux.c"]
              include_dirs: ["linux", "linux/third_party", "mac"]
 --- a/linux/wgpu_linux.c
 +++ b/linux/wgpu_linux.c
@@ -15,9 +15,9 @@
 +#if !UI_LINUX_HAS_SHELL || !UI_LINUX_HAS_TEXT || !UI_LINUX_HAS_WGPU
 +#error Rend Studio needs the desktop and font headers listed in studio/README.md
 +#endif
-
+ 
  // Direct single-pass HarfBuzz/FreeType/Fontconfig measurement whenever those headers are in the
-@@ -619,5 +623,5 @@
+@@ -1020,5 +1024,5 @@
      memset(be, 0, sizeof(be));
      be[0].binding = 0; be[0].textureView = im.view;
 -    be[1].binding = 1; be[1].sampler = g->linear;
@@ -26,20 +26,9 @@
      bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
 --- a/linux/shell_linux.c
 +++ b/linux/shell_linux.c
-@@ -287,6 +287,6 @@
+@@ -869,4 +869,13 @@
  }
-
--UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, double x_pt, double y_pt) {
--    push(s, (HostEvent){ .kind = kind, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
-+UI_LINUX_INTERNAL void push_point(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods) {
-+    push(s, (HostEvent){ .kind = kind, .mods = mods, .a = clamp_fp16(x_pt), .b = clamp_fp16(y_pt), .t_ns = mono_ns() });
- }
-
-@@ -528,4 +528,13 @@
- UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
-     key_down_repeat(s, key, false);
-+}
-+
+ 
 +UI_LINUX_INTERNAL void key_up(LinuxShell *s, uint32_t key) {
 +    if (s->no_key || !s->xkb_st) return;
 +    xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, key);
@@ -47,26 +36,21 @@
 +    if (!code) code = (int32_t)xkb_keysym_to_utf32(xkb_keysym_to_lower(sym));
 +    if (code) push(s, (HostEvent){ .kind = UI_EV_KEY_UP, .mods = xkb_mods(s->xkb_st),
 +                                   .a = code, .b = (int32_t)key, .t_ns = mono_ns() });
- }
-
++}
++
+ #ifdef UI_LINUX_SHELL_UNITY
+ #include "wayland_linux.c"
 --- a/linux/shell_linux.h
 +++ b/linux/shell_linux.h
-@@ -251,5 +251,5 @@
- UI_LINUX_INTERNAL void     set_focus(LinuxShell *s, bool on);
- UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
--UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, double x_pt, double y_pt);
-+UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, double x_pt, double y_pt, uint32_t mods);
- UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
- UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);
-@@ -260,4 +260,5 @@
- UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
+@@ -320,4 +320,5 @@
+ UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
  UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
 +UI_LINUX_INTERNAL void     key_up(LinuxShell *s, uint32_t key);
  UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
  UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
 --- a/linux/wayland_linux.c
 +++ b/linux/wayland_linux.c
-@@ -416,6 +416,7 @@
+@@ -785,6 +785,7 @@
              s->rep_next_ns = mono_ns() + (uint64_t)s->rep_delay_ms * 1000000uLL;
          }
 -    } else if (s->rep_active && s->rep_key == kc) {
@@ -76,36 +60,9 @@
 +        key_up(s, kc);
      }
  }
-@@ -459,5 +460,6 @@
-     s->ptr_x = wl_fixed_to_double(x) / us;
-     s->ptr_y = wl_fixed_to_double(y) / us;
--    push_point(s, EV_MOVE, s->ptr_x, s->ptr_y);
-+    push_point(s, EV_MOVE, s->ptr_x, s->ptr_y,
-+               s->xkb_st ? xkb_mods(s->xkb_st) : 0);
- }
- // A press and a release carry the point they happened at, so the host can tell a click from a drag.
-@@ -466,5 +468,6 @@
-     LinuxShell *s = d;
-     if (state == WL_POINTER_BUTTON_STATE_PRESSED) wl_clip_set_serial(s, ser);
--    if (button == 0x110u) push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y);
-+    if (button == 0x110u) push_point(s, state == WL_POINTER_BUTTON_STATE_PRESSED ? EV_DOWN : EV_UP, s->ptr_x, s->ptr_y,
-+               s->xkb_st ? xkb_mods(s->xkb_st) : 0);
- }
- // Wayland scrolls down by positive points; the Mac's deltas run the other way, a wheel notch at 24.
 --- a/linux/x11_linux.c
 +++ b/linux/x11_linux.c
-@@ -1071,11 +1071,24 @@
-
- // X11's core modifier mask: Shift 1, Control 4, Mod1 (Alt) 8, Mod4 (Super) 64.
-+static inline uint32_t pointer_mods(uint16_t state) {
-+    return ((state & XCB_MOD_MASK_SHIFT) ? MOD_SHIFT : 0)
-+         | ((state & XCB_MOD_MASK_CONTROL) ? MOD_PRIMARY : 0)
-+         | ((state & XCB_MOD_MASK_1) ? MOD_ALT : 0)
-+         | ((state & XCB_MOD_MASK_4) ? MOD_SUPER : 0);
-+}
-+
- UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
-     X11ClipState *cs = x11_clip_find(s);
+@@ -1488,7 +1488,13 @@
      xcb_generic_event_t *ev;
      bool exposed = false;
 +    // X11 autorepeat sends an adjacent release and press. Only forward real releases.
@@ -119,35 +76,21 @@
 +        }
          if (type == XCB_CLIENT_MESSAGE) {
              const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
-@@ -1097,4 +1110,6 @@
+@@ -1510,4 +1516,6 @@
                  &s->x11_has_rel, s->x11_last_rel_detail, s->x11_last_rel_time,
                  synthetic, (uint8_t)kp->detail, (uint32_t)kp->time, (uint32_t)XCB_CURRENT_TIME);
 +            if (pending && !is_rep) key_up(s, pending);
 +            pending = 0;
              if (!s->no_key && s->xkb_st) {
                  uint32_t eff_group = x11_effective_group(kp->state, s->x11_has_xkb, s->x11_mod_mode_switch);
-@@ -1120,4 +1135,5 @@
+@@ -1526,4 +1534,5 @@
          } else if (type == XCB_KEY_RELEASE) {
              const xcb_key_release_event_t *kr = (const xcb_key_release_event_t *)ev;
 +            pending = kr->detail;
              x11_repeat_record_release(
                  &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
-@@ -1133,5 +1149,5 @@
-             if (!s->ignores_mouse) {
-                 const xcb_motion_notify_event_t *mn = (const xcb_motion_notify_event_t *)ev;
--                push_point(s, EV_MOVE, mn->event_x / effective_scale(s), mn->event_y / effective_scale(s));
-+                push_point(s, EV_MOVE, mn->event_x / effective_scale(s), mn->event_y / effective_scale(s), pointer_mods(mn->state));
-             }
-         } else if (type == XCB_BUTTON_PRESS || type == XCB_BUTTON_RELEASE) {
-@@ -1139,5 +1155,5 @@
-                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
-                 if (bp->detail == 1) {
--                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
-+                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bp->event_x / effective_scale(s), bp->event_y / effective_scale(s), pointer_mods(bp->state));
-                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
-                     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });
-@@ -1230,4 +1246,5 @@
-         free(ev);
+@@ -1710,4 +1719,5 @@
+         x11_finish_withdraw(s);
      }
 +    if (pending) key_up(s, pending);
      if (exposed) ui_linux_request_repaint(s);

@@ -519,7 +519,7 @@ An injected probe timed the unmodified signed apps on an M5 Pro with macOS 26.7.
 | Swarm, pipelines ready, moved | 740 / 857 | 296 / 2,269 | 11/12 |
 | Swarm, pipelines ready, warm | 116 / 324 | 127 / 342 | no clear difference |
 
-Warm launches spend 1 to 2 ms on the library and the pipelines either way. The download of Riftfall grew by 13.4 KB (1.4%) and that of Swarm by 13.9 KB (23%). What macOS keeps for each app shrank from 9.8 MiB to less than 0.1 MiB. Peak memory stayed at 139 MiB for Riftfall and 114 MiB for Swarm. The longest gap between two pictures of Riftfall was 33 to 42 ms in the median with both.
+Warm launches spend 1 to 2 ms on the library and the pipelines either way. With Blood 0.0.26 the download of Riftfall grew by 13.8 KB (1.4%) and that of Swarm by 13.6 KB (22%). What macOS keeps for each app shrank from 9.8 MiB to less than 0.1 MiB. Peak memory stayed at 139 MiB for Riftfall and 114 MiB for Swarm. The longest gap between two pictures of Riftfall was 33 to 42 ms in the median with both.
 
 Three other ways lost.
 
