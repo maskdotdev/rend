@@ -9,8 +9,8 @@
 //   3 * length   the keys and the pointer of every input
 //
 // Every picture is answered with 1, its tick, its part, whether players show it as a whole, the hash of the world, the outcome,
-// the measurements and its pixels as red, green, blue and alpha. The end of the recording follows as 2, three empty words, the hash, the outcome and the
-// measurements. picture_play.blood in the tool says what the parts of a tick are.
+// the measurements and its pixels as red, green, blue and alpha. The end of the recording follows as 2, the flags of the session, two empty words, the
+// hash, the outcome and the measurements. picture_play.blood in the tool says what the parts of a tick are.
 namespace view
 
 /// What to play. `judged` games know an outcome.
@@ -122,7 +122,7 @@ fn play(mut g: Play, moments: [u32], presses: [u32]) needs { Session, std.sys.St
         must((if o.kept > 0 { Session.advance(keys, x, y, o.source, mut g.world, mut g.past, mut g.before, mut g.answer) }
             else { Session.advance(keys, x, y, o.source, mut g.world, mut g.past, mut none, mut g.answer) }) == 1, "rend_advance")?
     }
-    g.stands(2, 0, 0, 0)?
+    g.stands(2, g.answer[0], 0, 0)?
 }
 
 fn serve() needs { Session, std.sys.Stdio } fails { Refused, std.sys.IoError } {

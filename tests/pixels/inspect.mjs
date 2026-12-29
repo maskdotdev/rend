@@ -265,9 +265,10 @@ async function many() {
   const one = join(dir, "good", `0.${ending}`)
   await refuses(/has no recordings that end in/, "replay", "./" + project.home, join(dir, "empty"))
   await refuses(/no such file/, "replay", "./" + project.home, one, join(dir, "missing"))
-  for (const [option, value] of [["at", 1], ["frame", join(dir, "none.png")], ["sheet", join(dir, "none.png")]]) {
-    await refuses(new RegExp(`--${option} is for a single recording`), "replay", "./" + project.home, one, one, "--" + option, value)
+  for (const [option, ...value] of [["at", 1], ["frame", join(dir, "none.png")], ["sheet", join(dir, "none.png")], ["target", "web"], ["rematch"]]) {
+    await refuses(new RegExp(`--${option} is for a single recording`), "replay", "./" + project.home, one, one, "--" + option, ...value)
   }
+  await refuses(/--target is for a single recording/, "replay", "./" + project.home, join(dir, "good"), "--target", "web")
   assert.ok(!readdirSync(dir).includes("none.png"))
 
   // A world of words, with the recordings of every version that Riftfall still plays.
@@ -411,8 +412,10 @@ async function rules() {
   writeFileSync(intact, playtest(await machine(project), { seed: 3, policy: 0 }).bytes)
   const { rules, track } = await json("inspect", project.home, intact, "--track", "passed"), scored = track.passed.values.indexOf(1)
   writeFileSync(file, change("            w.passed += 1", "            w.passed += 2")(text))
-  for (const args of [["replay"], ["fork", "--at", 1, "--keys", "none", "--recorded"]]) {
+  for (const args of [["replay"], ["replay", "--target", "web"], ["fork", "--at", 1, "--keys", "none", "--recorded"]]) {
     const [op, ...rest] = args, said = await failure(op, project.home, intact, ...rest)
+    // Only a replay without a player can take the name of that build.
+    assert.equal(said.includes(`Add --rules ${rules}`), op === "replay" && !rest.length, said)
     assert.match(said, new RegExp(`Replay diverged.*Rules ${rules} still reproduce it.*first differ at moment ${scored}, where passed is 2 here and 1 under those rules`))
     assert.match(said, new RegExp(`\\./rend inspect .* --against ${rules} --fields passed`))
   }

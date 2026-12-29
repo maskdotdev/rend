@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from
 import { quadCamera } from "./camera.mjs"
 import { pictures, checkPicture, commands, loadPlaywright } from "./pictures.mjs"
 import { join } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { native, root, web } from "./build.mjs"
 import { machine } from "./machine.mjs"
@@ -239,4 +239,19 @@ export async function evidence(project, bytes, target, parent, browser) {
   } catch (error) {
     throw Error(`${error.message}\nThe incomplete evidence is in ${folder}`, { cause: error })
   }
+}
+
+/** ./rend replay --evidence starts this file, asks with one line of JSON and reads one back. It has verified the recording.
+ *  Its input ends early only when the command does, and then the players have to go as well. */
+async function answer() {
+  const { stdin } = process, asked = await new Promise((resolve, reject) => {
+    let text = ""
+    stdin.setEncoding("utf8").on("data", part => { if ((text += part).endsWith("\n")) resolve(text) }).on("error", reject)
+    stdin.on("end", () => process.kill(process.pid, "SIGTERM"))
+  })
+  const { project, file, target, folder, browser } = JSON.parse(asked)
+  try { console.log(JSON.stringify(await evidence(project, readFileSync(file), target, folder, browser))) } finally { stdin.destroy() }
+}
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  answer().catch(error => { console.error(error.message); process.exitCode = 1 })
 }
