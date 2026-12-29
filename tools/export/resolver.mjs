@@ -1,6 +1,6 @@
 // Native tools and JS hosts resolve exactly the same settings. Keep only the executable
 // path for this process. Previews must see edits to manifests and assets on the next read.
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { closeSync, existsSync, openSync, readFileSync, readdirSync, unlinkSync, writeSync } from "node:fs"
 import { machine, type } from "node:os"
@@ -34,8 +34,6 @@ function run(file, args, input) {
 }
 
 export function projects(op, args = [], settings) {
-  // Never publish art under a new source digest with an earlier packer from this process.
-  if ((op === "pack-packets" || op === "pack-prepared") && binary && cachedResolver() !== binary) binary = undefined
   binary ??= cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   return JSON.parse(run(binary, [root, process.cwd(), op, ...args], JSON.stringify(settings)))
 }
@@ -47,9 +45,24 @@ export function diagnosis(feature, game, message) {
   catch { return { report: { feature, target: game ?? "", ok: false, error: message, cause: message.split("\n")[0], next: `./rend help ${feature}` }, text: message } }
 }
 
-/** What the compiler said, with the author's own files instead of the staged copies. */
-export function ownSources({ name, home }, text) {
-  try { return run(binary ?? cachedResolver(), [root, process.cwd(), "diagnose-sources", name, home], text).trimEnd() } catch { return text.trimEnd() }
+/** Runs a long command of the same tool without holding up this process, so several can run at once. `env` adds to the
+ *  environment. Its output comes back without the last line break. */
+export function building(op, args, settings, env = {}) {
+  // Never publish a build under a new source digest with an earlier tool from this process.
+  binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
+  return new Promise((done, failed) => {
+    const child = spawn(binary, [root, process.cwd(), op, ...args], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] })
+    const said = { stdout: "", stderr: "" }
+    for (const name of ["stdout", "stderr"]) child[name].setEncoding("utf8").on("data", part => { said[name] += part })
+    child.on("error", failed)
+    child.stdin.on("error", () => {}) // it ended first, and says why
+    child.on("close", (status, signal) => {
+      if (status !== 0) return failed(Error(said.stderr.trimEnd() || `The build failed (${signal ?? status})`))
+      if (said.stderr) process.stderr.write(said.stderr)
+      done(said.stdout.trimEnd())
+    })
+    child.stdin.end(JSON.stringify(settings))
+  })
 }
 
 // Plate streams, masks and PCM can be larger than command-line limits.
@@ -74,6 +87,11 @@ export function readPictureCells(project) {
   if (offset !== bytes.length) throw Error("Unexpected data after picture cells")
   return { tiles, type }
 }
+
+/** The program that examples/NAME/art compiles to, for that folder's art.mjs. */
+export const artGenerator = name => building("art-generator", [name])
+/** A finished game.rpk with nothing but the presentation of a project. */
+export const packPackets = project => packBinary("pack-packets", JSON.stringify(project))
 export function packCells(input) { return packBinary("pack-cells", input) }
 
 export function fitRow(files, { width, height, count = files.length, cellWidth = 0, cellHeight = 0, percent = 100, mirror = false, threshold = 32 }) {
@@ -95,19 +113,19 @@ export const muralWords = input => packBinary("mural-words", input)
 export const paletteImage = input => packBinary("palette-png", input)
 export const fontGlyphs = input => packBinary("font-glyphs", input)
 export const fontDistances = input => packBinary("font-distances", input)
-export const nativePage = (input, mask) => packBinary(mask ? "native-mask" : "native-page", input)
-export const webMask = input => packBinary("web-mask", input)
-export const webPage = input => packBinary("web-page", input)
 export const webColors = input => packBinary("web-colors", input)
 export function decodeWebP(input) {
   const raw = webColors(input)
   return { width: raw.readUInt32LE(0), height: raw.readUInt32LE(4), data: raw.subarray(8) }
 }
 
-function packBinary(op, input) {
+/** A page of artwork as one player reads it. html_pages.blood names the conversions and keeps their results. */
+export const convertPage = (input, ...what) => packBinary("page-convert", input, what)
+
+function packBinary(op, input, more = []) {
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
-  const args = [root, process.cwd(), op]
-  const maxBuffer = op === "bake-gpu" || op === "native-page" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
+  const args = [root, process.cwd(), op, ...more]
+  const maxBuffer = op === "page-convert" ? 96 << 20 : op === "web-colors" || op === "png-rows" ? 65 << 20 : (op === "mural-words" || op === "paint-plate") ? 76 << 20 : 32 << 20
   return runArtBinary(binary, args, input, maxBuffer)
 }
 
@@ -147,6 +165,3 @@ export function packPlates(files, width, height) {
   if (at !== output.length) throw Error("Incomplete Blood plate batch")
   return plates
 }
-
-// One-byte texture family and layout, followed by an untouched PNG or WebP.
-export const bakeGpu = (input, format, layout) => packBinary("bake-gpu", Buffer.concat([Buffer.from([format, layout]), input]))

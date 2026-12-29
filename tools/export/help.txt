@@ -1,0 +1,33 @@
+Usage  ./rend export GAME [options]
+
+  ./rend export sunskip
+  ./rend export wispwake --targets macos,web,android
+  ./rend export check wispwake --runs 100
+  ./rend export sunskip --target windows --arch x64 --version 2 --json
+  ./rend export sunskip --target macos --player both
+  ./rend export sunskip --target macos --player light
+
+Create standalone games. The default is a single offline web page.
+
+  --target NAME     web, online, macos, linux, windows, android, ios-simulator or ios
+                    online makes a folder for a site, from a game with a typed world
+  --targets LIST    export several, separated by commas
+  --arch ARCH       arm64 or x64 (default host on Mac and Linux, x64 on Windows)
+  --player KIND     session by default, portable to force SDL on Mac
+                    cartridge for compact games, also sdl, blood, both or light
+  --version N       positive build number, default 1
+  --out DIR         output root, default .rend/exports
+  --runs N          with check, replay every packaged sample game N times,
+                    or play N seeds of a session export
+  --json            report the artifact paths, sizes and file hashes, or the cause, the file
+                    and line and the next step of a failure
+  --interpret       leave the machine code out of a portable session package. It is smaller and slower
+  --verbose         show compiler and packaging output
+
+Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
+The Blood and light players need an Apple silicon Mac and a one-button sprite game.
+Light draws on a 320×180 grid and checks memory.json before packaging.
+Run ./tools/check-light --live to measure Sunskip in a real window.
+Session players include input recording, the game’s controls, saves and its playable demos.
+Android uses a local test key.
+The iOS device app must be signed and provisioned before installation. No upload.

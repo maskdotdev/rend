@@ -1,0 +1,79 @@
+namespace projects
+
+/// The lines of a shader with `fract(sin(...) * 43758.5)`, the usual noise from a sine. It differs between graphics
+/// cards, because they round a sine of a large number differently. Other spellings pass unseen.
+priv fn noise_lines(shader: str) -> Vec<u64> {
+    let text = noise_code(shader)
+    let lines: Vec<u64> = []
+    let line = 1u64
+    for at in 0..text.len() {
+        if text[at] == 10 { line += 1 }
+        let after = noise_call(text, at)
+        if after == 0 { continue }
+        let open = 1u64
+        while open > 0 && after < text.len() {
+            if text[after] == 40 { open += 1 }
+            if text[after] == 41 { open -= 1 }
+            after += 1
+        }
+        if noise_factor(text, after) >= 100.0 { lines.push(line) }
+    }
+    lines
+}
+
+/// Where the argument of `fract(sin(` starts, or 0.
+priv fn noise_call(text: [u8], from: u64) -> u64 {
+    if from > 0 && noise_word(text[from - 1]) { return 0 }
+    let at = from
+    for part in ["fract", "(", "sin", "("] {
+        if at != from { at = noise_gap(text, at) }
+        if at + part.len() > text.len() || text[at..at + part.len()] != std.bytes.of_str(part) { return 0 }
+        at += part.len()
+    }
+    at
+}
+
+/// The number that a value is multiplied by, or 0.
+priv fn noise_factor(text: [u8], from: u64) -> f64 {
+    let at = noise_gap(text, from)
+    if at >= text.len() || text[at] != 42 { return 0.0 }
+    let start = noise_gap(text, at + 1)
+    let end = start
+    while end < text.len() && (text[end] == 46 || std.text.is_ascii_digit(text[end])) { end += 1 }
+    if end + 1 < text.len() && (text[end] | 32) == 101 {
+        let last = if text[end + 1] == 43 { end + 2 } else { end + 1 }
+        let first = last
+        while last < text.len() && std.text.is_ascii_digit(text[last]) { last += 1 }
+        if last > first { end = last }
+    }
+    std.num.parse_f64("0${std.text.from_utf8_lossy(text[start..end])}") ?? 0.0
+}
+
+priv fn noise_gap(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && (text[at] == 32 || text[at] >= 9 && text[at] <= 13) { at += 1 }
+    at
+}
+
+priv fn noise_word(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == 95 }
+
+/// The shader with blanks for its comments. Every line keeps its number.
+priv fn noise_code(shader: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.append_copy(std.bytes.of_str(shader))
+    let at = 0u64
+    while at + 1 < out.len() {
+        let end = at
+        if out[at] == 47 && out[at + 1] == 47 {
+            while end < out.len() && out[end] != 10 { end += 1 }
+        } else if out[at] == 47 && out[at + 1] == 42 {
+            end = at + 3
+            while end < out.len() && !(out[end - 1] == 42 && out[end] == 47) { end += 1 }
+            // A comment without an end is an error of the shader. The compiler names it.
+            end = if end < out.len() { end + 1 } else { at }
+        }
+        for i in at..end { if out[i] != 10 { out[i] = 32 } }
+        at = std.num.max(end, at + 1)
+    }
+    out
+}

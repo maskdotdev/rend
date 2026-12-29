@@ -7,22 +7,75 @@ priv struct Query {
     given: Map<str, str>, scripts: Vec<str>, mode: str, save: str,
 }
 
-/// Replay knows these names only to say where they belong.
 const SHEET_OPTIONS: [str; 7] = ["count", "when", "crop", "zoom", "between", "against", "slow"]
+/// These open a player, which tools/pixels/cli.mjs does.
+const PLAYER_OPTIONS: [str; 3] = ["rematch", "evidence", "browser"]
 
 priv fn recording_help() -> str {
     r#"Usage
-  ./rend replay GAME FILE [--at N] [--rules NAME] [--target headless]
+  ./rend replay GAME FILE [--at N] [--frame FILE.png] [--rules NAME]
+  ./rend replay GAME FILE --sheet FILE.png [--at N,N,... | --count N | --when 'CONDITION' [--count N]]
+  ./rend replay GAME FILE --sheet FILE.png|FILE.mp4 --at FROM-TO[/STEP] [--crop X,Y,W,H [--zoom N]] [--between N]
+                          [--against RULES] [--slow N]
   ./rend replay GAME FILE --at N --practice SCRIPT.json [--practice OTHER.json] [--policy NAME] [--save FILE]
+  ./rend replay GAME FILE --target macos|web|both [--rematch | --evidence DIR]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] [--policy NAME|--recorded] [--ticks N] [--save FILE]
   ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
-  ./rend inspect GAME FILE --when CONDITION | --track NAMES | --against FILE_OR_RULES [--json]
+  ./rend inspect GAME FILE --when 'CONDITION' | --track NAMES | --against FILE_OR_RULES [--json]
   ./rend inspect GAME FILE --why --policy NAME [--seconds N] [--json]
 
-Every command verifies the whole recording. Replay and fork count inputs from zero.
-Inspect includes the final moment. --rules selects a cached recording build.
-Use --patch FILE to stage edits without changing the game's sources.
-For pictures or interactive replay use --frame, --sheet, --rematch or --target web|macos|both."#
+Every command verifies the whole recording from its first input before it shows or forks anything. Replay and fork
+print one JSON report of the outcome, the game's named metrics and a world hash. Inspect prints text unless you add --json.
+GAME is a name from ./rend games or the path of a game's folder anywhere, such as ../moth.
+
+  --at N          choose a recorded input, counted from zero. Replay reports the world just before it.
+                  Fork replaces it and then hands over to the policy
+  --rules NAME    play an earlier build of the game that is still in .rend/recorders
+  --patch FILE    use the game as it would be with a patch from tune, without applying it
+
+Pictures need no window. A game with a shader that the CPU does not know is drawn by an installed Chrome, Chromium,
+Edge or Brave. REND_BROWSER names the program of another one.
+
+  --frame FILE    write the picture to a new PNG, at --at N or the end of the recording
+  --sheet FILE    write one picture with a few labelled moments to a new PNG. Without a choice it shows
+                  nine, closer together near the end. --at takes several inputs here, up to the end of
+                  the recording, and ranges such as 480-500 or 480-540/5. --count spreads N moments evenly.
+                  --when takes a condition of inspect and shows where it starts to hold, the first 12
+                  times or --count. A name that ends in .mp4 makes a silent video of one range, or of
+                  the whole recording, and needs ffmpeg
+  --crop X,Y,W,H  with --sheet, only this part of the stage in game pixels, and as many moments as fit
+  --zoom N        with --crop, up to 8 times as large. Games with quads are really drawn at that size
+  --between N     with --sheet, N pictures for each tick, as a display with N times 60 pictures a second
+                  shows them, up to 8. Where players show a tick only as a whole, the label says so
+  --slow N        with a video, N times as slow, up to 16
+  --against RULES with --sheet, the same moments of an earlier build below these, when both end the recording alike
+
+  --practice FILE try the steps of a script, as for ./rend playtest --inputs, from the world just before input N of a
+                  typed game. Repeat it to compare several tries from that moment. With --policy an agent plays on
+                  after each script. Tries touch neither the recording nor a save. --save keeps a single one
+  --keys KEYS     with fork, key codes or control names joined with +, a key mask, or none
+  --point X,Y     with fork, move the pointer, in game pixels. A replacement keeps the recorded keys or pointer
+                  when you leave out --keys or --point
+  --policy NAME   an agent listed by the game, optional when there is only one
+  --recorded      follow the original inputs after the replacement, even without a bot
+  --ticks N       stop after N inputs, counted from the start of the recording
+  --save FILE     write the recording to a new file
+
+  --target NAME   open the recording in the Mac player, a web page or both
+  --rematch       practice a verified loss in a player. ./rend run GAME --help has more on these two and --evidence
+
+Inspect answers one question about a recording of a typed world, by the names of its fields.
+
+  --at N          the world just before input N, what input N - 1 changed and its events. Without N, the end
+  --fields NAMES  only these fields. A comma separates names, the name of a struct or array means all of
+                  it, and * is any one name or index, as in 'lights[*].y'
+  --when TEXT     every stretch of moments where a condition holds, such as 'hearts < 3 and speed > 2000'
+                  or 'outcome changed'
+  --track NAMES   how fields develop. --json has every value
+  --against OTHER where another recording parts from this one, and in which fields. Name an earlier build in
+                  place of a file to see what an edit to the rules changed first
+  --why           the last input whose change turns a loss into a win when --policy plays on, and the last moment
+                  from which it wins without one. It stops after --seconds, 5 if you leave it out"#
 }
 
 priv fn recording_option(op: str, key: str) -> bool {
@@ -30,7 +83,7 @@ priv fn recording_option(op: str, key: str) -> bool {
     if op == "fork" { return core_among(["keys", "point", "recorded", "ticks", "save"], key) }
     if key == "rules" { return true }
     if op == "inspect" { return core_among(["fields", "when", "track", "against", "why", "seconds", "json"], key) }
-    core_among(["target", "practice", "save"], key) || core_among(SHEET_OPTIONS, key)
+    core_among(["target", "practice", "save", "frame", "sheet"], key) || core_among(SHEET_OPTIONS, key) || core_among(PLAYER_OPTIONS, key)
 }
 
 priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query needs { std.sys.Env, std.sys.Fs } fails { Invalid } {
@@ -48,7 +101,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         let name = word[2..at].clone()
         if !recording_option(op, name) { fail Invalid { message: "$op has no --$name option" } }
         let value = ""
-        if core_among(["why", "json", "recorded"], name) {
+        if core_among(["why", "json", "recorded", "rematch"], name) {
             if at != word.len() { fail Invalid { message: "--$name takes no value" } }
         } else if at != word.len() { value = word[at + 1..].clone() }
         else {
@@ -60,8 +113,14 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         given.insert(name, value)
     }
     if files.len() != 2 { fail Invalid { message: "Check the arguments with ./rend $op GAME --help" } }
-    let save = play_file(given, "save", cwd)?
-    if save != "" && play_taken(save) { fail Invalid { message: "$save already exists. Choose a new file." } }
+    // Paths belong to the caller. Projects and builds belong to the checkout.
+    for name in ["save", "frame", "sheet"] {
+        let path = play_file(given, name, cwd)?
+        if path == "" { continue }
+        if play_taken(path) { fail Invalid { message: "$path already exists. Choose a new file." } }
+        given.insert(name.clone(), path)
+    }
+    let save = (given.lookup("save") ?? "").clone()
     let found = find_game(root, cwd, files[0])?
     let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
     let project = play_project(own, .None, play_file(given, "patch", cwd)?)?
@@ -70,16 +129,24 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         for key in ["policy", "save"] {
             if given.contains(key) { fail Invalid { message: "replay has no --$key option without --practice" } }
         }
-        for key in SHEET_OPTIONS {
-            if given.contains(key) { fail Invalid { message: "--$key is for --sheet" } }
+        if given.contains("rules") {
+            for key in PLAYER_OPTIONS { if given.contains(key) { fail Invalid { message: "Only this command knows earlier rules. Leave out --$key" } } }
+            if (given.lookup("target") ?? "headless") != "headless" { fail Invalid { message: "Only this command knows earlier rules. Leave out --target" } }
+        }
+        if given.contains("sheet") {
+            for key in ["frame", "target", "rematch", "evidence", "browser"] {
+                if given.contains(key) { fail Invalid { message: "--sheet draws a picture of its own. Leave out --$key" } }
+            }
+        } else {
+            for key in SHEET_OPTIONS { if given.contains(key) { fail Invalid { message: "--$key is for --sheet" } } }
+            for key in PLAYER_OPTIONS { if given.contains(key) { fail Invalid { message: "--$key opens a player. Use ./rend replay" } } }
         }
         if (given.lookup("target") ?? "headless") != "headless" { fail Invalid { message: "Choose --target headless, macos, web or both" } }
     }
     if mode == "practice" {
-        for key in SHEET_OPTIONS {
-            if given.contains(key) { fail Invalid { message: "--practice plays without a window or a picture. Leave out --$key" } }
+        for keys in [["frame", "sheet"].to_vec(), SHEET_OPTIONS.to_vec(), ["target"].to_vec(), PLAYER_OPTIONS.to_vec()] {
+            for key in keys { if given.contains(key) { fail Invalid { message: "--practice plays without a window or a picture. Leave out --$key" } } }
         }
-        if given.contains("target") { fail Invalid { message: "--practice plays without a window or a picture. Leave out --target" } }
         if !given.contains("at") { fail Invalid { message: "Choose the input to practice from with --at N" } }
         if save != "" && scripts.len() > 1 { fail Invalid { message: "--save keeps one try. Name a single --practice script" } }
         if !typed_flag(project, "typed") {
@@ -176,12 +243,14 @@ priv fn review_run(root: str, exe: str, q: Query, mut args: Vec<str>) -> std.jso
 }
 
 priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> str
-    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { Invalid } {
+    needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     for arg in args { if arg == "--help" || arg == "-h" { return recording_help() } }
     let q = recording_query(root, cwd, op, args)?
     let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }
     recording_file(q.project, q.game, q.file)?
     if op == "inspect" { return inspect_recording(root, cwd, q, compiler)? }
+    if q.given.contains("sheet") { return shots_sheet(root, cwd, q, compiler)? }
+    if q.given.contains("frame") { return shots_frame(root, q)? }
     let request = recording_args(q)?
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
     let out = std.json.object()

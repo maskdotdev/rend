@@ -3,10 +3,9 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 import { stampLetters } from "../../tools/art/letters.mjs"
-import { runArtBinary } from "../../tools/export/resolver.mjs"
+import { artGenerator, runArtBinary } from "../../tools/export/resolver.mjs"
 import { artPng } from "../../tools/art/png.mjs"
 import { decodePng } from "../../tools/lib/png.mjs"
-import { artGenerator } from "../../tools/pixels/build.mjs"
 
 export async function drawAtlas(atlas, bough) {
   if (atlas.width !== 1024 || atlas.height !== 512 || bough.width !== 342 || bough.height !== 190)

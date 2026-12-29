@@ -67,6 +67,12 @@ test("each kind of build has its own oldest Clang", t => {
   }
 })
 
+test("the starter needs no Node, and says what does", t => {
+  const programs = { clang: ubuntu("20.1.2"), "wasm-ld": "LLD 20.1.2" }, ready = "Ready for ./rend new, dev and web export (Blood 0.0.19, clang, wasm-ld)"
+  prints(host(t, programs)(["tools", "starter"]), ready + "\nOnly ./rend run and a recording in a player also need Node.js 20 or newer.")
+  prints(host(t, { ...programs, node: "" })(["tools", "starter"]), ready)
+})
+
 test("commands that compile nothing never look for Clang", t => {
   const rend = host(t, {})
   prints(rend(["blood", "check"]), "blood check")
@@ -112,7 +118,6 @@ test("missing programs are named", t => {
   const bare = host(t, {})
   refuses(bare(["tools", "native"]), /clang is missing/)
   refuses(bare(["tools", "native"], { BLOOD_CC: "/no/clang" }), /\/no\/clang is missing/)
-  refuses(bare(["tools", "bun"]), /https:\/\/bun\.sh/)
   const rend = host(t, { clang: ubuntu("19.1.1") })
   // The Mac paths cannot be hidden from this test.
   if (process.platform !== "darwin") refuses(rend(["tools", "wasm"]), /wasm-ld is missing/, /lld-19/)

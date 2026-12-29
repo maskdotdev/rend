@@ -1,0 +1,1 @@
+Package { name: "painter", caps: [.Stdio, .Scheduler], deps: [Dep { name: "quads" }], entry: "painter.main" }

@@ -1,0 +1,293 @@
+// Runs ./rend bundle. It puts a module and everything that it imports into one short text for a web page.
+namespace bundle
+
+/// How the result runs: `module` for <script type="module">, otherwise as a plain script. `defines` gives values to
+/// names such as import.meta.PREVIEW, so what they turn off is left out.
+pub struct Options { module: bool = true, defines: Vec<(str, str)> = [] }
+
+fn help() -> str {
+    "Usage: ./rend bundle FILE --out FILE [--script] [--define NAME=VALUE]
+
+Put a JavaScript module and all that it imports into one short file. What nothing uses is left out.
+
+  --out FILE           where to write it
+  --script             for a plain <script>, instead of <script type=\"module\">
+  --define NAME=VALUE  the value of a name such as import.meta.PREVIEW. May be repeated
+"
+}
+
+/// The folder of a file.
+fn folder(path: str) -> str {
+    let at = path.rfind("/") ?? return "."
+    if at == 0 { "/" } else { path[..at].clone() }
+}
+
+/// `path` without `.` and `..`.
+fn flat(path: str) -> str {
+    let out: Vec<str> = []
+    for part in path.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." && out.len() > 0 && out[out.len() - 1] != ".." { out.truncate(out.len() - 1); continue }
+        if part == ".." && path.starts_with("/") { continue }
+        out.push(part.clone())
+    }
+    let whole = std.text.join(out, "/")
+    if path.starts_with("/") { "/$whole" } else if whole == "" { "." } else { whole }
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .File } catch { std.sys.IoError { .. } => false }
+}
+
+fn text_of(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let bytes = std.sys.Fs.read(path) ?? fail Invalid { message: "Cannot read $path" }
+    std.text.from_utf8(bytes) ?? fail Invalid { message: "$path is not text in UTF-8" }
+}
+
+fn taken(list: [str], from: u64, to: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in from..to { out.push(list[i].clone()) }
+    out
+}
+
+/// The file at `path`, or the one that packages mean when they leave out how its name ends.
+fn completed(path: str) -> Option<str> needs { std.sys.Fs } {
+    for end in ["", ".mjs", ".js", ".json", "/index.mjs", "/index.js"] {
+        if is_file("$path$end") { return .Some("$path$end") }
+    }
+    .None
+}
+
+/// The file that `wanted` means in the module at `path`.
+fn located(path: str, wanted: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    if wanted.starts_with("./") || wanted.starts_with("../") || wanted.starts_with("/") {
+        let file = if wanted.starts_with("/") { flat(wanted) } else { flat("${folder(path)}/$wanted") }
+        return completed(file) ?? fail Invalid { message: "$path imports $wanted, and there is no $file" }
+    }
+    let parts = wanted.split("/")
+    let words: Vec<str> = []
+    for one in parts { words.push(one.clone()) }
+    let size = if wanted.starts_with("@") { 2u64 } else { 1u64 }
+    if words.len() < size || wanted.contains(":") { fail Invalid { message: "$path imports $wanted, which a web page does not have" } }
+    let package = std.text.join(taken(words, 0, size), "/")
+    let inside = if words.len() > size { "./${std.text.join(taken(words, size, words.len()), "/")}" } else { "." }
+    let at = folder(path)
+    loop {
+        let home = flat("$at/node_modules/$package")
+        if is_file("$home/package.json") { return packaged(home, inside, path, wanted)? }
+        if at == "/" || at == "." { fail Invalid { message: "$path imports $wanted, which is not installed beside it" } }
+        at = folder(at)
+    }
+}
+
+fn part(v: std.json.Value, name: str) -> Option<std.json.Value> {
+    try { .Some(v.get(name)?.clone()) } catch { std.NotFound { .. } => .None }
+}
+
+/// The file that this part of a package.json means for a module in a browser.
+fn condition_of(v: std.json.Value) -> Option<str> {
+    if v.as_str() is .Some(text) { return .Some(text.clone()) }
+    for name in ["browser", "import", "module", "default"] {
+        if part(v, name) is .Some(inner) { if condition_of(inner) is .Some(text) { return .Some(text) } }
+    }
+    .None
+}
+
+/// What a package gives for `inside` by a rule such as "./lib/*". The rule with the longest beginning counts.
+fn pattern(map: std.json.Value, inside: str) -> Option<str> {
+    let best = 0u64
+    let found: Option<str> = .None
+    if map is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let star = keys[i].find("*") ?? continue
+            let start = keys[i][..star].clone()
+            let end = keys[i][star + 1..].clone()
+            if star < best || inside.len() < start.len() + end.len() || !inside.starts_with(start) || !inside.ends_with(end) { continue }
+            best = star
+            let middle = inside[start.len()..inside.len() - end.len()].clone()
+            found = if condition_of(values[i]) is .Some(text) { .Some(text.replace("*", middle)) } else { .None }
+        }
+    }
+    found
+}
+
+/// The file of a package that its package.json names for a module in a browser.
+fn packaged(home: str, inside: str, path: str, wanted: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let raw = text_of("$home/package.json")?
+    let all = std.json.Value.parse(raw) ?? fail Invalid { message: "$home/package.json is not JSON" }
+    let found: Option<str> = .None
+    if part(all, "exports") is .Some(map) {
+        if part(map, inside) is .Some(one) { found = condition_of(one) } else if inside == "." { found = condition_of(map) } else {
+            found = pattern(map, inside)
+        }
+    } else if inside != "." { found = .Some(inside.clone()) } else {
+        for name in ["module", "main"] { if found is .None { if part(all, name) is .Some(one) { found = condition_of(one) } } }
+    }
+    let text = found ?? fail Invalid { message: "$path imports $wanted, and that package has no such module" }
+    let file = flat("$home/$text")
+    completed(file) ?? fail Invalid { message: "$path imports $wanted, and there is no $file" }
+}
+
+/// Exports each value of a table in JSON under its own name too, so that those which nothing reads can go.
+fn split(mut t: Tree, root: u32) {
+    let whole = kid(t, root, 0)
+    if kind(t, whole) != .Default || kind(t, kid(t, whole, 0)) != .Object { return }
+    let out: Vec<u32> = []
+    let gives = make(mut t, .Exports, 0, 0)
+    for one in kids(t, kid(t, whole, 0)) {
+        let list = kids(t, one)
+        if list.len() != 2 || kind(t, list[0]) != .Text { continue }
+        let text = letters(word(t, list[0])) ?? continue
+        let name = intern(mut t, "value${out.len()}")
+        let own = make(mut t, .Name, name, 0)
+        let again = make(mut t, .Name, name, 0)
+        let inner = make(mut t, .Word, name, 0)
+        set_kids(mut t, one, [list[0], again])
+        let unit = made(mut t, .Declare, 0, 0, [own, list[1]])
+        out.push(made(mut t, .Var, intern(mut t, "const"), 0, [unit]))
+        let part = made(mut t, .Rename, intern(mut t, text), 0, [inner])
+        add(mut t, gives, part)
+    }
+    out.push(whole)
+    out.push(gives)
+    set_kids(mut t, root, out)
+}
+
+fn load(mut t: Tree, path: str, mut places: Map<str, u64>) needs { std.sys.Fs } fails { Invalid } {
+    if places.contains(path) { return }
+    let text = text_of(path)?
+    let table = path.ends_with(".json")
+    if table { text = "export default $text" }
+    t.name = path.clone()
+    t.text = text.clone()
+    t.token = Token { mark: .End, text: 0, from: 0, to: 0 }
+    let root = read_program(mut t)?
+    if table { split(mut t, root) }
+    let wants = wanted(t, root)
+    if wants.len() == 0 && !plain_module(t, root) && (text.contains("module.exports") || text.contains("exports.")) {
+        fail Invalid { message: "$path is a CommonJS module, which cannot be bundled. Use a package or a version with ES modules" }
+    }
+    // The modules that it imports run first. One that is still being read here imports itself in a circle.
+    places.insert(path.clone(), 0)
+    let files: Vec<str> = []
+    for one in wants {
+        let file = located(path, one)?
+        files.push(file)
+    }
+    for file in files { load(mut t, file, mut places)? }
+    places.insert(path.clone(), t.modules.len())
+    t.modules.push(Module { path: path.clone(), text, root, wants, files })
+}
+
+/// The module at `path` with all that it imports, as one text.
+pub fn bundle(path: str, options: Options) -> str needs { std.sys.Fs } fails { Invalid } {
+    let t = new_tree()
+    t.esm = options.module
+    // Packages ask this whether they should also look for mistakes in how they are used, and a page has no `process`.
+    t.defines.push(("process.env.NODE_ENV", "\"production\""))
+    for one in options.defines { t.defines.push((one.0.clone(), one.1.clone())) }
+    t.scopes.push(Scope { up: 0, function: true })
+    let places = Map.new<str, u64>()
+    load(mut t, path, mut places)?
+    for m in 0..t.modules.len() {
+        for file in t.modules[m].files.clone() { t.modules[m].gets.push(places.lookup(file) ?? 0) }
+    }
+    close(mut t)?
+}
+
+/// The place where a module waits before it goes on, which a plain script cannot do, or 0.
+fn awaits(t: Tree, n: u32) -> u32 {
+    if kind(t, n) == .Await || has(t, n, AWAIT) { return n }
+    if kind(t, n) == .Function { return 0 }
+    for one in kids(t, n) { let at = awaits(t, one); if at != 0 { return at } }
+    0
+}
+
+fn close(mut t: Tree) -> str fails { Invalid } {
+    for m in 0..t.modules.len() {
+        settle(mut t, m)?
+        if t.esm { continue }
+        let at = awaits(t, t.modules[m].root)
+        if at != 0 { fail wrong(t, node(t, at).from.to_u64(), "'await' outside of a function needs a page with a module, not --script") }
+    }
+    link(mut t)?
+    let main = t.modules.len() - 1
+    let names: Vec<str> = []
+    let roots: Vec<u32> = []
+    if t.esm {
+        let met: Vec<u64> = []
+        names = exported(t, main, mut met)
+        let first: Vec<u32> = []
+        for one in names {
+            let seen: Vec<u64> = []
+            let id = intern(mut t, one)
+            let sym = given(t, main, id, mut seen)
+            roots.push(sym)
+            if t.symbols[final(t, sym).to_u64()].space != 0 { gather(mut t, final(t, sym), mut first) }
+        }
+        let root = t.modules[main].root
+        for one in kids(t, root) { first.push(one) }
+        set_kids(mut t, root, first)
+    }
+    shake(mut t, roots)
+    for _ in 0..6 {
+        t.changed = false
+        count(mut t, false)
+        for m in 0..t.modules.len() { fold(mut t, t.modules[m].root)? }
+        if !t.changed { break }
+        shake(mut t, roots)
+    }
+    for m in 0..t.modules.len() { tidy(mut t, t.modules[m].root) }
+    shorten(mut t)
+    let code = write(t, false)
+    if !t.esm { return "(()=>{\"use strict\";$code})();\n" }
+    if names.len() == 0 { return code }
+    let list: Vec<str> = []
+    for i in 0..names.len() {
+        let s = t.symbols[final(t, roots[i]).to_u64()]
+        let inner = t.words[s.short.to_u64()].clone()
+        let outer = if plain_name(names[i]) { names[i].clone() } else { "\"${names[i]}\"" }
+        list.push(if inner == outer { inner } else { "$inner as $outer" })
+    }
+    "$code;export{${std.text.join(list, ",")}};\n"
+}
+
+fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
+    let options = Options {}
+    let file = ""
+    let out = ""
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "-h" || arg == "--help" { std.sys.Stdio.write_out(help())?; return 0 }
+        if arg == "--script" { options.module = false; continue }
+        if arg == "--out" || arg == "--define" {
+            if i == args.len() { fail Invalid { message: "$arg needs a value" } }
+            let value = args[i].clone()
+            i += 1
+            if arg == "--out" { out = value; continue }
+            let at = value.find("=") ?? fail Invalid { message: "--define takes NAME=VALUE" }
+            let left = value[..at].clone()
+            let right = value[at + 1..].clone()
+            options.defines.push((left, right))
+            continue
+        }
+        if arg.starts_with("-") { fail Invalid { message: "bundle has no $arg option. See ./rend bundle --help" } }
+        if file != "" { fail Invalid { message: "bundle takes one file. See ./rend bundle --help" } }
+        file = arg
+    }
+    if file == "" || out == "" { std.sys.Stdio.write_out(help())?; return 1 }
+    let text = bundle(flat(file), options)?
+    std.sys.Fs.write_atomic(out, text) ?? fail Invalid { message: "Cannot write $out" }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())? } catch {
+            Invalid { message } => { std.sys.Stdio.eprintln("rend: ${message}"); 1 },
+            std.sys.IoError { .. } => 2
+        }
+    }
+}

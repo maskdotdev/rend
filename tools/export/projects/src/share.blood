@@ -1,0 +1,361 @@
+namespace projects
+
+// ./rend share: serves the players of some games to the browsers that can reach one address of this computer, such as a
+// phone on the same network, and keeps every run they play. A page always has the latest rules that built.
+
+priv const SHARE_USAGE: str = "Usage: ./rend share [GAME...] [--host ADDRESS] [--port N] [--flag PLACE]
+
+Let people play in a browser and keep every run as a recording. Without a name it offers every game that builds here.
+Open the page again after an edit to play the new rules. Ctrl-C stops. Read what happened with ./rend runs GAME.
+
+  --host ADDRESS  an address of this computer that a phone can reach (default 127.0.0.1, this computer only)
+  --port N        port (default 8460)
+  --flag PLACE    where the button ⚑ is, if it covers something: top-left, top, bottom-left, bottom-right (default top-left)
+
+Anyone who can reach the address can play and add recordings, so choose one on a network you trust.
+"
+/// Places of the flag. Games have their pause and sound buttons in the other corner.
+priv const SHARE_PLACES: [str; 4] = ["top-left", "top", "bottom-left", "bottom-right"]
+priv const SHARE_NOTES: u64 = 2 << 20 // room for marks, notes and other fields alongside the recording
+priv const SHARE_MOST: u64 = 24 << 20 // more than the longest recording of any game takes
+priv const SHARE_LOOK: u64 = 20000000 // nanoseconds between two looks at a running build
+
+/// `tried` means that its first build has ended.
+priv struct ShareGame { name: str, home: str, page: Option<SharePage> = .None, broken: str = "", tried: bool = false }
+
+/// A build to do and the connections that wait for it. Nobody waits for the first ones.
+priv struct ShareJob { game: u64, links: Vec<u64> = [] }
+
+priv struct Share {
+    root: str, url: str, key: str, flag: str,
+    home: str, // the folder of all runs
+    games: Vec<ShareGame>, queue: Vec<ShareJob> = [],
+    said: Vec<str> = [] // lines for the terminal
+}
+
+priv struct ShareArgs { words: Vec<str>, host: str, port: u16, flag: str, help: bool }
+
+// ---- Answers ----
+
+/// Answers a request, or puts a build into the queue and answers after that.
+priv fn share_route(mut s: Share, request: ServeRequest) -> Option<ServeReply>
+    needs { std.sys.Fs, std.sys.Env } {
+    // Another Host means that somebody's name points here.
+    if "http://${request.host}" != s.url || (request.origin ?? s.url.clone()) != s.url { return .Some(serve_plain(403, "Origin refused.")) }
+    let get = request.method == "GET"
+    if request.path == "/" && get {
+        let offered: Vec<std.json.Value> = []
+        for game in s.games { if game.page is .Some(page) { offered.push(page.project.clone()) } }
+        let reply = serve_text_reply(200, share_list(offered))
+        reply.kind = "text/html; charset=utf-8"
+        reply.headers = serve_headers(SERVE_POLICY)
+        return .Some(reply)
+    }
+    let missing = serve_plain(404, "Not found.")
+    let end = 1 + (if request.path.len() > 1 { request.path[1..].find("/") ?? return .Some(missing) } else { return .Some(missing) })
+    let rest = request.path[end + 1..].clone()
+    let at = 0u64
+    while at < s.games.len() && s.games[at].name != request.path[1..end] { at += 1 }
+    if at == s.games.len() { return .Some(missing) }
+    if rest.starts_with("files/") {
+        if !get { return .Some(missing) }
+        if s.games[at].page.is_none() { return .Some(missing) }
+        return .Some(serve_file(s.root, s.games[at].name, rest) ?? missing)
+    }
+    if rest == "" {
+        if !get { return .Some(serve_plain(405, "Not allowed.")) }
+        share_wait(mut s, at, request.link)
+        return .None
+    }
+    if rest != "run" { return .Some(missing) }
+    if request.method != "POST" { return .Some(serve_plain(405, "Not allowed.")) }
+    if request.kind != "application/json" || request.origin.is_none() { return .Some(serve_plain(403, "Refused.")) }
+    .Some(share_run(mut s, at, request.body.view_of()))
+}
+
+/// Puts a page into the queue. It joins a build that has not begun, but never one that runs, because that one may have read
+/// the rules before the last edit. People go first.
+priv fn share_wait(mut s: Share, game: u64, link: u64) {
+    let place = 0u64
+    while place < s.queue.len() && !s.queue[place].links.is_empty() {
+        if s.queue[place].game == game { s.queue[place].links.push(link); return }
+        place += 1
+    }
+    let i = place
+    while i < s.queue.len() { if s.queue[i].game == game { let _ = s.queue.remove(i) ?? break } else { i += 1 } }
+    s.queue.insert(place, ShareJob { game, links: [link] }) ?? ()
+}
+
+/// Takes in what a build gave and answers everyone who waited for it.
+priv fn share_built(mut s: Share, job: ShareJob, built: ShareBuilt) -> Vec<(u64, ServeReply)> needs { std.sys.Clock, std.sys.Random } {
+    let name = s.games[job.game].name.clone()
+    s.games[job.game].tried = true
+    if built.page is .Some(page) {
+        s.games[job.game].page = .Some(page.clone())
+        s.games[job.game].broken = ""
+    } else {
+        if s.games[job.game].broken != built.wrong {
+            let lines = std.text.split(built.wrong.trim(), "\n")
+            let first: Vec<str> = [lines[i].clone() for i in 0..std.num.min(lines.len(), 3)]
+            s.said.push("$name ${if s.games[job.game].page.is_some() { "keeps its last page" } else { "is not offered" }}. ${std.text.join(first, " ")}")
+        }
+        s.games[job.game].broken = built.wrong.clone()
+    }
+    let replies: Vec<(u64, ServeReply)> = []
+    for link in job.links {
+        let reply = if s.games[job.game].page is .Some(page) { share_opened(s, page) } else { serve_plain(503, "$name could not be built. The terminal says why.") }
+        replies.push((link, reply))
+    }
+    replies
+}
+
+/// The page of a game for one visit. It may only send runs of that visit. Otherwise anyone could replace another
+/// person's run.
+priv fn share_opened(s: Share, page: SharePage) -> ServeReply needs { std.sys.Clock, std.sys.Random } {
+    let name = explain_text(page.project, "name")
+    let random = std.sys.Random.bytes(4) ?? return serve_plain(500, "The server failed.")
+    let visit = runs_visit(std.sys.Clock.wall().ns / 1000000, std.enc.hex_str(random))
+    let data = std.json.object()
+    data.push("game", string_value(name))
+    data.push("rules", string_value(page.rules))
+    data.push("visit", string_value(visit))
+    data.push("pass", string_value(share_pass(s.key, name, visit)))
+    data.push("flag", string_value(s.flag))
+    let body = std.bytes.Bytes.with_capacity(page.html.len() + 1024)
+    body.push_bytes(page.html)
+    body.push_str("<script type=\"application/json\" id=\"playtest\">${(move data).finish().encode()}</script>\n")
+    ServeReply { kind: "text/html; charset=utf-8", headers: serve_headers(serve_policy(page.project)), body: move body }
+}
+
+// ---- Runs ----
+
+priv fn share_pass(key: str, name: str, visit: str) -> str {
+    let words = "$name $visit"
+    std.enc.hex_32(std.crypto.hmac_sha256(key, words))
+}
+
+/// Compares every letter, so that the time says nothing about a wrong one.
+priv fn share_same(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let odd = 0u8
+    for i in 0..a.len() { odd = odd | (a.byte(i) ^ b.byte(i)) }
+    odd == 0
+}
+
+/// Keeps what a page sent.
+priv fn share_run(mut s: Share, game: u64, body: [u8]) -> ServeReply needs { std.sys.Fs, std.sys.Env } {
+    let name = s.games[game].name.clone()
+    try {
+        let project = share_project(s, game)?
+        if body.len() > runs_letters(project) + SHARE_NOTES { return serve_plain(413, "Too large.") }
+        let sent = std.json.Value.parse_bytes(body) ?? fail Invalid { message: "The page sent no JSON" }
+        if !share_same(runs_word(sent, "pass"), share_pass(s.key, name, runs_word(sent, "visit"))) { fail Invalid { message: "The page was opened for another visit" } }
+        if runs_keep(project, sent, "${s.home}/$name")? is .Some(note) { share_note(mut s, name, note) }
+        serve_plain(200, "")
+    } catch {
+        Invalid { message } => {
+            s.said.push("$name refused a run. ${share_line(message)}")
+            serve_plain(400, "Refused.")
+        }
+    }
+}
+
+priv fn share_project(s: Share, game: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    if s.games[game].page is .Some(page) { return page.project.clone() }
+    // A page that stayed open while the server started again can be first.
+    let found = Found { name: s.games[game].name.clone(), home: s.games[game].home.clone() }
+    resolve_game(s.root, found, renderer_for(s.root, found), false, true)?.project.clone()
+}
+
+/// What a stranger wrote, for a terminal.
+priv fn share_line(text: str, most: u64 = 200) -> str {
+    let out = ""
+    let letters = 0u64
+    for c in text.chars() {
+        if letters == most { break }
+        letters += 1
+        if c >= 0x20 && c <= 0x7e { out.push_char(c) } else { out.push(" ") }
+    }
+    out
+}
+
+/// Says in one line how a run went, if there is something to say.
+priv fn share_note(mut s: Share, name: str, note: RunNote) {
+    let stopped = (note.error ?? "") != ""
+    if !stopped && note.left == note.over && note.marks.is_empty() { return }
+    let tenths = (note.inputs * 10 + 30) / 60
+    let words: Vec<str> = [mark.says.clone() for mark in note.marks]
+    let marks = if words.is_empty() { "" } else { ", ${std.text.join(words, ", ")}" }
+    s.said.push("$name ${note.visit} run ${note.run}, ${tenths / 10}.${tenths % 10} s${if stopped { ", the game stopped" } else if note.over { ", over" } else { ", left" }}$marks")
+}
+
+// ---- Command ----
+
+priv fn share_args(args: [str]) -> ShareArgs fails { Invalid } {
+    let out = ShareArgs { words: [], host: "127.0.0.1", port: 8460, flag: SHARE_PLACES[0], help: false }
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--" {
+            for word in args[i..] { out.words.push(word.clone()) }
+            break
+        }
+        if arg == "-" || !arg.starts_with("-") { out.words.push(arg); continue }
+        if arg == "-h" || arg == "--help" { out.help = true; return out }
+        let end = arg.find("=") ?? arg.len()
+        let option = arg[..end].clone()
+        if !core_among(["--host", "--port", "--flag"], option) { fail Invalid { message: "share has no $option option. See ./rend share --help" } }
+        let value = ""
+        if end < arg.len() { value = arg[end + 1..].clone() } else {
+            if i == args.len() { fail Invalid { message: "$option needs a value" } }
+            value = args[i].clone()
+            i += 1
+        }
+        if option == "--host" { out.host = value } else if option == "--flag" { out.flag = value }
+        else { out.port = play_whole(value, "port", 0, 65535)?.to_u16() }
+    }
+    if !core_among(SHARE_PLACES, out.flag) { fail Invalid { message: "--flag needs a place from top-left, top, bottom-left, bottom-right" } }
+    out
+}
+
+/// The addresses at which another device can find this computer.
+priv fn share_addresses() -> Vec<str> needs { std.sys.Net } {
+    let all = std.sys.Net.local_addrs() ?? []
+    [std.sys.SocketAddr.v4(one, 80).text().strip_suffix(":80") ?? "" for one in all if one.octets()[0] != 127]
+}
+
+priv fn share_address(asked: ShareArgs, own: Vec<str>) -> std.sys.SocketAddr fails { Invalid } {
+    let some = false // more than every address at once, such as 0.0.0.0
+    for i in 0..asked.host.len() { if asked.host.byte(i) != '0' && asked.host.byte(i) != ':' && asked.host.byte(i) != '.' { some = true } }
+    let wrong = Invalid { message: "--host needs one address of this computer, such as ${if own.is_empty() { "127.0.0.1" } else { std.text.join(own, " or ") }}" }
+    if !some { fail wrong }
+    std.sys.SocketAddr.parse_ip(asked.host, asked.port) ?? fail wrong
+}
+
+/// A secret of this checkout, so that a page which stays open can still send its runs after the server started again.
+priv fn share_secret(home: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Invalid } {
+    let file = "$home/secret"
+    try {
+        std.sys.Fs.make_dir_all(home)?
+        let fresh = std.enc.hex_str(std.sys.Random.bytes(32) ?? fail Invalid { message: "This computer gave no random numbers" })
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_bytes(file), .CreateNew, 0x180)? // only its owner may read it
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, fresh)?
+    } catch {
+        std.sys.IoError { kind, .. } => if kind != .Exists { fail path_failure(kind, "open", file) }
+        Invalid { message } => fail Invalid { message }
+    }
+    path_read(file)?
+}
+
+/// The games to offer, by the names that they are asked for or all that are here.
+priv fn share_games(root: str, cwd: str, asked: [str]) -> Vec<ShareGame> needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let games: Vec<ShareGame> = []
+    if asked.is_empty() {
+        for name in discover(root)? { let found = find_game(root, root, name)?; games.push(ShareGame { name: found.name.clone(), home: found.home.clone() }) }
+        return games
+    }
+    let _ = selection(root, cwd, asked)? // reports two different games with one name
+    for word in asked {
+        let found = find_game(root, cwd, word)?
+        let known = false
+        for game in games { if game.name == found.name { known = true } }
+        if !known { games.push(ShareGame { name: found.name.clone(), home: found.home.clone() }) }
+    }
+    games
+}
+
+priv fn share_print(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+priv fn share_command(root: str, cwd: str, args: [str])
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } fails { Invalid } {
+    let asked = share_args(args)?
+    if asked.help { std.sys.Stdio.write_out(SHARE_USAGE) ?? (); return }
+    let games = share_games(root, cwd, asked.words)?
+    let own = share_addresses()
+    let at = share_address(asked, own)?
+    let home = runs_home(root)
+    let key = share_secret(home)?
+    let exe = std.sys.Process.self_path() ?? fail Invalid { message: "Cannot find this program again" }
+    // Someone who hangs up must not end the server.
+    std.sys.Process.ignore_sigpipe()
+    let server = try { serve_open(at, SHARE_MOST)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == (.Other { code: std.os.EADDRINUSE }) { fail Invalid { message: "Something else uses this port. Choose another with --port" } }
+            if kind == (.Other { code: std.os.EADDRNOTAVAIL }) {
+                fail Invalid { message: "${asked.host} is no address of this computer. It has ${if own.is_empty() { "only 127.0.0.1" } else { std.text.join(own, " and ") }}" }
+            }
+            fail path_failure(kind, "listen", at.text())
+        }
+    }
+    defer serve_shut(move server)
+    let port = std.sys.Net.local_port(server.door) ?? asked.port
+    // As a browser writes it.
+    let url = "http://${at.with_port(port).text()}"
+    if port == 80 { url = url[0..url.len() - 3].clone() }
+    share_print(url)
+    if asked.host == "127.0.0.1" && !own.is_empty() { share_print("Only this computer can open it. For a phone add --host ${std.text.join(own, " or --host ")}") }
+    let s = Share { root: root.clone(), url, key, flag: asked.flag.clone(), home, games }
+    // One after another, so that the first page anyone opens does not wait for all of them.
+    s.queue = [ShareJob { game: i } for i in 0..s.games.len()]
+    try { share_serve(mut s, mut server, exe)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "poll", s.url)
+        Invalid { message } => fail Invalid { message }
+    }
+}
+
+/// Serves until someone stops it. One build runs at a time, beside the server.
+priv fn share_serve(mut s: Share, mut server: Serve, exe: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks }
+    fails { Invalid, std.sys.IoError } {
+    let jobs = std.sync.Channel.new<(str, str)>(1)
+    let done = std.sync.Channel.new<ShareBuilt>(1)
+    defer std.sync.Channel.release(move done)
+    defer std.sync.Channel.release(move jobs)
+    let root = s.root.clone()
+    scope {
+        let worker = fork { share_worker(jobs, done, exe, root) }
+        defer std.tasks.Task.join_ok(move worker)
+        defer std.sync.Channel.close(jobs)
+        let running: Option<ShareJob> = .None
+        let ready = false
+        loop {
+            for line in s.said { share_print(line) }
+            s.said = []
+            if running.is_none() && !s.queue.is_empty() {
+                let job = s.queue.remove(0) ?? break
+                let _ = jobs.try_send((s.games[job.game].name.clone(), s.games[job.game].home.clone()))
+                running = .Some(job)
+            }
+            for request in serve_turn(mut server, if running.is_some() { .Some(SHARE_LOOK) } else { .None })? {
+                if share_route(mut s, request) is .Some(reply) { serve_answer(mut server, request.link, reply) }
+            }
+            if running is .Some(job) {
+                if done.try_recv() is .Ok(built) {
+                    for (link, reply) in share_built(mut s, job, built) { serve_answer(mut server, link, reply) }
+                    running = .None
+                }
+            }
+            if !ready {
+                let offered: Vec<str> = [game.name.clone() for game in s.games if game.page.is_some()]
+                ready = true
+                for game in s.games { if !game.tried { ready = false } }
+                if ready {
+                    for line in s.said { share_print(line) }
+                    s.said = []
+                    if offered.is_empty() { fail Invalid { message: "No game could be built" } }
+                    let home = path_relative(s.root, s.home)
+                    share_print("Ready: ${std.text.join(offered, ", ")}. Runs go to ${if home.starts_with("..") { s.home.clone() } else { home }}")
+                }
+            }
+        }
+    }
+}
+
+priv fn share_worker(jobs: std.sync.Channel<(str, str)>, done: std.sync.Channel<ShareBuilt>, exe: str, root: str) needs { std.sys.Fs, std.sys.Process } {
+    loop {
+        let job = jobs.recv() ?? return
+        let _ = done.send(share_make(exe, root, job.0, job.1))
+    }
+}

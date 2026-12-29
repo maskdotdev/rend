@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { serve } from "../../examples/server/server.mjs"
 import { accept } from "../../examples/server/socket.mjs"
 import { open } from "../../platform/web/connection.mjs"
-import { line } from "../../tools/pixels/line.mjs"
+import { line } from "./line.mjs"
 import { play } from "./game.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), LONG = 15_000

@@ -1,0 +1,63 @@
+// The Mac app of ./rend dev. It watches a private folder. A new revision lies there under its own name first, and the
+// app acts on the file `next`, which names it. It says in `receipt` what became of it.
+namespace projects
+
+/// A new folder that only its owner may read. Other previews have theirs beside it.
+priv fn dev_folder(root: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Invalid } {
+    let parent = "$root/.rend/pixels"
+    build_make(parent)?
+    let random = std.sys.Random.bytes(6) ?? fail Invalid { message: "This computer gave no random numbers" }
+    let folder = "$parent/$prefix${std.enc.hex_str(random)}"
+    try { std.sys.Fs.create_dir_mode(folder, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", folder) }
+    folder
+}
+
+/// Starts the app inside `bundle`.
+priv fn dev_launch(mut s: Dev, mut run: DevRun, bundle: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { Invalid } {
+    s.home = dev_folder(s.root, "preview-")?
+    build_write("${s.home}/$DEV_LAUNCHED", s.current.project.encode())?
+    let folder = "$bundle/Contents/MacOS"
+    let programs = path_list(folder)?
+    if programs.is_empty() { fail Invalid { message: "$folder has no program" } }
+    let command = std.sys.command("$folder/${programs[0].name}")
+    for arg in ["--seed", "${s.seed}"] { std.sys.arg(mut command, arg) }
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if !name.is_empty() && !name.starts_with("REND_PREVIEW=") { env.push("$name=$value") } }
+    for one in ["REND_PREVIEW=${s.home}", "REND_REVISION=${s.current.revision}", "REND_PAUSED=${if s.paused { "1" } else { "0" }}"] { env.push(one.clone()) }
+    command.env = .Some(env)
+    dev_spawn(mut run, .App, s.current, command, "")?
+    s.app = true
+    s.heard = s.current.revision.clone()
+}
+
+/// Hands a build to the app. The build has put its files into the folder already.
+priv fn dev_deliver(mut s: Dev, built: DevBuilt) needs { std.sys.Fs } fails { Invalid } {
+    let revision = built.next.revision.clone()
+    if built.refused != "" { dev_report(mut s, "native", revision, built.refused); return }
+    build_write("${s.home}/next.tmp", revision)?
+    let _ = build_rename("${s.home}/next.tmp", "${s.home}/next")?
+    // An undo can lead back to the revision that the app already runs. It will not answer for that twice.
+    if s.heard == revision { let why = s.refused.clone(); dev_report(mut s, "native", revision, why) }
+}
+
+/// Removes the files of a revision that nobody will load any more.
+priv fn dev_discard(s: Dev, revision: str) needs { std.sys.Fs } fails { Invalid } {
+    if s.home == "" || revision == "" { return }
+    for kind in [".dylib", ".art"] { build_clear("${s.home}/$revision$kind")? }
+}
+
+/// Reads what the app says about the last revision.
+priv fn dev_receive(mut s: Dev) needs { std.sys.Fs, std.sys.Clock } fails { Invalid } {
+    let now = std.sys.Clock.now()
+    if s.home == "" || now < s.asked + DEV_HEAR { return }
+    s.asked = now
+    let text = build_kept_text("${s.home}/receipt")? ?? return
+    let lines = text.split("\n")
+    let revision = lines[0].clone()
+    if revision == s.heard || !runs_hex(revision, 12) { return }
+    let why = if lines.len() > 1 { lines[1].clone() } else { "" }
+    s.heard = revision.clone()
+    s.refused = why.clone()
+    dev_discard(s, revision)?
+    dev_report(mut s, "native", revision, why)
+}

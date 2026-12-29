@@ -7,7 +7,9 @@ priv struct Place { file: str, line: u64, column: u64 }
 
 priv struct Diagnosis { feature: str, target: str, message: str, cause: str, place: Option<Place>, next: str }
 
-/// Commands that print one JSON report anyway. With --json their failures are JSON too.
+/// Commands whose failures are explained. ./rend export does the same in export_command.blood.
+const DIAGNOSE_COMMANDS: [str; 13] = ["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune", "test", "runs", "share", "dev", "live"]
+/// Of these, the ones that print one JSON report anyway. With --json their failures are JSON too.
 const DIAGNOSE_REPORTS: [str; 3] = ["playtest", "fork", "replay"]
 
 /// These commands otherwise take no --json. Watching has its own reports.

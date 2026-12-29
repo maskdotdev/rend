@@ -4,9 +4,11 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { connect, createServer } from "node:net"
-import { fileURLToPath } from "node:url"
 import { test } from "node:test"
-import { line } from "../../tools/pixels/line.mjs"
+import { root } from "../../tools/pixels/build.mjs"
+import { line } from "../connection/line.mjs"
+
+process.chdir(root)
 
 /** A server that sends everything back. */
 async function echo() {
@@ -24,6 +26,17 @@ test("what goes in comes out, whole and in its order, however uneven the line is
   socket.end()
   await once(socket, "close")
   assert.equal(Buffer.concat(got).toString(), sent)
+  way.close(); server.close()
+})
+
+test("much at once arrives whole, and the answer to it too when the visitor has already said its last", async () => {
+  const body = Buffer.alloc(20 << 20, "0123456789abcde"), got = [], back = []
+  const server = createServer({ allowHalfOpen: true }, there => there.on("data", data => got.push(data)).on("end", () => there.end(Buffer.concat(got)))).listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const way = await line(`http://127.0.0.1:${server.address().port}`, { delay: 10, uneven: 10 }), socket = reach(way.address)
+  socket.on("data", data => back.push(data)).end(body)
+  await once(socket, "close")
+  assert.ok(Buffer.concat(back).equals(body))
   way.close(); server.close()
 })
 
@@ -61,14 +74,13 @@ test("a cut line ends for both sides, and the next one opens", async () => {
 })
 
 test("the command prints its address and refuses what is no number", async () => {
-  const { server, at } = await echo(), tool = fileURLToPath(new URL("../../tools/pixels/line.mjs", import.meta.url))
-  const child = spawn(process.execPath, [tool, at, "--delay", "20", "--uneven", "10"]), [said] = await once(child.stdout, "data")
-  const socket = reach(/http:\S+/.exec(said)[0])
-  assert.match(String(said), /20 to 30 ms longer/)
+  const { server, at } = await echo(), way = await line(at, { delay: 20, uneven: 10 }), socket = reach(way.address)
+  assert.match(way.said, /20 to 30 ms longer/)
   socket.write("hello")
   assert.equal(String((await once(socket, "data"))[0]), "hello")
-  socket.destroy(); child.kill(); server.close()
-  const wrong = spawn(process.execPath, [tool, at, "--delay", "soon"])
+  socket.destroy(); way.close(); server.close()
+  const wrong = spawn("./rend", ["line", at, "--delay", "soon"])
+  assert.equal(String((await once(wrong.stderr, "data"))[0]), "rend: --delay takes a whole number\n")
   assert.equal((await once(wrong, "exit"))[0], 1)
 })
 

@@ -1,11 +1,23 @@
 // What the tests of tools/shade draw: invented pictures, frames with every kind of packet and small materials.
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
+import { building } from "../../tools/export/resolver.mjs"
+import { shaderParts } from "../../tools/pixels/packet-art.mjs"
 
 const read = file => ({ file, text: readFileSync(fileURLToPath(new URL("../../" + file, import.meta.url)), "utf8") })
 // Only the vertex shader of the quad list can ask the host for a block.
 export const clipBlock = "layout(std140) uniform Clips { uvec4 uBoxes[255]; };"
 export const stage = [read("engine/shaders/stage.vert")]
+
+/** What quads.vert and quads.frag get from their host. */
+export const QUADS = { attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" }, samplers: ["uAtlas", "uBack"] }
+/** A vertex and a fragment shader in Metal's language, translated by metal.blood like those of a Mac app. */
+export const metalShaders = job => building("metal-shaders", [], job)
+/** The same for the shaders of an opened block of artwork. `files` names them for errors. */
+export const metal = ({ vertex, fragment, atlas = [] }, files) => metalShaders({ ...QUADS, clips: true,
+  vertex: shaderParts(vertex.toString(), [files.vertex]), fragment: shaderParts(fragment.toString(), files.fragment),
+  samplers: [...QUADS.samplers, ...atlas.slice(1).map((_, i) => "uPage" + (i + 1))] })
+
 /** stage.vert for another size than 960 x 540. The two numbers are half of each side. */
 export const staged = (width, height) => [{ file: stage[0].file, text: stage[0].text.replace("480.0", (width / 2).toFixed(1)).replace("270.0", (height / 2).toFixed(1)) }]
 

@@ -18,12 +18,46 @@ priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool
     let files = Map.new<str, str>()
     let members: Vec<str> = []
     if !single { members.push(STAGE_WORKER.clone()) }
+    for member in stage_game(root, project, plan, false, mut files)? { members.push(member.clone()) }
+    if !single {
+        let settings = path_join(STAGE_WORKER, "package.blood")
+        files.insert(settings.clone(), path_read(path_resolve(root, settings))?)
+        for path in stage_strings(field(plan, "worker")) { files.insert(path.clone(), path_read(path_resolve(root, path))?) }
+    }
+    members.push("worker_entry")
+    files.insert("workspace.blood", stage_workspace(members))
+    if single {
+        single_files(mut files, root, project)?
+        return files
+    }
+    let typed = field(project, "typed").as_bool() ?? false
+    let engine = if typed { ", Dep { name: \"rend\" }" } else { "" }
+    files.insert("worker_entry/package.blood", "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi {}, deps: [Dep { name: \"trials\" }, Dep { name: \"${name}\" }${engine}] }\n")
+    files.insert("worker_entry/src/main.blood", stage_entry(root, project, name, typed, room)?)
+    files
+}
+
+priv fn stage_workspace(members: Vec<str>) -> str { "Workspace { members: ${core_list(members).encode()} }\n" }
+
+/// Adds the game and its packages with the sizes from its settings, and returns their folders. For its tests a
+/// game keeps its own manifest, which declares what they may use.
+priv fn stage_game(root: str, project: std.json.Value, plan: std.json.Value, tests: bool, mut files: Map<str, str>) -> Vec<str>
+    needs { std.sys.Fs } fails { Invalid } {
+    let name = field(project, "name").as_str() ?? ""
+    let home = field(project, "home").as_str() ?? ""
+    // Text to build in place of a file, by the path that the file has in the workspace.
+    let edits = field(project, "edits")
+    let members: Vec<str> = []
     if field(plan, "packages") is .List { items } {
         for package in items.view_of() {
             let from = field(package, "home").as_str() ?? ""
-            files.insert(stage_path(root, name, home, path_join(from, "package.blood")), stage_manifest(package))
+            let settings = path_join(from, "package.blood")
+            let manifest = if tests && from == home { path_read(path_resolve(root, settings))? } else { stage_manifest(package) }
+            files.insert(stage_path(root, name, home, settings), manifest)
             for path in stage_strings(field(package, "paths")) {
-                files.insert(stage_path(root, name, home, path), path_read(path_resolve(root, path))?)
+                let to = stage_path(root, name, home, path)
+                let text = if field(edits, to).as_str() is .Some(edited) { edited } else { path_read(path_resolve(root, path))? }
+                files.insert(to, text)
             }
             members.push(stage_path(root, name, home, from))
         }
@@ -35,23 +69,7 @@ priv fn worker_files(root: str, project: std.json.Value, room: u64, single: bool
         let text = path_read(path_resolve(root, path_join(home, "session.blood")))?
         files.insert(stage_path(root, name, home, path_join(home, "src/session.blood")), text)
     }
-
-    if !single {
-        let settings = path_join(STAGE_WORKER, "package.blood")
-        files.insert(settings.clone(), path_read(path_resolve(root, settings))?)
-        for path in stage_strings(field(plan, "worker")) { files.insert(path.clone(), path_read(path_resolve(root, path))?) }
-    }
-    members.push("worker_entry")
-    files.insert("workspace.blood", "Workspace { members: ${core_list(members).encode()} }\n")
-    if single {
-        single_files(mut files, root, project)?
-        return files
-    }
-    let typed = field(project, "typed").as_bool() ?? false
-    let engine = if typed { ", Dep { name: \"rend\" }" } else { "" }
-    files.insert("worker_entry/package.blood", "Package { name: \"worker_entry\", entry: \"worker_entry.main\", ffi: Ffi {}, deps: [Dep { name: \"trials\" }, Dep { name: \"${name}\" }${engine}] }\n")
-    files.insert("worker_entry/src/main.blood", stage_entry(root, project, name, typed, room)?)
-    files
+    members
 }
 
 // The project was checked when it was resolved. These are the limits that only a worker has.
@@ -221,23 +239,35 @@ priv fn stage_entry(root: str, project: std.json.Value, name: str, typed: bool, 
 
 /// Replaces every @NAME@ of capital letters once. A value that has one itself stays as it is.
 priv fn stage_fill(text: str, values: Map<str, str>) -> str fails { Invalid } {
+    let parts = stage_parts(text)
+    for i in 0..parts.len() / 2 {
+        let name = parts[2 * i + 1].clone()
+        parts[2 * i + 1] = values.lookup(name) ?? fail Invalid { message: "The worker has no value for @$name@" }
+    }
+    std.text.join(parts, "")
+}
+
+/// A template as a text, a name, the next text and so on. It starts and ends with a text, which may be empty.
+priv fn stage_parts(text: str) -> Vec<str> {
     let parts = text.split("@")
-    let out: Vec<str> = [parts[0].clone()]
+    let out: Vec<str> = []
+    let plain: Vec<str> = [parts[0].clone()]
     let i: u64 = 1
     while i < parts.len() {
         // The last part has no @ behind it, so it is never a name.
         if i + 1 < parts.len() && stage_capitals(parts[i]) {
-            let .Some(value) = values.lookup(parts[i]) else { fail Invalid { message: "The worker has no value for @${parts[i]}@" } }
-            out.push(value.clone())
-            out.push(parts[i + 1].clone())
+            out.push(std.text.join(plain, ""))
+            out.push(parts[i].clone())
+            plain = [parts[i + 1].clone()]
             i += 2
         } else {
-            out.push("@")
-            out.push(parts[i].clone())
+            plain.push("@")
+            plain.push(parts[i].clone())
             i += 1
         }
     }
-    std.text.join(out, "")
+    out.push(std.text.join(plain, ""))
+    out
 }
 
 priv fn stage_capitals(text: str) -> bool {

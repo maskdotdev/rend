@@ -5,7 +5,8 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { adaptiveWalk } from "./adaptive-walk.mjs"
 import { wasm, streamModule } from "../../tools/pixels/build.mjs"
-import { opened, packPackets } from "../../tools/pixels/packet-art.mjs"
+import { packPackets } from "../../tools/export/resolver.mjs"
+import { opened } from "../../tools/pixels/packet-art.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { yieldDetail } from "../../platform/web/pictures.mjs"
 
@@ -169,7 +170,7 @@ test("the exported browser presenter and standalone scalar decoder choose identi
   assert.equal(game.rend_link_wait(0,0),16)
   // Derive the defaults from the real packer. The WebGL shortcut must
   // never accept a partial match, even with the same size and PNG header.
-  const {atlas, lake} = opened(packPackets(project, undefined, undefined, dir))
+  const {atlas, lake} = opened(packPackets(project))
   for (const [file, side] of [[atlas[0],8],[lake,1]]) {
     const ptr = game.blood_alloc(file.length+1,16)
     const bytes = new Uint8Array(game.memory.buffer,ptr,file.length)

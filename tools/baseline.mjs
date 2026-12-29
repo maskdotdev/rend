@@ -60,7 +60,7 @@ function identity() {
     source: source(),
     compiler: { blood: first(blood, "--version"), sha256: sha256(readFileSync(blood)), nativeClang: first(tools("native")[0], "--version"),
       workerFlags: flags, bloodCc: process.env.BLOOD_CC ?? null,
-      wasmClang: first(clang, "--version"), wasmLinker: first(linker, "--version"), bun: first(tools("bun")[0], "--version") },
+      wasmClang: first(clang, "--version"), wasmLinker: first(linker, "--version") },
     target: { platform: process.platform, arch: process.arch, bloodCpu: process.env.BLOOD_CPU ?? null, renderer: process.env.REND_RENDERER ?? null },
   }
 }

@@ -1,0 +1,1 @@
+Package { name: "bundle", caps: [.Fs, .Env, .Stdio], entry: "bundle.main" }

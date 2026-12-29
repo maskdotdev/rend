@@ -1,0 +1,230 @@
+namespace projects
+
+priv const DEV_OWN: str = "http://127.0.0.1:8460"
+priv const DEV_FIRST: str = "0123456789ab"
+
+priv fn dev_example() -> Dev {
+    Dev {
+        root: "/r", exe: "/projects", game: Found { name: "moth", home: "examples/moth" }, web: true, native: false, seed: 7, url: DEV_OWN,
+        current: DevRevision { revision: DEV_FIRST, project: runs_moth(), wasm: [1, 2], art: [3] }
+    }
+}
+
+/// Asks the way the page of this preview does, except for what `more` changes. Says what came back.
+priv fn dev_ask(mut s: Dev, more: ServeRequest) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let request = more.clone()
+    if request.method == "" { request.method = "GET" }
+    if request.host == "" { request.host = "127.0.0.1:8460" }
+    let reply = dev_route(mut s, request) ?? return "waits"
+    "${reply.status} ${reply.body.to_str() ?? "?"}"
+}
+
+priv fn dev_post(path: str, query: str, body: str) -> ServeRequest {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(body)
+    ServeRequest { method: "POST", path: path.clone(), query: query.clone(), origin: .Some(DEV_OWN), kind: "application/json", body: move bytes }
+}
+
+test "dev: another name for this computer gets nothing" {
+    provide { std.sys.MemFs } { provide { std.sys.Clock.Test } {
+        let s = dev_example()
+        for host in ["127.0.0.1", "localhost:8460", "evil.example", "127.0.0.1:84600"] {
+            assert dev_ask(mut s, ServeRequest { path: "/preview", host: host.clone() }) == "403 Origin refused."
+        }
+        for origin in ["null", "", "http://localhost:8460", "https://127.0.0.1:8460"] {
+            assert dev_ask(mut s, ServeRequest { path: "/", origin: .Some(origin.clone()) }) == "403 Origin refused."
+        }
+        for path in ["//", "/../secret", "/files/", "/files/../secret", "/favicon.ico", "/export.json", "/ba9876543210.wasm", "/0123456789ab"] {
+            assert dev_ask(mut s, ServeRequest { path: path.clone() }) == "404 Not found."
+        }
+        assert dev_ask(mut s, ServeRequest { method: "POST", path: "/" }) == "405 Not allowed."
+        assert dev_ask(mut s, ServeRequest { path: "/receipt" }) == "404 Not found."
+        // A form of another site can post, but not JSON and not without saying where it comes from.
+        let form = dev_post("/answer", "", "{}")
+        form.kind = "text/plain"
+        assert dev_ask(mut s, form) == "403 Refused."
+        let nowhere = dev_post("/answer", "", "{}")
+        nowhere.origin = .None
+        assert dev_ask(mut s, nowhere) == "403 Refused."
+        assert dev_ask(mut s, dev_post("/answer", "", "{")) == "400 Expected JSON."
+        assert dev_ask(mut s, dev_post("/answer", "", "{}")) == "409 "
+        assert s.waiting.is_empty() && s.said.is_empty()
+    } }
+}
+
+test "dev: a page opens only with a seed and waits for its own revision" {
+    provide { std.sys.MemFs } { provide { std.sys.Clock.Test } {
+        let s = dev_example()
+        for query in ["", "seed=", "seed=x", "seed=-1", "seed=4294967296", "seeds=1"] {
+            let reply = dev_route(mut s, ServeRequest { method: "GET", host: "127.0.0.1:8460", path: "/", query: query.clone() }) ?? serve_plain(0, "")
+            assert reply.status == 302
+            let (name, place) = reply.headers[reply.headers.len() - 1]
+            assert name == "Location" && place == "/?seed=7"
+        }
+        s.paused = true
+        assert dev_start(s) == "?seed=7&paused=1"
+        assert dev_ask(mut s, ServeRequest { path: "/", query: "seed=4294967295", link: 3 }) == "waits"
+        assert s.waiting == [3]
+        // The page of an earlier revision is not enough.
+        s.page = .Some(DevPage { revision: "ba9876543210", html: [] })
+        assert dev_ask(mut s, ServeRequest { path: "/", query: "test&seed=1", link: 4 }) == "waits"
+        let made = dev_page(std.bytes.of_str("<p>a game\n"), s.current)
+        let replies = dev_packed(mut s, .Some(made), "")
+        assert replies.len() == 2 && replies[0].0 == 3 && replies[1].0 == 4 && s.waiting.is_empty()
+        let page = replies[0].1.body.to_str()?
+        assert page.starts_with("<p>a game\n<script type=\"application/json\" id=\"preview\">{\"project\":") && page.ends_with("</script>\n")
+        assert dev_ask(mut s, ServeRequest { path: "/", query: "seed=1" }) == "200 $page"
+    } }
+}
+
+test "dev: a project cannot end the element that holds it" {
+    let project = std.json.Value.parse(r#"{"display":"</script><script>alert(1)</script>"}"#)?
+    let page = std.bytes.Bytes.new()
+    page.push_bytes(dev_page([], DevRevision { revision: DEV_FIRST, project }).html)
+    let text = page.to_str()?
+    assert text.split("</script>").len() == 2 && text.contains("\\u003c/script>")
+}
+
+test "dev: whoever waits gets the last page that worked, or the reason" {
+    let s = dev_example()
+    s.waiting = [5]
+    let bad = provide { std.sys.MemFs } { dev_packed(mut s, .None, "no") }
+    assert bad.len() == 1 && bad[0].1.status == 500 && (bad[0].1.body.to_str() ?? "") == "no" && s.said.is_empty()
+    s.page = .Some(DevPage { revision: DEV_FIRST, html: [65] })
+    s.waiting = [6]
+    let kept = provide { std.sys.MemFs } { dev_packed(mut s, .None, "no") }
+    assert kept[0].1.status == 200 && (kept[0].1.body.to_str() ?? "") == "A"
+    assert s.said == ["web    0123456789ab kept the running game. no"]
+}
+
+test "dev: every line can be JSON, and a failed build names the author's line" {
+    provide { std.sys.MemFs } {
+        path_fixture()?
+        path_put("/repo/examples/moth/src/moth.blood", "")?
+        let wrong = "Blood build failed\n[load] rejected unbound_name: speed at examples/moth/src/moth.blood:3:20\n  --> examples/moth/src/moth.blood:3:20"
+        let s = dev_example()
+        s.root = "/repo"
+        s.cwd = "/repo"
+        s.typed = "moth"
+        dev_wrong(mut s, "build", DEV_FIRST, wrong)
+        assert s.said[0].starts_with("build  0123456789ab kept the running game. Blood build failed\n")
+        assert s.said[0].ends_with("\nNext: Correct /repo/examples/moth/src/moth.blood:3 and save it")
+        s.said = []
+        s.json = true
+        dev_wrong(mut s, "build", DEV_FIRST, wrong)
+        let reply = html_json(s.said[0])
+        assert core_keys(reply) == ["target", "revision", "ok", "error", "cause", "file", "line", "column", "next"]
+        assert field(reply, "ok").as_bool() == .Some(false) && explain_text(reply, "cause") == "unbound_name: speed"
+        assert explain_text(reply, "file") == "/repo/examples/moth/src/moth.blood" && typed_whole(reply, "line") == 3
+        assert explain_text(reply, "next") == "Correct /repo/examples/moth/src/moth.blood:3 and save it"
+        dev_report(mut s, "web", DEV_FIRST, "")
+        dev_report(mut s, "native", DEV_FIRST, "World changed")
+        assert s.said[1] == r#"{"target":"web","revision":"0123456789ab","ok":true}"#
+        assert s.said[2] == r#"{"target":"native","revision":"0123456789ab","ok":false,"error":"World changed"}"#
+    }
+}
+
+test "dev: a receipt reaches the terminal without what it could do there" {
+    provide { std.sys.MemFs } { provide { std.sys.Clock.Test } {
+        let s = dev_example()
+        assert dev_ask(mut s, dev_post("/receipt", "", r#"{"revision":"0123456789ab"}"#)) == "200 "
+        assert dev_ask(mut s, dev_post("/receipt", "", r#"{"revision":"01\u001b[2Jzz","error":"one\n\u001b[2Jtwo"}"#)) == "200 "
+        assert s.said[0] == "web    0123456789ab running"
+        assert s.said[1].starts_with("web    012 kept the running game. one") && !s.said[1].contains("\u{1b}") && !s.said[1].contains("\n")
+        assert dev_ask(mut s, dev_post("/receipt", "", "[")) == "400 Expected JSON."
+        assert dev_ask(mut s, dev_post("/receipt", "", std.text.repeat("x", DEV_RECEIPT + 1))) == "413 Too large."
+        let plain = dev_post("/receipt", "", "{}")
+        plain.kind = ""
+        assert dev_ask(mut s, plain) == "415 Expected JSON."
+        assert s.said.len() == 2
+    } }
+}
+
+test "dev: an edit waits for a branch and a failure waits for the next edit" {
+    provide { std.sys.MemFs } {
+        let s = dev_example()
+        let next = DevRevision { revision: "ba9876543210", project: runs_moth() }
+        build_make("/r")?
+        std.sys.write_text("/r/rules.blood", "a")?
+        // The same revision again is no news.
+        dev_take(mut s, .Some(DevBuilt { next: s.current.clone() }), "", 1000)?
+        assert !s.edited && s.due == 1000 + DEV_SETTLE && s.failed.is_none()
+        // A command that runs and a branch each keep the rules.
+        s.live = Live { slots: [LiveSlot { player: "web" }], busy: true }
+        dev_take(mut s, .Some(DevBuilt { next: next.clone() }), "", 1000)?
+        assert s.edited && s.current.revision == DEV_FIRST
+        s.live.busy = false
+        s.live.slots[0].original = runs_moth()
+        s.edited = false
+        dev_take(mut s, .Some(DevBuilt { next: next.clone() }), "", 1000)?
+        assert s.edited && s.current.revision == DEV_FIRST
+        s.live.slots[0].original = .Null
+        s.edited = false
+        // An edit during the build hides what it said.
+        s.files = [watch_file("/r/rules.blood")]
+        std.sys.write_text("/r/rules.blood", "longer")?
+        dev_take(mut s, .None, "wrong", 1000)?
+        assert s.edited && s.failed.is_none()
+        s.files = [watch_file("/r/rules.blood")]
+        s.edited = false
+        dev_take(mut s, .None, "wrong", 1000)?
+        assert !s.edited && s.failed == (.Some("wrong"))
+        dev_take(mut s, .Some(DevBuilt { next: next.clone() }), "", 1000)?
+        assert s.current.revision == "ba9876543210" && !s.edited
+    }
+}
+
+priv const DEV_OLD: str = r#"{"layout":"a","keys":3,"presentation":{"largeAtlas":false,"glow":1},"display":"Moth"}"#
+
+priv fn dev_changed(from: str, to: str) -> str {
+    dev_refusal(std.json.Value.parse(DEV_OLD) ?? .Null, std.json.Value.parse(DEV_OLD.replace(from, to)) ?? .Null)
+}
+
+test "dev: some settings need a restart" {
+    assert dev_changed("Moth", "Moth") == "" && dev_changed("\"glow\":1", "\"glow\":2") == ""
+    assert dev_changed("\"a\"", "\"b\"") == "the fields of World changed, and an old world would be read wrongly. Restart for a new run"
+    assert dev_changed("\"keys\":3", "\"keys\":7,\"typing\":{}") == "export.json changed keys, typing. Restart to use it"
+    assert dev_changed("false", "true") == "export.json changed largeAtlas. Restart to use it"
+}
+
+priv fn dev_shared(text: str) -> str { std.text.join(dev_picture_folders(std.json.Value.parse(text) ?? .Null), " ") }
+
+test "dev: the folders of shared pictures are watched too" {
+    assert dev_shared("{}") == ""
+    assert dev_shared(r#"{"presentation":{"background":["assets/map.png","@examples/other/assets/map.png","@site/public/images/sky.webp"]}}"#)
+        == "engine/shaders examples/other/assets site/public/images"
+    assert dev_shared(r#"{"presentation":{"atlas":{"from":"fern"},"vertex":"@a/b.vert","fragment":["own.frag","@c/d.frag"]},"pictures":{"files":["x/y/z.png"]}}"#)
+        == "engine/shaders x/y examples/fern a c"
+}
+
+test "dev: a repository and its packages are not part of a game" {
+    provide { std.sys.MemFs } {
+        for folder in ["/g", "/g/src", "/g/.git", "/g/node_modules"] { build_make(folder)? }
+        for file in ["/g/a.blood", "/g/src/b.blood", "/g/.git/c", "/g/node_modules/d", "/g/src/.x"] { std.sys.write_text(file, "")? }
+        let seen: Set<str> = Set.new()
+        let files: Vec<Watched> = []
+        dev_below("/g", mut seen, mut files)
+        dev_below("/g/src", mut seen, mut files) // named twice
+        dev_below("/none", mut seen, mut files)
+        let paths: Vec<str> = [file.path.clone() for file in files]
+        paths.sort()
+        assert paths == ["/g", "/g/a.blood", "/g/src", "/g/src/b.blood", "/none"]
+    }
+}
+
+priv fn dev_words(args: Vec<str>) -> str {
+    try {
+        let given = dev_given("dev", args, ["--seed"], ["--paused"])?
+        "${std.text.join(given.words, "+")} ${given.values.lookup("--seed") ?? "-"} ${given.values.contains("--paused")} ${given.values.contains("--help")}"
+    } catch { Invalid { message } => message }
+}
+
+test "dev: options have one meaning each" {
+    assert dev_words(["moth", "--seed", "7", "--paused"]) == "moth 7 true false" && dev_words(["--seed=7", "moth"]) == "moth 7 false false"
+    assert dev_words(["-h"]) == " - false true" && dev_words(["--", "--seed", "-"]) == "--seed+- - false false"
+    assert dev_words(["moth", "--seed"]) == "--seed needs a value" && dev_words(["--paused=1"]) == "--paused takes no value"
+    assert dev_words(["--speed", "7"]) == "dev has no --speed option. See ./rend dev GAME --help"
+    let given = dev_given("dev", ["--seed", "4294967296"], ["--seed"], [])?
+    assert (dev_number(given, "--seed", 0xffffffff) catch { Invalid { message } => { assert message == "--seed needs a whole number up to 4294967295."; .Some(1) } }) == (.Some(1))
+    assert dev_number(given, "--port", 65535)?.is_none()
+}

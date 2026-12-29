@@ -1,0 +1,275 @@
+namespace projects
+
+// The HTTP server of ./rend share. One loop waits for all the sockets, hands out each request once it is complete and
+// sends the answer whenever the caller has it. It serves pages on this computer and its own network, one answer at a
+// time on each connection, and knows nothing about what they contain.
+priv const SERVE_SECOND: u64 = 1000000000
+priv const SERVE_LINKS: u64 = 128 // connections at once. A shell on a Mac allows a program 256 open files
+priv const SERVE_PULL: u64 = 65536 // bytes taken from a socket at once
+priv const SERVE_HELD: u64 = 64 << 20 // bytes of all unfinished requests together
+priv const SERVE_IDLE: u64 = 60 * SERVE_SECOND // how long a connection may wait for its next request
+priv const SERVE_SLOW: u64 = 15 * SERVE_SECOND // how long a head may take
+priv const SERVE_STILL: u64 = 30 * SERVE_SECOND // how long nothing may move in a body or an answer
+priv const SERVE_FADE: u64 = 5 * SERVE_SECOND // how long what comes after the last answer is thrown away
+
+priv struct ServeReply {
+    status: u64 = 200,
+    kind: str = "text/plain",
+    headers: Vec<(str, str)> = [],
+    body: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv linear struct ServeLink {
+    id: u64,
+    fd: std.os.Fd,
+    reader: ServeReader,
+    out: std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent: u64 = 0, // of `out`
+    full: bool = false, // the socket takes nothing right now
+    asked: bool = false, // the caller has a request and has not answered it
+    bare: bool = false, // that request wants no body
+    ends: bool = false, // the connection ends with the next answer
+    fades: bool = false, // it has ended. Closing it at once could take the answer away from a sender that is still busy
+    over: bool = false,
+    begun: bool = false, // a head has begun to arrive
+    until: u64 = 0, // when patience ends, or 0
+    wants: std.sys.Interest = std.sys.Interest.empty()
+}
+
+priv linear struct Serve {
+    door: std.os.Fd,
+    poller: std.sys.Poller,
+    most: u64, // bytes of a body
+    room: u64 = SERVE_LINKS,
+    links: Vec<ServeLink> = Vec.new_linear<ServeLink>(),
+    events: Vec<std.sys.PollEvent> = [],
+    next: u64 = 1,
+    rests: u64 = 0, // until then nobody is let in, because the system had no room
+    wants: std.sys.Interest = std.sys.Interest.empty()
+}
+
+priv fn serve_text_reply(status: u64, text: str) -> ServeReply {
+    let body = std.bytes.Bytes.new()
+    body.push_str(text)
+    ServeReply { status, body: move body }
+}
+
+priv fn serve_reason(status: u64) -> str {
+    match status {
+        200 => "OK", 302 => "Found", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+        409 => "Conflict", 413 => "Content Too Large", 415 => "Unsupported Media Type", 417 => "Expectation Failed",
+        431 => "Request Header Fields Too Large", 500 => "Internal Server Error", 501 => "Not Implemented",
+        503 => "Service Unavailable", 505 => "HTTP Version Not Supported", _ => "Status"
+    }
+}
+
+/// An answer as it leaves. `bare` answers a HEAD request.
+priv fn serve_bytes(reply: ServeReply, bare: bool, ends: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(reply.body.len() + 1024)
+    out.push_str("HTTP/1.1 ${reply.status} ${serve_reason(reply.status)}\r\nContent-Type: ${reply.kind}\r\nContent-Length: ${reply.body.len()}\r\n")
+    for (name, value) in reply.headers { out.push_str("${name}: ${value}\r\n") }
+    if ends { out.push_str("Connection: close\r\n") }
+    out.push_str("\r\n")
+    if !bare { out.push_bytes(reply.body.view_of()) }
+    out
+}
+
+priv fn serve_waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
+
+priv fn serve_open(at: std.sys.SocketAddr, most: u64) -> Serve needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let door = std.sys.Net.listen(at, std.sys.ListenOptions {})?
+    errdefer std.sys.Net.close_quiet(move door)
+    std.sys.Net.set_nonblocking(door, true)?
+    let poller = std.sys.Poll.open()?
+    Serve { door: move door, poller, most }
+}
+
+priv fn serve_shut(move s: Serve) needs { std.sys.Net, std.sys.Poll } {
+    let Serve { door, poller, links, .. } = move s
+    links.drain_with { move link =>
+        let ServeLink { fd, .. } = move link
+        std.sys.Net.close_quiet(move fd)
+    }
+    std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Net.close_quiet(move door)
+}
+
+/// Takes in what one connection sent.
+priv fn serve_hear(mut link: ServeLink, room: bool, now: u64) needs { std.sys.Net } {
+    if link.asked || link.over { return }
+    let bytes = std.bytes.Bytes.new()
+    let count = try { std.sys.Net.recv_upto(link.fd, mut bytes, SERVE_PULL)? } catch {
+        std.sys.IoError { kind, path } => { link.over = !serve_waits(std.sys.IoError { kind, path }); return }
+    }
+    if count == 0 { link.over = true; return }
+    if link.fades { return }
+    if !room {
+        serve_refuse(mut link, serve_bad(503, "Too much at once. Try again."))
+        return
+    }
+    link.reader.held.push_bytes(bytes.view_of())
+    // A head has its time from the first byte on. A body may take longer, as long as it comes.
+    if !serve_heads(link.reader) { link.until = now + SERVE_STILL } else if !link.begun { link.until = now + SERVE_SLOW }
+    link.begun = true
+}
+
+priv fn serve_refuse(mut link: ServeLink, bad: ServeBad) {
+    link.ends = true
+    link.out = serve_bytes(serve_text_reply(bad.status, bad.reason), false, true)
+    link.sent = 0
+}
+
+/// Sends what is waiting. Returns false when the socket takes no more now.
+priv fn serve_say(mut link: ServeLink, now: u64) -> bool needs { std.sys.Net } {
+    if link.until == 0 { link.until = now + SERVE_STILL }
+    while link.sent < link.out.len() {
+        if link.full { return false }
+        let took = try { std.sys.Net.send_from(link.fd, link.out, link.sent)? } catch {
+            std.sys.IoError { kind, path } => {
+                link.full = kind == .WouldBlock
+                link.over = !serve_waits(std.sys.IoError { kind, path })
+                if link.over { return false }
+                0
+            }
+        }
+        link.sent += took
+        if took > 0 { link.until = now + SERVE_STILL }
+    }
+    true
+}
+
+/// Moves one connection on as far as it goes. A request that is complete joins `ready`.
+priv fn serve_move(mut link: ServeLink, mut ready: Vec<ServeRequest>, now: u64) needs { std.sys.Net } {
+    while !link.over && !link.asked && !link.fades {
+        if !link.out.is_empty() {
+            if !serve_say(mut link, now) { return }
+            link.out = std.bytes.Bytes.new()
+            link.sent = 0
+            if link.ends {
+                link.fades = true
+                link.until = now + SERVE_FADE
+                std.sys.Net.shutdown_write(link.fd) ?? { link.over = true }
+                return
+            }
+            link.begun = serve_begun(link.reader)
+            link.until = now + (if link.begun { SERVE_SLOW } else { SERVE_IDLE })
+        }
+        let head = serve_heads(link.reader)
+        try {
+            if serve_read(mut link.reader)? is .Some(request) {
+                request.link = link.id
+                link.ends = link.reader.last
+                link.bare = request.method == "HEAD"
+                link.asked = true
+                link.until = 0
+                ready.push(request)
+                return
+            }
+        } catch { ServeBad { status, reason } => { serve_refuse(mut link, ServeBad { status, reason }); continue } }
+        if head && !serve_heads(link.reader) { link.until = now + SERVE_STILL }
+        if !link.reader.asks || serve_heads(link.reader) { return }
+        link.reader.asks = false
+        link.out.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+    }
+}
+
+priv fn serve_watch(mut poller: std.sys.Poller, fd: std.os.Fd, token: u64, mut has: std.sys.Interest, wants: std.sys.Interest)
+    needs { std.sys.Poll } fails { std.sys.IoError } {
+    if has == wants { return }
+    let tag = std.sys.Token { raw: token }
+    if wants.is_empty() { std.sys.Poll.deregister_fd(mut poller, fd.borrow())? }
+    else if has.is_empty() { std.sys.Poll.register_fd(mut poller, fd.borrow(), tag, wants)? }
+    else { std.sys.Poll.modify_fd(mut poller, fd.borrow(), tag, wants)? }
+    has = wants
+}
+
+/// While its request is with the caller, a connection waits for nothing.
+priv fn serve_expect(mut link: ServeLink, mut poller: std.sys.Poller) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let wants = std.sys.Interest.empty()
+    if !link.asked { wants = std.sys.Interest.of(if link.out.is_empty() { .Readable } else { .Writable }) }
+    serve_watch(mut poller, link.fd, link.id, mut link.wants, wants)?
+}
+
+/// Lets in everyone who waits at the door, as long as there is room.
+priv fn serve_accept(mut s: Serve, now: u64) needs { std.sys.Net } {
+    while s.links.len() < s.room {
+        let fd = try { std.sys.Net.accept_nonblocking(s.door)? } catch {
+            std.sys.IoError { kind, path } => {
+                let e = std.sys.IoError { kind, path }
+                // Whoever hung up while waiting is no reason to stop.
+                if e.kind == (.Other { code: std.os.ECONNABORTED }) || e.is_interrupted() { continue }
+                if e.kind != .WouldBlock { s.rests = now + SERVE_SECOND }
+                return
+            }
+        }
+        s.links.push_linear(ServeLink { id: s.next, fd: move fd, reader: ServeReader { most: s.most }, until: now + SERVE_IDLE })
+        s.next += 1
+    }
+}
+
+/// Moves every connection on, lets go of those that are over and says what to wait for.
+priv fn serve_settle(mut s: Serve, mut ready: Vec<ServeRequest>, now: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let at = 0u64
+    while at < s.links.len() {
+        serve_move(mut s.links[at], mut ready, now)
+        if s.links[at].until > 0 && now >= s.links[at].until { s.links[at].over = true }
+        if s.links[at].over {
+            let link = s.links.swap_remove(at) ?? return
+            let ServeLink { fd, wants, .. } = move link
+            if !wants.is_empty() { std.sys.Poll.deregister_fd(mut s.poller, fd.borrow()) ?? () }
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        serve_expect(mut s.links[at], mut s.poller)?
+        at += 1
+    }
+    let opens = s.links.len() < s.room && now >= s.rests
+    serve_watch(mut s.poller, s.door, 0, mut s.wants, if opens { std.sys.Interest.of(.Readable) } else { std.sys.Interest.empty() })?
+}
+
+/// How long the server can sleep before some patience ends.
+priv fn serve_rest(s: Serve, now: u64, most: Option<u64>) -> Option<u64> {
+    let until = if s.rests > now { s.rests } else { 0 }
+    for link in s.links { if link.until > 0 && (until == 0 || link.until < until) { until = link.until } }
+    if until == 0 { return most }
+    let rest = if until > now { until - now } else { 0 }
+    .Some(std.num.min(most ?? rest, rest))
+}
+
+/// Waits for the next thing to happen, at most `most` nanoseconds, and gives the requests that are complete. Each of
+/// them needs one `serve_answer`, now or in a later turn.
+priv fn serve_turn(mut s: Serve, most: Option<u64>) -> Vec<ServeRequest>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let ready: Vec<ServeRequest> = []
+    let now = std.sys.Clock.now()
+    serve_settle(mut s, mut ready, now)?
+    if ready.len() > 0 { return ready }
+    let _ = std.sys.Poll.wait(mut s.poller, mut s.events, serve_rest(s, now, most))?
+    now = std.sys.Clock.now()
+    let i = 0u64
+    while i < s.events.len() {
+        let event = s.events[i]
+        i += 1
+        if event.token.raw == 0 { serve_accept(mut s, now); continue }
+        let at = 0u64
+        let held = 0u64
+        for link in s.links { held += serve_weight(link.reader) }
+        while at < s.links.len() && s.links[at].id != event.token.raw { at += 1 }
+        if at == s.links.len() { continue }
+        if event.writable { s.links[at].full = false }
+        if s.links[at].out.is_empty() { serve_hear(mut s.links[at], held < SERVE_HELD, now) }
+        else if event.error { s.links[at].over = true }
+    }
+    serve_settle(mut s, mut ready, now)?
+    ready
+}
+
+/// Answers the request of one connection. Whoever has hung up in the meantime misses it.
+priv fn serve_answer(mut s: Serve, link: u64, reply: ServeReply) {
+    let at = 0u64
+    while at < s.links.len() && s.links[at].id != link { at += 1 }
+    if at == s.links.len() || !s.links[at].asked { return }
+    s.links[at].out = serve_bytes(reply, s.links[at].bare, s.links[at].ends)
+    s.links[at].sent = 0
+    s.links[at].asked = false
+}

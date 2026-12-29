@@ -284,14 +284,19 @@ async function failures() {
   // Tools that are missing. Nothing of this game is built for the web yet.
   const linker = await failed(["export", folder, "--json"], { BLOOD_WASM_LD: "/nowhere/wasm-ld" })
   assert.deepEqual([/wasm-ld/.test(linker.cause), linker.next], [true, "Install the missing tool, then check with ./rend tools starter"])
-  const node = await failed(["export", folder, "--json"], { PATH: "/usr/bin:/bin" })
+  const bare = { PATH: "/usr/bin:/bin" }
+  const node = await failed(["export", folder, "--target", process.platform === "darwin" ? "macos" : "linux", "--json"], bare)
   assert.deepEqual([/Node\.js/.test(node.cause), node.next], [true, linker.next])
+  // A page needs neither Node nor Bun.
+  const page = JSON.parse((await run(launcher, ["export", folder, "--json"], { cwd: outside, env: { ...process.env, ...bare } })).stdout)
+  assert.ok(existsSync(page.exports[0].artifact))
 
   const good = readFileSync(rules, "utf8"), line = good.split("\n").findIndex(line => line.includes("const GLIDE")) + 1
   const broken = good.replace(/(GLIDE: i32 = )\d+/, "$1missing_speed"), next = `Correct ${rules}:${line} and run the same command again`
   writeFileSync(rules, broken)
   const problems = await Promise.all([["playtest", folder, "--policy", "pilot", "--json"], ["check", folder, "--json"],
-    ["export", folder, "--json"], ["replay", folder, loss, "--sheet", kept("no.png"), "--json"]].map(args => failed(args)))
+    ["export", folder, "--json"], ["replay", folder, loss, "--sheet", kept("no.png"), "--json"],
+    ["dev", folder, "--target", "web", "--no-open", "--json"], ["run", folder, "--target", "web", "--json"]].map(args => failed(args)))
   for (const problem of problems) {
     assert.deepEqual([problem.target, problem.cause, problem.file, problem.line, problem.next], [folder, "unbound_name: missing_speed", rules, line, next])
   }
@@ -314,7 +319,8 @@ async function failures() {
   const child = spawn(launcher, ["dev", folder, "--target", "web", "--no-open", "--json"], { cwd: outside, stdio: ["ignore", "pipe", "ignore"] })
   try {
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator](), said = async () => JSON.parse((await lines.next()).value)
-    const { url, revision } = await said(), current = async () => (await (await fetch(new URL("/preview", url))).json()).revision
+    const { ok, game, url, revision } = await said(), current = async () => (await (await fetch(new URL("/preview", url))).json()).revision
+    assert.deepEqual([ok, game], [true, folder])
     writeFileSync(rules, broken)
     const refused = await said()
     assert.deepEqual([refused.ok, refused.revision, refused.file, refused.line, refused.next], [false, revision, rules, line, `Correct ${rules}:${line} and save it`])

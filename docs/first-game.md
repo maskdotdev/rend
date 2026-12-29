@@ -18,8 +18,9 @@ It downloads the pinned Blood compiler if needed, looks for the rest and says ho
 
 | To | You need |
 | --- | --- |
-| `new`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check --native` | Blood and Clang |
-| `dev` and `export` for the web, `check`, a `--sheet` | also Node.js, Bun and `wasm-ld` |
+| `new`, `test`, `playtest`, `replay`, a `--sheet`, `inspect`, `fork`, `check --native` | Blood and Clang |
+| `dev` and `export` for the web | also `wasm-ld` |
+| the whole `check`, `run`, a recording in a player | also Node.js |
 
 On a Mac, `wasm-ld` comes from `brew install llvm lld`. If it is somewhere else, set `BLOOD_WASM_LD` to its path.
 

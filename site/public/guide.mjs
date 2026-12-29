@@ -13,7 +13,7 @@ const lessons = {
     ["code", "git clone https://github.com/maskdotdev/rend.git\ncd rend\n./rend test"],
     [
       "Try Quiver from the terminal",
-      "Expect ten passing scenarios. Install Node 22.16+, npm, Clang with wasm32 support, wasm-ld and Bun. These commands launch an archery game and let a bot play 100 rounds.",
+      "Expect ten passing scenarios. Install Node 22.16+, npm, Clang with wasm32 support and wasm-ld. These commands launch an archery game and let a bot play 100 rounds.",
     ],
     ["code", "./rend run quiver --target web\n./rend playtest quiver --policy snap --trials 100"],
     ["link", "Workstation setup", "preview.md#set-up-a-workstation"],
