@@ -110,6 +110,10 @@ test "dev: a receipt reaches the terminal without what it could do there" {
         plain.kind = ""
         assert dev_ask(mut s, plain) == "415 Expected JSON."
         assert s.said.len() == 2
+        // A page knows the files of a material only by their numbers.
+        s.current.project = std.json.Value.parse(r#"{"presentation":{"fragment":["@engine/shaders/water.frag","pond.frag"]}}"#) ?? .Null
+        assert dev_ask(mut s, dev_post("/receipt", "", r#"{"revision":"01","error":"ERROR: 2:10: 'x'"}"#)) == "200 "
+        assert s.said[2] == "web    01 kept the running game. ERROR: line 7 of pond.frag: 'x'"
     } }
 }
 
@@ -158,6 +162,7 @@ test "dev: some settings need a restart" {
     assert dev_changed("\"a\"", "\"b\"") == "the fields of World changed, and an old world would be read wrongly. Restart for a new run"
     assert dev_changed("\"keys\":3", "\"keys\":7,\"typing\":{}") == "export.json changed keys, typing. Restart to use it"
     assert dev_changed("false", "true") == "export.json changed largeAtlas. Restart to use it"
+    assert dev_changed("\"glow\":1", "\"detail\":true") == "export.json changed detail. Restart to use it"
 }
 
 priv fn dev_shared(text: str) -> str { std.text.join(dev_picture_folders(std.json.Value.parse(text) ?? .Null), " ") }

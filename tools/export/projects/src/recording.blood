@@ -7,6 +7,8 @@ priv struct Query {
     given: Map<str, str>, scripts: Vec<str>, mode: str, save: str, players: bool = false,
 }
 
+/// How a device draws, which only games with presentation.detail let it choose.
+const LOOK_OPTIONS: [str; 2] = ["detail", "calm"]
 const SHEET_OPTIONS: [str; 7] = ["count", "when", "crop", "zoom", "between", "against", "slow"]
 /// These need a player, which launch.blood opens.
 const PLAYER_OPTIONS: [str; 3] = ["rematch", "evidence", "browser"]
@@ -17,6 +19,7 @@ priv fn recording_help() -> str {
   ./rend replay GAME FILE --sheet FILE.png [--at N,N,... | --count N | --when 'CONDITION' [--count N]]
   ./rend replay GAME FILE --sheet FILE.png|FILE.mp4 --at FROM-TO[/STEP] [--crop X,Y,W,H [--zoom N]] [--between N]
                           [--against RULES] [--slow N]
+                          [--detail high|balanced|low] [--calm]
   ./rend replay GAME FILE --at N --practice SCRIPT.json [--practice OTHER.json] [--policy NAME] [--save FILE]
   ./rend replay GAME FILE --target macos|web|both [--at N] [--frame FILE.png] [--evidence DIR [--browser NAME]]
   ./rend replay GAME FILE --rematch [--at N] [--target macos|web|both]
@@ -49,6 +52,9 @@ Edge or Brave. REND_BROWSER names the program of another one.
   --between N     with --sheet, N pictures for each tick, as a display with N times 60 pictures a second
                   shows them, up to 8. Where players show a tick only as a whole, the label says so
   --slow N        with a video, N times as slow, up to 16
+  --detail NAME   with --frame or --sheet, draw as on a device set to high, balanced or low, in games with
+                  presentation.detail. The run and its hash stay the same
+  --calm          with --frame or --sheet, draw as for someone who wants less motion, in the same games
   --against RULES with --sheet, the same moments of an earlier build below these, when both end the recording alike
 
   --practice FILE try the steps of a script, as for ./rend playtest --inputs, from the world just before input N of a
@@ -90,7 +96,7 @@ priv fn recording_option(op: str, key: str) -> bool {
     if op == "fork" { return core_among(["keys", "point", "recorded", "ticks", "save"], key) }
     if key == "rules" { return true }
     if op == "inspect" { return core_among(["fields", "when", "track", "against", "why", "seconds", "json"], key) }
-    core_among(["target", "practice", "save", "frame", "sheet"], key) || core_among(SHEET_OPTIONS, key) || core_among(PLAYER_OPTIONS, key)
+    core_among(["target", "practice", "save", "frame", "sheet"], key) || core_among(SHEET_OPTIONS, key) || core_among(LOOK_OPTIONS, key) || core_among(PLAYER_OPTIONS, key)
 }
 
 priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query needs { std.sys.Env, std.sys.Fs } fails { Invalid } {
@@ -108,7 +114,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         let name = word[2..at].clone()
         if !recording_option(op, name) { fail Invalid { message: "$op has no --$name option" } }
         let value = ""
-        if core_among(["why", "json", "recorded", "rematch"], name) {
+        if core_among(["why", "json", "recorded", "rematch", "calm"], name) {
             if at != word.len() { fail Invalid { message: "--$name takes no value" } }
         } else if at != word.len() { value = word[at + 1..].clone() }
         else {
@@ -141,6 +147,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         for key in ["policy", "save"] {
             if given.contains(key) { fail Invalid { message: "replay has no --$key option without --practice" } }
         }
+        if given.contains("detail") || given.contains("calm") { shots_offered(given, project)? }
         if given.contains("rules") {
             for key in PLAYER_OPTIONS { if given.contains(key) { fail Invalid { message: "Only this command knows earlier rules. Leave out --$key" } } }
             if (given.lookup("target") ?? "headless") != "headless" { fail Invalid { message: "Only this command knows earlier rules. Leave out --target" } }
@@ -155,7 +162,7 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         players = launch_asked(given, project)?
     }
     if mode == "practice" {
-        for keys in [["frame", "sheet"].to_vec(), SHEET_OPTIONS.to_vec(), ["target"].to_vec(), PLAYER_OPTIONS.to_vec()] {
+        for keys in [["frame", "sheet"].to_vec(), SHEET_OPTIONS.to_vec(), LOOK_OPTIONS.to_vec(), ["target"].to_vec(), PLAYER_OPTIONS.to_vec()] {
             for key in keys { if given.contains(key) { fail Invalid { message: "--practice plays without a window or a picture. Leave out --$key" } } }
         }
         if !given.contains("at") { fail Invalid { message: "Choose the input to practice from with --at N" } }

@@ -97,6 +97,14 @@ priv fn packet_compress(raw: [u8]) -> Vec<u8> {
     out
 }
 
+/// The project for a host that shows what a compiler said. Its package numbers the game's own shaders, and draw_named
+/// gives them their names back. The package of a finished game stays as it is.
+priv fn packet_numbered(project: std.json.Value) -> std.json.Value {
+    let p = field(project, "presentation")
+    if !draw_truthy(field(p, "quads")) || !draw_truthy(field(p, "fragment")) { return project.clone() }
+    assess_with(project, "numbered", .Bool { value: true })
+}
+
 /// What the package holds once it is unpacked.
 priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepared: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     let root = try { std.sys.Fs.resolve(folder)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "lstat", folder) }
@@ -141,7 +149,7 @@ priv fn packet_block(folder: str, project: std.json.Value, prefix: [u8], prepare
     let fonts = quads && draw_truthy(field(field(project, "pictures"), "fonts"))
     let outlines = field(p, "outlines").as_bool() ?? true
     fragment.push_bytes(packet_fragment(root, files.fragment, count, clips, outlines,
-        if fonts { pages.len() } else { 0 }, if adaptive { pages.len() } else { 0 },
+        if fonts { pages.len() } else { 0 }, if adaptive { pages.len() } else { 0 }, draw_truthy(field(project, "numbered")),
         PacketVariants {
             enabled: variants,
             black_atlas, black_back: files.lake.is_empty()
