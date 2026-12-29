@@ -56,6 +56,12 @@ cp examples/riftfall/assets/chambers/1.webp "$dir/chamber.webp"
 cp examples/riftfall/assets/audio/hit-a.wav "$dir/effect.wav"
 cp -R "$dir/src/examples/quiver" "$dir/catalog/examples/"
 cp examples/quiver/export.json "$dir/catalog/examples/quiver/"
+# Riftfall's rules, two of its recordings and its own searches. Its artwork stays behind.
+mkdir -p "$dir/catalog/examples/riftfall/assets" "$dir/catalog/tools/riftfall"
+cp -R "$dir/src/examples/riftfall/src" "$dir/src/examples/riftfall/package.blood" examples/riftfall/export.json "$dir/catalog/examples/riftfall/"
+cp examples/riftfall/assets/pack.json "$dir/catalog/examples/riftfall/assets/"
+cp tools/riftfall/*.blood.in "$dir/catalog/tools/riftfall/"
+cp tests/riftfall/cases/46-win.rfr tests/riftfall/cases/46-loss.rfr "$dir/catalog/"
 cp -R "$dir/src/benchmarks/swarm" "$dir/catalog/swarm"
 cp benchmarks/swarm/export.json "$dir/catalog/swarm/"
 printf '%s\n' 'Workspace { members: ["engine"] }' > "$dir/catalog/workspace.blood"
@@ -238,6 +244,37 @@ done
         grep -qF '"hash":2652451544' large
         printf 'SWM1\001\000\000\000\000\000\000\000\006\000\000\000\330\062\031\236\216\354\121\016\011\000\000\000\000\000\120\000' > expected
         cmp flight expected
+        # Riftfall's searches play every path of cards and look for escapes from a defeat. The answers are those of the
+        # WebAssembly player, and a found path is a recording like any other.
+        ./rend riftfall replay 46-win.rfr > verified
+        grep -qF '"inputs":5224,"verified":true' verified
+        ./rend riftfall explore 46-win.rfr --draft 4 --policy kite --save rift-best > explored
+        grep -qF '"stats":{"paths":3,"simulated":8798,"full":16802,"saved":8004},"parent":81641281' explored
+        grep -qF '"hash":1853476828,"inputs":5445' explored
+        ./rend riftfall fork 46-win.rfr --draft 4 --card 3 --policy kite --save rift-branch > forked
+        cmp rift-best rift-branch
+        ./rend replay riftfall rift-best > verified
+        grep -qF '"hash":1853476828' verified
+        ./rend riftfall rescue 46-loss.rfr > rescued
+        grep -qF '"stats":{"attempts":72,"originalInputs":4993,"watched":180,"branched":5648}' rescued
+        grep -qF 'On the defeat screen press 3 (Last dodge), then tap W+D+X together, then hold Z.' rescued
+        ./rend riftfall playtest --policy kite --ticks 3000 --save rift-kited > played
+        grep -qF '"hash":1876109839,"saved":' played
+        ./rend riftfall replay rift-kited > verified
+        grep -qF '"hash":1876109839' verified
+        # A name that is taken, a damaged file and a recording of another end leave nothing behind.
+        for wrong in 'playtest --policy scout --ticks 9 --save rift-kited' 'fork 46-win.rfr --draft 9 --card 1 --save rift-new' \
+                     'explore rift-torn --save rift-new' 'rescue 46-win.rfr' 'fork 46-win.rfr --draft 1 --card 1 --ticks 100 --save rift-new'; do
+            dd if=46-win.rfr of=rift-torn bs=100 count=1 2>/dev/null
+            # The words of each line are the arguments.
+            # shellcheck disable=SC2086
+            if ./rend riftfall $wrong > invalid 2> reason; then exit 1; fi
+            test ! -s invalid
+            grep -q '^riftfall: ' reason
+        done
+        test ! -e rift-new
+        if ls -d .rend-run-* 2>/dev/null; then exit 1; fi
+        ./rend riftfall replay rift-kited > verified
         # Exercise a real edit, a new invalid source and its deletion in the
         # isolated project compiler cache. Each successful build has a new key.
         src=tools/export/projects/src

@@ -194,7 +194,7 @@ is_game() {
 }
 recording_command=
 case ${1:-} in
-    run|inspect|fork|check|tune|render|runs|share) recording_command=1 ;;
+    run|inspect|fork|check|tune|render|runs|share|riftfall) recording_command=1 ;;
     # Only a note replays a recording, which needs the compiler.
     proof) if [ "${2:-}" = note ]; then recording_command=1; fi ;;
     # Without a game these open and drive the shell and its page.
@@ -224,11 +224,6 @@ case ${1:-} in
         command -v node >/dev/null 2>&1 || die 'Measuring a game requires Node.js 20 or newer.'
         shift
         exec node "$root/tools/pixels/pace.mjs" "$@"
-        ;;
-    riftfall)
-        command -v node >/dev/null 2>&1 || die 'Riftfall commands require Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/riftfall/cli.mjs" "$@"
         ;;
     siege)
         command -v node >/dev/null 2>&1 || die 'Siege commands require Node.js 20 or newer.'
