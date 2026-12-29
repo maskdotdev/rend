@@ -73,9 +73,7 @@ check_phase 'Fault detection'
 if [ "${1:-}" = --live ]; then node tests/pixels/check.mjs --browser
 else node tests/pixels/check.mjs
 fi
-check_phase 'Tuning'
-node tests/pixels/tune.mjs
-check_phase 'Replay inspection and devices'
+check_phase 'Commands: devices, inspection, shared runs, a bad connection and tuning'
 BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands --engine native --format=compact
 check_phase 'Art and codecs'
 NODE_OPTIONS="${NODE_OPTIONS:-} --no-addons" node --test tests/pixels/font.mjs tests/letters.mjs tests/foxfire-art.mjs tests/painting.mjs tests/font-distances.mjs
