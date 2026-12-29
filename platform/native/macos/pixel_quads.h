@@ -10,9 +10,9 @@ void quads_ask(CAMetalLayer *layer);
 double quads_deadline(double timestamp, double target, double arrived, bool first);
 // A late submission can run into the following refresh. This is the earliest time to start the next draw.
 double quads_earliest(double timestamp, double target);
-// Reserve a free list. On fast displays also wait asynchronously for the surface. The main thread gets only the
-// latest draw when both resources are ready. A false return means the caller should try the picture immediately.
-bool quads_defer(CAMetalLayer *layer, bool fast, dispatch_block_t draw);
+// Reserve a list. A positive surface deadline also asks for an asynchronous surface check. Only the latest
+// draw can run on the main thread, and it must still check its deadline. False means try the picture now.
+bool quads_defer(CAMetalLayer *layer, double surface_deadline, dispatch_block_t draw);
 // Reserve a writable list and a matching surface together. Both share the same timeout. A null return leaves the
 // previous picture intact. Pass nil for a capture, which needs only a list. Finish a screen list with quads_show.
 uint32_t *quads_list(CAMetalLayer *layer, double seconds);

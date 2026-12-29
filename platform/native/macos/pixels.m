@@ -897,9 +897,10 @@ static void offer_frame(uint32_t alpha, double until, double now, double target,
 #else
     const double elapsed = 0;
 #endif
-    if (!display_link.paused && quads_defer(picture, fast, ^{
+    const double retry_until = target - (target - now) / (fast ? 4 : 8);
+    if (!display_link.paused && quads_defer(picture, fast ? retry_until : 0, ^{
         const double ready = CACurrentMediaTime();
-        if (current_frame(now) && ready < target - (target - now) / (fast ? 4 : 8))
+        if (current_frame(now) && ready < retry_until)
             send_frame(alpha, 0, target, ready - elapsed);
     })) return;
     send_frame(alpha, until, target, began);

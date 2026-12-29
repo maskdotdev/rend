@@ -54,11 +54,12 @@ static double sent; // Last display submission, for spacing pictures and retirin
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
 static dispatch_group_t answered; // The asking thread owns the drawable until its group finishes.
 static id<CAMetalDrawable> drawable;
-static enum { NO_REQUEST, ASKED, DEFERRED, LATE } request; // A request can outlive several refreshes.
+static enum { NO_REQUEST, ASKED, WAITING_FOR_LIST, DEFERRED, LATE } request; // A request can outlive several refreshes.
 static bool surface_ready; // Acquiring a surface and using it before the deadline are separate events.
 static unsigned surface_pressure;
 static dispatch_block_t pending_draw;
-static bool needs_surface, listening_for_frame;
+static double pending_deadline;
+static bool listening_for_frame;
 #ifdef REND_QA
 void (^quads_timed)(double seconds);
 void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>);
@@ -461,7 +462,7 @@ void quads_ask(CAMetalLayer *layer) {
 }
 
 double quads_deadline(double timestamp, double target, double arrived, bool first) {
-    if (request == LATE || request == DEFERRED) return arrived;
+    if (request && request != ASKED) return arrived;
     const double period = MIN(target - timestamp, 1.0 / 60.0); // A display slowdown must not lengthen the stall.
     // Opening or resuming has no prefetch. Give the first picture its usual startup allowance.
     if (first) return arrived + 0.8 * period;
@@ -506,10 +507,15 @@ static bool take_list(dispatch_time_t latest) {
     return true;
 }
 
-static dispatch_group_t needed_resource(bool surface) {
+static dispatch_group_t needed_resource(double surface_deadline) {
     if (!take_list(DISPATCH_TIME_NOW)) return reading[(turn + 1) % FRAMES];
-    if (surface && request && !surface_ready) {
-        if (waited(answered, DISPATCH_TIME_NOW)) return answered;
+    if (surface_deadline > 0 && request && !surface_ready) {
+        if (waited(answered, DISPATCH_TIME_NOW)) {
+            // Once the list is free the surface alone can cost this picture, but only if time remains to draw it.
+            if (request == ASKED || (request == WAITING_FOR_LIST && CACurrentMediaTime() < surface_deadline))
+                request = DEFERRED;
+            return answered;
+        }
         // Keep DEFERRED until the draw takes this answer. A late callback can still miss its deadline.
         surface_ready = true;
     }
@@ -523,7 +529,7 @@ static void listen_for_frame(dispatch_group_t resource) {
     dispatch_group_notify(resource, dispatch_get_main_queue(), ^{
         listening_for_frame = false;
         if (!pending_draw) return;
-        dispatch_group_t next = needed_resource(needs_surface);
+        dispatch_group_t next = needed_resource(pending_deadline);
         if (next) { listen_for_frame(next); return; }
         dispatch_block_t latest = pending_draw;
         pending_draw = nil;
@@ -537,20 +543,18 @@ static void listen_for_frame(dispatch_group_t resource) {
     });
 }
 
-bool quads_defer(CAMetalLayer *layer, bool fast, dispatch_block_t draw) {
+bool quads_defer(CAMetalLayer *layer, double surface_deadline, dispatch_block_t draw) {
     // A request recovered within its own refresh costs no miss. Count a longer delay just once.
     if (request == DEFERRED) { surface_pressure += 8; request = LATE; }
-    if (fast) quads_ask(layer);
-    dispatch_group_t resource = needed_resource(fast);
+    if (surface_deadline > 0) quads_ask(layer);
+    dispatch_group_t resource = needed_resource(surface_deadline);
     if (!resource) { pending_draw = nil; return false; }
-    if (resource == answered) {
-        if (request == ASKED) request = DEFERRED;
-    } else {
+    if (resource != answered) {
         quads_ask(layer);
-        request = LATE; // An extra surface cannot free a list.
+        if (request != LATE) request = surface_deadline > 0 ? WAITING_FOR_LIST : LATE;
     }
     pending_draw = draw;
-    needs_surface = fast;
+    pending_deadline = surface_deadline;
     if (!listening_for_frame) listen_for_frame(resource);
     return true;
 }
