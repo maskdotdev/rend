@@ -139,6 +139,12 @@ async function until(ready) {
   throw Error("Nothing happened for two minutes")
 }
 
+// Sending SIGINT only requests shutdown. A live command can still find the preview until its process exits.
+async function stop(child) {
+  child.kill("SIGINT")
+  await until(() => child.exitCode !== null || child.signalCode !== null)
+}
+
 async function pages() {
   const dev = await serve("dev", ".", "--target", "web", "--no-open", "--paused", "--seed", 3)
   try {
@@ -155,14 +161,14 @@ async function pages() {
     writeFileSync(rules, before)
     writeFileSync(join(home, "luck/src/luck.blood"), "namespace luck\n\npub fn long() -> u32 { 1800 }\n")
     await until(async () => await current() === first)
-  } finally { dev.child.kill("SIGINT") }
+  } finally { await stop(dev.child) }
   fails(["live", ".", "status"], new RegExp(`No active preview for ${name}. Start ./rend dev \\. --paused first`))
   const share = await serve("share", ".", "--port", 0)
   try {
     const page = await until(async () => { const answer = await fetch(`${share.url}/${name}/`); return answer.status === 200 && answer.text() })
     assert.ok(page.includes(`"game":"${name}"`))
     await until(() => share.said().includes("Ready: " + name))
-  } finally { share.child.kill("SIGINT") }
+  } finally { await stop(share.child) }
   assert.match(rend("runs", "."), new RegExp(`Nobody has played ${name} .* \\./rend share '${home}'`))
 }
 
