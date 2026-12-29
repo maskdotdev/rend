@@ -17,6 +17,8 @@ Keep the window visible. Match resolution, power mode, refresh rate and temperat
 
 Run `node --test tests/pixels/paint.mjs` to compare against an independent CPU picture with every glow left in. Light should show through all three gaps in `panels`. The six overlapping rectangles in `joined` must look like the single gate in `overload`. The one-step change in opacity in `veil` must keep all the particles.
 
+The same test substitutes [two moving shutters](shutters.blood.in) for the fixture’s `draw` method in memory. It leaves the benchmark, recordings and simulation alone. Policy `panels` closes the shutters over a dense stream. `joined` leaves one stage pixel open and `overload` moves them apart and back. Two lights stay in front. The test compares each picture with a full draw, then checks that removing the stream changes only the pictures with an opening.
+
 ## Single panel and multiple panels
 
 On 28 December 2026, the same seed and recordings ran on an M5 Pro Mac with 48 GB of memory, on mains power with Low Power Mode off. The arrows go from `429087d` (one panel) to `98455cc` (up to eight). The following observations are specific to this machine.

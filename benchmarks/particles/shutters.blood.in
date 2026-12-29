@@ -1,0 +1,25 @@
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        c.solid(rend.area(0, 0, 640, 360), 0x071327ff)
+        c.stage(256)
+        // Start with full streams even on the first measured frame.
+        let time = rend.moment(before.tick, w.tick, blend) + 128 * 256
+        // A concentrated plume at the moving seam. The six sources keep emitting while the doors close.
+        let recipe = rend.Recipe { every: 21, size: [18432, 30720], speed: [15, 74], scatter: 3072, ..CLOUD }
+        for i in 0..6u32 {
+            let cloud = rend.Burst { looks: 1, seed: w.seed ^ (724 + 11 * i), x: (290 + 12 * i.to_i32()) * PX, y: 180 * PX }
+            cloud.draw([recipe], time, mut c)
+        }
+        c.stage()
+        let phase = (w.tick % 240).to_i32()
+        let slide = (if phase < 120 { phase } else { 240 - phase }) - 60
+        let offset = slide / 4
+        let open = if w.keys == OVERLOAD { std.num.max(0, slide * 2) } else { 0 }
+        let gap = w.keys == JOINED
+        let seam = 320 + offset
+        let end = if gap { seam } else { seam + 5 }
+        let start = if gap { seam + 1 } else { seam - 5 }
+        c.solid(rend.area(160 - open, 44, end - 160, 257), 0x112330ff)
+        c.solid(rend.area(start + open, 59, 480 - start, 257), 0x284367ff)
+        c.glow(rend.around(213 - open, 180, 8 + offset / 3), 0x8bfaf9cf, true)
+        c.glow(rend.around(427 + open, 180, 8 - offset / 3), 0xf1e5bf9f, true)
+    }

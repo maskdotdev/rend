@@ -32,17 +32,18 @@ test("a clip box cuts, and what is turned counts whole", () => {
   assert.deepEqual([...sums], [["sprites", 0.125], ["glows", 0.1]])
 })
 
+function particleFrame(player, policy) {
+  player.reset(1)
+  for (let t = 0; t < 120; t++) player.tick(player.agent(policy))
+  const hash = player.codec.worldHash(player.s)
+  const words = player.frame(128).slice()
+  assert.equal(player.codec.worldHash(player.s), hash)
+  return words
+}
+
 test("the particle benchmark culls behind an opaque gate and keeps every glow behind the veil", async () => {
   const game = readGame("particles"), world = await machine(game, true)
-  const sample = (player, policy) => {
-    player.reset(1)
-    for (let t = 0; t < 120; t++) player.tick(player.agent(policy))
-    const hash = player.codec.worldHash(player.s)
-    const words = player.frame(128).slice()
-    assert.equal(player.codec.worldHash(player.s), hash)
-    return words
-  }
-  const [covered, veil, open, tiny, overload, panels, joined] = [0, 1, 2, 3, 4, 5, 6].map(policy => sample(world, policy))
+  const [covered, veil, open, tiny, overload, panels, joined] = [0, 1, 2, 3, 4, 5, 6].map(policy => particleFrame(world, policy))
   assert.ok(open[32] > 2000 && covered[32] < open[32] / 2)
   assert.equal(veil[32], open[32] + 2)
   const end = 40 + open[32] * 8
@@ -75,7 +76,7 @@ test("the particle benchmark culls behind an opaque gate and keeps every glow be
   const source = readFileSync(join(root, file), "utf8").replaceAll("0x112330ff", "0x112330fe")
   const loose = await machine({ ...game, edits: new Map([[file, source]]) }, true)
   const unculled = (policy, walls) => {
-    const list = sample(loose, policy)
+    const list = particleFrame(loose, policy)
     let restored = 0
     for (let i = 40; i < 40 + list[32] * 8; i += 8) {
       if (list[i + 7] === 0 && list[i + 5] === 0x112330fe) { list[i + 5] = 0x112330ff; restored++ }
@@ -94,6 +95,39 @@ test("the particle benchmark culls behind an opaque gate and keeps every glow be
     const staggered = Buffer.from(draw(panels, w, h))
     assert.ok(!original.equals(staggered))
     assert.ok(staggered.equals(draw(allPanels, w, h)))
+  }
+})
+
+test("offset shutters hide a full stream and keep the light in a one-pixel gap", async () => {
+  const game = readGame("particles"), draw = await quadCamera(game)
+  const file = "benchmarks/particles/src/particles.blood", source = readFileSync(file, "utf8")
+  const doors = readFileSync("benchmarks/particles/shutters.blood.in", "utf8")
+  const build = body => {
+    const start = source.indexOf("    fn draw("), end = source.indexOf("    fn keep(")
+    assert.ok(start >= 0 && end > start)
+    const code = source.slice(0, start) + body + "\n" + source.slice(end)
+    return machine({ ...game, edits: new Map([[file, code]]) }, true)
+  }
+  const world = await build(doors)
+  // Keep both panels translucent until the session finishes the list. Restore their opacity
+  // before drawing so the reference shades every particle in the original order.
+  const loose = await build(doors.replace("0x112330ff", "0x112330fe").replace("0x284367ff", "0x284367fe"))
+  for (const [policy, closed] of [[5, true], [6, false], [4, false]]) {
+    const list = particleFrame(world, policy), all = particleFrame(loose, policy)
+    assert.ok(all[32] > 5000)
+    const wall = 40 + 8 * (all[32] - 4)
+    assert.equal(all[wall + 5], 0x112330fe)
+    assert.equal(all[wall + 13], 0x284367fe)
+    all[wall + 5]++
+    all[wall + 13]++
+    // The background, two shutters and two foreground effects survive a complete cover.
+    if (closed) assert.equal(list[32], 5)
+    else assert.ok(list[32] > 5)
+    const pixels = Buffer.from(draw(list, 640, 360))
+    assert.ok(pixels.equals(draw(all, 640, 360)), "policy " + policy + " changed a visible pixel")
+    all.copyWithin(48, wall, wall + 32)
+    all[32] = 5
+    assert.equal(pixels.equals(draw(all, 640, 360)), closed)
   }
 })
 
