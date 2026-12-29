@@ -64,7 +64,8 @@ Edge or Brave. REND_BROWSER names the program of another one.
   --against RULES with --sheet, the same moments of an earlier build below these, when both end the recording alike
 
   --paint         add how often the pictures paint their own screen, on average over the recording, and with what. A
-                  graphics card pays for pixels, so this is what less detail saves. Needs a game with quads
+                  graphics card pays for pixels, so this is what less detail saves. Needs a game with quads and
+                  always counts high detail without --calm
 
   --practice FILE try the steps of a script, as for ./rend playtest --inputs, from the world just before input N of a
                   typed game. Repeat it to compare several tries from that moment. With --policy an agent plays on
@@ -159,6 +160,8 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
             if given.contains(key) { fail Invalid { message: "replay has no --$key option without --practice" } }
         }
         if given.contains("detail") || given.contains("calm") { shots_offered(given, project)? }
+        // Only the frame would follow the choice, and the numbers beside it would not.
+        if given.contains("paint") && shots_look(given)? != 0 { fail Invalid { message: "--paint counts high detail without --calm. Draw another device with --frame in a command of its own" } }
         if given.contains("rules") {
             for key in PLAYER_OPTIONS { if given.contains(key) { fail Invalid { message: "Only this command knows earlier rules. Leave out --$key" } } }
             if given.contains("paint") { fail Invalid { message: "--paint looks at the rules of today. Leave out --rules" } }
@@ -298,9 +301,13 @@ priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> (str, u8
     }
     if frame && rematch { report = recording_frame(root, cwd, q, compiler)? }
     if q.given.contains("paint") {
+        // The build that draws counts them, so it can also disagree with the native worker.
+        let paint = try { paint_report(root, q.project, q.file)? } catch {
+            Invalid { message } => fail parted_picture(root, cwd, q, compiler, message)
+        }
         let out = std.json.object()
         for key in core_keys(report) { out.push(key, field(report, key)) }
-        out.push("paint", paint_report(root, q.project, q.file)?)
+        out.push("paint", paint)
         report = out.finish()
     }
     if q.players { report = launch_replay(root, q, report)? }

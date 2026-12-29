@@ -86,6 +86,17 @@ test "diagnose: a recording of older rules says why it ends differently and how 
     }
 }
 
+test "diagnose: a build that draws differently never blames the rules" {
+    // The words of parted_picture.
+    let cause = "$DIAGNOSE_STALE The native worker replays it as recorded, so the build that draws plays these inputs differently"
+    let next = "./rend devices moth --recording 'my run.moth'"
+    provide { std.sys.MemFs } {
+        let found = diagnose("/repo", "/games", "replay", "moth", "$cause\nCompare them with $next")
+        assert found.cause == cause && found.next == next && found.place.is_none()
+        assert diagnose_text(found) == "$cause\nCompare them with $next"
+    }
+}
+
 test "diagnose: a command that must come first is the next step" {
     for (message, next) in [
         ("No active preview for nest. Start ./rend dev '/games/Über mine' --paused first.", "./rend dev '/games/Über mine' --paused"),

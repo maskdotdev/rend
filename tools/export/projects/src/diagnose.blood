@@ -142,6 +142,11 @@ priv fn diagnose_settings(root: str, text: str) -> Option<Place> needs { std.sys
 
 /// How the native worker and the Node hosts say that a recording ended in another world.
 const DIAGNOSE_STALE: str = "Replay diverged from the recorded state."
+/// How parted_picture says that only the build that draws went wrong. The command that compares the builds follows.
+const DIAGNOSE_DRAWN: str = "so the build that draws plays these inputs differently\nCompare them with "
+
+/// Whether the rules are to blame. When the native worker still replays the recording, they are not.
+priv fn diagnose_stale(message: str) -> bool { message.contains(DIAGNOSE_STALE) && !message.contains(DIAGNOSE_DRAWN) }
 
 /// One line without the compiler's stage and place, such as "unbound_name: missing_speed".
 priv fn diagnose_cause(message: str) -> str {
@@ -187,9 +192,10 @@ priv fn diagnose(root: str, cwd: str, feature: str, asked: str, said: str) -> Di
     let place = diagnose_compiler(root, message)
     if place.is_none() { place = diagnose_line(root, message) }
     if place.is_none() { place = diagnose_settings(root, message) }
-    let stale = message.contains(DIAGNOSE_STALE)
+    let stale = diagnose_stale(message)
     let first = diagnose_first(message)
     let next = if stale { "Undo the last edit to the rules, or record this version with ./rend playtest ${if asked == "" { "GAME" } else { explain_shell(asked) }} --policy NAME --save NEW_FILE" }
+        else if diagnose_at(message, DIAGNOSE_DRAWN, 0) is .Some(at) { message[at + DIAGNOSE_DRAWN.len()..].clone() }
         // The starter needs neither of these two, so its check would say nothing about them.
         else if message.contains("needs Node.js") || message.contains("without Node.js. Install ") { "Install Node.js, then run the same command again" }
         else if message.contains("install CMake ") { "Install CMake, then run the same command again" }
@@ -236,7 +242,8 @@ priv fn diagnose_json(d: Diagnosis) -> str {
 /// The message, and the next step where the message alone does not say it.
 priv fn diagnose_text(d: Diagnosis) -> str {
     let message = d.message.trim().clone()
-    if message.contains(DIAGNOSE_STALE) { return "$message\n${d.cause}\nNext: ${d.next}" }
+    if diagnose_stale(message) { return "$message\n${d.cause}\nNext: ${d.next}" }
+    if message.contains(DIAGNOSE_DRAWN) { return message }
     if d.place is .Some(place) { if place.line > 0 { return "$message\nNext: ${d.next}" } }
     message
 }

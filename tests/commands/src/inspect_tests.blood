@@ -435,6 +435,17 @@ test "inspect: among many recordings a bad one neither hides nor stops the other
         for name in names(at(said, "outcomes")) { ends += whole(plain(named(at(said, "outcomes"), name)))? }
         assert ends == 3
 
+        // The command that a missing recording is answered with makes it, also under a name with a space.
+        let (first, second) = ("$good/0.moth", "${m.home}/second run.moth")
+        let both: Vec<str> = ["replay", m.home.clone(), first.clone(), second.clone()]
+        let said_so = refused(root, both)?
+        let next = said_so[(said_so.find("\nTry ") ?? fail broken(said_so)) + 5..].trim().clone()
+        assert said_so.starts_with("rend: There is no recording at $second\n") && next.starts_with("./rend playtest ") && next.ends_with(" --save '$second'")
+        assert !(std.sys.Fs.exists(second) ?? true)
+        assert run("/bin/sh", ["-c", next], root)?.code == 0
+        let found_again = report(root, both)?
+        assert text(found_again, "recordings") == "2" && text(found_again, "verified") == "true"
+
         // One altered input, one false hash and one cut file between sound ones, the first two sealed like a real recording.
         let files: Vec<Vec<u8>> = [runs[1].bytes.clone(), sealed(bent(runs[1].bytes, HEAD)), sealed(bent(runs[2].bytes, FINAL)), runs[2].bytes[..runs[2].bytes.len() - 4].to_vec(), runs[3].bytes.clone()]
         for i in 0..5u64 { write("$bad/${i + 1}.moth", files[i])? }
