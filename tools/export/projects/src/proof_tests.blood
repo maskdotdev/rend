@@ -9,7 +9,7 @@ priv fn proof_test_candidate() -> ProofCandidate {
     for (key, sha) in [("ios-arm64", PROOF_A), ("ios-simulator-arm64", PROOF_B)] {
         packages.push(ProofPackage { key: key.clone(), target: proof_target(key), sha256: sha.clone(), intact: true, content: PROOF_C.clone() })
     }
-    ProofCandidate { game: "coin", called: "coin", version: 3, content: PROOF_C.clone(), packages }
+    ProofCandidate { game: "coin", called: "coin", version: 3, content: PROOF_C.clone(), quads: true, packages }
 }
 
 priv fn proof_test_note() -> str {

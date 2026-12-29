@@ -92,7 +92,7 @@ priv fn proof_newest(folder: str) -> u64 needs { std.sys.Fs } fails { Invalid } 
 priv fn proof_candidate(game: str, called: str, out: str, version: Option<str>) -> ProofCandidate needs { std.sys.Fs } fails { Invalid } {
     let asked = if version is .Some(text) { std.num.parse_u64(text) ?? 0 } else { proof_newest("$out/$game")? }
     if version.is_some() && asked == 0 { fail Invalid { message: "--version takes a positive number" } }
-    let candidate = ProofCandidate { game: game.clone(), called: called.clone(), version: if asked == 0 { 1 } else { asked }, content: "", packages: [] }
+    let candidate = ProofCandidate { game: game.clone(), called: called.clone(), version: if asked == 0 { 1 } else { asked }, content: "", quads: true, packages: [] }
     let folder = "$out/$game/v${candidate.version}"
     if !path_is_dir(folder) { return candidate }
     for entry in path_list(folder)? {
@@ -106,6 +106,8 @@ priv fn proof_candidate(game: str, called: str, out: str, version: Option<str>) 
         let path = "$folder/${entry.name}/$file"
         let intact = path_exists(path) && proof_sha(proof_read(path)?) == sha256
         let content = proof_text(info, "content")
+        let renderer = proof_text(info, "renderer")
+        if renderer != "" && renderer != "quads" { candidate.quads = false }
         if candidate.content == "" && proof_digest(content) { candidate.content = content.clone() }
         candidate.packages.push(ProofPackage { key: entry.name.clone(), target: proof_target(entry.name), sha256, intact, content })
     }
@@ -162,7 +164,8 @@ priv fn proof_next(candidate: ProofCandidate, target: str, stage: str) -> str {
     if target == "windows" || target == "linux" { key = "$target-x64" }
     if target == "web" { key = "web" }
     for package in candidate.packages { if package.target == target { key = package.key.clone() } }
-    if stage == "built" { return "./rend export $game --target $target $version" }
+    let where = if target == "linux" { " # on a Linux computer" } else { "" }
+    if stage == "built" { return "./rend export $game --target $target $version$where" }
     if stage == "replayed" {
         return match target {
             "ios" => "REND_IOS_IDENTITY=NAME REND_IOS_PROFILE=FILE ./rend devices $game --on ios",
@@ -173,9 +176,10 @@ priv fn proof_next(candidate: ProofCandidate, target: str, stage: str) -> str {
     }
     if stage == "sustained" || stage == "sustained30" {
         return match target {
-            "macos" => "./rend pace $game --on mac --seconds 1200",
+            // The Mac player times only games that draw quads. The portable one times all of them.
+            "macos" if candidate.quads => "./rend pace $game --on mac --seconds 1200",
             "web" => "./rend pace $game --on page --host ADDRESS --device MODEL --os VERSION --power MODE --seconds 1200",
-            _ => "./rend export $game --target $target --pace $version", // It prints how to hand in what the device measured.
+            _ => "./rend export $game --target $target --pace $version$where", // It prints how to hand in what the device measured.
         }
     }
     let saw = match stage {

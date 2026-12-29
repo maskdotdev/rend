@@ -14,7 +14,7 @@ priv struct ProofPackage { key: str, target: str, sha256: str, intact: bool, con
 /// `file` names where it came from. `text` says what it shows, for a person.
 priv struct ProofEvidence { target: str, stage: str, state: ProofState, device: str, at: str, file: str, text: str }
 
-priv struct ProofCandidate { game: str, called: str, version: u64, content: str, packages: Vec<ProofPackage> }
+priv struct ProofCandidate { game: str, called: str, version: u64, content: str, quads: bool, packages: Vec<ProofPackage> }
 
 priv struct ProofCell { state: ProofState, text: str, devices: Vec<str> }
 

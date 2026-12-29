@@ -96,3 +96,16 @@ test "a name that no game has is refused" {
         assert (try { proof_game("/r", "/r", "nothing")?; "" } catch { Invalid { message } => message }) != ""
     }
 }
+
+test "each next command is one that works for this game" {
+    provide { std.sys.MemFs } {
+        proof_test_release()?
+        let candidate = proof_candidate("coin", "coin", "/r/.rend/exports", .None)?
+        assert proof_next(candidate, "macos", "sustained") == "./rend pace coin --on mac --seconds 1200"
+        assert proof_next(candidate, "linux", "built").ends_with(" # on a Linux computer")
+        let receipt = "/r/.rend/exports/coin/v3/macos-arm64/receipt.json"
+        proof_test_write(receipt, std.sys.Fs.read_text(receipt)?.replace("{\"file\"", "{\"renderer\":\"pixels\",\"file\""))?
+        let pixels = proof_candidate("coin", "coin", "/r/.rend/exports", .None)?
+        assert proof_next(pixels, "macos", "sustained") == "./rend export coin --target macos --pace --version 3"
+    }
+}
