@@ -193,7 +193,7 @@ priv fn look() -> Vec<Rule> {
         Rule { layer: "land", only: "kind=wood level>=2", color: 0x1f2d1b80, picture: 1, share: 200 },
         Rule { layer: "land", picture: 2, share: 180 },
         Rule { layer: "land", only: "kind=park", color: 0x54a4ba50, width: 9000, rim: true }, Rule { layer: "land", only: "kind=park", color: 0xdef3faa0, width: 1100, rim: true },
-        Rule { layer: "land", only: "kind=wood", color: 0xdef3fa80, width: 5000, rim: true },
+        Rule { layer: "land", only: "kind=wood", color: 0xdef3fa80, width: 5000, rim: true }, Rule { layer: "land", only: "kind=wood", depth: 9000 },
         Rule { layer: "roads", only: "kind=street", color: 0x504f47ff, width: 2900 },
         Rule { layer: "roads", only: "kind!=street", color: 0xffffffff, width: 700 }]
 }
@@ -308,6 +308,66 @@ test "a rim lies inside of an area and around its holes, but not where the tile 
     for y in 110..118u64 { for x in 110..118u64 { assert red(whole[y * 128 + x]) == 128 } }
 }
 
+test "the alpha of water says how far the shore is" (seed: u64) {
+    let dice = seed * 15485863 + 5
+    let ring: Vec<i64> = []
+    for _ in 0..90u64 {
+        for _ in 0..2u64 {
+            dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            ring.push(((dice >> 33) % 4000).to_i64() + 48)
+        }
+    }
+    let s = sketch("water")
+    draw(mut s, 3, [ring.clone()], "")
+    draw(mut s, 2, [[0, 0, 4096, 4096]], "")
+    let closed = ring.clone()
+    closed.push(ring[0])
+    closed.push(ring[1])
+    let art = leaves()
+    let rules = [Rule { layer: "water", color: RED }, Rule { layer: "water", depth: 9 * 256 }, Rule { layer: "water", picture: 1, share: 40 }, Rule { layer: "water", color: 0x00ff00ff, width: 512 }]
+    let out = show(one(s), 128, Piece {}, rules, [Picture { pixels: art.view_of(), width: 48 }])?
+    let bare = show(one(s), 128, Piece {}, rules[..1], [])?
+    for y in 0..128i64 {
+        for x in 0..128i64 {
+            let alpha = (out[(y * 128 + x).to_u64()] >> 24).to_f64()
+            let it = red(bare[(y * 128 + x).to_u64()])
+            if (x - y).abs() < 4 { assert x != y || alpha == 255.0 } else if it == 0 { assert alpha == 255.0 } else if it == 255 {
+                // A pixel has 32 units.
+                let want = 254.0 - std.num.min(away(closed, x * 32 + 16, y * 32 + 16).sqrt() / 32.0 / 9.0, 1.0) * 254.0
+                assert (alpha - want).abs() < 2.5
+            }
+        }
+    }
+}
+
+test "a coast of a thousand screens fits from piece to piece" {
+    let s = sketch("water")
+    draw(mut s, 3, [[0 - 90000, 0 - 7000, 91000, 9000, 0 - 90000, 9000]], "")
+    let rules = [Rule { layer: "water", color: 0xffffff80, width: 90 * 256, rim: true }, Rule { layer: "water", depth: 12 * 256 }]
+    // The blocks of the smaller pieces lie elsewhere than those of the large one.
+    let whole = show(one(s), 240, Piece { deeper: 8, x: 128, y: 71 }, rules, [])?
+    for py in 0..2u32 {
+        for px in 0..2u32 {
+            let some = show(one(s), 120, Piece { deeper: 9, x: 256 + px, y: 142 + py }, rules, [])?
+            for y in 0..120u32 { for x in 0..120u32 { assert some[(y * 120 + x).to_u64()] == whole[((py * 120 + y) * 240 + px * 120 + x).to_u64()] } }
+        }
+    }
+    // A unit of the tile has 15 pixels here.
+    let near = 0u64
+    for y in 0..240i64 {
+        for x in 0..240i64 {
+            let alpha = whole[(y * 240 + x).to_u64()] >> 24
+            let from = (30720.5 + x.to_f64() + 1350000.0) * 240000.0 - (17040.5 + y.to_f64() + 105000.0) * 2715000.0
+            let d = from / (240000.0 * 240000.0 + 2715000.0 * 2715000.0f64).sqrt()
+            if d > 1.0 { assert alpha == 255 } else if d < 0.0 - 1.0 {
+                assert (alpha.to_f64() - 254.0 + std.num.min(0.0 - d / 12.0, 1.0) * 254.0).abs() < 2.0
+                if alpha != 0 { near += 1 }
+            }
+        }
+    }
+    assert near > 2000
+}
+
 test "no rim lies between two areas that both have one" {
     // The sea, and a river that comes down into it. Their borders do not quite meet. A pixel has 32 units.
     let s = sketch("water")
@@ -315,6 +375,7 @@ test "no rim lies between two areas that both have one" {
     draw(mut s, 3, [[0 - 128, 2048, 512, 2048, 512, 2600, 520, 2600, 520, 2048, 4224, 2048, 4224, 4224, 0 - 128, 4224]], "kind=ocean")
     draw(mut s, 3, [[1536, 0 - 128, 2560, 0 - 128, 2560, 2044, 2000, 2052, 1536, 2043]], "kind=river")
     draw(mut s, 3, [[3200, 1024, 3840, 1024, 3840, 1984, 3200, 1984]], "kind=lake") // behind a dam of two pixels
+    for x in [200i64, 600] { draw(mut s, 3, [[x, 300, x + 400, 300, x + 400, 900, x, 900]], "kind=lake") } // one lake in two halves
     let old = s.clone()
     let color = 0xff0000ffu32
     let rules = [Rule { layer: "water", only: "kind=ocean", color: 0xffffff00, width: 9 * 256, rim: true }, // cannot be seen
@@ -326,6 +387,10 @@ test "no rim lies between two areas that both have one" {
     for x in 0..44u64 { assert x == 16 || red(out[64 * 128 + x]) == 255 && red(out[63 * 128 + x]) == 0 } // the coast
     for y in 70..80u64 { for x in [13u64, 14, 15, 17, 18, 19] { assert red(out[y * 128 + x]) == 255 } } // the pier
     for x in 104..116u64 { assert red(out[64 * 128 + x]) == 255 && red(out[61 * 128 + x]) == 255 && red(out[63 * 128 + x]) == 0 } // both sides of the dam
+    for y in 14..24u64 { for x in 11..27u64 { assert red(out[y * 128 + x]) == 0 } } // the middle of the lake
+    // Neither does the depth show where the two meet.
+    let deep = show(one(old), 128, Piece {}, [Rule { layer: "water", only: "kind=ocean", depth: 8 * 256 }, Rule { layer: "water", only: "kind=river|lake", depth: 8 * 256 }], [])?
+    for y in 56..70u64 { for x in 60..68u64 { assert deep[y * 128 + x] >> 24 == 0 } }
     // On its own the sea has a rim there too.
     let alone = show(one(old), 128, Piece {}, rules[1..2], [])?
     for x in 53..75u64 { assert red(alone[65 * 128 + x]) == 255 }

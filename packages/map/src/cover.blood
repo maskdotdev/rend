@@ -282,23 +282,6 @@ fn Cover.paint_picture(mut c: Cover, ink: Ink, d: Drape, left: u64, top: u64, wa
     c.bottom = 0
 }
 
-/// Paints only where `inside` has something, as much as it says.
-@inline(never)
-fn Cover.paint_inside(mut c: Cover, ink: Ink, inside: [u8], mut out: [u32]) {
-    let side = c.side
-    for row in c.top..c.bottom {
-        let words = c.rows[row]
-        if words == 0 { continue }
-        c.rows[row] = 0
-        let start = row * c.across
-        let left = row * c.words
-        sweep_inside(words, mut c.marks.items.slice_mut(left, left + c.words), mut c.sums.items.slice_mut(start, start + c.across), ink,
-            inside[row * side..(row + 1) * side], mut out[row * side..(row + 1) * side])
-    }
-    c.top = c.high
-    c.bottom = 0
-}
-
 /// Writes how much of each pixel is covered, up to 255, and is empty again.
 @inline(never)
 fn Cover.keep(mut c: Cover, mut out: [u8]) {
@@ -366,30 +349,6 @@ fn sweep_picture(words: u64, mut marks: [u64], mut sums: [i32], ink: Ink, t: Thr
         }
     }
     if from < side && sum != 0 { ink.stretch(t, from, share(sum), mut row[from..]) }
-}
-
-@overflow(wrap)
-fn sweep_inside(words: u64, mut marks: [u64], mut sums: [i32], ink: Ink, inside: [u8], mut row: [u32]) {
-    let left = words
-    let side = row.len()
-    let sum = 0i32
-    let from = 0u64
-    while left != 0 {
-        let w = left.trailing_zeros()
-        left &= left - 1
-        let bits = marks[w]
-        marks[w] = 0
-        while bits != 0 {
-            let x = w * 64 + bits.trailing_zeros()
-            bits &= bits - 1
-            if x > from && sum != 0 { ink.fill_inside(share(sum), inside[from..std.num.min(x, side)], mut row[from..std.num.min(x, side)]) }
-            sum += sums[x]
-            sums[x] = 0
-            if x < side && inside[x] != 0 { row[x] = blend(ink.color, partly(share(sum) * ink.strength >> 8, inside[x]), row[x]) }
-            from = x + 1
-        }
-    }
-    if from < side && sum != 0 { ink.fill_inside(share(sum), inside[from..], mut row[from..]) }
 }
 
 /// A stretch that is covered alike.

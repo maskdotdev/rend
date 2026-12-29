@@ -142,24 +142,17 @@ fn partly(k: u32, inside: u8) -> u32 {
     k * (m + (m >> 7)) >> 8
 }
 
-/// Fills a stretch, of each pixel only as much as `inside` says.
-@overflow(wrap)
-fn Ink.fill_inside(i: Ink, much: u32, inside: [u8], mut row: [u32]) {
-    let k = much * i.strength >> 8
-    for n in 0..std.num.min(row.len(), inside.len()) { row[n] = blend(i.color, partly(k, inside[n]), row[n]) }
-}
-
-/// `k` 256ths of an opaque color over an opaque pixel. Red and blue share a word, 16 bits each, and nothing carries.
+/// `k` 256ths of an opaque color over a pixel. Two channels share a word, 16 bits each, and nothing carries.
 @inline
 @overflow(wrap)
 fn blend(color: u32, k: u32, under: u32) -> u32 {
     let rest = 256 - k
-    let rb = ((color & 0xff00ff) * k + (under & 0xff00ff) * rest + 0x800080) >> 8
-    let g = ((color >> 8 & 0xff) * k + (under >> 8 & 0xff) * rest + 0x80) & 0xff00
-    OPAQUE | rb & 0xff00ff | g
+    let rb = ((color & 0xff00ff) * k + (under & 0xff00ff) * rest + 0x800080) >> 8 & 0xff00ff
+    let ga = ((color >> 8 & 0xff00ff) * k + (under >> 8 & 0xff00ff) * rest + 0x800080) & 0xff00ff00
+    rb | ga
 }
 
-/// A premultiplied pixel over an opaque one.
+/// A premultiplied pixel over another, which keeps its alpha. That holds how deep the water is.
 @inline
 @overflow(wrap)
 fn cover_up(over: u32, under: u32) -> u32 {
@@ -167,7 +160,7 @@ fn cover_up(over: u32, under: u32) -> u32 {
     let rest = 256 - a - (a >> 7)
     let rb = (over & 0xff00ff) + (((under & 0xff00ff) * rest + 0x800080) >> 8 & 0xff00ff)
     let g = (over & 0xff00) + ((under >> 8 & 0xff) * rest + 0x80 & 0xff00)
-    OPAQUE | rb & 0xff00ff | g & 0xff00
+    under & OPAQUE | rb & 0xff00ff | g & 0xff00
 }
 
 /// The same with `k` 256ths of it.
@@ -178,7 +171,7 @@ fn lay(over: u32, k: u32, under: u32) -> u32 {
     let rest = 256 - ((a + (a >> 7)) * k + 255 >> 8)
     let rb = ((over & 0xff00ff) * k + (under & 0xff00ff) * rest + 0x800080) >> 8
     let g = ((over >> 8 & 0xff) * k + (under >> 8 & 0xff) * rest + 0x80) & 0xff00
-    OPAQUE | rb & 0xff00ff | g
+    under & OPAQUE | rb & 0xff00ff | g
 }
 
 @overflow(wrap)

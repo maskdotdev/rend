@@ -16,6 +16,8 @@ pub struct Rule {
     round: bool = true, // the ends of a line
     rim: bool = false, // draw the line along the rim of areas, and only on their inside. Half of the width shows, and
                        // none where two areas with a rim touch
+    depth: u32 = 0, // write into the alpha of areas how far each pixel is from their rim: 254 there, and 0 so many 256ths of
+                    // a pixel away from it. All else keeps 255
     picture: u32 = 0, // the number of a picture over the color, counted from 1
     share: u32 = 256 // how much of that picture shows, up to 256
 }
@@ -38,7 +40,7 @@ pub struct Painter {
     priv cover: Cover,
     priv inside: Vec<u8> = [], // how much of each pixel of a band lies inside the areas whose rim is drawn
     priv ways: Vec<u32> = [], // for each picture where the pixels of a row lie in it
-    priv loom: Loom = Loom {}, priv seams: Seams = Seams {}
+    priv loom: Loom = Loom {}, priv seams: Seams = Seams {}, priv shore: Shore = Shore {}
 }
 
 /// `side` is that of a picture in pixels, up to 4096.
@@ -64,6 +66,17 @@ fn Scale.at(s: Scale, v: i32) -> i64 {
 @inline
 fn Scale.spot(s: Scale, p: Point) -> Spot { Spot { x: s.at(p.x) - s.left, y: s.at(p.y) - s.top } }
 
+fn scale(layer: Layer, piece: Piece, side: i64, down: i64) -> Scale {
+    let even = layer.extent & (layer.extent - 1) == 0 && layer.extent > 1
+    Scale { by: side << piece.deeper.to_i64(), extent: layer.extent.to_i64(), shift: if even { layer.extent.trailing_zeros().to_i64() } else { 0 },
+        left: side * piece.x.to_i64(), top: side * piece.y.to_i64() + down }
+}
+
+/// Whether a thing lies further than `more` outside of a band.
+fn Scale.hides(s: Scale, f: Feature, side: i64, deep: i64, more: i64) -> bool {
+    s.at(f.right) - s.left < 0 - more || s.at(f.bottom) - s.top < 0 - more || s.at(f.left) - s.left > side + more || s.at(f.top) - s.top > deep + more
+}
+
 /// Fills `out`, as many pixels as the picture has, with `ground` and then with what the rules find in the tile. `bytes`
 /// are those that the tile was read from.
 pub fn Painter.paint(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u32, rules: [Rule], pictures: [Picture], mut out: [u32]) {
@@ -73,6 +86,7 @@ pub fn Painter.paint(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, grou
     let top = ((piece.tile_y.to_u64() << piece.deeper) + piece.y.to_u64()) * side
     p.unroll(pictures, left)
     p.seams.find(tile, bytes, rules)
+    p.shore.mix(rules)
     // Every rule for one band and then the next, so that the pixels stay close by.
     let y = 0u64
     while y < side {
@@ -98,10 +112,22 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
     let empty = solid(ground)
     for pixel in mut out { pixel = empty }
     let side = p.cover.side
-    let kept: Option<u64> = .None // the rule for which `inside` was filled
-    let any = false // whether it has anything
-    for i in 0..rules.len() {
+    let next = 0u64
+    while next < rules.len() {
+        let i = next
         let rule = rules[i]
+        if rule.follows_rim() {
+            let g = p.shore.glows[i]
+            next = g.to
+            p.collect(tile, bytes, piece, rule, false, y)
+            if p.cover.top >= p.cover.bottom { continue }
+            if p.inside.len() < side * p.cover.high { p.inside = Vec.filled(side * p.cover.high, 0) }
+            p.cover.keep(mut p.inside.items.slice_mut(0, side * p.cover.deep))
+            p.rims(tile, bytes, piece, rule, g.reach, y)
+            p.shore.paint(g, side, p.inside.view_of()[..side * p.cover.deep], mut out)
+            continue
+        }
+        next += 1
         let ink = Ink { color: solid(rule.color), strength: (rule.color & 255) + (rule.color >> 7 & 1), share: std.num.min(rule.share, 256) }
         let d = drape(pictures, rule.picture)
         if rule.dash != 0 && rule.gap != 0 && rule.whole() {
@@ -109,25 +135,7 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
             ink.strength = (ink.strength.to_u64() * rule.dash.to_u64() / turn).to_u32()
             ink.share = (ink.share.to_u64() * rule.dash.to_u64() / turn).to_u32()
         }
-        if ink.strength == 0 && (d.is_none() || ink.share == 0) { continue }
-        if rule.rim {
-            if rule.width == 0 { continue }
-            // Several lines along the same rim, as for a soft shore, ask only once what lies inside.
-            let asked = if kept is .Some(n) { rules[n].asks_like(rule) } else { false }
-            if !asked {
-                kept = .Some(i)
-                p.collect(tile, bytes, piece, rule, false, y)
-                any = p.cover.top < p.cover.bottom
-                if any {
-                    if p.inside.len() < side * p.cover.high { p.inside = Vec.filled(side * p.cover.high, 0) }
-                    p.cover.keep(mut p.inside.items.slice_mut(0, side * p.cover.deep))
-                }
-            }
-            if !any { continue }
-            p.collect(tile, bytes, piece, rule, true, y)
-            p.cover.paint_inside(ink, p.inside.view_of()[..side * p.cover.deep], mut out)
-            continue
-        }
+        if ink.strength == 0 && (d.is_none() || ink.share == 0) || rule.rim { continue }
         p.collect(tile, bytes, piece, rule, rule.width != 0, y)
         if d is .Some(over) {
             let first = (rule.picture.to_u64() - 1) * side
@@ -139,19 +147,34 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
 /// Adds what a rule finds, as areas or as lines.
 fn Painter.collect(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Rule, lines: bool, y: u64) {
     for layer in tile.layers {
-        if same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { p.cover.shapes(tile, layer, bytes, piece, rule, lines, p.seams, y.to_i64() * 256) }
+        if same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { p.cover.shapes(tile, layer, bytes, piece, rule, lines, y.to_i64() * 256) }
+    }
+}
+
+/// Takes the rims of what a rule finds, as far as they are felt in the band.
+fn Painter.rims(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, rule: Rule, reach: u32, y: u64) {
+    let side = p.cover.side.to_i64() * 256
+    let deep = p.cover.deep.to_i64() * 256
+    for layer in tile.layers {
+        if !same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { continue }
+        let to = scale(layer, piece, side, y.to_i64() * 256)
+        let asked = demands(rule.only, bytes, tile.keys.view_of()[layer.keys..layer.keys_end])
+        let values = tile.values.view_of()[layer.values..layer.values_end]
+        for n in layer.first..layer.last {
+            let f = tile.features[n]
+            let rim = p.seams.rims[n]
+            if rim.first == rim.last || to.hides(f, side, deep, reach.to_i64()) || !asked.met(rule.only, tile.tags.view_of()[f.tag.to_u64()..(f.tag + f.tags).to_u64()], bytes, values) { continue }
+            for i in rim.first.to_u64()..rim.last.to_u64() { p.shore.along(p.seams.line(i), to, side, deep, reach) }
+        }
     }
 }
 
 @inline(never)
-fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piece, rule: Rule, lines: bool, seams: Seams, down: i64) {
+fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piece, rule: Rule, lines: bool, down: i64) {
     let side = c.side.to_i64() * 256
     let deep = c.deep.to_i64() * 256
-    let extent = layer.extent.to_i64()
-    let even = layer.extent & (layer.extent - 1) == 0 && layer.extent > 1
-    let to = Scale { by: side << piece.deeper.to_i64(), extent, shift: if even { layer.extent.trailing_zeros().to_i64() } else { 0 },
-        left: side * piece.x.to_i64(), top: side * piece.y.to_i64() + down }
-    let shape = if lines && !rule.rim { LINES } else { AREAS }
+    let to = scale(layer, piece, side, down)
+    let shape = if lines { LINES } else { AREAS }
     let width = if lines { std.num.min(rule.width, LARGEST.to_u32() * PIXEL) } else { 0 }
     let more = if width == 0 { 0i64 } else { width.to_i64() / 2 + 256 } // how far a line reaches to its side
     let pen = Pen { half: width.to_f64() / 2.0, round: rule.round && width > 2 * PIXEL, far: side, deep, reach: more }
@@ -161,17 +184,9 @@ fn Cover.shapes(mut c: Cover, tile: Tile, layer: Layer, bytes: [u8], piece: Piec
     let asked = demands(rule.only, bytes, tile.keys.view_of()[layer.keys..layer.keys_end])
     let points = tile.points.view_of()
     let values = tile.values.view_of()[layer.values..layer.values_end]
-    for n in layer.first..layer.last {
-        let f = tile.features[n]
-        if f.shape != shape { continue }
-        if to.at(f.right) - to.left < 0 - more || to.at(f.bottom) - to.top < 0 - more ||
-            to.at(f.left) - to.left > side + more || to.at(f.top) - to.top > deep + more { continue }
+    for f in tile.features.view_of()[layer.first..layer.last] {
+        if f.shape != shape || to.hides(f, side, deep, more) { continue }
         if !asked.met(rule.only, tile.tags.view_of()[f.tag.to_u64()..(f.tag + f.tags).to_u64()], bytes, values) { continue }
-        if lines && rule.rim {
-            let rim = seams.rims[n]
-            for r in rim.first.to_u64()..rim.last.to_u64() { c.stroke(seams.points.view_of()[(if r == 0 { 0u64 } else { seams.ends[r - 1].to_u64() })..seams.ends[r].to_u64()], to, pen) }
-            continue
-        }
         let from = if f.ring == 0 { 0u64 } else { tile.ends[f.ring.to_u64() - 1].to_u64() }
         for r in f.ring.to_u64()..(f.ring + f.rings).to_u64() {
             let end = tile.ends[r].to_u64()

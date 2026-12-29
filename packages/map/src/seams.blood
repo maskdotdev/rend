@@ -7,7 +7,7 @@ namespace map
 // again along every edge: does another area with a rim lie just outside? All of it happens in the units of the tile, which
 // gives every piece and every band the same lines.
 
-const STRIPS: u64 = 256 // of a tile, from top to bottom. A place looks only at the edges in its own
+const STRIPS: u64 = 1024 // of a tile, from top to bottom. A place looks only at the edges in its own
 const LISTED: u64 = 1048576 // more than any real tile has. Beyond that areas have a rim everywhere
 const PARTS: f64 = 256.0 // the most that one edge is cut into
 
@@ -27,7 +27,7 @@ struct Seams {
 }
 
 fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule]) {
-    if !rules.any({ r => r.rim }) { return }
+    if !rules.any({ r => r.follows_rim() }) { return }
     s.rims.clear()
     s.points.clear()
     s.ends.clear()
@@ -38,7 +38,7 @@ fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule]) {
         for i in 0..rules.len() {
             let rule = rules[i]
             // Several rims of the same areas count once.
-            if rule.rim && !(i > 0 && rules[i - 1].rim && rules[i - 1].asks_like(rule)) && same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { s.gather(tile, layer, bytes, rule.only) }
+            if rule.follows_rim() && !(i > 0 && rules[i - 1].follows_rim() && rules[i - 1].asks_like(rule)) && same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { s.gather(tile, layer, bytes, rule.only) }
         }
         if s.sides.len() == 0 { continue }
         let sorted = s.sort(layer.extent)
@@ -52,6 +52,8 @@ fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule]) {
         }
     }
 }
+
+fn Seams.line(s: Seams, i: u64) -> [Point] { s.points.view_of()[(if i == 0 { 0u64 } else { s.ends[i - 1].to_u64() })..s.ends[i].to_u64()] }
 
 /// Takes the edges of all that a rule finds.
 fn Seams.gather(mut s: Seams, tile: Tile, layer: Layer, bytes: [u8], only: str) {
@@ -88,7 +90,7 @@ fn Seams.sort(mut s: Seams, extent: u32) -> bool {
         for i in from..to + 1 { s.strips[i + 1] += 1 }
     }
     for i in 0..STRIPS { s.strips[i + 1] += s.strips[i] }
-    while s.listed.len() < count { s.listed.push(0) }
+    if s.listed.len() < count { s.listed = Vec.filled(count, 0) }
     for n in 0..s.sides.len() {
         let side = s.sides[n]
         for i in strip(std.num.min(side.a.y, side.b.y), extent)..strip(std.num.max(side.a.y, side.b.y), extent) + 1 {
@@ -146,20 +148,19 @@ fn Seams.lift(mut s: Seams) { if s.points.len() > s.done() { s.ends.push(s.point
 
 fn Seams.done(s: Seams) -> u64 { if s.ends.len() == 0 { 0 } else { s.ends[s.ends.len() - 1].to_u64() } }
 
-/// Whether no other area lies just outside of an edge, `part` of the way along it.
+/// Whether no other area lies just outside of an edge, `part` of the way along it. Between two that touch, a tile often
+/// leaves a gap or an overlap of a few of its units.
 fn Seams.free(s: Seams, side: Side, part: f64, long: f64, extent: u32) -> bool {
     let dx = (side.b.x - side.a.x).to_f64()
     let dy = (side.b.y - side.a.y).to_f64()
-    for far in [4096.0f64 / 4.0, 4096.0 / 12.0] {
-        // Twice the size, so that most places do not fall on a corner.
-        let out = 2.0 * std.num.max(extent.to_f64() / far, 1.0) * side.turn.to_f64() / long
-        if s.inside(2 * side.a.x.to_i64() + near(2.0 * dx * part + dy * out), 2 * side.a.y.to_i64() + near(2.0 * dy * part - dx * out), side.area, extent) { return false }
-    }
-    true
+    // Twice the size, so that most places do not fall on a corner.
+    let out = 2.0 * std.num.max(extent.to_f64() / 512.0, 1.0) * side.turn.to_f64() / long
+    !s.inside(2 * side.a.x.to_i64() + near(2.0 * dx * part + dy * out), 2 * side.a.y.to_i64() + near(2.0 * dy * part - dx * out), side.area, extent)
 }
 
 /// Whether a place, which is given in half units, lies in any area but its own. Counts how often the edges on the left run
 /// around it.
+@overflow(wrap)
 fn Seams.inside(s: Seams, x: i64, y: i64, own: u32, extent: u32) -> bool {
     let i = strip((y >> 1).to_i32(), extent)
     let turns = 0i32

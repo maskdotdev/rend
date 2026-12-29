@@ -1,0 +1,222 @@
+namespace map
+
+// Paints along the rims of areas, by how far each pixel is from the nearest one. The distance is worked out once for all
+// that follows the same rim, so a glow of many steps costs no more than one line, and a coast full of bends little more than
+// a straight one.
+//
+// The rows are cut into blocks. For each block most stretches of a rim are too far away to be the nearest for any of its
+// pixels, and only the others are measured. That changes nothing in the result, so pieces and bands fit to the last bit.
+
+const BLOCK: u64 = 16
+const HALF: f32 = 10.7 // from the middle of a block to its farthest pixel, and a little more
+const HELD: u64 = 16 // the stretches that a block keeps before it measures them
+const FINE: f32 = 16.0 // steps of a pixel in which a distance is looked up
+const REACH: u32 = 131072 // the farthest that a rim is felt, which is 512 pixels
+
+/// A straight part of a rim. It begins at `x` and `y`, in 256ths of a pixel, and the rest is in pixels.
+@derive(Copy)
+struct Stretch { x: i32, y: i32, dx: f32, dy: f32, by: f32, left: i32, right: i32, top: i32, bottom: i32 }
+
+/// A stretch that a block holds, and the least that any of its pixels can be away from it.
+@derive(Copy)
+struct Near { stretch: u32, least: f32 }
+
+/// All rules after each other that follow the same rim. `to` is the first one that does not.
+@derive(Copy)
+struct Glow { to: u64, first: u64 = 0, reach: u32 = 0, depth: u32 = 0 }
+
+struct Shore {
+    glows: Vec<Glow> = [], // for each rule. Only the first of those that belong together counts
+    tints: Vec<u32> = [], // for each glow what lies over the ground at every distance
+    stretches: Vec<Stretch> = [],
+    near: Vec<f32> = [], // for a row of blocks, how far each pixel is from the nearest stretch, times itself
+    held: Vec<Near> = [], count: Vec<u64> = [], far: Vec<f32> = [], begun: Vec<bool> = [], wet: Vec<bool> = []
+}
+
+fn Rule.follows_rim(r: Rule) -> bool { r.rim && r.width != 0 || r.depth != 0 }
+
+/// Works out the colors of all rims once for a piece.
+fn Shore.mix(mut s: Shore, rules: [Rule]) {
+    s.glows.clear()
+    s.tints.clear()
+    let i = 0u64
+    while i < rules.len() {
+        let g = Glow { to: i + 1, first: s.tints.len() }
+        if rules[i].follows_rim() {
+            while g.to < rules.len() && rules[g.to].follows_rim() && rules[g.to].asks_like(rules[i]) { g.to += 1 }
+            for r in rules[i..g.to] {
+                g.reach = std.num.max(g.reach, std.num.min(if r.rim { r.width / 2 + PIXEL } else { r.depth }, REACH))
+                g.depth = std.num.max(g.depth, std.num.min(r.depth, REACH))
+            }
+            for n in 0..g.reach.to_u64() / 16 + 1 { s.tints.push(tint(rules[i..g.to], n.to_f64())) }
+        }
+        for _ in i..g.to { s.glows.push(g) }
+        i = g.to
+    }
+}
+
+/// All lines of a glow at one distance, as one premultiplied pixel.
+fn tint(rules: [Rule], step: f64) -> u32 {
+    let sum = [0.0f64; 4]
+    for r in rules {
+        if !r.rim { continue }
+        let much = std.num.clamp(r.width.to_f64() / 512.0 + 0.5 - step / FINE.to_f64(), 0.0, 1.0) * (r.color & 255).to_f64() / 255.0
+        for (i, part) in [(0u64, r.color >> 24), (1, r.color >> 16 & 255), (2, r.color >> 8 & 255), (3, 255u32)] { sum[i] = sum[i] * (1.0 - much) + part.to_f64() * much }
+    }
+    let out = 0u32
+    for i in 0..4u64 { out |= (sum[i] + 0.5).to_u32() << (8 * i).to_u32() }
+    out
+}
+
+/// Takes the part of a line that can be felt in a band.
+fn Shore.along(mut s: Shore, points: [Point], to: Scale, side: i64, deep: i64, reach: u32) {
+    let pen = Pen { half: 0.0, round: false, far: side, deep, reach: reach.to_i64() }
+    let a = to.spot(points[0])
+    for p in points[1..] {
+        let b = to.spot(p)
+        if a != b && !pen.misses(a, b) { s.stretches.push(stretched(a, b, pen.reach)) }
+        a = b
+    }
+}
+
+fn stretched(a: Spot, b: Spot, reach: i64) -> Stretch {
+    let dx = (b.x - a.x).to_f32() / 256.0
+    let dy = (b.y - a.y).to_f32() / 256.0
+    Stretch { x: a.x.to_i32(), y: a.y.to_i32(), dx, dy, by: 1.0 / (dx * dx + dy * dy),
+        left: ((std.num.min(a.x, b.x) - reach) >> 8).to_i32(), right: ((std.num.max(a.x, b.x) + reach) >> 8).to_i32(),
+        top: ((std.num.min(a.y, b.y) - reach) >> 8).to_i32(), bottom: ((std.num.max(a.y, b.y) + reach) >> 8).to_i32() }
+}
+
+/// How far a place is from a stretch.
+fn Stretch.away(t: Stretch, x: u64, y: u64) -> f32 {
+    let px = (x.to_i32() * 256 - t.x).to_f32() / 256.0
+    let py = (y.to_i32() * 256 - t.y).to_f32() / 256.0
+    let part = std.num.clamp((px * t.dx + py * t.dy) * t.by, 0.0, 1.0)
+    let ex = px - part * t.dx
+    let ey = py - part * t.dy
+    (ex * ex + ey * ey).sqrt()
+}
+
+/// Paints a band that is `side` wide. `inside` says how much of each pixel lies in the areas.
+@inline(never)
+fn Shore.paint(mut s: Shore, g: Glow, side: u64, inside: [u8], mut out: [u32]) {
+    let blocks = (side + BLOCK - 1) / BLOCK
+    if s.count.len() < blocks {
+        s.near = Vec.filled(blocks * BLOCK * BLOCK, 0.0)
+        s.held = Vec.filled(blocks * HELD, Near { stretch: 0, least: 0.0 })
+        s.count = Vec.filled(blocks, 0)
+        s.far = Vec.filled(blocks, 0.0)
+        s.begun = Vec.filled(blocks, false)
+        s.wet = Vec.filled(blocks, false)
+    }
+    let reach = g.reach.to_f32() / 256.0
+    let deep = out.len() / side
+    let y = 0u64
+    while y < deep {
+        let high = std.num.min(BLOCK, deep - y)
+        for b in 0..blocks {
+            let any = 0u8
+            for row in y..y + high { any |= most(inside[row * side + b * BLOCK..std.num.min(row * side + (b + 1) * BLOCK, (row + 1) * side)]) }
+            s.wet[b] = any != 0
+            s.count[b] = 0
+            s.far[b] = reach
+            s.begun[b] = false
+        }
+        for n in 0..s.stretches.len() {
+            let t = s.stretches[n]
+            if t.bottom < y.to_i32() || t.top >= (y + BLOCK).to_i32() || t.right < 0 { continue }
+            for b in std.num.max(t.left, 0).to_u64() / BLOCK..std.num.min(t.right.to_u64() / BLOCK + 1, blocks) {
+                if !s.wet[b] { continue }
+                let far = t.away(b * BLOCK + BLOCK / 2, y + BLOCK / 2)
+                if far - HALF >= s.far[b] { continue }
+                s.far[b] = std.num.min(s.far[b], far + HALF)
+                if s.count[b] == HELD { s.measure(b, y, reach) }
+                s.held[b * HELD + s.count[b]] = Near { stretch: n.to_u32(), least: far - HALF }
+                s.count[b] += 1
+            }
+        }
+        for b in 0..blocks {
+            if !s.wet[b] { continue }
+            if s.count[b] != 0 { s.measure(b, y, reach) }
+            if !s.begun[b] && g.depth == 0 { continue }
+            let from = b * BLOCK
+            let wide = std.num.min(BLOCK, side - from)
+            for row in 0..high {
+                let at = (y + row) * side + from
+                let first = (b * BLOCK + row) * BLOCK
+                if s.begun[b] { shade(s.near.view_of()[first..first + wide], s.tints.view_of()[g.first..g.first + g.reach.to_u64() / 16 + 1], g.depth, inside[at..at + wide], mut out[at..at + wide]) } else { sink(inside[at..at + wide], mut out[at..at + wide]) }
+            }
+        }
+        y += BLOCK
+    }
+    s.stretches.clear()
+}
+
+fn most(row: [u8]) -> u8 {
+    let any = 0u8
+    for one in row { any |= one }
+    any
+}
+
+/// Measures what a block holds, and holds nothing again.
+fn Shore.measure(mut s: Shore, b: u64, y: u64, reach: f32) {
+    let first = b * BLOCK * BLOCK
+    if !s.begun[b] {
+        for i in first..first + BLOCK * BLOCK { s.near[i] = reach * reach }
+        s.begun[b] = true
+    }
+    for i in b * HELD..b * HELD + s.count[b] {
+        let n = s.held[i]
+        // A nearer one may have come since.
+        if n.least < s.far[b] { s.stretches[n.stretch.to_u64()].measure(b * BLOCK, y, mut s.near.items.slice_mut(first, first + BLOCK * BLOCK)) }
+    }
+    s.count[b] = 0
+}
+
+fn Stretch.measure(t: Stretch, x: u64, y: u64, mut near: [f32]) {
+    let left = (x.to_i32() * 256 + 128 - t.x).to_f32() / 256.0
+    let top = (y.to_i32() * 256 + 128 - t.y).to_f32() / 256.0
+    let dx = std.simd.f32x4.splat(t.dx)
+    let dy = std.simd.f32x4.splat(t.dy)
+    let by = std.simd.f32x4.splat(t.by)
+    let none = std.simd.f32x4.splat(0.0)
+    let all = std.simd.f32x4.splat(1.0)
+    for row in 0..BLOCK {
+        let py = std.simd.f32x4.splat(top + row.to_f32())
+        let down = py * dy
+        let i = row * BLOCK
+        while i < (row + 1) * BLOCK {
+            let px = std.simd.f32x4.from_array([left + (i % BLOCK).to_f32(), left + (i % BLOCK + 1).to_f32(), left + (i % BLOCK + 2).to_f32(), left + (i % BLOCK + 3).to_f32()])
+            let part = std.simd.f32x4.min(std.simd.f32x4.max((px * dx + down) * by, none), all)
+            let ex = px - part * dx
+            let ey = py - part * dy
+            std.simd.f32x4.min(std.simd.f32x4.load_slice(near, i), ex * ex + ey * ey).store_slice(mut near, i)
+            i += 4
+        }
+    }
+}
+
+/// `depth` is 0 if only colors are asked for.
+@overflow(wrap)
+fn shade(near: [f32], tints: [u32], depth: u32, inside: [u8], mut row: [u32]) {
+    let steps = (tints.len() - 1).to_u32()
+    let deepest = std.num.max(depth / 16, 1)
+    for i in 0..std.num.min(row.len(), std.num.min(near.len(), inside.len())) {
+        if inside[i] == 0 { continue }
+        let step = std.num.min((near[i].sqrt() * FINE + 0.5).to_u32(), steps)
+        let tint = tints[step.to_u64()]
+        if tint != 0 { row[i] = lay(tint, partly(256, inside[i]), row[i]) }
+        if depth != 0 { row[i] = lowered(row[i], inside[i], 254 - std.num.min(step * 254 / deepest, 254)) }
+    }
+}
+
+/// Far from any rim.
+fn sink(inside: [u8], mut row: [u32]) { for i in 0..std.num.min(row.len(), inside.len()) { row[i] = lowered(row[i], inside[i], 0) } }
+
+/// Puts a depth into the alpha of a pixel, as much as it lies inside.
+@inline
+@overflow(wrap)
+fn lowered(pixel: u32, inside: u8, depth: u32) -> u32 {
+    let k = partly(256, inside)
+    pixel & 0xffffff | ((pixel >> 24) * (256 - k) + depth * k + 128 >> 8) << 24
+}
