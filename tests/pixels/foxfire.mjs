@@ -34,7 +34,7 @@ export async function foxfireGame(dir, residencyMiB) {
     fn picture(w: Self, place: u32) -> u32 { (w.tick / ${ROOM} + (w.tick / ${ROOM} + place) % 2) % 5 + 1 }
     fn loaded(mut w: Self, place: u32, file: u32) { w.ready[place.to_u64()] = file }
 `],
-    ["        w.events = [0; 2]\n        press(","        w.events = [0; 2]\n        if w.tick % ${ROOM} == ${LAST} { w.ready[(w.tick / ${ROOM} % 2).to_u64()] = 0 }\n        press(".replaceAll("${ROOM}",ROOM).replace("${LAST}",ROOM-1)])
+    ["        w.events = [0; 2]\n        press(",`        w.events = [0; 2]\n        if w.tick % ${ROOM} == ${ROOM-1} { w.ready[(w.tick / ${ROOM} % 2).to_u64()] = 0 }\n        press(`])
   edit(join(home,"src/scene.blood"),
     ["    c.backdrop(rend.area(-33 + rend.orbit(d / 55, 33).1 + jolt / 2, -9 + drop / 2, 1026, 560), light)\n",`    let place = w.tick / ${ROOM} % 2
     if w.ready[place.to_u64()] == 0 { c.solid(rend.area(0, 0, 960, 540), 0x101820ff) }
