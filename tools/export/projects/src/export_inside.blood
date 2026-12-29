@@ -50,6 +50,7 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
     let art: Vec<u8> = []
     let unpacked = 0u64
     let content = 0u64
+    let linked = false
     for entry in entries {
         if entry.name.ends_with("/") { let _ = zip_take(data, entry)?; continue }
         unpacked += entry.size
@@ -58,6 +59,8 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
                 export_need(entry.method == 0, "'${entry.name}' is compressed, so Android cannot map it from the APK")?
             }
             let bytes = zip_take(data, entry)?
+            // Its symbols lie anywhere in the file, so they are read before only its beginning is kept.
+            if android && entry.name == INSIDE_MAIN { linked = inside_linked(bytes) }
             let head = if bytes.len() > INSIDE_HEAD { bytes[0..INSIDE_HEAD].to_vec() } else { bytes }
             outside.insert(entry.name.clone(), InsideFile { mode: entry.mode, head })
             continue
@@ -81,7 +84,7 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
         }
     }
     export_need(!module.is_empty(), "missing game files: game.wasm")?
-    inside_player(outside, target, explain_text(project, "title"), compiled, stream)?
+    inside_player(outside, target, explain_text(project, "title"), compiled, stream, linked)?
     pictures.sort_by_key({ page => page.number })
     atlases.sort_by_key({ page => page.number })
     inside_fits(project, target.name, module, art, pictures, atlases)?
@@ -367,8 +370,15 @@ priv fn inside_file(files: Map<str, InsideFile>, name: str) -> InsideFile fails 
     files.lookup(name) ?? fail Invalid { message: "the player is incomplete, there is no '$name'" }
 }
 
-/// Checks that a package holds the player that ./rend export builds for its device.
-priv fn inside_player(files: Map<str, InsideFile>, target: ExportTarget, title: str, compiled: bool, stream: bool) fails { Invalid } {
+/// The player for Android, and SDL where it is a library of its own.
+priv const INSIDE_MAIN: str = "lib/arm64-v8a/libmain.so"
+priv const INSIDE_SDL: str = "lib/arm64-v8a/libSDL3.so"
+/// What Java looks up by name. The first is SDL's and the second the player's.
+priv const INSIDE_ENTRIES: [str; 2] = ["JNI_OnLoad", "SDL_main"]
+
+/// Checks that a package holds the player that ./rend export builds for its device. `linked` is what inside_linked said
+/// about the player for Android.
+priv fn inside_player(files: Map<str, InsideFile>, target: ExportTarget, title: str, compiled: bool, stream: bool, linked: bool) fails { Invalid } {
     let arch = target.arch
     let phone = inside_phone(target.name)
     export_need(arch == "arm64" || arch == "x64" && !phone, "there is no player for ${target.name} $arch")?
@@ -383,9 +393,12 @@ priv fn inside_player(files: Map<str, InsideFile>, target: ExportTarget, title: 
             if stream || files.contains("stream.dll") { inside_windows(files, "stream.dll", arch, true)? }
         },
         "android" => {
-            let names: Vec<str> = ["libmain.so", "libSDL3.so"]
-            if compiled { names.push("libgame.so") }
-            for name in names { inside_elf(files, "lib/arm64-v8a/$name", arch, true)? }
+            inside_elf(files, INSIDE_MAIN, arch, true)?
+            // SDL is in the player or beside it. A library that is there has to be right either way.
+            let beside = files.contains(INSIDE_SDL)
+            export_need(linked || beside, "the player is incomplete, there is no '${INSIDE_SDL}' and '${INSIDE_MAIN}' does not supply both JNI_OnLoad and SDL_main")?
+            if beside { inside_elf(files, INSIDE_SDL, arch, true)? }
+            if compiled { inside_elf(files, "lib/arm64-v8a/libgame.so", arch, true)? }
             let dex = inside_file(files, "classes.dex")?.head
             let fine = dex.len() >= 8 && packet_has(dex, 0, "dex\n") && dex[7] == 0
             for i in 4..7u64 { if !fine || dex[i] < '0' || dex[i] > '9' { fine = false } }
@@ -418,6 +431,64 @@ priv fn inside_elf(files: Map<str, InsideFile>, name: str, arch: str, library: b
     let entry = packet_u32(head, 24) | packet_u32(head, 28)
     if library { export_need(kind == 3, "'$name' is not a shared library")? }
     else { export_need((kind == 2 || kind == 3) && entry != 0, "'$name' is not an executable")? }
+}
+
+/// A section of a 64-bit ELF file. One that leaves the file has no bytes.
+priv struct InsideSection { kind: u64, flags: u64, address: u64, from: u64, size: u64, link: u64 }
+
+/// The section at `index` of the list at `table`, which lies inside the file.
+priv fn inside_section(data: [u8], table: u64, index: u64) -> InsideSection {
+    let at = table + index * 64
+    let from = std.bytes.load_u64_le(data, at + 24)
+    let size = std.bytes.load_u64_le(data, at + 32)
+    let held = from <= data.len() && size <= data.len() - from
+    InsideSection { kind: packet_u32(data, at + 4), flags: std.bytes.load_u64_le(data, at + 8), address: std.bytes.load_u64_le(data, at + 16),
+        from: if held { from } else { 0 }, size: if held { size } else { 0 }, link: packet_u32(data, at + 40) }
+}
+
+/// Whether a whole library supplies both functions of INSIDE_ENTRIES itself, as only a player with SDL in it does. Reads
+/// the list of sections and passes once over the dynamic symbols. Whatever it cannot read counts as no.
+priv fn inside_linked(data: [u8]) -> bool {
+    if data.len() < 64 || packet_u32(data, 0) != 0x464c457f || data[4] != 2 || data[5] != 1 { return false }
+    let table = std.bytes.load_u64_le(data, 40)
+    let many = zip_u16(data, 60)
+    if zip_u16(data, 58) != 64 || table < 64 || table > data.len() || many * 64 > data.len() - table { return false }
+    for i in 0..many {
+        let symbols = inside_section(data, table, i)
+        if symbols.kind != 11 { continue }
+        // A library has one list of dynamic symbols, and its link is the section with their names.
+        if symbols.link >= many { return false }
+        let names = inside_section(data, table, symbols.link)
+        if names.kind != 3 { return false }
+        let found = 0u64
+        for n in 0..symbols.size / 24 {
+            let at = symbols.from + n * 24
+            if !inside_supplied(data, table, many, at) { continue }
+            for k in 0..2u64 { if inside_named(data, names, packet_u32(data, at), INSIDE_ENTRIES[k]) { found = found | 1 << k } }
+        }
+        return found == 3
+    }
+    false
+}
+
+/// Whether the symbol at `at` is a function that others can find and that lies in the code of this file. An import has no
+/// section.
+priv fn inside_supplied(data: [u8], table: u64, many: u64, at: u64) -> bool {
+    let info = data[at + 4].to_u64()
+    let sight = data[at + 5].to_u64() & 3
+    let home = zip_u16(data, at + 6)
+    // A global or weak function with default or protected visibility.
+    if info != 0x12 && info != 0x22 || sight == 1 || sight == 2 || home == 0 || home >= many { return false }
+    let code = inside_section(data, table, home)
+    let value = std.bytes.load_u64_le(data, at + 8)
+    code.kind == 1 && code.flags & 6 == 6 && value >= code.address && value - code.address < code.size
+}
+
+/// Whether the name that begins at `start` in `names` is exactly this one.
+priv fn inside_named(data: [u8], names: InsideSection, start: u64, name: str) -> bool {
+    if start >= names.size || name.len() >= names.size - start { return false }
+    let at = names.from + start
+    packet_has(data, at, name) && data[at + name.len()] == 0
 }
 
 priv fn inside_windows(files: Map<str, InsideFile>, name: str, arch: str, library: bool) fails { Invalid } {

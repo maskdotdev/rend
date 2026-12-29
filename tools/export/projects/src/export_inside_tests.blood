@@ -304,6 +304,116 @@ test "inside: whatever a player cannot start is named" {
     }
 }
 
+/// A library for Android with `code` bytes of code and these dynamic symbols: the name, its kind, its visibility and the
+/// number of its section. Section 1 is code, 4 is data and 0 stands for an import.
+priv fn inside_library(code: u64, symbols: [(str, u8, u8, u8)]) -> Vec<u8> {
+    let names = std.bytes.Bytes.new()
+    names.push_byte(0)
+    let list = std.bytes.Bytes.new()
+    list.push_bytes(Vec.filled<u8>(24, 0))
+    for one in symbols {
+        list.push_u32_le(names.len().to_u32())
+        list.push_bytes([one.1, one.2, one.3, 0])
+        for word in [4096u32, 0, 4, 0] { list.push_u32_le(word) }
+        names.push_str(one.0)
+        names.push_byte(0)
+    }
+    let second = 64 + code
+    let third = second + names.len()
+    let table = third + list.len()
+    let sections: Vec<InsideSection> = [
+        InsideSection { kind: 0, flags: 0, address: 0, from: 0, size: 0, link: 0 },
+        InsideSection { kind: 1, flags: 6, address: 4096, from: 64, size: code, link: 0 },
+        InsideSection { kind: 3, flags: 2, address: 0, from: second, size: names.len(), link: 0 },
+        InsideSection { kind: 11, flags: 2, address: 0, from: third, size: list.len(), link: 2 },
+        InsideSection { kind: 1, flags: 3, address: 4096, from: 64, size: code, link: 0 },
+    ]
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(inside_elf_head(3, 183, 0))
+    out.push_bytes(Vec.filled<u8>(code, 0))
+    out.push_bytes(names.view_of())
+    out.push_bytes(list.view_of())
+    for one in sections {
+        for word in [0u64, one.kind, one.flags, 0, one.address, 0, one.from, 0, one.size, 0, one.link, 0, 0, 0, 0, 0] { out.push_u32_le(word.to_u32()) }
+    }
+    let made = (move out).into_vec()
+    for i in 0..4u64 { made[40 + i] = ((table >> (8 * i)) & 255).to_u8() }
+    made[58] = 64
+    made[60] = 5
+    made
+}
+
+/// What is said about an APK with this player and this SDL beside it. Empty bytes leave a file out.
+priv fn inside_android(main: [u8], sdl: [u8]) -> str {
+    let files = [file.clone() for file in inside_good("android-arm64") if file.name != INSIDE_MAIN && file.name != INSIDE_SDL]
+    if !main.is_empty() { files.push(inside_made(INSIDE_MAIN, main)) }
+    if !sdl.is_empty() { files.push(inside_made(INSIDE_SDL, sdl)) }
+    inside_told(files, "android-arm64", INSIDE_GAME)
+}
+
+priv const INSIDE_ALONE: str = "the player is incomplete, there is no 'lib/arm64-v8a/libSDL3.so' and 'lib/arm64-v8a/libmain.so' does not supply both JNI_OnLoad and SDL_main"
+
+test "inside: SDL for Android is in the player or beside it" {
+    let bare = inside_elf_head(3, 183, 0)
+    let whole = inside_library(16, [("ANativeWindow_release", 0x12, 0, 0), ("JNI_OnLoad", 0x12, 0, 1), ("SDL_main", 0x12, 0, 1)])
+    // Before, the player had only SDL_main and took the rest from the library.
+    let half = inside_library(16, [("SDL_Init", 0x12, 0, 0), ("SDL_main", 0x12, 0, 1)])
+    let intel = whole.clone()
+    intel[18] = 62
+    let names = bare.clone()
+    for byte in std.bytes.of_str("\0JNI_OnLoad\0SDL_main\0") { names.push(byte) }
+    let cases: Vec<(str, str)> = [
+        (inside_android(whole, []), ""),
+        (inside_android(whole, bare), ""),
+        (inside_android(half, bare), ""),
+        (inside_android(bare, bare), ""),
+        // The symbols lie behind the part of a file that is kept.
+        (inside_android(inside_library(INSIDE_HEAD + 16, [("SDL_main", 0x22, 3, 1), ("JNI_OnLoad", 0x12, 0, 1)]), []), ""),
+        (inside_android(half, []), INSIDE_ALONE.clone()),
+        (inside_android(bare, []), INSIDE_ALONE.clone()),
+        (inside_android(names, []), INSIDE_ALONE.clone()),
+        (inside_android(inside_library(16, []), []), INSIDE_ALONE.clone()),
+        (inside_android([], []), "the player is incomplete, there is no 'lib/arm64-v8a/libmain.so'"),
+        (inside_android([], bare), "the player is incomplete, there is no 'lib/arm64-v8a/libmain.so'"),
+        (inside_android([1, 2, 3], []), "'lib/arm64-v8a/libmain.so' is not a 64-bit ELF file"),
+        (inside_android(intel, []), "'lib/arm64-v8a/libmain.so' is built for x64, expected arm64"),
+        // A library that nothing needs is still checked.
+        (inside_android(whole, [1, 2, 3]), "'lib/arm64-v8a/libSDL3.so' is not a 64-bit ELF file"),
+        (inside_android(whole, intel), "'lib/arm64-v8a/libSDL3.so' is built for x64, expected arm64"),
+        (inside_android(whole, inside_elf_head(2, 183, 1)), "'lib/arm64-v8a/libSDL3.so' is not a shared library"),
+    ]
+    for one in cases {
+        if one.0 != one.1 { dbg((one.0.clone(), one.1.clone())) }
+        assert one.0 == one.1
+    }
+}
+
+test "inside: only functions that the player supplies count as its entry points" {
+    let good = inside_library(16, [("SDL_main", 0x12, 0, 1), ("JNI_OnLoad", 0x12, 0, 1)])
+    assert inside_linked(good)
+    // An import, a hidden, an internal and a local function, a variable, one in data, two in sections that are not there,
+    // three with another name and none at all.
+    let others: Vec<(str, u8, u8, u8)> = [("JNI_OnLoad", 0x12, 0, 0), ("JNI_OnLoad", 0x12, 2, 1), ("JNI_OnLoad", 0x12, 1, 1), ("JNI_OnLoad", 0x02, 0, 1),
+        ("JNI_OnLoad", 0x11, 0, 1), ("JNI_OnLoad", 0x12, 0, 4), ("JNI_OnLoad", 0x12, 0, 5), ("JNI_OnLoad", 0x12, 0, 241),
+        ("JNI_OnLoad2", 0x12, 0, 1), ("JNI_OnLoa", 0x12, 0, 1), ("MyJNI_OnLoad", 0x12, 0, 1), ("SDL_main", 0x12, 0, 1)]
+    for other in others { assert !inside_linked(inside_library(16, [("SDL_main", 0x12, 0, 1), (other.0.clone(), other.1, other.2, other.3)])) }
+    // Without code there is nothing at their address.
+    assert !inside_linked(inside_library(0, [("SDL_main", 0x12, 0, 1), ("JNI_OnLoad", 0x12, 0, 1)]))
+    assert !inside_linked(inside_library(16, [("SDL_main", 0x12, 0, 0), ("JNI_OnLoad", 0x12, 0, 1)]))
+
+    // The sections are listed last, so every cut takes something away. No damage may stop the program.
+    for size in 0..good.len() { assert !inside_linked(good[0..size]) }
+    for at in 0..good.len() {
+        for value in [0u8, 127, 255] {
+            let other = good.clone()
+            other[at] = value
+            let said = inside_linked(other)
+            // These eight bytes say where the sections are listed.
+            assert !said || at < 40 || at >= 48 || value == good[at]
+        }
+    }
+}
+
 test "inside: only one folder has the game, and only its own files" {
     let plain = 0x81a4u64
     let art = portable_block([])
