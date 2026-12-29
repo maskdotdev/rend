@@ -34,6 +34,7 @@ painter.paint(ground, bytes, map.Piece { deeper: 1, x: 1, y: 0 }, 0x24495eff, ru
 | `round` | Whether a line ends round, by default yes |
 | `rim` | Draws the line along the rim of areas and only on their inside, so half of its width shows. No rim lies where a tile cuts an area off, or where two areas with a rim touch, such as a river and the sea |
 | `depth` | Writes into the alpha of areas how far each pixel is from their rim, see [below](#let-water-move) |
+| `field` | The number of a field, from 1, that says where the rule holds and how much, see [below](#let-grounds-run-into-each-other) |
 | `picture`, `share` | The number of a picture over the color, from 1, and how much of it shows, up to 256 |
 
 A picture is premultiplied RGBA that repeats without a seam. It is fixed to the world and not to the tile, so give `tile_x` and `tile_y` in the piece and it goes on from one tile to the next. `repeat` says how many pixels wide one repeat is painted, smoothly larger or smaller. Clouds of light and shade hold no detail, so a small picture that is drawn eight times as large looks the same and needs a 64th of the memory. Do not shrink one to less than half, or its details flicker. One that comes in the size it is painted in is the fastest. A side may have up to 16,384 pixels.
@@ -54,6 +55,19 @@ map.Rule { layer: "water", color: 0xdef3fa6b, width: 1 * 256, rim: true }
 ```
 
 **All shapes of one rule go down together.** Two houses that share a wall show no line between them, crossing roads of one rule do not darken each other, and 2,600 houses cost one pass. For a border around a road, paint it once in the darker color and a little wider, and then once more.
+
+### Let grounds run into each other
+
+A desert has other colors than a jungle, and between two of them there is no line. A **field** says how much of a ground lies at each place of a piece, up to 255. It has `cells` places on each side and one more all around, so the way between two places is the same in the piece beside.
+
+```blood
+let jungle = map.Field { shares: how_much, cells: 32 } // 34 x 34 of them
+painter.paint_fields(ground, bytes, piece, sea, rules, pictures, [jungle], mut pixels)
+```
+
+Paint the ground that has the most land without a field, and then all of the next one with `field: 1`, its earth, woods, parks and pictures. Rules with the same field after each other are painted as one layer, which is laid over the rest once. So a piece with three grounds takes about as long as three pieces, and nothing of the lower ground shines through. Roads that are to look alike everywhere come last and need no field.
+
+Work out the shares from places in the world and not from the piece, or the borders do not meet. A soft border of a few kilometers looks like a blur up close. Add slow noise to the shares and let the largest win, and it breaks up into groves and clearings.
 
 ### Let water move
 

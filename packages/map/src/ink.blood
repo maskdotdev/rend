@@ -10,6 +10,52 @@ pub struct Picture {
     repeat: u32 = 0 // how many pixels wide one repeat is painted, smoothly larger or smaller. 0 keeps its own size
 }
 
+/// How much of a ground lies at each place of a piece, up to 255. `cells` of them are on each side, and one more all around,
+/// so that the way between two places is the same in the piece beside.
+@derive(Copy)
+pub struct Field { shares: [u8], cells: u32 }
+
+fn field(fields: [Field], number: u32) -> Option<Field> {
+    if number == 0 || number.to_u64() > fields.len() { return .None }
+    let f = fields[number.to_u64() - 1]
+    let wide = f.cells.to_u64() + 2
+    if f.cells == 0 || f.cells.to_u64() > LARGEST || f.shares.len() != wide * wide { return .None }
+    .Some(f)
+}
+
+/// Where a pixel of a piece lies in a field: the place before it, and in the lowest 8 bits how far it is to the next.
+@overflow(wrap)
+fn Field.step(f: Field, x: u64, side: u64) -> u32 { ((2 * x + 1) * f.cells.to_u64() * 128 / side + 128).to_u32() }
+
+/// Lays a row over another, as much as the field gives. `steps` says where each pixel lies along the row, and `y` where the
+/// row does.
+@overflow(wrap)
+fn Field.lay(f: Field, steps: [u32], y: u32, over: [u32], mut row: [u32]) {
+    let wide = f.cells.to_u64() + 2
+    let first = (y >> 8).to_u64() * wide
+    let a = f.shares[first..first + wide]
+    let b = f.shares[first + wide..first + 2 * wide]
+    let all = 255u8
+    let any = 0u8
+    for share in f.shares[first..first + 2 * wide] {
+        all &= share
+        any |= share
+    }
+    if any == 0 { return }
+    if all == 255 {
+        let _ = std.slice.copy_from(mut row, over)
+        return
+    }
+    let down = y & 255
+    for i in 0..std.num.min(std.num.min(row.len(), over.len()), steps.len()) {
+        let at = (steps[i] >> 8).to_u64()
+        let part = steps[i] & 255
+        let top = a[at].to_u32() * (256 - part) + a[at + 1].to_u32() * part
+        let low = b[at].to_u32() * (256 - part) + b[at + 1].to_u32() * part
+        row[i] = between(row[i], over[i], partly(256, (top * (256 - down) + low * down + 32768 >> 16).to_u8()))
+    }
+}
+
 /// A picture for the piece that is painted.
 @derive(Copy)
 struct Drape { pixels: [u32], width: u64, height: u64, across: u64, down: u64 } // the last two are the size of a repeat
@@ -76,6 +122,23 @@ fn Thread.pixel(t: Thread, x: u64) -> u32 {
     let i = t.at + x
     if i >= t.a.len() { i = i % t.a.len() }
     if t.part == 0 { t.a[i] } else { between(t.a[i], t.b[i], t.part) }
+}
+
+/// The row `y` of the world, which begins at `left`. Nobody asks for pixels before `from`.
+fn Drape.thread(d: Drape, left: u64, y: u64, ways: [u32], from: u64, mut loom: Loom) -> Thread {
+    if d.across == d.width {
+        let at = y % d.height * d.width
+        let texels = d.pixels[at..at + d.width]
+        return Thread { a: texels, b: texels, part: 0, at: left % d.width }
+    }
+    let side = ways.len()
+    let way = texel(y, d.height, d.down)
+    let one = (way >> 8).to_u64()
+    let two = if one + 1 == d.height { 0u64 } else { one + 1 }
+    let a = loom.fetch(d, ways, from, one, two)
+    let b = loom.fetch(d, ways, from, two, one)
+    let rows = loom.rows.view_of()
+    Thread { a: rows[a * side..(a + 1) * side], b: rows[b * side..(b + 1) * side], part: way & 255, at: 0 }
 }
 
 /// `part` 256ths of the way from one premultiplied pixel to another.

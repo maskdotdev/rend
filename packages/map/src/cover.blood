@@ -263,19 +263,7 @@ fn Cover.paint_picture(mut c: Cover, ink: Ink, d: Drape, left: u64, top: u64, wa
         c.rows[row] = 0
         let start = row * c.across
         let first = row * c.words
-        let t = if d.across == d.width {
-            let at = (top + row) % d.height * d.width
-            let texels = d.pixels[at..at + d.width]
-            Thread { a: texels, b: texels, part: 0, at: left % d.width }
-        } else {
-            let way = texel(top + row, d.height, d.down)
-            let one = (way >> 8).to_u64()
-            let two = if one + 1 == d.height { 0u64 } else { one + 1 }
-            let a = loom.fetch(d, ways, from, one, two)
-            let b = loom.fetch(d, ways, from, two, one)
-            let rows = loom.rows.view_of()
-            Thread { a: rows[a * side..(a + 1) * side], b: rows[b * side..(b + 1) * side], part: way & 255, at: 0 }
-        }
+        let t = d.thread(left, top + row, ways, from, mut loom)
         sweep_picture(words, mut c.marks.items.slice_mut(first, first + c.words), mut c.sums.items.slice_mut(start, start + c.across), ink, t, mut out[row * side..(row + 1) * side])
     }
     c.top = c.high

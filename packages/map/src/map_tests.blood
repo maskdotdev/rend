@@ -86,12 +86,13 @@ priv fn one(s: Sketch) -> std.bytes.Bytes {
     out
 }
 
-priv fn show(bytes: std.bytes.Bytes, side: u32, piece: Piece, rules: [Rule], pictures: [Picture] ) -> Vec<u32> fails { Damaged } {
+priv fn show(bytes: std.bytes.Bytes, side: u32, piece: Piece, rules: [Rule], pictures: [Picture]) -> Vec<u32> fails { Damaged } { show_fields(bytes, side, piece, rules, pictures, [])? }
+priv fn show_fields(bytes: std.bytes.Bytes, side: u32, piece: Piece, rules: [Rule], pictures: [Picture], fields: [Field]) -> Vec<u32> fails { Damaged } {
     let t = tile()
     t.read(bytes.view_of())?
     let out = Vec.filled(side.to_u64() * side.to_u64(), 0u32)
     let p = painter(side)
-    p.paint(t, bytes.view_of(), piece, 0x000000ff, rules, pictures, mut out)
+    p.paint_fields(t, bytes.view_of(), piece, 0x000000ff, rules, pictures, fields, mut out)
     out
 }
 const RED: u32 = 0xff0000ff
@@ -240,6 +241,77 @@ test "a picture goes on from one tile to the next" {
 }
 
 priv fn six(column: u32, row: u32) -> f64 { ((row % 2 * 3 + column % 3) * 40).to_f64() }
+
+/// A field over a part of a world of `whole` places, each as `much` says.
+priv fn part_of(whole: i64, cells: i64, left: i64, top: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in top - 1..top + cells + 1 { for x in left - 1..left + cells + 1 { out.push(((x * 37 + y * 91 + x * y * 5 + 9000 * whole) % 256).to_u8()) } }
+    out
+}
+
+test "a rule paints as much as its field gives, smoothly, and across pieces" {
+    let bytes = town()
+    let art = leaves()
+    let rules = [Rule { layer: "land", color: 0x202020ff }, Rule { layer: "land", color: RED, field: 1 }, Rule { layer: "land", picture: 2, share: 200, field: 2 },
+        Rule { layer: "roads", only: "kind=street", color: 0x00ff00ff, width: 3000, field: 1 }, Rule { layer: "land", color: 0xffffffff, field: 3 }]
+    let a = part_of(16, 16, 0, 0)
+    let b = part_of(16, 8, 3, 9)
+    let other = [255 - v for v in a]
+    // 512 rows are more than one band.
+    let whole = show_fields(bytes, 512, Piece {}, rules, both(art), [Field { shares: a.view_of(), cells: 16 }, Field { shares: other.view_of(), cells: 16 }])?
+    // Each quarter has its own part of the field, and the row of places around it from the parts beside.
+    for py in 0..2i64 {
+        for px in 0..2i64 {
+            let c = part_of(16, 8, px * 8, py * 8)
+            let d = [255 - v for v in c]
+            let some = show_fields(bytes, 256, Piece { deeper: 1, x: px.to_u32(), y: py.to_u32() }, rules, both(art), [Field { shares: c.view_of(), cells: 8 }, Field { shares: d.view_of(), cells: 8 }])?
+            for y in 0..256u64 { for x in 0..256u64 { assert some[y * 256 + x] == whole[(py.to_u64() * 256 + y) * 512 + px.to_u64() * 256 + x] } }
+        }
+    }
+    // Two rules with different fields are two layers.
+    let none = Vec.filled(9, 0u8)
+    let all = Vec.filled(9, 255u8)
+    for (first, second, want) in [(1u32, 2u32, 255i64), (2, 1, 0)] {
+        let out = show_fields(bytes, 8, Piece {}, [Rule { layer: "land", color: 0x000000ff, field: first }, Rule { layer: "land", color: RED, field: second }], [],
+            [Field { shares: none.view_of(), cells: 1 }, Field { shares: all.view_of(), cells: 1 }])?
+        assert red(out[9]) == want
+    }
+    // Beside a road with a field the ground stays as it was.
+    let bare = show_fields(bytes, 128, Piece {}, rules[..1], [], [])?
+    let road = show_fields(bytes, 128, Piece {}, [rules[0].clone(), rules[3].clone()], [], [Field { shares: b.view_of(), cells: 8 }])?
+    let line = show_fields(bytes, 128, Piece {}, [rules[0].clone(), Rule { layer: "roads", only: "kind=street", color: 0x00ff00ff, width: 3000 }], [], [])?
+    let same = 0u64
+    for i in 0..bare.len() {
+        if line[i] == bare[i] {
+            assert road[i] == bare[i]
+            same += 1
+        }
+    }
+    assert same > 8000 && same < bare.len() && road != bare
+    // The color follows the places, 16 pixels each, and lies between them in between.
+    let s = sketch("land")
+    draw(mut s, 3, [square(0, 0, 4096)], "")
+    let plain = show_fields(one(s), 128, Piece {}, [Rule { layer: "land", color: RED, field: 1 }], [], [Field { shares: b.view_of(), cells: 8 }])?
+    for y in 0..128u64 {
+        for x in 0..128u64 {
+            let u = (x.to_f64() + 0.5) / 16.0 + 0.5
+            let v = (y.to_f64() + 0.5) / 16.0 + 0.5
+            let i = u.floor()
+            let j = v.floor()
+            let share = 0.0f64
+            for (dx, dy) in [(0u64, 0u64), (1, 0), (0, 1), (1, 1)] {
+                let wx = if dx == 1 { u - i } else { 1.0 - u + i }
+                let wy = if dy == 1 { v - j } else { 1.0 - v + j }
+                share += b[(j.to_u64() + dy) * 10 + i.to_u64() + dx].to_f64() * wx * wy
+            }
+            assert (red(plain[y * 128 + x]).to_f64() - share).abs() < 3.0
+        }
+    }
+    // A field that is not there, or does not fit, gives nothing.
+    for bad in [Field { shares: b.view_of(), cells: 7 }, Field { shares: b.view_of()[..0], cells: 0 }] {
+        assert red(show_fields(one(s), 8, Piece {}, [Rule { layer: "land", color: RED, field: 1 }], [], [bad])?[9]) == 0
+    }
+}
 
 test "a stretched picture runs smoothly from texel to texel" {
     let s = sketch("land")
@@ -644,13 +716,16 @@ test "a second picture allocates nothing" {
     let rules = look()
     let art = leaves()
     let pictures = both(art)
+    rules.push(Rule { layer: "land", color: RED, picture: 1, field: 1 })
+    let half = part_of(16, 8, 0, 0)
+    let fields = [Field { shares: half.view_of(), cells: 8 }]
     let out = Vec.filled(64 * 64, 0u32)
     for _ in 0..2u64 {
         t.read(bytes.view_of())?
-        p.paint(t, bytes.view_of(), Piece {}, 255, rules, pictures, mut out)
+        p.paint_fields(t, bytes.view_of(), Piece {}, 255, rules, pictures, fields, mut out)
     }
     let before = std.perf.heap_allocs()
-    p.paint(t, bytes.view_of(), Piece { deeper: 1, x: 1 }, 255, rules, pictures, mut out)
+    p.paint_fields(t, bytes.view_of(), Piece { deeper: 1, x: 1 }, 255, rules, pictures, fields, mut out)
     assert std.perf.heap_allocs() == before
 }
 
