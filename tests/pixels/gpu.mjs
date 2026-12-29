@@ -558,11 +558,15 @@ async function adaptiveProbe(browser, url, engine, fallback = false, record) {
     }
     const parameter = gl.texParameteri, remove = gl.deleteTexture
     const textures = new Set()
-    window.probe = { storage:[], done:0, deleted:0, transfers:[], shaders:[], waits:[] }
+    window.probe = { storage:[], done:0, drawn:0, deleted:0, transfers:[], shaders:[], waits:[] }
     const draw = gl.drawArraysInstanced
     gl.drawArraysInstanced = function() {
+      const result = draw.apply(this,arguments)
       probe.shown = probe.shaders.length
-      return draw.apply(this,arguments)
+      // An upload and two recorded arrivals can precede the real draw
+      // while the first shader is still linking.
+      if (probe.done > probe.drawn && window.rendTest?.snapshot()[2] === 2) probe.drawn = probe.done
+      return result
     }
     const source = gl.shaderSource
     gl.shaderSource = function(shader, text) {
@@ -640,7 +644,15 @@ async function adaptiveProbe(browser, url, engine, fallback = false, record) {
     if (i===1 || i===2) await page.evaluate(type => window.dispatchEvent(new Event(type)),
       i===1 ? "memorypressure" : "pageshow")
     if (i===3) await page.setViewportSize({ width:1024,height:768 })
-    await page.waitForFunction(i => probe.done > i && probe.deleted >= i && rendTest.snapshot()[2]===2,i,{timeout:12000})
+    await page.waitForFunction(i => probe.drawn > i && probe.deleted >= i && rendTest.snapshot()[2]===2,i,{timeout:12000})
+    // Check the preserved framebuffer before asking the browser for
+    // the composited page. Never retry a wrong pixel or force a redraw.
+    const pixel = await page.evaluate(() => {
+      const gl = game.getContext("webgl2"), value = new Uint8Array(4)
+      gl.readPixels(gl.drawingBufferWidth >> 2, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, value)
+      return [...value]
+    })
+    assert(pixel[0]>210 && pixel[1]<40 && pixel[2]<40,"Wrong framebuffer sprite coordinates: "+pixel)
     const shot = decodePng(await page.locator("#game").screenshot())
     const at = 4*((shot.height>>1)*shot.width+(shot.width>>2))
     const [r,g,b] = shot.data.subarray(at,at+3)
