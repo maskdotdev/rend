@@ -135,6 +135,13 @@ priv fn ran(program: str, args: [str], cwd: str, env: [str]) -> Ran needs { std.
     Ran { code, signal, out: done.stdout, err: done.stderr }
 }
 
+/// The same for a program that may hang. A signal ends it after so many seconds.
+priv fn limited(b: Bench, seconds: u64, program: str, args: [str], env: [str]) -> Ran needs { std.sys.Process } fails { Wrong } {
+    let all: Vec<str> = ["-e", "alarm shift; exec { $$ARGV[0] } @ARGV or die", "$seconds", program.clone()]
+    for word in args { all.push(word.clone()) }
+    ran("/usr/bin/perl", all, b.outside, env)?
+}
+
 /// Copies a folder with all that is in it to a place that does not exist yet.
 priv fn copied(from: str, to: str) needs { std.sys.Process } fails { Wrong } {
     let done = ran("/bin/cp", ["-R", from.clone(), to.clone()], "/", [])?

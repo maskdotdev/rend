@@ -1,0 +1,227 @@
+// ./tools/checks/run portable [GAME...] [--packages TARGETS]
+// Plays the finished downloads of every game in their real SDL window on a Mac or on Linux. --packages only builds and opens
+// packages for these targets. The game walk stands for pictures that arrive while a game runs.
+namespace checks
+
+/// A 24 x 40 gradient with filtered alpha and a partial last block on both axes, encoded once with cwebp -q 20.
+priv const GRADIENT: str = "UklGRpIAAABXRUJQVlA4WAoAAAAQAAAAFwAAJwAAQUxQSBcAAAABuQpE9D+gtG0DJh3/311eEjEByVrlpgBWUDggVAAAANADAJ0BKhgAKAA/NYC5U74+JaQ1VAwDwCaJYgCxH1pEkFQebODJwAD+7w/WwS3PlMspVAPcy30Y4M3LhZqXDPHd9ZeELQGVLhhe8MUiHLXMm6AAAA=="
+
+/// Which packages to make, whether to play them, and whether Blood compiles for this computer.
+priv struct Wanted { targets: str, windows: bool, host: str, compiles: bool }
+
+/// A game with its finished packages. `called` is how the commands find it.
+priv struct Packed { project: std.json.Value, called: str, dir: str, exports: std.json.Value, ticks: u64, hash: str }
+
+priv fn portables(root: str, options: [str]) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let games = options.to_vec()
+    let targets = ""
+    if options.len() > 1 && options[options.len() - 2] == "--packages" {
+        targets = options[options.len() - 1].clone()
+        games = options[..options.len() - 2].to_vec()
+    }
+    if games.any({ name => name.starts_with("--") }) || targets.starts_with("--") { return false }
+    let b = bench_open(root, "portable", false)?
+    defer bench_close(b)
+    b.home = root.clone()
+    let host = if b.darwin { "macos" } else { "linux" }
+    let machine = ran("/usr/bin/uname", ["-sm"], root, [])?.out.trim().clone()
+    let compiles = has(["Linux x86_64", "Linux aarch64", "Darwin arm64"], machine)
+    let picked: Vec<(std.json.Value, str)> = []
+    let all = parsed(b.ask(["catalog"], "null")?)?
+    for i in 0..all.len() {
+        let name = text(all, "$i.name")?
+        if games.is_empty() || has(games, name) { picked.push((at(all, "$i")?, name)) }
+    }
+    if games.is_empty() || has(games, "walk") {
+        let place = b.fixture("walk")?
+        portable_pictures(place)?
+        picked.push((b.project(place)?, place))
+    }
+    need(games.is_empty() || picked.len() == games.len(), "Not all of these are games: ${spoken(games)}")?
+    let wanted = Wanted { targets: if targets == "" { "web,$host" } else { targets.clone() }, windows: targets == "", host, compiles }
+    let next = std.sync.Atomic.new(0u64)
+    let lanes = [i for i in 0..std.num.min(picked.len(), 3)]
+    let done = std.tasks.par_map_dynamic(lanes, 1, { _ => portable_lane(b, picked, next, wanted) })
+    let wrong: Vec<str> = []
+    for lane in done { for one in lane { match one {
+        .Ok(said) => say(said),
+        .Err(Wrong { message }) => wrong.push(message.clone()),
+    } } }
+    if !wrong.is_empty() { fail Wrong { message: std.text.join(wrong, "\n") } }
+    true
+}
+
+/// Gives walk one page that takes several uploads, and one picture with filtered alpha.
+priv fn portable_pictures(place: str) needs { std.sys.Fs } fails { Wrong } {
+    let (width, height) = (520u64, 536u64)
+    let rows = std.bytes.Bytes.new()
+    for y in 0..height {
+        rows.push_bytes([0]) // no filter
+        for x in 0..width * 4 {
+            let i = y * width * 4 + x
+            rows.push_bytes([(47 * i + (i >> 9) * 23 & 255).to_u8()])
+        }
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(width.to_u32())
+    head.push_u32_be(height.to_u32())
+    head.push_bytes([8, 6, 0, 0, 0]) // 8 bits, RGBA, no interlace
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    projects.packet_chunk("IHDR", head.view_of(), mut out)
+    projects.packet_chunk("IDAT", std.compress.deflate.deflate_zlib(rows.view_of()), mut out)
+    projects.packet_chunk("IEND", [], mut out)
+    overwritten("$place/one.png", std.bytes.Bytes.into_vec(move out))?
+    overwritten("$place/two.webp", std.enc.base64_decode_vec(GRADIENT, .Standard) ?? fail Wrong { message: "The gradient is damaged" })?
+}
+
+/// Packages are made side by side. The windows share one screen, so they take turns meanwhile.
+priv fn portable_lane(b: Bench, games: [(std.json.Value, str)], next: std.sync.Atomic<u64>, wanted: Wanted) -> Vec<Result<str, Wrong>>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let done: Vec<Result<str, Wrong>> = []
+    loop {
+        let i = next.fetch_add(1, .Relaxed)
+        if i >= games.len() { break done }
+        let begin = "${text(games[i].0, "title") ?? ""} • ${text(games[i].0, "renderer") ?? ""}"
+        done.push(match try { portable_played(b, games[i].0, games[i].1, wanted)? } {
+            .Ok(said) => .Ok("$begin • $said"),
+            .Err(Wrong { message }) => .Err(Wrong { message: "$begin: $message" }),
+        })
+    }
+}
+
+priv fn portable_played(b: Bench, project: std.json.Value, called: str, wanted: Wanted) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { Wrong } {
+    let game = portable_packed(b, project, called, wanted.targets, if wanted.windows { "portable" } else { "session" })?
+    if !wanted.windows { return "${wanted.targets} • ${game.ticks} ticks per package • ${game.hash}" }
+    let turn = try { std.sys.Fs.lock_path_within(b.kept("screen"), std.time.seconds(600))? } catch { e => fail file_trouble(e) }
+    defer turn.release()
+    portable_window(b, game, wanted.host, wanted.compiles)?
+}
+
+priv fn portable_packed(b: Bench, project: std.json.Value, called: str, targets: str, kind: str) -> Packed needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let name = text(project, "name")?
+    let dir = b.kept("packages/$name")
+    let made = b.report(["export", called.clone(), "--targets", targets.clone(), "--player", kind.clone(), "--out", dir.clone(), "--json"])?
+    let exports = at(made, "exports")?
+    let checked = b.report(["export", "check", called.clone(), "--out", dir.clone(), "--runs", "2", "--json"])?
+    let ticks = count(checked, "play.ticks")?
+    need(ticks > 0, "The check of $name played nothing")?
+    let asked: Vec<str> = [target.trim().clone() for target in targets.split(",")]
+    let kinds: Vec<str> = []
+    let files: Vec<str> = []
+    let opened: Vec<str> = []
+    for i in 0..exports.len() { kinds.push(text(exports, "$i.target")?); files.push(text(exports, "$i.artifact")?) }
+    let results = at(checked, "results")?
+    for i in 0..results.len() { opened.push(text(results, "$i.artifact")?) }
+    asked.sort()
+    kinds.sort()
+    files.sort()
+    opened.sort()
+    same(kinds, asked, "The targets of $name")?
+    same(opened, files, "The packages of $name that were checked")?
+    portable_measured(b, project, exports)?
+    Packed { project: project.clone(), called: called.clone(), dir, exports, ticks, hash: text(checked, "play.hash")? }
+}
+
+/// A reader that shares no code with the exporter finds the same files and sizes in every package.
+priv fn portable_measured(b: Bench, project: std.json.Value, exports: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let native: Vec<std.json.Value> = []
+    let jobs: Vec<str> = []
+    for i in 0..exports.len() {
+        let one = at(exports, "$i")?
+        if text(one, "target")? == "web" { continue }
+        let player = if !lacks(one, "compiled") && yes(one, "compiled")? { "compiled" } else if lacks(project, "pictures") { "session" } else { "stream" }
+        jobs.push("{\"target\":${at(one, "target")?.encode()},\"artifact\":${at(one, "artifact")?.encode()},\"sha256\":${at(one, "sha256")?.encode()},\"wasm\":true,\"player\":[${at(one, "arch")?.encode()},${at(project, "title")?.encode()},\"$player\"]}")
+        native.push(one)
+    }
+    let given = b.kept("jobs-${random_mark()?}.json")
+    write(given, "[${std.text.join(jobs, ",")}]")?
+    let done = ran("/bin/sh", ["-c", "exec python3 -I tools/export/measure.py --batch <\"$$1\"", "sh", given], b.root, [])?
+    need(done.code == 0, "The independent reader failed: ${done.err}")?
+    let lines = done.out.trim().split("\n")
+    same(lines.len(), native.len(), "The packages that the independent reader opened")?
+    for i in 0..native.len() {
+        let file = text(native[i], "artifact")?
+        let read = parsed(lines[i].clone())?
+        need(!lacks(read, "wasm"), "$file: ${read.encode()}")?
+        for key in names_in(read) {
+            if key != "wasm" && key != "art" { same(at(native[i], key)?.encode(), at(read, key)?.encode(), "The $key of $file")? }
+        }
+    }
+}
+
+priv fn portable_window(b: Bench, game: Packed, host: str, compiles: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let project = game.project
+    let title = text(project, "title")?
+    let walk = !lacks(project, "pictures")
+    let folder = "${game.dir}/unpacked"
+    let tape = "${game.dir}/run"
+    let inputs = "${game.dir}/inputs.json"
+    write(inputs, r#"[{"keys":"none","ticks":32}]"#)?
+    let policy = text(project, "policies.0") ?? ""
+    let pick: Vec<str> = if policy == "" { ["--inputs", inputs] } else { ["--policy", policy, "--ticks", if walk { "480" } else { "32" }] }
+    let play = b.report(with_more(with_more(["playtest", game.called.clone(), "--seed", "2"], pick), ["--save", tape.clone()]))?
+    if walk {
+        same([count(play, "inputs")?, count(play, "metrics.arrivals")?, count(play, "hash")?].to_vec(), [480u64, 12, 412284216].to_vec(), "The ticks, the pictures that arrived and the end of walk")?
+    }
+    let place = 0u64
+    while text(game.exports, "$place.target")? != host { place += 1 }
+    let own = at(game.exports, "$place")?
+    let compiled = yes(own, "compiled")?
+    same(compiled, compiles, "Whether the package has machine code, which Blood can make for some computers,")?
+    let unpacked = ran("/usr/bin/unzip", ["-q", text(own, "artifact")?, "-d", folder.clone()], b.root, [])?
+    need(unpacked.code == 0, "The package does not unpack: ${unpacked.err}")?
+    let program = if b.darwin { "$folder/$title.app/Contents/MacOS/$title" } else { "$folder/$title" }
+    let assets = if b.darwin { "$folder/$title.app/Contents/Resources/game" } else { "$folder/game" }
+    if b.darwin {
+        let signed = ran("/usr/bin/codesign", ["--verify", "--strict", "$folder/$title.app"], b.root, [])?
+        need(signed.code == 0, "The app is not signed: ${signed.err}")?
+    }
+    let end = "Verified ${count(play, "inputs")?} recorded inputs, hash ${count(play, "hash")?}, in"
+    portable_watched(b, program, tape, "$end ${if compiled { "machine code" } else { "the interpreter" }}", true)?
+    if walk {
+        let page = "$assets/p1.rpi"
+        let bytes = bytes_of(page)?
+        overwritten(page, spoiled(bytes))?
+        portable_watched(b, program, tape, "damaged picture 1", false)?
+        overwritten(page, bytes)?
+    }
+    if compiled {
+        // An update brings another module. One with an extra note at its end plays the same, so only its bytes differ.
+        let file = "$assets/game.wasm"
+        let module = bytes_of(file)?
+        let noted = module.clone()
+        for byte in [0u8, 5, 4, 0x6e, 0x6f, 0x74, 0x65] { noted.push(byte) }
+        overwritten(file, noted)?
+        portable_watched(b, program, tape, "$end the interpreter", true)?
+        overwritten(file, module)?
+    }
+    // A sound recording that ends elsewhere, and one with a wrong byte.
+    let recorded = tape_read(project, bytes_of(tape)?)?
+    let other = tape_new(project, recorded.seed)?
+    other.version = recorded.version
+    other.profile = recorded.profile
+    for tick in recorded.ticks { other.add(tick.keys, tick.x, tick.y, tick.mail)? }
+    same(other.closed(recorded.hash), bytes_of(tape)?, "The recording written again")?
+    overwritten(tape, other.closed(recorded.hash ^ 1))?
+    portable_watched(b, program, tape, "Replay diverged", false)?
+    overwritten(tape, spoiled(other.closed(recorded.hash)))?
+    portable_watched(b, program, tape, "Invalid recording", false)?
+    "portable window verified ${count(play, "inputs")?} inputs${if compiled { " in machine code and after an update" } else { "" }} and refused two wrong recordings"
+}
+
+/// These bytes with another last one.
+priv fn spoiled(bytes: [u8]) -> Vec<u8> {
+    let other = bytes.to_vec()
+    other[other.len() - 1] ^= 1
+    other
+}
+
+/// The window plays a recording to its end, or refuses to, and says this.
+priv fn portable_watched(b: Bench, program: str, tape: str, says: str, well: bool) needs { std.sys.Process } fails { Wrong } {
+    let done = limited(b, 90, program, ["--watch", tape.clone()], [])?
+    let said = "${done.out}${done.err}"
+    need(done.signal == 0 && (done.code == 0) == well, "The window ended with ${done.code}, signal ${done.signal}: $said")?
+    need(said.contains(says), "The window should say '$says': $said")?
+}

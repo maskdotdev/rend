@@ -3,7 +3,7 @@
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 if [ "$#" -eq 2 ] && [ "$1" = --packages ]; then
-    exec node tests/games/portable.mjs "$@"
+    exec ./tools/checks/run portable "$@"
 fi
 full=false
 live=false
@@ -53,5 +53,5 @@ fi
 if "$live"; then
     node tests/games/background.mjs
     node tests/games/live.mjs
-    node tests/games/portable.mjs
+    ./tools/checks/run portable
 fi

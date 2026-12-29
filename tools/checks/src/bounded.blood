@@ -173,11 +173,11 @@ priv fn mac_save(game: std.json.Value, generation: u32, words: [u32]) -> Vec<u8>
 priv fn mac_words(file: [u8]) -> Vec<u32> { let all = words_of(file); all[3..3 + all[2].to_u64()].to_vec() }
 
 /// Plays three ticks in a real window. It has to start with this save and to end in the first room.
-priv fn mac_plays(mut m: Machine, app: str, home: str, words: [u32]) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+priv fn mac_plays(b: Bench, mut m: Machine, app: str, home: str, words: [u32]) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     m.reset(1, opening_of(words))?
     let recording = "$home/window.sat"
     let program = "$app/Contents/MacOS/${text(m.project, "title")?}"
-    let done = ran("/usr/bin/perl", ["-e", "alarm 30; exec { $$ARGV[0] } @ARGV or die", program], home, ["REND_SAVE_FOLDER=$home", "RECORDING=$recording", "EXPECTED_START=${m.hash()}"])?
+    let done = limited(b, 30, program, [], ["REND_SAVE_FOLDER=$home", "RECORDING=$recording", "EXPECTED_START=${m.hash()}"])?
     need(done.code == 0, "The window ended with ${done.code}, signal ${done.signal}. 3 is another start than ${shown(words)}. ${done.err}")?
     let recorded = tape_read(m.project, bytes_of(recording)?)?
     same(recorded.opening, opening_of(words), "The opening of the recording from the window")?
@@ -207,7 +207,7 @@ priv fn bounded_mac(b: Bench, game: std.json.Value) -> str needs { std.sys.Fs, s
         same(there(draft), early, "Whether the unfinished save is there")?
         // The real player must see the old or the new save, and whole, and start the recording with exactly that one.
         let big: Vec<u32> = [2, 3, 9, 0, 1, 5, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-        mac_plays(mut m, app, home, if early { NEAR.to_vec() } else { big })?
+        mac_plays(b, mut m, app, home, if early { NEAR.to_vec() } else { big })?
         if early {
             overwritten(files[0], old)?
             try { std.sys.Fs.remove(files[1])? } catch { e => fail file_trouble(e) }
@@ -217,14 +217,14 @@ priv fn bounded_mac(b: Bench, game: std.json.Value) -> str needs { std.sys.Fs, s
     let checkpoint = bytes_of(files[0])?
     same(mac_words(migrated)[0], 2, "The schema of the migrated save")?
     same(mac_words(checkpoint)[3], 1, "The room of the last save")?
-    mac_plays(mut m, app, home, mac_words(checkpoint))?
+    mac_plays(b, mut m, app, home, mac_words(checkpoint))?
     // A torn or changed newest file and an unfinished write must leave the migrated save playable.
     let changed = checkpoint.clone()
     changed[20] ^= 1
     for damaged in [checkpoint[..13].to_vec(), changed] {
         overwritten(files[0], damaged)?
         overwritten(draft, checkpoint[..19])?
-        mac_plays(mut m, app, home, mac_words(migrated))?
+        mac_plays(b, mut m, app, home, mac_words(migrated))?
         need(bytes_of(files[0])? == checkpoint, "The save after the recovery is another one")?
     }
     "The Mac window migrated, saved, recorded and opened again, also after two killed writes and a torn file."
