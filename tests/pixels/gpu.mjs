@@ -399,6 +399,23 @@ async function networkProbe(browser, project, previewOnly = false) {
       assert.equal(details,0)
       console.log("online: RGBA preview-only residency skipped detail through eviction and re-entry")
     } else console.log("online: one predicted prefix, first use with detail stalled, eviction and re-entry")
+    if (adaptive && !previewOnly) {
+      // A module failure can now arrive with a prefix in flight. It
+      // must end that request immediately, without waiting for timeout.
+      await page.addInitScript(() => {
+        const request = window.fetch
+        window.fetch = function(path, options) {
+          if (!String(path).endsWith(".mip")) return request.apply(this,arguments)
+          window.prefix = options.signal
+          return new Promise((_,reject) => prefix.addEventListener("abort", () => reject(prefix.reason)))
+        }
+        WebAssembly.instantiate = async () => { throw Error("Rejected game module") }
+      })
+      await page.reload()
+      await page.waitForFunction(() => !failure.hidden)
+      assert.match(await page.locator("#failure").textContent(), /Rejected game module/)
+      assert.equal(await page.evaluate(() => window.prefix?.aborted), true)
+    }
   } finally {
     release()
     await page.close()

@@ -415,7 +415,7 @@ node tests/pixels/mip-time.mjs --device-page 150
 
 Open the printed HTML in a foreground browser with WebGL 2. Use a local test server if the phone previews downloaded HTML without running it. Each command creates a separate page under `.rend/qa/`. The default picture is generated. Pass a local 2048 × 2048 WebP or PNG before the interval to test that file. The page contains the picture, so keep it private. No data leaves the page. Use the same file for each comparison.
 
-The test sends a synthetic key at the requested interval, checks the actual production draw list, waits for both GPU fences and the finest allocated mip, then displays the timings. Expand **Copyable measurements** to record the full result with the model, OS, browser, GPU, power mode and refresh rate. Keep fresh launches and reloads in separate groups. The inline measurement script adds some parsing work. No timing code ships in an ordinary export. A hidden page or failed startup gives no valid result.
+The test sends a synthetic key at the requested interval, checks the actual production draw list, waits for GPU completion of the title, first sprite, first pair and refined pair, then displays the timings. Expand **Copyable measurements** to record the full result with the model, OS, browser, GPU, power mode and refresh rate. Keep fresh launches and reloads in separate groups. The inline measurement script adds some parsing work. No timing code ships in an ordinary export. A hidden page or failed startup gives no valid result.
 
 On iOS 26.5 simulator Safari the page measured a 750 × 376 sprite buffer. A single 150 ms trial returned 65 ms to the title and 33 ms from request to sprite. With the generated PNG and immediate input, the first run in another simulator took 834 ms to the sprite. In a fresh repeat, upload passed at 116 ms after input. The first link took 55 completion queries over 1,019 ms, and the sprite fence signaled at 1,067 ms after input. Two more immediate runs of that page took 63 and 43 ms. These were separate launches in the same simulator.
 
@@ -489,6 +489,48 @@ A separate local harness compared `1c37fd3` with `6702610` using ten alternating
 | Chromium Metal, 4× CPU slowdown | 48.0 → 13.8 ms | 80.0 → 77.7 ms | 7/10 |
 
 The historical 898-tick Driftline replay also exercises this renderer. The full site test passed on Chromium Metal and WebKit. Stock headless Chromium used SwiftShader and missed the 18 s deadline under load before passing a separate run with the deadline unchanged. In an isolated diagnostic, the previous renderer finished in 20.9 and 28.8 s and the new renderer in 17.7 and 16.0 s. All four reached tick 898. These runs show the effect of load on a timed playback check. They are too few to establish a change in steady-state speed.
+
+#### Time to both opening pictures
+
+Blood compiles the game's prefetch list into a table. The adaptive web player starts the first predicted preview while the game module loads. The first residency decision can reuse that ticket, replace it or cancel it. No prediction owns GPU storage or sends a message. The first live press in a waiting session starts Blood's clock at the next refresh, even when no tick was due. It runs one ordinary recorded step, with no catch-up for time on the title. When the display shows whole frames, the complete first batch can use Blood's existing quarter-tick allowance. A partial batch still goes through on the ordinary tick. Watching a recording and running the demo keep their usual clocks.
+
+We compared `d45458b` and `2d269bc` on the same M5 Pro using Walk. We served the offline HTML with gzip over loopback, started a fresh browser process for every trial and rotated the order of the three players. Each used an 800 × 400 viewport, seed 2, immediate input and the regular drawing buffer. The third player uses PixiJS 8.15.0 and the same 256 × 256 BC3 preview. It stops after the first pair. These are medians of 12 launches per player in milliseconds, with 65% median CPU idle. A fresh process can still have a warm driver cache.
+
+| Browser | Rend from input, before → after | Rend from navigation, before → after | Preview-only PixiJS from navigation | Worst new Rend input |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium Metal | 39.2 → 17.9 | 84.0 → 62.8 | 56.6 | 23.6 |
+| WebKit | 43.5 → 27.0 | 71.0 → 56.5 | 44.5 | 36.0 |
+| Chromium Metal with 4× CPU slowdown | 45.9 → 18.1 | 144.4 → 113.9 | 142.9 | 30.2 |
+
+All 36 new pairs finished within 50 ms of requested input. Only two finished within 50 ms of navigation. Compare each change within the same run. The historical 114.5 and 90.5 ms results came from another session. They compared the same preview resolution. Neither included a requirement to finish the finer draw.
+
+Walk normally draws an 8 × 8 crop. Add `--full-texture` to the [timing probe](../tests/pixels/mip-time.mjs) to draw the entire 2048 × 2048 source into the left 400 × 400 area. With `--completion`, fence the first draw of the left sprite, both sprites and both after the finest allocated level passes its upload check. A single draw can satisfy multiple milestones. `requestToPair` and `requestToDetail` include late input delivery. `pairToDetail` measures the gap within each launch. A timer polls each fence every 4 ms, so a blocked browser can delay the observed completion. Physical scan-out requires separate evidence.
+
+```sh
+node tests/pixels/mip-time.mjs 0 --full-texture --startup --completion --production
+node tests/pixels/mip-time.mjs 0 --full-texture --device-page
+node tests/pixels/mip-time.mjs 150 --full-texture --device-page
+```
+
+The commands generate a PNG. For the following measurements, a local WebP preceded the interval on the command line. Use the same source across builds. At a 4 MiB residency target these browsers held a 256² preview and reached 1024². The second PixiJS prototype also refines after submitting the first pair. It resizes the WebP to 1024² with browser bitmap decoding and uses RGBA. Its final image alone takes 4 MiB. Rend uses a BC3 chain of 1,376,256 bytes for that picture. Filtering, decoder work, recording and memory management differ. Compare the visible milestones within this scene.
+
+| Full picture, 12 launches each | Rend input to pair | Rend input to refined pair | Rend pair to refinement, after | Refining PixiJS input to pair / refined pair |
+| --- | ---: | ---: | ---: | ---: |
+| Chromium Metal | 38.2 → 18.7 | 115.7 → 100.7 | 82.2 | 11.8 / 70.4 |
+| WebKit | 43.5 → 28.0 | 209.5 → 191.5 | 165.0 | 53.0 / 56.0 |
+| Chromium Metal with 4× CPU slowdown | 44.3 → 17.8 | 128.1 → 108.5 | 91.0 | 38.1 / 189.6 |
+
+In untimed readbacks the 800 × 400 RGBA buffers matched the original player exactly at each stage in each browser. Independently decode the opaque WebP with libwebp and average the source pixels by covered area at 400 × 400. Across the left picture the mean absolute RGB error fell from 5.107 to 2.841 on a 0–255 scale, and PSNR rose from 29.52 to 34.74 dB. The finer level has 16 times the texels. The error reduction describes this one picture.
+
+The original adaptive HTML grew from 697,129 to 697,631 bytes, or 526,308 to 526,803 with gzip. Quiver changed by −5 raw bytes and Foxfire by −268. Over eight separate alternating pairs, the median sampled Chromium renderer peak in the first second was 138.7 → 132.9 MiB. Sample every 30 ms and verify the renderer process stays the same. This excludes the GPU process and can miss short peaks. The observed texture allocations stayed the same.
+
+With 150 ms to settle, six paired launches per browser gave 37.5 → 27.2 ms from request to both sprites on Chromium Metal, 30 → 32 ms on WebKit and 31.4 → 26.1 ms on throttled Metal. With the machine busier at 7% median CPU idle, a further 24 WebKit pairs gave 32 → 33 ms at the median and 54 → 39 ms at worst. This remains a small delayed-input regression.
+
+WebKit finished all six additional local-file pairs. A trace confirmed that the page decoded both files when the worker could not open the blobs. With SwiftShader and 4× CPU slowdown, six immediate local-file pairs improved from 545.4 to 163.5 ms at the median. All twelve trials missed 50 ms. A second five-run check of the updated build using the production probe also missed the target, at 135.5 ms median.
+
+Run `node tests/pixels/opening.mjs` for controlled refreshes with two taps and a withheld decode. Run `node tests/pixels/gpu.mjs --adaptive --browser` for early request order, startup cancellation, stalled detail, pressure and eviction. The compact variant checks fresh browser tapes in native Blood and independent Wasm.
+
+Next, compare fresh and repeated driver launches, including cache invalidation after shader changes. Measure SDL video startup and window creation independently from first draw. One separate compact macOS probe spent 78.6 ms starting video and 41.0 ms opening the window before the GL context, with first readback at 158.5 ms. For support claims, run the offline probes and the native player on physical older devices, record refresh rate, power mode and GPU format, and report cold and resumed results separately.
 
 #### Artwork measurements
 
