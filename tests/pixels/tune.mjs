@@ -1,10 +1,10 @@
 // node tests/pixels/tune.mjs [PART...]
 // Asks ./rend tune for goals whose answers are known. The odds of coin/coin.blood follow from its constants, so every
-// answer can be judged without playing it. Without a name, three parts run at a time, each in its own process.
+// answer can be judged without playing it. Without a name, three processes share the work.
 import { assess } from "./assess.mjs"
 import assert from "node:assert/strict"
 import { execFile, execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
@@ -21,9 +21,14 @@ import { forget, moth, tidy, unique } from "./moth.mjs"
 const root = fileURLToPath(new URL("../../", import.meta.url))
 process.chdir(root)
 
+// Same package in a fresh source folder each time. Only this process
+// uses its compiler cache. Each goal, patch and proof still runs anew.
+const coinName = unique("coin")
 function coin(extra = {}) {
   mkdirSync(join(root, ".rend/qa"), { recursive: true })
-  const home = mkdtempSync(join(root, ".rend/qa/coin-")), name = unique("coin")
+  const home = mkdtempSync(join(root, ".rend/qa/coin-")), name = coinName
+  // Previous goals may have written patches. A goal already met must leave no output.
+  rmSync(join(root, ".rend/tune", name), { recursive: true, force: true })
   forget(home, ...["workers", "pixels", "tune"].map(folder => join(root, ".rend", folder, name)))
   mkdirSync(join(home, "src"))
   writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
@@ -204,8 +209,16 @@ const parts = {
 const chosen = process.argv.slice(2), unknown = chosen.find(name => !parts[name])
 if (unknown) throw Error(`Choose ${Object.keys(parts).join(", ")}`)
 if (!chosen.length) {
-  const left = Object.keys(parts), run = name => new Promise(done => spawn(process.execPath, [fileURLToPath(import.meta.url), name], { stdio: "inherit" }).once("exit", done))
-  await Promise.all([1, 2, 3].map(async () => { while (left.length) if (await run(left.shift()) !== 0) process.exitCode = 1 }))
+  const groups = [[], [], []]
+  Object.keys(parts).forEach((name, i) => groups[i % groups.length].push(name))
+  await Promise.all(groups.filter(group => group.length).map(group => new Promise((done, fail) => {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...group], { stdio: "inherit" })
+    child.once("error", fail)
+    child.once("exit", code => {
+      if (code !== 0) process.exitCode = 1
+      done()
+    })
+  })))
 }
 try {
   for (const name of chosen) {
