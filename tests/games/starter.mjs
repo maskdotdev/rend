@@ -307,6 +307,8 @@ async function failures() {
   }
   writeFileSync(settings, config)
   assert.equal(JSON.parse(await rend("replay", folder, loss, "--json")).outcome, "loss")
+  const steered = kept("steered.lantern")
+  await report("playtest", folder, "--policy", "pilot", "--seed", 1, "--save", steered)
 
   // The preview keeps the last game that worked, and takes the repaired one.
   const child = spawn(launcher, ["dev", folder, "--target", "web", "--no-open", "--json"], { cwd: outside, stdio: ["ignore", "pipe", "ignore"] })
@@ -329,9 +331,10 @@ async function failures() {
     await once(child, "close")
   }
 
-  // The recording belongs to the rules before that edit.
+  // Whoever never moved ends the same at any speed. The run that steered belongs to the rules before that edit.
+  assert.equal(JSON.parse(await rend("replay", folder, loss, "--json")).outcome, "loss")
   for (const more of [[], ["--sheet", kept("old.png")]]) {
-    const old = await failed(["replay", folder, loss, ...more, "--json"])
+    const old = await failed(["replay", folder, steered, ...more, "--json"])
     assert.match(old.error, /^Replay diverged from the recorded state\./)
     assert.match(old.cause, /changed since this run was recorded/)
     assert.match(old.next, /^Undo the last edit to the rules, or record this version with /)

@@ -74,7 +74,7 @@ A fork replaces one input and lets a bot play on. The original recording stays a
 
 With `GLIDE` at 1500 the new run wins with 870 points. `replay` plays it again from the first input and compares the final world. The sheet shows nine moments, so look at it after every change to the picture. The last command plays the recording in the browser, and any key takes over.
 
-A recording belongs to the rules it was made with. After a later edit to the rules or the fields of `World`, `replay` stops and tells you to undo the edit or record again. A change to the picture keeps every recording.
+A recording belongs to the rules it was made with. If a later edit to the rules or the fields of `World` changes how the run ends, `replay` stops and tells you to undo the edit or record again. A change to the picture keeps every recording.
 
 ## Give it to someone
 
