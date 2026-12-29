@@ -83,6 +83,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "share-page" && args.len() == 5 { return share_page(root, args[3], args[4])? }
     if op == "dev-build" && args.len() == 8 { return dev_build(root, args[3], args[4], args[5] == "native", args[6], args[7])? }
     if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, path_read(path_join(root, HTML_TAPE))?)? }
+    if op == "session-header" && args.len() == 3 { return portable_headed(args[0], player_settings()?)? }
     if op == "page-pictures" && args.len() == 3 { return html_picture_paths(root, player_settings()?)?.encode() }
     if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
     if op == "art-icon" && args.len() == 3 { return art_icon(root, player_settings()?)? }
@@ -167,6 +168,13 @@ priv fn run(args: [str]) -> u8
         if args.len() > 3 && args[2] == "page-convert" {
             let input = std.sys.Stdio.read_all_bytes(32 << 20)?
             std.sys.Stdio.write_out(pages_convert(args[0], args[3..], input)?)?
+            return 0
+        }
+        if args.len() == 3 && args[2] == "portable-art" {
+            // The artwork of a game with sprites, as its package carries it.
+            let game = std.json.object()
+            game.push("presentation", .Bool { value: true })
+            std.sys.Stdio.write_out(portable_art((move game).finish(), std.sys.Stdio.read_all_bytes(32 << 20)?.into_vec())?)?
             return 0
         }
         if args.len() == 3 && args[2] == "web-colors" {

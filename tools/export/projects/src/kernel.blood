@@ -17,7 +17,7 @@ pub fn unbake(data: [u8], mut out: [u32], w: u32, h: u32, expand: u32, crc: u32)
 "#
 
 /// What to compile, as the folder under .rend/pixels, the name in messages and the compiler's arguments. `target` is a
-/// module for the "web" or for the "portable" interpreter, a "native" library, which gets a header, or a "program". One can
+/// module for the "web" or for the "portable" interpreter, a library with a header, "native" or for a device, or a "program". One can
 /// link a finished `library`, which it finds as lib/libgame.a.
 priv struct Kernel { home: str, title: str, files: Map<str, str>, entry: str, target: str, args: Vec<str>, output: str, library: str = "" }
 
@@ -175,7 +175,7 @@ priv fn kernel_stream(root: str, target: str, blocks: bool, baked: bool, adaptiv
     args.append_cloned(more)
     let output = match target { "scalar" => "decode.wasm", "macos-x64" => "stream.dylib", "windows-arm64" => "stream.dll", _ => "decode.a" }
     Kernel { home: "image_stream/$target", title: "The picture decoder", files, entry: "image_stream.unpack",
-        target: if target == "scalar" { "portable" } else { "native" }, args, output }
+        target: if target == "scalar" { "portable" } else if target == "windows-arm64" { target.clone() } else { "native" }, args, output }
 }
 
 /// Answers a host that asks for one of these by name. `flags` lists what a variant can do, with commas between.

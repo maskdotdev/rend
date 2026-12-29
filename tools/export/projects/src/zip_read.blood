@@ -74,6 +74,8 @@ priv fn zip_take(data: [u8], entry: ZipEntry) -> Vec<u8> fails { Invalid } {
     let from = data[entry.at..entry.at + entry.packed]
     let bytes: Vec<u8> = if entry.method == 0 { from.to_vec() } else { [] }
     if entry.method != 0 {
+        // Deflate packs at most 258 bytes into two bits. Believe no larger promise.
+        if entry.size / 1032 > entry.packed { fail Invalid { message: "'${entry.name}' does not unpack" } }
         let options = std.compress.deflate.Options { max_out: entry.size, max_blocks: 1048576, size_hint: entry.size }
         let done = try { std.compress.deflate.inflate_consumed_into(from, options, std.compress.deflate.WINDOW, mut bytes)? } catch {
             _ => fail Invalid { message: "'${entry.name}' does not unpack" }
