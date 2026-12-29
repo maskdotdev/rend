@@ -1,6 +1,6 @@
 // Play from the title with the same buttons as the browser. No test profile
 // grants a seal, and no write to the world or the input history skips a gate.
-import { Tape, openTape, play, summary, worldHash } from "../../tools/riftfall/world.mjs"
+import { Tape, openTape, play, summary, worldHash } from "./world.mjs"
 
 const MODE = 0, ROOM = 5, BANK = 6, MUTE = 9, SELECTED = 10, ECLIPSE = 78, SEALS = 291, DUNGEON = 292
 const PLAY = 1, DRAFT = 2, LOSS = 4, WIN = 5, MAP = 8
