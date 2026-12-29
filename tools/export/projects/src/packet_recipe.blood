@@ -1,26 +1,9 @@
 namespace projects
 
-// File recipes and the canvas host share the same atlas writer. A recipe never
+// File recipes and the canvas reference in tests/canvas-art.mjs share the same atlas writer. A recipe never
 // executes a module or follows a path out of the project's assets directory.
-priv fn recipe_list(recipe: std.json.Value, name: str) -> Vec<std.json.Value> fails { Invalid } {
-    if !has(recipe, name) { return [] }
-    let .List { items } = field(recipe, name) else { fail packet_invalid("$name must be a list") }
-    [v.clone() for v in items.view_of()]
-}
-
-priv fn recipe_file(root: str, home: str, file: str, suffix: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    let folder = path_join(home, "assets")
-    let path = path_join(folder, file)
-    if !file.ends_with(suffix) || file.starts_with("/") || file.contains("\\") || file.split("/").contains("..") ||
-        !path.starts_with("${folder}/") { fail packet_invalid("Expected a $suffix file inside assets: $file") }
-    path_inside(root, path, home)?
-    packet_read(root, path)?
-}
-
-priv fn recipe_whole(obj: std.json.Value, name: str, low: u64, high: u64) -> u64 fails { Invalid } {
-    let n = field(obj, name).as_u64() ?? fail packet_invalid("Missing or invalid $name")
-    if n < low || n > high { fail packet_invalid("Expected $name between $low and $high") }
-    n
+priv fn recipe_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
 }
 
 priv fn recipe_sound(mut data: std.bytes.Bytes, wav: [u8], rate: u64, name: str) fails { Invalid } {
@@ -99,118 +82,81 @@ priv fn recipe_visible(x: u64, y: u64, w: u64, h: u64, radius: u64) -> bool {
     dx+dy <= 2*radius
 }
 
-priv fn recipe_pack(root: str, home: str, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
-    let config = path_join(home, "assets/pack.json")
-    path_inside(root, config, home)?
-    let recipe = read_settings(root, config)?
-    if !recipe.is_object() { fail packet_invalid("Expected an artwork recipe in $config") }
-    if has(recipe, "prepared") { fail packet_invalid("Provide the recipe output with --art FILE.rpk") }
-    for key in core_keys(recipe) {
-        if !core_among(["sprites","sounds","backdrops","fonts"], key) { fail packet_invalid("Unknown recipe field $key") }
-    }
-    let fonts = recipe_list(recipe, "fonts")?
-    let plates = recipe_list(recipe, "backdrops")?
-    let sounds = recipe_list(recipe, "sounds")?
-    let audio = field(game, "audio")
-    if plates.len() > 6 || sounds.len() > 12 || sounds.len() != (field(audio, "count").as_u64() ?? 0) {
-        fail packet_invalid("Check the backdrop and sound counts in $config")
-    }
+/// The packed block of the game in `folder`, an absolute path. Its first 32 bytes count what the four parts take
+/// before and after compression. `pictures_only` gives the trimmed sprites and glyphs instead.
+priv fn recipe_pack(root: str, folder: str, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    recipe_block(root, recipe_parts(folder, game)?, game, pictures_only)?
+}
+
+priv fn recipe_block(root: str, parts: RecipeParts, game: std.json.Value, pictures_only: bool) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    let config = parts.path.clone()
+    if parts.prepared { fail packet_invalid("$config needs its prepared art") }
     let tiles = std.bytes.Bytes.new()
     let count = 0u64
-    let sprites = recipe_list(recipe, "sprites")?
-    for number in 0..sprites.len() {
-        let sheet = sprites[number]
-        let where = "$config: sprites[$number]"
-        for key in core_keys(sheet) {
-            if !core_among(["file","width","height","count","diamond","smooth","scaled"], key) {
-                fail packet_invalid("Unsupported sprite field $key in $config")
-            }
-        }
-        let smooth = if has(sheet,"smooth") {
-            field(sheet,"smooth").as_bool() ?? fail packet_invalid("smooth must be true or false")
-        } else { false }
-        // Canvas filters transparent borders even when the dimensions match.
-        let name = explain_text(sheet, "file")
-        let w = recipe_whole(sheet, "width", 1, 4096)?
-        let h = recipe_whole(sheet, "height", 1, 4096)?
-        let grid = RecipeGrid { width: w, height: h, w, h, smooth, webp: name.ends_with(".webp") }
-        if has(sheet,"scaled") {
-            let sides = recipe_list(sheet,"scaled")?
-            if sides.len() != 2 { fail packet_invalid("Expected two scaled dimensions") }
-            grid.w = sides[0].as_u64() ?? 0
-            grid.h = sides[1].as_u64() ?? 0
-            if grid.w == 0 || grid.h == 0 || grid.w > 4096 || grid.h > 4096 { fail packet_invalid("Invalid scaled dimensions") }
-        }
-        let image = if name.ends_with(".webp") {
-            recipe_webp(name, recipe_file(root, home, name, ".webp")?)?
-        } else {
-            let bytes = recipe_file(root, home, name, ".png")?
-            try { texture_png(bytes, name)? } catch {
-                Invalid { message } => fail packet_invalid("Cannot read $name: $message")
-            }
-        }
-        if image.width % w != 0 || image.height % h != 0 { fail packet_invalid("$where: $w × $h frames do not divide the ${image.width} × ${image.height} sheet $name") }
-        let total = image.width/w * (image.height/h)
-        let n = if has(sheet,"count") { recipe_whole(sheet,"count",1,65535)? } else { total }
-        if n > total { fail packet_invalid("$where.count is $n but the sheet has $total frames") }
-        let diamond = field(sheet,"diamond")
-        if has(sheet,"diamond") { media_fields(diamond,"diamond",["frame","radius"],[])? }
-        let frame = if has(sheet,"diamond") { recipe_whole(diamond,"frame",0,65534)? } else { n }
-        if has(sheet,"diamond") && frame >= n { fail packet_invalid("$where.diamond.frame must be below $n") }
-        let radius = if frame < n { recipe_whole(diamond,"radius",1,8192)? } else { 0u64 }
-        for i in 0..n {
-            let cut = if i == frame { radius } else { 0u64 }
-            if smooth {
-                let filtered = recipe_smooth(image, i, grid)?
-                recipe_tile(mut tiles, filtered, i, grid, cut, where)?
-            } else { recipe_tile(mut tiles, image, i, grid, cut, where)? }
-            if tiles.len() > 32 << 20 { fail packet_invalid("Too many sprite pixels") }
-        }
-        count += n
-    }
+    for sheet in parts.sprites { count += recipe_tiles(parts.assets, sheet, mut tiles)? }
+    let glyphs = 95*parts.fonts.len()
     let data = std.bytes.Bytes.new()
     // Quad presenters place the same trimmed cells in their own atlas. Send
     // just counts and descriptors, without touching audio or backdrops.
     if pictures_only {
         data.push_u32_le(count.to_u32())
-        data.push_u32_le((95*fonts.len()).to_u32())
+        data.push_u32_le(glyphs.to_u32())
         data.push_bytes(tiles.view_of())
-        recipe_fonts(root, home, fonts, mut data)?
+        recipe_fonts(root, parts, mut data)?
         if data.len() > 32 << 20 { fail packet_invalid("Picture cells exceed 32 MiB") }
         return data.view_of().to_vec()
     }
-    for n in [single_number(game,"width"),single_number(game,"height"),plates.len(),count,95*fonts.len(),sounds.len()] { data.push_u32_le(n.to_u32()) }
-    for item in plates {
-        let bytes = recipe_file(root,home,item.as_str() ?? "",".mrl")?
+    let plates = parts.backdrops.len()
+    for n in [single_number(game,"width"),single_number(game,"height"),plates,count,glyphs,parts.sounds.len()] { data.push_u32_le(n.to_u32()) }
+    for name in parts.backdrops {
+        let bytes = recipe_read(path_join(parts.assets, name))?
         data.push_u32_le(bytes.len().to_u32())
         data.push_bytes(bytes)
     }
     data.push_bytes(tiles.view_of())
-    recipe_fonts(root, home, fonts, mut data)?
-    for sound in sounds {
-        let rate = recipe_whole(audio,"rate",8000,48000)?
-        let _ = recipe_whole(audio,"table",24,24)?
-        let name = sound.as_str() ?? ""
-        recipe_sound(mut data, recipe_file(root,home,name,".wav")?,rate,name)?
-    }
+    recipe_fonts(root, parts, mut data)?
+    for name in parts.sounds { recipe_sound(mut data, recipe_read(path_join(parts.assets, name))?, parts.rate, name)? }
     let reader = CellInput { data: move data }
     try { cell_pack(mut reader)? } catch {
         Invalid { message } => {
-            for i in 0..sounds.len() {
+            for i in 0..parts.sounds.len() {
                 let prefix = "Clip $i "
-                if message.starts_with(prefix) {
-                    let file = sounds[i].as_str() ?? ""
-                    fail packet_invalid("$config: $file ${message[prefix.len()..]}")
-                }
+                if message.starts_with(prefix) { fail packet_invalid("$config: ${parts.sounds[i]} ${message[prefix.len()..]}") }
             }
-            for i in 0..plates.len() {
+            for i in 0..plates {
                 let prefix = "Backdrop $i "
-                if message.starts_with(prefix) {
-                    let file = plates[i].as_str() ?? ""
-                    fail packet_invalid("$config: Cannot read $file: ${message[prefix.len()..]}")
-                }
+                if message.starts_with(prefix) { fail packet_invalid("$config: Cannot read ${parts.backdrops[i]}: ${message[prefix.len()..]}") }
             }
             fail packet_invalid("$config: $message")
         }
     }
+}
+
+/// Adds the frames of a sheet and says how many it has.
+priv fn recipe_tiles(assets: str, sheet: RecipeSheet, mut tiles: std.bytes.Bytes) -> u64 needs { std.sys.Fs } fails { Invalid } {
+    let where = sheet.where.clone()
+    let name = sheet.file.clone()
+    let w = sheet.width
+    let h = sheet.height
+    let webp = name.ends_with(".webp")
+    let bytes = recipe_read(path_join(assets, name))?
+    let image = if webp { recipe_webp(name, bytes)? } else {
+        try { texture_png(bytes, name)? } catch { Invalid { message } => fail packet_invalid("Cannot read $name: $message") }
+    }
+    if image.width % w != 0 || image.height % h != 0 {
+        fail packet_invalid("$where has $w × $h frames, which do not divide the ${image.width} × ${image.height} sheet $name")
+    }
+    let total = image.width/w * (image.height/h)
+    let count = if sheet.count > 0 { sheet.count } else { total }
+    if count > total { fail packet_invalid("$where.count is $count but the sheet has $total frames") }
+    if sheet.radius > 0 && sheet.frame >= count { fail packet_invalid("$where.diamond.frame must be below $count") }
+    let grid = RecipeGrid { width: w, height: h, w: sheet.w, h: sheet.h, webp, smooth: sheet.smooth }
+    for i in 0..count {
+        let radius = if i == sheet.frame { sheet.radius } else { 0u64 }
+        // Canvas filters transparent borders even when the dimensions match.
+        if grid.smooth { recipe_tile(mut tiles, recipe_smooth(image, i, grid)?, i, grid, radius, where)? }
+        else { recipe_tile(mut tiles, image, i, grid, radius, where)? }
+        if tiles.len() > 32 << 20 { fail packet_invalid("Too many sprite pixels") }
+    }
+    count
 }

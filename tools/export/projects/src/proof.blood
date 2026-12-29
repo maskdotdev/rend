@@ -79,6 +79,7 @@ priv fn proof_session(note: std.json.Value, candidate: ProofCandidate, file: str
     }
     let .Some(package) = own else { fail Invalid { message: "the candidate has no $key package" } }
     if package.sha256 != artifact { fail Invalid { message: "it used another build of $key" } }
+    if !package.intact { fail Invalid { message: "the $key package differs from its receipt" } }
     let input = proof_text(note, "input")
     let hardware = proof_text(note, "hardware")
     if !core_among(["person", "automated"], input) || !core_among(["physical", "simulator"], hardware) {
@@ -221,10 +222,13 @@ priv fn proof_checked(report: std.json.Value, candidate: ProofCandidate, file: s
         let row = results.at(i) ?? .Null
         let key = proof_text(row, "target")
         let own = false
-        for package in candidate.packages { if package.key == key && package.sha256 == proof_text(row, "sha256") { own = true } }
+        let whole = true
+        for package in candidate.packages {
+            if package.key == key && package.sha256 == proof_text(row, "sha256") { own = true; whole = package.intact }
+        }
         out.push(ProofEvidence {
-            target: proof_target(key), stage: "replayed", state: if own { .Proven } else { .Stale }, device: "this computer", at: proof_text(report, "at"),
-            file: file.clone(), text: if own { "$ticks ticks from the package end in $hash" } else { "it checked another build" },
+            target: proof_target(key), stage: "replayed", state: if own && whole { .Proven } else { .Stale }, device: "this computer", at: proof_text(report, "at"),
+            file: file.clone(), text: if !own { "it checked another build" } else if !whole { "the file has changed since" } else { "$ticks ticks from the package end in $hash" },
         })
     }
     out

@@ -25,6 +25,7 @@
 #   ./rend pace GAME       measure how smoothly a device shows a game at its full resolution
 #   ./rend proof GAME      say what an exported version has shown on real devices and what is still open
 #   ./rend line SERVER     put a slow, uneven or breaking line between your page and its server
+#   ./rend bundle FILE     put a web module and all that it imports into one short file
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play Fractara on Mac and web, or search from the terminal
@@ -34,7 +35,7 @@
 #   ./rend ota game ...    sign and activate a game update
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
-#   ./rend tools native    check the Clang that Blood would use and print it. Try wasm or bun too
+#   ./rend tools native    check the Clang that Blood would use and print it. Try wasm too
 #
 # GAME is a name from ./rend games, or the path of a game's folder anywhere. A path has a slash or is just "." or "..".
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
@@ -148,18 +149,16 @@ if [ "${1:-}" = tools ]; then
             need_wasm
             node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' 2>/dev/null ||
                 die 'Install Node.js 20 or newer and put node on PATH.'
-            "$root/rend" tools bun >/dev/null
             "$root/rend" blood-path --prepare >/dev/null
-            printf 'Ready for ./rend new, dev and web export (Blood %s, %s, %s, Node %s, Bun %s)\n' \
-                "$blood_version" "$clang" "$wasm_ld" "$(node --version)" "$(bun --version)" ;;
+            printf 'Ready for ./rend new, dev and web export (Blood %s, %s, %s, Node %s)\n' \
+                "$blood_version" "$clang" "$wasm_ld" "$(node --version)" ;;
         2:native) need_clang 16 'Native builds'; printf '%s\n' "$clang" ;;
         # The checks also build code that Clang 16 and 17 reject.
         2:check) need_clang 18 'The checks'; printf '%s\n' "$clang" ;;
         2:wasm) need_wasm; printf '%s\n%s\n' "$clang" "$wasm_ld" ;;
         # Quick when the linker exists. An old Clang is the first thing to fix when it does not.
         2:wasm-ld) select_wasm_ld || need_wasm; printf '%s\n' "$wasm_ld" ;;
-        2:bun) command -v bun || die 'Web pages need Bun. Install it from https://bun.sh and put bun on PATH.' ;;
-        *) die 'Usage: ./rend tools native|check|wasm|wasm-ld|bun|starter' ;;
+        *) die 'Usage: ./rend tools native|check|wasm|wasm-ld|starter' ;;
     esac
     exit
 fi
@@ -199,10 +198,22 @@ is_game() {
 recording_command=
 game_command=
 case ${1:-} in
-    inspect|fork|check|tune|render) recording_command=1 ;;
-    run|runs) game_command=1 ;;
+    inspect|fork|check|tune|render|runs|share) recording_command=1 ;;
+    run) game_command=1 ;;
     # Only a note replays a recording, which needs the compiler.
     proof) if [ "${2:-}" = note ]; then recording_command=1; fi ;;
+    # Without a game these open and drive the shell and its page.
+    dev|live)
+        case $1/${2:-} in
+            dev/-*|live/-*) ;;
+            live/*) if is_game "${2:-}"; then recording_command=1; fi ;;
+            dev/[a-z]*|dev/*/*|dev/.|dev/..) recording_command=1 ;;
+        esac
+        case "$recording_command $* " in
+            1*" --server "*|1*" --duo "*)
+                command -v node >/dev/null 2>&1 || die 'The development server of a game requires Node.js 20 or newer.'
+                exec node "$root/tools/pixels/server.mjs" "$@" ;;
+        esac ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay)
         if [ ! -f "${2:-}" ] && is_game "${2:-}"; then
@@ -210,7 +221,9 @@ case ${1:-} in
             previous=
             for arg in "$@"; do
                 case "$previous/$arg" in
-                    */--frame|*/--frame=*|*/--sheet|*/--sheet=*|*/--rematch|*/--evidence|*/--browser|*/--target=web|*/--target=macos|*/--target=both|--target/web|--target/macos|--target/both) game_command=1 ;;
+                    # None of these opens a player, and the Blood command says so.
+                    */--sheet|*/--sheet=*|*/--practice|*/--practice=*|*/--rules|*/--rules=*) game_command=; break ;;
+                    */--rematch|*/--evidence|*/--browser|*/--target=web|*/--target=macos|*/--target=both|--target/web|--target/macos|--target/both) game_command=1 ;;
                 esac
                 previous=$arg
             done
@@ -221,11 +234,6 @@ if [ -n "$game_command" ]; then
     exec node "$root/tools/pixels/cli.mjs" "$@"
 fi
 case ${1:-} in
-    share)
-        command -v node >/dev/null 2>&1 || die 'Sharing requires Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/pixels/share.mjs" "$@"
-        ;;
     devices)
         command -v node >/dev/null 2>&1 || die 'Comparing devices requires Node.js 20 or newer.'
         shift
@@ -235,11 +243,6 @@ case ${1:-} in
         command -v node >/dev/null 2>&1 || die 'Measuring a game requires Node.js 20 or newer.'
         shift
         exec node "$root/tools/pixels/pace.mjs" "$@"
-        ;;
-    line)
-        command -v node >/dev/null 2>&1 || die 'A line to a server requires Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/pixels/line.mjs" "$@"
         ;;
     riftfall)
         command -v node >/dev/null 2>&1 || die 'Riftfall commands require Node.js 20 or newer.'
@@ -261,13 +264,10 @@ case ${1:-} in
         exec node "$root/tools/ota/cli.mjs" "$@"
         ;;
     dev|live)
-        command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
-        case $1/${2:-} in
-            dev/-*|live/-*) ;;
-            live/*) if is_game "${2:-}"; then shift; exec node "$root/tools/pixels/live.mjs" "$@"; fi ;;
-            dev/[a-z]*|dev/*/*|dev/.|dev/..) shift; exec node "$root/tools/pixels/preview.mjs" "$@" ;;
-        esac
-        exec node "$root/tools/preview/cli.mjs" "$@"
+        if [ -z "$recording_command" ]; then
+            command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
+            exec node "$root/tools/preview/cli.mjs" "$@"
+        fi
         ;;
 esac
 
@@ -292,17 +292,6 @@ with_lock() {
 with_build_lock() {
     with_lock build "$@"
 }
-
-# Serialize access to the platform build caches. Blood still takes its own short build lock.
-if [ "${1:-}" = export ]; then
-    command -v node >/dev/null 2>&1 || die 'Exports require Node.js 22.16 or newer.'
-    shift
-    case ${1:-} in
-        help|--help|-h|check) exec node "$root/tools/export/cli.mjs" "$@" ;;
-    esac
-    with_lock export node "$root/tools/export/cli.mjs" "$@"
-    exit
-fi
 
 is_pinned() {
     toolchain=$("$1" --version 2>/dev/null </dev/null) || return 1
@@ -434,13 +423,13 @@ build_if_needed() {
 # A game needs no entry in workspace.blood, so its tests run in a private one.
 test_game() {
     # Packages are prepared there too, so another game's manifest cannot stop this one.
-    root=$(node "$root/tools/pixels/test.mjs" "$1") || exit 1
+    root=$("$projects" "$root" "$(pwd -P)" test "$1") || exit 1
     cd "$root"
     shift
     run_blood_compiler test "$@"
 }
 
-# The resolver has no dependencies. Hash only its production sources, never game data.
+# These tools have no dependencies. Hash only its production sources, never game data.
 # Compile in isolation so even an invalid workspace can be diagnosed by "games".
 # Keep the warm host lookup in tools/export/resolver.mjs byte-for-byte equivalent.
 projects_key() (
@@ -457,38 +446,52 @@ projects_key() (
     printf '%s\n' "${digest%% *}"
 )
 
-select_projects() {
+# select_tool NAME FOLDER
+select_tool() {
     # The resolver cache and worker target must describe the same host.
     project_platform=$(uname -sm) || die 'could not identify host'
-    key=$(projects_key "$root/tools/export/projects") || die 'could not read project tool sources'
-    projects=$state/projects/$key/projects
+    key=$(projects_key "$root/$2") || die "could not read the sources of $2"
+    tool=$state/$1/$key/$1
+}
+
+select_projects() {
+    select_tool projects tools/export/projects
+    projects=$tool
+}
+
+# build_tool NAME FOLDER. The package has the tool's name and needs no other.
+build_tool() {
+    select_tool "$1" "$2"
+    [ ! -x "$tool" ] || return 0
+    need_clang 16 'Native builds'
+    # This workspace has a single writer under the tool's lock. Replace
+    # its entire input set (including deletions) while retaining Blood's
+    # incremental cache. Never execute anything out of the staging tree.
+    name=$1
+    folder=$2
+    stage=$state/$name/.workspace
+    mkdir -p "$stage"
+    rm -rf "$stage/$name" "$stage/resolver"
+    printf 'Workspace { members: ["%s"] }\n' "$name" > "$stage/workspace.blood"
+    mkdir -p "$stage/$name/src"
+    cp "$root/$folder/package.blood" "$stage/$name/"
+    set --
+    for file in "$root/$folder"/src/*.blood; do
+        case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
+    done
+    cp "$@" "$stage/$name/src/"
+    built=$(projects_key "$stage/$name")
+    (cd "$stage" && "$blood" build "$name.main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
+        { cat "$stage/log" >&2; die "$name tool build failed"; }
+    select_tool "$name" "$folder"
+    [ "$key" = "$built" ] || die "$name tool sources changed during the build. Try again."
+    mkdir -p "$state/$name/$key"
+    mv -f "$stage/resolver" "$tool"
 }
 
 build_projects() {
-    select_projects
-    [ ! -x "$projects" ] || return 0
-    need_clang 16 'Native builds'
-    # This workspace has a single writer under the projects lock. Replace
-    # its entire input set (including deletions) while retaining Blood's
-    # incremental cache. Never execute anything out of the staging tree.
-    stage=$state/projects/.workspace
-    mkdir -p "$stage"
-    rm -rf "$stage/projects" "$stage/resolver"
-    printf '%s\n' 'Workspace { members: ["projects"] }' > "$stage/workspace.blood"
-    mkdir -p "$stage/projects/src"
-    cp "$root/tools/export/projects/package.blood" "$stage/projects/"
-    set --
-    for file in "$root"/tools/export/projects/src/*.blood; do
-        case $file in *_tests.blood) ;; *) set -- "$@" "$file" ;; esac
-    done
-    cp "$@" "$stage/projects/src/"
-    built=$(projects_key "$stage/projects")
-    (cd "$stage" && "$blood" build projects.main --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
-        { cat "$stage/log" >&2; die 'project tool build failed'; }
-    select_projects
-    [ "$key" = "$built" ] || die 'project tool sources changed during the build. Try again.'
-    mkdir -p "$state/projects/$key"
-    mv -f "$stage/resolver" "$projects"
+    build_tool projects tools/export/projects
+    projects=$tool
 }
 
 # Font generation alone needs the locked Blood Brotli decoder.
@@ -510,6 +513,26 @@ build_fonts() {
     mv -f "$state/fonts/$key/new" "$fonts"
 }
 
+if [ "${1:-}" = line ]; then
+    shift
+    select_tool line tools/line
+    if [ ! -x "$tool" ]; then
+        find_blood
+        with_lock line build_tool line tools/line
+    fi
+    # Every visitor takes two sockets, and a Mac's terminal allows 256.
+    case $(ulimit -S -n) in unlimited|[0-9][0-9][0-9][0-9]*) ;; *) ulimit -S -n 4096 2>/dev/null || : ;; esac
+    exec "$tool" "$@"
+fi
+if [ "${1:-}" = bundle ]; then
+    shift
+    select_tool bundle tools/bundle
+    if [ ! -x "$tool" ]; then
+        find_blood
+        with_lock bundle build_tool bundle tools/bundle
+    fi
+    exec "$tool" "$@"
+fi
 project_command=${1:-}
 if [ -n "$recording_command" ]; then project_command=playtest; fi
 case $project_command in
@@ -523,7 +546,7 @@ case $project_command in
         shift
         exec "$fonts" "$root" "$@"
         ;;
-    new|games|pack|playtest|proof|projects-path)
+    new|games|pack|playtest|export|proof|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood
@@ -533,6 +556,9 @@ case $project_command in
         if [ "$project_command" = playtest ]; then
             [ -n "${blood:-}" ] || find_blood
             REND_BLOOD=$blood
+            export REND_BLOOD
+        fi
+        if [ "$project_command" = playtest ] || [ "$project_command" = export ]; then
             REND_OS=${project_platform% *}
             case $REND_OS in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; esac
             REND_ARCH=${project_platform##* }
@@ -540,7 +566,14 @@ case $project_command in
             if [ "$1" != render ]; then
                 REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
             fi
-            export REND_BLOOD REND_OS REND_ARCH REND_PROCESSORS
+            export REND_OS REND_ARCH REND_PROCESSORS
+        fi
+        if [ "$project_command" = export ]; then
+            case ${2:-} in
+                help|--help|-h|check) ;;
+                # Serialize access to the platform build caches. Blood still takes its own short build lock.
+                *) with_lock export "$projects" "$root" "$(pwd -P)" "$@"; exit ;;
+            esac
         fi
         if [ "$1" = render ] && [ "${2:-}" != --help ] && [ "${2:-}" != -h ]; then
             worker=$("$projects" "$root" "$(pwd -P)" "$@" </dev/null) || exit $?
@@ -555,21 +588,25 @@ esac
 find_blood
 if [ "${1:-}" = studio ]; then
     shift
-    command -v node >/dev/null 2>&1 || die 'Building Studio needs Node.js 22.16 or newer.'
+    need_clang 16 'Native builds'
+    select_projects
+    [ -x "$projects" ] || with_lock projects build_projects
+    export REND_BLOOD="$blood"
     case ${1:-} in
-        build|test|app) with_build_lock node "$root/studio/build.mjs" "$blood" "$@"; exit ;;
+        build|test|app) with_build_lock "$projects" "$root" "$(pwd -P)" studio "$@"; exit ;;
     esac
-    with_build_lock node "$root/studio/build.mjs" "$blood" build >/dev/null
+    with_build_lock "$projects" "$root" "$(pwd -P)" studio build >/dev/null
     if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ -S /mnt/wslg/.X11-unix/X0 ]; then
         export DISPLAY=:0
     fi
     exec "$state/studio/rend-studio" --output "$root/examples" "$@"
 fi
 if [ "${1:-}" = test ] && is_game "${2:-}"; then
-    command -v node >/dev/null 2>&1 || die 'Game tests require Node.js 20 or newer.'
     case " $* " in
         *" --update"*) die '--update would only change a private copy. Edit the tests of the game itself.' ;;
     esac
+    select_projects
+    [ -x "$projects" ] || with_lock projects build_projects
     shift
     with_build_lock test_game "$@"
     exit

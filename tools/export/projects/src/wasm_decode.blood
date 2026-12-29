@@ -1,0 +1,686 @@
+// Turns the functions of a WebAssembly module into register code and checks them on the way.
+//
+// A module describes a stack machine. Moving every value over a stack would take most of the time, so here each
+// value has a fixed slot in the frame of its function, and an instruction names the slots it reads and writes. A
+// local or a constant on the stack is only a note that it is there. It is copied when it would change under us.
+//
+// The register code uses the numbers of WebAssembly where an instruction means the same. The others are:
+//   0x100 + n   instruction n behind the prefix 0xfc
+//   0x200 + n   instruction n behind the prefix 0xfd, for vectors. 0x300 + n if a second op holds more fields
+//   0x400 + n   a jump to `c` if the comparison n of `a` and `b` holds
+//   0x500       copy the slot `b` to `a`, 0x501 for a vector, 0x502 choose between two vectors
+// Comparisons are reduced to those that remain after swapping sides. Slots hold a 32-bit value with zeros above
+// it, so equality and comparisons without a sign are the same for both sizes.
+namespace projects
+
+priv const WASM_BRANCH: u32 = 0x400
+priv const WASM_MOVE: u32 = 0x500
+priv const WASM_MOVE_WIDE: u32 = 0x501
+priv const WASM_SELECT_WIDE: u32 = 0x502
+priv const WASM_EQUAL: u32 = 0x51
+priv const WASM_DIFFERENT: u32 = 0x52
+priv const WASM_LOCALS: u64 = 50000
+// A value in code that never runs, which may be of any type.
+priv const WASM_ANY: u8 = 0xff
+
+/// A value on the stack. `slot` is where it is now, and `home` the slot that belongs to its place on the stack.
+@derive(Copy) priv struct WasmEntry { kind: u8, slot: u32, home: u32 }
+
+priv struct WasmBlock {
+    loops: bool,
+    // The rest of it never runs. It is checked like the other code, but may take values that nobody made.
+    dead: bool = false,
+    gives: u8,
+    // How many values were on the stack before it, and the slot where its result belongs.
+    height: u64,
+    home: u32,
+    // Where a loop begins again.
+    begin: u32,
+    // The jumps to its end, and the one over the first half of an `if`.
+    exits: Vec<u64> = [],
+    other: Option<u64> = .None,
+}
+
+priv struct WasmWork {
+    // The number of ops before this function. Jumps count from the first op of the module.
+    before: u64,
+    memories: u64,
+    ops: Vec<WasmOp> = [],
+    kinds: Vec<u8> = [],
+    slots: Vec<u32> = [],
+    known: Map<u64, u32>,
+    pool: Vec<u64> = [],
+    constants: u32 = 0,
+    temporary: u32 = 0,
+    most: u32 = 0,
+    stack: Vec<WasmEntry> = [],
+    blocks: Vec<WasmBlock> = [],
+    // The op that made the latest value, and how many ops there were right after it.
+    made: u64 = 0,
+    after: u64 = 0,
+    // Something may jump to this op, so what stands before it can no longer be changed.
+    fence: u64 = 0,
+}
+
+/// Decodes one function, whose body lies between `from` and `to`.
+priv fn wasm_decode(bytes: [u8], from: u64, to: u64, index: u64, mut m: WasmModule) fails { Invalid } {
+    let code = bytes[0..to]
+    let at = from
+    let w = WasmWork { before: m.ops.len(), memories: m.memories, known: Map.new<u64, u32>() }
+    let kind = m.kinds[m.functions[index].kind.to_u64()].clone()
+    let next: u32 = 0
+    for one in kind.takes { w.kinds.push(one); w.slots.push(next); next = next + wasm_width(one) }
+    let params = next
+    for _ in 0..wasm_count(code, mut at)? {
+        let many = wasm_u32(code, mut at)?
+        let one = wasm_type(wasm_byte(code, mut at)?)?
+        if many + w.kinds.len() > WASM_LOCALS { fail wasm_wrong("a function has too many locals") }
+        for _ in 0..many { w.kinds.push(one); w.slots.push(next); next = next + wasm_width(one) }
+    }
+    w.constants = next
+    wasm_constants(code, at, mut w)?
+    w.temporary = next + w.pool.len().to_u32()
+    w.most = w.temporary
+    w.blocks.push(WasmBlock { loops: false, gives: kind.gives, height: 0, home: w.temporary, begin: 0 })
+    while w.blocks.len() > 0 {
+        let op = wasm_byte(code, mut at)?.to_u32()
+        wasm_step(code, mut at, op, m, mut w)?
+    }
+    if at != to { fail wasm_wrong("a function goes on after its end") }
+    // Reading one op ahead stays inside the code.
+    w.ops.push(WasmOp { op: 0, a: 0, b: 0, c: 0 })
+    let one = m.functions[index]
+    one.start = w.before.to_u32()
+    one.params = params
+    one.locals = next - params
+    one.pool = m.pool.len().to_u32()
+    one.constants = w.pool.len().to_u32()
+    one.frame = w.most
+    one.gives = wasm_width(kind.gives)
+    m.functions[index] = one
+    m.pool.append_copy(w.pool)
+    m.ops.append_copy(w.ops)
+}
+
+/// Collects the constants of a function first, because the slots behind them depend on their number.
+priv fn wasm_constants(code: [u8], from: u64, mut w: WasmWork) fails { Invalid } {
+    let at = from
+    wasm_constant(mut w, 0)
+    while at < code.len() {
+        let op = wasm_byte(code, mut at)?.to_u32()
+        match op {
+            0x41 => wasm_constant(mut w, wasm_signed(code, mut at, 32)? & 0xffff_ffff),
+            0x42 => wasm_constant(mut w, wasm_signed(code, mut at, 64)?),
+            0x43 => wasm_constant(mut w, wasm_fixed(code, mut at, 4)?),
+            0x44 => wasm_constant(mut w, wasm_fixed(code, mut at, 8)?),
+            0xfd => {
+                let ahead = at
+                if wasm_u32(code, mut ahead)? == 12 {
+                    let low = wasm_fixed(code, mut ahead, 8)?
+                    let high = wasm_fixed(code, mut ahead, 8)?
+                    if wasm_pair(w, low, high) is .None { w.pool.push(low); w.pool.push(high) }
+                }
+                wasm_skip(code, mut at, op)?
+            }
+            _ => wasm_skip(code, mut at, op)?,
+        }
+    }
+}
+
+priv fn wasm_constant(mut w: WasmWork, value: u64) {
+    if w.known.contains(value) { return }
+    w.known.insert(value, w.pool.len().to_u32())
+    w.pool.push(value)
+}
+
+/// Where both halves of a vector stand next to each other among the constants.
+priv fn wasm_pair(w: WasmWork, low: u64, high: u64) -> Option<u32> {
+    for i in 1..w.pool.len() { if w.pool[i - 1] == low && w.pool[i] == high { return .Some(i.to_u32() - 1) } }
+    .None
+}
+
+/// Passes over what follows an instruction in the code.
+priv fn wasm_skip(code: [u8], mut at: u64, op: u32) fails { Invalid } {
+    if op == 0x02 || op == 0x03 || op == 0x04 { let _ = wasm_block_type(code, mut at)?; return }
+    if op == 0x0c || op == 0x0d || op == 0x10 || op >= 0x20 && op <= 0x24 { let _ = wasm_u32(code, mut at)?; return }
+    if op == 0x0e { for _ in 0..wasm_count(code, mut at)? + 1 { let _ = wasm_u32(code, mut at)? }; return }
+    if op == 0x11 { let _ = wasm_u32(code, mut at)?; let _ = wasm_u32(code, mut at)?; return }
+    if op == 0x1c { for _ in 0..wasm_count(code, mut at)? { let _ = wasm_byte(code, mut at)? }; return }
+    if op >= 0x28 && op <= 0x3e { let _ = wasm_u32(code, mut at)?; let _ = wasm_u32(code, mut at)?; return }
+    if op == 0x3f || op == 0x40 { let _ = wasm_byte(code, mut at)?; return }
+    if op == 0x41 { let _ = wasm_signed(code, mut at, 32)?; return }
+    if op == 0x42 { let _ = wasm_signed(code, mut at, 64)?; return }
+    if op == 0x43 { let _ = wasm_fixed(code, mut at, 4)?; return }
+    if op == 0x44 { let _ = wasm_fixed(code, mut at, 8)?; return }
+    if op == 0xfc {
+        let n = wasm_u32(code, mut at)?
+        if n < 8 { return }
+        if n == 10 { let _ = wasm_fixed(code, mut at, 2)?; return }
+        if n == 11 { let _ = wasm_byte(code, mut at)?; return }
+        fail wasm_unknown("0xfc $n")
+    }
+    if op == 0xfd {
+        let n = wasm_u32(code, mut at)?
+        if n <= 11 || n == 92 || n == 93 { let _ = wasm_u32(code, mut at)?; let _ = wasm_u32(code, mut at)?; return }
+        if n == 12 || n == 13 { let _ = wasm_fixed(code, mut at, 8)?; let _ = wasm_fixed(code, mut at, 8)?; return }
+        if n >= 21 && n <= 34 { let _ = wasm_byte(code, mut at)?; return }
+        if n >= 84 && n <= 91 { let _ = wasm_u32(code, mut at)?; let _ = wasm_u32(code, mut at)?; let _ = wasm_byte(code, mut at)?; return }
+        if n > 255 { fail wasm_unknown("0xfd $n") }
+        return
+    }
+    let plain = op <= 0x01 || op == 0x05 || op == 0x0b || op == 0x0f || op == 0x1a || op == 0x1b || op >= 0x45 && op <= 0xc4
+    if !plain { fail wasm_unknown("$op") }
+}
+
+priv fn wasm_unknown(name: str) -> Invalid { wasm_wrong("it uses the instruction $name") }
+
+priv fn wasm_block_type(code: [u8], mut at: u64) -> u8 fails { Invalid } {
+    let kind = wasm_byte(code, mut at)?
+    if kind == 0x40 { WASM_NOTHING } else { wasm_type(kind)? }
+}
+
+/// The offset of a load or store. The alignment before it is only a hint, at most the size of what is moved.
+priv fn wasm_offset(w: WasmWork, code: [u8], mut at: u64, size: u64) -> u32 fails { Invalid } {
+    if w.memories == 0 { fail wasm_wrong("it uses a memory that it does not have") }
+    if wasm_u32(code, mut at)? > size { fail wasm_wrong("it reads or writes memory in an unknown way") }
+    wasm_u32(code, mut at)?.to_u32()
+}
+
+priv fn wasm_emit(mut w: WasmWork, op: u32, a: u32, b: u32, c: u32) { w.ops.push(WasmOp { op, a, b, c }) }
+
+@inline priv fn wasm_here(w: WasmWork) -> u32 { (w.before + w.ops.len()).to_u32() }
+
+/// The slot that belongs to the next value on the stack.
+@inline priv fn wasm_next(w: WasmWork) -> u32 {
+    let count = w.stack.len()
+    if count == 0 { return w.temporary }
+    w.stack[count - 1].home + wasm_width(w.stack[count - 1].kind)
+}
+
+/// Notes a value that already is in `slot`.
+priv fn wasm_note(mut w: WasmWork, kind: u8, slot: u32) {
+    let home = wasm_next(w)
+    w.most = std.num.max(w.most, home + wasm_width(kind))
+    w.stack.push(WasmEntry { kind, slot, home })
+}
+
+/// Makes room for a new value and gives back its slot.
+priv fn wasm_push(mut w: WasmWork, kind: u8) -> u32 {
+    let home = wasm_next(w)
+    wasm_note(mut w, kind, home)
+    home
+}
+
+/// Adds an op that makes a value.
+priv fn wasm_make(mut w: WasmWork, kind: u8, op: u32, b: u32, c: u32) {
+    let a = wasm_push(mut w, kind)
+    w.made = w.ops.len()
+    wasm_emit(mut w, op, a, b, c)
+    w.after = w.ops.len()
+}
+
+/// The same with a second op that holds more fields.
+priv fn wasm_make_more(mut w: WasmWork, kind: u8, op: u32, b: u32, c: u32, more: WasmOp) {
+    wasm_make(mut w, kind, op, b, c)
+    w.ops.push(more)
+    w.after = w.ops.len()
+}
+
+/// Takes whatever is on the stack.
+priv fn wasm_any(mut w: WasmWork) -> WasmEntry fails { Invalid } {
+    let block = w.blocks[w.blocks.len() - 1]
+    if w.stack.len() <= block.height {
+        if !block.dead { fail wasm_wrong("an instruction finds no value") }
+        return WasmEntry { kind: WASM_ANY, slot: w.constants, home: wasm_next(w) }
+    }
+    let one = w.stack[w.stack.len() - 1]
+    w.stack.truncate(w.stack.len() - 1)
+    one
+}
+
+/// Takes a value of the given type from the stack.
+priv fn wasm_pop(mut w: WasmWork, kind: u8) -> WasmEntry fails { Invalid } {
+    let one = wasm_any(mut w)?
+    if one.kind == WASM_ANY { one.kind = kind }
+    if one.kind != kind { fail wasm_wrong("an instruction finds a value of another type") }
+    one
+}
+
+/// The op that just made this value, if nothing else has seen the value yet.
+priv fn wasm_fresh(w: WasmWork, one: WasmEntry) -> Option<u64> {
+    if w.after != w.ops.len() || w.made < w.fence || w.ops.len() == 0 || one.slot < w.temporary { return .None }
+    if w.ops[w.made].a == one.slot { .Some(w.made) } else { .None }
+}
+
+priv fn wasm_move(mut w: WasmWork, kind: u8, to: u32, from: u32) {
+    if to != from { wasm_emit(mut w, if kind == WASM_V128 { WASM_MOVE_WIDE } else { WASM_MOVE }, to, from, 0) }
+}
+
+/// Copies every value that is only a note about a local, before code that may run more than once or not at all.
+priv fn wasm_settle(mut w: WasmWork) {
+    for i in 0..w.stack.len() { if w.stack[i].slot < w.constants { wasm_settle_one(mut w, i) } }
+}
+
+priv fn wasm_settle_one(mut w: WasmWork, i: u64) {
+    let one = w.stack[i]
+    wasm_move(mut w, one.kind, one.home, one.slot)
+    one.slot = one.home
+    w.stack[i] = one
+}
+
+/// Writes a value to a local.
+priv fn wasm_keep(mut w: WasmWork, one: WasmEntry, local: u64) {
+    let slot = w.slots[local]
+    if one.slot == slot { return }
+    let noted = false
+    for i in 0..w.stack.len() { if w.stack[i].slot == slot { noted = true } }
+    // The op that made the value can write to the local itself.
+    if !noted && wasm_fresh(w, one) is .Some(made) {
+        let op = w.ops[made]
+        op.a = slot
+        w.ops[made] = op
+        return
+    }
+    for i in 0..w.stack.len() { if w.stack[i].slot == slot { wasm_settle_one(mut w, i) } }
+    wasm_move(mut w, one.kind, slot, one.slot)
+}
+
+/// A comparison of whole numbers in its reduced form, and whether its sides are swapped. 0 for anything else.
+priv fn wasm_reduced(op: u32) -> (u32, bool) {
+    match op {
+        0x46 => (0x51, false), 0x47 => (0x52, false),
+        0x48 => (0x48, false), 0x4a => (0x48, true), 0x4c => (0x4c, false), 0x4e => (0x4c, true),
+        0x49 | 0x54 => (0x54, false), 0x4b | 0x56 => (0x54, true), 0x4d | 0x58 => (0x58, false), 0x4f | 0x5a => (0x58, true),
+        0x51 => (0x51, false), 0x52 => (0x52, false),
+        0x53 => (0x53, false), 0x55 => (0x53, true), 0x57 => (0x57, false), 0x59 => (0x57, true),
+        _ => (0, false),
+    }
+}
+
+/// The comparison that holds exactly when this one does not. Only for reduced ones.
+priv fn wasm_opposite(one: WasmOp) -> WasmOp {
+    let op: u32 = match one.op {
+        0x51 => 0x52, 0x52 => 0x51, 0x48 => 0x4c, 0x4c => 0x48, 0x53 => 0x57, 0x57 => 0x53, 0x54 => 0x58, _ => 0x54,
+    }
+    if op == 0x51 || op == 0x52 { WasmOp { op, ..one } } else { WasmOp { op, a: one.a, b: one.c, c: one.b } }
+}
+
+/// Adds a jump that is taken if a condition is true, or if it is false. Its target is filled in later.
+priv fn wasm_branch(mut w: WasmWork, condition: WasmEntry, when: bool) -> u64 {
+    if wasm_fresh(w, condition) is .Some(made) {
+        let op = w.ops[made]
+        if made + 1 == w.ops.len() && wasm_reduced(op.op).0 == op.op && op.op != 0 {
+            w.ops.truncate(made)
+            if !when { op = wasm_opposite(op) }
+            wasm_emit(mut w, WASM_BRANCH + op.op, op.b, op.c, 0)
+            // The comparison is gone, so nothing may look for it.
+            w.after = 0
+            return w.ops.len() - 1
+        }
+    }
+    wasm_emit(mut w, WASM_BRANCH + (if when { WASM_DIFFERENT } else { WASM_EQUAL }), condition.slot, w.constants, 0)
+    w.ops.len() - 1
+}
+
+priv fn wasm_aim(mut w: WasmWork, jump: u64, target: u32) {
+    let op = w.ops[jump]
+    op.c = target
+    w.ops[jump] = op
+}
+
+/// Points jumps to the next op.
+priv fn wasm_land(mut w: WasmWork, jumps: [u64]) {
+    let here = wasm_here(w)
+    for one in jumps { wasm_aim(mut w, one, here) }
+    if jumps.len() > 0 { w.fence = w.ops.len() }
+}
+
+/// Which block a jump over `depth` others leaves or begins again.
+priv fn wasm_target(w: WasmWork, depth: u64) -> u64 fails { Invalid } {
+    if depth >= w.blocks.len() { fail wasm_wrong("it jumps out of a function") }
+    w.blocks.len() - 1 - depth
+}
+
+/// The value that a jump takes along, which stays on the stack.
+priv fn wasm_carried(mut w: WasmWork, target: u64) -> Option<WasmEntry> fails { Invalid } {
+    let wanted = w.blocks[target].gives
+    if !wasm_takes(w, target) { return .None }
+    let one = wasm_pop(mut w, wanted)?
+    w.stack.push(one)
+    .Some(one)
+}
+
+/// Sends a jump that was already added to a block.
+priv fn wasm_send(mut w: WasmWork, jump: u64, target: u64) {
+    if w.blocks[target].loops { let begin = w.blocks[target].begin; wasm_aim(mut w, jump, begin) }
+    else { w.blocks[target].exits.push(jump) }
+}
+
+/// Leaves for a block, with its result in place.
+priv fn wasm_go(mut w: WasmWork, target: u64) fails { Invalid } {
+    if wasm_carried(mut w, target)? is .Some(one) { let home = w.blocks[target].home; wasm_move(mut w, one.kind, home, one.slot) }
+    wasm_emit(mut w, 0x0c, 0, 0, 0)
+    let jump = w.ops.len() - 1
+    wasm_send(mut w, jump, target)
+}
+
+priv fn wasm_die(mut w: WasmWork) {
+    let last = w.blocks.len() - 1
+    w.blocks[last].dead = true
+    let height = w.blocks[last].height
+    w.stack.truncate(height)
+}
+
+/// Checks that a block ends with exactly its result, and takes that from the stack.
+priv fn wasm_result(mut w: WasmWork) -> Option<WasmEntry> fails { Invalid } {
+    let last = w.blocks.len() - 1
+    let gives = w.blocks[last].gives
+    let one: Option<WasmEntry> = if gives == WASM_NOTHING { .None } else { .Some(wasm_pop(mut w, gives)?) }
+    if w.stack.len() != w.blocks[last].height { fail wasm_wrong("a block ends with too many values") }
+    one
+}
+
+priv fn wasm_end(mut w: WasmWork) fails { Invalid } {
+    let last = w.blocks.len() - 1
+    let gives = w.blocks[last].gives
+    let home = w.blocks[last].home
+    let open = w.blocks[last].other
+    if open is .Some(_) && gives != WASM_NOTHING { fail wasm_wrong("a condition gives a value only sometimes") }
+    let jumps = w.blocks[last].exits.clone()
+    let slot = home
+    if wasm_result(mut w)? is .Some(one) {
+        if jumps.len() > 0 { wasm_move(mut w, one.kind, home, one.slot) } else { slot = one.slot }
+    }
+    if open is .Some(jump) { jumps.push(jump) }
+    wasm_land(mut w, jumps)
+    w.blocks.truncate(last)
+    if last == 0 { wasm_emit(mut w, 0x0f, slot, wasm_width(gives), 0) }
+    else if gives != WASM_NOTHING { wasm_note(mut w, gives, slot) }
+}
+
+priv fn wasm_else(mut w: WasmWork) fails { Invalid } {
+    let last = w.blocks.len() - 1
+    let .Some(jump) = w.blocks[last].other else { fail wasm_wrong("it has an else without a condition") }
+    let one = wasm_result(mut w)?
+    if !w.blocks[last].dead {
+        if one is .Some(value) { w.stack.push(value) }
+        wasm_go(mut w, last)?
+    }
+    let height = w.blocks[last].height
+    w.stack.truncate(height)
+    w.blocks[last].other = .None
+    w.blocks[last].dead = false
+    let jumps: Vec<u64> = [jump]
+    wasm_land(mut w, jumps)
+}
+
+priv fn wasm_step(code: [u8], mut at: u64, op: u32, m: WasmModule, mut w: WasmWork) fails { Invalid } {
+    match op {
+        0x00 => { wasm_emit(mut w, 0, 0, 0, 0); wasm_die(mut w) }
+        0x01 => {}
+        0x02 | 0x03 | 0x04 => {
+            let gives = wasm_block_type(code, mut at)?
+            let condition: Option<WasmEntry> = if op == 0x04 { .Some(wasm_pop(mut w, WASM_I32)?) } else { .None }
+            let other: Option<u64> = .None
+            if condition is .Some(one) {
+                // The values below must be in place on both ways, and the comparison must stay the latest op until then.
+                let jump = wasm_branch(mut w, one, false)
+                let held = w.ops[jump]
+                w.ops.truncate(jump)
+                wasm_settle(mut w)
+                w.ops.push(held)
+                other = .Some(w.ops.len() - 1)
+            } else { wasm_settle(mut w) }
+            if op == 0x03 { w.fence = w.ops.len() }
+            let block = WasmBlock { loops: op == 0x03, gives, height: w.stack.len(), home: wasm_next(w), begin: wasm_here(w), other }
+            w.blocks.push(block)
+        }
+        0x05 => wasm_else(mut w)?,
+        0x0b => wasm_end(mut w)?,
+        0x0c => { let target = wasm_target(w, wasm_u32(code, mut at)?)?; wasm_go(mut w, target)?; wasm_die(mut w) }
+        0x0d => {
+            let target = wasm_target(w, wasm_u32(code, mut at)?)?
+            let condition = wasm_pop(mut w, WASM_I32)?
+            let carried = wasm_carried(mut w, target)?
+            if carried is .Some(one) && one.slot != w.blocks[target].home {
+                let over = wasm_branch(mut w, condition, false)
+                wasm_go(mut w, target)?
+                let jumps: Vec<u64> = [over]
+                wasm_land(mut w, jumps)
+            } else {
+                let jump = wasm_branch(mut w, condition, true)
+                wasm_send(mut w, jump, target)
+            }
+        }
+        0x0e => wasm_choice(code, mut at, mut w)?,
+        0x0f => {
+            let gives = w.blocks[0].gives
+            let slot: u32 = 0
+            if gives != WASM_NOTHING { slot = wasm_pop(mut w, gives)?.slot }
+            wasm_emit(mut w, 0x0f, slot, wasm_width(gives), 0)
+            wasm_die(mut w)
+        }
+        0x10 => {
+            let index = wasm_u32(code, mut at)?
+            if index >= m.functions.len() { fail wasm_wrong("it calls an unknown function") }
+            let kind = m.kinds[m.functions[index].kind.to_u64()]
+            wasm_arguments(mut w, 0x10, 0, index.to_u32(), kind)?
+        }
+        0x11 => {
+            let index = wasm_u32(code, mut at)?
+            if index >= m.kinds.len() || wasm_u32(code, mut at)? != 0 || m.tables == 0 { fail wasm_wrong("it calls a function of an unknown type") }
+            let place = wasm_pop(mut w, WASM_I32)?.slot
+            wasm_arguments(mut w, 0x11, place, wasm_same(m, index), m.kinds[index])?
+        }
+        0x1a => { let _ = wasm_any(mut w)? }
+        0x1b | 0x1c => {
+            let wanted = WASM_NOTHING
+            if op == 0x1c {
+                if wasm_u32(code, mut at)? != 1 { fail wasm_wrong("it chooses between more than two values") }
+                wanted = wasm_type(wasm_byte(code, mut at)?)?
+            }
+            let condition = wasm_pop(mut w, WASM_I32)?
+            let second = if wanted == WASM_NOTHING { wasm_any(mut w)? } else { wasm_pop(mut w, wanted)? }
+            let first = if second.kind == WASM_ANY { wasm_any(mut w)? } else { wasm_pop(mut w, second.kind)? }
+            let more = WasmOp { op: 0, a: condition.slot, b: 0, c: 0 }
+            wasm_make_more(mut w, first.kind, if first.kind == WASM_V128 { WASM_SELECT_WIDE } else { 0x1b }, first.slot, second.slot, more)
+        }
+        0x20 => { let local = wasm_local(code, mut at, w)?; let kind = w.kinds[local]; let slot = w.slots[local]; wasm_note(mut w, kind, slot) }
+        0x21 => { let local = wasm_local(code, mut at, w)?; let one = wasm_pop(mut w, w.kinds[local])?; wasm_keep(mut w, one, local) }
+        0x22 => {
+            let local = wasm_local(code, mut at, w)?
+            let one = wasm_pop(mut w, w.kinds[local])?
+            wasm_keep(mut w, one, local)
+            let slot = w.slots[local]
+            wasm_note(mut w, one.kind, slot)
+        }
+        0x23 => { let index = wasm_global(code, mut at, m)?; wasm_make(mut w, m.globals[index].kind, 0x23, index.to_u32(), 0) }
+        0x24 => {
+            let index = wasm_global(code, mut at, m)?
+            if !m.globals[index].changes { fail wasm_wrong("it changes a constant") }
+            let slot = wasm_pop(mut w, m.globals[index].kind)?.slot
+            wasm_emit(mut w, 0x24, index.to_u32(), slot, 0)
+        }
+        0x3f => { wasm_zero(w, code, mut at)?; wasm_make(mut w, WASM_I32, 0x3f, 0, 0) }
+        0x40 => { wasm_zero(w, code, mut at)?; let pages = wasm_pop(mut w, WASM_I32)?.slot; wasm_make(mut w, WASM_I32, 0x40, pages, 0) }
+        0x41 => wasm_note_constant(mut w, WASM_I32, wasm_signed(code, mut at, 32)? & 0xffff_ffff)?,
+        0x42 => wasm_note_constant(mut w, WASM_I64, wasm_signed(code, mut at, 64)?)?,
+        0x43 => wasm_note_constant(mut w, WASM_F32, wasm_fixed(code, mut at, 4)?)?,
+        0x44 => wasm_note_constant(mut w, WASM_F64, wasm_fixed(code, mut at, 8)?)?,
+        0xfc => {
+            let n = wasm_u32(code, mut at)?.to_u32()
+            if n < 8 {
+                let from = if n % 4 < 2 { WASM_F32 } else { WASM_F64 }
+                let slot = wasm_pop(mut w, from)?.slot
+                return wasm_make(mut w, if n < 4 { WASM_I32 } else { WASM_I64 }, 0x100 + n, slot, 0)
+            }
+            if n != 10 && n != 11 { fail wasm_unknown("0xfc $n") }
+            wasm_zero(w, code, mut at)?
+            if n == 10 { wasm_zero(w, code, mut at)? }
+            let count = wasm_pop(mut w, WASM_I32)?.slot
+            let from = wasm_pop(mut w, WASM_I32)?.slot
+            let to = wasm_pop(mut w, WASM_I32)?.slot
+            wasm_emit(mut w, 0x100 + n, to, from, count)
+        }
+        0xfd => wasm_vector(code, mut at, mut w)?,
+        _ => if op >= 0x28 && op <= 0x3e { wasm_reach(code, mut at, op, mut w)? } else { wasm_plain(op, mut w)? },
+    }
+}
+
+/// The byte that names the only memory.
+priv fn wasm_zero(w: WasmWork, code: [u8], mut at: u64) fails { Invalid } {
+    if wasm_byte(code, mut at)? != 0 || w.memories == 0 { fail wasm_wrong("it uses a memory that it does not have") }
+}
+
+priv fn wasm_local(code: [u8], mut at: u64, w: WasmWork) -> u64 fails { Invalid } {
+    let index = wasm_u32(code, mut at)?
+    if index >= w.kinds.len() { fail wasm_wrong("it uses an unknown local") }
+    index
+}
+
+priv fn wasm_global(code: [u8], mut at: u64, m: WasmModule) -> u64 fails { Invalid } {
+    let index = wasm_u32(code, mut at)?
+    if index >= m.globals.len() { fail wasm_wrong("it uses an unknown global") }
+    index
+}
+
+priv fn wasm_note_constant(mut w: WasmWork, kind: u8, value: u64) fails { Invalid } {
+    let .Some(place) = w.known.lookup(value) else { fail wasm_wrong("a constant is missing") }
+    let slot = w.constants + place
+    wasm_note(mut w, kind, slot)
+}
+
+/// The first type that is equal to this one, so two types can be compared by their number.
+priv fn wasm_same(m: WasmModule, index: u64) -> u32 {
+    for i in 0..index { if m.kinds[i].gives == m.kinds[index].gives && m.kinds[i].takes == m.kinds[index].takes { return i.to_u32() } }
+    index.to_u32()
+}
+
+/// Puts the arguments of a call next to each other, where the frame of the called function begins. Its result comes
+/// back to the same place.
+priv fn wasm_arguments(mut w: WasmWork, op: u32, a: u32, b: u32, kind: WasmKind) fails { Invalid } {
+    let count = kind.takes.len()
+    let given: Vec<WasmEntry> = []
+    for i in 0..count { given.push(wasm_pop(mut w, kind.takes[count - 1 - i])?) }
+    for i in 0..count { let one = given[count - 1 - i]; wasm_move(mut w, one.kind, one.home, one.slot) }
+    let area = wasm_next(w)
+    wasm_emit(mut w, op, a, b, area)
+    if kind.gives != WASM_NOTHING { let _ = wasm_push(mut w, kind.gives) }
+}
+
+priv fn wasm_takes(w: WasmWork, target: u64) -> bool { !w.blocks[target].loops && w.blocks[target].gives != WASM_NOTHING }
+
+/// A jump through a list. The ops behind it are plain jumps, of which one runs.
+priv fn wasm_choice(code: [u8], mut at: u64, mut w: WasmWork) fails { Invalid } {
+    let count = wasm_count(code, mut at)?
+    let targets: Vec<u64> = []
+    for _ in 0..=count { targets.push(wasm_target(w, wasm_u32(code, mut at)?)?) }
+    // All of them take a value along, or none.
+    let last = wasm_takes(w, targets[count])
+    for one in targets { if wasm_takes(w, one) != last { fail wasm_wrong("a list of jumps takes a value only sometimes") } }
+    let place = wasm_pop(mut w, WASM_I32)?.slot
+    wasm_emit(mut w, 0x0e, place, count.to_u32(), 0)
+    let first = w.ops.len()
+    for _ in targets { wasm_emit(mut w, 0x0c, 0, 0, 0) }
+    for i in 0..targets.len() {
+        let target = targets[i]
+        let carried = wasm_carried(mut w, target)?
+        if carried is .Some(one) && one.slot != w.blocks[target].home {
+            let here = wasm_here(w)
+            wasm_aim(mut w, first + i, here)
+            wasm_go(mut w, target)?
+        } else { wasm_send(mut w, first + i, target) }
+    }
+    wasm_die(mut w)
+}
+
+/// Loads and stores. Those that move the same bytes in the same way share an op.
+priv fn wasm_reach(code: [u8], mut at: u64, op: u32, mut w: WasmWork) fails { Invalid } {
+    let size: u64 = match op {
+        0x2c | 0x2d | 0x30 | 0x31 | 0x3a | 0x3c => 0, 0x2e | 0x2f | 0x32 | 0x33 | 0x3b | 0x3d => 1,
+        0x29 | 0x2b | 0x37 | 0x39 => 3, _ => 2,
+    }
+    let offset = wasm_offset(w, code, mut at, size)?
+    if op >= 0x36 {
+        let kind = match op { 0x36 | 0x3a | 0x3b => WASM_I32, 0x38 => WASM_F32, 0x39 => WASM_F64, _ => WASM_I64 }
+        let value = wasm_pop(mut w, kind)?.slot
+        let address = wasm_pop(mut w, WASM_I32)?.slot
+        let same: u32 = match op { 0x38 | 0x3e => 0x36, 0x39 => 0x37, 0x3c => 0x3a, 0x3d => 0x3b, _ => op }
+        wasm_emit(mut w, same, address, value, offset)
+        return
+    }
+    let kind = match op { 0x28 | 0x2c | 0x2d | 0x2e | 0x2f => WASM_I32, 0x2a => WASM_F32, 0x2b => WASM_F64, _ => WASM_I64 }
+    let same: u32 = match op { 0x2a | 0x35 => 0x28, 0x2b => 0x29, 0x31 => 0x2d, 0x33 => 0x2f, _ => op }
+    let address = wasm_pop(mut w, WASM_I32)?.slot
+    wasm_make(mut w, kind, same, address, offset)
+}
+
+/// What a calculation takes, once or twice, and what it gives.
+priv fn wasm_shape(op: u32) -> (u8, bool, u8) {
+    let i = WASM_I32
+    let l = WASM_I64
+    let f = WASM_F32
+    let d = WASM_F64
+    if op <= 0x45 { return (i, false, i) }
+    if op <= 0x4f { return (i, true, i) }
+    if op <= 0x50 { return (l, false, i) }
+    if op <= 0x5a { return (l, true, i) }
+    if op <= 0x60 { return (f, true, i) }
+    if op <= 0x66 { return (d, true, i) }
+    if op <= 0x69 { return (i, false, i) }
+    if op <= 0x78 { return (i, true, i) }
+    if op <= 0x7b { return (l, false, l) }
+    if op <= 0x8a { return (l, true, l) }
+    if op <= 0x91 { return (f, false, f) }
+    if op <= 0x98 { return (f, true, f) }
+    if op <= 0x9f { return (d, false, d) }
+    if op <= 0xa6 { return (d, true, d) }
+    let from = match op {
+        0xa7 | 0xb4 | 0xb5 | 0xb9 | 0xba | 0xbf | 0xc2 | 0xc3 | 0xc4 => l,
+        0xa8 | 0xa9 | 0xae | 0xaf | 0xbb | 0xbc => f,
+        0xaa | 0xab | 0xb0 | 0xb1 | 0xb6 | 0xbd => d,
+        _ => i,
+    }
+    let to = if op <= 0xab || op == 0xbc || op == 0xc0 || op == 0xc1 { i }
+        else if op <= 0xb1 || op == 0xbd || op >= 0xc2 { l }
+        else if op <= 0xb6 || op == 0xbe { f }
+        else { d }
+    (from, false, to)
+}
+
+priv fn wasm_plain(op: u32, mut w: WasmWork) fails { Invalid } {
+    if op < 0x45 || op > 0xc4 { fail wasm_unknown("$op") }
+    let (takes, twice, gives) = wasm_shape(op)
+    let second = wasm_pop(mut w, takes)?
+    if twice {
+        let first = wasm_pop(mut w, takes)?
+        let (same, swapped) = wasm_reduced(op)
+        if same != 0 {
+            if swapped { wasm_make(mut w, gives, same, second.slot, first.slot) } else { wasm_make(mut w, gives, same, first.slot, second.slot) }
+            return
+        }
+        match op {
+            // More and at least, for numbers with a fraction. Swapping keeps them right for what is not a number.
+            0x5e | 0x60 | 0x64 | 0x66 => wasm_make(mut w, gives, op - 1, second.slot, first.slot),
+            // The same bits whatever the size.
+            0x71 | 0x72 | 0x73 => wasm_make(mut w, gives, op + 0x12, first.slot, second.slot),
+            _ => wasm_make(mut w, gives, op, first.slot, second.slot),
+        }
+        return
+    }
+    match op {
+        0x45 | 0x50 => {
+            if wasm_fresh(w, second) is .Some(made) && wasm_reduced(w.ops[made].op).0 == w.ops[made].op {
+                let turned = wasm_opposite(w.ops[made])
+                w.ops[made] = turned
+                wasm_note(mut w, gives, second.slot)
+                return
+            }
+            let zero = w.constants
+            wasm_make(mut w, gives, WASM_EQUAL, second.slot, zero)
+        }
+        // The slot already holds these bits.
+        0xad | 0xbc | 0xbd | 0xbe | 0xbf => wasm_note(mut w, gives, second.slot),
+        _ => wasm_make(mut w, gives, op, second.slot, 0),
+    }
+}

@@ -45,7 +45,7 @@ priv fn selection(root: str, cwd: str, asked: [str]) -> str needs { std.sys.Fs, 
 
 // Private operations let the remaining hosts consume the same resolved project. The root and the
 // caller's directory are separate so that ./rend games . works in a project outside the checkout.
-priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     if args.len() < 3 { fail Invalid { message: USAGE } }
     let root = args[0].clone()
     let cwd = args[1].clone()
@@ -62,12 +62,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend to select the compiler" }
         return build_worker(root, assess_with(game, "measure", .Bool { value: true }), compiler, true)?
     }
-    if op == "pack-prepared" && args.len() == 5 {
-        let bytes = std.sys.Fs.read(args[3]) ?? fail packet_invalid("Cannot read prepared artwork")
-        let length = packet_prepared(mut bytes)?
-        std.sys.Fs.write_atomic(args[4], bytes) ?? fail packet_invalid("Cannot write prepared artwork")
-        return "${length}"
-    }
+    if op == "test" { return test_workspace(root, cwd, args[3..])? }
     if op == "pack" { return packet_command(root, cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
     if op == "select" { return selection(root, cwd, args[3..])? }
@@ -75,20 +70,36 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         return source_plan(root, Found { name: args[3].clone(), home: args[4].clone() }, args[5])?.encode()
     }
     if op == "catalog" { return catalog(root, true, true)? }
+    if op == "player-build" && args.len() == 5 {
+        return player_checked(root, player_settings()?, args[3], args[4])?
+    }
+    if op == "player-compile" && args.len() == 7 {
+        let job = player_job(root, player_settings()?, args[3], args[4])
+        player_compile(job, player_files(job)?, player_tools(root, job.target)?, path_resolve(args[1], args[5]), path_resolve(args[1], args[6]))?
+        return ""
+    }
+    if op == "page-build" && args.len() == 3 { return html_command(root)? }
+    if core_among(["page-export", "page-check"], op) { return export_request(root, cwd, op, args[3..])? }
+    if op == "share-page" && args.len() == 5 { return share_page(root, args[3], args[4])? }
+    if op == "dev-build" && args.len() == 8 { return dev_build(root, args[3], args[4], args[5] == "native", args[6], args[7])? }
+    if op == "content" && args.len() == 3 { return content_digest(root, player_settings()?)? }
+    if op == "computer" && args.len() == 3 { return computer_here().encode() }
+    if op == "revision" && args.len() == 3 { return computer_revision(root).encode() }
+    if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, path_read(path_join(root, HTML_TAPE))?)? }
+    if op == "page-pictures" && args.len() == 3 { return html_picture_paths(root, player_settings()?)?.encode() }
+    if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
+    if op == "art-icon" && args.len() == 3 { return art_icon(root, player_settings()?)? }
+    if op == "app-build" && args.len() == 3 {
+        let asked = player_settings()?
+        return app_build(root, field(asked, "project"), field(asked, "options"))?
+    }
+    if op == "metal-shaders" && args.len() == 3 { return metal_request(player_settings()?)? }
+    if op == "art-generator" && args.len() == 4 { return art_generator(root, args[3])? }
+    if op == "art-kernel" && args.len() == 5 { return kernel_command(root, args[3..])? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
-    let packing = op == "pack-packets" && args.len() == 6
-    if packing || settings || (op == "targets" && args.len() == 4) {
+    if settings || (op == "targets" && args.len() == 4) {
         let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail Invalid { message: "Cannot read project settings" }
         let raw = std.json.Value.parse_bytes(input.view_of()) ?? fail Invalid { message: "Invalid project JSON" }
-        if packing {
-            let prefix: Vec<u8> = []
-            if args[3] != "" { prefix = std.sys.Fs.read(args[3]) ?? fail Invalid { message: "Cannot read game artwork" } }
-            let block = packet_pack(root, raw, prefix, args[4])?
-            try { std.sys.Fs.write_atomic(args[5], block)? } catch {
-                std.sys.IoError { .. } => fail Invalid { message: "Cannot write packed artwork" }
-            }
-            return "${block.len()}"
-        }
         if op == "targets" { return targets(raw, args[3] == "portable" || args[3] == "sdl").encode() }
         let project = canonical(raw)
         let home = path_relative(root, args[4])
@@ -103,25 +114,32 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         out.push("home", string_value(found.home))
         return out.finish().encode()
     }
-    if op == "export" && args.len() == 5 {
-        let game = resolve_game(root, found, renderer_for(root, found), true, true)?
-        let out = std.json.object()
-        out.push("project", game.project)
-        out.push("targets", targets(game.project, args[4] == "portable" || args[4] == "sdl"))
-        return out.finish().encode()
-    }
     if op != "game" && op != "project" { fail Invalid { message: USAGE } }
     let override: Option<str> = if args.len() == 5 { .Some(args[4].clone()) } else { renderer_for(root, found) }
     resolve_game(root, found, override, op == "project", true)?.project.encode()
 }
 
-priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } {
+priv fn run(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Signals, std.tasks.Tasks } {
+    if args.len() >= 3 && args[2] == "studio" { return studio(args[0], args[1], args[3..]) }
+    if args.len() >= 3 && args[2] == "export" { return export_command(args[0], args[1], args[3..]) }
     try {
         if args.len() == 3 && core_among(["palette-png","mural-words","png-rows"],args[2]) {
             let input = std.sys.Stdio.read_all_bytes((64 << 20)+40)?
             if args[2] == "mural-words" { std.sys.Stdio.write_out(mural_batch(input)?)? }
             else if args[2] == "png-rows" { std.sys.Stdio.write_out(png_rows(input)?)? }
             else { std.sys.Stdio.write_out(palette_png(input)?)? }
+            return 0
+        }
+        if args.len() == 3 && args[2] == "wasm-calls" {
+            let input = std.sys.Stdio.read_all_bytes(256 << 20)?
+            std.sys.Stdio.write_out(wasm_batch(input)?)?
+            return 0
+        }
+        if args.len() == 5 && args[2] == "module-play" {
+            let input = std.sys.Stdio.read_all_bytes(64 << 20)?
+            let text = module_replay(input, build_number(args[3]), build_number(args[4]))?
+            std.sys.Stdio.write_out(text)?
             return 0
         }
         if args.len() == 3 && args[2] == "icon-rgb" {
@@ -149,34 +167,30 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
             std.sys.Stdio.write_out(distance_batch(input)?)?
             return 0
         }
-        if args.len() == 3 && args[2] == "bake-gpu" {
+        if args.len() > 3 && args[2] == "page-convert" {
             let input = std.sys.Stdio.read_all_bytes(32 << 20)?
-            std.sys.Stdio.write_out(bake_request(input)?)?
+            std.sys.Stdio.write_out(pages_convert(args[0], args[3..], input)?)?
             return 0
         }
-        if args.len() == 3 && core_among(["web-page", "web-colors", "web-mask", "native-page", "native-mask"], args[2]) {
+        if args.len() == 3 && args[2] == "web-colors" {
             let input = std.sys.Stdio.read_all_bytes(32 << 20)?
-            if args[2] == "native-page" || args[2] == "native-mask" {
-                std.sys.Stdio.write_out(native_page(input,args[2] == "native-mask")?)?
-            }
-            else if args[2] == "web-mask" { std.sys.Stdio.write_out(mask_page(input)?)? }
-            else if args[2] == "web-page" { std.sys.Stdio.write_out(page_smaller(input)?)? }
-            else {
-                let texture = recipe_webp("Atlas page",input)?
-                let out = std.bytes.Bytes.new()
-                out.push_u32_le(texture.width.to_u32())
-                out.push_u32_le(texture.height.to_u32())
-                for pixel in texture.pixels { out.push_u32_le(pixel) }
-                std.sys.Stdio.write_out(out.view_of())?
-            }
+            let texture = recipe_webp("Atlas page", input)?
+            let out = std.bytes.Bytes.new()
+            out.push_u32_le(texture.width.to_u32())
+            out.push_u32_le(texture.height.to_u32())
+            for pixel in texture.pixels { out.push_u32_le(pixel) }
+            std.sys.Stdio.write_out(out.view_of())?
             return 0
         }
         if args.len() == 3 && core_among(["pack-recipe", "picture-cells"], args[2]) {
             let input = std.sys.Stdio.read_all_bytes(16 << 20)?
             let game = std.json.Value.parse_bytes(input.view_of()) ?? fail packet_invalid("Expected project settings")
             let home = field(game, "home").as_str() ?? fail packet_invalid("Expected a game folder")
-            let folder = path_relative(args[0], path_resolve(args[0], home))
-            std.sys.Stdio.write_out(recipe_pack(args[0], folder, game, args[2] == "picture-cells")?)?
+            std.sys.Stdio.write_out(recipe_pack(args[0], path_resolve(args[0], home), game, args[2] == "picture-cells")?)?
+            return 0
+        }
+        if args.len() == 3 && args[2] == "pack-packets" {
+            std.sys.Stdio.write_out(packet_pack(args[0], player_settings()?, [], "")?)?
             return 0
         }
         if args.len() == 3 && core_among(["pack-cells", "pack-plates"], args[2]) {
@@ -193,12 +207,22 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
             return result.1
         }
+        if args.len() >= 3 && args[2] == "runs" {
+            std.sys.Stdio.write_out("${runs_command(args[0], args[1], args[3..])?.trim_end()}\n")?
+            return 0
+        }
+        if args.len() >= 3 && args[2] == "share" { share_command(args[0], args[1], args[3..])?; return 0 }
+        if args.len() >= 3 && args[2] == "dev" { dev_command(args[0], args[1], args[3..])?; return 0 }
+        if args.len() >= 3 && args[2] == "live" {
+            std.sys.Stdio.write_out("${live_line(args[0], args[1], args[3..])?}\n")?
+            return 0
+        }
         let text = dispatch(args)?
         std.sys.Stdio.write_out("${text}\n")?
         0
     } catch {
         Invalid { message } => {
-            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune", "proof"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
+            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune", "proof", "test", "runs", "share", "dev", "live"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
             else { std.sys.Stdio.eprintln(message) }
             1
         },
@@ -207,5 +231,5 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { run(std.os.args()) }
+    provide { std.sys.Host, std.tasks.PoolTasks } { run(std.os.args()) }
 }

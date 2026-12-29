@@ -5,6 +5,7 @@ priv layer PlayEnv: std.sys.Env {
     fn var(name: str) -> std.Option<str> {
         if name == "REND_RENDERER_GAME" { return .Some("wasp") }
         if name == "REND_RENDERER" { return .Some("pixels") }
+        if name == "PATH" { return .Some(":bin:/none:/folder:/shims:/usual") }
         .None
     }
     fn var_bytes(name: str) -> std.Option<std.bytes.Bytes> { .None }

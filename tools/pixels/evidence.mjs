@@ -4,15 +4,15 @@
 // A game that draws packets must send the same ones and look alike, within what a GPU may round. Its page also
 // keeps a picture of every stop for a person to look at.
 import assert from "node:assert/strict"
-import { execFile, execFileSync } from "node:child_process"
+import { execFile } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { quadCamera } from "./camera.mjs"
 import { pictures, checkPicture, commands, loadPlaywright } from "./pictures.mjs"
-import { cpus } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
+import { projects } from "../export/resolver.mjs"
 import { native, root, web } from "./build.mjs"
 import { machine } from "./machine.mjs"
 import { tapeCodec } from "./tape.mjs"
@@ -20,37 +20,9 @@ import { tapeCodec } from "./tape.mjs"
 export const hooks = "tools/pixels/evidence.h"
 const SAMPLES = 8 // worlds and canvases compared in each browser
 
-const told = (command, ...args) => { try { return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10e3 }).trim() } catch { return "" } }
-
-/** What this computer is and how it is powered, for a receipt. It keeps no name, serial number or address. What it cannot
- *  find out stays empty, and then the receipt proves nothing. */
-export function computer() {
-  const cores = cpus().length, about = { platform: process.platform, local: true, cores, processor: cpus()[0]?.model ?? "" }
-  if (process.platform === "darwin") {
-    const settings = told("pmset", "-g"), mode = settings.match(/^\s*(?:lowpowermode|powermode)\s+(\d)/m)?.[1]
-    return { ...about, model: told("sysctl", "-n", "hw.model"), os: `macOS ${told("sw_vers", "-productVersion")} (${told("sw_vers", "-buildVersion")})`,
-      physical: told("sysctl", "-n", "kern.hv_vmm_present") === "0",
-      power: { source: told("pmset", "-g", "batt").match(/'(.+?)'/)?.[1] ?? "", mode: { 0: "automatic", 1: "low", 2: "high" }[mode] ?? "" } }
-  }
-  if (process.platform === "linux") {
-    const line = file => { try { return readFileSync(file, "utf8").trim() } catch { return "" } }, supplies = "/sys/class/power_supply"
-    const machine = told("sh", "-c", "systemd-detect-virt || true") // it fails when it says "none"
-    let mains
-    try { mains = readdirSync(supplies).filter(name => line(join(supplies, name, "type")) === "Mains").map(name => line(join(supplies, name, "online"))) } catch { mains = [] }
-    return { ...about, model: line("/sys/class/dmi/id/product_name"), os: line("/etc/os-release").match(/^PRETTY_NAME="?(.*?)"?$/m)?.[1] ?? "", physical: machine === "none",
-      power: { source: mains.includes("1") ? "AC Power" : mains.length ? "Battery Power" : "", mode: line("/sys/firmware/acpi/platform_profile") } }
-  }
-  if (process.platform === "win32") {
-    const ask = what => told("powershell", "-NoProfile", "-Command", what), model = ask("(Get-CimInstance Win32_ComputerSystem).Model")
-    return { ...about, model, os: ask("(Get-CimInstance Win32_OperatingSystem).Caption + ' ' + (Get-CimInstance Win32_OperatingSystem).Version"),
-      physical: !!model && !/virtual|vmware|kvm|qemu/i.test(model),
-      power: { source: { 1: "Battery Power", 2: "AC Power" }[ask("(Get-CimInstance Win32_Battery | Select-Object -First 1).BatteryStatus")] ?? "", mode: ask("powercfg /getactivescheme").match(/\((.*)\)/)?.[1] ?? "" } }
-  }
-  return { ...about, model: "", os: "", physical: false, power: { source: "", mode: "" } }
-}
-
-/** The commit that was built and whether the files differ from it. */
-export const revision = () => ({ commit: told("git", "-C", root, "rev-parse", "HEAD"), edited: told("git", "-C", root, "status", "--porcelain", "--untracked-files=no") !== "" })
+/** What this computer is and which commit it built, for a receipt. computer.blood finds both out. */
+export const computer = () => projects("computer")
+export const revision = () => projects("revision")
 
 /** Keeps one receipt where ./rend proof looks for it. The name holds the time and never a device. */
 export function keep(kind, game, receipt) {

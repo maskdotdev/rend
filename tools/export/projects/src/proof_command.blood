@@ -64,18 +64,18 @@ priv fn proof_args(args: [str], allowed: [str]) -> ProofArgs fails { Invalid } {
     asked
 }
 
-priv fn proof_sha(bytes: [u8]) -> str {
-    let digest = std.crypto.sha256(bytes)
-    let out: Vec<u8> = []
-    for i in 0..32u64 { out.push(digest[i]) }
-    std.text.to_hex(out)
-}
-
 priv fn proof_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
     try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
 }
 
 // ---- The candidate ----
+
+/// Whether a package is still the one that its receipt describes. An online one is a folder.
+priv fn proof_intact(path: str, sha256: str, site: std.json.Value) -> bool needs { std.sys.Fs } fails { Invalid } {
+    if !path_is_dir(path) { return export_sha(proof_read(path)?) == sha256 }
+    let files = try { export_site(path)? } catch { Invalid { .. } => return false }
+    files[0].sha256 == sha256 && export_same(site, export_files(files))
+}
 
 priv fn proof_newest(folder: str) -> u64 needs { std.sys.Fs } fails { Invalid } {
     let newest = 0u64
@@ -104,7 +104,7 @@ priv fn proof_candidate(game: str, called: str, out: str, version: Option<str>) 
         // The name comes from the file, so it may not lead anywhere else.
         if file == "" || file.contains("/") || !proof_digest(sha256) { fail Invalid { message: "$receipt is no receipt of an export" } }
         let path = "$folder/${entry.name}/$file"
-        let intact = path_exists(path) && proof_sha(proof_read(path)?) == sha256
+        let intact = path_exists(path) && proof_intact(path, sha256, field(info, "site"))?
         let content = proof_text(info, "content")
         let renderer = proof_text(info, "renderer")
         if renderer != "" && renderer != "quads" { candidate.quads = false }
@@ -449,7 +449,7 @@ priv fn proof_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs 
 }
 
 priv fn proof_command(root: str, cwd: str, args: [str]) -> (str, u8)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     if args.len() == 0 || core_among(args, "--help") || core_among(args, "-h") { return (proof_help(), 0) }
     if args[0] == "note" { return (proof_note(root, cwd, args[1..])?, 0) }
     let asked = proof_args(args, PROOF_VALUES)?
@@ -479,7 +479,7 @@ priv fn proof_command(root: str, cwd: str, args: [str]) -> (str, u8)
 
 /// Keeps what somebody saw on a device. The package has to lie here unchanged and the recording has to replay here.
 priv fn proof_note(root: str, cwd: str, args: [str]) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
     let asked = proof_args(args, PROOF_NOTES)?
     if asked.words.len() != 1 { fail Invalid { message: "Name one game. See ./rend proof --help" } }
     let given = asked.given
@@ -515,19 +515,13 @@ priv fn proof_note(root: str, cwd: str, args: [str]) -> str
         // The replay runs in another process and another runtime than the one that recorded it.
         let replay = parse_settings(recording_command(root, cwd, "replay", [asked.words[0].clone(), path])?)?
         let row = std.json.object()
-        row.push("sha256", string_value(proof_sha(tape)))
+        row.push("sha256", string_value(export_sha(tape)))
         for name in ["hash", "outcome", "inputs", "seed"] { row.push(name.clone(), field(replay, name)) }
         out.push("recording", row.finish())
     } else { out.push("recording", .Null) }
     let note = out.finish()
     // Refuse now what the report would refuse later.
     let session = proof_session(note, candidate, "note")?
-    let text = "${note.encode()}\n"
-    let bytes: [u8] = text
-    let folder = "$root/.rend/proof/${candidate.game}"
-    let name = "${at.replace(":", "-").replace(".", "-")}-${proof_sha(bytes)[..8]}"
-    build_make(folder)?
-    if tape.len() > 0 { packet_publish("$folder/$name.tape", tape)? }
-    packet_publish("$folder/$name.json", bytes)?
-    "Kept .rend/proof/${candidate.game}/$name.json for ${own.key} on ${session.device}. ./rend proof ${candidate.called} --version ${candidate.version} shows where it stands."
+    let kept = computer_keep(root, candidate.game, at, note, tape)?
+    "Kept $kept.json for ${own.key} on ${session.device}. ./rend proof ${candidate.called} --version ${candidate.version} shows where it stands."
 }

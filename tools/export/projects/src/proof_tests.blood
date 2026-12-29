@@ -145,3 +145,10 @@ test "an unusable run hides neither a failure nor a proof" {
     assert proof_cell([proof_test_row(.Failed, "1"), proof_test_row(.Proven, "2")], "web", "sustained").state == .Proven
     assert proof_cell([proof_test_row(.Proven, "2"), proof_test_row(.Failed, "3")], "web", "sustained").state == .Failed
 }
+
+test "a session says nothing once its package has changed on the disk" {
+    let candidate = proof_test_candidate()
+    assert proof_session(parse_settings(proof_test_note())?, candidate, "note.json")?.physical
+    candidate.packages[0].intact = false
+    assert (try { proof_session(parse_settings(proof_test_note())?, candidate, "note.json")?; "" } catch { Invalid { message } => message }) == "the ios-arm64 package differs from its receipt"
+}

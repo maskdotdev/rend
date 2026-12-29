@@ -9,7 +9,7 @@ priv fn proof_test_write(file: str, text: str) -> () needs { std.sys.Fs } fails 
 priv fn proof_test_release() -> () needs { std.sys.Fs } fails { Invalid } {
     let bytes: [u8] = "game"
     proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/Coin.zip", "game")?
-    proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/receipt.json", "{\"file\":\"Coin.zip\",\"sha256\":\"${proof_sha(bytes)}\",\"content\":\"$PROOF_C\"}")?
+    proof_test_write("/r/.rend/exports/coin/v3/macos-arm64/receipt.json", "{\"file\":\"Coin.zip\",\"sha256\":\"${export_sha(bytes)}\",\"content\":\"$PROOF_C\"}")?
 }
 
 priv fn proof_test_open(required: str, waivers: [ProofWaiver]) -> (std.json.Value, bool) needs { std.sys.Fs } fails { Invalid } {

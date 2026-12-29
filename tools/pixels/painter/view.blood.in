@@ -1,0 +1,161 @@
+// Plays a recording in machine code and draws moments of it, for ./rend replay --frame and --sheet. Most games play in the
+// WebAssembly module that every tool shares. One with a large world that draws its own pixels gets this program, which holds
+// the same session as the Mac player. Nothing here knows the game: its library is linked by name and the host sends the rest
+// as words, the least byte first:
+//
+//   16 words     the fields of Order below
+//   art words    the artwork that the game reads itself
+//   moments      ticks in their order, each once
+//   3 * length   the keys and the pointer of every input
+//
+// Every picture is answered with 1, its tick, its part, whether players show it as a whole, the hash of the world, the outcome,
+// the measurements and its pixels as red, green, blue and alpha. The end of the recording follows as 2, three empty words, the hash, the outcome and the
+// measurements. picture_play.blood in the tool says what the parts of a tick are.
+namespace view
+
+/// What to play. `judged` games know an outcome.
+struct Order {
+    seed: u32, profile: u32, version: u32, length: u64, words: u64, past: u64, source: u32, kept: u64,
+    pixels: u64, wall: u64, art: u64, names: u64, moments: u64, between: u64, fill: bool, judged: bool,
+}
+
+const HEAD: u64 = 16
+const SMOOTH: u32 = 16
+const FULL: u64 = 256
+
+extern service Session {
+    fn prepare(mut art: [u32], mut wall: [u32]) -> u32 = "rend_prepare"
+    fn open(seed: u32, profile: u32, version: u32, access: u32, mut r: [u32], mut h: [u32], mut p: [u32], mut o: [u32]) -> u32 = "rend_open"
+    fn advance(keys: u32, x: u32, y: u32, source: u32, mut r: [u32], mut h: [u32], mut p: [u32], mut o: [u32]) -> u32 = "rend_advance"
+    fn draw(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], alpha: u32, mut pixels: [u32], mut o: [u32]) -> u32 = "rend_draw"
+    fn outcome(r: [u32]) -> u32 = "rend_outcome"
+    fn observe(r: [u32], mut fields: [u32]) -> u32 = "rend_observe"
+    fn trapped() -> i32 = "game_cdylib_last_trap"
+    fn reason() -> std.ffi.CStr = "game_last_trap_msg"
+}
+
+struct Refused { message: str }
+
+struct Play {
+    order: Order, art: Vec<u32>, wall: Vec<u32>, world: Vec<u32>, past: Vec<u32>, before: Vec<u32>, answer: Vec<u32>, screen: Vec<u32>,
+    metrics: Vec<u32>,
+}
+
+fn word(bytes: [u8], i: u64) -> u32 { std.bytes.load_u32_le(bytes, 4 * i) }
+
+fn words(bytes: [u8], from: u64, count: u64) -> Vec<u32> {
+    let out = Vec.filled(count, 0u32)
+    for i in 0..count { out[i] = word(bytes, from + i) }
+    out
+}
+
+/// A pixel as red, green, blue and alpha. Machine code draws blue first and the WebAssembly module does not.
+@inline(always)
+fn red_first(pixel: u32) -> u32 { (pixel & 0xff00ff00) | ((pixel & 255) << 16) | ((pixel >> 16) & 255) }
+
+/// Fails with what stopped the game.
+fn must(done: bool, name: str) needs { Session } fails { Refused } {
+    if Session.trapped() != 0 { fail Refused { message: "The game stopped in $name: ${(Session.reason().to_str() ?? "unknown trap").replace("trap: ", "")}" } }
+    if !done { fail Refused { message: "The game refused $name" } }
+}
+
+fn say(list: [u32]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(4 * list.len())
+    for one in list { out.push_u32_le(one) }
+    std.sys.Stdio.write_out(out.view_of())?
+}
+
+/// Says how the game stands now.
+fn Play.stands(mut g: Play, kind: u32, tick: u32, part: u32, whole: u32) needs { Session, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let outcome = if g.order.judged { Session.outcome(g.world) } else { 0 }
+    must(outcome <= 2, "rend_outcome")?
+    if g.metrics.len() > 0 { must(Session.observe(g.world, mut g.metrics) == g.metrics.len().to_u32(), "rend_observe")? }
+    let hash: u32 = 2166136261
+    for one in g.world.view_of() { hash = (hash ^ one).wrapping_mul(16777619) }
+    let head: Vec<u32> = [kind, tick, part, whole, hash, outcome]
+    head.append_cloned(g.metrics)
+    say(head)?
+}
+
+fn Play.picture(mut g: Play, tick: u64, part: u64, whole: bool, alpha: u64) needs { Session, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    must(Session.draw(g.world, g.past, g.before, g.art, mut g.wall, alpha.to_u32(), mut g.screen, mut g.answer) == 1, "rend_draw")?
+    g.stands(1, tick.to_u32(), part.to_u32(), if whole { 1 } else { 0 })?
+    let bytes = Vec.filled(4 * g.screen.len(), 0u8)
+    for i in 0..g.screen.len() { bytes.put_u32_le(4 * i, red_first(g.screen[i])) }
+    std.sys.Stdio.write_out(bytes)?
+}
+
+/// All pictures of a tick. Nothing comes before the start.
+fn Play.moment(mut g: Play, tick: u64) needs { Session, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let between = g.order.between
+    let whole = between > 1 && (tick == 0 || g.answer[0] & SMOOTH == 0)
+    if tick > 0 && (!whole || g.order.fill) {
+        for i in 1..between { g.picture(tick, i, whole, if whole { FULL } else { (2 * FULL * i + between) / (2 * between) })? }
+    }
+    g.picture(tick, 0, whole, FULL)?
+}
+
+/// Keeps the world before a tick for the pictures. A whole session does that itself.
+fn Play.keep(mut g: Play) {
+    if g.order.kept > 0 { return }
+    for i in 0..g.world.len() { g.before[i] = g.world[i] }
+}
+
+fn play(mut g: Play, moments: [u32], presses: [u32]) needs { Session, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let o = g.order.clone()
+    let none: Vec<u32> = []
+    must(Session.prepare(mut g.art, mut g.wall) == 1, "rend_prepare")?
+    must((if o.kept > 0 { Session.open(o.seed, o.profile, o.version, 0, mut g.world, mut g.past, mut g.before, mut g.answer) }
+        else { Session.open(o.seed, o.profile, o.version, 0, mut g.world, mut g.past, mut none, mut g.answer) }) == 1, "rend_open")?
+    g.keep()
+    let next = 0u64
+    for tick in 0..o.length + 1 {
+        if next < moments.len() && moments[next].to_u64() == tick {
+            g.moment(tick)?
+            next += 1
+        }
+        if tick == o.length { break }
+        g.keep()
+        let keys = presses[3 * tick]
+        let x = presses[3 * tick + 1]
+        let y = presses[3 * tick + 2]
+        must((if o.kept > 0 { Session.advance(keys, x, y, o.source, mut g.world, mut g.past, mut g.before, mut g.answer) }
+            else { Session.advance(keys, x, y, o.source, mut g.world, mut g.past, mut none, mut g.answer) }) == 1, "rend_advance")?
+    }
+    g.stands(2, 0, 0, 0)?
+}
+
+fn serve() needs { Session, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    let input = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? != 0 {}
+    let bytes = input.view_of()
+    if bytes.len() < 4 * HEAD { fail Refused { message: "Incomplete order" } }
+    let at = [word(bytes, i).to_u64() for i in 0..HEAD]
+    let order = Order {
+        seed: word(bytes, 0), profile: word(bytes, 1), version: word(bytes, 2), length: at[3], words: at[4], past: at[5], source: word(bytes, 6), kept: at[7],
+        pixels: at[8], wall: at[9], art: at[10], names: at[11], moments: at[12], between: at[13],
+        fill: at[14] != 0, judged: at[15] != 0,
+    }
+    let art = HEAD
+    let moments = art + order.art
+    let presses = moments + order.moments
+    if bytes.len() != 4 * (presses + 3 * order.length) { fail Refused { message: "Incomplete order" } }
+    let g = Play {
+        art: words(bytes, art, order.art), wall: Vec.filled(order.wall, 0u32), world: Vec.filled(order.words, 0u32), past: Vec.filled(order.past, 0u32),
+        before: Vec.filled(order.words, 0u32), answer: Vec.filled(16, 0u32), screen: Vec.filled(order.pixels, 0u32),
+        metrics: Vec.filled(order.names, 0u32), order,
+    }
+    play(mut g, words(bytes, moments, g.order.moments), words(bytes, presses, 3 * g.order.length))?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Session } {
+        try {
+            serve()?
+            0
+        } catch {
+            Refused { message } => { std.sys.Stdio.eprintln(message); 1 },
+            std.sys.IoError { .. } => 2
+        }
+    }
+}

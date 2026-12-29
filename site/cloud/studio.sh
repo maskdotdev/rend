@@ -51,9 +51,6 @@ for tool in git curl tar; do
   esac
   install_hint "Install $tool." "$mac_command" "sudo apt-get install $tool"
 done
-if ! command -v bun >/dev/null; then
-  install_hint 'Install Bun.' 'brew install oven-sh/bun/bun' 'npm install --global --prefix "$HOME/.local" bun && export PATH="$HOME/.local/bin:$PATH"'
-fi
 if ! command -v shasum >/dev/null && ! command -v sha256sum >/dev/null; then
   install_hint 'Install shasum or sha256sum.' 'brew install coreutils' 'sudo apt-get install coreutils'
 fi
