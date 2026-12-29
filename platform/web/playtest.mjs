@@ -37,7 +37,8 @@ function player() {
  * sees a practice that no recording holds. `hold(on)` stops and starts the game's clock.
  */
 export function createWitness({ length, encode, practicing, hold }) {
-  const { game, rules, visit, pass, flag } = JSON.parse(document.getElementById("playtest").textContent);
+  // A server that was started before the flag could move builds this page too, and names no place for it.
+  const { game, rules, visit, pass, flag = "top-left" } = JSON.parse(document.getElementById("playtest").textContent);
   const who = player(), touch = matchMedia("(any-pointer: coarse)").matches, now = () => Math.round(performance.now());
   let keeping = true, run = 0, began = 0, last = 0, over = false, marks = [], error, full, sent = "", copies = 0;
   const waiting = new Map(); // the newest copy of each run that has not arrived
