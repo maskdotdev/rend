@@ -219,3 +219,29 @@ We loaded the unmodified player libraries from the signed APKs into an offscreen
 The emulator supplied 24 depth bits and eight stencil bits even with the option off. Each of 1,925 pictures across three series matched in all four paths, including the fallback without stencil. In the earlier software-only run at 320 × 180 on SwiftShader, paired times changed by −4.1%, −2.1% and **+2.9%**. An older phone might pay extra for the attachment. Check memory, sustained frame times and battery use on the target before enabling the option.
 
 On Linux, `node tests/pixels/quads-native.mjs --stencil` checks 18 lists and 18 ordinary-order controls on each of four ES 3 buffer layouts. The comparisons are exact. Adding a stencil to a 24-bit depth buffer preserved every channel, as did changing the draw order on each layout. In Mesa 25.0.7 with llvmpipe, switching from color alone to a surface with another attachment moved a few channels by one or two levels even when every list used ordinary draw order. Keep the surface layout fixed when looking for a change in blending.
+
+### Frame pacing with the optimized renderer
+
+A fixed clock schedules frames while the real Metal queue draws offscreen. Each pair plays the same recording in both builds. A picture is on time if it finishes within one refresh period of its scheduled callback. To count missed intervals, round each gap between GPU completions to the nearest number of periods and count any beyond the first. A picture can meet its own deadline after a long gap. These numbers cannot establish display latency.
+
+The first series at 3024 × 1701 used eight pairs per scene and rate, with one second of warm-up and 12 measured seconds. Each build ran first in four pairs per scene. The table covers four, six and eight walls together. The final column gives the median of the per-launch median delays from the scheduled callback to GPU completion.
+
+| Clock | Slots per build | On time | Missed intervals | GPU ready |
+| --- | ---: | ---: | ---: | ---: |
+| 30 Hz | 8,640 | 8,569 → 8,617 | 83 → 44 | 8.762 → 6.820 ms |
+| 60 Hz | 17,280 | 14,426 → 16,681 | 960 → 341 | 7.811 → 7.122 ms |
+| 120 Hz | 34,560 | 10,249 → 26,122 | 8,498 → 2,848 | 11.281 → 5.933 ms |
+
+At 120 Hz, four walls went from 1,845 to 720 misses and eight walls from 5,640 to 1,025. Six walls regressed from 1,013 to 1,103 despite 89 more pictures finishing on time. A separate 1920 × 1080 four-wall series went from 1,082 to 687 misses. Other jobs were active on the Mac. In the main 120 Hz series, median system CPU use was 77% on the reference and 95% on the candidate.
+
+### When the surface or GPU is late
+
+At 960 × 540 the four-wall test held either the GPU queue or the next surface for 4.35 refresh periods twice a second. At 120 Hz a third test delivered every eighth callback 85% of a period late. These totals include all three series, with 18 pairs per condition at 30 and 60 Hz and 30 pairs per condition at 120 Hz. Each launch measured six seconds.
+
+| Clock | On time | Missed intervals | Missed with GPU held | Main-thread waits with surface held |
+| --- | ---: | ---: | ---: | ---: |
+| 30 Hz | 4,724 → 4,941 | 1,896 → 1,705 | 1,023 → 1,009 | 6.866 → 0.002 ms/s |
+| 60 Hz | 10,891 → 11,131 | 2,070 → 2,018 | 1,100 → 1,104 | 7.519 → 0.003 ms/s |
+| 120 Hz | 45,772 → 50,006 | 10,253 → 10,197 | 3,408 → 3,458 | 0.010 → 0.008 ms/s |
+
+The main thread can now handle input while it waits for a surface at 30 and 60 Hz too. The wait column measures time inside resource checks. At 120 Hz with the GPU held, 730 more frames finished on time but the gaps cost another 50 intervals. The same test with a delayed surface recovered 74 intervals.
