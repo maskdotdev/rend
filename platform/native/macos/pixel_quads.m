@@ -54,7 +54,8 @@ static double sent; // Last display submission, for spacing pictures and retirin
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
 static dispatch_group_t answered; // The asking thread owns the drawable until its group finishes.
 static id<CAMetalDrawable> drawable;
-static enum { NO_REQUEST, ASKED, DEFERRED, LATE, READY } request; // A request can outlive several refreshes.
+static enum { NO_REQUEST, ASKED, DEFERRED, LATE } request; // A request can outlive several refreshes.
+static bool surface_ready; // Acquiring a surface and using it before the deadline are separate events.
 static unsigned surface_pressure;
 static dispatch_block_t pending_draw;
 static bool needs_surface, listening_for_frame;
@@ -453,6 +454,7 @@ static bool receipt(id<MTLCommandBuffer> work, id<CAMetalDrawable> next, char *e
 void quads_ask(CAMetalLayer *layer) {
     if (request) return;
     request = ASKED;
+    surface_ready = false;
     dispatch_group_async(answered, asking, ^{
         @autoreleasepool { drawable = [layer nextDrawable]; }
     });
@@ -478,7 +480,7 @@ double quads_earliest(double timestamp, double target) {
 // the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
 // picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
 static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
-    if (request != READY && waited(answered, latest)) {
+    if (!surface_ready && waited(answered, latest)) {
         if (request == ASKED) surface_pressure += 8;
         request = LATE;
         return false;
@@ -506,10 +508,10 @@ static bool take_list(dispatch_time_t latest) {
 
 static dispatch_group_t needed_resource(bool surface) {
     if (!take_list(DISPATCH_TIME_NOW)) return reading[(turn + 1) % FRAMES];
-    if (surface && request && request != READY) {
+    if (surface && request && !surface_ready) {
         if (waited(answered, DISPATCH_TIME_NOW)) return answered;
-        // The main thread now owns this answer. Size and trial checks still happen when the draw takes it.
-        request = READY;
+        // Keep DEFERRED until the draw takes this answer. A late callback can still miss its deadline.
+        surface_ready = true;
     }
     return nil;
 }
