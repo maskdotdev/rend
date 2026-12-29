@@ -4,10 +4,9 @@ fn script(code: str, revision: Option<u64> = .None) -> Script {
     Script { help: .None, draft: .None, code: .Some(code.clone()), revision, commit: .Some(revision.is_some()) }
 }
 
-test "code mode advertises one small tool, uses topic help and omits duplicate structured content" {
+test "MCP defaults to one small code tool with topic help and no duplicate structured content" {
     provide { std.sys.MemFs, LuaHost } {
         let s = fresh_studio()
-        s.code_mode = true
         let h = Handshake.Ready(true)
         let list = answer(mut s, mut h, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         assert list.contains("studio_code") && !list.contains("edit_scene") && list.len() < 1000

@@ -113,10 +113,10 @@ Omit `--window` for headless operation. Omit `--project` and its value to use th
 
 ### Use code mode
 
-Add `--code-mode` to the launch arguments to give the agent [one tool](code-tools.json), `studio_code`. It runs Lua locally in Studio. The editor and exported game use Blood. You can share the window with the agent or omit `--window` for a headless session.
+By default, `--mcp` advertises [one tool](code-tools.json), `studio_code`. It runs Lua locally in Studio. The editor and exported game use Blood. The earlier `--code-mode` and `--codemode` flags still work. If your client calls `inspect_scene` or another individual tool by name, add [`--direct-tools`](#use-the-direct-tools) to its launch arguments and restart the connection.
 
 ```sh
-./rend studio --mcp --code-mode --window --project "$HOME/Games/ridge.json" \
+./rend studio --mcp --window --project "$HOME/Games/ridge.json" \
   --images "$HOME/Pictures/sprites" --output "$HOME/Games"
 ```
 
@@ -147,7 +147,7 @@ Every request gets a fresh Lua environment with basic math, string and table fun
 
 ### Use the direct tools
 
-Plain `--mcp` exposes the [direct tools](tools.json). After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), request [tools/list](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) to see their full schemas. An agent can work entirely in game coordinates.
+Use `./rend studio --mcp --direct-tools` for the [individual tools](tools.json). This mode exposes only those tools. Omit `--direct-tools` to use `studio_code`. After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), request [tools/list](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) to see their full schemas. An agent can work entirely in game coordinates.
 
 | Tool | Result |
 | --- | --- |

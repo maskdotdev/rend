@@ -23,14 +23,16 @@ fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std
     let images = ""
     let input = ""
     let mcp = false
-    let code_mode = false
+    let explicit_code = false
+    let direct = false
     let window = false
     let i = 0u64
     while i < args.len() {
         let arg = args[i]
         i += 1
         if arg == "--mcp" { mcp = true; continue }
-        if arg == "--code-mode" || arg == "--codemode" { mcp = true; code_mode = true; continue }
+        if arg == "--code-mode" || arg == "--codemode" { mcp = true; explicit_code = true; continue }
+        if arg == "--direct-tools" { mcp = true; direct = true; continue }
         if arg == "--lua-license" { std.sys.Stdio.write_out(LUA_LICENSE)?; return 0 }
         if arg == "--window" { window = true; continue }
         if arg == "--help" || arg == "-h" {
@@ -46,6 +48,7 @@ fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std
         else { output = args[i].clone() }
         i += 1
     }
+    if explicit_code && direct { fail Refusal { message: "Choose either --code-mode or --direct-tools." } }
     let parent = std.path.parent(file) ?? fail Refusal { message: "Choose a project file." }
     if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
     let lock = std.sys.Fs.open("$file.lock", .ReadWriteCreateNoFollow)?
@@ -54,7 +57,7 @@ fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std
     let project = open_project(file, output)?
     let name = project_name(file)
     let title = title_of(name)
-    let state = Studio { project: move project, agent: mcp, code_mode, title: move title, name: move name, images: move images }
+    let state = Studio { project: move project, agent: mcp, code_mode: !direct, title: move title, name: move name, images: move images }
     if mcp && !window {
         if !input.is_empty() { fail Refusal { message: "Use --images DIR to share art in headless mode." } }
         let link = Connection {}

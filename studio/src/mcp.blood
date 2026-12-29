@@ -115,7 +115,7 @@ fn request(mut s: Studio, mut state: Handshake, frame: std.json.Cursor) -> str n
             state = .Initialized(version != "2024-11-05" && version != "2025-03-26")
             let instructions = if s.code_mode { "Call studio_code with {} for status. Scripts preview by default." }
                 else { "Inspect the scene first. Use document.revision for all changes and exports." }
-            return result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rend-studio\",\"version\":\"0.4.0\"},\"instructions\":\"$instructions\"}")
+            return result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"rend-studio\",\"version\":\"0.5.0\"},\"instructions\":\"$instructions\"}")
         }
         let .Ready(structured) = state else { return rpc_error(id, -32002, "Initialize the Studio connection first.") }
         match method {

@@ -267,7 +267,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         root = Path(__file__).resolve().parents[1]
         binary = subprocess.check_output(["./rend", "studio", "build"], cwd=root, text=True).strip()
-        for size, flags in [("1024x768", []), ("1500x950", []), ("1500x950", ["--code-mode"])]:
+        for size, flags in [("1024x768", ["--direct-tools"]), ("1500x950", ["--direct-tools"]), ("1500x950", [])]:
             subprocess.run(["xvfb-run", "-a", "-s", f"-screen 0 {size}x24",
                             sys.executable, __file__, binary, size, *flags], check=True)
         sys.exit(0)
@@ -278,7 +278,7 @@ if __name__ == "__main__":
         with subprocess.Popen([sys.argv[1], "--mcp", "--window", "--project", "ridge.json", "--images", work, *sys.argv[3:]],
                               cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
             try:
-                check(process, "1024x768" in sys.argv, Path(work), "--code-mode" in sys.argv)
+                check(process, "1024x768" in sys.argv, Path(work), "--direct-tools" not in sys.argv)
                 process.stdin.close()
                 assert process.wait(timeout=5) == 0
             finally:

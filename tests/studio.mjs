@@ -17,11 +17,12 @@ mkdirSync(join(root, ".rend/qa"), { recursive: true })
 const dir = mkdtempSync(join(root, ".rend/qa/studio-"))
 const file = join(dir, "work/scene.json"), output = join(dir, "examples")
 const images = join(dir, "images")
-const options = ["--mcp", "--project", file, "--output", output, "--images", images]
+const options = ["--project", file, "--output", output, "--images", images]
 const game = (...args) => JSON.parse(execFileSync("./rend", args, { cwd: dir, env, encoding: "utf8" }))
 
-async function session(show, visit, protocolVersion = "2025-11-25", codeMode = false) {
-  const flags = [...options, ...show ? ["--window"] : [], ...codeMode ? ["--code-mode"] : []]
+async function session(show, visit, protocolVersion = "2025-11-25", mode = ["--mcp", "--direct-tools"]) {
+  const codeMode = !mode.includes("--direct-tools")
+  const flags = [...mode, ...options, ...show ? ["--window"] : []]
   const proc = spawn(studio, flags, { cwd: dir, stdio: ["pipe", "pipe", "inherit"] })
   const exit = once(proc, "exit")
   const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]()
@@ -82,6 +83,7 @@ async function session(show, visit, protocolVersion = "2025-11-25", codeMode = f
     const info = await rpc("initialize", { protocolVersion, capabilities: {}, clientInfo: { name: "test", version: "1" } })
     assert.equal(info.protocolVersion, protocolVersion)
     assert.equal(info.serverInfo.name, "rend-studio")
+    assert(info.instructions.includes(codeMode ? "studio_code" : "document.revision"))
     assert.deepEqual(info.capabilities.tools, {})
     proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
     const expected = JSON.parse(readFileSync(join(root, codeMode ? "studio/code-tools.json" : "studio/tools.json")))
@@ -104,6 +106,24 @@ async function session(show, visit, protocolVersion = "2025-11-25", codeMode = f
 }
 
 try {
+  for (const flags of [["--mcp"], ["--code-mode"], ["--codemode"], ["--mcp", "--code-mode"]]) {
+    await session(false, async call => {
+      assert.equal((await call("studio_code")).revision, 0)
+      assert.equal((await call("studio_code", { code: "return #objects()" })).result, 10)
+      assert(!existsSync(file))
+    }, "2025-11-25", flags)
+  }
+  for (const flags of [["--direct-tools"], ["--direct-tools", "--mcp"]]) {
+    await session(false, async call => {
+      assert.equal(JSON.parse(await call("inspect_scene")).document.revision, 0)
+    }, "2025-11-25", flags)
+  }
+  for (const flags of [["--code-mode", "--direct-tools"], ["--direct-tools", "--codemode"]]) {
+    const bad = spawnSync(studio, [...options, ...flags], { cwd: dir, input: "", encoding: "utf8", timeout: 3000 })
+    assert.equal(bad.status, 2)
+    assert.match(bad.stderr, /--code-mode.*--direct-tools/)
+  }
+  console.log("Default MCP code mode, explicit direct tools, aliases and mode conflicts passed")
   for (const flag of ["--output", "--project", "--image", "--images"]) {
     const bad = spawnSync(studio, [flag, "--mcp"], { cwd: dir, input: "", encoding: "utf8", timeout: 3000 })
     assert.equal(bad.status, 2)
@@ -116,7 +136,7 @@ try {
     const first = JSON.parse(await call("inspect_scene"))
     assert.equal(first.document.revision, 0)
     assert(!existsSync(file))
-    const other = spawnSync(studio, options, { cwd: dir, input: "", encoding: "utf8", timeout: 3000 })
+    const other = spawnSync(studio, ["--mcp", ...options], { cwd: dir, input: "", encoding: "utf8", timeout: 3000 })
     assert.equal(other.status, 2)
     assert.match(other.stderr, /lock/)
     const batch = { revision: 0, edits: [{ op: "set", id: 5, x: 136, width: 48 }, { op: "set", id: 8, x: 100 }] }
@@ -402,7 +422,7 @@ try {
     assert.deepEqual((await run("show('sheet')")).png.data, pixels)
     assert.equal(JSON.parse(readFileSync(file)).objects[4].width, 48)
     console.log("Code mode discovery, private runs, resource limits, filtering, opt-in PNGs, atomic edits and undo passed")
-  }, "2025-11-25", true)
+  }, "2025-11-25", ["--mcp"])
 
   // Exercise the largest supported clip and make sure discovery and status do
   // not grow to include 262,144 cells. Reopen it through a different transport mode.
@@ -413,7 +433,7 @@ try {
     const result = await call("studio_code", { code, revision: 11, commit: true })
     assert.deepEqual(result, { revision: 12, committed: true, result: 64 })
     assert(readFileSync(file).length > 262144)
-  }, "2024-11-05", true)
+  }, "2024-11-05", ["--mcp"])
   await session(false, async call => {
     const full = await call("inspect_animation", { image: true })
     assert.equal(full.frames, 64)

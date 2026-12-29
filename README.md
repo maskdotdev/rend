@@ -84,7 +84,7 @@ To tune the rules, [keep a batch open](docs/pixels.md#see-what-an-edit-changed).
 
 For a visual start, open [Rend Studio](studio/README.md) with `./rend studio`. Drag a platform or press **B** to [turn an image into a player sprite](studio/README.md#make-a-sprite) or [import an animated sheet](studio/README.md#animate-a-sprite). Press **Enter** to play and **Esc** to return. **Export code** writes a new game under `examples/` with the same Blood rules and artwork you just played.
 
-An [MCP client](studio/README.md#work-with-an-agent) can edit and play the same scene. Use [code mode](studio/README.md#use-code-mode) to run a sequence of edits or play a level locally and return only the values the agent needs.
+An [MCP client](studio/README.md#work-with-an-agent) can edit and play the same scene. `./rend studio --mcp` starts in [code mode](studio/README.md#use-code-mode) so an agent can run a sequence of edits or play a level locally and return only the values it needs. Add [`--direct-tools`](studio/README.md#use-the-direct-tools) for the individual tools.
 
 Start with [three files in your own folder](docs/pixels.md#start-a-project). Use [Quiver’s rules](examples/quiver/src/quiver.blood) and [drawing code](examples/quiver/src/view.blood) for a larger example. Run `./rend dev quiver --target web`, change the charge rate and watch the next shot. The same commands work with your game's name. To keep the rules in a typed struct and draw with the GPU, start from [the Moth](docs/worlds.md), a complete game that exports to 28 KB.
 

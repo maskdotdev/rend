@@ -3,6 +3,7 @@ namespace studio
 test "MCP notifications cannot edit, initialization comes first and each line has just one request" {
     provide { std.sys.MemFs, LuaHost } {
         let s = fresh_studio()
+        s.code_mode = false
         let h = Handshake.New
         let discover = r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#
         assert answer(mut s, mut h, discover).contains("-32002")
@@ -23,6 +24,7 @@ test "MCP notifications cannot edit, initialization comes first and each line ha
 test "stale revisions, active drags, unknown arguments and partial batches stay out of the project" {
     provide { std.sys.MemFs, LuaHost } {
         let s = fresh_studio()
+        s.code_mode = false
         let h = Handshake.Ready(true)
         let edit = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"edit_scene","arguments":{"revision":0,"edits":[{"op":"set","id":5,"x":160},{"op":"add","kind":"crystal","x":90,"y":12}]}}}"#
         s.pointer(Pointer { phase: .Down, x: 160, y: 96 })?
