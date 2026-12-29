@@ -27,8 +27,9 @@ priv struct RunsPlayed {
 
 priv struct RunsSeat { machine: WasmMachine, game: RunsGame, room: RunsRoom }
 
-/// Opens a module with room for a world, but without its pictures. `project` can be newer than the module.
-priv fn runs_seat(m: WasmModule, bytes: [u8], project: std.json.Value, names: [str]) -> RunsSeat fails { Invalid } {
+/// Opens a module with room for a world, but without its pictures. `project` can be newer than the module. A player's
+/// module cannot always judge a run, so ask for that only where it is needed.
+priv fn runs_seat(m: WasmModule, bytes: [u8], project: std.json.Value, names: [str], judge: bool = true) -> RunsSeat fails { Invalid } {
     let machine = wasm_open(m, bytes)?
     let _ = wasm_call(m, mut machine, "__wasm_call_ctors", [])?
     let typed = typed_flag(project, "typed")
@@ -36,7 +37,7 @@ priv fn runs_seat(m: WasmModule, bytes: [u8], project: std.json.Value, names: [s
     let past = if typed { typed_whole(project, "history") } else { 0 }
     let messages = field(project, "messages")
     let server = field(messages, "server")
-    let judged = typed || field(project, "policies").len() > 0
+    let judged = judge && (typed || field(project, "policies").len() > 0)
     let first = field(project, "initial")
     let game = RunsGame {
         // A struct counts as one element.
@@ -94,6 +95,9 @@ priv fn runs_step(m: WasmModule, mut s: RunsSeat, press: Press, batch: [u32]) fa
     if asked == 0xfffffffe { fail Invalid { message: TYPED_ASKS_LONG } }
     fail Invalid { message: "Wasm refused rend_advance" }
 }
+
+/// The hash that a recording ends with.
+priv fn runs_hash(s: RunsSeat) -> u32 { module_fold_words(2166136261, s.machine.memory, s.room.world.at, s.room.world.words) }
 
 priv fn runs_outcome(m: WasmModule, mut s: RunsSeat) -> str fails { Invalid } {
     if !s.game.judged { return "running" }
@@ -169,9 +173,8 @@ priv fn runs_rounds(m: WasmModule, bytes: [u8], project: std.json.Value, names: 
         }
         if runs_turn(mut turns, tick, runs_outcome(m, mut seat)?) { turns.ends[turns.ends.len() - 1].metrics = runs_observe(m, mut seat)? }
     }
-    let world = seat.room.world
     RunsPlayed {
         idle: turns.idle ?? tape.length.to_u64(), ends: turns.ends, outcome: turns.before, metrics: runs_observe(m, mut seat)?,
-        verified: module_fold_words(2166136261, seat.machine.memory, world.at, world.words) == tape.final_hash,
+        verified: runs_hash(seat) == tape.final_hash,
     }
 }

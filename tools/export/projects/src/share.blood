@@ -16,7 +16,6 @@ Anyone who can reach the address can play and add recordings, so choose one on a
 "
 /// Places of the flag. Games have their pause and sound buttons in the other corner.
 priv const SHARE_PLACES: [str; 4] = ["top-left", "top", "bottom-left", "bottom-right"]
-priv const SHARE_POLICY: str = "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 priv const SHARE_NOTES: u64 = 2 << 20 // room for marks, notes and other fields alongside the recording
 priv const SHARE_MOST: u64 = 24 << 20 // more than the longest recording of any game takes
 priv const SHARE_LOOK: u64 = 20000000 // nanoseconds between two looks at a running build
@@ -38,32 +37,21 @@ priv struct ShareArgs { words: Vec<str>, host: str, port: u16, flag: str, help: 
 
 // ---- Answers ----
 
-priv fn share_headers(policy: str) -> Vec<(str, str)> {
-    [("Cache-Control", "no-store"), ("Content-Security-Policy", policy.clone()), ("Cross-Origin-Resource-Policy", "same-origin"),
-        ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")]
-}
-
-priv fn share_say(status: u64, text: str) -> ServeReply {
-    let reply = serve_text_reply(status, text)
-    reply.headers = share_headers(SHARE_POLICY)
-    reply
-}
-
 /// Answers a request, or puts a build into the queue and answers after that.
 priv fn share_route(mut s: Share, request: ServeRequest) -> Option<ServeReply>
     needs { std.sys.Fs, std.sys.Env } {
     // Another Host means that somebody's name points here.
-    if "http://${request.host}" != s.url || (request.origin ?? s.url.clone()) != s.url { return .Some(share_say(403, "Origin refused.")) }
+    if "http://${request.host}" != s.url || (request.origin ?? s.url.clone()) != s.url { return .Some(serve_plain(403, "Origin refused.")) }
     let get = request.method == "GET"
     if request.path == "/" && get {
         let offered: Vec<std.json.Value> = []
         for game in s.games { if game.page is .Some(page) { offered.push(page.project.clone()) } }
         let reply = serve_text_reply(200, share_list(offered))
         reply.kind = "text/html; charset=utf-8"
-        reply.headers = share_headers(SHARE_POLICY)
+        reply.headers = serve_headers(SERVE_POLICY)
         return .Some(reply)
     }
-    let missing = share_say(404, "Not found.")
+    let missing = serve_plain(404, "Not found.")
     let end = 1 + (if request.path.len() > 1 { request.path[1..].find("/") ?? return .Some(missing) } else { return .Some(missing) })
     let rest = request.path[end + 1..].clone()
     let at = 0u64
@@ -71,16 +59,17 @@ priv fn share_route(mut s: Share, request: ServeRequest) -> Option<ServeReply>
     if at == s.games.len() { return .Some(missing) }
     if rest.starts_with("files/") {
         if !get { return .Some(missing) }
-        return .Some(share_file(s, at, rest) ?? missing)
+        if s.games[at].page.is_none() { return .Some(missing) }
+        return .Some(serve_file(s.root, s.games[at].name, rest) ?? missing)
     }
     if rest == "" {
-        if !get { return .Some(share_say(405, "Not allowed.")) }
+        if !get { return .Some(serve_plain(405, "Not allowed.")) }
         share_wait(mut s, at, request.link)
         return .None
     }
     if rest != "run" { return .Some(missing) }
-    if request.method != "POST" { return .Some(share_say(405, "Not allowed.")) }
-    if request.kind != "application/json" || request.origin.is_none() { return .Some(share_say(403, "Refused.")) }
+    if request.method != "POST" { return .Some(serve_plain(405, "Not allowed.")) }
+    if request.kind != "application/json" || request.origin.is_none() { return .Some(serve_plain(403, "Refused.")) }
     .Some(share_run(mut s, at, request.body.view_of()))
 }
 
@@ -114,7 +103,7 @@ priv fn share_built(mut s: Share, job: ShareJob, built: ShareBuilt) -> Vec<(u64,
     }
     let replies: Vec<(u64, ServeReply)> = []
     for link in job.links {
-        let reply = if s.games[job.game].page is .Some(page) { share_opened(s, page) } else { share_say(503, "$name could not be built. The terminal says why.") }
+        let reply = if s.games[job.game].page is .Some(page) { share_opened(s, page) } else { serve_plain(503, "$name could not be built. The terminal says why.") }
         replies.push((link, reply))
     }
     replies
@@ -124,7 +113,7 @@ priv fn share_built(mut s: Share, job: ShareJob, built: ShareBuilt) -> Vec<(u64,
 /// person's run.
 priv fn share_opened(s: Share, page: SharePage) -> ServeReply needs { std.sys.Clock, std.sys.Random } {
     let name = explain_text(page.project, "name")
-    let random = std.sys.Random.bytes(4) ?? return share_say(500, "The server failed.")
+    let random = std.sys.Random.bytes(4) ?? return serve_plain(500, "The server failed.")
     let visit = runs_visit(std.sys.Clock.wall().ns / 1000000, std.enc.hex_str(random))
     let data = std.json.object()
     data.push("game", string_value(name))
@@ -135,27 +124,7 @@ priv fn share_opened(s: Share, page: SharePage) -> ServeReply needs { std.sys.Cl
     let body = std.bytes.Bytes.with_capacity(page.html.len() + 1024)
     body.push_bytes(page.html)
     body.push_str("<script type=\"application/json\" id=\"playtest\">${(move data).finish().encode()}</script>\n")
-    let pictures = draw_truthy(field(page.project, "pictures"))
-    ServeReply { kind: "text/html; charset=utf-8", headers: share_headers(if pictures { "$SHARE_POLICY; worker-src blob:" } else { SHARE_POLICY }), body: move body }
-}
-
-/// A file beside a page, which its name describes completely.
-priv fn share_file(s: Share, game: u64, rest: str) -> Option<ServeReply> needs { std.sys.Fs } {
-    if s.games[game].page.is_none() || rest.len() < 32 || !runs_hex(rest[6..30], 24) { return .None }
-    let kind = match rest[30..] {
-        ".png" => "image/png", ".webp" => "image/webp", ".mp3" => "audio/mpeg",
-        ".r8" => "application/octet-stream", ".rpi" => "application/octet-stream", ".mip" => "application/octet-stream", _ => ""
-    }
-    let file = "${s.root}/.rend/pixels/${s.games[game].name}/$rest"
-    if kind == "" { return .None }
-    let stat = std.sys.Fs.lstat(file) ?? return .None
-    if stat.kind != .File { return .None }
-    let bytes = std.sys.Fs.read(file) ?? return .None
-    let body = std.bytes.Bytes.with_capacity(bytes.len())
-    body.push_bytes(bytes)
-    let headers = share_headers(SHARE_POLICY)
-    headers[0].1 = "public, max-age=31536000, immutable"
-    .Some(ServeReply { kind, headers, body: move body })
+    ServeReply { kind: "text/html; charset=utf-8", headers: serve_headers(serve_policy(page.project)), body: move body }
 }
 
 // ---- Runs ----
@@ -178,15 +147,15 @@ priv fn share_run(mut s: Share, game: u64, body: [u8]) -> ServeReply needs { std
     let name = s.games[game].name.clone()
     try {
         let project = share_project(s, game)?
-        if body.len() > runs_letters(project) + SHARE_NOTES { return share_say(413, "Too large.") }
+        if body.len() > runs_letters(project) + SHARE_NOTES { return serve_plain(413, "Too large.") }
         let sent = std.json.Value.parse_bytes(body) ?? fail Invalid { message: "The page sent no JSON" }
         if !share_same(runs_word(sent, "pass"), share_pass(s.key, name, runs_word(sent, "visit"))) { fail Invalid { message: "The page was opened for another visit" } }
         if runs_keep(project, sent, "${s.home}/$name")? is .Some(note) { share_note(mut s, name, note) }
-        share_say(200, "")
+        serve_plain(200, "")
     } catch {
         Invalid { message } => {
             s.said.push("$name refused a run. ${share_line(message)}")
-            share_say(400, "Refused.")
+            serve_plain(400, "Refused.")
         }
     }
 }
@@ -199,11 +168,11 @@ priv fn share_project(s: Share, game: u64) -> std.json.Value needs { std.sys.Fs,
 }
 
 /// What a stranger wrote, for a terminal.
-priv fn share_line(text: str) -> str {
+priv fn share_line(text: str, most: u64 = 200) -> str {
     let out = ""
     let letters = 0u64
     for c in text.chars() {
-        if letters == 200 { break }
+        if letters == most { break }
         letters += 1
         if c >= 0x20 && c <= 0x7e { out.push_char(c) } else { out.push(" ") }
     }

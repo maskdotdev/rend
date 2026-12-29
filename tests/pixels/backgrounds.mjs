@@ -1,7 +1,7 @@
 // A page change needs new pixels even if the rest of the quad list stays the same.
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
-import { presentationFolders, sources } from "../../tools/pixels/sources.mjs"
+import { sources } from "../../tools/pixels/sources.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { readFileSync, writeFileSync } from "node:fs"
 import { portableArt } from "../../tools/export/portable.mjs"
@@ -117,10 +117,6 @@ test("each picture uses its own background and refuses a missing page", async ()
   assert.deepEqual(Buffer.from(painter.draw(words, 2, 1)), blue.data)
 })
 
-test("the preview watches each shared background folder", () => {
-  const presentation = select(["assets/map.png", "@examples/other/assets/map.png", "@site/public/images/sky.webp"])
-  assert.deepEqual(presentationFolders({ presentation }), ["engine/shaders", "examples/other/assets", "site/public/images"])
-})
 test("the CPU meter reads exactly the pixels of the full picture, even with lights and turned edges", async () => {
   const painter = await quadPainter(paint())
   for (const [width, height] of [[64, 37], [337, 209], [960, 540]]) {

@@ -1,7 +1,7 @@
 // Builds the same session for native, web, portable and headless players. A project comes from
 // readGame. Each output lands in .rend/pixels/NAME under a hash of everything that went into it.
-import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs"
-import { dirname, extname, join, resolve } from "node:path"
+import { mkdirSync, readFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { building, projects } from "../export/resolver.mjs"
 import { natives, windows } from "../lib/natives.mjs"
@@ -65,15 +65,6 @@ export const icon = project => building("art-icon", [], project)
 
 /** The files that a page asks for while a preview runs, as paths under `out(project)`. */
 export const picturePaths = async project => JSON.parse(await building("page-pictures", [], project))
-
-export function serveFile(project, path, res) {
-  if (!project || !/^files\/[a-f0-9]{24}\.(png|webp|mp3|r8|rpi|mip)$/.test(path)) return false
-  const file = join(out(project), path)
-  if (!existsSync(file) || !lstatSync(file).isFile()) return false
-  const type = { ".png": "image/png", ".webp": "image/webp", ".mp3": "audio/mpeg", ".r8": "application/octet-stream", ".rpi": "application/octet-stream", ".mip": "application/octet-stream" }[extname(path)]
-  res.writeHead(200, { "Content-Type": type, "Cache-Control": "public, max-age=31536000, immutable" }).end(read(file))
-  return true
-}
 
 /** The path of a finished page, which html_build.blood puts together. A page can play a recording by itself, let a player
  *  take that over from tick `at`, or show a game that is being edited, tested or measured. An `online` page loads its
