@@ -81,6 +81,7 @@ pub fn Bursts.draw(b: Bursts, recipes: [Recipe], time: i64, mut c: Canvas) {
 }
 
 /// Draws one burst. Keep a stream that lasts in a field of its own, where no other burst can push it out.
+@inline(always)
 pub fn Burst.draw(b: Burst, recipes: [Recipe], time: i64, mut c: Canvas) {
     for i in 0..recipes.len() { b.part(recipes[i], i, time, mut c) }
 }
@@ -125,6 +126,7 @@ priv fn Recipe.transparent(r: Recipe) -> bool {
     (r.colors[0] | r.colors[1] | r.colors[2] | r.colors[3]) & 255 == 0
 }
 
+@inline(always)
 priv fn Burst.part(b: Burst, recipe: Recipe, index: u64, time: i64, mut c: Canvas) {
     if index > 31 || (b.looks >> index.to_u32()) & 1 == 0 { return }
     let age = time - b.born.to_i64() * 256

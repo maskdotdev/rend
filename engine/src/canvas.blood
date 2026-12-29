@@ -208,28 +208,6 @@ priv fn Panel.surface(p: Panel) -> u64 {
     (p.right - p.left).to_u64() * (p.bottom - p.top).to_u64()
 }
 
-// Offset panels still cover a rectangle along their shared rows or columns.
-// Keep the largest such band for whole-shape tests only. A missed opportunity
-// costs a draw. It must never change which edge we trim on a visible glow.
-@inline(never)
-@overflow(wrap)
-priv fn share_band(mut band: Panel, a: Panel, b: Panel) {
-    if (a.left < b.left && a.right < b.right) || (b.left < a.left && b.right < a.right) {
-        let row = Panel {
-            left: std.num.min(a.left, b.left), right: std.num.max(a.right, b.right),
-            top: std.num.max(a.top, b.top), bottom: std.num.min(a.bottom, b.bottom)
-        }
-        if row.surface() > band.surface() { band = row }
-    }
-    if (a.top < b.top && a.bottom < b.bottom) || (b.top < a.top && b.bottom < a.bottom) {
-        let column = Panel {
-            top: std.num.min(a.top, b.top), bottom: std.num.max(a.bottom, b.bottom),
-            left: std.num.max(a.left, b.left), right: std.num.min(a.right, b.right)
-        }
-        if column.surface() > band.surface() { band = column }
-    }
-}
-
 // Only combine two panels if the union is itself a rectangle even
 // after the insets. A gap, including one along a shared edge, stays open.
 @inline(never)
@@ -243,29 +221,31 @@ priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel, mut separate:
     while i < n {
         let p = panels[i]
         let overlap = (p.right - b.left | b.right - p.left | p.bottom - b.top | b.bottom - p.top) >= 0
-        let row = b.top == p.top && b.bottom == p.bottom
-        let column = b.left == p.left && b.right == p.right
-        if overlap && (row || column) {
-            b = Panel {
+        if overlap {
+            let span = Panel {
                 left: std.num.min(b.left, p.left), top: std.num.min(b.top, p.top),
                 right: std.num.max(b.right, p.right), bottom: std.num.max(b.bottom, p.bottom)
             }
-            n -= 1
-            panels[i] = panels[n]
-            i = 0 // The wider panel may now join another. Each restart removes one.
-        } else {
-            // Keep the conservative answer even if a later join or eviction
-            // removes the overlap. We never need to rescan the whole set.
-            if overlap {
-                separate = false
-                share_band(mut band, p, b)
+            if (b.top == p.top && b.bottom == p.bottom) || (b.left == p.left && b.right == p.right) {
+                b = span
+                n -= 1
+                panels[i] = panels[n]
+                i = 0 // The wider panel may now join another. Each restart removes one.
+                continue
             }
-            if n == panels.len() && p.surface() < smallest {
-                smallest = p.surface()
-                least = i
-            }
-            i += 1
+            // Only the shared rows reach both outer sides. Likewise for the shared columns.
+            // Use the largest band for complete cover, never for trimming a visible edge.
+            let row = Panel { top: std.num.max(b.top, p.top), bottom: std.num.min(b.bottom, p.bottom), ..span }
+            let column = Panel { left: std.num.max(b.left, p.left), right: std.num.min(b.right, p.right), ..span }
+            if row.surface() > band.surface() { band = row }
+            if column.surface() > band.surface() { band = column }
+            separate = false
         }
+        if n == panels.len() && p.surface() < smallest {
+            smallest = p.surface()
+            least = i
+        }
+        i += 1
     }
     if n < panels.len() { panels[n] = b; return n + 1 }
     // Even at capacity a stronger occluder can replace a smaller one.
@@ -339,7 +319,11 @@ priv fn Canvas.occlude(mut c: Canvas) {
             // right corner. A cut needs one of them, a full cover needs both.
             // Two empty cells rule out every panel, even for large shapes.
             let candidates = n
-            if n >= 5 &&
+            if !separate && (b.left - band.left | band.right - b.right |
+                b.top - band.top | band.bottom - b.bottom) >= 0 {
+                hidden = true
+                candidates = 0
+            } else if n >= 5 &&
                 rows[panel_cell(b.top, shift).to_u64()] & (1u32 << panel_cell(b.left, shift)) == 0 &&
                 rows[panel_cell(b.bottom, shift).to_u64()] & (1u32 << panel_cell(b.right, shift)) == 0 {
                 candidates = 0
@@ -372,8 +356,6 @@ priv fn Canvas.occlude(mut c: Canvas) {
                     if cut != 0 && separate { break }
                 }
             }
-            if !separate && !hidden && (b.left - band.left | band.right - b.right |
-                b.top - band.top | band.bottom - b.bottom) >= 0 { hidden = true }
             if q.kind == SOLID && !hidden && i >= PANEL_PREFIX.to_u64() && q.panel(c.width, c.height) {
                 full = b.left <= 0 && b.top <= 0 &&
                     b.right.to_i64() >= c.width.to_i64() * 256 && b.bottom.to_i64() >= c.height.to_i64() * 256
