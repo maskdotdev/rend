@@ -6,7 +6,7 @@ export async function openCheckpoints({ game, web, words, schema }, fail) {
   let { head, words: initial, recovered } = await store.load()
   if (initial && initial[0] > schema) throw Error("This save needs a newer game. Nothing was changed.")
   if (recovered) console.warn("Recovered the last intact save.")
-  const batch = data => Uint32Array.of(6, data.length, ...data)
+  const batch = data => Uint32Array.of(7, data.length, ...data) // a save, as in engine/src/play.blood
   let latest = initial && batch(initial), pending, writing = false
 
   // One transaction at a time. Keep only the most recent waiting checkpoint.

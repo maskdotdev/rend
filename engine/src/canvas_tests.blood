@@ -739,7 +739,7 @@ test "occlusion cannot hide a refusal or change the packet interface" {
     c.solid(area(0, 0, 320, 180), 0xffffffff)
     let out = blank(17 * PACKET_WORDS)
     assert c.finish() && c.write(mut out) == 17
-    c.solid(area(0, 0, 0, 1), 0xffffffff)
+    c.solid(area(0, 0, 0 - 1, 1), 0xffffffff)
     assert !c.finish_list() && c.drawn() == 17
 }
 

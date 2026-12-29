@@ -15,7 +15,7 @@ import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 const home = mkdtempSync(join(tmpdir(), "bounded-")), folder = join(home, "game")
 const config = join(folder, "export.json"), run = join(home, "run.sat")
 const first = [1, 9, 2, 1, 3], second = [2, 4, 9, 3, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0]
-const batch = words => Uint32Array.of(6, words.length, ...words)
+const batch = words => Uint32Array.of(7, words.length, ...words)
 const start = { room: 3, gold: 9, hearts: 4, start: 2 }
 const initial = [1, 9, 5, 1, 0] // two presses clear the first room
 const cli = (...args) => JSON.parse(execFileSync("./rend", args, { encoding: "utf8" }))
