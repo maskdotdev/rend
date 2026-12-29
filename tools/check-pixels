@@ -107,8 +107,6 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/music.mjs
     node tests/pixels/share.mjs
     node tests/pixels/pace-replay.mjs
-    node --test --test-timeout=120000 tests/pixels/updates.mjs
-    node tests/pixels/updates-real.mjs --target web
-    node tests/pixels/updates-real.mjs --target macos
+    ./tools/check-updates
 fi
 check_phase

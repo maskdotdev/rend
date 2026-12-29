@@ -514,6 +514,30 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
             grep -qF "Next: Correct $dir/moth/src/lantern.blood:$line" reason
         done
         cp kept ../moth/src/lantern.blood
+        # The page as a signed update. An installation refuses it with one other byte, and tries it in a browser if one is here.
+        ota() { ./rend ota game "$@" --json; }
+        ota create ../moth > said
+        ota sign ../moth --page .rend/exports/moth/v2/web/index.html > said
+        grep -qF '"outcome":"signed","sequence":1,"action":"update","targets":["web"]' said
+        [ -z "$(find .rend/updates/moth -type f -perm -044)" ]
+        offered=$(grep -lF '<!doctype html' .rend/updates/moth/publisher/feed/*)
+        cp "$offered" kept
+        printf x | dd of="$offered" bs=1 seek=200 conv=notrunc 2>/dev/null
+        if ota activate ../moth > said; then exit 1; fi
+        grep -qF 'does not match its hash' said
+        cp kept "$offered"
+        if ota activate ../moth > said; then
+            grep -qF '"outcome":"installed","sequence":1,' said
+            ota sign ../moth > said
+            ota activate ../moth > said
+            grep -qF '"outcome":"updated","sequence":2,' said
+            ota rollback ../moth 1 > said
+            ota activate ../moth > said
+            grep -qF '"outcome":"withdrawn","sequence":3,' said
+            : > "$dir/updated"
+        else
+            grep -qF 'Install Chrome, Chromium or Edge' said
+        fi
         page=.rend/exports/moth/v2/web/index.html
         printf ' ' >> "$page"
         if ./rend export check ../moth --version 2 2> reason; then exit 1; fi
@@ -556,7 +580,9 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         breaks wispwake rules.blood 'if b\.help { return }' '' 'tick is 20, expected 12'
         breaks wispwake rules.blood 'b\.streak = 0' '&; b.best = 0' 'best is 0, expected 5'
     )
-    pages='A new game became a page and a site that passed their checks. The game, a recording and practice opened. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command. Both compact games were packed and played, and six broken rules were found.'
+    updated='A signed update of it was made, but not tried, because no browser is installed.'
+    if [ -e "$dir/updated" ]; then updated='It was installed, updated and rolled back in a browser.'; fi
+    pages='A new game became a page and a site that passed their checks. '"$updated"' The game, a recording and practice opened. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command. Both compact games were packed and played, and six broken rules were found.'
 else
     pages='Skipped web exports. Install wasm-ld, as docs/preview.md describes.'
 fi

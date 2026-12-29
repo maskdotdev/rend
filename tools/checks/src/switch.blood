@@ -78,14 +78,6 @@ export function packArt(out) {
 }
 "#
 
-/// Puts a save of 42 into an installation through the updater, which is still JavaScript.
-priv const BEACON_SAVE: str = r#"const [target, contract] = [process.argv[1], JSON.parse(process.argv[2])]
-const { openInstallation, readKey } = await import(process.cwd() + "/tools/pixels/updates.mjs")
-const { join } = await import("node:path")
-const home = join(process.cwd(), ".rend/updates/beacon")
-const installation = await openInstallation({ dir: join(home, "installed", target), key: await readKey(join(home, "publisher")), name: "beacon", target, contract })
-try { await installation.save(42) } finally { await installation.close() }"#
-
 priv fn renderers(root: str, live: bool)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let whole = bench_open(root, "switch", false)?
@@ -120,7 +112,7 @@ priv fn renderers(root: str, live: bool)
         } else { first = .Some((settings.clone(), picture)) }
         if live {
             release += 1
-            beacon_release(b, release, settings)?
+            beacon_release(b, release)?
             say("$renderer • release $release confirmed by both clients with the same save contract")
         }
         say("$renderer • original tape, same inputs and save contract, prepared artwork, backdrop and download OK")
@@ -180,17 +172,30 @@ priv fn beacon_drawn(b: Bench, root: str, home: str, renderer: str, live: bool) 
         if renderer == "quads" { need(frame[0] == 5 && frame.len() == 40 + 2 * 8, "The list has ${frame.len()} words")? }
         same(shown([frame[32], frame[36], frame[37]]), "2 360 640", "The shapes and the size of the stage")?
     }
-    let _ = b.report(["export", "beacon", "--target", "web", "--out", "$renderer-out", "--json"])?
+    let page = text(b.report(["export", "beacon", "--target", "web", "--out", "$renderer-out", "--json"])?, "exports.0.artifact")?
     let _ = b.report(["export", "check", "beacon", "--runs", "1", "--out", "$renderer-out", "--json"])?
     let kept: Vec<str> = []
     for key in ["id", "title", "width", "height", "save", "keys", "bindings", "controls", "art", "backdrop", "history", "tape"] {
         kept.push("\"$key\":${at(project, key)?.encode()}")
     }
-    "{${std.text.join(kept, ",")}}"
+    if renderer == "pixels" { let _ = b.report(["ota", "game", "create", "beacon", "--dir", "promises", "--json"])? }
+    let promise = beacon_promise(b, page)?
+    same(at(promise, "save")?.encode(), at(project, "save")?.encode(), "The save that a release promises")?
+    "{${std.text.join(kept, ",")},\"contract\":${promise.encode()}}"
+}
+
+/// What a release promises an installed game. The head is signed text around this.
+priv fn beacon_promise(b: Bench, page: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let _ = b.report(["ota", "game", "sign", "beacon", "--page", page.clone(), "--dir", "promises", "--json"])?
+    let feed = "${b.root}/promises/publisher/feed"
+    let releases = at(parsed(read("$feed/state.json")?)?, "releases")?
+    let head = text(parsed(read("$feed/${text(releases, "${releases.len() - 1}")?}")?)?, "payload")?
+    let payload = std.enc.base64_decode_vec(std.bytes.of_str(head), .UrlNoPad) ?? fail Wrong { message: "The head of the release is damaged" }
+    at(parsed(std.text.from_utf8(payload) ?? "")?, "contract")?
 }
 
 /// Signs a release, brings both installations to it and compares what each client confirms.
-priv fn beacon_release(b: Bench, release: u64, settings: str) needs { std.sys.Process } fails { Wrong } {
+priv fn beacon_release(b: Bench, release: u64) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     if release == 1 { let _ = b.report(["ota", "game", "create", "beacon", "--json"])? }
     same(count(b.report(["ota", "game", "sign", "beacon", "--targets", "web,macos", "--json"])?, "sequence")?, release, "The number of the release")?
     for target in ["web", "macos"] {
@@ -200,7 +205,10 @@ priv fn beacon_release(b: Bench, release: u64, settings: str) needs { std.sys.Pr
         same(text(got, "presented")?.len(), 64, "The mark of the picture that $target showed")?
         same(at(got, "save")?.encode(), if release == 1 { "null" } else { "42" }, "The save of $target")?
         if release > 1 { continue }
-        let done = ran("node", ["--input-type=module", "-e", BEACON_SAVE.clone(), target.clone(), settings.clone()], b.root, b.env)?
-        need(done.code == 0, "Cannot save in the installation of $target: ${done.err}")?
+        // As if somebody had played it once.
+        let state = "${b.root}/.rend/updates/beacon/installed/$target/state.json"
+        let kept = at(parsed(read(state)?)?, "active")?
+        need(at(kept, "save")?.encode() == "null", "$target has a save before anybody played")?
+        edited(state, "\"save\":null", "\"save\":42")?
     }
 }
