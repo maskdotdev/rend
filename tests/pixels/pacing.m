@@ -54,6 +54,7 @@ static bool show(double seconds) {
 static void late_surfaces(void) {
     for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
     expect(quads_trim(true, CACurrentMediaTime()), "the high refresh test starts with two idle lists");
+    quads_delays = (QuadDelays){0};
     const int before = built;
     __block int retried = 0, newest = -1;
     __block bool main_thread = true;
@@ -77,6 +78,7 @@ static void late_surfaces(void) {
     }
     expect(deferred == 75 && retried == 16 && main_thread, "each delayed surface wakes just its latest refresh on the main thread");
     expect(built == before + 16, "each recovered surface produces one draw without waiting for the next refresh");
+    expect(quads_delays.resumed == 16, "recovery counts submissions, even when several callbacks shared a request");
     expect(display.maximumDrawableCount == 2, "recoveries in the same refresh do not demand another surface");
 
     for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
@@ -90,6 +92,7 @@ static void late_surfaces(void) {
     for (int i = 0; i < 500 && !quads_trim(true, CACurrentMediaTime()); ++i) usleep(1000);
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
     expect(!stale && quads_trim(true, CACurrentMediaTime()), "hiding before delivery cancels the pending picture");
+    expect(quads_delays.resumed == 16, "an immediate draw and a cancelled draw do not count as recoveries");
 }
 
 static void both_late(void) {
@@ -112,6 +115,7 @@ static void both_late(void) {
     [display free];
     for (int i = 0; i < 500 && !calls; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
     expect(calls == 1 && built == before + 1, "the second resource delivers a single complete picture");
+    expect(quads_delays.resumed == 1, "two late resources recover just one submission");
 }
 
 int main(int argc, char **argv) {

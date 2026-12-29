@@ -11,7 +11,7 @@ static uint32_t calls, stop_at = UINT32_MAX, pace_rows;
 static const bool qa_finished = false, qa_controls = true;
 static bool pace_hidden, pace_replay;
 static double pace_warm, pace_long, pace_first = -1, pace_last, pace_tick, pace_draw, pace_show; // Seconds.
-static float pace_kept[PACE_ROWS][11];
+static float pace_kept[PACE_ROWS][12];
 static unsigned pace_draws, pace_sent;
 static double pace_submitted[PACE_ROWS];
 static _Atomic double pace_seen[PACE_ROWS], pace_card[PACE_ROWS];
@@ -67,8 +67,8 @@ static void pace_finish(void) {
         (long)window.screen.maximumFramesPerSecond, (unsigned long)picture.maximumDrawableCount, use.ri_phys_footprint, use.ri_lifetime_max_phys_footprint);
     for (uint32_t i = 0; i < pace_rows; i++) {
         const float *row = pace_kept[i];
-        fprintf(f, "%s[%.3f,%.3f,%.3f,%.3f,%.0f,%.3f,%.3f,%.3f,%.0f,%.0f,%.0f]", i ? "," : "",
-            row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10]);
+        fprintf(f, "%s[%.3f,%.3f,%.3f,%.3f,%.0f,%.3f,%.3f,%.3f,%.0f,%.0f,%.0f,%.0f]", i ? "," : "",
+            row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10], row[11]);
     }
     const unsigned first = pace_sent - pace_rows;
     const double origin = pace_submitted[first];
@@ -108,6 +108,7 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
         row[8] = quads_delays.list_misses;
         row[9] = quads_delays.picture_misses;
         row[10] = pace_draws - 1;
+        row[11] = quads_delays.resumed;
     }
     pace_last = target;
     pace_tick = pace_draw = pace_show = quads_waited = 0;

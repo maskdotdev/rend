@@ -63,6 +63,7 @@ void (^quads_timed)(double seconds);
 void (*quads_watch)(id<MTLCommandBuffer>, id<CAMetalDrawable>);
 double quads_waited;
 QuadDelays quads_delays;
+static bool resuming;
 static long waited(dispatch_group_t resource, dispatch_time_t until) {
     const double began = CACurrentMediaTime();
     const long missed = dispatch_group_wait(resource, until);
@@ -510,7 +511,13 @@ static void listen_for_frame(dispatch_group_t resource) {
         if (next) { listen_for_frame(next); return; }
         dispatch_block_t latest = pending_draw;
         pending_draw = nil;
+#ifdef REND_QA
+        resuming = true;
+#endif
         latest();
+#ifdef REND_QA
+        resuming = false;
+#endif
     });
 }
 
@@ -557,6 +564,7 @@ bool quads_show(char error[512]) {
 #endif
         sent = CACurrentMediaTime();
 #ifdef REND_QA
+        if (resuming) ++quads_delays.resumed;
         if (quads_watch) quads_watch(work, next);
 #endif
         [work presentDrawable:next];

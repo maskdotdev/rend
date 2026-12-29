@@ -79,6 +79,17 @@ test("reported presentation gaps include dropped images and leave pending callba
   assert.equal(summarize({ rows }).presented, undefined)
 })
 
+test("two late resources can recover the same picture without missing its refresh", () => {
+  const rows = [[...row(8.333), 0.002, 0.001, 0.001, 1, 1, 0, 1], [...row(8.333), 0, 0, 0, 0, 0, 0, 0]]
+  const result = summarize({ rows, refresh: 120 })
+  assert.equal(result.stalls.resumed, 1)
+  assert.equal(result.stalls.listMisses + result.stalls.drawableMisses, 2)
+  assert.equal(result.lateAtMax, 0)
+  const report = explain({ on: "mac", gpu: "test", size: [1920, 1080], refresh: 120, footprint: 512, peak: 1024, ...result })
+  assert.match(report, /1 resumed in the same refresh/)
+  assert.equal(summarize({ rows: rows.map(r => r.slice(0, 11)) }).stalls.resumed, undefined)
+})
+
 test("the difference of two pictures counts pixels and finds the one square that is wrong", () => {
   const wide = 100, picture = new Uint8Array(4 * wide * 100).fill(100), other = picture.slice(), set = (x, y, ...rgb) => other.set(rgb, 4 * (y * wide + x))
   assert.deepEqual(difference(picture, other, wide), { mean: 0, worst: 0, off: 0, square: 0, same: true })

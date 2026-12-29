@@ -72,7 +72,8 @@ export function summarize({ rows, card = [], refresh, receipts }) {
     ...(maximum && { lateAtMax: missed(1000 / refresh) }),
     ...(presented && { presented }),
     ...(rows[0]?.length >= 11 && { stalls: { list: of(column(6)), drawable: of(rows.map(row => row[5] - row[6])),
-      longest: at(column(7), 1), listMisses: sum(8), drawableMisses: sum(9), unusedLists: sum(10) } }),
+      longest: at(column(7), 1), listMisses: sum(8), drawableMisses: sum(9), unusedLists: sum(10),
+      ...(rows[0].length >= 12 && { resumed: sum(11) }) } }),
     longest: at(gaps, 1), work: of(work), tick: of(column(1)), draw: of(column(2)), show: of(column(3)), card: card.length ? of(card) : null, waiting: rows[0]?.length > 5 ? of(column(5)) : null,
     quads: { least: Math.min(...column(4)), most: Math.max(...column(4)) } }
 }
@@ -87,7 +88,8 @@ export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
   ...(s.card ? [`  graphics card ${ms(s.card)}`] : []),
   ...(s.waiting ? [`  waiting per submission ${ms(s.waiting)}, memory ${(s.footprint / 2 ** 20).toFixed(1)} MiB, most ${(s.peak / 2 ** 20).toFixed(1)}`] : []),
   ...(s.stalls ? [`  list buffer ${ms(s.stalls.list)}, display surface ${ms(s.stalls.drawable)}, longest single wait ${s.stalls.longest.toFixed(2)} ms`,
-    `  ${s.stalls.listMisses} buffer misses, ${s.stalls.drawableMisses} surface misses, ${s.stalls.unusedLists} unused lists`] : []),
+    `  ${s.stalls.listMisses} buffer misses, ${s.stalls.drawableMisses} surface misses, ${s.stalls.unusedLists} unused lists` +
+      (s.stalls.resumed === undefined ? "" : `, ${s.stalls.resumed} resumed in the same refresh`)] : []),
   ...(s.presented ? [`  Metal reported ${s.presented.count} presented, ${s.presented.dropped} dropped, ${s.presented.pending} unconfirmed` +
     (s.presented.intervals ? `, ${s.presented.lateAt60} missed at 60 Hz, longest gap ${s.presented.longest.toFixed(2)} ms` : ""),
     ...(s.presented.latency ? [`  submission to presentation ${ms(s.presented.latency)}`] : [])] : []),
