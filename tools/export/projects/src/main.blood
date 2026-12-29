@@ -80,6 +80,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     }
     if op == "page-build" && args.len() == 3 { return html_command(root)? }
     if core_among(["page-export", "page-check"], op) { return export_request(root, cwd, op, args[3..])? }
+    if op == "share-page" && args.len() == 5 { return share_page(root, args[3], args[4])? }
     if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, path_read(path_join(root, HTML_TAPE))?)? }
     if op == "page-pictures" && args.len() == 3 { return html_served(root)? }
     if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
@@ -109,7 +110,8 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     resolve_game(root, found, override, op == "project", true)?.project.encode()
 }
 
-priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+priv fn run(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.tasks.Tasks } {
     if args.len() >= 3 && args[2] == "studio" { return studio(args[0], args[1], args[3..]) }
     if args.len() >= 3 && args[2] == "export" { return export_command(args[0], args[1], args[3..]) }
     try {
@@ -195,12 +197,17 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
             std.sys.Stdio.write_out("${result.0}${if result.0.ends_with("\n") { "" } else { "\n" }}")?
             return result.1
         }
+        if args.len() >= 3 && args[2] == "runs" {
+            std.sys.Stdio.write_out("${runs_command(args[0], args[1], args[3..])?.trim_end()}\n")?
+            return 0
+        }
+        if args.len() >= 3 && args[2] == "share" { share_command(args[0], args[1], args[3..])?; return 0 }
         let text = dispatch(args)?
         std.sys.Stdio.write_out("${text}\n")?
         0
     } catch {
         Invalid { message } => {
-            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune", "test"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
+            if args.len() > 2 && core_among(["new", "games", "playtest", "fork", "replay", "inspect", "check", "tune", "test", "runs", "share"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
             else { std.sys.Stdio.eprintln(message) }
             1
         },

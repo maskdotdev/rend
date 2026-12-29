@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { root } from "../../tools/pixels/build.mjs"
 import { portable } from "../../tools/export/portable.mjs"
-import { share } from "../../tools/pixels/share.mjs"
+import { share } from "../pixels/sharing.mjs"
 
 process.chdir(root)
 process.env.BLOOD = execFileSync("./rend", ["blood-path"], { encoding: "utf8" }).trim()
@@ -296,11 +296,8 @@ async function play(browser, name, game, screen, web, world, replay) {
   await sized.close()
   await watch.close()
   await page.close()
-  const server = await share(["guestbook"], { build: async () => ({
-    project: world.project, rules: "a".repeat(24), html: readFileSync(await web(game, { playtest: true }), "utf8"),
-  }), to: () => dir, key: "test" })
+  const server = await share(["guestbook"], { home: join(dir, "runs"), from: dir })
   try {
-    await server.ready
     assert.match(await (await fetch(server.url)).text(), /Recording stops before you type/)
     const shared = await open(server.url + "/guestbook/")
     const posts = []

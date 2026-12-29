@@ -11,8 +11,8 @@ import { scripted } from "../../tools/pixels/agent.mjs"
 import { pageHost } from "../../tools/lib/embed.mjs"
 import { exportPage, openPage, root, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { share } from "../../tools/pixels/share.mjs"
 import { moth, tidy } from "./moth.mjs"
+import { share } from "./sharing.mjs"
 
 process.chdir(root)
 const require = createRequire(import.meta.url)
@@ -383,11 +383,8 @@ async function exercise(browser, file) {
 async function failures(browser, project) {
   // The page asks for the selected track alone. Break the first request, then let the second through.
   const { name, home } = project
-  const html = readFileSync(await web(project, { playtest: true }), "utf8")
-  assert.ok(!html.includes("audio/mpeg"))
-  const build = async () => ({ project, html, rules: "a".repeat(24) })
-  const server = await share([name], { build, to: () => join(home, "runs"), key: "test", report() {} })
-  await server.ready
+  const server = await share([home], { home: join(home, "runs") })
+  assert.ok(!(await (await fetch(`${server.url}/${name}/`)).text()).includes("audio/mpeg"))
   const page = await browser.newPage(), requests = []
   try {
     await page.route("**/*.mp3", route => {

@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url"
 import { pageHost } from "../../tools/lib/embed.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { difference, loadPlaywright } from "../../tools/pixels/pictures.mjs"
+import { share } from "../pixels/sharing.mjs"
 
 process.chdir(root)
 process.env.BLOOD = execFileSync("./rend", ["blood-path"], { encoding: "utf8" }).trim()
@@ -244,10 +245,8 @@ async function headless(readGame, machine, game, world) {
   assert.throws(() => check(game), /multiples of 8/)
   writeFileSync(artifact, page.replace('id="picture6"', 'id="missing"'))
   assert.throws(() => check(game), /missing pictures/)
-  const { share } = await load("pixels/share")
-  const server = await share(["walk"])
+  const server = await share(["walk"], { home: join(dir, "runs"), from: dir })
   try {
-    await server.ready
     const file = (await build.picturePaths(game))[0], url = server.url + "/walk/"
     const served = await fetch(url)
     assert.match(served.headers.get("Content-Security-Policy"), /worker-src blob:/)

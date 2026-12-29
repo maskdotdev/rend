@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "no
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { called, gameArgument, readGame } from "../export/project.mjs"
+import { gameArgument, readGame } from "../export/project.mjs"
 import { headless } from "./build.mjs"
 import { develop } from "./camera.mjs"
 import { replay } from "./agent.mjs"
@@ -15,7 +15,6 @@ import { earlier, NAME } from "./earlier.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
 import { withPatch } from "./patch.mjs"
 import { machine } from "./machine.mjs"
-import { describe as describeRuns, describeAll, overview, readRuns } from "./runs.mjs"
 import { capture, layout, MOST, moments as named, spread, story } from "./sheet.mjs"
 import { tapeBytes } from "./tape.mjs"
 
@@ -123,9 +122,8 @@ Every recording is verified from its first input before it is shown or forked.`
 const allowed = {
   run: ["seed", "demo", "target", "patch"],
   replay: ["at", "frame", "sheet", "count", "when", "crop", "zoom", "between", "against", "slow", "target", "rematch", "evidence", "browser", "rules", "practice", "policy", "save", "patch"],
-  runs: ["last", "json"],
 }
-const players = ["macos", "web", "both"], switches = ["demo", "rematch", "json"], lists = ["practice"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch"], lists = ["practice"]
 function chooseTarget(choice, names) {
   if (!names.includes(choice)) throw Error(`--target must be ${names.slice(0, -1).join(", ")} or ${names.at(-1)}`)
   return choice
@@ -243,11 +241,6 @@ async function runSheet(project, file, o) {
   return { ...report, ...result, verified: true, build, sheet, ...(drawnBy && { drawnBy }), moments: shots.map(({ pixels, ...moment }) => moment) }
 }
 
-async function runRuns(project, { last, json }) {
-  const report = await readRuns(project, { last: number(last ?? "20", "last", 1, 10000) })
-  return json ? report : describeRuns(report, called(project))
-}
-
 async function main() {
   const names = [...new Set(Object.values(allowed).flat())]
   const { positionals: [command, game, ...files], values: o } = parseArgs({
@@ -256,13 +249,8 @@ async function main() {
       help: { type: "boolean", short: "h" } },
   })
   if (o.help) return console.log(usage)
-  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, replay or runs")
+  if (!Object.hasOwn(allowed, command)) throw Error("Choose run or replay")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error(`${command} has no --${name} option`)
-  if (command === "runs" && !game) {
-    if (o.last !== undefined) throw Error("--last needs a game")
-    const games = overview((await import("./catalog.mjs")).catalog())
-    return console.log(o.json ? JSON.stringify(games) : describeAll(games))
-  }
   if (!game || files.length !== Number(command === "replay")) {
     throw Error(`Check the arguments with ./rend ${command} ${game ?? "GAME"} --help`)
   }
@@ -287,12 +275,10 @@ async function main() {
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
   const own = readGame(chosen)
   const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
-  const report = command === "run" ? await runGame(project, o)
-    : command === "runs" ? await runRuns(project, o)
-    : await runReplay(project, file, o)
+  const report = command === "run" ? await runGame(project, o) : await runReplay(project, file, o)
   if (!report) return
-  if (typeof report === "object" && project.recordedReplies) report.replies = "recorded"
-  console.log(typeof report === "string" ? report : JSON.stringify(report))
+  if (project.recordedReplies) report.replies = "recorded"
+  console.log(JSON.stringify(report))
 }
 
 main().catch(error => { console.error("rend: " + error.message); process.exitCode = 1 })

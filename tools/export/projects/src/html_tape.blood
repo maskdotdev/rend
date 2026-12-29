@@ -107,3 +107,29 @@ priv fn html_inline(text: str, format: std.json.Value) -> str fails { Invalid } 
     }
     std.text.join(out, "")
 }
+
+/// The same settings for tape.blood, which reads recordings here and in the native recorder.
+priv fn tape_format(project: std.json.Value) -> TapeFormat {
+    let given = html_format(project)
+    let retired: Vec<TapeRetired> = []
+    let old = field(field(project, "tape"), "retired")
+    for name in core_keys(old) {
+        retired.push(TapeRetired { magic: packet_u32(std.bytes.of_str(name), 0).to_u32(), why: "This is a $name recording. ${explain_text(old, name)}" })
+    }
+    let engine = [typed_whole(field(given, "engine"), "$kind").to_u32() for kind in 0..16u64]
+    let magics = field(given, "magics")
+    TapeFormat {
+        magics: [typed_at(magics, i).to_u32() for i in 0..magics.len()], names: explain_text(given, "names"), retired,
+        keys: typed_whole(given, "keys").to_u32(), profile: typed_whole(given, "profile").to_u32(),
+        width: typed_whole(given, "width").to_u32(), height: typed_whole(given, "height").to_u32(),
+        down: typed_whole(given, "yShift").to_u32(), run: typed_whole(given, "runShift").to_u32(),
+        hears: draw_truthy(field(project, "messages")), queue: typed_whole(given, "queue").to_u32(),
+        words: typed_whole(given, "messageWords").to_u32(), engine, first: typed_whole(given, "first").to_u32(),
+    }
+}
+
+/// The greatest size of a recording, in whole MiB: six words, two for each tick, and the messages with their length.
+priv fn tape_room(project: std.json.Value) -> u64 {
+    let heard = if draw_truthy(field(project, "messages")) { HTML_MESSAGES + 1 } else { 0u64 }
+    ((6 + HTML_TICKS * 2 + heard) * 4 + (1 << 20) - 1) >> 20 << 20
+}

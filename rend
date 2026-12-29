@@ -197,8 +197,8 @@ is_game() {
 recording_command=
 game_command=
 case ${1:-} in
-    inspect|fork|check|tune|render) recording_command=1 ;;
-    run|runs) game_command=1 ;;
+    inspect|fork|check|tune|render|runs|share) recording_command=1 ;;
+    run) game_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay)
         if [ ! -f "${2:-}" ] && is_game "${2:-}"; then
@@ -217,11 +217,6 @@ if [ -n "$game_command" ]; then
     exec node "$root/tools/pixels/cli.mjs" "$@"
 fi
 case ${1:-} in
-    share)
-        command -v node >/dev/null 2>&1 || die 'Sharing requires Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/pixels/share.mjs" "$@"
-        ;;
     devices)
         command -v node >/dev/null 2>&1 || die 'Comparing devices requires Node.js 20 or newer.'
         shift

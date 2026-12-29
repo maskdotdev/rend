@@ -64,7 +64,7 @@ dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
 for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls sleep tail sort grep sed find sha256sum shasum lockf flock \
-            xcrun xcode-select clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
+            curl base64 tr xcrun xcode-select clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
             objcopy llvm-objcopy "llvm-objcopy${compiler##*clang}"; do
     if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
 done
@@ -367,6 +367,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp -R platform/web "$dir/src/platform/"
     cp -R engine/shaders "$dir/src/engine/"
     cp tools/pixels/*.in "$dir/src/tools/pixels/"
+    cp tools/pixels/worker/*.in "$dir/src/tools/pixels/worker/"
     cp tools/export/help.txt "$dir/src/tools/export/"
     (
         cd "$dir/src"
@@ -386,6 +387,28 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         grep -qF 'online passed' checked
         grep -qF '10800 ticks per package' checked
         grep -qF 'Play hash 473b7576c53333a2.' checked
+        # Serve the game, send back a run as its page would, and replay it.
+        REND_SHARE_DIR=$dir/runs
+        export REND_SHARE_DIR
+        ./rend playtest ../moth --policy pilot --seed 27 --save flown > flight
+        ./rend share ../moth --port 0 > said &
+        server=$!
+        trap 'kill "$server"' EXIT
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do ! grep -q '^Ready: moth' said || break; sleep 1; done
+        address=$(sed -n 's|^.*\(http://127[0-9.:]*\).*$|\1|p' said)
+        curl -fsS "$address/moth/" > opened
+        told() { sed -n "s/^.*id=\"playtest\">.*\"$1\":\"\([^\"]*\)\".*$/\1/p" opened; }
+        printf '{"visit":"%s","pass":"%s","rules":"%s","run":1,"copy":1,"player":"0123abcd","over":true,"began":1,"last":2,"marks":[{"at":9,"says":"Fun"}],"screen":{"width":8,"height":8},"tape":"%s"}' \
+            "$(told visit)" "$(told pass)" "$(told rules)" "$(base64 < flown | tr -d '\n')" > sent
+        curl -fsS -H "Origin: $address" -H 'Content-Type: application/json' --data-binary @sent "$address/moth/run"
+        if curl -fsS -H 'Origin: http://elsewhere' "$address/moth/" 2> reason; then exit 1; fi
+        kill "$server"
+        trap - EXIT
+        ./rend runs ../moth --json > report
+        grep -qF '"verified":true' report
+        grep -qF '"says":"Fun"' report
+        kept=$(find "$dir/runs/moth" -type f ! -name '*.json')
+        cmp flown "$kept"
         page=.rend/exports/moth/v2/web/index.html
         printf ' ' >> "$page"
         if ./rend export check ../moth --version 2 2> reason; then exit 1; fi
@@ -397,7 +420,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         if ./rend export ../moth --target windows --version 3 2> reason; then exit 1; fi
         grep -qF 'without Node.js' reason
     )
-    pages='A new game became a page and a site that passed their checks.'
+    pages='A new game became a page and a site that passed their checks. A run played on its shared page came back and replayed.'
 else
     pages='Skipped web exports. Install wasm-ld, as docs/preview.md describes.'
 fi
