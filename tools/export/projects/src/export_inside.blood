@@ -44,17 +44,8 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], h
     let unpacked = 0u64
     let content = 0u64
     for entry in entries {
-        if entry.name.ends_with("/") { let _ = zip_take(data, entry)?; continue }
         unpacked += entry.size
-        if !entry.name.starts_with("$folder/") {
-            if android && entry.name.ends_with(".so") {
-                export_need(entry.method == 0, "'${entry.name}' is compressed, so Android cannot map it from the APK")?
-            }
-            let bytes = zip_take(data, entry)?
-            let head = if bytes.len() > INSIDE_HEAD { bytes[0..INSIDE_HEAD].to_vec() } else { bytes }
-            outside.insert(entry.name.clone(), InsideFile { mode: entry.mode, head })
-            continue
-        }
+        if !entry.name.starts_with("$folder/") || entry.name.ends_with("/") { inside_beside(data, entry, android, mut outside)?; continue }
         let name = entry.name[folder.len() + 1..].clone()
         if name == "Notices.txt" { let _ = zip_take(data, entry)?; continue }
         content += entry.packed
@@ -83,14 +74,30 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], h
     if !art.is_empty() { files.push(inside_row("game.bin", art, [])) }
     for page in pictures { files.push(page.row.clone()) }
     for page in atlases { files.push(page.row.clone()) }
+    ExportOpened { sizes: inside_sizes(hash, data.len(), android, unpacked, content, media_list(move files)), module, art, exe: "" }
+}
+
+/// Keeps the beginning of a file that is not part of the game. A folder only has to be a sound entry.
+priv fn inside_beside(data: [u8], entry: ZipEntry, android: bool, mut outside: Map<str, InsideFile>) fails { Invalid } {
+    if android && entry.name.ends_with(".so") {
+        export_need(entry.method == 0, "'${entry.name}' is compressed, so Android cannot map it from the APK")?
+    }
+    let bytes = zip_take(data, entry)?
+    if entry.name.ends_with("/") { return }
+    let head = if bytes.len() > INSIDE_HEAD { bytes[0..INSIDE_HEAD].to_vec() } else { bytes }
+    outside.insert(entry.name.clone(), InsideFile { mode: entry.mode, head })
+}
+
+/// What a receipt says about an archive. An APK is installed as it is.
+priv fn inside_sizes(hash: str, size: u64, android: bool, unpacked: u64, content: u64, files: std.json.Value) -> std.json.Value {
     let sizes = std.json.object()
-    let rows: Vec<(str, u64)> = [("downloadBytes", data.len()), ("installedBytes", if android { data.len() } else { unpacked }), ("compressedBytes", data.len()),
-        ("shellBytes", data.len() - content), ("contentBytes", content)]
+    let rows: Vec<(str, u64)> = [("downloadBytes", size), ("installedBytes", if android { size } else { unpacked }), ("compressedBytes", size),
+        ("shellBytes", size - content), ("contentBytes", content)]
     if android { rows.push(("expandedBytes", unpacked)) }
     sizes.push("sha256", string_value(hash))
     for row in rows { sizes.push(row.0, std.json.Value.from_u64(row.1)) }
-    sizes.push("files", media_list(move files))
-    ExportOpened { sizes: (move sizes).finish(), module, art, exe: "" }
+    sizes.push("files", files)
+    (move sizes).finish()
 }
 
 /// Refuses names that could leave the folder they are unpacked into, or that a Mac or Windows would take for the same file.
@@ -312,7 +319,7 @@ priv fn inside_player(files: Map<str, InsideFile>, target: ExportTarget, title: 
             export_need(fine, "'classes.dex' is not Android bytecode")?
         },
         _ => {
-            inside_apple(files, target.name, arch, title)?
+            inside_apple(files, target, title)?
             let library = "$title.app/Contents/Frameworks/stream.dylib"
             if stream || files.contains(library) { inside_mach(files, library, arch, true)? }
         },
@@ -360,18 +367,19 @@ priv fn inside_mach(files: Map<str, InsideFile>, name: str, arch: str, library: 
     inside_runs(files, name)?
 }
 
-priv fn inside_apple(files: Map<str, InsideFile>, target: str, arch: str, title: str) fails { Invalid } {
-    let mac = target == "macos"
+priv fn inside_apple(files: Map<str, InsideFile>, target: ExportTarget, title: str) fails { Invalid } {
+    let mac = target.name == "macos"
     let folder = "$title.app/${if mac { "Contents/" } else { "" }}"
-    inside_mach(files, "$folder${if mac { "MacOS/" } else { "" }}$title", arch, false)?
+    inside_mach(files, "$folder${if mac { "MacOS/" } else { "" }}$title", target.arch, false)?
     let name = "${folder}Info.plist"
     let info = try { plist_read(std.text.from_utf8_lossy(inside_file(files, name)?.head))? } catch {
         Invalid { message } => fail Invalid { message: if message.starts_with("the player") { message } else { "'$name' is not a property list: $message" } }
     }
     let system = ""
-    for one in INSIDE_APPLE { if one.0 == target { system = one.1.clone() } }
+    for one in INSIDE_APPLE { if one.0 == target.name { system = one.1.clone() } }
     // The players without SDL name themselves.
-    let rows = [("CFBundleExecutable", string_value(title)), ("CFBundleSupportedPlatforms", media_list([string_value(system)])), ("RendPlayer", std.json.Value.Null)]
+    let own: std.json.Value = if core_among(["blood", "light"], target.player) { string_value(target.player) } else { .Null }
+    let rows = [("CFBundleExecutable", string_value(title)), ("CFBundleSupportedPlatforms", media_list([string_value(system)])), ("RendPlayer", own)]
     for row in rows {
         let said = field(info, row.0)
         export_need(export_same(said, row.1), "'$name' has ${row.0} ${said.encode()}, expected ${row.1.encode()}")?

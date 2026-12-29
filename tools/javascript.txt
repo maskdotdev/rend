@@ -14,7 +14,6 @@ benchmarks/judge/verdict.mjs
 benchmarks/light/report.mjs
 benchmarks/micro/control.mjs
 benchmarks/perspective/boot.mjs
-benchmarks/perspective/build.mjs
 benchmarks/perspective/renderer.mjs
 benchmarks/platform/replay.mjs
 benchmarks/preview/fork.mjs
@@ -226,9 +225,7 @@ tests/encounter-digits.mjs
 tests/encounter-host.mjs
 tests/encounter-live.mjs
 tests/encounter-report.mjs
-tests/export-budget.mjs
 tests/export-cli.mjs
-tests/export-corpus.mjs
 tests/export-depth.mjs
 tests/export-light.mjs
 tests/export-pace.mjs
@@ -275,7 +272,6 @@ tests/installed-page.mjs
 tests/installed-report.mjs
 tests/installed.mjs
 tests/letters.mjs
-tests/light-art.mjs
 tests/light-proof.mjs
 tests/light-report.mjs
 tests/live.mjs
@@ -457,15 +453,9 @@ tools/art/prepare.mjs
 tools/art/squares.mjs
 tools/baseline.mjs
 tools/check-wasm.mjs
-tools/export/budget.mjs
-tools/export/corpus.mjs
 tools/export/light-proof.mjs
-tools/export/light.mjs
-tools/export/players.mjs
 tools/export/project.mjs
 tools/export/resolver.mjs
-tools/export/verify.mjs
-tools/export/web.mjs
 tools/lib/browsers.mjs
 tools/lib/cue.mjs
 tools/lib/embed.mjs
