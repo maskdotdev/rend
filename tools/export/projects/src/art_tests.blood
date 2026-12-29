@@ -39,6 +39,19 @@ import "../b.mjs"
     assert art_variables(source) == ["ART_HOME", "HOME2"]
 }
 
+test "a version manager gets to know that it is asked for Node" {
+    provide { std.sys.MemFs, PlayEnv } {
+        build_make("/folder/node")?
+        assert art_node() == ""
+        for file in ["/shims/manager", "/usual/node"] {
+            build_make(path_folder(file))?
+            build_write(file, "program")?
+        }
+        std.sys.Fs.symlink("manager", "/shims/node")?
+        assert art_node() == "/shims/node"
+    }
+}
+
 priv fn art_case() needs { std.sys.Fs } fails { Invalid } {
     for (file, text) in [
         ("rend", "launcher"), ("tools/art/prepare.mjs", "runner"), ("tools/art/package-lock.json", "{}"),

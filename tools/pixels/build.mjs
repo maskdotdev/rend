@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
   writeFileSync } from "node:fs"
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { building } from "../export/resolver.mjs"
+import { building, projects } from "../export/resolver.mjs"
 import { natives, windows } from "../lib/natives.mjs"
 import { compilerStamp } from "../lib/tools.mjs"
 
@@ -173,6 +173,15 @@ export function serveFile(project, path, res) {
  *  large parts from files beside it. */
 export const web = (project, { tape, ...options } = {}) => building("page-build", [], { project: edited(project),
   options: { ...options, ...(tape && { tape: Buffer.from(tape).toString("base64") }) } })
+
+/** Writes a finished page to `file`, or the folder of an online one, without a release around it. Returns the measurements
+ *  that a receipt has. */
+export const exportPage = (project, target, version, file) =>
+  projects("page-export", [target, String(version), resolve(file)], edited(project))
+
+/** Opens such a page as ./rend export check does and measures it again. `dir` gets its game.wasm and art.bin. */
+export const openPage = (project, target, version, file, dir) =>
+  projects("page-check", [target, String(version), resolve(file), "", ...(dir ? [resolve(dir)] : [])], edited(project))
 
 /** The recording format of a project as the text that its page contains. It declares Tape, openTape and worldHash. */
 export const tapeScript = project => building("page-tape", [], project)

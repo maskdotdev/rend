@@ -4,7 +4,7 @@
 
 In [Lantern](../templates/lantern), you guide a moth over a forest pond for thirty seconds, gather sparks and dodge thorns. Start with a playable copy and make it yours.
 
-You write the game in Blood and keep its settings and sounds in JSON. Rend still uses Node to build the browser game.
+You write the game in Blood and keep its settings and sounds in JSON. Exporting the game for a browser needs no Node.js. The live preview still does.
 
 ## Create and play
 

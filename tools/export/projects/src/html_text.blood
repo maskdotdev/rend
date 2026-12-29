@@ -53,6 +53,50 @@ priv fn html_embed(data: [u8]) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+/// The bytes behind what `html_embed` writes, with up to five zeros after them, or none for any other text.
+priv fn html_unembed(text: str) -> Option<Vec<u8>> {
+    let bytes = std.bytes.of_str(text)
+    let digits: Vec<u8> = []
+    let at = 0u64
+    while at < bytes.len() {
+        let first = bytes[at].to_u32()
+        if first < 128 {
+            if !(first == 9 || first == 10 || first >= 32 && first <= 126) { return .None }
+            digits.push((first - (if first < 32 { 9 } else if first < 60 { 30 } else { 31 })).to_u8())
+            at += 1
+            continue
+        }
+        let size = if first < 224 { 2u64 } else { 3 }
+        if first >= 240 || at + size > bytes.len() { return .None }
+        let code = first & (if size == 2 { 31 } else { 15 })
+        for i in 1..size { code = code << 6 | (bytes[at + i].to_u32() & 63) }
+        at += size
+        if size == 2 {
+            let gap = if code < 1536 { 160u32 } else { 192 }
+            if code < gap { return .None }
+            digits.push((96 + (code - gap) / 116).to_u8())
+            digits.push(((code - gap) % 116).to_u8())
+        } else {
+            let gap = if code < 55296 { 8304u32 } else { 10352 }
+            if code < gap || code - gap >= 4 * 13456 { return .None }
+            digits.push((112 + (code - gap) / 13456).to_u8())
+            digits.push(((code - gap) / 116 % 116).to_u8())
+            digits.push(((code - gap) % 116).to_u8())
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(digits.len() / 7 * 6)
+    for i in 0..digits.len() / 7 {
+        let high = 0u64
+        let low = 0u64
+        for j in 0..4u64 { high = high * 116 + digits[i * 7 + j].to_u64() }
+        for j in 4..7u64 { low = low * 116 + digits[i * 7 + j].to_u64() }
+        let value = high * HTML_LOW + low
+        for j in 0..6u64 { out.push_byte((value >> (40 - 8 * j).to_u32() & 255).to_u8()) }
+    }
+    // Only one text stands for the same bytes.
+    if html_embed(out.view_of()) == text { .Some(std.bytes.Bytes.into_vec(move out)) } else { .None }
+}
+
 priv fn html_base64(data: [u8]) -> str {
     let letters = std.bytes.of_str(HTML_BASE64)
     let out = std.bytes.Bytes.with_capacity((data.len() + 2) / 3 * 4)

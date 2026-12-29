@@ -79,6 +79,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         return ""
     }
     if op == "page-build" && args.len() == 3 { return html_command(root)? }
+    if core_among(["page-export", "page-check"], op) { return export_request(root, cwd, op, args[3..])? }
     if op == "page-tape" && args.len() == 3 { return html_tape(player_settings()?, path_read(path_join(root, HTML_TAPE))?)? }
     if op == "page-pictures" && args.len() == 3 { return html_served(root)? }
     if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
@@ -103,13 +104,6 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         out.push("home", string_value(found.home))
         return out.finish().encode()
     }
-    if op == "export" && args.len() == 5 {
-        let game = resolve_game(root, found, renderer_for(root, found), true, true)?
-        let out = std.json.object()
-        out.push("project", game.project)
-        out.push("targets", targets(game.project, args[4] == "portable" || args[4] == "sdl"))
-        return out.finish().encode()
-    }
     if op != "game" && op != "project" { fail Invalid { message: USAGE } }
     let override: Option<str> = if args.len() == 5 { .Some(args[4].clone()) } else { renderer_for(root, found) }
     resolve_game(root, found, override, op == "project", true)?.project.encode()
@@ -117,6 +111,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
 
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     if args.len() >= 3 && args[2] == "studio" { return studio(args[0], args[1], args[3..]) }
+    if args.len() >= 3 && args[2] == "export" { return export_command(args[0], args[1], args[3..]) }
     try {
         if args.len() == 3 && core_among(["palette-png","mural-words","png-rows"],args[2]) {
             let input = std.sys.Stdio.read_all_bytes((64 << 20)+40)?

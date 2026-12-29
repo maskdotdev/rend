@@ -116,7 +116,7 @@ async function writeIcon(project, out) {
 
 /** The name of the machine code that this computer can make for a package, or nothing. Blood builds a library only for the
  *  processor it runs on, besides the devices in natives.mjs. */
-export function compiledFor({ name, arch }) {
+function compiledFor({ name, arch }) {
   const target = `${name}-${arch}`
   return target === own ? "native" : Object.hasOwn(natives, target) ? target : undefined
 }

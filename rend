@@ -284,17 +284,6 @@ with_build_lock() {
     with_lock build "$@"
 }
 
-# Serialize access to the platform build caches. Blood still takes its own short build lock.
-if [ "${1:-}" = export ]; then
-    command -v node >/dev/null 2>&1 || die 'Exports require Node.js 22.16 or newer.'
-    shift
-    case ${1:-} in
-        help|--help|-h|check) exec node "$root/tools/export/cli.mjs" "$@" ;;
-    esac
-    with_lock export node "$root/tools/export/cli.mjs" "$@"
-    exit
-fi
-
 is_pinned() {
     toolchain=$("$1" --version 2>/dev/null </dev/null) || return 1
     case $toolchain in
@@ -548,7 +537,7 @@ case $project_command in
         shift
         exec "$fonts" "$root" "$@"
         ;;
-    new|games|pack|playtest|projects-path)
+    new|games|pack|playtest|export|projects-path)
         select_projects
         if [ ! -x "$projects" ]; then
             find_blood
@@ -558,6 +547,9 @@ case $project_command in
         if [ "$project_command" = playtest ]; then
             [ -n "${blood:-}" ] || find_blood
             REND_BLOOD=$blood
+            export REND_BLOOD
+        fi
+        if [ "$project_command" = playtest ] || [ "$project_command" = export ]; then
             REND_OS=${project_platform% *}
             case $REND_OS in Darwin) REND_OS=darwin ;; Linux) REND_OS=linux ;; esac
             REND_ARCH=${project_platform##* }
@@ -565,7 +557,14 @@ case $project_command in
             if [ "$1" != render ]; then
                 REND_PROCESSORS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
             fi
-            export REND_BLOOD REND_OS REND_ARCH REND_PROCESSORS
+            export REND_OS REND_ARCH REND_PROCESSORS
+        fi
+        if [ "$project_command" = export ]; then
+            case ${2:-} in
+                help|--help|-h|check) ;;
+                # Serialize access to the platform build caches. Blood still takes its own short build lock.
+                *) with_lock export "$projects" "$root" "$(pwd -P)" "$@"; exit ;;
+            esac
         fi
         if [ "$1" = render ] && [ "${2:-}" != --help ] && [ "${2:-}" != -h ]; then
             worker=$("$projects" "$root" "$(pwd -P)" "$@" </dev/null) || exit $?

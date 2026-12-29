@@ -8,10 +8,9 @@ import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
 import { packPackets } from "../../tools/export/resolver.mjs"
-import { firstPictures } from "../../tools/pixels/export.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { sessionHeader } from "../../tools/export/portable.mjs"
-import { library as gameLibrary, root, sized, streamModule, stripModule, web } from "../../tools/pixels/build.mjs"
+import { exportPage, library as gameLibrary, root, sized, streamModule, stripModule, web } from "../../tools/pixels/build.mjs"
 import { nativeEncoder, gpuEncoder } from "../../tools/pixels/lossless.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
@@ -314,7 +313,9 @@ try {
 // an evicted place when the detail finally arrives.
 async function networkProbe(browser, project, previewOnly = false) {
   const index = await web(project, { online: true })
-  const opening = await firstPictures(project)
+  const scratch = mkdtempSync(join(root, ".rend/qa/opening-"))
+  const { firstPictures: opening } = exportPage(project, "online", 1, join(scratch, "site"))
+  rmSync(scratch, { recursive: true })
   assert.equal(opening.count, 0)
   assert.equal(opening.bytes, opening.prefetchBytes)
   assert(opening.prefetchBytes > 0)

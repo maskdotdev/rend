@@ -358,4 +358,47 @@ for x in 28 140 252; do
     dd if="$dir/crows.rgba" bs=4 skip=$((286 * 1024 + x)) count=1 2>/dev/null | cmp "$dir/eye.rgba" -
 done
 cmp examples/targets/cases/wrong-target.rendcase "$dir/src/sample.rendcase"
-echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. A web program became one file. The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
+
+# A page holds a player for the browser in JavaScript. An export reads that as data and runs none of it. From here on
+# the tree has these files, but still no tool in JavaScript.
+if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld"); then
+    case $wasm_ld in /*) ;; *) wasm_ld=$PWD/$wasm_ld ;; esac
+    cp -R templates "$dir/src/"
+    cp -R platform/web "$dir/src/platform/"
+    cp -R engine/shaders "$dir/src/engine/"
+    cp tools/pixels/*.in "$dir/src/tools/pixels/"
+    cp tools/export/help.txt "$dir/src/tools/export/"
+    (
+        cd "$dir/src"
+        PATH=$dir/bin
+        BLOOD_WASM_LD=$wasm_ld
+        export PATH BLOOD_WASM_LD
+        ./rend export --help > help
+        grep -qF './rend export check' help
+        ./rend new ../moth > created
+        ./rend export ../moth --targets web,online --version 2 --json > exported
+        grep -qF '"target":"online","arch":"wasm32","renderer":"quads"' exported
+        ./rend export ../moth --targets web,online --version 2 --json > again
+        cmp exported again
+        [ -z "$(find .rend/exports ../moth -type f ! -perm -044)" ]
+        ./rend export check ../moth --version 2 --runs 3 > checked
+        grep -qF 'web passed' checked
+        grep -qF 'online passed' checked
+        grep -qF '10800 ticks per package' checked
+        grep -qF 'Play hash 473b7576c53333a2.' checked
+        page=.rend/exports/moth/v2/web/index.html
+        printf ' ' >> "$page"
+        if ./rend export check ../moth --version 2 2> reason; then exit 1; fi
+        grep -qF 'Download changed after export' reason
+        cp "$page" kept
+        if ./rend export ../moth --version 2 2> reason; then exit 1; fi
+        grep -qF 'Refusing to overwrite unrelated files' reason
+        cmp kept "$page"
+        if ./rend export ../moth --target windows --version 3 2> reason; then exit 1; fi
+        grep -qF 'without Node.js' reason
+    )
+    pages='A new game became a page and a site that passed their checks.'
+else
+    pages='Skipped web exports. Install wasm-ld, as docs/preview.md describes.'
+fi
+echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. A web program became one file. $pages The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

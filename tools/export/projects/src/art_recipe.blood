@@ -50,12 +50,12 @@ priv fn art_plain(root: str, file: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.resolve("$root/$file")? == "${std.sys.Fs.resolve(root)?}/$file" } catch { std.sys.IoError { .. } => false }
 }
 
-/// The first `node` on PATH, or an empty text.
+/// The first `node` on PATH, or an empty text. A link stays as it is, because a version manager behind one learns from
+/// the name it was started by that it should be Node.
 priv fn art_node() -> str needs { std.sys.Fs, std.sys.Env } {
-    let path = std.os.env("PATH") ?? ""
-    for folder in path.split(":") {
+    for folder in (std.sys.Env.var("PATH") ?? "").split(":") {
         let file = "$folder/node"
-        if !folder.is_empty() && media_kind(file) is .Some(.File) { return std.sys.Fs.resolve(file) ?? file }
+        if folder.starts_with("/") && media_kind(file) is .Some(.File) { return file }
     }
     ""
 }

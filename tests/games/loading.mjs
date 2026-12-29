@@ -222,14 +222,12 @@ async function headless(readGame, machine, game, world) {
   const build = await load("pixels/build")
   await assert.rejects(build.native(game), /--target macos/)
   assert((await build.wasm(game, false, true)).endsWith("game.wasm"))
-  const { players } = await load("export/targets")
-  for (const row of players(game)) {
+  const { projects } = await load("export/resolver")
+  for (const row of projects("targets", [""], game)) {
     assert.equal(row.player, ["web", "online"].includes(row.target) ? "session" : "portable")
   }
-  const { inspect, make } = await load("pixels/export")
-  const artifact = join(dir, "download.html"), target = { name: "web", arch: "wasm32" }
-  const { downloadBytes } = await make(game, target, 1, artifact)
-  const check = project => inspect(project, { target: "web", arch: target.arch, version: 1, artifact }, null, () => {})
+  const artifact = join(dir, "download.html"), { downloadBytes } = build.exportPage(game, "web", 1, artifact)
+  const check = project => build.openPage(project, "web", 1, artifact)
   assert.throws(() => check({ ...game, downloadLimit: downloadBytes - 1 }), /must stay under/)
   const page = readFileSync(artifact, "utf8")
   await strips(page)

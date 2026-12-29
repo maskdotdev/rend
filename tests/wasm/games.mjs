@@ -8,8 +8,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { artwork, root, wasm } from "../../tools/pixels/build.mjs"
-import { playModule } from "../../tools/pixels/export.mjs"
 import { projects } from "../../tools/export/resolver.mjs"
+import { playModule } from "./play.mjs"
 
 const dir = mkdtempSync(join(tmpdir(), "rend-games-")), seeds = Number(process.env.SEEDS ?? 2)
 const run = (file, args, input) => new Promise(done => {

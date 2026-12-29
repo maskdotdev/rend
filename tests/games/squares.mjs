@@ -65,16 +65,15 @@ try {
   assert.equal(world.s[1], 8)
   complete(world.frame(256))
   console.log("Four menus, typed text and headless sheet passed")
-  const { make, inspect } = await load("pixels/export")
+  const { exportPage, openPage, picturePaths, out } = await load("pixels/build")
   const online = join(dir, "served"), offline = join(dir, "offline.html")
-  const site = await make(game, { name: "online", arch: "wasm32" }, 1, online)
-  await make(game, { name: "web", arch: "wasm32" }, 1, offline)
+  const site = exportPage(game, "online", 1, online)
+  exportPage(game, "web", 1, offline)
   const masks = site.site.filter(f => f.name.endsWith(".r8"))
   assert.equal(masks.length, 8)
   const html = readFileSync(offline, "utf8")
   const embedded = [...html.matchAll(/id="picture\d+">([^<]+)/g)].map(m => Buffer.from(m[1], "base64"))
   assert.equal(embedded.length, 8)
-  const { picturePaths, out } = await load("pixels/build")
   const paths = await picturePaths(game)
   for (const [i, file] of paths.entries()) {
     assert.deepEqual(embedded[i], readFileSync(join(online, file)))
@@ -87,7 +86,7 @@ try {
   const damaged = join(dir, "damaged.html")
   for (const bad of [full[0].subarray(0, -1), deflateSync(rawMask.subarray(0, -1)), deflateSync(Buffer.alloc(8))]) {
     writeFileSync(damaged, html.replace(full[0].toString("base64"), bad.toString("base64")))
-    assert.throws(() => inspect(game, { target: "web", arch: "wasm32", version: 1, artifact: damaged }, null, () => {}), /font page|unexpected end/i)
+    assert.throws(() => openPage(game, "web", 1, damaged), /font page|does not unpack/)
   }
   if (process.argv.includes("--browser")) {
     // Meter only the disposable worker. No browser bitmap or canvas is

@@ -269,8 +269,9 @@ priv fn build_make(path: str) needs { std.sys.Fs } fails { Invalid } {
     try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", path) }
 }
 
+/// Everyone may read what a build writes. `Fs.write` makes a file for its owner alone, which no web server could show.
 priv fn build_write(path: str, text: str) needs { std.sys.Fs } fails { Invalid } {
-    try { std.sys.Fs.write(path, std.bytes.of_str(text))? } catch {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? } catch {
         std.sys.IoError { kind, .. } => fail path_failure(kind, "write", path)
     }
 }

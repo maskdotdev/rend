@@ -9,8 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 import { scripted } from "../../tools/pixels/agent.mjs"
 import { pageHost } from "../../tools/lib/embed.mjs"
-import { root, wasm, web } from "../../tools/pixels/build.mjs"
-import { inspect, make } from "../../tools/pixels/export.mjs"
+import { exportPage, openPage, root, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { share } from "../../tools/pixels/share.mjs"
 import { moth, tidy } from "./moth.mjs"
@@ -455,14 +454,12 @@ async function runs(browser, project) {
 
 const browser = await chromium.launch()
 try {
-  const project = fixture(), file = join(project.home, "game.html"), target = { name: "web", arch: "wasm32" }
-  const sizes = await make(project, target, 1, file)
+  const project = fixture(), file = join(project.home, "game.html"), sizes = exportPage(project, "web", 1, file)
   const ordinary = readFileSync(await web({ ...project, music: undefined }))
   const music = readFileSync(file, "utf8").match(/<script type="audio\/mpeg"[^]*?<\/script>\n/g).join("")
   assert.ok(sizes.downloadBytes > ordinary.length + music.length)
   console.log("Page", sizes.downloadBytes, "bytes, including", music.length, "of music. Without music or the export stamp", ordinary.length)
-  assert.throws(() => inspect({ ...project, downloadLimit: sizes.downloadBytes },
-    { target: "web", arch: target.arch, version: 1, artifact: file }), /download has/)
+  assert.throws(() => openPage({ ...project, downloadLimit: sizes.downloadBytes }, "web", 1, file), /download has/)
   const broken = track => web({ ...project, music: { ...project.music, tracks: [track] } })
   await assert.rejects(broken({ file: join(project.home, "absent.wav") }), /Supply a music file/)
   await assert.rejects(broken({ ...project.music.tracks[0], loopEnd: 10 }), /Set the loop inside/)
