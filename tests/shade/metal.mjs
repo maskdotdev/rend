@@ -8,26 +8,23 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { metal } from "../../tools/pixels/build.mjs"
 import { quadShader, shaderParts } from "../../tools/pixels/packet-art.mjs"
-import { metalShaders } from "../../tools/shade/metal.mjs"
-import { clipBlock, pairs, programs, stage, water } from "./scenes.mjs"
+import { clipBlock, metal, metalShaders, pairs, programs, QUADS, stage, water } from "./scenes.mjs"
 
 const read = file => readFileSync(fileURLToPath(new URL("../../" + file, import.meta.url)), "utf8")
 const dir = mkdtempSync(join(tmpdir(), "rend-shade-"))
 after(() => rmSync(dir, { recursive: true, force: true }))
 
-const QUADS = { attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" }, samplers: ["uAtlas", "uBack"] }
 const PACKETS = { attributes: { aRect: "uvec4", aSource: "uvec4", aStyle: "uvec4" }, uniforms: { uTime: "float", uMaterial: "vec4", uStage: "vec2" }, samplers: ["uLake", "uAtlas"], height: true }
 const names = ["engine/shaders/quads.frag", "water.frag"]
 /** The shaders for quads with a game's own file behind them, joined like packet-art.mjs joins them. */
 const quads = own => metalShaders({ ...QUADS, vertex: shaderParts(read("engine/shaders/quads.vert"), ["engine/shaders/quads.vert"]),
   fragment: shaderParts(own ? `#define REND_MATERIAL 1\n#line 4\n${read(names[0])}\n#line 4\n${own}` : read(names[0]), names) })
 
-test("the WebGL subpixel correction leaves Metal's rasterizer in charge of coverage", () => {
+test("the WebGL subpixel correction leaves Metal's rasterizer in charge of coverage", async () => {
   assert.match(read("engine/shaders/quads.vert"), /#ifdef REND_SUBPIXEL_4/)
   assert.match(read("engine/shaders/quads.frag"), /#ifdef REND_SUBPIXEL_4/)
-  for (const material of [undefined, water]) assert.doesNotMatch(quads(material), /vMargin|REND_SUBPIXEL_4/)
+  for (const material of [undefined, water]) assert.doesNotMatch(await quads(material), /vMargin|REND_SUBPIXEL_4/)
 })
 
 function compile(metal) {
@@ -37,10 +34,10 @@ function compile(metal) {
 }
 
 test("every shader compiles for Metal", { skip: process.platform !== "darwin" && "it needs a Mac with Xcode" }, async t => {
-  await t.test("quads", () => compile(quads()))
-  await t.test("quads with a material", () => compile(quads(water)))
-  for (const [name, pair] of Object.entries(pairs())) await t.test(name, () => compile(metalShaders({ ...PACKETS, ...pair })))
-  for (const [name, fragment] of Object.entries(programs)) await t.test(name, () => compile(metalShaders({ ...PACKETS, vertex: stage, fragment })))
+  await t.test("quads", async () => compile(await quads()))
+  await t.test("quads with a material", async () => compile(await quads(water)))
+  for (const [name, pair] of Object.entries(pairs())) await t.test(name, async () => compile(await metalShaders({ ...PACKETS, ...pair })))
+  for (const [name, fragment] of Object.entries(programs)) await t.test(name, async () => compile(await metalShaders({ ...PACKETS, vertex: stage, fragment })))
 })
 
 test("fourteen atlas pages leave room for the background in Metal", async () => {
@@ -66,15 +63,15 @@ test("a clip table stays in its vertex buffer, including the last of 255 boxes",
   if (process.platform === "darwin") compile(text)
 })
 
-test("what cannot be translated is refused with its file and line", () => {
-  const wrong = (body, message) => assert.throws(() => quads(`vec4 material(int which, vec2 uv, uint data, vec2 effects) {\n${body}\nreturn vec4(1.0);\n}`), message)
-  wrong("vec4 a = textureGrad(uBack, uv, uv, uv);", /^Error: water\.frag:2: Rend cannot draw textureGrad/)
-  wrong("mat2 a = mat2(vec3(1.0), 1.0);", /^Error: water\.frag:2: Metal needs whole columns for mat2/)
-  wrong("mat2 a = mat2(1.0); a = a / a; a = 1.0 / a;", /^Error: water\.frag:2: '\/' does not take float and mat2/)
-  wrong("vec2 a = uv; a.yx[which] = 1.0;", /^Error: water\.frag:2: Metal cannot change one part of a swizzle chosen by an index/)
-  wrong("oColor = vec4(1.0);", /^Error: water\.frag:1: material changes something outside itself, so it cannot be announced/)
-  assert.throws(() => quads("float a() { return 1.0; }"), /^Error: engine\/shaders\/quads\.frag:\d+: material is announced and never written/)
-  assert.throws(() => quads("float b();\nfloat a() { return b(); }\nfloat b() {\nreturn a(); }\nvec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(a()); }"),
+test("what cannot be translated is refused with its file and line", async () => {
+  const wrong = (body, message) => assert.rejects(quads(`vec4 material(int which, vec2 uv, uint data, vec2 effects) {\n${body}\nreturn vec4(1.0);\n}`), message)
+  await wrong("vec4 a = textureGrad(uBack, uv, uv, uv);", /^Error: water\.frag:2: Rend cannot draw textureGrad/)
+  await wrong("mat2 a = mat2(vec3(1.0), 1.0);", /^Error: water\.frag:2: Metal needs whole columns for mat2/)
+  await wrong("mat2 a = mat2(1.0); a = a / a; a = 1.0 / a;", /^Error: water\.frag:2: '\/' does not take float and mat2/)
+  await wrong("vec2 a = uv; a.yx[which] = 1.0;", /^Error: water\.frag:2: Metal cannot change one part of a swizzle chosen by an index/)
+  await wrong("oColor = vec4(1.0);", /^Error: water\.frag:1: material changes something outside itself, so it cannot be announced/)
+  await assert.rejects(quads("float a() { return 1.0; }"), /^Error: engine\/shaders\/quads\.frag:\d+: material is announced and never written/)
+  await assert.rejects(quads("float b();\nfloat a() { return b(); }\nfloat b() {\nreturn a(); }\nvec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(a()); }"),
     /^Error: water\.frag:\d: [ab] calls itself/)
-  assert.throws(() => quads("vec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(uSpeed); }"), /^Error: water\.frag:1: nothing here is called uSpeed/)
+  await assert.rejects(quads("vec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(uSpeed); }"), /^Error: water\.frag:1: nothing here is called uSpeed/)
 })

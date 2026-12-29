@@ -1,0 +1,260 @@
+// Says the same with fewer statements: `if (a) b()` as `a && b()`, two lines of `const` as one, and so on.
+namespace bundle
+
+/// Whether a list of statements names something that only exists inside its braces.
+fn declares(t: Tree, list: [u32]) -> bool {
+    for one in list {
+        match kind(t, one) {
+            .Var => if !says(t, one, "var") { return true },
+            .Function | .Class => return true,
+            _ => ()
+        }
+    }
+    false
+}
+
+/// Whether nothing after this runs.
+fn leaves(t: Tree, n: u32) -> bool {
+    match kind(t, n) {
+        .Return | .Throw | .Break | .Continue => true,
+        .Block => node(t, n).last != 0 && leaves(t, node(t, n).last),
+        .If => kind(t, kid(t, n, 2)) != .None && leaves(t, kid(t, n, 1)) && leaves(t, kid(t, n, 2)),
+        _ => false
+    }
+}
+
+fn empty(t: Tree, n: u32) -> bool {
+    kind(t, n) == .None || kind(t, n) == .Empty || kind(t, n) == .Block && node(t, n).first == 0
+}
+
+/// The value of a statement that is only that, or 0.
+fn valued(t: Tree, n: u32) -> u32 {
+    if kind(t, n) == .Expression { return kid(t, n, 0) }
+    if kind(t, n) == .Block && node(t, n).first != 0 && node(t, n).first == node(t, n).last { return valued(t, node(t, n).first) }
+    0
+}
+
+/// The value that a statement returns, or 0 if it does something else.
+fn returned(t: Tree, n: u32) -> u32 {
+    if kind(t, n) == .Return { return if kind(t, kid(t, n, 0)) == .None { 0 } else { kid(t, n, 0) } }
+    if kind(t, n) == .Block && node(t, n).first != 0 && node(t, n).first == node(t, n).last { return returned(t, node(t, n).first) }
+    0
+}
+
+/// One value after another.
+fn both(mut t: Tree, a: u32, b: u32) -> u32 {
+    let list: Vec<u32> = []
+    if kind(t, a) == .Sequence { list = kids(t, a) } else { list.push(a) }
+    if kind(t, b) == .Sequence { for one in kids(t, b) { list.push(one) } } else { list.push(b) }
+    made(mut t, .Sequence, 0, node(t, a).from.to_u64(), list)
+}
+
+fn joined(mut t: Tree, a: u32, sign: str, b: u32) -> u32 {
+    made(mut t, .Binary, intern(mut t, sign), node(t, a).from.to_u64(), [a, b])
+}
+
+fn chosen(mut t: Tree, check: u32, a: u32, b: u32) -> u32 {
+    if kind(t, check) == .Unary && says(t, check, "!") { return made(mut t, .Choose, 0, node(t, check).from.to_u64(), [kid(t, check, 0), b, a]) }
+    made(mut t, .Choose, 0, node(t, check).from.to_u64(), [check, a, b])
+}
+
+fn tidy(mut t: Tree, n: u32) {
+    let list = kids(t, n)
+    for one in list { tidy(mut t, one) }
+    match kind(t, n) {
+        .Program => set_kids(mut t, n, tidy_list(mut t, list, false)),
+        .Block => set_kids(mut t, n, tidy_list(mut t, list, false)),
+        .Case => {
+            let out: Vec<u32> = [list[0]]
+            for one in tidy_list(mut t, list[1..], false) { out.push(one) }
+            set_kids(mut t, n, out)
+        },
+        .Function => {
+            if kind(t, list[2]) != .Block { return }
+            let out = tidy_list(mut t, kids(t, list[2]), true)
+            set_kids(mut t, list[2], out)
+            if has(t, n, ARROW) && out.len() == 1 && returned(t, out[0]) != 0 { set_kids(mut t, n, [list[0], list[1], returned(t, out[0])]) }
+        },
+        .If => tidy_if(mut t, n),
+        .While => {
+            let first = none(mut t)
+            let step = none(mut t)
+            let check = bare(t, list[0])
+            if truth(value_of(t, check)) is .Some(true) { check = none(mut t) }
+            turn(mut t, n, .For, "", [first, check, step, list[1]])
+        },
+        .Do => set_kids(mut t, n, [list[0], bare(t, list[1])]),
+        .For => {
+            let check = bare(t, list[1])
+            if truth(value_of(t, check)) is .Some(true) { check = none(mut t) }
+            set_kids(mut t, n, [list[0], check, list[2], list[3]])
+        },
+        // The loop itself writes to its variable once each time.
+        .ForIn | .ForOf => plain_let(mut t, list[0], 1),
+        .Var => {
+            plain_let(mut t, n, 0)
+            if !says(t, n, "let") { return }
+            for one in list { if kind(t, kid(t, one, 1)) == .Undefined && kind(t, kid(t, one, 0)) == .Name { turn(mut t, kid(t, one, 1), .None, "", []) } }
+        },
+        .Switch => {
+            // Nothing comes after the last case.
+            let last = list[list.len() - 1]
+            let steps = kids(t, last)
+            if kind(t, last) == .Case && kind(t, steps[steps.len() - 1]) == .Break && word(t, steps[steps.len() - 1]) == "" { set_kids(mut t, last, steps[..steps.len() - 1]) }
+        },
+        .Expression => {
+            // The result of a whole statement does not matter.
+            let value = list[0]
+            while kind(t, value) == .Unary && (says(t, value, "!") || says(t, value, "void")) { value = kid(t, value, 0) }
+            if value != list[0] { set_kids(mut t, n, [value]) }
+        },
+        _ => ()
+    }
+}
+
+/// `const` as `let`, which is shorter, if nothing writes to it more often than that.
+fn plain_let(mut t: Tree, n: u32, most: u32) {
+    if kind(t, n) != .Var || !says(t, n, "const") { return }
+    let found: Vec<u32> = []
+    targets(t, n, mut found)
+    for one in found { if t.symbols[node(t, one).sym.to_u64()].writes > most { return } }
+    t.nodes[n.to_u64()].text = intern(mut t, "let")
+}
+
+fn tidy_if(mut t: Tree, n: u32) {
+    let list = kids(t, n)
+    let check = bare(t, list[0])
+    let a = list[1]
+    let b = list[2]
+    if empty(t, b) && kind(t, b) != .None { b = none(mut t) }
+    if empty(t, a) {
+        if kind(t, b) == .None { turn(mut t, n, .Expression, "", [check]); return }
+        check = negated(mut t, check)
+        a = b
+        b = none(mut t)
+    }
+    if kind(t, b) == .None {
+        // `if (a) if (b) c`
+        let inner = if kind(t, a) == .Block && node(t, a).first != 0 && node(t, a).first == node(t, a).last { node(t, a).first } else { a }
+        if kind(t, inner) == .If && kind(t, kid(t, inner, 2)) == .None {
+            a = kid(t, inner, 1)
+            check = joined(mut t, check, "&&", kid(t, inner, 0))
+        }
+        let value = valued(t, a)
+        if value != 0 {
+            let whole = if kind(t, check) == .Unary && says(t, check, "!") { joined(mut t, kid(t, check, 0), "||", value) } else { joined(mut t, check, "&&", value) }
+            turn(mut t, n, .Expression, "", [whole])
+            return
+        }
+    } else {
+        let x = valued(t, a)
+        let y = valued(t, b)
+        if x != 0 && y != 0 { turn(mut t, n, .Expression, "", [chosen(mut t, check, x, y)]); return }
+        x = returned(t, a)
+        y = returned(t, b)
+        if x != 0 && y != 0 { turn(mut t, n, .Return, "", [chosen(mut t, check, x, y)]); return }
+        if kind(t, check) == .Unary && says(t, check, "!") {
+            check = kid(t, check, 0)
+            let other = a
+            a = b
+            b = other
+        }
+    }
+    set_kids(mut t, n, [check, a, b])
+}
+
+fn put_front(mut t: Tree, n: u32, value: u32, i: u64) {
+    let list = kids(t, n)
+    list[i] = both(mut t, value, list[i])
+    set_kids(mut t, n, list)
+}
+
+/// `tail` says that the function ends after these statements.
+fn tidy_list(mut t: Tree, list: [u32], tail: bool) -> Vec<u32> {
+    let flat: Vec<u32> = []
+    let over = false
+    for one in list { flatten(mut t, one, mut flat, mut over) }
+    if tail {
+        while flat.len() > 0 && kind(t, flat[flat.len() - 1]) == .Return && kind(t, kid(t, flat[flat.len() - 1], 0)) == .None { flat.truncate(flat.len() - 1) }
+    }
+    let out: Vec<u32> = []
+    for one in flat { append(mut t, mut out, one) }
+    if !tail { return out }
+    // `if (a) return; b()` at the end as `a || b()`.
+    while out.len() > 1 {
+        let one = out[out.len() - 2]
+        let value = valued(t, out[out.len() - 1])
+        if value == 0 || kind(t, one) != .If || kind(t, kid(t, one, 2)) != .None || !returns_nothing(t, kid(t, one, 1)) { break }
+        out.truncate(out.len() - 2)
+        let check = kid(t, one, 0)
+        let whole = if kind(t, check) == .Unary && says(t, check, "!") { joined(mut t, kid(t, check, 0), "&&", value) } else { joined(mut t, check, "||", value) }
+        turn(mut t, one, .Expression, "", [whole])
+        append(mut t, mut out, one)
+    }
+    out
+}
+fn returns_nothing(t: Tree, n: u32) -> bool {
+    if kind(t, n) == .Return { return kind(t, kid(t, n, 0)) == .None }
+    kind(t, n) == .Block && node(t, n).first != 0 && node(t, n).first == node(t, n).last && returns_nothing(t, node(t, n).first)
+}
+
+/// Adds a statement to a list, or those inside of it if its braces say nothing. `over` says that no later one runs.
+fn flatten(mut t: Tree, n: u32, mut out: Vec<u32>, mut over: bool) {
+    let k = kind(t, n)
+    if k == .Empty || k == .None { return }
+    // Functions exist from the start of their block, and so does the name of a `var`.
+    if over && k != .Function && !early(t, n) { return }
+    if k == .Block && !declares(t, kids(t, n)) {
+        for one in kids(t, n) { flatten(mut t, one, mut out, mut over) }
+        return
+    }
+    if k == .Expression && still(t, kid(t, n, 0)) && kind(t, kid(t, n, 0)) != .Text { return }
+    if k == .If && kind(t, kid(t, n, 2)) != .None && leaves(t, kid(t, n, 1)) {
+        let list = kids(t, n)
+        let rest = list[2]
+        if kind(t, rest) != .Block || !declares(t, kids(t, rest)) {
+            let nothing = none(mut t)
+            set_kids(mut t, n, [list[0], list[1], nothing])
+            out.push(n)
+            flatten(mut t, rest, mut out, mut over)
+            return
+        }
+    }
+    out.push(n)
+    if leaves(t, n) { over = true }
+}
+
+/// Adds a statement and joins it with the one before it where that is shorter.
+fn append(mut t: Tree, mut out: Vec<u32>, n: u32) {
+    if out.len() == 0 { out.push(n); return }
+    let last = out[out.len() - 1]
+    let k = kind(t, n)
+    if kind(t, last) == .Expression {
+        let value = kid(t, last, 0)
+        // A text on its own at the start may be a directive.
+        if kind(t, value) == .Text { out.push(n); return }
+        let fits = k == .Expression || k == .If || k == .Switch || (k == .Return || k == .Throw) && kind(t, kid(t, n, 0)) != .None ||
+            k == .For && kind(t, kid(t, n, 0)) != .Var
+        if !fits { out.push(n); return }
+        out.truncate(out.len() - 1)
+        if k == .For && kind(t, kid(t, n, 0)) == .None {
+            let list = kids(t, n)
+            list[0] = value
+            set_kids(mut t, n, list)
+        } else { put_front(mut t, n, value, 0) }
+        append(mut t, mut out, n)
+        return
+    }
+    if k == .Var && kind(t, last) == .Var && node(t, last).text == node(t, n).text {
+        for one in kids(t, n) { add(mut t, last, one) }
+        return
+    }
+    if k == .Return && kind(t, last) == .If && kind(t, kid(t, last, 2)) == .None && returned(t, kid(t, last, 1)) != 0 && kind(t, kid(t, n, 0)) != .None {
+        out.truncate(out.len() - 1)
+        let whole = chosen(mut t, kid(t, last, 0), returned(t, kid(t, last, 1)), kid(t, n, 0))
+        let one = made(mut t, .Return, 0, node(t, last).from.to_u64(), [whole])
+        append(mut t, mut out, one)
+        return
+    }
+    out.push(n)
+}

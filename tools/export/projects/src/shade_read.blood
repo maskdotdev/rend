@@ -1,5 +1,6 @@
 // Reads the part of GLSL ES 3.00 that a game's shaders may use and gives it types, as tools/shade/glsl.mjs does. The
-// rest is refused with its file and line. shade_write.blood turns the result into Blood.
+// rest is refused with its file and line. shade_write.blood turns the result into Blood and metal.blood into Metal's
+// language.
 //
 // Expressions, statements, variables and functions live in lists and name each other by their place there.
 namespace projects
@@ -46,6 +47,7 @@ priv struct ShadeStep {
 }
 
 /// `known` is the value of a constant whole number, `init` the expression of a constant and `uses` the constants in it.
+/// `out` marks an output, `flat` one that keeps its value over a whole triangle and `buffer` the block of clips.
 priv struct ShadeVar {
     name: str,
     of: ShadeType,
@@ -54,6 +56,9 @@ priv struct ShadeVar {
     host: bool = false,
     global: bool = false,
     used: bool = false,
+    out: bool = false,
+    flat: bool = false,
+    buffer: bool = false,
     known: Option<i32> = .None,
     init: u64 = SHADE_NONE,
     uses: Vec<u64> = [],
@@ -89,6 +94,7 @@ priv struct ShadeScope { names: Map<str, u64> }
 priv struct ShadeReader {
     files: Vec<str>,
     tokens: Vec<ShadeToken>,
+    given: ShadeGiven,
     next: u64 = 0,
     exprs: Vec<ShadeExpr> = [],
     steps: Vec<ShadeStep> = [],
@@ -101,9 +107,17 @@ priv struct ShadeReader {
     main: u64 = SHADE_NONE,
 }
 
-/// What the host supplies: the uniforms, then the inputs of stage.vert and sprites.vert, then the output.
+/// One thing that the host supplies. Without a `way` it may be declared as anything.
 priv struct ShadeHost { name: str, way: str, kind: str, flat: bool }
 
+/// What a shader may name. `ready` are the names of GLSL that it does not declare. With `open` it may have outputs that
+/// the host does not know, with `clips` the block of clips, and with `levels` its pictures have smaller copies.
+priv struct ShadeGiven { hosts: Vec<ShadeHost>, ready: Vec<(str, ShadeType)>, open: bool = false, clips: bool = false, levels: bool = false }
+
+/// The block of clips in quads.vert: its name, its member and how many uvec4 that has.
+priv const SHADE_CLIPS: (str, str, u64) = ("Clips", "uBoxes", 255)
+
+/// The uniforms, then the inputs of stage.vert and sprites.vert, then the output.
 priv const SHADE_HOSTS: [ShadeHost; 13] = [
     ShadeHost { name: "uTime", way: "uniform", kind: "float", flat: false },
     ShadeHost { name: "uMaterial", way: "uniform", kind: "vec4", flat: false },
@@ -120,15 +134,28 @@ priv const SHADE_HOSTS: [ShadeHost; 13] = [
     ShadeHost { name: "oColor", way: "out", kind: "vec4", flat: false },
 ]
 
-/// Reads a whole shader. Every name in the result is resolved and every expression has a type.
+/// Reads the fragment shader of a game with packets, which draws without a graphics card.
 priv fn shade_read(parts: [(str, str)]) -> ShadeReader fails { Invalid } {
+    let hosts: Vec<ShadeHost> = []
+    for one in SHADE_HOSTS { hosts.push(ShadeHost { name: one.name.clone(), way: one.way.clone(), kind: one.kind.clone(), flat: one.flat }) }
+    let r = shade_read_with(parts, ShadeGiven { hosts, ready: [("gl_FragCoord", shade_type(.Float, 4))] })?
+    if shade_find(r, "oColor") == SHADE_NONE { fail Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
+    r
+}
+
+/// Reads a whole shader. Every name in the result is resolved and every expression has a type.
+priv fn shade_read_with(parts: [(str, str)], move given: ShadeGiven) -> ShadeReader fails { Invalid } {
     if parts.len() == 0 { fail Invalid { message: "A shader needs at least one file" } }
     let scan = shade_scan(parts)?
     let ShadeScan { files, tokens, .. } = move scan
-    let r = ShadeReader { files, tokens }
+    let r = ShadeReader { files, tokens, given: move given }
     r.scopes.push(ShadeScope { names: Map.new<str, u64>() })
-    let place = shade_new_var(mut r, ShadeVar { name: "gl_FragCoord", of: shade_type(.Float, 4), fixed: true, host: true, global: true })
-    r.scopes[0].names.insert("gl_FragCoord", place)
+    for i in 0..r.given.ready.len() {
+        let name = r.given.ready[i].0.clone()
+        let of = r.given.ready[i].1
+        let place = shade_new_var(mut r, ShadeVar { name: name.clone(), of, fixed: name != "gl_Position", host: true, global: true })
+        r.scopes[0].names.insert(name, place)
+    }
     while !shade_done(r) { shade_outside(mut r)? }
     let end = shade_peek_at(r, 0)
     for i in 0..r.functions.len() {
@@ -138,7 +165,6 @@ priv fn shade_read(parts: [(str, str)]) -> ShadeReader fails { Invalid } {
         fail shade_wrong(r, end, "there is no void main()")
     }
     for i in 0..r.functions.len() { if r.functions[i].body != SHADE_NONE { shade_settle(mut r, i, [])? } }
-    if shade_find(r, "oColor") == SHADE_NONE { fail Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
     r
 }
 
@@ -458,7 +484,7 @@ priv fn shade_two(mut r: ShadeReader, op: str, a: u64, b: u64, at: ShadeAt) -> u
     let x = r.exprs[a].of
     let y = r.exprs[b].of
     let of = shade_two_type(op, x, y) ?? {
-        let hint = if x.base != y.base { ". Convert one of them" } else { "" }
+        let hint = if x.base != y.base || (x.side > 0) != (y.side > 0) { ". Convert one of them" } else { "" }
         fail shade_wrong(r, at, "'$op' does not take ${shade_type_name(x)} and ${shade_type_name(y)}$hint")
     }
     shade_new(mut r, ShadeExpr { k: .Two, of, at, op: op.clone(), a, b })
@@ -740,7 +766,7 @@ priv fn shade_takes(params: [ShadeParam], given: [ShadeType]) -> bool {
     true
 }
 
-/// Reads a picture. `a` of the result is the place and `var` the picture.
+/// Reads a picture. `a` of the result is the place, `b` the smaller copy that it asks for, if any, and `var` the picture.
 priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) -> u64 fails { Invalid } {
     let takes = match name {
         "texture" => "vec2",
@@ -755,6 +781,10 @@ priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) ->
         fail shade_wrong(r, at, "$name takes a sampler2D and ($takes)")
     }
     let last = args[args.len() - 1]
+    if r.given.levels && name == "textureLod" {
+        let var = r.exprs[args[0]].var
+        return shade_new(mut r, ShadeExpr { k: .Sample, of: shade_type(.Float, 4), at, op: name.clone(), a: args[1], b: last, var })
+    }
     if name != "texture" && !(r.exprs[last].k == .Number && r.exprs[last].value == 0) {
         fail shade_wrong(r, at, "the pictures have no level but 0")
     }
@@ -1039,6 +1069,7 @@ priv fn shade_outside(mut r: ShadeReader) fails { Invalid } {
         let _ = shade_declaration(mut r)?
         return
     }
+    if r.given.clips && shade_accept(mut r, "layout") { return shade_clips(mut r, at)? }
     let word = shade_peek_text(r, 0)
     let flat = shade_accept(mut r, "flat")
     let rated = flat || shade_accept(mut r, "smooth")
@@ -1062,19 +1093,30 @@ priv fn shade_supplied(mut r: ShadeReader, flat: bool) fails { Invalid } {
         let at = shade_peek_at(r, 0)
         let name = shade_take_name(mut r)?
         let kind = ""
-        for host in SHADE_HOSTS {
-            if host.name != name || host.way != way { continue }
+        for host in r.given.hosts {
+            if host.name != name || host.way != "" && host.way != way { continue }
             kind = host.kind.clone()
             if kind != shade_type_name(of) || shade_is(r, "[") { fail shade_wrong(r, at, "$name must be $kind") }
-            if way == "in" && host.flat != flat {
+            if way == "in" && host.way == way && host.flat != flat {
                 fail shade_wrong(r, at, "$name must be ${if host.flat { "flat" } else { "smooth" }}, as in the vertex shader")
             }
         }
-        if kind == "" { fail shade_wrong(r, at, "the host has no ${if way == "uniform" { "uniform" } else { "value" }} called $name") }
-        let _ = shade_declare(mut r, ShadeVar { name, of, fixed: way != "out", host: true, global: true }, at)?
+        if kind == "" && !(r.given.open && way == "out" && !shade_is(r, "[")) { fail shade_wrong(r, at, "the host has no ${if way == "uniform" { "uniform" } else { "value" }} called $name") }
+        let _ = shade_declare(mut r, ShadeVar { name, of, fixed: way != "out", host: true, global: true, out: way == "out", flat }, at)?
         if !shade_accept(mut r, ",") { break }
     }
     shade_expect(mut r, ";")?
+}
+
+/// The block of clips after its first word. Four words for each clip lie the same way in std140 and in Metal.
+priv fn shade_clips(mut r: ShadeReader, at: ShadeAt) fails { Invalid } {
+    let (block, member, count) = SHADE_CLIPS
+    for word in ["(", "std140", ")", "uniform", block, "{", "uvec4", member.clone(), "["] { shade_expect(mut r, word)? }
+    let size = shade_expression(mut r)?
+    if shade_constant(r, size) != .Some(count.to_i32()) { fail shade_wrong(r, at, "$member needs $count entries") }
+    for word in ["]", ";", "}", ";"] { shade_expect(mut r, word)? }
+    let of = ShadeType { count, ..shade_type(.Uint, 4) }
+    let _ = shade_declare(mut r, ShadeVar { name: member.clone(), of, fixed: true, host: true, global: true, buffer: true }, at)?
 }
 
 /// Reads a function after its name and opening parenthesis, or its announcement.

@@ -22,8 +22,8 @@ const opening = html => [...html.split("<script")[0].matchAll(/<link rel="preloa
 const hash = data => createHash("sha256").update(data).digest("hex")
 
 try {
-  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib",
-    "tools/shade", "platform/course", "tools/preview", "tools/art/pack.mjs", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
+  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib",
+    "tools/shade", "platform/course", "tools/preview", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine"] }\n')
@@ -70,9 +70,9 @@ try {
   assert.doesNotMatch(html, /id="(picture|music)\d+"/)
   // It waits for the first key. A game that does not has a longer first visit, and the export says so.
   assert.deepEqual(site.firstPictures, { count: 0, bytes: 0 })
-  const load = file => import(pathToFileURL(join(dir, "tools", file))), { firstPictures } = await load("pixels/export.mjs"), { readGame } = await load("export/project.mjs")
+  const load = file => import(pathToFileURL(join(dir, "tools", file))), { exportPage } = await load("pixels/build.mjs"), { readGame } = await load("export/project.mjs")
   const early = { ...readGame("walk"), edits: new Map([["examples/walk/src/walk.blood", readFileSync(rules, "utf8").replace("rooms: u32 = 0", "rooms: u32 = 1")]]) }
-  assert.deepEqual(await firstPictures(early), { count: 2, bytes: ["one.png", "two.webp"].reduce((sum, name) => sum + readFileSync(join(home, name)).length, 0) })
+  assert.deepEqual(exportPage(early, "online", 1, join(dir, "early")).firstPictures, { count: 2, bytes: ["one.png", "two.webp"].reduce((sum, name) => sum + readFileSync(join(home, name)).length, 0) })
   const all = check()
   assert.deepEqual(all.results.map(r => r.target), ["online", "web"])
   rmSync(join(dir, ".rend/pixels/walk"), { recursive: true })

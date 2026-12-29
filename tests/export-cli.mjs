@@ -135,7 +135,7 @@ test("Sunskip needs neither networking, maps, stage effects nor another game in 
   const slim = join(scratch, "minimal")
   for (const name of [
     "rend", "package.lock", "engine/package.blood", "engine/src", "engine/shaders/sprites.vert", "engine/shaders/sprites.frag",
-    "examples/sunskip", "tools/build-wasm", "tools/lib/tools.mjs", "tools/export", "platform/export", "platform/web",
+    "examples/sunskip", "tools/build-wasm", "tools/lib/tools.mjs", "tools/export", "tools/bundle", "platform/export", "platform/web",
   ]) cpSync(join(root, name), join(slim, name), { recursive: true })
   writeFileSync(join(slim, "workspace.blood"), 'Workspace { members: ["engine", "examples/sunskip"] }\n')
   function run(...args) {

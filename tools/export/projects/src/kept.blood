@@ -1,0 +1,64 @@
+// Folders under .rend that a build fills once. The name of such a folder is a hash of everything that went into it.
+namespace projects
+
+/// The folder of a finished build in `parent`. Without one, `write` fills a private folder and one rename publishes
+/// it. `name` is asked again after that, so an edit during the build cannot end up under the hash of the old files.
+priv fn kept_folder(parent: str, title: str, name: || -> str from { name } fails E, write: |str| -> () from { write } fails E) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid, E } {
+    let key = name()?
+    let to = "$parent/$key"
+    if path_exists(to) { return to }
+    let dir = "$parent/.build-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    build_make(dir)?
+    // The caller hears why a build failed, not that its folder is still there.
+    defer { let _ = try build_clear(dir) }
+    write(dir)?
+    if name()? != key { fail Invalid { message: "$title changed during the build. Run it again." } }
+    kept_publish(dir, to)?
+    to
+}
+
+/// One rename publishes a finished folder. Another process building the same can win, and its files are as good.
+priv fn kept_publish(dir: str, to: str) needs { std.sys.Fs } fails { Invalid } {
+    let moved = try { build_rename(dir, to)? } catch {
+        Invalid { message } => if path_exists(to) { true } else { fail Invalid { message } }
+    }
+    if !moved { fail Invalid { message: "The finished build disappeared from '$dir'" } }
+}
+
+/// A hash of texts that cannot be mistaken for another list of them.
+priv fn kept_hash(rows: [str]) -> str {
+    let hash = std.crypto.Sha256.new()
+    for row in rows { hash.update("${row.len()}\0"); hash.update(row) }
+    build_hex(hash.finish())
+}
+
+/// The code of this tool whose name starts with one of `parts`. A build that depends on how it works has to hash it.
+priv fn kept_code(root: str, parts: [str]) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    let home = "$root/$STREAM_CODE"
+    let names: Vec<str> = []
+    for entry in path_list(home)? {
+        if !entry.name.ends_with(".blood") || entry.name.ends_with("_tests.blood") { continue }
+        for part in parts { if entry.name.starts_with(part) { names.push(entry.name.clone()); break } }
+    }
+    names.sort()
+    let rows: Vec<str> = []
+    for name in names { rows.push(path_read("$home/$name")?); rows.push(name.clone()) }
+    rows
+}
+
+/// One hash for the names and contents of these files, or none when one of them is gone.
+priv fn kept_contents(files: [str]) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
+    let hash = std.crypto.Sha256.new()
+    for file in files {
+        let bytes = try { std.sys.Fs.read(file)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == .NotFound { return .None }
+                fail path_failure(kind, "open", file)
+            }
+        }
+        hash.update("$file\0${bytes.len()}\0")
+        hash.update(bytes)
+    }
+    .Some(build_hex(hash.finish()))
+}

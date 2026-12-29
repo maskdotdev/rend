@@ -1,2 +1,2 @@
-Package { name: "fonts", caps: [.Fs, .Stdio, .Env, .Clock, .Process], entry: "fonts.main",
-    deps: [Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process] }, Dep { name: "brotli", source: .Blood }] }
+Package { name: "fonts", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random], entry: "fonts.main",
+    deps: [Dep { name: "projects", caps: [.Fs, .Stdio, .Env, .Clock, .Process, .Scheduler, .Net, .Random] }, Dep { name: "brotli", source: .Blood }] }

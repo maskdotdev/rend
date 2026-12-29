@@ -10,14 +10,15 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { crc32 } from "node:zlib"
 import { swarm } from "../../benchmarks/swarm/project.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
-import { artwork, metal, root, sized } from "../../tools/pixels/build.mjs"
-import { header, shaders } from "../../tools/pixels/host.mjs"
+import { artwork, root, sized } from "../../tools/pixels/build.mjs"
+import { header } from "../../tools/pixels/host.mjs"
 import { backgroundBytes, opened, packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
-import { water } from "../shade/scenes.mjs"
+import { metal, water } from "../shade/scenes.mjs"
 import { ADD, BACKDROP, FINE, GLOW, crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 const project = await sized(swarm()), art = await artwork(project), macos = join(root, "platform/native/macos")
@@ -38,6 +39,10 @@ function block({ vertex, fragment }, atlas, back) {
   parts.forEach((part, i) => footer.writeUInt32LE(part.length, 12 + 4 * i))
   return Buffer.concat([bytes, Buffer.alloc(-bytes.length & 3), footer])
 }
+
+/** quads_metal.h, as app_header.blood writes it. The sum tells whether a block of artwork still has these shaders. */
+const shaders = ({ metal, vertex, fragment }) => `#define REND_QUADS_SUM ${crc32(fragment, crc32(vertex))}u\n` +
+  `#define REND_QUADS_SOURCE \\\n${metal.split("\n").map(line => JSON.stringify(line + "\n")).join(" \\\n")}\n`
 
 let builds = 0
 /** Builds a program of this folder with the player's renderer. `edit` may change the translated shaders. */

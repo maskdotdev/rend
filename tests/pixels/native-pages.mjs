@@ -11,7 +11,7 @@ import { dirname, join } from "node:path"
 import { streamModule } from "../../tools/pixels/build.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { nativeEncoder } from "../../tools/pixels/lossless.mjs"
-import { nativePage, webColors } from "../../tools/export/resolver.mjs"
+import { webColors } from "../../tools/export/resolver.mjs"
 
 const library = process.argv.includes("--sdl") && await streamModule("native")
 const { instance: { exports: api } } = await WebAssembly.instantiate(readFileSync(await streamModule()))
@@ -100,8 +100,8 @@ test("native strips match all premultiplied levels and packed R8 including parti
   for (const mask of [true, false]) compare(source, width, height, data, mask)
   const webp = readFileSync("tests/games/walk/two.webp"), raw = webColors(webp)
   for (const mask of [true, false]) compare(webp, raw.readUInt32LE(0), raw.readUInt32LE(4), raw.subarray(8), mask)
-  assert.throws(() => nativePage(source.subarray(0, 40), false))
-  assert.throws(() => nativePage(encodePng({ width: 7, height: 8, data: Buffer.alloc(224) }), true), /multiples of 8/)
+  assert.throws(() => nativeEncoder(false)(source.subarray(0, 40)))
+  assert.throws(() => nativeEncoder(true)(encodePng({ width: 7, height: 8, data: Buffer.alloc(224) })), /multiples of 8/)
 })
 
 test("VP8 with filtered alpha uses the compressed path without a system WebP install", () => {

@@ -1,6 +1,6 @@
-// No build, SDK, browser or server. Open the packages as delivered and replay each one.
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs"
-import { extname, join } from "node:path"
+// Checks a release of compact cartridges. No build, SDK, browser or server. Open the packages as delivered and replay each one.
+import { existsSync, readFileSync, readdirSync } from "node:fs"
+import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { MAX_MODULE_BYTES } from "../../platform/web/game.mjs"
 import { lightBudget } from "./budget.mjs"
@@ -10,32 +10,11 @@ import { sha256, smoke } from "./project.mjs"
 
 const MiB = 1 << 20
 
-/** The folder of one package. SDL is the usual player, so only another one adds its name. */
-export const packageKey = (target, arch, player) =>
-  (target === "web" || target === "online" ? target : `${target}-${arch}`) + (player === undefined ? "" : `-${player}`)
+// The folder of one package. SDL is the usual player, so only another one adds its name.
+const packageKey = (target, arch, player) =>
+  (target === "web" ? target : `${target}-${arch}`) + (player === undefined ? "" : `-${player}`)
 
-export function downloadName(title, target) {
-  if (target === "online") return "site"
-  if (target === "web") return "index.html"
-  return title + (target === "android" ? ".apk" : ".zip")
-}
-
-/** Every file of a folder made for a site. Anything else in it, a link or a wrong name is an error. */
-export function siteFiles(folder) {
-  const files = join(folder, "files")
-  if (!lstatSync(folder).isDirectory() || !isDeepStrictEqual(readdirSync(folder).sort(), ["files", "index.html"]) ||
-      !lstatSync(files).isDirectory()) throw Error(`Expected only index.html and files/ in ${folder}`)
-  const names = readdirSync(files).sort().map(name => "files/" + name)
-  return ["index.html", ...names].map(name => {
-    const path = join(folder, name)
-    if (!lstatSync(path).isFile()) throw Error(`Expected a regular file at ${path}`)
-    const data = readFileSync(path), hash = sha256(data)
-    if (name !== "index.html" && name !== "files/" + hash.slice(0, 24) + extname(name)) {
-      throw Error(`Unexpected file or wrong hash at ${path}`)
-    }
-    return { name, bytes: data.length, sha256: hash }
-  })
-}
+const downloadName = (title, target) => target === "web" ? "index.html" : title + (target === "android" ? ".apk" : ".zip")
 
 // Both pack and check verify the actual player. When reopening a release, one
 // Python process also returns the modules so we can play the exact bytes it read.

@@ -4,7 +4,8 @@ import { sources } from "./sources.mjs"
 // A patch counts from the repository, and for a game outside it from the game's own folder.
 const patched = ({ home, at }) => home === at ? "" : at + "/"
 
-/** The project as it would be with this patch applied. Nothing is written. */
+/** The project as it would be with this patch applied. Nothing is written. It carries the new text and no longer the
+ *  patch, which the build would apply once more. */
 export function withPatch(project, patch, name = "The patch") {
   const { packages: [game], files } = sources(project), edits = new Map()
   const fail = why => { throw Error(`${name} ${why}`) }
@@ -26,5 +27,5 @@ export function withPatch(project, patch, name = "The patch") {
     }
   }
   if (!edits.size || at === undefined) fail("changes nothing")
-  return { ...project, edits: new Map([...edits].map(([file, lines]) => [file, lines.join("\n")])) }
+  return { ...project, patch: undefined, edits: new Map([...edits].map(([file, lines]) => [file, lines.join("\n")])) }
 }
