@@ -8,6 +8,8 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   switch [--live]        one game with every renderer
   fingers [--browser] [--portable]
                          touches from a browser or SDL to the rules
+  saves [store] [damage] [crash] [game]
+                         a store for larger saves of update trials, with writers killed at every write
   screen [--browser] [--portable]
                          one stage on phones and desks, turned and resized
   messages [--browser] [--portable]
@@ -46,12 +48,15 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
     let portable = has(options, "--portable")
     let players = options.len() == (if browser { 1 } else { 0 }) + (if portable { 1 } else { 0 })
     let costs = options.len() == 1 && has(options, "--cost")
+    let parts = options.all({ one => has(["store", "damage", "crash", "game"], one) })
     match name {
         "contract" => return contract(root, options)?,
         "describe" if options.is_empty() => describe(root)?,
         "elsewhere" if options.is_empty() => elsewhere(root)?,
         "switch" if alone => renderers(root, live)?,
         "fingers" if players => fingers(root, browser, portable)?,
+        "saves" if parts => saves(root, options)?,
+        "saves" if options.len() == 4 && options[0] == "--write" => saves_writer(options[1], options[2], options[3])?,
         "screen" if players => screen(root, browser, portable)?,
         "messages" if players => messages(root, browser, portable)?,
         "facts" if players => facts(root, browser, portable, false)?,

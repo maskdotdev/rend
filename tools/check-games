@@ -38,7 +38,7 @@ if "$full"; then
     if "$live"; then ./tools/checks/run switch --live
     else ./tools/checks/run switch
     fi
-    node tests/games/saves.mjs
+    ./tools/checks/run saves
     node --test tests/pixels/save-store.mjs
     if "$live"; then
         if [ "$(uname -sm)" = "Darwin arm64" ]; then node tests/games/bounded.mjs --browser --mac
