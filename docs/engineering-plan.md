@@ -249,6 +249,21 @@ Run `node --test tests/pixels/residency.mjs` to compare all 160 words after each
 
 Run `node tests/pixels/streaming.mjs [chromium|webkit] [faults|leaks|replay]` for play that goes on. A [disposable game](../tests/pixels/route.mjs) with five 2048² pages meets refused memory, refused blocks, late, reordered and failed replies, a lost context, pressure, hiding and resizing. Each step has a time limit and an exact limit in bytes, and afterwards the card must hold what the plan counts. The same room must hold the same textures after each of three laps. One recording with facts and arrivals in the same tick plays under four budgets and upload schedules. [Its report](../tests/pixels/why.mjs) names why each page changed and lists shown levels, the overlap of a replacement, spares and queued transfers apart. Process memory stands next to them as an observation. None of this is in an exported game. `node tests/pixels/streaming-time.mjs OUT.json NAME=FOLDER...` alternates frozen builds over a fixed route and keeps every sample.
 
+Three alternating Chromium Metal pairs per budget compare this policy with the one of 796ca88d. Both ended every phase with the same detail. Times add up both places. Medians, before → after:
+
+| Budget, phase | Texture bytes moved, MB | Preview, ms | Reduced detail, ms |
+| --- | ---: | ---: | ---: |
+| 4 MiB, look into the next room | 5.5 → 0 | 342 → 0 | 375 → 0 |
+| 4 MiB, walk on | 13.8 → 6.9 | 1408 → 482 | 1534 → 523 |
+| 4 MiB, run past nine stops | 5.6 → 3.3 | 731 → 1152 | 483 → 766 |
+| 4 MiB, pressure twice | 6.8 → 6.8 | 1117 → 544 | 2950 → 6169 |
+| 6 MiB, look into the next room | 33.3 → 0 | 1524 → 0 | 4946 → 0 |
+| 8 MiB, walk on | 34.7 → 34.7 | 1474 → 993 | 1601 → 1615 |
+| 8 MiB, turn back | 41.7 → 29.2 | 1850 → 908 | 2002 → 2702 |
+| 64 MiB, turn back | 66.8 → 33.4 | 1772 → 658 | 1922 → 709 |
+
+Running shows previews for longer because the old policy showed nothing instead: 276 → 57 ms blank at 4 MiB. The wait after repeated pressure costs detail and saves transfers only when pressure keeps coming. Eight cycles at 4 MiB moved 27.3 → 6.8 MB and changed the shown level 64 → 12 times, with reduced detail for 11.7 → 24.1 s. Spares raise the peak at 4 MiB from 2.75 to 4.13 MB. The disposable Foxfire moved the same bytes. Other work ran on this Mac at the same time, so the byte counts are firmer than the times. No physical low-memory device was measured.
+
 `node tests/pixels/residency-time.mjs` measures only BC3 compression of prefiltered bands, rotating the order over 15 measured passes. Measure first use and end-to-end latency separately.
 
 For a startup comparison, run `node tests/pixels/mip-time.mjs FILE.webp 150 --adaptive`, then replace 150 with 1200. Use a 2048² source. The additional variant uses the same prediction route with a 4 MiB target. The benchmark checks the physical allocation. It reports `preview` when the driver accepts the coarse level, `ready` when the game sees that file, `arrival` when both files are available and `lod0` when the finest **allocated** level is usable. For this BC3 sample the physical top level was 1024².
