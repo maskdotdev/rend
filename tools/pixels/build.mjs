@@ -519,6 +519,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const flags = presentation?.quads ? {
     rendBackgrounds: !!preview || directories, rendClips: !!preview || !!presentation.clips,
     rendMaterials: !!arrange, rendPictures: !!pictures,
+    rendVariants: adaptive, rendBaked: !!baked,
   } : {}
   const imports = [[baked, "{ bakedAtlas }", "platform/web/baked.mjs"], [presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, quads, "platform/web/quads.mjs"], [presentation?.quads, `{ followDisplay }`, "platform/web/display.mjs"],
     [adaptive, "{ firstFrame }", "platform/web/opening.mjs"],

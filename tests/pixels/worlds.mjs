@@ -379,7 +379,10 @@ async function renderers() {
     assert.equal(picture.length, renderer === "quads" ? 4 * (40 + 8 * 10) : renderer === "pixels" ? 320 * 180 * 4 : 12328 * 4)
     if (renderer === "pixels") assert.equal(picture.readUInt32LE(4 * (160 * 320 + world.s[4])), 0xffffece8, "the moth is where the rules put it")
     seen.push([Buffer.from(bytes).toString("hex"), run])
-    assert.ok(readFileSync(await web(project)).length < 32000, renderer + " takes too much for a small game")
+    const page = readFileSync(await web(project))
+    assert.ok(page.length < 32000, renderer + " takes too much for a small game")
+    if (renderer === "quads") assert.doesNotMatch(pageHost(page.toString()), /REND_VARIANTS|REND_SIMPLE/,
+      "a fixed page without adaptive pictures must not ship the variant linker")
   }
   for (const other of seen) assert.deepEqual(other, seen[0])
 }

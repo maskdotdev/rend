@@ -4,6 +4,7 @@
 // Fixed exports omit unused paths. A direct import keeps the full renderer.
 const BACKGROUNDS = import.meta.rendBackgrounds !== false, CLIPS = import.meta.rendClips !== false
 const CUSTOM = import.meta.rendMaterials !== false, PICTURES = import.meta.rendPictures !== false
+const ADAPTIVE = import.meta.rendVariants !== false, BAKED = import.meta.rendBaked !== false
 
 const SCHEMA = 5, CLOCK = 1, WALL = 17, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37, BOXES = 38
 const FIRST = 40, WORDS = 8, BYTES = WORDS * 4
@@ -293,32 +294,31 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     if (gl.isContextLost()) return
     const head = header()
     const shader = source => submit(head + vertex, head + source, ["aPlace", "aStyle"])
-    if (simple === undefined) {
-      // An ordinary page can link all of its material passes together.
-      // Defer every status and uniform query until the images are decoded.
-      const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment
-      if (painted && !arrange) throw Error("Rebuild the player for custom materials.")
-      const programs = [], paint = CUSTOM && painted ? arrange(gl, quads, programs, rest) : null
-      opening = { jobs: (paint?.ways ?? [""]).map(way => shader(way + rest)), programs, paint }
-      return
+    if (ADAPTIVE && simple !== undefined) {
+      const job = shader((simple ? SIMPLE : "") + fragment)
+      opening = job
+      return {
+        program: job.made,
+        current: () => job === opening && !gl.isContextLost(),
+        install() {
+          opening = undefined
+          let linked
+          try { linked = finish(job) }
+          catch (error) {
+            if (!simple && !gl.isContextLost()) throw error
+            return false
+          }
+          replaceProgram(linked)
+          return true
+        },
+      }
     }
-    const job = shader((simple ? SIMPLE : "") + fragment)
-    opening = job
-    return {
-      program: job.made,
-      current: () => job === opening && !gl.isContextLost(),
-      install() {
-        opening = undefined
-        let linked
-        try { linked = finish(job) }
-        catch (error) {
-          if (!simple && !gl.isContextLost()) throw error
-          return false
-        }
-        replaceProgram(linked)
-        return true
-      },
-    }
+    // An ordinary page can link all of its material passes together.
+    // Defer every status and uniform query until the images are decoded.
+    const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment
+    if (painted && !arrange) throw Error("Rebuild the player for custom materials.")
+    const programs = [], paint = CUSTOM && painted ? arrange(gl, quads, programs, rest) : null
+    opening = { jobs: (paint?.ways ?? [""]).map(way => shader(way + rest)), programs, paint }
   }
   function discard() {
     if (opening) for (const job of opening.jobs ?? [opening]) gl.deleteProgram(job.made)
@@ -326,14 +326,14 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
   }
 
   function texture(unit, image, levels) {
-    if (image?.unused) return null
-    const made = image?.gpu ?? gl.createTexture()
+    if (ADAPTIVE && image?.unused) return null
+    const made = (BAKED && image?.gpu) || gl.createTexture()
     gl.activeTexture(gl.TEXTURE0 + unit)
     gl.bindTexture(gl.TEXTURE_2D, made)
     for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, side, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
-    if (image && !image.gpu) {
+    if (image && !(BAKED && image.gpu)) {
       gl.texStorage2D(gl.TEXTURE_2D, levels + 1, gl.RGBA8, image.width, image.height)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image)
       if (levels) gl.generateMipmap(gl.TEXTURE_2D)
@@ -390,7 +390,7 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     for (const each of next) use(each)
     // Only an initial link submitted before image decoding can install
     // variants. Other pages and a restored context load the full program.
-    replaceProgram = opening ? made => {
+    replaceProgram = ADAPTIVE && opening ? made => {
       use(made, program)
       if (program) gl.deleteProgram(program.program)
       made.strips = strips
@@ -591,10 +591,10 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
   function draw(words, simple = false, resize) {
     if (!ready) return false
     const same = again(words)
-    if (same && !resize) return false
-    if (startup?.waiting(simple)) return same ? false : null
+    if (same && (!ADAPTIVE || !resize)) return false
+    if (ADAPTIVE && startup?.waiting(simple)) return same ? false : null
     length = 0
-    resize?.()
+    if (ADAPTIVE) resize?.()
     quads.draw(words)
     remember(words)
     return true
@@ -620,18 +620,18 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     const vertex = text(parts[0]), fragment = text(parts[1])
     // The packet's shader marker and the real Blood list must both agree.
     // A successful clear is the actual first frame, including letterboxing.
-    const start = !shown && first && fragment.startsWith(VARIANTS) ? first.begin(quads, vertex, fragment, simple, fail) : undefined
-    if (!shown && !start) {
+    const start = ADAPTIVE && !shown && first && fragment.startsWith(VARIANTS) ? first.begin(quads, vertex, fragment, simple, fail) : undefined
+    if (!shown && (!ADAPTIVE || !start)) {
       quads.begin(vertex, fragment)
       quads.gl.flush()
     }
-    if (start?.replay) remember(first.words)
+    if (ADAPTIVE && start?.replay) remember(first.words)
     // Only one deflated atlas may occupy staging memory at a time.
-    let previous = Promise.resolve()
-    const decoded = await Promise.allSettled(files.map((file, i) => {
-      const blank = start?.blank(file, i < sheets.length, files.length - sheets.length)
+    let previous = BAKED && Promise.resolve()
+    const decoded = await Promise.allSettled(files.map(!ADAPTIVE && !BAKED ? picture : (file, i) => {
+      const blank = ADAPTIVE && start?.blank(file, i < sheets.length, files.length - sheets.length)
       if (blank) return blank
-      if (!baked || i >= sheets.length) return picture(file)
+      if (!BAKED || !baked || i >= sheets.length) return picture(file)
       previous = previous.then(() => baked(quads.gl, file, i, sharp, picture))
       return previous
     }))
@@ -646,7 +646,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     const next = { vertex, fragment, atlas, back, sharp }
     return { abort() { quads.discard(); close(next) }, commit() {
       const old = shown
-      if (!start?.replay) length = 0
+      if (!ADAPTIVE || !start?.replay) length = 0
       // Without a card everything waits for `webglcontextrestored` below.
       try { quads.load(next); ready = true } catch (error) {
         quads.discard()
@@ -655,8 +655,10 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
       }
       shown = next
       close(old)
-      startup = ready ? start : undefined
-      return startup?.commit()
+      if (ADAPTIVE) {
+        startup = ready ? start : undefined
+        return startup?.commit()
+      }
     } }
   }
   // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
@@ -664,7 +666,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
   const onRestore = async () => {
     const art = shown
     if (art) try {
-      for (let i = 0; i < art.atlas.length; i++) {
+      if (BAKED) for (let i = 0; i < art.atlas.length; i++) {
         if (!art.atlas[i].restore) continue
         const page = await art.atlas[i].restore()
         if (art !== shown || quads.gl.isContextLost()) { page.close(); return }
@@ -680,7 +682,7 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
   /** The picture on the canvas as RGBA from the top left. Without `preserve` only right after a draw. */
   function read() {
     if (!preserve && length) {
-      if (startup?.replay) startup.replay()
+      if (ADAPTIVE && startup?.replay) startup.replay()
       else quads.draw(still.subarray(0, length))
     }
     const { gl } = quads, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, row = w * 4
