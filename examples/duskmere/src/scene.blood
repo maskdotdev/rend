@@ -1,0 +1,385 @@
+namespace duskmere
+
+// The picture. Nothing here can change the rules, so recordings survive every edit.
+//
+// A device chooses how much of it to draw. What a player has to see is the same on all of them: the boat, the briars,
+// the fireflies, the gate, the words and the dark. Low leaves out the mist, one row of trees, the foreground and most of
+// what floats and flies. Calm keeps still what only decorates.
+
+const SHORE: i32 = 150 * PX
+
+const CREAM: u32 = 0xfff3d0ff
+const GOLD: u32 = 0xffd47aff
+const CORAL: u32 = 0xff6f61ff
+const TEAL: u32 = 0x9fe0d4ff
+const NIGHT: u32 = 0x04121aff
+
+// One bit for each recipe of LOOKS.
+const GLITTER: u32 = 3
+const EMBERS: u32 = 4
+const RISING: u32 = 8
+
+const LOOKS: [rend.Recipe; 4] = [
+    rend.Recipe { count: 1, life: [18, 18], size: [20000, 20000], grow: 420,
+        colors: [0xffe9b0b0, 0xffc86070, 0xff9a3020, 0xff800000], add: true },
+    rend.Recipe { count: 14, life: [20, 42], speed: [260, 1000], drag: 70, gravity: -2200, size: [900, 1900], grow: 90,
+        colors: [0xffffffff, 0xffe49af0, 0xffb347a0, 0xff802000], add: true },
+    rend.Recipe { count: 26, life: [20, 48], speed: [300, 1500], drag: 60, gravity: 5600, size: [1000, 2600], grow: 80,
+        colors: [0xfff0d8ff, 0xff8a70f0, 0xc83c50a0, 0x60183000], add: true },
+    rend.Recipe { count: 26, life: [50, 110], speed: [200, 900], drag: 26, gravity: -900, scatter: 6000, size: [900, 2100],
+        grow: 140, colors: [0xffffffff, 0xfff0b0f0, 0x9fe8c8a0, 0x40a09000], add: true }
+]
+
+/// Foam behind the boat.
+const FOAM: [rend.Recipe; 1] = [
+    rend.Recipe { every: 300, life: [22, 60], speed: [30, 170], scatter: 1600, size: [700, 1500], grow: 200,
+        colors: [0xe8fff0b0, 0xa8e8dc80, 0x5fb0b040, 0x3080a000], add: true }
+]
+
+/// What one picture needs in many places.
+@derive(Copy)
+struct Look { time: i64, calm: i64, left: i32, tier: rend.Detail, water: water.Water }
+
+/// The middle of something that stands on the water at `base`.
+fn stand(from: rend.Rect, x: i32, base: i32, scale: u32, color: u32 = 0xffffffff, mirror: bool = false) -> rend.Put {
+    rend.Put { x, y: base - (from.h * scale / 2).to_i32(), scale, color, mirror }
+}
+
+/// 0 before `from` and 256 after `to`.
+fn rise(x: i32, from: i32, to: i32) -> i32 { ((std.num.clamp(x, from, to) - from).to_i64() * 256 / (to - from).to_i64()).to_i32() }
+
+fn blend(a: u32, b: u32, part: i32) -> u32 {
+    let color: u32 = 0
+    for i in 0..4u32 {
+        let from = (a >> (i * 8) & 255).to_i32()
+        let to = (b >> (i * 8) & 255).to_i32()
+        color |= (from + (to - from) * part / 256).to_u32() << (i * 8)
+    }
+    color
+}
+
+fn World.show(w: World, before: World, blend_: u32, mut c: rend.Canvas) {
+    let time = rend.moment(before.tick, w.tick, blend_)
+    let how = VIEW
+    if c.calm() { how.shake = 0 }
+    let camera = w.eye.camera(before.eye, blend_, how)
+    let x = rend.between(before.boat.x, w.boat.x, blend_)
+    let y = rend.between(before.boat.y, w.boat.y, blend_)
+    let calm = if c.calm() { 0i64 } else { time }
+    let l = Look {
+        time, calm, left: camera.x - 320 * PX, tier: c.detail(),
+        water: water.Water { level: SHORE, unit: 256, time, reach: 128, waves: 256, tint: 0x9cd0d8d8 }
+    }
+    // How dark it is follows from the place, and the gate drives the dark away.
+    let woken = if w.fireflies >= NEED && w.landed > 40 { rise(w.landed.to_i32(), 40, 40 + 256 / 4) } else { 0 }
+    let dark = rise(x, 760 * PX, 1200 * PX) - rise(x, 2700 * PX, 3300 * PX) * 5 / 8 - woken * 3 / 8
+
+    c.look(camera)
+    l.sky(mut c)
+    l.lake(mut c)
+    l.shore(mut c)
+    l.water.lamp(mut c, l.left + 478 * PX, 200, 0xe8f6d838)
+    l.water.surface(mut c, rend.area(0, SHORE, LAKE, 210 * PX), 0xb8ece048)
+    l.floating(mut c)
+    l.gate(w, woken, mut c)
+    l.wake(w, mut c)
+    for t in w.things {
+        if t.kind == BRIAR { l.briar_below(t, t.between(before.tick, w.tick, blend_), mut c) }
+        if t.kind == FIREFLY { l.firefly_below(t, mut c) }
+    }
+    l.boat_below(x, y, w.lanterns, mut c)
+
+    // From here on everything keeps its own colors, so nobody has to guess what is a hazard.
+    c.dusk(blend(0x808080ff, 0x243440ff, std.num.max(dark, 0)))
+    let bow = x + 38 * PX
+    let warm = 60 + 40 * w.lanterns.to_i32()
+    c.light(bow, y - 20 * PX, ((warm + 40) * PX).to_u32(), 0xffb060a0)
+    c.light(bow, y + 6 * PX, ((warm + 110) * PX).to_u32(), 0x90604090)
+    for t in w.things { if t.kind == FIREFLY { c.light(t.x, t.y - 16 * PX, (74 * PX).to_u32(), 0xb0a04890) } }
+    if woken > 0 { c.light(GATE_X, 130 * PX, (260 * PX).to_u32(), blend(0, 0x806840ff, woken)) }
+
+    // What is lower stands nearer, so it comes later.
+    for lane in 0..36i32 {
+        let from = (184 + lane * 4) * PX
+        for i in 0..THINGS {
+            let t = w.things[i]
+            if t.kind == 0 { continue }
+            let at = t.between(before.tick, w.tick, blend_)
+            if at < from || at >= from + 4 * PX { continue }
+            if t.kind == BRIAR { l.briar(t.x, at, i.to_u32(), mut c) } else { l.firefly(t.x, at, i.to_u32(), mut c) }
+        }
+        if y >= from && y < from + 4 * PX { l.boat(w, x, y, mut c) }
+    }
+    w.bursts.draw(LOOKS, time, mut c)
+    if l.tier != .Low { l.foreground(mut c) }
+    c.stage(256)
+    w.hud(l, x, mut c)
+}
+
+fn Thing.between(t: Thing, before: u32, now: u32, blend: u32) -> i32 { rend.between(t.at(before), t.at(now), blend) }
+
+/// Sky, moon and the far rows of the forest. A `pace` of 0 stands still in the picture and 256 moves with the lake.
+fn Look.sky(l: Look, mut c: rend.Canvas) {
+    c.solid(rend.area(l.left, 0, 640 * PX, SHORE), 0x0d2b3cff)
+    c.glow(rend.area(l.left - 260 * PX, -40 * PX, 1240 * PX, 380 * PX), 0x3f9298ff)
+    let moon = l.left + 478 * PX
+    c.glow(rend.around(moon, 52 * PX, 150 * PX), 0x9fe4c880, true)
+    c.put(MOON, rend.Put { x: moon, y: 50 * PX, scale: 92 })
+    if l.tier != .Low {
+        for i in 0..18u32 {
+            let shine = 150 + swing((l.calm / 5).to_u32() + i * 9001, 90)
+            c.glow(rend.around(l.left + rend.below(5, i, 640).to_i32() * PX, rend.below(6, i, 84).to_i32() * PX, 2 * PX), 0xe8fff000 | shine.to_u32(), true)
+        }
+    }
+}
+
+/// The water without anything in it, lighter at the far shore.
+fn Look.lake(l: Look, mut c: rend.Canvas) {
+    c.solid(rend.area(l.left, SHORE, 640 * PX, 210 * PX), 0x0a2836ff)
+    c.glow(rend.area(l.left - 300 * PX, SHORE - 110 * PX, 1240 * PX, 220 * PX), 0x2f7f88c0)
+}
+
+/// The rows of the forest from the far one to the near one, each with its picture in the water.
+fn Look.shore(l: Look, mut c: rend.Canvas) {
+    if l.tier != .Low { l.ridge(28, 170, 146 * PX, 0x3b8088ff, mut c) }
+    l.ridge(64, 236, 150 * PX, 0x246069ff, mut c)
+    l.mist(130, 60, 0x7fd0c848, 0, mut c)
+    l.pines(110, 66, 72, 41, 0x17495aff, mut c)
+    l.mist(142, 44, 0x6fc4c048, 1, mut c)
+    l.pines(176, 92, 150, 83, 0x0c3040ff, mut c)
+    for i in l.left / (512 * PX)..l.left / (512 * PX) + 3 {
+        let at = stand(BANK, i * 512 * PX + 256 * PX, SHORE + 2 * PX, 129, 0x2a5a58ff)
+        c.put(BANK, at)
+        l.water.mirror(mut c, BANK, at)
+    }
+    // Dead trees and reeds stand on the bank itself.
+    for i in l.left / (300 * PX) - 1..l.left / (300 * PX) + 4 {
+        if i < 0 { continue }
+        let n = i.to_u32()
+        let x = (i * 300 + rend.below(12, n, 150).to_i32()) * PX
+        if n % 3 == 1 { l.both(SNAG, stand(SNAG, x, SHORE - 3 * PX, 84, 0x3c5c66ff, n % 2 == 0), mut c) }
+        let reeds = REEDS[(n % 2).to_u64()]
+        l.both(reeds, stand(reeds, x + 90 * PX, SHORE + 3 * PX, 92, 0x5c9a7cff), mut c)
+        l.both(reeds, stand(reeds, x + 124 * PX, SHORE + 5 * PX, 74, 0x7cb48cff, true), mut c)
+    }
+}
+
+fn Look.both(l: Look, from: rend.Rect, at: rend.Put, mut c: rend.Canvas) {
+    c.put(from, at)
+    l.water.mirror(mut c, from, at)
+}
+
+/// The place of a thing in a row that moves slower than the lake.
+fn Look.aside(l: Look, pace: i32) -> i32 { (l.left.to_i64() * (256 - pace).to_i64() / 256).to_i32() }
+
+fn Look.ridge(l: Look, pace: i32, scale: u32, base: i32, color: u32, mut c: rend.Canvas) {
+    let long = (RIDGE.w * scale).to_i32()
+    let aside = l.aside(pace)
+    let first = (l.left - aside) / long
+    for i in first..first + 640 * PX / long + 2 { l.both(RIDGE, stand(RIDGE, aside + i * long + long / 2, base, scale + 1, color), mut c) }
+}
+
+/// One row of pines. `gap` is in pixels. No two trees are alike.
+fn Look.pines(l: Look, pace: i32, scale: u32, gap: i32, seed: u32, color: u32, mut c: rend.Canvas) {
+    let aside = l.aside(pace)
+    let first = (l.left - aside) / (gap * PX) - 1
+    for i in first..first + 640 / gap + 4 {
+        if i < 0 { continue }
+        let n = i.to_u32() * 3
+        let from = PINES[rend.below(seed, n, 3).to_u64()]
+        let x = aside + (i * gap + rend.below(seed, n + 1, (gap * 3 / 4).to_u32()).to_i32()) * PX
+        l.both(from, stand(from, x, SHORE, scale * (76 + rend.below(seed, n + 2, 40)) / 100, color, n % 2 == 1), mut c)
+    }
+}
+
+fn Look.mist(l: Look, y: i32, high: i32, color: u32, n: u32, mut c: rend.Canvas) {
+    if l.tier == .Low { return }
+    let roll = swing((l.calm / 90).to_u32() + n * 24000, 90 * PX)
+    c.glow(rend.area(l.left - 240 * PX + roll, (y - high) * PX, 820 * PX, 2 * high * PX), color)
+    c.glow(rend.area(l.left + 200 * PX - roll, (y - high * 3 / 4) * PX, 760 * PX, high * 3 / 2 * PX), color)
+}
+
+/// Lilies far from the lanes of the boat, and a few more on a device that can draw them.
+fn Look.floating(l: Look, mut c: rend.Canvas) {
+    let gap = if l.tier == .Low { 260i32 } else { 130 }
+    for i in l.left / (gap * PX) - 1..l.left / (gap * PX) + 640 / gap + 2 {
+        if i < 0 { continue }
+        let n = i.to_u32() * 260 / gap.to_u32()
+        let near = rend.below(71, n, 3) == 0
+        let x = (i * gap + rend.below(72, n, 90).to_i32()) * PX
+        let y = (if near { 346 } else { 166 + rend.below(73, n, 14).to_i32() }) * PX + swing((l.calm / 3).to_u32() + n * 9000, PX)
+        c.put(LILY, rend.Put { x, y, scale: if near { 140 } else { 76 }, color: 0xb8dcd0ff, mirror: n % 2 == 1 })
+        if n % 3 == 0 { c.put(LOTUS, stand(LOTUS, x + 4 * PX, y + PX, if near { 116 } else { 70 }, 0xe8e0ffff)) }
+    }
+}
+
+fn Look.gate(l: Look, w: World, woken: i32, mut c: rend.Canvas) {
+    if GATE_X - l.left > 760 * PX { return }
+    let base = 222 * PX
+    let own = water.Water { level: base - 4 * PX, reach: 112, ..l.water }
+    if woken > 0 {
+        // The light stands behind the gate, so the gate keeps its shape.
+        let ring = 58 + swing((l.calm / 2).to_u32(), 3)
+        c.glow(rend.around(GATE_X, 132 * PX, 140 * PX), blend(0xffd89000, 0xffd89058, woken), true)
+        c.glow(rend.area(GATE_X - ring * PX, 78 * PX, 2 * ring * PX, 150 * PX), blend(0xfff0c000, 0xfff0c090, woken), true)
+        own.lamp(mut c, GATE_X, 120, blend(0xffd89000, 0xffd89040, woken))
+    }
+    let at = stand(GATE, GATE_X, base, 130, blend(0xb8ccd0ff, 0xffffffff, woken))
+    own.mirror(mut c, GATE, at)
+    c.put(GATE, at)
+    // One lamp for every light that it needs. They go on as the boat comes in.
+    for i in 0..NEED {
+        let x = GATE_X + (i.to_i32() * 2 - 7) * 6 * PX
+        let on = i < w.fireflies && w.landed > i * 5
+        if on {
+            c.glow(rend.around(x, 62 * PX, 15 * PX), 0xffb85090, true)
+            own.lamp(mut c, x, 90, 0xffb85020)
+        }
+        c.put(FLAME, rend.Put { x, y: 62 * PX, scale: 66, color: if on { 0xffffffff } else { 0x40586cff } })
+    }
+}
+
+/// Two arms of a wave and foam, where the boat really was.
+fn Look.wake(l: Look, w: World, mut c: rend.Canvas) {
+    let steps: u32 = if l.tier == .Low { 4 } else { 9 }
+    let long = 54 / steps
+    for i in 0..steps {
+        let a = (w.trail.last + 64 - i * long) % 64
+        let b = (a + 64 - long) % 64
+        let x = w.trail.xs[a.to_u64()]
+        let x2 = w.trail.xs[b.to_u64()]
+        if (i + 1) * long >= w.tick || x2 > x { return }
+        let y = w.trail.ys[a.to_u64()]
+        let y2 = w.trail.ys[b.to_u64()]
+        let color = 0xc8f4e800 | (120 - i * 110 / steps)
+        for side in [-1i32, 1] {
+            let wide = (i * long).to_i32() * 90 + 2 * PX
+            c.line(x, y + side * wide, x2, y2 + side * (wide + long.to_i32() * 90), 420, color, true)
+        }
+    }
+    if l.tier != .Low { w.trail.draw(FOAM, w.seed, l.time, mut c) }
+}
+
+fn Look.briar_below(l: Look, t: Thing, y: i32, mut c: rend.Canvas) {
+    let from = BRIARS[(t.x.to_u32() / 256 % 2).to_u64()]
+    let own = water.Water { level: y, reach: 48, ..l.water }
+    own.mirror(mut c, from, rend.Put { x: t.x, y: y - 12 * PX, scale: 124 })
+}
+
+/// Dark, with a burning edge and spikes. Its shape alone tells it from a firefly. A ring on the water shows its lane.
+fn Look.briar(l: Look, x: i32, y: i32, n: u32, mut c: rend.Canvas) {
+    let from = BRIARS[(x.to_u32() / 256 % 2).to_u64()]
+    c.glow(rend.area(x - 44 * PX, y - 14 * PX, 88 * PX, 28 * PX), 0xff4f5a80)
+    c.ring(rend.area(x - 34 * PX, y - 9 * PX, 68 * PX, 18 * PX), 0xff8a78c0, 380)
+    c.put(from, rend.Put { x, y: y - 12 * PX + swing((l.calm / 2).to_u32() + n * 9000, PX), scale: 124 })
+}
+
+fn Look.firefly_below(l: Look, t: Thing, mut c: rend.Canvas) {
+    let own = water.Water { level: t.y, ..l.water }
+    own.lamp(mut c, t.x, 38, 0xffd06050)
+}
+
+fn Look.firefly(l: Look, x: i32, y: i32, n: u32, mut c: rend.Canvas) {
+    let high = y - 26 * PX + swing((l.calm / 2).to_u32() + n * 9000, 3 * PX)
+    c.ring(rend.area(x - 16 * PX, y - 5 * PX, 32 * PX, 10 * PX), 0xffe08a90, 300)
+    c.glow(rend.around(x, high, 26 * PX), 0xffc85090, true)
+    c.glow(rend.around(x, high + 3 * PX, 10 * PX), 0xfff2b0f0, true)
+    c.put(FLY, rend.Put { x, y: high, scale: 128 })
+}
+
+const HULL: u32 = 112
+fn afloat(l: Look, x: i32, y: i32) -> rend.Put { rend.Put { ..stand(BOAT, x, y + 9 * PX + swing((l.calm * 2).to_u32(), PX), HULL) } }
+
+fn Look.boat_below(l: Look, x: i32, y: i32, lanterns: u32, mut c: rend.Canvas) {
+    let own = water.Water { level: y + 2 * PX, reach: 80, tint: 0xc8dcd8e0, ..l.water }
+    own.mirror(mut c, BOAT, afloat(l, x, y))
+    if lanterns != 0 { own.lamp(mut c, x + 38 * PX, 74, 0xffa84800 | (lanterns * 28)) }
+}
+
+fn Look.boat(l: Look, w: World, x: i32, y: i32, mut c: rend.Canvas) {
+    let at = afloat(l, x, y)
+    let bow = at.x + 37 * PX
+    let lamp = at.y - 13 * PX
+    // What is left of the three lanterns is how far their light goes.
+    if w.lanterns != 0 { c.glow(rend.around(bow, lamp, (26 + 16 * w.lanterns.to_i32()) * PX), 0xffb45000 | (60 + w.lanterns * 36), true) }
+    // A dark edge keeps the boat apart from bright water. After a hit it is red until a briar can sting again.
+    let hit = w.hurt != 0 && w.lanterns != 0
+    c.put(BOAT, rend.Put { flash: if hit { 260 + w.hurt * 5 } else { 0 }, color: if hit { 0xffb0a0ff } else { 0xffffffff }, ..at })
+    if w.hurt > REST - 24 {
+        let far = (REST - w.hurt).to_i32()
+        c.ring(rend.area(x - (30 + 3 * far) * PX, y - (10 + far) * PX, (60 + 6 * far) * PX, (20 + 2 * far) * PX), 0xff6f6100 | (240 - 9 * far).to_u32(), 700)
+    }
+    // Those that came along fly around the lantern.
+    for i in 0..std.num.min(w.fireflies, if l.tier == .Low { 4 } else { 14 }) {
+        let turn = (l.calm * 2).to_u32() + i * 14400
+        let fx = bow - 18 * PX + swing(turn + 16384, (22 + i.to_i32() * 2) * PX)
+        c.glow(rend.around(fx, lamp - 8 * PX + swing(turn, (8 + i.to_i32()) * PX), 4 * PX), 0xffe890d0, true)
+    }
+}
+
+/// Reeds so near that they are almost black. They stay below the lanes.
+fn Look.foreground(l: Look, mut c: rend.Canvas) {
+    let aside = l.aside(340)
+    let first = (l.left - aside) / (190 * PX) - 1
+    for i in first..first + 6 {
+        if i < 0 { continue }
+        let n = i.to_u32()
+        let from = REEDS[(n % 2).to_u64()]
+        let x = aside + (i * 190 + rend.below(44, n, 120).to_i32()) * PX
+        c.put(from, rend.Put { x, y: (376 + rend.below(45, n, 8).to_i32()) * PX, scale: 150, color: NIGHT, mirror: n % 3 == 1 })
+    }
+}
+
+/// Writes capitals `tall` units high and returns where they end. With `ink` 0 it only measures.
+fn write(mut c: rend.Canvas, words: str, x: i32, y: i32, tall: i32, ink: u32) -> i32 {
+    let at = x
+    for i in 0..words.len() {
+        let from = match letter(words.byte(i)) { .Some(from) => from, .None => { at += tall / 2; continue } }
+        // A cell is 56 texels high and its letters 42 of them.
+        if ink != 0 { c.put(from, rend.Put { x: at + tall * 20 / 42 - tall * 4 / 42, y: y + tall * 28 / 42 - tall * 4 / 42, scale: (tall / 42).to_u32(), color: ink }) }
+        at += tall * 34 / 42
+    }
+    at - x
+}
+
+fn middle(mut c: rend.Canvas, words: str, y: i32, tall: i32, ink: u32) {
+    let wide = write(mut c, words, 0, 0, tall, 0)
+    // A plate keeps the words clear of the moon and of the light behind the gate.
+    c.solid(rend.area(320 * PX - wide / 2 - 14 * PX, y - 9 * PX, wide + 28 * PX, tall + 18 * PX), 0x04121ab0)
+    let _ = write(mut c, words, 320 * PX - wide / 2 + PX, y + PX, tall, 0x04121ac0)
+    let _ = write(mut c, words, 320 * PX - wide / 2, y, tall, ink)
+}
+
+fn World.hud(w: World, l: Look, x: i32, mut c: rend.Canvas) {
+    // Shade keeps the words clear of the moon and the trees behind them.
+    c.solid(rend.area(0, 0, 640 * PX, 38 * PX), 0x04121ab0)
+    for i in 0..LANTERNS {
+        let at = (24 + 24 * i.to_i32()) * PX
+        if i < w.lanterns { c.glow(rend.around(at, 19 * PX, 17 * PX), 0xffb44c90, true) }
+        c.put(FLAME, rend.Put { x: at, y: 19 * PX, scale: 122, color: if i < w.lanterns { 0xffffffff } else { 0x3c5460ff } })
+    }
+
+    // The way to the gate.
+    let way = rise(x, START, GATE_X)
+    c.line(200 * PX, 19 * PX, 440 * PX, 19 * PX, 1024, 0x5f908e90)
+    c.line(200 * PX, 19 * PX, 200 * PX + way * 240, 19 * PX, 1024, TEAL)
+    c.disc(200 * PX + way * 240, 19 * PX, 1536, CREAM)
+    c.put(GATE, rend.Put { x: 452 * PX, y: 19 * PX, scale: 16, color: CREAM })
+
+    let enough = w.fireflies >= NEED
+    let words = "${w.fireflies}/$NEED"
+    let wide = write(mut c, words, 0, 0, 16 * PX, 0)
+    let _ = write(mut c, words, 622 * PX - wide, 11 * PX, 16 * PX, if enough { GOLD } else { CREAM })
+    c.put(FLY, rend.Put { x: 604 * PX - wide, y: 19 * PX, scale: 128 })
+
+    if w.outcome == 1 { middle(mut c, "THE GATE IS AWAKE", 58 * PX, 22 * PX, GOLD) }
+    else if w.outcome == 2 { middle(mut c, if w.lanterns == 0 { "YOUR LANTERNS ARE OUT" } else { "THE GATE NEEDS 8 LIGHTS" }, 58 * PX, 20 * PX, 0xff9a88ff) }
+    else if w.tick < 300 && w.paused == 0 { middle(mut c, "BRING 8 LIGHTS TO THE GATE", 58 * PX, 15 * PX, CREAM) }
+    if w.paused != 0 {
+        c.solid(rend.area(0, 38 * PX, 640 * PX, 322 * PX), 0x04121a90)
+        c.solid(rend.area(200 * PX, 136 * PX, 240 * PX, 88 * PX), 0x0c2c3cf0)
+        c.solid(rend.area(200 * PX, 136 * PX, 240 * PX, 2 * PX), TEAL)
+        middle(mut c, "PAUSED", 154 * PX, 26 * PX, CREAM)
+        middle(mut c, "PRESS P TO RESUME", 196 * PX, 12 * PX, TEAL)
+    }
+}
