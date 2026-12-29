@@ -123,7 +123,7 @@ For sprites and stages, [the painter](../tools/pixels/painter/src/painter.blood)
 
 Blood decodes still WebP backgrounds without installing canvas. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
 
-For cross-player evidence, run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. The players must agree on the world and logical drawing. Pixel surfaces compare exactly. The [GPU comparison](../tools/pixels/pictures.mjs) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
+`./rend replay GAME FILE --target web` or `macos` opens a verified recording in a player and needs no Node.js. For cross-player evidence, which needs Node.js and Playwright, run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. The players must agree on the world and logical drawing. Pixel surfaces compare exactly. The [GPU comparison](../tools/pixels/pictures.mjs) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
 
 ## Let people play
 
