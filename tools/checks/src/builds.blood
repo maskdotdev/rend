@@ -145,3 +145,23 @@ sdl=$(pkg-config --libs --cflags sdl3)
 if [ "$(uname -s)" = Darwin ]; then gl="-DGL_SILENCE_DEPRECATION -framework OpenGL"; else gl=-lGL; fi
 exec "$compiler" -std=gnu11 -O2 -Wall -Wextra -Werror -DREND_PLAYER -DREND_SESSION -DREND_QUADS -DREND_PACKED -Iplatform/desktop \
     -I "$dir" -I "$lib" "$host" platform/desktop/quads.c platform/portable/native.c "$lib/game.a" $sdl $gl -lm -lpthread -ldl -o "$dir/Player""#
+
+/// A C program from tests/games around the portable player, with the machine code of a game or with the interpreter. It lies in
+/// the folder of `player_parts` under the name of its mode. `defines` are for it alone.
+pub fn Bench.hosted(b: Bench, dir: str, library: str, mode: str, host: str, defines: [str]) needs { std.sys.Process } fails { Wrong } {
+    let args: Vec<str> = ["-c", HOSTED_BUILD.clone(), "sh", b.rend(["tools", "native"])?.trim().clone(), dir.clone(), library.clone(), mode.clone(), host.clone()]
+    for word in defines { args.push(word.clone()) }
+    let made = ran("/bin/sh", args, b.root, [])?
+    need(made.code == 0, "The portable player with $mode did not compile: ${made.err}")?
+}
+
+priv const HOSTED_BUILD: str = r#"set -eu
+compiler=$1 dir=$2 lib=$3 mode=$4 host=$5
+shift 5
+if [ "$mode" = native ]; then link="-I $lib $lib/game.a"; else
+    . ./tools/lib/portable.sh
+    source=$(rend_wamr_source)
+    link="-I $source/core/iwasm/include $(rend_wamr_library "$source")"
+fi
+exec "$compiler" -std=gnu11 -O2 -Wall -Wextra -Werror -DREND_PLAYER -DREND_SESSION "$@" -Iplatform/desktop -I "$dir" "$host" \
+    "platform/portable/$mode.c" $link $(pkg-config --libs --cflags sdl3) -lm -lpthread -ldl -o "$dir/$mode""#

@@ -281,7 +281,9 @@ pub fn Browser.event(mut c: Browser, method: str, within: u64) -> Option<std.jso
                 return .Some(at(found.1, "params")?)
             }
         }
-        c.events.push(c.hear(until)? ?? return .None)
+        let heard = c.hear(until)? ?? return .None
+        // WebKit still answers orders that nobody waits for.
+        if heard.1.get_view("id") is .None { c.events.push(heard) }
     }
 }
 

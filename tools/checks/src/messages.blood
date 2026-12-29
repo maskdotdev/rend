@@ -144,26 +144,14 @@ priv fn relay_fork(b: Bench, place: str, game: std.json.Value, hash: u32) needs 
 
 // ---- In a portable player ----
 
-priv const RELAY_BUILD: str = r#"set -eu
-compiler=$1 dir=$2 lib=$3 mode=$4
-if [ "$mode" = native ]; then link="-I $lib $lib/game.a"; else
-    . ./tools/lib/portable.sh
-    source=$(rend_wamr_source)
-    link="-I $source/core/iwasm/include $(rend_wamr_library "$source")"
-fi
-exec "$compiler" -std=gnu11 -O2 -Wall -Wextra -Werror -DREND_PLAYER -DREND_SESSION -Iplatform/desktop -I "$dir" tests/games/messages.c \
-    "platform/portable/$mode.c" $link $(pkg-config --libs --cflags sdl3) -lm -lpthread -ldl -o "$dir/$mode""#
-
 /// The queue of the SDL player, with machine code and with the interpreter. The recording gets shorter limits, so that the player
 /// reaches both of them.
 priv fn relay_players(b: Bench, game: std.json.Value, run: [u8], damaged: [Vec<u8>]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
     let (dir, library) = b.player_parts(game)?
     edited("$dir/pixel_tape_format.h", "TAPE_MAX_TICKS ${TAPE_HOUR}u", "TAPE_MAX_TICKS 8192u")?
     edited("$dir/pixel_tape_format.h", "TAPE_MESSAGE_LIMIT ${TAPE_MAIL}u", "TAPE_MESSAGE_LIMIT 30000u")?
-    let compiler = b.rend(["tools", "native"])?.trim().clone()
     for mode in ["native", "interpreter"] {
-        let made = ran("/bin/sh", ["-c", RELAY_BUILD.clone(), "sh", compiler.clone(), dir.clone(), library.clone(), mode.clone()], b.root, [])?
-        need(made.code == 0, "The portable player with $mode did not compile: ${made.err}")?
+        b.hosted(dir, library, mode, "tests/games/messages.c", [])?
         b.again(dir, mode, run)?
         for i in 0..damaged.len() {
             try { std.sys.Fs.write("$dir/bad", damaged[i].clone())? } catch { e => fail file_trouble(e) }

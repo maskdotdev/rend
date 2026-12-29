@@ -1,0 +1,450 @@
+// The browser half of facts.blood. Harbor's adapter only keeps what the page gives it, so the check plays the server.
+namespace checks
+
+/// What stands before the page of a game with a server: the clock, counters for what a quiet tick must not do, the lists that the
+/// world holds and the ships of this check.
+priv fn facts_page(project: std.json.Value) -> str fails { Wrong } {
+    FACTS_PAGE.replace("SERVER", at(project, "messages.server")?.encode())
+}
+
+priv const FACTS_PAGE: str = r#"(()=>{const server=SERVER;let next,now=0
+window.requestAnimationFrame=fn=>{next=fn;return 1}
+window.advance=ticks=>{for(let i=0;i<ticks;i++)next(now+=1000/60);if(!failure.hidden)throw Error(failure.textContent)}
+window.compared=window.allocated=window.biggest=0
+const instantiate=WebAssembly.instantiate
+WebAssembly.instantiate=async(...args)=>{const {instance}=await instantiate.apply(WebAssembly,args),{rend_facts,...exports}=instance.exports
+    return {instance:{exports:{...exports,rend_facts:(...args)=>{compared++;const size=rend_facts(...args);biggest=Math.max(biggest,size);return size}}}}}
+for(const method of ['slice','subarray']){const original=Uint32Array.prototype[method];Uint32Array.prototype[method]=function(...args){allocated++;return original.apply(this,args)}}
+window.held=(k=0)=>{const {facts,places,all}=server,{rows,wide}=facts[k],s=rendTest.snapshot(),order=new Uint16Array(s.buffer,s.byteLength-2*places)
+    let at=s.length-places/2-all,first=0;const n=s[at-3*facts.length+k],flat=new Uint32Array(n*wide)
+    for(const fact of facts.slice(0,k)){at+=(fact.rows||1)*fact.wide;first+=fact.rows+fact.rows%2}
+    for(let i=0;i<n;i++)for(let j=0;j<wide;j++)flat[i*wide+j]=s[at+(rows?order[first+i]:0)*wide+j]
+    return flat}
+window.sum=flat=>{let h=2166136261;for(const word of flat)h=Math.imul(h^word,16777619)>>>0;return h+flat.length>>>0}
+window.holds=rows=>sum(held())===sum(Uint32Array.from(rows.flat()))
+window.fleet=(n,salt=0)=>Array.from({length:n},(_,i)=>[i+1,i*7919%100003,i*31&0xffffff,salt,i<<20|0,5,6,7+i%3])
+window.key=(type,code)=>window.dispatchEvent(new KeyboardEvent('key'+type,{code}))})()"#
+
+/// The same as `sum` in the page.
+priv fn sum_of(rows: [Vec<u32>]) -> u32 {
+    let flat: Vec<u32> = []
+    for row in rows { for word in row { flat.push(word) } }
+    hash_of(flat).wrapping_add(flat.len().to_u32())
+}
+
+/// A browser whose pages have FACTS_PAGE for this game.
+priv fn facts_open(b: Bench, name: str, game: std.json.Value) -> Browser needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, name, 640, 480)?
+    errdefer browser_close(move c)
+    c.first(facts_page(game)?)?
+    c
+}
+
+pub fn Browser.affirms(mut c: Browser, expression: str, what: str) needs { std.sys.Clock } fails { Wrong } { need(c.holds(expression)?, "$what did not hold: $expression")? }
+
+pub fn Browser.does(mut c: Browser, action: str) needs { std.sys.Clock } fails { Wrong } { let _ = c.look("(()=>{$action;return 0})()")? }
+
+/// Everything in browsers at once. Two harbors get new rules, and the cards and the arena have a folder each.
+priv fn facts_browsers(b: Bench, game: std.json.Value, places: [str]) -> (str, str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { Wrong } {
+    let page = b.page(game, "")?
+    let (_, _, line, kinds) = all {
+        facts_pages(b, "chromium", game, page, places[0])?, facts_pages(b, "webkit", game, page, places[1])?,
+        facts_line(b, game, page)?, facts_kinds(b, places[2], places[3])?
+    }
+    (line, kinds)
+}
+
+priv fn facts_pages(b: Bench, name: str, game: std.json.Value, page: str, place: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    need(if name == "webkit" { b.webkit != "" } else { b.chromium != "" }, "This check needs $name")?
+    let c = facts_open(b, name, game)?
+    defer browser_close(move c)
+    c.touches()?
+    facts_plays(mut c, page)?
+    facts_taken_over(mut c, b, game, page)?
+    facts_reload(mut c, b, place)?
+}
+
+priv fn facts_plays(mut c: Browser, page: str) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    c.play(page, "test&seed=7")?
+    c.does("harbor.facts.ships.set(fleet(10000));harbor.facts.tide.set([20,-1]);advance(1)")?
+    c.affirms("holds(fleet(10000))", "The first tick shows all of it")?
+    // While nothing changes, nothing is compared and nothing is allocated.
+    c.gives("(()=>{advance(2);const from=[compared,allocated];advance(300);return [compared-from[0],allocated-from[1]]})()", "[0,0]", "What 300 quiet ticks compared and allocated")?
+
+    // A finger lifts, a line arrives and a key steers between two ticks. Then a letter comes right after another.
+    c.tap(320, 36)?
+    c.goes(1)?
+    c.types("a")?
+    c.goes(1)?
+    c.does("harbor.asked.length=0")?
+    c.types("b")?
+    c.does("const touch=type=>game.dispatchEvent(new PointerEvent(type,{pointerId:7,pointerType:'touch',clientX:300,clientY:300,bubbles:true}));touch('pointerdown');advance(1);touch('pointerup');harbor.deliver(16,new Uint32Array(0))")?
+    c.types("c")?
+    c.goes(2)?
+    // The finger lands with "ab" and steers. Then thanks, the berth and "abc", all from the next tick.
+    c.does("window.heard=harbor.asked.splice(0)")?
+    c.gives("heard.map(({latest,words})=>[latest,words[0],words[1]])", "[[false,2,2],[true,5,0],[false,4,16],[false,1,1],[false,2,3]]", "The requests of two ticks")?
+    c.affirms("heard.every(({number},i)=>number===heard[0].number+i)", "Each request once and in order")?
+
+    // The game throws its world away. The next tick brings everything back.
+    c.does("document.activeElement.blur()")?
+    c.goes(3)?
+    c.press("KeyN")?
+    c.gives("[0,0].map(()=>(advance(1),held().length/8))", "[0,10000]", "The ships right after a new world and one tick later")?
+
+    // A hidden page keeps only the newest and gets it with its first tick.
+    c.hidden(true)?
+    c.does("for(let i=1;i<=50;i++){harbor.facts.ships.set(fleet(30,i));advance(1)};compared=0")?
+    c.hidden(false)?
+    c.goes(2)?
+    c.gives("[compared,holds(fleet(30,50))]", "[1,true]", "Comparisons and ships after 50 lists that nobody saw")?
+    // What no fact can be. Each stops the page, which says the same as the error.
+    let wrong: Vec<(str, str)> = [("ships.set([[1,2]])", "ships.set needs 8 words in row 0, got 2."), ("tide.set([1])", "tide.set needs 2 words, got 1."),
+        ("tide.set([1.5,2])", "tide.set needs whole numbers from -2147483648 to 4294967295, got 1.5."),
+        ("ships.set([fleet(1)[0],fleet(1)[0].with(3,undefined)])", "ships.set needs whole numbers from -2147483648 to 4294967295, got undefined in row 1."),
+        ("tide.set(5)", "tide.set needs an array of 2 whole numbers."), ("ships.set(Uint32Array.of(1,2,3))", "ships.set needs 8 words for each row.")]
+    for one in wrong {
+        c.play(page, "test&seed=7")?
+        // One flat array is as good as rows.
+        c.does("harbor.facts.ships.set(Uint32Array.from(fleet(5).flat()));advance(1)")?
+        c.affirms("holds(fleet(5))", "One flat array")?
+        let said = c.look("(()=>{try{harbor.facts.${one.0}}catch(error){return error.message+'|'+failure.textContent}})()")?
+        same(said.as_str() ?? "nothing", "facts.${one.1}|Harbor had to stop. facts.${one.1}", "The answer to ${one.0}")?
+    }
+}
+
+/// A recording goes on where it ended. The adapter knows nothing of what it showed.
+priv fn facts_taken_over(mut c: Browser, b: Bench, game: std.json.Value, page: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    c.play(page, "test&seed=7")?
+    c.does("harbor.facts.ships.set(fleet(500));advance(2);harbor.facts.ships.set(fleet(500).reverse());advance(3)")?
+    c.press("Space")?
+    c.goes(2)?
+    let bytes = c.saved()?
+    let tape = tape_read(game, bytes)?
+    world.replay(tape)?
+    c.play(b.page(game, with_tape(bytes))?, "test&seed=7")?
+    c.goes(tape.ticks.len())?
+    c.affirms("window.harbor===undefined", "A recording that connects nobody")?
+    c.affirms("holds(fleet(500).reverse())", "The ships of the recording")?
+    c.press("Space")?
+    c.does("advance(1);harbor.facts.ships.set(fleet(500).reverse());harbor.facts.tide.set([1,2]);advance(1)")?
+    c.affirms("holds(fleet(500).reverse())", "The ships after the takeover")?
+    c.does("harbor.facts.ships.set(fleet(400,9));advance(1)")?
+    c.affirms("holds(fleet(400,9))", "The ships that came later")?
+    let child = tape_read(game, c.saved()?)?
+    same(child.ticks[tape.ticks.len() + 1].mail.len(), 2 + 3, "The words for the tide, which alone was new to a world that held the ships")?
+    world.replay(child)?
+}
+
+/// The rules change under a running game. The world stays, and so does what it holds.
+priv fn facts_reload(mut c: Browser, b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let s = b.serve(["dev", place.clone(), "--target", "web", "--seed", "7", "--no-open"])?
+    defer serving_leave(move s)
+    let url = s.starts("http://")?
+    c.reach(true)?
+    c.visit("$url&test")?
+    c.begun()?
+    c.does("harbor.facts.ships.set(fleet(700));advance(3)")?
+    edited("$place/src/harbor.blood", "w.tick += 1", "w.tick += 2")?
+    let news = s.starts("web ")?
+    need(news.contains(" running"), news)?
+    c.gives("(()=>{const tick=rendTest.snapshot()[0];advance(5);const kept=holds(fleet(700)),faster=rendTest.snapshot()[0]-tick>5
+        harbor.facts.ships.set(fleet(700).reverse());advance(2);return [kept,faster,holds(fleet(700).reverse())]})()", "[true,true,true]", "Ships, speed and new ships with the new rules")?
+}
+
+// ---- A bad line ----
+
+/// A server with 10,000 rows, and what it was asked. `news` is what it says now.
+priv struct Sea { turn: u64 = 0, news: str = "", names: Vec<str> = [], doubles: u64 = 0, broken: u64 = 0 }
+
+/// Every page has one connection for the news and some for what it asks. A line that breaks leaves old ones behind.
+priv const SEA_LANES: u64 = 8
+
+/// Sorts, searches and changes the rows. A search leaves the others out for one turn.
+priv fn sea_changes(mut rows: Vec<Vec<u32>>, i: u64) -> Vec<Vec<u32>> {
+    match i % 4 {
+        1 => if i % 8 == 1 { rows.sort_by({ a, b => a[1].cmp(b[1]) }) } else { rows.sort_by({ a, b => a[0].cmp(b[0]) }) },
+        2 => return [row.clone() for row in rows if row[0].to_u64() % 7 == i % 7],
+        3 => { rows[i * 37 % 10000][3] = i.to_u32() },
+        _ => {},
+    }
+    rows.clone()
+}
+
+priv fn sea_says(rows: [Vec<u32>]) -> str {
+    let list = std.text.join(["[${std.text.join(["$word" for word in row], ",")}]" for row in rows], ",")
+    "retry: 60\ndata: [$list]\n\n"
+}
+
+priv fn sea_lane(door: std.os.Fd, sea: std.sync.Mutex<Sea>, over: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Clock } {
+    while door_next(door, over) is .Some(fd) {
+        sea_answers(fd, sea, over)
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn sea_answers(fd: std.os.Fd, sea: std.sync.Mutex<Sea>, over: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Clock } {
+    let asked = caller_asks(fd, over) ?? return
+    if asked.method == "GET" {
+        let said = answer_head("200 OK", ["Content-Type: text/event-stream", "Cache-Control: no-store", "Access-Control-Allow-Origin: *"])
+        let turn = 0u64
+        loop {
+            let (now, news) = sea.with { mut s => (s.turn, if s.turn > turn { s.news.clone() } else { "" }) }
+            said.push_str(news)
+            turn = now
+            if !caller_hears(fd, said, over) || !caller_stays(fd) { break }
+            said = std.bytes.Bytes.new()
+            if over.load(.Acquire) { return }
+            std.sys.Clock.sleep(std.time.millis(LANE_REST))
+        }
+        sea.with { mut s => { s.broken += 1 } }
+        return
+    }
+    let request = std.json.Value.parse(asked.body) ?? return
+    let name = text(request, "name") ?? return
+    let heard = sea.with { mut s => {
+        if has(s.names, name) { s.doubles += 1; true } else {
+            s.names.push(name.clone())
+            // Done, but the page never hears of every fifth.
+            s.names.len() % 5 != 0
+        }
+    } }
+    if !heard { return }
+    let said = answer_head("200 OK", ["Content-Length: 2", "Access-Control-Allow-Origin: *"])
+    said.push_str("ok")
+    let _ = caller_hears(fd, said, over)
+}
+
+/// A server that sorts, searches and changes 10,000 rows, behind a line that is late, uneven and breaks. The page may never show a
+/// list that the server did not have, and everything it asks arrives once.
+priv fn facts_line(b: Bench, game: std.json.Value, page: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.tasks.Tasks } fails { Wrong } {
+    let door = door_open()?
+    defer std.sys.Net.close_quiet(move door)
+    let address = door_address(door)?
+    let sea = std.sync.Mutex.new(Sea {})
+    let over = std.sync.Atomic.new(false)
+    let lanes = [i for i in 0..SEA_LANES + 1]
+    // The first lane plays the page, and the others serve until it is done. Each gives a line or what went wrong.
+    let said = std.tasks.par_map_dynamic(lanes, 1, { lane =>
+        if lane == 0 {
+            let done = try { facts_behind(b, game, page, address, sea)? }
+            over.store(true, .Release)
+            match done { .Ok(line) => (line, ""), .Err(Wrong { message }) => ("", message) }
+        } else { sea_lane(door, sea, over); ("", "") }
+    })
+    let _ = std.sync.Mutex.into_inner(move sea)
+    need(said[0].1 == "", said[0].1)?
+    said[0].0.clone()
+}
+
+priv const FACTS_LINK: str = r#"(()=>{const address=ADDRESS,waiting=[]
+new EventSource(address).onmessage=({data})=>harbor.facts.ships.set(JSON.parse(data))
+window.shown=[]
+let last,busy=false
+// The simplest connection there is: one after the other, again until the server has it.
+const deliver=async()=>{if(busy)return
+    for(busy=true;waiting.length;){const {run,number,words}=waiting[0]
+        try{await(await fetch(address,{method:'POST',body:JSON.stringify({name:run+':'+number,words:[...words]}),signal:AbortSignal.timeout(400)})).text();waiting.shift()}
+        catch{await new Promise(done=>setTimeout(done,20))}}
+    busy=false}
+window.left=()=>waiting.length
+setInterval(()=>{advance(1);waiting.push(...harbor.asked.splice(0));deliver();const now=sum(held());if(now!==last)shown.push(last=now)},16)
+return 0})()"#
+
+priv fn facts_behind(b: Bench, game: std.json.Value, page: str, server: str, sea: std.sync.Mutex<Sea>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let s = b.serve(["line", server.clone(), "--delay", "60", "--uneven", "60", "--cut", "1.1"])?
+    defer serving_leave(move s)
+    let first = s.line()?
+    need(first.contains("/ leads to "), "./rend line began with $first")?
+    let c = facts_open(b, "chromium", game)?
+    defer browser_close(move c)
+    c.reach(true)?
+    let rows = fleet(10000, 0)
+    let real: Vec<u32> = [sum_of([])]
+    let last = 0u32
+    for i in 0..25u64 {
+        if i == 1 {
+            c.play(page, "test&seed=7")?
+            let _ = c.look(FACTS_LINK.replace("ADDRESS", quoted(first.split("/ leads to ")[0])))?
+        }
+        if i != 0 { c.pass(250) }
+        let now = sea_changes(mut rows, i)
+        last = sum_of(now)
+        real.push(last)
+        let news = sea_says(now)
+        sea.with { mut s => { s.turn += 1; s.news = news.clone() } }
+        if i != 0 { c.press("Space")? }
+    }
+    for _ in 0..40 {
+        c.pass(150)
+        if c.holds("left()===0&&sum(held())===$last")? { break }
+    }
+    c.gives("[left(),sum(held())]", "[0,$last]", "The requests that are left and the sum of the last list")?
+    let shown = c.words("shown")?
+    for one in shown { need(real.contains(one), "The page showed a list that the server did not have")? }
+    let (names, doubles, broken) = sea.with { mut s => (s.names.clone(), s.doubles, s.broken) }
+    need(shown.len() > 8 && broken > 3, "${shown.len()} lists shown, $broken connections broken")?
+    same([name.split(":")[1].clone() for name in names], ["${i + 1}" for i in 0..names.len()], "The requests that arrived")?
+    need(names.len() >= 20 && doubles >= 4, "${names.len()} requests, $doubles came twice")?
+    "A bad line broke $broken times. ${shown.len()} whole lists of ${real.len() - 1} were shown and none in between. ${names.len()} requests arrived once, $doubles came twice and were known by their number."
+}
+
+// ---- Two games that have nothing in common with a harbor or with each other ----
+
+/// Writes a small game of its own into a folder.
+priv fn facts_other(b: Bench, home: str, change: str, fields: str, rules: str, adapter: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let name = home.split("/")[home.split("/").len() - 1].clone()
+    try { std.sys.Fs.make_dir_all("$home/src")? } catch { e => fail file_trouble(e) }
+    write("$home/package.blood", "Package { name: \"$name\", caps: [], deps: [Dep { name: \"rend\" }] }\n")?
+    write("$home/export.json", "{ \"renderer\": \"quads\", \"id\": \"games.test.other\", \"title\": \"Other\", \"display\": \"Other\", \"description\": \"A game of this check.\", \"width\": 320, \"height\": 200, \"keys\": 7,
+  \"bindings\": { \"Space\": 1, \"KeyB\": 2 }, \"controls\": { \"primary\": 1 }, \"tape\": { \"magic\": [\"OTH1\"], \"extension\": \"oth\" }, $change }")?
+    write("$home/server.mjs", adapter)?
+    write("$home/src/$name.blood", FACTS_OTHER.replace("NAME", name).replace("FIELDS", fields).replace("RULES", rules))?
+    b.project(home)?
+}
+
+priv const FACTS_OTHER: str = r#"namespace NAME
+@derive(Copy, Eq) @repr(C)
+pub struct World { tick: u32 = 0, FIELDS, server: rend.Server = rend.Server.new() }
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { w.server.pass(part, mut words) }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { c.solid(rend.area(0, 0, 320, 200), 0x204030ff) }
+RULES
+}
+"#
+
+priv const CARDS: str = r#""metrics": { "waiting": "last" }, "messages": { "words": 4, "queue": 4, "continuous": true, "adapter": "server.mjs", "requests": 2, "facts": { "hand": { "rows": 10, "words": 2 }, "turn": { "words": 1 } } }"#
+
+priv const CARDS_RULES: str = r#"    // Plays the first card when it is the player's turn, and only one at a time.
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        if input.keys & 2 != 0 { w.over = 1 }
+        if input.keys & 1 != 0 && w.waiting == 0 && w.server.fact(rend.facts.TURN)[0] == 1 && w.server.count(rend.facts.HAND) != 0 {
+            w.waiting = w.server.ask([1, w.server.row(rend.facts.HAND, 0)[0]])
+        }
+    }
+    fn outcome(w: Self) -> u32 { w.over * 2 }
+    fn receive(mut w: Self, kind: u32, words: [u32]) {
+        if kind == 20 && words.len() == 2 && words[0] == w.waiting { w.waiting = 0; w.refused += words[1] }
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 { fields[0] = w.waiting; 1 }"#
+
+/// A slow server that plays each card once, loses every third answer and refuses what is not in the hand.
+priv const CARDS_SERVER: str = r#"export function connect({ facts, onAsk, onTick }) {
+  const s = window.slow = { now: 0, wait: 25, hand: Array.from({ length: 7 }, (_, i) => [i + 40, i % 4]), done: new Map(), played: [], post: [], old: [], late: [] }
+  s.deal = () => { facts.hand.set(s.hand); facts.turn.set([1]) }
+  s.deal()
+  onTick(() => {
+    s.now++
+    for (const letter of s.post) if (s.now >= letter.at) {
+      const { request, tries } = letter, name = request.run + ":" + request.number
+      if (!s.done.has(name)) {
+        const has = s.hand.some(([card]) => card === request.words[1])
+        if (has) { s.played.push(request.words[1]); s.hand = s.hand.filter(([card]) => card !== request.words[1]) }
+        s.done.set(name, has ? 0 : 1)
+      }
+      if (tries === 0 && request.number % 3 === 0) { letter.tries++; letter.at = s.now + 40; continue } // the answer is lost, so it asks again
+      letter.at = Infinity
+      s.deal()
+      s.late.push([request.run, request.answer(20, [s.done.get(name)])])
+    }
+  })
+  onAsk(request => { s.old.push([request.run, request.number]); s.post.push({ request, tries: 0, at: s.now + s.wait }) })
+}
+"#
+
+priv const ARENA: str = r#""metrics": { "shots": "last" }, "messages": { "words": 3, "queue": 1, "continuous": true, "adapter": "server.mjs", "requests": 4, "facts": { "players": { "rows": 32, "words": 4 } } }"#
+
+priv const ARENA_RULES: str = r#"    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        let _ = w.server.latest([1, input.x, input.y])
+        if input.keys & 1 != 0 { w.shots += 1; let _ = w.server.ask([2, w.shots]) }
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 { fields[0] = w.shots; 1 }"#
+
+/// A line that takes one packet in four ticks. A shot may wait, an old direction may not.
+priv const ARENA_SERVER: str = r#"export function connect({ facts, onAsk, onTick }) {
+  const s = window.fast = { room: 0, ticks: 0, sent: [], waiting: [], players: Array.from({ length: 32 }, (_, i) => [i + 1, i * 10, i * 5, 100]) }
+  onTick(() => {
+    if (++s.ticks % 3 === 0) { for (const player of s.players) player[1] = player[1] + 1 + player[0] % 3; facts.players.set(s.players) }
+    if (s.ticks % 4 === 0) { s.room = 1; if (s.waiting.length) { s.sent.push(s.waiting.shift()); s.room = 0 } }
+  })
+  onAsk(({ number, latest, words }) => {
+    if (s.room) { s.room = 0; s.sent.push([number, latest, ...words]) } else if (!latest) s.waiting.push([number, latest, ...words])
+  })
+}
+"#
+
+priv fn facts_kinds(b: Bench, cards: str, arena: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (_, said) = all { facts_cards(b, cards)?, facts_arena(b, arena)? }
+    said
+}
+
+priv fn facts_cards(b: Bench, home: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let game = facts_other(b, home, CARDS, "waiting: u32 = 0, refused: u32 = 0, over: u32 = 0", CARDS_RULES, CARDS_SERVER)?
+    let c = facts_open(b, "chromium", game)?
+    defer browser_close(move c)
+    c.play(b.page(game, "")?, "test&seed=1")?
+    c.does("window.plays=ticks=>{for(let i=0;i<ticks;i++){key(i%2?'down':'up','Space');advance(1)}key('up','Space')};plays(400)")?
+    c.gives("slow.played", "[40,41,42,43,44,45,46]", "The cards, each once although some answers were lost")?
+    c.gives("[...rendTest.snapshot().slice(1,3),held(0).length,held(1)[0]]", "[0,0,0,1]", "What waits, was refused, is in the hand and whose turn it is")?
+    // The run ends while it waits, and the page takes a while before it begins another. The late answer is not for the next one, whose first request has the same number.
+    c.does("slow.wait=200;slow.hand=[[50,1],[51,1]];slow.deal();slow.old.length=slow.late.length=0;window.ends=()=>{key('down','KeyB');advance(1);key('up','KeyB');advance(100)};window.first=()=>{ends();plays(4)};first();first()")?
+    c.gives("slow.old.map(([run,number])=>[run-slow.old[0][0],number])", "[[0,1],[1,1]]", "The first requests of two runs")?
+    c.does("slow.late.length=0;window.quiet=()=>{const n=slow.late.length;for(let i=0;i<300&&slow.late.length===n;i++)advance(1);advance(1)};quiet()")?
+    c.gives("[slow.late.map(([run,heard])=>[run-slow.old[0][0],heard]),rendTest.snapshot()[1]]", "[[[0,false]],1]", "An answer to an earlier run, and what waits")?
+    c.does("quiet()")?
+    c.gives("[slow.late.length,...rendTest.snapshot().slice(1,3)]", "[2,0,1]", "The answers, what waits and what was refused, for the server had played that card already")?
+}
+
+priv fn facts_arena(b: Bench, home: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let game = facts_other(b, home, ARENA, "shots: u32 = 0", ARENA_RULES, ARENA_SERVER)?
+    let c = facts_open(b, "chromium", game)?
+    defer browser_close(move c)
+    c.play(b.page(game, "")?, "test&seed=1")?
+    c.gives("(()=>{const wrong=[];for(let i=1;i<=600;i++){if(i%20<2)key(i%20?'up':'down','Space');advance(1);if(fast.ticks>=3&&!holds(fast.players))wrong.push(i)};key('up','Space');advance(40);return wrong})()", "[]", "The ticks that did not show where the others are")?
+    c.does("window.shots=fast.sent.filter(([,latest])=>!latest)")?
+    c.gives("shots.map(([,,,shot])=>shot)", "[${std.text.join(["${i + 1}" for i in 0..30u64], ",")}]", "The shots, of which none is lost and none overtakes another")?
+    c.affirms("fast.sent.length<=160&&fast.sent.length-shots.length>90", "The newest direction goes whenever the line is free")?
+    c.gives("biggest", "${5u64 + 32 * 5 + 16}", "The longest batch, when 32 players move for the first time and their order comes too")?
+    let sent = c.words("[fast.sent.length-shots.length,fast.ticks]")?
+    "A card game with a slow server and an arena with a narrow line passed. ${sent[0]} of ${sent[1]} directions went out, and all 30 shots."
+}
+
+// ---- What it costs ----
+
+/// What a list costs in a page. The times are those of `set` and of the whole tick that brings the change, less a quiet one.
+priv fn facts_cost(b: Bench, game: std.json.Value) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    need(b.chromium != "", "This check needs Chromium")?
+    let c = facts_open(b, "chromium", game)?
+    defer browser_close(move c)
+    c.play(b.page(game, "")?, "test&seed=7")?
+    let out: Vec<str> = []
+    for rows in [160u64, 600, 2000, 10000] { out.push(c.look(FACTS_COST.replace("ROWS", "$rows"))?.as_str() ?? "") }
+    out
+}
+
+/// The clock of a page is coarse, so it times a series. The median of several leaves out a collection of garbage.
+priv const FACTS_COST: str = r#"(()=>{const rows=ROWS,{ships:list}=harbor.facts,all=fleet(rows),sorts=[all,all.toSorted((a,b)=>a[1]-b[1])]
+const one=[all,all.with(rows>>1,all[rows>>1].with(5,99))],some=[all,all.filter(([id])=>id%5===0)]
+list.set(all);advance(2)
+const time=(next,runs=40)=>{const took=[];for(let turn=0;turn<9;turn++){const from=performance.now();for(let i=0;i<runs;i++){next?.(i);advance(1)};took.push((performance.now()-from)/runs)}
+    return took.sort((a,b)=>a-b)[4]}
+const change=lists=>i=>list.set(lists[(i+1)%2])
+time(change(sorts))
+const quiet=time(),times={}
+for(const [name,lists] of Object.entries({one,sorts,some})){list.set(lists[0]);advance(2);times[name]=time(change(lists))-quiet}
+list.set(all);advance(2);list.set(sorts[1])
+let ticks=0
+for(;!holds(sorts[1]);ticks++)advance(1)
+const ms=value=>value.toFixed(3)+' ms'
+return `${rows} rows: a sorting shows after ${ticks} tick. One changed row ${ms(times.one)}, a sorting ${ms(times.sorts)}, a search ${ms(times.some)}, a quiet tick ${ms(quiet)}`})()"#

@@ -1,0 +1,89 @@
+// A server that a check plays itself, on this computer alone. A lane talks with one caller at a time, so what a server says
+// reads from top to bottom, and several lanes together are a server for a browser.
+namespace checks
+
+/// How long a lane sleeps when nobody says anything.
+priv const LANE_REST: i64 = 2
+/// Browsers open connections before they need them. A lane that waited for one of those would be gone.
+priv const LANE_PATIENCE: u64 = 2 * SECOND
+
+pub struct Asked { method: str, path: str, body: str }
+
+priv fn door_open() -> std.os.Fd needs { std.sys.Net } fails { Wrong } {
+    try {
+        let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        errdefer std.sys.Net.close_quiet(move door)
+        std.sys.Net.set_nonblocking(door, true)?
+        door
+    } catch { e => fail file_trouble(e) }
+}
+
+priv fn door_address(door: std.os.Fd) -> str needs { std.sys.Net } fails { Wrong } {
+    "http://127.0.0.1:${std.sys.Net.local_port(door) ?? fail Wrong { message: "The server of this check has no port" }}"
+}
+
+/// Lets callers in one after the other until the check is over.
+priv fn door_next(door: std.os.Fd, over: std.sync.Atomic<bool>) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Clock } {
+    while !over.load(.Acquire) {
+        match try { std.sys.Net.accept_nonblocking(door)? } {
+            .Ok(fd) => return .Some(move fd),
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(LANE_REST)),
+        }
+    }
+    .None
+}
+
+priv fn caller_waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
+
+/// What the caller asks for, or nothing when it hung up or never asked.
+priv fn caller_asks(fd: std.os.Fd, over: std.sync.Atomic<bool>) -> Option<Asked> needs { std.sys.Net, std.sys.Clock } {
+    let held = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + LANE_PATIENCE
+    while !over.load(.Acquire) && std.sys.Clock.now() < until {
+        match try { std.sys.Net.recv_upto(fd, mut held, 65536)? } {
+            .Ok(0) => return .None,
+            .Ok(_) => {},
+            .Err(e) => { if !caller_waits(e) { return .None }; std.sys.Clock.sleep(std.time.millis(LANE_REST)); continue },
+        }
+        let said = std.text.from_utf8_lossy(held.view_of())
+        let end = said.find("\r\n\r\n") ?? continue
+        let size = 0u64
+        for line in said[..end].lower().split("\r\n") {
+            if line.starts_with("content-length:") { size = std.num.parse_u64(line[15..].trim()) ?? 0 }
+        }
+        if held.len() < end + 4 + size { continue }
+        let head = said[..end].clone()
+        let words = head.split(" ")
+        let path = if words.len() > 1 { words[1].clone() } else { "" }
+        return .Some(Asked { method: words[0].clone(), path, body: said[end + 4..].clone() })
+    }
+    .None
+}
+
+/// Whether somebody is still at the other end.
+priv fn caller_stays(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let more = std.bytes.Bytes.new()
+    match try { std.sys.Net.recv_upto(fd, mut more, 4096)? } { .Ok(count) => count > 0, .Err(e) => caller_waits(e) }
+}
+
+/// Says all of it. Returns false when the caller hung up before the end.
+priv fn caller_hears(fd: std.os.Fd, said: std.bytes.Bytes, over: std.sync.Atomic<bool>) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let sent = 0u64
+    while sent < said.len() {
+        if over.load(.Acquire) { return false }
+        match try { std.sys.Net.send_from(fd, said, sent)? } {
+            .Ok(count) => { sent += count },
+            .Err(e) => { if !caller_waits(e) { return false }; std.sys.Clock.sleep(std.time.millis(LANE_REST)) },
+        }
+    }
+    true
+}
+
+/// The beginning of an answer. The connection ends with it.
+priv fn answer_head(status: str, headers: [str]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 $status\r\nConnection: close\r\n")
+    for line in headers { out.push_str("$line\r\n") }
+    out.push_str("\r\n")
+    out
+}

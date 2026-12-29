@@ -25,7 +25,7 @@ pub fn Browser.begun(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
     c.until("!!window.rendTest||!failure.hidden")?
     let why = c.look("failure.hidden?'':failure.textContent")?.as_str() ?? ""
     need(why == "", why)?
-    let _ = c.advance(1)?
+    c.goes(1)?
 }
 
 /// Lets the page draw this often. Returns the world, and fails when the page shows a failure.
@@ -33,11 +33,20 @@ pub fn Browser.advance(mut c: Browser, pictures: u64) -> Vec<u32> needs { std.sy
     c.words("(advance($pictures),failure.hidden?rendTest.snapshot():(()=>{throw Error(failure.textContent)})())")?
 }
 
+/// The same without the world, which can be long.
+pub fn Browser.goes(mut c: Browser, pictures: u64) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.look("(advance($pictures),failure.hidden?0:(()=>{throw Error(failure.textContent)})())")?
+}
+
 /// Words that an expression in the page gives.
 pub fn Browser.words(mut c: Browser, expression: str) -> Vec<u32> needs { std.sys.Clock } fails { Wrong } {
     let list = c.look("Array.from($expression)")?
     let out: Vec<u32> = []
-    for i in 0..list.len() { out.push((at(list, "$i")?.as_f64() ?? fail Wrong { message: "$expression gives ${list.encode()}" }).to_u32()) }
+    // Worlds are long, so nothing here may look at the whole list for each word.
+    for i in 0..list.len() {
+        let word = list.at_view(i) ?? fail Wrong { message: "$expression gives no list" }
+        out.push((word.as_f64() ?? fail Wrong { message: "Word $i of $expression is no number" }).to_u32())
+    }
     out
 }
 

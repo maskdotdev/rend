@@ -17,17 +17,15 @@ done
 ./tools/checks/run contract "$@"
 ./tools/checks/run describe
 ./tools/checks/run elsewhere
-for test in messages screen fingers wheel; do
+for test in messages screen fingers wheel facts; do
     if "$live"; then ./tools/checks/run "$test" --browser --portable
     else ./tools/checks/run "$test"
     fi
 done
 if "$live"; then
     ./tools/checks/run typing --browser
-    node tests/games/facts.mjs --browser --portable
 else
     ./tools/checks/run typing
-    node tests/games/facts.mjs
 fi
 for test in hours faults real; do node "tests/connection/$test.mjs"; done
 if "$live"; then
