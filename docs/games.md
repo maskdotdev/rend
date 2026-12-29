@@ -179,7 +179,7 @@ Windows code can be built on any computer. The linker's libraries come from the 
 
 `./rend devices` needs no Node. A page can start WebAssembly only from JavaScript, so it has a few lines of it, and everything else there is Blood.
 
-`BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/devices --engine native` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where. `android`, `android-app` and `ios-simulator` work there too.
+`BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "devices:" --engine native` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where. `android`, `android-app` and `ios-simulator` work there too.
 
 ## Measure how smoothly it runs
 

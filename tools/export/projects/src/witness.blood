@@ -1,0 +1,52 @@
+// Another player of the same game, for tests of commands that play recordings. The commands ask machine code of the native
+// recorder. A witness runs the rules as WebAssembly in the machine of this package and knows nothing about recordings, so a
+// test has to say itself which inputs one has. No command uses it.
+namespace projects
+
+/// A game with one run in progress.
+pub struct Witness { m: WasmModule, agent: u64, seat: RunsSeat }
+
+/// The rules of a game as they are now, in a folder or by name.
+pub fn witness(root: str, game: str) -> Witness
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let found = find_game(root, root, game)?
+    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
+    let folder = player_checked(root, project, "web", "press")?
+    let bytes = player_bytes("$folder/game.wasm")?
+    let m = wasm_read(bytes)?
+    let seat = runs_seat(m, bytes, html_sized(project, folder)?, [])?
+    Witness { agent: module_export(m, "rend_agent")?, m, seat }
+}
+
+/// Starts a run of a game that hears no messages.
+pub fn Witness.open(mut w: Witness, seed: u32, profile: u32) fails { Invalid } {
+    let version = w.seat.game.version
+    runs_open(w.m, mut w.seat, seed, profile, version, [])?
+}
+
+/// Plays one tick with these keys and the pointer in the corner.
+pub fn Witness.step(mut w: Witness, keys: u32) fails { Invalid } { runs_step(w.m, mut w.seat, Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])? }
+
+/// The keys that a policy would press now.
+pub fn Witness.keys(mut w: Witness, policy: u32) -> u32 fails { Invalid } {
+    let r = w.seat.room
+    runs_call(w.m, mut w.seat.machine, "rend_agent", w.agent, [r.world.at, w.seat.game.span, policy.to_u64(), r.past.at, r.past.words])?.to_u32()
+}
+
+/// "running", "win" or "loss".
+pub fn Witness.outcome(mut w: Witness) -> str fails { Invalid } { runs_outcome(w.m, mut w.seat)? }
+
+pub fn Witness.world(w: Witness) -> Vec<u32> {
+    let at = w.seat.room.world.at
+    [std.bytes.load_u32_le(w.seat.machine.memory, at + 4 * i) for i in 0..w.seat.room.world.words]
+}
+
+/// Everything that the module knows at this moment.
+pub fn Witness.save(w: Witness) -> Vec<u8> { w.seat.machine.memory.clone() }
+
+/// Goes back to such a moment, with fresh notes for a bot.
+pub fn Witness.back(mut w: Witness, saved: [u8]) {
+    w.seat.machine.memory = saved.to_vec()
+    let past = w.seat.room.past
+    std.slice.fill(mut w.seat.machine.memory[past.at..past.at + 4 * std.num.min(past.words, RUNS_NOTES)], 0)
+}

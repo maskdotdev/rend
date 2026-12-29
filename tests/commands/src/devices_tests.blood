@@ -1,13 +1,11 @@
-namespace devicecheck
+namespace commands
 
-// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/devices --engine native
+// BLOOD_TEST_TIMEOUT_MS=600000 ./rend blood test tests/commands -k "devices:" --engine native
 //
 // ./rend devices must notice when a device plays another game. Every test here uses only that command and the files of a game.
 // The faults exist only in machine code, where rend.pixels.bgra() is true, so the reference plays the right game and the device a
 // wrong one. REND_DEVICES=native,windows,chromium chooses the devices. The parts that need none are beside the command, in
 // course_tests.blood and devices_tests.blood.
-
-struct Broken { message: str }
 
 /// Devices with machine code that also say where it went wrong.
 const PLANTED: [str; 4] = ["native", "windows", "android", "ios-simulator"]
@@ -17,45 +15,10 @@ fn among(all: [str], one: str) -> bool {
     false
 }
 
-struct Said { code: u8, out: str, err: str }
-
-fn run(exe: str, args: [str]) -> Said needs { std.sys.Process } fails { Broken } {
-    let command = std.sys.command(exe)
-    for arg in args { std.sys.arg(mut command, arg) }
-    let done = std.sys.Process.run_status(command) ?? fail Broken { message: "cannot start $exe" }
-    let code: u8 = match done.status { .Code { code } => code, _ => 255 }
-    Said { code, out: std.text.from_utf8_lossy(done.stdout), err: std.text.from_utf8_lossy(done.stderr) }
-}
-
-/// This repository, which is the folder of the test or one above it.
-fn home() -> str needs { std.sys.Fs, std.sys.Process } fails { Broken } {
-    let at = run("/bin/pwd", ["-P"])?.out.trim().clone()
-    while (try { std.sys.Fs.read("$at/tools/export/projects/package.blood")? }) is .Err(_) {
-        at = at[..at.rfind("/") ?? fail Broken { message: "run this in the repository" }].clone()
-    }
-    at
-}
-
-/// A folder of this test alone.
-fn scratch(root: str, name: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Broken } {
-    let dir = "$root/.rend/qa/devices-${std.sys.Process.pid()}-${std.sys.Clock.now()}-$name"
-    if run("/bin/mkdir", ["-p", dir.clone()])?.code != 0 { fail Broken { message: "cannot make $dir" } }
-    dir
-}
-
-fn read(file: str) -> str needs { std.sys.Fs } fails { Broken } { std.text.from_utf8_lossy(std.sys.Fs.read(file) ?? fail Broken { message: "cannot read $file" }) }
-fn write(file: str, bytes: [u8]) needs { std.sys.Fs } fails { Broken } { std.sys.Fs.write_atomic(file, bytes) ?? fail Broken { message: "cannot write $file" } }
-
-fn edit(file: str, from: str, to: str) needs { std.sys.Fs } fails { Broken } {
-    let text = read(file)?
-    if text.split(from).len() != 2 { fail Broken { message: "the edit must fit $file once: $from" } }
-    write(file, std.bytes.of_str(text.replace(from, to)))?
-}
-
 /// A copy of a game under a name of its own.
 fn copy(root: str, dir: str, from: str, name: str, files: [str]) -> str needs { std.sys.Fs, std.sys.Process } fails { Broken } {
     let (to, old) = ("$dir/$name", from[(from.rfind("/") ?? 0) + 1..].clone())
-    if run("/bin/cp", ["-R", "$root/$from", to.clone()])?.code != 0 { fail Broken { message: "cannot copy $from" } }
+    if run("/bin/cp", ["-R", "$root/$from", to.clone()])?.code != 0 { fail broken("cannot copy $from") }
     edit("$to/package.blood", "name: \"$old\"", "name: \"$name\"")?
     for file in files { edit("$to/src/$file.blood", "namespace $old\n", "namespace $name\n")? }
     to
@@ -70,25 +33,11 @@ fn chosen(planted: bool) -> Vec<str> needs { std.sys.Env } {
 fn devices(root: str, on: [str], args: [str]) -> (std.json.Value, bool) needs { std.sys.Process } fails { Broken } {
     let all: Vec<str> = ["devices", "--json", "--on", std.text.join(on.to_vec(), ",")]
     for arg in args { all.push(arg.clone()) }
-    let said = run("$root/rend", all)?
-    (std.json.Value.parse(said.out) ?? fail Broken { message: "no report: ${said.err}" }, said.code == 0)
+    let said = rend(root, all)?
+    (std.json.Value.parse(said.out) ?? fail broken("no report: ${said.err}"), said.code == 0)
 }
 
-fn at(value: std.json.Value, path: str) -> std.json.Value {
-    let now = value.clone()
-    for part in path.split(".") {
-        let next: std.json.Value = .Null
-        if now is .List { items } {
-            for i in 0..items.len() { if "$i" == part { next = items[i].clone() } }
-        } else if now is .Object { .. } { next = now.get(part) ?? .Null }
-        now = next
-    }
-    now
-}
-fn text(value: std.json.Value, path: str) -> str { let found = at(value, path); if found.as_str() is .Some(own) { own.clone() } else { found.encode() } }
-fn count(value: std.json.Value, path: str) -> u64 { if at(value, path) is .List { items } { items.len() } else { 0 } }
-
-test "two unchanged games agree everywhere, on a course that is the same every time" {
+test "devices: two unchanged games agree everywhere, on a course that is the same every time" {
     provide { std.sys.Host } {
         let (root, on) = (home()?, chosen(false))
         let (said, content) = devices(root, on, ["quiver", "foxfire", "--ticks", "3000"])?
@@ -102,13 +51,13 @@ test "two unchanged games agree everywhere, on a course that is the same every t
     }
 }
 
-test "one wrong number is found, with its tick, its field and its input" {
+test "devices: one wrong number is found, with its tick, its field and its input" {
     provide { std.sys.Host } {
         let on = chosen(true)
         if on.is_empty() { return }
         let root = home()?
-        let dir = scratch(root, "number")?
-        defer { let _ = try { run("/bin/rm", ["-rf", dir.clone()])? } }
+        let dir = scratch(root, "devices-number")?
+        defer { remove([dir.clone()]) }
         let words = copy(root, dir, "examples/quiver", "arrow", ["quiver", "view", "quiver_tests"])?
         edit("$words/src/quiver.blood", "s[AGE] += 1\n", "s[AGE] += if rend.pixels.bgra() && s[AGE] == 40 { 2 } else { 1 }\n")?
         let typed = copy(root, dir, "examples/foxfire", "ember", ["trail", "scene", "trail_tests", "world_tests"])?
@@ -127,13 +76,13 @@ test "one wrong number is found, with its tick, its field and its input" {
     }
 }
 
-test "a wrong picture is found although the world is right, and a game that stops says why" {
+test "devices: a wrong picture is found although the world is right, and a game that stops says why" {
     provide { std.sys.Host } {
         let on = chosen(true)
         if on.is_empty() { return }
         let root = home()?
-        let dir = scratch(root, "picture")?
-        defer { let _ = try { run("/bin/rm", ["-rf", dir.clone()])? } }
+        let dir = scratch(root, "devices-picture")?
+        defer { remove([dir.clone()]) }
         let picture = copy(root, dir, "examples/quiver", "smear", ["quiver", "view", "quiver_tests"])?
         edit("$picture/src/view.blood", "    hud(s, mut pixels)\n", "    hud(s, mut pixels)\n    if rend.pixels.bgra() { pixels[7] = pixels[7] ^ 0x80000000 }\n")?
         let stops = copy(root, dir, "examples/quiver", "halt", ["quiver", "view", "quiver_tests"])?
@@ -166,11 +115,11 @@ fn tape(hash: u32) -> Vec<u8> {
     out
 }
 
-test "a recording with its screen, pictures and facts plays the same everywhere, however often it is drawn" {
+test "devices: a recording with its screen, pictures and facts plays the same everywhere, however often it is drawn" {
     provide { std.sys.Host } {
         let (root, on) = (home()?, chosen(false))
-        let dir = scratch(root, "tape")?
-        defer { let _ = try { run("/bin/rm", ["-rf", dir.clone()])? } }
+        let dir = scratch(root, "devices-tape")?
+        defer { remove([dir.clone()]) }
         let dock = copy(root, dir, "tests/games/walk", "dock", ["walk"])?
         edit("$dock/export.json", "\"width\": 128, \"height\": 64,", "\"width\": 128, \"height\": 64, \"screen\": { \"min\": [128, 64], \"max\": [256, 128] }, \"messages\": { \"words\": 4, \"queue\": 2, \"requests\": 2, \"facts\": { \"wind\": { \"words\": 1 } } },")?
         let rules = "$dock/src/walk.blood"

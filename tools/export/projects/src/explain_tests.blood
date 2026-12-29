@@ -1,7 +1,5 @@
 namespace projects
 
-// The expected texts follow `describe` in tools/pixels/inspect.mjs line by line.
-
 priv fn explained(report: str) -> str fails { std.json.Bad } {
     describe_inspection(std.json.Value.parse(report)?, "games/grove", "a.rfr", "b.rfr")
 }
