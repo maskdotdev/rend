@@ -8,8 +8,8 @@ import { join } from "node:path"
 import { after, beforeEach, test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { describe, makeProof, PIXELS, verifyProof } from "../benchmarks/light/report.mjs"
-import { lightBudget } from "../tools/export/budget.mjs"
-import { readProject, sha256 } from "../tools/export/project.mjs"
+import { sha256 } from "../tools/export/project.mjs"
+import { projects } from "../tools/export/resolver.mjs"
 
 process.chdir(fileURLToPath(new URL("..", import.meta.url)))
 const scratch = mkdtempSync(join(tmpdir(), "rend light report "))
@@ -22,7 +22,7 @@ const files = [
 const zip = Buffer.from("a stand-in for the download")
 const receipt = {
   format: "rend.export.1", player: "light", file: "Sunskip.zip", sha256: sha256(zip), files,
-  memory: lightBudget(readProject("sunskip"), files),
+  memory: projects("light-budget", ["examples/sunskip"], files),
 }
 const headless = { bytes: 1 << 20 }
 const trials = [5, 7, 6].map(MiB => ({ bytes: MiB << 20 }))

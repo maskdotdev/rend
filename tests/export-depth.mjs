@@ -1,4 +1,4 @@
-// Inspect the two file:// downloads produced by benchmarks/perspective/build.mjs.
+// Inspect the two file:// downloads produced by benchmarks/perspective/build.sh.
 // Usage: node tests/export-depth.mjs [folder] [screenshot-directory]
 import assert from "node:assert/strict"
 import { mkdirSync } from "node:fs"
