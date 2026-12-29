@@ -1,0 +1,98 @@
+namespace studio
+
+struct Import {
+    photo: Photo, name: str, settings: Conversion, result: Animation,
+    grid: Option<Grid> = .None, problem: str = "", flat: bool, transparent: bool, prior: u64
+}
+struct Browser { save: bool, path: str, name: str, entries: Vec<std.sys.DirEntry>, one_frame: bool = false }
+
+fn directory(path: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Refusal } {
+    let entries = Vec.new<std.sys.DirEntry>()
+    let listing = std.sys.Fs.list(path) ?? fail Refusal { message: "Cannot open this folder." }
+    for item in listing {
+        if item.hidden || item.name.starts_with(".") { continue }
+        if item.kind == .Dir || (item.kind == .File && image_name(item.name)) { entries.push(item.clone()) }
+    }
+    entries.sort_by(|a,b| {
+        if a.kind == b.kind { std.text.cmp(a.name, b.name) }
+        else if a.kind == .Dir { .Less } else { .Greater }
+    })
+    entries
+}
+
+fn Studio.browse(mut s: Studio, save: bool) needs { std.sys.Fs } fails { Refusal } {
+    let folder = if s.art.folder.is_empty() { s.art.home.clone() } else { s.art.folder.clone() }
+    let path = std.sys.Fs.resolve(folder) ?? "."
+    let entries = directory(path)?
+    s.art.folder = path.clone()
+    s.pause_animation()
+    let name = if save && s.clip().len() > 1 { "${s.name}-sheet.png" } else { "${s.name}-player.png" }
+    s.art.browser = .Some(Browser { save, path: move path, entries: move entries, name: move name })
+}
+
+fn Studio.load_photo(mut s: Studio, path: str) needs { std.sys.Fs } fails { Refusal } {
+    let photo = open_photo(path)?
+    let settings = photo.defaults()
+    // A sparse sheet can disappear when scaled as a single still. Keep the
+    // original available for slicing even if that first conversion failed.
+    let problem = ""
+    let result = try { photo.convert(settings)? }
+        catch { Refusal { message } => { problem = move message; s.art.starter } }
+    let name = std.path.file_name(path) ?? "Image"
+    s.art.folder = std.path.parent(path) ?? "."
+    s.art.active = true
+    s.art.browser = .None
+    s.art.upload = true
+    let prior = if s.art.preview is .Some(p) { p.prior } else { s.active_frame() }
+    s.art.time.seek(0)
+    let flat = !photo.cut.is_empty()
+    let transparent = photo.transparent
+    s.art.preview = .Some(Import { photo: move photo, name: move name, settings, result: still(result),
+        flat, transparent, prior, problem: move problem })
+}
+
+fn Studio.visit(mut s: Studio, path: str) needs { std.sys.Fs } fails { Refusal } {
+    let .Some(current) = s.art.browser else { return }
+    let error = Refusal { message: "Cannot find the file or folder." }
+    let full = std.sys.Fs.resolve(path) ?? fail error
+    let stat = std.sys.Fs.stat(full) ?? fail error
+    if stat.kind == .Dir {
+        let entries = directory(full)?
+        let name = current.name.clone()
+        let save = current.save
+        s.art.folder = full.clone()
+        let one_frame = current.one_frame
+        s.art.browser = .Some(Browser { save, path: move full, name: move name, entries: move entries, one_frame })
+    } else if !current.save { s.load_photo(full)? }
+    else { fail Refusal { message: "Choose a folder and a new PNG filename." } }
+}
+
+fn save_png(art: Animation, folder: str, name: str) -> str needs { std.sys.Fs } fails { Refusal } {
+    if name.is_empty() || name.starts_with(".") || name.contains("/") || name.contains("\\") || name.contains("\0") {
+        fail Refusal { message: "Enter a filename without a path." }
+    }
+    let leaf = if std.text.ascii_lower_str(name).ends_with(".png") { name.clone() } else { "$name.png" }
+    let path = std.path.join(folder, leaf)
+    let bytes = art.png()?
+    try {
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        errdefer { std.sys.Fs.remove(path) ?? () }
+        defer { std.sys.Fs.close(move fd) ?? () }
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+    } catch {
+        std.sys.IoError { kind: .Exists, .. } => fail Refusal { message: "This file already exists. Choose a new name." }
+        _ => fail Refusal { message: "Cannot save the PNG. Check the folder and file name." }
+    }
+    path
+}
+
+fn Studio.open_or_save(mut s: Studio) needs { std.sys.Fs } fails { Refusal } {
+    let .Some(b) = s.art.browser else { return }
+    let path = b.path.clone()
+    if !b.save { s.visit(path)?; return }
+    let dest = if b.one_frame { save_png(still(s.original()), path, b.name)? }
+        else { save_png(s.project.editor.player, path, b.name)? }
+    s.art.folder = move path
+    s.art.browser = .None
+    s.notice = "Saved $dest"
+}

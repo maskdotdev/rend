@@ -1,0 +1,152 @@
+namespace studio
+
+/// The direct tools exchange scene coordinates and stable IDs. Code mode shares the same commands.
+@derive(std.Json)
+struct Observation {
+    width: i32 = sunridge.WIDTH, height: i32 = sunridge.HEIGHT,
+    document: Document, selected: u32, can_undo: bool, can_redo: bool, saved: bool, busy: bool,
+    preview: Option<Preview>, animation: Option<AnimationInfo>
+}
+
+@derive(std.Json)
+struct Preview {
+    paused: bool, tick: u32, x: i32, y: i32, keys: u32, can_jump: bool,
+    crystals: u32, needed: u32, remaining: Vec<u32>, outcome: str, frame: u64
+}
+
+fn Editor.play_info(e: Editor) -> Option<Preview> {
+    if e.preview is .Some(w) {
+        let remaining = Vec.new<u32>()
+        for i in 0..e.scene.level.count {
+            let o = e.scene.level.items[i]
+            if o.kind == .Crystal && !w.collected(i) { remaining.push(o.id) }
+        }
+        return .Some(Preview { paused: e.paused, tick: w.tick, x: w.x, y: w.top(), keys: w.keys,
+            can_jump: w.can_jump(), crystals: w.crystals, remaining: move remaining,
+            frame: 1 + e.player.index_at(w.tick),
+            needed: w.needed, outcome: match w.result { 1 => "won", 2 => "fell", _ => "playing" } })
+    }
+    .None
+}
+
+fn observe(p: Project, busy: bool) -> Observation {
+    let e = p.editor
+    Observation { document: document(e, false), selected: e.scene.selected, can_undo: !e.undo.is_empty(),
+        can_redo: !e.redo.is_empty(), saved: p.saved, busy, preview: e.play_info(),
+        animation: if e.player.len() > 1 { .Some(e.player.info(e.revision)) } else { .None } }
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+struct Inspect {}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Batch { revision: u64, edits: Vec<Edit> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Export { revision: u64, name: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Code { revision: u64, name: str, part: Option<str> }
+
+@derive(Copy, std.Json)
+@std.Json(tag: "action", rename_all: "snake_case", deny_unknown_fields)
+enum Control {
+    Select { revision: u64, id: u32 },
+    Undo { revision: u64 },
+    Redo { revision: u64 },
+    Play { revision: u64 },
+    Pause { revision: u64 },
+    Restart { revision: u64 },
+    Step { revision: u64, keys: u32, ticks: u32 },
+    Stop { revision: u64 }
+}
+
+fn Control.command(input: Control) -> (u64, Command) {
+    match input {
+        .Select { revision, id } => (revision, Command.Select(id))
+        .Undo { revision } => (revision, Command.Undo)
+        .Redo { revision } => (revision, Command.Redo)
+        .Play { revision } => (revision, Command.Play)
+        .Pause { revision } => (revision, Command.Pause)
+        .Restart { revision } => (revision, Command.Restart)
+        .Step { revision, keys, ticks } => (revision, Command.Step { keys, ticks })
+        .Stop { revision } => (revision, Command.Stop)
+    }
+}
+
+fn Project.expect(p: Project, revision: u64) fails { Refusal } {
+    if p.editor.revision != revision {
+        fail Refusal { message: "Stale revision. Inspect the scene at revision ${p.editor.revision} and retry." }
+    }
+}
+
+enum ToolReply { Scene(Observation), Sprite(SpriteView, str), Animation(AnimationInfo, str), Compact(str, str), Text(str), Png(str) }
+
+fn busy_error() -> Refusal {
+    Refusal { message: "The editor has an active drag, placement, field, import or export. Wait until it finishes." }
+}
+
+fn call_tool(mut p: Project, busy: bool, name: str, args: std.json.Cursor, images: str = "") -> ToolReply needs { std.sys.Fs } fails { Refusal, std.json.Bad } {
+    if busy && (name == "edit_scene" || name == "control_scene" || name == "set_sprite" || name == "edit_animation" || name == "export_game") {
+        fail busy_error()
+    }
+    match name {
+        "inspect_scene" => { let _ = args.decode<Inspect>()? }
+        "render_scene" => { let _ = args.decode<Inspect>()?; return .Png(capture(p.editor)?) }
+        "inspect_sprite" => {
+            let input = args.decode<InspectFrame>()?
+            let i = p.editor.player.index(input.frame ?? 1)?
+            return sprite_view(p.editor.revision, p.editor.player.frame(i))?
+        }
+        "inspect_animation" => {
+            let input = args.decode<InspectAnimation>()?
+            return p.editor.player.answer(p.editor.revision, input.image ?? false)?
+        }
+        "import_sheet" => return p.import_sheet(args.decode<ImportSheet>()?, images, busy)?
+        "edit_animation" => return p.edit_animation(args.decode<EditAnimation>()?)?
+        "convert_sprite" => { return args.decode<Convert>()?.preview(images, p.editor.revision)? }
+        "set_sprite" => {
+            let change = args.decode<SetSprite>()?
+            p.expect(change.revision)?
+            p.paint(change.art()?)?
+        }
+        "edit_scene" => {
+            let batch = args.decode<Batch>()?
+            p.expect(batch.revision)?
+            p.edit(batch.edits.view_of())?
+        }
+        "control_scene" => {
+            let control = args.decode<Control>()?
+            let (revision, cmd) = control.command()
+            p.expect(revision)?
+            if cmd is .Step { .. } && !p.editor.paused {
+                fail Refusal { message: "Start a paused playtest with play or pause before stepping." }
+            }
+            p.send(cmd)?
+            // A host clock must never insert extra input between an agent's steps.
+            if cmd is .Play | .Restart { p.send(.Pause)? }
+        }
+        "preview_code" => {
+            let request = args.decode<Code>()?
+            p.expect(request.revision)?
+            let error = name_error(request.name)
+            if !error.is_empty() { fail Refusal { message: error } }
+            match request.part ?? "level" {
+                "level" => return .Text(level_code(p.editor.scene.level, request.name))
+                "sprite" => return .Text(sprite_code(p.editor.player, request.name))
+                _ => fail Refusal { message: "Choose level or sprite." }
+            }
+        }
+        "export_game" => {
+            let request = args.decode<Export>()?
+            p.expect(request.revision)?
+            return .Text(export_game(p.editor, p.output, request.name)?)
+        }
+        _ => fail Refusal { message: "Unknown Studio tool." }
+    }
+    .Scene(observe(p, busy))
+}

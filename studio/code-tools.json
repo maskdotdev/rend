@@ -1,0 +1,17 @@
+[
+  {
+    "name": "studio_code",
+    "description": "Rend Studio in bounded Lua 5.4. Call {} for status or help for one topic. Preview by default. Example: sheet{file='run.png',columns=4,rows=2} return animation().frames. Optional show('sheet') for one PNG. Save with commit:true, revision and either code or the returned draft ID.",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "help": { "enum": ["scene", "sprite", "animation", "play", "export"] },
+        "code": { "type": "string", "maxLength": 8192 },
+        "draft": { "type": "integer", "minimum": 1 },
+        "commit": { "type": "boolean", "default": false },
+        "revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false }
+  }
+]

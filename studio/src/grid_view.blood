@@ -1,0 +1,83 @@
+namespace studio
+
+fn sheet_marks(mut c: ui.canvas.Ctx, g: Grid, w: u64, h: u64, size: ui.Size, current: u64, count: u64) {
+    let (cw,ch) = g.cell(w,h) ?? return
+    let sx = size.w / w.to_f32()
+    let sy = size.h / h.to_f32()
+    let limit = std.num.min(g.columns*g.rows, MAX_FRAMES)
+    // Draw the selected frame last so even adjacent white pixels have a dark keyline.
+    for j in 0..limit+1 {
+        if j == current { continue }
+        let i = if j == limit { current } else { j }
+        if i >= limit { continue }
+        let x = (g.margin + (i%g.columns)*(cw+g.gap)).to_f32()*sx
+        let y = (g.margin + (i/g.columns)*(ch+g.gap)).to_f32()*sy
+        let r = x + cw.to_f32()*sx
+        let b = y + ch.to_f32()*sy
+        let border = [x,y,r,y,r,b,x,b,x,y]
+        if i >= count { fill(mut c,ui.Color.from_rgb(BOARD,0.65),x,y,r-x,b-y) }
+        if i == current {
+            path(mut c,ink(BOARD),5.0,border)
+            path(mut c,ink(MINT),2.5,border)
+        } else {
+            path(mut c,ui.Color.from_rgb(BOARD,0.8),2.5,border)
+            path(mut c,ui.Color.from_rgb(0xffffff,0.55),1.0,border)
+        }
+    }
+}
+
+fn grid_step(mut v: ui.View<Msg>, title: str, value: u64, min: u64, max: u64, down: Grid, up: Grid) {
+    v.col(title,ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+        label(mut v,title,SECONDARY,12.0,2)
+        let style = v.style(ui.Style { bg: .Some(ink(SURFACE)), radius: 6.0 })
+        v.row("step",ui.Box { h: .Fixed(34.0), align: .Center, style }) { mut v =>
+            button(mut v,"less",.Minus,"",if value <= min { .Disabled } else { .Plain },
+                .Art(.Slice(.Some(down))),"",30.0,32.0,"Decrease $title")
+            v.space()
+            label(mut v,"$value",TEXT,13.0,4)
+            v.space()
+            button(mut v,"more",.Plus,"",if value >= max { .Disabled } else { .Plain },
+                .Art(.Slice(.Some(up))),"",30.0,32.0,"Increase $title")
+        }
+    }
+}
+
+fn grid_controls(mut v: ui.View<Msg>, grid: Grid, n: u64, width: f32) {
+    let g = Grid { count: 0, ..grid }
+    let max = std.num.min(MAX_FRAMES, g.columns*g.rows)
+    let frames = if grid.count == 0 { std.num.min(n, max) } else { grid.count }
+    v.row("slices",ui.Box { w: .Fixed(width), h: .Fixed(56.0), gap: if width < 620.0 { 8.0 } else { 14.0 } }) { mut v =>
+        grid_step(mut v,"Columns",g.columns,1,64,Grid { columns: g.columns-1, ..g },Grid { columns: g.columns+1, ..g })
+        grid_step(mut v,"Rows",g.rows,1,64,Grid { rows: g.rows-1, ..g },Grid { rows: g.rows+1, ..g })
+        grid_step(mut v,"Frames",frames,2,max,Grid { count: frames-1, ..g },
+            Grid { count: if frames+1 == max { 0 } else { frames+1 }, ..g })
+        grid_step(mut v,"Gap (px)",g.gap,0,1024,Grid { gap: std.num.max(g.gap,1)-1, ..g },Grid { gap: g.gap+1, ..g })
+        grid_step(mut v,"Margin (px)",g.margin,0,1024,Grid { margin: std.num.max(g.margin,1)-1, ..g },Grid { margin: g.margin+1, ..g })
+    }
+}
+
+fn import_mode(s: Studio, mut v: ui.View<Msg>, p: Import, width: f32) {
+    let sheet = p.grid.is_some()
+    v.row("mode",ui.Box { w: .Fixed(width), h: .Fixed(34.0), align: .Center, gap: 4.0 }) { mut v =>
+        button(mut v,"single",.Photo,"Single",toggle(!sheet),.Art(.Slice(.None)),"",98.0)
+        button(mut v,"sheet",.Film,"Sprite sheet",toggle(sheet),.Art(.Slice(.Some(guess_grid(p.photo)))),"",136.0)
+        v.space()
+        if sheet && p.problem.is_empty() { playback(s, mut v) }
+        else if !sheet { label(mut v,short_name(p.name,if width > 620.0 { 48 } else { 28 }),MUTED,12.0,4) }
+    }
+}
+
+fn cell_input(move e: ui.InputEvent, g: Grid, w: u64, h: u64, count: u64) -> ui.Reply<Msg> {
+    if !(e.kind is .Down { button: .Left, .. }) { return .Pass }
+    if e.x < 0.0 || e.y < 0.0 || e.x >= e.rect.w || e.y >= e.rect.h { return .Pass }
+    let (cw,ch) = g.cell(w,h) ?? return .Pass
+    let x = (e.x*w.to_f32()/e.rect.w).to_u64()
+    let y = (e.y*h.to_f32()/e.rect.h).to_u64()
+    if x < g.margin || y < g.margin || x >= w-g.margin || y >= h-g.margin { return .Pass }
+    let dx = x-g.margin
+    let dy = y-g.margin
+    if dx % (cw+g.gap) >= cw || dy % (ch+g.gap) >= ch { return .Pass }
+    let index = (dy / (ch+g.gap))*g.columns + dx / (cw+g.gap)
+    if index >= count { return .Pass }
+    .Send(.Art(.Time(.Seek(index))))
+}

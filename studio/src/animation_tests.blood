@@ -1,0 +1,297 @@
+namespace studio
+
+fn little_loop() -> Animation fails { Refusal } {
+    Strip { fps: 10, columns: 2, palette: ["ff1122","3366ee"],
+        frames: [["A..","..."], ["...","..B"], [".B.","A.."]] }.animation()?
+}
+
+test "one clock selects a whole frame at exact tick boundaries, also at odd rates and long times" {
+    let a = little_loop()?
+    assert a.at_tick(0) == a.frame(0) && a.at_tick(5) == a.frame(0)
+    assert a.at_tick(6) == a.frame(1) && a.at_tick(17) == a.frame(2)
+    assert a.at_tick(18) == a.frame(0)
+    a.fps = 8
+    assert a.index_at(7) == 0 && a.index_at(8) == 1
+    assert a.index_at(15) == 2
+    assert sunridge.sprite_time(4294967294,4294967295,256,60) == 4294967295i64*256
+    for fps in 1..61u64 {
+        a.fps = fps
+        for tick in [0u32,1,7,8,14,15,29,60,99,4000000000,4294967295] {
+            assert a.index_at(tick) == (tick.to_u64()*fps/60)%3
+        }
+    }
+    assert sprite_code(a,"mesa").contains("A..\n...\n...\n..B\n.B.\nA..\n")
+}
+
+test "hold duration follows a pose through edits and disappears when the last animation becomes a still" {
+    let a = little_loop()?
+    let png = a.png()?
+    assert a.holds().is_none()
+    a.edit(.Hold { frame: 2, times: 3 })?
+    assert a.len() == 3 && a.png()? == png
+    assert a.index_at(5) == 0 && a.index_at(6) == 1 && a.index_at(23) == 1
+    assert a.index_at(24) == 2 && a.index_at(29) == 2 && a.index_at(30) == 0
+    a.edit(.Replace { frame: 2, rows: [".A.",".B."] })?
+    a.edit(.Move { frame: 2, to: 1 })?
+    a.edit(.Duplicate { frame: 1 })?
+    assert a.holds() == .Some([3,3,1,1])
+    a.edit(.Hold { frame: 2, times: 60 })?
+    assert a.holds() == .Some([3,60,1,1])
+    assert a.strip().animation()? == a
+    for edit in [FrameEdit.Hold { frame: 1, times: 0 }, .Hold { frame: 0, times: 1 },
+        .Hold { frame: 5, times: 1 }, .Hold { frame: 2, times: 61 }] {
+        assert (try a.edit(edit)).is_err()
+    }
+    for i in [4u64,3,1] { a.edit(.Delete { frame: i })? }
+    assert a.len() == 1 && a.frame(0).hold == 1 && a.holds().is_none()
+    assert (try a.edit(.Hold { frame: 1, times: 2 })).is_err()
+    a.edit(.Duplicate { frame: 1 })?
+    assert a.holds().is_none()
+}
+
+test "only custom holds need v4, and a damaged timing table cannot change a project" {
+    provide { std.sys.MemFs } {
+        let p = open_project("anim.json", "out")?
+        let a = little_loop()?
+        p.animate(a.clone())?
+        assert !std.sys.Fs.read_text(p.file)?.contains("holds")
+        a.edit(.Hold { frame: 1, times: 2 })?
+        p.animate(a.clone())?
+        let doc = document(p.editor)
+        assert doc.format == 4 && open_project(p.file, "out")?.editor.player == a
+        doc.format = 3
+        assert (try restore(doc)).is_err()
+        doc.format = 4
+        let strip = a.strip()
+        strip.holds = .None
+        doc.animation = .Some(strip.clone())
+        assert (try restore(doc)).is_err()
+        strip.holds = .Some([2,1])
+        assert (try strip.animation()).is_err()
+        strip.holds = .Some([2,0,1])
+        assert (try strip.animation()).is_err()
+        strip.holds = .Some([2,1,61])
+        assert (try strip.animation()).is_err()
+        p.send(.Undo)?
+        assert document(p.editor).format == 3 && !std.sys.Fs.read_text(p.file)?.contains("holds")
+        p.send(.Redo)?
+        assert p.editor.player == a
+        a.edit(.Hold { frame: 1, times: 1 })?
+        p.animate(move a)?
+        assert document(p.editor).format == 3 && !std.sys.Fs.read_text(p.file)?.contains("holds")
+    }
+}
+
+test "a scrubbed loop starts at the chosen pose, holds it and stays in sync after missed draws" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        s.project.animate(little_loop()?)?
+        s.transport(.Seek(1))?
+        s.transport(.Hold(3))?
+        assert s.clip().holds() == .Some([1,3,1]) && !s.art.time.playing
+        s.transport(.Toggle)?
+        assert s.art.time.remaining(s.clip()) == 300000000
+        s.frame(1)?
+        s.frame(300000000)?
+        assert s.active_frame() == 1
+        assert s.art.time.remaining(s.clip()) == 1
+        s.frame(300000001)?
+        assert s.active_frame() == 2
+        assert s.art.time.remaining(s.clip()) == 100000000
+        s.frame(400000001)?
+        assert s.active_frame() == 0
+        s.frame(10000500000001)?
+        assert s.active_frame() == 1
+        s.transport(.Speed(7))?
+        s.transport(.Seek(0))?
+        s.transport(.Toggle)?
+        s.frame(1)?
+        assert s.art.time.remaining(s.clip()) == 142857143
+        for tick in 1..901u32 {
+            s.frame(1+(tick.to_u64()*1000000000+59)/60)?
+            assert s.active_frame() == s.clip().index_at(tick)
+        }
+        assert s.project.editor.revision == 3
+    }
+}
+
+test "sheet PNG retains frame offsets, native pixel colors and transparent unused cells" {
+    let a = little_loop()?
+    let photo = decode_photo(a.png()?.view_of())?
+    assert photo.width == 6 && photo.height == 4
+    let grid = Grid { columns: 2, rows: 2 }
+    let frames = grid.slice(photo)?
+    assert frames.len() == 3
+    let result = convert_sheet(frames.view_of(), 2, sheet_defaults(3,2), 10)?
+    assert result == a
+    assert result.png()? == a.png()?
+    let all = Grid { count: 4, ..grid }.slice(photo)?
+    assert (try convert_sheet(all.view_of(), 2, sheet_defaults(3,2),10)).is_err()
+    let trimmed = convert_sheet(frames.view_of(),2,Conversion { size: 3, trim: true },10)?
+    assert trimmed == result
+}
+
+test "one crop retains motion and one palette represents all poses" {
+    let pic = Drawing { palette: ["ee2211","2244cc"], rows: ["..........",".A......B.",".........."] }.sprite()?
+    let frames = Grid { columns: 2, rows: 1 }.slice(as_photo(pic)?)?
+    let a = convert_sheet(frames.view_of(),2,Conversion { size: 3, trim: true, colors: 2 },12)?
+    assert a.frame(0).h == 1 && a.frame(0).w == 3
+    assert a.frame(0).read(0,0) != '.' && a.frame(0).read(2,0) == '.'
+    assert a.frame(1).read(0,0) == '.' && a.frame(1).read(2,0) != '.'
+    assert a.frame(0).inks == a.frame(1).inks && a.frame(1).count == 2
+    let outlined = convert_sheet(frames.view_of(),2,Conversion { size: 5, trim: true, outline: true },12)?
+    assert outlined.frame(0).read(0,1) == 'A' && outlined.frame(1).read(4,1) == 'A'
+}
+
+test "slicing uses the full raster before preview resampling, respects gutters and refuses invalid grids" {
+    let raw = image.Image { w: 647, h: 3, pixels: Vec.filled<u8>(647*3*4, 255) }
+    for x in 1..646u64 {
+        raw.pixels[(x+647)*4+1] = 0
+        if x < 323 { raw.pixels[(x+647)*4+2] = 0 }
+        if x > 323 { raw.pixels[(x+647)*4] = 0 }
+    }
+    let photo = decode_photo(image.png_encode(raw)?.view_of())?
+    assert photo.original.is_some() && photo.source.w == 640
+    let grid = Grid { columns: 2, rows: 1, gap: 1, margin: 1 }
+    let frames = grid.slice(photo)?
+    let a = convert_sheet(frames.view_of(),2,sheet_defaults(322,1),8)?
+    assert a.frame(0).w == 64 && a.frame(0).h == 1 && a.frame(0).count == 2
+    for i in 0..64u64 {
+        for j in 0..2u64 {
+            let f = a.frame(j)
+            let rgb = f.inks[(f.read(i,0) - 'A').to_u64()]
+            assert rgb == (if j == 0 { 0xff0000u32 } else { 0x0000ff })
+        }
+    }
+    for g in [Grid { gap: 0, ..grid }, Grid { columns: 0, ..grid }, Grid { rows: 0, ..grid },
+        Grid { gap: std.u64.MAX, ..grid }, Grid { rows: 64, ..grid }, Grid { count: 3, ..grid }] {
+        assert (try g.slice(photo)).is_err()
+    }
+}
+
+test "frame edits preserve shared colors, validate positions and keep the requested order" {
+    let a = little_loop()?
+    let last = a.frame(2)
+    a.edit(.Move { frame: 3, to: 1 })?
+    a.edit(.Duplicate { frame: 1 })?
+    a.edit(.Pixel { frame: 2, x: 2, y: 0, ink: "B" })?
+    assert a.frame(0) == last && a.frame(1).read(2,0) == 'B'
+    a.edit(.Color { ink: "C", color: "ffaa22" })?
+    a.edit(.Replace { frame: 3, rows: ["CAB","..."] })?
+    a.edit(.Fps { fps: 24 })?
+    a.edit(.Columns { columns: 3 })?
+    a.edit(.Delete { frame: 4 })?
+    a.validate()?
+    assert a.len() == 3 && a.fps == 24 && a.rows() == 1
+    for f in a.frames { assert f.count == 3 && f.inks[2] == 0xffaa22 }
+    for bad in [FrameEdit.Fps { fps: 0 }, .Fps { fps: 61 }, .Move { frame: 1, to: 0 },
+        .Delete { frame: 4 }, .Columns { columns: 4 }, .Duplicate { frame: 0 },
+        .Pixel { frame: 1, x: 3, y: 0, ink: "A" }, .Pixel { frame: 1, x: 0, y: 0, ink: "Z" },
+        .Color { ink: "F", color: "aaaaaa" }, .Replace { frame: 1, rows: ["B"] }] {
+        assert (try a.edit(bad)).is_err()
+    }
+    assert a.strip().animation()? == a
+}
+
+test "v3 saves are self-contained and undoable, rejected documents and failed writes leave history alone" {
+    provide { std.sys.MemFs } {
+        let p = open_project("ridge.json","out")?
+        let a = little_loop()?
+        p.animate(a.clone())?
+        let loaded = open_project("ridge.json","out")?
+        assert loaded.editor.player == a && document(p.editor).format == 3
+        assert document(p.editor,false).animation.is_none()
+        p.paint(courier_sprite())?
+        p.send(.Undo)?
+        assert p.editor.player == a && p.editor.revision == 3
+        let doc = document(p.editor)
+        doc.sprite = .Some(courier_sprite().drawing())
+        assert (try restore(doc)).is_err()
+        doc = document(p.editor)
+        doc.format = 2
+        assert (try restore(doc)).is_err()
+        let strip = a.strip()
+        strip.frames[1] = ["A"]
+        assert (try strip.animation()).is_err()
+        p.file = "missing/scene.json"
+        assert (try p.send(.Redo)).is_err()
+        assert p.editor.player == a && p.editor.revision == 3 && p.editor.redo.len() == 1
+    }
+}
+
+test "timeline previews and scrubbing are local, strokes change one frame and palette edits reach all" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        s.paint_action(.Open, mut cmds)?
+        s.transport(.Duplicate)?
+        assert s.active_frame() == 1 && s.clip().len() == 2
+        s.transport(.Speed(10))?
+        s.transport(.Toggle)?
+        s.frame(1000000)?
+        s.frame(101000000)?
+        assert s.active_frame() == 0 && s.project.editor.revision == 2
+        s.transport(.Next)?
+        assert s.active_frame() == 1 && !s.art.time.playing
+        s.paint_pointer(Pointer { phase: .Down })?
+        s.paint_pointer(Pointer { phase: .Up })?
+        assert s.clip().frame(1).read(0,0) == 'A' && s.clip().frame(0).read(0,0) == '.'
+        s.art.hex = .Some("FF8723")
+        s.finish_color()?
+        assert s.clip().frame(0).inks[0] == 0xff8723 && s.clip().frame(1).inks[0] == 0xff8723
+        s.transport(.Earlier)?
+        assert s.active_frame() == 0 && s.clip().frame(0).read(0,0) == 'A'
+        s.transport(.Delete)?
+        assert s.clip().len() == 1 && s.project.editor.revision == 6
+        s.project.send(.Undo)?
+        assert s.clip().len() == 2 && s.clip().fps == 10
+    }
+}
+
+test "the timeline fits twelve poses on the default desktop and keeps neighbors at the end" {
+    let (first,end,_) = frame_strip(982.0,12,11)
+    assert first == 0 && end == 12
+    for w in [602.0f32,720.0,982.0,1052.0,1630.0] {
+        for n in [2u64,8,12,13,24,63,64] {
+            for i in 0..n {
+                let (start,stop,width) = frame_strip(w,n,i)
+                assert start <= i && i < stop && stop <= n
+                assert stop-start >= std.num.min(8,n) && width >= 66.0
+                assert 32.0 + (stop-start).to_f32()*(width+6.0)-6.0 <= w
+            }
+        }
+    }
+}
+
+test "the first pose lasts one interval from pressing play" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        s.project.animate(little_loop()?)?
+        s.action(.Art(.Open), mut cmds)?
+        s.action(.Art(.Time(.Toggle)), mut cmds)?
+        let start = s.art.time.last
+        s.frame(start + 100000000)?
+        assert s.active_frame() == 1
+    }
+}
+
+test "the importer keeps a bad grid editable without committing a stale preview" {
+    provide { std.sys.MemFs } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        let name = save_png(little_loop()?, "", "sprites.png")?
+        s.load_photo(name)?
+        s.reslice(.Some(Grid { columns: 5, rows: 2 }), .None)
+        s.paint_action(.Accept, mut cmds)?
+        assert s.art.busy() && !s.project.saved
+        s.reslice(.Some(Grid { columns: 2, rows: 2 }), .None)
+        assert s.clip().len() == 3 && s.art.time.playing
+        s.transport(.Speed(10))?
+        s.paint_action(.Accept, mut cmds)?
+        assert !s.art.busy() && s.project.editor.revision == 1 && s.clip() == little_loop()?
+        assert !s.art.time.playing && s.active_frame() == 0
+        s.project.send(.Undo)?
+        assert s.clip().frames.is_empty()
+    }
+}

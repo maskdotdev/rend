@@ -1,0 +1,227 @@
+namespace studio
+
+// No frames keeps the procedural courier. A still is a one-frame animation.
+// Frame numbers are zero-based internally and one-based in the UI and tools.
+const MAX_FRAMES: u64 = 64
+const DEFAULT_FPS: u64 = 8
+const MAX_FPS: u64 = 60
+const MAX_HOLD: u32 = 60
+
+@derive(Eq)
+struct Animation {
+    frames: Vec<Sprite> = [], columns: u64 = 1, fps: u64 = DEFAULT_FPS
+}
+
+fn still(s: Sprite) -> Animation {
+    if s.w == 0 { Animation {} } else { Animation { frames: [s] } }
+}
+
+fn Animation.len(a: Animation) -> u64 { std.num.max(1, a.frames.len()) }
+fn Animation.rows(a: Animation) -> u64 { (a.len() + a.columns - 1) / a.columns }
+
+fn Animation.frame(a: Animation, index: u64) -> Sprite {
+    if a.frames.is_empty() { Sprite {} } else { a.frames[index] }
+}
+
+fn Animation.frame_at(a: Animation, time: i64) -> u64 {
+    if a.len() <= 1 { return 0 }
+    let cels = [sunridge.pose(0, 1); 64]
+    for i in 0..a.frames.len() { cels[i] = sunridge.pose(i.to_u32(), a.frames[i].hold) }
+    sunridge.frame_at(cels[0..a.frames.len()], time)
+}
+
+fn Animation.index_at(a: Animation, tick: u32) -> u64 {
+    a.frame_at(sunridge.sprite_time(tick, tick, 256, a.fps))
+}
+
+fn Animation.at_tick(a: Animation, tick: u32) -> Sprite {
+    a.frame(a.index_at(tick))
+}
+
+fn Animation.timed(a: Animation) -> bool {
+    for frame in a.frames { if frame.hold != 1 { return true } }
+    false
+}
+
+// Omit uniform timing so regular sheets keep their original project format.
+fn Animation.holds(a: Animation) -> Option<Vec<u32>> {
+    if !a.timed() { return .None }
+    let holds = Vec.new<u32>()
+    for frame in a.frames { holds.push(frame.hold) }
+    .Some(move holds)
+}
+
+fn Animation.index(a: Animation, number: u64) -> u64 fails { Refusal } {
+    if number < 1 || number > a.len() { fail Refusal { message: "Choose a frame from 1 to ${a.len()}." } }
+    number - 1
+}
+
+fn Animation.validate(a: Animation) fails { Refusal } {
+    if a.frames.len() > MAX_FRAMES { fail Refusal { message: "An animation holds up to 64 frames." } }
+    if a.fps < 1 || a.fps > MAX_FPS { fail Refusal { message: "Use 1 to 60 frames per second." } }
+    if a.columns < 1 || a.columns > a.len() { fail Refusal { message: "Choose 1 to ${a.len()} columns." } }
+    if a.frames.is_empty() { return }
+    let first = a.frames[0]
+    for i in 0..a.frames.len() {
+        let f = a.frames[i]
+        check_hold(f.hold)?
+        if f.w != first.w || f.h != first.h || f.inks != first.inks || f.count != first.count {
+            fail Refusal { message: "All frames must share one size and palette." }
+        }
+        f.require_visible() ?? fail Refusal { message: "Keep at least one visible player pixel in frame ${i+1}." }
+    }
+}
+
+fn Animation.replace(mut a: Animation, index: u64, art: Sprite) {
+    if a.frames.is_empty() { a.frames.push(art); return }
+    a.frames[index] = Sprite { hold: a.frames[index].hold, ..art }
+    // Palette edits apply to every frame. A brush stroke only changes cells in the active frame.
+    for frame in mut a.frames {
+        frame.count = art.count
+        frame.inks = art.inks
+    }
+}
+
+@derive(std.Json)
+@std.Json(tag: "op", rename_all: "snake_case", deny_unknown_fields)
+enum FrameEdit {
+    Duplicate { frame: u64 }, Delete { frame: u64 }, Move { frame: u64, to: u64 },
+    Fps { fps: u64 }, Hold { frame: u64, times: u32 }, Columns { columns: u64 },
+    Color { ink: str, color: str }, Pixel { frame: u64, x: u64, y: u64, ink: str },
+    Replace { frame: u64, rows: Vec<str> }
+}
+
+fn ink_index(ink: str, count: u64) -> u64 fails { Refusal } {
+    if ink.len() != 1 || ink.byte(0) < 'A' || ink.byte(0) > 'P' || (ink.byte(0) - 'A').to_u64() >= count {
+        fail Refusal { message: "Choose a palette letter from A through P in range." }
+    }
+    (ink.byte(0) - 'A').to_u64()
+}
+
+fn check_hold(times: u32) fails { Refusal } {
+    if times < 1 || times > MAX_HOLD { fail Refusal { message: "Hold a pose for 1 to 60 frame intervals." } }
+}
+
+fn Animation.edit(mut a: Animation, edit: FrameEdit) fails { Refusal } {
+    let n = a.len()
+    let bad = Refusal { message: "Frame out of range." }
+    match edit {
+        .Duplicate { frame } => {
+            let i = a.index(frame)?
+            if n == MAX_FRAMES { fail Refusal { message: "An animation holds up to 64 frames." } }
+            if a.frames.is_empty() { a.frames.push(courier_sprite()) }
+            let f = a.frames[i]
+            a.frames.insert(i + 1, f) ?? fail bad
+            if a.columns == n { a.columns += 1 }
+        }
+        .Delete { frame } => {
+            let i = a.index(frame)?
+            if n == 1 { fail Refusal { message: "Keep at least one frame." } }
+            let _ = a.frames.remove(i) ?? fail bad
+            a.columns = std.num.min(a.columns, n - 1)
+            if n == 2 { a.fps = DEFAULT_FPS; a.frames[0].hold = 1 }
+        }
+        .Move { frame, to } => {
+            let i = a.index(frame)?
+            let j = a.index(to)?
+            let f = a.frames.remove(i) ?? fail bad
+            a.frames.insert(j, f) ?? fail bad
+        }
+        .Fps { fps } => {
+            if n == 1 { fail Refusal { message: "Duplicate a frame or import a sheet first." } }
+            if fps < 1 || fps > MAX_FPS { fail Refusal { message: "Use 1 to 60 frames per second." } }
+            a.fps = fps
+        }
+        .Hold { frame, times } => {
+            if n == 1 { fail Refusal { message: "Duplicate a frame or import a sheet first." } }
+            let i = a.index(frame)?
+            check_hold(times)?
+            a.frames[i].hold = times
+        }
+        .Columns { columns } => {
+            if columns < 1 || columns > n { fail Refusal { message: "Choose 1 to $n columns." } }
+            a.columns = columns
+        }
+        .Color { ink, color } => {
+            let s = a.frame(0).editable()
+            let i = ink_index(ink, s.count + 1)?
+            s.inks[i] = read_color(color)?
+            s.count = std.num.max(s.count, i + 1)
+            a.replace(0, s)
+        }
+        .Pixel { frame, x, y, ink } => {
+            let i = a.index(frame)?
+            let f = a.frame(i).editable()
+            if x >= f.w || y >= f.h { fail Refusal { message: "Pixel outside the frame." } }
+            if ink != "." { let _ = ink_index(ink, f.count)? }
+            f.cells[f.at(x, y)] = ink.byte(0)
+            if a.frames.is_empty() { a.frames.push(f) } else { a.frames[i] = f }
+        }
+        .Replace { frame, rows } => {
+            let i = a.index(frame)?
+            let f = a.frame(i).editable()
+            let drawing = f.drawing()
+            drawing.rows = rows.clone()
+            let next = drawing.sprite()?
+            if next.w != f.w || next.h != f.h { fail Refusal { message: "Replacement must match the frame size." } }
+            a.replace(i, next)
+        }
+    }
+}
+
+fn Animation.sheet(a: Animation) -> image.Image {
+    let first = a.frame(0).editable()
+    let w = first.w * a.columns
+    let h = first.h * a.rows()
+    let pixels = Vec.filled<u8>(w*h*4, 0)
+    for i in 0..a.len() {
+        let f = a.frame(i).editable()
+        let x = i % a.columns * f.w
+        let y = i / a.columns * f.h
+        for row in 0..f.h {
+            for col in 0..f.w {
+                let mark = f.read(col, row)
+                if mark == '.' { continue }
+                let rgb = f.inks[(mark - 'A').to_u64()]
+                let at = ((y + row)*w + x + col)*4
+                pixels[at] = (rgb >> 16).to_u8()
+                pixels[at+1] = (rgb >> 8 & 255).to_u8()
+                pixels[at+2] = (rgb & 255).to_u8()
+                pixels[at+3] = 255
+            }
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: move pixels }
+}
+
+fn Animation.png(a: Animation) -> Vec<u8> fails { Refusal } {
+    image.png_encode(a.sheet()) ?? fail Refusal { message: "Could not encode the sheet as PNG." }
+}
+
+// A project stores the shared palette once. The original image is never needed again.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Strip {
+    fps: u64, columns: u64, palette: Vec<str>, frames: Vec<Vec<str>>,
+    @std.Json(omit_empty) holds: Option<Vec<u32>> = .None
+}
+
+fn Animation.strip(a: Animation) -> Strip {
+    let out = Strip { fps: a.fps, columns: a.columns, palette: a.frames[0].drawing().palette, frames: [], holds: a.holds() }
+    for f in a.frames { let drawing = f.drawing(); out.frames.push(move drawing.rows) }
+    out
+}
+
+fn Strip.animation(strip: Strip) -> Animation fails { Refusal } {
+    if strip.frames.len() < 2 || strip.frames.len() > MAX_FRAMES { fail Refusal { message: "Use 2 to 64 animation frames." } }
+    let a = Animation { fps: strip.fps, columns: strip.columns }
+    for rows in strip.frames {
+        a.frames.push(Drawing { palette: strip.palette.clone(), rows: rows.clone() }.sprite()?)
+    }
+    if strip.holds is .Some(holds) {
+        if holds.len() != a.frames.len() { fail Refusal { message: "Provide one hold per frame." } }
+        for i in 0..holds.len() { a.frames[i].hold = holds[i] }
+    }
+    a.validate()?
+    a
+}

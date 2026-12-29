@@ -1,0 +1,163 @@
+namespace studio
+
+// The painter can borrow this map directly. Keep one byte per cell plus a newline per row.
+// Width zero selects the original animated player and costs nothing in the exported game.
+const MAX_SIDE: u64 = 64
+const MAX_INKS: u64 = 16
+
+@derive(Copy, Eq)
+struct Sprite {
+    w: u64 = 0, h: u64 = 0,
+    hold: u32 = 1,
+    count: u64 = 0, inks: [u32; 16] = [0; 16],
+    cells: [u8; 4160] = ['.'; 4160]
+}
+
+fn blank(w: u64, h: u64) -> Sprite {
+    let s = Sprite { w, h }
+    for y in 0..h { s.cells[y * (w + 1) + w] = '\n' }
+    s
+}
+
+fn Sprite.map(s: Sprite) -> [u8] { s.cells[0..(s.w + 1) * s.h] }
+fn Sprite.at(s: Sprite, x: u64, y: u64) -> u64 { y * (s.w + 1) + x }
+fn Sprite.read(s: Sprite, x: u64, y: u64) -> u8 { s.cells[s.at(x, y)] }
+
+fn Sprite.require_visible(s: Sprite) fails { Refusal } {
+    for c in s.map() { if c >= 'A' && c <= 'P' { return } }
+    fail Refusal { message: "Keep at least one visible player pixel." }
+}
+
+fn Sprite.slot(mut s: Sprite, color: u32) -> u8 {
+    for i in 0..s.count { if s.inks[i] == color { return 'A' + i.to_u8() } }
+    if s.count == MAX_INKS { return '.' }
+    s.inks[s.count] = color
+    s.count += 1
+    'A' + (s.count - 1).to_u8()
+}
+
+// Sample the same idle pose the game paints, including the trailing scarf.
+fn courier_sprite() -> Sprite {
+    let p = Vec.filled<u32>(320 * 16, 0)
+    sunridge.courier(mut p.slice_mut(0, p.len()), sunridge.World { x: 6 })
+    let s = blank(24, 16)
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let pixel = p[y * 320 + x]
+            if pixel == 0 { continue }
+            let slot = s.slot(pixel & 0xffffff)
+            s.cells[s.at(x, y)] = slot
+        }
+    }
+    s
+}
+
+fn Sprite.editable(s: Sprite) -> Sprite {
+    if s.w == 0 { courier_sprite() } else { s }
+}
+
+fn Sprite.draw(s: Sprite, l: sunridge.Level, w: sunridge.World, mut p: [u32]) {
+    sunridge.compose(l, w, mut p, s.w, s.inks[0..s.count], s.map())
+}
+
+fn Sprite.rgba(s: Sprite, checker: bool) -> image.Image {
+    let pixels = Vec.with_capacity_u8(s.w * s.h * 4)
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let mark = s.read(x, y)
+            let c = if mark != '.' { s.inks[(mark - 'A').to_u64()] }
+                else if !checker { 0u32 } else if (x + y) % 2 == 0 { 0x292c35 } else { 0x323641 }
+            pixels.push((c >> 16).to_u8())
+            pixels.push((c >> 8 & 255).to_u8())
+            pixels.push((c & 255).to_u8())
+            pixels.push(if mark != '.' || checker { 255 } else { 0 })
+        }
+    }
+    image.Image { w: s.w.to_u32(), h: s.h.to_u32(), pixels: move pixels }
+}
+
+fn Sprite.png(s: Sprite) -> Vec<u8> fails { Refusal } {
+    image.png_encode(s.rgba(false)) ?? fail Refusal { message: "Could not encode the sprite as PNG." }
+}
+
+fn hex_color(rgb: u32) -> str { "#${std.text.fmt_hex_u64_upper(rgb.to_u64(), 6)}" }
+
+fn read_color(text: str) -> u32 fails { Refusal } {
+    let offset = if text.starts_with("#") { 1u64 } else { 0u64 }
+    let bad = Refusal { message: "Use six hex digits, like #71EDC3." }
+    if text.len() != offset + 6 { fail bad }
+    let rgb = 0u32
+    for i in offset..text.len() {
+        let digit = std.enc.hex_nibble(text.byte(i)) ?? fail bad
+        rgb = rgb * 16 + digit.to_u32()
+    }
+    rgb
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Drawing { palette: Vec<str>, rows: Vec<str> }
+
+fn Sprite.drawing(s: Sprite) -> Drawing {
+    let palette = Vec.new<str>()
+    let rows = Vec.new<str>()
+    for i in 0..s.count { palette.push(hex_color(s.inks[i])) }
+    for y in 0..s.h {
+        let start = s.at(0, y)
+        rows.push(std.text.from_utf8_lossy(s.cells[start..start+s.w]))
+    }
+    Drawing { palette: move palette, rows: move rows }
+}
+
+fn Drawing.sprite(d: Drawing) -> Sprite fails { Refusal } {
+    let n = d.palette.len()
+    let h = d.rows.len()
+    if n == 0 || n > MAX_INKS { fail Refusal { message: "A sprite needs 1 to 16 colors." } }
+    let size = Refusal { message: "Use equal-length rows between 1 × 1 and 64 × 64." }
+    if h == 0 || h > MAX_SIDE { fail size }
+    let w = d.rows[0].len()
+    if w == 0 || w > MAX_SIDE { fail size }
+    let s = blank(w, h)
+    for i in 0..n { s.inks[i] = read_color(d.palette[i])? }
+    s.count = n
+    for y in 0..h {
+        let row = d.rows[y]
+        if row.len() != w { fail size }
+        for x in 0..w {
+            let c = row.byte(x)
+            if c != '.' && (c < 'A' || c >= 'A' + n.to_u8()) {
+                fail Refusal { message: "Use . for transparency or A through ${std.text.from_utf8_lossy(['A' + (n-1).to_u8()])} for the palette." }
+            }
+            s.cells[s.at(x, y)] = c
+        }
+    }
+    s.require_visible()?
+    s
+}
+
+fn sprite_code(player: Animation, name: str) -> str {
+    let s = player.frame(0)
+    if s.w == 0 { return SPRITE_SOURCE.replace("namespace sunridge", "namespace $name") }
+    let out = "namespace $name\n\n// ${s.w} × ${s.h} pixels. A is the first color. A dot is transparent.\n"
+    out.push("pub const PLAYER_WIDTH: u64 = ${s.w}\n")
+    out.push("pub const PLAYER_FRAMES: u64 = ${player.len()}\n")
+    out.push("pub const PLAYER_FPS: u64 = ${player.fps}\n")
+    out.push("// pose(row, duration in frame intervals). Rows start at 0.\n")
+    out.push("pub const PLAYER_CELS: [motion.Cel; ${player.len()}] = [\n")
+    for i in 0..player.len() {
+        if i % 4 == 0 { out.push("   ") }
+        out.push(" pose($i, ${player.frames[i].hold}),")
+        if i % 4 == 3 || i + 1 == player.len() { out.push("\n") }
+    }
+    out.push("]\n")
+    out.push("pub const PLAYER_INKS: [u32; ${s.count}] = [\n")
+    for i in 0..s.count {
+        if i % 4 == 0 { out.push("   ") }
+        out.push(" 0x${std.text.fmt_hex_u64(s.inks[i].to_u64(), 6)},")
+        if i % 4 == 3 || i + 1 == s.count { out.push("\n") }
+    }
+    out.push("]\npub const PLAYER_ART: str = r#\"\n")
+    for f in player.frames { out.push(std.text.from_utf8_lossy(f.map())) }
+    out.push("\"#\n")
+    out
+}
