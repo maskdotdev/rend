@@ -66,6 +66,11 @@ test "written settings keep their order and lists of one atlas become a file" {
         assert draw_told("bare", r#"{"renderer":"quads","presentation":{"outlines":true}}"#, "quads")?.1 == draw_told("bare", r#"{"renderer":"quads"}"#, "quads")?.1
         assert draw_told("bare", r#"{"renderer":"quads","presentation":{"outlines":false,"clips":true}}"#, "quads")?.1 ==
             r#"{"frameWords":10272,"frameSpan":1,"presentation":{"quads":1024,"clips":true,"outlines":false}}"#
+        assert draw_told("bare", r#"{"renderer":"quads","presentation":{"detail":true}}"#, "quads")?.1 ==
+            r#"{"frameWords":8232,"frameSpan":1,"presentation":{"quads":1024,"detail":true}}"#
+        assert draw_told("bare", r#"{"renderer":"quads","presentation":{"detail":false}}"#, "quads")?.1 == draw_told("bare", r#"{"renderer":"quads"}"#, "quads")?.1
+        assert draw_told("bare", r#"{"renderer":"quads","words":4,"presentation":{"detail":true}}"#, "quads")?.0 ==
+            "g.json needs a typed world for presentation.detail"
     }
 }
 
@@ -118,6 +123,7 @@ test "invalid settings name what is wrong" {
             ("quads", r#"{"squares":true}"#, "needs pictures for presentation.squares"),
             ("quads", r#"{"clips":null}"#, "needs true or false for clips"),
             ("quads", r#"{"blocks":1}"#, "needs true or false for presentation.blocks"),
+            ("quads", r#"{"detail":"low"}"#, "needs true or false for presentation.detail"),
             ("quads", r#"{"sharp":"yes"}"#, "needs true or false for sharp"),
             ("quads", r#"{"sharp":true,"fragment":[]}"#, "cannot use a custom shader with a sharp atlas"),
             ("quads", r#"{"sharp":true,"fragment":null}"#, "needs a list of fragment shader files"),

@@ -1,0 +1,185 @@
+namespace water
+
+// Water below a shore. It mirrors the pieces of the atlas that a game hands it, breaks the light of lamps and moves.
+// docs/drawing.md has the rules that every tier follows, and engine/shaders/water.frag draws the best one.
+//
+// It is a package of its own, so a game that does not name it is built without it.
+
+const MIRROR: u32 = 0 // what `which` means in water.frag, counted from `first`
+const SURFACE: u32 = 1
+
+const MOST: i64 = 1000 // pixels, the highest area for the crests
+const FAR: i64 = 250 // pixels, above every depth and height of a mirrored piece
+const REACH: i64 = 16 // one step of `reach`
+const WAVE: u32 = 64 // one step of `waves`
+const STRIPS: i64 = 12
+const STRIP: i64 = 8 // the least height of a strip in pixels
+
+/// A pond for one picture. `level` is the y of the shore in units of the camera and `unit` how many of those make a
+/// pixel, as in `look`. `time` is in 256ths of a tick, from `rend.moment`. A reflection is gone `reach` pixels below
+/// the shore, in steps of 16 up to 240. `waves` is how far it sways, in 256ths and in steps of 64 up to 448. `tint` colors what is mirrored, and
+/// its alpha is how much of that shows at the shore. `first` is the number of the first material of water.frag.
+@derive(Copy, Eq)
+pub struct Water {
+    level: i32, unit: u32 = 1, time: i64 = 0, reach: u32 = 96, waves: u32 = 256, tint: u32 = 0xb8d8e0c0, first: u32 = 0
+}
+
+/// How far a row `deep` pixels below the shore stands aside, in 256ths of a pixel. `phase` goes around in 2048.
+/// water.frag has the same formula.
+@overflow(wrap)
+fn sway(deep: i64, phase: u32, strength: u32) -> i64 {
+    let turn = phase * 32
+    let d = deep.to_u32()
+    let long = rend.sin(d * 1664 - turn * 4).to_i64()
+    let short = rend.sin(d * 3840 + turn * 7).to_i64()
+    // Six and four tenths of the way that this depth allows, in 256ths of a pixel.
+    ((long * 6 + short * 4) / 10 * widest(deep, strength)) >> 16
+}
+
+/// The most that a row can stand aside, in 256ths of a pixel. The water is at rest along the shore.
+fn widest(deep: i64, strength: u32) -> i64 {
+    let near = std.num.clamp(deep, 0, 4)
+    (256 + deep * 256 / 14) * near * strength.to_i64() / 16
+}
+
+fn Water.strength(w: Water) -> u32 { std.num.min(w.waves / WAVE, 7) }
+
+/// Half a tick is one step and 1024 ticks are once around. Every wave has whole turns in that, so nothing jumps.
+fn Water.phase(w: Water, c: rend.Canvas) -> u32 { if c.calm() { 0 } else { ((w.time >> 7) & 2047).to_u32() } }
+
+fn Water.deepest(w: Water) -> i64 { std.num.clamp((w.reach.to_i64() + REACH / 2) / REACH, 1, 15) * REACH }
+
+/// Sixteen steps for a channel, closer together in the dark, where an eye tells them apart.
+fn coarse(channel: u32) -> u32 {
+    let step: u32 = 0
+    while step < 15 && (step * step + (step + 1) * (step + 1)) * 255 <= channel * 450 { step += 1 }
+    step
+}
+fn fine(step: u32) -> u32 { (step * step * 255 + 112) / 225 }
+
+/// The color of a piece times that of the water, in the 12 bits and 5 bits that fit into the word of a material.
+fn blend(color: u32, tint: u32) -> (u32, u32) {
+    let rgb: u32 = 0
+    for i in 0..3u32 {
+        let at = 24 - i * 8
+        rgb = rgb << 4 | coarse(((color >> at & 255) * (tint >> at & 255) + 127) / 255)
+    }
+    (rgb, ((color & 255) * (tint & 255) * 31 + 32512) / 65025)
+}
+/// What the material makes of those bits, for the tiers without one. `left` of `of` is what the depth leaves over.
+fn plain(rgb: u32, alpha: u32, left: i64, of: i64) -> u32 {
+    let seen = (alpha.to_i64() * 255 * std.num.clamp(left, 0, of) / (31 * of)).to_u32()
+    fine(rgb >> 8) << 24 | fine(rgb >> 4 & 15) << 16 | fine(rgb & 15) << 8 | seen
+}
+
+/// Draws the reflection of what `c.put(from, at)` drew above the shore. `flash` does not count here.
+pub fn Water.mirror(w: Water, mut c: rend.Canvas, from: rend.Rect, at: rend.Put) {
+    let (rgb, alpha) = blend(at.color, w.tint)
+    if alpha == 0 || w.unit == 0 || from.w == 0 || from.h == 0 { return }
+    let unit = w.unit.to_i64()
+    let level = w.level.to_i64()
+    let grown = at.scale.to_i64() * unit // 256ths of a unit in a texel
+    let reach = w.deepest()
+    let flipped = rend.Put { y: narrow(2 * level - at.y.to_i64()), turn: (0x8000 - (at.turn & 0xffff)) & 0xffff, mirror: !at.mirror, flash: 0, ..at }
+    let calm = c.calm() || c.detail() == .Low
+    let phase = w.phase(c)
+    if at.turn & 0xffff != 0 || grown == 0 {
+        // A turned piece has no rows, so the depth of its middle speaks for all of it.
+        let deep = (level - at.y.to_i64()) / unit
+        let aside = if calm { 0 } else { sway(deep, phase, w.strength()) * unit / 256 }
+        c.put(from, rend.Put { x: narrow(at.x.to_i64() + aside), color: plain(rgb, alpha, reach - deep, reach), ..flipped })
+        return
+    }
+
+    // Leave out the rows that stand below the shore and those that lie too deep, to a whole texel.
+    let top = at.y.to_i64() - from.h.to_i64() * grown / 512
+    let below = top + from.h.to_i64() * grown / 256 - level
+    let cut = if below > 0 { (below * 256 + grown - 1) / grown } else { 0 }
+    let above = level - reach * unit - top
+    let skip = if above > 0 { above * 256 / grown } else { 0 }
+    let rows = from.h.to_i64() - cut - skip
+    if rows <= 0 { return }
+    let part = rend.Rect { y: from.y + skip.to_u32(), h: rows.to_u32(), ..from }
+    let far = 2 * level - top - skip * grown / 256
+    let near = far - rows * grown / 256
+    let deep = (near - level) / unit
+    let high = far - near
+
+    if c.detail() is .High && !at.add {
+        let whole = std.num.max((high + unit / 2) / unit, 1) // pixels
+        if whole < FAR && deep < FAR {
+            let steps = reach / REACH // four times four of them fit beside the depth and the height
+            // Room for the way that the lowest row sways. The shader finds the piece by taking the same away again.
+            let room = widest(deep + whole, w.strength()) * high / (whole * 256)
+            let half = from.w.to_i64() * grown / 512 * at.wide.to_i64() / 256 + room
+            let word = phase | (if at.mirror { 1u32 } else { 0 }) << 11 | w.strength() << 12 | alpha << 15 | rgb << 20
+            c.material(w.first + MIRROR, rend.area(narrow(at.x.to_i64() - half), narrow(near), narrow(2 * half), narrow(high)),
+                       word, (deep + steps % 4 * FAR).to_u32(), (whole + steps / 4 * FAR).to_u32(), .Some(part))
+            return
+        }
+    }
+
+    let tall = high / unit
+    let count = if c.detail() == .Low { 1 } else { std.num.clamp(std.num.min((tall + STRIP - 1) / STRIP, rows), 1, STRIPS) }
+    for i in 0..count {
+        // From the far end up, as the rows of the piece go down.
+        let start = rows * i / count
+        let end = rows * (i + 1) / count
+        let y = far - (start + end) * grown / 512
+        let down = (y - level) / unit
+        let aside = if calm { 0 } else { sway(down, phase, w.strength()) * unit / 256 }
+        c.put(rend.Rect { y: part.y + start.to_u32(), h: (end - start).to_u32(), ..part },
+              rend.Put { x: narrow(at.x.to_i64() + aside), y: narrow(y), color: plain(rgb, alpha, reach - down, reach), ..flipped })
+    }
+}
+
+/// The light of a lamp at `x`, broken by the waves. It runs `long` pixels down from the shore. Take a color with little
+/// alpha, since the parts add up.
+pub fn Water.lamp(w: Water, mut c: rend.Canvas, x: i32, long: u32, color: u32) {
+    let unit = w.unit.to_i64()
+    let count: i64 = match c.detail() { .High => 9, .Balanced => 6, .Low => 3 }
+    let calm = c.calm() || c.detail() == .Low
+    let phase = w.phase(c)
+    let all = std.num.min(long, 1000).to_i64()
+    for i in 0..count {
+        // In 256ths of a pixel from here. The parts lie closer together at the far shore.
+        let deep = all * 256 * (i * 2 + 1) * (i + count) / (4 * count * count)
+        let aside = if calm { 0 } else { sway(deep >> 8, phase, w.strength()) * 3 / 2 }
+        let breath = if calm { 0 } else { rend.sin(phase * 32 * 5 + i.to_u32() * 21000).to_i64() * 48 / 65536 }
+        let wide = (all * 40 + deep / 3) * (256 + breath) / 256
+        let high = all * 256 * (i + 3) / (3 * count * count) + 384
+        c.glow(rend.area(narrow(x.to_i64() + (aside - wide) * unit / 256), narrow(w.level.to_i64() + (deep - high) * unit / 256),
+                         narrow(wide * unit / 128), narrow(high * unit / 128)),
+               rend.fade(color, (1000 - 700 * i / count).to_u32()), true)
+    }
+}
+
+/// Moving crests of light over the water. Pass all of it, not only what the camera sees, because the waves keep their
+/// place in the area.
+pub fn Water.surface(w: Water, mut c: rend.Canvas, to: rend.Area, color: u32) {
+    let unit = w.unit.to_i64()
+    if unit == 0 || to.w <= 0 || to.h <= 0 { return }
+    let phase = w.phase(c)
+    let high = std.num.max(to.h.to_i64() / unit, 1)
+    if c.detail() is .High && high <= MOST {
+        let (rgb, alpha) = blend(color, 0xffffffff)
+        c.material(w.first + SURFACE, to, phase | w.strength() << 12 | alpha << 15 | rgb << 20, 0, high.to_u32())
+        return
+    }
+    // One glint for every so many pixels, in five rows that lie closer together at the far shore.
+    let gap: i64 = if c.detail() == .Low { 180 } else { 60 }
+    let calm = c.calm() || c.detail() == .Low
+    for i in 0..std.num.min(to.w.to_i64() / unit / gap + 1, 256) {
+        let own = i.to_u32()
+        let row = (rend.below(91, own, 5).to_i64() + i) % 5
+        let deep = high * 256 * (row * row + 3 * row + 2) / 34
+        let drift = if calm { 0 } else { rend.sin(phase * 32 * 2 + own * 23000).to_i64() * 12 * 256 / 65536 }
+        let x = (i * gap + rend.below(17, own, gap.to_u32()).to_i64()) * 256 + drift
+        let wide = 256 * (9 + row * 4)
+        c.glow(rend.area(narrow(to.x.to_i64() + (x - wide) * unit / 256), narrow(to.y.to_i64() + (deep - 384) * unit / 256),
+                         narrow(wide * unit / 128), narrow(3 * unit)), color, true)
+    }
+}
+
+/// A place that left the numbers of the canvas lies far outside the picture, so its exact value does not matter.
+fn narrow(n: i64) -> i32 { std.num.clamp(n, -0x7fffffff, 0x7fffffff).to_i32() }

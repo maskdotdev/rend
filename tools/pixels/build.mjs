@@ -494,7 +494,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   // it counts the letters of a path when it shortens names. A full path would put the checkout into the page's bytes.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
   const { messages, screen, fingers, typing, pictures } = project
-  const settingsPanel = !!(music || vibration)
+  const detail = !!presentation?.detail, settingsPanel = !!(music || vibration || detail)
   const data = sounds?.table.endsWith(".json") // the bundler reads it, and nothing in it runs
   const stage = (reader ? ", #reader" : "") + (typing ? ", #fields" : "")
   const styles = [...(typed || pads ? [cover + ".css"] : []), ...(typed ? ["platform/web/hints.css"] : []),
@@ -603,7 +603,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       WHEEL: String(!!project.wheel),
       FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
       SCREEN: String(!!screen), MESSAGES: String(!!messages), SERVER: String(!!messages?.server), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.connection ? "withConnection(connectMessages)" : messages?.adapter ? "connectMessages" : "null",
-      PRACTICE: String(practice), PRACTICEAT: String(at ?? 0xffffffff), TYPED: String(typed), BUTTONS: String(pads), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
+      PRACTICE: String(practice), PRACTICEAT: String(at ?? 0xffffffff), TYPED: String(typed), BUTTONS: String(pads), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), DETAIL: String(detail), READER: String(!!reader), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save && !project.save.words), BOUNDED: String(!!project.save?.words), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       ONLINE: String(online), CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
@@ -698,7 +698,7 @@ export async function native(project, { rematch = false, qa = false, version = 1
     run("xcrun", ["clang", "-std=gnu11", optimization, "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
       "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []), ...(preview ? ["-DREND_PREVIEW"] : updates ? ["-DREND_TRIAL"] : []),
       ...(practice ? ["-DREND_TYPED_PRACTICE"] : []),
-      ...(project.presentation?.clips ? ["-DREND_CLIPS"] : []),
+      ...(project.presentation?.clips ? ["-DREND_CLIPS"] : []), ...(project.presentation?.detail ? ["-DREND_DETAIL"] : []),
       ...(quads ? ["-DREND_PACKED", "-DREND_QUADS", "-I", macos, ...graphics] : graphics.length ? ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION",
         ...(project.renderer === "sprites" ? ["-DREND_SPRITES"] : []),
         ...(project.presentation.largeAtlas ? ["-DREND_LARGE_ATLAS"] : []), ...graphics] : []),

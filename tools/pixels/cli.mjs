@@ -31,6 +31,7 @@ const usage = `Usage
   ./rend replay GAME FILE --sheet FILE.png [--at N,N,... | --count N | --when 'CONDITION' [--count N]]
   ./rend replay GAME FILE --sheet FILE.png|FILE.mp4 --at FROM-TO[/STEP] [--crop X,Y,W,H [--zoom N]] [--between N]
                           [--against RULES] [--slow N]
+                          [--detail high|balanced|low] [--calm]
   ./rend replay GAME FILE --at N --practice SCRIPT.json [--practice OTHER.json] [--policy NAME] [--save FILE]
   ./rend replay GAME FILE --target macos|web|both --evidence DIR [--browser NAME]
   ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
@@ -85,6 +86,9 @@ the game's named metrics and a world hash. Inspect prints text unless you add --
   --between N     with --sheet, N pictures for each tick, as a display with N times 60 pictures a second
                   shows them, up to 8. Where players show a tick only as a whole, the label says so
   --slow N        with a video, N times as slow, up to 16
+  --detail NAME   with --frame or --sheet, draw as on a device set to high, balanced or low, in games with
+                  presentation.detail. The run and its hash stay the same
+  --calm          with --frame or --sheet, draw as for someone who wants less motion, in the same games
   --evidence DIR  play the whole recording in developer builds of the players, compare
                   their worlds and pictures with a headless run, then close them. The Mac
                   window plays in real time and must stay visible. Chromium and WebKit run
@@ -122,10 +126,10 @@ Every recording is verified from its first input before it is shown or forked.`
 
 const allowed = {
   run: ["seed", "demo", "target", "patch"],
-  replay: ["at", "frame", "sheet", "count", "when", "crop", "zoom", "between", "against", "slow", "target", "rematch", "evidence", "browser", "rules", "practice", "policy", "save", "patch"],
+  replay: ["at", "frame", "sheet", "count", "when", "crop", "zoom", "between", "against", "slow", "target", "rematch", "evidence", "browser", "rules", "practice", "policy", "save", "patch", "detail", "calm"],
   runs: ["last", "json"],
 }
-const players = ["macos", "web", "both"], switches = ["demo", "rematch", "json"], lists = ["practice"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "json", "calm"], lists = ["practice"]
 function chooseTarget(choice, names) {
   if (!names.includes(choice)) throw Error(`--target must be ${names.slice(0, -1).join(", ")} or ${names.at(-1)}`)
   return choice
@@ -135,6 +139,14 @@ function read(file, project) {
   const item = statSync(file), limit = tapeBytes(project)
   if (!item.isFile() || item.size > limit) throw Error(`The recording must be a file of at most ${limit >> 20} MiB`)
   return readFileSync(file)
+}
+
+const details = ["high", "balanced", "low"]
+/** Lets `world` draw as a player set to `detail` and `calm` does. docs/drawing.md has the bits. */
+function choose(world, { detail = "high", calm }) {
+  const bits = details.indexOf(detail) << 16 | (calm ? 1 << 18 : 0), { draw } = world
+  if (bits) world.draw = (alpha = 256, ...rest) => draw(alpha | bits, ...rest)
+  return world
 }
 
 function open(world, file) {
@@ -161,6 +173,11 @@ async function runReplay(project, file, o) {
     throw Error(`--practice plays without a window or a picture. Leave out --${option}`)
   }
   for (const name of ["policy", "save"]) if (o[name] !== undefined) throw Error(`replay has no --${name} option without --practice`)
+  if (o.detail !== undefined || o.calm) {
+    if (o.sheet === undefined && o.frame === undefined) throw Error("--detail and --calm go with --frame or --sheet")
+    if (!project.presentation?.detail) throw Error(`${project.title} draws the same everywhere. Set presentation.detail in its export.json to offer a choice`)
+    if (o.detail !== undefined && !details.includes(o.detail)) throw Error("--detail must be high, balanced or low")
+  }
   if (o.sheet !== undefined) return runSheet(project, file, o)
   for (const name of ["count", "when", "crop", "zoom", "between", "against", "slow"]) if (o[name] !== undefined) throw Error(`--${name} is for --sheet`)
   const { rematch } = o
@@ -174,7 +191,7 @@ async function runReplay(project, file, o) {
   }
   if (rematch && !project.typed && !project.history) throw Error(`${project.title} offers no practice`)
   if (o.rules !== undefined && target !== "headless") throw Error("Only this command knows earlier rules. Leave out --target, --rematch or --rules")
-  const world = await machine(project, o.frame !== undefined, !!rematch && !project.typed, o.rules && earlier(project, o.rules)), { bytes, tape } = open(world, file)
+  const world = choose(await machine(project, o.frame !== undefined, !!rematch && !project.typed, o.rules && earlier(project, o.rules)), o), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
   let pixels
   const see = o.frame && (() => { pixels = Buffer.from(world.draw()) })
@@ -204,7 +221,7 @@ async function runSheet(project, file, o) {
   if (o.at !== undefined && (o.when !== undefined || o.count !== undefined)) throw Error("Choose the moments with --at, --count or --when")
   const close = closeups.closeUp(o)
   if (close?.video && (o.when !== undefined || o.count !== undefined)) throw Error("A video shows one stretch. Choose it with --at FROM-TO")
-  const dir = o.rules && earlier(project, o.rules), world = await machine(project, true, !!close, dir), { bytes, tape } = open(world, file)
+  const dir = o.rules && earlier(project, o.rules), world = choose(await machine(project, true, !!close, dir), o), { bytes, tape } = open(world, file)
   const build = basename(dir || dirname(await headless(project))).slice(0, NAME)
   const count = o.count === undefined ? undefined : number(o.count, "count", 1, MOST)
   let moments, note
@@ -229,7 +246,7 @@ async function runSheet(project, file, o) {
     if (o.against !== undefined) {
       const dir = earlier(project, o.against), name = basename(dir).slice(0, NAME)
       if (name === build) throw Error(`Build ${name} is the one that is already on the sheet. Name another with --against`)
-      const world = await machine(project, true, true, dir)
+      const world = choose(await machine(project, true, true, dir), o)
       builds.push({ name, world, tape: world.codec.openTape(bytes) })
     }
     const notes = [...(builds.length > 1 ? [] : [`build ${build}`]), ...(o.crop ? [`crop ${o.crop} x${close.view.zoom}`] : []), ...(note ? [note] : [])]

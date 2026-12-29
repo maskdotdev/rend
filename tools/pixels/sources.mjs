@@ -77,7 +77,7 @@ export function sources({ name, home, edits, presentation, reader, save, screen,
     const slots = presentation?.clips ? clipSlots : 0
     const canvas = files.get(list).replace("ATLAS_PAGES: u32 = 14", "ATLAS_PAGES: u32 = " + pages)
       .replace("CLIPS: u64 = 255", "CLIPS: u64 = " + slots)
-    const parts = canvas.split("1_279")
+    const parts = canvas.replace("DETAIL: bool = true", "DETAIL: bool = " + !!presentation?.detail).split("1_279")
     if (parts.length !== 3) throw Error(`${list} must name its room for quads twice as 1_279`)
     let source = parts.join(String((presentation?.quads ?? 1024) + slots))
     if (presentation?.sharp) {

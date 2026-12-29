@@ -34,6 +34,9 @@ const EMPTY_PAGE: u32 = 6
 // tools/pixels/sources.mjs sets these from the project.
 const ATLAS_PAGES: u32 = 14
 const CLIPS: u64 = 255
+const DETAIL: bool = true // whether the host may ask for less
+
+const STILL: u32 = 4 // above the two bits of the detail
 
 const MOST_ZOOM: u32 = 0x10000
 pub const MOST_SCALE: u32 = 0x100000
@@ -126,6 +129,31 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.rest = [0; 2]
     c.stage()
 }
+
+/// How much a device can draw. See docs/drawing.md for what a game may leave out.
+@derive(Copy, Eq)
+pub enum Detail { High, Balanced, Low }
+
+/// What the host chose for this picture. The world never learns it.
+pub fn Canvas.detail(c: Canvas) -> Detail {
+    if !DETAIL { return .High }
+    match c.files[0] & 3 { 0 => .High, 1 => .Balanced, _ => .Low }
+}
+
+/// Whether the player asked for less motion.
+pub fn Canvas.calm(c: Canvas) -> bool { DETAIL && c.files[0] & STILL != 0 }
+
+/// Sets both for a test. A session does it before every picture.
+pub fn Canvas.choose(mut c: Canvas, detail: Detail, calm: bool) {
+    let tier: u32 = match detail { .High => 0, .Balanced => 1, .Low => 2 }
+    c.view(tier | if calm { STILL } else { 0 })
+}
+
+// Page 0 is always permanent, so no host looks for a file in its word.
+fn Canvas.view(mut c: Canvas, choice: u32) { if DETAIL { c.files[0] = choice } }
+
+/// Whether these are bits that a host may pass.
+fn viewed(choice: u32) -> bool { choice < 8 && choice & 3 != 3 }
 
 // During packing only. With no clip stack this slot is scratch. Clear it
 // before publishing the list, including on an unsuccessful finish.

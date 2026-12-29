@@ -1,0 +1,147 @@
+namespace water
+
+priv const TREE: rend.Rect = rend.Rect { x: 32, y: 64, w: 40, h: 80 }
+priv const LEVEL: i32 = 200 * 256
+
+priv fn pond(time: i64 = 0) -> Water { Water { level: LEVEL, unit: 256, time, tint: 0xffffffff } }
+priv fn sheet(detail: rend.Detail, calm: bool = false) -> rend.Canvas {
+    let c = rend.Canvas.open()
+    c.begin(640, 360, 0)
+    c.stage(256)
+    c.choose(detail, calm)
+    c
+}
+/// A tree that stands on the shore, or `up` pixels above it.
+priv fn tree(up: i32 = 0) -> rend.Put { rend.Put { x: 300 * 256, y: LEVEL - (40 + up) * 256, sharp: false } }
+/// The upper and lower edge of a quad in 256ths of a pixel.
+priv fn edges(q: rend.Quad) -> (i32, i32) { ((q.y & 0xffffff).to_i32() - (q.size >> 16).to_i32(), (q.y & 0xffffff).to_i32() + (q.size >> 16).to_i32()) }
+priv fn middle(q: rend.Quad) -> i32 { (q.x & 0xffffff).to_i32() }
+
+test "high mirrors with one material, balanced with strips and low with one sprite" {
+    for (detail, count, kind) in [(rend.Detail.High, 1u32, 128u32), (rend.Detail.Balanced, 10, 1), (rend.Detail.Low, 1, 1)] {
+        let c = sheet(detail)
+        pond().mirror(mut c, TREE, tree())
+        assert c.finish() && c.drawn() == count
+        for q in c.quads[..count.to_u64()] { assert q.kind & 255 == kind }
+    }
+}
+
+test "every tier mirrors the same rows in the same place" {
+    for up in [-90i32, -79, -33, -1, 0, 1, 17, 50, 95, 96, 200] {
+        let high = sheet(.High)
+        let low = sheet(.Low)
+        pond().mirror(mut high, TREE, tree(up))
+        pond().mirror(mut low, TREE, tree(up))
+        assert high.finish() && low.finish() && high.drawn() == low.drawn()
+        assert (high.drawn() == 1) == (up > -80 && up < 96)
+        if high.drawn() == 1 {
+            let a = high.quads[0]
+            let b = low.quads[0]
+            assert a.from == b.from && a.part == b.part && edges(a) == edges(b)
+            // A material is a little wider, so its middle can round to the next 256th of a pixel.
+            assert middle(a) - middle(b) < 2 && middle(b) - middle(a) < 2
+            assert edges(a).0 == LEVEL + std.num.max(up, 0) * 256
+            // The strips share their edges and end where the whole does.
+            let strips = sheet(.Balanced)
+            pond(77777).mirror(mut strips, TREE, tree(up))
+            let end = edges(a).1
+            for q in strips.quads[..strips.drawn().to_u64()] {
+                assert edges(q).1 == end
+                end = edges(q).0
+            }
+            assert end == edges(a).0
+        }
+    }
+}
+
+test "a mirror turns the piece upside down and keeps its sides" {
+    for mirror in [false, true] {
+        let c = sheet(.Low)
+        pond().mirror(mut c, TREE, rend.Put { mirror, ..tree() })
+        // Half a circle swaps left and right too, so the flag of the sprite is the other one.
+        assert c.quads[0].kind >> 16 == 0x8000 && (c.quads[0].kind & 1024 != 0) != mirror
+        let whole = sheet(.High)
+        pond().mirror(mut whole, TREE, rend.Put { mirror, ..tree() })
+        assert (whole.quads[0].color >> 11 & 1 == 1) == mirror
+    }
+    let c = sheet(.High)
+    pond().mirror(mut c, TREE, rend.Put { turn: 0x1000, ..tree(20) })
+    assert c.drawn() == 1 && c.quads[0].kind & 255 == 1 && c.quads[0].kind >> 16 == 0x7000
+}
+
+test "rows rest at the shore, stay within their reach and never jump" {
+    for strength in [0u32, 1, 4, 7] {
+        for phase in 0..2048u32 {
+            assert sway(0, phase, strength) == 0
+            for deep in [1i64, 3, 14, 60, 240] {
+                let now = sway(deep, phase, strength)
+                let most = widest(deep, strength)
+                assert now <= most && now >= -1 - most
+                let next = sway(deep, (phase + 1) & 2047, strength) - now
+                assert next <= most / 50 + 2 && next >= -2 - most / 50
+            }
+        }
+    }
+    assert widest(14, 4) == 512 && widest(240, 0) == 0
+}
+
+test "calm holds every tier still and low never moves" {
+    for detail in [rend.Detail.High, rend.Detail.Balanced, rend.Detail.Low] {
+        for calm in [false, true] {
+            let a = sheet(detail, calm)
+            let b = sheet(detail, calm)
+            for (time, c) in [(256i64, 0u32), (90 * 256, 1)] {
+                let w = pond(time)
+                if c == 0 { all(w, mut a) } else { all(w, mut b) }
+            }
+            let n = a.drawn().to_u64()
+            assert a.finish() && b.finish() && n == b.drawn().to_u64()
+            assert (a.quads[..n] == b.quads[..n]) == (calm || detail == .Low)
+        }
+    }
+}
+priv fn all(w: Water, mut c: rend.Canvas) {
+    w.mirror(mut c, TREE, tree())
+    w.lamp(mut c, 90 * 256, 60, 0xffc56ac0)
+    w.surface(mut c, rend.area(0, LEVEL, 640 * 256, 160 * 256), 0x9fe0dcff)
+}
+
+test "only high uses materials, and less detail means fewer quads" {
+    let last: u32 = 1000
+    for detail in [rend.Detail.Balanced, rend.Detail.Low] {
+        let c = sheet(detail)
+        all(pond(5000), mut c)
+        assert c.finish() && c.drawn() < last && c.drawn() > 0
+        last = c.drawn()
+        for q in c.quads[..last.to_u64()] { assert q.kind & 255 < 128 }
+    }
+    let c = sheet(.High)
+    all(Water { first: 5, ..pond(5000) }, mut c)
+    assert c.quads[0].kind & 255 == 133 && c.quads[c.drawn().to_u64() - 1].kind & 255 == 134
+}
+
+test "a color survives its few bits, also a dark one" {
+    for channel in 0..256u32 {
+        let seen = fine(coarse(channel))
+        let off = if seen > channel { seen - channel } else { channel - seen }
+        assert off <= 2 + channel / 14 + 5
+        if channel < 40 { assert off <= 7 }
+    }
+    assert plain(blend(0xffffffff, 0xffffffff).0, 31, 96, 96) == 0xffffffff && plain(0xfff, 31, 0, 96) == 0xffffff00
+}
+
+test "nothing traps far away, at odd sizes or without a unit" {
+    for detail in [rend.Detail.High, rend.Detail.Balanced, rend.Detail.Low] {
+        for far in [-0x7fffffffi32, -1, 0, 1, 0x7fffffff] {
+            for scale in [0u32, 1, 255, 257, 0x10000] {
+                let c = sheet(detail)
+                for unit in [0u32, 1, 256] {
+                    let w = Water { level: far, unit, time: 0x7fffffffffff, reach: 0xffffffff, waves: 0xffffffff }
+                    w.mirror(mut c, TREE, rend.Put { x: far, y: 0 - far, scale })
+                    w.lamp(mut c, far, 0xffffffff, 0xffffffff)
+                    w.surface(mut c, rend.Area { x: far, y: 0, w: 1, h: 1 }, 0xffffffff)
+                }
+            }
+        }
+    }
+}

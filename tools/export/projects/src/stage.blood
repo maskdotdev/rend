@@ -144,7 +144,8 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         let slots: u64 = if core_empty(field(presentation, "clips")) { 0 } else { STAGE_CLIPS }
         stage_set(mut files, list, "ATLAS_PAGES: u32 = ", "14", pages)?
         stage_set(mut files, list, "CLIPS: u64 = ", "255", slots)?
-        let parts = stage_text(files, list)?.split("1_279")
+        let detail = !core_empty(field(presentation, "detail"))
+        let parts = stage_first(stage_text(files, list)?, "DETAIL: bool = true", "DETAIL: bool = $detail").split("1_279")
         if parts.len() != 3 { fail Invalid { message: "${list} must name its room for quads twice as 1_279" } }
         let quads = stage_number(presentation, "quads", 1024) + slots
         let source = std.text.join(parts, "${quads}")

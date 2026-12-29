@@ -511,7 +511,11 @@ pub fn list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists: [rend.
 /// never changes the list, the session outputs or the recorded world.
 pub fn present_list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists: [rend.Canvas], mut o: [u32],
                              h: [u32], mut hint: [u32]) -> u32 {
-    if o.len() != OUTPUT || o[rend.pixels.FORM] == 0 || r.len() != 1 || p.len() > 1 || alpha > WHOLE { return 0 }
+    // The upper half is what the host chose about the picture. The game asks the list for it.
+    let choice = if rend.DETAIL { alpha >> 16 } else { 0 }
+    let part = if rend.DETAIL { alpha & 0xffff } else { alpha }
+    if o.len() != OUTPUT || o[rend.pixels.FORM] == 0 || r.len() != 1 || p.len() > 1 || part > WHOLE { return 0 }
+    if rend.DETAIL && !rend.viewed(choice) { return 0 }
     if lists.len() == 0 { return 1 }
     if lists.len() != 1 { return 0 }
     let clock = if W.describe(r[0]) is .Some(scene) { scene.clock } else { 0 }
@@ -522,7 +526,8 @@ pub fn present_list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists
         rend.picture_pages(mut lists, h[h.len() - PLACES..])
     }
     if hint.len() == 1 { rend.classify(mut lists) }
-    if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut lists[0]) } else { W.draw(r[0], p[0], alpha, mut lists[0]) }
+    if rend.DETAIL { lists[0].view(choice) }
+    if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut lists[0]) } else { W.draw(r[0], p[0], part, mut lists[0]) }
     if hint.len() == 1 { hint[0] = rend.shader_hint(lists) }
     if !lists[0].finish_list() { return 0 }
     o[rend.pixels.FLAGS] = o[rend.pixels.FLAGS] & (0xffffffff ^ rend.pixels.DIRTY)
