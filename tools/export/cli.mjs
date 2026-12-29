@@ -1,5 +1,6 @@
 // ./rend export. Build Blood once and pass the same files to each platform packager.
 import { spawnSync } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { dirname, join, resolve } from "node:path"
@@ -37,6 +38,9 @@ Create standalone games. The default is a single offline web page.
                     or play N seeds of a session export
   --json            report the artifact paths, sizes and file hashes
   --interpret       leave the machine code out of a portable session package. It is smaller and slower
+  --pace            put a stopwatch into the portable player and let the game's bot play. The package installs beside
+                    the game, never over it, and goes to .rend/measure. Give its pace.json to ./rend pace GAME --from
+  --seconds N       with --pace, how long it measures, default 1200
   --verbose         show compiler and packaging output
 
 Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
@@ -89,7 +93,7 @@ function options() {
     options: {
       help: { type: "boolean", short: "h" }, json: { type: "boolean" }, verbose: { type: "boolean" },
       target: { type: "string" }, targets: { type: "string" }, arch: { type: "string" },
-      player: { type: "string" }, interpret: { type: "boolean" }, runs: { type: "string" }, out: { type: "string" }, version: { type: "string", default: "1" },
+      player: { type: "string" }, interpret: { type: "boolean" }, pace: { type: "boolean" }, seconds: { type: "string" }, runs: { type: "string" }, out: { type: "string" }, version: { type: "string", default: "1" },
     },
   })
   if (values.help || positionals[0] === "help") return
@@ -97,7 +101,7 @@ function options() {
   if (check) positionals.shift()
   if (!check && values.runs !== undefined) throw Error("--runs is only available with export check")
   if (check) {
-    const flag = ["target", "targets", "arch", "player", "interpret"].find(key => values[key] !== undefined)
+    const flag = ["target", "targets", "arch", "player", "interpret", "pace"].find(key => values[key] !== undefined)
     if (flag) throw Error(`Remove --${flag}. export check reads every target and player in the game’s version folder`)
   }
   if (!/^[1-9][0-9]{0,5}$/.test(values.runs ?? "1")) throw Error("--runs must be an integer from 1 to 999999")
@@ -107,10 +111,18 @@ function options() {
   if (!/^[1-9][0-9]{0,7}$/.test(values.version)) throw Error("--version must be an integer from 1 to 99999999")
   const targets = (values.targets ?? values.target ?? "web").split(",").map(s => target(s.trim(), values.arch))
   if (new Set(targets.map(t => t.key)).size !== targets.length) throw Error("Remove the repeated target")
-  const out = values.out ? resolve(values.out) : join(root, ".rend/exports")
+  if (values.seconds !== undefined && !values.pace) throw Error("--seconds goes with --pace")
+  if (values.pace) {
+    if (values.out || values.player) throw Error("--pace measures the portable player and always goes to .rend/measure")
+    if (targets.some(({ arch }) => arch === "wasm32")) throw Error("A page has a stopwatch of its own. Use ./rend pace GAME --on page")
+    if (!/^[1-9][0-9]{0,3}$/.test(values.seconds ?? "1200") || values.seconds > 1800) throw Error("--seconds must be an integer from 1 to 1800")
+    values.player = "portable"
+  }
+  const out = values.out ? resolve(values.out) : join(root, values.pace ? ".rend/measure" : ".rend/exports")
   return {
     ...values, check, runs: Number(values.runs ?? 1), name: gameArgument(positionals[0]), version: Number(values.version), out,
-    targets: withPlayers(targets, values.player).map(target => ({ ...target, interpret: values.interpret })),
+    targets: withPlayers(targets, values.player).map(target => ({ ...target, interpret: values.interpret,
+      ...(values.pace && { pace: { id: randomBytes(16).toString("hex"), seconds: Number(values.seconds ?? 1200) } }) })),
   }
 }
 
@@ -165,7 +177,7 @@ function make(game, platform, version, temp) {
 }
 
 async function pack(game, platform, { out, version }, make, contentOf) {
-  const { name, arch, player, key } = platform
+  const { name, arch, player, key, pace } = platform
   const release = join(out, game.name, "v" + version)
   const existing = releaseKind(game, { out, version })
   if (existing && existing !== (typeof game.controls === "object" ? "session" : "cartridge")) {
@@ -192,11 +204,13 @@ async function pack(game, platform, { out, version }, make, contentOf) {
   const stage = mkdtempSync(join(release, ".stage-"))
   try {
     const temp = join(stage, filename)
-    const content = await contentOf?.(), sizes = await make(game, platform, version, temp, run)
+    const content = await contentOf?.()
+    if (pace) pace.content = content
+    const sizes = await make(game, platform, version, temp, run)
     if (content !== await contentOf?.()) throw Error(`${game.title} changed during the export. Run it again.`)
     const result = {
       format: "rend.export.1", id: game.id, version, target: name, arch, player,
-      renderer: game.renderer, controls: game.controls, file: filename, ...(content && { content }), ...sizes,
+      renderer: game.renderer, controls: game.controls, file: filename, ...(content && { content }), ...(pace && { pace: { id: pace.id, seconds: pace.seconds } }), ...sizes,
     }
     writeFileSync(join(stage, "receipt.json"), JSON.stringify(result, null, 2) + "\n")
     mkdirSync(folder, { recursive: true })
@@ -231,6 +245,7 @@ async function report(project, opts, gameFor, make, contentOf) {
         console.log(`  Named buffers use ${bytes(namedBytes)} of ${bytes(namedLimitBytes)} bytes. Headless check passed.`)
         console.log("  Use a live check to measure foreground memory.")
       }
+      if (platform.pace) console.log(`  It plays by itself for ${platform.pace.seconds} seconds and leaves pace.json. Then run ./rend pace ${project.called ?? project.name} --from pace.json --hardware physical --power battery`)
       if (platform.name === "ios") console.log("  Sign and provision the device app before installing it.")
     }
   }
@@ -271,7 +286,10 @@ async function main() {
     const game = compact ? readGame(opts.name) : project, player = await import("../pixels/export.mjs")
     if (opts.check) return player.verify(game, opts, run)
     player.accept(game, opts, compact ? undefined : targets)
-    return report(game, opts, () => game, (game, target, version, temp, run) =>
+    if (opts.pace && !project.demo) throw Error(`${project.title} has no bot that plays it, so nothing could be measured`)
+    // An identity of its own keeps the installed game and its saves out of this.
+    const shown = opts.pace ? { ...game, id: game.id + ".pace", title: game.title + " Pace", display: game.display + " Pace" } : game
+    return report(game, opts, () => shown, (game, target, version, temp, run) =>
       player.make(game, target, version, temp, run, native), () => player.content(game))
   }
   if (opts.check) return verify(project, opts, run)

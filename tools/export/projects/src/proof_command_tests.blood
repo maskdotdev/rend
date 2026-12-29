@@ -88,3 +88,10 @@ test "a waiver opens the gate by name and shows as waived" {
         assert !closed && proof_test_state(failed, "sustained") == "failed"
     }
 }
+
+test "a name that no game has is refused" {
+    provide { std.sys.MemFs } {
+        build_make("/r/examples")?
+        assert (try { proof_game("/r", "/r", "nothing")?; "" } catch { Invalid { message } => message }) != ""
+    }
+}

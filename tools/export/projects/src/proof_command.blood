@@ -175,7 +175,7 @@ priv fn proof_next(candidate: ProofCandidate, target: str, stage: str) -> str {
         return match target {
             "macos" => "./rend pace $game --on mac --seconds 1200",
             "web" => "./rend pace $game --on page --host ADDRESS --device MODEL --os VERSION --power MODE --seconds 1200",
-            _ => "",
+            _ => "./rend export $game --target $target --pace $version", // It prints how to hand in what the device measured.
         }
     }
     let saw = match stage {
@@ -368,7 +368,7 @@ priv fn proof_print(report: std.json.Value, called: str) -> str {
                 asked = true
                 let command = proof_text(cell, "next")
                 let why = proof_text(cell, "text")
-                next.push("  ${proof_text(row, "target")} $stage${if why == "" { "" } else { " ($why)" }}\n    ${if command == "" { "Rend has no stopwatch for this player yet" } else { command }}")
+                next.push("  ${proof_text(row, "target")} $stage${if why == "" { "" } else { " ($why)" }}\n    $command")
             }
         }
         lines.push(proof_trim(line))
@@ -437,13 +437,20 @@ priv fn proof_out(root: str, cwd: str, given: Map<str, str>) -> str {
     if given.lookup("out") is .Some(dir) { path_resolve(cwd, dir) } else { "$root/.rend/exports" }
 }
 
+/// A name without a game would only look unproven.
+priv fn proof_game(root: str, cwd: str, asked: str) -> Found needs { std.sys.Fs } fails { Invalid } {
+    let found = find_game(root, cwd, asked)?
+    resolve_game(root, found, .None, false, false)?
+    found
+}
+
 priv fn proof_command(root: str, cwd: str, args: [str]) -> (str, u8)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
     if args.len() == 0 || core_among(args, "--help") || core_among(args, "-h") { return (proof_help(), 0) }
     if args[0] == "note" { return (proof_note(root, cwd, args[1..])?, 0) }
     let asked = proof_args(args, PROOF_VALUES)?
     if asked.words.len() != 1 { fail Invalid { message: "Name one game. See ./rend proof --help" } }
-    let found = find_game(root, cwd, asked.words[0])?
+    let found = proof_game(root, cwd, asked.words[0])?
     let now = std.time.format_date(std.time.utc(std.sys.Clock.wall()).date)
     let today = asked.given.lookup("today") ?? now.clone()
     // Tomorrow's gate can be tried today. Yesterday's would revive a waiver that has ended.
@@ -473,7 +480,7 @@ priv fn proof_note(root: str, cwd: str, args: [str]) -> str
     let asked = proof_args(args, PROOF_NOTES)?
     if asked.words.len() != 1 { fail Invalid { message: "Name one game. See ./rend proof --help" } }
     let given = asked.given
-    let found = find_game(root, cwd, asked.words[0])?
+    let found = proof_game(root, cwd, asked.words[0])?
     let candidate = proof_candidate(found.name, called(root, found)?, proof_out(root, cwd, given), given.lookup("version"))?
     let key = given.lookup("target") ?? ""
     let package: Option<ProofPackage> = .None

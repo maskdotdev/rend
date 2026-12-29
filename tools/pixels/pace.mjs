@@ -3,10 +3,10 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { loadavg, networkInterfaces, tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { gameArgument, readGame } from "../export/project.mjs"
@@ -20,6 +20,7 @@ import { machine, usedWords } from "./machine.mjs"
 import { explain as painting, survey } from "./paint.mjs"
 
 const usage = `Usage: ./rend pace GAME [--replay FILE] [--on BROWSER,...] [--seconds N] [--window] [--host ADDRESS] [--port N] [--json]
+       ./rend pace GAME --from FILE --hardware physical|simulator [--device MODEL] [--os VERSION] [--power MODE] [--json]
 
 Let a device play GAME by itself at the full resolution of its screen and say how many pictures came late.
 
@@ -35,6 +36,8 @@ Let a device play GAME by itself at the full resolution of its screen and say ho
   --port N        with page, a port that stays the same
   --device MODEL, --os VERSION, --power MODE, --hardware physical|simulator
                   with page, what the answers come from. A page cannot know, and ./rend proof counts none without it
+  --from FILE     check pace.json of a package that ./rend export GAME --pace made, instead of measuring. --hardware is
+                  required, and --device and --os only where the device could not name itself
   --json          print one JSON report
 
 A browser without a window has no display to keep up with, so its lateness says little and its milliseconds more.
@@ -101,7 +104,8 @@ const THERMAL = ["nominal", "fair", "serious", "critical"], ENDS = 120e3
 function resources(samples) {
   const use = list => {
     const [a, b] = [list[0], list.at(-1)], long = b[0] - a[0]
-    return { processorPercent: 100 * (b[1] - a[1]) / long, memory: Math.max(...list.map(row => row[2])), milliwatts: 1000 * (b[3] - a[3]) / long, thermal: THERMAL[Math.max(...list.map(row => row[4]))] }
+    return { processorPercent: 100 * (b[1] - a[1]) / long, memory: Math.max(...list.map(row => row[2])), milliwatts: b[3] === null ? null : 1000 * (b[3] - a[3]) / long,
+      thermal: b[4] === null ? null : THERMAL[Math.max(...list.map(row => row[4]))] }
   }
   const end = samples.at(-1)[0], long = end >= 2 * ENDS
   return { all: use(samples), ...(long && { first: use(samples.filter(([at]) => at <= ENDS)), last: use(samples.filter(([at]) => at >= end - ENDS)) }) }
@@ -124,7 +128,7 @@ export const explain = ({ on, size, gpu, hidden, agent, quick, ...s }) => [
     `  ${s.stalls.listMisses} buffer misses, ${s.stalls.drawableMisses} surface misses, ${s.stalls.unusedLists} unused lists` +
       (s.stalls.resumed === undefined ? "" : `, ${s.stalls.resumed} resumed in the same refresh`)] : []),
   ...(s.resources ? Object.entries(s.resources).map(([part, use]) => `  ${{ all: "whole run", first: "first two minutes", last: "last two minutes" }[part]}: ${use.processorPercent.toFixed(0)}% of one processor, ` +
-    `${(use.memory / 2 ** 20).toFixed(1)} MiB, about ${use.milliwatts.toFixed(0)} mW, thermal state ${use.thermal}`) : []),
+    `${(use.memory / 2 ** 20).toFixed(1)} MiB${use.milliwatts === null ? "" : `, about ${use.milliwatts.toFixed(0)} mW`}${use.thermal === null ? "" : `, thermal state ${use.thermal}`}`) : []),
   ...(s.response ? [`  a press would show after about ${s.response.mean.toFixed(1)} ms (95% under ${s.response.p95.toFixed(1)}). This is an estimate, nobody pressed`] : []),
   ...(s.presented ? [`  Metal reported ${s.presented.count} presented, ${s.presented.dropped} dropped, ${s.presented.pending} unconfirmed` +
     (s.presented.intervals ? `, ${s.presented.lateAt60} missed at 60 Hz, longest gap ${s.presented.longest.toFixed(2)} ms` : ""),
@@ -212,14 +216,46 @@ async function mac(project, seconds, tape, begin) {
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
+const hex = (text, size) => typeof text === "string" && text.length === size && /^[0-9a-f]+$/.test(text)
+
+/** The exported package that wrote a measurement, found by the number that only it has. */
+export function measured(id, folder) {
+  const releases = existsSync(folder) ? readdirSync(folder, { recursive: true }).filter(name => basename(name) === "receipt.json") : []
+  for (const name of releases) {
+    const receipt = JSON.parse(readFileSync(join(folder, name), "utf8"))
+    if (receipt.pace?.id === id) return receipt
+  }
+  throw Error("No package here wrote this measurement. Export it again with --pace, or run this where it was exported")
+}
+
+/** Reads what the stopwatch of platform/export/pace.h wrote. A device says what it is, and only a person whether it is real. */
+export function stopwatch(text, find, { device = "", os = "", power = "", hardware } = {}) {
+  let found
+  try { found = JSON.parse(text) } catch { throw Error("The measurement is cut off or no JSON") }
+  const { format, id, content, model, os: system, simulated, rows, samples, size, refresh, cores, ticks, hidden, gpu, startup } = found
+  const numbers = (list, length) => Array.isArray(list) && list.length === length && list.every(n => Number.isFinite(n) && n >= 0)
+  if (format !== "rend.stopwatch.1" || !hex(id, 32) || !hex(content, 64)) throw Error("This is no measurement of a package made with --pace")
+  if (!Array.isArray(rows) || !rows.length || !rows.every(row => numbers(row, 6)) || !numbers(size, 2) || !Number.isInteger(ticks) || !Number.isFinite(refresh) || typeof simulated !== "boolean" ||
+      typeof hidden !== "boolean" || !Array.isArray(samples) || !samples.every(row => row.length === 5 && numbers(row.slice(0, 3), 3))) throw Error("The measurement is incomplete")
+  const receipt = find(id)
+  if (receipt.content !== content) throw Error("The measurement and its package name different content")
+  const seconds = rows.reduce((sum, [gap]) => sum + gap, 0) / 1000
+  if (seconds < receipt.pace.seconds * 0.99) throw Error(`It lasted ${seconds.toFixed(1)} of ${receipt.pace.seconds} seconds`)
+  if (!hardware) throw Error("Say with --hardware physical or simulator what it ran on")
+  if (hardware === "physical" && (simulated || receipt.target === "ios-simulator")) throw Error("The device says that it is an emulator or a simulator")
+  const memory = samples.map(row => row[2])
+  return { target: receipt.target, build: receipt.sha256, content, size, refresh, ticks, hidden, gpu, rows, samples, footprint: memory.at(-1) ?? 0, peak: Math.max(0, ...memory),
+    ...(startup && { startup }), host: { local: false, model: device || model, os: os || system, cores, physical: hardware === "physical" }, power: { source: power } }
+}
+
 async function main(args) {
   const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    replay: { type: "string" }, on: { type: "string", default: "chrome" }, seconds: { type: "string", default: "20" }, host: { type: "string" }, port: { type: "string", default: "0" }, window: { type: "boolean" },
+    replay: { type: "string" }, from: { type: "string" }, on: { type: "string", default: "chrome" }, seconds: { type: "string", default: "20" }, host: { type: "string" }, port: { type: "string", default: "0" }, window: { type: "boolean" },
     device: { type: "string", default: "" }, os: { type: "string", default: "" }, power: { type: "string", default: "" }, hardware: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (o.help) return console.log(usage.trimEnd())
   if (positionals.length !== 1) throw Error("Name one game")
-  const game = gameArgument(positionals[0]), tape = o.replay === undefined ? null : readFileSync(o.replay)
+  const from = o.from === undefined ? null : { text: readFileSync(o.from, "utf8"), at: statSync(o.from).mtime.toISOString() }, game = gameArgument(positionals[0]), tape = o.replay === undefined ? null : readFileSync(o.replay)
   process.chdir(root)
   const project = readGame(game), on = o.on.split(","), port = number(o.port, "port", 0, 65535)
   let seconds = number(o.seconds, "seconds", 1, 1800)
@@ -235,6 +271,14 @@ async function main(args) {
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)
   if (o.hardware && !["physical", "simulator"].includes(o.hardware)) throw Error("--hardware takes physical or simulator")
   if (o.window && !on.some(name => ["chrome", "edge"].includes(name))) throw Error("--window goes with chrome or edge")
+  if (from) {
+    const { rows, samples, ...about } = stopwatch(from.text, id => measured(id, join(root, ".rend/measure", project.name)), o)
+    const result = { schema: "rend.pace.1", game: project.name, on: about.target, at: from.at, loads: [], revision: revision(), plays: "its bot from seed 1",
+      headless: false, ...about, ...summarize({ rows, samples, refresh: about.refresh }) }
+    keep("pace", project.name, { ...result, rows, samples })
+    if (about.content !== await content(project)) console.error("The game has changed since. This measurement belongs to other content.")
+    return console.log(o.json ? JSON.stringify([result], null, 2) : explain(result))
+  }
   const folder = join(root, ".rend/pace", project.name), results = [], here = computer(), identity = { content: await content(project), revision: revision() }, paint = await survey(project, tape)
   if (paint && !o.json) console.log(painting(paint))
   let answered, watch

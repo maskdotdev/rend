@@ -35,6 +35,7 @@ if(IOS)
     set(SDL_HIDAPI OFF)
 endif()
 set(REND_SESSION OFF)
+set(REND_PACE OFF)
 if(EXISTS "${REND_BUNDLE}/session.cmake")
     include("${REND_BUNDLE}/session.cmake")
 endif()
@@ -99,7 +100,7 @@ endif()
 
 if(REND_SESSION)
     target_compile_definitions(${app} PRIVATE REND_SESSION=1
-        $<$<BOOL:${REND_OPENING}>:REND_OPENING=1>
+        $<$<BOOL:${REND_OPENING}>:REND_OPENING=1> $<$<BOOL:${REND_PACE}>:REND_PACE=1>
         $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_BAKED}>:REND_BAKED=1>
         $<$<BOOL:${REND_BLOCKS}>:REND_BLOCKS=1> $<$<BOOL:${REND_STREAM}>:REND_STREAM=1> $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
         $<$<BOOL:${REND_FACTS}>:REND_FACTS=1>

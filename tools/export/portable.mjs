@@ -178,10 +178,12 @@ export async function portable(project, platform, version, temp, run, native) {
   }
   // An edit between the two builds would pair a module with other rules.
   if (built !== await wasm(source, false, true)) throw Error(`${project.title} changed during the export. Run it again.`)
-  writeFileSync(join(bundle, "cartridge.h"), sessionHeader(project, areas) + identity(code))
+  const pace = platform.pace && Object.entries({ ID: `"${platform.pace.id}"`, CONTENT: `"${platform.pace.content}"`, SECONDS: platform.pace.seconds + ".0" })
+    .map(([name, value]) => `#define PACE_${name} ${value}\n`).join("")
+  writeFileSync(join(bundle, "cartridge.h"), sessionHeader(project, areas) + identity(code) + (pace ?? ""))
   writeFileSync(join(bundle, "pixel_tape_format.h"), tapeHeader(project))
   writeFileSync(join(bundle, "session.cmake"), [
-    "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,
+    "set(REND_SESSION ON)", ...pace ? ["set(REND_PACE ON)"] : [], `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,
     `set(REND_QUADS ${project.presentation?.quads ? "ON" : "OFF"})`,
     `set(REND_STREAM ${project.pictures ? "ON" : "OFF"})`,
     `set(REND_OPENING ${project.pictures?.residencyMiB ? "ON" : "OFF"})`,

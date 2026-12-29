@@ -884,6 +884,10 @@ static bool open_window(Player *p) {
     return true;
 }
 
+#ifdef REND_PACE
+#include "pace.h" // times the calls below
+#endif
+
 static bool present(Player *p, uint32_t alpha) {
 #ifdef REND_OPENING
     // Keep ticking while the driver links. Leave both the last visible
@@ -1006,6 +1010,9 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
             p->seed = p->watch.seed;
         }
     }
+#ifdef REND_PACE
+    if (!pace_start(p)) return failure(p);
+#endif
     if (!load_game(p) || (p->access == LIVE && !load_profile(p)) || !restart(p) || !open_window(p)) return failure(p);
     CALL(VM_START, PART(p->pace));
     p->shown = 256;

@@ -281,7 +281,15 @@ A page does not know what it runs on. Name it, or its answer stays `incomplete`.
 ./rend pace lantern --on page --host 100.64.0.7 --seconds 1200 --hardware physical --device "iPhone 12" --os "iOS 18.5" --power "battery, normal"
 ```
 
-Only the Mac player and browsers have a stopwatch. For Windows, Linux, iOS and Android packages `proof` says that this is missing.
+Windows, Linux, iOS and Android play the portable package, and `--pace` puts a stopwatch into it. The result has a name and an identity of its own, so it installs beside the game and never touches its save. Open it on the device and leave it alone. The game's bot plays for 20 minutes and the player closes. Then fetch `pace.json` and hand it in where you exported:
+
+```sh
+./rend export lantern --target android --pace --version 3   # into .rend/measure, which export check and proof never take for a release
+adb pull /sdcard/Android/data/ID.pace/files/pace.json
+./rend pace lantern --from pace.json --hardware physical --power "battery, normal"
+```
+
+On iOS copy it from `Library/Application Support/Rend/` of the app's container with `xcrun devicectl device copy from`. Windows has it in `%APPDATA%\Rend\ID.pace` and Linux in `~/.local/share/Rend/ID.pace`. `--from` finds the package by a number that only this one has, and refuses a file that is cut off, too short or from other content. The device says its model and system itself, and also when it is an emulator, which `--hardware physical` cannot overrule. This player counts a picture when the swap returns, so its intervals are an estimate. It knows its processor time and memory, the thermal state on iOS and Android, and nothing about energy or the graphics card. Its own rows take up to 6 MB of the memory it reports.
 
 **Write down what you saw on a device** right after the session. Install the package only on a test device, with a save you can lose. The command checks the package and replays the recording before it keeps the note:
 
