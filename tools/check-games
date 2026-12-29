@@ -17,6 +17,7 @@ done
 ./tools/checks/run contract "$@"
 ./tools/checks/run describe
 ./tools/checks/run elsewhere
+./tools/checks/run bell
 for test in messages screen fingers wheel facts; do
     if "$live"; then ./tools/checks/run "$test" --browser --portable
     else ./tools/checks/run "$test"

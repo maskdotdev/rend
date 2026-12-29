@@ -28,6 +28,7 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   loading [--browser] [--cost]
                          pictures that arrive while a game runs, also late, damaged or on a lost graphics card. --cost only measures
   squares [--browser]    menus in Japanese, Korean and Chinese, whose letters arrive while the game runs
+  bell [--write]         the artwork of tests/games/bell, compared with its drawing or drawn anew
   typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
   starter [--browser]    a new game from ./rend new
   wheel [--browser] [--portable]
@@ -78,6 +79,7 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "facts" if costs => facts(root, true, false, true)?,
         "online" if known => online(root, browser, false)?,
         "online" if costs => online(root, false, true)?,
+        "bell" if options.is_empty() || options.len() == 1 && has(options, "--write") => bell(root, !options.is_empty())?,
         "loading" if costs => loading_cost(root)?,
         "loading" if known => loading(root, browser)?,
         "squares" if known => squares(root, browser)?,
