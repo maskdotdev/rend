@@ -85,6 +85,11 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "page-pictures" && args.len() == 3 { return html_served(root)? }
     if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
     if op == "art-icon" && args.len() == 3 { return art_icon(root, player_settings()?)? }
+    if op == "app-build" && args.len() == 3 {
+        let asked = player_settings()?
+        return app_build(root, field(asked, "project"), field(asked, "options"))?
+    }
+    if op == "metal-shaders" && args.len() == 3 { return metal_request(player_settings()?)? }
     if op == "art-generator" && args.len() == 4 { return art_generator(root, args[3])? }
     if op == "art-kernel" && args.len() == 5 { return kernel_command(root, args[3..])? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6

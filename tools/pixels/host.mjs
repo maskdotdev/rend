@@ -1,5 +1,4 @@
-// The settings both direct pixel players compile in. Everything else about a game stays in Blood.
-import { crc32 } from "node:zlib"
+// The settings that a player compiles in. Everything else about a game stays in Blood.
 
 // KeyboardEvent.code to the macOS virtual key at the same position on the keyboard.
 const macKeys = {
@@ -50,11 +49,7 @@ export function client(project) {
 
 const quote = value => `"${value.replace(/["\\]/g, "\\$&")}"`
 
-/** Generates quads_metal.h for the Mac player. The sum tells whether a block of artwork still has these shaders. */
-export const shaders = ({ metal, vertex, fragment }) => `#define REND_QUADS_SUM ${crc32(fragment, crc32(vertex))}u\n` +
-  `#define REND_QUADS_SOURCE \\\n${metal.trimEnd().split("\n").map(line => JSON.stringify(line + "\n")).join(" \\\n")}\n`
-
-// Generates project.h for the Mac player.
+// Generates project.h for the packages of other platforms. app_header.blood writes the same for the Mac player.
 export function header(project) {
   const game = client(project), frameWords = project.frameWords ?? game.width * game.height
   const { audio } = game
