@@ -32,6 +32,79 @@ The player checks below include follow-up work at `5c2659f`. Quiver's rules were
 
 No waiver was applied. The release owner still needs to assign actual devices and testers for the low-end hardware trials. Keep this report as a development snapshot. Rebuild the reference game, starter and a content-heavy game before fixing release budgets.
 
+## Smaller downloads
+
+29 December 2026. The table above stays as the record of `a507627`. This section compares `796ca88d` with the packages of `t3/rend-size`, built on the same M5 Pro with macOS 26.7.2, Blood 0.0.19, Bun 1.3.9, NDK 29.0.14206865, SDL 3.4.20 and WAMR 2.4.6. Exports use version 1, one build at a time and `MinSizeRel`. Riftfall uses the bundled artwork, chosen with `FRACTARA_ROOT=`.
+
+### Android
+
+Quiver went from 2,012,030 to **734,008 bytes**. Both packages play 100 runs, 360,000 ticks, to `7ab95d758f5dfe25`.
+
+| Part of Quiver's APK | Before | After |
+| --- | ---: | ---: |
+| SDL | 1,659,440 | in the player |
+| Player | 143,288 | 538,448 |
+| Game machine code | 102,528 | 102,528 |
+| Java | 45,212 | 45,222 |
+| Alignment | 29,921 | 15,861 |
+| Game rules | 14,807 | 14,807 |
+| Signatures | 7,489 | 7,921 |
+| Notices | 4,667 | 4,667 |
+| Metadata | 1,901 | 1,901 |
+| ZIP directory | 1,558 | 1,434 |
+| Icon | 1,219 | 1,219 |
+
+SDL is now linked into `libmain.so`, which shows Java only `JNI_OnLoad` and `SDL_main`. The linker drops the rest. Each step below is the size of the stripped libraries together.
+
+| Step | Bytes |
+| --- | ---: |
+| Two shared libraries, as before | 1,802,728 |
+| One library, unused code dropped | 1,342,072 |
+| No HIDAPI drivers, which SDL leaves off on phones. Controllers arrive through Android | 950,032 |
+| No software renderer and only the blitters that decoded pictures use | 608,456 |
+| Link-time optimization | **538,448** |
+
+What was measured and left out:
+
+- Compressing `libmain.so` in the APK would make it about 249,000 bytes to download. Android then unpacks a second copy, so the installed game grows.
+- No unwind tables saves another 3% before the renderer goes, and crash reports lose their stack.
+- R8 instead of D8 saves about 8,300 bytes and can rename what SDL looks up by name.
+- No v1 signature saves 191 bytes.
+
+**Painted rooms.** The player reads only PNG, so packaging unpacks each WebP background. Riftfall's twelve rooms are 312,482 bytes of WebP. They were 3,594,657 bytes as PNG and are 3,070,870 now, filtered row by row and without the unused alpha. The colors are the same. Decoding all twelve with SDL's decoder takes 22% more instructions and 9% more cycles on the M5 Pro, about 0.1 ms more for each room. Reading WebP in the player would save another 2.7 MB. It needs about 24 ms for a room of 960×540 on this Mac, and the player opens every room when it starts, so the rooms would first have to be decoded one at a time and off the display thread.
+
+**The 16,384 bytes between `a507627` and `3df8ba1`** are one page of alignment. Quiver's machine code grew by 5,312 bytes with 1,088 bytes left before the next 16 KiB boundary, so `libSDL3.so` moved from `0x50000` to `0x54000`. `libSDL3.so` itself did not change. The growth of `libmain.so` by 920 bytes and of the rules by 1,295 fit into the padding, and the signature is rounded to 4,096.
+
+### Web
+
+A page is one file. Nothing is playable before it has arrived and nothing follows it, so the download is also the first playable content.
+
+| Page | Bytes before | Bytes after | gzip before | gzip after | 100 runs |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Blank typed scene with quads | 27,157 | 26,444 | 24,652 | 23,964 | `ee0c7a4aeced326c` |
+| Lantern | 49,978 | 48,333 | 46,244 | 44,637 | `a97a9fe642715f25` |
+| Quiver | 26,558 | 25,733 | 24,596 | 23,824 | `7ab95d758f5dfe25` |
+| Riftfall | 872,578 | 866,117 | 824,775 | 818,565 | `157e33ae4ab6a5fc` |
+
+The gain comes from a better compressor for the same format. The game modules are identical. Unpacking them costs the same number of cycles. Riftfall's artwork takes twice as many, 3 million cycles more once per visit, for 4,275 bytes less. Live previews keep the faster compressor.
+
+### What an update transfers
+
+Signed releases of Riftfall from a disposable publisher, installed with a stand-in client that did not open a window.
+
+| Change | Web | Mac app |
+| --- | ---: | ---: |
+| First install | 866,059 | 1,242,251 |
+| Nothing | 0 | 0 |
+| One room, 32,340 to 37,374 bytes | 871,939 | 1,218,739 |
+
+Each check also reads 2,566 bytes of signed description. One room changes these files:
+
+- **Web** sends the whole page, because a page is one file. An online export keeps pictures in files named after their content. In the fixture `tests/games/walk`, one changed picture gives one new file and a new `index.html` of 29,196 bytes. The other seven files keep their names and bytes.
+- **Mac** sends the artwork, 625,437 bytes, and two files that have nothing to do with the room: the executable, 590,640, and `CodeResources`, 2,662. The app's signature covers the artwork, and the executable holds that signature.
+
+An installation keeps the previous release for a rollback, and the one before it until the next update. That is 1,732,118 bytes beside the page and 2,484,502 beside the Mac app here. An APK or an exported ZIP keeps nothing for a rollback.
+
 ## Reproduce a row
 
 Run from a checkout of the measured revision, substituting the target and using an empty output directory per target. Linux requires a Linux build host. See [the platform guide](games.md#play-the-same-on-every-device) for device setup.
