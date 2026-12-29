@@ -71,7 +71,7 @@ test "the checking program has the settings of the game" {
     let pixels = std.json.Value.parse(r#"{"name":"g","width":64,"height":32,"history":70,"art":true,
         "messages":{"words":2,"queue":4,"engineWords":0,"continuous":true}}"#)?
     assert typed_entry("@PICTURE@ @FRAME@ @DRAWS@ @PACKETS@ @LIST@ [@INBOX@]", pixels)
-        == "u32 2048 false false false [words: 2, queue: 4, engine: 0, continuous: true]"
+        == "u32 2048 false false false [words: 2, queue: 4, continuous: true, engine: 0]"
 }
 
 test "a problem becomes the sentence that the web build has" {

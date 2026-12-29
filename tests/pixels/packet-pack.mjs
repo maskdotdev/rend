@@ -7,7 +7,8 @@ import { basename, join, relative } from "node:path"
 import test from "node:test"
 import { inflateSync } from "node:zlib"
 import { artwork, root } from "../../tools/pixels/build.mjs"
-import { opened, packPackets, quadShader } from "../../tools/pixels/packet-art.mjs"
+import { packPackets } from "../../tools/export/resolver.mjs"
+import { opened, quadShader } from "../../tools/pixels/packet-art.mjs"
 
 const fixture = renderer => ({ home: "templates/lantern", renderer, width: 640, height: 360,
   presentation: renderer === "quads" ? { quads: 2048 } : { material: [0, 1, 1, 0] } })
@@ -22,7 +23,7 @@ test("the three packet formats match the independent packer's uncompressed packa
     sprites: "a97b767c0f5c417a17d98f3bb59ceeb7a876920a6cc0f5d7fc4701719a54a821",
     stage: "c0fa4411a4a2e93012d53ab7cea3f743bd535aecc7717b96c70a403f58fd5470",
   })) {
-    const block = packPackets(fixture(renderer), undefined, undefined, dir)
+    const block = packPackets(fixture(renderer))
     const raw = inflateSync(block.subarray(4))
     assert.equal(raw.length, block.readUInt32LE())
     if (renderer === "quads") {

@@ -1,0 +1,339 @@
+// Compiles a game behind the interface that every player shares.
+//
+// The game stays a set of ordinary Blood functions, or a World that implements rend.play.Game. This copies it and
+// its packages into a private workspace, adds the generated file from player_text.blood and builds a WebAssembly
+// module or a library.
+namespace projects
+
+priv const PLAYER_TEMPLATE: str = "tools/pixels/session.blood.in"
+/// What else in the environment changes a build. The last two name what a device needs from outside.
+priv const PLAYER_ENV: [str; 6] = ["CC", "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "LIB", "ANDROID_NDK_HOME"]
+priv const PLAYER_FILE: str = "rend_session.blood"
+/// The simple players, which a build for the headless tools shares with the campaign worker.
+priv const PLAYER_PRESS: str = "tools/pixels/worker/src/press.blood"
+
+priv const PLAYER_LIMIT: u64 = 8 << 20
+
+/// The settings that a host sends. They may hold the text of edited files.
+priv fn player_settings() -> std.json.Value needs { std.sys.Stdio } fails { Invalid } {
+    let input = std.sys.Stdio.read_all_bytes(64 << 20) ?? fail Invalid { message: "Cannot read project settings" }
+    std.json.Value.parse_bytes(input.view_of()) ?? fail Invalid { message: "Invalid project JSON" }
+}
+
+/// A device that Blood compiles a game to machine code for, besides the computer that runs the compiler.
+priv struct PlayerDevice { triple: str, emit: str, file: str }
+
+priv fn player_device(target: str) -> Option<PlayerDevice> {
+    let (triple, emit, file) = match target {
+        "windows-x64" => ("x86_64-pc-windows-msvc", "cdylib", "game.dll"),
+        "android-arm64" => ("aarch64-unknown-linux-android28", "cdylib", "libgame.so"),
+        "ios-arm64" => ("ios-arm64", "staticlib", "game.a"),
+        "ios-simulator-arm64" => ("ios-sim-arm64", "staticlib", "game.a"),
+        _ => return .None,
+    }
+    .Some(PlayerDevice { triple: triple.clone(), emit: emit.clone(), file: file.clone() })
+}
+
+/// The files of a build and the folders of its packages. `at` is the folder of the game, and `deps` are the packages
+/// that its manifest names.
+priv struct PlayerStage { files: Map<str, str>, members: Vec<str>, at: str, deps: Vec<str> }
+
+/// The compiler and the environment that it gets.
+priv struct PlayerTools { compiler: str, env: Vec<str> }
+
+priv fn player_manifest(name: str, deps: [str], extra: str) -> str {
+    let rows: Vec<str> = []
+    for dep in deps { rows.push("Dep { name: \"$dep\" }") }
+    "Package { name: \"$name\", caps: [], deps: [${std.text.join(rows, ", ")}]$extra }\n"
+}
+
+/// Everything that a build reads except the generated file, which needs an answer from the compiler first.
+priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails { Invalid } {
+    if !player_module(job.target) && job.target != "native" && player_device(job.target) is .None {
+        fail Invalid { message: "Cannot compile a session for '${job.target}'" }
+    }
+    let plan = source_plan(job.root, Found { name: job.name.clone(), home: job.home.clone() }, "game")?
+    let files = Map.new<str, str>()
+    let members = stage_game(job.root, job.project, plan, false, mut files)?
+    let names: Vec<str> = []
+    for package in player_items(plan, "packages") { names.push(explain_text(package, "name")) }
+    let main = field(plan, "packages").at(0) ?? .Null
+    if !core_among(names, "rend") { fail Invalid { message: "${explain_text(main, "home")}/package.blood needs Dep { name: \"rend\" }" } }
+    let at = members[0].clone()
+    if files.contains("$at/src/$PLAYER_FILE") { fail Invalid { message: "$PLAYER_FILE is reserved for the generated session" } }
+    let deps: Vec<str> = []
+    for dep in player_items(main, "deps") { deps.push(explain_text(dep, "name")) }
+    if player_streams(job) || player_adaptive(job.project) {
+        if core_among(names, "image_stream") || core_among(members, STREAM_HOME) { fail Invalid { message: "image_stream belongs to the picture loader" } }
+        player_stream_files(job, mut files)?
+        deps.push("image_stream")
+        members.push(STREAM_HOME.clone())
+    }
+    if job.developer == "press" {
+        // Only this one file. The rest of the worker needs threads and a clock.
+        if core_among(names, "trials") { fail Invalid { message: "The package name trials belongs to the worker" } }
+        files.insert("$STAGE_WORKER/package.blood", player_manifest("trials", [], ""))
+        files.insert(PLAYER_PRESS.clone(), path_read(path_join(job.root, PLAYER_PRESS))?)
+        deps.push("trials")
+        members.push(STAGE_WORKER.clone())
+    }
+    let stage = PlayerStage { files, members, at, deps }
+    player_away(mut stage)
+    // Admits the generated exports and no others.
+    stage.files.insert("${stage.at}/package.blood", player_manifest(job.name, stage.deps, ", entry: \"${job.name}.rend_open\", ffi: Ffi { symbols: [\"rend_*\"] }"))
+    stage.files.insert("workspace.blood", stage_workspace(stage.members))
+    stage
+}
+
+/// Blood 0.0.19 takes a package below a folder called tests for a test. It then exports nothing but the entry, so
+/// such a game is built under another name.
+priv fn player_away(mut stage: PlayerStage) {
+    let members: Vec<str> = []
+    for member in stage.members {
+        let moved = "/$member/".replace("/tests/", "/checks/")
+        moved = moved[1..moved.len() - 1].clone()
+        if moved != member {
+            let paths: Vec<str> = []
+            for path in stage.files.keys_view() { if path.starts_with("$member/") { paths.push(path.clone()) } }
+            for path in paths {
+                let text = stage.files.lookup(path) ?? ""
+                let _ = stage.files.remove(path)
+                stage.files.insert("$moved${path[member.len()..]}", text)
+            }
+            if stage.at == member { stage.at = moved.clone() }
+        }
+        members.push(moved)
+    }
+    stage.members = members
+}
+
+/// Finds the compiler and gives it the linker of this checkout. A caller sets what a device needs from outside.
+priv fn player_tools(root: str, target: str) -> PlayerTools needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+    let env: Vec<str> = []
+    let known: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name == "BLOOD_CPU" && player_module(target) { continue }
+        if !name.is_empty() { env.push("$name=$value") }
+        if !value.is_empty() { known.push(name.clone()) }
+    }
+    // As the launcher does, so that a build is the same whoever asks for it.
+    let clang = "$root/.rend/llvm/bin/clang"
+    if !core_among(known, "BLOOD_CC") && path_exists(clang) { env.push("BLOOD_CC=$clang") }
+    let linker = "$root/.rend/llvm/bin/wasm-ld"
+    if !core_among(known, "BLOOD_WASM_LD") && path_exists(linker) { env.push("BLOOD_WASM_LD=$linker") }
+    // The portable player's interpreter has no vectors.
+    if target == "portable" { env.push("BLOOD_CPU=-mno-simd128") }
+    let compiler = std.os.env("REND_BLOOD") ?? ""
+    if compiler == "" { compiler = player_ask("$root/rend", ["blood-path"], root, env)? }
+    PlayerTools { compiler, env }
+}
+
+/// What a program answers.
+priv fn player_ask(program: str, args: Vec<str>, root: str, env: Vec<str>) -> str needs { std.sys.Process } fails { Invalid } {
+    let found = build_run(program, args, root, .Some(env.clone()))?
+    if found.killed || found.status != 0 {
+        let reason = found.err.trim()
+        fail Invalid { message: if reason == "" { "$program ${std.text.join(args, " ")} failed" } else { reason.replace("rend: ", "") } }
+    }
+    found.out.trim().clone()
+}
+
+/// The compiler and linker that a build would use. Names a missing linker or an old Clang before anything else happens.
+priv fn player_linker(root: str, module: bool, by: PlayerTools) -> Vec<str> needs { std.sys.Process } fails { Invalid } {
+    [line.clone() for line in player_ask("$root/rend", ["tools", if module { "wasm" } else { "native" }], root, by.env)?.split("\n")]
+}
+
+/// The compiler, the linker and what both read from the environment.
+priv fn player_identity(root: str, module: bool, by: PlayerTools) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let rows: Vec<str> = [build_stamp(by.compiler)?]
+    let linker = player_linker(root, module, by)?
+    let program = if module { linker[linker.len() - 1].clone() } else if player_mac() { "xcrun" } else { linker[0].clone() }
+    rows.push(player_ask(program, if program == "xcrun" { ["clang", "--version"] } else { ["--version"] }, root, by.env)?)
+    let env: Vec<str> = []
+    for entry in by.env {
+        let name = entry.split("=")[0]
+        if name == "BLOOD" || name.starts_with("BLOOD_") || core_among(PLAYER_ENV, name) { env.push(entry.clone()) }
+    }
+    env.sort()
+    rows.append_cloned(env)
+    rows
+}
+
+/// Runs the compiler in the workspace of a build.
+priv fn player_blood(by: PlayerTools, cwd: str, args: Vec<str>) -> BuildRun needs { std.sys.Process } fails { Invalid } {
+    build_run(by.compiler, args, cwd, .Some(by.env.clone()))?
+}
+
+/// Writes game.h and game.a for "native", game.h and a library for a device, or game.wasm for "web" and "portable",
+/// into `dir`. A typed game also gets world.json, which describes its World, and a module is only built when every
+/// byte of that world is its own. The sources are staged in `room`, which a caller who may have to stop this can
+/// remove.
+priv fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: str, room: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let _ = player_linker(job.root, player_module(job.target), by)?
+    let work = "$room/stage-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    build_make(work)?
+    let made = try { player_make(job, stage, by, dir, work)? }
+    build_clear(work)?
+    match made {
+        .Ok(_) => (),
+        .Err(Invalid { message }) => fail Invalid { message: message.clone() },
+    }
+}
+
+priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: str, work: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Invalid } {
+    build_sync(work, stage.files)?
+    let defines = player_defines(job, by, work)?
+    build_write("$work/${stage.at}/src/$PLAYER_FILE", "${player_text(job, defines)?}${player_stream_tail(job)}")?
+    build_make(dir)?
+    let device = player_device(job.target)
+    let header = "$dir/game.h"
+    let module = player_module(job.target)
+    let args: Vec<str> = ["build", "${job.name}.rend_open", "--release"]
+    if module {
+        for flag in ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"] { args.push(flag.clone()) }
+    } else {
+        for flag in ["--opt", "3", "--emit"] { args.push(flag.clone()) }
+        if device is .Some(known) {
+            for flag in [known.emit, "--target", known.triple] { args.push(flag.clone()) }
+        } else {
+            args.push("staticlib")
+            if player_mac() { args.push("--lto"); args.push("thin") }
+        }
+        args.push("--rt-prefix")
+        args.push("game")
+    }
+    if job.typed || !module { args.push("--emit-header"); args.push(header.clone()) }
+    let file = "$dir/${player_output(job.target)}"
+    args.push("-o")
+    args.push(file.clone())
+    let built = player_blood(by, work, args)?
+    if built.killed || built.status != 0 {
+        let reason = "${built.out}${built.err}".trim()
+        fail Invalid { message: if reason == "" { "The compiler was stopped" } else { "Blood build failed\n$reason" } }
+    }
+    if built.err.trim() != "" { std.sys.Stdio.eprintln(built.err.trim()) }
+    if player_size(file) == 0 { fail Invalid { message: "The compiler wrote no ${player_output(job.target)}" } }
+    if job.typed {
+        let text = path_read(header)?
+        if module { player_check(job, player_bytes(file)?, text)? } else { let _ = typed_shape(job.project, text)? }
+        build_write("$dir/world.json", "${player_describe(job, text)}\n")?
+    }
+    // Players hold every world and picture as words, so they see one interface whatever its type.
+    if !module && (job.typed || player_quads(job.project)) { build_write(header, player_words(path_read(header)?))? }
+}
+
+/// The folder of a finished build under .rend/pixels. It is made now if anything that goes into it changed.
+priv fn player_built(job: PlayerJob) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let stage = player_files(job)?
+    let by = player_tools(job.root, job.target)?
+    let home = "${job.root}/.rend/pixels"
+    let first = true
+    kept_folder("$home/${job.name}/${job.target}", explain_text(job.project, "title"), || {
+        // Read the files again only for the second question.
+        let now = if first { player_key(job, stage, by)? } else { player_key(job, player_files(job)?, by)? }
+        first = false
+        now
+    }, { dir => player_compile(job, stage, by, dir, home)? })?
+}
+
+/// The folder of a finished build whose module is not larger than a player accepts.
+priv fn player_checked(root: str, project: std.json.Value, target: str, developer: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let to = player_built(player_job(root, project, target, developer))?
+    if player_module(target) && player_size("$to/game.wasm") > PLAYER_LIMIT { fail Invalid { message: "game.wasm exceeds 8 MiB" } }
+    to
+}
+
+/// Names everything that decides what a build becomes, and the code here that writes and checks it.
+priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let rows: Vec<str> = [job.target.clone(), job.developer.clone(), job.project.encode()]
+    rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
+    rows.append_cloned(kept_code(job.root, ["typed.", "player_", "wasm_"])?)
+    rows.push(path_read("${job.root}/$PLAYER_TEMPLATE")?)
+    for name in build_names(stage.files) { rows.push(name.clone()); rows.push(stage.files.lookup(name) ?? "") }
+    kept_hash(rows)
+}
+
+/// Which of the functions that this build could use the game has. Fails if it lacks one that it needs.
+priv fn player_defines(job: PlayerJob, by: PlayerTools, work: str) -> Vec<str> needs { std.sys.Process } fails { Invalid } {
+    let needed = player_required(job)
+    let asked = needed.clone()
+    if !job.typed {
+        for hook in PLAYER_OPTIONAL { if !core_among(asked, hook) { asked.push(hook.clone()) } }
+        for hook in ["spectator", "outcome"] { if !core_among(asked, hook) { asked.push(hook.clone()) } }
+    }
+    let args: Vec<str> = ["show", "--json", "--sig"]
+    for hook in asked { args.push("${job.name}.$hook") }
+    let shown = player_blood(by, work, args)?
+    let report = std.json.Value.parse(shown.out) ?? .Null
+    // A symbol that does not exist ends it with 2, which is an answer here.
+    if shown.killed || (shown.status != 0 && shown.status != 2) || report is .Null {
+        let lines = stage_strings(field(report, "diagnostics"))
+        lines.push(shown.err.trim().clone())
+        fail Invalid { message: "Blood could not read ${job.home}\n${std.text.join(lines, "\n")}".trim().clone() }
+    }
+    let defines: Vec<str> = []
+    // One symbol comes without a list.
+    let items = player_items(report, "items")
+    if !has(report, "items") { items.push(report.clone()) }
+    for item in items {
+        let name = explain_text(item, "name")
+        if name.starts_with("${job.name}.") { defines.push(name[job.name.len() + 1..].clone()) }
+    }
+    if !job.typed && player_asks(job.project, "demo") && !core_among(defines, "spectator") && field(job.project, "policies").len() > 0 && job.developer == "" {
+        needed.push("outcome")
+    }
+    if player_quads(job.project) && core_among(defines, "prepare_quads") { defines.push("prepare") }
+    let missing: Vec<str> = []
+    for hook in needed { if !core_among(defines, hook) { missing.push(hook.clone()) } }
+    if missing.len() > 0 {
+        let typed = if job.typed { ". A game that keeps its world in numbered words says how many with words in export.json" } else { "" }
+        fail Invalid { message: "${job.home} must define ${std.text.join(missing, ", ")} in namespace ${job.name}$typed" }
+    }
+    defines
+}
+
+/// The things in a list of the settings.
+priv fn player_items(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let list = field(value, key)
+    [list.at(i) ?? .Null for i in 0..list.len()]
+}
+
+priv fn player_mac() -> bool { std.os.target() == .MacOs }
+
+/// The file that a build ends in.
+priv fn player_output(target: str) -> str {
+    if player_module(target) { return "game.wasm" }
+    if player_device(target) is .Some(device) { device.file.clone() } else { "game.a" }
+}
+
+priv fn player_size(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_bytes(path))?.len } catch { std.sys.IoError { .. } => 0 }
+}
+
+priv fn player_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "open", path) }
+}
+
+/// Writes the pointers to a world or a picture in the declarations of a header as pointers to words.
+priv fn player_words(header: str) -> str {
+    let lines: Vec<str> = []
+    for line in header.split("\n") {
+        if !player_exported(line) { lines.push(line.clone()); continue }
+        let parts: Vec<str> = []
+        let pieces = line.split(" *")
+        for i in 0..pieces.len() {
+            let from = pieces[i].len()
+            while from > 0 && player_letter(pieces[i].byte(from - 1)) { from -= 1 }
+            let word = pieces[i][from..].clone()
+            let ours = i + 1 < pieces.len() && ((word.ends_with("_World") && word.len() > 6) || (word.ends_with("_Canvas") && word.len() > 7))
+            parts.push(if ours { "${pieces[i][..from]}uint32_t" } else { pieces[i].clone() })
+        }
+        lines.push(std.text.join(parts, " *"))
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn player_letter(byte: u8) -> bool { byte == 95 || (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) }

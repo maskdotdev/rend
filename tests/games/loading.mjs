@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url"
 import { pageHost } from "../../tools/lib/embed.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { difference, loadPlaywright } from "../../tools/pixels/pictures.mjs"
+import { share } from "../pixels/sharing.mjs"
 
 process.chdir(root)
 process.env.BLOOD = execFileSync("./rend", ["blood-path"], { encoding: "utf8" }).trim()
@@ -19,8 +20,8 @@ const words = (...data) => new Uint32Array(data)
 const both = words(4, 4, 0, 1, 1, 2)
 
 try {
-  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib", "tools/shade",
-    "platform/course", "platform/quads", "tools/preview", "tools/art/pack.mjs", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
+  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
+    "platform/course", "platform/quads", "tools/preview", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine", "platform/quads"] }\n')
@@ -222,14 +223,12 @@ async function headless(readGame, machine, game, world) {
   const build = await load("pixels/build")
   await assert.rejects(build.native(game), /--target macos/)
   assert((await build.wasm(game, false, true)).endsWith("game.wasm"))
-  const { players } = await load("export/targets")
-  for (const row of players(game)) {
+  const { projects } = await load("export/resolver")
+  for (const row of projects("targets", [""], game)) {
     assert.equal(row.player, ["web", "online"].includes(row.target) ? "session" : "portable")
   }
-  const { inspect, make } = await load("pixels/export")
-  const artifact = join(dir, "download.html"), target = { name: "web", arch: "wasm32" }
-  const { downloadBytes } = await make(game, target, 1, artifact)
-  const check = project => inspect(project, { target: "web", arch: target.arch, version: 1, artifact }, null, () => {})
+  const artifact = join(dir, "download.html"), { downloadBytes } = build.exportPage(game, "web", 1, artifact)
+  const check = project => build.openPage(project, "web", 1, artifact)
   assert.throws(() => check({ ...game, downloadLimit: downloadBytes - 1 }), /must stay under/)
   const page = readFileSync(artifact, "utf8")
   await strips(page)
@@ -246,10 +245,8 @@ async function headless(readGame, machine, game, world) {
   assert.throws(() => check(game), /multiples of 8/)
   writeFileSync(artifact, page.replace('id="picture6"', 'id="missing"'))
   assert.throws(() => check(game), /missing pictures/)
-  const { share } = await load("pixels/share")
-  const server = await share(["walk"])
+  const server = await share(["walk"], { home: join(dir, "runs"), from: dir })
   try {
-    await server.ready
     const file = (await build.picturePaths(game))[0], url = server.url + "/walk/"
     const served = await fetch(url)
     assert.match(served.headers.get("Content-Security-Policy"), /worker-src blob:/)

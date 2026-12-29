@@ -95,8 +95,3 @@ priv fn pack_mip(page: [u8], width: u64, mut out: std.bytes.Bytes) {
         start = end
     }
 }
-
-priv fn bake_request(input: [u8]) -> Vec<u8> fails { Invalid } {
-    if input.len() < 3 || (input[1] > 4 && input[1] != 9 && input[1] != 11 && input[1] != 12) { fail packet_invalid("Missing GPU page") }
-    bake_gpu(input[2..],input[0].to_u32(),input[1]&7,input[1] >= 8)?
-}

@@ -1,0 +1,122 @@
+namespace projects
+
+/// Plays rounds without a module. `went` has one letter for how the game stands after each tick.
+priv fn runs_told(went: str, keys: [u32]) -> str {
+    let t = RunsTurns {}
+    for i in 0..went.len() {
+        runs_press(mut t, i, if i < keys.len() { keys[i] } else { 0 }, 2)
+        let _ = runs_turn(mut t, i, match went.byte(i) { 'w' => "win", 'l' => "loss", _ => "running" })
+    }
+    let ends = std.text.join(["${end.outcome} ${end.from}-${end.at}" for end in t.ends], ", ")
+    "$ends; ${t.before}; ${t.idle ?? 99}"
+}
+
+test "a round begins with a key and ends once" {
+    // A pointer that moves, which has the key 2, begins nothing.
+    assert runs_told("rrrrl", [0, 2, 1]) == "loss 2-5; loss; 2"
+    // A win that turns into a loss is one end. A key held through it begins the next round.
+    assert runs_told("rwwllrrl", [1, 0, 0, 0, 0, 1]) == "loss 0-4, loss 5-8; loss; 0"
+    assert runs_told("rlrl", [1, 1, 0, 1]) == "loss 0-2, loss 3-4; loss; 0"
+    assert runs_told("rlrl", [1, 1, 1, 0]) == "loss 0-2, loss 2-4; loss; 0"
+    // One that ends with nobody at the keys has only its last tick.
+    assert runs_told("rrw", []) == "win 2-3; win; 99"
+    assert runs_told("rrr", []) == "; running; 99"
+}
+
+test "visits sort by the time at which they opened" {
+    assert runs_visit(1500000000001, "ffffffff") < runs_visit(1500000000002, "00000000")
+    assert runs_visit(1500000000123, "0a1b2c3d") == "20170714-024000123-0a1b2c3d"
+    for ms in [0i64, 951782399999, 951782400000, 1735689599999, 4102444800000] {
+        let visit = runs_visit(ms, "0a1b2c3d")
+        assert runs_is_visit(visit) && runs_opened(visit) == ms
+    }
+    assert runs_stamp(951782399999, "-", ":", "T", ".") == "2000-02-28T23:59:59.999"
+    for text in ["", "20170714-024000123-0a1b2c3", "20170714-024000123-0a1b2c3D", "2017071x-024000123-0a1b2c3d", "20170714 024000123-0a1b2c3d", "20170714-024000123-../../x"] {
+        assert !runs_is_visit(text)
+    }
+}
+
+priv const RUNS_SENT: str = r#"{"visit":"20170714-024000123-0a1b2c3d","run":2,"copy":5,"rules":"0123456789abcdef01234567","player":"89abcdef","over":true,"began":1500,"last":9000,"marks":[{"at":999,"says":"Fun","text":"a ü 🎈"},{"at":1,"says":"Dull","practice":true}],"screen":{"width":844,"height":390,"touch":true},"tape":"@"}"#
+
+/// A game whose stage always has one size.
+priv fn runs_moth() -> std.json.Value {
+    std.json.Value.parse(SINGLE_TYPED.replace("\"screen\":{\"min\":[300,200],\"max\":[1920,1080],\"kind\":1},", "")) ?? .Null
+}
+
+priv fn runs_example() -> str {
+    let file = tape_file(0x3148544d, 0, [[1, 2, 3, 40]], [])
+    RUNS_SENT.replace("@", html_base64(tape_bytes(file)))
+}
+
+/// What the check says about a run in which `old` became `new`: why it refuses, or nothing.
+priv fn runs_judged(old: str, new: str) -> str {
+    let sent = runs_example()
+    if old != "" && !sent.contains(old) { return "nothing to replace" }
+    try {
+        let _ = runs_check(runs_moth(), std.json.Value.parse(sent.replace(old, new))?)?
+        ""
+    } catch {
+        Invalid { message } => message,
+        std.json.Bad { .. } => "bad json"
+    }
+}
+
+test "only a run that a page can have sent is kept" {
+    assert runs_judged("\"over\":true", "\"over\":true") == ""
+    for (old, new, says) in [
+        ("-0a1b2c3d", "-../../xx", "an unknown visit"), ("\"visit\"", "\"visits\"", "no visit"), ("0123456789ab", "../../789abc", "unknown rules"),
+        ("\"89abcdef\"", "\"Ana Perez\"", "an unknown player"), ("\"run\":2", "\"run\":\"1/../x\"", "no run"), ("\"run\":2", "\"run\":10000", "no run"),
+        ("\"run\":2", "\"run\":1.5", "no run"), ("\"copy\":5", "\"copy\":-1", "no copy"), ("1500", "2592000001", "no beginning"), ("9000", "null", "no end"),
+        ("\"Fun\"", "\"<b>\"", "an unknown word"), ("a ü 🎈", std.text.repeat("🎈", 101), "no text"), ("\"marks\":[", "\"other\":[", "no list of marks"),
+        ("\"marks\":[", "\"marks\":[${std.text.repeat("0,", 199)}", "no list of marks"), ("844", "100001", "no width"), ("\"screen\"", "\"display\"", "no width"),
+        ("\"tape\":\"", "\"tape\":\"*", "no recording"), ("\"tape\"", "\"tap\"", "no recording"), ("}],", "}],\"error\":\"${std.text.repeat("x", 501)}\",", "no error")
+    ] { assert runs_judged(old, new) == "The page sent $says" }
+    assert runs_judged("a ü 🎈", std.text.repeat("🎈", 100)) == ""
+    assert runs_judged("\"tape\":\"T", "\"tape\":\"U") == "Replay file is not in MTH1 format"
+}
+
+test "a note says when, where and under which rules" {
+    let project = runs_moth()
+    let (note, bytes) = runs_check(project, std.json.Value.parse(runs_example())?)?
+    assert bytes == tape_bytes(tape_file(0x3148544d, 0, [[1, 2, 3, 40]], []))
+    // A mark behind the end stands at the end.
+    let text = runs_encode(project, note)
+    assert text == r#"{
+  "format": 1,
+  "game": "moth",
+  "visit": "20170714-024000123-0a1b2c3d",
+  "run": 2,
+  "copy": 5,
+  "rules": "0123456789abcdef01234567",
+  "metrics": [
+    "hits",
+    "far"
+  ],
+  "player": "89abcdef",
+  "inputs": 40,
+  "over": true,
+  "left": false,
+  "began": 1500,
+  "last": 9000,
+  "marks": [
+    {
+      "at": 40,
+      "says": "Fun",
+      "text": "a ü 🎈"
+    },
+    {
+      "at": 1,
+      "says": "Dull",
+      "practice": true
+    }
+  ],
+  "screen": {
+    "width": 844,
+    "height": 390,
+    "touch": true
+  }
+}
+"#
+    let back = runs_note(std.json.Value.parse(text)?, "f")
+    assert runs_encode(project, back) == text && runs_started(back) == "2017-07-14T02:40:01.623Z"
+}

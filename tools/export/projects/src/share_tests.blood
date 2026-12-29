@@ -1,0 +1,160 @@
+namespace projects
+
+priv const SHARE_OWN: str = "http://127.0.0.1:8460"
+
+priv fn share_example() -> Share {
+    Share {
+        root: "/r", url: SHARE_OWN, key: "secret", flag: "top", home: "/runs",
+        games: [ShareGame { name: "moth", home: "examples/moth" }, ShareGame { name: "fern", home: "../fern" }]
+    }
+}
+
+priv fn share_moth() -> SharePage { SharePage { project: runs_moth(), rules: "0123456789abcdef01234567", html: [b for b in std.bytes.of_str("<p>a game\n")] } }
+
+/// Asks the way a page at that address does, except for what `more` changes. Says what came back.
+priv fn share_ask(mut s: Share, more: ServeRequest) -> str needs { std.sys.Fs, std.sys.Env } {
+    let request = more.clone()
+    if request.method == "" { request.method = "GET" }
+    if request.host == "" { request.host = "127.0.0.1:8460" }
+    let reply = share_route(mut s, request) ?? return "waits"
+    "${reply.status} ${reply.body.to_str() ?? "?"}"
+}
+
+test "share: another name for this computer gets nothing" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { std.sys.MemFs } {
+        let s = share_example()
+        assert share_ask(mut s, ServeRequest { path: "/moth/" }) == "waits"
+        for host in ["127.0.0.1", "localhost:8460", "evil.example", "127.0.0.1:84600"] { assert share_ask(mut s, ServeRequest { path: "/", host: host.clone() }) == "403 Origin refused." }
+        for origin in ["null", "", "http://localhost:8460", "https://127.0.0.1:8460"] {
+            assert share_ask(mut s, ServeRequest { path: "/moth/", origin: .Some(origin.clone()) }) == "403 Origin refused."
+        }
+        for path in ["", "//", "/moth", "/moss/", "/moth/other", "/moth/run/", "/../moth/", "/moth/files/", "/moth/files/../secret", "/favicon.ico", "/export.json"] {
+            assert share_ask(mut s, ServeRequest { path: path.clone() }) == "404 Not found."
+        }
+        assert share_ask(mut s, ServeRequest { method: "POST", path: "/moth/" }) == "405 Not allowed."
+        assert share_ask(mut s, ServeRequest { method: "POST", path: "/" }) == "404 Not found."
+        assert share_ask(mut s, ServeRequest { path: "/moth/run", origin: .Some(SHARE_OWN) }) == "405 Not allowed."
+        // A form of another site can post, but not JSON and not without saying where it comes from.
+        assert share_ask(mut s, ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "text/plain" }) == "403 Refused."
+        assert share_ask(mut s, ServeRequest { method: "POST", path: "/moth/run", kind: "application/json" }) == "403 Refused."
+        assert s.queue.len() == 1 && s.said.is_empty()
+    } }
+}
+
+test "share: the list names only what can be played" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { std.sys.MemFs } {
+        let s = share_example()
+        assert !share_ask(mut s, ServeRequest { path: "/" }).contains("<a ")
+        s.games[0].page = .Some(share_moth())
+        s.games[1].broken = "no"
+        let list = share_ask(mut s, ServeRequest { path: "/" })
+        assert list.contains("<a href=\"/moth/\">") && !list.contains("fern")
+    } }
+    let project = std.json.Value.parse(r#"{"name":"moth","display":"<i>Moth</i>","description":"\"A\" & 'B'"}"#)?
+    assert share_link(project) == "<a href=\"/moth/\"><b>&#60;i&#62;Moth&#60;/i&#62;</b><p>&#34;A&#34; &#38; &#39;B&#39;</p></a>"
+}
+
+priv fn share_queued(s: Share) -> str { std.text.join(["${s.games[job.game].name}:${std.text.join(["$link" for link in job.links], "+")}" for job in s.queue], " ") }
+
+test "share: people come before the first builds and wait together" {
+    let s = share_example()
+    s.queue = [ShareJob { game: 0 }, ShareJob { game: 1 }]
+    share_wait(mut s, 1, 7)
+    assert share_queued(s) == "fern:7 moth:"
+    share_wait(mut s, 0, 8)
+    share_wait(mut s, 1, 9)
+    assert share_queued(s) == "fern:7+9 moth:8"
+    // One that runs has left the queue. It may have read the rules before the last edit, so nobody joins it.
+    let _ = s.queue.remove(0)?
+    share_wait(mut s, 1, 10)
+    assert share_queued(s) == "moth:8 fern:10"
+}
+
+test "share: everyone who waited gets the page, or the last one that built" {
+    provide { std.sys.Random.Fixed } { provide { std.sys.Clock.Test } {
+        let s = share_example()
+        let bad = share_built(mut s, ShareJob { game: 0, links: [3] }, ShareBuilt { wrong: "\none\ntwo\nthree\nfour" })
+        assert bad.len() == 1 && bad[0].0 == 3 && bad[0].1.status == 503 && (bad[0].1.body.to_str() ?? "") == "moth could not be built. The terminal says why."
+        assert s.said == ["moth is not offered. one two three"] && s.games[0].tried && !s.games[1].tried
+        let good = share_built(mut s, ShareJob { game: 0, links: [4, 5] }, ShareBuilt { page: .Some(share_moth()) })
+        assert good.len() == 2 && good[1].0 == 5
+        let page = good[0].1.body.to_str() ?? ""
+        let start = "<p>a game\n<script type=\"application/json\" id=\"playtest\">"
+        assert page.starts_with(start) && page.ends_with("</script>\n")
+        let data = std.json.Value.parse(page[start.len()..page.len() - 10])?
+        let visit = explain_text(data, "visit")
+        assert runs_is_visit(visit) && visit.ends_with("-${std.enc.hex_str(std.rand.stream_bytes(0, 4))}") && core_keys(data) == ["game", "rules", "visit", "pass", "flag"]
+        assert explain_text(data, "pass") == share_pass("secret", "moth", visit) && explain_text(data, "flag") == "top"
+        // The same mistake is told once, and the page before it stays.
+        for _ in 0..2 {
+            let kept = share_built(mut s, ShareJob { game: 0, links: [6] }, ShareBuilt { wrong: "five" })
+            assert kept[0].1.status == 200
+        }
+        assert s.said == ["moth is not offered. one two three", "moth keeps its last page. five"]
+    } }
+}
+
+test "share: a page can only send runs of its own visit" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { provide { std.sys.MemFs } {
+        let s = share_example()
+        s.games[0].page = .Some(share_moth())
+        let visit = "20170714-024000123-0a1b2c3d"
+        let sent = runs_example()
+        let send = ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "application/json" }
+        for pass in ["", share_pass("secret", "fern", visit), share_pass("other", "moth", visit), share_pass("secret", "moth", "20170714-024000123-0a1b2c3e")] {
+            let one = send.clone()
+            one.body.push_str("{\"pass\":\"$pass\",${sent[1..]}")
+            assert share_ask(mut s, one) == "400 Refused."
+        }
+        let odd = send.clone()
+        odd.body.push_str("{")
+        assert share_ask(mut s, odd) == "400 Refused."
+        assert s.said.len() == 5 && s.said[0] == "moth refused a run. The page was opened for another visit" && s.said[4] == "moth refused a run. The page sent no JSON"
+        assert !path_exists("/runs/moth")
+        send.body.push_str("{\"pass\":\"${share_pass("secret", "moth", visit)}\",${sent[1..]}")
+        assert share_ask(mut s, send) == "200 "
+        assert s.said[5] == "moth $visit run 2, 0.7 s, over, Fun, Dull"
+        let project = runs_moth()
+        let notes = runs_notes(project, "/runs/moth")?
+        assert notes.len() == 1 && notes[0].file == "/runs/moth/$visit-2.moth" && notes[0].copy == 5
+        assert std.sys.Fs.read(notes[0].file)? == tape_bytes(tape_file(0x3148544d, 0, [[1, 2, 3, 40]], []))
+        // An old copy is taken and changes nothing.
+        let late = ServeRequest { method: "POST", path: "/moth/run", origin: .Some(SHARE_OWN), kind: "application/json" }
+        late.body.push_str("{\"pass\":\"${share_pass("secret", "moth", visit)}\",${sent.replace("\"copy\":5", "\"copy\":4").replace("Fun", "Unfair")[1..]}")
+        assert share_ask(mut s, late) == "200 " && s.said.len() == 6 && runs_notes(project, "/runs/moth")?[0].marks[0].says == "Fun"
+    } }
+}
+
+test "share: what a stranger wrote cannot steer a terminal" {
+    assert share_line("a\u{1b}[31mb\r\nü🎈c") == "a [31mb    c"
+    assert share_line(std.text.repeat("é", 300)).len() == 200
+    assert share_same("", "") && share_same("ab", "ab") && !share_same("ab", "ac") && !share_same("ab", "abc") && !share_same("ab", "Ab")
+}
+
+priv fn share_told(args: [str]) -> str {
+    try {
+        let a = share_args(args)?
+        if a.help { return "help" }
+        "${std.text.join(a.words, "+")} ${share_address(a, ["192.168.0.4"])?.text()} ${a.flag}"
+    } catch { Invalid { message } => message }
+}
+
+test "share: the arguments name one address of this computer" {
+    assert share_told([]) == " 127.0.0.1:8460 top-left"
+    assert share_told(["moth", "--port=0", "--flag", "top", "../fern", "--host", "192.168.0.4"]) == "moth+../fern 192.168.0.4:0 top"
+    assert share_told(["--host", "fe80::1", "--", "--odd"]) == "--odd [fe80::1]:8460 top-left"
+    assert share_told(["-h", "--nothing"]) == "help"
+    for host in ["0.0.0.0", "::", "localhost", "", "1.2.3", "0"] { assert share_told(["--host=$host"]) == "--host needs one address of this computer, such as 192.168.0.4" }
+    assert share_told(["--flag", "right"]) == "--flag needs a place from top-left, top, bottom-left, bottom-right"
+    assert share_told(["--name", "x"]) == "share has no --name option. See ./rend share --help"
+    assert share_told(["--host"]) == "--host needs a value"
+    assert share_told(["--port", "65536"]).contains("port")
+}
+
+test "share: the secret of a checkout is made once" {
+    provide { std.sys.Random.Fixed } { provide { std.sys.MemFs } {
+        let first = share_secret("/runs")?
+        assert first == std.enc.hex_str(std.rand.stream_bytes(0, 32)) && first.len() == 64
+        assert share_secret("/runs")? == first
+    } }
+}

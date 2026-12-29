@@ -4,7 +4,8 @@ import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { deflateSync } from "node:zlib"
-import { canvasCells, pictureCells } from "../tools/art/pack.mjs"
+import { readPictureCells } from "../tools/export/resolver.mjs"
+import { canvasCells } from "./canvas-art.mjs"
 
 const write = process.argv.includes("--write")
 mkdirSync(".rend", { recursive: true })
@@ -22,7 +23,7 @@ try {
       const { type } = await canvasCells(project)
       assert.equal(type.length, 95)
       if (!write) {
-        assert.deepEqual((await pictureCells(project)).type, type)
+        assert.deepEqual(readPictureCells(project).type, type)
         continue
       }
       const raw = Buffer.concat(type.flatMap(({ width, height, advance, mask }) => {

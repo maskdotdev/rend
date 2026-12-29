@@ -1,0 +1,135 @@
+// The recording format of a project, written into the code that a web player reads and writes recordings with.
+namespace projects
+
+priv const HTML_TAPE: str = "platform/web/pixel-tape.mjs"
+priv const HTML_TICKS: u64 = 216000 // one hour at 60 ticks per second
+priv const HTML_MESSAGES: u64 = 2 << 20 // words of messages in one run
+/// Kinds of messages that the engine sends itself, as in engine/src/play.blood.
+priv const HTML_FINGERS: u64 = 2
+priv const HTML_TOLD: u64 = 6
+priv const HTML_SAVED: u64 = 7
+
+/// Declares Tape, openTape and worldHash in the module of a page. Settings in place of `format.name` let the minifier
+/// fold them, as if the player had been written for one game.
+priv fn html_tape(project: std.json.Value, source: str) -> str fails { Invalid } {
+    let format = html_format(project)
+    let player = "(${html_inline(html_export(HTML_TAPE, source, "pixelTape")?, format)?})()"
+    if draw_truthy(field(project, "messages")) {
+        player = "(${html_inline(html_export(HTML_TAPE, source, "messageTape")?, format)?})($player)"
+    }
+    "const { Tape, openTape, worldHash } = $player;\n"
+}
+
+/// The settings of the format by the names that pixel-tape.mjs reads. tapeFormat in tools/pixels/tape.mjs lists the same
+/// ones for the tools and the C players.
+priv fn html_format(project: std.json.Value) -> std.json.Value {
+    let magics = stage_strings(field(field(project, "tape"), "magic"))
+    let messages = field(project, "messages")
+    let screen = field(project, "screen")
+    let typing = field(project, "typing")
+    let pictures = field(project, "pictures")
+    let saved = typed_whole(field(project, "save"), "words")
+    let told = typed_whole(field(messages, "server"), "message")
+    let kinds = Vec.filled<u64>(16, 0)
+    if draw_truthy(screen) { kinds[typed_whole(screen, "kind")] = typed_whole(screen, "words") }
+    if saved > 0 { kinds[HTML_SAVED] = saved }
+    if draw_truthy(field(project, "fingers")) { kinds[HTML_FINGERS] = typed_whole(project, "fingers") }
+    if draw_truthy(field(project, "wheel")) { kinds[STAGE_WHEEL] = 4 }
+    if draw_truthy(typing) { kinds[typed_whole(typing, "kind")] = typed_whole(typing, "words") }
+    if draw_truthy(pictures) { kinds[typed_whole(pictures, "kind")] = 2 * typed_whole(pictures, "places") }
+    if told > 0 { kinds[HTML_TOLD] = told }
+    let engine = std.json.object()
+    let words = 0u64
+    for kind in 0..kinds.len() {
+        if kinds[kind] == 0 { continue }
+        engine.push("$kind", std.json.Value.from_u64(kinds[kind]))
+        words += 2 + kinds[kind]
+    }
+    let width = typed_whole(project, "width")
+    let height = typed_whole(project, "height")
+    if draw_truthy(screen) {
+        width = typed_at(field(screen, "max"), 0)
+        height = typed_at(field(screen, "max"), 1)
+    }
+    // Ten bits per axis as in the first recordings. Larger surfaces borrow high bits from the length of a run.
+    let down = html_bits(width)
+    let run = down + html_bits(height)
+
+    let out = std.json.object()
+    out.push("names", string_value(std.text.join(magics, " or ")))
+    out.push("magics", media_list([std.json.Value.from_u64(packet_u32(std.bytes.of_str(name), 0)) for name in magics]))
+    let header = ["magic", "seed", "profile", "length", "finalHash", "checksum"]
+    for i in 0..header.len() { out.push("${header[i]}Word", std.json.Value.from_u64(i)) }
+    out.push("headerWords", std.json.Value.from_u64(header.len()))
+    out.push("yShift", std.json.Value.from_u64(down))
+    out.push("runShift", std.json.Value.from_u64(run))
+    out.push("ticks", std.json.Value.from_u64(HTML_TICKS))
+    if draw_truthy(messages) {
+        out.push("messageWords", field(messages, "words"))
+        out.push("queue", field(messages, "queue"))
+        out.push("messageLimit", std.json.Value.from_u64(HTML_MESSAGES))
+        out.push("engine", (move engine).finish())
+        out.push("engineWords", std.json.Value.from_u64(words))
+        out.push("first", std.json.Value.from_u64(if saved > 0 { HTML_SAVED } else { typed_whole(screen, "kind") }))
+    }
+    out.push("words", std.json.Value.from_u64(typed_whole(project, "words")))
+    out.push("width", std.json.Value.from_u64(width))
+    out.push("height", std.json.Value.from_u64(height))
+    out.push("keys", field(project, "keys"))
+    out.push("profile", field(field(project, "tape"), "profile"))
+    (move out).finish()
+}
+
+/// How many bits a place along a side takes, and at least ten.
+priv fn html_bits(side: u64) -> u64 {
+    let bits = 10u64
+    while 1u64 << bits.to_u32() < side { bits += 1 }
+    bits
+}
+
+/// The text of a function with each `format.name` replaced by its value.
+priv fn html_inline(text: str, format: std.json.Value) -> str fails { Invalid } {
+    let parts = text.split("format.")
+    let out: Vec<str> = [parts[0].clone()]
+    for i in 1..parts.len() {
+        let before = parts[i - 1]
+        let size = 0u64
+        while size < parts[i].len() && player_letter(parts[i].byte(size)) { size += 1 }
+        if size == 0 || !before.is_empty() && player_letter(before.byte(before.len() - 1)) {
+            out.push("format.")
+            out.push(parts[i].clone())
+            continue
+        }
+        let name = parts[i][0..size].clone()
+        if !has(format, name) { fail Invalid { message: "pixel-tape.mjs reads an unknown setting '$name'" } }
+        out.push(field(format, name).encode())
+        out.push(parts[i][size..].clone())
+    }
+    std.text.join(out, "")
+}
+
+/// The same settings for tape.blood, which reads recordings here and in the native recorder.
+priv fn tape_format(project: std.json.Value) -> TapeFormat {
+    let given = html_format(project)
+    let retired: Vec<TapeRetired> = []
+    let old = field(field(project, "tape"), "retired")
+    for name in core_keys(old) {
+        retired.push(TapeRetired { magic: packet_u32(std.bytes.of_str(name), 0).to_u32(), why: "This is a $name recording. ${explain_text(old, name)}" })
+    }
+    let engine = [typed_whole(field(given, "engine"), "$kind").to_u32() for kind in 0..16u64]
+    let magics = field(given, "magics")
+    TapeFormat {
+        magics: [typed_at(magics, i).to_u32() for i in 0..magics.len()], names: explain_text(given, "names"), retired,
+        keys: typed_whole(given, "keys").to_u32(), profile: typed_whole(given, "profile").to_u32(),
+        width: typed_whole(given, "width").to_u32(), height: typed_whole(given, "height").to_u32(),
+        down: typed_whole(given, "yShift").to_u32(), run: typed_whole(given, "runShift").to_u32(),
+        hears: draw_truthy(field(project, "messages")), queue: typed_whole(given, "queue").to_u32(),
+        words: typed_whole(given, "messageWords").to_u32(), engine, first: typed_whole(given, "first").to_u32(),
+    }
+}
+
+/// The greatest size of a recording, in whole MiB: six words, two for each tick, and the messages with their length.
+priv fn tape_room(project: std.json.Value) -> u64 {
+    let heard = if draw_truthy(field(project, "messages")) { HTML_MESSAGES + 1 } else { 0u64 }
+    ((6 + HTML_TICKS * 2 + heard) * 4 + (1 << 20) - 1) >> 20 << 20
+}

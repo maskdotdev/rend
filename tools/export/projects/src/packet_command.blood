@@ -2,7 +2,7 @@ namespace projects
 
 // A developer can build and inspect a presentation without the JS export hosts.
 // Publish only a complete block under its own digest, never over a project's artwork.
-priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Invalid } {
     let usage = "Usage: ./rend pack GAME [--art FILE.rpk] [--atlas FILE.png]\nPack a presentation or prepared artwork and print the path of its game.rpk."
     if args.is_empty() || args.len() % 2 == 0 { fail Invalid { message: usage } }
     if args[0] == "--help" || args[0] == "-h" { return usage }
@@ -26,7 +26,9 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
         index += 2
     }
     if needs_art && art.is_empty() {
-        let report = recipe_pack(root, found.home, game, false)?
+        let folder = path_join(root, found.home)
+        if media_recipe(folder)?.prepared { fail packet_invalid("Provide the recipe output with --art FILE.rpk") }
+        let report = recipe_pack(root, folder, game, false)?
         art = report.view_of()[32..].to_vec()
     }
     if needs_atlas && atlas == "" { fail packet_invalid("Provide the prepared page with --atlas FILE.png") }
@@ -38,6 +40,7 @@ priv fn packet_command(root: str, cwd: str, args: [str]) -> str needs { std.sys.
         if (std.sys.Fs.read(file) ?? []) != art { packet_publish(file, art)? }
         return file
     }
+    art_warn(root, game, atlas)?
     let raw = packet_block(root, game, art, atlas)?
     let folder = "${root}/.rend/pixels/${found.name}/packed/${build_hex(std.crypto.sha256(raw))}"
     build_make(folder)?

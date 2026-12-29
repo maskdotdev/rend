@@ -17,8 +17,7 @@ export const manifest = ({ name, deps }, extra = "") =>
   `Package { name: "${name}", caps: [], deps: [${deps.map(dep => `Dep { name: "${dep.name}" }`).join(", ")}]${extra} }\n`
 export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)} }\n`
 
-/** The game, the packages it needs, and every file of theirs that a build reads. In `tests` mode, the game
- *  keeps its test files and its own manifest, which declares what they may use. A package has its folder in `home`, and
+/** The game, the packages it needs, and every file of theirs that a build reads. A package has its folder in `home`, and
  *  in `at` the one it gets in a build's workspace. They only differ for a game outside this repository, which is built
  *  in games/NAME. The files go by that second path, and so does `edits`, the text to build in place of some of them. */
 export function sources({ name, home, edits, presentation, reader, save, screen, fingers, wheel, typing, pictures, messages }, mode = "game") {
@@ -26,9 +25,8 @@ export function sources({ name, home, edits, presentation, reader, save, screen,
   const staged = path => outside(path) ? join("games", name, relative(resolve(root, home), resolve(root, path))) : path
   const files = new Map()
   for (const found of packages) {
-    const own = mode === "tests" && found.home === home, settings = join(found.home, "package.blood")
     found.at = staged(found.home)
-    files.set(staged(settings), own ? read(settings) : manifest(found, found.cartridge
+    files.set(staged(join(found.home, "package.blood")), manifest(found, found.cartridge
       ? ', ffi: Ffi { symbols: ["rend_frame", "rend_step"] }' : ""))
     for (const path of found.paths) {
       const destination = staged(path)

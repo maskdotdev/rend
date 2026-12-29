@@ -1,8 +1,8 @@
 // node --test tests/pixels/prepared.mjs
 // Makes art with a small module in a private copy of the tools. Checks what reaches the game, which
-// changes run the module again, and what a recipe cannot name. Uses the native resolver and needs no canvas or network.
+// changes run the module again, and what a recipe cannot name. Needs no canvas or network.
 import assert from "node:assert/strict"
-import { execFile } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { delimiter, dirname, join } from "node:path"
 import { after, test } from "node:test"
@@ -14,11 +14,11 @@ const root = fileURLToPath(new URL("../../", import.meta.url))
 mkdirSync(join(root, ".rend"), { recursive: true })
 const dir = mkdtempSync(join(root, ".rend/prepared-test-"))
 after(() => rmSync(dir, { recursive: true, force: true }))
-for (const path of ["tools/pixels", "tools/art", "tools/lib", "platform/web"]) {
+for (const path of ["rend", "tools/art"]) {
   cpSync(join(root, path), join(dir, path), { recursive: true, filter: file => !file.includes("node_modules") })
 }
 
-// Keep the generated art private while reusing the real compiler and its cache.
+// Keep the generated art private while reusing the real sources.
 mkdirSync(join(dir, "tools/export"))
 for (const item of ["resolver.mjs", "projects"]) {
   symlinkSync(join(root, "tools/export", item), join(dir, "tools/export", item))
@@ -41,7 +41,7 @@ const icon = block(0, Buffer.from("icon"))
 const source = `import { appendFileSync, copyFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { name } from "./name.mjs"
-import { artGenerator } from "../../tools/pixels/build.mjs"
+import { artGenerator } from "../../tools/export/resolver.mjs"
 export async function packArt(out) {
   const input = join(process.env.PAINTS || ${JSON.stringify(join(dir, "paints"))}, "field")
   appendFileSync(${JSON.stringify(join(dir, "runs"))}, ".")
@@ -61,20 +61,14 @@ const game = (text = recipe) => {
   put(home + "/assets/pack.json", JSON.stringify(text))
   return { name, title: name, home, width: 32, height: 18, art: true }
 }
-test("a prepared atlas may declare the number of cues in its standard table", async () => {
-  const { soundLayout } = await import(join(dir, "tools/art/pack.mjs"))
-  const built = game({ prepared: { ...recipe.prepared, cues: 12 } })
-  assert.deepEqual(soundLayout(join(dir, built.home)), { count: 12, table: 24 })
-})
-
 // A new process each time, like separate commands.
-async function artwork(project, env = {}) {
-  const script = `const { artwork } = await import("./tools/pixels/build.mjs")
-    process.stdout.write(await artwork(JSON.parse(process.argv[1])))`
-  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(project)],
-    { cwd: dir, env: { ...process.env, PAINTS: "", ...env } })
-  return readFileSync(stdout)
+const projects = execFileSync("./rend", ["projects-path"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", 2] }).trim()
+async function ask(command, project, env = {}) {
+  const work = promisify(execFile)(projects, [dir, dir, command], { cwd: dir, env: { ...process.env, PAINTS: "", ...env } })
+  work.child.stdin.end(JSON.stringify(project))
+  return (await work).stdout.trimEnd()
 }
+const artwork = async (project, env) => readFileSync(await ask("art-build", project, env))
 
 test("the game gets the original stream with its length in bytes", async () => {
   const packed = stream("8 bytes.")
@@ -119,11 +113,13 @@ test("simultaneous builds agree and leave no partial folder", async () => {
 })
 
 test("the icon comes from the same run", async () => {
-  const { prepared } = await import(join(dir, "tools/pixels/build.mjs"))
   const count = runs()
-  assert.deepEqual(readFileSync((await prepared(game())).icon), icon)
-  assert.equal((await prepared(game({ prepared: { from: "easel", art: "field.rpk" } }))).icon, undefined)
-  assert.equal(await prepared(game({})), null)
+  assert.deepEqual(readFileSync(await ask("art-icon", game())), icon)
+  for (const recipe of [{ prepared: { from: "easel", art: "field.rpk" } }, {}]) {
+    const plain = game(recipe)
+    assert.equal(await ask("art-icon", plain), join(dir, plain.home, "assets/icon.icns"))
+  }
+  assert.equal(await ask("art-build", { ...game(), art: false }), "")
   assert.ok(runs() <= count + 1)
 })
 

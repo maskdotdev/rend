@@ -7,9 +7,9 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { portableArt } from "../../tools/export/portable.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { presentation } from "../../tools/pixels/presentation.mjs"
-import { backgroundBytes, opened, packPackets } from "../../tools/pixels/packet-art.mjs"
+import { backgroundBytes, opened } from "../../tools/pixels/packet-art.mjs"
 import { backgroundPages, createQuads } from "../../platform/web/quads.mjs"
-import { quadModule } from "../../tools/pixels/build.mjs"
+import { artwork, quadModule } from "../../tools/pixels/build.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { BACKDROP, FINE, SPRITE, crowd, list, paint, quad } from "./quads.mjs"
 import { flashes } from "./flash-reference.mjs"
@@ -183,11 +183,11 @@ test("a rejected sample leaves the destination and light untouched", async () =>
 })
 
 test("packing names a shader's noise from a sine and packs it all the same", async t => {
-  const game = moth(undefined, { presentation: { fragment: ["grain.frag"] } }), said = t.mock.method(console, "error", () => {})
+  const game = moth(undefined, { presentation: { fragment: ["grain.frag"] } }), said = t.mock.method(process.stderr, "write", () => true)
   const pack = async noise => {
     writeFileSync(`${game.home}/grain.frag`, `// Grain.\nvec4 material(int which, vec2 uv, uint data, vec2 effects) {\n    return vec4(${noise});\n}\n`)
     said.mock.resetCalls()
-    assert.ok(opened(await packPackets(game)).fragment.includes(noise))
+    assert.ok(opened(readFileSync(await artwork(game))).fragment.includes(noise))
     return said.mock.calls.map(({ arguments: [text] }) => text)
   }
   const hints = await pack("fract(sin(uv.x * 12.9) * 43758.5)")

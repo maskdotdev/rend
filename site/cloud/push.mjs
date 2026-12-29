@@ -43,7 +43,7 @@ function install() {
   const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'"
   const bins = [
     process.execPath,
-    ...["bun", "npm"].map((p) => execFileSync("which", [p], { encoding: "utf8" }).trim()),
+    execFileSync("which", ["npm"], { encoding: "utf8" }).trim(),
   ].map((p) => p.slice(0, p.lastIndexOf("/")))
   for (const item of paths) {
     const text = [
