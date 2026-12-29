@@ -462,7 +462,6 @@ tools/export/corpus.mjs
 tools/export/light-proof.mjs
 tools/export/light.mjs
 tools/export/players.mjs
-tools/export/portable.mjs
 tools/export/project.mjs
 tools/export/resolver.mjs
 tools/export/verify.mjs
