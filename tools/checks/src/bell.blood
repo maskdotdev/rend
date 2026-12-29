@@ -1,0 +1,121 @@
+// ./tools/checks/run bell [--write]
+//
+// The artwork of tests/games/bell, from plain shapes. The check says whether the atlas in the repository still shows them, and
+// --write draws it anew.
+namespace checks
+
+priv const BELL_WIDTH: u64 = 128
+priv const BELL_HEIGHT: u64 = 64
+priv const BELL_ATLAS: str = "tests/games/bell/atlas.png"
+
+/// Paints a part of the atlas. `ink` gets the middle of each pixel and gives its color, or 0 where the part ends.
+priv fn bell_part(mut atlas: Vec<u8>, left: u64, top: u64, width: u64, height: u64, ink: |f64, f64| -> u32) {
+    for y in 0..height {
+        for x in 0..width {
+            let color = ink(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            if color != 0 {
+                std.bytes.store_u32_be_slice(mut atlas, 4 * ((top + y) * BELL_WIDTH + left + x), color << 8 | 255)
+            }
+        }
+    }
+}
+
+priv fn bell_lit(color: u32, light: f64) -> u32 {
+    let out = 0u32
+    for shift in [16u32, 8, 0] {
+        let level = std.f64.floor((color >> shift & 255).to_f64() * light + 0.5).to_u32()
+        out |= (if level > 255 { 255u32 } else { level }) << shift
+    }
+    out
+}
+
+/// 48 x 48. Its hook is at the top in the middle.
+priv fn bell_body(x: f64, y: f64) -> u32 {
+    let d = std.f64.abs(x - 24.0)
+    if y < 6.0 { return if d < 3.0 { 0x5c4a34 } else { 0 } }
+    if y > 41.0 { return if (x - 24.0) * (x - 24.0) + (y - 42.0) * (y - 42.0) < 25.0 { 0x785228 } else { 0 } }
+    let half = if y > 36.0 { 21.0f64 } else { 9.0 + 9.0 * std.f64.pow((y - 6.0) / 30.0, 1.6) }
+    if d > half { return 0 }
+    let light = if x < 24.0 - half * 0.35 { 1.18f64 } else if x > 24.0 + half * 0.45 { 0.7f64 } else { 1.0f64 }
+    bell_lit(if y > 36.0 { 0xc9923au32 } else if y > 31.0 && y < 34.0 { 0xa06c2au32 } else { 0xe2ac4au32 }, light)
+}
+
+/// 24 x 64. It is held at the bottom in the middle.
+priv fn bell_hammer(x: f64, y: f64) -> u32 {
+    if y > 2.0 && y < 18.0 { return if x < 3.0 || x > 21.0 { 0x96a0b0u32 } else if y < 7.0 { 0x808a9cu32 } else { 0x626a7eu32 } }
+    if y >= 18.0 && std.f64.abs(x - 12.0) < 2.2 { if x < 12.0 { 0x966840u32 } else { 0x744e2eu32 } } else { 0 }
+}
+
+/// 16 x 16, a star with rays of this length and width.
+priv fn bell_star(x: f64, y: f64, long: f64, thin: f64) -> u32 {
+    let a = std.f64.abs(x - 8.0)
+    let b = std.f64.abs(y - 8.0)
+    if a / long + b / thin >= 1.0 && b / long + a / thin >= 1.0 { return 0 }
+    if a + b < 3.0 { 0xfffff4u32 } else { 0xffde82u32 }
+}
+
+/// 16 x 16, a flame that leans to one side.
+priv fn bell_flame(x: f64, y: f64, lean: f64) -> u32 {
+    let up = (15.0 - y) / 13.0
+    let half = if up < 0.0 || up > 1.0 { 0.0f64 } else { 4.4 * std.f64.sin(3.141592653589793 * std.f64.min(1.0, up * 0.8 + 0.18)) }
+    let away = std.f64.abs(x - 8.0 - lean * up * up * 1.8)
+    if away >= half { return 0 }
+    if away < half * 0.45 && up < 0.6 { 0xfff4beu32 } else { 0xff9e3eu32 }
+}
+
+priv fn bell_atlas() -> Vec<u8> {
+    let atlas = Vec.filled(4 * BELL_WIDTH * BELL_HEIGHT, 0u8)
+    bell_part(mut atlas, 0, 0, 48, 48, |x, y| bell_body(x, y))
+    bell_part(mut atlas, 48, 0, 24, 64, |x, y| bell_hammer(x, y))
+    // The star opens and goes out in four pictures. An empty one follows them.
+    let place = 0u64
+    for (long, thin) in [(4.0f64, 2.5f64), (8.0, 2.2), (7.5, 1.2), (5.0, 0.7)] {
+        bell_part(mut atlas, 72 + place % 3 * 16, place / 3 * 16, 16, 16, |x, y| bell_star(x, y, long, thin))
+        place += 1
+    }
+    place = 0
+    for lean in [-1.5f64, 0.3, 1.6] {
+        bell_part(mut atlas, 72 + place * 16, 32, 16, 16, |x, y| bell_flame(x, y, lean))
+        place += 1
+    }
+    atlas
+}
+
+priv fn bell_chunk(mut out: std.bytes.Bytes, kind: str, body: [u8]) {
+    let named = std.bytes.Bytes.new()
+    named.push_bytes(std.bytes.of_str(kind))
+    named.push_bytes(body)
+    out.push_u32_be(body.len().to_u32())
+    out.push_bytes(named.view_of())
+    out.push_u32_be(std.hash.crc32(named.view_of()))
+}
+
+priv fn bell_png(atlas: [u8]) -> Vec<u8> {
+    let rows: Vec<u8> = []
+    for y in 0..BELL_HEIGHT {
+        rows.push(0u8)
+        rows.append_move(atlas[4 * BELL_WIDTH * y..4 * BELL_WIDTH * (y + 1)].to_vec())
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(BELL_WIDTH.to_u32())
+    head.push_u32_be(BELL_HEIGHT.to_u32())
+    head.push_bytes([8, 6, 0, 0, 0])
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    bell_chunk(mut out, "IHDR", head.view_of())
+    bell_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib(rows))
+    bell_chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn bell(root: str, write: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let file = "$root/$BELL_ATLAS"
+    let atlas = bell_atlas()
+    if write { try { std.sys.Fs.write(file, bell_png(atlas))? } catch { std.sys.IoError { .. } => fail Wrong { message: "Cannot write $file" } } }
+    let saved = picture_bytes(file)?
+    same(saved.len(), atlas.len(), "The size of $BELL_ATLAS")?
+    let first = atlas.len()
+    for i in 0..atlas.len() { if saved[i] != atlas[i] && first == atlas.len() { first = i } }
+    need(first == atlas.len(), "$BELL_ATLAS shows something else from pixel ${first / 4 % BELL_WIDTH},${first / 4 / BELL_WIDTH} on")?
+    say("$BELL_ATLAS shows what the check draws")
+}

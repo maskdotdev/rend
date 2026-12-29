@@ -235,10 +235,8 @@ tests/font-strikes.mjs
 tests/foxfire-art.mjs
 tests/games/arena/page.mjs
 tests/games/arena/server.mjs
-tests/games/bell/art.mjs
 tests/games/dev.mjs
 tests/games/harbor/server.mjs
-tests/games/loading.mjs
 tests/games/market/page.mjs
 tests/games/market/server.mjs
 tests/games/pictures.mjs
