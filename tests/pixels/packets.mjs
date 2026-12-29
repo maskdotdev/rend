@@ -792,7 +792,7 @@ async function detail(browser) {
     if (name === "low") {
       await set(page, "Less motion", true)
       await page.reload()
-      await page.waitForFunction(() => window.rendTest)
+      await page.waitForFunction(() => window.rendTest, undefined, { polling: 30 })
       assert.deepEqual([(await chosen(page)).Detail, (await chosen(page))["Less motion"]], ["0", true], "a refresh forgot the settings")
     }
     await player.close()

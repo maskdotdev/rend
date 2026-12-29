@@ -295,7 +295,7 @@ if c.detail() != .Low { mist(mut c) }        // decoration
 let sway = if c.calm() { 0 } else { time }   // movement that carries no news
 ```
 
-`c.detail()` is `.High`, `.Balanced` or `.Low`. `c.calm()` is true for someone who wants less motion. Without `detail` in `export.json` they are always `.High` and false, and nothing is added to the game. `c.choose(.Low, true)` sets both for a test.
+`c.detail()` is `.High`, `.Balanced` or `.Low`. `c.calm()` is true for someone who wants less motion. Only a game with `detail` in its `export.json` has them. Any other is built from the same text as if they did not exist, to the last byte, and does not compile once it asks. `c.choose(.Low, true)` sets both for a test.
 
 **Take away decoration first.** Mist, far layers, reflections, glows and idle movement can go. Everything a player acts on looks the same at every setting and stays where it is: the hero, hazards and their outlines, pickups, the light that says how things stand, words, numbers and buttons. Calm stops shaking, swaying and drifting. It never stops a thing whose movement is the game.
 
@@ -310,7 +310,7 @@ A host passes the choice to `rend_draw` in the upper half of `alpha`. Bits 0 to 
 
 ## Water that mirrors
 
-The package `water` draws the pond below a shore: what stands on the bank upside down, broken light under a lamp and a moving surface. Name it in `package.blood` and list its shader. A game that does not name it gets none of it.
+The package `water` draws the pond below a shore: what stands on the bank upside down, broken light under a lamp and a moving surface. Name it in `package.blood` and list its shader. It asks for the detail of the last section, so `export.json` needs that too. A game that does not name it gets none of it.
 
 ```blood
 Package { name: "moth", caps: [], deps: [Dep { name: "rend" }, Dep { name: "water" }] }

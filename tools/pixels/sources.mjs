@@ -70,6 +70,12 @@ export function sources({ name, home, edits, presentation, reader, save, screen,
     files.set(path, files.get(path).replace("PLACES: u64 = 0", "PLACES: u64 = " + pictures.places)
       .replace("FILES: u32 = 0", "FILES: u32 = " + pictures.files.length))
   }
+  // Without detail neither its file nor its lines are there, so such a game compiles byte for byte as if nobody had written them.
+  const detail = "engine/src/detail.blood"
+  if (files.has(detail) && !presentation?.detail) {
+    files.delete(detail)
+    if (files.has(play)) files.set(play, files.get(play).replace(/^.* \/\/ with detail\n/gm, ""))
+  }
   // The list that a game draws into has as much room as it asks for.
   const list = "engine/src/canvas.blood"
   if (files.has(list)) {
@@ -77,7 +83,7 @@ export function sources({ name, home, edits, presentation, reader, save, screen,
     const slots = presentation?.clips ? clipSlots : 0
     const canvas = files.get(list).replace("ATLAS_PAGES: u32 = 14", "ATLAS_PAGES: u32 = " + pages)
       .replace("CLIPS: u64 = 255", "CLIPS: u64 = " + slots)
-    const parts = canvas.replace("DETAIL: bool = true", "DETAIL: bool = " + !!presentation?.detail).split("1_279")
+    const parts = canvas.split("1_279")
     if (parts.length !== 3) throw Error(`${list} must name its room for quads twice as 1_279`)
     let source = parts.join(String((presentation?.quads ?? 1024) + slots))
     if (presentation?.sharp) {

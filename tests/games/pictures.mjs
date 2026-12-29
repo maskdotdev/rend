@@ -1,6 +1,7 @@
 // node tests/games/pictures.mjs [GAME...]
 // Compares the pictures that tools/shade draws with those of the players' own presenter in Chromium, for every game that
-// draws packets and for the Moth of docs/worlds.md. Needs Playwright in .rend/qa. What differs lands in .rend/qa/runs.
+// draws packets and for the Moth of docs/worlds.md. The CPU has no materials, so a game with detail that has some is compared
+// on its two lower tiers, which draw without them. tests/pixels/water.mjs and metal.mjs compare such materials. Needs Playwright in .rend/qa. What differs lands in .rend/qa/runs.
 import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -37,13 +38,14 @@ try {
       console.log(`skip ${name.padEnd(10)} ${error.message.split("\n")[0]}`)
       continue
     }
-    const world = await machine(game, true), found = []
+    const world = await machine(game, true), found = [], tiers = !!(game.presentation.detail && game.presentation.fragment)
+    const plain = tiers ? { ...game, presentation: { ...game.presentation, fragment: undefined } } : game
     // Two agents see more of a game than one.
     for (const policy of policies.slice(0, 2).keys()) {
-      const { bytes, inputs } = playtest(world, { seed: policy + 1, policy, limit: 7200 })
-      const { shots } = capture(world, world.codec.openTape(bytes), spread(inputs, MOMENTS), () => world.draw())
+      const { bytes, inputs } = playtest(world, { seed: policy + 1, policy, limit: 7200 }), alpha = tiers ? 256 | policy + 1 << 16 : undefined
+      const { shots } = capture(world, world.codec.openTape(bytes), spread(inputs, MOMENTS), () => world.draw(alpha))
       const frames = shots.map(({ pixels }) => pixels)
-      const { pictures: ours, drawnBy } = native ? nativeFrames(game, frames) : await develop(game, frames)
+      const { pictures: ours, drawnBy } = native ? nativeFrames(game, frames) : await develop(plain, frames)
       if (drawnBy) throw Error(`${name} was drawn by ${drawnBy}`)
       await pictures(game, async present => {
         for (const [i, frame] of frames.entries()) {
@@ -58,7 +60,7 @@ try {
         // A close-up is a larger canvas in the browser and a larger picture here.
         if (!quads) return
         const view = { x: width >> 2, y: height >> 2, w: width >> 1, h: height >> 1, zoom: 2 }, middle = shots.length >> 1
-        const near = await darkroom(game, view, async draw => Buffer.from(await draw(frames[middle]))), by = difference(near, await present(frames[middle], view), view.w * view.zoom)
+        const near = await darkroom(plain, view, async draw => Buffer.from(await draw(frames[middle]))), by = difference(near, await present(frames[middle], view), view.w * view.zoom)
         found.push(by)
         if (by.same) return
         process.exitCode = 1

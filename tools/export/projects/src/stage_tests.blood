@@ -60,14 +60,14 @@ test "stage: settings size the engine's own files" {
     files.insert("engine/src/play.blood", "SCREEN: u32 = 0 SCREEN: u32 = 0 WHEEL: u32 = 0 TYPING: u32 = 0")
     files.insert("engine/src/form.blood", "BYTES: u64 = 200 [Line; 4] [Line; 4] 1_824")
     files.insert("engine/src/typing.blood", "[u8; 200] [u8; 200]")
-    files.insert("engine/src/canvas.blood", "ATLAS_PAGES: u32 = 14 CLIPS: u64 = 255 DETAIL: bool = true 1_279 1_279 const SHARP_ATLAS: bool = false")
+    files.insert("engine/src/canvas.blood", "ATLAS_PAGES: u32 = 14 CLIPS: u64 = 255 1_279 1_279 const SHARP_ATLAS: bool = false")
     files.insert("engine/src/reader.blood", "[Entry; 1_024] [u8; 16_384] 1_024")
     let project = stage_project(r#","screen":{"kind":1},"wheel":true,"typing":{"fields":2,"bytes":10,"kind":3},"reader":{"entries":7,"bytes":8},"presentation":{"quads":100,"clips":true,"sharp":true,"atlas":["a","b"]}"#)
     stage_sizes(mut files, project)?
     assert files.lookup("engine/src/play.blood") == .Some("SCREEN: u32 = 1 SCREEN: u32 = 0 WHEEL: u32 = 5 TYPING: u32 = 3")
     assert files.lookup("engine/src/form.blood") == .Some("BYTES: u64 = 10 [Line; 2] [Line; 4] 532")
     assert files.lookup("engine/src/typing.blood") == .Some("[u8; 10] [u8; 10]")
-    assert files.lookup("engine/src/canvas.blood") == .Some("ATLAS_PAGES: u32 = 2 CLIPS: u64 = 255 DETAIL: bool = false 355 355 const SHARP_ATLAS: bool = true")
+    assert files.lookup("engine/src/canvas.blood") == .Some("ATLAS_PAGES: u32 = 2 CLIPS: u64 = 255 355 355 const SHARP_ATLAS: bool = true")
     assert files.lookup("engine/src/reader.blood") == .Some("[Entry; 7] [u8; 8] 1_024")
     let served = Map.new<str, str>()
     served.insert("engine/src/play.blood", "SERVER: u64 = 0\n    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32 { 1 }\n    fn typed(w: Self) -> u32 { 1 }")
@@ -75,9 +75,16 @@ test "stage: settings size the engine's own files" {
     // The usual answer goes, so a world that forgets to keep a rend.Server does not compile.
     assert served.lookup("engine/src/play.blood") == .Some("SERVER: u64 = 14\n    fn server(mut w: Self, part: u32, mut words: [u32]) -> u32\n    fn typed(w: Self) -> u32 { 1 }")
     assert served.contains("engine/src/room.blood") && served.contains("engine/src/facts.blood")
-    files.insert("engine/src/canvas.blood", "DETAIL: bool = true 1_279 1_279")
-    stage_sizes(mut files, stage_project(r#","presentation":{"quads":100,"detail":true}"#))?
-    assert files.lookup("engine/src/canvas.blood") == .Some("DETAIL: bool = true 100 100")
+    // A game without detail gets the engine as it was before there was any.
+    let whole = "fn f() {\n    view() // with detail\n    draw()\n}\n"
+    for (wanted, left) in [("true", whole.clone()), ("false", "fn f() {\n    draw()\n}\n")] {
+        files.insert("engine/src/canvas.blood", "1_279 1_279")
+        files.insert("engine/src/detail.blood", "pub enum Detail")
+        files.insert("engine/src/play.blood", whole.clone())
+        stage_sizes(mut files, stage_project(",\"presentation\":{\"detail\":$wanted}"))?
+        assert files.contains("engine/src/detail.blood") == (wanted == "true")
+        assert files.lookup("engine/src/play.blood") == .Some(left.clone())
+    }
     files.insert("engine/src/canvas.blood", "1_279")
     let refused = try { stage_sizes(mut files, .Null)?; "" } catch { Invalid { message } => message }
     assert refused == "engine/src/canvas.blood must name its room for quads twice as 1_279"

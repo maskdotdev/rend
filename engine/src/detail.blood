@@ -1,0 +1,29 @@
+namespace rend
+
+// What the host chose about one picture. Only a game with `detail` in its export.json is built with this file and with the
+// lines of play.blood that end in "with detail". Even unused code here would change how the compiler splits other games.
+
+const STILL: u32 = 4 // above the two bits of the detail
+
+/// How much a device can draw. See docs/drawing.md for what a game may leave out.
+@derive(Copy, Eq)
+pub enum Detail { High, Balanced, Low }
+
+/// What the host chose for this picture. The world never learns it.
+pub fn Canvas.detail(c: Canvas) -> Detail { match c.files[0] & 3 { 0 => .High, 1 => .Balanced, _ => .Low } }
+
+/// Whether the player asked for less motion.
+pub fn Canvas.calm(c: Canvas) -> bool { c.files[0] & STILL != 0 }
+
+/// Sets both for a test. A session does it before every picture.
+pub fn Canvas.choose(mut c: Canvas, detail: Detail, calm: bool) {
+    let tier: u32 = match detail { .High => 0, .Balanced => 1, .Low => 2 }
+    // Page 0 is always permanent, so no host looks for a file in its word.
+    c.files[0] = tier | if calm { STILL } else { 0 }
+}
+
+// The slice keeps a list out of the stack frame of the session, where a crowd of 100,000 quads has no room twice.
+fn view(mut lists: [Canvas], choice: u32) { lists[0].files[0] = choice }
+
+/// Whether these are bits that a host may pass.
+fn viewed(choice: u32) -> bool { choice < 8 && choice & 3 != 3 }

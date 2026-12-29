@@ -19,6 +19,7 @@ Choose a renderer for the picture. Use the same commands for input, playtesting,
 | --- | --- | --- | --- |
 | [Clash](../examples/clash) | Stage | Parry with Space | `.cls` |
 | [Driftline](../examples/driftline) | Stage | Steer with the arrows and hold Space to drift. In a mobile app use the bottom third for left, right, drift and boost in that order. | `.drf` |
+| [Duskmere](../examples/duskmere) | Quads | Gather eight fireflies and row them to the gate. Change Detail and Less motion in the settings. | `.dusk` |
 | [Emberfall](milestone-9.md) | Pixels | Defend the gate with 1,000 fighters | `.emb` |
 | [Foxfire](../examples/foxfire) | Stage | Hold Space to leap or press right to dash | `.fox` |
 | [Fractara Practice](../examples/fractara/session.blood) | Stage | Play a client encounter with recorded replies | `.fcp` |
