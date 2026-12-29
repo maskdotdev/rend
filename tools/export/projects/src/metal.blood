@@ -1,0 +1,559 @@
+// Writes a vertex and a fragment shader in Metal's language from what shade_read.blood reads, so that a Mac draws from
+// the same GLSL as a browser. What has no faithful translation is refused with its line.
+//
+// Each shader becomes a struct whose members are the uniforms, inputs, outputs and pictures, and whose functions are
+// those of the shader. So every function reaches what GLSL lets it reach. Every name gets a number, because names such
+// as `half` and `metal` have a meaning in Metal, and because `float x = x;` there reads the new x.
+namespace projects
+
+priv const METAL_PRELUDE: str = r#"#include <metal_stdlib>
+using namespace metal;
+struct Picture { texture2d<float> pixels; sampler how; };
+template <typename T> T rend_mod(T a, T b) { return a - b * floor(a / b); }
+// Metal leaves edges in falling order open. GLSL does too, but every browser works out this.
+template <typename T> T rend_smoothstep(T a, T b, T x) { T t = clamp((x - a) / (b - a), T(0), T(1)); return t * t * (T(3) - T(2) * t); }
+template <typename M> M rend_over(M m, float by) { return m * (1.0f / by); }
+template <typename T, int N> matrix<T, N, N> rend_over(matrix<T, N, N> m, matrix<T, N, N> by) {
+    for (int i = 0; i < N; i++) m[i] /= by[i];
+    return m;
+}
+"#
+
+/// Both shaders as pairs of a file name and its text, and what their host supplies: `attributes` and `uniforms` as pairs
+/// of a name and its type, and the names of the pictures. Attributes and textures count from 0 in that order, and the
+/// uniforms are the struct in buffer 0 of both functions, rend_vertex and rend_fragment. With `height` that struct ends
+/// with the height of the target as a float, and the fragment shader may use gl_FragCoord. With `clips` the vertex
+/// shader may have the block of clips, which lies in buffer 2 after the uniforms and the attributes.
+priv struct MetalJob {
+    vertex: Vec<(str, str)>,
+    fragment: Vec<(str, str)>,
+    attributes: Vec<(str, str)>,
+    uniforms: Vec<(str, str)>,
+    samplers: Vec<str>,
+    height: bool = false,
+    clips: bool = false,
+}
+
+/// The text of one shader so far. `count` numbers the names, `known` is false where no line can come before an
+/// expression, and `result` is what the function gives back.
+priv struct MetalWriter {
+    vertex: bool,
+    out: std.bytes.Bytes,
+    vars: Map<u64, str>,
+    functions: Map<u64, str>,
+    count: u64 = 0,
+    depth: u64 = 1,
+    known: bool = true,
+    result: ShadeType,
+}
+
+/// Translates both shaders.
+priv fn metal_shaders(job: MetalJob) -> str fails { Invalid } {
+    let int = shade_type(.Int, 1)
+    let four = shade_type(.Float, 4)
+    let shared = metal_hosts(job)
+    for one in job.attributes { shared.push(ShadeHost { name: one.0.clone(), way: "", kind: one.1.clone(), flat: false }) }
+    let vertex = shade_read_with(job.vertex, ShadeGiven {
+        hosts: move shared, ready: [("gl_VertexID", int), ("gl_Position", four)], open: true, clips: job.clips, levels: true,
+    })?
+    let hosts = metal_hosts(job)
+    hosts.push(ShadeHost { name: "oColor", way: "", kind: "vec4", flat: false })
+    for one in vertex.vars { if one.out { hosts.push(ShadeHost { name: one.name.clone(), way: "", kind: shade_type_name(one.of), flat: one.flat }) } }
+    let ready: Vec<(str, ShadeType)> = if job.height { [("gl_FragCoord", four)] } else { [] }
+    let fragment = shade_read_with(job.fragment, ShadeGiven { hosts: move hosts, ready, levels: true })?
+    for one in fragment.vars {
+        if !one.host { continue }
+        for given in vertex.vars {
+            if given.out && given.name == one.name && given.flat != one.flat {
+                let kind = if given.flat { "flat" } else { "smooth" }
+                fail Invalid { message: "${fragment.files[0]}: ${one.name} must be $kind, as in ${vertex.files[0]}" }
+            }
+        }
+    }
+    let color = shade_find(fragment, "oColor")
+    if color == SHADE_NONE { fail Invalid { message: "${fragment.files[0]}: there is no out vec4 oColor" } }
+
+    let first = metal_writer(true)
+    let vertex_text = metal_struct(mut first, vertex, "Vertex")?
+    let second = metal_writer(false)
+    let fragment_text = metal_struct(mut second, fragment, "Fragment")?
+    let position = shade_find(vertex, "gl_Position")
+
+    let parameters = ""
+    for i in 0..job.samplers.len() { parameters = "$parameters, texture2d<float> texture$i [[texture($i)]], sampler sampler$i [[sampler($i)]]" }
+    let records = ""
+    let fields = ""
+    let passed = ""
+    for i in 0..vertex.vars.len() {
+        if vertex.vars[i].buffer { records = ", device const uint4 *records [[buffer(2)]]" }
+        if !vertex.vars[i].out { continue }
+        fields = "$fields${metal_field(vertex.vars[i].name, vertex.vars[i].of, if vertex.vars[i].flat { " [[flat]]" } else { "" })}"
+        passed = "$passed, run.${metal_var(mut first, vertex, i)}"
+    }
+    let uniforms = ""
+    for one in job.uniforms { uniforms = "$uniforms${metal_field(one.0, metal_named(one.1)?, "")}" }
+    if job.height { uniforms = "$uniforms    float host_height;\n" }
+    let attributes = ""
+    for i in 0..job.attributes.len() {
+        attributes = "$attributes${metal_field(job.attributes[i].0, metal_named(job.attributes[i].1)?, " [[attribute($i)]]")}"
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("$METAL_PRELUDE\nstruct Uniforms {\n$uniforms};\nstruct Attributes {\n$attributes};\nstruct Varyings {\n")
+    out.push_str("    float4 position [[position]];\n$fields};\n\n")
+    // A build can compile either stage alone, each with its own rules for arithmetic.
+    out.push_str("#ifndef REND_ONLY_FRAGMENT\n$vertex_text\n")
+    out.push_str("vertex Varyings rend_vertex(Attributes in [[stage_in]], uint index [[vertex_id]], constant Uniforms &host [[buffer(0)]]")
+    out.push_str("$records$parameters) {\n    Vertex run;\n${metal_fill(mut first, vertex, job)}")
+    out.push_str("    run.${metal_function(mut first, vertex, vertex.main)}();\n    float4 at = run.${metal_var(mut first, vertex, position)};\n")
+    out.push_str("    // Metal counts depth from 0 and GL from -1.\n    return {float4(at.xy, (at.z + at.w) * 0.5f, at.w)$passed};\n}\n#endif\n\n#ifndef REND_ONLY_VERTEX\n$fragment_text\n")
+    out.push_str("fragment float4 rend_fragment(Varyings in [[stage_in]], constant Uniforms &host [[buffer(0)]]$parameters) {\n    Fragment run;\n")
+    out.push_str("${metal_fill(mut second, fragment, job)}    run.${metal_function(mut second, fragment, fragment.main)}();\n")
+    out.push_str("    return run.${metal_var(mut second, fragment, color)};\n}\n#endif\n")
+    (move out).into_str_lossy()
+}
+
+/// What both shaders may name.
+priv fn metal_hosts(job: MetalJob) -> Vec<ShadeHost> {
+    let out = [ShadeHost { name: one.0.clone(), way: "", kind: one.1.clone(), flat: false } for one in job.uniforms]
+    for name in job.samplers { out.push(ShadeHost { name: name.clone(), way: "", kind: "sampler2D", flat: false }) }
+    out
+}
+
+priv fn metal_named(text: str) -> ShadeType fails { Invalid } {
+    shade_named_type(text) ?? fail Invalid { message: "GLSL has no type called $text" }
+}
+
+priv fn metal_field(name: str, of: ShadeType, mark: str) -> str { "    ${metal_type(of)} host_$name$mark;\n" }
+
+/// Fills the members that the host supplies.
+priv fn metal_fill(mut w: MetalWriter, r: ShadeReader, job: MetalJob) -> str {
+    let out = ""
+    for i in 0..r.vars.len() {
+        if !r.vars[i].host { continue }
+        let name = r.vars[i].name.clone()
+        let from = if name == "gl_VertexID" { "int(index)" }
+            else if r.vars[i].buffer { "records" }
+            else if name == "gl_FragCoord" { "float4(in.position.x, host.host_height - in.position.y, in.position.zw)" }
+            else { "" }
+        // What a vertex shader puts out is what the fragment shader takes in.
+        let taken = !w.vertex && !r.vars[i].out && from == ""
+        for one in job.attributes { if w.vertex && one.0 == name { from = "in.host_$name" } }
+        for one in job.uniforms { if one.0 == name { from = "host.host_$name"; taken = false } }
+        for k in 0..job.samplers.len() { if job.samplers[k] == name { from = "{texture$k, sampler$k}"; taken = false } }
+        if taken { from = "in.host_$name" }
+        if from != "" { out = "$out    run.${metal_var(mut w, r, i)} = $from;\n" }
+    }
+    out
+}
+
+priv fn metal_writer(vertex: bool) -> MetalWriter {
+    MetalWriter { vertex, out: std.bytes.Bytes.new(), vars: Map.new<u64, str>(), functions: Map.new<u64, str>(), result: shade_type(.Void, 1) }
+}
+
+/// The struct of one shader.
+priv fn metal_struct(mut w: MetalWriter, r: ShadeReader, name: str) -> str fails { Invalid } {
+    let members = ""
+    for i in 0..r.vars.len() {
+        if !r.vars[i].global { continue }
+        let kind = if r.vars[i].buffer { "device const uint4 *" } else { metal_type(r.vars[i].of) }
+        let own = metal_var(mut w, r, i)
+        let value = if r.vars[i].host { "" } else { " = ${metal_value(mut w, r, r.vars[i].init)?}" }
+        members = "$members    $kind $own$value;\n"
+    }
+    for i in 0..r.functions.len() {
+        // Functions of one name stand together, so the first of them brings the others.
+        let again = false
+        for k in 0..i { again = again || r.functions[k].name == r.functions[i].name }
+        if again { continue }
+        for k in i..r.functions.len() {
+            if r.functions[k].name == r.functions[i].name && r.functions[k].body != SHADE_NONE { metal_define(mut w, r, k)? }
+        }
+    }
+    let lines = std.mem.replace(mut w.out, std.bytes.Bytes.new())
+    "struct $name {\n$members${(move lines).into_str_lossy()}};\n"
+}
+
+priv fn metal_define(mut w: MetalWriter, r: ShadeReader, own: u64) fails { Invalid } {
+    w.result = r.functions[own].of
+    let name = metal_function(mut w, r, own)
+    let params: Vec<str> = []
+    for one in r.functions[own].params {
+        let into = metal_var(mut w, r, one.var)
+        params.push(if one.out { "thread ${metal_type(one.of)} &$into" } else { "${metal_type(one.of)} $into" })
+    }
+    metal_put(mut w, "${metal_type(w.result)} $name(${std.text.join(params, ", ")}) {")
+    metal_within(mut w, r, r.steps[r.functions[own].body].list)?
+    metal_put(mut w, "}")
+}
+
+// ---- Names and lines ----
+
+priv fn metal_type(of: ShadeType) -> str {
+    let one = if of.side > 0 { "float${of.side}x${of.side}" } else {
+        let base = match of.base { .Void => "void", .Sampler => "Picture", .Float => "float", .Int => "int", .Uint => "uint", .Bool => "bool" }
+        if of.n > 1 { "$base${of.n}" } else { base.clone() }
+    }
+    if of.count > 0 { "array<$one, ${of.count}>" } else { one }
+}
+
+priv fn metal_var(mut w: MetalWriter, r: ShadeReader, var: u64) -> str {
+    if w.vars.lookup(var) is .Some(name) { return name }
+    // A parameter without a name begins with a space.
+    let given = if r.vars[var].name.starts_with(" ") { "unnamed" } else { r.vars[var].name.clone() }
+    let name = "${given}_${w.count}"
+    w.count += 1
+    w.vars.insert(var, name)
+    w.vars.lookup(var) ?? ""
+}
+
+priv fn metal_function(mut w: MetalWriter, r: ShadeReader, own: u64) -> str {
+    if w.functions.lookup(own) is .Some(name) { return name }
+    let name = "${r.functions[own].name}_${w.count}"
+    w.count += 1
+    w.functions.insert(own, name)
+    w.functions.lookup(own) ?? ""
+}
+
+priv fn metal_put(mut w: MetalWriter, text: str) {
+    for _ in 0..w.depth { w.out.push_str("    ") }
+    w.out.push_str(text)
+    w.out.push_byte('\n')
+}
+
+// ---- Expressions ----
+
+/// `e` with every number turned into `base`.
+priv fn metal_as(mut w: MetalWriter, r: ShadeReader, e: u64, base: ShadeBase) -> str fails { Invalid } {
+    let of = r.exprs[e].of
+    let text = metal_value(mut w, r, e)?
+    if of.base == base { text } else { "${metal_type(shade_type(base, of.n))}($text)" }
+}
+
+/// `e` as `of`, where one number stands for all of a vector.
+priv fn metal_wide(mut w: MetalWriter, r: ShadeReader, e: u64, of: ShadeType) -> str fails { Invalid } {
+    let text = metal_value(mut w, r, e)?
+    if r.exprs[e].of == of { text } else { "${metal_type(of)}($text)" }
+}
+
+priv fn metal_values(mut w: MetalWriter, r: ShadeReader, list: [u64]) -> str fails { Invalid } {
+    let out: Vec<str> = []
+    for one in list { out.push(metal_value(mut w, r, one)?) }
+    std.text.join(out, ", ")
+}
+
+priv fn metal_number(base: ShadeBase, bits: u32) -> str {
+    match base {
+        .Bool => if bits != 0 { "true" } else { "false" },
+        .Uint => "${bits}u",
+        .Int => if bits >> 31 == 1 { "int(${bits}u)" } else { "$bits" },
+        _ => {
+            let value = std.f32.from_bits(bits)
+            if !std.f32.is_finite(value) { return "INFINITY" }
+            let text = core_number(std.json.Value.from_f64(value.to_f64())).encode()
+            if text.contains(".") || text.contains("e") { "${text}f" } else { "$text.0f" }
+        },
+    }
+}
+
+priv fn metal_two(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+    let op = r.exprs[e].op.clone()
+    let of = r.exprs[e].of
+    let left = r.exprs[r.exprs[e].a].of
+    let x = metal_value(mut w, r, r.exprs[e].a)?
+    let y = metal_value(mut w, r, r.exprs[e].b)?
+    if of.side > 0 && op == "/" { return "rend_over($x, $y)" }
+    if op == "^^" { return "($x != $y)" }
+    if op == "==" || op == "!=" {
+        return if left.n == 1 { "($x $op $y)" } else if op == "==" { "all($x == $y)" } else { "any($x != $y)" }
+    }
+    let shifts = op == "<<" || op == ">>"
+    let by = if shifts { metal_wide(mut w, r, r.exprs[e].b, left)? } else { y }
+    // GLSL wraps around, while an int that overflows has no meaning in Metal.
+    if of.base == .Int && (op == "+" || op == "-" || op == "*" || op == "<<") {
+        let whole = metal_type(shade_type(.Uint, of.n))
+        return "${metal_type(of)}($whole($x) $op $whole($by))"
+    }
+    "($x $op $by)"
+}
+
+priv fn metal_make(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+    let of = r.exprs[e].of
+    let args = r.exprs[e].args.clone()
+    if of.side > 0 {
+        // Metal takes whole columns.
+        let columns: Vec<str> = []
+        let column: Vec<str> = []
+        let filled = 0u64
+        for arg in args {
+            column.push(metal_as(mut w, r, arg, .Float)?)
+            filled += r.exprs[arg].of.n
+            if filled > of.side { fail shade_wrong(r, r.exprs[e].at, "Metal needs whole columns for ${shade_type_name(of)}") }
+            if filled == of.side {
+                columns.push("float${of.side}(${std.text.join(column, ", ")})")
+                column = []
+                filled = 0
+            }
+        }
+        return "${metal_type(of)}(${std.text.join(columns, ", ")})"
+    }
+    if args.len() == 1 && r.exprs[args[0]].of.n == 1 { return "${metal_type(of)}(${metal_value(mut w, r, args[0])?})" }
+    let left = of.n
+    let parts: Vec<str> = []
+    for arg in args {
+        let n = r.exprs[arg].of.n
+        let kept = if left < n { left } else { n }
+        let whole = metal_as(mut w, r, arg, of.base)?
+        left -= kept
+        parts.push(if kept < n { "$whole.${"xyzw"[0..kept]}" } else { whole })
+    }
+    if parts.len() == 1 { parts[0].clone() } else { "${metal_type(of)}(${std.text.join(parts, ", ")})" }
+}
+
+priv fn metal_built(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+    let name = r.exprs[e].op.clone()
+    let of = r.exprs[e].of
+    let args = r.exprs[e].args.clone()
+    let one = r.exprs[args[0]].of.n == 1
+    let compare = match name {
+        "lessThan" => "<",
+        "lessThanEqual" => "<=",
+        "greaterThan" => ">",
+        "greaterThanEqual" => ">=",
+        "equal" => "==",
+        "notEqual" => "!=",
+        _ => "",
+    }
+    let alike = match name { "mod" | "min" | "max" | "clamp" | "mix" | "step" | "smoothstep" => true, _ => false }
+    let picks = name == "mix" && r.exprs[args[2]].of.base == .Bool
+    let given: Vec<str> = []
+    for arg in args { given.push(if alike && !picks { metal_wide(mut w, r, arg, of)? } else { metal_value(mut w, r, arg)? }) }
+    let a = given[0].clone()
+    if compare != "" { return "($a $compare ${given[1]})" }
+    if name.contains("Bits") { return "as_type<${metal_type(of)}>($a)" }
+    // Metal knows these for vectors alone.
+    if one && name == "length" { return "abs($a)" }
+    if one && name == "distance" { return "abs($a - ${given[1]})" }
+    if one && name == "dot" { return "($a * ${given[1]})" }
+    if one && name == "normalize" { return "sign($a)" }
+    if one && name == "reflect" { fail shade_wrong(r, r.exprs[e].at, "Metal cannot reflect one number") }
+    if name == "sign" && of.base == .Int { return "clamp($a, ${metal_type(of)}(-1), ${metal_type(of)}(1))" }
+    let list = std.text.join(given, ", ")
+    match name {
+        "not" => "(!$a)",
+        "radians" => "($a * 0.017453292519943295f)",
+        "degrees" => "($a * 57.29577951308232f)",
+        // Rows count from the top there.
+        "dFdy" => "(-dfdy($a))",
+        "atan" => if args.len() == 2 { "atan2($list)" } else { "atan($list)" },
+        "mix" => if picks { "select($list)" } else { "mix($list)" },
+        "inversesqrt" => "rsqrt($list)",
+        "roundEven" => "rint($list)",
+        "dFdx" => "dfdx($list)",
+        "mod" | "smoothstep" => "rend_$name($list)",
+        _ => "$name($list)",
+    }
+}
+
+priv fn metal_sample(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+    let name = r.exprs[e].op.clone()
+    let picture = metal_var(mut w, r, r.exprs[e].var)
+    if name == "textureSize" { return "int2($picture.pixels.get_width(), $picture.pixels.get_height())" }
+    if name == "texelFetch" { return "$picture.pixels.read(uint2(${metal_value(mut w, r, r.exprs[e].a)?}))" }
+    let level = if r.exprs[e].b != SHADE_NONE { ", level(${metal_value(mut w, r, r.exprs[e].b)?})" }
+        else if w.vertex { ", level(0.0f)" }
+        else { "" }
+    "$picture.pixels.sample($picture.how, ${metal_value(mut w, r, r.exprs[e].a)?}$level)"
+}
+
+/// A call that changes its arguments. GLSL hands over copies and puts them back, which also allows p.xz.
+priv fn metal_change(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+    let to = r.exprs[e].to
+    let of = r.exprs[e].of
+    if !w.known {
+        let why = "since it changes something. Give it a line of its own before the loop or in it"
+        fail shade_wrong(r, r.exprs[e].at, "Metal cannot call ${r.functions[to].name} here, $why")
+    }
+    let back: Vec<str> = []
+    let given: Vec<str> = []
+    for i in 0..r.exprs[e].args.len() {
+        let arg = r.exprs[e].args[i]
+        let param = r.functions[to].params[i]
+        if !param.out {
+            given.push(metal_value(mut w, r, arg)?)
+            continue
+        }
+        let kept = "kept_${w.count}"
+        w.count += 1
+        let first = if param.into { metal_value(mut w, r, arg)? } else { "{}" }
+        metal_put(mut w, "${metal_type(param.of)} $kept = $first;")
+        back.push("${metal_place(mut w, r, arg)?} = $kept;")
+        given.push(kept)
+    }
+    let call = "${metal_function(mut w, r, to)}(${std.text.join(given, ", ")})"
+    let result = ""
+    if of.base == .Void { metal_put(mut w, "$call;") } else {
+        result = "kept_${w.count}"
+        w.count += 1
+        metal_put(mut w, "${metal_type(of)} $result = $call;")
+    }
+    for line in back { metal_put(mut w, line) }
+    result
+}
+
+priv fn metal_letters(picks: [u64]) -> str {
+    let out = ""
+    for pick in picks { out = "$out${"xyzw"[pick..pick + 1]}" }
+    out
+}
+
+priv fn metal_value(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+    let of = r.exprs[e].of
+    match r.exprs[e].k {
+        .Number => metal_number(of.base, r.exprs[e].value),
+        .Name | .Sampler => metal_var(mut w, r, r.exprs[e].var),
+        .Two => metal_two(mut w, r, e)?,
+        .One => {
+            let a = metal_value(mut w, r, r.exprs[e].a)?
+            if of.base == .Int && r.exprs[e].op == "-" { "${metal_type(of)}(0u - ${metal_type(shade_type(.Uint, of.n))}($a))" }
+            else { "(${r.exprs[e].op}$a)" }
+        },
+        .Choose => {
+            let c = metal_value(mut w, r, r.exprs[e].c)?
+            let a = metal_value(mut w, r, r.exprs[e].a)?
+            "($c ? $a : ${metal_value(mut w, r, r.exprs[e].b)?})"
+        },
+        .Pick => "${metal_value(mut w, r, r.exprs[e].a)?}.${metal_letters(r.exprs[e].picks)}",
+        .Item => {
+            let from = r.exprs[r.exprs[e].a].of
+            let a = metal_value(mut w, r, r.exprs[e].a)?
+            if r.exprs[e].known is .Some(known) { return "$a[$known]" }
+            // A browser never reads outside, so hold the index inside.
+            let last = (if from.count > 0 { from.count } else if from.side > 0 { from.side } else { from.n }) - 1
+            "$a[clamp(int(${metal_value(mut w, r, r.exprs[e].b)?}), 0, $last)]"
+        },
+        .Make => metal_make(mut w, r, e)?,
+        .Diagonal => "${metal_type(of)}(${metal_value(mut w, r, r.exprs[e].args[0])?})",
+        .Array => "${metal_type(of)}{${metal_values(mut w, r, r.exprs[e].args)?}}",
+        .Call => {
+            let to = r.exprs[e].to
+            if r.functions[to].writes { return metal_change(mut w, r, e)? }
+            let name = metal_function(mut w, r, to)
+            "$name(${metal_values(mut w, r, r.exprs[e].args)?})"
+        },
+        .Built => metal_built(mut w, r, e)?,
+        .Sample => metal_sample(mut w, r, e)?,
+    }
+}
+
+/// Something that can be assigned to. Metal takes one swizzle and no index after it.
+priv fn metal_place(mut w: MetalWriter, r: ShadeReader, e: u64) -> str fails { Invalid } {
+    let kind = r.exprs[e].k
+    if kind == .Name || r.exprs[r.exprs[e].a].k != .Pick { return metal_value(mut w, r, e)? }
+    let picks = r.exprs[e].picks.clone()
+    if kind == .Item {
+        let known = r.exprs[e].known ?? fail shade_wrong(r, r.exprs[e].at, "Metal cannot change one part of a swizzle chosen by an index")
+        picks = [known.to_u64()]
+    }
+    let from = r.exprs[e].a
+    while r.exprs[from].k == .Pick {
+        let through = r.exprs[from].picks.clone()
+        picks = [through[pick] for pick in picks]
+        from = r.exprs[from].a
+    }
+    "${metal_value(mut w, r, from)?}.${metal_letters(picks)}"
+}
+
+// ---- Statements ----
+
+priv fn metal_within(mut w: MetalWriter, r: ShadeReader, list: [u64]) fails { Invalid } {
+    w.depth += 1
+    for one in list { metal_step(mut w, r, one)? }
+    w.depth -= 1
+}
+
+/// An assignment or a call without what ends it.
+priv fn metal_set(mut w: MetalWriter, r: ShadeReader, s: u64) -> str fails { Invalid } {
+    if r.steps[s].s == .Call { return metal_value(mut w, r, r.steps[s].e)? }
+    let to = metal_place(mut w, r, r.steps[s].to)?
+    "$to = ${metal_value(mut w, r, r.steps[s].e)?}"
+}
+
+priv fn metal_step(mut w: MetalWriter, r: ShadeReader, s: u64) fails { Invalid } {
+    let e = r.steps[s].e
+    match r.steps[s].s {
+        .Let => {
+            let var = r.steps[s].var
+            let name = metal_var(mut w, r, var)
+            let value = if e == SHADE_NONE { "{}" } else { metal_value(mut w, r, e)? }
+            metal_put(mut w, "${metal_type(r.vars[var].of)} $name = $value;")
+        },
+        .Set | .Call => {
+            let text = metal_set(mut w, r, s)?
+            if text != "" { metal_put(mut w, "$text;") }
+        },
+        .Return => {
+            let text = if e == SHADE_NONE { "return;" } else { "return ${metal_value(mut w, r, e)?};" }
+            metal_put(mut w, text)
+        },
+        .Break => metal_put(mut w, "break;"),
+        .Continue => metal_put(mut w, "continue;"),
+        .Discard => {
+            metal_put(mut w, "discard_fragment();")
+            metal_put(mut w, if w.result.base == .Void { "return;" } else { "return {};" })
+        },
+        .Block => {
+            metal_put(mut w, "{")
+            metal_within(mut w, r, r.steps[s].list)?
+            metal_put(mut w, "}")
+        },
+        .If => {
+            let c = metal_value(mut w, r, e)?
+            metal_put(mut w, "if ($c) {")
+            metal_within(mut w, r, r.steps[r.steps[s].a].list)?
+            if r.steps[s].b != SHADE_NONE {
+                metal_put(mut w, "} else {")
+                metal_within(mut w, r, r.steps[r.steps[s].b].list)?
+            }
+            metal_put(mut w, "}")
+        },
+        .Loop => {
+            metal_put(mut w, "{")
+            metal_within(mut w, r, r.steps[s].first)?
+            w.depth += 1
+            w.known = false
+            let c = if e == SHADE_NONE { "" } else { metal_value(mut w, r, e)? }
+            let after: Vec<str> = []
+            for one in r.steps[s].list { after.push(metal_set(mut w, r, one)?) }
+            w.known = true
+            metal_put(mut w, "for (; $c; ${std.text.join(after, ", ")}) {")
+            metal_within(mut w, r, r.steps[r.steps[s].a].list)?
+            metal_put(mut w, "}")
+            w.depth -= 1
+            metal_put(mut w, "}")
+        },
+    }
+}
+
+// ---- Asked from outside ----
+
+/// Translates the shaders of a request on standard input: `vertex` and `fragment` as lists of { file, text },
+/// `attributes` and `uniforms` as objects of types, `samplers` as a list of names, `height` and `clips`.
+priv fn metal_request(request: std.json.Value) -> str fails { Invalid } {
+    let parts = [metal_parts(field(request, "vertex")), metal_parts(field(request, "fragment"))]
+    metal_shaders(MetalJob {
+        vertex: parts[0].clone(), fragment: parts[1].clone(),
+        attributes: metal_types(field(request, "attributes")), uniforms: metal_types(field(request, "uniforms")),
+        samplers: stage_strings(field(request, "samplers")),
+        height: draw_truthy(field(request, "height")), clips: draw_truthy(field(request, "clips")),
+    })?
+}
+
+priv fn metal_parts(list: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if list is .List { items } { for one in items.view_of() { out.push((explain_text(one, "file"), explain_text(one, "text"))) } }
+    out
+}
+
+priv fn metal_types(object: std.json.Value) -> Vec<(str, str)> {
+    [(name.clone(), explain_text(object, name)) for name in core_keys(object)]
+}

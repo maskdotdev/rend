@@ -13,7 +13,7 @@ export function compilerStamp(path) {
   return [path, dev, ino, size, mtimeNs, ctimeNs].join("\0")
 }
 
-/** Paths or names for "native", "wasm", "wasm-ld" or "bun". Call it only when something must be built. */
+/** Paths or names for "native", "wasm" or "wasm-ld". Call it only when something must be built. */
 export function tools(kind, env = process.env) {
   const key = JSON.stringify([kind, env.PATH, env.BLOOD_CC, env.BLOOD_WASM_LD])
   if (!found.has(key)) {

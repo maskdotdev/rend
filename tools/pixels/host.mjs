@@ -1,5 +1,4 @@
-// The settings both direct pixel players compile in. Everything else about a game stays in Blood.
-import { crc32 } from "node:zlib"
+// The settings that a player compiles in. Everything else about a game stays in Blood.
 
 // KeyboardEvent.code to the macOS virtual key at the same position on the keyboard.
 const macKeys = {
@@ -48,28 +47,9 @@ export function client(project) {
   return result
 }
 
-/** What the words, buttons and sounds of a page need besides. `reads` names the fields of World that never-ending
- *  sounds follow. */
-export function extras(project, reads = []) {
-  const fields = Object.fromEntries(reads.map(field => {
-    if (!project.fields?.[field]) throw Error(`${project.sounds.table} reads '${field}', which is no u32, i32 or f32 at the top of a typed World`)
-    return [field, project.fields[field]]
-  }))
-  const { typed, display, description, buttons, reader } = project
-  return { display, ...(typed && { description }), ...(reader && { reader }), ...(buttons && { buttons }),
-    ...(reads.length && { reads: fields }) }
-}
-
 const quote = value => `"${value.replace(/["\\]/g, "\\$&")}"`
 
-const define = (name, text) => `#define ${name} \\\n${text.trimEnd().split("\n").map(line => JSON.stringify(line + "\n")).join(" \\\n")}\n`
-
-/** Generates quads_metal.h for the Mac player. The sum tells whether a block of artwork still has these shaders. `built`
- *  is the compiled library if the program gets one, and its sum tells whether that arrived whole. */
-export const shaders = ({ metal, cover, built, vertex, fragment }) => `#define REND_QUADS_SUM ${crc32(fragment, crc32(vertex))}u\n` +
-  (built ? `#define REND_QUADS_BUILT ${crc32(built)}u\n` : "") + define("REND_QUADS_SOURCE", metal) + define("REND_COVER_SOURCE", cover)
-
-// Generates project.h for the Mac player.
+// Generates project.h for the packages of other platforms. app_header.blood writes the same for the Mac player.
 export function header(project) {
   const game = client(project), frameWords = project.frameWords ?? game.width * game.height
   const { audio } = game

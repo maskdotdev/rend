@@ -1,24 +1,26 @@
 // node tests/pixels/metal.mjs [lists|materials|swarm|faults|library|pacing ...] [cpu|webkit|chrome|chromium|firefox|edge ...]
 // Draws lists with the Mac player's Metal renderer and compares every pixel with the CPU reference and with the web
 // renderer in a browser, within the limits of docs/drawing.md. The swarm and the faults also plant mistakes and
-// expect the comparison to find each. The library is what the build compiled: it has to draw the very bytes that the
-// shaders draw when the player compiles them, and a damaged one must not stop a game. Pacing plants a slow display and checks how the player waits for it. Every part
-// can run on its own and at the same time as the others. It needs no window. WebKit from Playwright is the usual browser
-// here, because it uses this computer's graphics card while Chromium without a window draws on the processor. The
-// reference has no materials, so those need a browser.
+// expect the comparison to find each. The library is what the build compiled. It has to draw the very bytes that the
+// shaders draw when the player compiles them, and a damaged one must not stop a game. Pacing plants a slow display and
+// checks how the player waits for it. Every part can run on its own and at the same time as the others. It needs no
+// window. WebKit from Playwright is the usual browser here, because it uses this computer's graphics card while Chromium
+// without a window draws on the processor. The reference has no materials, so those need a browser.
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { crc32 } from "node:zlib"
 import { swarm } from "../../benchmarks/swarm/project.mjs"
+import { building } from "../../tools/export/resolver.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
-import { artwork, metal, metalParts, root, sized } from "../../tools/pixels/build.mjs"
+import { artwork, root, sized } from "../../tools/pixels/build.mjs"
 import { header } from "../../tools/pixels/host.mjs"
 import { backgroundBytes, opened, packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
-import { water } from "../shade/scenes.mjs"
+import { metal, water } from "../shade/scenes.mjs"
 import { BACKDROP, crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 const project = await sized(swarm()), art = await artwork(project), macos = join(root, "platform/native/macos")
@@ -49,7 +51,10 @@ async function program(name, code, edit, { prebuilt = true, harm } = {}) {
   const found = await metal(code, { vertex: "engine/shaders/quads.vert", fragment: ["engine/shaders/quads.frag", "water.frag"] }), text = edit ? edit(found) : found
   if (edit) assert.notEqual(text, found, "the fault changes nothing")
   writeFileSync(join(folder, "project.h"), header(project))
-  const library = await metalParts(code, text, folder, { prebuilt })
+  // app_metal.blood writes quads_metal.h and the library here as it does for an app. The sum tells whether a block of
+  // artwork still has these shaders.
+  const library = JSON.parse(await building("metal-library", [folder], { metal: text, sum: crc32(code.fragment, crc32(code.vertex)), prebuilt }))
+  assert.equal(library.length > 0, prebuilt, "this Mac has no Metal compiler")
   harm?.(folder)
   execFileSync("xcrun", ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
     ...(name === "pacing" ? ["-DREND_QA"] : []), ...(code.vertex.includes("uBoxes") ? ["-DREND_CLIPS"] : []),

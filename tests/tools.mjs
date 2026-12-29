@@ -112,7 +112,6 @@ test("missing programs are named", t => {
   const bare = host(t, {})
   refuses(bare(["tools", "native"]), /clang is missing/)
   refuses(bare(["tools", "native"], { BLOOD_CC: "/no/clang" }), /\/no\/clang is missing/)
-  refuses(bare(["tools", "bun"]), /https:\/\/bun\.sh/)
   const rend = host(t, { clang: ubuntu("19.1.1") })
   // The Mac paths cannot be hidden from this test.
   if (process.platform !== "darwin") refuses(rend(["tools", "wasm"]), /wasm-ld is missing/, /lld-19/)

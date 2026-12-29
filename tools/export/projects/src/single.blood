@@ -38,6 +38,8 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
     let hears = typed && check_hears(project)
     if hears { files.insert("worker_entry/src/order.blood", typed_entry(single_template(root, "order")?, project)) }
     files.insert("worker_entry/src/press.blood", single_players(root)?)
+    let tape = path_read("${root}/tools/export/projects/src/tape.blood")?
+    files.insert("worker_entry/src/tape.blood", single_change(tape, "namespace projects\n", "namespace worker_entry\n")?)
     if typed {
         let check = typed_entry(single_template(root, "validate")?, project)
         let run = single_template(root, "single_typed")?
@@ -232,11 +234,11 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     let names = stage_strings(magics)
     let codes = ["${recording_code(tag)}" for tag in names.view_of()]
     let retired = field(tape, "retired")
-    let removed = ""
+    let removed: Vec<str> = []
     for tag in core_keys(retired) {
         let reason = field(retired, tag).as_str() ?? ""
-        let message = std.json.encode<str>("This is a ${tag} recording. ${reason}")
-        removed.push("if magic == ${recording_code(tag)} { fail Refused { message: ${message} } }\n    ")
+        let why = std.json.encode<str>("This is a ${tag} recording. ${reason}")
+        removed.push("TapeRetired { magic: ${recording_code(tag)}, why: ${why} }")
     }
 
     let policies = field(project, "policies").len()
@@ -309,7 +311,7 @@ priv fn single_values(files: Map<str, str>, project: std.json.Value, name: str, 
     out.insert("MAGIC", "${recording_code(magic)}")
     out.insert("MAGICS", std.text.join(codes, ", "))
     out.insert("MAGICNAMES", std.json.encode<str>(std.text.join(names, " or ")))
-    out.insert("RETIRED", removed)
+    out.insert("RETIRED", std.text.join(removed, ", "))
     out.insert("BOUNDX", "${if stage.is_array() { single_side(stage, 0) } else { width }}")
     out.insert("BOUNDY", "${if stage.is_array() { single_side(stage, 1) } else { height }}")
     out.insert("QUEUE", "${single_number(messages, "queue")}")

@@ -5,7 +5,6 @@ import test from "node:test"
 import { deflateSync, crc32 } from "node:zlib"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { painter, Refused } from "../../tools/shade/painter.mjs"
-import { sineNoise } from "../../tools/pixels/packet-art.mjs"
 import { clipBlock, everything, frameOf, material, noise, painting, pairs, programs, staged } from "./scenes.mjs"
 
 const W = 8, H = 6, plain = pairs().plain.fragment
@@ -179,22 +178,6 @@ test("the noise of the documentation follows from whole numbers alone", async ()
     seen.add(gray)
   }
   assert.ok(seen.size > 35, "48 cells hardly differ")
-})
-
-test("noise from a sine is named with its line", () => {
-  const usual = `float hash(vec2 p) {
-    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-}
-// fract(sin(x) * 43758.5) in a comment
-/* and one
-   fract(sin(x) * 43758.5) */ vec2 two(vec2 p) { return fract( sin (vec2(dot(p, p), p.x))
-    * 1e4); }
-float wave(float x) { return fract(sin(x) * 2.0) + fract(sin(x)) + sin(fract(x)) * 500.0; }
-`
-  assert.deepEqual(sineNoise(usual), [2, 6])
-  assert.deepEqual(sineNoise(usual.replaceAll("\n", "\r\n")), [2, 6])
-  assert.deepEqual(sineNoise("fract(sin(x"), [])
-  for (const pair of Object.values(pairs())) for (const { file, text } of pair.fragment) assert.deepEqual(sineNoise(text), [], file)
 })
 
 test("every small program and shader pair compiles", async () => {

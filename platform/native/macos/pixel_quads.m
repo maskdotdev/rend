@@ -1,5 +1,6 @@
 // Draws the list of rend.Canvas with Metal. docs/drawing.md describes the list and the rules for every pixel, and
-// platform/web/quads.mjs is the same renderer for a browser. tools/shade/metal.mjs translates the shaders for the build.
+// platform/web/quads.mjs is the same renderer for a browser. metal.blood in tools/export/projects/src translates the
+// shaders for the build and app_metal.blood compiles them.
 #import <Metal/Metal.h>
 #include "pixel_quads.h"
 #include "../../desktop/quad_art.h"
@@ -141,8 +142,8 @@ static id<MTLTexture> texture(NSData *file, NSUInteger levels) {
 }
 
 // The library that the build put into this executable. It needs no compiler here, only the translation for this card,
-// which macOS keeps. The signature covers it together with the code, so it never belongs to another build. The sum is checked all
-// the same, because Metal can abort the whole process over a damaged library instead of refusing it.
+// which macOS keeps. The signature covers it together with the code, so it never belongs to another build. The sum is
+// checked all the same, because Metal can abort the whole process over a damaged library instead of refusing it.
 static id<MTLLibrary> built(NSError **error) {
 #ifdef REND_QUADS_BUILT
     unsigned long size = 0;
@@ -229,8 +230,8 @@ static bool setup(char *error) {
 #endif
         problem = nil;
         // The place of an edge decides which pixels a quad has, so it is computed exactly as written. Colors may take the
-        // short way. It moves none by more than a step or two, and the card is done about three times as fast. metalParts()
-        // of tools/pixels/build.mjs keeps the same rules.
+        // short way. It moves none by more than a step or two, and the card is done about three times as fast. app_metal.blood
+        // in tools/export/projects/src keeps the same rules.
         NSString *const source = @REND_QUADS_SOURCE;
         id<MTLLibrary> places = library(source, MTLMathModeSafe, &problem);
         id<MTLLibrary> colors = places ? library(source, MTLMathModeRelaxed, &problem) : nil;

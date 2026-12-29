@@ -1,7 +1,7 @@
 // Finds the Blood code a game is built from. The players and the campaign worker compile exactly
 // these files, and hash them to name their output. The game is found by its folder, which can be outside this
 // repository. Its dependencies are members of workspace.blood, or folders given with .Path.
-import { mkdirSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { projects } from "../export/resolver.mjs"
@@ -17,8 +17,7 @@ export const manifest = ({ name, deps }, extra = "") =>
   `Package { name: "${name}", caps: [], deps: [${deps.map(dep => `Dep { name: "${dep.name}" }`).join(", ")}]${extra} }\n`
 export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)} }\n`
 
-/** The game, the packages it needs, and every file of theirs that a build reads. In `tests` mode, the game
- *  keeps its test files and its own manifest, which declares what they may use. A package has its folder in `home`, and
+/** The game, the packages it needs, and every file of theirs that a build reads. A package has its folder in `home`, and
  *  in `at` the one it gets in a build's workspace. They only differ for a game outside this repository, which is built
  *  in games/NAME. The files go by that second path, and so does `edits`, the text to build in place of some of them. */
 export function sources({ name, home, edits, presentation, reader, save, screen, fingers, wheel, typing, pictures, messages }, mode = "game") {
@@ -26,9 +25,8 @@ export function sources({ name, home, edits, presentation, reader, save, screen,
   const staged = path => outside(path) ? join("games", name, relative(resolve(root, home), resolve(root, path))) : path
   const files = new Map()
   for (const found of packages) {
-    const own = mode === "tests" && found.home === home, settings = join(found.home, "package.blood")
     found.at = staged(found.home)
-    files.set(staged(settings), own ? read(settings) : manifest(found, found.cartridge
+    files.set(staged(join(found.home, "package.blood")), manifest(found, found.cartridge
       ? ', ffi: Ffi { symbols: ["rend_frame", "rend_step"] }' : ""))
     for (const path of found.paths) {
       const destination = staged(path)
@@ -97,40 +95,6 @@ export function sources({ name, home, edits, presentation, reader, save, screen,
   // It stays out of the cartridge binary and is compiled by every session command.
   if (adapter) files.set(staged(join(home, "src/session.blood")), read(join(home, "session.blood")))
   return { packages, files, worker }
-}
-
-// The folders with the shaders and pictures of a presenter, which no package names.
-export function presentationFolders({ presentation, pictures }) {
-  if (!presentation) return []
-  const { atlas, background, vertex, fragment = [] } = presentation
-  return ["engine/shaders", ...pictures ? pictures.files.map(file => dirname(file)) : [], ...(atlas?.from ? [join("examples", atlas.from)] : []),
-    ...[atlas, background, vertex, ...fragment].flat().filter(file => typeof file === "string" && file.startsWith("@")).map(file => dirname(file.slice(1)))]
-}
-
-/** A folder and those in it that can hold a game's files. One with a repository of its own also has a large .git. */
-function below(folder) {
-  return [folder, ...readdirSync(folder, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
-    .flatMap(entry => below(join(folder, entry.name)))]
-}
-
-/** Calls `changed` after a save in any folder a game is built from. Follow the project again before every
- *  build, since an edit can add a package or a folder. */
-export function watchSources(changed, find = sources) {
-  // On Linux, Node's recursive watcher stops seeing a file once an editor has replaced it.
-  const recursive = process.platform === "darwin"
-  let open = []
-  const close = () => { for (const watcher of open) watcher.close() }
-  return {
-    close,
-    follow(project) {
-      const homes = [...new Set([...find(project).packages.map(({ home }) => home), ...presentationFolders(project)])].map(home => resolve(root, home))
-      const folders = recursive ? homes : homes.flatMap(below)
-      const next = [...new Set(folders)].map(folder => watch(folder, { recursive }, changed))
-      close() // only now, so no save falls between the two
-      open = next
-    },
-  }
 }
 
 export function writeFiles(dir, files) {

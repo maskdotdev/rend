@@ -1,0 +1,538 @@
+// Works out what is known before the program runs and removes what nothing uses.
+namespace bundle
+
+enum Value { Unknown, Undefined, Null, Bool { is: bool }, Number { is: f64 }, Text { is: str } }
+
+fn plain_name(text: str) -> bool {
+    if text.len() == 0 || !starts(text.byte(0)) { return false }
+    for i in 0..text.len() { if !letter(text.byte(i)) || text.byte(i) >= 128 { return false } }
+    true
+}
+
+fn number_of(raw: str) -> Option<f64> {
+    let text = raw.replace("_", "")
+    if text.ends_with("n") { return .None }
+    if text.len() > 2 && text.byte(0) == '0' && !digit(text.byte(1)) && text.byte(1) != '.' && text.byte(1) != 'e' && text.byte(1) != 'E' {
+        let c = text.byte(1)
+        let radix: u32 = if c == 'x' || c == 'X' { 16 } else if c == 'o' || c == 'O' { 8 } else { 2 }
+        let whole = 0u64
+        for i in 2..text.len() {
+            let d = text.byte(i)
+            let v = if digit(d) { d - '0' } else if d >= 'a' { d - 'a' + 10 } else { d - 'A' + 10 }
+            if whole >= 1 << 49 { return .None }
+            whole = whole * radix.to_u64() + v.to_u64()
+        }
+        return .Some(whole.to_f64())
+    }
+    // Blood wants a digit on both sides of the point.
+    let full = if text.starts_with(".") { "0$text" } else { text }
+    full = full.replace(".e", ".0e").replace(".E", ".0e")
+    if full.ends_with(".") { full = "${full}0" }
+    try { .Some(std.num.parse_f64(full)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The letters of a text if none of them is written in another way.
+fn letters(raw: str) -> Option<str> {
+    if raw.contains("\\") { return .None }
+    .Some(raw[1..raw.len() - 1].clone())
+}
+
+fn value_of(t: Tree, n: u32) -> Value {
+    match kind(t, n) {
+        .Undefined => .Undefined,
+        .Null => .Null,
+        .True => .Bool { is: true },
+        .False => .Bool { is: false },
+        .Number => match number_of(word(t, n)) { .Some(x) => .Number { is: x }, .None => .Unknown },
+        .Text => match letters(word(t, n)) { .Some(x) => .Text { is: x }, .None => .Unknown },
+        .Unary => match value_of(t, kid(t, n, 0)) {
+            // There are two zeros, and this would be the other one.
+            .Number { is } => if says(t, n, "-") && is != 0.0 { .Number { is: 0.0 - is } } else { .Unknown },
+            _ => .Unknown
+        },
+        _ => .Unknown
+    }
+}
+
+fn truth(v: Value) -> Option<bool> {
+    match v {
+        .Unknown => .None,
+        .Undefined | .Null => .Some(false),
+        .Bool { is } => .Some(is),
+        .Number { is } => .Some(is != 0.0),
+        .Text { is } => .Some(is.len() > 0)
+    }
+}
+
+fn put_bool(mut t: Tree, n: u32, on: bool) { turn(mut t, n, if on { .True } else { .False }, "", []) }
+
+/// Writes a whole number, or leaves everything as it was if there is no short way.
+fn put_number(mut t: Tree, n: u32, x: f64) {
+    let size = if x < 0.0 { 0.0 - x } else { x }
+    if !(size <= 9007199254740991.0) || size.to_u64().to_f64() != size || x == 0.0 && 1.0 / x < 0.0 { return }
+    let text = "${size.to_u64()}"
+    if x >= 0.0 { turn(mut t, n, .Number, text, []); return }
+    let whole = make(mut t, .Number, intern(mut t, text), 0)
+    turn(mut t, n, .Unary, "-", [whole])
+}
+
+/// Whether a name such as import.meta.PREVIEW stands at `n`, and nothing in the program has its first word as a name.
+fn stands(t: Tree, n: u32, name: str) -> bool {
+    match kind(t, n) {
+        .Member => {
+            if has(t, n, OPTIONAL) { return false }
+            let last = word(t, n)
+            name.len() > last.len() + 1 && name.ends_with(last) && name[..name.len() - last.len()].ends_with(".")
+                && stands(t, kid(t, n, 0), name[..name.len() - last.len() - 1].clone())
+        },
+        .Meta => name == "import.meta",
+        .Name => node(t, n).sym == 0 && name == word(t, n),
+        _ => false
+    }
+}
+
+/// What --define gives for the name at `n`. The last one counts.
+fn given_value(t: Tree, n: u32) -> str {
+    let out = ""
+    for one in t.defines { if stands(t, n, one.0) { out = one.1.clone() } }
+    out
+}
+
+/// What a flag from the command line says, as it would stand in the source.
+fn put_define(mut t: Tree, n: u32, text: str) fails { Invalid } {
+    match text {
+        "true" => put_bool(mut t, n, true),
+        "false" => put_bool(mut t, n, false),
+        "null" => turn(mut t, n, .Null, "", []),
+        "undefined" => turn(mut t, n, .Undefined, "", []),
+        _ => {
+            if text.starts_with("\"") && text.ends_with("\"") && text.len() > 1 { turn(mut t, n, .Text, text, []) }
+            else if text.len() > 0 && digit(text.byte(0)) && number_end_of(text) { turn(mut t, n, .Number, text, []) }
+            else { fail Invalid { message: "--define takes true, false, null, undefined, a number or a text in quotes, not $text" } }
+        }
+    }
+}
+fn number_end_of(text: str) -> bool { number_of(text) is .Some(_) }
+
+fn opposite(text: str) -> str {
+    match text { "===" => "!==", "!==" => "===", "==" => "!=", "!=" => "==", _ => "" }
+}
+
+/// A part that is true when `n` is not.
+fn negated(mut t: Tree, n: u32) -> u32 {
+    if kind(t, n) == .Unary && says(t, n, "!") { return kid(t, n, 0) }
+    if kind(t, n) == .Binary {
+        let other = opposite(word(t, n))
+        if other != "" {
+            t.nodes[n.to_u64()].text = intern(mut t, other)
+            return n
+        }
+    }
+    made(mut t, .Unary, intern(mut t, "!"), node(t, n).from.to_u64(), [n])
+}
+
+/// The part to test instead of `n` where only its truth counts.
+fn bare(t: Tree, n: u32) -> u32 {
+    let at = n
+    while kind(t, at) == .Unary && says(t, at, "!") && kind(t, kid(t, at, 0)) == .Unary && says(t, kid(t, at, 0), "!") {
+        at = kid(t, kid(t, at, 0), 0)
+    }
+    at
+}
+
+fn put_two(mut t: Tree, n: u32) {
+    let a = kid(t, n, 0)
+    let b = kid(t, n, 1)
+    let sign = word(t, n)
+    let left = value_of(t, a)
+    match sign {
+        "&&" | "||" => {
+            if truth(left) is .Some(yes) { become(mut t, n, if yes == (sign == "&&") { b } else { a }) }
+            return
+        },
+        "??" => {
+            match left { .Undefined | .Null => become(mut t, n, b), .Unknown => (), _ => become(mut t, n, a) }
+            return
+        },
+        _ => ()
+    }
+    let right = value_of(t, b)
+    if opposite(sign) != "" {
+        let same: Option<bool> = match (left, right) {
+            (.Bool { is: x }, .Bool { is: y }) => .Some(x == y),
+            (.Number { is: x }, .Number { is: y }) => .Some(x == y),
+            (.Text { is: x }, .Text { is: y }) => .Some(x == y),
+            (.Undefined, .Undefined) => .Some(true),
+            (.Null, .Null) => .Some(true),
+            (.Unknown, _) => .None,
+            (_, .Unknown) => .None,
+            // Values of two kinds are never the same, but `==` may still find them equal.
+            _ => if sign.len() == 3 { .Some(false) } else { .None }
+        }
+        if same is .Some(yes) { put_bool(mut t, n, yes == sign.starts_with("=")) }
+        return
+    }
+    match (left, right) {
+        (.Text { is: x }, .Text { is: y }) => {
+            if sign == "+" && !x.contains("\"") && !y.contains("\"") { turn(mut t, n, .Text, "\"$x$y\"", []) }
+        },
+        (.Number { is: x }, .Number { is: y }) => {
+            let whole = x >= 0.0 && y >= 0.0 && x <= 4294967295.0 && y <= 4294967295.0 && x.to_u64().to_f64() == x && y.to_u64().to_f64() == y
+            match sign {
+                "+" => put_number(mut t, n, x + y),
+                "-" => put_number(mut t, n, x - y),
+                "*" => put_number(mut t, n, x * y),
+                "<<" => if whole && y < 31.0 && x * (1u64 << y.to_u64()).to_f64() < 2147483648.0 { put_number(mut t, n, x * (1u64 << y.to_u64()).to_f64()) },
+                _ => ()
+            }
+        },
+        _ => ()
+    }
+}
+
+/// How long the shortest way to write a constant is.
+fn length_of(t: Tree, n: u32) -> u64 {
+    match kind(t, n) {
+        .True | .False => 2,
+        .Unary => 1 + length_of(t, kid(t, n, 0)),
+        .Null => 4,
+        .Undefined => 6,
+        .Text => word(t, n).len(),
+        _ => short_number(word(t, n)).len()
+    }
+}
+
+fn fold(mut t: Tree, n: u32) fails { Invalid } {
+    if kind(t, n) == .Tagged {
+        // The function gets the template as it is written.
+        fold_called(mut t, n)?
+        for one in kids(t, kid(t, n, 1)) { fold(mut t, one)? }
+        return
+    }
+    if kind(t, n) == .Declare && kind(t, kid(t, n, 0)) == .Name { fold(mut t, kid(t, n, 1))? } else if kind(t, n) == .Call {
+        fold_called(mut t, n)?
+        let list = kids(t, n)
+        for one in list[1..] { fold(mut t, one)? }
+    } else {
+        for one in kids(t, n) { fold(mut t, one)? }
+    }
+    match kind(t, n) {
+        .Name => {
+            let s = t.symbols[final(t, node(t, n).sym).to_u64()]
+            if node(t, n).sym == 0 {
+                if says(t, n, "undefined") { turn(mut t, n, .Undefined, "", []) }
+                return
+            }
+            if s.unit == 0 || s.writes > 0 || kind(t, s.unit) != .Declare || has(t, s.unit, EARLY) { return }
+            let value = kid(t, s.unit, 1)
+            match value_of(t, value) { .Unknown => return, _ => () }
+            // Written out it may not take more room than the names and the declaration do.
+            let long = length_of(t, value)
+            let uses = s.uses.to_u64()
+            if long <= 2 || uses <= 1 || long * uses <= uses + long + 3 {
+                let own = copy(mut t, value)
+                become(mut t, n, own)
+            }
+        },
+        .Unary => {
+            let a = kid(t, n, 0)
+            if says(t, n, "!") {
+                if truth(value_of(t, a)) is .Some(yes) { put_bool(mut t, n, !yes) }
+                else if kind(t, a) == .Binary && opposite(word(t, a)) != "" { become(mut t, n, negated(mut t, a)) }
+            } else if says(t, n, "void") {
+                match value_of(t, a) { .Unknown => (), _ => turn(mut t, n, .Undefined, "", []) }
+            }
+        },
+        .Binary => put_two(mut t, n),
+        .Choose => {
+            let check = bare(t, kid(t, n, 0))
+            let a = kid(t, n, 1)
+            let b = kid(t, n, 2)
+            if truth(value_of(t, check)) is .Some(yes) { become(mut t, n, if yes { a } else { b }) }
+            else if kind(t, check) == .Unary && says(t, check, "!") { set_kids(mut t, n, [kid(t, check, 0), b, a]) }
+            else { set_kids(mut t, n, [check, a, b]) }
+        },
+        .Member => {
+            let text = given_value(t, n)
+            if text != "" { put_define(mut t, n, text)? }
+            else if !t.esm && kind(t, kid(t, n, 0)) == .Meta { turn(mut t, n, .Undefined, "", []) }
+        },
+        .Index => {
+            let at = kid(t, n, 1)
+            if kind(t, at) != .Text { return }
+            let text = letters(word(t, at)) ?? ""
+            if !plain_name(text) { return }
+            let own = made(mut t, .Member, intern(mut t, text), node(t, n).from.to_u64(), [kid(t, n, 0)])
+            mark(mut t, own, node(t, n).flags)
+            become(mut t, n, own)
+        },
+        .Property => {
+            let k = kid(t, n, 0)
+            if kind(t, k) != .Text || has(t, n, STATIC | FIELD) { return }
+            let text = letters(word(t, k)) ?? ""
+            if !plain_name(text) || text == "__proto__" || text == "constructor" { return }
+            if has(t, n, COMPUTED) { t.nodes[n.to_u64()].flags = t.nodes[n.to_u64()].flags ^ COMPUTED }
+            turn(mut t, k, .Word, text, [])
+        },
+        .Template => fold_template(mut t, n),
+        .Sequence => {
+            let list = kids(t, n)
+            let last = list.len() - 1
+            let keep: Vec<u32> = []
+            for i in 0..list.len() { if i == last || !still(t, list[i]) { keep.push(list[i]) } }
+            if keep.len() == 1 { become(mut t, n, keep[0]) } else if keep.len() < list.len() { set_kids(mut t, n, keep); t.changed = true }
+        },
+        .If => {
+            let check = kid(t, n, 0)
+            if truth(value_of(t, check)) is .Some(yes) {
+                let a = kid(t, n, 1)
+                let b = kid(t, n, 2)
+                if early(t, if yes { b } else { a }) { return }
+                let stays = if yes { a } else { b }
+                if kind(t, stays) == .None { turn(mut t, n, .Empty, "", []) } else { become(mut t, n, stays) }
+            }
+        },
+        _ => ()
+    }
+}
+
+/// Folds what is called. `(0, a.b)()` calls b without its a, and has to go on doing so.
+fn fold_called(mut t: Tree, n: u32) fails { Invalid } {
+    let to = kid(t, n, 0)
+    let own = kind(t, to) == .Member || kind(t, to) == .Index
+    fold(mut t, to)?
+    if own || kind(t, to) != .Member && kind(t, to) != .Index { return }
+    let zero = make(mut t, .Number, intern(mut t, "0"), 0)
+    let inner = twin(mut t, to)
+    turn(mut t, to, .Sequence, "", [zero, inner])
+}
+
+/// Whether a `var` in here belongs to the function around it.
+fn early(t: Tree, n: u32) -> bool {
+    match kind(t, n) {
+        .Var => says(t, n, "var"),
+        .Block | .If | .For | .ForIn | .ForOf | .While | .Do | .Try | .Switch | .Case | .Label => {
+            for one in kids(t, n) { if early(t, one) { return true } }
+            false
+        },
+        _ => false
+    }
+}
+
+/// Joins the texts around a constant in a template, and makes a text of one without any value.
+fn fold_template(mut t: Tree, n: u32) {
+    let list = kids(t, n)
+    let out: Vec<u32> = [list[0]]
+    let i = 1u64
+    while i < list.len() {
+        let more: Option<str> = match value_of(t, list[i]) {
+            .Text { is } => if is.contains("`") || is.contains("$") { .None } else { .Some(is) },
+            .Number { is } => if is >= 0.0 && is <= 4294967295.0 && is.to_u64().to_f64() == is { .Some("${is.to_u64()}") } else { .None },
+            .Bool { is } => .Some(if is { "true" } else { "false" }),
+            _ => .None
+        }
+        let last = out[out.len() - 1]
+        // `$` and `{` that meet would start a value.
+        if word(t, last).ends_with("$$") { more = .None }
+        if more is .Some(text) {
+            let whole = "${word(t, last)}$text${word(t, list[i + 1])}"
+            let joined = make(mut t, .Quasi, intern(mut t, whole), 0)
+            out[out.len() - 1] = joined
+        } else {
+            out.push(list[i])
+            out.push(list[i + 1])
+        }
+        i += 2
+    }
+    if out.len() < list.len() { set_kids(mut t, n, out); t.changed = true }
+    if out.len() == 1 {
+        let text = word(t, out[0])
+        if !text.contains("\\") && !text.contains("\"") && !text.contains("\n") && !text.contains("\r") { turn(mut t, n, .Text, "\"$text\"", []) }
+    }
+}
+
+// ---- What nothing uses ----
+
+/// A value that is a number whatever happens, made without touching anything.
+fn numeric(t: Tree, n: u32) -> bool { numeric_to(t, n, 8) }
+/// `deep` is how many names it still looks behind. A mistaken `const a = a + 1` would have no end.
+fn numeric_to(t: Tree, n: u32, deep: u64) -> bool {
+    match kind(t, n) {
+        // Adding 1n and 1 is a mistake.
+        .Number => !word(t, n).ends_with("n"),
+        .Unary => (says(t, n, "-") || says(t, n, "~") || says(t, n, "+")) && numeric_to(t, kid(t, n, 0), deep),
+        .Binary => {
+            let level = binds(word(t, n))
+            level >= 4 && level != 7 && level != 8 && numeric_to(t, kid(t, n, 0), deep) && numeric_to(t, kid(t, n, 1), deep)
+        },
+        .Name => {
+            let value = fixed(t, n)
+            deep > 0 && value != 0 && numeric_to(t, value, deep - 1)
+        },
+        _ => false
+    }
+}
+/// What a name always stands for, or 0.
+fn fixed(t: Tree, n: u32) -> u32 {
+    let s = t.symbols[final(t, node(t, n).sym).to_u64()]
+    if s.unit != 0 && s.writes == 0 && kind(t, s.unit) == .Declare && !has(t, s.unit, EARLY) { kid(t, s.unit, 1) } else { 0 }
+}
+
+/// A number or a text put together from plain ones. An object would be asked for its text, and that can do anything.
+fn textual(t: Tree, n: u32, deep: u64) -> bool {
+    match kind(t, n) {
+        .Text | .Quasi => true,
+        .Template => {
+            for one in kids(t, n) { if !textual(t, one, deep) { return false } }
+            true
+        },
+        .Binary => numeric_to(t, n, deep) || says(t, n, "+") && textual(t, kid(t, n, 0), deep) && textual(t, kid(t, n, 1), deep),
+        .Name => {
+            let value = fixed(t, n)
+            deep > 0 && value != 0 && textual(t, value, deep - 1)
+        },
+        _ => numeric_to(t, n, deep)
+    }
+}
+
+/// Names that every page has.
+fn harmless(text: str) -> bool {
+    match text { "NaN" | "Infinity" | "Math" | "Object" | "Array" | "Map" | "Set" | "String" | "Number" => true, _ => false }
+}
+/// Classes that only make an object, whatever number they get.
+fn makes_only(text: str) -> bool {
+    match text {
+        "Map" | "Set" | "WeakMap" | "WeakSet" | "Uint8Array" | "Uint16Array" | "Uint32Array" | "Int8Array" | "Int16Array" | "Int32Array" |
+        "Float32Array" | "Float64Array" | "TextDecoder" | "TextEncoder" => true,
+        _ => false
+    }
+}
+
+/// Whether leaving this out changes nothing.
+fn still(t: Tree, n: u32) -> bool {
+    match kind(t, n) {
+        .None | .Number | .Text | .Pattern | .Null | .True | .False | .Undefined | .Function | .This | .Hole | .Quasi | .Word | .Meta | .Target => true,
+        .Name => node(t, n).sym != 0 || harmless(word(t, n)),
+        .Template => textual(t, n, 8),
+        .Array | .Object => {
+            for one in kids(t, n) { if !still(t, one) { return false } }
+            true
+        },
+        .Property => (!has(t, n, COMPUTED) || kind(t, kid(t, n, 0)) == .Text || kind(t, kid(t, n, 0)) == .Number) && still(t, kid(t, n, 1)),
+        .Choose => still(t, kid(t, n, 0)) && still(t, kid(t, n, 1)) && still(t, kid(t, n, 2)),
+        .Unary => numeric(t, n) || (says(t, n, "!") || says(t, n, "typeof") || says(t, n, "void")) && still(t, kid(t, n, 0)),
+        .Binary => {
+            let sign = word(t, n)
+            textual(t, n, 8) || (sign == "&&" || sign == "||" || sign == "??" || sign == "===" || sign == "!==") &&
+                still(t, kid(t, n, 0)) && still(t, kid(t, n, 1))
+        },
+        .Member => kind(t, kid(t, n, 0)) == .Name && node(t, kid(t, n, 0)).sym == 0 && says(t, kid(t, n, 0), "Math"),
+        .Call | .New => {
+            let to = kid(t, n, 0)
+            let known = kind(t, n) == .New && kind(t, to) == .Name && node(t, to).sym == 0 && makes_only(word(t, to))
+            if !known && !has(t, n, PURE) { return false }
+            let list = kids(t, n)
+            for one in list[1..] { if if has(t, n, PURE) { !still(t, one) } else { !numeric(t, one) } { return false } }
+            true
+        },
+        .Class => {
+            let list = kids(t, n)
+            if kind(t, list[1]) != .None && !(kind(t, list[1]) == .Name && node(t, list[1]).sym != 0) { return false }
+            for one in list[2..] {
+                if has(t, one, COMPUTED) && kind(t, kid(t, one, 0)) != .Text { return false }
+                if has(t, one, STATIC) && has(t, one, FIELD) && (kind(t, kid(t, one, 0)) == .Block || !still(t, kid(t, one, 1))) { return false }
+            }
+            true
+        },
+        _ => false
+    }
+}
+
+/// The symbol that this part declares if it can go once nothing uses it, or 0.
+fn unit_of(t: Tree, n: u32) -> u32 {
+    let k = kind(t, n)
+    let may = k == .Function && has(t, n, DECLARED) || k == .Class && has(t, n, DECLARED) && still(t, n) ||
+        k == .Declare && kind(t, kid(t, n, 0)) == .Name && still(t, kid(t, n, 1))
+    if !may { return 0 }
+    let sym = node(t, kid(t, n, 0)).sym
+    if t.symbols[sym.to_u64()].unit == n { sym } else { 0 }
+}
+
+/// Follows what runs and what that uses. `waits` holds the symbols whose declaration was passed on the way.
+fn follow(mut t: Tree, n: u32, mut waits: Map<u32, u32>) {
+    match kind(t, n) {
+        .Name => follow_name(mut t, final(t, node(t, n).sym), mut waits),
+        .Function | .Class | .Declare => {
+            let sym = unit_of(t, n)
+            if sym != 0 && !t.symbols[sym.to_u64()].live { waits.insert(sym, n); return }
+            follow_unit(mut t, n, mut waits)
+        },
+        .ForIn | .ForOf => {
+            let found: Vec<u32> = []
+            targets(t, kid(t, n, 0), mut found)
+            for one in found { t.symbols[node(t, one).sym.to_u64()].live = true }
+            for one in kids(t, n) { follow(mut t, one, mut waits) }
+        },
+        .Try => {
+            let list = kids(t, n)
+            // What a handler catches needs no name if it does not look at it.
+            for i in 0..list.len() { if i != 1 || kind(t, list[1]) != .Name { follow(mut t, list[i], mut waits) } }
+        },
+        _ => for one in kids(t, n) { follow(mut t, one, mut waits) }
+    }
+}
+fn follow_name(mut t: Tree, sym: u32, mut waits: Map<u32, u32>) {
+    if sym == 0 || t.symbols[sym.to_u64()].live { return }
+    t.symbols[sym.to_u64()].live = true
+    if waits.lookup(sym) is .Some(unit) { follow_unit(mut t, unit, mut waits) }
+}
+/// Everything in a declaration but its own name, which is no use of it.
+fn follow_unit(mut t: Tree, n: u32, mut waits: Map<u32, u32>) {
+    let list = kids(t, n)
+    for i in 0..list.len() { if i > 0 || kind(t, list[0]) != .Name { follow(mut t, list[i], mut waits) } }
+}
+
+fn sweep(mut t: Tree, n: u32) {
+    let list = kids(t, n)
+    let keep: Vec<u32> = []
+    for one in list {
+        let sym = unit_of(t, one)
+        if sym != 0 && !t.symbols[sym.to_u64()].live { continue }
+        sweep(mut t, one)
+        if kind(t, one) == .Var && node(t, one).first == 0 {
+            match kind(t, n) {
+                .Program | .Block | .Case => continue,
+                .For => if one == list[0] { turn(mut t, one, .None, "", []) } else { turn(mut t, one, .Empty, "", []) },
+                _ => turn(mut t, one, .Empty, "", [])
+            }
+        }
+        keep.push(one)
+    }
+    if keep.len() < list.len() { set_kids(mut t, n, keep); t.changed = true }
+    // A name that only its own function or handler could use.
+    let own = if kind(t, n) == .Function && !has(t, n, DECLARED) || kind(t, n) == .Class && !has(t, n, DECLARED) { 0u64 }
+        else if kind(t, n) == .Try { 1u64 } else { return }
+    let named = kid(t, n, own)
+    if kind(t, named) == .Name && !t.symbols[node(t, named).sym.to_u64()].live { turn(mut t, named, .None, "", []) }
+}
+
+/// Leaves only what the first module and what others do on their own need. `roots` are the symbols it exports.
+fn shake(mut t: Tree, roots: [u32]) {
+    for one in mut t.symbols { one.live = false }
+    let waits = Map.new<u32, u32>()
+    for one in roots { follow_name(mut t, final(t, one), mut waits) }
+    for m in 0..t.modules.len() { follow(mut t, t.modules[m].root, mut waits) }
+    for m in 0..t.modules.len() { sweep(mut t, t.modules[m].root) }
+}
+
+/// Counts how often each symbol is used, with or without its declarations.
+fn count(mut t: Tree, all: bool) {
+    for one in mut t.symbols { one.uses = 0 }
+    for m in 0..t.modules.len() { count_in(mut t, t.modules[m].root, all) }
+}
+fn count_in(mut t: Tree, n: u32, all: bool) {
+    if kind(t, n) == .Name { t.symbols[final(t, node(t, n).sym).to_u64()].uses += 1; return }
+    let list = kids(t, n)
+    let own = kind(t, n) == .Declare || kind(t, n) == .Function || kind(t, n) == .Class
+    for i in 0..list.len() { if i > 0 || all || !own || kind(t, list[0]) != .Name { count_in(mut t, list[i], all) } }
+}
