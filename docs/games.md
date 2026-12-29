@@ -238,6 +238,8 @@ Use this computer's local address for `--host`, then open the printed page on th
 
 `mac` opens the Mac player over the whole screen. It adds GPU time and process memory. The Metal quad player starts with two display surfaces. After repeated delays it can ask for a third. Once both drawing buffers and a surface are regularly ready, it tries two again to reduce the queue and memory use. That takes at least 120 ready callbacks. If the smaller pool falls behind again within two seconds the player waits longer before another try, up to 1,920 ready callbacks.
 
+The Mac report also counts how often the [opaque wall mask](drawing.md) ran. `mask.pictures` counts submissions that used it after warm-up. `mask.panels` totals the opaque panels drawn first in those submissions, including repeated walls in different pictures. A high count tells you the renderer used the mask. Compare GPU time at the same size and with the same recording to measure its benefit.
+
 Read these three measurements together.
 
 - `waiting` adds all waits since the previous submission, including failed refreshes. `stalls.list` measures time spent checking or waiting for a reusable buffer. `stalls.drawable` measures the same for a display surface. Time spent doing other work before a resource calls back is excluded. `stalls.longest` is the largest **single** wait in milliseconds. The two miss counts include unsuccessful polls. A picture can miss both resources and still go out in the same refresh. `stalls.resumed` counts each such submission once, including recoveries from just one late resource. `unusedLists` counts lists built and discarded before a successful submission.

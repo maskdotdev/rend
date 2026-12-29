@@ -12,7 +12,7 @@ static const bool qa_finished = false, qa_controls = true;
 static bool pace_hidden, pace_replay;
 static double pace_warm, pace_long, pace_first = -1, pace_last, pace_tick, pace_draw, pace_show; // Seconds.
 static float pace_kept[PACE_ROWS][12];
-static unsigned pace_draws, pace_sent;
+static unsigned pace_draws, pace_sent, pace_masked, pace_panels;
 static double pace_arrived, pace_refresh[PACE_ROWS], pace_submitted[PACE_ROWS];
 static _Atomic double pace_seen[PACE_ROWS], pace_card[PACE_ROWS];
 static NSUserDefaults *const preferences = nil; // The demo has no save.
@@ -76,7 +76,7 @@ static void pace_finish(void) {
     }
     const unsigned first = pace_sent - pace_rows;
     const double origin = pace_submitted[first];
-    fputs("],\"receipts\":[", f);
+    fprintf(f, "],\"mask\":{\"pictures\":%u,\"panels\":%u},\"receipts\":[", pace_masked, pace_panels);
     for (unsigned i = first; i < pace_sent; ++i) {
         const double seen = pace_seen[i];
         fprintf(f, "%s[%.3f,", i == first ? "" : ",", (pace_submitted[i] - origin) * 1000);
@@ -114,6 +114,9 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
         row[9] = quads_delays.picture_misses;
         row[10] = pace_draws - 1;
         row[11] = quads_delays.resumed;
+        // Count only the lists in this measurement, once per submission even after a retry.
+        pace_masked += quads_masked != 0;
+        pace_panels += quads_masked;
     }
     pace_last = target;
     pace_tick = pace_draw = pace_show = quads_waited = 0;

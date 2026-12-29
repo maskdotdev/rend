@@ -101,6 +101,7 @@ export const explain = ({ on, size, gpu, hidden, agent, quick, ...s }) => [
     (s.lateAtMax === undefined ? "" : `, ${s.lateAtMax} at the ${s.refresh} Hz screen maximum`) + `, longest wait ${s.longest.toFixed(1)} ms`,
   `  work ${ms(s.work)}: ticks ${ms(s.tick)}, list ${ms(s.draw)}, showing ${ms(s.show)}`,
   ...(s.card ? [`  graphics card ${ms(s.card)}`] : []),
+  ...(s.mask ? [`  Metal used the mask on ${s.mask.pictures} of ${s.pictures} submissions with ${s.mask.panels} opaque panels`] : []),
   ...(s.waiting ? [`  waiting per submission ${ms(s.waiting)}, memory ${(s.footprint / 2 ** 20).toFixed(1)} MiB, most ${(s.peak / 2 ** 20).toFixed(1)}`] : []),
   ...(s.stalls ? [`  list buffer ${ms(s.stalls.list)}, display surface ${ms(s.stalls.drawable)}, longest single wait ${s.stalls.longest.toFixed(2)} ms`,
     `  ${s.stalls.listMisses} buffer misses, ${s.stalls.drawableMisses} surface misses, ${s.stalls.unusedLists} unused lists` +

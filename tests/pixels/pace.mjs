@@ -93,6 +93,14 @@ test("refresh to presentation includes the time before submission, even for a de
   }
 })
 
+test("the Mac report distinguishes using a panel mask from just drawing a crowded picture", () => {
+  const timing = summarize({ rows: beats(6, 1000 / 60) })
+  const report = mask => explain({ on: "mac", gpu: "test", size: [640, 360], ...timing, mask })
+  assert.match(report({ pictures: 4, panels: 18 }), /Metal used the mask on 4 of 6 submissions with 18 opaque panels/)
+  assert.match(report({ pictures: 0, panels: 0 }), /Metal used the mask on 0 of 6 submissions with 0 opaque panels/)
+  assert.doesNotMatch(report(), /Metal used the mask on/)
+})
+
 test("two late resources can recover the same picture without missing its refresh", () => {
   const rows = [[...row(8.333), 0.002, 0.001, 0.001, 1, 1, 0, 1], [...row(8.333), 0, 0, 0, 0, 0, 0, 0]]
   const result = summarize({ rows, refresh: 120 })
