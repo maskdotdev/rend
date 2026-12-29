@@ -168,16 +168,19 @@ if (wanted("masks")) {
   const test = (name, tail, expected, w = 641, h = 397, scene = stage, behind = burst) => {
     const quads = [quad({ x: 160, y: 90, w: 320, h: 180, color: 0x17202dff }), ...behind, ...tail]
     args.push(String(w), String(h), String(expected))
-    // An invisible last quad prevents a solid suffix without moving any edge or changing the glow strips.
+    // Invisible draws put all panels beyond the bounded search without moving an edge or changing glow strips.
     for (const control of [false, true]) {
       const path = file(name + (control ? "-control" : ""))
-      if (control) quads.push(quad({ ...panel, color: 0 }))
+      if (control) quads.push(...Array(32).fill(quad({ ...panel, color: 0 })))
       writeFileSync(path, Buffer.from(list(scene, quads).buffer))
       args.push(path)
     }
   }
   test("overlapping colors", [left, right, front], 3, 320, 180)
   test("half pixel gap", [left, right], 2, 960, 540)
+  test("late effects and a rule", [left, right, ...burst.slice(0, 3), quad({ ...panel, h: 1 })], 2)
+  test("bounded search", [left, ...burst.slice(0, 32)], 0)
+  test("translucent overlay", [right, quad({ ...panel, color: 0x80402070 })], 1)
   test("bars and interrupted run", [left, ...burst.slice(2, 5), right], 1)
   for (const [name, props] of Object.entries({ translucent: { color: 0x000000fe }, additive: { flags: ADD }, fine: { flags: FINE },
     turned: { turn: 100 }, clipped: { clip: 1 }, tiny: { w: 3, h: 5 } }))

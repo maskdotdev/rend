@@ -452,18 +452,27 @@ static bool prepare_list(char *error) {
 
 // Bound the search even for a list of nothing but solids. Require at least one
 // panel as large as 1/64 of the stage so a thin rule over a crowd costs nothing.
-static uint32_t panels(const uint32_t *words, uint32_t count, id<MTLTexture> target) {
-    if (!masked || !mark || !outside) return 0;
+// Keep any later effects in front. Never move a solid through an intervening translucent draw.
+typedef struct { uint32_t first, length; } Panels;
+static Panels panels(const uint32_t *words, uint32_t count, id<MTLTexture> target) {
+    const Panels none = {count, 0};
+    if (!masked || !mark || !outside) return none;
     const uint64_t stage = (uint64_t)words[WIDTH] * words[HEIGHT];
-    uint32_t n = 0;
+    uint32_t end = count;
     bool large = false;
-    for (; n < MIN(count, 32u); n++) {
-        const uint32_t *q = words + FIRST + (count - 1 - n) * QUAD;
-        if (q[7] || q[6] || (q[5] & 255) != 255) break;
+    uint32_t i = count;
+    while (i && count - i < 32) {
+        const uint32_t *q = words + FIRST + (i - 1) * QUAD;
+        if (q[7] || q[6] || (q[5] & 255) != 255) {
+            if (large) break;
+            end = --i;
+            continue;
+        }
+        i--;
         const uint64_t x = (q[2] & 65535) | (q[0] >> 24) << 16, y = (q[2] >> 16) | (q[1] >> 24) << 16;
         large |= (x * y >> 8) >= stage; // Both sides in 128ths.
     }
-    if (!large) return 0;
+    if (!large) return none;
     if (stencil.width != target.width || stencil.height != target.height) {
         MTLTextureDescriptor *form = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatStencil8
                                                                                          width:target.width height:target.height mipmapped:NO];
@@ -471,7 +480,7 @@ static uint32_t panels(const uint32_t *words, uint32_t count, id<MTLTexture> tar
         form.usage = MTLTextureUsageRenderTarget;
         stencil = [card newTextureWithDescriptor:form];
     }
-    return stencil ? n : 0;
+    return stencil ? (Panels){i, end - i} : none;
 }
 
 // On screen the layer already fits the stage. Fitting it twice can lose a pixel on odd sizes.
@@ -495,22 +504,22 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
     const bool glows = strips && quad_glows(words + FIRST, count, width, height, at[2], at[3]);
     // The extra draw rarely pays on short lists. A smaller screen can still have a dense crowd
     // even when the extra glow vertices would cost too much. Never cross the lighting pass.
-    uint32_t front = 0;
+    Panels front = {count, 0};
     if (!lit && strips && count >= 1024 && (glows ||
         (at[2] < width && quad_glows(words + FIRST, count, width, height, width, height)))) {
         front = panels(words, count, target);
     }
 #ifdef REND_QA
-    quads_masked = front;
+    quads_masked = front.length;
 #endif
     id<MTLRenderCommandEncoder> to = onto(work, target, MTLClearColorMake(
-        (fill >> 24) / 255.0, (fill >> 16 & 255) / 255.0, (fill >> 8 & 255) / 255.0, 1), front ? stencil : nil);
+        (fill >> 24) / 255.0, (fill >> 16 & 255) / 255.0, (fill >> 8 & 255) / 255.0, 1), front.length ? stencil : nil);
     [to setViewport:(MTLViewport){at[0], at[1], at[2], at[3], 0, 1}];
-    place(to, front ? masked : quads, &uniforms);
-    if (front) {
+    place(to, front.length ? masked : quads, &uniforms);
+    if (front.length) {
         [to setStencilReferenceValue:1];
         [to setDepthStencilState:mark];
-        draw(to, count - front, front, glows);
+        draw(to, front.first, front.length, glows);
         [to setDepthStencilState:outside];
     }
     if (lit) {
@@ -522,7 +531,13 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *err
         place(to, quads, &uniforms);
     }
     const uint32_t from = lit ? lit : start;
-    draw(to, from, count - front - from, glows);
+    draw(to, from, front.first - from, glows);
+    const uint32_t overlay = front.first + front.length;
+    if (overlay < count) {
+        // Only 0 and 1 exist in the mask. The same read-only test now admits every pixel.
+        [to setStencilReferenceValue:2];
+        draw(to, overlay, count - overlay, glows);
+    }
     [to endEncoding];
     dispatch_group_t done = reading[turn];
     [work addCompletedHandler:^(id<MTLCommandBuffer> finished) {

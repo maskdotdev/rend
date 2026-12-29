@@ -353,6 +353,8 @@ Large glows have fully transparent corners. Metal, OpenGL and WebGL can leave th
 
 When a panel covers a whole edge and at least a quarter of a glow, the strip can instead shrink along that edge. The light still fades from its original center. The session can trim one edge per glow. If the panels are separate, it can stop at the first safe cut. If they overlap, it keeps looking for a panel that hides the entire glow. The area estimate in `./rend pace` counts the full rectangle of each surviving glow, including trimmed corners and edges.
 
+On Apple GPUs, a dense glow list of at least 1,024 draws can also skip pixels behind an opaque wall. Metal looks for a run of hard solids among the last 32 draws, with at least one as large as 1/64 of the stage. It draws the run first, marking exactly those pixels in a temporary stencil on the GPU tile. Earlier draws blend in order outside that mask. Later effects draw over the result in their original order. The pass never reads the mask back or stores it beyond the picture. Lighting, a missing stencil or an unsupported device keeps the ordinary draw order.
+
 A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
 
 **One number that nobody sees can keep the card awake.** A bar whose rim pulses only when health is low should pass 0 at any other time, not a pulse that its material then ignores. `./rend pace` says at how many moments nothing moved between two ticks.
