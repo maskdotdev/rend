@@ -257,7 +257,20 @@ async function play({ progressive, completion, production }) {
     }
     if ((production || meter.arrival !== undefined) && meter.bothDrawn !== undefined &&
         (!progressive || meter.lod0) && (!completion || (meter.titleGpu && meter.spriteGpu &&
-        meter.pairGpu && (!progressive || meter.detailGpu)))) return meter
+        meter.pairGpu && (!progressive || meter.detailGpu)))) {
+      // Keep these paired per launch. Subtracting independently sorted
+      // medians would give a different refinement interval.
+      if (completion) {
+        meter.requestToPair = meter.inputLate + meter.pairGpu
+        meter.navigationToPair = meter.input + meter.pairGpu
+        if (progressive) {
+          meter.requestToDetail = meter.inputLate + meter.detailGpu
+          meter.navigationToDetail = meter.input + meter.detailGpu
+          meter.pairToDetail = meter.detailGpu - meter.pairGpu
+        }
+      }
+      return meter
+    }
   }
   throw Error("Did not finish loading both places: " + (failure.textContent || JSON.stringify(meter)))
 }
@@ -316,8 +329,11 @@ async function onDevice(delay) {
       "Navigation to title     " + ms(times.titleGpu),
       "Request to sprite     " + ms(times.requestToSprite),
       "Navigation to sprite     " + ms(times.navigationToSprite),
-      "Navigation to both     " + ms(times.input + times.pairGpu),
-      "Navigation to refined pair     " + ms(times.input + times.detailGpu),
+      "Request to both     " + ms(times.requestToPair),
+      "Request to refined pair     " + ms(times.requestToDetail),
+      "Both to refined pair     " + ms(times.pairToDetail),
+      "Navigation to both     " + ms(times.navigationToPair),
+      "Navigation to refined pair     " + ms(times.navigationToDetail),
       "Sprite buffer     " + times.spriteSize.join(" × "),
     ].join("\n")
     const details = document.createElement("details")
@@ -429,12 +445,13 @@ async function measure(variants, urls) {
       for (const [kind, rows] of Object.entries(samples)) {
         for (const metric of ["contextStart", "contextCall", "link", "polls", "linkGap", "linkWait", "drawCall", "afterDraw", "contextGpu",
           "title", "titleGpu", "attached", "input", "inputLate", "room", "storage", "submitted", "sync", "lod3", "preview", "afterPreview",
-          "ready", "sprite", "spriteGpu", "requestToSprite", "navigationToSprite", "bothDrawn", "pairGpu", "arrival", "lod0", "detailDrawn", "detailGpu"]) {
+          "ready", "sprite", "spriteGpu", "requestToSprite", "navigationToSprite", "bothDrawn", "pairGpu", "arrival", "lod0", "detailDrawn", "detailGpu",
+          "requestToPair", "navigationToPair", "requestToDetail", "navigationToDetail", "pairToDetail"]) {
           if (!(metric in rows[0])) continue
           const sorted = rows.map(row => row[metric]).sort((a,b) => a-b)
           console.log(name, kind, metric, "median", sorted[2].toFixed(1), "max", sorted[4].toFixed(1), metric === "polls" ? "queries" : "ms")
         }
-        if (completion) for (const key of ["titleGpu","requestToSprite"]) {
+        if (completion) for (const key of ["titleGpu","requestToSprite","requestToPair","navigationToPair"]) {
           console.log(name, kind, key, "under 50 ms", rows.filter(row => row[key] < 50).length, "of", rows.length)
         }
       }
