@@ -37,7 +37,7 @@ Pin the source revision, compiler, build flags, artifact identity, target, seed,
 | [Driftline and Foxfire](worlds.md) | Typed fields, source edits, website play and round trips through the shared session |
 | [Riftfall](../tests/riftfall/cases/README.md) | A recorded loss and dungeon run, failure and recovery, practice isolation, Quads and Pixels. Use old cases to characterize behavior during conversion. |
 | [Grand Siege](grand-siege.md) | Large worlds, memory bandwidth and sustained visible performance. Use local artwork for display checks. |
-| [Messages](../tests/games/messages.mjs) and [Fractara](milestone-4.md) | Ordered external facts and offline replay. Use only the local fixture for server checks. |
+| [Messages](../tools/checks/src/messages.blood) and [Fractara](milestone-4.md) | Ordered external facts and offline replay. Use only the local fixture for server checks. |
 
 Run all catalog contracts. For representative short runs compare state at every tick, including forks. For large runs compare checkpoints and replay the first differing interval tick by tick. Require exact simulation agreement between native, Wasm and replay. Judge pictures separately using the [drawing contract](drawing.md#how-close-is-the-same). A rendering difference never excuses a simulation mismatch.
 

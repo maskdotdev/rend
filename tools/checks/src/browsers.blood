@@ -26,7 +26,7 @@ priv fn key_of(code: str) -> Key fails { Wrong } {
     match code {
         "Space" => return Key { code: "Space", key: " ", number: 32, text: " " },
         "Enter" => return Key { code: "Enter", key: "Enter", number: 13, text: "\r", edit: "insertNewline:" },
-        "Tab" => return Key { code: "Tab", key: "Tab", number: 9, edit: "insertTab:" },
+        "Tab" => return Key { code: "Tab", key: "Tab", number: 9 },
         "Escape" => return Key { code: "Escape", key: "Escape", number: 27, edit: "cancelOperation:" },
         "ArrowLeft" => return Key { code: "ArrowLeft", key: "ArrowLeft", number: 37, edit: "moveLeft:" },
         "ArrowUp" => return Key { code: "ArrowUp", key: "ArrowUp", number: 38, edit: "moveUp:" },
@@ -393,6 +393,11 @@ pub fn Browser.tap(mut c: Browser, x: u64, y: u64) needs { std.sys.Clock } fails
     if c.webkit { let _ = c.order("Input.dispatchTapEvent", "{\"x\":$x,\"y\":$y}")?; return }
     c.fingers("Start", [(1, x, y)])?
     c.fingers("End", [])?
+}
+
+/// The parts of the screen that a phone covers, in Chromium: top, right, bottom and left.
+pub fn Browser.insets(mut c: Browser, top: u64, right: u64, bottom: u64, left: u64) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.order("Emulation.setSafeAreaInsetsOverride", "{\"insets\":{\"top\":$top,\"right\":$right,\"bottom\":$bottom,\"left\":$left}}")?
 }
 
 /// Turns the mouse wheel there, in Chromium.

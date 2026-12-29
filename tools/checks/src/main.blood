@@ -8,6 +8,11 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   switch [--live]        one game with every renderer
   fingers [--browser] [--portable]
                          touches from a browser or SDL to the rules
+  screen [--browser] [--portable]
+                         one stage on phones and desks, turned and resized
+  messages [--browser] [--portable]
+                         a server on the page of the game, with every word of it recorded
+  typing [--browser]     text fields, keyboards, focus and what a shared page keeps to itself
   starter [--browser]    a new game from ./rend new
   wheel [--browser] [--portable]
                          the mouse wheel from a browser or SDL to the rules"
@@ -41,6 +46,9 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
         "elsewhere" if options.is_empty() => elsewhere(root)?,
         "switch" if alone => renderers(root, live)?,
         "fingers" if players => fingers(root, browser, portable)?,
+        "screen" if players => screen(root, browser, portable)?,
+        "messages" if players => messages(root, browser, portable)?,
+        "typing" if known => typing(root, browser)?,
         "starter" if known => starter(root, browser)?,
         "wheel" if players => wheel(root, browser, portable)?,
         _ => return false,

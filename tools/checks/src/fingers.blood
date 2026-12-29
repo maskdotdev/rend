@@ -222,7 +222,7 @@ priv fn fingers_page(b: Bench, game: std.json.Value, fixed: std.json.Value, whol
     let _ = c.look("window.dispatchEvent(new Event('blur')),0")?
     c.fingers("Move", [(11, 155, 150)])?
     let _ = c.advance(3)?
-    need(c.look("rendTest.waiting()")?.as_bool() == .Some(true), "The game did not pause without the focus")?
+    need(c.holds("rendTest.waiting()")?, "The game did not pause without the focus")?
     let _ = c.look("window.dispatchEvent(new Event('focus')),0")?
     c.press("Space")?
     same(picked(c.advance(2)?, [8, 10]), [7, 3], "The finger that was down before the pause")?
@@ -234,7 +234,7 @@ priv fn fingers_page(b: Bench, game: std.json.Value, fixed: std.json.Value, whol
     c.tap(100, 100)?
     c.hidden(false)?
     let _ = c.advance(4)?
-    need(c.look("rendTest.waiting()")?.as_bool() == .Some(true), "A tap on a hidden page resumed play")?
+    need(c.holds("rendTest.waiting()")?, "A tap on a hidden page resumed play")?
     c.press("Space")?
     same(picked(c.advance(3)?, [8, 10]), [8, 4], "Fingers of the hidden page")?
     // The stage turns with the phone only when no finger is on it.
@@ -261,9 +261,9 @@ priv fn fingers_page(b: Bench, game: std.json.Value, fixed: std.json.Value, whol
     c.fingers("Start", [a, d])?
     let held = c.advance(1)?
     same(held[11], 200, "Two fingers on a fixed stage")?
-    let drag = std.enc.base64_str(c.saved()?, .Standard)
+    let drag = with_tape(c.saved()?)
     c.fingers("End", [])?
-    c.play(b.page(fixed, "{\"tape\":\"$drag\"}")?, "test&seed=7")?
+    c.play(b.page(fixed, drag)?, "test&seed=7")?
     same(c.advance(1)?, held, "The recording in the page")?
     c.press("Space")?
     same(c.advance(2)?[10], 2, "Fingers of the recording after a takeover")?

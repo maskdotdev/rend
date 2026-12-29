@@ -175,6 +175,21 @@ priv fn names_in(list: std.json.Value) -> Vec<str> {
     if list is .Object { keys, .. } { [keys[i].clone() for i in 0..keys.len()] } else { [] }
 }
 
+/// The words of a report, which are a list or an object with their places.
+priv fn listed(value: std.json.Value) -> Vec<u32> fails { Wrong } {
+    let wrong = Wrong { message: "${value.encode()} is no list of words" }
+    if value is .Object { keys, values } { return [(values[i].as_u64() ?? fail wrong).to_u32() for i in 0..keys.len()] }
+    [(at(value, "$i")?.as_u64() ?? fail wrong).to_u32() for i in 0..value.len()]
+}
+
+/// Fails unless this is refused with one of the game's own words.
+priv fn declined(done: Result<(), Wrong>, word: str, what: str) fails { Wrong } {
+    match done {
+        .Ok(_) => fail Wrong { message: "$what was taken" },
+        .Err(Wrong { message }) => need(message.contains(word), "$what: $message")?,
+    }
+}
+
 /// Words for a sentence.
 priv fn shown(words: [u32]) -> str { std.text.join(["$word" for word in words], " ") }
 

@@ -52,7 +52,7 @@ test "a wheel turn and typed text happen on the first tick, after fingers" {
         let up: u64 = 0x80010000
         assert scripted(r#"[{"keys":"KeyA","wheel":{"x":80,"y":500,"across":-3,"down":20,"pinch":false},"ticks":3},{"keys":"none","wheel":{"x":80,"y":500,"across":0,"down":-32767,"pinch":true}}]"#)?
             == "1 4 0 0 4 5 2 $place $turn 2 4 0 0 0 1 0 0 0 4 5 2 ${place | (1 << 24)} $up"
-        // The same line as in tests/games/typing.mjs, 0xa9c36f5a 0xf0ab81e7 0x80989f.
+        // The same line as in tools/checks/src/typing.blood, 0xa9c36f5a 0xf0ab81e7 0x80989f.
         let line = "2848157530 4037771751 8427679"
         assert scripted(r#"[{"keys":"none","typed":{"field":7,"text":"Zoé火😀"}}]"#)? == "1 0 0 0 8 3 6 7 0 11 $line"
         assert scripted(r#"[{"keys":"none","typed":{"field":7,"text":"Zo\u00e9火\ud83d\uDE00","state":"finished"}}]"#)? == "1 0 0 0 8 3 6 7 1 11 $line"

@@ -42,9 +42,10 @@ pub fn Bench.artwork(b: Bench, project: std.json.Value) -> Vec<u8> needs { std.s
 /// A copy of a game from tests/games whose settings a check may change. Returns its folder. Its package gets a name of its own, so
 /// that another check can play the same game meanwhile.
 pub fn Bench.fixture(mut b: Bench, game: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
-    let place = b.kept(game)
-    copied("${b.root}/tests/games/$game", place)?
     let name = b.unique(game)?
+    let place = "${b.kept(name)}/$game"
+    try { std.sys.Fs.make_dir_all(b.kept(name))? } catch { e => fail file_trouble(e) }
+    copied("${b.root}/tests/games/$game", place)?
     edited("$place/package.blood", "name: \"$game\"", "name: \"$name\"")?
     for one in everything("$place/src")? {
         let file = "$place/src/${one.0}"
@@ -101,6 +102,25 @@ pub fn Bench.sized(b: Bench, project: std.json.Value) -> std.json.Value needs { 
 /// Plays a recording in the portable player with SDL, which writes what it played. That has to be the same file.
 /// `host` is the C program from tests/games around the player, and `defines` are for it alone.
 pub fn Bench.portable(b: Bench, game: std.json.Value, host: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (dir, library) = b.player_parts(game)?
+    let compiler = b.rend(["tools", "native"])?.trim().clone()
+    let made = ran("/bin/sh", ["-c", PORTABLE_BUILD.clone(), "sh", compiler, dir.clone(), library, host.clone()], b.root, [])?
+    need(made.code == 0, "The portable player did not compile: ${made.err}")?
+    b.again(dir, "Player", bytes)?
+}
+
+/// Gives a player a recording, which has to come back as the same file.
+pub fn Bench.again(b: Bench, dir: str, player: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    try { std.sys.Fs.write("$dir/run", bytes.to_vec())? } catch { e => fail file_trouble(e) }
+    // The dummy driver has no display, and an explicit rate would hide how the player finds its own.
+    let played = ran("/bin/sh", ["-c", "unset SDL_MAIN_CALLBACK_RATE; cd \"$1\"; exec \"./$2\" <run >again", "sh", dir.clone(), player.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy"])?
+    need(played.code == 0, "The portable $player ended with ${played.code}: ${played.err}")?
+    need(bytes_of("$dir/again")? == bytes.to_vec(), "The portable $player wrote another recording")?
+}
+
+/// A folder with the headers, the module and the artwork that a portable player of this game needs, and the folder with its
+/// machine code.
+pub fn Bench.player_parts(b: Bench, game: std.json.Value) -> (str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
     let project = b.sized(game)?
     let dir = b.kept("portable-${random_mark()?}")
     let (library, module, header, art) = all {
@@ -115,15 +135,8 @@ pub fn Bench.portable(b: Bench, game: std.json.Value, host: str, bytes: [u8]) ne
         std.sys.Fs.make_dir_all("$dir/game")?
         std.sys.Fs.copy_file("$module/game.wasm", "$dir/game/game.wasm")?
         std.sys.Fs.write("$dir/game/game.bin", art)?
-        std.sys.Fs.write("$dir/run", bytes.to_vec())?
     } catch { e => fail file_trouble(e) }
-    let compiler = b.rend(["tools", "native"])?.trim().clone()
-    let made = ran("/bin/sh", ["-c", PORTABLE_BUILD.clone(), "sh", compiler, dir.clone(), library, host.clone()], b.root, [])?
-    need(made.code == 0, "The portable player did not compile: ${made.err}")?
-    // The dummy driver has no display, and an explicit rate would hide how the player finds its own.
-    let played = ran("/bin/sh", ["-c", "unset SDL_MAIN_CALLBACK_RATE; cd \"$1\"; exec ./Player <run >again", "sh", dir.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy"])?
-    need(played.code == 0, "The portable player ended with ${played.code}: ${played.err}")?
-    need(bytes_of("$dir/again")? == bytes.to_vec(), "The portable player wrote another recording")?
+    (dir, library)
 }
 
 priv const PORTABLE_BUILD: str = r#"set -eu

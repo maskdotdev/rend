@@ -7,7 +7,9 @@ pub struct Serving { child: std.sys.IoChild, got: std.bytes.Bytes = std.bytes.By
 
 /// Starts ./rend in the folder of the game, or beside it when there is none yet.
 pub fn Bench.serve(b: Bench, args: [str]) -> Serving needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
-    let cmd = std.sys.command("${b.root}/rend")
+    let cmd = std.sys.command("/usr/bin/env")
+    for word in b.env { std.sys.arg(mut cmd, word) }
+    std.sys.arg(mut cmd, "${b.root}/rend")
     for word in args { std.sys.arg(mut cmd, word) }
     std.sys.in_dir(mut cmd, if there(b.home) { b.home } else { b.outside })
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }

@@ -17,7 +17,14 @@ priv fn stage_open(b: Bench, name: str, width: u64, height: u64) -> Browser
 /// Opens the page of a game with a seed and waits until its first picture.
 pub fn Browser.play(mut c: Browser, page: str, query: str) needs { std.sys.Clock } fails { Wrong } {
     c.visit("${file_url(page)}?$query")?
+    c.begun()?
+}
+
+/// Waits for the first picture of the game that a page has. Fails when the page shows a failure instead.
+pub fn Browser.begun(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
     c.until("!!window.rendTest||!failure.hidden")?
+    let why = c.look("failure.hidden?'':failure.textContent")?.as_str() ?? ""
+    need(why == "", why)?
     let _ = c.advance(1)?
 }
 
@@ -43,6 +50,19 @@ pub fn Browser.module(mut c: Browser, b: Bench, file: str, names: str) needs { s
     need(!code.starts_with("import ") && !code.contains("\nimport "), "$file needs other modules")?
     let _ = c.look("(()=>{${code.replace("\nexport ", "\n")}\nObject.assign(window,{$names})})(),0")?
 }
+
+/// Where an element is: left, top, width and height. It has to be there and to be seen.
+pub fn Browser.box(mut c: Browser, selector: str) -> Vec<f64> needs { std.sys.Clock } fails { Wrong } {
+    let sides = c.look("(e=>{const r=e&&e.getBoundingClientRect();return r&&r.width?[r.x,r.y,r.width,r.height]:[]})(document.querySelector(${quoted(selector)}))")?
+    need(sides.len() == 4, "The page shows no $selector")?
+    [number(sides, "$i")? for i in 0..4]
+}
+
+/// Whether an expression in the page is true.
+pub fn Browser.holds(mut c: Browser, expression: str) -> bool needs { std.sys.Clock } fails { Wrong } { c.look(expression)?.as_bool() == .Some(true) }
+
+/// Puts a recording into the options of a page.
+priv fn with_tape(bytes: [u8]) -> str { "{\"tape\":\"${std.enc.base64_str(bytes, .Standard)}\"}" }
 
 /// The recording that the page gives to its player.
 pub fn Browser.saved(mut c: Browser) -> Vec<u8> needs { std.sys.Clock, std.sys.Fs } fails { Wrong } {

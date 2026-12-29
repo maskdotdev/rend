@@ -131,7 +131,7 @@ priv fn wheel_page(b: Bench, name: str, fixed: str, own: str, game: std.json.Val
     c.press("Escape")?
     let _ = roll(mut c, 0, 4, 0, false, 200)?
     same(c.advance(1)?[2], 3, "Turns during a pause in $name")?
-    need(c.look("rendTest.waiting()")?.as_bool() == .Some(true), "The game in $name did not pause")?
+    need(c.holds("rendTest.waiting()")?, "The game in $name did not pause")?
     c.press("Space")?
     same(c.advance(1)?[2], 3, "Turns from the pause in $name")?
     let _ = roll(mut c, 0, 1, 0, false, 200)?
@@ -163,7 +163,7 @@ priv fn wheel_page(b: Bench, name: str, fixed: str, own: str, game: std.json.Val
     world.replay(tape)?
     same(world.state(), state, "The world of the page in $name")?
     // The page plays the recording itself and takes no turn meanwhile.
-    let watched = b.page(game, "{\"tape\":\"${std.enc.base64_str(bytes, .Standard)}\"}")?
+    let watched = b.page(game, with_tape(bytes))?
     c.play(watched, "test&seed=7")?
     let _ = roll(mut c, 0, 10, 0, false, 200)?
     same(c.advance(tape.ticks.len())?, state, "The recording in the page of $name")?

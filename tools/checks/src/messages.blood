@@ -1,0 +1,400 @@
+// ./tools/checks/run messages [--browser] [--portable]
+// A relay whose server is a file on its own page. What the server says reaches the rules once, in its order and at the tick at
+// which it is recorded, and after its start a page needs no new memory for that.
+namespace checks
+
+/// What the server says in each tick of the recording.
+priv const RELAYED: Vec<Vec<u32>> = [[16, 1, 2, 17, 1, 3], [], [18, 0], [], [0xffffffff, 3, 5, 6, 7]]
+
+/// The clock of pages.blood with whole ticks, and a count of the arrays of words that the page makes.
+priv const RELAY_PAGE: str = r#"(()=>{let next,now=0;window.requestAnimationFrame=fn=>{next=fn;return 1};window.advance=n=>{while(n-->0)next(now+=1000/60)}
+window.allocations=0
+for(const method of ['slice','subarray']){const original=Uint32Array.prototype[method];Uint32Array.prototype[method]=function(...args){allocations++;return original.apply(this,args)}}
+window.Uint32Array=new Proxy(Uint32Array,{construct(target,args){allocations++;return Reflect.construct(target,args)}})})()"#
+
+priv fn messages(root: str, browser: bool, portable: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "messages", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("relay")?
+    let other = b.fixture("relay")?
+    for bad in [("\"words\": 3", "\"words\": 0"), ("\"words\": 3", "\"words\": 1025"), ("\"queue\": 4", "\"queue\": 65"), ("\"queue\": 4", "\"queue\": 1.1"),
+        ("\"queue\": 4", "\"queue\": 4, \"continuous\": 1"), ("server.mjs", "../server.mjs")] {
+        b.never(place, [("messages", r#"{ "words": 3, "queue": 4, "adapter": "server.mjs" }"#.replace(bad.0, bad.1))], "messages")?
+    }
+    let silent = b.with(place, [("messages", "")])?
+    let bytes = relay_silent(b, place, silent)?
+    let far = b.with(place, [("messages", r#"{ "words": 1000, "queue": 64 }"#)])?
+    let plain = b.with(place, [])?
+    let wrong = b.asked(["app-build"], "{\"project\":${plain.encode()},\"options\":{}}")?
+    need(wrong.code != 0 && wrong.err.contains("native Mac player cannot"), "The Mac player took a server: ${wrong.err}")?
+    let devices = ran("${b.root}/rend", ["devices", place.clone(), "--on", "native"], b.outside, b.env)?
+    need(devices.code != 0 && devices.out.contains("cannot carry messages"), "./rend devices took a server: ${devices.out}${devices.err}")?
+    let game = b.sized(plain)?
+    let long = with_fields(game, parsed("{\"messages\":${at(far, "messages")?.encode()}}")?)
+    // A project can add messages and still open its old recordings.
+    let _ = b.report(["replay", place.clone(), "silent"])?
+    let (run, damaged) = relay_rules(b, place, game, bytes)?
+    say("Settings, order, replay, inspect, fork, refusals and ${damaged.len()} damaged recordings passed.")
+
+    // Nothing of this may ask before a tick, so it always goes on by itself.
+    let keys = with_fields(at(game, "bindings")?, parsed(r#"{"Escape":1}"#)?)
+    let mail = with_fields(at(game, "messages")?, parsed(r#"{"continuous":true}"#)?)
+    let steady = with_fields(game, parsed("{\"bindings\":${keys.encode()},\"messages\":${mail.encode()}}")?)
+    let (heard, _) = all {
+        relay_pages(b, place, other, game, steady, long, run, browser)?,
+        if portable { relay_players(b, game, run, damaged)?; relay_players(b, steady, run, damaged)? }
+    }
+    if heard != "" { say(heard) }
+    if portable { say("Portable players with machine code and with the interpreter wrote the same recordings, waiting and continuous.") }
+    if b.chromium == "" { say("No browser is installed, so the queue of a page was not checked.") }
+    if browser { say("Waiting, pause, replay, takeover, overflow, continuous start, recording limits, a shared page and reload passed in Chromium.") }
+}
+
+/// A recording of the game before it had a server.
+priv fn relay_silent(b: Bench, place: str, silent: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(silent)?
+    world.reset(7, [])?
+    world.tick(0, 0, 0, [])?
+    let tape = tape_new(silent, 7)?
+    tape.add(0, 0, 0, [])?
+    let bytes = tape.encode(world.state())
+    try { std.sys.Fs.write(b.kept("silent"), bytes)? } catch { e => fail file_trouble(e) }
+    let _ = b.report(["replay", place.clone(), "silent"])?
+    bytes
+}
+
+priv fn relay_tape(game: std.json.Value, batches: [Vec<u32>], world: [u32]) -> Vec<u8> fails { Wrong } {
+    let tape = tape_new(game, 7)?
+    for mail in batches { tape.add(0, 0, 0, mail)? }
+    tape.encode(world)
+}
+
+/// Returns a recording and what no reader may take for one.
+priv fn relay_rules(b: Bench, place: str, game: std.json.Value, silent: [u8]) -> (Vec<u8>, Vec<Vec<u8>>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let world = b.machine(game)?
+    world.reset(7, [])?
+    world.tick(0, 0, 0, [])?
+    need(relay_tape(game, [[]], world.state())? == silent, "A server changed a recording without its messages")?
+    world.reset(7, [])?
+    for mail in RELAYED {
+        world.tick(0, 0, 0, mail)?
+        same(world.request(), world.state(), "What the game sends after ${shown(mail)}")?
+    }
+    let state = world.state()
+    let hash = world.hash()
+    let bytes = relay_tape(game, RELAYED, state)?
+    world.replay(tape_read(game, bytes)?)?
+    // Good checksums and the original final world, but a swap, a loss or a delay.
+    let rest = RELAYED[2..].to_vec()
+    let starts: Vec<Vec<Vec<u32>>> = [[[17, 1, 3, 16, 1, 2], []], [[16, 1, 2], []], [[], RELAYED[0].clone()]]
+    for start in starts {
+        let all = start.clone()
+        for mail in rest { all.push(mail.clone()) }
+        declined(try { world.replay(tape_read(game, relay_tape(game, all, state)?)?)? }, "diverged", "A recording that begins with ${shown(start[0])}")?
+    }
+    // A refused batch never enters the world or the next input.
+    world.replay(tape_read(game, bytes)?)?
+    let wrong: Vec<Vec<u32>> = [[15, 0], [16, 4, 1, 2, 3, 4], [16, 2, 1], [16, 0, 16, 0, 16, 0, 16, 0, 16, 0]]
+    for bad in wrong { world.refuses(bad)? }
+    same(world.hash(), hash, "The world after refused messages")?
+    world.tick(0, 0, 0, [])?
+    same(world.word(0).to_u64(), RELAYED.len() + 1, "The ticks after them")?
+
+    let damaged: Vec<Vec<u8>> = [bytes[..bytes.len() - 1].to_vec(), bytes[..bytes.len() - 4].to_vec()]
+    let words = words_of(bytes)
+    // The length of the messages, a kind, sizes, a tick and the end, each with a correct checksum.
+    let edits: Vec<(u64, u32)> = [(8, 2), (9, 0xffffffff), (10, 15), (11, 4), (16, 0), (20, 5), (words.len() - 1, 0xffffffff)]
+    for one in edits {
+        let copy = words.clone()
+        copy[one.0] = one.1
+        copy[5] = 0
+        copy[5] = hash_of(copy)
+        damaged.push(bytes_from(copy))
+    }
+    try {
+        std.sys.Fs.write(b.kept("run"), bytes)?
+        for i in 0..damaged.len() { std.sys.Fs.write(b.kept("damaged-$i"), damaged[i].clone())? }
+    } catch { e => fail file_trouble(e) }
+    for i in 0..damaged.len() {
+        let done = ran("${b.root}/rend", ["replay", place.clone(), "damaged-$i"], b.home, b.env)?
+        let said = done.err.lower()
+        need(done.code != 0 && (said.contains("message") || said.contains("checksum") || said.contains("incomplete")), "The damaged recording $i: ${done.err}")?
+    }
+    let _ = all { relay_replay(b, place, hash)?, relay_fork(b, place, game, hash)? }
+    (bytes, damaged)
+}
+
+priv fn relay_replay(b: Bench, place: str, hash: u32) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, hash.to_u64(), "The end of the replay")?
+    same(count(b.report(["inspect", place.clone(), "run", "--at", "1", "--json"])?, "hash")?, hash.to_u64(), "The end that inspect sees")?
+}
+
+/// Another key, but the same messages.
+priv fn relay_fork(b: Bench, place: str, game: std.json.Value, hash: u32) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let _ = b.report(["fork", place.clone(), "run", "--recorded", "--at", "2", "--keys", "Space", "--save", "branch"])?
+    let child = tape_read(game, bytes_of(b.kept("branch"))?)?
+    let world = b.machine(game)?
+    world.replay(child)?
+    need(world.hash() != hash, "Another key changed nothing")?
+    for i in 0..RELAYED.len() { same(child.ticks[i].mail, RELAYED[i], "The messages of tick $i in the fork")? }
+}
+
+// ---- In a portable player ----
+
+priv const RELAY_BUILD: str = r#"set -eu
+compiler=$1 dir=$2 lib=$3 mode=$4
+if [ "$mode" = native ]; then link="-I $lib $lib/game.a"; else
+    . ./tools/lib/portable.sh
+    source=$(rend_wamr_source)
+    link="-I $source/core/iwasm/include $(rend_wamr_library "$source")"
+fi
+exec "$compiler" -std=gnu11 -O2 -Wall -Wextra -Werror -DREND_PLAYER -DREND_SESSION -Iplatform/desktop -I "$dir" tests/games/messages.c \
+    "platform/portable/$mode.c" $link $(pkg-config --libs --cflags sdl3) -lm -lpthread -ldl -o "$dir/$mode""#
+
+/// The queue of the SDL player, with machine code and with the interpreter. The recording gets shorter limits, so that the player
+/// reaches both of them.
+priv fn relay_players(b: Bench, game: std.json.Value, run: [u8], damaged: [Vec<u8>]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (dir, library) = b.player_parts(game)?
+    edited("$dir/pixel_tape_format.h", "TAPE_MAX_TICKS ${TAPE_HOUR}u", "TAPE_MAX_TICKS 8192u")?
+    edited("$dir/pixel_tape_format.h", "TAPE_MESSAGE_LIMIT ${TAPE_MAIL}u", "TAPE_MESSAGE_LIMIT 30000u")?
+    let compiler = b.rend(["tools", "native"])?.trim().clone()
+    for mode in ["native", "interpreter"] {
+        let made = ran("/bin/sh", ["-c", RELAY_BUILD.clone(), "sh", compiler.clone(), dir.clone(), library.clone(), mode.clone()], b.root, [])?
+        need(made.code == 0, "The portable player with $mode did not compile: ${made.err}")?
+        b.again(dir, mode, run)?
+        for i in 0..damaged.len() {
+            try { std.sys.Fs.write("$dir/bad", damaged[i].clone())? } catch { e => fail file_trouble(e) }
+            let done = ran("/bin/sh", ["-c", "exec \"$1/$2\" <\"$1/bad\"", "sh", dir.clone(), mode.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy"])?
+            same(done.code, 2, "The exit status of the $mode player for the damaged recording $i")?
+        }
+    }
+}
+
+// ---- In a page ----
+
+/// A page whose recordings end after 8192 ticks or 30000 words, so that a check reaches both limits. It changes them while it
+/// unpacks its program, and stops if they are no longer there. The program has 216000 as 216e3.
+priv fn relay_limited(b: Bench, page: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Wrong } {
+    let unpacked = "await new Response(stream).text()"
+    let code = read(page)?
+    need(code.contains(unpacked), "The page unpacks its program in another way")?
+    let file = b.kept("limited-${random_mark()?}.html")
+    write(file, code.replace(unpacked, "(text=>{for(const [from,to] of [['${TAPE_HOUR / 1000}e3','8192'],['$TAPE_MAIL','30000']]){
+if(!text.includes(from))throw Error('The page keeps the limit '+from+' elsewhere');text=text.replaceAll(from,to)}return text})($unpacked)"))?
+    file
+}
+
+/// How many ticks the server heard of.
+pub fn Browser.heard(mut c: Browser) -> u32 needs { std.sys.Clock } fails { Wrong } { c.words("[window.server?.sent??0]")?[0] }
+
+pub fn Browser.recorded(mut c: Browser) -> u32 needs { std.sys.Clock } fails { Wrong } { c.words("[rendTest.stats().recorded]")?[0] }
+
+/// The JSON that an expression in the page gives.
+pub fn Browser.gives(mut c: Browser, expression: str, expected: str, what: str) needs { std.sys.Clock } fails { Wrong } {
+    same(c.look(expression)?.encode(), expected, what)?
+}
+
+/// A new window with the page.
+pub fn Browser.relay(mut c: Browser, page: str) needs { std.sys.Clock } fails { Wrong } {
+    c.tab(400, 400)?
+    c.play(page, "test&seed=7")?
+}
+
+/// Returns what it measured, or nothing.
+priv fn relay_pages(b: Bench, place: str, other: str, game: std.json.Value, steady: std.json.Value, long: std.json.Value, run: [u8], whole: bool) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    if b.chromium == "" && !whole { return "" }
+    let c = stage_open(b, "chromium", 400, 400)?
+    defer browser_close(move c)
+    relay_queue(mut c, b)?
+    relay_blocks(mut c, b, long)?
+    if !whole { return "" }
+    let heap = relay_heap(mut c, b, place, game)?
+    c.begins = RELAY_PAGE.clone()
+    let world = b.machine(game)?
+    let page = relay_limited(b, b.page(game, "")?)?
+    let frames = relay_waits(mut c, mut world, page)?
+    relay_takeover(mut c, mut world, b.page(game, with_tape(run))?)?
+    c.relay(page)?
+    c.press("Space")?
+    let _ = c.advance(1)?
+    declined(try { let _ = c.look("(()=>{for(let i=0;i<4;i++)server.deliver(17,new Uint32Array())})()")? }, "queue is full", "A message more than the queue holds")?
+    c.reads("#failure", "queue is full")?
+    c.gives("server.rests", "[true,false,true]", "The rests of a page that failed")?
+    relay_steady(mut c, game, relay_limited(b, b.page(steady, "")?)?)?
+    relay_shared(mut c, b, mut world, relay_limited(b, b.page(steady, r#"{"playtest":true}"#)?)?)?
+    relay_reload(mut c, b, other)?
+    "5000 pictures with a reply took $frames ms. The heap grew by $heap bytes in 5000 ticks with a message."
+}
+
+/// The queue on its own: how much room it has, and that what an adapter hands over right before a tick belongs to that tick.
+priv fn relay_queue(mut c: Browser, b: Bench) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    c.module(b, "messages.mjs", "createMessages")?
+    c.gives(r#"(()=>{const rooms=[]
+        const queue=createMessages({words:1,queue:3},({deliver,room})=>{for(let i=0;i<3;i++){rooms.push(room());deliver(16,new Uint32Array(1))}
+            rooms.push(room());queue.consumed();rooms.push(room())},error=>{throw error})
+        queue.start();return rooms})()"#, "[3,2,1,0,3]", "The room in the queue, before and after a tick took all")?
+    c.gives(r#"(()=>{const seen=[];let turns=0
+        const queue=createMessages({words:1,queue:3},({deliver,onTick,room})=>{onTick(()=>{seen.push(room());turns++;deliver(16,new Uint32Array([turns]))})
+            try{onTick(()=>{})}catch(error){seen.push(error.message)}},error=>{throw error})
+        queue.bind(new ArrayBuffer(4096),0,64);queue.start()
+        for(let i=0;i<2;i++){queue.before(true);seen.push(queue.length);queue.consumed();queue.before(false,new Uint32Array([17,0]));seen.push(turns,queue.length)}
+        return seen})()"#, "[\"Pass one function to onTick.\",3,3,1,2,3,3,2,2]", "Room, words and turns of live and recorded ticks")?
+}
+
+/// A page keeps a long recording in blocks. Every word has to come back from the ends of them too.
+priv fn relay_blocks(mut c: Browser, b: Bench, long: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let code = b.ask(["page-tape"], long.encode())?
+    let said = c.look("(()=>{$code;const wide=tick=>new Uint32Array(1002).fill(tick).with(0,16).with(1,1000);const tape=new Tape(7,0)
+        for(let tick=0;tick<200;tick++)tape.append(0,0,0,wide(tick));const bytes=new Uint8Array(tape.encode(new Uint32Array(${count(long, "words")?})));const back=openTape(bytes)
+        for(let tick=0;tick<200;tick++)if(back.at(tick)[3].join()!==wide(tick).join())return 'The page lost the words of tick '+tick
+        let text='';for(let i=0;i<bytes.length;i+=16384)text+=String.fromCharCode(...bytes.subarray(i,i+16384));return btoa(text)})()")?.as_str() ?? ""
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(said), .Standard) ?? fail Wrong { message: said }
+    let tape = tape_read(long, bytes)?
+    same(tape.ticks.len(), 200, "The ticks of the long recording")?
+    for tick in 0..200u32 {
+        let wide = Vec.filled(1002, tick)
+        wide[0] = 16
+        wide[1] = 1000
+        need(tape.ticks[tick.to_u64()].mail == wide, "The recording lost the words of tick $tick")?
+    }
+}
+
+/// Measures only the code of the page for messages. Another key in every tick needs a new run as well as a request, a reply and a
+/// recording. Returns how much the heap grew in each sample.
+priv fn relay_heap(mut c: Browser, b: Bench, place: str, game: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let code = b.ask(["page-tape"], game.encode())?
+    let server = read("$place/server.mjs")?.replace("export ", "")
+    let _ = c.look("(()=>{$code$server
+        const queue=createMessages(${at(game, "messages")?.encode()},connect,error=>{throw error})
+        const past=new Uint32Array(${count(game, "history")?}),tape=new Tape(7,0)
+        queue.bind(past.buffer,0,past.length-32);queue.start()
+        window.measure=()=>{const before=performance.memory.usedJSHeapSize
+            for(let i=0;i<5000;i++){queue.before(true);past[32]=0;past[33]=2;past[34]++;queue.append(tape,i%2,0,0);queue.consumed();queue.dispatch()}
+            return performance.memory.usedJSHeapSize-before}})(),0")?
+    // The first samples hold the compiler. Others hold a collection or a new block of the recording.
+    let samples = c.look("Array.from({length:40},()=>measure())")?
+    let quiet: Vec<str> = []
+    let moved = false
+    for i in 0..samples.len() {
+        let grown = number(samples, "$i")?
+        if grown != 0.0 { moved = true }
+        if grown >= 0.0 && grown < 1024.0 { quiet.push(at(samples, "$i")?.encode()) }
+    }
+    need(moved, "Chromium did not measure the heap")?
+    need(quiet.len() >= 10, "The heap grew in 5000 ticks by ${samples.encode()} bytes")?
+    quiet[quiet.len() - 1].clone()
+}
+
+/// A page that waits for its player, rests and reaches the limit of a recording. Returns how long 5000 pictures took.
+priv fn relay_waits(mut c: Browser, mut world: Machine, page: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    c.relay(page)?
+    let _ = c.look("(server.deliver(17,new Uint32Array([5])),0)")?
+    let _ = c.advance(10)?
+    same(c.heard()?, 0, "Ticks before the first press")?
+    c.press("Space")?
+    let _ = c.advance(3)?
+    c.press("Escape")?
+    let _ = c.look("(server.deliver(18,new Uint32Array()),0)")?
+    let _ = c.advance(15)?
+    same(c.heard()?, 3, "Ticks during a pause")?
+    c.press("Space")?
+    let _ = c.advance(2)?
+    // Asked before each tick of play, except the one that ends a rest.
+    c.gives("[server.rests,server.ticks]", "[[true,false,true,false],3]", "Rests, and how often the server was asked before a tick")?
+    let tape = tape_read(world.project, c.saved()?)?
+    same(tape.ticks.len(), 5, "The length of the recording")?
+    same(tape.ticks[0].mail, [16, 1, 0, 17, 1, 5], "What came before the first press")?
+    same(tape.ticks[3].mail, [16, 1, 3, 18, 0], "What came during the pause")?
+    world.replay(tape)?
+    let stats = c.look("(()=>{const redraw=new Event('contextrestored'),before=allocations,start=performance.now()
+        for(let i=0;i<5000;i++){game.dispatchEvent(redraw);advance(1)}
+        return [allocations-before,server.reused,server.sent,server.last,rendTest.stats().recorded,performance.now()-start]})()")?
+    need(c.holds("allocations>0")?, "The counter missed the arrays of the start")?
+    need(count(stats, "0")? <= 1, "The page made ${at(stats, "0")?.encode()} arrays in 5000 ticks, and only one new block of the recording is allowed")?
+    same([at(stats, "$i")?.encode() for i in 1..5], ["true", "5005", "5005", "5005"], "Whether an array is used again, the ticks and the recorded ones")?
+    c.gives("(()=>{const before=allocations;advance(500);return allocations-before})()", "0", "New arrays in 500 ticks")?
+    // Each reply adds five words. The two deliveries of this check cost another five.
+    c.gives("(advance(600),[server.sent,server.last,rendTest.stats().recorded,failure.hidden])", "[6105,6105,5999,true]", "The game after its recording is full")?
+    let taken = number(stats, "5")?
+    "${taken.round().to_u64()}"
+}
+
+/// Nobody asks the server while a recording plays. After a takeover it begins anew, and the start stays in the recording.
+priv fn relay_takeover(mut c: Browser, mut world: Machine, page: str) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    for ticks in [2u64, RELAYED.len() + 4] {
+        c.relay(page)?
+        let _ = c.advance(ticks)?
+        need(c.holds("window.server===undefined")?, "A recording asked the server")?
+        let start = if ticks < RELAYED.len() { ticks } else { RELAYED.len() }
+        same(c.recorded()?.to_u64(), start, "The ticks up to the takeover")?
+        c.press("Space")?
+        let _ = c.advance(2)?
+        same(c.heard()?, 2, "Ticks after the takeover")?
+        let child = tape_read(world.project, c.saved()?)?
+        same(child.ticks.len(), start + 2, "The length of the recording after a takeover")?
+        for i in 0..start { same(child.ticks[i].mail, RELAYED[i], "The messages of tick $i after a takeover")? }
+        world.replay(child)?
+    }
+}
+
+/// A game that never waits. It goes on without a press, without the window and in a pause of the graphics card.
+priv fn relay_steady(mut c: Browser, game: std.json.Value, page: str) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    c.relay(page)?
+    c.down("Escape")?
+    let _ = c.look("(advance(1),window.dispatchEvent(new Event('blur')),advance(3))")?
+    c.up("Escape")?
+    same(c.heard()?, 3, "Ticks without a press")?
+    let first = tape_read(game, c.saved()?)?
+    same([one.keys for one in first.ticks], [1, 0, 0], "The keys around the lost window")?
+    c.hidden(true)?
+    let _ = c.look("(server.deliver(17,new Uint32Array()),advance(5),game.dispatchEvent(new Event('contextlost')),0)")?
+    c.hidden(false)?
+    let _ = c.look("(advance(5),game.dispatchEvent(new Event('contextrestored')),advance(2),0)")?
+    c.gives("[server.rests,server.sent]", "[[false,true,false],4]", "Rests and ticks of a hidden page")?
+    same(tape_read(game, c.saved()?)?.ticks[3].mail, [16, 1, 3, 17, 0], "What came while nobody looked")?
+    c.gives("(server.answer=false,advance(8200),server.answer=true,advance(10),[server.sent,server.last,rendTest.stats().recorded,failure.hidden])",
+        "[8214,8214,8192,true]", "The game after its longest recording")?
+}
+
+/// A shared page keeps the last tick that a replay can reach, even if the player leaves much later.
+priv fn relay_shared(mut c: Browser, b: Bench, mut world: Machine, page: str) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    write(page, "${read(page)?}<script type=\"application/json\" id=\"playtest\">{\"game\":\"relay\"}</script>")?
+    c.relay(page)?
+    c.press("Space")?
+    let said = c.look("(()=>{let tape;window.fetch=async(_,{body})=>{tape=JSON.parse(body).tape;return {ok:true}}
+        advance(2);document.querySelector('#mark').click();advance(5);document.querySelector('#over button.back').click();advance(6100)
+        window.dispatchEvent(new Event('pagehide'));return [server.rests,server.sent,tape]})()")?
+    same(at(said, "0")?.encode(), "[false,true,false]", "The rests around a marked moment")?
+    same(count(said, "1")?, 6101, "The ticks of the shared page")?
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text(said, "2")?), .Standard) ?? fail Wrong { message: "The sent recording is damaged" }
+    let tape = tape_read(world.project, bytes)?
+    same(tape.ticks.len(), 6000, "The length of the sent recording")?
+    world.replay(tape)?
+}
+
+/// New rules reach a running game, which keeps its world and its server. It is a copy, because players are built meanwhile.
+priv fn relay_reload(mut c: Browser, b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let s = b.serve(["dev", place.clone(), "--target", "web", "--seed", "7", "--no-open"])?
+    defer serving_leave(move s)
+    let url = s.starts("http://")?
+    c.tab(400, 400)?
+    c.reach(true)?
+    c.visit("$url&test")?
+    c.begun()?
+    c.press("Space")?
+    let _ = c.advance(2)?
+    edited("$place/src/relay.blood", "* 7 +", "* 8 +")?
+    let news = s.starts("web ")?
+    need(news.contains(" running"), news)?
+    same(c.heard()?, 2, "Ticks while the rules change")?
+    let value = c.words("[rendTest.snapshot()[1]]")?[0].to_u64()
+    let _ = c.advance(2)? // one redraw, then the first tick of the new rules
+    same(c.heard()?, 3, "Ticks after it")?
+    let reply = ((value % 100000000 * 31 + 16) % 100000000 * 31 + 2) % 100000000
+    c.gives("server.first[1]", "${reply * 8}", "What the new rules send")?
+    c.gives("(advance(10),[server.sent,server.last,rendTest.stats().recorded,failure.hidden])", "[13,13,2,true]", "The game after its recording ended with the old rules")?
+}
