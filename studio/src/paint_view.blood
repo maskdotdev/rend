@@ -12,7 +12,10 @@ fn paint_header(s: Studio, mut v: ui.View<Msg>, compact: bool) {
         button(mut v, "cancel", .Back, "Cancel", .Plain, .Back)
         if preview && !browser {
             button(mut v, "another", .Folder, "Choose image", .Framed, .Art(.Browse(false)))
-            button(mut v, "use", .Check, "Use sprite", .Primary, .Art(.Accept))
+            if s.art.preview is .Some(p) {
+                button(mut v, "use", .Check, if p.grid.is_some() { "Use animation" } else { "Use sprite" },
+                    if p.problem.is_empty() { .Primary } else { .Disabled }, .Art(.Accept))
+            }
         }
         return
     }
@@ -22,7 +25,7 @@ fn paint_header(s: Studio, mut v: ui.View<Msg>, compact: bool) {
     button(mut v, "redo", .Redo, "", if s.project.editor.redo.is_empty() { .Disabled } else { .Plain }, .Do(.Redo))
     line(mut v, "second", 18.0)
     if !compact { button(mut v, "try", .Play, "Play", .Plain, .TogglePlay) }
-    button(mut v, "png", .Download, "Export PNG", .Framed, .Art(.Browse(true)))
+    button(mut v, "png", .Download, if s.clip().len() > 1 { "Export sheet" } else { "Export PNG" }, .Framed, .Art(.Browse(true)))
     button(mut v, "import", .Import, "Import image", .Primary, .Art(.Browse(false)))
 }
 
@@ -34,6 +37,9 @@ fn paint_toolbar(s: Studio, mut v: ui.View<Msg>, compact: bool) {
             button(mut v, title, symbol, title, toggle(s.art.brush == tool), .Art(.Brush(tool)), if compact { "" } else { key })
         }
         v.space()
+        if s.clip().len() == 1 {
+            button(mut v, "animate", .Film, "Animate", .Framed, .Art(.Time(.Duplicate)), "", 109.0)
+        }
         button(mut v, "grid", .Grid, "Grid", toggle(s.art.grid), .Art(.Grid), if compact { "" } else { "G" })
     }
     line(mut v, "toolbar-line")
@@ -82,7 +88,7 @@ fn palette(s: Studio, mut v: ui.View<Msg>, art: Sprite, side: f32) {
         preview_crop(s, mut v, art, side-40.0)
         line(mut v, "divider")
         v.row("palette-title", ui.Box { h: .Fixed(24.0), align: .Center }) { mut v =>
-            label(mut v, "Palette", TEXT, 14.0, 2)
+            label(mut v, if s.clip().len() > 1 { "Shared palette" } else { "Palette" }, TEXT, 14.0, 2)
             v.space()
             label(mut v, "${art.count} / 16", MUTED, 12.0, 4)
         }
@@ -121,11 +127,13 @@ fn palette(s: Studio, mut v: ui.View<Msg>, art: Sprite, side: f32) {
         }
         v.space()
         if v.height() > 670.0 {
-            wrapped(mut v, "info", if s.project.editor.scene.sprite.w == 0 {
-                "Editing the courier turns its resting pose into a single sprite."
+            wrapped(mut v, "info", if s.clip().len() > 1 {
+                "Paint one frame at a time. Palette edits change every frame."
+            } else if s.project.editor.player.frame(0).w == 0 {
+                "Animate makes two editable copies of the courier’s resting pose."
             } else { "The sprite faces right. It flips left in play and keeps the 12 × 16 px hitbox." }, MUTED,0,46.0)
         }
-        if s.project.editor.scene.sprite.w != 0 {
+        if s.project.editor.player.frame(0).w != 0 {
             button(mut v, "reset", .Restart, "Restore courier", .Plain, .Art(.Restore), "", -1.0)
         }
         button(mut v, "code", .Code, "Export code", .Framed, .ShowExport, "", -1.0, 36.0)
@@ -137,7 +145,9 @@ fn paint_view(s: Studio, mut v: ui.View<Msg>, w: f32, h: f32) {
     let art = s.artwork()
     let side = 297.0f32
     if s.art.preview is .Some(p) { import_view(s, mut v, p, w, h, side); return }
-    let scale = std.num.max(1, std.num.min((w-side-49.0)/art.w.to_f32(), (h-210.0)/art.h.to_f32()).to_i32()).to_f32()
+    let animated = s.clip().len() > 1
+    let height = h - if animated { 330.0 } else { 210.0 }
+    let scale = std.num.max(1, std.num.min((w-side-49.0)/art.w.to_f32(), height/art.h.to_f32()).to_i32()).to_f32()
     let size = ui.Size { w: scale*art.w.to_f32(), h: scale*art.h.to_f32() }
     v.row("paint", ui.Box { h: .Fill }) { mut v =>
         v.col("work", ui.Box { h: .Fill }) { mut v =>
@@ -150,6 +160,7 @@ fn paint_view(s: Studio, mut v: ui.View<Msg>, w: f32, h: f32) {
                 }
                 v.on_input(|move e| brush_input(move e, art.w, art.h))
             }
+            if animated { timeline(s, mut v, w-side-1.0) }
             line(mut v, "foot-line")
             let foot = surface(mut v, PANEL)
             v.row("foot", ui.Box { h: .Fixed(41.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(18.0,0.0), style: foot }) { mut v =>
@@ -157,6 +168,7 @@ fn paint_view(s: Studio, mut v: ui.View<Msg>, w: f32, h: f32) {
                 if !s.notice.is_empty() { label(mut v, s.notice, MINT, 12.0); return }
                 if s.art.cursor is .Some(p) { label(mut v, "X ${p.x}   Y ${p.y}", MINT, 12.0,4) }
                 else if s.art.adding { label(mut v, "Type six hex digits, then press Enter", MINT, 12.0) }
+                else if animated { label(mut v, "Space to play    ·    ← → to step    ·    Enter to try in game", SECONDARY,12.0) }
                 else { label(mut v, "Right-click to erase    ·    Enter to play", SECONDARY,12.0) }
                 v.space()
                 label(mut v, "${art.w} × ${art.h} px", TEXT,12.0,4)

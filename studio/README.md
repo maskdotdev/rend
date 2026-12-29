@@ -46,9 +46,28 @@ Press **B** or click **Sprite**. You can paint over the courier's resting pose o
 4. Pick a swatch, then use **B** for pencil, **E** for eraser, **F** to fill connected pixels, **I** to pick a color and **G** for the grid. Right-drag to erase. **Esc** during a stroke cancels it. Change a swatch by editing its hex value, or click **+** and type six hex digits to add one.
 5. Press **Enter** to play and **Esc** to return. **Export PNG** or **Ctrl + S** in the sprite editor saves a transparent, original-size PNG under a new name. **Ctrl + E** previews the sprite's Blood code. **Restore courier** brings back the animated starter.
 
-The player uses one right-facing frame, mirrored when moving left. Its feet stay centered on the 12 × 16 px hitbox. Large artwork can extend outside that box or past the screen edge. The project keeps the palette and rows, so the source is no longer needed. Reopening an older project preserves its animated courier.
+The player faces right and mirrors when moving left. Its feet stay centered on the 12 × 16 px hitbox. Large artwork can extend outside that box or past the screen edge. The project keeps the palette and rows, so the source is no longer needed. Older projects keep their courier or custom sprite.
 
 The importer runs locally in Blood. It accepts PNG, JPEG, WebP, BMP, GIF, QOI and PPM up to 16 MiB and 16,777,216 pixels. Animated files use the first frame. Orient photos before opening them. Studio samples the strongest color edges, thresholds alpha, and fits a palette of up to 16 colors across a maximum of 64 × 64 cells. Small images default to their native grid. Transparent cutouts and subjects against flat colors work best. A busy photograph keeps its background.
+
+### Animate a sprite
+
+Click **Animate** to make two editable copies of the current pose. Paint a change on the second frame and press **Space** to loop. Or pick **Import image** and choose **Sprite sheet** above the original.
+
+1. Set **Columns** and **Rows** to match the source. The initial guess assumes square cells. For an eight-frame strip that is 192 × 16 px, choose 8 columns and 1 row. Each frame will be 24 × 16 px.
+2. Use **Gap** for space between cells and **Margin** for the outer border. Frames run left to right, then down. Studio ignores transparent cells at the end. Reduce **Frames** to skip other unused cells at the end.
+3. Click a cell to stop on that frame. Check the pose and **In game** preview. Studio cuts at the original pixel boundaries before reducing the size. All frames use the same crop and palette. This preserves motion across the sheet and keeps the colors consistent.
+4. Choose **Use animation** to save the whole loop in one edit. Paint on an individual frame or edit a swatch to recolor the entire loop. **Export sheet** saves the transparent PNG grid or just the selected frame. Timing lives in the project and the exported Blood code.
+
+| Timeline | Action |
+| --- | --- |
+| **Space**, **←**, **→** | Play or pause, step back, step forward. Selecting a thumbnail pauses. |
+| **Ctrl + D**, **Delete** | Duplicate the selected frame after itself, or remove it. Keep at least one frame. |
+| **Shift + ←**, **Shift + →** | Move the selected frame earlier or later. |
+| **−** and **+** beside **fps** | Choose 1 to 60 frames per second. The game loops continuously from tick 0 on its 60 Hz clock. |
+| **Enter**, **Esc** | Try the animation in the game, then return to the timeline. |
+
+An animation has 2 to 64 equally sized frames. Each needs a visible pixel. Undo and redo include frame order, timing and palette. Selecting frames and playing the loop leave the project untouched.
 
 ### Save and reopen
 
@@ -92,7 +111,7 @@ Have your MCP client launch Studio. Close any existing Studio window on that pro
 
 Omit `--window` for headless operation. Omit `--project` and its value to use the default project. To run the standalone binary, point `command` at it, remove the initial `studio` argument and supply `--output` as needed. The client owns the [stdio connection](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Closing stdin ends the session. Studio opens no listening port.
 
-After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), the client can discover [nine tools](tools.json) with [tools/list](https://modelcontextprotocol.io/specification/2025-11-25/server/tools). An agent can work entirely in game coordinates.
+After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), the client can discover the [tools](tools.json) with [tools/list](https://modelcontextprotocol.io/specification/2025-11-25/server/tools). An agent can work entirely in game coordinates.
 
 | Tool | Result |
 | --- | --- |
@@ -100,9 +119,12 @@ After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/
 | `render_scene` | The current game picture as a PNG without editor overlays or pending drags. |
 | `edit_scene` | Apply 1–64 ordered `add`, `set` or `delete` operations together and save. A refused edit leaves the whole batch unapplied. |
 | `control_scene` | Select, undo, redo, play, pause, restart, step or stop. Agent play and restart pause for exact steps. A person can resume in the window. |
-| `inspect_sprite` | Read the committed drawing, revision, and transparent PNG. The starter returns the idle frame and `custom: false`. |
+| `inspect_sprite` | Read a committed drawing, revision and transparent PNG. Pass `frame` to read one pose, starting at 1. The starter returns the idle frame and `custom: false`. |
 | `convert_sprite` | Return a preview PNG, conversion settings and drawing without editing the project. |
 | `set_sprite` | Apply a drawing or restore the animated player in one undoable edit. |
+| `inspect_animation` | Get the frame size, count, fps and layout. Add `"image":true` to include a PNG of the sheet. |
+| `import_sheet` | Preview the conversion. Supply `apply:true` and `revision` to commit. |
+| `edit_animation` | Apply up to 512 frame edits together. Use `duplicate`, `delete`, `move`, `pixel`, `replace`, `color`, `columns` or `fps`. |
 | `preview_code` | Read the exact `src/level.blood` text for a name or pass `"part":"sprite"` for `src/sprite.blood`. |
 | `export_game` | Write the game once under the configured output directory and return the new path. |
 
@@ -114,7 +136,17 @@ To let an agent convert local art, add `"--images", "/absolute/path/to/art"` to 
 
 Inspect the preview, edit the returned `sprite.rows` or `sprite.palette` as needed and pass `revision` and `sprite` to `set_sprite`. For example, `{"revision":0,"sprite":{"palette":["#FE7048","#FFDC85"],"rows":[".A.","ABA",".A."]}}` makes a tiny diamond. To restore the original use `{"revision":1,"reset":true}` at the next revision.
 
-For example, on a fresh scene, send these arguments to `edit_scene` to widen the third platform and move the first crystal.
+The animation tools return compact metadata. Add `"image":true` when you need the PNG. `inspect_scene` includes an animation summary and the current `preview.frame` during play. The saved project holds all the frame grids. Request individual grids with `inspect_sprite`.
+
+For example, send the first line to `import_sheet` to preview. Use the second line to apply at revision 0. Send the third to `edit_animation` to change the timing and one pixel in frame 2. Use the revisions the server actually returns. Frame numbers start at 1 and pixel coordinates start at 0.
+
+```jsonl
+{"sheet":{"file":"run.png","columns":4,"rows":2},"image":true}
+{"sheet":{"file":"run.png","columns":4,"rows":2},"apply":true,"revision":0}
+{"revision":1,"edits":[{"op":"fps","fps":12},{"op":"pixel","frame":2,"x":5,"y":4,"ink":"A"}]}
+```
+
+On a fresh scene, send these arguments to `edit_scene` to widen the third platform and move the first crystal.
 
 ```json
 {"revision":0,"edits":[{"op":"set","id":5,"x":136,"width":48},{"op":"set","id":8,"x":100}]}
@@ -141,6 +173,6 @@ node tests/studio.mjs --window
 python3 tests/studio-x11.py
 ```
 
-The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, converts an image, reopens the project, builds both exports through Rend and compares every pixel at ticks 0 and 24. The `--window` variant also opens a native window and needs a display.
+The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, converts an image, reopens the project, builds the courier, still and animated exports through Rend and compares every pixel at frame boundaries and the loop restart. The `--window` variant also opens a native window and needs a display.
 
 The [Linux input test](../tests/studio-x11.py) starts private X servers at two sizes. It checks the compact window's inspector and canvas, a Shift-drag on screen and over MCP, held keys, releases and undoing an agent edit with the keyboard. On Ubuntu install `xvfb`, `xauth`, `libxtst6` and `x11-utils` for `xwininfo`.

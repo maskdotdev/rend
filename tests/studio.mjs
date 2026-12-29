@@ -42,13 +42,19 @@ async function session(show, visit, protocolVersion = "2025-11-25") {
     const result = await rpc("tools/call", { name, arguments: args })
     assert.equal(result.isError, error, JSON.stringify(result))
     const part = result.content[0]
-    const sprite = name === "inspect_sprite" || name === "convert_sprite"
+    const animation = ["inspect_animation", "import_sheet", "edit_animation"].includes(name)
+    const sprite = animation || name === "inspect_sprite" || name === "convert_sprite"
     if (!error && protocolVersion >= "2025-06-18" && (sprite || ["inspect_scene", "edit_scene", "control_scene", "set_sprite"].includes(name))) {
       assert.deepEqual(result.structuredContent, JSON.parse(part.text))
     } else {
       assert.equal(result.structuredContent, undefined)
     }
     if (!error && sprite) {
+      if (animation && !args.image) {
+        assert.equal(result.content.length, 1)
+        assert(part.text.length < 200)
+        return JSON.parse(part.text)
+      }
       const png = result.content[1]
       assert.equal(png.mimeType, "image/png")
       return { ...JSON.parse(part.text), png: decodePng(Buffer.from(png.data, "base64")) }
@@ -221,6 +227,93 @@ try {
   }
   assert.equal(game("playtest", bird, "--policy", "climber", "--seed", "7").outcome, "win")
   console.log("Converted sprite preview, PNG, undo, offline game win and exact exported pixels at ticks 0 and 24 passed")
+
+  // An offset accent crosses a row break and the last cell is empty padding.
+  const wing = "wing"
+  const sheet = { file: "wing.png", columns: 3, rows: 2, fps: 12 }
+  const pixels = Buffer.alloc(24 * 24 * 4)
+  for (let i = 0; i < 5; i++) {
+    const start = (i % 3) * 8 + Math.floor(i / 3) * 12 * 24
+    for (let y = 4; y < 12; y++) for (let x = 2; x < 6; x++) {
+      pixels.writeUInt32BE(0x27cef5ff, (start + y*24 + x)*4)
+    }
+    pixels.writeUInt32BE(0xff7755ff, (start + i + 24)*4)
+  }
+  const png = encodePng({ width: 24, height: 24, data: pixels })
+  mkdirSync(images)
+  writeFileSync(join(images, sheet.file), png)
+  symlinkSync(sheet.file, join(images, "link.png"))
+  const poses = []
+  await session(process.argv.includes("--window"), async call => {
+    const before = readFileSync(file)
+    const { png: seen, ...meta } = await call("import_sheet", { sheet, image: true })
+    assert.deepEqual(seen, { width: 24, height: 24, data: pixels })
+    assert.deepEqual(meta, { revision: 4, custom: true, width: 8, height: 12, colors: 2, frames: 5, columns: 3, rows: 2, fps: 12 })
+    assert.deepEqual(await call("import_sheet", { sheet: { ...sheet, file: undefined, data: png.toString("base64") } }), meta)
+    for (const bad of [{ columns: 0 }, { rows: 5 }, { count: 6 }, { frame: 1 }, { margin: 12 },
+      { gap: -1 }, { file: "link.png" }, { file: "../wing.png" }, { fps: 61 }, { colors: 17 }]) {
+      await call("import_sheet", { sheet: { ...sheet, ...bad }, apply: true, revision: 4 }, true)
+    }
+    await call("import_sheet", { sheet, apply: true }, true)
+    assert.match(await call("import_sheet", { sheet, apply: true, revision: 3 }, true), /Stale/)
+    assert.deepEqual(readFileSync(file), before)
+    const applied = await call("import_sheet", { sheet, apply: true, revision: 4 })
+    assert.deepEqual(applied, { ...meta, revision: 5 })
+    assert.deepEqual(await call("inspect_animation"), applied)
+    const current = JSON.parse(await call("inspect_scene"))
+    assert.deepEqual(current.animation, applied)
+    assert.equal(current.document.format, 3)
+    assert.equal(current.document.animation, null)
+    assert.equal(JSON.parse(readFileSync(file)).animation.frames.length, 5)
+    const f = await call("inspect_sprite", { frame: 4 })
+    assert.equal(f.sprite.rows[1], "...A....")
+    await call("inspect_sprite", { frame: 6 }, true)
+    const edits = [{ op: "duplicate", frame: 5 }, { op: "move", frame: 6, to: 2 },
+      { op: "color", ink: "C", color: "#FFE158" }, { op: "pixel", frame: 2, x: 2, y: 0, ink: "C" },
+      { op: "columns", columns: 2 }, { op: "fps", fps: 10 }]
+    await call("edit_animation", { revision: 5, edits: [...edits, { op: "delete", frame: 0 }] }, true)
+    assert.deepEqual((await call("inspect_animation", { image: true })).png, seen)
+    const changed = await call("edit_animation", { revision: 5, edits, image: true })
+    assert.equal(changed.revision, 6)
+    assert.equal(changed.png.width, 16)
+    assert.equal(changed.png.height, 36)
+    assert.equal(changed.png.data.readUInt32BE(10*4), 0xffe158ff)
+    assert.equal((await call("inspect_sprite", { frame: 1 })).sprite.palette[2], "#FFE158")
+    await call("control_scene", { revision: 6, action: "undo" })
+    assert.deepEqual((await call("inspect_animation", { image: true })).png, seen)
+    await call("control_scene", { revision: 7, action: "undo" })
+    assert.deepEqual((await call("inspect_sprite")).sprite, sprite)
+    await call("control_scene", { revision: 8, action: "redo" })
+    await call("control_scene", { revision: 9, action: "play" })
+    await call("import_sheet", { sheet, apply: true, revision: 9 }, true)
+    await call("edit_animation", { revision: 9, edits }, true)
+    for (const tick of [0, 4, 5, 15, 24, 25]) {
+      const state = tick ? JSON.parse(await call("control_scene", { revision: 9, action: "step", keys: 0, ticks: tick - poses.at(-1)[0] })) : current
+      if (tick) assert.equal(state.preview.frame, Math.floor(tick / 5) % 5 + 1)
+      const frame = await call("render_scene")
+      assert.equal(frame.data.readUInt32BE(((128 + 4 + 1) * 320 + 26 + Math.floor(tick / 5) % 5)*4), 0xff7755ff)
+      poses.push([tick, frame])
+    }
+    await call("control_scene", { revision: 9, action: "stop" })
+  })
+  rmSync(images, { recursive: true })
+  await session(false, async call => {
+    const a = await call("inspect_animation", { image: true })
+    assert.equal(a.frames, 5)
+    assert.deepEqual(a.png.data, pixels)
+    const source = await call("preview_code", { part: "sprite", revision: 9, name: wing })
+    assert.match(source, /PLAYER_FRAMES: u64 = 5/)
+    const path = await call("export_game", { name: wing, revision: 9 })
+    assert.equal(readFileSync(join(path, "src/sprite.blood"), "utf8"), source)
+  }, "2024-11-05")
+  writeFileSync(join(dir, "wait.json"), JSON.stringify([{ keys: 0, ticks: 25 }]))
+  assert.equal(game("playtest", wing, "--inputs", "wait.json", "--save", "wing.ridge").inputs, 25)
+  for (const [tick, pose] of poses) {
+    assert(game("replay", wing, "wing.ridge", ...(tick === 25 ? [] : ["--at", String(tick)]), "--frame", "wing" + tick + ".png").verified)
+    assert.deepEqual(decodePng(readFileSync(join(dir, "wing" + tick + ".png"))), pose)
+  }
+  assert.equal(game("playtest", wing, "--policy", "climber", "--seed", "7").outcome, "win")
+  console.log("Sheet import, bounded observations, frame edits, undo, reopening and exact exported ticks 0, 4, 5, 15, 24 and 25 passed")
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

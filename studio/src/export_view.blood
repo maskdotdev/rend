@@ -22,7 +22,7 @@ fn code_view(s: Studio, mut v: ui.View<Msg>, width: f32) {
             }
             return
         }
-        let source = if s.sprite_code { sprite_code(s.project.editor.scene.sprite, s.name) }
+        let source = if s.sprite_code { sprite_code(s.project.editor.player, s.name) }
             else { level_code(s.project.editor.scene.level, s.name) }
         let lines = source.lines()
         v.scroll(if s.sprite_code { "art" } else { "listing" }, ui.Box { h: .Fill, pad: ui.Insets.xy(if small { 10.0 } else { 22.0 },20.0) }) { mut v =>

@@ -74,6 +74,9 @@ fn shell(s: Studio, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     })
     sh.on_change(|info| .Focus(info.focused))
     if s.running() { sh.every("clock", std.time.millis(16), .Frame) }
+    else if s.art.time.playing {
+        sh.every("loop", std.time.millis(((1000 + s.clip().fps-1)/s.clip().fps).to_i64()), .Frame)
+    }
 }
 
 /// Convert Rend's native BGRA pixels to the sRGB RGBA image slot. Linux uses nearest filtering.
@@ -123,6 +126,8 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     let previous = sunridge.Level {}
     let previous_sprite = Sprite {}
     let was_painting = false
+    let thumb_revision = MAX_REVISION
+    let thumb_count = 0u64
     let crop = Vec.filled<u8>(120 * 72 * 4, 0)
     let last = sunridge.World {}
     loop {
@@ -136,12 +141,12 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
         }
         let scene = s.canvas_scene()
         let painting = s.art.active && !s.exporting && s.project.editor.preview.is_none()
-        if painting { scene.sprite = s.artwork() }
         let level = scene.level
         let world = s.project.editor.preview ?? sunridge.start(level)
-        let changed = previous != level || world != last || scene.sprite != previous_sprite
+        let sprite = if painting { s.artwork() } else { s.project.editor.player.at_tick(world.tick) }
+        let changed = previous != level || world != last || sprite != previous_sprite
         if changed {
-            scene.sprite.draw(level, world, mut pixels.slice_mut(0, pixels.len()))
+            sprite.draw(level, world, mut pixels.slice_mut(0, pixels.len()))
             texture(pixels.view_of(), mut rgba.slice_mut(0, rgba.len()), scale)
             let image = s.image
             let _ = r.with_window(ui.app.MAIN, |mut w| {
@@ -151,23 +156,23 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             s.image = image
             last = world
             previous = level
-            previous_sprite = scene.sprite
+            previous_sprite = sprite
             r.invalidate_all()
         }
         // A scene edit while outside the painter can move the crop without
         // changing the drawing. Refresh on entry as well as during a stroke.
         if painting && (changed || !was_painting || s.art.upload) {
-            let art = scene.sprite.rgba(true)
-            let (cw,ch) = crop_size(scene.sprite)
+            let art = sprite.rgba(true)
+            let (cw,ch) = crop_size(sprite)
             let x = std.num.clamp(world.x + 6 - cw.to_i32()/2, 0, 320 - cw.to_i32()).to_u64()
-            let y = std.num.clamp(world.top() + 16 - (ch.to_i32()+scene.sprite.h.to_i32())/2, 0, 180 - ch.to_i32()).to_u64()
+            let y = std.num.clamp(world.top() + 16 - (ch.to_i32()+sprite.h.to_i32())/2, 0, 180 - ch.to_i32()).to_u64()
             for row in 0..ch {
                 for i in 0..cw*4 {
                     crop[row*cw*4+i] = rgba[((y+row)*320*scale*scale + (x+i/4)*scale)*4+i%4]
                 }
             }
             let _ = r.with_window(ui.app.MAIN, |mut w| {
-                s.art.drawing = w.replace_image(s.art.drawing, art.pixels.view_of(), scene.sprite.w, scene.sprite.h)
+                s.art.drawing = w.replace_image(s.art.drawing, art.pixels.view_of(), sprite.w, sprite.h)
                 s.art.crop = w.replace_image(s.art.crop, crop.view_of()[0..cw*ch*4], cw, ch)
                 if s.art.upload && s.art.preview is .Some(p) {
                     let src = p.photo.source
@@ -181,6 +186,28 @@ fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             r.invalidate_all()
         }
         was_painting = painting
+        // Thumbnail textures only change on commit. Scrubbing, playback and
+        // pointer movement reuse them, even when the animation is long.
+        let needed = if painting && s.art.preview.is_none() && s.clip().len() > 1 { s.clip().len() } else { 0u64 }
+        if thumb_count != needed || (needed > 0 && s.project.editor.revision != thumb_revision) {
+            let _ = r.with_window(ui.app.MAIN, |mut w| {
+                for i in needed..thumb_count {
+                    w.release_image(s.art.thumbs[i])
+                    s.art.thumbs[i] = ui.ImageId.none()
+                }
+                for i in 0..needed {
+                    let f = s.project.editor.player.frame(i)
+                    let thumb = f.rgba(false)
+                    s.art.thumbs[i] = w.replace_image(s.art.thumbs[i], thumb.pixels.view_of(), f.w, f.h)
+                }
+            })
+            for i in 0..needed {
+                if s.art.thumbs[i].is_none() { fail Refusal { message: "Could not upload the frame thumbnails." } }
+            }
+            thumb_count = needed
+            thumb_revision = s.project.editor.revision
+            r.invalidate_all()
+        }
         if s.art.preview.is_none() && !s.art.source.is_none() {
             let _ = r.with_window(ui.app.MAIN, |mut w| w.release_image(s.art.source))
             s.art.source = ui.ImageId.none()

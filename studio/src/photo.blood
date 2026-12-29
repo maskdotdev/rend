@@ -7,7 +7,7 @@ const PREVIEW_EDGE: u64 = 640
 
 struct Photo {
     width: u64, height: u64, source: image.Image,
-    cut: Vec<u8>, transparent: bool
+    cut: Vec<u8>, transparent: bool, original: Option<image.Image> = .None
 }
 
 fn fit(w: u64, h: u64, edge: u64) -> (u64, u64) {
@@ -42,18 +42,27 @@ fn decode_photo(bytes: [u8]) -> Photo fails { Refusal } {
         image.Error.PixelLimit { .. } => fail Refusal { message: "Choose a smaller image, up to 16 megapixels." }
         _ => fail Refusal { message: "Could not decode the image. Try a PNG or JPEG." }
     }
+    prepare_photo(move original, true)?
+}
+
+// A large image keeps its original pixels only while the import dialog is open.
+// Slice before resampling so colors can never bleed across frame boundaries.
+fn prepare_photo(move original: image.Image, retain: bool) -> Photo fails { Refusal } {
     let width = original.w.to_u64()
     let height = original.h.to_u64()
+    let full: Option<image.Image> = .None
     let source = if std.num.max(width, height) <= PREVIEW_EDGE { move original } else {
         let (w, h) = fit(width, height, PREVIEW_EDGE)
-        image.resample(original, w.to_u32(), h.to_u32(), .Box) ?? fail Refusal { message: "Could not reduce this image." }
+        let small = image.resample(original, w.to_u32(), h.to_u32(), .Box) ?? fail Refusal { message: "Could not reduce this image." }
+        if retain { full = .Some(move original) }
+        move small
     }
     let transparent = false
     for i in 0..source.pixels.len() / 4 {
         if source.pixels[4 * i + 3] < 128 { transparent = true; break }
     }
     let cut = if transparent { Vec.new<u8>() } else { background(source) }
-    Photo { width, height, source: move source, cut: move cut, transparent }
+    Photo { width, height, source: move source, cut: move cut, transparent, original: move full }
 }
 
 fn rgb_at(p: [u8], i: u64) -> u32 {

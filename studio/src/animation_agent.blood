@@ -1,0 +1,81 @@
+namespace studio
+
+@derive(Copy, std.Json)
+struct AnimationInfo {
+    revision: u64, custom: bool, width: u64, height: u64, colors: u64,
+    frames: u64, columns: u64, rows: u64, fps: u64
+}
+
+fn Animation.info(a: Animation, revision: u64) -> AnimationInfo {
+    let f = a.frame(0).editable()
+    AnimationInfo { revision, custom: !a.frames.is_empty(), width: f.w, height: f.h, colors: f.count,
+        frames: a.len(), columns: a.columns, rows: a.rows(), fps: if a.len() > 1 { a.fps } else { 0 } }
+}
+
+fn Animation.answer(a: Animation, revision: u64, image: bool) -> ToolReply fails { Refusal } {
+    let data = if image { std.enc.base64_str(a.png()?.view_of(), .Standard) } else { "" }
+    .Animation(a.info(revision), move data)
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+struct InspectAnimation { image: Option<bool> }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+struct InspectFrame { frame: Option<u64> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct SheetSpec {
+    file: Option<str>, data: Option<str>, columns: u64, rows: u64, count: Option<u64>,
+    gap: Option<u64>, margin: Option<u64>, fps: Option<u64>,
+    size: Option<u64>, colors: Option<u64>, remove_background: Option<bool>,
+    trim: Option<bool>, outline: Option<bool>
+}
+
+fn SheetSpec.load(spec: SheetSpec, images: str) -> Animation needs { std.sys.Fs } fails { Refusal } {
+    let count = spec.count ?? 0
+    if spec.count.is_some() && count < 2 { fail Refusal { message: "Use at least 2 frames." } }
+    let g = Grid { columns: spec.columns, rows: spec.rows, count, gap: spec.gap ?? 0, margin: spec.margin ?? 0 }
+    let photo = shared_photo(spec.file, spec.data, images)?
+    let (w,h) = g.cell(photo.width, photo.height)?
+    let d = sheet_defaults(w,h)
+    let settings = Conversion { size: spec.size ?? d.size, colors: spec.colors ?? d.colors,
+        remove_background: spec.remove_background ?? false, trim: spec.trim ?? false, outline: spec.outline ?? false }
+    let pieces = g.slice(photo)?
+    convert_sheet(pieces.view_of(), g.columns, settings, spec.fps ?? DEFAULT_FPS)?
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct ImportSheet {
+    sheet: SheetSpec, apply: Option<bool>, revision: Option<u64>, image: Option<bool>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct EditAnimation { revision: u64, edits: Vec<FrameEdit>, image: Option<bool> }
+
+fn Project.import_sheet(mut p: Project, request: ImportSheet, images: str, busy: bool) -> ToolReply needs { std.sys.Fs } fails { Refusal } {
+    let apply = request.apply ?? false
+    if apply {
+        if busy { fail busy_error() }
+        if request.revision.is_none() { fail Refusal { message: "Pass the current revision to apply a sheet." } }
+    }
+    if request.revision is .Some(rev) { p.expect(rev)? }
+    let player = request.sheet.load(images)?
+    let image = request.image ?? false
+    if !apply { return player.answer(p.editor.revision, image)? }
+    p.animate(move player)?
+    p.editor.player.answer(p.editor.revision, image)?
+}
+
+fn Project.edit_animation(mut p: Project, request: EditAnimation) -> ToolReply needs { std.sys.Fs } fails { Refusal } {
+    p.expect(request.revision)?
+    if request.edits.is_empty() || request.edits.len() > 512 { fail Refusal { message: "Send 1 to 512 frame edits." } }
+    let player = p.editor.player.clone()
+    for edit in request.edits { player.edit(edit)? }
+    p.animate(move player)?
+    p.editor.player.answer(p.editor.revision, request.image ?? false)?
+}

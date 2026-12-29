@@ -4,7 +4,20 @@ namespace sunridge
 const PITCH: u32 = 320
 
 pub fn picture(l: Level, w: World, mut p: [u32]) {
-    compose(l, w, mut p, PLAYER_WIDTH, PLAYER_INKS, PLAYER_ART)
+    if PLAYER_FRAMES <= 1 {
+        compose(l, w, mut p, PLAYER_WIDTH, PLAYER_INKS, PLAYER_ART)
+        return
+    }
+    // The raw string starts with a newline, then equal-size blocks of pixel rows.
+    let length = PLAYER_ART.len()
+    let size = (length - 1) / PLAYER_FRAMES
+    let start = 1 + frame_at(w.tick, PLAYER_FPS, PLAYER_FRAMES) * size
+    compose(l, w, mut p, PLAYER_WIDTH, PLAYER_INKS, PLAYER_ART[start..start+size])
+}
+
+/// Read the 60 Hz simulation clock directly so playback and replay never drift.
+pub fn frame_at(tick: u32, fps: u64, count: u64) -> u64 {
+    (tick.to_u64() * fps / 60) % count
 }
 
 pub fn compose(l: Level, w: World, mut p: [u32], width: u64, inks: [u32], art: [u8]) {

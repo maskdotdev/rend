@@ -5,7 +5,7 @@ fn capture(e: Editor) -> str fails { Refusal } {
     let pixels = Vec.filled<u32>(57600, 0)
     let level = e.scene.level
     let world = e.preview ?? sunridge.start(level)
-    e.scene.sprite.draw(level, world, mut pixels.slice_mut(0, pixels.len()))
+    e.player.at_tick(world.tick).draw(level, world, mut pixels.slice_mut(0, pixels.len()))
     let rgba = Vec.filled<u8>(57600 * 4, 0)
     texture(pixels.view_of(), mut rgba.slice_mut(0, rgba.len()), 1)
     let png = image.png_encode(image.Image { w: 320, h: 180, pixels: move rgba }) ?? fail Refusal { message: "Could not encode the scene as PNG." }

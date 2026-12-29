@@ -20,7 +20,7 @@ test "fast strokes have no gaps, Escape cancels and a drag is one revision" {
         assert art.read(21,0) == '.' && art.read(23,0) == 'A'
         assert s.project.editor.revision == 1 && s.project.editor.undo.len() == 1
         s.project.send(.Undo)?
-        assert s.project.editor.scene.sprite.w == 0
+        assert s.project.editor.player.frame(0).w == 0
     }
 }
 
@@ -52,11 +52,11 @@ test "the file picker previews without writing and exported PNGs never replace a
     provide { std.sys.MemFs } {
         let s = fresh_studio()
         let cmds = ui.Cmds.new<Msg>()
-        let name = save_png(s.original(), "", "runner")?
+        let name = save_png(still(s.original()), "", "runner")?
         let bytes = std.sys.Fs.read(name)?
         assert name == "runner.png"
-        assert (try save_png(s.original(), "", name)).is_err()
-        assert (try save_png(s.original(), "", "../runner")).is_err()
+        assert (try save_png(still(s.original()), "", name)).is_err()
+        assert (try save_png(still(s.original()), "", "../runner")).is_err()
         assert std.sys.Fs.read(name)? == bytes
         s.load_photo(name)?
         assert s.art.preview.is_some() && !s.project.saved

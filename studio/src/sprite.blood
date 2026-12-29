@@ -135,10 +135,13 @@ fn Drawing.sprite(d: Drawing) -> Sprite fails { Refusal } {
     s
 }
 
-fn sprite_code(s: Sprite, name: str) -> str {
+fn sprite_code(player: Animation, name: str) -> str {
+    let s = player.frame(0)
     if s.w == 0 { return SPRITE_SOURCE.replace("namespace sunridge", "namespace $name") }
     let out = "namespace $name\n\n// ${s.w} × ${s.h} pixels. A is the first color. A dot is transparent.\n"
     out.push("pub const PLAYER_WIDTH: u64 = ${s.w}\n")
+    out.push("pub const PLAYER_FRAMES: u64 = ${player.len()}\n")
+    out.push("pub const PLAYER_FPS: u64 = ${player.fps}\n")
     out.push("pub const PLAYER_INKS: [u32; ${s.count}] = [\n")
     for i in 0..s.count {
         if i % 4 == 0 { out.push("   ") }
@@ -146,7 +149,7 @@ fn sprite_code(s: Sprite, name: str) -> str {
         if i % 4 == 3 || i + 1 == s.count { out.push("\n") }
     }
     out.push("]\npub const PLAYER_ART: str = r#\"\n")
-    for c in s.map() { out.push_byte(c) }
+    for f in player.frames { for c in f.map() { out.push_byte(c) } }
     out.push("\"#\n")
     out
 }

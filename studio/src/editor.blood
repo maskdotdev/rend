@@ -1,19 +1,21 @@
 namespace studio
 
-/// Everything an edit can change is here. Selection is restored with undo, never included in game code.
+/// Canvas gestures copy the layout without copying the animation.
 @derive(Copy, Eq)
 struct Scene {
     level: sunridge.Level,
-    sprite: Sprite = Sprite {},
     selected: u32 = 0
 }
 
+struct Snapshot { scene: Scene, player: Animation }
+
 struct Editor {
     scene: Scene,
+    player: Animation = Animation {},
     next_id: u32,
     revision: u64 = 0,
-    undo: Vec<Scene> = [],
-    redo: Vec<Scene> = [],
+    undo: Vec<Snapshot> = [],
+    redo: Vec<Snapshot> = [],
     preview: Option<sunridge.World> = .None,
     paused: bool = false
 }
@@ -124,24 +126,53 @@ fn Editor.bump(mut e: Editor) fails { Refusal } {
 
 /// Only a complete transaction enters history. A new branch does not recycle IDs from an abandoned one.
 fn Editor.apply(mut e: Editor, changes: [Edit]) fails { Refusal } {
+    let next = e.draft()
+    next.batch(changes)?
+    next.prepare(e)?
+    e.record(move next)
+}
+
+/// A draft contains only the current state. Editing it costs the same
+/// whether the undo stack is empty or holds 64 long animations.
+fn Editor.draft(e: Editor) -> Editor {
+    Editor { scene: e.scene, player: e.player.clone(), next_id: e.next_id, revision: e.revision,
+        preview: e.preview, paused: e.paused }
+}
+
+fn Editor.batch(mut e: Editor, changes: [Edit]) fails { Refusal } {
     if e.preview.is_some() { fail Refusal { message: "Stop play before editing." } }
     if changes.len() == 0 || changes.len() > 64 { fail Refusal { message: "Send 1 to 64 edits." } }
     let next = e.scene
     let id = e.next_id
     for change in changes { next.edit(change, mut id)? }
-    e.record(next, id)?
+    e.scene = next
+    e.next_id = id
 }
 
-fn Editor.record(mut e: Editor, next: Scene, id: u32) fails { Refusal } {
-    if e.preview.is_some() { fail Refusal { message: "Stop play before editing." } }
-    if next.level != e.scene.level || next.sprite != e.scene.sprite {
-        e.bump()?
-        if e.undo.len() == HISTORY { e.undo = e.undo.slice(1, HISTORY) }
-        e.undo.push(e.scene)
+fn Editor.snapshot(e: Editor) -> Snapshot { Snapshot { scene: e.scene, player: e.player.clone() } }
+
+fn Editor.restore(mut e: Editor, move saved: Snapshot) {
+    e.scene = saved.scene
+    e.player = move saved.player
+}
+
+fn Editor.prepare(mut next: Editor, current: Editor) fails { Refusal } {
+    if current.preview.is_some() { fail Refusal { message: "Stop play before editing." } }
+    next.player.validate()?
+    next.revision = current.revision
+    if next.scene.level != current.scene.level || next.player != current.player { next.bump()? }
+}
+
+fn Editor.record(mut e: Editor, move next: Editor) {
+    if next.revision != e.revision {
+        if e.undo.len() == HISTORY { let _ = e.undo.remove(0) ?? return }
+        let previous = std.mem.replace(mut e.player, move next.player)
+        e.undo.push(Snapshot { scene: e.scene, player: move previous })
         e.redo.clear()
-        e.next_id = id
+        e.next_id = next.next_id
+        e.revision = next.revision
     }
-    e.scene = next
+    e.scene = next.scene
 }
 
 fn Editor.command(mut e: Editor, cmd: Command) fails { Refusal } {
@@ -156,14 +187,16 @@ fn Editor.command(mut e: Editor, cmd: Command) fails { Refusal } {
         .Undo => {
             if e.undo.is_empty() { fail Refusal { message: "Nothing to undo." } }
             e.bump()?
-            e.redo.push(e.scene)
-            e.scene = e.undo.pop() ?? e.scene
+            e.redo.push(e.snapshot())
+            let saved = e.undo.pop() ?? return
+            e.restore(move saved)
         }
         .Redo => {
             if e.redo.is_empty() { fail Refusal { message: "Nothing to redo." } }
             e.bump()?
-            e.undo.push(e.scene)
-            e.scene = e.redo.pop() ?? e.scene
+            e.undo.push(e.snapshot())
+            let saved = e.redo.pop() ?? return
+            e.restore(move saved)
         }
         .Play | .Restart => {
             let ended = if e.preview is .Some(w) { w.result != 0 } else { true }

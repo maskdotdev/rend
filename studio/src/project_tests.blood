@@ -43,19 +43,19 @@ test "the exporter writes the edited game once and leaves later hand edits alone
     provide { std.sys.MemFs } {
         let p = open_project("ridge.json", "examples")?
         p.edit([Edit.Add { kind: .Platform, x: 20, y: 44, width: .Some(71) }])?
-        let path = export_game(p.editor.scene, p.output, "ridge2")?
+        let path = export_game(p.editor, p.output, "ridge2")?
         assert path == "examples/ridge2"
         let level = std.sys.Fs.read_text("examples/ridge2/src/level.blood")?
         assert level.starts_with("namespace ridge2\n") && level.contains("x: 20, y: 44, width: 71")
         assert std.sys.Fs.read_text("examples/ridge2/export.json")?.contains("org.rend.ridge2")
         assert std.sys.Fs.read_text("examples/ridge2/src/scene.blood")?.starts_with("namespace ridge2\n")
         std.sys.write_text("examples/ridge2/src/scene.blood", "my painting")?
-        assert (try export_game(p.editor.scene, p.output, "ridge2")).is_err()
+        assert (try export_game(p.editor, p.output, "ridge2")).is_err()
         assert std.sys.Fs.read_text("examples/ridge2/src/scene.blood")? == "my painting"
         for name in ["../out", "a/b", "my game", "rend", "", "2jump", "fn", "UP", "swarm",
             "namespace", "requires", "std", "if", "region", "recur", "trials", "provide", "try", "is",
             "p", "g", "keys", "press", "seed", "policy", "profile", "version", "fields"] {
-            assert (try export_game(p.editor.scene, p.output, name)).is_err()
+            assert (try export_game(p.editor, p.output, name)).is_err()
         }
         assert name_error("seed").contains("seed2")
         assert package_name("region2") && package_name("main") && package_name("type")

@@ -176,7 +176,7 @@ fn footer(s: Studio, mut v: ui.View<Msg>, scale: f32, compact: bool) {
     }
 }
 
-fn outlines(mut c: ui.canvas.Ctx, scene: Scene, scale: f32, grid: bool) {
+fn outlines(mut c: ui.canvas.Ctx, scene: Scene, sprite: Sprite, scale: f32, grid: bool) {
     if grid {
         let light = ui.Color.from_rgb(0xffffff, 0.10)
         let strong = ui.Color.from_rgb(0xffffff, 0.18)
@@ -190,9 +190,9 @@ fn outlines(mut c: ui.canvas.Ctx, scene: Scene, scale: f32, grid: bool) {
         }
     }
     let .Some(o) = scene.selection() else { return }
-    let art = o.kind == .Player && scene.sprite.w != 0
-    let width = if art { scene.sprite.w.to_i32() } else { o.w() }
-    let height = if art { scene.sprite.h.to_i32() } else { o.h() }
+    let art = o.kind == .Player && sprite.w != 0
+    let width = if art { sprite.w.to_i32() } else { o.w() }
+    let height = if art { sprite.h.to_i32() } else { o.h() }
     let left = o.x + o.w()/2 - width/2
     let l = std.num.max(2.0f32, left.to_f32() * scale - 2.0)
     let r = std.num.min(320.0 * scale - 2.0, (left + width).to_f32() * scale + 2.0)
@@ -223,7 +223,7 @@ fn viewport(s: Studio, mut v: ui.View<Msg>, scale: f32) {
             v.rect("left", margin)
             v.stack("stage", ui.Box.fixed(size.w, size.h)) { mut v =>
                 v.image("picture", size, s.image)
-                if !playing { v.canvas_static("marks", size, |mut c| outlines(mut c, s.canvas_scene(), scale, s.grid)) }
+                if !playing { v.canvas_static("marks", size, |mut c| outlines(mut c, s.canvas_scene(), s.project.editor.player.frame(0), scale, s.grid)) }
             }
             v.on_input(|move event| stage_input(move event, mode))
             v.rect("right", margin)

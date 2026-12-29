@@ -53,6 +53,12 @@ fn Studio.release(mut s: Studio) {
 }
 
 fn Studio.frame(mut s: Studio, now: u64) fails { Refusal } {
+    if s.art.time.playing && s.project.editor.preview.is_none() {
+        let count = s.clip().len()
+        let fps = s.clip().fps
+        s.art.time.tick(now, count, fps)
+        return
+    }
     if !s.running() { return }
     if s.last != 0 && now > s.last {
         let due = rend.pacing.take((now - s.last).to_f64() / 1000000000.0, true, mut s.pacing)
@@ -72,6 +78,7 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
             s.hover = .None
             s.art.stroke = .None
             s.art.cursor = .None
+            s.pause_animation()
             if s.running() { s.project.send(.Pause)? }
             s.release()
         }
@@ -99,10 +106,12 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         .SpriteCode(on) => s.sprite_code = on
         .Do(cmd) => {
             s.project.send(cmd)?
+            s.pause_animation()
             s.tool = .Select
             s.release()
         }
         .TogglePlay => {
+            s.pause_animation()
             s.project.send(if s.running() { .Pause } else { .Play })?
             s.tool = .Select
             s.release()
@@ -145,10 +154,11 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
             if id != 0 { s.project.edit([Edit.Delete(id)])? }
         }
         .Save => {
-            if !s.project.saved { s.project.commit(s.project.editor.clone())? }
+            if !s.project.saved { s.project.save(s.project.editor.draft())? }
             s.notice = "Saved ${s.project.file}"
         }
         .ShowExport => {
+            s.pause_animation()
             s.exporting = true
             s.sprite_code = s.art.active
             cmds.focus(ui.key("root").child("export").child("options").child("name"))
@@ -158,7 +168,7 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         .Name(name) => s.name = move name
         .Export => {
             if !s.exported.is_empty() { s.exporting = false; return }
-            s.exported = export_game(s.project.editor.scene, s.project.output, s.name)?
+            s.exported = export_game(s.project.editor, s.project.output, s.name)?
         }
         .Back => {
             if s.number.is_some() { s.number = .None; cmds.focus(ui.Id.none()) }

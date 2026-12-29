@@ -1,0 +1,95 @@
+namespace studio
+
+// Slice at exact source pixels. Gaps sit between cells and margins surround
+// the whole sheet. Count zero uses every cell except transparent padding at the end.
+@derive(Copy, Eq)
+struct Grid {
+    columns: u64, rows: u64, count: u64 = 0, gap: u64 = 0, margin: u64 = 0
+}
+
+fn Grid.cell(g: Grid, width: u64, height: u64) -> (u64,u64) fails { Refusal } {
+    if g.columns == 0 || g.columns > MAX_FRAMES || g.rows == 0 || g.rows > MAX_FRAMES ||
+        g.gap > 1024 || g.margin > 1024 {
+        fail Refusal { message: "Use 1–64 columns and rows, with spacing up to 1024 px." }
+    }
+    let n = if g.count == 0 { g.columns * g.rows } else { g.count }
+    if n == 0 || n > g.columns * g.rows || n > MAX_FRAMES {
+        fail Refusal { message: "Choose up to 64 frames within this grid." }
+    }
+    let dx = g.margin * 2 + g.gap * (g.columns - 1)
+    let dy = g.margin * 2 + g.gap * (g.rows - 1)
+    if width <= dx || height <= dy || (width-dx) % g.columns != 0 || (height-dy) % g.rows != 0 {
+        fail Refusal { message: "The grid must divide $width × $height px evenly." }
+    }
+    ((width-dx) / g.columns, (height-dy) / g.rows)
+}
+
+fn Grid.slice(g: Grid, photo: Photo) -> Vec<Photo> fails { Refusal } {
+    let (w,h) = g.cell(photo.width, photo.height)?
+    if photo.original is .Some(full) { return g.cut(full, w, h)? }
+    g.cut(photo.source, w, h)?
+}
+
+fn Grid.cut(g: Grid, source: image.Image, w: u64, h: u64) -> Vec<Photo> fails { Refusal } {
+    let pieces = Vec.new<Photo>()
+    let n = if g.count == 0 { g.columns * g.rows } else { g.count }
+    let last = 0u64
+    for i in 0..n {
+        let x = g.margin + (i % g.columns) * (w + g.gap)
+        let y = g.margin + (i / g.columns) * (h + g.gap)
+        let raw = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: Vec.filled<u8>(w*h*4, 0) }
+        for row in 0..h {
+            let start = ((y+row)*source.w.to_u64() + x)*4
+            raw.pixels.copy_from_slice(row*w*4, source.pixels.view_of(), start, w*4)
+        }
+        let frame = prepare_photo(move raw, false)?
+        if g.count == 0 && frame.transparent {
+            for j in 0..frame.source.pixels.len()/4 {
+                if frame.source.pixels[4*j+3] >= 128 { last = i + 1; break }
+            }
+        } else { last = i + 1 }
+        pieces.push(move frame)
+    }
+    if last == 0 { fail Refusal { message: "The sheet is transparent." } }
+    while pieces.len() > last { let _ = pieces.pop() ?? break }
+    pieces
+}
+
+fn sheet_defaults(w: u64, h: u64) -> Conversion {
+    Conversion { size: std.num.min(std.num.max(w,h), MAX_SIDE), colors: MAX_INKS }
+}
+
+// Measure the union in frame coordinates. Cropping each pose individually
+// would cancel intentional movement and make a character wobble in place.
+fn sheet_bounds(photos: [Photo], settings: Conversion) -> Area fails { Refusal } {
+    let bounds = Area { x: 0, y: 0, w: 0, h: 0 }
+    for i in 0..photos.len() {
+        let photo = photos[i]
+        if settings.remove_background && photo.cut.is_empty() {
+            fail Refusal { message: "No solid background found in frame ${i+1}." }
+        }
+        let b = photo.bounds(settings) ?? fail Refusal { message: "Frame ${i+1} is empty. Check the grid." }
+        if i == 0 { bounds = b; continue }
+        let x = std.num.min(bounds.x, b.x)
+        let y = std.num.min(bounds.y, b.y)
+        bounds = Area { x, y, w: std.num.max(bounds.x + bounds.w, b.x + b.w) - x,
+            h: std.num.max(bounds.y + bounds.h, b.y + b.h) - y }
+    }
+    bounds
+}
+
+fn convert_sheet(photos: [Photo], columns: u64, settings: Conversion, fps: u64) -> Animation fails { Refusal } {
+    if photos.len() < 2 || photos.len() > MAX_FRAMES {
+        fail Refusal { message: "Choose a grid with 2 to 64 frames." }
+    }
+    let bounds = sheet_bounds(photos, settings)?
+    let (w,h) = settings.dimensions(bounds)?
+    let cells = Vec.new<u32>()
+    for photo in photos { photo.sample_frame(bounds, w, h, settings.remove_background, mut cells) }
+    let exact = w == photos[0].width && h == photos[0].height && !settings.remove_background
+    let a = colorize(cells.view_of(), w, h, settings, exact)?
+    a.columns = std.num.min(columns, a.len())
+    a.fps = fps
+    a.validate()?
+    a
+}

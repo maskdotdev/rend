@@ -1,0 +1,71 @@
+namespace studio
+
+fn playback(s: Studio, mut v: ui.View<Msg>) {
+    let on = s.art.time.playing
+    let n = s.clip().len()
+    let fps = s.clip().fps
+    v.row("transport", ui.Box { w: .Hug, align: .Center, gap: 3.0 }) { mut v =>
+        button(mut v,"previous",.Previous,"",.Plain,.Art(.Time(.Previous)),"",28.0,30.0,"Previous frame")
+        button(mut v,"playback",if on { .Pause } else { .Play },"",if on { .Active } else { .Framed },
+            .Art(.Time(.Toggle)),"",34.0,30.0,if on { "Pause animation" } else { "Play animation" })
+        button(mut v,"next",.Next,"",.Plain,.Art(.Time(.Next)),"",28.0,30.0,"Next frame")
+        v.row("count", ui.Box { w: .Fixed(64.0), align: .Center, justify: .Center }) { mut v =>
+            label(mut v,"${s.active_frame()+1} / $n",MINT,12.0,4)
+        }
+        line(mut v,"rate-line",18.0)
+        button(mut v,"slower",.Minus,"",if fps == 1 { .Disabled } else { .Plain },.Art(.Time(.Speed(fps-1))),"",28.0,30.0,"Slower")
+        v.row("rate", ui.Box { w: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+            label(mut v,"$fps fps",TEXT,12.0,4)
+        }
+        button(mut v,"faster",.Plus,"",if fps == MAX_FPS { .Disabled } else { .Plain },.Art(.Time(.Speed(fps+1))),"",28.0,30.0,"Faster")
+    }
+}
+
+fn timeline(s: Studio, mut v: ui.View<Msg>, room: f32) {
+    let a = s.clip()
+    let n = a.len()
+    let current = s.active_frame()
+    let wide = room >= 720.0
+    let width = if wide { 76.0f32 } else { 68.0 }
+    let per_page = std.num.max(2, ((room-28.0) / (width+6.0)).to_u64())
+    let first = current / per_page * per_page
+    let art = a.frame(0)
+    let fit = 40.0f32 / std.num.max(art.w,art.h).to_f32()
+    let scale = if fit > 1.0 { fit.to_i32().to_f32() } else { fit }
+    let size = ui.Size { w: art.w.to_f32()*scale, h: art.h.to_f32()*scale }
+    let style = surface(mut v, PANEL)
+    line(mut v, "timeline-top")
+    v.col("timeline", ui.Box { h: .Fixed(119.0), gap: 8.0, pad: ui.Insets.xy(16.0,10.0), style }) { mut v =>
+        v.row("controls", ui.Box { h: .Fixed(32.0), gap: 4.0, align: .Center }) { mut v =>
+            playback(s, mut v)
+            v.space()
+            if wide { label(mut v,"Move",MUTED,12.0) }
+            button(mut v,"earlier",.Previous,"",if current == 0 { .Disabled } else { .Plain },
+                .Art(.Time(.Earlier)),"",30.0,30.0,"Move frame earlier")
+            button(mut v,"later",.Next,"",if current+1 == n { .Disabled } else { .Plain },
+                .Art(.Time(.Later)),"",30.0,30.0,"Move frame later")
+            line(mut v,"edit-line",18.0)
+            button(mut v,"duplicate",.Duplicate,"Duplicate",if n == MAX_FRAMES { .Disabled } else { .Plain },
+                .Art(.Time(.Duplicate)),"",115.0,30.0)
+            button(mut v,"delete",.Delete,if wide { "Delete" } else { "" },.Danger,
+                .Art(.Time(.Delete)),"",if wide { 86.0 } else { 32.0 },30.0,"Delete frame")
+        }
+        v.row("frames", ui.Box { h: .Fixed(56.0), gap: 6.0, align: .Center }) { mut v =>
+            for i in first..std.num.min(first+per_page,n) {
+                let active = i == current
+                let frame = v.style(ui.Style { bg: .Some(ink(if active { ACTIVE } else { INSET })),
+                    border: .Some(ink(if active { MINT } else { DIVIDER })), border_w: if active { 2.0 } else { 1.0 },
+                    hover_border: .Some(ink(TEXT)), radius: 6.0 })
+                v.row_at("frame",i,ui.Box { w: .Fixed(width), h: .Fixed(56.0), style: frame, align: .Center, gap: 3.0,
+                    pad: ui.Insets.xy(if wide { 7.0 } else { 4.0 },0.0) }) { mut v =>
+                    v.on_click(.Art(.Time(.Seek(i))))
+                    v.describe(if active { ui.SELECTED } else { 0 }, "Frame ${i+1}")
+                    label(mut v,"${i+1}",if active { MINT } else { MUTED },11.0,4)
+                    v.row("thumb",ui.Box { w: .Fill, justify: .Center, align: .Center }) { mut v =>
+                        v.image("pose",size,s.art.thumbs[i])
+                    }
+                }
+            }
+        }
+    }
+}

@@ -4,30 +4,34 @@ namespace studio
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 struct Document {
-    format: u32, revision: u64, next_id: u32, objects: Vec<Row>, sprite: Option<Drawing>
+    format: u32, revision: u64, next_id: u32, objects: Vec<Row>, sprite: Option<Drawing>,
+    animation: Option<Strip>
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 struct Row { id: u32, kind: str, x: i32, y: i32, width: i32, height: i32 }
 
-fn document(e: Editor) -> Document {
+fn document(e: Editor, full: bool = true) -> Document {
     let objects = Vec.new<Row>()
     for o in e.scene.level.objects() {
         objects.push(Row { id: o.id, kind: std.text.ascii_lower_str(name_of(o.kind)),
             x: o.x, y: o.y, width: o.w(), height: o.h() })
     }
-    let custom = e.scene.sprite.w != 0
-    Document { format: if custom { 2 } else { 1 }, revision: e.revision, next_id: e.next_id,
-        objects: move objects, sprite: if custom { .Some(e.scene.sprite.drawing()) } else { .None } }
+    let n = e.player.frames.len()
+    Document { format: if n == 0 { 1 } else if n == 1 { 2 } else { 3 }, revision: e.revision, next_id: e.next_id,
+        objects: move objects, sprite: if n == 1 { .Some(e.player.frame(0).drawing()) } else { .None },
+        animation: if full && n > 1 { .Some(e.player.strip()) } else { .None } }
 }
 
 fn restore(doc: Document) -> Editor fails { Refusal } {
-    if doc.format != (if doc.sprite.is_some() { 2u32 } else { 1u32 }) || doc.objects.len() > sunridge.LIMIT || doc.revision > MAX_REVISION || doc.next_id > MAX_ID + 1 {
+    let version = if doc.animation.is_some() { 3u32 } else if doc.sprite.is_some() { 2u32 } else { 1u32 }
+    if doc.format != version || (version == 3 && doc.sprite.is_some()) || doc.objects.len() > sunridge.LIMIT || doc.revision > MAX_REVISION || doc.next_id > MAX_ID + 1 {
         fail Refusal { message: "Invalid or unsupported Studio document." }
     }
     let s = Scene { level: sunridge.Level {} }
-    if doc.sprite is .Some(d) { s.sprite = d.sprite()? }
+    let art = if doc.sprite is .Some(d) { still(d.sprite()?) }
+        else if doc.animation is .Some(strip) { strip.animation()? } else { Animation {} }
     let player = false
     let flag = false
     for row in doc.objects {
@@ -48,7 +52,7 @@ fn restore(doc: Document) -> Editor fails { Refusal } {
         s.level.count += 1
     }
     if !player || !flag { fail Refusal { message: "A scene needs a player and a flag." } }
-    Editor { scene: s, next_id: doc.next_id, revision: doc.revision }
+    Editor { scene: s, player: move art, next_id: doc.next_id, revision: doc.revision }
 }
 
 struct Project {
@@ -62,41 +66,50 @@ fn open_project(file: str, output: str) -> Project needs { std.sys.Fs } fails { 
         return Project { editor: starter(), file: file.clone(), output: output.clone() }
     }
     let stat = std.sys.Fs.stat(file)?
-    if stat.kind != .File || stat.len > 65536 { fail Refusal { message: "Expected a Studio file of at most 64 KiB." } }
+    if stat.kind != .File || stat.len > 512*1024 { fail Refusal { message: "Expected a Studio file of at most 512 KiB." } }
     let doc = std.json.decode_bytes<Document>(std.sys.Fs.read(file)?) ?? fail Refusal { message: "Invalid Studio JSON." }
     Project { editor: restore(doc)?, file: file.clone(), output: output.clone(), saved: true }
 }
 
-/// A failed write leaves the editor at the last committed revision, including its history.
-fn Project.commit(mut p: Project, move next: Editor) needs { std.sys.Fs } fails { Refusal } {
+/// Write the candidate first, so a failed save cannot consume a revision or an ID.
+fn Project.save(mut p: Project, next: Editor) needs { std.sys.Fs } fails { Refusal } {
     if next.revision != p.editor.revision || !p.saved {
         std.sys.Fs.write_atomic(p.file, std.json.encode(document(next))) ?? fail Refusal { message: "Could not save the project. Check the folder." }
         p.saved = true
     }
-    p.editor = move next
+}
+
+fn Project.commit(mut p: Project, move next: Editor) needs { std.sys.Fs } fails { Refusal } {
+    next.prepare(p.editor)?
+    p.save(next)?
+    p.editor.record(move next)
 }
 
 fn Project.edit(mut p: Project, edits: [Edit]) needs { std.sys.Fs } fails { Refusal } {
-    let next = p.editor.clone()
-    next.apply(edits)?
+    let next = p.editor.draft()
+    next.batch(edits)?
     p.commit(move next)?
 }
 
 fn Project.paint(mut p: Project, sprite: Sprite) needs { std.sys.Fs } fails { Refusal } {
-    if sprite.w != 0 { sprite.require_visible()? }
-    let next = p.editor.clone()
-    next.record(Scene { sprite, ..next.scene }, next.next_id)?
+    p.animate(still(sprite))?
+}
+
+fn Project.animate(mut p: Project, move animation: Animation) needs { std.sys.Fs } fails { Refusal } {
+    let next = Editor { scene: p.editor.scene, player: move animation, next_id: p.editor.next_id }
     p.commit(move next)?
 }
 
 fn Project.send(mut p: Project, cmd: Command) needs { std.sys.Fs } fails { Refusal } {
     if cmd is .Undo | .Redo {
-        let next = p.editor.clone()
+        let next = p.editor.draft()
+        let e = p.editor
+        if cmd == .Undo && !e.undo.is_empty() { next.undo.push(e.undo[e.undo.len()-1].clone()) }
+        if cmd == .Redo && !e.redo.is_empty() { next.redo.push(e.redo[e.redo.len()-1].clone()) }
         next.command(cmd)?
-        p.commit(move next)?
-    } else {
-        p.editor.command(cmd)?
+        p.save(next)?
     }
+    p.editor.command(cmd)?
 }
 
 /// Source for the editable part. The rest of the game is the same Blood that drives the preview.
@@ -146,7 +159,7 @@ fn title_of(name: str) -> str {
 }
 
 /// Never replace hand-edited code. The new directory belongs to this export only after create_dir_mode succeeds.
-fn export_game(scene: Scene, output: str, name: str) -> str needs { std.sys.Fs } fails { Refusal } {
+fn export_game(editor: Editor, output: str, name: str) -> str needs { std.sys.Fs } fails { Refusal } {
     let error = name_error(name)
     if !error.is_empty() { fail Refusal { message: error } }
     let folder = std.path.join(output, name)
@@ -158,8 +171,8 @@ fn export_game(scene: Scene, output: str, name: str) -> str needs { std.sys.Fs }
         errdefer { std.sys.Fs.remove_tree(folder) ?? () }
         std.sys.Fs.create_dir_mode(src, 493)?
         std.sys.write_text(std.path.join(folder, "package.blood"), PACKAGE_SOURCE.replace("sunridge", name))?
-        std.sys.write_text(std.path.join(src, "level.blood"), level_code(scene.level, name))?
-        std.sys.write_text(std.path.join(src, "sprite.blood"), sprite_code(scene.sprite, name))?
+        std.sys.write_text(std.path.join(src, "level.blood"), level_code(editor.scene.level, name))?
+        std.sys.write_text(std.path.join(src, "sprite.blood"), sprite_code(editor.player, name))?
         std.sys.write_text(std.path.join(src, "world.blood"), WORLD_SOURCE.replace("namespace sunridge", "namespace $name"))?
         std.sys.write_text(std.path.join(src, "scene.blood"), SCENE_SOURCE.replace("namespace sunridge", "namespace $name"))?
         std.sys.write_text(std.path.join(folder, "export.json"), EXPORT_SOURCE.replace("sunridge", name).replace("Sunridge", title))?

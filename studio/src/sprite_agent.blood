@@ -31,13 +31,13 @@ fn image_name(name: str) -> bool {
 
 // The agent can supply a small encoded image or a single leaf name inside an
 // explicitly shared directory. Never resolve links or expose a general file reader.
-fn Convert.photo(c: Convert, images: str) -> Photo needs { std.sys.Fs } fails { Refusal } {
-    if c.file.is_some() == c.data.is_some() { fail Refusal { message: "Pass either file or base64 data." } }
-    if c.data is .Some(data) {
+fn shared_photo(name: Option<str>, inline_data: Option<str>, images: str) -> Photo needs { std.sys.Fs } fails { Refusal } {
+    if name.is_some() == inline_data.is_some() { fail Refusal { message: "Pass either file or base64 data." } }
+    if inline_data is .Some(data) {
         let bytes = std.enc.base64_decode_vec(data, .Standard) ?? fail Refusal { message: "Invalid base64 image data." }
         return decode_photo(bytes.view_of())?
     }
-    let file = c.file ?? ""
+    let file = name ?? ""
     if images.is_empty() { fail Refusal { message: "Start Studio with --images DIR to share local images." } }
     if file.starts_with(".") || file.contains("/") || file.contains("\\") || file.contains("\0") || !image_name(file) {
         fail Refusal { message: "Use a visible image filename in the shared folder, without a path." }
@@ -46,7 +46,7 @@ fn Convert.photo(c: Convert, images: str) -> Photo needs { std.sys.Fs } fails { 
 }
 
 fn Convert.preview(c: Convert, images: str, revision: u64) -> ToolReply needs { std.sys.Fs } fails { Refusal } {
-    let photo = c.photo(images)?
+    let photo = shared_photo(c.file, c.data, images)?
     let d = photo.defaults()
     let remove = c.remove_background ?? d.remove_background
     let edge = c.size ?? d.size

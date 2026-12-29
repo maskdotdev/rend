@@ -196,6 +196,49 @@ def check(studio, small, work):
     assert (work / "ridge-player.png").read_bytes() == png
     print("Native sprite import, deferred commit, stroke interpolation, agent undo and PNG save passed")
 
+    def chord(k):
+        key("Control_L", True)
+        tap(k)
+        key("Control_L", False)
+
+    def click(px, py):
+        button(px, py, True)
+        button(px, py, False)
+        time.sleep(0.12)
+
+    chord("d")
+    until(lambda s: s["animation"] and s["animation"]["frames"] == 2)
+    click(159, 158)
+    until(lambda s: s["document"]["revision"] == 8)
+    assert call("inspect_sprite", frame=1)["sprite"]["rows"][0][0] == "."
+    assert call("inspect_sprite", frame=2)["sprite"]["rows"][0][0] == "A"
+    tap("space")
+    time.sleep(0.34)
+    tap("Left")
+    assert call()["document"]["revision"] == 8
+    chord("s")
+    until(lambda s: s["busy"])
+    tap("Return")
+    until(lambda s: not s["busy"])
+    sheet = (work / "ridge-sheet.png").read_bytes()
+    assert sheet == base64.b64decode(request("tools/call", dict(name="inspect_animation",
+                                        arguments=dict(image=True)), 5)["content"][1]["data"])
+    call("set_sprite", revision=8, reset=True)
+    chord("o")
+    until(lambda s: s["busy"])
+    click(305, 244)  # ridge-sheet.png
+    click(195, 98)  # Sprite sheet
+    click(43, 682)  # 48 × 16 strip, change the suggested three square cells to two 24 × 16 frames
+    tap("Return")
+    state = until(lambda s: s["document"]["revision"] == 10 and not s["busy"])
+    assert state["animation"]["frames"] == 2 and state["animation"]["width"] == 24, state
+    assert call("inspect_sprite", frame=2)["sprite"]["rows"][0][0] == "A"
+    tap("Delete")
+    until(lambda s: s["document"]["format"] == 2)
+    chord("z")
+    until(lambda s: s["document"]["format"] == 3)
+    print("Native duplicate, per-frame drawing, playback, sheet export, grid correction, import and undo passed")
+
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:

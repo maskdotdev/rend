@@ -4,7 +4,7 @@ namespace studio
 enum Icon {
     Select, Play, Pause, Stop, Restart, Undo, Redo, Back, Code, Duplicate, Delete, Grid, Snap,
     Plus, Minus, Check, Layers, Player, Flag, Crystal, Platform,
-    Pencil, Eraser, Bucket, Picker, Import, Download, Folder, Photo, None
+    Pencil, Eraser, Bucket, Picker, Import, Download, Folder, Photo, Previous, Next, Film, None
 }
 
 fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -48,6 +48,15 @@ fn object_icon(kind: sunridge.Kind) -> Icon {
 fn glyph(mut c: ui.canvas.Ctx, icon: Icon, col: ui.Color) {
     match icon {
         .None => {}
+        .Previous => path(mut c,col,1.8,[12.0,3.0,6.0,9.0,12.0,15.0])
+        .Next => path(mut c,col,1.8,[6.0,3.0,12.0,9.0,6.0,15.0])
+        .Film => {
+            path(mut c,col,1.45,[1.5,2.0,16.5,2.0,16.5,16.0,1.5,16.0,1.5,2.0])
+            for x in [5.0f32,13.0] { path(mut c,col,1.25,[x,2.0,x,16.0]) }
+            for y in [6.5f32,11.5] {
+                for x in [1.5f32,13.0] { path(mut c,col,1.25,[x,y,x+3.5,y]) }
+            }
+        }
         .Pencil => {
             path(mut c,col,1.5,[2.0,16.0,3.0,11.0,12.0,2.0,16.0,6.0,7.0,15.0,2.0,16.0])
             path(mut c,col,1.5,[10.0,4.0,14.0,8.0])

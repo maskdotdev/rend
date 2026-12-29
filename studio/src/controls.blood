@@ -122,7 +122,7 @@ fn Studio.pointer(mut s: Studio, point: Pointer) needs { std.sys.Fs } fails { Re
             return
         }
         let edge = handle(scene, point.x, point.y)
-        let object = if edge == 0 { hit(scene.level, point.x, point.y, scene.sprite) } else { scene.selection() }
+        let object = if edge == 0 { hit(scene.level, point.x, point.y, s.project.editor.player.frame(0)) } else { scene.selection() }
         let .Some(o) = object else { s.project.send(.Select(0))?; return }
         s.project.send(.Select(o.id))?
         s.drag = .Some(Drag { origin: point, item: o, draft: o, edge })
@@ -214,8 +214,20 @@ fn shortcuts(s: Studio, mut v: ui.View<Msg>) {
     }
     if s.art.active {
         if s.art.browser.is_some() { v.key(.Enter, plain, .Art(.Go)); return }
-        if s.art.preview.is_some() { v.key(.Enter, plain, .Art(.Accept)); return }
         if s.art.hex.is_some() { v.key(.Enter, plain, .Art(.EndColor)); return }
+        if s.clip().len() > 1 {
+            v.key(.Space, plain, .Art(.Time(.Toggle)))
+            v.key(.Left, plain, .Art(.Time(.Previous)))
+            v.key(.Right, plain, .Art(.Time(.Next)))
+        }
+        if s.art.preview.is_some() { v.key(.Enter, plain, .Art(.Accept)); return }
+        v.key(.Char(100), cmd, .Art(.Time(.Duplicate)))
+        if s.clip().len() > 1 {
+            v.key(.Delete, plain, .Art(.Time(.Delete)))
+            v.key(.Backspace, plain, .Art(.Time(.Delete)))
+            v.key(.Left, ui.Mods { shift: true }, .Art(.Time(.Earlier)))
+            v.key(.Right, ui.Mods { shift: true }, .Art(.Time(.Later)))
+        }
         v.key(.Char(98), plain, .Art(.Brush(.Pencil)))
         v.key(.Char(101), plain, .Art(.Brush(.Eraser)))
         v.key(.Char(102), plain, .Art(.Brush(.Fill)))

@@ -36,27 +36,27 @@ test "sprites share undo, revision checks and atomic save with the scene, includ
         let legacy = r#"{"format":1,"revision":2,"next_id":3,"objects":[{"id":1,"kind":"player","x":24,"y":128,"width":12,"height":16},{"id":2,"kind":"flag","x":284,"y":60,"width":16,"height":24}]}"#
         std.sys.write_text("ridge.json", legacy)?
         let p = open_project("ridge.json", "out")?
-        assert p.editor.revision == 2 && p.editor.scene.sprite.w == 0
+        assert p.editor.revision == 2 && p.editor.player.frame(0).w == 0
         let ink = courier_sprite()
         p.paint(ink)?
         assert p.editor.undo.len() == 1 && p.editor.revision == 3
         let saved = open_project("ridge.json", "out")?
-        assert saved.editor.scene.sprite == ink && document(saved.editor).format == 2
+        assert saved.editor.player.frame(0) == ink && document(saved.editor).format == 2
         p.edit([Edit.Set { id: 1, x: .Some(72), y: .None, width: .None }])?
         p.send(.Undo)?
-        assert p.editor.scene.level.items[0].x == 24 && p.editor.scene.sprite == ink
+        assert p.editor.scene.level.items[0].x == 24 && p.editor.player.frame(0) == ink
         p.send(.Undo)?
-        assert open_project("ridge.json", "out")?.editor.scene.sprite.w == 0
+        assert open_project("ridge.json", "out")?.editor.player.frame(0).w == 0
         p.send(.Redo)?
-        assert p.editor.scene.sprite == ink && p.editor.revision == 7
+        assert p.editor.player.frame(0) == ink && p.editor.revision == 7
         p.send(.Play)?
         assert (try p.paint(Sprite {})).is_err()
         p.send(.Stop)?
-        let _ = export_game(p.editor.scene, p.output, "mesa")?
-        assert std.sys.Fs.read_text("out/mesa/src/sprite.blood")? == sprite_code(ink, "mesa")
+        let _ = export_game(p.editor, p.output, "mesa")?
+        assert std.sys.Fs.read_text("out/mesa/src/sprite.blood")? == sprite_code(still(ink), "mesa")
         p.file = "missing/scene.json"
         assert (try p.paint(Sprite {})).is_err()
-        assert p.editor.scene.sprite == ink && p.editor.revision == 7
+        assert p.editor.player.frame(0) == ink && p.editor.revision == 7
     }
 }
 

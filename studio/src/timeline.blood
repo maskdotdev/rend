@@ -1,0 +1,143 @@
+namespace studio
+
+// The timeline is a local cursor. Scrubbing or previewing a loop never
+// changes the document, advances the game or adds an entry to undo.
+@derive(Copy)
+struct Timeline {
+    index: u64 = 0, playing: bool = false, last: u64 = 0, carry: u64 = 0
+}
+
+@derive(Copy, Eq)
+enum Transport {
+    Toggle, Seek(u64), Previous, Next, Duplicate, Delete, Earlier, Later, Speed(u64)
+}
+
+fn Timeline.seek(mut t: Timeline, index: u64) {
+    t.index = index
+    t.playing = false
+    t.last = 0
+    t.carry = 0
+}
+
+fn Timeline.tick(mut t: Timeline, now: u64, count: u64, fps: u64) {
+    if !t.playing { return }
+    if t.last != 0 && now > t.last {
+        let second = 1000000000u64
+        let elapsed = (now - t.last) % (second * count)
+        let due = t.carry + elapsed * fps
+        t.index = (t.index + due / second) % count
+        t.carry = due % second
+    }
+    t.last = now
+}
+
+fn Studio.clip(s: Studio) -> view Animation from { s } {
+    if s.art.preview is .Some(p) { return p.result }
+    s.project.editor.player
+}
+
+fn Studio.active_frame(s: Studio) -> u64 {
+    std.num.min(s.art.time.index, s.clip().len() - 1)
+}
+
+fn Studio.pause_animation(mut s: Studio) {
+    s.art.time.seek(s.active_frame())
+}
+
+fn Studio.draw_frame(mut s: Studio, drawn: Sprite) needs { std.sys.Fs } fails { Refusal } {
+    let player = s.project.editor.player.clone()
+    player.replace(s.active_frame(), drawn)
+    s.project.animate(move player)?
+}
+
+fn Studio.transport(mut s: Studio, action: Transport) needs { std.sys.Fs } fails { Refusal } {
+    let n = s.clip().len()
+    let i = s.active_frame()
+    let t = s.art.time
+    t.seek(i)
+    match action {
+        .Toggle => {
+            if n < 2 { return }
+            t.playing = !s.art.time.playing
+        }
+        .Previous => t.index = (i + n - 1) % n
+        .Next => t.index = (i + 1) % n
+        .Seek(at) => t.index = std.num.min(n - 1, at)
+        .Speed(fps) => {
+            if n == 1 || fps < 1 || fps > MAX_FPS { return }
+            if s.art.preview.take() is .Some(p) {
+                p.result.fps = fps
+                s.art.preview = .Some(move p)
+            } else {
+                let player = s.project.editor.player.clone()
+                player.edit(.Fps { fps })?
+                s.project.animate(move player)?
+            }
+            t.playing = s.art.time.playing
+        }
+        .Duplicate | .Delete | .Earlier | .Later => {
+            if s.art.preview.is_some() { return }
+            let player = s.project.editor.player.clone()
+            if action == .Duplicate {
+                player.edit(.Duplicate { frame: i+1 })?
+                t.index = i+1
+            } else if action == .Delete {
+                player.edit(.Delete { frame: i+1 })?
+                t.index = std.num.min(i, n-2)
+            } else {
+                if (action == .Earlier && i == 0) || (action == .Later && i+1 == n) { return }
+                t.index = if action == .Earlier { i-1 } else { i+1 }
+                player.edit(.Move { frame: i+1, to: t.index+1 })?
+            }
+            s.project.animate(move player)?
+        }
+    }
+    s.art.time = t
+}
+
+// Prefer square cells for regular strips, keeping the choice explicit.
+fn guess_grid(photo: Photo) -> Grid {
+    let x = photo.width
+    let y = photo.height
+    while y > 0 {
+        let next = x % y
+        x = y
+        y = next
+    }
+    let cols = photo.width / x
+    let rows = photo.height / x
+    if cols*rows > 1 && cols*rows <= MAX_FRAMES { return Grid { columns: cols, rows } }
+    if photo.width % 2 == 0 && photo.height % 2 == 0 { return Grid { columns: 2, rows: 2 } }
+    if photo.height % 2 == 0 { return Grid { columns: 1, rows: 2 } }
+    Grid { columns: 2, rows: 1 }
+}
+
+fn Import.rebuild(mut p: Import, grid: Option<Grid>, settings: Option<Conversion>) fails { Refusal } {
+    p.grid = grid
+    if grid is .Some(g) {
+        let (w,h) = g.cell(p.photo.width, p.photo.height)?
+        let frames = g.slice(p.photo)?
+        p.flat = true
+        p.transparent = false
+        for f in frames {
+            if f.cut.is_empty() { p.flat = false }
+            if f.transparent { p.transparent = true }
+        }
+        p.settings = settings ?? sheet_defaults(w,h)
+        p.result = convert_sheet(frames.view_of(), g.columns, p.settings, p.result.fps)?
+    } else {
+        p.flat = !p.photo.cut.is_empty()
+        p.transparent = p.photo.transparent
+        p.settings = settings ?? p.photo.defaults()
+        p.result = still(p.photo.convert(p.settings)?)
+    }
+}
+
+fn Studio.reslice(mut s: Studio, grid: Option<Grid>, settings: Option<Conversion>) {
+    let .Some(p) = s.art.preview.take() else { return }
+    p.problem = ""
+    try { p.rebuild(grid, settings)? }
+    catch { Refusal { message } => p.problem = move message }
+    s.art.time = Timeline { playing: p.problem.is_empty() && grid.is_some() }
+    s.art.preview = .Some(move p)
+}
