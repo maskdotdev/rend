@@ -12,6 +12,7 @@ GAME is a name from ./rend games or the path of a game's folder anywhere, such a
   --seed N        start from this seed and leave the player's save alone
   --demo          watch the game play itself, in games that offer a demo
   --patch FILE    use the game as it would be with a patch from tune, without applying it
+  --json          print the cause, the file and line and what to do next as JSON when the command fails
   -h, --help      show this help
 
 ./rend replay GAME FILE --target NAME opens a recording, and --rematch practices a loss. See ./rend replay GAME --help.

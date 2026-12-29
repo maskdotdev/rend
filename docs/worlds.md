@@ -511,7 +511,7 @@ The list is part of the world, and a world is copied once a tick. 10,000 rows of
 | 2,000 | 1 tick | 0.04 ms | 0.13 ms | 1,005 |
 | 10,000 | 1 tick | 0.19 ms | 0.73 ms | 5,005 |
 
-A row that comes, goes or changes sends itself and a few words. Two changes far apart in one tick also send the order between them, one word for two rows. A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `node tests/games/facts.mjs --cost`.
+A row that comes, goes or changes sends itself and a few words. Two changes far apart in one tick also send the order between them, one word for two rows. A tick in which nothing changes compares nothing and allocates nothing. A recording holds what travelled. The first time that is the whole list, 95,008 words for 10,000 rows, of the two million words that fit into one recording. Measure again with `./tools/checks/run facts --cost`.
 
 **Say when something ends, not how long is left.** What is left is another number in every tick, and a row that is told once more would begin its wait anew. Give the row the server's time instead. Tell the clock itself as a fact now and then, and let the world count on between. Count its milliseconds from the start of the session, since a word holds only 49 days of them.
 

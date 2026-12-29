@@ -89,7 +89,14 @@ priv fn inspect_words(list: std.json.Value) -> Vec<u32> fails { Invalid } {
 
 priv fn inspect_why(root: str, exe: str, rules: str, q: Query, fields: [Lens]) -> std.json.Value
     needs { std.sys.Process } fails { Invalid } {
-    let policy = play_policy(q.project, q.given.lookup("policy"))?
+    let policy = try { play_policy(q.project, q.given.lookup("policy"))? } catch {
+        Invalid { message } => {
+            if (field(q.project, "policies").at(0) ?? .Null).as_str() is .Some(name) {
+                message.push("\nTry ./rend inspect ${q.game} ${explain_shell(q.shown)} --why --policy $name")
+            }
+            fail Invalid { message }
+        },
+    }
     let seconds = play_whole(q.given.lookup("seconds") ?? "5", "seconds", 1, 3600)?
     let raw = run_recording(root, exe, ["recording", q.file.clone(), "why", "$policy", "$seconds"])?
     let out = std.json.object()
@@ -190,7 +197,7 @@ priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe
         if mode == "against" {
             let other = path_resolve(cwd, text)
             let recordings = path_exists(other)
-            if recordings { recording_file(q.project, other)? }
+            if recordings { recording_file(q.project, q.game, other)? }
             let second = if recordings { exe.clone() } else { recording_build(root, q.project, compiler, .Some(text))? }
             let memory: Vec<Lens> = if facts.len() > 0 { read_lenses(types, world, 0)?.fields } else { [] }
             inspect_pair(mut t, q, all.fields, memory, world, other, recordings, second)?

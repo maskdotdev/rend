@@ -1,5 +1,5 @@
 // The packages in here are put together by hand, so that a mistake in what writes them cannot hide one in what opens
-// them. tests/export-cli.mjs and tests/games/describe.mjs run the whole command.
+// them. tests/export-cli.mjs and tools/checks/src/describe.blood run the whole command.
 namespace projects
 
 priv fn export_told(line: str, system: str, arch: str) -> str {
@@ -598,4 +598,11 @@ test "an export says how large it is and what it opens with" {
         "$head$first  4,000 bytes more for the 3 pictures that the game asks for in its first second, before its server has said anything\n"
     assert export_words(.Null, online, html_json("{$base,$opened,\"firstPictures\":{\"count\":3,\"bytes\":4000,\"prefetchBytes\":50}}")) ==
         "$head$first  Up to 4,000 more bytes in the first second for 3 requested pictures and 50 bytes of predicted previews\n"
+}
+
+test "a failed export knows the game whatever else was typed" {
+    for (line, game) in [("moth", "moth"), ("check ../moth --runs 3", "../moth"), ("--targets web,online ./moth --json", "./moth"), ("--out=/x moth", "moth"),
+        ("check", ""), ("--json", ""), ("moth --wrong", "moth"), ("--version", ""), ("check check", "check")] {
+        assert export_named_game(play_split(line)) == game
+    }
 }

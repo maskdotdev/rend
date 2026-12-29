@@ -1,0 +1,167 @@
+// What ./rend builds for other programs. The tool behind the launcher gives them a game's settings, its module and its page.
+namespace checks
+
+/// Asks the tool one question from the folder with the games. `settings` is what it reads as JSON.
+pub fn Bench.asked(b: Bench, words: [str], settings: str) -> Ran needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let tool = ran("${b.root}/rend", ["projects-path"], b.root, b.env)?.out.trim().clone()
+    let given = b.kept("asked-${random_mark()?}.json")
+    write(given, settings)?
+    let args: Vec<str> = ["-c", "given=$1; shift; exec \"$@\" <\"$given\"", "sh", given.clone(), tool, b.root.clone(), b.outside.clone()]
+    for word in words { args.push(word.clone()) }
+    let done = ran("/bin/sh", args, b.outside, b.env)?
+    let _ = try std.sys.Fs.remove(given)
+    done
+}
+
+pub fn Bench.ask(b: Bench, words: [str], settings: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let done = b.asked(words, settings)?
+    need(done.code == 0, "${spoken(words)} failed: ${done.err}")?
+    done.out.trim().clone()
+}
+
+/// Every setting of a game with its defaults.
+pub fn Bench.project(b: Bench, game: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    parsed(b.ask(["game", game.clone()], "null")?)?
+}
+
+/// The folder with game.wasm and world.json. `tools` adds what only local tools may call.
+pub fn Bench.module(b: Bench, project: std.json.Value, tools: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    b.ask(["player-build", "web", if tools { "press" } else { "" }], project.encode())?
+}
+
+/// The artwork of a game as its rules get it, or nothing when it has none.
+pub fn Bench.artwork(b: Bench, project: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let file = b.ask(["art-build"], project.encode())?
+    if file == "" { return [] }
+    let packed = bytes_of(file)?
+    std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: 16777216 }) ?? fail Wrong { message: "The packed artwork is damaged" }
+}
+
+// ---- Small games made for tests ----
+
+/// A copy of a game from tests/games whose settings a check may change. Returns its folder. Its package gets a name of its own, so
+/// that another check can play the same game meanwhile.
+pub fn Bench.fixture(mut b: Bench, game: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let name = b.unique(game)?
+    let place = "${b.kept(name)}/$game"
+    try { std.sys.Fs.make_dir_all(b.kept(name))? } catch { e => fail file_trouble(e) }
+    copied("${b.root}/tests/games/$game", place)?
+    edited("$place/package.blood", "name: \"$game\"", "name: \"$name\"")?
+    for one in everything("$place/src")? {
+        let file = "$place/src/${one.0}"
+        write(file, read(file)?.replace("namespace $game\n", "namespace $name\n"))?
+    }
+    place
+}
+
+/// The game in this folder with other settings: each a name and its JSON, or nothing to take the setting away. All others stay as
+/// they are in tests/games.
+pub fn Bench.with(b: Bench, place: str, changes: [(str, str)]) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    b.set(place, changes)?
+    b.project(place)?
+}
+
+pub fn Bench.set(b: Bench, place: str, changes: [(str, str)]) needs { std.sys.Fs } fails { Wrong } {
+    let raw = parsed(read("${b.root}/tests/games/${place.split("/")[place.split("/").len() - 1]}/export.json")?)?
+    let lines: Vec<str> = []
+    for name in names_in(raw) {
+        let kept = true
+        for one in changes { if one.0 == name { kept = false } }
+        if kept { lines.push("${quoted(name)}: ${at(raw, name)?.encode()}") }
+    }
+    for one in changes { if one.1 != "" { lines.push("${quoted(one.0)}: ${one.1}") } }
+    write("$place/export.json", "{ ${std.text.join(lines, ",\n  ")} }\n")?
+}
+
+/// These settings have to be refused with this word.
+pub fn Bench.never(b: Bench, place: str, changes: [(str, str)], word: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    b.set(place, changes)?
+    let done = b.asked(["game", place.clone()], "null")?
+    let what = std.text.join(["${one.0} ${one.1}" for one in changes], ", ")
+    need(done.code != 0 && done.err.contains(word), "The settings $what should be refused with '$word': ${done.err}")?
+}
+
+// ---- Players ----
+
+/// The page of a game as one file. `options` is JSON, or nothing.
+pub fn Bench.page(b: Bench, project: std.json.Value, options: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let more = if options == "" { "{}" } else { options.clone() }
+    b.ask(["page-build"], "{\"project\":${project.encode()},\"options\":$more}")?
+}
+
+/// The settings of a game with the size of its world, which only the compiler knows.
+pub fn Bench.sized(b: Bench, project: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    if !yes(project, "typed")? { return project.clone() }
+    let world = parsed(read("${b.module(project, false)?}/world.json")?)?
+    let all = std.json.object()
+    for name in names_in(project) { if lacks(world, name) { all.push(name, at(project, name)?) } }
+    for name in names_in(world) { all.push(name, at(world, name)?) }
+    all.finish()
+}
+
+/// Plays a recording in the portable player with SDL, which writes what it played. That has to be the same file.
+/// `host` is the C program from tests/games around the player, and `defines` are for it alone.
+pub fn Bench.portable(b: Bench, game: std.json.Value, host: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let (dir, library) = b.player_parts(game)?
+    let compiler = b.rend(["tools", "native"])?.trim().clone()
+    let made = ran("/bin/sh", ["-c", PORTABLE_BUILD.clone(), "sh", compiler, dir.clone(), library, host.clone()], b.root, [])?
+    need(made.code == 0, "The portable player did not compile: ${made.err}")?
+    b.again(dir, "Player", bytes)?
+}
+
+/// Gives a player a recording, which has to come back as the same file.
+pub fn Bench.again(b: Bench, dir: str, player: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    try { std.sys.Fs.write("$dir/run", bytes.to_vec())? } catch { e => fail file_trouble(e) }
+    // The dummy driver has no display, and an explicit rate would hide how the player finds its own.
+    let played = ran("/bin/sh", ["-c", "unset SDL_MAIN_CALLBACK_RATE; cd \"$1\"; exec \"./$2\" <run >again", "sh", dir.clone(), player.clone()], b.root, ["SDL_VIDEO_DRIVER=dummy"])?
+    need(played.code == 0, "The portable $player ended with ${played.code}: ${played.err}")?
+    need(bytes_of("$dir/again")? == bytes.to_vec(), "The portable $player wrote another recording")?
+}
+
+/// A folder with the headers, the module and the artwork that a portable player of this game needs, and the folder with its
+/// machine code.
+pub fn Bench.player_parts(b: Bench, game: std.json.Value) -> (str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    let project = b.sized(game)?
+    let dir = b.kept("portable-${random_mark()?}")
+    let (library, module, header, art) = all {
+        b.ask(["player-build", "native", ""], project.encode())?,
+        b.ask(["player-build", "portable", ""], project.encode())?,
+        b.ask(["session-header"], project.encode())?,
+        b.artwork(project)?
+    }
+    write("$dir/pixel_tape_format.h", projects.app_tape(project))?
+    write("$dir/cartridge.h", header)?
+    try {
+        std.sys.Fs.make_dir_all("$dir/game")?
+        std.sys.Fs.copy_file("$module/game.wasm", "$dir/game/game.wasm")?
+        std.sys.Fs.write("$dir/game/game.bin", art)?
+    } catch { e => fail file_trouble(e) }
+    (dir, library)
+}
+
+priv const PORTABLE_BUILD: str = r#"set -eu
+compiler=$1 dir=$2 lib=$3 host=$4
+sdl=$(pkg-config --libs --cflags sdl3)
+if [ "$(uname -s)" = Darwin ]; then gl="-DGL_SILENCE_DEPRECATION -framework OpenGL"; else gl=-lGL; fi
+exec "$compiler" -std=gnu11 -O2 -Wall -Wextra -Werror -DREND_PLAYER -DREND_SESSION -DREND_QUADS -DREND_PACKED -Iplatform/desktop \
+    -I "$dir" -I "$lib" "$host" platform/desktop/quads.c platform/portable/native.c "$lib/game.a" $sdl $gl -lm -lpthread -ldl -o "$dir/Player""#
+
+/// A C program from tests/games around the portable player, with the machine code of a game or with the interpreter. It lies in
+/// the folder of `player_parts` under the name of its mode. `defines` are for it alone.
+pub fn Bench.hosted(b: Bench, dir: str, library: str, mode: str, host: str, defines: [str]) needs { std.sys.Process } fails { Wrong } {
+    let args: Vec<str> = ["-c", HOSTED_BUILD.clone(), "sh", b.rend(["tools", "native"])?.trim().clone(), dir.clone(), library.clone(), mode.clone(), host.clone()]
+    for word in defines { args.push(word.clone()) }
+    let made = ran("/bin/sh", args, b.root, [])?
+    need(made.code == 0, "The portable player with $mode did not compile: ${made.err}")?
+}
+
+priv const HOSTED_BUILD: str = r#"set -eu
+compiler=$1 dir=$2 lib=$3 mode=$4 host=$5
+shift 5
+if [ "$mode" = native ]; then link="-I $lib $lib/game.a"; else
+    . ./tools/lib/portable.sh
+    source=$(rend_wamr_source)
+    link="-I $source/core/iwasm/include $(rend_wamr_library "$source")"
+fi
+exec "$compiler" -std=gnu11 -O2 -Wall -Wextra -Werror -DREND_PLAYER -DREND_SESSION "$@" -Iplatform/desktop -I "$dir" "$host" \
+    "platform/portable/$mode.c" $link $(pkg-config --libs --cflags sdl3) -lm -lpthread -ldl -o "$dir/$mode""#

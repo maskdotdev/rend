@@ -401,6 +401,9 @@ priv fn export_previews(program: str) -> std.json.Value {
     media_list([])
 }
 
+/// The program of a finished page, for tests outside of this package.
+pub fn page_host(page: str) -> str fails { Invalid } { export_host(page)? }
+
 /// The program of a page, read without running anything. Pages from before 29 December 2026 have it as base64.
 priv fn export_host(page: str) -> str fails { Invalid } {
     let packed: Option<Vec<u8>> = .None

@@ -1,0 +1,358 @@
+// ./tools/checks/run screen [--browser] [--portable]
+// A compass whose stage is as large as the screen it is on. A size reaches the rules as a message before anything else of its
+// tick, turns only between two touches and comes back in every replay, sheet, fork and takeover.
+namespace checks
+
+priv const SCREEN_PHONE: Vec<u32> = [1, 6, 390, 844, 40, 12, 20, 8]
+priv const SCREEN_DESK: Vec<u32> = [1, 6, 1440, 900, 0, 0, 0, 0]
+priv const SCREEN_ONLINE: str = r#"{ "words": 1, "queue": 1 }"#
+
+priv fn joined(first: [u32], more: [u32]) -> Vec<u32> {
+    let all = first.to_vec()
+    for word in more { all.push(word) }
+    all
+}
+
+priv fn screen(root: str, browser: bool, portable: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "screen", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("compass")?
+    for wrong in [r#"{ "min": [10, 300], "max": [1920, 1440] }"#, r#"{ "min": [300, 300], "max": [500, 900] }"#, r#"{ "min": [300], "max": [1920, 1440] }"#,
+        r#"{ "min": [300, 300], "max": [1920, 1440], "pixel": 0 }"#, r#"{ "min": [300, 300], "max": [1920, 1440], "pixels": 2 }"#] {
+        b.never(place, [("screen", wrong.clone())], "screen")?
+    }
+    write("$place/adapter.mjs", "export function connect({ deliver }) {\n  deliver(16, new Uint32Array([42]))\n  window.forbidden = () => deliver(1, new Uint32Array())\n}\n")?
+    let bare = b.with(place, [("reader", ""), ("screen", r#"{ "min": [300, 300], "max": [1920, 1440], "pixel": 2 }"#),
+        ("messages", r#"{ "words": 1, "queue": 1, "adapter": "adapter.mjs" }"#)])?
+    let online = b.with(place, [("messages", SCREEN_ONLINE.clone())])?
+    same(count(online, "history")?, 46, "The words beside a world that takes messages")?
+    screen_ordered(b, place, online)?
+    let game = b.with(place, [])?
+    same(count(game, "history")?, 42, "The words beside the world")?
+    let (first, _, _) = all { screen_rules(b, game)?, screen_refusals(b, online)?, screen_apart(b)? }
+    screen_commands(b, place, game, first.0)?
+    say("First screen, turn, refusals, campaign, replay, inspect, fork and sheet passed.")
+    let _ = all {
+        screen_pages(b, place, game, bare, first.1, browser)?,
+        if portable { b.portable(game, "tests/games/screen.c", first.0)? }
+    }
+    if portable { say("The portable player replayed the run and wrote the same recording.") }
+    if b.chromium == "" { say("No browser is installed, so the queue of a page was not checked.") }
+    if browser { say("Taps, safe area, held pointer, rotation, resize, reader, replay, takeover and preview in Chromium passed.") }
+}
+
+/// A game that asks for no screen has to pay for none in its page.
+priv fn screen_apart(b: Bench) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let page = read(b.page(b.project("quiver")?, "")?)?
+    for part in ["visualViewport", "deltaMode", "deltaY", "first screen size", "id=\"safe\""] {
+        need(!page.contains(part), "A page without a screen of its own has $part")?
+    }
+}
+
+/// Phone, desk and the standard size in the rules. Returns a recording that turns, and one of the standard size.
+priv fn screen_rules(b: Bench, game: std.json.Value) -> (Vec<u8>, Vec<u8>) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    world.prepare(b.artwork(game)?)?
+    world.reset(7, [])?
+    same(picked(world.state(), [0, 1]), [640, 360], "The standard stage")?
+    declined(try { world.reset(7, [1, 6, 390, 844, 0, 389, 0, 1])? }, "refused", "A stage without a pixel to draw on")?
+    world.reset(7, SCREEN_PHONE)?
+    same(world.draw()?[36..38].to_vec(), [390, 844], "The stage of the first picture")?
+    same(world.agent(0)?, 1, "What the bot sees on a phone")?
+
+    let plain = tape_new(game, 7)?
+    plain.add(0, 0, 0, [])?
+    world.reset(7, [])?
+    world.tick(0, 0, 0, [])?
+    let standard = plain.encode(world.state())
+    let read = tape_read(game, standard)?
+    same(read.opening, [], "The first message of a recording at the standard size")?
+    world.replay(read)?
+    same(picked(world.state(), [0, 1, 10]), [640, 360, 1], "The replay at the standard size")?
+
+    let tape = tape_new(game, 7)?
+    declined(try { tape.add(0, 0, 0, joined(SCREEN_PHONE, SCREEN_PHONE))? }, "twice", "Two sizes in one tick")?
+    declined(try { tape.add(0, 0, 0, [1, 7, 390, 844, 40, 12, 20, 8, 0])? }, "too long", "A size with seven words")?
+    declined(try { tape.add(0, 0, 0, [2, 0])? }, "does not take", "Fingers for a game without them")?
+    declined(try { tape.add(0, 0, 0, SCREEN_PHONE[..7])? }, "incomplete", "Half a size")?
+    world.reset(7, SCREEN_PHONE)?
+    let inputs: Vec<Tick> = [Tick { keys: 1, x: 322, y: 432, mail: SCREEN_PHONE.clone() }, Tick { keys: 0, x: 0, y: 0 },
+        Tick { keys: 1, x: 1384, y: 450, mail: SCREEN_DESK.clone() }, Tick { keys: 0, x: 0, y: 0 }]
+    for one in inputs {
+        world.tick(one.keys, one.x, one.y, one.mail)?
+        tape.add(one.keys, one.x, one.y, one.mail)?
+    }
+    same(picked(world.state(), [7, 10]), [2, 2], "Hits and sizes")?
+    same(world.agent(0)?, 4, "What the bot sees on a desk")?
+    same(world.draw()?[36..38].to_vec(), [1440, 900], "The stage of the last picture")?
+    let bytes = tape.encode(world.state())
+    world.replay(tape_read(game, bytes)?)?
+    // Another size with a correct checksum still has to end somewhere else.
+    let words = words_of(bytes)
+    words[words.len() - 2] = 10
+    words[5] = 0
+    words[5] = hash_of(words)
+    declined(try { world.replay(tape_read(game, bytes_from(words))?)? }, "diverged", "A changed size")?
+    screen_live(b, game)?
+    (bytes, standard)
+}
+
+/// In a player the size waits for the first press, and a new scene lets go of held keys.
+priv fn screen_live(b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = machine_of(game, bytes_of("${b.module(game, true)?}/game.wasm")?, true)?
+    world.prepare(b.artwork(game)?)?
+    world.reset(7, SCREEN_PHONE)?
+    world.tick(0, 0, 0, SCREEN_DESK)?
+    same(world.state()[..6].to_vec(), SCREEN_PHONE[2..].to_vec(), "The stage while the player waits")?
+    world.tick(1, 0, 0, SCREEN_DESK)?
+    need(world.said()[0] & 4 != 0, "The change of scene does not release held keys")?
+    same(world.draw()?[36..38].to_vec(), [1440, 900], "The stage after the first press")?
+}
+
+/// Which sizes are none, and in which order a tick hears them.
+priv fn screen_refusals(b: Bench, online: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(online)?
+    world.reset(7, [])?
+    declined(try { world.reset(7, [16, 0])? }, "refused", "A message of the game at the start")?
+    world.reset(7, [])?
+    let own: Vec<u32> = [16, 1, 123]
+    let minus = 0xffffffff
+    let wrong: Vec<Vec<u32>> = [[0, 0], [2, 0], [15, 0], SCREEN_PHONE[..7].to_vec(), [1, 1, 0], [1, 6, 299, 500, 0, 0, 0, 0],
+        [1, 6, 1921, 500, 0, 0, 0, 0], [1, 6, 500, 500, 0, minus, 0, 1]]
+    for bad in wrong { world.refuses(joined(own, bad))? }
+    declined(try { world.tick(0, 390, 0, SCREEN_PHONE)? }, "refused", "A pointer beside the new stage")?
+    world.refuses([16, 0, 16, 0])?
+    world.tick(0, 0, 0, joined(own, SCREEN_PHONE))?
+    same(world.word(8), 1, "The message before a size")?
+    same(world.state()[..6].to_vec(), SCREEN_PHONE[2..].to_vec(), "The size behind a message")?
+    same(world.word(11), 390, "The stage that the message met")?
+    world.tick(0, 0, 0, joined(SCREEN_DESK, own))?
+    same(world.word(11), 1440, "The stage that the next message met")?
+    let mail = joined(SCREEN_DESK, own)
+    world.reset(7, SCREEN_DESK)?
+    world.tick(0, 0, 0, mail)?
+    let mixed = tape_new(online, 7)?
+    mixed.add(0, 0, 0, mail)?
+    let tape = tape_read(online, mixed.encode(world.state()))?
+    same(tape.opening, SCREEN_DESK, "The size that opens a recording")?
+    world.replay(tape)?
+    same(picked(world.state(), [10, 11]), [1, 1440], "Its replay")?
+}
+
+/// A size behind another message. The stage reaches reset on its own, and then the whole batch the first step in its order.
+priv fn screen_ordered(b: Bench, place: str, online: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(online)?
+    let mail = joined([16, 1, 123], SCREEN_DESK)
+    world.reset(7, SCREEN_DESK)?
+    world.tick(0, 0, 0, mail)?
+    let tape = tape_new(online, 7)?
+    tape.add(0, 0, 0, mail)?
+    let bytes = tape.encode(world.state())
+    try { std.sys.Fs.write(b.kept("ordered"), bytes)? } catch { e => fail file_trouble(e) }
+    let first = b.report(["replay", place.clone(), "ordered", "--at", "0"])?
+    same(listed(at(first, "at.input.3")?)?, mail, "The messages that replay shows")?
+    let seen = b.report(["inspect", place.clone(), "ordered", "--at", "0", "--json"])?
+    same(listed(at(seen, "at.input.messages")?)?, mail, "The messages that inspect shows")?
+    let _ = b.report(["fork", place.clone(), "ordered", "--at", "0", "--recorded", "--keys", "none", "--save", "kept"])?
+    need(bytes_of(b.kept("kept"))? == bytes, "A fork that changes nothing wrote another recording")?
+}
+
+/// The same recording with the public commands, and a campaign on both sizes.
+priv fn screen_commands(b: Bench, place: str, game: std.json.Value, bytes: [u8])
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks } fails { Wrong } {
+    try { std.sys.Fs.write(b.kept("run"), bytes.to_vec())? } catch { e => fail file_trouble(e) }
+    let hash = tape_read(game, bytes)?.hash.to_u64()
+    let sheet = b.report(["replay", place.clone(), "run", "--sheet", "sheet.png"])?
+    same(count(sheet, "hash")?, hash, "The end of the sheet")?
+    let wide = [count(sheet, "moments.$i.metrics.width")? for i in 0..at(sheet, "moments")?.len()]
+    same(wide, [390, 390, 390, 1440, 1440], "The widths on the sheet")?
+    let start = b.report(["inspect", place.clone(), "run", "--at", "0", "--fields", "stage.width,stage.top", "--json"])?
+    same(count(start, "hash")?, hash, "The end that inspect sees")?
+    same(listed(at(start, "at.world")?)?, [390, 40], "The stage at the start")?
+    let _ = b.report(["fork", place.clone(), "run", "--recorded", "--at", "2", "--point", "1384,450", "--keys", "Space", "--save", "branch"])?
+    let child = tape_read(game, bytes_of(b.kept("branch"))?)?
+    same(child.opening, SCREEN_PHONE, "The first size of the fork")?
+    same(child.ticks[2].mail, SCREEN_DESK, "The size where the fork begins")?
+    let world = b.machine(game)?
+    world.replay(child)?
+    same(world.hash().to_u64(), hash, "The end of the fork")?
+    let _ = all { screen_campaign(b, place, game, 390, 844)?, screen_campaign(b, place, game, 1440, 900)? }
+}
+
+priv fn screen_campaign(b: Bench, place: str, game: std.json.Value, width: u32, height: u32) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let size = "${width}x$height"
+    let play: Vec<str> = ["playtest", place.clone(), "--screen", size.clone(), "--ticks", "30"]
+    let run = b.report(with_more(play, ["--save", size.clone()]))?
+    same(count(b.report(with_more(play, ["--trials", "1"]))?, "hash")?, count(run, "hash")?, "The campaign on $size")?
+    same(tape_read(game, bytes_of(b.kept(size))?)?.opening[2..4].to_vec(), [width, height], "The size of the recording")?
+    same(count(b.report(["replay", place.clone(), size.clone()])?, "hash")?, count(run, "hash")?, "The replay on $size")?
+    same(count(run, "metrics.width")?, width.to_u64(), "The width in the rules")?
+}
+
+// ---- In a page ----
+
+/// Lets the page see its new size, which reaches the observer of the canvas only before the next picture.
+priv fn settled_page(mut c: Browser) -> Vec<u32> needs { std.sys.Clock } fails { Wrong } {
+    c.pass(240)
+    let _ = c.advance(2)?
+    c.pass(60)
+    c.advance(2)?
+}
+
+/// Whether two places are less than a pixel apart.
+priv fn near(a: f64, b: f64) -> bool { a - b < 1.0 && b - a < 1.0 }
+
+/// The beacon for the screen reader, the picture and the buttons are where this window has them.
+priv fn screen_layout(mut c: Browser, width: f64, height: f64, right: f64, lower: f64) needs { std.sys.Clock } fails { Wrong } {
+    let box = c.box("#control-1")?
+    need(near(box[0] + box[2] / 2.0, width - right - 56.0) && near(box[1] + box[3] / 2.0, height / 2.0 + lower),
+        "The beacon of a window with $width by $height is at ${box[0]}, ${box[1]}")?
+    same(c.words("[game.width,game.height]")?, [(2.0 * width).to_u32(), (2.0 * height).to_u32()], "The pixels of the picture")?
+    let settings = c.holds("rendTest.waiting()")?
+    for id in ["#settings", "#pad-primary", "#pad-secondary"] {
+        if id == "#settings" && !settings { continue }
+        let at = c.box(id)?
+        need(at[0] >= 0.0 && at[1] >= 0.0 && at[0] + at[2] <= width && at[1] + at[3] <= height, "$id is outside of a window with $width by $height")?
+    }
+}
+
+/// The queue of a page takes only messages of the game itself.
+priv fn screen_queue(mut c: Browser, b: Bench) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    c.module(b, "messages.mjs", "createMessages")?
+    let said = c.look("(()=>{try{createMessages({words:1,queue:1},({deliver})=>deliver(1,new Uint32Array(6)),()=>{}).start();return ''}catch(e){return e.message}})()")?
+    need((said.as_str() ?? "").contains("kind from 16"), "An adapter could send the size of the screen: ${said.encode()}")?
+}
+
+priv fn screen_pages(b: Bench, place: str, game: std.json.Value, bare: std.json.Value, standard: [u8], whole: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    if b.chromium == "" && !whole { return }
+    let c = stage_open(b, "chromium", 390, 844)?
+    defer browser_close(move c)
+    screen_queue(mut c, b)?
+    if !whole { return }
+    c.touch = true
+    c.scale = 2
+    c.tab(390, 844)?
+    let page = b.page(game, "")?
+    c.play(page, "test&seed=7")?
+    c.insets(40, 12, 20, 8)?
+    same(settled_page(mut c)?[..6].to_vec(), SCREEN_PHONE[2..].to_vec(), "The stage of a phone with a notch")?
+    screen_layout(mut c, 390.0, 844.0, 12.0, 10.0)?
+    need(c.box("#settings")?[1] >= 40.0, "The settings are under the notch")?
+    let pad = c.box("#pad-primary")?
+    need(pad[1] + pad[3] <= 824.0, "A button is under the lower edge")?
+    c.tap(322, 432)?
+    same(c.advance(2)?[7], 1, "Hits after a tap")?
+    // A held pointer keeps the stage it began on.
+    c.mouse("move", 150, 300, false)?
+    c.mouse("down", 150, 300, true)?
+    let _ = c.advance(2)?
+    c.insets(0, 0, 0, 0)?
+    c.size(844, 390)?
+    same(settled_page(mut c)?[..6].to_vec(), SCREEN_PHONE[2..].to_vec(), "The stage under a held pointer")?
+    c.mouse("up", 150, 300, false)?
+    same(settled_page(mut c)?[..2].to_vec(), [844, 390], "The stage after it")?
+    screen_layout(mut c, 844.0, 390.0, 0.0, 0.0)?
+    let _ = c.look("(window.toggles=0,app.requestFullscreen=async()=>{toggles++},0)")?
+    c.click(630, 12)?
+    same(c.words("[toggles]")?, [0], "Clicks beside the place for the whole screen")?
+    c.click(834, 12)?
+    same(c.words("[toggles]")?, [1], "Clicks on it")?
+    let _ = c.advance(2)?
+    c.tap(788, 195)?
+    same(c.advance(2)?[7], 2, "Hits on the turned phone")?
+    let _ = c.look("(document.querySelector('#control-1').click(),0)")?
+    same(c.advance(2)?[7], 3, "Hits with a screen reader")?
+    c.size(768, 884)?
+    let _ = settled_page(mut c)?
+    screen_layout(mut c, 768.0, 884.0, 0.0, 0.0)?
+    // Somebody drags the corner of the window. A busy computer can hold the drag for as long as a player who stops.
+    let pauses = 0u64
+    let last = std.sys.Clock.now()
+    for i in 1..17 {
+        c.size(768 + 42 * i, 884 + i)?
+        let _ = c.advance(1)?
+        let now = std.sys.Clock.now()
+        if now - last > 120000000 { pauses += 1 }
+        last = now
+    }
+    let _ = settled_page(mut c)?
+    screen_layout(mut c, 1440.0, 900.0, 0.0, 0.0)?
+    c.tap(680, 450)? // right of half the standard stage and left of half this one
+    same(c.advance(2)?[9], 1, "Taps on the left half")?
+    c.tap(1384, 450)?
+    let state = c.advance(2)?
+    same(state[7], 4, "Hits on the desk")?
+    let list = c.words("rendTest.packets()")?
+    let bytes = c.saved()?
+    let tape = tape_read(game, bytes)?
+    let sizes = [one.mail.clone() for one in tape.ticks if one.mail.len() > 0]
+    same(sizes[..3].to_vec(), [SCREEN_PHONE.clone(), [1, 6, 844, 390, 0, 0, 0, 0], [1, 6, 768, 884, 0, 0, 0, 0]], "The first sizes of the recording")?
+    same(sizes[sizes.len() - 1], SCREEN_DESK, "Its last size")?
+    need(sizes.len() <= 6 + pauses, "A drag through 16 sizes left ${sizes.len()} messages, and $pauses pauses explain only some")?
+    let world = b.machine(game)?
+    world.prepare(b.artwork(game)?)?
+    world.replay(tape)?
+    same(world.state(), state, "The world of the page")?
+    same(world.draw()?, list, "The picture of the page")?
+
+    // A recording keeps its sizes until somebody takes over. This window has the size that the recording began with, and the
+    // page still has to tell the game, which is on a desk by then.
+    c.tab(390, 844)?
+    c.insets(40, 12, 20, 8)?
+    c.play(b.page(game, with_tape(bytes))?, "test&seed=7")?
+    same(c.advance(tape.ticks.len())?, state, "The recording in the page")?
+    same(c.words("rendTest.packets()")?, list, "Its last picture")?
+    same(settled_page(mut c)?[..2].to_vec(), [1440, 900], "The stage of the recording")?
+    same(c.words("rendTest.pixels().slice(0,4)")?, [0, 0, 0, 255], "The edge beside the stage")?
+    c.press("Space")?
+    same(settled_page(mut c)?[..6].to_vec(), SCREEN_PHONE[2..].to_vec(), "The stage after a takeover")?
+    c.tab(390, 844)?
+    c.play(b.page(game, with_tape(standard))?, "test&seed=7")?
+    same(c.advance(2)?[..2].to_vec(), [640, 360], "A recording of the standard size")?
+
+    // A finger that never says it left holds the old screen for two seconds, not for good.
+    let plain = b.page(bare, "")?
+    c.tab(844, 390)?
+    c.play(plain, "test&seed=7")?
+    let wide = settled_page(mut c)?[..2].to_vec()
+    let _ = c.look("(dispatchEvent(new PointerEvent('pointerdown',{pointerId:77})),0)")?
+    c.size(390, 844)?
+    same(settled_page(mut c)?[..2].to_vec(), wide, "The stage under a lost finger")?
+    c.pass(3000)
+    let narrow = settled_page(mut c)?
+    need(narrow[0] < narrow[1] && wide[0] > wide[1], "A lost finger holds the old screen for good")?
+    c.tab(1440, 900)?
+    c.play(plain, "test&seed=7")?
+    c.press("Space")?
+    same(picked(c.advance(2)?, [0, 1, 8]), [720, 450, 1], "Large pixels and a message of the server")?
+    let refusal = c.look("(()=>{try{forbidden();return ''}catch(e){return e.message}})()")?
+    need((refusal.as_str() ?? "").contains("kind from 16"), "A page sent the size of the screen itself: ${refusal.encode()}")?
+    c.reads("#failure", "kind from 16")?
+    screen_preview(mut c, b, place)?
+}
+
+/// A checkpoint before the first input has a size but no recording to carry it yet.
+priv fn screen_preview(mut c: Browser, b: Bench, place: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let s = b.serve(["dev", place.clone(), "--target", "web", "--seed", "7", "--no-open", "--paused"])?
+    defer serving_leave(move s)
+    let url = s.starts("http://")?
+    // The preview asks for its own pictures.
+    c.begins = ""
+    c.reach(true)?
+    c.tab(390, 844)?
+    c.visit(url)?
+    let start = screen_told(b, place, ["checkpoint"])?
+    let first = screen_told(b, place, ["step", "1", "--keys", "Space", "--point", "334,422"])?
+    c.size(844, 390)?
+    same(count(screen_told(b, place, ["branch"])?, "hash")?, count(start, "hash")?, "The branch of a checkpoint")?
+    same(count(screen_told(b, place, ["return"])?, "hash")?, count(first, "hash")?, "The way back")?
+    let proof = screen_told(b, place, ["verify"])?
+    need(yes(proof, "verified")? && count(proof, "width")? == 390 && count(proof, "height")? == 844, "The preview says ${proof.encode()}")?
+}
+
+priv fn screen_told(b: Bench, place: str, words: [str]) -> std.json.Value needs { std.sys.Process } fails { Wrong } {
+    at(b.report(with_more(["live", place.clone()], words))?, "clients.web")?
+}

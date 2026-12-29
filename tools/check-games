@@ -3,7 +3,7 @@
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 if [ "$#" -eq 2 ] && [ "$1" = --packages ]; then
-    exec node tests/games/portable.mjs "$@"
+    exec ./tools/checks/run portable "$@"
 fi
 full=false
 live=false
@@ -14,42 +14,44 @@ for option do
         *) echo "Usage: ./tools/check-games [--full] [--live] | --packages TARGETS" >&2; exit 2 ;;
     esac
 done
-node tests/games/contract.mjs "$@"
-node --test tests/games/describe.mjs
-node tests/games/elsewhere.mjs
-for test in messages facts screen fingers wheel; do
-    if "$live"; then node "tests/games/$test.mjs" --browser --portable
-    else node "tests/games/$test.mjs"
+./tools/checks/run contract "$@"
+./tools/checks/run describe
+./tools/checks/run elsewhere
+for test in messages screen fingers wheel facts; do
+    if "$live"; then ./tools/checks/run "$test" --browser --portable
+    else ./tools/checks/run "$test"
     fi
 done
-if "$live"; then node tests/games/typing.mjs --browser --webkit
-else node tests/games/typing.mjs
-fi
+for test in typing online; do
+    if "$live"; then ./tools/checks/run "$test" --browser
+    else ./tools/checks/run "$test"
+    fi
+done
 for test in hours faults real; do node "tests/connection/$test.mjs"; done
 if "$live"; then
     node tests/connection/pages.mjs
     node tests/connection/pages.mjs --webkit
 fi
-for test in loading online; do
-    node "tests/games/$test.mjs"
-    if "$live"; then node "tests/games/$test.mjs" --browser; fi
-done
+node tests/games/loading.mjs
+if "$live"; then node tests/games/loading.mjs --browser; fi
 if "$full"; then
-    node tests/games/switch.mjs "$@"
-    node tests/games/saves.mjs
+    if "$live"; then ./tools/checks/run switch --live
+    else ./tools/checks/run switch
+    fi
+    ./tools/checks/run saves
     node --test tests/pixels/save-store.mjs
     if "$live"; then
-        if [ "$(uname -sm)" = "Darwin arm64" ]; then node tests/games/bounded.mjs --browser --mac
-        else node tests/games/bounded.mjs --browser
+        if [ "$(uname -sm)" = "Darwin arm64" ]; then ./tools/checks/run bounded --browser --mac
+        else ./tools/checks/run bounded --browser
         fi
-    else node tests/games/bounded.mjs
+    else ./tools/checks/run bounded
     fi
-    if "$live"; then node tests/games/starter.mjs --browser
-    else node tests/games/starter.mjs
+    if "$live"; then ./tools/checks/run starter --browser
+    else ./tools/checks/run starter
     fi
 fi
 if "$live"; then
-    node tests/games/background.mjs
-    node tests/games/live.mjs
-    node tests/games/portable.mjs
+    ./tools/checks/run background
+    ./tools/checks/run live
+    ./tools/checks/run portable
 fi

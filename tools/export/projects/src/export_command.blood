@@ -15,7 +15,12 @@ priv fn export_command(root: str, cwd: str, args: [str]) -> u8
         else { std.sys.Stdio.write_out(path_read("$root/$EXPORT_HELP")?)? }
         0
     } catch {
-        Invalid { message } => { std.sys.Stdio.eprintln("rend export: $message"); 1 },
+        Invalid { message } => {
+            let found = diagnose(root, cwd, "export", export_named_game(args), message)
+            if core_among(args, "--json") { std.sys.Stdio.write_out("${diagnose_json(found)}\n") ?? return 2 }
+            std.sys.Stdio.eprintln("rend export: ${diagnose_text(found)}")
+            1
+        },
         std.sys.IoError { kind, path } => path_stopped(kind, path),
     }
 }

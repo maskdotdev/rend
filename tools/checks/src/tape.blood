@@ -1,0 +1,193 @@
+// Writes and reads recordings on its own, from docs/pixels.md and the settings of a game. The tools have their readers in
+// tools/export/projects/src/tape.blood, platform/web/pixel-tape.mjs and platform/desktop/pixel_tape.h, so a mistake in one of
+// them shows against this one.
+namespace checks
+
+priv const TAPE_HEAD: u64 = 6 // magic, seed, profile, length, hash of the last world, checksum
+priv const TAPE_LONG: u32 = 0x80000000 // in the length: messages follow
+priv const TAPE_HOUR: u64 = 216000
+priv const TAPE_MAIL: u64 = 2097152
+
+pub struct Format {
+    magics: Vec<u32>, keys: u32, profile: u32, width: u32, height: u32,
+    /// The bits of x, and of x and y together.
+    down: u32, run: u32,
+    hears: bool, words: u64, queue: u64,
+    /// How long the message of each kind of the engine may be, and the kind that opens a recording.
+    engine: Vec<u64>, first: u32,
+}
+
+@derive(Eq) pub struct Tick { keys: u32, x: u32, y: u32, mail: Vec<u32> = [] }
+
+pub struct Tape { format: Format, version: u64, seed: u32, profile: u32, ticks: Vec<Tick> = [] }
+
+/// A setting that is a whole number, or 0 when the game has none.
+priv fn whole(project: std.json.Value, place: str) -> u64 { count(project, place) ?? 0 }
+
+priv fn bits_for(size: u64) -> u32 {
+    let bits: u32 = 10
+    while (1u64 << bits) < size { bits += 1 }
+    bits
+}
+
+priv fn format_of(project: std.json.Value) -> Format fails { Wrong } {
+    let magics: Vec<u32> = []
+    let names = at(project, "tape.magic")?
+    for i in 0..names.len() { magics.push(std.bytes.load_u32_le(std.bytes.of_str(text(names, "$i")?), 0)) }
+    let engine = Vec.filled(16, 0u64)
+    if whole(project, "screen.kind") > 0 { engine[whole(project, "screen.kind")] = whole(project, "screen.words") }
+    if whole(project, "typing.kind") > 0 { engine[whole(project, "typing.kind")] = whole(project, "typing.words") }
+    if whole(project, "pictures.kind") > 0 { engine[whole(project, "pictures.kind")] = 2 * whole(project, "pictures.places") }
+    engine[2] = whole(project, "fingers")
+    if yes(project, "wheel") ?? false { engine[5] = 4 }
+    engine[6] = whole(project, "messages.server.message")
+    engine[7] = whole(project, "save.words")
+    let sized = whole(project, "screen.kind") > 0
+    let width = if sized { count(project, "screen.max.0")? } else { count(project, "width")? }
+    let height = if sized { count(project, "screen.max.1")? } else { count(project, "height")? }
+    let down = bits_for(width)
+    Format {
+        magics, keys: count(project, "keys")?.to_u32(), profile: count(project, "tape.profile")?.to_u32(), width: width.to_u32(), height: height.to_u32(),
+        down, run: down + bits_for(height), hears: !lacks(project, "messages"), words: whole(project, "messages.words"), queue: whole(project, "messages.queue"),
+        engine, first: if whole(project, "save.words") > 0 { 7 } else { whole(project, "screen.kind").to_u32() },
+    }
+}
+
+/// The hash of a world, and the checksum of a file.
+priv fn hash_of(words: [u32]) -> u32 {
+    let hash: u32 = 2166136261
+    for word in words { hash = (hash ^ word).wrapping_mul(16777619) }
+    hash
+}
+
+priv fn words_of(bytes: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(bytes, 4 * i) for i in 0..bytes.len() / 4] }
+
+priv fn bytes_from(words: [u32]) -> Vec<u8> {
+    let out = Vec.filled(4 * words.len(), 0u8)
+    for i in 0..words.len() { std.bytes.store_u32_le_slice(mut out, 4 * i, words[i]) }
+    out
+}
+
+/// Checks the messages of a tick and returns the one that opens the recording, or nothing.
+priv fn mail_checked(format: Format, mail: [u32], tick: u64) -> Vec<u32> fails { Wrong } {
+    let own = 0u64
+    let seen: u32 = 0
+    let opening: Vec<u32> = []
+    let from = 0u64
+    while from < mail.len() {
+        need(from + 2 <= mail.len(), "A message is incomplete")?
+        let kind = mail[from]
+        let size = mail[from + 1].to_u64()
+        let most = format.words
+        if kind < 16 {
+            most = format.engine[kind.to_u64()]
+            need(most > 0 && seen & 1 << kind == 0, "Tick $tick has a message of kind $kind, which this game does not take twice or at all")?
+            seen |= 1 << kind
+        } else {
+            own += 1
+            need(own <= format.queue, "Tick $tick has more than ${format.queue} messages")?
+        }
+        need(size <= most && from + 2 + size <= mail.len(), "A message of kind $kind is too long or incomplete")?
+        if kind == format.first { opening = mail[from..from + 2 + size].to_vec() }
+        from += 2 + size
+    }
+    if format.first == 7 && !mail.is_empty() { need(tick == 0 && opening.len() > 2, "A save belongs only at the start of a recording")? }
+    opening
+}
+
+priv fn tape_new(project: std.json.Value, seed: u32) -> Tape fails { Wrong } {
+    let format = format_of(project)?
+    Tape { version: format.magics.len(), format, seed, profile: 0 }
+}
+
+/// Adds a tick. The recording is full when this fails.
+pub fn Tape.add(mut t: Tape, keys: u32, x: u32, y: u32, mail: [u32]) fails { Wrong } {
+    need(keys & (0xffffffff ^ t.format.keys) == 0 && x < t.format.width && y < t.format.height, "No game has the input $keys $x $y")?
+    need(t.ticks.len() < TAPE_HOUR, "The recording is full")?
+    let _ = mail_checked(t.format, mail, t.ticks.len())?
+    t.ticks.push(Tick { keys, x, y, mail: mail.to_vec() })
+}
+
+pub fn Tape.encode(t: Tape, world: [u32]) -> Vec<u8> { t.closed(hash_of(world)) }
+
+/// The file of this recording when its last world has this hash.
+pub fn Tape.closed(t: Tape, hash: u32) -> Vec<u8> {
+    let words: Vec<u32> = [t.format.magics[t.version - 1], t.seed, t.profile, t.ticks.len().to_u32(), hash, 0]
+    let mail: Vec<u32> = []
+    let most = 1u32 << (32 - t.format.run)
+    let long: u32 = 0
+    for i in 0..t.ticks.len() {
+        let one = t.ticks[i]
+        long += 1
+        let ends = i + 1 == t.ticks.len() || long == most || t.ticks[i + 1].keys != one.keys || t.ticks[i + 1].x != one.x || t.ticks[i + 1].y != one.y
+        if ends {
+            words.push(one.keys)
+            words.push(one.x | one.y << t.format.down | (long - 1) << t.format.run)
+            long = 0
+        }
+        if one.mail.len() > 0 {
+            mail.push(i.to_u32())
+            mail.push(one.mail.len().to_u32())
+            for word in one.mail { mail.push(word) }
+        }
+    }
+    if mail.len() > 0 {
+        words[3] = words[3] | TAPE_LONG
+        for word in mail { words.push(word) }
+        words.push(mail.len().to_u32())
+    }
+    words[5] = hash_of(words)
+    bytes_from(words)
+}
+
+pub struct Read { version: u64, seed: u32, profile: u32, hash: u32, ticks: Vec<Tick>, opening: Vec<u32> }
+
+priv fn tape_read(project: std.json.Value, bytes: [u8]) -> Read fails { Wrong } {
+    let format = format_of(project)?
+    need(bytes.len() % 4 == 0 && bytes.len() >= 4 * (TAPE_HEAD + 2), "The recording has ${bytes.len()} bytes")?
+    let words = words_of(bytes)
+    let sum = words[5]
+    words[5] = 0
+    need(hash_of(words) == sum, "The checksum of the recording is wrong")?
+    let version = 0u64
+    for i in 0..format.magics.len() { if format.magics[i] == words[0] { version = i + 1 } }
+    need(version > 0 && words[2] <= format.profile, "The recording is of another game")?
+    let until = words.len()
+    let tailed = words[3] & TAPE_LONG != 0
+    if tailed {
+        let used = words[until - 1].to_u64()
+        need(format.hears && used > 2 && used <= TAPE_MAIL && used + 1 + TAPE_HEAD + 2 <= until, "The recording has a broken tail")?
+        until -= used + 1
+    }
+    let length = (words[3] & (TAPE_LONG - 1)).to_u64()
+    need(length > 0 && length <= TAPE_HOUR && (until - TAPE_HEAD) % 2 == 0, "The recording has $length ticks")?
+    let ticks: Vec<Tick> = []
+    let from = TAPE_HEAD
+    while from < until {
+        let keys = words[from]
+        let packed = words[from + 1]
+        let x = packed & (1 << format.down) - 1
+        let y = packed >> format.down & (1 << (format.run - format.down)) - 1
+        let long = (packed >> format.run).to_u64() + 1
+        need(keys & (0xffffffff ^ format.keys) == 0 && x < format.width && y < format.height && ticks.len() + long <= length, "The recording has an impossible run")?
+        for _ in 0..long { ticks.push(Tick { keys, x, y }) }
+        from += 2
+    }
+    same(ticks.len(), length, "The ticks of all runs")?
+    let opening: Vec<u32> = []
+    if tailed {
+        let next = 0u64
+        while from < words.len() - 1 {
+            let tick = words[from].to_u64()
+            let size = words[from + 1].to_u64()
+            need(tick >= next && tick < length && size > 0 && from + 2 + size < words.len(), "The recording has an impossible message at tick $tick")?
+            let mail = words[from + 2..from + 2 + size].to_vec()
+            let found = mail_checked(format, mail, tick)?
+            if tick == 0 { opening = found }
+            ticks[tick].mail = mail
+            next = tick + 1
+            from += 2 + size
+        }
+    }
+    Read { version, seed: words[1], profile: words[2], hash: words[4], ticks, opening }
+}

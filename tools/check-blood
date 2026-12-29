@@ -362,7 +362,11 @@ done
             echo "The resolver accepted an invalid manifest after an edit" >&2
             exit 1
         fi
-        [ ! -s invalid ]
+        # An agent gets the place and the next step as JSON, a person the same as text.
+        grep -qF '"feature":"games",' invalid
+        grep -qF '"ok":false,' invalid
+        grep -qF '"line":1,"column":' invalid
+        grep -qF '"next":"Correct ' invalid
         grep -qF "examples/lantern/export.json" reason
         grep -qF "line 1 column" reason
     )
@@ -435,6 +439,9 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         export PATH BLOOD_WASM_LD
         ./rend export --help > help
         grep -qF './rend export check' help
+        ./rend tools starter > ready
+        grep -qF 'Ready for ./rend new, dev and web export' ready
+        if grep -qF 'Node' ready; then exit 1; fi
         ./rend new ../moth > created
         ./rend export ../moth --targets web,online --version 2 --json > exported
         grep -qF '"target":"online","arch":"wasm32","renderer":"quads"' exported
@@ -546,6 +553,20 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         trap - EXIT
         wait "$server"
         [ -z "$(find .rend/pixels -maxdepth 1 -name '.live-*')" ]
+        # A failure names the author's file and line, once as JSON and once for people.
+        printf '%s\n' 'const LOST: i32 = missing_speed' >> ../moth/src/lantern.blood
+        line=$(grep -n missing_speed ../moth/src/lantern.blood | sed 's/:.*//')
+        cp "$OPENED" shut
+        for command in 'export ../moth --version 2' 'dev ../moth --target web --no-open' 'run --target web ../moth' \
+            'replay ../moth flown --target web' 'fork ../moth flown --at 3 --keys none --policy pilot'; do
+            # shellcheck disable=SC2086
+            if ./rend $command --json > failed 2> reason; then exit 1; fi
+            cmp shut "$OPENED"
+            grep -qF "\"feature\":\"${command%% *}\",\"target\":\"$dir/moth\",\"ok\":false" failed
+            grep -qF "\"cause\":\"unbound_name: missing_speed\",\"file\":\"$dir/moth/src/lantern.blood\",\"line\":$line," failed
+            grep -qF "Next: Correct $dir/moth/src/lantern.blood:$line" reason
+        done
+        cp kept ../moth/src/lantern.blood
         # The page as a signed update. An installation refuses it with one other byte, and tries it in a browser if one is here.
         ota() { ./rend ota game "$@" --json; }
         ota create ../moth > said
@@ -589,6 +610,10 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         printf ' ' >> "$page"
         if ./rend export check wispwake --version 3 2> reason; then exit 1; fi
         grep -qF 'Download changed after export' reason
+        if ./rend export check wispwake --version 3 --json > failed 2> reason; then exit 1; fi
+        grep -qF "\"feature\":\"export\",\"target\":\"$dir/src/examples/wispwake\",\"ok\":false,\"error\":\"Download changed after export at " failed
+        grep -qF '"next":"./rend ' failed
+        grep -qF 'rend export: Download changed after export' reason
         # A game with one broken rule. The play has to say in which action it went wrong. The last one is only wrong
         # in the entry without drawing.
         breaks() { # GAME FILE FROM TO REASON

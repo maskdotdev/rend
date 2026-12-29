@@ -107,6 +107,12 @@ priv fn player_away(mut stage: PlayerStage) {
     stage.members = members
 }
 
+/// What the compiler said, with the author's own files instead of the staged copies.
+priv fn player_own(job: PlayerJob, stage: PlayerStage, text: str) -> str needs { std.sys.Fs } {
+    if !path_outside(job.home) && !job.home.starts_with("/") { return text.replace("${stage.at}/", "${job.home}/") }
+    diagnose_sources(job.root, Found { name: job.name.clone(), home: job.home.clone() }, text)
+}
+
 /// Finds the compiler and gives it the linker of this checkout, and for a device what that needs from outside.
 priv fn player_tools(root: str, target: str) -> PlayerTools
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
@@ -182,7 +188,7 @@ priv fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir:
     build_clear(work)?
     match made {
         .Ok(_) => (),
-        .Err(Invalid { message }) => fail Invalid { message: message.clone() },
+        .Err(Invalid { message }) => fail Invalid { message: player_own(job, stage, message) },
     }
 }
 
@@ -218,7 +224,7 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
         let reason = "${built.out}${built.err}".trim()
         fail Invalid { message: if reason == "" { "The compiler was stopped" } else { "Blood build failed\n$reason" } }
     }
-    if built.err.trim() != "" { std.sys.Stdio.eprintln(built.err.trim()) }
+    if built.err.trim() != "" { std.sys.Stdio.eprintln(player_own(job, stage, built.err.trim())) }
     if player_size(file) == 0 { fail Invalid { message: "The compiler wrote no ${player_output(job.target)}" } }
     if job.typed {
         let text = path_read(header)?

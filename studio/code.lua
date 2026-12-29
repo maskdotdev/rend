@@ -43,16 +43,20 @@ local function encode(v, depth)
 end
 
 -- Blood supplies only compact records of integers, booleans, identifiers,
--- hex colors and pixel rows. Never evaluate a reply as Lua source.
+-- hex colors, pixel rows and lines of its own source. Never evaluate a reply as Lua source.
 local function decode(text)
     local pos = 1
     local function read()
         local first = string.sub(text, pos, pos)
         if first == '"' then
             local start = pos + 1
-            local close = assert(string.find(text, '"', start, true))
+            local close = start
+            while string.sub(text, close, close) ~= '"' do
+                assert(close <= #text)
+                close = close + (string.sub(text, close, close) == "\\" and 2 or 1)
+            end
             pos = close + 1
-            return string.sub(text, start, close - 1)
+            return (string.gsub(string.sub(text, start, close - 1), '\\(["\\/])', "%1"))
         end
         if first == "{" or first == "[" then
             local object = first == "{"
@@ -137,6 +141,7 @@ local env = {
         exchange(encode({op="source",arg={part=part,name=name}}))
         return input()
     end,
+    locate=function(place) return call("locate", place) end,
     show=function(what)
         assert(picture == nil, "Choose one preview")
         picture = what or "scene"

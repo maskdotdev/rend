@@ -43,7 +43,7 @@ priv fn live_folder(root: str, name: str, pid: str, asked: str) -> str needs { s
             found.push((number, "$base/${entry.name}"))
         }
     }
-    if found.is_empty() { fail Invalid { message: "No active preview for $name. Start ./rend dev $asked --paused first." } }
+    if found.is_empty() { fail Invalid { message: "No active preview for $name. Start ./rend dev ${explain_shell(asked)} --paused first." } }
     if found.len() > 1 { fail Invalid { message: "Choose --pid from ${std.text.join([number.clone() for (number, _) in found], ", ")}" } }
     found[0].1.clone()
 }

@@ -1,0 +1,214 @@
+// ./tools/checks/run switch [--live]
+// One game without a bot that nothing lists, in a private checkout. The same rules, inputs, saves and recordings have to work with
+// every renderer. The game owns two words of artwork and refuses to go on when a renderer's own pictures reach its rules.
+// --live also plays each renderer in the real players and installs one after the other over the same save.
+namespace checks
+
+priv const BEACON: str = r#"namespace beacon
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    s[0] = seed % 7
+    s[1] = profile
+    1
+}
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    s[0] += keys
+    if keys != 0 { s[1] = s[0] % 256 }
+    1
+}
+pub fn profile(s: [u32]) -> u32 { s[1] }
+pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32 {
+    fields[0] = s[0]
+    1
+}
+pub fn prepare(mut art: [u32], mut wall: [u32]) -> u32 {
+    if art.len() != 2 || art[1] != 42 || wall.len() != 230400 { return 0 }
+    art[0] += 1
+    1
+}
+pub fn backdrop(s: [u32]) -> u32 { 0 }
+pub fn load_backdrop(index: u32, art: [u32], mut wall: [u32]) -> u32 {
+    if art.len() != 2 || art[0] != 17 { return 0 }
+    wall[0] = art[0]
+    1
+}
+pub fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], mut frame: [u32]) -> u32 {
+    if art.len() != 2 || art[0] != 17 || wall[0] != 17 { return 0 }
+    let color: u32 = if s[0] % 2 == 0 { 0x51adbe } else { 0xfea678 }
+    if frame.len() == 230400 {
+        rend.rect(mut frame, 360, 0, 0, 360, 640, rend.pixels.color(color), 255)
+        rend.rect(mut frame, 360, 140, 280, 80, 80, rend.pixels.color(0xfff6bc), 255)
+        return 1
+    }
+    let c = rend.Canvas.open()
+    panel(color, mut c)
+    frame[32] = c.write(mut frame[40..])
+    if frame[32] == 2 { 1 } else { 0 }
+}
+fn panel(color: u32, mut c: rend.Canvas) {
+    c.solid(rend.Area { x: 0, y: 0, w: 360, h: 640 }, (color << 8) | 255)
+    c.solid(rend.Area { x: 140, y: 280, w: 80, h: 80 }, 0xfff6bcff)
+}
+
+pub fn draw(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], mut frames: [rend.Canvas]) -> u32 {
+    if art.len() != 2 || art[0] != 17 || wall[0] != 17 || frames.len() != 1 { return 0 }
+    panel(if s[0] % 2 == 0 { 0x51adbe } else { 0xfea678 }, mut frames[0])
+    1
+}
+"#
+
+priv const BEACON_SETTINGS: str = r#"{ "id": "games.test.beacon", "title": "Beacon", "display": "Beacon", "description": "Flash the light.",
+  "words": 2, "width": 360, "height": 640, "keys": 1, "bindings": { "Space": 1 }, "art": true, "backdrop": true,
+  "save": { "mac": "Signal", "web": "org.example.signal" }, "tape": { "extension": "bcn", "magic": ["BCN1"], "profile": 255 },
+  "metrics": { "count": "sum" }, "downloadLimit": 5000000, "server": { "seats": ["north", "south"] }, "renderer": "RENDERER" }"#
+
+/// A local server and a recipe are JavaScript that a game brings along.
+priv const BEACON_SERVER: str = r#"export function start(game, args) {
+  console.log(JSON.stringify([game.renderer, game.server.seats, args]))
+}
+export function control(game, args) {
+  console.log(JSON.stringify([game.name, game.server.seats, args]))
+}
+"#
+priv const BEACON_ART: str = r#"import { copyFileSync } from "node:fs"
+import { join } from "node:path"
+export function packArt(out) {
+  copyFileSync("custom", join(out, "game.rpk"))
+  return ["custom"]
+}
+"#
+
+priv fn renderers(root: str, live: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let whole = bench_open(root, "switch", false)?
+    defer bench_close(whole)
+    whole.home = root.clone()
+    let paths: Vec<str> = ["rend", "engine", "package.lock", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
+        "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates", "platform/quads"]
+    if live { paths.push("platform/native/macos"); paths.push("platform/desktop") }
+    let b = whole.checkout("checkout", paths, r#""engine", "platform/quads""#)?
+    let home = "${b.root}/examples/beacon"
+    write("$home/package.blood", "Package { name: \"beacon\", caps: [], deps: [Dep { name: \"rend\" }] }\n")?
+    write("$home/src/beacon.blood", BEACON)?
+    beacon_refuses(b, ["games", "--json"], "needs export.json")?
+    write("$home/export.json", BEACON_SETTINGS.replace("RENDERER", "pixels"))?
+    beacon_refuses(b, ["games", "--json"], "needs a local server")?
+    write("$home/server/preview.mjs", BEACON_SERVER)?
+    write("$home/assets/pack.json", r#"{"prepared":{"from":"beacon","art":"game.rpk"}}"#)?
+    write("$home/art.mjs", BEACON_ART)?
+    write("${b.root}/buttons.json", r#"[{"keys":"Space","ticks":5},{"keys":"none","ticks":3},{"keys":1}]"#)?
+    // The size, then the words 16 and 42 in a zlib stream that only stores them.
+    let packed: Vec<u8> = [2, 0, 0, 0, 0x78, 0x01, 1, 8, 0, 0xf7, 0xff, 16, 0, 0, 0, 42, 0, 0, 0, 0x01, 0x30, 0x00, 0x3b]
+    try { std.sys.Fs.write("${b.root}/custom", packed)? } catch { e => fail file_trouble(e) }
+
+    let release = 0u64
+    let first: Option<(str, Vec<u8>)> = .None // what stays the same in the settings, and the first picture
+    for renderer in ["pixels", "quads", "sprites", "stage"] {
+        let settings = beacon_drawn(b, root, home, renderer, live)?
+        let picture = bytes_of("${b.root}/$renderer.png")?
+        if first is .Some(before) {
+            same(settings, before.0, "What updates compare with the renderer $renderer")?
+            need(picture == before.1, "$renderer changed the picture")?
+        } else { first = .Some((settings.clone(), picture)) }
+        if live {
+            release += 1
+            beacon_release(b, release)?
+            say("$renderer • release $release confirmed by both clients with the same save contract")
+        }
+        say("$renderer • original tape, same inputs and save contract, prepared artwork, backdrop and download OK")
+    }
+}
+
+priv fn beacon_refuses(b: Bench, args: [str], says: str) needs { std.sys.Process } fails { Wrong } {
+    let done = ran("${b.root}/rend", args, b.root, b.env)?
+    need(done.code != 0 && done.err.contains(says), "./rend ${spoken(args)} should say '$says': ${done.err}")?
+}
+
+/// Plays the game with one renderer and returns the settings that no renderer may change.
+priv fn beacon_drawn(b: Bench, root: str, home: str, renderer: str, live: bool) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    if renderer != "pixels" {
+        let of = if renderer == "stage" { "wispwake" } else { "sunskip" }
+        let files: Vec<str> = if renderer == "stage" { ["atlas.png", "lake.png", "material.json"] } else { ["atlas.png"] }
+        for file in files { copied("$root/examples/$of/assets/$file", "$home/assets/$file")? }
+    }
+    write("$home/export.json", BEACON_SETTINGS.replace("RENDERER", renderer))?
+    // The game's own server hears which renderer was chosen, who sits where and the rest of the command.
+    let seats = r#"["north","south"]"#
+    let calls: Vec<(Vec<str>, str)> = [
+        (["dev", "beacon", "--server", "--seed", "9"], "[\"$renderer\",$seats,[\"--seed\",\"9\"]]"),
+        (["--renderer", renderer.clone(), "dev", "./examples/beacon", "--server"], "[\"$renderer\",$seats,[]]"),
+        (["dev", "beacon", "--duo"], "[\"$renderer\",$seats,[\"--duo\"]]"),
+        (["live", "beacon", "--server", "checkpoint"], "[\"beacon\",$seats,[\"checkpoint\"]]"),
+        (["live", "beacon", "--duo", "return"], "[\"beacon\",$seats,[\"--duo\",\"return\"]]"),
+    ]
+    for (args, want) in calls { same(b.rend(args)?.trim(), want, "./rend ${spoken(args)}")? }
+    beacon_refuses(b, ["--renderer", "unknown", "dev", "./examples/beacon", "--server"], "does not declare")?
+    let listed = b.report(["games", "--json"])?
+    same(text(listed, "0.renderer")?, renderer.clone(), "The renderer in the catalog")?
+
+    let run = b.report(["playtest", "beacon", "--inputs", "buttons.json", "--seed", "5", "--save", renderer.clone()])?
+    same(count(run, "metrics.count")?, 11, "The count at the end")?
+    need(bytes_of("${b.root}/pixels")? == bytes_of("${b.root}/$renderer")?, "$renderer changed the recording")?
+    let args: Vec<str> = ["replay", "beacon", "pixels", "--at", "3", "--frame", "$renderer.png"]
+    if live { for word in ["--target", "both", "--evidence", "proof"] { args.push(word.clone()) } }
+    let replay = b.report(args)?
+    same(count(replay, "hash")?, count(run, "hash")?, "The end of the replay")?
+    need(lacks(replay, "drawnBy"), "A browser had to draw the picture")?
+    let fork = b.report(["fork", "beacon", "pixels", "--at", "3", "--keys", "none"])?
+    same(count(fork, "at.hash")?, count(replay, "at.hash")?, "The world where the fork begins")?
+    same(count(fork, "metrics.count")?, 10, "The count of the fork")?
+    same(count(fork, "inputs")?, count(run, "inputs")?, "The ticks of the fork")?
+
+    let project = b.project("beacon")?
+    let m = b.machine(project)?
+    m.prepare(b.artwork(project)?)?
+    m.reset(5, [])?
+    m.tick(1, 0, 0, [])?
+    same(m.call("rend_profile", [m.world.at, m.world.told])?, 6, "The profile")?
+    let frame = m.draw()?
+    if renderer == "pixels" { same(frame.len(), 360 * 640, "The size of a picture")? }
+    else {
+        if renderer == "quads" { need(frame[0] == 5 && frame.len() == 40 + 2 * 8, "The list has ${frame.len()} words")? }
+        same(shown([frame[32], frame[36], frame[37]]), "2 360 640", "The shapes and the size of the stage")?
+    }
+    let page = text(b.report(["export", "beacon", "--target", "web", "--out", "$renderer-out", "--json"])?, "exports.0.artifact")?
+    let _ = b.report(["export", "check", "beacon", "--runs", "1", "--out", "$renderer-out", "--json"])?
+    let kept: Vec<str> = []
+    for key in ["id", "title", "width", "height", "save", "keys", "bindings", "controls", "art", "backdrop", "history", "tape"] {
+        kept.push("\"$key\":${at(project, key)?.encode()}")
+    }
+    if renderer == "pixels" { let _ = b.report(["ota", "game", "create", "beacon", "--dir", "promises", "--json"])? }
+    let promise = beacon_promise(b, page)?
+    same(at(promise, "save")?.encode(), at(project, "save")?.encode(), "The save that a release promises")?
+    "{${std.text.join(kept, ",")},\"contract\":${promise.encode()}}"
+}
+
+/// What a release promises an installed game. The head is signed text around this.
+priv fn beacon_promise(b: Bench, page: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let _ = b.report(["ota", "game", "sign", "beacon", "--page", page.clone(), "--dir", "promises", "--json"])?
+    let feed = "${b.root}/promises/publisher/feed"
+    let releases = at(parsed(read("$feed/state.json")?)?, "releases")?
+    let head = text(parsed(read("$feed/${text(releases, "${releases.len() - 1}")?}")?)?, "payload")?
+    let payload = std.enc.base64_decode_vec(std.bytes.of_str(head), .UrlNoPad) ?? fail Wrong { message: "The head of the release is damaged" }
+    at(parsed(std.text.from_utf8(payload) ?? "")?, "contract")?
+}
+
+/// Signs a release, brings both installations to it and compares what each client confirms.
+priv fn beacon_release(b: Bench, release: u64) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    if release == 1 { let _ = b.report(["ota", "game", "create", "beacon", "--json"])? }
+    same(count(b.report(["ota", "game", "sign", "beacon", "--targets", "web,macos", "--json"])?, "sequence")?, release, "The number of the release")?
+    for target in ["web", "macos"] {
+        let got = b.report(["ota", "game", "activate", "beacon", "--target", target.clone(), "--json"])?
+        same(text(got, "outcome")?, if release == 1 { "installed" } else { "updated" }, "What $target did")?
+        same(count(got, "sequence")?, release, "The release of $target")?
+        same(text(got, "presented")?.len(), 64, "The mark of the picture that $target showed")?
+        same(at(got, "save")?.encode(), if release == 1 { "null" } else { "42" }, "The save of $target")?
+        if release > 1 { continue }
+        // As if somebody had played it once.
+        let state = "${b.root}/.rend/updates/beacon/installed/$target/state.json"
+        let kept = at(parsed(read(state)?)?, "active")?
+        need(at(kept, "save")?.encode() == "null", "$target has a save before anybody played")?
+        edited(state, "\"save\":null", "\"save\":42")?
+    }
+}

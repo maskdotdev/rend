@@ -73,7 +73,7 @@ cd ../moth && ../rend/rend playtest . --policy dodger --seed 1
 - A patch from `tune` counts from the game's folder, so its own Git can apply it.
 - Compact cartridges and [signed updates](#build-and-update) stay in this repository for now.
 
-`node tests/games/elsewhere.mjs` uses a game this way with every command.
+`./tools/checks/run elsewhere` uses a game this way with every command.
 
 ## Play, inspect and change one input
 
@@ -378,7 +378,7 @@ Start with the [three-file example](pixels.md#start-a-project). Give the game it
 
 For a game with multiple [presentations](drawing.md), select one before the command, for example `./rend --renderer pixels run riftfall`. The manifest's `renderer` is the default. A world of words supplies `draw` for quads and `paint` for pixel and packet renderers.
 
-The project’s width and height set the default logical canvas. A typed game that draws quads can [follow the screen](worlds.md#follow-the-screen). For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tests/games/switch.mjs).
+The project’s width and height set the default logical canvas. A typed game that draws quads can [follow the screen](worlds.md#follow-the-screen). For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tools/checks/src/switch.blood).
 
 Set `presentation.atlas`, `background`, `vertex`, `fragment` and `material` in the project for a custom stage. Fragment files concatenate in order. The material has four numbers for water, glow, exposure and hue. A larger sheet uses `largeAtlas: true`. See [Foxfire](../examples/foxfire/export.json). Paths are relative to the game. A shared file may use `@examples/NAME/...`, `@engine/shaders/...` or `@site/public/...`. A prepared atlas names its `from` project and PNG `art` output. Only `atlas` is configurable on the sprite presenter.
 
@@ -432,14 +432,14 @@ The first visit fetches the page, code and packed art. Together they must fit `d
 
 ## Keep the paths together
 
-- `node tests/games/contract.mjs NAME...` checks only those games, so several can run side by side.
-- `node --test tests/games/describe.mjs` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
+- `./tools/checks/run contract NAME...` checks only those games, so several can run side by side.
+- `./tools/checks/run describe` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
 - `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
 - `./tools/check-games --full` compares single runs and parallel workers, and requires the same picture from all three renderers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
 - `node tests/games/pictures.mjs` compares pictures from the terminal with Chromium, for every game that draws packets.
 - `./tools/check-games --live` exercises recordings in Mac, Chromium and WebKit, live commands in Mac and Chromium, hidden Mac previews and downloaded portable Mac apps. It requires an unlocked Apple silicon Mac, Playwright, local assets and the [portable build tools](milestone-6.md). Keep the windows visible.
 - `./tools/check-games --packages android,ios-simulator,windows` builds every game for the requested targets in a temporary folder and verifies the code inside the downloads. Use any comma-separated list your workstation can build. This check does not start device windows.
-- On Linux, `xvfb-run -a node tests/games/portable.mjs` checks the packaged SDL applications with a virtual display. On either Linux or Mac, append game names to select a subset. The check also builds the matching web downloads.
+- On Linux, `xvfb-run -a ./tools/checks/run portable` checks the packaged SDL applications with a virtual display. On either Linux or Mac, append game names to select a subset. The check also builds the matching web downloads.
 - `./tools/check-games --full --live` also installs a signed release of the unlisted game, changes its renderer twice and confirms that Mac and web clients keep the same saved profile.
 - `./tools/check-pixels --live` edits running games, tests invalid builds and checks signed updates and recovery across renderers. For actual server outcomes use `./tools/check-fractara --live --duo --evidence .rend/qa/runs`.
 

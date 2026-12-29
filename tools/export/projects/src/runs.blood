@@ -61,7 +61,7 @@ priv fn runs_command(root: str, cwd: str, args: [str]) -> str
         let totals = runs_overview(games, home)?
         return if asked.json { runs_totals_json(totals) } else { runs_describe_all(totals) }
     }
-    if asked.words.len() != 1 { fail Invalid { message: "Check the arguments with ./rend runs ${asked.words[0]} --help" } }
+    if asked.words.len() != 1 { fail Invalid { message: "Check the arguments with ./rend runs ${explain_shell(asked.words[0])} --help" } }
     let last = play_whole(asked.last ?? "20", "last", 1, 10000)?
     let found = find_game(root, cwd, asked.words[0])?
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project

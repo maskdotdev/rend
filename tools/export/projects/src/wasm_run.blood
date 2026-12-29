@@ -28,7 +28,7 @@ priv const WASM_ENDLESS: u32 = 10
 @derive(Copy) priv struct WasmState { pc: u64, base: u64, depth: u64, fuel: u64 }
 
 /// The memory and the values of one running module. Several can share the module itself.
-priv struct WasmMachine {
+pub struct WasmMachine {
     memory: Vec<u8>,
     globals: Vec<u64>,
     slots: Vec<u64>,
@@ -36,7 +36,7 @@ priv struct WasmMachine {
 }
 
 /// Starts a module whose bytes were read into `m`.
-priv fn wasm_open(m: WasmModule, bytes: [u8]) -> WasmMachine fails { Invalid } {
+pub fn wasm_open(m: WasmModule, bytes: [u8]) -> WasmMachine fails { Invalid } {
     let machine = WasmMachine {
         memory: std.Vec.zeroed_u8(m.pages * WASM_PAGE),
         globals: [],
@@ -56,7 +56,7 @@ priv fn wasm_function(m: WasmModule, name: str) -> Option<u64> {
 }
 
 /// Calls an exported function and gives back its result, or 0 if it has none.
-priv fn wasm_call(m: WasmModule, mut machine: WasmMachine, name: str, given: [u64]) -> u64 fails { Invalid } {
+pub fn wasm_call(m: WasmModule, mut machine: WasmMachine, name: str, given: [u64]) -> u64 fails { Invalid } {
     let .Some(index) = wasm_function(m, name) else { fail Invalid { message: "The module does not export $name" } }
     wasm_play(m, mut machine, index, given) catch {
         Invalid { message } => fail Invalid { message: "The module stopped in $name: $message" }

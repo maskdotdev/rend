@@ -38,6 +38,13 @@ export function projects(op, args = [], settings) {
   return JSON.parse(run(binary, [root, process.cwd(), op, ...args], JSON.stringify(settings)))
 }
 
+/** The report of a failed command, as the Blood commands write it, and its text. `game` is what the person typed. */
+export function diagnosis(feature, game, message) {
+  try { return JSON.parse(run(binary ?? cachedResolver(), [root, process.cwd(), "diagnose", feature, game ?? ""], message)) }
+  // Without the resolver there is still the message, such as that its own build failed.
+  catch { return { report: { feature, target: game ?? "", ok: false, error: message, cause: message.split("\n")[0], next: `./rend help ${feature}` }, text: message } }
+}
+
 /** Runs a long command of the same tool without holding up this process, so several can run at once. Its output
  *  comes back without the last line break. */
 export function building(op, args, settings) {

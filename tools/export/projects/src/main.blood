@@ -69,6 +69,17 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "select" { return selection(root, cwd, args[3..])? }
     if op == "staged" && args.len() == 4 { return stage_answer(root, player_settings()?, args[3])? }
     if op == "catalog" { return catalog(root, true, true)? }
+    // The launcher and the hosts in JavaScript send the text of a failure and print what comes back.
+    if (op == "diagnose" || op == "diagnose-sources") && args.len() == 5 {
+        let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail Invalid { message: "Cannot read the failure" }
+        let text = std.text.from_utf8_lossy(input.view_of())
+        if op == "diagnose-sources" {
+            let own = diagnose_sources(root, Found { name: args[3].clone(), home: args[4].clone() }, text)
+            return if own.ends_with("\n") { own[0..own.len() - 1].clone() } else { own } // The end of a line is added again.
+        }
+        let found = diagnose(root, cwd, args[3], args[4], text)
+        return "{\"report\":${diagnose_json(found)},\"text\":${string_value(diagnose_text(found)).encode()}}"
+    }
     if op == "player-build" && args.len() == 5 {
         return player_checked(root, player_settings()?, args[3], args[4])?
     }
@@ -236,13 +247,18 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.write_out("${live_line(args[0], args[1], args[3..])?}\n")?
             return 0
         }
-        let text = dispatch(args)?
+        let text = dispatch(diagnose_args(args))?
         std.sys.Stdio.write_out("${text}\n")?
         0
     } catch {
         Invalid { message } => {
-            if args.len() > 2 && core_among(["new", "games", "run", "playtest", "fork", "replay", "inspect", "check", "tune", "proof", "test", "runs", "share", "dev", "live", "devices"], args[2]) { std.sys.Stdio.eprintln("rend: ${message}") }
-            else { std.sys.Stdio.eprintln(message) }
+            if args.len() < 3 || !core_among(DIAGNOSE_COMMANDS, args[2]) {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            }
+            let found = diagnose(args[0], args[1], args[2], diagnose_asked(args[3..]), message)
+            if core_among(args, "--json") { std.sys.Stdio.write_out("${diagnose_json(found)}\n") ?? return 2 }
+            std.sys.Stdio.eprintln("rend: ${diagnose_text(found)}")
             1
         },
         std.sys.IoError { kind, path } => path_stopped(kind, path),

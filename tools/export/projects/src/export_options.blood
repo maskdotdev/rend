@@ -95,6 +95,20 @@ priv fn export_parse(args: [str]) -> ExportArgs fails { Invalid } {
     ExportArgs { words, given, help }
 }
 
+/// What the person typed for the game, or nothing. Also reads arguments that export_parse refuses.
+priv fn export_named_game(args: [str]) -> str {
+    let words: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("-") { words.push(arg) }
+        else if arg.starts_with("--") && core_among(EXPORT_VALUES, arg[2..]) { i += 1 }
+    }
+    let at = if words.len() > 0 && words[0] == "check" { 1u64 } else { 0 }
+    if at < words.len() { words[at].clone() } else { "" }
+}
+
 /// Reads the arguments after `export`, or answers with none for its help.
 priv fn export_options(root: str, cwd: str, args: [str], host: ExportHost) -> Option<ExportOptions> fails { Invalid } {
     let asked = export_parse(args)?

@@ -1,0 +1,129 @@
+namespace studio
+
+// Finds what a line of the exported Blood came from, and where an object of the scene is written. The window
+// and code mode use the same answer. Studio never edits an exported file.
+
+/// Rows of a sprite count from 0, like pixel(). `matches` says whether the exported line is still what Studio
+/// would write, and is missing when that game is not in the output folder.
+@derive(std.Json)
+struct Spot {
+    part: str, line: u64, id: Option<u32>, kind: Option<str>, frame: Option<u64>, y: Option<u64>,
+    matches: Option<bool>, text: str
+}
+
+/// A file and line in whatever was pasted, such as a compiler error or the JSON of ./rend export.
+struct Mark { name: str, part: str, line: u64 }
+
+fn number_at(text: str, from: u64) -> u64 {
+    let end = from
+    while end < text.len() && end - from < 7 && text.byte(end) >= '0' && text.byte(end) <= '9' { end += 1 }
+    if end == from { 0 } else { std.num.parse_u64(text[from..end].clone()) ?? 0 }
+}
+
+fn mark_of(text: str) -> Option<Mark> {
+    let direct = false
+    let from = 0u64
+    while true {
+        let next: Option<u64> = try text.find_from(".blood:", from)
+        let .Some(at) = next else { break }
+        from = at + ".blood:".len()
+        let line = number_at(text, from)
+        let start = at
+        while start > 0 && text.byte(start - 1) >= 'a' && text.byte(start - 1) <= 'z' { start -= 1 }
+        let part = text[start..at].clone()
+        if line == 0 || part.is_empty() { continue }
+        // The folder of the game comes before src/. A short path has none.
+        let name = ""
+        if start >= 5 && text[start-5..start] == "/src/" {
+            let first = start - 5
+            while first > 0 && text.byte(first - 1) != '/' { first -= 1 }
+            name = text[first..start-5].clone()
+        }
+        return .Some(Mark { name: if package_name(name) { move name } else { "" }, part, line })
+    }
+    .None
+}
+
+/// The ID in a line of level.blood, or 0.
+fn object_in(text: str) -> u32 {
+    let at: Option<u64> = try text.find("Object { id: ")
+    if at is .Some(i) { number_at(text, i + "Object { id: ".len()).to_u32() } else { 0 }
+}
+
+/// What is on this line in the game that was exported under this name, or nothing when it is not there.
+fn exported_line(output: str, mark: Mark) -> str needs { std.sys.Fs } fails { Refusal, std.sys.IoError } {
+    if mark.name.is_empty() { fail Refusal { message: "" } }
+    let file = std.path.join(std.path.join(std.path.join(output, mark.name), "src"), "${mark.part}.blood")
+    let stat = std.sys.Fs.stat(file)?
+    if stat.kind != .File || stat.len > 512*1024 { fail Refusal { message: "" } }
+    let source = std.sys.Fs.read_text(file) ?? fail Refusal { message: "" }
+    let lines = source.lines()
+    if mark.line <= lines.len() { lines[mark.line - 1].clone() } else { "" }
+}
+
+fn Editor.level_spot(e: Editor, line: u64, id: u32, text: str, matches: Option<bool>) -> Spot {
+    let kind: Option<str> = .None
+    if e.scene.find(id) is .Some(i) { kind = .Some(std.text.ascii_lower_str(name_of(e.scene.level.items[i].kind))) }
+    Spot { part: "level", line, id: if kind.is_some() { .Some(id) } else { .None }, kind, frame: .None, y: .None, matches, text: text.clone() }
+}
+
+/// The line that an export writes for this object.
+fn Editor.line_of(e: Editor, id: u32) -> Spot fails { Refusal } {
+    let source = level_code(e.scene.level, "sunridge")
+    let lines = source.lines()
+    for i in 0..lines.len() {
+        if id != 0 && object_in(lines[i]) == id { return e.level_spot(i + 1, id, lines[i], .None) }
+    }
+    fail Refusal { message: "No object with that ID." }
+}
+
+/// Text that names a line, such as an export error or src/level.blood:10.
+fn Editor.locate(e: Editor, output: str, text: str) -> Spot needs { std.sys.Fs } fails { Refusal } {
+    let .Some(mark) = mark_of(text) else {
+        fail Refusal { message: "Give an error that names a line, or src/level.blood:10." }
+    }
+    let name = if mark.name.is_empty() { "sunridge" } else { mark.name.clone() }
+    let source = match mark.part {
+        "level" => level_code(e.scene.level, name)
+        "sprite" => sprite_code(e.player, name)
+        _ => fail Refusal { message: "${mark.part}.blood holds no scene or sprite. Correct line ${mark.line} in the exported file." }
+    }
+    let lines = source.lines()
+    let written: Option<str> = try exported_line(output, mark)
+    let own = if mark.line <= lines.len() { lines[mark.line - 1].clone() } else { "" }
+    if mark.part == "level" {
+        // Lines can move in an edited file, so its own ID counts more than the position.
+        let id = if written is .Some(there) { object_in(there) } else { object_in(own) }
+        if id != 0 {
+            let spot: Option<Spot> = try e.line_of(id)
+            if spot is .Some(at) {
+                let matches: Option<bool> = if written is .Some(there) { .Some(there == at.text) } else { .None }
+                return e.level_spot(mark.line, id, at.text, matches)
+            }
+        }
+    }
+    if mark.line > lines.len() && written.is_none() { fail Refusal { message: "Studio writes only ${lines.len()} lines to ${mark.part}.blood." } }
+    let matches: Option<bool> = if written is .Some(there) { .Some(there == own) } else { .None }
+    let spot = Spot { part: mark.part.clone(), line: mark.line, id: .None, kind: .None, frame: .None, y: .None, matches, text: move own }
+    let art = e.player.frame(0)
+    if mark.part == "sprite" && art.w != 0 {
+        let first = 0u64
+        while first < lines.len() && !lines[first].ends_with("r#\"") { first += 1 }
+        let h = art.h
+        if mark.line > first + 1 && mark.line <= first + 1 + e.player.len() * h {
+            let row = mark.line - first - 2
+            spot.frame = .Some(row / h + 1)
+            spot.y = .Some(row % h)
+        }
+    }
+    spot
+}
+
+/// One line for a person.
+fn Spot.words(s: Spot) -> str {
+    let out = "${s.part}.blood:${s.line}"
+    if s.id is .Some(id) { if s.kind is .Some(kind) { out.push(" · $kind $id") } }
+    if s.frame is .Some(frame) { if s.y is .Some(y) { out.push(" · frame $frame, row $y") } }
+    if s.matches is .Some(same) { if !same { out.push(" · changed after export") } }
+    out
+}

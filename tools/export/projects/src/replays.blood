@@ -90,7 +90,7 @@ priv fn replays_command(root: str, cwd: str, q: Query, asked: [str], compiler: s
     let paths: Vec<str> = []
     for file in files {
         let path = path_resolve(cwd, file)
-        recording_file(q.project, path)?
+        recording_file(q.project, q.game, path)?
         paths.push(path)
     }
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?

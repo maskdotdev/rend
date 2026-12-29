@@ -63,6 +63,19 @@ test "a game below a folder called tests is built under another name" {
     assert (stage.files.lookup("checks/games/g/src/g.blood") ?? "") == "tests/games/g/src/g.blood"
 }
 
+test "a failed build names the author's files" {
+    provide { std.sys.MemFs } {
+        path_fixture()?
+        path_put("/games/Über mine/src/nest.blood", "")?
+        for (home, at, own) in [("../games/Über mine", "games/nest", "/games/Über mine"), ("tests/games/nest", "checks/games/nest", "tests/games/nest"),
+            ("examples/nest", "examples/nest", "examples/nest")] {
+            let job = player_job("/repo", html_json("{\"name\":\"nest\",\"home\":\"$home\"}"), "web", "")
+            let stage = PlayerStage { files: Map.new<str, str>(), members: [], at: at.clone(), deps: [] }
+            assert player_own(job, stage, "--> $at/src/nest.blood:3:20") == "--> $own/src/nest.blood:3:20"
+        }
+    }
+}
+
 test "a build stages the game, its packages and what the target needs" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
