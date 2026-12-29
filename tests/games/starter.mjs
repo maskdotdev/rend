@@ -191,6 +191,8 @@ async function takenHome(artifact) {
       const tab = await browser.newPage(), failures = []
       tab.on("pageerror", error => failures.push(error))
       await tab.goto(pathToFileURL(page).href)
+      // The page asks for the key once it hears it. An earlier press would be lost.
+      await tab.locator("#note", { hasText: "Press Space to start" }).waitFor()
       const best = () => tab.evaluate(key => Number(localStorage.getItem(key)), key)
       const saved = async file => {
         // V has nothing to save before the first tick, which a busy computer can delay. Then it is pressed again.
