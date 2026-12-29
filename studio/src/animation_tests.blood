@@ -149,6 +149,19 @@ test "timeline previews and scrubbing are local, strokes change one frame and pa
     }
 }
 
+test "the first pose lasts one interval from pressing play" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = fresh_studio()
+        let cmds = ui.Cmds.new<Msg>()
+        s.project.animate(little_loop()?)?
+        s.action(.Art(.Open), mut cmds)?
+        s.action(.Art(.Time(.Toggle)), mut cmds)?
+        let start = s.art.time.last
+        s.frame(start + 100000000)?
+        assert s.active_frame() == 1
+    }
+}
+
 test "the importer keeps a bad grid editable without committing a stale preview" {
     provide { std.sys.MemFs } {
         let s = fresh_studio()

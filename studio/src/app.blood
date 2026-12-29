@@ -181,6 +181,7 @@ fn Studio.action(mut s: Studio, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         }
         .Release | .Focus(_) | .Frame => {}
     }
+    if s.art.time.playing && s.art.time.last == 0 { s.art.time.last = std.sys.Clock.now() }
     if s.running() && !keys {
         cmds.focus(ui.key("root").child("body").child("work").child("center").child("strip").child("stage"))
     }
