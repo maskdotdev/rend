@@ -7,15 +7,6 @@ import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { promisify } from "node:util"
 import { chromium } from "playwright"
-import {
-  create,
-  sign,
-  withdraw,
-  openInstallation,
-  contractOf,
-  feedSource,
-  openPage,
-} from "../tools/pixels/updates.mjs"
 const exec = promisify(execFile)
 export async function packages() {
   const dir = await mkdtemp(".rend/site/stock-")
@@ -78,29 +69,21 @@ async function fixedFrame(browser, path) {
   }
 }
 
-export async function trial(project, base, revision) {
+// The signing, the installation and the confirmed launch are ./rend ota game.
+export async function trial(name, base, revision) {
   const dir = await mkdtemp(resolve(".rend/site/trial-"))
-  const publisher = join(dir, "publisher")
-  let installation, browser
+  const ota = async (command, ...args) => {
+    const all = ["ota", "game", command, ...args, "--dir", join(dir, "ota"), "--json"]
+    const ran = await exec("./rend", all, { timeout: 120000 }).catch((e) => e)
+    if (!ran.stdout) throw Error(ran.stderr || ran.message)
+    const said = JSON.parse(ran.stdout)
+    if (said.error) throw Error(said.error)
+    return said
+  }
+  let browser
   try {
-    const key = await create(publisher)
-    installation = await openInstallation({
-      dir: join(dir, "installed"),
-      name: project.name,
-      target: "web",
-      key,
-      contract: contractOf(project),
-    })
+    await ota("create", name)
     browser = await chromium.launch()
-    const source = feedSource(publisher)
-    const launch = async (release) => {
-      const session = await openPage(browser, release)
-      try {
-        return session.receipt
-      } finally {
-        await session.close()
-      }
-    }
     const log = []
     const file = join(dir, "Quiver.html")
     for (const [expected, bytes] of [
@@ -110,16 +93,15 @@ export async function trial(project, base, revision) {
     ]) {
       if (bytes) {
         await writeFile(file, bytes)
-        await sign(publisher, project, { web: file })
-      } else await withdraw(publisher, project.name, 1)
-      const result = await installation.activate({ source, launch })
-      const { sequence, outcome, presented } = result
+        await ota("sign", name, "--page", file)
+      } else await ota("rollback", name, "1")
+      const { sequence, outcome, presented, path, reason } = await ota("activate", name)
       if (outcome !== expected || !presented)
-        throw Error("Trial " + outcome + ": " + (result.reason || "no confirmed frame"))
+        throw Error("Trial " + outcome + ": " + (reason || "no confirmed frame"))
       const restored = bytes || base
-      if (!restored.equals(await readFile(result.path)))
+      if (!restored.equals(await readFile(path)))
         throw Error("Installed bytes differ from the proposed build")
-      const checkpoint = await fixedFrame(browser, result.path)
+      const checkpoint = await fixedFrame(browser, path)
       if (outcome === "withdrawn" && checkpoint.frameHash !== log[0].frameHash)
         throw Error("The restored game drew a different frame at seed 2, tick 30.")
       log.push({ sequence, outcome, presented, bytes: restored.length, sha256: hash(restored), ...checkpoint })
@@ -127,7 +109,6 @@ export async function trial(project, base, revision) {
     return log
   } finally {
     await browser?.close()
-    await installation?.close()
     await rm(dir, { recursive: true, force: true })
   }
 }

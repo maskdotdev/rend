@@ -1,0 +1,119 @@
+namespace projects
+
+/// What misuse the command line reports.
+priv fn updates_misuse(line: str) -> str { try { let ask = updates_asked(line.split(" "))?; "took ${ask.command}" } catch { Invalid { message } => message } }
+
+test "ota game: misuse is explained before anything is touched" {
+    let cases: Vec<(str, str)> = [
+        ("--json", "Choose a command from create, sign, activate, play, rollback, status"),
+        ("publish probe", "Choose a command from create, sign, activate, play, rollback, status"),
+        ("create", "create needs the name or the folder of a game"),
+        ("rollback probe", "rollback needs one sequence"), ("rollback probe 0", "rollback needs one sequence"),
+        ("rollback probe 01", "rollback needs one sequence"), ("rollback probe 1 2", "rollback needs one sequence"),
+        ("rollback probe 1234567890123456", "rollback needs one sequence"),
+        ("status probe x", "Unexpected 'x'"),
+        ("sign probe --targets ios", "Choose --targets from macos, web"), ("sign probe --targets web,", "Choose --targets from macos, web"),
+        ("activate probe --target ios", "Choose --target from macos, web"),
+        ("play probe --browser ie", "Choose --browser chromium or webkit"),
+        ("play probe --target macos --browser webkit", "--browser is only for --target web"),
+        ("sign probe --browser webkit", "sign does not accept --browser"), ("sign probe --target web", "sign does not accept --target"),
+        ("sign probe --targets macos --page a.html", "--page is only for --targets web"), ("activate probe --page a.html", "activate does not accept --page"),
+        ("create probe --targets web", "create does not accept --targets"), ("status probe --targets web", "status does not accept --targets"),
+        ("play probe --dir", "--dir needs a value"), ("play probe --port 3", "ota game has no --port option. See ./rend ota game GAME --help"),
+        ("help", "took help"), ("sign probe -h", "took help"),
+    ]
+    for (line, said) in cases { assert "$line: ${updates_misuse(line)}" == "$line: $said" }
+    let ask = updates_asked(["rollback", "probe", "3", "--dir=x", "--json"])?
+    assert ask.command == "rollback" && ask.game == "probe" && ask.sequence == 3 && ask.dir == "x" && ask.json
+    let signs = updates_asked(["sign", "probe", "--targets", "web,macos", "--page", "a.html"])?
+    assert std.text.join(signs.targets, " ") == "web macos" && signs.page == "a.html" && signs.target == "web" && signs.browser == "chromium"
+}
+
+test "ota game: a result is one line of JSON or a short table" {
+    let done = Outcome { outcome: "rolled-back", sequence: .Some(2), high: .Some(3), revision: "abc", reason: "bad \"rules\"" }
+    assert updates_text(updates_outcome(done), true) ==
+        "{\"ok\":true,\"outcome\":\"rolled-back\",\"sequence\":2,\"highWater\":3,\"revision\":\"abc\",\"save\":null,\"reason\":\"bad \\\"rules\\\"\"}\n"
+    assert updates_text(updates_outcome(done), false) == "rolled-back\n  sequence    2\n  highWater   3\n  revision    abc\n  reason      bad \"rules\"\n"
+    let known = updates_object([("ok", .Bool { value: true }), ("outcome", string_value("installed")), ("installed", updates_object(updates_known(done))), ("offered", .Null)])
+    assert updates_text(known, false) == "installed\n  installed   {\"sequence\":2,\"highWater\":3,\"revision\":\"abc\",\"save\":null}\n"
+}
+
+/// The outcomes that were printed since the last time, such as "updated 3 -, started 3 2".
+priv fn updates_heard() -> str needs { std.sys.Stdio.CaptureControl } {
+    let out: Vec<str> = []
+    for line in (std.sys.Stdio.CaptureControl.stdout_text() ?? "").split("\n") {
+        if line == "" { continue }
+        let said = std.json.Value.parse(line) ?? .Null
+        out.push("${explain_text(said, "outcome")} ${explain_text(said, "sequence")} ${explain_text(said, "save")}${explain_text(said, "reason")}".trim().clone())
+    }
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.text.join(out, ", ")
+}
+
+priv const UPDATES_EARN: str = "window.earn = () => localStorage.setItem('rend.lamp', Number(localStorage.getItem('rend.lamp')) + 1)"
+
+/// Plays through good and bad releases and returns everything that was said.
+priv fn updates_follow(kind: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { Invalid, Unshown } {
+    let made = lab_new()?
+    defer lab_end(move made)
+    let dir = made.dir.clone()
+    let feed = "$dir/publisher"
+    let lamp = release_lamp()
+    let browser = page_browser(kind, false)?
+    let ask = UpdatesAsk { command: "play", browser: kind.clone(), json: true, hidden: true }
+    let earn = "function () { earn() }"
+    let said: Vec<str> = []
+
+    let _ = lab_offer(dir, probe_page(lamp, 1, UPDATES_EARN), lamp, LAB_LATER)?
+    let it = lab_open(dir)?
+    defer installation_close(move it)
+    let _ = installation_activate(mut it, feed) { one => client_trial(ask, browser, one) }?
+    let play = Playing { ask, feed: feed.clone(), watched: browser.clone(), hidden: browser }
+    defer updates_leave(move play)
+    updates_begin(mut it, mut play)?
+    said.push(updates_heard())
+    let first = play.client.pages[0].child.pid()
+    let _ = page_look(mut play.client.pages[0], earn, PAGE_ANSWER)?
+    said.push("${updates_turn(mut it, mut play)?} ${updates_heard()}")
+
+    // A failed trial does not replace the running page.
+    let _ = lab_offer(dir, probe_page(lamp, 2, "throw new Error('bad rules')"), lamp, LAB_LATER)?
+    said.push("${updates_turn(mut it, mut play)?} ${updates_heard()} ${play.client.pages[0].child.pid() == first}")
+    let _ = page_look(mut play.client.pages[0], earn, PAGE_ANSWER)?
+    let _ = lab_offer(dir, probe_page(lamp, 3, UPDATES_EARN), lamp, LAB_LATER)?
+    said.push("${updates_turn(mut it, mut play)?} ${updates_heard()} ${play.client.pages[0].child.pid() == first}")
+    let _ = page_look(mut play.client.pages[0], earn, PAGE_ANSWER)?
+    let _ = publisher_withdraw(feed, "lamp", 1, LAB_LATER)?
+    said.push("${updates_turn(mut it, mut play)?} ${updates_heard()}")
+
+    // What is wrong with a feed is said once.
+    let _ = build_rename("$feed/feed/state.json", "$dir/state.json")?
+    said.push("${updates_turn(mut it, mut play)?} ${updates_heard().starts_with("refused")}")
+    said.push("${updates_turn(mut it, mut play)?} ${updates_heard()}")
+    let _ = build_rename("$dir/state.json", "$feed/feed/state.json")?
+
+    // Progress in the last moment before the window closes is not lost.
+    let _ = page_look(mut play.client.pages[0], "function () { earn(); earn() }", PAGE_ANSWER)?
+    probe_shut(mut play.client.pages[0])?
+    said.push("${updates_turn(mut it, mut play)?} ${updates_heard()} ${lab_word(installation_told(it, "left"))}")
+    std.text.join(said, "\n")
+}
+
+@tag("browser")
+@timeout(ms: 120000)
+test "ota game: an open game follows its feed and keeps progress made during a trial" {
+    let said = r#"started 1
+true 
+true rolled-back 1 1Error: bad rules true
+true updated 3 2, started 3 2 false
+true withdrawn 4 3, started 4 3
+true true
+true 
+false  left 4/4 5"#
+    provide { std.sys.Host } {
+        provide { std.sys.Stdio.Capture } {
+            for kind in ["chromium", "webkit"] { assert updates_follow(kind)? == said }
+        }
+    }
+}
