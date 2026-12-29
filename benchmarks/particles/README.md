@@ -172,3 +172,32 @@ Two conditions accounted for 44 of the 53 additional misses at 60 Hz. We repeate
 ### Correctness
 
 All 50,400 simulation states and interpolated draw lists matched across two layouts and seven recordings. All 800 fixed Metal pictures matched byte for byte. Forced stalls in Particles and Riftfall preserved the world and each of 12,970 submitted lists at its actual blend. The stripped Particles executable grew by 16 bytes. A separate build at `59c6ca2` passed the replay, image and pacing checks. Timings above use only the pinned builds. Physical older devices, energy use and end-to-end input latency remain unmeasured.
+
+## GPU cost behind opaque walls
+
+On 29 December 2026 we compared `7bc9ff97` and `577f0e70` on the same M5 Pro with Blood 0.0.26. Rebuilding with the merged tools at `51324c13` and `2193e803` reproduced all 212 checked files across the two builds. These results use the same 25 pictures per scene on each side.
+
+Blood can reject a whole shape within the shared area of overlapping panels. On Metal, dense lists can also skip parts of a shape that disappear behind opaque solids. The [drawing rules](../../docs/drawing.md) explain when each path applies. To check both against unmasked pictures, run `node --test tests/pixels/paint.mjs` and, on a Mac, `node tests/pixels/metal.mjs masks`.
+
+### Offscreen Metal at 3024 × 1701
+
+| Scene | Mean draws per picture | Screen areas painted | GPU time per picture | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Four staggered walls | 3,204 → 3,204 | 36.38 → 15.99 | 8.304 → 3.917 ms | 2.12× |
+| Six joined walls | 1,676 → 1,676 | 13.26 → 10.84 | 2.710 → 2.197 ms | 1.23× |
+| Eight staggered walls | 4,602 → 4,602 | 62.42 → 17.09 | 10.614 → 3.315 ms | 3.20× |
+| Shutters closed | 5,289 → 5 | 95.92 → 0.37 | 26.053 → 0.097 ms | 269.28× |
+| Shutters open one stage pixel | 5,415 → 5,415 | 111.37 → 3.01 | 30.299 → 2.409 ms | 12.58× |
+| Moving shutters | 5,416 → 3,304 | 143.79 → 86.34 | 40.867 → 28.908 ms | 1.41× |
+
+The times are medians of eight block medians, with 50 timed command buffers per block and build. The ratios use unrounded times. A separate pass counted samples passing the Metal visibility test and divided by the number of screen pixels. This counts overlapping layers repeatedly. In a repeat with both library and submission order balanced, the three wall scenes were faster in all 108 pairs across widths of 320, 1280 and 3024.
+
+The last three rows use the same supplementary shutter fixture on both engines. The 269× case requires complete cover. Blood kept the background, two panels and two foreground effects. When a gap opened, the GPU had to draw the light through it. Frame rates, simulation speed and whole games do not scale by these ratios.
+
+The short wall and translucent veil initially took 3.8% and 6.9% longer on the GPU. Both kept the same input and coverage. In 32 additional pairs per control, the median changes within pairs were −0.02% for the short wall, +1.16% for the veil, −0.43% for the open stream and −0.12% for small particles. The veil was faster in only 12 of those 32 pairs. Repeats with two copies of the same renderer also varied.
+
+### CPU and replay controls
+
+The Mac prepared four, six and eight walls in 18.9%, 20.4% and 16.0% less CPU time. The iPhone SE simulator took 17.9%, 19.5% and 15.3% less. The Android 11 emulator took 22.6%, 20.0% and 16.9% less. Each comparison used 12 trials of 1,000 draws after 200 warm-up steps. All three ran on the same Mac.
+
+The stock and eight-wall recordings matched at all 50,400 simulated steps and their interpolated pictures. All 1,650 Metal particle pictures and 550 OpenGL ES pictures per virtual phone matched byte for byte. Two Riftfall recordings replayed 10,217 inputs and matched all 300 Metal pictures. Neither recording used the mask. Drawing on the CPU took 5.8% and 6.4% less time. The GPU timings for both stayed within 2% in the 3024 × 1701 repeat.
