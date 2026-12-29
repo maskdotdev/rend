@@ -148,7 +148,9 @@ priv fn app_flags(root: str, project: std.json.Value, ask: AppAsk, include: str,
     if ask.practice { out.push("-DREND_TYPED_PRACTICE") }
     if draw_truthy(field(presentation, "clips")) { out.push("-DREND_CLIPS") }
     if quads {
-        for flag in ["-DREND_PACKED", "-DREND_QUADS", "-I", mac.clone(), "$mac/pixel_quads.m", "$mac/image.c"] { out.push(flag.clone()) }
+        // A Metal player calls hundreds of Objective-C selectors. Compact arm64 stubs
+        // share the dispatch tail and can save a whole 16 KiB page in a small game.
+        for flag in ["-DREND_PACKED", "-DREND_QUADS", "-Wl,-objc_stubs_small", "-I", mac.clone(), "$mac/pixel_quads.m", "$mac/image.c"] { out.push(flag.clone()) }
     } else if shown {
         for flag in ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION"] { out.push(flag.clone()) }
         if explain_text(project, "renderer") == "sprites" { out.push("-DREND_SPRITES") }
