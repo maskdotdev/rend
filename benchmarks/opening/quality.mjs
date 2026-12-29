@@ -3,7 +3,7 @@
 // any timing. Compares the browser's own picture of the page with the source
 // averaged by covered area at the size on the screen, and with the first page.
 import assert from "node:assert/strict"
-import { writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
@@ -55,16 +55,26 @@ function decode(png) {
   return (x, y, c) => rows[y * stride + x * channels + c]
 }
 
+if (option("--out")) mkdirSync(option("--out"), { recursive: true })
 const ideal = reference(), shots = {}
 console.log("left: mean absolute error against the averaged source, PSNR. right, left: largest and mean difference from the first page")
 const browser = await engine.launch(engine.name() === "chromium" ? { args: ["--enable-gpu", ...(process.platform === "darwin" ? ["--use-angle=metal"] : [])] } : {})
 try {
   for (const [name, file] of pages) {
     const page = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT } })
-    await page.addInitScript(() => { window.meter = {}; window.pressDelay = 50 })
+    await page.addInitScript(() => {
+      window.meter = {}
+      window.pressDelay = 50
+      const add = window.addEventListener
+      window.addEventListener = function (type) { if (type === "keydown") window.attached = true; return add.apply(this, arguments) }
+    })
     await page.goto(pathToFileURL(resolve(file)).href + "?seed=2")
     if (await page.evaluate(() => !!document.documentElement.dataset.client)) await page.evaluate(() => meter.client)
-    else await page.keyboard.press("Space")
+    else {
+      // The page can finish loading before its player listens. Both edges in one tick open one room.
+      await page.waitForFunction(() => window.attached)
+      await page.evaluate(() => { for (const type of ["keydown", "keyup"]) dispatchEvent(new KeyboardEvent(type, { code: "Space" })) })
+    }
     await page.waitForTimeout(1500)
     assert.equal(await page.evaluate(() => failure.hidden), true, name)
     // Words of the player that lie over the picture belong to neither client.
