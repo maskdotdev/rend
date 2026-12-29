@@ -32,7 +32,7 @@ With Blood and a native compiler you can list games, [play a script or a bot](do
 
 ## Choose a game
 
-To start your own project, [copy Lantern](docs/first-game.md). Steer a moth through a moonlit forest, change the rules, replay a run and export a single page you can play offline.
+To start your own project, [copy Lantern](docs/first-game.md). Steer a moth through a moonlit forest, change the rules, turn a recorded loss into a win and export a single page you can play offline. When a command fails, it names your file, the line and what to do next, also [as JSON](docs/first-game.md#when-a-command-fails).
 
 Use `./rend games` to see the playable projects, recording formats and agents. Every [game session](docs/games.md) supports the same development commands whether it draws pixels, sprites or a shader stage.
 

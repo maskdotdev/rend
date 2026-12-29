@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
@@ -196,8 +196,36 @@ try {
     assert.equal(actual.height, frame.height)
     assert(frame.data.equals(actual.data), "Studio and the exported game differ at tick " + tick)
   }
-  assert.equal(game("playtest", name, "--policy", "climber", "--seed", "7").outcome, "win")
+  const climber = ["playtest", name, "--policy", "climber", "--seed", "7"], won = game(...climber)
+  assert.equal(won.outcome, "win")
   console.log("Edited Blood export won, replay verified and all pixels matched at ticks 0 and 24")
+
+  // Break one exported line by hand. The failed export names it, Studio says which object it is and what it wrote,
+  // and the repaired source builds and plays the same without Studio.
+  const level = join(output, name, "src/level.blood"), written = readFileSync(level, "utf8"), scene = readFileSync(file)
+  writeFileSync(level, "// Mine\n" + written.replace("id: 5, kind: .Platform", "id: 5, kind: .Platfrom"))
+  const failed = spawnSync("./rend", ["export", name, "--version", "1", "--json"], { cwd: dir, env, encoding: "utf8" })
+  assert.equal(failed.status, 1, failed.stderr)
+  const problem = JSON.parse(failed.stdout), broken = readFileSync(level, "utf8").split("\n")
+  assert.equal(realpathSync(problem.file), realpathSync(level))
+  assert.match(broken[problem.line - 1], /Platfrom/)
+  await session(process.argv.includes("--window"), async call => {
+    const find = async place => (await call("studio_code", { code: `return locate(${place})` })).result
+    const spot = await find(JSON.stringify(problem.next))
+    assert.deepEqual([spot.part, spot.line, spot.id, spot.kind, spot.matches], ["level", problem.line, 5, "platform", false])
+    const own = await find(spot.id)
+    assert.deepEqual([own.text, own.line], [spot.text, problem.line - 1])
+    assert.match(await call("studio_code", { code: "return locate('mesa/src/world.blood:9')" }, true), /exported file/)
+    broken[problem.line - 1] = spot.text
+    writeFileSync(level, broken.join("\n"))
+    assert.equal((await find(JSON.stringify(problem.next))).matches, true)
+    assert.equal((await call("studio_code")).revision, 1)
+  }, "2025-11-25", ["--mcp"])
+  assert.equal(readFileSync(level, "utf8"), "// Mine\n" + written)
+  assert.deepEqual(readFileSync(file), scene)
+  assert.deepEqual(game(...climber), won)
+  assert.equal(game("export", name, "--version", "1", "--json").exports.length, 1)
+  console.log("An export error led to its object, and the repaired source built and played the same without Studio")
 
   // The border and the enclosed highlight use the same white. A global color key would erase both.
   const data = Buffer.alloc(96 * 96 * 4, 255)

@@ -126,6 +126,20 @@ The exported package includes `package.blood`, `export.json`, the edited `src/le
 
 An export is a snapshot. You can hand-edit it and keep using Rend without Studio. Studio opens its JSON projects and does not import changes from Blood. Each export needs a fresh folder to protect hand edits. Use a lowercase letter followed by lowercase letters or digits, up to 32 characters, avoiding reserved names. The standalone binary defaults to `examples/` in its working directory, or to `rend-games` in your home folder when it starts in the root folder, as Finder does. Set `--output /path/to/games` to choose the parent directory. For a game [outside the checkout](../docs/games.md#keep-a-game-in-its-own-folder), use its full path in place of the name, for example `./rend run /path/to/games/sunridge --target web`.
 
+### Find what an error came from
+
+When a build of an exported game names a line, Studio can say which object or animation frame that line belongs to.
+
+```sh
+./rend export sunridge --version 1 --json
+```
+
+1. Open **Export code** and paste the error or its `next` text into **Find an error**. A short place such as `src/level.blood:10` also works.
+2. The bar shows the object, such as `level.blood:10 · platform 5`, and the line as Studio writes it. **changed after export** means that somebody edited that line in the exported file.
+3. Press **Enter** or **Show in scene** to select the object, or **Show frame** to open the drawing. You can also click an object's line in the listing.
+
+Studio never writes into an exported game. Correct the line there, with Studio's text if you want it back, or change the scene and export under a new name. Either way the game builds from its source with `./rend`, and Studio can stay closed. For `world.blood` and `scene.blood` there is no object to show, so Studio names the line to correct.
+
 ## Work with an agent
 
 Have your MCP client launch Studio. Close any existing Studio window on that project first. A file lock gives one process ownership, and the human and agent then share that process, document and undo history. The window shows **MCP** while connected.
@@ -172,6 +186,15 @@ To skip the review step, include the code in a commit. This example changes ever
 {"code":"play() step(2,16) local p=step(6,1) return p.tick,p.x,p.y"}
 {"commit":true,"revision":2,"code":"export('mesa')"}
 ```
+
+`locate` answers the same question as [**Find an error**](#find-what-an-error-came-from). Give it the `next` text of a failed `./rend export GAME --json`, or an object's ID to learn its line.
+
+```jsonl
+{"code":"return locate('Correct /home/mina/Games/mesa/src/level.blood:10 and run the same command again')"}
+{"code":"return locate(5)"}
+```
+
+The reply has `part`, `line`, `id` and `kind`, or `frame` and `y` for a line of a sprite. `text` is the line as Studio writes it. `matches` is false when the exported line is different now.
 
 Use `help` with `scene`, `sprite`, `animation`, `play` or `export` for examples. Frames start at 1 and pixel coordinates start at 0. Use `return` to send back JSON values from the [script API](code.lua). Multiple return values become an array. Request one final PNG with `show('scene')`, `show('sheet')` or `show(2)`. A script can inspect the scene, a playtest or generated source and return just a count, a list of IDs or a short excerpt.
 
@@ -244,7 +267,7 @@ node tests/studio-app.mjs --open
 python3 tests/studio-x11.py
 ```
 
-The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, converts an image, reopens the project, builds the courier, still and animated exports through Rend and compares every pixel at frame boundaries and the loop restart. It also checks private scripts, committing a preview after removing its source, error recovery, response sizes and resource limits. The `--window` variant opens a native window and needs a display.
+The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, converts an image, reopens the project, builds the courier, still and animated exports through Rend and compares every pixel at frame boundaries and the loop restart. It breaks an exported line, follows the failed export back to its object and builds the repaired source without Studio. It also checks private scripts, committing a preview after removing its source, error recovery, response sizes and resource limits. The `--window` variant opens a native window and needs a display.
 
 The [Mac app test](../tests/studio-app.mjs) builds the app, unzips it in another folder, checks its signature and contents and exports a game from the root folder. `--open` also starts it as Finder does. It does not contact Apple.
 

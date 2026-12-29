@@ -47,7 +47,7 @@ fn code_help(topic: str) -> str fails { Refusal } {
         "sprite" => "frame(i) → {palette,rows}. Frames start at 1 (default), pixels at (0,0). A–P index shared hex colors. Dot erases. pixel(i,x,y,'A'), color('A','#45D396'), replace(i,rows). sprite{palette={'#FF3456'},rows={'.A.','AAA'}} replaces all frames. image{file='a.png',size=32,colors=12} converts a single image. reset() restores courier. show(1) for frame PNG. Use help animation for sheets."
         "animation" => "animation() → frames, fps, width, height, columns, rows, colors, custom, revision, optional holds. sheet{file='run.png',columns=4,rows=2,fps=10} imports left to right from --images. Optional count, gap, margin, size, colors, remove_background, trim, outline. 2–64 frames, up to 64×64 px. duplicate(i), move(i,to), delete(i), columns(n), fps(1–60). Frames start at 1. hold(i,n) shows frame i for n intervals (1–60, default 1). At 10 fps hold(2,3) lasts 300 ms. show('sheet') or show(i) returns one PNG."
         "play" => "play() restarts paused. pause() pauses an active run. step(keys,ticks) advances 1–600 ticks at 60 Hz. Each returns {tick,frame,x,y,keys,can_jump,remaining,outcome,...}. Keys left=1 right=2 jump=4. Add to combine. stop() returns to editing. show('scene') returns one final PNG. Example: play() step(2,16) local p=step(6,1) return p.x,p.y. Runs are private unless committed."
-        "export" => "source('level' or 'sprite',name) returns Blood inside the script. Return just a slice, e.g. return source('sprite','mesa'):sub(1,180). export('mesa') alone with commit=true and revision writes a new game under --output. Choose a fresh lowercase name. Export and history commands cannot be combined with edits."
+        "export" => "source('level' or 'sprite',name) returns Blood inside the script. Return just a slice, e.g. return source('sprite','mesa'):sub(1,180). locate(text) → part, line, id, kind, frame, y, matches, text for an error or 'mesa/src/level.blood:10'. locate(5) finds object 5. text is the line as Studio writes it. matches=false means the exported file was edited. export('mesa') alone with commit=true and revision writes a new game under --output. Choose a fresh lowercase name. Export and history commands cannot be combined with edits."
         _ => fail Refusal { message: "Choose scene, sprite, animation, play or export." }
     }
 }
@@ -76,6 +76,10 @@ fn ScriptRun.dispatch(mut run: ScriptRun, p: Project, images: str, busy: bool,
         "frame" => {
             let index = run.next.player.index(arg.as_u64()?)?
             return std.json.encode(run.next.player.frame(index).editable().drawing())
+        }
+        "locate" => {
+            if arg.kind()? == .Number { return std.json.encode(run.next.line_of(arg.decode<u32>()?)?) }
+            return std.json.encode(run.next.locate(p.output, arg.as_str()?)?)
         }
         "source" => {
             if run.sources >= 4 { fail Refusal { message: "Read up to four source files per call." } }
