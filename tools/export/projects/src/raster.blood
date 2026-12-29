@@ -13,7 +13,11 @@ priv fn raster_program(root: str, project: std.json.Value) -> RasterProgram need
     let vertex = packet_read(root, files.vertex)?
     let own = build_hex(std.crypto.sha256(vertex)) != stock[..24]
     let parts: Vec<(str, str)> = []
-    let smooth = sprites || single_number(project, "width") != 960 || single_number(project, "height") != 540
+    // Every player smooths the background when the program asks for the size of the stage. The standard vertex shader does
+    // for any size but 960 x 540, as packet.blood packs it.
+    let smooth = if draw_truthy(field(field(project, "presentation"), "vertex")) {
+        own && std.text.from_utf8_lossy(packet_code(root, files.vertex, 0, false)?).contains("uStage")
+    } else { sprites || single_number(project, "width") != 960 || single_number(project, "height") != 540 }
     for file in files.fragment {
         let text = std.text.from_utf8_lossy(packet_code(root, file, 0, false)?)
         if text.contains("uStage") { smooth = true }

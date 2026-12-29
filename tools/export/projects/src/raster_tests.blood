@@ -10,7 +10,7 @@ test "the native rasterizer follows the source of both shaders and refuses input
         let other = assess_with(raw, "presentation", shaders)
         assert raster_program(root, other)?.code != stage.code
         let own = raster_program(root, assess_with(raw, "presentation", assess_with(shaders, "vertex", string_value("@examples/fractara/shaders/stage.vert"))))?
-        assert own.own && own.code.contains("fn vertex_main(")
+        assert own.own && own.smooth && own.code.contains("fn vertex_main(")
         let vertex = assess_with(shaders, "vertex", string_value("@engine/shaders/quads.vert"))
         let refused = try {
             let _ = raster_program(root, assess_with(raw, "presentation", vertex))?

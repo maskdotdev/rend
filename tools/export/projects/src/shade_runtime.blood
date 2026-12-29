@@ -1,5 +1,5 @@
-// The part of a translated shader that is the same for all of them. The mathematics is that of tools/shade/compile.mjs,
-// step by step, so that both draw the same pixels.
+// The part of a translated shader that is the same for all of them. Its steps are fixed,
+// so that every computer draws the same pixels.
 namespace projects
 
 /// A shader works on a square of 2 x 2 pixels at once, one in each lane: top left, top right, bottom left and bottom

@@ -22,7 +22,7 @@ const words = (...data) => new Uint32Array(data)
 const both = words(4, 4, 0, 1, 1, 2)
 
 try {
-  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
+  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib",
     "platform/course", "platform/quads", "tools/preview", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }

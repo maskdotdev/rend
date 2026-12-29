@@ -50,8 +50,7 @@ node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
 check_phase 'Typed worlds'
 node tests/pixels/worlds.mjs
 check_phase 'Shaders, devices and renderer tests'
-node tests/shade/native.mjs
-node --test tests/shade/painter.mjs tests/shade/metal.mjs
+node --test tests/shade/png.mjs tests/shade/metal.mjs
 node --test tests/pixels/closeups.mjs tests/pixels/motion.mjs
 node --test tests/bundle/check.mjs
 node --test tests/wasm/check.mjs

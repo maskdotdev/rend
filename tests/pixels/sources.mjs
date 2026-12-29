@@ -33,7 +33,7 @@ const comet = manifest("comet", `
     Dep { name: "rend" }, Dep { name: "orbit" }`, `, test_deps: [Dep { name: "verify", source: .Blood }]`)
 
 function fixture() {
-  for (const path of ["rend", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade", "platform/web"]) {
+  for (const path of ["rend", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "platform/web"]) {
     cpSync(join(root, path), join(dir, path), { recursive: true })
   }
   put("workspace.blood", listed)

@@ -14,7 +14,8 @@ import { readGame } from "../../tools/export/project.mjs"
 import { fork } from "./reference-fork.mjs"
 import { playtest, replay } from "../../tools/pixels/agent.mjs"
 import { native, out, web } from "../../tools/pixels/build.mjs"
-import { camera } from "../../tools/pixels/camera.mjs"
+import { quadCamera } from "../../tools/pixels/camera.mjs"
+import { pictures as painted } from "../../tools/pixels/pictures.mjs"
 import { connect, machine } from "../../tools/pixels/machine.mjs"
 
 const { values: options, positionals } = parseArgs({ allowPositionals: true, options: { players: { type: "boolean" } } })
@@ -242,7 +243,7 @@ function readPng(path) {
 
 // Compares each PNG with the pixels of a separate machine that plays only that far.
 async function checkFrames(project, tape, parent, file) {
-  const { name, width, height } = project, view = await machine(project, true), pictures = [], shown = await camera(project, view)
+  const { name, width, height } = project, view = await machine(project, true), pictures = [], frames = []
   const moments = [0, parent.length >> 1, parent.length - 1, undefined]
   const path = at => file(`frame-${at ?? "end"}.png`)
   const [plain, ...reports] = await Promise.all([rend("replay", name, tape), ...moments.map(at =>
@@ -255,9 +256,14 @@ async function checkFrames(project, tape, parent, file) {
     assert.equal(view.codec.worldHash(view.s), (moment ?? plain).hash)
     const picture = readPng(path(at))
     assert.deepEqual([picture.width, picture.height], [width, height])
-    assert.ok(picture.pixels.equals(shown()), `${name} saved other pixels at ${at ?? "the end"}`)
+    frames.push(Buffer.from(view.draw()))
     pictures.push(picture.pixels)
   }
+  await painted(project, async paint => {
+    const quads = project.presentation?.quads && await quadCamera(project)
+    const draw = quads ? frame => quads(new Uint32Array(frame.buffer, frame.byteOffset, frame.length / 4), width, height) : paint ?? (frame => frame)
+    for (const [i, at] of moments.entries()) assert.ok(pictures[i].equals(await draw(frames[i])), `${name} saved other pixels at ${at ?? "the end"}`)
+  })
   assert.ok(!pictures[0].equals(pictures[3]), "the first and final frames should differ")
 
   // One moment on a sheet is the world of the frame. Several may come in any order.

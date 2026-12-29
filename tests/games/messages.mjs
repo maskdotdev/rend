@@ -24,7 +24,7 @@ const first = batch(16, 1, 2, 17, 1, 3), second = batch(18, 0)
 const rows = [first, null, second, null, batch(0xffffffff, 3, 5, 6, 7)]
 
 async function check() {
-  for (const file of ["rend", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
+  for (const file of ["rend", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib",
     "platform/course", "tools/preview", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }

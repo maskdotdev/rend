@@ -1,6 +1,6 @@
 // Turns a shader that shade_read.blood has read into Blood. Each number of a GLSL value becomes a variable of its own
 // with one lane for each of four neighboring pixels, and each GLSL function a function. Pixels that take another way
-// through the code are masked, as in tools/shade/compile.mjs.
+// through the code are masked.
 namespace projects
 
 /// One number in each lane: a name in the generated code or, with `known`, a constant with these bits.

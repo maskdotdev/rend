@@ -1,5 +1,5 @@
 // Draws the list of rend.Canvas with Metal. docs/drawing.md describes the list and the rules for every pixel, and
-// platform/web/quads.mjs is the same renderer for a browser. tools/shade/metal.mjs translates the shaders for the build.
+// platform/web/quads.mjs is the same renderer for a browser. metal.blood translates the shaders for the build.
 #import <Metal/Metal.h>
 #include "pixel_quads.h"
 #include "../../desktop/quad_art.h"
