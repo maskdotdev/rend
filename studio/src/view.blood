@@ -71,8 +71,10 @@ fn fitted_title(mut v: ui.View<Msg>, title: str, width: f32) -> str {
 
 fn header(s: Studio, mut v: ui.View<Msg>, compact: bool) {
     let style = surface(mut v, SURFACE)
-    let title = fitted_title(mut v, s.title, v.width() - if compact { 780.0 } else { 860.0 })
-    v.row("header", ui.Box { h: .Fixed(64.0), gap: 10.0, pad: ui.Insets.xy(20.0,0.0), align: .Center, style }) { mut v =>
+    // A Mac window draws its three buttons over the first 69 points of the header.
+    let left = if std.os.target() == .MacOs { 82.0f32 } else { 20.0 }
+    let title = fitted_title(mut v, s.title, v.width() - left - if compact { 760.0 } else { 840.0 })
+    v.row("header", ui.Box { h: .Fixed(64.0), gap: 10.0, pad: ui.Insets { left, right: 20.0 }, align: .Center, style }) { mut v =>
         brand(mut v)
         if !compact || !s.art.active { label(mut v, "Rend Studio", TEXT, 17.0, 3) }
         v.spacer("brand-gap", .Fixed(5.0), .Fixed(1.0))

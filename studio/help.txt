@@ -3,6 +3,7 @@ Rend Studio
   ./rend studio [--project FILE] [--image FILE] [--output DIR]
   ./rend studio --mcp [--direct-tools] [--window] [--images DIR] [--project FILE] [--output DIR]
   ./rend studio build
+  ./rend studio app [--version N] [--out DIR]
   ./rend studio test [Blood test options]
 
 Open the Sunridge starter or an existing project. Edits save automatically.

@@ -5,11 +5,13 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { sources, syncFiles, workspace, writeFiles } from "../tools/pixels/sources.mjs"
+import { app, appOptions } from "./app.mjs"
 
 const [blood, command, ...args] = process.argv.slice(2)
 const root = fileURLToPath(new URL("../", import.meta.url))
 const home = join(root, ".rend/studio"), build = join(home, "build"), deps = join(home, "deps")
 const binary = join(home, "rend-studio")
+const patch = { linux: "studio/linux.patch", darwin: "studio/mac.patch" }[process.platform]
 const read = path => readFileSync(join(root, path), "utf8")
 const digest = bytes => createHash("sha256").update(bytes).digest("hex")
 const run = (cwd, program, ...argv) => execFileSync(program, argv, { cwd, stdio: ["ignore", 2, 2] })
@@ -22,10 +24,16 @@ function toolkit(lock, stamp) {
   if (!existsSync(ready)) {
     writeFiles(deps, new Map([["workspace.blood", workspace(["."])], ["package.lock", lock],
       ["package.blood", read("studio/deps/package.blood")]]))
-    run(deps, blood, "pkg", "fetch", "--frozen")
+    // --frozen refuses to download, so it only works on a computer that has the packages already.
+    // A plain fetch gets them and checks each against its hash. It must not choose others.
+    run(deps, blood, "pkg", "fetch")
+    if (readFileSync(join(deps, "package.lock"), "utf8") !== lock) throw Error("Fetching the UI packages changed studio/deps/package.lock")
     rmSync(join(build, "pkg"), { recursive: true, force: true })
     for (const [, hash, path] of members) cpSync(join(deps, ".blood/pkgs", hash), join(build, path), { recursive: true })
     if (process.platform === "linux") gpu()
+    // Patch only the staged Blood 0.0.19 hosts. Both smooth enlarged pictures, which blurs pixel art.
+    // The Linux backend also drops key releases and pointer modifiers.
+    if (patch) run(root, "git", "apply", "--no-index", "--directory=.rend/studio/build/pkg/ui", patch)
     writeFileSync(ready, "")
   }
   return members.map(([, , path]) => path)
@@ -46,9 +54,6 @@ function gpu() {
   const dir = join(build, "pkg/ui/linux/third_party")
   run(dir, "unzip", "-oqj", zip, "include/webgpu/*.h", "-d", "webgpu")
   run(dir, "unzip", "-oqj", zip, "lib/libwgpu_native.a")
-  // Patch only the staged Blood 0.0.19 host. Its Linux backend drops key releases
-  // and pointer modifiers. It also defaults to linear filtering, which blurs pixel art.
-  run(root, "git", "apply", "--no-index", "--directory=.rend/studio/build/pkg/ui", "studio/linux.patch")
 }
 
 // Only Studio links Lua. The exported games and normal Rend tools stay independent.
@@ -71,7 +76,7 @@ function lua() {
 function prepare() {
   const lock = read("studio/deps/package.lock")
   const stamp = digest([lock, read("studio/deps/package.blood"), read("studio/build.mjs"),
-    read("studio/linux.patch"), process.platform, process.arch].join("\n"))
+    patch ? read(patch) : "", process.platform, process.arch].join("\n"))
   const tests = command === "test"
   const { files, packages: game } = sources({ name: "sunridge", home: "studio/game" }, tests ? "tests" : "game")
   const kit = ["package.blood", "export.json", "src/world.blood", "src/scene.blood", "src/sprite.blood"]
@@ -90,7 +95,7 @@ function prepare() {
   constants.push("const LUA_LICENSE: str = " + literal(read("studio/deps/LUA-LICENSE.txt")))
   constants.push("const HELP: str = " + literal(read("studio/help.txt")))
   files.set("studio/package.blood", read("studio/package.blood"))
-  files.set("studio/code.c", read("studio/code.c"))
+  for (const path of ["studio/code.c", "studio/alert.c"]) files.set(path, read(path))
   // Studio is a native host with FFI. Only its game goes through the game resolver.
   for (const entry of readdirSync(join(root, "studio/src"), { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || entry.name.startsWith(".") || !entry.name.endsWith(".blood")) continue
@@ -101,7 +106,7 @@ function prepare() {
   files.set("studio/src/sources.blood", "namespace studio\n\n" + constants.join("\n") + "\n")
   const version = digest(stamp + JSON.stringify([...files]))
   const cache = join(home, "version")
-  if (command === "build" && existsSync(binary) && existsSync(cache) && readFileSync(cache, "utf8") === version) return
+  if (!tests && existsSync(binary) && existsSync(cache) && readFileSync(cache, "utf8") === version) return
   const packages = toolkit(lock, stamp)
   lua()
   // Keep the compiler cache and the UI packages between builds.
@@ -120,9 +125,11 @@ function prepare() {
 }
 
 try {
+  const options = command === "app" && appOptions(home, args)
   mkdirSync(home, { recursive: true })
   prepare()
   if (command === "build") console.log(binary)
+  if (options) console.log(app(root, binary, options).join("\n"))
 } catch (e) {
   console.error("rend studio: " + e.message)
   process.exitCode = 1

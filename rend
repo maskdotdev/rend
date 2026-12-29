@@ -510,7 +510,7 @@ if [ "${1:-}" = studio ]; then
     shift
     command -v node >/dev/null 2>&1 || die 'Building Studio needs Node.js 22.16 or newer.'
     case ${1:-} in
-        build|test) with_build_lock node "$root/studio/build.mjs" "$blood" "$@"; exit ;;
+        build|test|app) with_build_lock node "$root/studio/build.mjs" "$blood" "$@"; exit ;;
     esac
     with_build_lock node "$root/studio/build.mjs" "$blood" build >/dev/null
     if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && [ -S /mnt/wslg/.X11-unix/X0 ]; then

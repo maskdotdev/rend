@@ -1,0 +1,11 @@
+--- a/mac/shaders.metal.inc
++++ b/mac/shaders.metal.inc
+@@ -915,7 +915,7 @@
+     } else if (clip_reject(m.clip, pt)) {
+         discard_fragment();
+     }
+-    constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
++    constexpr sampler s(mag_filter::nearest, min_filter::linear, address::clamp_to_edge);
+     float4 c = tex.sample(s, in.uv);
+     float4 pm = (texels & 1u) != 0u ? c : float4(c.rgb * c.a, c.a);
+     float4 out_col = pm * float4(m.tint) * clip_cov;

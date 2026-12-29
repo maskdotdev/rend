@@ -2,7 +2,7 @@
 // Runs the launcher with fake compilers on PATH. Nothing is downloaded or built.
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -13,7 +13,8 @@ const ubuntu = version => `Ubuntu clang version ${version} (1ubuntu1)`
 
 // `programs` maps a name to what its --version prints. The system's own compilers stay off PATH.
 function host(t, programs, system = "Linux") {
-  const root = mkdtempSync(join(tmpdir(), "rend tools "))
+  // The launcher prints real paths, and the temporary folder of a Mac is behind a link.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rend tools ")))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const bin = join(root, "bin")
   mkdirSync(bin)
