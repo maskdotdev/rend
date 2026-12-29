@@ -480,6 +480,41 @@ test "overlapping walls cover a seam but never fill a gap or a missing corner" {
     }
 }
 
+test "offset walls cover their shared band but never the missing corners" {
+    for direction in 0..4 {
+        let c = staged()
+        let across = direction < 2
+        let a = if across { area(60, 20, 104, 112) } else { area(50, 10, 164, 84) }
+        let b = if across { area(156, 48, 104, 112) } else { area(106, 86, 164, 84) }
+        for _ in 0..128 { c.glow(around(160, 90, 28), 0x77443301, true) }
+        c.solid(area(137, 67, 46, 46), 0x336699aa)
+        // Both bounding corners of this glow lie on a wall. The other two are uncovered.
+        c.glow(around(160, 90, 64), 0xaa112233)
+        c.solid(if direction % 2 == 0 { a } else { b }, 0x224466ff)
+        c.glow(around(160, 90, 28), 0xbb337755)
+        c.solid(if direction % 2 == 0 { b } else { a }, 0x113355ff)
+        let made = std.perf.heap_allocs()
+        assert c.finish_list() && std.perf.heap_allocs() == made
+        assert c.drawn() == 4
+        assert c.quads[0].color == 0xaa112233 && c.quads[2].color == 0xbb337755
+    }
+}
+
+test "offset panels need both insets and two opaque sides" {
+    for layout in 0..5 {
+        let c = staged()
+        for _ in 0..16 { c.glow(around(160, 90, 28), 0xffee7722, true) }
+        c.stage(16)
+        let overlap = if layout < 3 { layout.to_i32() } else { 32 }
+        c.solid(area(64 * 16, 20 * 16, 96 * 16 + overlap, 112 * 16), 0x224466ff)
+        if layout == 4 { c.clip(area(164 * 16, 0, 156 * 16, 180 * 16)) }
+        c.solid(area(160 * 16, 48 * 16, 96 * 16, 112 * 16), if layout == 3 { 0x113355fe } else { 0x113355ff })
+        if layout == 4 { c.unclip() }
+        assert c.finish_list()
+        assert c.drawn() == (if layout == 2 { 2 } else { 18 })
+    }
+}
+
 test "a late narrow wall and a wide early one both trim glows in their own layer" {
     let c = staged()
     for _ in 0..128 { c.glow(around(160, 22, 5), 0xffffff11) }

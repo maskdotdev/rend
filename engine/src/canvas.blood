@@ -208,11 +208,33 @@ priv fn Panel.surface(p: Panel) -> u64 {
     (p.right - p.left).to_u64() * (p.bottom - p.top).to_u64()
 }
 
+// Offset panels still cover a rectangle along their shared rows or columns.
+// Keep the largest such band for whole-shape tests only. A missed opportunity
+// costs a draw. It must never change which edge we trim on a visible glow.
+@inline(never)
+@overflow(wrap)
+priv fn share_band(mut band: Panel, a: Panel, b: Panel) {
+    if (a.left < b.left && a.right < b.right) || (b.left < a.left && b.right < a.right) {
+        let row = Panel {
+            left: std.num.min(a.left, b.left), right: std.num.max(a.right, b.right),
+            top: std.num.max(a.top, b.top), bottom: std.num.min(a.bottom, b.bottom)
+        }
+        if row.surface() > band.surface() { band = row }
+    }
+    if (a.top < b.top && a.bottom < b.bottom) || (b.top < a.top && b.bottom < a.bottom) {
+        let column = Panel {
+            top: std.num.min(a.top, b.top), bottom: std.num.max(a.bottom, b.bottom),
+            left: std.num.max(a.left, b.left), right: std.num.min(a.right, b.right)
+        }
+        if column.surface() > band.surface() { band = column }
+    }
+}
+
 // Only combine two panels if the union is itself a rectangle even
 // after the insets. A gap, including one along a shared edge, stays open.
 @inline(never)
 @overflow(wrap)
-priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel, mut separate: bool) -> u64 {
+priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel, mut separate: bool, mut band: Panel) -> u64 {
     let b = add
     let n = used
     let i: u64 = 0
@@ -234,7 +256,10 @@ priv fn remember_panel(mut panels: [Panel], used: u64, add: Panel, mut separate:
         } else {
             // Keep the conservative answer even if a later join or eviction
             // removes the overlap. We never need to rescan the whole set.
-            if overlap { separate = false }
+            if overlap {
+                separate = false
+                share_band(mut band, p, b)
+            }
             if n == panels.len() && p.surface() < smallest {
                 smallest = p.surface()
                 least = i
@@ -287,7 +312,7 @@ priv fn mark_panel(p: Panel, mut rows: [u32], shift: u32) {
 @inline(never)
 @overflow(wrap)
 priv fn Canvas.occlude(mut c: Canvas) {
-    // 256 bytes of scratch. Use the next power of two that fits the stage
+    // 272 bytes of scratch. Use the next power of two that fits the stage
     // into 32 cells per side. Coordinates are in 256ths of a stage pixel.
     let panels = [Panel {}; 8]
     let rows = [0u32; 32]
@@ -295,6 +320,7 @@ priv fn Canvas.occlude(mut c: Canvas) {
     let shift = 8 + std.num.min(16u32, 32 - (span >> 5).leading_zeros())
     let n: u64 = 0
     let separate = true
+    let band = Panel {}
     let full = false
     let lit = c.lit.to_u64()
     let i = c.cover.to_u64() + 1
@@ -346,13 +372,15 @@ priv fn Canvas.occlude(mut c: Canvas) {
                     if cut != 0 && separate { break }
                 }
             }
+            if !separate && !hidden && (b.left - band.left | band.right - b.right |
+                b.top - band.top | band.bottom - b.bottom) >= 0 { hidden = true }
             if q.kind == SOLID && !hidden && i >= PANEL_PREFIX.to_u64() && q.panel(c.width, c.height) {
                 full = b.left <= 0 && b.top <= 0 &&
                     b.right.to_i64() >= c.width.to_i64() * 256 && b.bottom.to_i64() >= c.height.to_i64() * 256
                 if !full && q.across() > INSET && q.down() > INSET {
                     let p = q.bounds(INSET)
                     mark_panel(p, mut rows, shift)
-                    n = remember_panel(mut panels, n, p, mut separate)
+                    n = remember_panel(mut panels, n, p, mut separate, mut band)
                 }
             }
         }
