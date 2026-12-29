@@ -64,7 +64,7 @@ dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
 for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls sleep tail sort grep sed find sha256sum shasum lockf flock \
-            curl base64 tr xcrun xcode-select codesign clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
+            curl base64 tr zip ditto plutil xcrun xcode-select codesign clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
             objcopy llvm-objcopy "llvm-objcopy${compiler##*clang}"; do
     if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
 done
@@ -517,7 +517,17 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
         ./rend replay ../moth lost --rematch --at 100 > ran
         grep -qF '"opened":{"macos":"' ran
         tail -n 1 "$OPENED" | grep -qE "^-n .*/Moth\.app --args --rematch $PWD/lost --at 100$"
+
+        # A release of it, which plays inside its own program. One other byte in there has to be noticed.
+        ./rend export ../moth --target macos --version 5 --json > exported
+        grep -qF '"target":"macos","arch":"arm64"' exported
+        ./rend export check ../moth --version 5 --runs 3 > checked
+        grep -qE '^macos-arm64 passed in ' checked
+        packed=$PWD/.rend/exports/moth/v5/macos-arm64/Moth.zip
+        printf x | dd of="$packed" bs=1 seek=20000 conv=notrunc 2>/dev/null
+        if ./rend export check ../moth --version 5 2> reason; then exit 1; fi
+        grep -qF 'Download changed after export' reason
     )
-    pages="$pages It also became a signed Mac app."
+    pages="$pages It also became a signed Mac app and a release that was checked."
 fi
 echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. A web program became one file. $pages The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."
