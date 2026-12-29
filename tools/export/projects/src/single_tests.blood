@@ -105,11 +105,11 @@ test "single run replaces the campaign's entry" {
         for sample in [(SINGLE_TYPED, "examples/moth", "moth"), (SINGLE_WORDED, "games/old", "old"), (SINGLE_BARE, "examples/bare", "bare")] {
             let files = single_game(sample.1)
             single_files(mut files, root, std.json.Value.parse(sample.0)?)?
-            for file in ["decode", "replay", "branch"] {
+            for file in ["decode", "replay", "branch", "trace"] {
                 let body = files.lookup("worker_entry/src/${file}.blood") ?? ""
                 assert body.starts_with("namespace worker_entry") && !single_left(body)
             }
-            assert files.contains("worker_entry/src/trace.blood") == (sample.0 == SINGLE_TYPED)
+            assert files.contains("worker_entry/src/why.blood") == (sample.0 == SINGLE_TYPED)
             // Only this game hears messages that ./rend check can move. Nothing else pays for that.
             assert files.contains("worker_entry/src/order.blood") == (sample.0 == SINGLE_TYPED)
             let main = files.lookup("worker_entry/src/main.blood") ?? ""

@@ -236,7 +236,21 @@ The fork is certain, since anyone can repeat it. That nothing later wins is only
 ./rend inspect driftline lost.drf --against fbbc006eabd5
 ```
 
-`--rules NAME` answers the other questions under that build. Headless replay and inspection use the 12-character name printed by `inspect`. The native executable and the compiler's field layout stay together in `.rend/recorders/GAME`. A game update can add or move fields, so a comparison reads each build's own layout. Campaign workers for `playtest --against` and WebAssembly builds for pictures have their own names. An older WebAssembly build alone cannot supply a native inspection. For a picture from an older web build use its web name with `--rules` and explicit moments with `--at`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` refuses them. Use `./rend replay GAME FILE --at N` for their metrics.
+`--rules NAME` answers the other questions under that build. Headless replay and inspection use the 12-character name printed by `inspect`. The native executable and the compiler's field layout stay together in `.rend/recorders/GAME`. A game update can add or move fields, so a comparison reads each build's own layout. Campaign workers for `playtest --against` and WebAssembly builds for pictures have their own names. An older WebAssembly build alone cannot supply a native inspection. For a picture from an older web build use its web name with `--rules` and explicit moments with `--at`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` answers only `--against` for them and names a field by its number, such as `words[2]`. Use `./rend replay GAME FILE --at N` for their metrics.
+
+### Find where a replay went wrong
+
+A recording keeps its inputs and one hash of the last world. When a replay ends in another world, `replay`, `fork`, `--practice` and `inspect` stop with exit code 1, print both hashes and save nothing. If a kept build still reproduces the recording, they also name the first moment and field where the rules here differ.
+
+Compare a recording that fails with an intact copy, or with another run that you trust:
+
+```sh
+./rend inspect moth broken.moth --against first.moth
+```
+
+The error names the first input that differs, then the first moment whose world does, with both values. "Here" is the recording that failed. The last line is a command that repeats that one input on the intact recording and stops right after it. A fork cannot replace messages, so for those the command is an `inspect` of the field. When every input and world is the same, only the hash in the file is wrong. A damaged or cut file cannot be played at all. Then the error names the first damaged byte and the inputs it belongs to.
+
+Every branch checks the snapshot it starts from against the moment that it copied. If memory changed in between, the command names the word and both values and stops before the first new input.
 
 A picture says more than fields. `./rend replay moth lost.moth --sheet lost.png` shows a whole run at once and `--when 'passed changed'` picks the moments. [Neither needs a browser](games.md#see-it-without-a-window).
 

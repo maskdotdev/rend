@@ -157,6 +157,33 @@ fn why_words(words: [u32]) -> str {
     out
 }
 
+fn events_json(run: RendRun) -> str needs { Session } fails { Refused } {
+    let pair = [0u32; 2]
+    if Session.events(run.world, one(), mut pair) != 1 || Session.trapped() != 0 {
+        fail Refused { message: "The game refused rend_events" }
+    }
+    let events: Vec<str> = []
+    for word in pair {
+        for i in 0..4u32 {
+            let code = word >> (8 * i) & 255
+            if code != 0 { events.push("{\"id\":${code >> 3},\"level\":${code & 7}}") }
+        }
+    }
+    "[${std.text.join(events, ",")}]"
+}
+
+/// Arguments: why, the policy and the seconds to search.
+fn ask_why(t: Recording, args: [str]) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Session } fails { Refused } {
+    let bad = Refused { message: "Invalid inspection request" }
+    if args.len() != 3 { fail bad }
+    let policy = whole(args[1], 0, 0xffffffff) ?? fail bad
+    let seconds = whole(args[2], 1, 3600) ?? fail bad
+    if policy >= POLICIES { fail bad }
+    let result = explain_loss(t, policy, seconds)?
+    std.sys.Stdio.write_out(result) ?? fail bad
+    0
+}
+
 /// Answers ./rend inspect --why with one JSON object. The controller names the fields, the keys and the policy.
 fn explain_loss(t: Recording, policy: u32, seconds: u32) -> str
     needs { std.sys.Clock, std.sys.Fs, Session } fails { Refused } {

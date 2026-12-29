@@ -3,14 +3,15 @@
 // code that is being tested.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { constants, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { readProject } from "../../tools/export/project.mjs"
 import { fork } from "./reference-fork.mjs"
 import { playtest } from "../../tools/pixels/agent.mjs"
 import { keyNames, plain, readFields, viewOf } from "../../tools/pixels/fields.mjs"
+import { headless } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { layouts } from "../../tools/pixels/world.mjs"
 import { block, forget, moth as example, tidy } from "./moth.mjs"
@@ -271,7 +272,131 @@ async function why() {
   }
 }
 
-const checks = { fields, moments, wide, edits, games, why }
+/** What went wrong first. Every fault is planted here, and Wasm says independently where it shows. */
+const faults = () => planted(moth(), 0, 3), numbers = () => planted(readProject("quiver"), readProject("quiver").policies.indexOf("snap"), 2, "quiver")
+
+async function failure(...args) {
+  const error = await rend(...args).then(() => assert.fail("no failure from " + args.join(" ")), error => error)
+  assert.deepEqual([error.code, error.stdout], [1, ""], error.stderr)
+  return error.stderr
+}
+
+async function planted(project, policy, seed, name) {
+  const dir = folder(), put = (name, bytes) => { const file = join(dir, name); writeFileSync(file, bytes); return file }
+  const world = await machine(project), { bytes } = playtest(world, { seed, policy }), tape = world.codec.openTape(bytes)
+  const game = name ?? project.home, intact = put("intact-" + project.name, bytes)
+  // The first tick from the middle on where another key moves the world at once and also changes how the run ends.
+  const play = change => {
+    const worlds = [], other = new world.codec.Tape(tape.seed, tape.profile)
+    world.reset(tape.seed, tape.profile)
+    worlds.push(world.s.slice())
+    for (let tick = 0; tick < tape.length; tick++) {
+      const input = change?.at === tick ? [change.keys, ...tape.at(tick).slice(1, 3)] : tape.at(tick).slice(0, 3)
+      other.append(...input)
+      world.tick(...input)
+      worlds.push(world.s.slice())
+    }
+    return { worlds, bytes: other.encode(world.s) }
+  }
+  const right = play().worlds
+  let at = tape.length >> 1, keys, wrong
+  for (;; at++) {
+    keys = tape.at(at)[0] ? 0 : project.keys & -project.keys
+    wrong = play({ at, keys })
+    if ([at + 1, tape.length].every(moment => wrong.worlds[moment].some((word, i) => word !== right[moment][i]))) break
+  }
+  // One altered input under a correct checksum. The tape still promises the world of the intact run.
+  const forged = new Uint32Array(wrong.bytes.slice().buffer), reseal = words => {
+    words[5] = 0
+    words[5] = world.codec.worldHash(words)
+    return new Uint8Array(words.buffer)
+  }
+  forged[4] = tape.finalHash
+  const altered = put("altered-" + project.name, reseal(forged)), ended = world.codec.worldHash(wrong.worlds.at(-1))
+  const word = wrong.worlds[at + 1].findIndex((value, i) => value !== right[at + 1][i])
+  const said = await failure("inspect", game, altered, "--against", intact)
+  assert.match(said, /first recording does not play out as recorded/)
+  assert.match(said, new RegExp(`Input ${at} is the first that differs: (none|${keyNames(project, keys)}) here and .* in the other`))
+  const [, moment, field, here, there] = said.match(/worlds first differ at moment (\d+), where (\S+) is (\S+) here and (\S+) in the other/)
+  assert.deepEqual([Number(moment), Number(here), Number(there)], [at + 1, new Int32Array(wrong.worlds[at + 1].buffer)[word], new Int32Array(right[at + 1].buffer)[word]])
+  if (name) assert.equal(field, `words[${word}]`)
+  else assert.match(field, /^[a-z]/)
+  // The printed command repeats that one input on the intact run.
+  const args = said.match(/Repeat it with \.\/rend (.*)/)[1].split(" ")
+  assert.equal(JSON.parse(await rend(...args)).hash, world.codec.worldHash(wrong.worlds[at + 1]))
+  assert.match(await failure("inspect", game, intact, "--against", altered), new RegExp(`second recording does not play out.*Input ${at} is the first that differs`))
+
+  // Without another tape the end is all that is known. No command goes on from it or saves anything.
+  for (const args of [["replay"], ["fork", "--at", at, "--keys", "none", "--recorded", "--save", join(dir, "never")]]) {
+    const [op, ...rest] = args
+    assert.match(await failure(op, game, altered, ...rest), new RegExp(`Replay diverged from the recorded state.*${tape.length} inputs end in world hash ${ended}, and the recording names ${tape.finalHash}`))
+    assert.ok(!readdirSync(dir).includes("never"))
+  }
+  // Only the promise is wrong, not an input.
+  const claim = new Uint32Array(bytes.slice().buffer)
+  claim[4] ^= 1
+  assert.match(await failure("inspect", game, put("claim-" + project.name, reseal(claim)), "--against", intact), /The inputs and worlds are the same in every moment, so only the final hash is wrong/)
+
+  // Damage that nobody sealed. An intact copy says where it is.
+  const torn = bytes.slice(), last = torn.length - 8
+  torn[last] ^= 1
+  const bent = await failure("inspect", game, put("torn-" + project.name, torn), "--against", intact)
+  assert.match(bent, /checksum does not match/)
+  assert.match(bent, new RegExp(`first differs from the other at byte ${last}, in the run of inputs that starts at ${tape.length - (new Uint32Array(bytes.slice().buffer).at(-1) >>> 20) - 1}`))
+  assert.match(await failure("inspect", game, put("short-" + project.name, bytes.slice(0, last)), "--against", intact), new RegExp(`checksum does not match.*ends at byte ${last} of ${bytes.length}`))
+  for (const file of ["torn", "short"]) assert.match(await failure("replay", game, join(dir, `${file}-${project.name}`)), /checksum does not match/)
+  assert.deepEqual(new Uint8Array(readFileSync(intact)), new Uint8Array(bytes), "nothing may change the parent")
+}
+
+/** Rules that changed since. Every command that replays names the first moment, not only inspect. */
+async function rules() {
+  const project = moth(), file = join(root, project.home, "src/moth.blood"), text = readFileSync(file, "utf8"), intact = join(folder(), "rules")
+  writeFileSync(intact, playtest(await machine(project), { seed: 3, policy: 0 }).bytes)
+  const { rules, track } = await json("inspect", project.home, intact, "--track", "passed"), scored = track.passed.values.indexOf(1)
+  writeFileSync(file, change("            w.passed += 1", "            w.passed += 2")(text))
+  for (const args of [["replay"], ["fork", "--at", 1, "--keys", "none", "--recorded"]]) {
+    const [op, ...rest] = args, said = await failure(op, project.home, intact, ...rest)
+    assert.match(said, new RegExp(`Replay diverged.*Rules ${rules} still reproduce it.*first differ at moment ${scored}, where passed is 2 here and 1 under those rules`))
+    assert.match(said, new RegExp(`\\./rend inspect .* --against ${rules} --fields passed`))
+  }
+}
+
+/** A worker whose snapshot breaks in memory. Nothing may play on from a moment that the recording did not have. */
+async function snapshots() {
+  const copy = folder(), project = moth(), { home, name } = project, kept = join(copy, "kept"), file = join(copy, "run"), save = join(copy, "never")
+  for (const path of ["rend", "workspace.blood", "package.lock", ".blood", "engine", "platform", "tools", "examples"]) {
+    try { cpSync(join(root, path), join(copy, path), { recursive: true, mode: constants.COPYFILE_FICLONE, filter: path => !path.includes("node_modules") }) }
+    catch (error) { if (error.code !== "ENOENT") throw error }
+  }
+  cpSync(join(root, home), join(copy, "games", name), { recursive: true })
+  mkdirSync(join(copy, ".rend"))
+  // The tool that reads commands is the same one. Only the recorder it builds is not.
+  for (const path of ["toolchain", "projects"]) symlinkSync(join(root, ".rend", path), join(copy, ".rend", path))
+  const run = async (...args) => (await exec(join(copy, "rend"), args.map(String), { cwd: copy, maxBuffer: 1 << 26 })).stdout
+  const game = "./games/" + name, worker = join(copy, "tools/pixels/worker/branch.blood.in"), text = readFileSync(worker, "utf8")
+  await run("playtest", game, "--policy", "dodger", "--seed", 3, "--save", file)
+  const before = readFileSync(file), script = join(copy, "wait.json"), rest = ["--at", 60, "--keys", "left", "--recorded"]
+  writeFileSync(script, '[{"keys":"none","ticks":5}]')
+  await run("fork", game, file, ...rest, "--save", kept)
+  const live = readFileSync(kept), { at } = JSON.parse(await run("inspect", game, file, "--at", 60, "--fields", "x", "--json"))
+  const header = readFileSync(join(dirname(await headless(project)), "game.h"), "utf8")
+  const type = layouts(header).get(name + "_World"), x = readFields(type).fields.find(field => field.path === "x")
+  // The word that x reads.
+  const word = Array.from({ length: type.size / 4 }, (_, i) => i).find(i => x.read(viewOf(new Uint8Array(Uint32Array.from({ length: type.size / 4 }, (_, n) => Number(n === i)).buffer))) === 1)
+  assert.ok(word >= 0)
+  for (const [part, index, says] of [["world", word, `Word ${word} of the world, x, is (\\S+), and the recording gives ${at.world.x}\\b`], ["notes", 0, "Word 0 of the notes is \\d+, and the recording gives \\d+"]]) {
+    writeFileSync(worker, change("                moment.sum = moment_sum(run)\n", `                moment.sum = moment_sum(run)\n                moment.${part}[${index}] = moment.${part}[${index}] ^ 1\n`)(text))
+    for (const args of [["fork", ...rest, "--save", save], ["replay", "--at", 60, "--practice", script, "--save", save]]) {
+      const [op, ...more] = args, error = await run(op, game, file, ...more).then(() => assert.fail(`${op} went on from a damaged ${part}`), error => error)
+      assert.deepEqual([error.code, error.stdout], [1, ""], error.stderr)
+      assert.match(error.stderr, new RegExp(`The snapshot before input 60 is damaged\\. ${says}`))
+    }
+    assert.ok(!readdirSync(copy).includes("never"))
+    assert.deepEqual([readFileSync(file), readFileSync(kept)], [before, live], "a failed branch must leave both files alone")
+  }
+}
+
+const checks = { fields, moments, wide, edits, faults, numbers, rules, snapshots, games, why }
 const [chosen] = process.argv.slice(2)
 if (chosen) {
   try { await checks[chosen]() }

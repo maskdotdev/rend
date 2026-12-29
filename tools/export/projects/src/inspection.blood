@@ -19,7 +19,10 @@ priv fn held(project: std.json.Value, input: [u32]) -> std.json.Value {
 priv fn inspected(t: Trace, project: std.json.Value) -> std.json.ObjectBuilder fails { Invalid } {
     if !typed_flag(t.end, "recorded") {
         let trap = if field(t.end, "outcome").as_str() == .Some("trapped") { ", which trapped at input ${t.tick}" } else { "" }
-        fail Invalid { message: "The recording does not play out as recorded under rules ${t.rules}$trap" }
+        let ended = field(t.end, "hash")
+        let end = if trap != "" || ended.is_null() || t.promised.is_null() { "" }
+            else { ". Its ${t.tick} inputs end in world hash ${explain_show(ended)}, and the recording names ${explain_show(t.promised)}" }
+        fail Invalid { message: "The recording does not play out as recorded under rules ${t.rules}$trap$end" }
     }
     let out = std.json.object()
     out.push("game", field(project, "name"))
@@ -143,25 +146,35 @@ priv fn inspect_pair(mut current: Trace, q: Query, fields: [Lens], memory: Vec<L
     let second = start_trace(exe, file, "*", !recordings || current.old, [])?
     let result = try {
         second.start()?
-        if recordings { inspect_against(mut current, mut second, q.project, fields, fields, q.given.lookup("fields"), true, memory)? }
+        if !typed_flag(q.project, "typed") {
+            // A world of words has numbers for names.
+            let mine = inspect_numbers(current.words.len())
+            let theirs = inspect_numbers(second.words.len())
+            if recordings { inspect_against(mut current, mut second, q, mine, theirs, true)? }
+            else { inspect_against(mut second, mut current, q, theirs, mine, false)? }
+        }
+        else if recordings { inspect_against(mut current, mut second, q, fields, fields, true, memory)? }
         else {
             let past = typed_layouts(path_read("${recorded_dir(exe)}/game.h")?)
             let prior = read_lenses(past, world, 0, recorded_facts(exe)?)?
             // An engine that keeps its facts in other places has no memory to compare.
             let same = !memory.is_empty() && against_alike(read_lenses(past, world, 0)?.fields, memory)
             let shared: Vec<Lens> = if same { memory.clone() } else { [] }
-            inspect_against(mut second, mut current, q.project, prior.fields, fields, q.given.lookup("fields"), false, shared)?
+            inspect_against(mut second, mut current, q, prior.fields, fields, false, shared)?
         }
     }
     finish_trace(move second, move result)?
 }
 
+priv fn inspect_numbers(count: u64) -> Vec<Lens> { [Lens { path: "words[$i]", kind: "uint32_t", at: 4 * i } for i in 0..count] }
+
 priv fn inspect_run(root: str, cwd: str, q: Query, compiler: str, mode: str, exe: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Invalid } {
     let world = "${field(q.project, "name").as_str() ?? ""}_World"
-    let types = typed_layouts(path_read("${recorded_dir(exe)}/game.h")?)
+    let typed = typed_flag(q.project, "typed")
+    let types = if typed { typed_layouts(path_read("${recorded_dir(exe)}/game.h")?) } else { Map.new<str, TypedLayout>() }
     let facts = recorded_facts(exe)?
-    let all = read_lenses(types, world, 0, facts)?
+    let all = if typed { read_lenses(types, world, 0, facts)? } else { Lenses { fields: [], left: .Null } }
     if mode == "why" { return inspect_why(root, exe, recorded_name(exe), q, all.fields)? }
     let at = if mode == "at" { q.given.lookup("at") ?? "-" } else { "*" }
     if q.given.contains("at") { play_whole(at, "at", 0, PLAY_MOST_TICKS)? }
@@ -200,12 +213,12 @@ priv fn inspect_recording(root: str, cwd: str, q: Query, compiler: str) -> str
     if q.given.contains("fields") && mode != "at" && mode != "against" { fail Invalid { message: "--fields goes with --at or --against" } }
     if mode != "why" && (q.given.contains("policy") || q.given.contains("seconds")) { fail Invalid { message: "--policy and --seconds go with --why" } }
     if mode == "why" && q.given.contains("rules") { fail Invalid { message: "--why ends in a fork, which plays the current rules. Leave out --rules" } }
-    if !typed_flag(q.project, "typed") {
+    if !typed_flag(q.project, "typed") && mode != "against" {
         fail Invalid { message: "${q.game} keeps its world in numbered words without names. Use ./rend replay ${q.game} FILE --at N for its metrics" }
     }
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?
     let report = try { inspect_run(root, cwd, q, compiler, mode, exe)? } catch {
-        Invalid { message } => fail recording_advice(root, cwd, q, exe, message)
+        Invalid { message } => fail recording_advice(root, cwd, q, compiler, exe, "$message${parted_damage(cwd, q, message)}")
     }
     if q.given.contains("json") { report.encode() }
     else { describe_inspection(report, q.game, q.shown, q.given.lookup("against") ?? "") }
