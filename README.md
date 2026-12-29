@@ -128,6 +128,10 @@ Platform testing varies by game. The [delivery guide](docs/delivery.md) separate
 
 ## Verify a change
 
+For an adaptive web startup edit, run `node tests/pixels/opening.mjs` first for controlled taps, shader and context recovery, and visible pixels. Then run `./tools/check-pixels --opening` for engine tests, upload and residency policy, both browsers, and native and WebAssembly verification of their recorded runs. Both commands need Playwright with Chromium and WebKit.
+
+Before integration, use the broader suites that cover your change.
+
 ```sh
 ./tools/check
 ./tools/check-games --full
