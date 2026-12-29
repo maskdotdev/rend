@@ -118,7 +118,8 @@ test "a waiver names everything, ends and never covers a failure" {
     let candidate = proof_test_candidate()
     let waiver = proof_waiver(parse_settings(whole)?, candidate, "2027-01-12")?
     for (from, to, why) in [
-        ("2027-01-12", "2026-12-28", "expired"), ("2027-01-12", "soon", "no date"), ("2027-01-12", "2027-02-30", "no date"), ("\"release lead\"", "\" \"", "owner"),
+        ("2027-01-12", "2026-12-28", "expired"), ("2027-01-12", "soon", "no date"), ("2027-01-12", "2027-02-30", "no date"),
+        ("2027-01-12", "2027-1-12", "'until' is no date such as 2026-12-29"), ("\"release lead\"", "\" \"", "owner"),
         ("it could overheat", "", "risk"), ("\"version\":3", "\"version\":4", "another candidate"), (PROOF_C, PROOF_B, "another candidate"),
         ("\"sustained\"", "\"replayed\"", "exact replay"), ("\"ios\"", "\"switch\"", "no known target"),
     ] {

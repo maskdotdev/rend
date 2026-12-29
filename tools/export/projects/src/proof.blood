@@ -327,7 +327,8 @@ priv fn proof_waiver(raw: std.json.Value, candidate: ProofCandidate, today: str)
     }
     if missing.len() > 0 { fail Invalid { message: "it lacks ${std.text.join(missing, ", ")}" } }
     let until = proof_text(raw, "until")
-    if (try { std.time.format_date(std.time.parse_date(until)?) } catch { _ => "" }) != until { fail Invalid { message: "'until' is no date such as $today" } }
+    let day = try { std.time.parse_date(until)? } catch { _ => fail Invalid { message: "'until' is no date such as $today" } }
+    if std.time.format_date(day) != until { fail Invalid { message: "'until' is no date such as $today" } }
     if until < today { fail Invalid { message: "it expired on $until" } }
     if proof_text(raw, "game") != candidate.game || proof_text(raw, "content") != candidate.content || field(raw, "version").as_u64() != .Some(candidate.version) {
         fail Invalid { message: "it was given for another candidate" }
