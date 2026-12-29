@@ -36,7 +36,7 @@ const ATLAS_PAGES: u32 = 14
 const CLIPS: u64 = 255
 
 const MOST_ZOOM: u32 = 0x10000
-const MOST_SCALE: u32 = 0x100000
+pub const MOST_SCALE: u32 = 0x100000
 const PLACES: i64 = 0x7fffff // a place has 24 bits with its sign, in 256ths of a pixel
 const SIZES: i64 = 0xffffff // and a size 24 bits, in 128ths
 

@@ -673,7 +673,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
 - **`fields`** lists [text fields](#let-someone-type) for the page. **`typed`** receives the whole line before a tick.
 - **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
-- **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time. **While it stands still, a fast display shows only 60 pictures a second**, since a picture between two ticks needs `action` and a clock that grew by one.
+- **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time. **While it stands still, a fast display shows only 60 pictures a second**, since a picture between two ticks needs `action` and a clock that grew by one. In a hit-stop, [give it a clock that goes on](drawing.md#swings-bounces-and-drawn-movements).
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
 - **`profile`** returns the word to save for a project with just `save.mac` and `save.web`. The two games keep the best score in its low 20 bits and their setting above it.
 - **`restore`**, **`snapshot`** and **`checkpoint`** support [larger saves](save-trial.md) with `save.words` and `save.schema`. A replay brings its own opening state.

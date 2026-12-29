@@ -378,8 +378,22 @@ async function browser(engine, game, world) {
     await compare(page)
     if (engine.name() === "chromium") { // what --evidence and a shader that tools/shade refuses ask for
       const { pictures } = await load("pixels/pictures"), { buffer, byteOffset, byteLength } = world.frame(256).slice()
-      const shown = await pictures(game, present => present(Buffer.from(buffer, byteOffset, byteLength)))
-      assert.ok(difference(await camera(world.frame(256), 128, 64), shown, 128).same)
+      const { darkroom } = await load("pixels/camera"), frame = Buffer.from(buffer, byteOffset, byteLength), at = 4 * (18 + game.pictures.first)
+      const [one, two] = [at, at + 4].map(at => frame.readUInt32LE(at))
+      // The third frame needs a picture in the first place that the second is just replacing. One file is a PNG and the other a
+      // WebP, so either may be there first.
+      for (const orders of [[[one, two], [two, one], [one, one]], [[two, one], [one, two], [two, two]]]) {
+        const expected = [], lists = orders.map(ids => {
+          const list = Buffer.from(frame)
+          ids.forEach((id, i) => list.writeUInt32LE(id, at + 4 * i))
+          return list
+        })
+        for (const list of lists) expected.push(Uint8Array.from(await camera(new Uint32Array(Uint8Array.from(list).buffer), 128, 64)))
+        const draw = async present => [await present(lists[0]), ...await Promise.all(lists.slice(1).map(list => present(list)))]
+        for (const shown of [await pictures(game, draw), await darkroom(game, undefined, draw)]) for (const [i, picture] of shown.entries()) {
+          for (const [n, other] of expected.entries()) assert.equal(difference(other, picture, 128).same, n === i, `frame ${i} against ${n}`)
+        }
+      }
     }
     const first = Array.from({ length: tape.length }, (_, i) => tape.at(i)[3]).findIndex(Boolean)
     assert(first >= 5)

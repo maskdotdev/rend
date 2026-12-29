@@ -5,7 +5,8 @@ import test from "node:test"
 import { deflateSync, crc32 } from "node:zlib"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { painter, Refused } from "../../tools/shade/painter.mjs"
-import { clipBlock, everything, frameOf, material, painting, pairs, programs, staged } from "./scenes.mjs"
+import { sineNoise } from "../../tools/pixels/packet-art.mjs"
+import { clipBlock, everything, frameOf, material, noise, painting, pairs, programs, staged } from "./scenes.mjs"
 
 const W = 8, H = 6, plain = pairs().plain.fragment
 /** Draws packets on 8 x 6 pixels and returns a reader of [r, g, b]. */
@@ -162,6 +163,38 @@ test("what cannot be drawn faithfully is refused with its line", async () => {
   assert.throws(() => forever(frameOf(W, H, 0, [{}])), /^Error: test\.frag:6: this loop turns more than 65,536 times/)
   const drawn = await painter({ width: W, height: H, vertex: staged(W, H), fragment: plain })
   for (const broken of [new Uint32Array(40), frameOf(W, H, 0, [{}]).subarray(0, 45)]) assert.throws(() => drawn(broken), /no valid frame/)
+})
+
+test("the noise of the documentation follows from whole numbers alone", async () => {
+  const want = (x, y) => {
+    let n = Math.imul(x, 1597334677) ^ Math.imul(y, 3812015801)
+    n = Math.imul(n ^ n >>> 15, 2246822519)
+    return ((n ^ n >>> 13) >>> 8) / 2 ** 24
+  }
+  const at = await draw([{}], { fragment: program("c=vec3(noise(uvec2(gl_FragCoord.xy)+uvec2(7u,4000000000u)));", noise) })
+  const seen = new Set()
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const gray = Math.round(255 * want(x + 7, H - 1 - y + 4000000000))
+    assert.deepEqual(at(x, y), [gray, gray, gray], `${x},${y}`)
+    seen.add(gray)
+  }
+  assert.ok(seen.size > 35, "48 cells hardly differ")
+})
+
+test("noise from a sine is named with its line", () => {
+  const usual = `float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+// fract(sin(x) * 43758.5) in a comment
+/* and one
+   fract(sin(x) * 43758.5) */ vec2 two(vec2 p) { return fract( sin (vec2(dot(p, p), p.x))
+    * 1e4); }
+float wave(float x) { return fract(sin(x) * 2.0) + fract(sin(x)) + sin(fract(x)) * 500.0; }
+`
+  assert.deepEqual(sineNoise(usual), [2, 6])
+  assert.deepEqual(sineNoise(usual.replaceAll("\n", "\r\n")), [2, 6])
+  assert.deepEqual(sineNoise("fract(sin(x"), [])
+  for (const pair of Object.values(pairs())) for (const { file, text } of pair.fragment) assert.deepEqual(sineNoise(text), [], file)
 })
 
 test("every small program and shader pair compiles", async () => {

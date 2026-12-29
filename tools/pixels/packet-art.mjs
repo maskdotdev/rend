@@ -74,6 +74,19 @@ function lean(file, pages, clips) {
   const text = read(file).toString()
   return Buffer.from((pages ? quadShader(text, pages, clips) : text).replace(/[ \t]*\/\/.*$/gm, ""))
 }
+
+/** The lines of a shader with `fract(sin(...) * 43758.5)`, the usual noise from a sine. Other spellings pass unseen. */
+export function sineNoise(text) {
+  const code = text.replace(/\/\*[^]*?\*\/|\/\/.*/g, comment => comment.replace(/[^\n]/g, " ")), lines = []
+  for (const { 0: start, index } of code.matchAll(/\bfract\s*\(\s*sin\s*\(/g)) {
+    let at = index + start.length
+    for (let open = 1; open && at < code.length; at++) open += code[at] === "(" ? 1 : code[at] === ")" ? -1 : 0
+    const factor = code.slice(at).match(/^\s*\*\s*([\d.]+(?:e\+?\d+)?)/i)
+    if (factor && Number(factor[1]) >= 100) lines.push(code.slice(0, index).split("\n").length)
+  }
+  return lines
+}
+
 // The web renderer adds three lines of its own and counts errors from the line after them.
 const joined = (files, pages, clips) => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n" + NEXT), lean(file)] : [lean(file, pages, clips)]))
 
@@ -178,6 +191,10 @@ export async function packPackets(project, prefix, prepared) {
   // Keep the original filtering and projection at the reference size. Other
   // dimensions use the session's logical stage, just like the sprite shader.
   const sized = !sprites && !quads && !p.vertex && (project.width !== 960 || project.height !== 540)
+  const shaders = [p.vertex && files.vertex, ...(p.fragment ? files.fragment.slice(-p.fragment.length) : [])].filter(Boolean)
+  for (const file of shaders) for (const line of sineNoise(read(file).toString())) {
+    console.error(`${file}:${line}: Noise from fract(sin(...)) differs between graphics cards. docs/drawing.md has one from whole numbers under "A shader of your own".`)
+  }
   const count = quads && pages.length + (project.pictures?.places ?? 0)
   const vertex = lean(files.vertex, count, p.clips), fragment = joined(files.fragment, count, p.clips)
   const parts = [sized ? Buffer.concat([Buffer.from(SIZED), vertex]) : vertex,

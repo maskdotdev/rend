@@ -16,13 +16,15 @@ import { number } from "./input.mjs"
 import { tapeText } from "./tape.mjs"
 import { folder, keep, visitName } from "./runs.mjs"
 
-const usage = `Usage: ./rend share [GAME...] [--host ADDRESS] [--port N]
+const PLACES = ["top-left", "top", "bottom-left", "bottom-right"] // of the flag. Games have their pause and sound buttons in the other corner
+const usage = `Usage: ./rend share [GAME...] [--host ADDRESS] [--port N] [--flag PLACE]
 
 Let people play in a browser and keep every run as a recording. Without a name it offers every game that builds here.
 Open the page again after an edit to play the new rules. Ctrl-C stops. Read what happened with ./rend runs GAME.
 
   --host ADDRESS  an address of this computer that a phone can reach (default 127.0.0.1, this computer only)
   --port N        port (default 8460)
+  --flag PLACE    where the button ⚑ is, if it covers something: ${PLACES.join(", ")} (default ${PLACES[0]})
 
 Anyone who can reach the address can play and add recordings, so choose one on a network you trust.
 `
@@ -73,7 +75,8 @@ function secret() {
  * Starts the server. `read` finds a game by its name. Tests may supply their own list of games, their builder and the
  * folder of a game's runs.
  */
-export async function share(names, { host = "127.0.0.1", port = 0, read = readGame, build = name => pageOf(read(name)), to = folder, key = secret(), report = console.log } = {}) {
+export async function share(names, { host = "127.0.0.1", port = 0, read = readGame, build = name => pageOf(read(name)), to = folder, key = secret(), flag = PLACES[0], report = console.log } = {}) {
+  if (!PLACES.includes(flag)) throw Error(`--flag needs a place from ${PLACES.join(", ")}`)
   // A page may only send runs of the visit it was opened for. Otherwise anyone could replace another person's run.
   const passFor = (name, visit) => createHmac("sha256", key).update(`${name} ${visit}`).digest("hex")
   const fits = (name, { visit, pass }) => typeof pass === "string" && pass.length === 64 && timingSafeEqual(Buffer.from(passFor(name, visit)), Buffer.from(pass.replace(/[^0-9a-f]/g, "0")))
@@ -116,7 +119,7 @@ export async function share(names, { host = "127.0.0.1", port = 0, read = readGa
       if (!page) return send("text/plain", `${name} could not be built. The terminal says why.`, 503)
       if (page.project.pictures) res.setHeader("Content-Security-Policy", POLICY + "; worker-src blob:")
       const visit = visitName(new Date(), randomBytes(4).toString("hex"))
-      const data = JSON.stringify({ game: name, rules: page.rules, visit, pass: passFor(name, visit) })
+      const data = JSON.stringify({ game: name, rules: page.rules, visit, pass: passFor(name, visit), flag })
       return send("text/html; charset=utf-8", `${page.html}<script type="application/json" id="playtest">${data}</script>\n`)
     }
     if (req.method !== "POST") return send("text/plain", "Not allowed.", 405)
@@ -164,15 +167,15 @@ export async function share(names, { host = "127.0.0.1", port = 0, read = readGa
 
 async function main(args) {
   const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    host: { type: "string" }, port: { type: "string" }, help: { type: "boolean", short: "h" },
+    host: { type: "string" }, port: { type: "string" }, flag: { type: "string" }, help: { type: "boolean", short: "h" },
   } })
   if (o.help) return console.log(usage.trimEnd())
   const asked = positionals.map(gameArgument)
   process.chdir(root)
   const games = asked.length ? chooseGames(asked) : new Map(catalog().map(({ name }) => [name, name]))
-  const { host = "127.0.0.1" } = o, own = addresses()
+  const { host = "127.0.0.1", flag } = o, own = addresses()
   if (!isIP(host) || /^[0:.]+$/.test(host)) throw Error(`--host needs one address of this computer, such as ${own.join(" or ") || "127.0.0.1"}`)
-  const server = await share([...games.keys()], { read: name => readGame(games.get(name)), host, port: number(o.port ?? "8460", "port", 0, 65535) }).catch(error => {
+  const server = await share([...games.keys()], { read: name => readGame(games.get(name)), host, flag, port: number(o.port ?? "8460", "port", 0, 65535) }).catch(error => {
     if (error.code === "EADDRINUSE") throw Error("Something else uses this port. Choose another with --port")
     if (error.code === "EADDRNOTAVAIL") throw Error(`${host} is no address of this computer. It has ${own.join(" and ") || "only 127.0.0.1"}`)
     throw error

@@ -7,6 +7,9 @@ priv struct Query {
     given: Map<str, str>, scripts: Vec<str>, mode: str, save: str,
 }
 
+/// Replay knows these names only to say where they belong.
+const SHEET_OPTIONS: [str; 7] = ["count", "when", "crop", "zoom", "between", "against", "slow"]
+
 priv fn recording_help() -> str {
     r#"Usage
   ./rend replay GAME FILE [--at N] [--rules NAME] [--target headless]
@@ -27,7 +30,7 @@ priv fn recording_option(op: str, key: str) -> bool {
     if op == "fork" { return core_among(["keys", "point", "recorded", "ticks", "save"], key) }
     if key == "rules" { return true }
     if op == "inspect" { return core_among(["fields", "when", "track", "against", "why", "seconds", "json"], key) }
-    core_among(["target", "practice", "save", "count", "when"], key)
+    core_among(["target", "practice", "save"], key) || core_among(SHEET_OPTIONS, key)
 }
 
 priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query needs { std.sys.Env, std.sys.Fs } fails { Invalid } {
@@ -67,15 +70,16 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
         for key in ["policy", "save"] {
             if given.contains(key) { fail Invalid { message: "replay has no --$key option without --practice" } }
         }
-        for key in ["count", "when"] {
-            if given.contains(key) { fail Invalid { message: "--$key chooses moments for --sheet" } }
+        for key in SHEET_OPTIONS {
+            if given.contains(key) { fail Invalid { message: "--$key is for --sheet" } }
         }
         if (given.lookup("target") ?? "headless") != "headless" { fail Invalid { message: "Choose --target headless, macos, web or both" } }
     }
     if mode == "practice" {
-        for key in ["count", "when", "target"] {
+        for key in SHEET_OPTIONS {
             if given.contains(key) { fail Invalid { message: "--practice plays without a window or a picture. Leave out --$key" } }
         }
+        if given.contains("target") { fail Invalid { message: "--practice plays without a window or a picture. Leave out --target" } }
         if !given.contains("at") { fail Invalid { message: "Choose the input to practice from with --at N" } }
         if save != "" && scripts.len() > 1 { fail Invalid { message: "--save keeps one try. Name a single --practice script" } }
         if !typed_flag(project, "typed") {

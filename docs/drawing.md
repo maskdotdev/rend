@@ -114,7 +114,7 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 | `material` | An area that the game's [own shader](#a-shader-of-your-own) fills |
 | `look`, `stage` | Where the following calls count from |
 
-A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in the list. Colors are `0xRRGGBBAA`. Angles are in 65536ths of a circle, clockwise. `rend.sin`, `rend.cos`, `rend.bearing` and `rend.distance` use whole numbers and give the same result on every device, so rules may use them too.
+A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in the list. Colors are `0xRRGGBBAA`. Angles are in 65536ths of a circle, clockwise. `rend.sin`, `rend.cos`, `rend.bearing` and `rend.distance` take and give whole numbers, the same on every device, so rules may use them too.
 
 For a pixel art atlas, `"sharp": true` in the quads presentation sets `sharp` on every `put`. The GPU then needs only the original atlas. Leave it off for smoothly filtered sprites or a custom fragment shader, which can sample smaller copies.
 
@@ -250,6 +250,19 @@ vec4 material(int which, vec2 uv, uint data, vec2 effects) {
 
 `c.material(0, area, data)` draws an area with it. `which` tells several materials of one game apart, `uv` runs from 0 to 1 over the area, and `data` and `effects` are what the call passed. Return a color multiplied by its alpha. `uTime` is the clock of the scene in seconds, so a paused or replayed tick looks the same. `uBack` is the background picture. The language is GLSL ES 3.00, and `./rend` translates it for Metal.
 
+**Take noise from whole numbers.** The usual `fract(sin(dot(p, k)) * 43758.5)` keeps only the last digits of a sine, and every graphics card rounds those in its own way. So grain, stars or cracks look different from one device to the next. Whole numbers are the same everywhere.
+
+```glsl
+/** A number from 0 up to 1 for a cell, such as uvec2(uv * 64.0). */
+float noise(uvec2 cell) {
+    uint n = (cell.x * 1597334677u) ^ (cell.y * 3812015801u);
+    n = (n ^ (n >> 15u)) * 2246822519u;
+    return float((n ^ (n >> 13u)) >> 8u) / 16777216.0;
+}
+```
+
+A cell counts from 0, so add an offset before `uvec2` if a place can be negative. When `./rend` packs a shader of yours with the usual form in it, it prints the file and the line. It knows only that spelling and builds the game all the same.
+
 To change how a picture looks, such as a map under a lantern, give the material a piece of the current page as its last argument.
 
 ```blood
@@ -365,13 +378,96 @@ fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
 }
 ```
 
-`Bursts` keeps the last eight. With `every` a recipe lets its particles out one after the other, and with a `count` of 0 it never stops, like the smoke of a chimney. Keep such a stream as a `rend.Burst` in a field of its own, draw it with its own `draw` and end it by setting `until` to a tick. A `Trail` remembers 64 places for what something leaves on its way. Its particles live at most 62 ticks, and in ticks without a `mark` it leaves a gap.
+`Bursts` keeps the last eight. With `every` a recipe lets its particles out one after the other, and with a `count` of 0 it never stops, like the smoke of a chimney. Keep such a stream as a `rend.Burst` in a field of its own, draw it with its own `draw` and end it by setting `until` to a tick.
+
+If more than eight can be in the air together, keep them in an array of your own. It draws one burst after the other, where `Bursts` puts the smoke of all of them under the fire of all of them.
+
+```blood
+sparks: [rend.Burst; 24] = [rend.Burst {}; 24], next: u32 = 0, // in the world
+
+w.sparks[(w.next % 24).to_u64()] = rend.Burst { looks: SPARKS, x: w.x, y: w.y, born: w.tick, seed: w.seed }
+w.next += 1
+
+for one in w.sparks { one.draw(LOOKS, time, mut c) } // in the drawing
+```
+
+**The seed of the run is enough.** Each burst already mixes in its place, its tick and its turn, so two of them differ. Only bursts with all three in common need seeds of their own.
+
+A `Trail` remembers 64 places for what something leaves on its way. Its particles live at most 62 ticks, and in ticks without a `mark` it leaves a gap.
 
 The renderer skips a whole burst once every particle it started together has expired. A recipe with all four alpha values zero also skips the particle loop. Even the faintest nonzero alpha still goes through the usual blending rules.
 
 An explosion looks good when its parts differ. Let a large flash last a few ticks. Give fire and sparks a wide range of sizes and speeds, and much drag, so that they start fast and stop. Let colors go from white over orange to a dark red that is transparent. A few slow embers that outlive the rest hold it together.
 
 `Follow` holds the camera inside `level`, whatever the target, the zoom and the shake do. After a jump to another place, begin again with `Eye.over`. A shake makes some people sick, so let them turn it off. That changes the picture only, never the rules.
+
+## Swings, bounces and drawn movements
+
+Most movements follow from when they began. Keep that tick in the world, and the package [`motion`](../engine/motion/src/motion.blood) says how things stand at any moment. A replay, a fork and the pictures between two ticks need nothing more. A game names it in its `package.blood`, as `deps: [Dep { name: "rend" }, Dep { name: "motion" }]`. One that does not is built without it.
+
+```blood
+const HIT: u32 = 11 // the rule lands the blow in this tick, and the table reads it too
+const SWING: [motion.Key; 4] = [
+    motion.Key { at: 0, to: 0 }, motion.Key { at: 7, to: -6000, ease: .Out },
+    motion.Key { at: HIT, to: 16000, ease: .In }, motion.Key { at: 30, to: 0, ease: .Both }
+]
+const WALK: [motion.Cel; 2] = [
+    motion.Cel { from: rend.Rect { x: 0, y: 0, w: 48, h: 48 }, ticks: 6 }, motion.Cel { from: rend.Rect { x: 48, y: 0, w: 48, h: 48 }, ticks: 9 }
+]
+const TAIL: motion.Pull = motion.pull(24, 150) // swing and brake
+
+@derive(Copy) @repr(C)
+pub struct World {
+    // `now` stands still in a hit-stop and `tick` does not.
+    tick: u32 = 0, now: u32 = 1000, still: u32 = 0, struck: u32 = 0, x: i32 = 0, y: i32 = 0, tail: motion.Spring = motion.Spring {}
+}
+
+fn World.advance(mut w: World, strike: bool) {
+    w.tick += 1
+    w.tail.follow(TAIL, w.x)
+    if w.still != 0 {
+        w.still -= 1
+        return
+    }
+    w.now += 1
+    if strike { w.struck = w.now }
+    if w.now - w.struck == HIT { w.still = 8 }
+}
+
+fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
+    let age = motion.age(before.now, w.now, blend, w.struck)
+    let turn = motion.turned(motion.track(SWING, age))
+    // The feet are 24 pixels below the middle and stay where they are.
+    let put = motion.stretch(rend.Put { x: w.x, y: w.y, turn }, motion.wobble(age, 14, 9) / 6, 24 * 256)
+    c.put(motion.cycle(WALK, rend.moment(before.tick, w.tick, blend)), put)
+    c.disc(w.tail.show(before.tail, blend), w.y, 4 * 256, 0xffd27aff)
+}
+```
+
+| Call | What it gives |
+| --- | --- |
+| `age(before, now, blend, began)` | The time since the tick `began`, in 256ths of a tick. It is below 0 in the pictures that a fast display shows just before that tick |
+| `track(keys, age)` | A value on its way through a table. `ease` says how it comes to a key: `.Line`, `.In` starts slowly, `.Out` ends slowly, `.Both` does both and `.Step` jumps when the time has come. For a wind-up or a follow-through, add a key past the goal |
+| `cel(cels, age)`, `cycle(cels, age)` | The picture of a drawn movement, each with its own number of ticks. `cel` stays on the last one and `cycle` begins again |
+| `wobble(age, period, half)` | A swing between -65536 and 65536 that starts at 0. One swing there and back takes `period` ticks, and every `half` ticks it becomes half as wide |
+| `stretch(put, by, foot)` | Taller and thinner by a part in 65536ths, or flatter and wider below 0. The area stays the same, and so does the foot, `foot` units below the middle. Give a number below 0 for something that hangs |
+| `turned(angle)` | An angle that may be below 0, as a turn |
+
+**Put what stands still in a hit-stop on a clock that stands still.** An `age` on that clock gives the same picture for every `blend`. An age on a clock that goes on makes a stopped figure tremble on a fast display, even if the rules hold it. Sparks and smoke belong on the clock that goes on. Give `describe` that one too, or fast displays show only 60 pictures a second until the stop is over.
+
+A table begins when `began` is the current tick, so start `now` late enough that nothing seems to have begun at tick 0. When a movement begins during another, its value jumps to the first key. Take the tick of a hit from the same constant as the table, as `HIT` above. Then the picture cannot show the blow before or after the rule counts it. Draw a flash or a splash only from an age of 0 on, or a fast display shows it while the blow is still on its way.
+
+A `Spring` is for something that follows a target nobody knows in advance, like a tail, a rope or a needle. It is a field of three words that steps once per tick. `follow` goes to a place, `aim` to a turn by the shorter way, `kick` pushes it and `show` gives the place between two ticks. `pull(swing, brake)` says how it moves: `swing` is how many ticks it takes to the other side and back, from 4 to 500, and `brake` how many thousandths of its speed it loses in a tick. Write it as a constant, as `TAIL` above. Then the compiler works out the roots and sines in it, and a tick is a few multiplications. It always arrives and then rests. Begin it with `at` where its target is, or it comes flying from 0.
+
+| `swing` | `brake` | Goes past its target by | Rests after moving 100 pixels |
+| ---: | ---: | ---: | ---: |
+| 24 | 60 | 69% | 321 ticks |
+| 24 | 150 | 38% | 123 ticks |
+| 24 | 300 | 12% | 58 ticks |
+| 24 | 500 | 2% | 32 ticks |
+| 60 | 150 | 9% | 128 ticks |
+
+Everything here uses whole numbers, so all devices draw the same list. Adding a `Spring` or a tick to the world [ends its older recordings](worlds.md), like any other field. `./rend replay GAME FILE --sheet FILE.png` can [show a movement close up](pixels.md#look-closely-at-a-movement), also between two ticks. [`tests/games/bell`](../tests/games/bell/src/bell.blood) uses all of it in one small game.
 
 ## The list
 

@@ -115,7 +115,7 @@ For a game with [text fields](worlds.md#let-someone-type), add `"typed"` to a st
 ./rend replay foxfire "$run/trail.fox" --sheet "$run/sheet.png"
 ```
 
-`--frame` saves one moment and `--sheet` puts nine labelled ones of a run into one picture, with [other ways to choose them](pixels.md#see-a-whole-run-at-once). Both work for every renderer and need no browser, window or GPU. **Look at a sheet after every change to the drawing.** It takes about a second.
+`--frame` saves one moment and `--sheet` puts nine labelled ones of a run into one picture, with [other ways to choose them](pixels.md#see-a-whole-run-at-once). Both work for every renderer and need no browser, window or GPU. **Look at a sheet after every change to the drawing.** It takes about a second. For something that moves, [look closer](pixels.md#look-closely-at-a-movement): every tick of a range, a part of the stage, the pictures between two ticks, two builds or a video.
 
 For sprites and stages, [the painter](../tools/shade/painter.mjs) runs the game's own shaders on the processor. It covers the usual GLSL, with functions, loops, arrays, matrices, `discard` and `fwidth`. It refuses the rest with its file and line, such as `struct`, `switch`, `#if` and variables outside functions. Then Chromium draws the picture, which needs Playwright, and `drawnBy` in the report says so. WebGL has the last word on what is valid, since the painter accepts a few things that it does not.
 
@@ -134,7 +134,7 @@ For cross-player evidence, run `./rend replay GAME FILE --target both --evidence
 ./rend runs driftline                     # what happened, and which moments to look at
 ```
 
-Open the address on a phone and play. **Runs come back as ordinary recordings**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key.
+Open the address on a phone and play. **Runs come back as ordinary recordings**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key, at the top left. If it covers something of the game there, choose `--flag top`, `bottom-left` or `bottom-right`. Buttons on the screen are usually at the bottom and a headline at the top.
 
 `runs` replays each recording under the rules that made it. It lists how long the run lasted, how it ended, whether another one followed and what the player said. A recording of a game with its own title screen can hold several rounds. Below that, it suggests up to five sheets: first the marked moments, then runs that someone left halfway, the last end before they stopped and the quickest loss. It has no score. `--json` gives an agent the same facts.
 

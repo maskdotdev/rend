@@ -54,19 +54,9 @@ pub fn distance(x: i32, y: i32) -> u32 {
 }
 
 /// The whole square root.
+@overflow(wrap)
 pub fn root(n: u64) -> u32 {
-    let rest = n
-    let found: u64 = 0
-    let bit: u64 = 0x4000000000000000
-    while bit > rest { bit = bit >> 2 }
-    while bit != 0 {
-        if rest >= found + bit {
-            rest -= found + bit
-            found = (found >> 1) + bit
-        } else {
-            found = found >> 1
-        }
-        bit = bit >> 2
-    }
-    found.to_u32()
+    // Every device rounds this root the same way. That can only reach the next whole number, never fall short of its own.
+    let x = std.f64.sqrt(n.to_f64()).to_u32()
+    if x.to_u64() * x.to_u64() > n { x - 1 } else { x }
 }

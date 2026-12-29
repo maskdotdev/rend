@@ -67,31 +67,91 @@ async function studio(project, spots, args = []) {
           })
         }
       } }
-      // The presenter draws nothing for a list like the last one, so between two samples the canvas has to keep its picture.
+      // The presenter draws nothing for a list like the last one, so between two pictures the canvas has to keep the first.
       let lost = false
-      const renderer = quads ? (await import("/quads.mjs")).quadPresenter(canvas, { pictures, preserve: !!spots, lost() { lost = true } })
+      const renderer = quads ? (await import("/quads.mjs")).quadPresenter(canvas, { pictures, preserve: true, lost() { lost = true } })
         : (await import("/packet-presenter.mjs")).packetPresenter(width, height, sprites, large)
       const ctx = quads ? null : canvas.getContext("2d", { alpha: false, willReadFrequently: true })
       const bytes = block => Uint8Array.fromBase64 ? Uint8Array.fromBase64(block) : Uint8Array.from(atob(block), c => c.charCodeAt(0))
       ;(await renderer.prepare(bytes(assets))).commit()
-      const text = data => {
+      const text = ({ buffer }) => {
+        const data = new Uint8Array(buffer) // clamped bytes have no toBase64
         if (data.toBase64) return data.toBase64()
         let result = ""
         for (let i = 0; i < data.length; i += 32768) result += String.fromCharCode(...data.subarray(i, i + 32768))
         return btoa(result)
       }
-      async function draw(block) {
-        const list = new Uint32Array(bytes(block).buffer)
+      async function show(list) {
         if (pages.length) await Promise.all(pages.map(load => load(list)))
         renderer.draw(list, ctx)
       }
-      window.present = async block => {
-        await draw(block)
-        return text(quads ? renderer.read() : ctx.getImageData(0, 0, width, height).data)
+      const draw = block => show(new Uint32Array(bytes(block).buffer))
+      const resize = (width, height) => {
+        if (canvas.width !== width) canvas.width = width
+        if (canvas.height !== height) canvas.height = height
       }
-      if (!spots) return ""
-      const gl = canvas.getContext("webgl2"), { xs, ys } = spots
-      if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) throw Error(`WebGL has no room for ${width} x ${height} pixels`)
+      const gl = quads && canvas.getContext("webgl2")
+      // A card that is gone draws nothing, which must never pass for a picture.
+      const check = () => {
+        if (lost || gl.isContextLost()) throw Error("The browser took the graphics card away")
+        if (gl.drawingBufferWidth !== canvas.width || gl.drawingBufferHeight !== canvas.height) throw Error(`WebGL has no room for ${canvas.width} x ${canvas.height} pixels`)
+        const error = gl.getError()
+        if (error) throw Error(`WebGL could not draw or read the picture (error ${error})`)
+      }
+      let piece = "" // of the stage, when the canvas holds nothing else
+      // Pictures may be asked for before the last one is there. They still share one canvas.
+      let turn = Promise.resolve()
+      const inTurn = work => (...args) => {
+        const next = turn.then(() => work(...args))
+        turn = next.catch(() => {})
+        return next
+      }
+      window.present = inTurn(async block => {
+        if (piece) {
+          piece = ""
+          gl.disable(gl.SCISSOR_TEST)
+          renderer.wake()
+        }
+        resize(width, height)
+        await draw(block)
+        if (!gl) return text(ctx.getImageData(0, 0, width, height).data)
+        const pixels = renderer.read()
+        check()
+        return text(pixels)
+      })
+      // The light is a small picture of its own, which a piece of the stage needs whole.
+      if (gl) {
+        const bind = gl.bindFramebuffer
+        gl.bindFramebuffer = (target, frame) => {
+          bind.call(gl, target, frame)
+          if (piece) gl[frame ? "disable" : "enable"](gl.SCISSOR_TEST)
+        }
+      }
+      let found, turned
+      // A piece of the stage, on a canvas that is `zoom` times as large. The card fills no pixel outside of it.
+      window.enlarge = inTurn(async (block, { x, y, w, h, zoom }) => {
+        const list = new Uint32Array(bytes(block).buffer), [across, down] = list.subarray(36, 38)
+        const place = [x * zoom, (down - y - h) * zoom, w * zoom, h * zoom], [, , wide, high] = place, row = wide * 4
+        if (piece !== String(place)) {
+          piece = String(place)
+          gl.enable(gl.SCISSOR_TEST)
+          gl.scissor(...place)
+          renderer.wake()
+          found = new Uint8Array(row * high)
+          turned = new Uint8Array(row * high)
+        }
+        resize(across * zoom, down * zoom)
+        await show(list)
+        gl.readPixels(...place, gl.RGBA, gl.UNSIGNED_BYTE, found)
+        for (let line = 0; line < high; line++) turned.set(found.subarray(line * row, (line + 1) * row), (high - 1 - line) * row)
+        check()
+        return text(turned)
+      })
+      if (!gl) return ""
+      const info = gl.getExtension("WEBGL_debug_renderer_info"), gpu = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))
+      if (!spots) return gpu
+      const { xs, ys } = spots
+      check()
       // Queue a few reads before waiting for the GPU. Cap staging at 4 MiB on
       // each side. A large picture keeps the original single-buffer path.
       const area = width * height, capacity = Math.max(1, Math.min(8, Math.floor((1 << 20) / area)))
@@ -116,16 +176,10 @@ async function studio(project, spots, args = []) {
             for (let x = 0; x < xs.length; x++) out[to++] = screen[row + xs[x]]
           }
         }
-        // A card that is gone draws nothing, which must never pass for a calm picture.
-        if (lost || gl.isContextLost()) throw Error("The browser took the graphics card away")
-        const error = gl.getError()
-        if (error !== gl.NO_ERROR) throw Error(`WebGL could not draw or read the samples (error ${error})`)
-        const wrong = gl.getError()
-        if (wrong) throw Error("WebGL reports error " + wrong)
-        return text(new Uint8Array(out.buffer))
+        check()
+        return text(out)
       }
-      const info = gl.getExtension("WEBGL_debug_renderer_info")
-      return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))
+      return gpu
     }, { spots, width: project.width, height: project.height, quads: !!project.presentation.quads, sprites: project.renderer === "sprites",
       first: project.pictures?.first, places: project.pictures?.places, large: !!project.presentation.largeAtlas, assets: data.toString("base64") })
     return { page, gpu, version: browser.version(), close: () => browser.close() }
@@ -135,12 +189,28 @@ async function studio(project, spots, args = []) {
   }
 }
 
-export async function pictures(project, use) {
+/** Chromium headless defaults to software on macOS. This prefers the system's graphics card and falls back to the default,
+ *  which headless machines have too. */
+async function fast(project, spots) {
+  if (process.platform === "darwin") {
+    try { return await studio(project, spots, ["--use-angle=metal"]) }
+    catch (error) {
+      if (!/WebGL|context|graphics card/i.test(error.message)) throw error
+    }
+  }
+  return studio(project, spots)
+}
+
+/** Gives `use` a function that draws a frame, and the name of what draws. It can take the next frames before the first is
+ *  there, which saves most of the way to the browser. A game with quads also takes a piece of the stage,
+ *  { x, y, w, h, zoom }, and with `card` the graphics card draws it where there is one. Without it Chromium draws in software
+ *  on a Mac, so that a comparison gives the same on each of them. */
+export async function pictures(project, use, { card = false } = {}) {
   if (!project.presentation) return use(null)
-  const { page, close } = await studio(project)
+  const { page, gpu, close } = await (card && project.presentation.quads ? fast : studio)(project)
   try {
-    return await use(async frame => Buffer.from(await page.evaluate(data => window.present(data),
-      commands(frame).toString("base64")), "base64"))
+    return await use(async (frame, view) => Buffer.from(await page.evaluate(([data, view]) => view ? window.enlarge(data, view) : window.present(data),
+      [commands(frame).toString("base64"), view]), "base64"), gpu)
   } finally {
     await close()
   }
@@ -153,16 +223,7 @@ export const pageError = ({ message }) => message.split("\n")[0].replace(/^\w+\.
  *  the RGBA at the chosen columns and rows, picture after picture. `drawnBy` names the renderer that ran. */
 export async function sampler(project, spots) {
   if (!project.presentation?.quads) throw Error("Only a game with quads is sampled in Chromium")
-  // Chromium headless defaults to software on macOS. Prefer the system GPU
-  // for a whole batch and keep the default available to headless machines.
-  let session
-  if (process.platform === "darwin") {
-    try { session = await studio(project, spots, ["--use-angle=metal"]) }
-    catch (error) {
-      if (!/WebGL|context|graphics card/i.test(error.message)) throw error
-    }
-  }
-  const { page, gpu, version, close } = session ?? await studio(project, spots)
+  const { page, gpu, version, close } = await fast(project, spots)
   return { drawnBy: `Chromium ${version} with WebGL on ${gpu}`, close, async sample(lists) {
     const samples = Buffer.from(await page.evaluate(lists => window.sample(lists), lists), "base64")
     if (samples.length !== lists.length * spots.xs.length * spots.ys.length * 4) throw Error("Chromium returned incomplete samples")

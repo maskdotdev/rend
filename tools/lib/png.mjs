@@ -10,8 +10,9 @@ function chunk(type, body) {
   return bytes
 }
 
-/** With `soft` every row is stored as its difference from the one above, which makes gradients smaller. */
-export function encodePng({ width, height, data, channels = 4, soft = false }) {
+/** With `soft` every row is stored as its difference from the one above, which makes gradients smaller. A lower `level`
+ *  is faster and makes a larger file. */
+export function encodePng({ width, height, data, channels = 4, soft = false, level = 9 }) {
   const stride = width * channels
   if (data.length !== stride * height) throw Error(`A ${width}×${height} PNG needs ${stride * height} bytes of pixels`)
   const header = Buffer.alloc(13)
@@ -30,7 +31,7 @@ export function encodePng({ width, height, data, channels = 4, soft = false }) {
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", header),
-    chunk("IDAT", deflateSync(rows, { level: 9 })),
+    chunk("IDAT", deflateSync(rows, { level })),
     chunk("IEND", Buffer.alloc(0)),
   ])
 }
