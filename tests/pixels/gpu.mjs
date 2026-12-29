@@ -352,10 +352,24 @@ async function networkProbe(browser, project, previewOnly = false) {
         return name.includes("compressed_texture") ? null : extension.apply(this,arguments)
       }
     })
+    if (adaptive) await page.addInitScript(() => {
+      // Compare attempted operations, never elapsed times or network order.
+      const request = window.fetch, instantiate = WebAssembly.instantiate
+      let started = false
+      window.fetch = function(path) {
+        if (String(path).endsWith(".mip")) started = true
+        return request.apply(this, arguments)
+      }
+      WebAssembly.instantiate = function() {
+        window.prefixBeforeGame ??= started
+        return instantiate.apply(this, arguments)
+      }
+    })
     const warm = page.waitForResponse(response => response.url().endsWith(".mip"))
     await page.goto("https://probe.invalid/?test")
     await warm
     await page.waitForFunction(() => window.rendTest)
+    if (adaptive) assert.equal(await page.evaluate(() => window.prefixBeforeGame), true)
     assert.equal(await page.evaluate(() => rendTest.snapshot()[2]), 0)
     assert.equal(details, 0)
     if (previewOnly) await page.evaluate(() => window.dispatchEvent(new Event("memorypressure")))

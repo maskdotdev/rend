@@ -912,10 +912,13 @@ async function start() {
   const [code, images] = @ONLINE@ ? files.map(openFile) : [data.subarray(0, codeLength), data.subarray(codeLength, codeLength + imagesLength)];
   if (@ONLINE@) images?.catch(() => {}); // it fails where the start waits for it
   el.remove();
-  // Open the graphics context while the module is being unpacked and compiled.
-  const module = inflate(await code).then(bytes => WebAssembly.instantiate(bytes, {}));
+  // Adaptive pages already opened the context in the bootstrap. Start
+  // their one prediction without waiting for code or artwork to arrive.
   const preserve = testing || @PREVIEW@;
-  const graphics = @QUADS@ && quadContext(canvas, preserve);
+  const early = @VARIANTS@ && quadContext(canvas, preserve);
+  const mips = @VARIANTS@ && primePictures(project.pictures, decoder.worker, early, listeners.signal);
+  const module = inflate(await code).then(bytes => WebAssembly.instantiate(bytes, {}));
+  const graphics = @VARIANTS@ ? early : @QUADS@ && quadContext(canvas, preserve);
   game = (await module).instance.exports;
   game.__wasm_call_ctors();
   // The art comes last, so no later allocation can grow memory and detach or copy it.
@@ -936,7 +939,7 @@ async function start() {
     decoder.worker.onerror = event => fail(Error(event.message || "The picture decoder stopped"));
   }
   if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); },
-    @VARIANTS@ && { game, at:allocate(128), worker:decoder.worker });
+    @VARIANTS@ && { game, at:allocate(128), worker:decoder.worker, mips });
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, listen, route));
   if (project.art) await unpackArt(await images);
   else artAt = allocate(1);

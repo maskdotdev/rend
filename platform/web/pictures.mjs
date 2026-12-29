@@ -339,9 +339,11 @@ function predictions({ paths, previews, forecast }, worker) {
       if (guess === undefined && (!forecast || (started && !from))) return
       started = true
       const file = guess ?? forecast[from || 0]
+      const eligible = previews[file-1] && !slots.some(slot => slot.file === file)
+      if (eligible && warm?.file === file && warm.format === format) return
       warm?.controller.abort()
       warm = null
-      if (!previews[file-1] || slots.some(slot => slot.file === file)) return
+      if (!eligible) return
       const task = warm = load(file, format, true, false)
       task.result.then(data => { if (!data?.preview && warm === task) warm = null })
     },
@@ -432,13 +434,33 @@ export function adaptiveDecoder(strips) {
   self.postMessage(0) // The bootstrap can release the script even if the first page never needs a picture.
 }
 
-export function createAdaptive(project, listen, redraw, { game, at, worker }) {
-  return pictures(project, listen, redraw, worker, predictions, residency.bind(null,game,at),
+function blockFormat(gl) {
+  return gl.getExtension("WEBGL_compressed_texture_s3tc") ? 1 :
+    gl.getExtension("WEBGL_compressed_texture_astc") ? 3 :
+    gl.getExtension("WEBGL_compressed_texture_etc") ? 2 : 0
+}
+
+// Start only the authored prefix, while the game module is still opening.
+// The first Blood plan adopts or cancels it. Like later predictions it
+// cannot create a texture or send an arrival before a real demand.
+export function primePictures(config, worker, gl, signal) {
+  const mips = predictions(config, worker)
+  if (config.forecast?.[0] && gl && !document.hidden && !gl.isContextLost()) {
+    worker.onmessage = ({ data }) => mips.receive(data)
+    signal.addEventListener("abort", mips.clear, { once:true })
+    mips.follow(0, [], config.blocks ? blockFormat(gl) : 0)
+  }
+  return mips
+}
+
+export function createAdaptive(project, listen, redraw, { game, at, worker, mips }) {
+  return pictures(project, listen, redraw, worker, mips, residency.bind(null,game,at),
     game.rend_upload, yieldDetail.bind(null,game.rend_detail_wait))
 }
 
 export function createProgressive(project, listen, redraw) {
-  return pictures(project, listen, redraw, launch(project, colors, bakedBands, true), predictions)
+  const worker = launch(project, colors, bakedBands, true)
+  return pictures(project, listen, redraw, worker, predictions(project.pictures, worker))
 }
 
 export function createBaked(project, listen, redraw) {
@@ -463,7 +485,7 @@ function launch(project, decoder, baked, early = false) {
   return worker
 }
 
-function pictures(project, listen, redraw, worker, predict, adaptive, schedule, detailWait) {
+function pictures(project, listen, redraw, worker, mips, adaptive, schedule, detailWait) {
   // The presenter keeps the feedback words. The Blood call has scalar
   // arguments only and never sees the game, the tape or a decoder buffer.
   const grants = schedule && [schedule(0,0,0,0,0), schedule(0,0,0,0,1)]
@@ -486,7 +508,6 @@ function pictures(project, listen, redraw, worker, predict, adaptive, schedule, 
       tag.remove()
     }
   }
-  const mips = predict?.(project.pictures, worker)
   const policy = adaptive?.(project.pictures, slots, listen, {
     request, format: () => format, predict: guess => mips.follow(0,slots,format,guess),
   })
@@ -706,11 +727,7 @@ function pictures(project, listen, redraw, worker, predict, adaptive, schedule, 
       gl = context
       texture = make
       largest = gl.getParameter(gl.MAX_TEXTURE_SIZE)
-      if (project.pictures.blocks) {
-        format = gl.getExtension("WEBGL_compressed_texture_s3tc") ? 1 :
-          gl.getExtension("WEBGL_compressed_texture_astc") ? 3 :
-          gl.getExtension("WEBGL_compressed_texture_etc") ? 2 : 0
-      }
+      if (project.pictures.blocks) format = blockFormat(gl)
       if (!blank) {
         blank = texture(slots[0].unit, null, 0)
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1)
