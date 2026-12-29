@@ -50,9 +50,9 @@ fn Animation.replace(mut a: Animation, index: u64, art: Sprite) {
     if a.frames.is_empty() { a.frames.push(art); return }
     a.frames[index] = art
     // Palette edits apply to every frame. A brush stroke only changes cells in the active frame.
-    for i in 0..a.frames.len() {
-        a.frames[i].count = art.count
-        a.frames[i].inks = art.inks
+    for frame in mut a.frames {
+        frame.count = art.count
+        frame.inks = art.inks
     }
 }
 

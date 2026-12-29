@@ -57,10 +57,9 @@ fn prepare_photo(move original: image.Image, retain: bool) -> Photo fails { Refu
         if retain { full = .Some(move original) }
         move small
     }
-    let transparent = false
-    for i in 0..source.pixels.len() / 4 {
-        if source.pixels[4 * i + 3] < 128 { transparent = true; break }
-    }
+    let transparent = for i in 0..source.pixels.len() / 4 {
+        if source.pixels[4 * i + 3] < 128 { break true }
+    } else { false }
     let cut = if transparent { Vec.new<u8>() } else { background(source) }
     Photo { width, height, source: move source, cut: move cut, transparent, original: move full }
 }

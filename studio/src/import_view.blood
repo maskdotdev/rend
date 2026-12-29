@@ -12,7 +12,7 @@ fn choice(mut v: ui.View<Msg>, cfg: Conversion, size: bool) {
     }
 }
 
-fn check_option(mut v: ui.View<Msg>, text: str, on: bool, next: Conversion, enabled: bool = true) {
+priv fn check_option(mut v: ui.View<Msg>, text: str, on: bool, next: Conversion, enabled: bool = true) {
     let frame = v.style(ui.Style { radius: 5.0, hover_bg: .Some(ink(if enabled { SOFT } else { PANEL })) })
     v.row(text, ui.Box { h: .Fixed(32.0), align: .Center, gap: 10.0, style: frame }) { mut v =>
         if enabled { v.on_click(.Art(.Convert(next))) }

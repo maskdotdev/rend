@@ -102,9 +102,8 @@ fn Sprite.drawing(s: Sprite) -> Drawing {
     let rows = Vec.new<str>()
     for i in 0..s.count { palette.push(hex_color(s.inks[i])) }
     for y in 0..s.h {
-        let line = ""
-        for x in 0..s.w { line.push_byte(s.read(x, y)) }
-        rows.push(move line)
+        let start = s.at(0, y)
+        rows.push(std.text.from_utf8_lossy(s.cells[start..start+s.w]))
     }
     Drawing { palette: move palette, rows: move rows }
 }
@@ -149,7 +148,7 @@ fn sprite_code(player: Animation, name: str) -> str {
         if i % 4 == 3 || i + 1 == s.count { out.push("\n") }
     }
     out.push("]\npub const PLAYER_ART: str = r#\"\n")
-    for f in player.frames { for c in f.map() { out.push_byte(c) } }
+    for f in player.frames { out.push(std.text.from_utf8_lossy(f.map())) }
     out.push("\"#\n")
     out
 }

@@ -1,6 +1,6 @@
 namespace studio
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 struct AnimationInfo {
     revision: u64, custom: bool, width: u64, height: u64, colors: u64,
     frames: u64, columns: u64, rows: u64, fps: u64

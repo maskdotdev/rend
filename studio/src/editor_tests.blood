@@ -1,5 +1,13 @@
 namespace studio
 
+// Exercise the same draft and history operations without the project file.
+priv fn Editor.apply(mut e: Editor, changes: [Edit]) fails { Refusal } {
+    let next = e.draft()
+    next.batch(changes)?
+    next.prepare(e)?
+    e.record(move next)
+}
+
 test "edits decode from the same operations a tool can send" {
     let edit = std.json.decode<Edit>("{\"op\":\"add\",\"kind\":\"platform\",\"x\":4,\"y\":8}")?
     assert edit == .Add { kind: .Platform, x: 4, y: 8, width: .None }

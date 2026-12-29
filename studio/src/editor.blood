@@ -124,14 +124,6 @@ fn Editor.bump(mut e: Editor) fails { Refusal } {
     e.revision += 1
 }
 
-/// Only a complete transaction enters history. A new branch does not recycle IDs from an abandoned one.
-fn Editor.apply(mut e: Editor, changes: [Edit]) fails { Refusal } {
-    let next = e.draft()
-    next.batch(changes)?
-    next.prepare(e)?
-    e.record(move next)
-}
-
 /// A draft contains only the current state. Editing it costs the same
 /// whether the undo stack is empty or holds 64 long animations.
 fn Editor.draft(e: Editor) -> Editor {
