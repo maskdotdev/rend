@@ -526,7 +526,7 @@ pub fn present_list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists
         rend.picture_pages(mut lists, h[h.len() - PLACES..])
     }
     if hint.len() == 1 { rend.classify(mut lists) }
-    if rend.DETAIL { lists[0].view(choice) }
+    if rend.DETAIL { rend.view(mut lists, choice) }
     if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut lists[0]) } else { W.draw(r[0], p[0], part, mut lists[0]) }
     if hint.len() == 1 { hint[0] = rend.shader_hint(lists) }
     if !lists[0].finish_list() { return 0 }
