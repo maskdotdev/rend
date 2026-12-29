@@ -128,7 +128,7 @@ For a policy, use `Battles` or `forks`. When the pool opens, the launcher descri
 
 We timed both endpoints of the original interactive session on the 756-choice, one-tick test above. For each of 2,268 exchanges we timed the Python and JavaScript JSON operations, including request validation. In the middle of three timed scans, those operations took 153 ms of 15.49 s. Of that same scan, 12.07 s went to counting living fighters and finding targets. The rest included combat, state copies, pipe handling and scheduling. Timers add overhead. This separate profile explains why replacing the text format by itself would save little.
 
-The [target search](../tools/siege/aim.mjs) now counts how many fighters each spell could reach and computes distances only to break ties. We checked all 1,024 pixel offsets inside a 32-pixel cell against an exhaustive search, as well as circle boundaries and ties between distant rows. For each roster we recorded 31 positions on each of seeds 1234 and 74, from tick 0 to 3,600. The same process called the old and new surveys six times each per position, alternating order and checking the full result every time.
+The [target search](../tools/siege/worker/src/aim.blood) now counts how many fighters each spell could reach and computes distances only to break ties. We checked all 1,024 pixel offsets inside a 32-pixel cell against an exhaustive search, as well as circle boundaries and ties between distant rows. For each roster we recorded 31 positions on each of seeds 1234 and 74, from tick 0 to 3,600. The same process called the old and new surveys six times each per position, alternating order and checking the full result every time.
 
 | Fighters | Original survey | New survey |
 | ---: | ---: | ---: |

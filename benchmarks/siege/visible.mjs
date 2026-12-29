@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { root } from "../../tools/siege/build.mjs"
+import { root } from "../../tests/siege/build.mjs"
 
 export const pageOptions = { viewport: { width: 1152, height: 720 }, deviceScaleFactor: 1 }
 

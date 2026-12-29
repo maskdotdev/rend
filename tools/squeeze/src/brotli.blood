@@ -1,0 +1,833 @@
+// Brotli streams (RFC 7932) for HTTP. The search is the one of deflate.blood with what this format adds: a window that holds the
+// whole file, distances that repeat one of the last four, and codes for a byte that depend on the two bytes before it. It leaves
+// out the format's own dictionary, which only helps short texts.
+namespace squeeze
+
+priv const BROTLI_DEPTH: u64 = 1024
+priv const BROTLI_ROUNDS: u64 = 5
+/// The smallest piece that gets codes of its own, and the longest that one description may cover.
+priv const BROTLI_PIECE: u64 = 32768
+priv const BROTLI_MOST: u64 = 1 << 24
+/// How many starts of a command are tried.
+priv const BROTLI_STARTS: u64 = 5
+
+priv const BROTLI_COMMANDS: u64 = 704
+priv const BROTLI_ORDER: [u64; 18] = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+priv const BROTLI_INSERT_BASE: [u64; 24] = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594]
+priv const BROTLI_INSERT_BITS: [u64; 24] = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24]
+priv const BROTLI_COPY_BASE: [u64; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118]
+priv const BROTLI_COPY_BITS: [u64; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24]
+/// Where the symbols of a command start for each eight insert codes and eight copy codes.
+priv const BROTLI_CELLS: [u64; 9] = [128, 192, 384, 256, 320, 512, 448, 576, 640]
+/// The repeated distances: which of the last four, and what is added to it.
+priv const BROTLI_NEAR: [u64; 16] = [0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+priv const BROTLI_SHIFT: [i64; 16] = [0, 0, 0, 0, -1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3]
+
+/// Bytes that travel as they are and then a copy from `distance` back. `code` is below 16 when it repeats an earlier distance.
+/// The last command of a stream may have no copy.
+priv struct BrotliStep { insert: u64, copy: u64, distance: u64, code: u64 }
+
+/// Some counts that share their codes: which tree each place uses, and the counts of each tree.
+priv struct BrotliTrees { spots: Vec<u8>, counts: Vec<Vec<u32>>, bits: f64 }
+
+/// One part of the stream with its own description.
+priv struct BrotliPart {
+    from: u64, to: u64, start: u64, end: u64,
+    mode: u64 = 0, literals: BrotliTrees, commands: Vec<u32>, postfix: u64 = 0, direct: u64 = 0, distances: BrotliTrees,
+    /// All of its bits as far as they depend on this description.
+    bits: f64 = 0.0, plain: bool = false
+}
+
+/// What the search pays, in 1/CODES_BIT of a bit. Literals are by context and byte, commands by insert and copy code.
+priv struct BrotliPrices { end: u64, mode: u64, literals: Vec<u32>, commands: Vec<i64>, close: Vec<i64>, postfix: u64, direct: u64, distances: Vec<i64>, ways: u64, least: i64 }
+
+/// The best command that ends at a position. `way` is its distance in the high bits and its code in the low five, 16 for a
+/// distance that is written out.
+priv struct BrotliNode { cost: i64 = i64.MAX, insert: u32 = 0, copy: u32 = 0, way: u64 = 0 }
+
+/// A place where a command may start.
+priv struct BrotliStart { at: u64, gain: i64, ring: [u32; 4] }
+
+priv fn brotli_insert(len: u64) -> u64 {
+    if len < 6 { return len }
+    if len < 130 { let bits = 62 - (len - 2).leading_zeros(); return 2 * bits + (len - 2 >> bits) + 2 }
+    if len < 2114 { return 73 - (len - 66).leading_zeros() }
+    if len < 6210 { 21 } else if len < 22594 { 22 } else { 23 }
+}
+
+priv fn brotli_copy(len: u64) -> u64 {
+    if len < 10 { return len - 2 }
+    if len < 134 { let bits = 62 - (len - 6).leading_zeros(); return 2 * bits + (len - 6 >> bits) + 4 }
+    if len < 2118 { return 75 - (len - 70).leading_zeros() }
+    23
+}
+
+/// The symbol of a command. The first 128 say as well that the distance is the last one.
+priv fn brotli_command(insert: u64, copy: u64, last: bool) -> u64 {
+    let low = copy & 7 | (insert & 7) << 3
+    if last && insert < 8 && copy < 16 { return (copy >> 3) << 6 | low }
+    BROTLI_CELLS[3 * (insert >> 3) + (copy >> 3)] | low
+}
+
+/// The symbol of a distance, the bits that follow and their value.
+priv fn brotli_way(distance: u64, postfix: u64, direct: u64) -> (u64, u64, u64) {
+    if distance <= direct { return (15 + distance, 0, 0) }
+    let past = (4 << postfix) + distance - 1 - direct
+    let bucket = 62 - past.leading_zeros()
+    let half = past >> bucket & 1
+    let bits = bucket - postfix
+    (16 + direct + (2 * (bits - 1) + half << postfix) + (past & ((1 << postfix) - 1)), bits, past - (2 + half << bucket) >> postfix)
+}
+
+/// The context of a byte after `a`, which follows `b`, for each of the four modes.
+priv fn brotli_context(mode: u64, a: u8, b: u8) -> u64 {
+    if mode == 0 { return a.to_u64() & 63 }
+    if mode == 1 { return a.to_u64() >> 2 }
+    if mode == 2 { return brotli_letter(a) | brotli_before(b) }
+    brotli_size(a) << 3 | brotli_size(b)
+}
+
+priv fn brotli_size(a: u8) -> u64 {
+    if a == 0 { 0 } else if a < 16 { 1 } else if a < 64 { 2 } else if a < 128 { 3 } else if a < 192 { 4 } else if a < 240 { 5 } else if a < 255 { 6 } else { 7 }
+}
+
+priv fn brotli_before(b: u8) -> u64 {
+    if b <= 32 || b >= 127 && b < 224 { 0 } else if b >= 224 { 2 } else if b >= 97 && b <= 122 { 3 } else if b >= 65 && b <= 90 || b >= 48 && b <= 57 { 2 } else { 1 }
+}
+
+priv fn brotli_letter(a: u8) -> u64 {
+    if a >= 192 { return 2 | a.to_u64() & 1 }
+    if a >= 128 { return a.to_u64() & 1 }
+    let small = a | 32
+    if a >= 65 && small >= 97 && small <= 122 {
+        let vowel = small == 97 || small == 101 || small == 105 || small == 111 || small == 117
+        return (if a < 97 { 48u64 } else { 56 }) + (if vowel { 0 } else { 4 })
+    }
+    if a >= 48 && a <= 57 { return 44 }
+    match a {
+        9 | 10 | 13 => 4, 32 => 8, 34 | 39 => 16, 37 => 20, 40 | 60 | 91 | 123 => 24, 41 | 62 | 93 | 125 => 28, 44 | 58 | 59 => 32, 46 => 36, 61 => 40,
+        _ => if a < 32 || a == 127 { 0 } else { 12 }
+    }
+}
+
+fn brotli(raw: [u8]) -> Vec<u8> {
+    // The smallest window that reaches back to the first byte.
+    let window: u64 = 16
+    while window < 24 && (1 << window) - 16 < raw.len() { window += if window == 16 { 2 } else { 1 } }
+    let out = Bits {}
+    if window == 16 { bits_put(mut out, 0, 1) } else { bits_put(mut out, window - 17 << 1 | 1, 4) }
+    if raw.is_empty() { bits_put(mut out, 3, 2); bits_fill(mut out); return out.bytes }
+    let reach = (1 << window) - 16
+    let finds = finds_all(raw, reach, raw.len(), BROTLI_DEPTH, true)
+    let logs = [if i == 0 { 0.0 } else { i.to_f64().log2() } for i in 0..4096u64]
+    let prices = brotli_guessed(raw)
+    let best: Vec<u8> = []
+    let ends: Vec<u64> = []
+    for round in 0..BROTLI_ROUNDS {
+        let steps = brotli_choose(raw, finds, prices, reach)
+        // The places where the codes change move little, so every other round keeps those of the one before.
+        if round % 2 == 0 { ends.clear() }
+        let parts = brotli_split(logs, raw, steps, ends)
+        ends = [part.end for part in parts]
+        let made = Bits { bytes: [], hold: out.hold, count: out.count }
+        brotli_write(logs, raw, steps, parts.clone(), mut made)
+        if best.is_empty() || made.bytes.len() < best.len() { best = made.bytes }
+        prices = [brotli_priced(part) for part in parts]
+    }
+    best
+}
+
+/// Prices for the first search: bytes by how often they are in their part of the file, and short commands and near distances
+/// cheaper than long ones.
+priv fn brotli_guessed(raw: [u8]) -> Vec<BrotliPrices> {
+    let out: Vec<BrotliPrices> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        let end = std.num.min(at + 2 * BROTLI_PIECE, raw.len())
+        let counts: Vec<u32> = Vec.filled(256, 0)
+        for i in at..end { counts[raw[i].to_u64()] += 1 }
+        let one: Vec<u32> = []
+        codes_prices(counts, mut one)
+        let literals: Vec<u32> = []
+        for _ in 0..64 { literals.append_cloned(one) }
+        let commands = [brotli_bits((11 + i).to_f64().log2()) for i in 0..BROTLI_COMMANDS]
+        let distances: Vec<i64> = []
+        for _ in 0..4 { for i in 0..64u64 { distances.push(brotli_bits((20 + i).to_f64().log2())) } }
+        out.push(brotli_paid(end, 0, literals, commands, 0, 0, distances))
+        at = end
+    }
+    out
+}
+
+priv fn brotli_bits(bits: f64) -> i64 { (bits * CODES_BIT.to_f64()).to_i64() }
+
+priv fn brotli_paid(end: u64, mode: u64, move literals: Vec<u32>, symbols: Vec<i64>, postfix: u64, direct: u64, move distances: Vec<i64>) -> BrotliPrices {
+    let commands: Vec<i64> = []
+    let close: Vec<i64> = []
+    let least: i64 = i64.MAX
+    for insert in 0..24u64 {
+        for copy in 0..24u64 {
+            let more = (BROTLI_INSERT_BITS[insert] + BROTLI_COPY_BITS[copy]).to_i64() * CODES_BIT
+            let price = symbols[brotli_command(insert, copy, false)] + more
+            commands.push(price)
+            close.push(if insert < 8 && copy < 16 { symbols[brotli_command(insert, copy, true)] + more } else { i64.MAX })
+            least = std.num.min(least, std.num.min(price, close[close.len() - 1]))
+        }
+    }
+    let ways = distances.len() / 4
+    BrotliPrices { end, mode, literals, commands, close, postfix, direct, distances, ways, least }
+}
+
+priv fn brotli_priced(part: BrotliPart) -> BrotliPrices {
+    let trees: Vec<Vec<u32>> = []
+    for counts in part.literals.counts { trees.push(brotli_worth(counts)) }
+    let literals: Vec<u32> = []
+    for spot in part.literals.spots { literals.append_cloned(trees[spot.to_u64()]) }
+    let commands = [price.to_i64() for price in brotli_worth(part.commands)]
+    let distances: Vec<i64> = []
+    for spot in part.distances.spots { for price in brotli_worth(part.distances.counts[spot.to_u64()]) { distances.push(price.to_i64()) } }
+    brotli_paid(part.end, part.mode, literals, commands, part.postfix, part.direct, distances)
+}
+
+/// The prices of codes. No code is shorter than one bit unless it stands alone.
+priv fn brotli_worth(counts: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    codes_prices(counts, mut out)
+    let used: u64 = 0
+    for n in counts { if n > 0 { used += 1 } }
+    if used > 1 { for i in 0..out.len() { out[i] = std.num.max(out[i], CODES_BIT.to_u32()) } }
+    out
+}
+
+/// The cheapest way through all bytes. A command is some literals and a copy, so the price of a position is that of the best
+/// command that ends there.
+priv fn brotli_choose(raw: [u8], finds: Finds, prices: Vec<BrotliPrices>, reach: u64) -> Vec<BrotliStep> {
+    let n = raw.len()
+    let nodes = Vec.filled(n + 1, BrotliNode {})
+    let rings: Vec<[u32; 4]> = Vec.filled(n + 1, [4u32, 11, 15, 16])
+    let codes = [if len < 2 { 0u64 } else { brotli_copy(len) } for len in 0..=FINDS_LONG]
+    // What all bytes before a position cost as literals.
+    let spent: i64 = 0
+    let queue: Vec<BrotliStart> = []
+    nodes[0].cost = 0
+    let end_cost: i64 = i64.MAX
+    let end_at: u64 = 0
+    let part: u64 = 0
+    let skip: u64 = 0
+    // Where the bytes end that literals cost up to now, for the last command.
+    let all = brotli_literals(raw, prices)
+    for at in 0..=n {
+        while part + 1 < prices.len() && at >= prices[part].end { part += 1 }
+        let p = prices[part]
+        spent = all[at]
+        let node = nodes[at]
+        if node.cost < i64.MAX {
+            let ring = rings[at]
+            if at > 0 {
+                ring = rings[at - node.copy.to_u64() - node.insert.to_u64()]
+                if node.way & 31 != 0 { ring = [(node.way >> 5).to_u32(), ring[0], ring[1], ring[2]] }
+                rings[at] = ring
+            }
+            let gain = node.cost - spent
+            let total = node.cost + all[n] - spent + (if at < n { p.commands[24 * brotli_insert(n - at)] } else { 0 })
+            if total < end_cost { end_cost = total; end_at = at }
+            let slot = queue.len()
+            while slot > 0 && queue[slot - 1].gain > gain { slot -= 1 }
+            if slot < BROTLI_STARTS {
+                if queue.len() == BROTLI_STARTS { let _ = queue.try_remove(BROTLI_STARTS - 1) }
+                queue.insert(slot, BrotliStart { at, gain, ring }) ?? ()
+            }
+        }
+        if skip > 0 { skip -= 1; continue }
+        if n - at < 2 { continue }
+        // The shorter forms of a copy are tried too. A long one is taken up to here or whole.
+        let room = std.num.min(n - at, FINDS_LONG)
+        // Lengths that others already reach for less than any command from here can be skipped.
+        let floor = queue[0].gain + spent + p.least
+        let least: u64 = 2
+        while least <= room && nodes[at + least].cost <= floor { least += 1 }
+        let far: u64 = 0
+        for k in 0..std.num.min(queue.len(), BROTLI_STARTS) {
+            let insert = at - queue[k].at
+            let base = queue[k].gain + spent
+            let row = 24 * brotli_insert(insert)
+            let ring = queue[k].ring
+            let best = least - 1
+            for j in 0..16u64 {
+                let way = ring[BROTLI_NEAR[j]].to_i64() + BROTLI_SHIFT[j]
+                if way <= 0 || way.to_u64() > std.num.min(at, reach) { continue }
+                let back = way.to_u64()
+                let next = std.num.min(best, room - 1)
+                if raw[at - back + next] != raw[at + next] { continue }
+                let len = finds_same(raw, at - back, at, 0, room)
+                let step = back << 5 | j
+                for l in best + 1..=len {
+                    let cell = row + codes[l]
+                    let price = p.commands[cell] + p.distances[(std.num.min(l, 5) - 2) * p.ways + j]
+                    if j == 0 && p.close[cell] < price { price = p.close[cell] }
+                    brotli_reach(mut nodes, at, base + price, insert, l, step)
+                }
+                best = std.num.max(best, len)
+                if len == FINDS_LONG {
+                    let whole = finds_same(raw, at - back, at, len, n - at)
+                    brotli_reach_far(mut nodes, at, base + p.distances[3 * p.ways + j], insert, whole, step, p.commands[row..row + 24])
+                    far = std.num.max(far, whole)
+                }
+            }
+            let from = least
+            for f in finds.at[at]..finds.at[at + 1] {
+                let whole = finds.list[f] >> 32
+                let len = std.num.min(whole, FINDS_LONG)
+                if whole < from { continue }
+                let back = finds.list[f] & 0xffffffff
+                let (symbol, bits, _) = brotli_way(back, p.postfix, p.direct)
+                let more = base + bits.to_i64() * CODES_BIT
+                let step = back << 5 | 16
+                for l in from..=len {
+                    let price = more + p.commands[row + codes[l]] + p.distances[(std.num.min(l, 5) - 2) * p.ways + symbol]
+                    brotli_reach(mut nodes, at, price, insert, l, step)
+                }
+                from = len + 1
+                if whole > len {
+                    brotli_reach_far(mut nodes, at, more + p.distances[3 * p.ways + symbol], insert, whole, step, p.commands[row..row + 24])
+                    far = std.num.max(far, whole)
+                }
+            }
+        }
+        // Inside a very long copy there is nothing to find.
+        if far >= 2 * FINDS_LONG { skip = far - FINDS_LONG }
+    }
+    let out: Vec<BrotliStep> = []
+    if end_at < n { out.push(BrotliStep { insert: n - end_at, copy: 0, distance: 0, code: 0 }) }
+    let at = end_at
+    while at > 0 {
+        let node = nodes[at]
+        let step = BrotliStep { insert: node.insert.to_u64(), copy: node.copy.to_u64(), distance: node.way >> 5, code: node.way & 31 }
+        at -= step.insert + step.copy
+        out.push(step)
+    }
+    out.reverse()
+    out
+}
+
+/// Takes a command that ends `copy` bytes after `at` if it is the cheapest so far.
+priv fn brotli_reach(mut nodes: Vec<BrotliNode>, at: u64, price: i64, insert: u64, copy: u64, way: u64) {
+    if price < nodes[at + copy].cost { nodes[at + copy] = BrotliNode { cost: price, insert: insert.to_u32(), copy: copy.to_u32(), way } }
+}
+
+/// A long copy, whole or a little shorter. The next one often begins before its end.
+priv fn brotli_reach_far(mut nodes: Vec<BrotliNode>, at: u64, base: i64, insert: u64, whole: u64, way: u64, commands: [i64]) {
+    for len in std.num.max(FINDS_LONG, whole - FINDS_LONG) + 1..=whole { brotli_reach(mut nodes, at, base + commands[brotli_copy(len)], insert, len, way) }
+}
+
+/// What the bytes before each position cost as literals.
+priv fn brotli_literals(raw: [u8], prices: Vec<BrotliPrices>) -> Vec<i64> {
+    let out: Vec<i64> = Vec.with_capacity(raw.len() + 1)
+    let sum: i64 = 0
+    let a: u8 = 0
+    let b: u8 = 0
+    let at: u64 = 0
+    out.push(0)
+    for p in prices {
+        while at < p.end {
+            sum += p.literals[brotli_context(p.mode, a, b) << 8 | raw[at].to_u64()].to_i64()
+            out.push(sum)
+            b = a
+            a = raw[at]
+            at += 1
+        }
+    }
+    out
+}
+
+/// The logarithms that the comparisons need again and again.
+priv fn brotli_log(logs: [f64], n: u32) -> f64 { let i = n.to_u64(); if i < logs.len() { logs[i] } else { n.to_f64().log2() } }
+
+/// The bits of a code for these counts together with its description, without building it.
+priv fn brotli_size_of(logs: [f64], counts: [u32]) -> f64 { brotli_size_with(logs, counts, []) }
+
+/// The same for the sum of two rows of counts. The second may be empty.
+priv fn brotli_size_with(logs: [f64], counts: [u32], others: [u32]) -> f64 {
+    let both = !others.is_empty()
+    let total: u64 = 0
+    let used: u64 = 0
+    let most: u64 = 0
+    for i in 0..counts.len() {
+        let n = counts[i].to_u64() + (if both { others[i].to_u64() } else { 0 })
+        if n > 0 { total += n; used += 1; most = std.num.max(most, n) }
+    }
+    if used <= 1 { return 12.0 }
+    if used == 2 { return 20.0 + total.to_f64() }
+    if used == 3 { return 28.0 + (2 * total - most).to_f64() }
+    let all = total.to_f64().log2()
+    let depths: [u32; 18] = [0; 18]
+    let bits: f64 = 0.0
+    let deepest: u64 = 1
+    let zeros: u64 = 0
+    for i in 0..counts.len() {
+        let n = counts[i] + (if both { others[i] } else { 0 })
+        if n == 0 { zeros += 1; continue }
+        if zeros > 0 {
+            if zeros < 3 { depths[0] += zeros.to_u32() } else {
+                zeros -= 2
+                while zeros > 0 { depths[17] += 1; bits += 3.0; zeros >>= 3 }
+            }
+            zeros = 0
+        }
+        let cost = all - brotli_log(logs, n)
+        bits += cost * n.to_f64()
+        let depth = std.num.min(std.num.max((cost + 0.5).to_u64(), 1u64), 15u64)
+        depths[depth] += 1
+        deepest = std.num.max(deepest, depth)
+    }
+    bits + 18.0 + (2 * deepest).to_f64() + brotli_entropy(logs, depths)
+}
+
+priv fn brotli_entropy(logs: [f64], counts: [u32]) -> f64 {
+    let total: u64 = 0
+    let sum: f64 = 0.0
+    for n in counts { if n > 0 { total += n.to_u64(); sum += n.to_f64() * brotli_log(logs, n) } }
+    if total == 0 { 0.0 } else { total.to_f64() * total.to_f64().log2() - sum }
+}
+
+priv fn brotli_added(a: [u32], b: [u32]) -> Vec<u32> { [a[i] + b[i] for i in 0..a.len()] }
+
+/// Lets places share a tree as long as that saves bits. The most useful pair is joined first. Places with the same number in
+/// `seeds` share one from the start.
+priv fn brotli_grouped(logs: [f64], all: [u32], seeds: [u8]) -> BrotliTrees {
+    let places = seeds.len()
+    let size = all.len() / places
+    let counts: Vec<Vec<u32>> = []
+    let owner: Vec<u64> = Vec.filled(places, u64.MAX)
+    let seeded: Vec<u64> = Vec.filled(256, u64.MAX)
+    for place in 0..places {
+        let any = false
+        for i in place * size..(place + 1) * size { if all[i] > 0 { any = true; break } }
+        if !any { continue }
+        let seed = seeds[place].to_u64()
+        if seeded[seed] == u64.MAX { seeded[seed] = counts.len(); counts.push(Vec.filled(size, 0)) }
+        owner[place] = seeded[seed]
+        for i in 0..size { counts[owner[place]][i] += all[place * size + i] }
+    }
+    if counts.is_empty() { counts.push(Vec.filled(size, 0)) }
+    let n = counts.len()
+    let bits = [brotli_size_of(logs, one) for one in counts]
+    let live = Vec.filled(n, true)
+    // What joining a and b < a would cost, by a * n + b.
+    let joined: Vec<f64> = Vec.filled(n * n, 0.0)
+    for a in 1..n { for b in 0..a { joined[a * n + b] = brotli_size_with(logs, counts[a], counts[b]) } }
+    loop {
+        let gain: f64 = 0.0
+        let x: u64 = 0
+        let y: u64 = 0
+        for a in 1..n {
+            if !live[a] { continue }
+            for b in 0..a {
+                if !live[b] { continue }
+                let saved = bits[a] + bits[b] - joined[a * n + b]
+                if saved > gain { gain = saved; x = a; y = b }
+            }
+        }
+        if gain <= 0.0 { break }
+        counts[y] = brotli_added(counts[x], counts[y])
+        bits[y] = joined[x * n + y]
+        live[x] = false
+        for i in 0..places { if owner[i] == x { owner[i] = y } }
+        for i in 0..n { if live[i] && i != y { joined[std.num.max(i, y) * n + std.num.min(i, y)] = brotli_size_with(logs, counts[i], counts[y]) } }
+    }
+    // Number the trees by their first use. A place without any count takes that of the place before it.
+    let names: Vec<u64> = Vec.filled(n, u64.MAX)
+    let out = BrotliTrees { spots: [], counts: [], bits: 0.0 }
+    let last: u64 = 0
+    for i in 0..places {
+        if owner[i] != u64.MAX {
+            if names[owner[i]] == u64.MAX { names[owner[i]] = out.counts.len(); out.bits += bits[owner[i]]; out.counts.push(counts[owner[i]].clone()) }
+            last = names[owner[i]]
+        }
+        out.spots.push(last.to_u8())
+    }
+    if out.counts.is_empty() { out.counts.push(counts[0].clone()); out.bits = bits[0] }
+    // The map itself.
+    if out.counts.len() > 1 { out.bits += places.to_f64() * out.counts.len().to_f64().log2() * 0.6 + 10.0 }
+    out
+}
+
+/// Counts of one piece. Literals are by mode, context and byte. `groups` says for each mode which contexts share a tree.
+priv struct BrotliCounts { from: u64, to: u64, start: u64, end: u64, literals: Vec<u32>, commands: Vec<u32>, distances: Vec<u32>, mode: u64 = 0, groups: Vec<Vec<u8>> = [], bits: f64 = 0.0 }
+
+priv fn brotli_apart(places: u64) -> Vec<u8> { [i.to_u8() for i in 0..places] }
+
+priv fn brotli_counted(raw: [u8], steps: Vec<BrotliStep>, from: u64, to: u64, start: u64) -> BrotliCounts {
+    let out = BrotliCounts { from, to, start, end: start, literals: Vec.filled(4 * 64 * 256, 0), commands: Vec.filled(BROTLI_COMMANDS, 0), distances: Vec.filled(4 * 64, 0) }
+    for i in from..to {
+        let step = steps[i]
+        for at in out.end..out.end + step.insert {
+            let a = if at > 0 { raw[at - 1] } else { 0 }
+            let b = if at > 1 { raw[at - 2] } else { 0 }
+            let byte = raw[at].to_u64()
+            for mode in 0..4u64 { out.literals[mode << 14 | brotli_context(mode, a, b) << 8 | byte] += 1 }
+        }
+        out.commands[brotli_symbol(step)] += 1
+        if brotli_spelled(step) {
+            let symbol = if step.code < 16 { step.code } else { let (way, _, _) = brotli_way(step.distance, 0, 0); way }
+            out.distances[(std.num.min(step.copy, 5) - 2) * 64 + symbol] += 1
+        }
+        out.end += step.insert + step.copy
+    }
+    out
+}
+
+priv fn brotli_symbol(step: BrotliStep) -> u64 { brotli_command(brotli_insert(step.insert), if step.copy == 0 { 0 } else { brotli_copy(step.copy) }, step.code == 0) }
+
+/// Whether the distance follows the command.
+priv fn brotli_spelled(step: BrotliStep) -> bool { step.copy > 0 && brotli_symbol(step) >= 128 }
+
+/// Groups the contexts with these modes, keeps the best one and adds up the bits.
+priv fn brotli_measure(logs: [f64], mut out: BrotliCounts, modes: [u64]) {
+    let best = f64.MAX
+    for mode in modes {
+        let trees = brotli_grouped(logs, out.literals[mode << 14..mode + 1 << 14], out.groups[mode])
+        if trees.bits < best { best = trees.bits; out.mode = mode }
+        out.groups[mode] = trees.spots
+    }
+    out.bits = best + brotli_size_of(logs, out.commands) + brotli_grouped(logs, out.distances, [0u8, 1, 2, 3]).bits + 40.0
+}
+
+/// Contexts that share a tree on both sides do so from the start, which saves most of the comparisons.
+priv fn brotli_together(logs: [f64], a: BrotliCounts, b: BrotliCounts) -> BrotliCounts {
+    let out = BrotliCounts { from: a.from, to: b.to, start: a.start, end: b.end, literals: brotli_added(a.literals, b.literals), commands: brotli_added(a.commands, b.commands), distances: brotli_added(a.distances, b.distances) }
+    for mode in 0..4u64 {
+        let pairs: Vec<u64> = []
+        let group: Vec<u8> = []
+        for i in 0..64 {
+            let pair = a.groups[mode][i].to_u64() << 8 | b.groups[mode][i].to_u64()
+            let at: u64 = 0
+            while at < pairs.len() && pairs[at] != pair { at += 1 }
+            if at == pairs.len() { pairs.push(pair) }
+            group.push(at.to_u8())
+        }
+        out.groups.push(group)
+    }
+    if a.mode == b.mode { brotli_measure(logs, mut out, [a.mode]) } else { brotli_measure(logs, mut out, [a.mode, b.mode]) }
+    if out.end - out.start > BROTLI_MOST { out.bits = f64.MAX }
+    out
+}
+
+/// Starts with small pieces and joins neighbours as long as one description for both saves something. With `ends` the parts are
+/// known already.
+priv fn brotli_split(logs: [f64], raw: [u8], steps: Vec<BrotliStep>, ends: [u64]) -> Vec<BrotliPart> {
+    if !ends.is_empty() { return brotli_kept(logs, raw, steps, ends) }
+    let parts: Vec<BrotliCounts> = []
+    let from: u64 = 0
+    let start: u64 = 0
+    while from < steps.len() {
+        let to = from
+        let end = start
+        while to < steps.len() && end - start < BROTLI_PIECE { end += steps[to].insert + steps[to].copy; to += 1 }
+        let part = brotli_counted(raw, steps, from, to, start)
+        for _ in 0..4 { part.groups.push(brotli_apart(64)) }
+        brotli_measure(logs, mut part, [0u64, 1, 2, 3])
+        parts.push(part)
+        from = to
+        start = end
+    }
+    let joins = [brotli_together(logs, parts[i - 1], parts[i]) for i in 1..parts.len()]
+    loop {
+        let best: u64 = 0
+        let gain: f64 = -1.0
+        for i in 0..joins.len() {
+            let saved = parts[i].bits + parts[i + 1].bits - joins[i].bits
+            if saved > gain { gain = saved; best = i }
+        }
+        if gain < 0.0 { break }
+        parts[best] = joins[best].clone()
+        let _ = parts.try_remove(best + 1)
+        let _ = joins.try_remove(best)
+        if best > 0 { joins[best - 1] = brotli_together(logs, parts[best - 1], parts[best]) }
+        if best < joins.len() { joins[best] = brotli_together(logs, parts[best], parts[best + 1]) }
+    }
+    [brotli_planned(logs, steps, part) for part in parts]
+}
+
+priv fn brotli_kept(logs: [f64], raw: [u8], steps: Vec<BrotliStep>, ends: [u64]) -> Vec<BrotliPart> {
+    let parts: Vec<BrotliPart> = []
+    let from: u64 = 0
+    let start: u64 = 0
+    for last in ends {
+        let to = from
+        let end = start
+        while to < steps.len() && end < last { end += steps[to].insert + steps[to].copy; to += 1 }
+        if to == from { continue }
+        parts.push(brotli_planned(logs, steps, brotli_counted(raw, steps, from, to, start)))
+        from = to
+        start = end
+    }
+    parts
+}
+
+/// The best description of one part: how the context of a byte is read, which contexts share a tree and how distances are cut
+/// into a symbol and bits.
+priv fn brotli_planned(logs: [f64], steps: Vec<BrotliStep>, counts: BrotliCounts) -> BrotliPart {
+    let mode: u64 = 0
+    let literals = brotli_grouped(logs, counts.literals[0..1 << 14], brotli_apart(64))
+    for other in 1..4u64 {
+        let trees = brotli_grouped(logs, counts.literals[other << 14..other + 1 << 14], brotli_apart(64))
+        if trees.bits < literals.bits { literals = trees; mode = other }
+    }
+    let out = BrotliPart { from: counts.from, to: counts.to, start: counts.start, end: counts.end, mode, literals, commands: counts.commands.clone(), distances: BrotliTrees { spots: [], counts: [], bits: f64.MAX } }
+    let extra: u64 = 0
+    for i in 0..BROTLI_COMMANDS { let (insert, copy) = brotli_undone(i); extra += counts.commands[i].to_u64() * (BROTLI_INSERT_BITS[insert] + BROTLI_COPY_BITS[copy]) }
+    for postfix in 0..4u64 {
+        for direct in [0u64, 1, 2, 4, 8, 15] {
+            let size = 16 + (direct << postfix) + (48 << postfix)
+            let all: Vec<u32> = Vec.filled(4 * size, 0)
+            let more: u64 = 0
+            for i in counts.from..counts.to {
+                let step = steps[i]
+                if !brotli_spelled(step) { continue }
+                let symbol = step.code
+                if symbol == 16 { let (way, bits, _) = brotli_way(step.distance, postfix, direct << postfix); symbol = way; more += bits }
+                all[(std.num.min(step.copy, 5) - 2) * size + symbol] += 1
+            }
+            let trees = brotli_grouped(logs, all, [0u8, 1, 2, 3])
+            trees.bits += more.to_f64()
+            if trees.bits < out.distances.bits { out.distances = trees; out.postfix = postfix; out.direct = direct << postfix }
+        }
+    }
+    out.bits = out.literals.bits + brotli_size_of(logs, out.commands) + out.distances.bits + extra.to_f64() + 40.0
+    out
+}
+
+/// The insert and copy codes of a command symbol.
+priv fn brotli_undone(symbol: u64) -> (u64, u64) {
+    let low = symbol & 7
+    let high = symbol >> 3 & 7
+    if symbol < 128 { return (high, symbol >> 6 << 3 | low) }
+    for i in 0..9u64 { if BROTLI_CELLS[i] == symbol & ~63 { return (i / 3 << 3 | high, i % 3 << 3 | low) } }
+    (0, 0)
+}
+
+priv fn brotli_write(logs: [f64], raw: [u8], chosen: Vec<BrotliStep>, move parts: Vec<BrotliPart>, mut out: Bits) {
+    let steps = chosen.clone()
+    // Bytes without any pattern travel as they are. The copies in them are gone then, so later ones may not repeat their distances.
+    let plain = false
+    for i in 0..parts.len() { if parts[i].bits > 8.0 * (parts[i].end - parts[i].start).to_f64() { parts[i].plain = true; plain = true } }
+    if plain {
+        let ring: [u64; 4] = [4, 11, 15, 16]
+        for i in 0..parts.len() {
+            if parts[i].plain { continue }
+            for s in parts[i].from..parts[i].to {
+                let step = steps[s]
+                if step.copy == 0 { continue }
+                if step.code < 16 && ring[BROTLI_NEAR[step.code]].to_i64() + BROTLI_SHIFT[step.code] != step.distance.to_i64() { steps[s].code = 16 }
+                if steps[s].code != 0 { ring = [step.distance, ring[0], ring[1], ring[2]] }
+            }
+            parts[i] = brotli_planned(logs, steps, brotli_counted(raw, steps, parts[i].from, parts[i].to, parts[i].start))
+        }
+    }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        let last = i + 1 == parts.len()
+        let size = part.end - part.start
+        bits_put(mut out, if last && !part.plain { 1 } else { 0 }, if last && !part.plain { 2 } else { 1 })
+        let nibbles: u64 = if size <= 1 << 16 { 4 } else if size <= 1 << 20 { 5 } else { 6 }
+        bits_put(mut out, nibbles - 4, 2)
+        bits_put(mut out, size - 1, 4 * nibbles)
+        if part.plain {
+            bits_put(mut out, 1, 1)
+            bits_fill(mut out)
+            for at in part.start..part.end { out.bytes.push(raw[at]) }
+            if last { bits_put(mut out, 3, 2) }
+            continue
+        }
+        if !last { bits_put(mut out, 0, 1) }
+        brotli_part(raw, steps, part, mut out)
+    }
+    bits_fill(mut out)
+}
+
+priv fn brotli_part(raw: [u8], steps: Vec<BrotliStep>, part: BrotliPart, mut out: Bits) {
+    // One kind of block for literals, commands and distances each.
+    bits_put(mut out, 0, 3)
+    bits_put(mut out, part.postfix, 2)
+    bits_put(mut out, part.direct >> part.postfix, 4)
+    bits_put(mut out, part.mode, 2)
+    brotli_map(part.literals, mut out)
+    brotli_map(part.distances, mut out)
+    let literals: Vec<BrotliCode> = []
+    for counts in part.literals.counts { literals.push(brotli_code(counts, mut out)) }
+    let commands = brotli_code(part.commands, mut out)
+    let distances: Vec<BrotliCode> = []
+    for counts in part.distances.counts { distances.push(brotli_code(counts, mut out)) }
+    let at = part.start
+    for s in part.from..part.to {
+        let step = steps[s]
+        let insert = brotli_insert(step.insert)
+        let copy = if step.copy == 0 { 0 } else { brotli_copy(step.copy) }
+        brotli_put(commands, brotli_symbol(step), mut out)
+        bits_put(mut out, step.insert - BROTLI_INSERT_BASE[insert], BROTLI_INSERT_BITS[insert])
+        if step.copy > 0 { bits_put(mut out, step.copy - BROTLI_COPY_BASE[copy], BROTLI_COPY_BITS[copy]) }
+        for i in at..at + step.insert {
+            let a = if i > 0 { raw[i - 1] } else { 0 }
+            let b = if i > 1 { raw[i - 2] } else { 0 }
+            brotli_put(literals[part.literals.spots[brotli_context(part.mode, a, b)].to_u64()], raw[i].to_u64(), mut out)
+        }
+        at += step.insert + step.copy
+        if !brotli_spelled(step) { continue }
+        let tree = part.distances.spots[std.num.min(step.copy, 5) - 2].to_u64()
+        if step.code < 16 { brotli_put(distances[tree], step.code, mut out); continue }
+        let (way, bits, rest) = brotli_way(step.distance, part.postfix, part.direct)
+        brotli_put(distances[tree], way, mut out)
+        bits_put(mut out, rest, bits)
+    }
+}
+
+priv struct BrotliCode { lengths: Vec<u8>, codes: Vec<u16> }
+
+priv fn brotli_put(code: BrotliCode, symbol: u64, mut out: Bits) { bits_put(mut out, code.codes[symbol].to_u64(), code.lengths[symbol].to_u64()) }
+
+/// How many trees there are, and which one each place uses.
+priv fn brotli_map(trees: BrotliTrees, mut out: Bits) {
+    let n = trees.counts.len()
+    if n == 1 { bits_put(mut out, 0, 1); return }
+    let bits = 63 - (n - 1).leading_zeros()
+    bits_put(mut out, 1, 1)
+    bits_put(mut out, bits, 3)
+    bits_put(mut out, n - 1 - (1 << bits), bits)
+    let best = Bits {}
+    let size: u64 = u64.MAX
+    for front in [false, true] {
+        // With `front` a place says how long ago its tree was last used.
+        let places: Vec<u64> = []
+        let order = [i for i in 0..n]
+        for spot in trees.spots {
+            if !front { places.push(spot.to_u64()); continue }
+            let i: u64 = 0
+            while order[i] != spot.to_u64() { i += 1 }
+            places.push(i)
+            let it = order[i]
+            while i > 0 { order[i] = order[i - 1]; i -= 1 }
+            order[0] = it
+        }
+        for longest in 0..7u64 {
+            let row: Vec<(u64, u64, u64)> = []
+            let i: u64 = 0
+            while i < places.len() {
+                if places[i] != 0 { row.push((places[i] + longest, 0, 0)); i += 1; continue }
+                let run: u64 = 1
+                while i + run < places.len() && places[i + run] == 0 { run += 1 }
+                i += run
+                while run > 0 {
+                    if run == 1 || longest == 0 { row.push((0, 0, 0)); run -= 1; continue }
+                    let bits = std.num.min(63 - run.leading_zeros(), longest)
+                    let part = std.num.min(run, (2 << bits) - 1)
+                    row.push((bits, bits, part - (1 << bits)))
+                    run -= part
+                }
+            }
+            let made = Bits {}
+            if longest == 0 { bits_put(mut made, 0, 1) } else { bits_put(mut made, longest - 1 << 1 | 1, 5) }
+            let counts: Vec<u32> = Vec.filled(n + longest, 0)
+            for (symbol, _, _) in row { counts[symbol] += 1 }
+            let code = brotli_code(counts, mut made)
+            for (symbol, more, rest) in row { brotli_put(code, symbol, mut made); bits_put(mut made, rest, more) }
+            bits_put(mut made, if front { 1 } else { 0 }, 1)
+            let total = 8 * made.bytes.len() + made.count
+            if total < size { size = total; best = made }
+        }
+    }
+    for byte in best.bytes { bits_put(mut out, byte.to_u64(), 8) }
+    bits_put(mut out, best.hold, best.count)
+}
+
+/// Writes the description of a code and gives the code back.
+priv fn brotli_code(counts: [u32], mut out: Bits) -> BrotliCode {
+    let used: Vec<u64> = []
+    for i in 0..counts.len() { if counts[i] > 0 { used.push(i) } }
+    if used.is_empty() { used.push(0) }
+    if used.len() <= 4 {
+        let lengths = codes_lengths(counts, 15)
+        let bits = 64 - (counts.len() - 1).leading_zeros()
+        bits_put(mut out, 1 | used.len() - 1 << 2, 4)
+        // The shortest first. Equal ones are in order already.
+        for len in 0..4u8 { for i in used { if lengths[i] == len { bits_put(mut out, i, bits) } } }
+        let deep = false
+        for i in used { if lengths[i] == 3 { deep = true } }
+        if used.len() == 4 { bits_put(mut out, if deep { 1 } else { 0 }, 1) }
+        if used.len() == 1 { lengths[used[0]] = 0 }
+        return BrotliCode { codes: codes_made(lengths), lengths }
+    }
+    let best = Bits {}
+    let chosen: Vec<u8> = []
+    let size: u64 = u64.MAX
+    for lengths in [codes_lengths(counts, 15), codes_lengths(codes_even(counts), 15)] {
+        let body: u64 = 0
+        for i in used { body += counts[i].to_u64() * lengths[i].to_u64() }
+        for way in 0..4u64 {
+            let made = brotli_described(lengths, way & 1 != 0, way & 2 != 0)
+            let total = body + 8 * made.bytes.len() + made.count
+            if total < size { size = total; best = made; chosen = lengths.clone() }
+        }
+    }
+    for byte in best.bytes { bits_put(mut out, byte.to_u64(), 8) }
+    bits_put(mut out, best.hold, best.count)
+    BrotliCode { codes: codes_made(chosen), lengths: chosen }
+}
+
+/// The lengths of a code: 16 repeats the last one and 17 a zero. Several in a row multiply.
+priv fn brotli_described(lengths: [u8], same: bool, zeros: bool) -> Bits {
+    let row: Vec<(u64, u64)> = []
+    let end = lengths.len()
+    while end > 0 && lengths[end - 1] == 0 { end -= 1 }
+    let last: u8 = 8
+    let i: u64 = 0
+    while i < end {
+        let len = lengths[i]
+        let run: u64 = 1
+        while i + run < end && lengths[i + run] == len { run += 1 }
+        i += run
+        if len == 0 {
+            if zeros && run >= 3 { brotli_run(17, 3, 0, run, mut row) } else { for _ in 0..run { row.push((0, 0)) } }
+            continue
+        }
+        if len != last { row.push((len.to_u64(), 0)); run -= 1; last = len }
+        if same && run >= 3 { brotli_run(16, 2, len.to_u64(), run, mut row) } else { for _ in 0..run { row.push((len.to_u64(), 0)) } }
+    }
+    let counts: Vec<u32> = Vec.filled(18, 0)
+    for (symbol, _) in row { counts[symbol] += 1 }
+    let marks = codes_lengths(counts, 5)
+    let kinds: u64 = 0
+    for mark in marks { if mark > 0 { kinds += 1 } }
+    let out = Bits {}
+    let count: u64 = 18
+    if kinds > 1 { while marks[BROTLI_ORDER[count - 1]] == 0 { count -= 1 } }
+    let skip: u64 = if marks[1] != 0 || marks[2] != 0 { 0 } else if marks[3] != 0 { 2 } else { 3 }
+    bits_put(mut out, skip, 2)
+    for i in skip..count {
+        let mark = marks[BROTLI_ORDER[i]].to_u64()
+        bits_put(mut out, [0u64, 7, 3, 2, 1, 15][mark], [2u64, 4, 3, 2, 2, 4][mark])
+    }
+    if kinds == 1 { for i in 0..18u64 { marks[i] = 0 } }
+    let codes = codes_made(marks)
+    for (symbol, rest) in row {
+        bits_put(mut out, codes[symbol].to_u64(), marks[symbol].to_u64())
+        if symbol >= 16 { bits_put(mut out, rest, symbol - 14) }
+    }
+    out
+}
+
+/// One run as digits, the highest first. Each has `bits` bits. One symbol by itself is shorter when a run is one too long.
+priv fn brotli_run(symbol: u64, bits: u64, len: u64, run: u64, mut row: Vec<(u64, u64)>) {
+    let rest = run
+    if rest == (if bits == 2 { 7 } else { 11 }) { row.push((len, 0)); rest -= 1 }
+    let digits: Vec<u64> = []
+    rest -= 3
+    loop {
+        digits.push(rest & ((1 << bits) - 1))
+        rest >>= bits
+        if rest == 0 { break }
+        rest -= 1
+    }
+    digits.reverse()
+    for digit in digits { row.push((symbol, digit)) }
+}

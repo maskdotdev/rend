@@ -30,6 +30,12 @@ priv struct Launch { seed: Option<u64> = .None, demo: bool = false, file: str = 
 /// The players that a command opens when nobody chose one.
 priv fn launch_usual(root: str) -> str needs { std.sys.Process } fails { Invalid } { if app_silicon(root)? { "macos" } else { "web" } }
 
+/// A game of the catalog, for the renderer that was asked for.
+priv fn launch_game(root: str, name: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let found = Found { name: name.clone(), home: "examples/$name" }
+    resolve_game(root, found, renderer_for(root, found), false, true)?.project
+}
+
 priv fn launch_target(choice: str) -> str fails { Invalid } {
     if !core_among(LAUNCH_PLAYERS, choice) { fail Invalid { message: "--target must be macos, web or both" } }
     choice.clone()
@@ -117,15 +123,6 @@ priv fn launch_command(root: str, cwd: str, args: [str]) -> str
     out.push("opened", launch_players(root, project, target, Launch { seed, demo: given.values.contains("--demo") })?)
     if typed_flag(project, "recordedReplies") { out.push("replies", string_value("recorded")) }
     out.finish().encode()
-}
-
-/// What tools/pixels/launch.mjs asks for the commands of a single game: its project, the target and what to open it for.
-priv fn launch_request(root: str, asked: std.json.Value) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let replay = field(asked, "replay")
-    let tape = html_unbase64(explain_text(replay, "tape")) ?? fail Invalid { message: "The recording for the page is no base64" }
-    let ask = Launch { seed: field(asked, "seed").as_u64(), demo: typed_flag(asked, "demo"), file: explain_text(replay, "file"), tape, rematch: typed_flag(replay, "rematch"), at: field(replay, "at").as_u64() }
-    launch_players(root, field(asked, "project"), launch_target(explain_text(asked, "target"))?, ask)?.encode()
 }
 
 // ---- Recordings ----

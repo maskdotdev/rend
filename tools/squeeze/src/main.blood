@@ -1,0 +1,16 @@
+// squeeze KIND IN OUT writes a much smaller file than an ordinary packer, and takes its time for it. KIND is brotli for HTTP, zlib for
+// a page that unpacks its own data or deflate for a ZIP archive.
+namespace squeeze
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let kind = if args.len() == 3 { args[0].clone() } else { "" }
+        if kind != "brotli" && kind != "zlib" && kind != "deflate" { std.sys.Stdio.eprintln("Usage: squeeze brotli|zlib|deflate IN OUT"); return 2 }
+        try {
+            let raw = std.sys.Fs.read(args[1])?
+            std.sys.Fs.write_atomic(args[2], if kind == "brotli" { brotli(raw) } else if kind == "zlib" { zlib(raw) } else { deflate(raw) })?
+            0
+        } catch { std.sys.IoError { kind: why, .. } => { std.sys.Stdio.eprintln("squeeze: cannot read or write a file ($why)"); 1 } }
+    }
+}

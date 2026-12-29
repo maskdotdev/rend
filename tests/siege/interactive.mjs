@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { createInterface } from "node:readline"
-import { roster } from "../../tools/siege/rosters.mjs"
+import { roster } from "./rosters.mjs"
 
 function percentiles(samples) {
   const sorted = [...samples].sort((a, b) => a - b)

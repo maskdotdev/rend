@@ -1,0 +1,102 @@
+// What the players need from a case. Each command replays it first, so a player never gets one that ends differently.
+namespace warden
+
+priv const TAPE_CASTS: u64 = 45
+
+// Keys of examples/emberfall. A spell lands at the pointer before the tick of its input passes.
+priv const START: u32 = 8
+priv const PAUSE: u32 = 32
+priv const CAST_KEYS: [u32; 3] = [2048, 4096, 8192]
+priv const HOLD: u32 = 16384 // no time passes
+
+priv fn numbers(words: [u32]) -> str {
+    let out = std.bytes.Bytes.with_capacity(2 + 6 * words.len())
+    for i in 0..words.len() {
+        out.push_str(if i > 0 { "," } else { "[" })
+        out.push_u64(words[i].to_u64())
+    }
+    out.push_str(if words.is_empty() { "[]" } else { "]" })
+    (move out).into_str_lossy()
+}
+
+priv fn known(c: Case) -> str { "\"seed\":${c.seed},\"ticks\":${c.ticks},${c.expect.json()},\"digest\":\"${c.digest}\"" }
+
+/// batch --save FILE takes the state of a policy's siege from the input and keeps its orders as a case.
+pub fn batch(roster: Roster, args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Refusal } {
+    let ask = asked(args, ["save"], ["json"], false)?
+    let path = ask.text("save") ?? fail refused("batch needs --save FILE and the state of one siege as its input")
+    let input = std.bytes.Bytes.with_capacity(4 * roster.words + 1)
+    // One byte too many is enough to refuse it.
+    while input.len() <= 4 * roster.words {
+        let read = std.sys.Stdio.read_in(mut input) ?? fail refused("the state of the siege cannot be read")
+        if read == 0 { break }
+    }
+    let kept = keep_state(roster, path, input.view_of())?
+    kept[1..].clone()
+}
+
+/// tape FILE [--drill]: the recording that Legions and Grand Siege read, as words. It holds the version, the seed, the
+/// last tick and two words for each cast.
+pub fn tape(roster: Roster, args: [str]) -> str needs { std.sys.Fs } fails { Refusal } {
+    let (path, ask) = one_file(args, ["drill", "json"], "tape takes one case file")?
+    let c = proven(roster, path)?
+    if c.casts.len() > TAPE_CASTS { fail refused("Too many casts for this player") }
+    if ask.has("drill") && c.expect.phase != 0 {
+        fail refused("A drill needs an unfinished Legions recording. Save a playtest before the siege ends.")
+    }
+    let words: Vec<u32> = [roster.version, c.seed, c.expect.tick]
+    for cast in c.casts {
+        words.push(cast.tick | cast.action << 16)
+        words.push(cast.x | cast.y << 16)
+    }
+    "${known(c)},\"words\":${numbers(words)}"
+}
+
+/// script FILE: the same siege as input of Emberfall, in the groups of the headless recorder: ticks, keys, x, y and the
+/// number of message words, which is 0.
+pub fn script(roster: Roster, args: [str]) -> str needs { std.sys.Fs } fails { Refusal } {
+    let (path, _) = one_file(args, ["json"], "script takes one case file")?
+    if roster.version != 1 { fail refused("Emberfall plays the original 1,000 fighters") }
+    let c = proven(roster, path)?
+    "${known(c)},\"casts\":${casts_json(c.casts)},\"words\":${numbers(inputs(c))}"
+}
+
+priv fn group(mut words: Vec<u32>, ticks: u32, keys: u32, x: u32, y: u32) {
+    for n in [ticks, keys, x, y, 0u32] { words.push(n) }
+}
+
+/// One input for each tick, and one more for each cast that shares a tick or comes at the very end.
+pub fn inputs(c: Case) -> Vec<u32> {
+    let words: Vec<u32> = []
+    // Nothing is played after the outcome.
+    let last = c.expect.tick
+    let tick: u32 = 0
+    let first = START
+    for i in 0..c.casts.len() {
+        let cast = c.casts[i]
+        if cast.tick > tick {
+            // The first input starts the siege.
+            if first != 0 { group(mut words, 1, first, 0, 0) }
+            let rest = cast.tick - tick - if first != 0 { 1 } else { 0 }
+            if rest > 0 { group(mut words, rest, 0, 0, 0) }
+            first = 0
+            tick = cast.tick
+        }
+        let held = tick == c.ticks || (i + 1 < c.casts.len() && c.casts[i + 1].tick == tick)
+        group(mut words, 1, first | CAST_KEYS[cast.action.to_u64() - 1] | if held { HOLD } else { 0 }, cast.x, cast.y)
+        first = 0
+        if !held { tick += 1 }
+    }
+    if c.ticks == 0 && first != 0 {
+        group(mut words, 1, START | HOLD, 0, 0)
+        first = 0
+    }
+    if tick < last && first != 0 {
+        group(mut words, 1, first, 0, 0)
+        tick += 1
+    }
+    if tick < last { group(mut words, last - tick, 0, 0, 0) }
+    // An unfinished siege hands over at its last tick. The clock stands still until the player goes on.
+    if c.expect.phase == 0 { group(mut words, 1, PAUSE, 0, 0) }
+    words
+}

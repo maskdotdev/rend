@@ -13,7 +13,6 @@ import { readProject } from "../tools/export/project.mjs"
 import { wasm, artwork } from "../tools/pixels/build.mjs"
 import { tapeFormat } from "../tools/pixels/tape.mjs"
 import { playTrials } from "../tools/pixels/worker.mjs"
-import { build, paths } from "../tools/siege/build.mjs"
 import { createHash } from "node:crypto"
 import { gzipSync, inflateSync } from "node:zlib"
 
@@ -108,9 +107,12 @@ for (const [page, project] of [["/riftfall", readProject("riftfall")], ["/riftfa
   value(page + ".html", html)
   value(page + "-player.mjs", host)
 }
-const packagedGame = process.env.REND_SITE_BATTLE || "site/Grand-Siege.html"
-if (process.env.REND_SITE_BATTLE || existsSync(packagedGame)) {
-  const html = read(packagedGame)
+// The page holds the program and the field. Without a packaged one the command builds it.
+const packagedGame = process.env.REND_SITE_BATTLE || existsSync("site/Grand-Siege.html") && "site/Grand-Siege.html"
+const battle = packagedGame ||
+  JSON.parse(execFileSync("./rend", ["siege", "--grand", "build", "--target", "web"], { encoding: "utf8" })).web
+{
+  const html = readFileSync(battle, "utf8")
   function section(id) {
     const data = html.match(new RegExp('id="' + id + '">([a-z0-9+/=]+)</script>', "i"))
     if (!data) throw Error("Missing Grand Siege data.")
@@ -119,11 +121,6 @@ if (process.env.REND_SITE_BATTLE || existsSync(packagedGame)) {
   value("/siege.wasm", inflateSync(section("battle")))
   value("/field.rpk", section("field"))
   value("/Grand-Siege.html", html)
-} else {
-  await build("web", { legion: "grand" })
-  const grand = paths("grand")
-  for (const name of ["siege.wasm", "field.rpk"]) file("/" + name, join(grand.out, name))
-  file("/Grand-Siege.html", grand.page)
 }
 const editable = ["quiver.blood", "view.blood"]
 const sources = Object.fromEntries(

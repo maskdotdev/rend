@@ -1,0 +1,79 @@
+// Splits what the player wrote after a command.
+namespace warden
+
+/// The last value of an option counts, except that every --cast does. `words` are the arguments without a dash.
+pub struct Asked { priv values: Map<str, str>, pub casts: Vec<str> = [], pub words: Vec<str> = [] }
+
+/// `values` need a value and `flags` take none. Everything after `--` is a word.
+pub fn asked(args: [str], values: [str], flags: [str], takes_words: bool) -> Asked fails { Refusal } {
+    let out = Asked { values: Map.new<str, str>() }
+    let only_words = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !only_words && arg == "--" { only_words = true; continue }
+        if only_words || !arg.starts_with("-") || arg == "-" {
+            if !takes_words { fail refused("Unexpected argument '$arg'. This command does not take positional arguments") }
+            out.words.push(arg)
+            continue
+        }
+        let long = arg.starts_with("--")
+        let at = if long { std.bytes.find(std.bytes.of_str(arg), 0, arg.len(), std.bytes.of_str("=")) } else { 2 }
+        let name = arg[..at].clone()
+        let inline = long && at < arg.len()
+        let key = if long { name[2..].clone() } else { "" }
+        if among(flags, key) {
+            if inline { fail refused("Option '$name' does not take an argument") }
+            out.values.insert(key, "")
+            continue
+        }
+        if !among(values, key) {
+            let hint = if takes_words {
+                ". To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"$name\"'"
+            } else { "" }
+            fail refused("Unknown option '$name'$hint")
+        }
+        if !inline && i == args.len() { fail refused("Option '$name <value>' argument missing") }
+        let value = if inline { arg[at + 1..].clone() } else { args[i].clone() }
+        if !inline {
+            i += 1
+            if value.len() > 1 && value.starts_with("-") {
+                fail refused("Option '$name' argument is ambiguous.\nDid you forget to specify the option argument for '$name'?\nTo specify an option argument starting with a dash use '$name=-XYZ'.")
+            }
+        }
+        if key == "cast" { out.casts.push(value) } else { out.values.insert(key, value) }
+    }
+    out
+}
+
+pub fn among(names: [str], name: str) -> bool {
+    for known in names { if known == name { return true } }
+    false
+}
+
+pub fn Asked.has(a: Asked, name: str) -> bool { a.values.contains(name) }
+
+pub fn Asked.text(a: Asked, name: str) -> Option<str> { a.values.lookup(name) }
+
+/// A whole number, or `usual` without the option.
+pub fn Asked.whole(a: Asked, name: str, usual: u32, min: u32, max: u32) -> u32 fails { Refusal } {
+    let .Some(text) = a.values.lookup(name) else { return usual }
+    let number = digits(text) ?? -1.0
+    if number < min.to_f64() || number > max.to_f64() {
+        fail refused("--$name must be a whole number from $min to $max, not ${std.json.encode(text)}")
+    }
+    number.to_u32()
+}
+
+/// The number that these digits write, or nothing if there is anything else.
+pub fn digits(text: str) -> Option<f64> {
+    if text.is_empty() { return .None }
+    let number: f64 = 0.0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !std.text.is_ascii_digit(c) { return .None }
+        number = number * 10.0 + (c - 48u8).to_f64()
+    }
+    .Some(number)
+}

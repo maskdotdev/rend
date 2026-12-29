@@ -1,0 +1,292 @@
+// One warm siege for an agent. Each line in is a JSON request, each line out is its JSON reply. The clock moves only on
+// `advance`. A mark copies the current siege once, and going back to it replays nothing.
+//
+//   {"op":"observe"}                              add "fighters":true for all fighters
+//   {"op":"reset","seed":1234}                    a new siege, marks stay
+//   {"op":"advance","ticks":60}                   stops early if the siege ends
+//   {"op":"cast","action":"fire","x":790,"y":420} rally, fire or frost, takes no time
+//   {"op":"mark","name":"gate"}                   keeps this moment, or replaces that mark
+//   {"op":"restore","name":"gate"}                goes back to it, as often as you like
+//   {"op":"save","path":"gate.json"}              replays the casts in a new siege, then writes a new case
+//
+// Any request also takes "survey":false, which leaves out `living` and `crowds`, the slow part of a reply.
+//
+// Every success describes the siege as it now stands. `cooldowns` are ticks until a spell is ready. `crowds` are
+// [x, y, count] places to aim, at most one each near the gate (x < 420), along the line (x < 960) and in the rear. For
+// guards `count` is how many a rally there would reach. For beasts it is how many a fire would hit, and the wider frost
+// reaches at least as many. A fighter is [id, team, class, x, y, hp], in stage pixels. With hp 0 it lies where it fell
+// until it returns. A failure is {"ok":false,"message":...} and leaves the siege as it was.
+namespace warden
+
+priv const MOST_MARKS: u64 = 32
+priv const MOST_LINE: u64 = 4096
+priv const KEPT_LINE: u64 = 16384 // more than any request of that length needs
+priv const REPLIES: u64 = 65536
+priv const OPS: [str; 7] = ["observe", "reset", "advance", "cast", "mark", "restore", "save"]
+priv const CLASSES: [str; 6] = ["sword", "archer", "mage", "skitterer", "archer", "brute"] // three for each side
+
+priv struct Mark { name: str, state: Vec<u32>, seen: [u32; 20], full: str }
+
+/// `full` is the whole summary of this moment once someone asked for it. Marks of the same moment share it.
+pub struct Session { roster: Roster, world: World, marks: Vec<Mark> = [], aim: Aim, view: Vec<u32>, full: str = "" }
+
+pub fn Session.new(roster: Roster) -> Session fails { Refusal } {
+    let world = World.new(roster)
+    world.start(FIRST_SEED, false)?
+    Session { roster, world, aim: Aim.new(), view: Vec.filled(SCORE + FIGHTER * roster.fighters.to_u64(), 0u32) }
+}
+
+// ---- Requests ----
+
+priv fn fields(op: str) -> Vec<str> {
+    match op {
+        "observe" => ["fighters", "survey"].to_vec(),
+        "reset" => ["seed", "survey"].to_vec(),
+        "advance" => ["ticks", "survey"].to_vec(),
+        "cast" => ["action", "x", "y", "survey"].to_vec(),
+        "save" => ["path", "survey"].to_vec(),
+        _ => ["name", "survey"].to_vec(),
+    }
+}
+
+/// Characters as JavaScript and JSON escapes count them.
+priv fn long_line(line: str) -> bool {
+    if line.len() <= MOST_LINE { return false }
+    let n: u64 = 0
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if c < 128u8 || c >= 192u8 { n += 1 }
+        if c >= 240u8 { n += 1 }
+    }
+    n > MOST_LINE
+}
+
+priv fn flag(v: std.json.Value, name: str, usual: bool) -> bool fails { Refusal } {
+    let .Some(given) = v.get_view(name) else { return usual }
+    given.as_bool() ?? fail refused("$name must be true or false")
+}
+
+priv fn field_number(v: std.json.Value, name: str, min: u32, max: u32) -> u32 fails { Refusal } {
+    let n = number_of(v, name) ?? -1.0
+    if n.trunc() != n || n < min.to_f64() || n > max.to_f64() { fail refused("$name must be a whole number from $min to $max") }
+    n.to_u32()
+}
+
+priv fn plain_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_digit(c) && !std.text.is_ascii_lower(c | 32u8) && c != 95u8 && c != 45u8 { return false }
+    }
+    true
+}
+
+priv struct Request { op: str, survey: bool = true, fighters: bool = false, number: u32 = 0, cast: Cast, text: str = "" }
+
+/// Every field is checked before anything happens.
+priv fn request(line: str) -> Request fails { Refusal } {
+    if long_line(line) { fail refused("a request is at most $MOST_LINE characters") }
+    let v = try { std.json.Value.parse(line)? } catch {
+        std.json.Bad { at, found, .. } => fail refused(
+            if found is .End { "the request is not JSON: it ends too early" } else { "the request is not JSON: byte ${at + 1} is wrong" }
+        ),
+    }
+    let .Object { keys, .. } = v else { fail refused("a request must be a JSON object") }
+    let op = text_of(v, "op") ?? ""
+    if !among(OPS, op) { fail refused("op must be one of ${std.text.join(OPS.to_vec(), ", ")}") }
+    let names = fields(op)
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        if key != "op" && !among(names, key) { fail refused("$op does not take ${std.json.encode(key)}") }
+    }
+    let out = Request { op, cast: Cast { tick: 0, action: 0, x: 0, y: 0 } }
+    for name in names {
+        match name {
+            "fighters" => { out.fighters = flag(v, name, false)? },
+            "survey" => { out.survey = flag(v, name, true)? },
+            "seed" => { out.number = field_number(v, name, 0, 0xffffffff)? },
+            "ticks" => { out.number = field_number(v, name, 1, DURATION)? },
+            "x" => { out.cast.x = field_number(v, name, 0, STAGE_WIDTH - 1)? },
+            "y" => { out.cast.y = field_number(v, name, 0, STAGE_HEIGHT - 1)? },
+            "action" => {
+                let spell = text_of(v, name) ?? ""
+                for k in 0..3u64 { if SPELLS[k] == spell { out.cast.action = k.to_u32() + 1 } }
+                if out.cast.action == 0 { fail refused("action must be rally, fire or frost") }
+            },
+            "name" => {
+                out.text = text_of(v, name) ?? ""
+                if !plain_name(out.text) { fail refused("name must be 1 to 32 letters, digits, _ or -") }
+            },
+            _ => {
+                out.text = text_of(v, name) ?? ""
+                if out.text.is_empty() || out.text.contains("\0") { fail refused("path must be the path of a new file") }
+            },
+        }
+    }
+    out
+}
+
+// ---- Replies ----
+
+priv fn describe(world: World) -> str {
+    let s = world.seen
+    let now = Outcome { tick: s[TICK], phase: s[PHASE], gate: s[GATE], kills: s[KILLS], losses: s[LOSSES] }
+    let ready = "{\"rally\":${s[COOLDOWNS]},\"fire\":${s[COOLDOWNS + 1]},\"frost\":${s[COOLDOWNS + 2]}}"
+    "\"seed\":${s[SEED]},${now.json()},\"casts\":${s[CASTS]},\"cooldowns\":$ready"
+}
+
+priv fn write_fighters(fighters: [u32], guards: u32, mut out: std.bytes.Bytes) {
+    out.push_str(",\"fighters\":[")
+    for i in 0..fighters.len() / FIGHTER {
+        let at = fighters[FIGHTER * i]
+        let body = fighters[FIGHTER * i + 1]
+        if i > 0 { out.push_str(",") }
+        out.push_str("[")
+        out.push_u64(i)
+        out.push_str(if i < guards.to_u64() { ",\"guard\",\"" } else { ",\"beast\",\"" })
+        out.push_str(CLASSES[(body >> 8).to_u64()])
+        out.push_str("\",")
+        out.push_u64((at & 65535).to_u64())
+        out.push_str(",")
+        out.push_u64((at >> 16).to_u64())
+        out.push_str(",")
+        out.push_u64((body & 255).to_u64())
+        out.push_str("]")
+    }
+    out.push_str("]")
+}
+
+/// Time or a spell. The game changes nothing when it refuses.
+fn Session.play(mut s: Session, ticks: u32, cast: Cast) -> u32 fails { Refusal } {
+    let seen = s.world.seen
+    if seen[PHASE] != 0 {
+        fail refused("the siege ended at tick ${seen[TICK]}: ${VERDICTS[seen[PHASE].to_u64()]}. Reset or restore a mark")
+    }
+    if cast.action != 0 {
+        let wait = seen[COOLDOWNS + cast.action.to_u64() - 1]
+        if wait != 0 { fail refused("${SPELLS[cast.action.to_u64() - 1]} is ready in $wait ticks") }
+    }
+    if s.world.act(ticks, cast.action, cast.x, cast.y, 0) != 1 { fail refused("the game refused it") }
+    s.full = ""
+    s.world.seen[ADVANCED]
+}
+
+fn Session.find(s: Session, name: str) -> Option<u64> {
+    for i in 0..s.marks.len() { if s.marks[i].name == name { return .Some(i) } }
+    .None
+}
+
+fn Session.mark(mut s: Session, name: str) -> str fails { Refusal } {
+    let mark = Mark { name: name.clone(), state: s.world.state.clone(), seen: s.world.seen, full: s.full.clone() }
+    if s.find(name) is .Some(i) { s.marks[i] = mark } else {
+        if s.marks.len() == MOST_MARKS { fail refused("all $MOST_MARKS marks are taken. Reuse a name") }
+        s.marks.push(mark)
+    }
+    let names = ["\"${m.name}\"" for m in s.marks]
+    ",\"marks\":[${std.text.join(names, ",")}]"
+}
+
+fn Session.restore(mut s: Session, name: str) fails { Refusal } {
+    let i = s.find(name) ?? fail refused("there is no mark named $name")
+    std.slice.copy_from(mut s.world.state[..], s.marks[i].state)
+    s.world.seen = s.marks[i].seen
+    s.full = s.marks[i].full.clone()
+}
+
+/// Appends one reply. Nothing is written before the request succeeded.
+fn Session.answer(mut s: Session, line: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Refusal } {
+    let r = request(line)?
+    let result = match r.op {
+        "reset" => {
+            s.world.start(r.number, false)?
+            s.full = ""
+            ""
+        },
+        "advance" => ",\"advanced\":${s.play(r.number, r.cast)?}",
+        "cast" => {
+            let _ = s.play(0, r.cast)?
+            ""
+        },
+        "mark" => s.mark(r.text)?,
+        "restore" => {
+            s.restore(r.text)?
+            ""
+        },
+        "save" => keep(s.roster, mut s.world, r.text)?,
+        _ => "",
+    }
+    let looked = (r.survey && s.full.is_empty()) || r.fighters
+    if looked { s.world.observe(mut s.view)? }
+    if r.survey && s.full.is_empty() {
+        s.full = "${describe(s.world)},${s.aim.json(s.view[SCORE..], s.roster.guards.to_u64())}"
+    }
+    out.push_str("{\"ok\":true,\"op\":\"${r.op}\"$result,")
+    out.push_str(if r.survey { s.full.clone() } else { describe(s.world) })
+    if r.fighters { write_fighters(s.view[SCORE..], s.roster.guards, mut out) }
+    out.push_str("}\n")
+}
+
+pub fn Session.reply(mut s: Session, line: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    try { s.answer(line, mut out)? } catch {
+        Refusal { message, .. } => out.push_str("{\"ok\":false,\"message\":${std.json.encode(message)}}\n"),
+    }
+}
+
+/// Answers until the input ends. Replies to requests that arrived together leave together.
+pub fn serve(roster: Roster) needs { std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let s = Session.new(roster)?
+    let input = std.bytes.Bytes.with_capacity(REPLIES)
+    let out = std.bytes.Bytes.with_capacity(REPLIES)
+    let looked: u64 = 0 // no line ends before this byte
+    while std.sys.Stdio.read_in(mut input)? > 0 {
+        let from: u64 = 0
+        loop {
+            let end = std.bytes.find_byte(input.view_of(), looked, input.len(), 10u8)
+            looked = end
+            if end == input.len() { break }
+            s.reply(std.text.from_utf8_lossy(input.view_of()[from..end]), mut out)
+            from = end + 1
+            looked = from
+            if out.len() >= REPLIES { flush(mut out)? }
+        }
+        input.consume(from)
+        // Of a line without an end keep enough to refuse it.
+        if input.len() > KEPT_LINE { input.truncate(KEPT_LINE) }
+        looked = input.len()
+        flush(mut out)?
+    }
+    if input.len() > 0 {
+        s.reply(std.text.from_utf8_lossy(input.view_of()), mut out)
+        flush(mut out)?
+    }
+}
+
+priv fn flush(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if out.len() == 0 { return }
+    std.sys.Stdio.write_out(out.view_of())?
+    out.clear()
+}
+
+// ---- Keeping a siege ----
+
+/// Writes the case of a siege that was played here. The game logs each spell that it accepts, so a restored mark
+/// brings back exactly its own. All of them play again in a new siege, which must end in the same state.
+priv fn keep(roster: Roster, mut world: World, path: str) -> str needs { std.sys.Fs } fails { Refusal } {
+    let casts = world.orders()?
+    let seed = world.seen[SEED]
+    let ticks = world.seen[TICK]
+    let again = World.new(roster)
+    let outcome = again.play(seed, casts, ticks)?
+    if again.state != world.state { fail Refusal { message: "the session and its replay disagree", status: 1 } }
+    "${save(roster, .Some(path.clone()), seed, ticks, casts, outcome)?},\"digest\":\"${hex(outcome.battle)}\""
+}
+
+/// Keeps a siege that a policy played elsewhere, in the words of its state. A policy can hand control to the commander
+/// or take it back. Cases store orders, so they replay with the commander off.
+pub fn keep_state(roster: Roster, path: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { Refusal } {
+    if bytes.len() != 4 * roster.words { fail refused("Wrong world size for this roster") }
+    let world = World.new(roster)
+    for i in 0..roster.words { world.state[i] = std.bytes.load_u32_le(bytes, 4 * i) }
+    if world.act(0, TAKE_COMMAND, 0, 0, 0) != 1 { fail refused("Invalid policy world") }
+    keep(roster, mut world, path)?
+}

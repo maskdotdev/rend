@@ -7,8 +7,8 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { gzipSync, inflateSync } from "node:zlib"
-import { demoPage, paths, root } from "../../tools/siege/build.mjs"
-import { roster } from "../../tools/siege/rosters.mjs"
+import { root } from "./build.mjs"
+import { roster } from "./rosters.mjs"
 import { driveClock, macFrames } from "./clients.mjs"
 
 const MiB = 1024 ** 2
@@ -309,7 +309,7 @@ export async function checkGrand({ values, files, folder, summary, art, cli, pro
   }
   summary.controls = checkControls(join(folder, "controls"), prove)
   const field = read(files.native, "Contents/Resources/field.rpk")
-  assert.ok(field.equals(read(paths("grand").out, "field.rpk")))
+  assert.ok(field.equals(read(folder, "field.rpk")))
   assert.equal(field.length, art.stored_bytes)
   assert.equal(r.art_bytes, art.resident_bytes)
   assert.ok(field.length < MiB && r.art_bytes < 1.5 * MiB)
@@ -323,7 +323,7 @@ export async function checkGrand({ values, files, folder, summary, art, cli, pro
   const demo = join(folder, "tour.html")
   const saved = cli("demo", "--save", demo)
   assert.deepEqual(saved, { ok: true, file: demo, bytes: statSync(demo).size })
-  assert.deepEqual(readFileSync(demo), readFileSync(demoPage("grand")))
+  assert.equal(readFileSync(demo, "utf8"), page.toString().replace("<canvas ", "<canvas data-demo "))
   const replay = { file: join(folder, "winner.html"), expect: JSON.parse(read(folder, "winner.json")).expect }
   const exported = cli("watch", join(folder, "winner.json"), "--save", replay.file)
   assert.deepEqual(exported, { ok: true, file: replay.file, bytes: statSync(replay.file).size })
@@ -352,7 +352,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     assert.equal(body.length, 2, "expected one " + name + " payload")
     return Buffer.from(body[1].split("</script>")[0], "base64")
   }
-  const field = read(paths("grand").out, "field.rpk")
+  const field = read(folder, "field.rpk")
   const shipped = payload("field")
   assert.equal(sha(field), proof.native.field_sha256)
   assert.equal(sha(inflateSync(payload("battle"), { maxOutputLength: 512 * 1024 })), proof.wasm.sha256)

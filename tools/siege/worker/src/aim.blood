@@ -1,0 +1,167 @@
+// Exact crowds on a grid of 42 by 18 places to aim. On any row a living fighter counts for one unbroken range of
+// places. Mark both ends of that range, then add the row up once. Places with the most fighters in reach win, and of
+// equals the one with the smallest sum of squared distances, then the earliest. Only a tie needs distances.
+namespace warden
+
+priv const COLUMNS: i32 = 42
+priv const ROWS: i32 = 18
+priv const LEFT: i32 = 196
+priv const TOP: i32 = 160
+priv const SHIFT: i32 = 5
+priv const STEP: i32 = 32
+priv const RIGHT: i32 = 1312 // the last column, from LEFT
+priv const LOWEST: i32 = 544 // the last row, from TOP
+// A fighter in reach of the grid stands at most 150 pixels outside it, so its range ends at most 300 outside. Room for
+// nine more rows on each side, and for both ends of a range with the place after it.
+priv const PAD: i32 = 10
+priv const WIDTH: i32 = 64
+priv const MARGIN: i32 = 9
+priv const CELLS: u64 = 2304 // (ROWS + 2 * MARGIN) * WIDTH
+priv const RALLY: i32 = 150
+priv const FIRE: i32 = 105
+
+/// Room to count in, once for a whole session.
+pub struct Aim { rally: Vec<i32>, fire: Vec<i32>, cells: Vec<i32>, sums: Vec<i64>, squares: Vec<i64> }
+
+/// `crowds` has [x, y, fighters in reach] at most once near the gate, along the line and in the rear.
+pub struct Side { pub living: u32 = 0, pub crowds: Vec<[i32; 3]> = [] }
+
+// Half the width of the circle at each dy from -radius to radius.
+priv fn reach(radius: i32) -> Vec<i32> {
+    [(radius * radius - (i - radius) * (i - radius)).to_f64().sqrt().floor().to_i32() for i in 0..2 * radius + 1]
+}
+
+pub fn Aim.new() -> Aim {
+    Aim { rally: reach(RALLY), fire: reach(FIRE), cells: Vec.filled(CELLS, 0i32), sums: Vec.filled(CELLS, 0i64), squares: Vec.filled(CELLS, 0i64) }
+}
+
+/// Where a rally reaches the most guards and a fire hits the most beasts. `fighters` are [x | y << 16, hp | class << 8],
+/// the guards first.
+pub fn Aim.sides(mut a: Aim, fighters: [u32], guards: u64) -> (Side, Side) {
+    let middle = FIGHTER * guards
+    let kept = crowd(fighters[0..middle], a.rally, mut a.cells, mut a.sums, mut a.squares)
+    (kept, crowd(fighters[middle..], a.fire, mut a.cells, mut a.sums, mut a.squares))
+}
+
+priv fn sector(x: i32) -> u64 { if x < 420 { 0 } else if x < 960 { 1 } else { 2 } }
+
+priv fn crowd(fighters: [u32], span: [i32], mut cells: [i32], mut sums: [i64], mut squares: [i64]) -> Side {
+    let out = Side { living: count(fighters, span, mut cells) }
+    let best: [[i32; 3]; 3] = [[0; 3]; 3]
+    let tied: [i32; 3] = [-1; 3] // the last row that equals the best of a sector
+    for j in 0..ROWS {
+        let n: i32 = 0
+        for c in 0..PAD + COLUMNS {
+            let k = ((j + MARGIN) * WIDTH + c).to_u64()
+            n += cells[k]
+            cells[k] = n // the tie-break reads the counts back
+            if c < PAD || n == 0 { continue }
+            let x = LEFT + (c - PAD) * STEP
+            let part = sector(x)
+            if n > best[part][2] {
+                best[part] = [x, TOP + j * STEP, n]
+                tied[part] = -1
+            } else if n == best[part][2] { tied[part] = j }
+        }
+    }
+    let low = ROWS
+    let high: i32 = -1
+    for part in 0..3u64 {
+        if tied[part] < 0 { continue }
+        low = std.num.min(low, (best[part][1] - TOP) >> SHIFT)
+        high = std.num.max(high, tied[part])
+    }
+    if high >= 0 {
+        weigh(fighters, span, low, high, mut sums, mut squares)
+        let spread: [i64; 3] = [0x7fffffffffffffff; 3]
+        for j in low..high + 1 {
+            let sum: i64 = 0
+            let square: i64 = 0
+            for c in 0..PAD + COLUMNS {
+                let k = ((j + MARGIN) * WIDTH + c).to_u64()
+                sum += sums[k]
+                square += squares[k]
+                if c < PAD { continue }
+                let place = (c - PAD) * STEP
+                let part = sector(LEFT + place)
+                if tied[part] < 0 || cells[k] != best[part][2] { continue }
+                // The sum of (x - place)² + dy² over the fighters in range.
+                let distance = square - place.to_i64() * (2 * sum - place.to_i64() * cells[k].to_i64())
+                if distance < spread[part] {
+                    best[part] = [LEFT + place, TOP + j * STEP, cells[k]]
+                    spread[part] = distance
+                }
+            }
+        }
+    }
+    for b in best { if b[2] > 0 { out.crowds.push(b) } }
+    out
+}
+
+// Two additions for each range. If a range is empty they cancel. The distances stay out of this inner loop.
+priv fn count(fighters: [u32], span: [i32], mut cells: [i32]) -> u32 {
+    std.slice.fill(mut cells, 0i32)
+    let radius = (span.len() >> 1).to_i32()
+    let living: u32 = 0
+    for u in 0..fighters.len() / FIGHTER {
+        if fighters[FIGHTER * u + 1] & 255 == 0 { continue }
+        living += 1
+        let at = fighters[FIGHTER * u]
+        let x = (at & 65535).to_i32() - LEFT
+        let y = (at >> 16).to_i32() - TOP
+        if x < -radius || x > RIGHT + radius || y < -radius || y > LOWEST + radius { continue }
+        // The places from ceil((x - h) / STEP) to floor((x + h) / STEP), counted from the padding.
+        let from = x + PAD * STEP + STEP - 1
+        let first = (y - radius + STEP - 1 + MARGIN * STEP) >> SHIFT
+        let row = first * WIDTH
+        // How far this row is from the bottom of the circle.
+        let rest = y + radius - (first - MARGIN) * STEP
+        while rest >= 0 {
+            let h = span[rest.to_u64()]
+            cells[(row + ((from - h) >> SHIFT)).to_u64()] += 1
+            cells[(row + ((from + 1 + h) >> SHIFT)).to_u64()] -= 1
+            rest -= STEP
+            row += WIDTH
+        }
+    }
+    living
+}
+
+// The same ranges on the rows from `low` to `high`, with x and x² + dy² for the tie-break.
+priv fn weigh(fighters: [u32], span: [i32], low: i32, high: i32, mut sums: [i64], mut squares: [i64]) {
+    std.slice.fill(mut sums, 0i64)
+    std.slice.fill(mut squares, 0i64)
+    let radius = (span.len() >> 1).to_i32()
+    for u in 0..fighters.len() / FIGHTER {
+        if fighters[FIGHTER * u + 1] & 255 == 0 { continue }
+        let at = fighters[FIGHTER * u]
+        let x = (at & 65535).to_i32() - LEFT
+        let y = (at >> 16).to_i32() - TOP
+        if x < -radius || x > RIGHT + radius || y < -radius || y > LOWEST + radius { continue }
+        let from = x + PAD * STEP + STEP - 1
+        let row = std.num.max(low, ((y - radius + STEP - 1 + MARGIN * STEP) >> SHIFT) - MARGIN)
+        while row <= high && row * STEP <= y + radius {
+            let dy = y - row * STEP
+            let h = span[(dy + radius).to_u64()]
+            let square = (x * x + dy * dy).to_i64()
+            let first = ((row + MARGIN) * WIDTH + ((from - h) >> SHIFT)).to_u64()
+            let after = ((row + MARGIN) * WIDTH + ((from + 1 + h) >> SHIFT)).to_u64()
+            sums[first] += x.to_i64()
+            squares[first] += square
+            sums[after] -= x.to_i64()
+            squares[after] -= square
+            row += 1
+        }
+    }
+}
+
+/// `"living":{"guards":N,"beasts":N},"crowds":{"guards":[[x,y,count]...],"beasts":[...]}`
+pub fn Aim.json(mut a: Aim, fighters: [u32], guards: u64) -> str {
+    let (guard, beast) = a.sides(fighters, guards)
+    "\"living\":{\"guards\":${guard.living},\"beasts\":${beast.living}},\"crowds\":{\"guards\":${places(guard)},\"beasts\":${places(beast)}}"
+}
+
+priv fn places(s: Side) -> str {
+    let parts = ["[${c[0]},${c[1]},${c[2]}]" for c in s.crowds]
+    "[${std.text.join(parts, ",")}]"
+}
