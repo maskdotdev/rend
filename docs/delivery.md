@@ -26,7 +26,7 @@ Use explicit evidence labels for each target. **Compiled** means the toolchain p
 
 ### Target map
 
-The [Blood target table](https://github.com/anomalyco/blood/blob/dev/docs/targets.md) describes the development branch. Check it against the [pinned compiler source](https://github.com/anomalyco/blood/blob/v0.0.19/compiler/codegen/target_profile.blood) before changing tools. The [local evidence](blood-feasibility.md) is for a tiny rule. **No Rend app has shipped on any target.**
+The [Blood target table](https://github.com/anomalyco/blood/blob/dev/docs/targets.md) describes the development branch. Check it against the [pinned compiler source](https://github.com/anomalyco/blood/blob/v0.0.26/compiler/codegen/target_profile.blood) before changing tools. The [local evidence](blood-feasibility.md) is for a tiny rule. **No Rend app has shipped on any target.**
 
 | Target | Available build or planned route | Release checks still needed |
 | --- | --- | --- |
@@ -84,7 +84,7 @@ The exporter can find missing capabilities and classify changes. It cannot decid
 4. Acknowledge the **presented** revision per target, with build, transfer, restore, and presentation timings. A newer save supersedes an unfinished one. Report targets that remain on an earlier version. Tests wait for a particular revision instead of sleeping.
 5. A failed build, shader, or restore leaves the working game intact. For an incompatible development edit, offer a clean restart at a named fixture. Record the revision transition or close the prior case and begin a fresh one at activation.
 
-Use a portable module first so the most frequently edited code can reload across hosts. Use a separate, persistent incremental build directory per target. The [edit experiment](blood-feasibility.md#how-fast-was-a-real-edit) found a large difference between ordinary and frozen builds of the same rule. Validate the exact artifact that each target loads. Blood also documents [native development reload images](https://github.com/anomalyco/blood/blob/v0.0.19/docs/guide/ffi.md). Benchmark that path where supported. Keep the development loader and its privileged controls out of retail builds.
+Use a portable module first so the most frequently edited code can reload across hosts. Use a separate, persistent incremental build directory per target. The [edit experiment](blood-feasibility.md#how-fast-was-a-real-edit) found a large difference between ordinary and frozen builds of the same rule. Validate the exact artifact that each target loads. Blood also documents [native development reload images](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/ffi.md). Benchmark that path where supported. Keep the development loader and its privileged controls out of retail builds.
 
 ## Player update and recovery
 
@@ -94,7 +94,7 @@ known working → fetched → verified → staged → trial launch → confirmed
 ```
 
 - Pin a trusted root and channel. Authenticate metadata and verify each immutable artifact, size, and relationship before use. Include release sequence, expiry, package identity, shell range, capabilities, protocol, asset set, save schema, and rollback compatibility. Protect against stale metadata, mixed releases, compromised keys, interrupted transfers, and archive expansion. Evaluate an established update implementation against [The Update Framework](https://theupdateframework.io/docs/security/).
-- Blood's [security policy](https://github.com/anomalyco/blood/blob/v0.0.19/.github/SECURITY.md) describes pre-alpha limitations and warns against production use of its unaudited cryptography and TLS. Use maintained platform or vetted library implementations for trust and transport. Keep release keys inaccessible to builds, games, and ordinary test agents.
+- Blood's [security policy](https://github.com/anomalyco/blood/blob/v0.0.26/.github/SECURITY.md) describes pre-alpha limitations and warns against production use of its unaudited cryptography and TLS. Use maintained platform or vetted library implementations for trust and transport. Keep release keys inaccessible to builds, games, and ordinary test agents.
 - Download only missing chunks into bounded staging storage. Refuse incomplete sets. Apply at a safe point. Keep the prior package and matching save until the new one has opened a usable screen and passed local health checks. Distinguish a bad boot from a server outage. Persist trial status across process death.
 - On failure, restore the last compatible local package and state without lowering the accepted release sequence. For withdrawal, publish newer authenticated metadata authorizing the earlier content or removing a bad version. Refuse a downgrade that would corrupt a save or conflict with the server. Never rewind authoritative inventory or transactions.
 - Start with an internal channel and staged rollout. Exercise bad signatures, wrong title or channel, mixed assets, missing headroom, low disk, interrupted writes, bad migrations, a crash loop, unavailable service, and withdrawal. Review incident and rollback evidence before widening delivery.

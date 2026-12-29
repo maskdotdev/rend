@@ -14,9 +14,11 @@ pub trait Game {
     fn outcome(g: Self) -> u32
     /// Fills every field for this version and returns how many there are.
     fn observe(g: Self, version: u32, mut fields: [u32]) -> u32
-    /// The `digest` of the whole world and nothing else.
-    fn hash(g: Self) -> u32
 }
+
+/// Plays what one worker takes from a batch. A program has one layer of it, which calls `work` with its own game and
+/// the way to hash it. A typed world needs a system call for that, and a trait must be pure.
+pub shareable service Lanes { fn play(plan: Plan, board: Board) -> Lane; }
 
 pub const RUNNING: u32 = 0
 pub const WON: u32 = 1
@@ -71,28 +73,29 @@ pub enum Stopped {
     Cancelled { completed: u32 },
 }
 
-priv struct Lane {
-    totals: Totals,
-    order: Vec<u32>,
-    rows: Vec<u32>,
-    refused: Option<Refusal>,
-    cancelled: bool,
+/// What one worker played.
+pub struct Lane {
+    priv totals: Totals,
+    priv order: Vec<u32>,
+    priv rows: Vec<u32>,
+    priv refused: Option<Refusal>,
+    priv cancelled: bool,
 }
 
 // Campaigns at or past `end` stop. Seeds are claimed in order, so lowering it
 // to a refused index still lets every earlier seed finish. The same failure is
 // reported for any number of workers.
-priv struct Board {
-    next: std.sync.Atomic<u32>,
-    end: std.sync.Atomic<u32>,
+pub struct Board {
+    priv next: std.sync.Atomic<u32>,
+    priv end: std.sync.Atomic<u32>,
 }
 
 /// Plays `count` consecutive seeds, one reusable world per worker. Cancelling the
 /// surrounding task scope stops every worker within POLL ticks.
-pub fn run<G: Game>(plan: Plan) -> Report needs { std.tasks.Tasks } fails { Stopped } {
+pub fn run(plan: Plan) -> Report needs { std.tasks.Tasks, Lanes } fails { Stopped } {
     let board = Board { next: std.sync.Atomic.new(0u32), end: std.sync.Atomic.new(plan.count) }
     let numbers = [i for i in 0..plan.jobs]
-    let lanes = std.tasks.par_map_dynamic(numbers, 1, { _ => work<G>(plan, board) })
+    let lanes = std.tasks.par_map_dynamic(numbers, 1, { _ => Lanes.play(plan, board) })
 
     let refused: Option<Refusal> = .None
     let cancelled = false
@@ -124,9 +127,10 @@ pub fn run<G: Game>(plan: Plan) -> Report needs { std.tasks.Tasks } fails { Stop
 
 priv const POLL: u32 = 256
 
+/// One worker. `hash` is the `digest` of the whole world and nothing else.
 // Buffers are filled at their final size. A comprehension grows by doubling, and
 // every size it passes through leaves touched pages behind in each worker.
-priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
+pub fn work<G: Game + std.Storable>(plan: Plan, board: Board, hash: G -> u32) -> Lane {
     let size = plan.reductions.len()
     let lane = Lane {
         totals: Totals { metrics: Vec.filled(size, 0u64) }, order: [], rows: [], refused: .None, cancelled: false,
@@ -137,7 +141,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
     let index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
     // A worker that never gets a seed needs no world.
     if index >= board.end.load(std.sync.Ordering.Relaxed) { return lane }
-    let game = G.open(plan.words)
+    let game = Game.open<G>(plan.words)
     while index < board.end.load(std.sync.Ordering.Relaxed) {
         // Checked here as well as while playing, so a cancelled batch starts no campaign
         // and one made of very short campaigns still stops.
@@ -150,10 +154,10 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
         let outcome = RUNNING
         let stopped = false
         let refusal: Option<Refusal> = .None
-        if !G.start(mut game, seed, plan.policy, plan.profile) {
+        if !Game.start<G>(mut game, seed, plan.policy, plan.profile) {
             refusal = .Some(Refusal { seed, tick: 0, call: .Start })
         } else {
-            outcome = G.outcome(game)
+            outcome = Game.outcome<G>(game)
             while outcome == RUNNING && frames < plan.ticks {
                 if frames % POLL == 0 {
                     if std.tasks.scope_cancelled() { cancel(mut lane, board) }
@@ -162,12 +166,12 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
                         break
                     }
                 }
-                if !G.step(mut game, plan.policy) {
+                if !Game.step<G>(mut game, plan.policy) {
                     refusal = .Some(Refusal { seed, tick: frames, call: .Step })
                     break
                 }
                 frames += 1
-                outcome = G.outcome(game)
+                outcome = Game.outcome<G>(game)
             }
         }
         if stopped { break }
@@ -176,7 +180,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
             if outcome > LOST {
                 refusal = .Some(Refusal { seed, tick: frames, call: .Outcome, value: outcome })
             } else {
-                let count = G.observe(game, plan.version, mut fields)
+                let count = Game.observe<G>(game, plan.version, mut fields)
                 if count.to_u64() != size {
                     refusal = .Some(Refusal { seed, tick: frames, call: .Observe, value: count })
                 }
@@ -188,7 +192,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
             break
         }
 
-        let hash = if hashed { G.hash(game) } else { 0 }
+        let ending = if hashed { hash(game) } else { 0 }
         part.runs = 1
         part.wins = if outcome == WON { 1 } else { 0 }
         part.losses = if outcome == LOST { 1 } else { 0 }
@@ -196,7 +200,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
         part.first_loss = seed
         part.longest = frames
         part.inputs = frames.to_u64()
-        part.hash = hash
+        part.hash = ending
         part.last = index
         for i in 0..size { part.metrics[i] = fields[i].to_u64() }
         merge(mut lane.totals, part, plan.reductions)
@@ -204,7 +208,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
             lane.order.push(index)
             lane.rows.push(outcome)
             lane.rows.push(frames)
-            lane.rows.push(hash)
+            lane.rows.push(ending)
             for field in fields { lane.rows.push(field) }
         }
         index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)

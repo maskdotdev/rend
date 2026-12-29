@@ -10,7 +10,9 @@ case $BLOOD_CC in /*) ;; *) BLOOD_CC=$PWD/$BLOOD_CC ;; esac
 export BLOOD BLOOD_CC
 mkdir -p .rend/qa
 dir=$(mktemp -d "$PWD/.rend/qa/blood-only.XXXXXX")
-trap 'rm -rf "$dir"' EXIT
+# Blood keeps a cache in the home folder for every workspace. The copy in src gets one, which goes with it.
+caches() { grep -lF "\"$dir/" "$HOME"/.cache/blood/v1/ws/*/origin 2>/dev/null || :; }
+trap 'caches | while IFS= read -r origin; do rm -rf "${origin%/origin}"; done; rm -rf "$dir"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
@@ -18,7 +20,7 @@ trap 'exit 143' TERM HUP
 mkdir "$dir/src" "$dir/bin"
 find engine examples tools platform benchmarks \
     \( -name node_modules -o -name .rend -o -name .blood \) -prune -o \
-    -type f \( -name '*.blood' -o -name '*.[chm]' \) -print0 > "$dir/files"
+    -type f \( -name '*.blood' -o -name entry.blood.in -o -name '*.[chm]' \) -print0 > "$dir/files"
 tar -cf "$dir/src.tar" --null -T "$dir/files" rend workspace.blood package.lock
 tar -xf "$dir/src.tar" -C "$dir/src"
 
@@ -424,4 +426,7 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
 else
     pages='Skipped web exports. Install wasm-ld, as docs/preview.md describes.'
 fi
+# A stage keeps the cache itself, or every edit of a game would leave one behind for good.
+left=$(caches | while IFS= read -r origin; do grep -LF "\"$dir/src\"" "$origin" || :; done)
+[ -z "$left" ] || { echo "A stage left its cache in the home folder:" >&2; cat $left >&2; exit 1; }
 echo "Blood checked and tuned games, played, verified, inspected and branched recordings without JavaScript. A web program became one file. $pages The native fixture CLI built, explored, recorded, replayed and retried without Node or Bun."

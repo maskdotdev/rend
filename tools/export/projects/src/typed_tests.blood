@@ -99,6 +99,16 @@ test "a problem becomes the sentence that the web build has" {
     assert typed_commas(1024) == "1,024"
 }
 
+test "the checking program leaves its exports to the library" {
+    let main = "namespace w\n\n@export(\"rend_check_open\")\npub fn open() -> u32 { 1 }\n\nextern service Session {\n    fn open() -> u32 = \"rend_check_open\"\n}\n"
+    assert typed_program(main) == main.replace("@export(\"rend_check_open\")\n", "")
+    // Blood wants the attribute on a line of its own for this.
+    for name in ["validate", "meter_typed"] {
+        let text = provide { std.sys.Host } { path_read("tools/pixels/worker/$name.blood.in")? }
+        assert text.contains("\n@export(\"rend_check_") && !typed_program(text).contains("@export(")
+    }
+}
+
 test "a failed check leaves the workspace as it was" {
     provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test, std.sys.Clock.Test } {
         path_put("/repo/tools/pixels/worker/validate.blood.in", "checks @GAME@")?

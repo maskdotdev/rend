@@ -85,7 +85,7 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
     stage
 }
 
-/// Blood 0.0.19 takes a package below a folder called tests for a test. It then exports nothing but the entry, so
+/// Blood 0.0.26 takes a package below a folder called tests for a test. It then exports nothing but the entry, so
 /// such a game is built under another name.
 priv fn player_away(mut stage: PlayerStage) {
     let members: Vec<str> = []
@@ -161,7 +161,7 @@ priv fn player_identity(root: str, module: bool, by: PlayerTools) -> Vec<str> ne
 
 /// Runs the compiler in the workspace of a build.
 priv fn player_blood(by: PlayerTools, cwd: str, args: Vec<str>) -> BuildRun needs { std.sys.Process } fails { Invalid } {
-    build_run(by.compiler, args, cwd, .Some(by.env.clone()))?
+    build_blood(by.compiler, args, cwd, .Some(by.env.clone()))?
 }
 
 /// Writes game.h and game.a for "native", game.h and a library for a device, or game.wasm for "web" and "portable",

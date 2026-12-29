@@ -21,6 +21,19 @@ priv fn build_stamp(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
     "${path}\0${found.dev}\0${found.inode}\0${found.len}\0${found.modified.ns}\0${found.changed.ns}"
 }
 
+/// Runs the compiler in a private stage and keeps its cache there, so that both go together. On its own Blood keeps one
+/// cache for each folder in the user's home, and nothing there notices that a stage is gone.
+priv fn build_blood(compiler: str, args: [str], cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { Invalid } {
+    build_run(compiler, build_cached(args), cwd, env.clone())?
+}
+
+/// The arguments of a command of the compiler, with its cache in the folder where it runs.
+priv fn build_cached(args: [str]) -> Vec<str> {
+    let all: Vec<str> = [args[0].clone(), "--db", ".blood"]
+    for arg in args[1..] { all.push(arg.clone()) }
+    all
+}
+
 /// Runs a program without input and collects both outputs. `env` replaces this environment. Only a failed start is
 /// Invalid.
 priv fn build_run(exe: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { Invalid } {
