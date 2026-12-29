@@ -105,29 +105,19 @@ priv fn export_receipted(project: std.json.Value, version: u64, name: str, info:
     .Some(ExportTarget { name: target, arch, player, key })
 }
 
-/// Opens a page or a Mac app here. The adapter opens a portable package. `folder` gets what has to be unpacked.
+/// Opens a package of any kind. `folder` gets what has to be unpacked.
 priv fn export_opened(job: ExportJob, target: ExportTarget, info: std.json.Value, artifact: str, folder: str) -> ExportOpened
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
     if target.arch == "wasm32" {
         let parts = export_open(job.project, target.name, job.options.version, artifact, explain_text(info, "sha256"))?
         return ExportOpened { sizes: parts.sizes, module: parts.module, art: parts.art, exe: "" }
     }
+    if target.player == "portable" {
+        return export_inside(job.project, target, artifact, explain_text(info, "sha256"), draw_truthy(field(info, "compiled")), false, false)?
+    }
     build_make(folder)?
-    if target.player != "portable" {
-        let app = export_app_open(job.root, job.project, job.options.version, artifact, explain_text(info, "sha256"), folder)?
-        return ExportOpened { sizes: app.sizes, module: [], art: app.art, exe: app.exe }
-    }
-    let ask = export_asked_for(job)
-    ask.push("info", info)
-    ask.push("artifact", string_value(artifact))
-    ask.push("dir", string_value(folder))
-    let answer = export_ask(job.root, "open", (move ask).finish(), folder, false)?
-    ExportOpened {
-        sizes: field(answer, "sizes"),
-        module: if has(answer, "module") { player_bytes(explain_text(answer, "module"))? } else { [] },
-        art: if has(answer, "art") { player_bytes(explain_text(answer, "art"))? } else { [] },
-        exe: "",
-    }
+    let app = export_app_open(job.root, job.project, job.options.version, artifact, explain_text(info, "sha256"), folder)?
+    ExportOpened { sizes: app.sizes, module: [], art: app.art, exe: app.exe }
 }
 
 /// Compares what was measured with the receipt. Releases from before 29 December 2026 name no compressor, and later ones

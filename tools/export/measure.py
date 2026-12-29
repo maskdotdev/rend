@@ -316,7 +316,7 @@ def measure_archive(target, data, payload_out=None, player=None):
 
 
 def part_of(name):
-    """What a file in a package is for. The names in tools/export/budget.mjs are these."""
+    """What a file in a package is for. export_inside.blood has the same names and shares no code with this."""
     file = name.rsplit("/", 1)[-1]
     inside = re.search(r"(^|/)game/", name)
     if file == NOTICES:

@@ -188,11 +188,16 @@ test "pictures: one is averaged, repeated or kept, and never shifted" {
 test "pictures: a PNG holds the same pixels" {
     for channels in [3u64, 4] {
         let data: Vec<u8> = [((i * 91 + (i >> 3)) & 255).to_u8() for i in 0..7 * 5 * channels]
-        let back = texture_png(sheet_png(7, 5, data, channels), "a.png")?
-        assert back.width == 7 && back.height == 5
-        for i in 0..35u64 {
-            for k in 0..3u64 { assert (back.pixels[i] >> (8 * k).to_u32()) & 255 == data[i * channels + k].to_u32() }
-            assert back.pixels[i] >> 24 == if channels == 4 { data[4 * i + 3].to_u32() } else { 255 }
+        // Without filters, and with the one that suits each row.
+        let sized: Vec<u8> = [7, 0, 0, 0, 5, 0, 0, 0]
+        sized.append_copy(data)
+        for png in [sheet_png(7, 5, data, channels), sheet_rows(7, 5, png_rows(sized)?, channels)] {
+            let back = texture_png(png, "a.png")?
+            assert back.width == 7 && back.height == 5
+            for i in 0..35u64 {
+                for k in 0..3u64 { assert (back.pixels[i] >> (8 * k).to_u32()) & 255 == data[i * channels + k].to_u32() }
+                assert back.pixels[i] >> 24 == if channels == 4 { data[4 * i + 3].to_u32() } else { 255 }
+            }
         }
     }
 }

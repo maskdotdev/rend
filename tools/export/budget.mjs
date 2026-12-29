@@ -1,29 +1,10 @@
-// What a download and a --player light game may cost.
+// The memory budget of a --player light game. The profile fixes every buffer, and memory.json beside export.json can
+// only tighten its ceilings. export_inside.blood has the size limit of the Android player.
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 const count = n => n.toLocaleString("en-US")
 
-// What a player may add to a download beside its game, in bytes. An offline page has its own limit, downloadLimit in
-// export.json. Raise one of these only together with the measurement in docs/platform-baseline.md that explains it.
-const playerLimits = { android: 700_000 }
-// A game answers for these parts itself. measure.py names them.
-const gameParts = ["game rules", "game machine code", "art", "icon"]
-
-/** Refuses a package whose player outgrew its target's limit, and names what is largest in it. The parts are those of
- *  `measure.py --parts` and cover the whole file, so nothing a download needs can be left out. */
-export function playerBudget(target, parts, limitBytes = playerLimits[target]) {
-  const player = parts.filter(({ name }) => !gameParts.includes(name)).sort((a, b) => b.bytes - a.bytes)
-  const playerBytes = player.reduce((sum, { bytes }) => sum + bytes, 0)
-  if (limitBytes !== undefined && playerBytes >= limitBytes) {
-    throw Error(`The ${target} player adds ${count(playerBytes)} bytes to the game and must stay under ${count(limitBytes)}. ` +
-      `Largest: ${player.slice(0, 5).map(({ name, bytes }) => `${name} ${count(bytes)}`).join(", ")}`)
-  }
-  return playerBytes
-}
-
-// The memory budget of a light game. The profile fixes every buffer, and memory.json beside export.json can only
-// tighten its ceilings.
 const KiB = 1024
 const MAX_MODULE_BYTES = 16 * KiB
 const ATLAS_BYTES = 132096

@@ -4,8 +4,7 @@ import { after, test } from "node:test"
 import { sources } from "../../tools/pixels/sources.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { readFileSync, writeFileSync } from "node:fs"
-import { portableArt } from "../../tools/export/portable.mjs"
-import { decodeWebP } from "../../tools/export/resolver.mjs"
+import { decodeWebP, portableArt } from "../../tools/export/resolver.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { presentation } from "../../tools/pixels/presentation.mjs"
 import { backgroundBytes, opened } from "../../tools/pixels/packet-art.mjs"
@@ -18,7 +17,7 @@ import { moth, tidy } from "./moth.mjs"
 
 after(tidy)
 
-test("desktop artwork converts each WebP and preserves page order, filters and PNGs", async () => {
+test("desktop artwork converts each WebP and preserves page order, filters and PNGs", () => {
   const png = encodePng({ width: 1, height: 1, data: Buffer.from([120, 54, 0, 255]) })
   const webp = readFileSync(new URL("../../examples/riftfall/assets/chambers/1.webp", import.meta.url))
   const bank = backgroundBytes([png, webp, png])
@@ -29,7 +28,7 @@ test("desktop artwork converts each WebP and preserves page order, filters and P
   footer.writeUInt32LE(1, 28)
   footer.writeUInt32LE(png.length, 20)
   const raw = Buffer.concat([png, bank, Buffer.alloc(-(png.length + bank.length) & 3), footer])
-  const result = await portableArt({ presentation: { quads: 1024 } }, raw)
+  const result = portableArt(raw)
   const tail = result.subarray(-44)
   const pages = backgroundPages(result.subarray(png.length, png.length + tail.readUInt32LE(24)))
   assert.equal(pages.length, 3)
@@ -38,9 +37,10 @@ test("desktop artwork converts each WebP and preserves page order, filters and P
   assert.deepEqual(pages[2], png)
   // The same colors as from WebP, in less than a PNG without row filters takes.
   const room = decodeWebP(webp)
+  assert.equal(room.width, webp.readUInt16LE(26) & 16383)
   assert.deepEqual(decodePng(pages[1]), room)
   assert.ok(pages[1].length < 0.9 * encodePng(room).length, `the room takes ${pages[1].length} bytes`)
-  assert.deepEqual(await portableArt({ presentation: { quads: 1024 } }, result), result)
+  assert.deepEqual(portableArt(result), result)
 })
 
 const select = (background, renderer = "quads") =>
