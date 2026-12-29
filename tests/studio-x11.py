@@ -12,7 +12,7 @@ import tempfile
 import time
 
 
-def check(studio, small, work):
+def check(studio, small, work, code_mode):
     x = ctypes.CDLL("libX11.so.6")
     xt = ctypes.CDLL("libXtst.so.6")
     x.XOpenDisplay.restype = ctypes.c_void_p
@@ -84,7 +84,7 @@ def check(studio, small, work):
         finally:
             x.XDestroyImage(image)
 
-    def call(name="inspect_scene", **arguments):
+    def call(name="studio_code" if code_mode else "inspect_scene", **arguments):
         result = request("tools/call", dict(name=name, arguments=arguments), 2)
         assert not result["isError"], result
         return json.loads(result["content"][0]["text"])
@@ -97,6 +97,29 @@ def check(studio, small, work):
                 return state
             time.sleep(0.025)
         raise AssertionError(state)
+
+    if code_mode:
+        # Release an unchanged drag and commit the reviewed sheet with the
+        # same window open. The next Ctrl+Z must undo the entire script.
+        until(lambda s: s["frames"] == 1 and platform_moved(False))
+        draft = call(code="for i=1,11 do duplicate(i) end fps(10) edit{op='set',id=5,x=146} return animation().frames")
+        assert draft["result"] == 12 and not draft["committed"]
+        assert not (work / "ridge.json").exists()
+        save = dict(draft=draft["draft"], commit=True, revision=draft["revision"])
+        button(504, 460, True)
+        until(lambda s: s["busy"])
+        assert request("tools/call", dict(name="studio_code", arguments=save), 3)["isError"]
+        button(504, 460, False)
+        until(lambda s: not s["busy"])
+        assert call(**save)["revision"] == 1
+        until(lambda s: s["frames"] == 12 and s["fps"] == 10 and platform_moved(True))
+        key("Control_L", True)
+        tap("z")
+        key("Control_L", False)
+        state = until(lambda s: s["revision"] == 2 and s["frames"] == 1 and platform_moved(False))
+        assert not state["can_undo"] and state["can_redo"]
+        print("Code mode preview, busy drag protection, shared window and single-step human undo passed")
+        return
 
     if small:
         # Clicking the width stepper verifies the inspector is laid out at the actual window size.
@@ -244,18 +267,18 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         root = Path(__file__).resolve().parents[1]
         binary = subprocess.check_output(["./rend", "studio", "build"], cwd=root, text=True).strip()
-        for size in ["1024x768", "1500x950"]:
+        for size, flags in [("1024x768", []), ("1500x950", []), ("1500x950", ["--code-mode"])]:
             subprocess.run(["xvfb-run", "-a", "-s", f"-screen 0 {size}x24",
-                            sys.executable, __file__, binary, size], check=True)
+                            sys.executable, __file__, binary, size, *flags], check=True)
         sys.exit(0)
     with tempfile.TemporaryDirectory() as work:
         env = dict(os.environ, XDG_RUNTIME_DIR=work)
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("WAYLAND_SOCKET", None)
-        with subprocess.Popen([sys.argv[1], "--mcp", "--window", "--project", "ridge.json", "--images", work],
+        with subprocess.Popen([sys.argv[1], "--mcp", "--window", "--project", "ridge.json", "--images", work, *sys.argv[3:]],
                               cwd=work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
             try:
-                check(process, "1024x768" in sys.argv, Path(work))
+                check(process, "1024x768" in sys.argv, Path(work), "--code-mode" in sys.argv)
                 process.stdin.close()
                 assert process.wait(timeout=5) == 0
             finally:

@@ -1,16 +1,18 @@
 Rend Studio
 
   ./rend studio [--project FILE] [--image FILE] [--output DIR]
-  ./rend studio --mcp [--window] [--images DIR] [--project FILE] [--output DIR]
+  ./rend studio --mcp [--code-mode] [--window] [--images DIR] [--project FILE] [--output DIR]
   ./rend studio build
   ./rend studio test [Blood test options]
 
 Open the Sunridge starter or an existing project. Edits save automatically.
 --project FILE   Use a different Studio JSON file. A missing file starts a new scene.
 --output DIR     Create each exported Blood game under DIR. The launcher uses examples/.
---image FILE     Open the desktop conversion preview. Use sprite applies it as one edit.
+--image FILE     Open a picture for conversion or sprite sheet import.
 --images DIR     Start the picker here and allow MCP to convert images in this folder.
 --mcp            Serve tools on standard input and output.
+--code-mode      Serve just studio_code over MCP. Lua scripts preview changes by default.
+--lua-license    Print the embedded Lua license and exit.
 --window         Show the same project while an MCP client drives it.
 
 B edits the player sprite. Enter plays. Escape returns. See studio/README.md for controls and MCP setup.

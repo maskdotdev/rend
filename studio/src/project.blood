@@ -12,15 +12,19 @@ struct Document {
 @std.Json(deny_unknown_fields)
 struct Row { id: u32, kind: str, x: i32, y: i32, width: i32, height: i32 }
 
-fn document(e: Editor, full: bool = true) -> Document {
+fn Editor.objects(e: Editor) -> Vec<Row> {
     let objects = Vec.new<Row>()
     for o in e.scene.level.objects() {
         objects.push(Row { id: o.id, kind: std.text.ascii_lower_str(name_of(o.kind)),
             x: o.x, y: o.y, width: o.w(), height: o.h() })
     }
+    objects
+}
+
+fn document(e: Editor, full: bool = true) -> Document {
     let n = e.player.frames.len()
     Document { format: if n == 0 { 1 } else if n == 1 { 2 } else { 3 }, revision: e.revision, next_id: e.next_id,
-        objects: move objects, sprite: if n == 1 { .Some(e.player.frame(0).drawing()) } else { .None },
+        objects: e.objects(), sprite: if n == 1 { .Some(e.player.frame(0).drawing()) } else { .None },
         animation: if full && n > 1 { .Some(e.player.strip()) } else { .None } }
 }
 
@@ -100,13 +104,17 @@ fn Project.animate(mut p: Project, move animation: Animation) needs { std.sys.Fs
     p.commit(move next)?
 }
 
+fn Editor.history_draft(e: Editor, cmd: Command) -> Editor fails { Refusal } {
+    let next = e.draft()
+    if cmd == .Undo && !e.undo.is_empty() { next.undo.push(e.undo[e.undo.len()-1].clone()) }
+    if cmd == .Redo && !e.redo.is_empty() { next.redo.push(e.redo[e.redo.len()-1].clone()) }
+    next.command(cmd)?
+    next
+}
+
 fn Project.send(mut p: Project, cmd: Command) needs { std.sys.Fs } fails { Refusal } {
     if cmd is .Undo | .Redo {
-        let next = p.editor.draft()
-        let e = p.editor
-        if cmd == .Undo && !e.undo.is_empty() { next.undo.push(e.undo[e.undo.len()-1].clone()) }
-        if cmd == .Redo && !e.redo.is_empty() { next.redo.push(e.redo[e.redo.len()-1].clone()) }
-        next.command(cmd)?
+        let next = p.editor.history_draft(cmd)?
         p.save(next)?
     }
     p.editor.command(cmd)?

@@ -45,13 +45,17 @@ fn shared_photo(name: Option<str>, inline_data: Option<str>, images: str) -> Pho
     open_photo(std.path.join(images, file))?
 }
 
-fn Convert.preview(c: Convert, images: str, revision: u64) -> ToolReply needs { std.sys.Fs } fails { Refusal } {
-    let photo = shared_photo(c.file, c.data, images)?
+fn Convert.settings(c: Convert, photo: Photo) -> Conversion {
     let d = photo.defaults()
     let remove = c.remove_background ?? d.remove_background
     let edge = c.size ?? d.size
-    let cfg = Conversion { size: edge, colors: c.colors ?? d.colors, remove_background: remove,
+    Conversion { size: edge, colors: c.colors ?? d.colors, remove_background: remove,
         trim: c.trim ?? d.trim, outline: c.outline ?? (d.outline && (photo.transparent || remove) && edge >= 3) }
+}
+
+fn Convert.preview(c: Convert, images: str, revision: u64) -> ToolReply needs { std.sys.Fs } fails { Refusal } {
+    let photo = shared_photo(c.file, c.data, images)?
+    let cfg = c.settings(photo)
     sprite_view(revision, photo.convert(cfg)?, .Some(cfg), photo.width, photo.height)?
 }
 

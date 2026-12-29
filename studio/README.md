@@ -12,7 +12,7 @@ sudo apt-get install unzip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-ra
 ./rend studio
 ```
 
-The first build fetches the [locked Blood UI packages](deps/package.lock) and, on Linux, a checksum-verified wgpu-native archive. A [small Linux patch](linux.patch) gives the private copy of Blood UI 0.0.19 key releases, pointer modifiers and nearest-neighbor sampling for pixel art. Later launches reuse the executable until its sources change. The Linux window uses Wayland or X11 and Vulkan. On WSL, use WSLg. Linux x86-64 is the tested desktop.
+The first build fetches the [locked Blood UI packages](deps/package.lock), Lua 5.4.9 and, on Linux, wgpu-native. The [build](build.mjs) checks each archive against a pinned digest. A [small Linux patch](linux.patch) gives the private copy of Blood UI 0.0.19 key releases, pointer modifiers and nearest-neighbor sampling for pixel art. Later launches reuse the executable until its sources change. The Linux window uses Wayland or X11 and Vulkan. On WSL, use WSLg. Linux x86-64 is the tested desktop.
 
 If you keep LLVM in the checkout, the Rend launcher uses `.rend/llvm/bin/clang` and its sibling `wasm-ld` when present. Explicit `BLOOD_CC` and `BLOOD_WASM_LD` choices take precedence.
 
@@ -111,7 +111,43 @@ Have your MCP client launch Studio. Close any existing Studio window on that pro
 
 Omit `--window` for headless operation. Omit `--project` and its value to use the default project. To run the standalone binary, point `command` at it, remove the initial `studio` argument and supply `--output` as needed. The client owns the [stdio connection](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Closing stdin ends the session. Studio opens no listening port.
 
-After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), the client can discover the [tools](tools.json) with [tools/list](https://modelcontextprotocol.io/specification/2025-11-25/server/tools). An agent can work entirely in game coordinates.
+### Use code mode
+
+Add `--code-mode` to the launch arguments to give the agent [one tool](code-tools.json), `studio_code`. It runs Lua locally in Studio. The editor and exported game use Blood. You can share the window with the agent or omit `--window` for a headless session.
+
+```sh
+./rend studio --mcp --code-mode --window --project "$HOME/Games/ridge.json" \
+  --images "$HOME/Pictures/sprites" --output "$HOME/Games"
+```
+
+Send each line as a separate `studio_code` call. The first gets the current revision. The second asks for just the animation commands. The third previews a four-by-two sheet, edits its timing and returns two numbers and a PNG. The fourth saves that exact preview. Use the `revision` and `draft` from your own reply.
+
+```jsonl
+{}
+{"help":"animation"}
+{"code":"sheet{file='run.png',columns=4,rows=2} fps(12) show('sheet') local a=animation() return a.frames,a.fps"}
+{"commit":true,"revision":0,"draft":1}
+```
+
+Each script starts with a private copy of the current project. A successful edit preview returns a short `draft` ID. Studio keeps one such preview in memory per connection. A new edit preview replaces it. Saving uses the reviewed pixels even if the original file changes. If someone edits the project, preview again at the new revision. Only edits get a draft ID. To apply a script that also controls play or selection, send the script with `commit:true` and `revision`.
+
+To skip the review step, include the code in a commit. This example changes every frame in one undoable edit, then tries a jump privately and exports a new game. The playtest leaves the live window alone.
+
+```jsonl
+{"commit":true,"revision":1,"code":"for i=1,animation().frames do pixel(i,0,0,'A') end return animation().frames"}
+{"code":"play() step(2,16) local p=step(6,1) return p.tick,p.x,p.y"}
+{"commit":true,"revision":2,"code":"export('mesa')"}
+```
+
+Use `help` with `scene`, `sprite`, `animation`, `play` or `export` for examples. Frames start at 1 and pixel coordinates start at 0. Use `return` to send back JSON values from the [script API](code.lua). Multiple return values become an array. Request one final PNG with `show('scene')`, `show('sheet')` or `show(2)`. A script can inspect the scene, a playtest or generated source and return just a count, a list of IDs or a short excerpt.
+
+Writes require an idle editor. Studio validates the draft and reply before saving. A failed edit leaves the document and history alone. Use `undo()`, `redo()` and `export(name)` in separate calls. The [same image and export restrictions](#use-the-direct-tools) apply in both modes.
+
+Every request gets a fresh Lua environment with basic math, string and table functions. Scripts have no direct file, network, shell, module loading or debug access. The script, each command and the encoded result each have an 8,192 byte limit. The limits per call are 2,048 Studio operations, one image import, four source reads, 36,000 game ticks, two million Lua instructions and a 4 MiB Lua heap with 64 MiB of cumulative allocation. Studio embeds [Lua](deps/LUA-LICENSE.txt) and prints its notice with `--lua-license`. Exported games have no Lua dependency.
+
+### Use the direct tools
+
+Plain `--mcp` exposes the [direct tools](tools.json). After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), request [tools/list](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) to see their full schemas. An agent can work entirely in game coordinates.
 
 | Tool | Result |
 | --- | --- |
@@ -130,7 +166,7 @@ After [initialization](https://modelcontextprotocol.io/specification/2025-11-25/
 
 Successful `inspect_scene`, `edit_scene`, `set_sprite` and `control_scene` calls return the same observation as [structured content](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content) and JSON text. Sprite previews also return an image block. Clients negotiating 2024-11-05 or 2025-03-26 receive the content blocks without structured content. Check `isError` before using a result.
 
-Read `document.revision` first and pass the latest value as `revision` on edits, controls and both code tools. Document changes advance it, including undo and redo. Playing and selecting keep the same revision. On a stale revision, inspect again and reconsider the change. When `busy` is true a person has a drag, stroke, placement, field, import or export open. Wait for it to finish before writing. No tool accepts an arbitrary path, source text or shell command.
+Read `document.revision` first and pass the latest value as `revision` on edits, controls and both code tools. Document changes advance it, including undo and redo. Playing and selecting keep the same revision. On a stale revision, inspect again and reconsider the change. When `busy` is true a person has a drag, stroke, placement, field, import or export open. Wait for it to finish before writing. The direct tools accept no arbitrary paths, source text or shell commands.
 
 To let an agent convert local art, add `"--images", "/absolute/path/to/art"` to the launch arguments. Only share a folder whose images the agent may read. Pass a single visible filename like `{"file":"bird.png","size":32,"colors":12}` to `convert_sprite`. It accepts no subdirectories or symlinks. For small images you can send `data` as base64 instead, without sharing a folder. Each complete request fits on one line of up to 65,536 bytes.
 
@@ -173,6 +209,6 @@ node tests/studio.mjs --window
 python3 tests/studio-x11.py
 ```
 
-The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, converts an image, reopens the project, builds the courier, still and animated exports through Rend and compares every pixel at frame boundaries and the loop restart. The `--window` variant also opens a native window and needs a display.
+The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, converts an image, reopens the project, builds the courier, still and animated exports through Rend and compares every pixel at frame boundaries and the loop restart. It also checks private scripts, committing a preview after removing its source, error recovery, response sizes and resource limits. The `--window` variant opens a native window and needs a display.
 
-The [Linux input test](../tests/studio-x11.py) starts private X servers at two sizes. It checks the compact window's inspector and canvas, a Shift-drag on screen and over MCP, held keys, releases and undoing an agent edit with the keyboard. On Ubuntu install `xvfb`, `xauth`, `libxtst6` and `x11-utils` for `xwininfo`.
+The [Linux input test](../tests/studio-x11.py) starts private X servers at two sizes. It checks the compact window's inspector and canvas, a Shift-drag on screen and over MCP, held keys, releases and undoing edits from either MCP mode with the keyboard. On Ubuntu install `xvfb`, `xauth`, `libxtst6` and `x11-utils` for `xwininfo`.

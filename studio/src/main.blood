@@ -1,7 +1,7 @@
 namespace studio
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.os.Libc } {
+    provide { std.sys.Host, ui.WindowHost, std.os.Libc, LuaHost } {
         try { launch(std.os.args())? } catch {
             Refusal { message } => { std.sys.Stdio.eprintln("Rend Studio · $message"); 2 }
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Rend Studio could not open the project or its lock file."); 2 }
@@ -17,18 +17,21 @@ fn default_file() -> str needs { std.sys.Env } {
     std.path.join(data, "rend-studio/sunridge.json")
 }
 
-fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, ui.WindowHost, std.os.Libc } fails { std.sys.IoError, Refusal } {
+fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, ui.WindowHost, std.os.Libc, LuaHost } fails { std.sys.IoError, Refusal } {
     let file = default_file()
     let output = "examples"
     let images = ""
     let input = ""
     let mcp = false
+    let code_mode = false
     let window = false
     let i = 0u64
     while i < args.len() {
         let arg = args[i]
         i += 1
         if arg == "--mcp" { mcp = true; continue }
+        if arg == "--code-mode" || arg == "--codemode" { mcp = true; code_mode = true; continue }
+        if arg == "--lua-license" { std.sys.Stdio.write_out(LUA_LICENSE)?; return 0 }
         if arg == "--window" { window = true; continue }
         if arg == "--help" || arg == "-h" {
             std.sys.Stdio.write_out(HELP)?
@@ -51,9 +54,9 @@ fn launch(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std
     let project = open_project(file, output)?
     let name = project_name(file)
     let title = title_of(name)
-    let state = Studio { project: move project, agent: mcp, title: move title, name: move name, images: move images }
+    let state = Studio { project: move project, agent: mcp, code_mode, title: move title, name: move name, images: move images }
     if mcp && !window {
-        if !input.is_empty() { fail Refusal { message: "Use --images DIR with convert_sprite in headless mode." } }
+        if !input.is_empty() { fail Refusal { message: "Use --images DIR to share art in headless mode." } }
         let link = Connection {}
         while link.receive(mut state)? {}
         return 0
@@ -101,7 +104,7 @@ fn texture(pixels: [u32], mut rgba: [u8], scale: u64) {
     }
 }
 
-fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, ui.WindowHost, std.os.Libc } fails { std.sys.IoError, Refusal } {
+fn desktop(move s: Studio) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, ui.WindowHost, std.os.Libc, LuaHost } fails { std.sys.IoError, Refusal } {
     let link = Connection {}
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()

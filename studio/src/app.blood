@@ -27,6 +27,8 @@ struct Studio {
     error: str = "",
     notice: str = "",
     agent: bool = false,
+    code_mode: bool = false,
+    scripts: CodeSession = CodeSession {},
     images: str = "",
     held: u32 = 0,
     sent: u32 = 0,

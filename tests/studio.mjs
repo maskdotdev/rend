@@ -20,8 +20,9 @@ const images = join(dir, "images")
 const options = ["--mcp", "--project", file, "--output", output, "--images", images]
 const game = (...args) => JSON.parse(execFileSync("./rend", args, { cwd: dir, env, encoding: "utf8" }))
 
-async function session(show, visit, protocolVersion = "2025-11-25") {
-  const proc = spawn(studio, [...options, ...show ? ["--window"] : []], { cwd: dir, stdio: ["pipe", "pipe", "inherit"] })
+async function session(show, visit, protocolVersion = "2025-11-25", codeMode = false) {
+  const flags = [...options, ...show ? ["--window"] : [], ...codeMode ? ["--code-mode"] : []]
+  const proc = spawn(studio, flags, { cwd: dir, stdio: ["pipe", "pipe", "inherit"] })
   const exit = once(proc, "exit")
   const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]()
   const deadline = setTimeout(() => proc.kill(), 30_000)
@@ -42,6 +43,19 @@ async function session(show, visit, protocolVersion = "2025-11-25") {
     const result = await rpc("tools/call", { name, arguments: args })
     assert.equal(result.isError, error, JSON.stringify(result))
     const part = result.content[0]
+    if (codeMode) {
+      assert.equal(result.structuredContent, undefined)
+      assert.equal(part.type, "text")
+      if (error || args.help) {
+        assert(part.text.length < 700)
+        return part.text
+      }
+      const value = JSON.parse(part.text)
+      if (result.content.length === 1) return value
+      assert.equal(result.content.length, 2)
+      assert.equal(result.content[1].mimeType, "image/png")
+      return { ...value, png: decodePng(Buffer.from(result.content[1].data, "base64")) }
+    }
     const animation = ["inspect_animation", "import_sheet", "edit_animation"].includes(name)
     const sprite = animation || name === "inspect_sprite" || name === "convert_sprite"
     if (!error && protocolVersion >= "2025-06-18" && (sprite || ["inspect_scene", "edit_scene", "control_scene", "set_sprite"].includes(name))) {
@@ -70,8 +84,13 @@ async function session(show, visit, protocolVersion = "2025-11-25") {
     assert.equal(info.serverInfo.name, "rend-studio")
     assert.deepEqual(info.capabilities.tools, {})
     proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-    const expected = JSON.parse(readFileSync(join(root, "studio/tools.json")))
-    assert.deepEqual((await rpc("tools/list", {})).tools, expected)
+    const expected = JSON.parse(readFileSync(join(root, codeMode ? "studio/code-tools.json" : "studio/tools.json")))
+    const list = await rpc("tools/list", {})
+    assert.deepEqual(list.tools, expected)
+    if (codeMode) {
+      assert.equal(expected.length, 1)
+      assert(Buffer.byteLength(JSON.stringify(list)) < 900)
+    }
     proc.stdin.write("x".repeat(65537) + "\n")
     assert.equal((await read()).error.code, -32600)
     assert.deepEqual(await rpc("ping", {}), {})
@@ -314,6 +333,98 @@ try {
   }
   assert.equal(game("playtest", wing, "--policy", "climber", "--seed", "7").outcome, "win")
   console.log("Sheet import, bounded observations, frame edits, undo, reopening and exact exported ticks 0, 4, 5, 15, 24 and 25 passed")
+
+  mkdirSync(images)
+  writeFileSync(join(images, sheet.file), png)
+  symlinkSync(sheet.file, join(images, "link.png"))
+  await session(process.argv.includes("--window"), async call => {
+    const run = (code, extra = {}, error = false) => call("studio_code", { code, ...extra }, error)
+    const status = await call("studio_code")
+    assert.equal(status.revision, 9)
+    assert.equal(status.frames, 5)
+    assert(JSON.stringify(status).length < 180)
+    for (const help of ["scene", "sprite", "animation", "play", "export"]) {
+      assert((await call("studio_code", { help })).includes("("))
+    }
+    const before = readFileSync(file)
+    const operation = [
+      "sheet{file='wing.png',columns=3,rows=2}",
+      "for i=1,animation().frames do pixel(i,i-1,0,'A') end",
+      "fps(10) columns(5)",
+      "for _,o in ipairs(objects()) do if o.kind=='platform' and o.id==5 then edit{op='set',id=o.id,width=o.width+2} end end",
+      "local a=animation() return a.frames,a.fps"
+    ].join("\n")
+    const draft = await run(operation)
+    assert.deepEqual(draft, { revision: 9, committed: false, result: [5, 10], draft: 1 })
+    const save = { revision: 9, commit: true }
+    assert.match(await run(operation, { commit: true }, true), /revision/)
+    assert.match(await run(operation, { ...save, revision: 8 }, true), /Stale/)
+    assert.match(await run("fps(13) while true do end", save, true), /instruction/)
+    assert.match(await run("fps(13) local s='x' for i=1,28 do s=s..s end", save, true), /memory/)
+    assert.match(await run("fps(13) error({})", save, true), /Script stopped/)
+    assert.match(await run("for i=1,2049 do pixel(1,0,0,'A') end", save, true), /Too many Studio/)
+    assert.match(await run("play() for i=1,61 do step(0,600) end", save, true), /36000/)
+    assert.match(await run("for i=1,5 do source('level') end", save, true), /four source/)
+    assert.match(await run("image{file='wing.png'} image{file='wing.png'}", save, true), /one image/)
+    for (const code of [
+      "fps(13) pixel(3,8,1,'B')", "fps(10) return 0/0", "return string.char(255)",
+      "return function() end", "return {", "error('cancel')", "fps(12) show(3) show('sheet')",
+      "sheet{file='link.png',columns=3,rows=2}", "image{file='../wing.png'}", "export('../mesa')",
+      "edit{op='set',id=5,width=25} export('later')", "return ('x'):rep(10)", "return os.getenv('HOME')",
+      "return io.open('ridge.json')", "return load('return 1')()", "return require('anything')",
+      "return debug.traceback()", "return dofile('demo.lua')", "return 1" + " ".repeat(8192)
+    ]) await run(code, save, true)
+    assert.deepEqual(readFileSync(file), before)
+    assert(!existsSync(join(output, "later")))
+    assert.equal((await run("private=42 return private")).result, 42)
+    assert.equal((await run("return private")).result, null)
+    assert.deepEqual((await run("return nil,'ok',nil")).result, [null, "ok", null])
+    assert.deepEqual((await run("for id=8,10 do edit{op='delete',id=id} end play() return step(0,1).remaining")).result, [])
+    // Applying a reviewed draft must not rerun conversion or depend on the original file.
+    rmSync(join(images, sheet.file))
+    await call("studio_code", { draft: draft.draft, revision: 9 }, true)
+    await call("studio_code", { draft: draft.draft, code: "return 1", ...save }, true)
+    const saved = await call("studio_code", { draft: draft.draft, ...save })
+    assert.deepEqual(saved, { revision: 10, committed: true, result: null })
+    await call("studio_code", { draft: draft.draft, revision: 10, commit: true }, true)
+    assert(Buffer.byteLength(JSON.stringify(saved)) < 64)
+    assert.equal(JSON.parse(readFileSync(file)).objects[4].width, 50)
+    const art = await run("show('sheet') return frame(4).rows[1]")
+    assert.equal(art.result, "...A....")
+    assert.equal(art.png.width, 40)
+    assert.equal(art.png.height, 12)
+    assert.equal((await run("return source('sprite','testgame'):sub(1,18)")).result, "namespace testgame")
+    const stepped = await run("play() local w=step(0,12) show('scene') return w.tick,w.frame")
+    assert.deepEqual(stepped.result, [12,3])
+    assert.equal(stepped.png.width, 320)
+    assert.equal((await call("studio_code")).preview, null)
+    assert.equal((await run("undo()", { ...save, revision: 10 })).revision, 11)
+    assert.deepEqual((await run("show('sheet')")).png.data, pixels)
+    assert.equal(JSON.parse(readFileSync(file)).objects[4].width, 48)
+    console.log("Code mode discovery, private runs, resource limits, filtering, opt-in PNGs, atomic edits and undo passed")
+  }, "2025-11-25", true)
+
+  // Exercise the largest supported clip and make sure discovery and status do
+  // not grow to include 262,144 cells. Reopen it through a different transport mode.
+  await session(false, async call => {
+    const code = "local rows={} local row='' for x=1,64 do row=row..'A' end for y=1,64 do rows[y]=row end " +
+      "sprite{palette={'#EE4433'},rows=rows} for i=1,63 do duplicate(i) end columns(8) fps(60) " +
+      "pixel(64,63,63,'.') return animation().frames"
+    const result = await call("studio_code", { code, revision: 11, commit: true })
+    assert.deepEqual(result, { revision: 12, committed: true, result: 64 })
+    assert(readFileSync(file).length > 262144)
+  }, "2024-11-05", true)
+  await session(false, async call => {
+    const full = await call("inspect_animation", { image: true })
+    assert.equal(full.frames, 64)
+    assert.equal(full.png.width, 512)
+    assert.equal(full.png.height, 512)
+    assert.equal(full.png.data.at(-1), 0)
+    assert((await call("inspect_scene")).length < 1400)
+    assert.equal((await call("inspect_sprite", { frame: 64 })).sprite.rows[63].at(-1), ".")
+    await call("edit_animation", { revision: 12, edits: [{ op: "duplicate", frame: 1 }] }, true)
+  })
+  console.log("Maximum 64 × 64 × 64 clip saved, reopened and inspected without expanding scene responses")
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

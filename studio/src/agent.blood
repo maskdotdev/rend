@@ -1,6 +1,6 @@
 namespace studio
 
-/// Studio's tools exchange scene coordinates and stable IDs. No tool takes a path, source text, or UI coordinates.
+/// The direct tools exchange scene coordinates and stable IDs. Code mode shares the same commands.
 @derive(std.Json)
 struct Observation {
     width: i32 = sunridge.WIDTH, height: i32 = sunridge.HEIGHT,
@@ -14,22 +14,25 @@ struct Preview {
     crystals: u32, needed: u32, remaining: Vec<u32>, outcome: str, frame: u64
 }
 
-fn observe(p: Project, busy: bool) -> Observation {
-    let e = p.editor
-    let preview: Option<Preview> = .None
+fn Editor.play_info(e: Editor) -> Option<Preview> {
     if e.preview is .Some(w) {
         let remaining = Vec.new<u32>()
         for i in 0..e.scene.level.count {
             let o = e.scene.level.items[i]
             if o.kind == .Crystal && !w.collected(i) { remaining.push(o.id) }
         }
-        preview = .Some(Preview { paused: e.paused, tick: w.tick, x: w.x, y: w.top(), keys: w.keys,
+        return .Some(Preview { paused: e.paused, tick: w.tick, x: w.x, y: w.top(), keys: w.keys,
             can_jump: w.can_jump(), crystals: w.crystals, remaining: move remaining,
             frame: 1 + sunridge.frame_at(w.tick, e.player.fps, e.player.len()),
             needed: w.needed, outcome: match w.result { 1 => "won", 2 => "fell", _ => "playing" } })
     }
+    .None
+}
+
+fn observe(p: Project, busy: bool) -> Observation {
+    let e = p.editor
     Observation { document: document(e, false), selected: e.scene.selected, can_undo: !e.undo.is_empty(),
-        can_redo: !e.redo.is_empty(), saved: p.saved, busy, preview,
+        can_redo: !e.redo.is_empty(), saved: p.saved, busy, preview: e.play_info(),
         animation: if e.player.len() > 1 { .Some(e.player.info(e.revision)) } else { .None } }
 }
 
@@ -81,7 +84,7 @@ fn Project.expect(p: Project, revision: u64) fails { Refusal } {
     }
 }
 
-enum ToolReply { Scene(Observation), Sprite(SpriteView, str), Animation(AnimationInfo, str), Text(str), Png(str) }
+enum ToolReply { Scene(Observation), Sprite(SpriteView, str), Animation(AnimationInfo, str), Compact(str, str), Text(str), Png(str) }
 
 fn busy_error() -> Refusal {
     Refusal { message: "The editor has an active drag, placement, field, import or export. Wait until it finishes." }

@@ -51,6 +51,23 @@ function gpu() {
   run(root, "git", "apply", "--no-index", "--directory=.rend/studio/build/pkg/ui", "studio/linux.patch")
 }
 
+// Only Studio links Lua. The exported games and normal Rend tools stay independent.
+function lua() {
+  const name = "lua-5.4.9"
+  const sha = "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"
+  const tar = join(deps, name + ".tar.gz"), dir = join(build, "studio/lua")
+  if (existsSync(join(dir, sha))) return
+  if (!existsSync(tar) || digest(readFileSync(tar)) !== sha) {
+    console.error("Downloading Lua 5.4.9 for Studio code mode")
+    run(deps, "curl", "-fsSL", "--retry", "3", "-o", tar, "https://www.lua.org/ftp/" + name + ".tar.gz")
+    if (digest(readFileSync(tar)) !== sha) throw Error("Unexpected digest for " + name)
+  }
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(dir, { recursive: true })
+  run(dir, "tar", "-xzf", tar, "--strip-components=2", name + "/src")
+  writeFileSync(join(dir, sha), "")
+}
+
 function prepare() {
   const lock = read("studio/deps/package.lock")
   const stamp = digest([lock, read("studio/deps/package.blood"), read("studio/build.mjs"),
@@ -66,14 +83,20 @@ function prepare() {
   })
   const tools = JSON.stringify({ tools: JSON.parse(read("studio/tools.json")) })
   constants.push("const TOOLS: str = " + literal(tools))
+  const codeTools = JSON.stringify({ tools: JSON.parse(read("studio/code-tools.json")) })
+  constants.push("const CODE_TOOLS: str = " + literal(codeTools))
+  constants.push("const CODE_API: str = " + literal(read("studio/code.lua")))
+  constants.push("const LUA_LICENSE: str = " + literal(read("studio/deps/LUA-LICENSE.txt")))
   constants.push("const HELP: str = " + literal(read("studio/help.txt")))
   files.set("studio/package.blood", read("studio/package.blood"))
+  files.set("studio/code.c", read("studio/code.c"))
   for (const [path, text] of bloodFiles("studio", true)) files.set(path, text)
   files.set("studio/src/sources.blood", "namespace studio\n\n" + constants.join("\n") + "\n")
   const version = digest(stamp + JSON.stringify([...files]))
   const cache = join(home, "version")
   if (command === "build" && existsSync(binary) && existsSync(cache) && readFileSync(cache, "utf8") === version) return
   const packages = toolkit(lock, stamp)
+  lua()
   // Keep the compiler cache and the UI packages between builds.
   for (const folder of ["engine", "studio"]) {
     const own = [...files].filter(([path]) => path.startsWith(folder + "/"))
