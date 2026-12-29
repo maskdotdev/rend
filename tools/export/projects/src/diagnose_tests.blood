@@ -40,6 +40,19 @@ test "diagnose: compiler errors name the author's files, line and next step" {
     }
 }
 
+test "diagnose: a message about a line of the rules names the author's file" {
+    provide { std.sys.MemFs } {
+        diagnose_fixture()?
+        path_put("/games/Über mine/package.blood", "Package { name: \"nest\" }\n")?
+        path_put("/games/Über mine/export.json", "{}")?
+        let found = diagnose("/repo", "/games", "tune", "./Über mine", "'GLIDE' in games/nest/src/nest.blood:17 is not a number")
+        let .Some(place) = found.place else { assert false; return }
+        assert place.file == "/games/Über mine/src/nest.blood" && place.line == 17
+        assert found.cause == "'GLIDE' in /games/Über mine/src/nest.blood:17 is not a number"
+        assert found.next == "Correct /games/Über mine/src/nest.blood:17 and run the same command again"
+    }
+}
+
 test "diagnose: settings give a line only when one key can be meant" {
     provide { std.sys.MemFs } {
         diagnose_fixture()?

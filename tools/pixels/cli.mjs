@@ -68,6 +68,7 @@ the game's named metrics and a world hash. Inspect prints text unless you add --
   --patch FILE    use the game as it would be with a patch from tune, without applying it
   --last N        with runs, the newest N runs, 20 if you leave it out
   --json          with check, tune, runs and inspect, print one JSON report instead of text.
+                  A command that fails then prints its cause, the file and line and what to do next as JSON
   --full          let check play about ten times as long
   --at N          choose a recorded input, counted from zero. Replay reports the world
                   just before it. Fork replaces it and then hands over to the policy

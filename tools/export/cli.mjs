@@ -35,7 +35,8 @@ Create standalone games. The default is a single offline web page.
   --out DIR         output root, default .rend/exports
   --runs N          with check, replay every packaged sample game N times,
                     or play N seeds of a session export
-  --json            report the artifact paths, sizes and file hashes
+  --json            report the artifact paths, sizes and file hashes, or the cause, line and next
+                    step of a failure
   --interpret       leave the machine code out of a portable session package. It is smaller and slower
   --verbose         show compiler and packaging output
 
