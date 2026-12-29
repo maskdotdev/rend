@@ -1,7 +1,10 @@
 // Plays what people played again, in the WebAssembly module of the rules that they had, and finds the rounds in it.
 namespace projects
 
-priv const RUNS_SCRIPTED: u64 = 3 // where the input comes from, as in the Blood session
+// Where the input comes from, as in the Blood session. A replay goes through the whole session, a script leaves out what only
+// a player needs.
+priv const RUNS_REPLAY: u64 = 2
+priv const RUNS_SCRIPTED: u64 = 3
 priv const RUNS_ANSWER: u64 = 16 // words
 priv const RUNS_NOTES: u64 = 32 // the notes of a bot, before the two lengths of the messages
 
@@ -10,6 +13,8 @@ priv struct RunsGame {
     typed: bool, judged: bool, words: u64, span: u64, version: u64, point: u32, names: Vec<str>, initial: Vec<u32>,
     /// Words of the history, where the messages to a world begin in it and where they end. All are 0 without any.
     past: u64, inbox: u64, tail: u64, server: bool,
+    /// Where the input comes from, and how much of the world before a tick the session keeps.
+    source: u64, kept: u64,
     open: u64, advance: u64, outcome: u64, observe: u64,
 }
 
@@ -28,30 +33,34 @@ priv struct RunsPlayed {
 priv struct RunsSeat { machine: WasmMachine, game: RunsGame, room: RunsRoom }
 
 /// Opens a module with room for a world, but without its pictures. `project` can be newer than the module. A player's
-/// module cannot always judge a run, so ask for that only where it is needed.
-priv fn runs_seat(m: WasmModule, bytes: [u8], project: std.json.Value, names: [str], judge: bool = true) -> RunsSeat fails { Invalid } {
+/// module cannot always judge a run, so ask for that only where it is needed. `live` plays the whole session as in front of a
+/// player, and `seen` has room for the world before, which a picture needs.
+priv fn runs_seat(m: WasmModule, bytes: [u8], project: std.json.Value, names: [str], judge: bool = true, live: bool = false, seen: bool = false) -> RunsSeat
+    fails { Invalid } {
     let machine = wasm_open(m, bytes)?
     let _ = wasm_call(m, mut machine, "__wasm_call_ctors", [])?
     let typed = typed_flag(project, "typed")
     let words = if typed { wasm_call(m, mut machine, "rend_size", [])? / 4 } else { typed_whole(project, "words") }
-    let past = if typed { typed_whole(project, "history") } else { 0 }
+    let past = if typed || live { typed_whole(project, "history") } else { 0 }
+    let span = if typed { 1 } else { words }
     let messages = field(project, "messages")
     let server = field(messages, "server")
     let judged = judge && (typed || field(project, "policies").len() > 0)
     let first = field(project, "initial")
     let game = RunsGame {
         // A struct counts as one element.
-        typed, judged, words, span: if typed { 1 } else { words }, version: field(field(project, "tape"), "magic").len(),
+        typed, judged, words, span, version: field(field(project, "tape"), "magic").len(),
         point: typed_whole(field(project, "controls"), "point").to_u32(), names: [name.clone() for name in names],
         initial: [typed_at(first, i).to_u32() for i in 0..first.len()],
         past, inbox: if draw_truthy(messages) { RUNS_NOTES + 2 + typed_whole(messages, "words") } else { 0 },
         tail: past.saturating_sub(typed_whole(field(project, "pictures"), "places") + typed_whole(server, "part")), server: draw_truthy(server),
+        source: if live { RUNS_REPLAY } else { RUNS_SCRIPTED }, kept: if live { span } else { 0 },
         open: module_export(m, "rend_open")?, advance: module_export(m, "rend_advance")?,
         outcome: if judged { module_export(m, "rend_outcome")? } else { 0 }, observe: if names.is_empty() { 0 } else { module_export(m, "rend_observe")? },
     }
     let parts: Vec<ModulePart> = []
     // An empty part keeps a valid address. An untyped world has a place for its history, but none is kept.
-    for size in [words, past, 0, RUNS_ANSWER, names.len()] {
+    for size in [words, past, if live || seen { words } else { 0 }, RUNS_ANSWER, names.len()] {
         let at = wasm_call(m, mut machine, "blood_alloc", [std.num.max(size, 1) * 4, 16])? & 0xffff_ffff
         if at == 0 || at % 16 != 0 || at + 4 * size > machine.memory.len() { fail Invalid { message: "game.wasm could not allocate its buffers" } }
         // Blood refuses a world whose memory holds, say, a bool of 7, even to reset it.
@@ -81,14 +90,14 @@ priv fn runs_open(m: WasmModule, mut s: RunsSeat, seed: u32, profile: u32, versi
     runs_deliver(mut s, initial)?
     let r = s.room
     if runs_call(m, mut s.machine, "rend_open", s.game.open, [seed.to_u64(), profile.to_u64(), version, 0, r.world.at, s.game.span, r.past.at, r.past.words,
-        r.before.at, 0, r.answer.at, RUNS_ANSWER])? != 1 { fail Invalid { message: "Wasm refused rend_open" } }
+        r.before.at, s.game.kept, r.answer.at, RUNS_ANSWER])? != 1 { fail Invalid { message: "Wasm refused rend_open" } }
 }
 
 priv fn runs_step(m: WasmModule, mut s: RunsSeat, press: Press, batch: [u32]) fails { Invalid } {
     runs_deliver(mut s, batch)?
     let r = s.room
-    if runs_call(m, mut s.machine, "rend_advance", s.game.advance, [press.keys.to_u64(), press.x.to_u64(), press.y.to_u64(), RUNS_SCRIPTED, r.world.at, s.game.span,
-        r.past.at, r.past.words, r.before.at, 0, r.answer.at, RUNS_ANSWER])? == 1 { return }
+    if runs_call(m, mut s.machine, "rend_advance", s.game.advance, [press.keys.to_u64(), press.x.to_u64(), press.y.to_u64(), s.game.source, r.world.at, s.game.span,
+        r.past.at, r.past.words, r.before.at, s.game.kept, r.answer.at, RUNS_ANSWER])? == 1 { return }
     // A world with a server leaves a word that says why in place of its requests.
     let asked = if s.game.server && s.game.tail + 1 < s.game.past { std.bytes.load_u32_le(s.machine.memory, r.past.at + 4 * (s.game.tail + 1)) } else { 0u32 }
     if asked == 0xffffffff { fail Invalid { message: TYPED_ASKS_MORE } }

@@ -3,6 +3,10 @@
 namespace projects
 
 priv const KERNEL_STRIP: str = "platform/web/strip"
+priv const PAINTER_HOME: str = "tools/pixels/painter"
+priv const KERNEL_VIEW: str = r#"Package { name: "view", caps: [.Stdio], entry: "view.main",
+    ffi: Ffi { symbols: ["rend_*", "game_*"], common: Link { lib_dirs: ["lib"], libs: ["game"] } } }
+"#
 /// The door through which a page restores a baked picture. It checks the bytes, because they come from outside.
 priv const KERNEL_UNBAKE: str = r#"namespace strip
 @export("unbake")
@@ -13,8 +17,9 @@ pub fn unbake(data: [u8], mut out: [u32], w: u32, h: u32, expand: u32, crc: u32)
 "#
 
 /// What to compile, as the folder under .rend/pixels, the name in messages and the compiler's arguments. `target` is a
-/// module for the "web" or for the "portable" interpreter, or a "native" library, which gets a header.
-priv struct Kernel { home: str, title: str, files: Map<str, str>, entry: str, target: str, args: Vec<str>, output: str }
+/// module for the "web" or for the "portable" interpreter, a "native" library, which gets a header, or a "program". One can
+/// link a finished `library`, which it finds as lib/libgame.a.
+priv struct Kernel { home: str, title: str, files: Map<str, str>, entry: str, target: str, args: Vec<str>, output: str, library: str = "" }
 
 /// The path of a finished program.
 priv fn kernel_built(root: str, kernel: Kernel) -> str
@@ -23,6 +28,8 @@ priv fn kernel_built(root: str, kernel: Kernel) -> str
     let module = player_module(kernel.target)
     let rows: Vec<str> = [kernel.entry.clone(), kernel.output.clone()]
     rows.append_cloned(kernel.args)
+    // Its folder has a name that follows from its own sources.
+    if kernel.library != "" { rows.push(kernel.library.clone()) }
     for name in build_names(kernel.files) { rows.push(name.clone()); rows.push(kernel.files.lookup(name) ?? "") }
     rows.append_cloned(player_identity(root, module, by)?)
     // These sources were read once, and nothing reads them again.
@@ -30,10 +37,14 @@ priv fn kernel_built(root: str, kernel: Kernel) -> str
     let dir = kept_folder("$root/.rend/pixels/${kernel.home}", kernel.title, || key.clone(), { dir =>
         let work = "$dir/build"
         build_sync(work, kernel.files)?
+        if kernel.library != "" {
+            build_make("$work/lib")?
+            std.sys.Fs.copy_file(kernel.library, "$work/lib/libgame.a") ?? fail Invalid { message: "Cannot copy ${kernel.library}" }
+        }
         let args: Vec<str> = ["build", kernel.entry.clone(), "--release"]
         args.append_cloned(kernel.args)
         let more: Vec<str> = if module { ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"] }
-            else { ["--rt-prefix", "game", "--emit-header", "$dir/game.h"] }
+            else if kernel.target == "program" { [] } else { ["--rt-prefix", "game", "--emit-header", "$dir/game.h"] }
         args.append_cloned(more)
         args.push("-o")
         args.push("$dir/${kernel.output}")
@@ -65,10 +76,9 @@ priv fn kernel_export(text: str, function: str, name: str) -> str fails { Invali
     stage_first(text, line, "\n@export(\"$name\")$line".replace("\n\n", "\n"))
 }
 
-/// The CPU renderer of the quad list. No game goes into it, so all of them share one.
-priv fn kernel_quads(root: str) -> Kernel needs { std.sys.Fs } fails { Invalid } {
+/// A workspace with these packages of the checkout.
+priv fn kernel_packages(root: str, members: Vec<str>) -> Map<str, str> needs { std.sys.Fs } fails { Invalid } {
     let files = Map.new<str, str>()
-    let members: Vec<str> = ["engine", "platform/quads"]
     for home in members {
         files.insert("$home/package.blood", path_read("$root/$home/package.blood")?)
         for path in path_sources(root, home, home, false)? { files.insert(path.clone(), path_read("$root/$path")?) }
@@ -76,7 +86,45 @@ priv fn kernel_quads(root: str) -> Kernel needs { std.sys.Fs } fails { Invalid }
     files.insert("workspace.blood", stage_workspace(members))
     // The packages name what their tests need, so the compiler looks for it here too.
     files.insert("package.lock", path_read("$root/package.lock")?)
-    Kernel { home: "quads/web", title: "The quad renderer", files, entry: "quads.draw", target: "web", args: [], output: "quads.wasm" }
+    files
+}
+
+/// The CPU renderer of the quad list. No game goes into it, so all of them share one.
+priv fn kernel_quads(root: str) -> Kernel needs { std.sys.Fs } fails { Invalid } {
+    Kernel { home: "quads/web", title: "The quad renderer", files: kernel_packages(root, ["engine", "platform/quads"])?, entry: "quads.draw",
+        target: "web", args: [], output: "quads.wasm" }
+}
+
+/// The program that draws pictures for this machine. Every game with quads shares one. A game with packets gets the one of
+/// its shaders, its material and the size of its stage.
+priv fn kernel_painter(root: str, project: std.json.Value) -> Kernel needs { std.sys.Fs } fails { Invalid } {
+    let title = "The painter"
+    if single_quads(project) {
+        return Kernel { home: "painter/quads", title, files: kernel_packages(root, ["engine", "platform/quads", PAINTER_HOME.clone()])?, entry: "painter.main",
+            target: "program", args: [], output: "painter" }
+    }
+    let files = Map.new<str, str>()
+    let package = path_read("$root/$PAINTER_HOME/package.blood")?
+    files.insert("package.blood", single_change(package, "Dep { name: \"quads\" }", "")?)
+    files.insert("workspace.blood", stage_workspace(["."]))
+    // The shaders come from a compiler that writes for the recorder, which has another name for its package.
+    let code = Map.new<str, str>()
+    raster_painter(mut code, root, project)?
+    code.insert("painter", path_read("$root/$PAINTER_HOME/src/painter.blood")?)
+    for name in build_names(code) { files.insert("src/$name.blood", stage_first(code.lookup(name) ?? "", "namespace worker_entry", "namespace painter")) }
+    Kernel { home: "painter/packets", title, files, entry: "painter.main", target: "program", args: [], output: "painter" }
+}
+
+/// Plays the recordings of a game in machine code and gives its pictures.
+priv fn kernel_view(root: str, project: std.json.Value) -> Kernel
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let files = Map.new<str, str>()
+    files.insert("src/view.blood", path_read("$root/$PAINTER_HOME/view.blood.in")?)
+    files.insert("package.blood", KERNEL_VIEW.clone())
+    files.insert("workspace.blood", stage_workspace(["."]))
+    let game = player_checked(root, project, "native", "press")?
+    Kernel { home: "painter/${explain_text(project, "name")}", title: "The view of ${explain_text(project, "title")}", files, entry: "view.main",
+        target: "program", args: [], output: "view", library: "$game/game.a" }
 }
 
 /// Converts pictures in the worker of a page. `blocks` packs them for the graphics card, `baked` restores baked ones

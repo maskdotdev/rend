@@ -1,0 +1,362 @@
+// The programs that make pictures for ./rend replay --frame and --sheet: the painter in tools/pixels/painter and the view of a game
+// with a large world beside it. Both take and give whole words, the least byte first. painter.blood describes the messages. A
+// browser draws what the painter refuses, see picture_browser.blood.
+namespace projects
+
+priv const PAINT_PAGE: u32 = 1
+priv const PAINT_BACK: u32 = 2
+priv const PAINT_DRAW: u32 = 3
+priv const PAINT_GO: u32 = 4
+
+/// How large the longest side of a stage may be, for the processor and for a graphics card.
+priv const PAINT_DRAWN: u64 = 4096
+priv const PAINT_LARGEST: u64 = 8192
+/// Pages of an atlas that a list can name.
+priv const PAINT_PAGES: u64 = 14
+
+/// Words of the world times inputs, and pixels in all pictures. The WebAssembly machine takes up to 300 ns for each, so five
+/// seconds for this many. Past it a game gets its view, which takes that long to build once and then half a second a time.
+priv const PAINT_SLOW: u64 = 16777216
+
+// ---- A program that answers ----
+
+priv struct PictureHost { child: std.sys.IoChild, title: str, got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536), cursor: u64 = 0 }
+
+priv fn picture_host(root: str, exe: str, args: [str], title: str) -> PictureHost needs { std.sys.Process } fails { Invalid } {
+    let cmd = std.sys.command(exe)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, root)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) ?? fail Invalid { message: "Cannot start $title" }
+    PictureHost { child: move child, title: title.clone() }
+}
+
+/// What a program that hears or says nothing more left behind as its reason.
+priv fn PictureHost.reason(mut h: PictureHost) -> str needs { std.sys.Process } {
+    h.child.close_stdin()
+    let said = std.bytes.Bytes.new()
+    while (h.child.read_stderr_some(mut said) ?? 0) != 0 {}
+    std.text.from_utf8_lossy(said.view_of()).trim().clone()
+}
+
+priv fn PictureHost.wrong(mut h: PictureHost) -> Invalid needs { std.sys.Process } {
+    let why = h.reason()
+    Invalid { message: if why == "" { "${h.title} stopped without a reason" } else { why } }
+}
+
+priv fn PictureHost.say(mut h: PictureHost, bytes: [u8]) needs { std.sys.Process } fails { Invalid } {
+    if try { h.child.write_all(bytes)? } is .Err(_) { fail h.wrong() }
+}
+
+/// The next `n` bytes, borrowed until more are taken.
+priv fn PictureHost.take(mut h: PictureHost, n: u64) -> [u8] needs { std.sys.Process } fails { Invalid } {
+    if h.got.len() - h.cursor < n {
+        let rest = std.bytes.Bytes.with_capacity(std.num.max(65536, n))
+        rest.push_bytes(h.got.view_of()[h.cursor..])
+        h.got = rest
+        h.cursor = 0
+        while h.got.len() < n { if (h.child.read_stdout_some(mut h.got) ?? 0) == 0 { fail h.wrong() } }
+    }
+    let first = h.cursor
+    h.cursor += n
+    h.got.view_of()[first..h.cursor]
+}
+
+/// Lets go of a program that has answered everything.
+priv fn picture_leave(move host: PictureHost) needs { std.sys.Process } {
+    let PictureHost { child, .. } = move host
+    child.close_stdin()
+    let _ = child.close_exit() ?? .Unknown
+}
+
+/// Ends one that made trouble.
+priv fn picture_stop(move host: PictureHost) needs { std.sys.Process } {
+    let PictureHost { child, .. } = move host
+    child.abort()
+}
+
+priv fn picture_message(kind: u32, words: u64, rest: [u64]) -> Vec<u8> {
+    let out = Vec.filled(32, 0u8)
+    out.put_u32_le(0, kind)
+    out.put_u32_le(4, words.to_u32())
+    for i in 0..rest.len() { out.put_u32_le(8 + 4 * i, rest[i].to_u32()) }
+    out
+}
+
+/// Colors as the bytes red, green, blue and alpha.
+priv fn picture_bytes(colors: [u32]) -> Vec<u8> {
+    let out = Vec.filled(4 * colors.len(), 0u8)
+    for i in 0..colors.len() { out.put_u32_le(4 * i, colors[i]) }
+    out
+}
+
+// ---- Games with a large world ----
+
+/// Whether machine code should play this recording. Messages and every other way of drawing go through the module.
+priv fn picture_heavy(project: std.json.Value, tape: Recording, pictures: u64) -> bool {
+    explain_text(project, "renderer") == "pixels" && !typed_flag(project, "typed") && core_empty(field(project, "messages")) &&
+        typed_whole(project, "words") * tape.length.to_u64() + typed_whole(project, "width") * typed_whole(project, "height") * pictures >= PAINT_SLOW
+}
+
+/// Plays a recording in the view of its game and gives `take` every picture of these moments in turn.
+priv fn picture_native(root: str, project: std.json.Value, art: [u8], tape: Recording, moments: [u64], pace: PicturePace,
+    take: |move PictureShot| -> () from { take } fails E) -> PictureEnd
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid, E } {
+    let host = picture_host(root, kernel_built(root, kernel_view(root, project)?)?, [], "The view")?
+    errdefer picture_stop(move host)
+    let end = picture_watch(mut host, project, art, tape, moments, pace, take)?
+    picture_leave(move host)
+    end
+}
+
+priv fn picture_watch(mut host: PictureHost, project: std.json.Value, art: [u8], tape: Recording, moments: [u64], pace: PicturePace,
+    take: |move PictureShot| -> () from { take } fails E) -> PictureEnd needs { std.sys.Process } fails { Invalid, E } {
+    let names = core_keys(field(project, "metrics")).len()
+    let words = typed_whole(project, "words")
+    let pixels = typed_whole(project, "width") * typed_whole(project, "height")
+    let order: Vec<u32> = [tape.seed, tape.profile, tape.version, tape.length]
+    for one in [words, typed_whole(project, "history"), RUNS_REPLAY, words, pixels, if typed_flag(project, "backdrop") { pixels } else { 0 }, art.len() / 4,
+        names, moments.len(), pace.between] { order.push(one.to_u32()) }
+    order.push(if pace.fill { 1 } else { 0 })
+    order.push(if field(project, "policies").len() > 0 { 1 } else { 0 })
+    host.say(picture_bytes(order))?
+    host.say(art)?
+    order = [one.to_u32() for one in moments]
+    for tick in 0..tape.length {
+        let press = tape.input(tick)
+        order.push(press.keys)
+        order.push(press.x)
+        order.push(press.y)
+    }
+    host.say(picture_bytes(order))?
+    host.child.close_stdin()
+    loop {
+        let head = host.take(4 * (6 + names))?
+        let at: Vec<u64> = [module_word(head, 0, i) for i in 0..6 + names]
+        let metrics: Vec<u32> = [at[6 + i].to_u32() for i in 0..names]
+        let outcome = ["running", "win", "loss"][std.num.min(at[5], 2)].clone()
+        if at[0] != 1 {
+            if at[4].to_u32() != tape.final_hash { fail Invalid { message: PICTURE_DIVERGED } }
+            return PictureEnd { outcome, metrics, hash: at[4].to_u32() }
+        }
+        let frame = host.take(4 * pixels)?.to_vec()
+        let own = at[2] == 0
+        take(move PictureShot { tick: at[1], part: at[2], whole: at[3] != 0,
+            press: if own && at[1] < tape.length.to_u64() { .Some(tape.input(at[1].to_u32())) } else { .None },
+            outcome: if own { outcome } else { "" }, metrics: if own { metrics } else { [] }, hash: at[4].to_u32(), frame: move frame })?
+    }
+}
+
+// ---- Pixels ----
+
+/// A piece of the stage in game pixels, each of them shown `zoom` times as large.
+@derive(Copy)
+priv struct PicturePiece { x: u64, y: u64, w: u64, h: u64, zoom: u64 }
+
+/// Where frames of one game become pixels. What draws starts with the first of them.
+priv struct Easel {
+    root: str, project: std.json.Value, view: Option<PicturePiece>, quads: bool, shown: bool,
+    /// The program that draws, once there is one: the painter or a browser.
+    hosts: Vec<PictureHost> = Vec.new_linear<PictureHost>(), browsers: Vec<Browser> = Vec.new_linear<Browser>(),
+    /// The renderer other than the painter, and why it is one.
+    drawn_by: str = "", why: str = "",
+    /// Backgrounds that the painter lacks, the first page that changes during a run and which file each of those has.
+    backs: Vec<Vec<u8>> = [], first: u64 = 0, files: Vec<u64> = [],
+}
+
+/// What to ask the painter for: a picture of this size and a piece of it.
+@derive(Copy)
+priv struct EaselAsk { width: u64, height: u64, x: u64, y: u64, w: u64, h: u64 }
+
+priv fn easel_new(root: str, project: std.json.Value, view: Option<PicturePiece>) -> Easel {
+    Easel { root: root.clone(), project: project.clone(), view, quads: single_quads(project), shown: !core_empty(field(project, "presentation")) }
+}
+
+priv fn easel_leave(move e: Easel, fine: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll } {
+    let Easel { hosts, browsers, .. } = move e
+    browsers.drain_with { move browser => browser_close(move browser) }
+    hosts.drain_with { move host => if fine { picture_leave(move host) } else { picture_stop(move host) } }
+}
+
+/// Whether a stage of this size has the piece, and room for it at this zoom.
+priv fn picture_holds(v: PicturePiece, width: u64, height: u64, largest: u64) fails { Invalid } {
+    if v.x + v.w > width || v.y + v.h > height {
+        fail Invalid { message: "--crop ${v.x},${v.y},${v.w},${v.h} reaches outside the stage, which has $width x $height pixels here" }
+    }
+    let most = largest / std.num.max(width, height)
+    if v.zoom > most { fail Invalid { message: "--zoom goes up to $most on a stage of $width x $height" } }
+}
+
+/// A piece of a picture in RGBA that is `width` pixels wide, with every pixel repeated to each side.
+priv fn picture_cut(from: [u8], width: u64, x: u64, y: u64, w: u64, h: u64, zoom: u64) -> Vec<u8> {
+    let row = 4 * w * zoom
+    let out = Vec.filled(row * h * zoom, 0u8)
+    for line in 0..h {
+        let start = 4 * ((y + line) * width + x)
+        let to = line * zoom * row
+        if zoom == 1 { out.copy_from_slice(to, from, start, row); continue }
+        for i in 0..w {
+            let color = std.bytes.load_u32_le(from, start + 4 * i)
+            for k in 0..zoom { out.put_u32_le(to + 4 * (i * zoom + k), color) }
+        }
+        for k in 1..zoom { out.copy_within(to + k * row, to, row) }
+    }
+    out
+}
+
+/// The pixels of these frames in RGBA, each a piece of the stage or all of it.
+priv fn easel_develop(mut e: Easel, move frames: Vec<Vec<u8>>) -> Vec<Vec<u8>>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    let width = typed_whole(e.project, "width")
+    let height = typed_whole(e.project, "height")
+    if !e.shown {
+        let .Some(v) = e.view else { return frames }
+        picture_holds(v, width, height, PAINT_LARGEST)?
+        return [picture_cut(frame, width, v.x, v.y, v.w, v.h, v.zoom) for frame in frames]
+    }
+    if e.hosts.is_empty() && e.browsers.is_empty() { e.open()? }
+    if !e.browsers.is_empty() { return [e.photo(frame, width, height)? for frame in frames] }
+    let asks: Vec<EaselAsk> = []
+    for frame in frames { asks.push(e.ask(frame, width, height)?) }
+    let out: Vec<Vec<u8>> = []
+    let asked = 0u64
+    for i in 0..frames.len() {
+        if e.quads && e.stale(frames[i]) {
+            // What was asked for before needs the pages as they were.
+            e.answers(asks[asked..i], mut out)?
+            asked = i
+            e.fresh(frames[i])?
+        }
+        let a = asks[i]
+        e.say(picture_message(PAINT_DRAW, frames[i].len() / 4, [a.width, a.height, a.x, a.y, a.w, a.h]))?
+        e.say(frames[i])?
+    }
+    e.answers(asks[asked..], mut out)?
+    if !e.quads { if e.view is .Some(v) { if v.zoom > 1 { return [picture_cut(piece, v.w, 0, 0, v.w, v.h, v.zoom) for piece in out] } } }
+    out
+}
+
+/// Quads are really drawn larger. Packets have no more pixels than the stage, so those are repeated afterwards.
+priv fn Easel.ask(e: Easel, frame: [u8], width: u64, height: u64) -> EaselAsk fails { Invalid } {
+    let .Some(v) = e.view else { return EaselAsk { width, height, x: 0, y: 0, w: width, h: height } }
+    if !e.quads {
+        picture_holds(v, width, height, PAINT_LARGEST)?
+        return EaselAsk { width, height, x: v.x, y: v.y, w: v.w, h: v.h }
+    }
+    if frame.len() < 160 { fail Invalid { message: "Incomplete quad list" } }
+    // The stage of a game that follows the screen has the size that the list says.
+    let across = module_word(frame, 0, 36)
+    let down = module_word(frame, 0, 37)
+    if across == 0 || down == 0 { fail Invalid { message: "Incomplete quad list" } }
+    picture_holds(v, across, down, if e.browsers.is_empty() { PAINT_DRAWN } else { PAINT_LARGEST })?
+    EaselAsk { width: across * v.zoom, height: down * v.zoom, x: v.x * v.zoom, y: v.y * v.zoom, w: v.w * v.zoom, h: v.h * v.zoom }
+}
+
+priv fn Easel.say(mut e: Easel, bytes: [u8]) needs { std.sys.Process } fails { Invalid } {
+    e.hosts[0].say(bytes)?
+}
+
+/// The browser only draws what the painter refused, so both have a reason.
+priv fn Easel.wrong(e: Easel, message: str) -> Invalid { Invalid { message: "${e.why}. Chromium could not draw it either. $message" } }
+
+/// Has the browser draw a frame. It draws a piece of a game with packets like the painter does, as part of the whole.
+priv fn Easel.photo(mut e: Easel, frame: [u8], width: u64, height: u64) -> Vec<u8>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Invalid } {
+    let ask = e.ask(frame, width, height)?
+    let made = try { browser_draw(mut e.browsers[0], frame, if e.quads { e.view } else { .None })? }
+    let pixels = match move made { .Ok(pixels) => pixels, .Err(Invalid { message }) => fail e.wrong(message) }
+    if e.quads && e.view.is_some() {
+        if pixels.len() != 4 * ask.w * ask.h { fail e.wrong("It sent the wrong picture size") }
+        return pixels
+    }
+    if pixels.len() != 4 * width * height { fail e.wrong("It sent the wrong picture size") }
+    let .Some(v) = e.view else { return pixels }
+    picture_cut(pixels, width, v.x, v.y, v.w, v.h, v.zoom)
+}
+
+/// Lets it draw what was asked for and takes the pictures.
+priv fn Easel.answers(mut e: Easel, asks: [EaselAsk], mut out: Vec<Vec<u8>>) needs { std.sys.Process } fails { Invalid } {
+    if asks.is_empty() { return }
+    e.say(picture_message(PAINT_GO, 0, []))?
+    for one in asks { out.push(e.answer(4 * one.w * one.h)?) }
+}
+
+priv fn Easel.answer(mut e: Easel, size: u64) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
+    let head = e.hosts[0].take(8)?
+    let fine = module_word(head, 0, 0) == 1
+    let length = module_word(head, 0, 1)
+    let bytes = e.hosts[0].take(length)?.to_vec()
+    if !fine { fail Invalid { message: std.text.from_utf8_lossy(bytes).clone() } }
+    if length != size { fail Invalid { message: "The renderer produced the wrong picture size" } }
+    bytes
+}
+
+/// Starts the painter and gives it the pictures of the game, or starts a browser.
+priv fn Easel.open(mut e: Easel) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    // Whatever is wrong with the files of a game shows here.
+    let block = packet_prefix(player_bytes(art_build(e.root, e.project)?)?)?
+    let own = e.quads && !core_empty(field(field(e.project, "presentation"), "fragment"))
+    let kernel: Result<Kernel, Invalid> = if own { .Err(Invalid { message: "The CPU does not know the game's own material" }) } else { try { kernel_painter(e.root, e.project)? } }
+    match move kernel {
+        .Ok(painter) => {
+            let host = picture_host(e.root, kernel_built(e.root, painter)?, [], "The painter")?
+            e.hosts.push_linear(move host)
+            e.pages(block)?
+        },
+        .Err(Invalid { message }) => e.browse(message, block)?,
+    }
+}
+
+priv fn Easel.pages(mut e: Easel, block: [u8]) needs { std.sys.Process } fails { Invalid } {
+    let at = pages_atlas(block)?
+    let pages = pages_list(block[at.from..at.to])?
+    for i in 0..pages.len() { e.texture(PAINT_PAGE, i, export_colors(pages[i])?)? }
+    e.backs = export_backdrops(block[at.to..at.end])?
+    if !e.quads { e.background(0)?; return }
+    e.first = pages.len()
+    e.files = Vec.filled(typed_whole(field(e.project, "pictures"), "places"), 0u64)
+    if e.first + e.files.len() > PAINT_PAGES { fail Invalid { message: "Use at most $PAINT_PAGES pages in the atlas." } }
+    for i in 0..e.files.len() { e.say(picture_message(PAINT_PAGE, 0, [e.first + i]))? }
+}
+
+priv fn Easel.texture(mut e: Easel, kind: u32, index: u64, colors: Texture) needs { std.sys.Process } fails { Invalid } {
+    e.say(picture_message(kind, colors.pixels.len(), [index, colors.width, colors.height]))?
+    e.say(picture_bytes(colors.pixels))?
+}
+
+/// Gives the painter a background when a list first needs it. Most runs show one of many.
+priv fn Easel.background(mut e: Easel, index: u64) needs { std.sys.Process } fails { Invalid } {
+    if index >= e.backs.len() || e.backs[index].is_empty() { return }
+    let colors = export_colors(e.backs[index])?
+    e.texture(PAINT_BACK, index, colors)?
+    e.backs[index] = []
+}
+
+/// Whether a list needs other pictures than the painter has.
+priv fn Easel.stale(e: Easel, list: [u8]) -> bool {
+    let wall = module_word(list, 0, 17) & 0xffff
+    if wall < e.backs.len() && !e.backs[wall].is_empty() { return true }
+    for i in 0..e.files.len() { if e.files[i] != module_word(list, 0, 18 + e.first + i) { return true } }
+    false
+}
+
+priv fn Easel.fresh(mut e: Easel, list: [u8]) needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    e.background(module_word(list, 0, 17) & 0xffff)?
+    for i in 0..e.files.len() {
+        let id = module_word(list, 0, 18 + e.first + i)
+        if e.files[i] == id { continue }
+        e.files[i] = id
+        if id == 0 { e.say(picture_message(PAINT_PAGE, 0, [e.first + i]))?; continue }
+        let file = explain_item(field(field(e.project, "pictures"), "files"), id - 1).as_str() ?? ""
+        if file == "" { fail Invalid { message: "Unknown picture $id. Check pictures.files." } }
+        e.texture(PAINT_PAGE, e.first + i, export_colors(player_bytes("${e.root}/$file")?)?)?
+    }
+}
+
+/// A browser runs the shaders of the game as its players do.
+priv fn Easel.browse(mut e: Easel, why: str, art: [u8])
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Invalid } {
+    e.why = why.clone()
+    match try { browser_open(e.root, e.project, art)? } { .Ok(browser) => e.browsers.push_linear(move browser), .Err(Invalid { message }) => fail e.wrong(message) }
+    let card = e.browsers[0].card.clone()
+    e.drawn_by = "Chromium${if card == "" { "" } else { " with WebGL on $card" }}. $why"
+}
