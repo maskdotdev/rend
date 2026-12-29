@@ -104,6 +104,26 @@ static void late_surfaces(void) {
     expect(quads_delays.resumed == 16, "an immediate draw and a cancelled draw do not count as recoveries");
 }
 
+// These surfaces arrive before the next callback, but too late to finish a picture. The next refresh
+// uses the same answer. Missing every other picture must still trigger the extra surface.
+static void expired_surfaces(void) {
+    __block int expired = 0;
+    int deferred = 0, used = 0;
+    const int before = built;
+    for (int i = 0; i < 16; ++i) {
+        // Remove GPU pressure so every missed deadline comes from the display.
+        for (int k = 0; k < 500 && !quads_trim(true, CACurrentMediaTime()); ++k) usleep(1000);
+        deferred += quads_defer(display, true, ^{ ++expired; });
+        [display free];
+        for (int k = 0; k < 500 && expired == i; ++k) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+        if (!quads_defer(display, true, ^{}) && show(0)) ++used;
+        if (i == 4) expect(display.maximumDrawableCount == 2, "a few expired offers keep the smaller pool");
+    }
+    expect(deferred == 16 && expired == 16 && used == 16 && built == before + 16,
+           "the next refresh takes each expired surface without building an extra list");
+    expect(display.maximumDrawableCount == 3, "regular missed deadlines count even if the surface arrived before the next refresh");
+}
+
 static void both_late(bool surface_first) {
     gate = [quads_card() newSharedEvent];
     quads_watch = hold;
@@ -165,6 +185,12 @@ int main(int argc, char **argv) {
                "a normal refresh leaves room for drawing and input at 120 and 60 Hz");
         expect(quads_deadline(0, 1.0 / 30, 0, false) == quads_deadline(0, 1.0 / 60, 0, false),
                "a slow display gets no longer a wait than a 60 Hz one");
+        // Before any display submission the clock of the last one is zero.
+        const double beat = 1.0 / 120;
+        expect(quads_earliest(beat, 2 * beat) == beat, "an on-time 120 Hz picture starts immediately");
+        const double start = quads_earliest(beat / 4, beat * 1.25);
+        expect(start > beat / 2 && start <= beat * 0.58, "a late submission leaves room before the next fast picture");
+        expect(quads_earliest(0, beat) == beat / 3, "the next picture keeps at least two thirds of its refresh");
         int shown = 0;
         for (int i = 0; i < 12; i++) { [display free]; shown += show(0.5); }
         expect(shown == 12, "every free picture is used");
@@ -222,6 +248,10 @@ int main(int argc, char **argv) {
         show(0.5);
         expect(display.maximumDrawableCount == 2, "neither does one long stall");
         late_surfaces();
+        expired_surfaces();
+        // Return to a quiet two-surface display for the independent blocking path.
+        for (int i = 0; i < 128; ++i) { [display free]; show(0.5); }
+        display.maximumDrawableCount = 2;
         for (int i = 0; i < 20; i++) { show(0); [display free]; show(0.5); }
         expect(display.maximumDrawableCount == 3, "a game that misses every other refresh gets one");
 

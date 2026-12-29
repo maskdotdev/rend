@@ -50,11 +50,12 @@ static unsigned turn;
 static bool taken; // The game has the memory of this turn, and the card does not know it yet.
 static bool strips;
 static uint32_t away_width, away_height;
-static double sent; // Last submission to the display, for retiring the idle command queue.
+static double sent; // Last display submission, for spacing pictures and retiring the idle command queue.
 static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
 static dispatch_group_t answered; // The asking thread owns the drawable until its group finishes.
 static id<CAMetalDrawable> drawable;
-static enum { NO_REQUEST, ASKED, DEFERRED, LATE, READY } request; // A request can outlive several refreshes.
+static enum { NO_REQUEST, ASKED, DEFERRED, LATE } request; // A request can outlive several refreshes.
+static bool surface_ready; // Acquiring a surface and using it before the deadline are separate events.
 static unsigned surface_pressure;
 static dispatch_block_t pending_draw;
 static bool needs_surface, listening_for_frame;
@@ -453,6 +454,7 @@ static bool receipt(id<MTLCommandBuffer> work, id<CAMetalDrawable> next, char *e
 void quads_ask(CAMetalLayer *layer) {
     if (request) return;
     request = ASKED;
+    surface_ready = false;
     dispatch_group_async(answered, asking, ^{
         @autoreleasepool { drawable = [layer nextDrawable]; }
     });
@@ -467,11 +469,18 @@ double quads_deadline(double timestamp, double target, double arrived, bool firs
     return MIN(target, arrived + period / 6);
 }
 
+double quads_earliest(double timestamp, double target) {
+    const double period = target - timestamp;
+    // Leave a little over half a refresh between submissions. Never spend more than the first third of
+    // this refresh on the previous picture, even if it went out right before the callback.
+    return MAX(timestamp, MIN(sent + period * 9 / 16, timestamp + period / 3));
+}
+
 // Waits for the answer. Two pictures show a key sooner than three and take less memory. A game that draws for long needs
 // the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
 // picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
 static bool answer(CAMetalLayer *layer, dispatch_time_t latest) {
-    if (request != READY && waited(answered, latest)) {
+    if (!surface_ready && waited(answered, latest)) {
         if (request == ASKED) surface_pressure += 8;
         request = LATE;
         return false;
@@ -499,10 +508,10 @@ static bool take_list(dispatch_time_t latest) {
 
 static dispatch_group_t needed_resource(bool surface) {
     if (!take_list(DISPATCH_TIME_NOW)) return reading[(turn + 1) % FRAMES];
-    if (surface && request && request != READY) {
+    if (surface && request && !surface_ready) {
         if (waited(answered, DISPATCH_TIME_NOW)) return answered;
-        // The main thread now owns this answer. Size and trial checks still happen when the draw takes it.
-        request = READY;
+        // Keep DEFERRED until the draw takes this answer. A late callback can still miss its deadline.
+        surface_ready = true;
     }
     return nil;
 }

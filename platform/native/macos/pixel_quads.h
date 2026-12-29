@@ -8,6 +8,8 @@
 void quads_ask(CAMetalLayer *layer);
 // One budget for both resources. If the last refresh already waited for this request, only poll.
 double quads_deadline(double timestamp, double target, double arrived, bool first);
+// A late submission can run into the following refresh. This is the earliest time to start the next draw.
+double quads_earliest(double timestamp, double target);
 // Reserve a free list. On fast displays also wait asynchronously for the surface. The main thread gets only the
 // latest draw when both resources are ready. A false return means the caller should try the picture immediately.
 bool quads_defer(CAMetalLayer *layer, bool fast, dispatch_block_t draw);
