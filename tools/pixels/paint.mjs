@@ -2,7 +2,6 @@
 // Pixels are what a graphics card pays for. A quad costs its whole rectangle, also where it is empty or something hides it later.
 import { playtest } from "./agent.mjs"
 import { machine, outlined } from "./machine.mjs"
-import { spread } from "./sheet.mjs"
 
 const KINDS = ["solids", "sprites", "the backdrop", "glows", "rings", "ellipses", "letters"], MATERIALS = 128
 const FIRST = 40, WORDS = 8, CLOCK = 1, COUNT = 32, LIGHTS = 33, WIDTH = 36, HEIGHT = 37 // in a list, as platform/web/quads.mjs has them
@@ -25,6 +24,9 @@ export function painted(list, sums = new Map()) {
   }
   return sums
 }
+
+/** `count` moments at equal distances, the start and the end among them. */
+export const spread = (length, count) => [...new Set(Array.from({ length: count }, (_, i) => Math.round(i * length / (count - 1))))]
 
 /** Plays a recording, or the first minute of the game's own bot, and looks at moments all over it. Only a game with quads has
  *  such lists. */

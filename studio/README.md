@@ -4,7 +4,7 @@ Rend Studio is a native Blood editor for a single 320 × 180 platformer. The sta
 
 ## Open the editor
 
-Use the [Rend toolchain](../README.md#start-here) and Node.js 22.16 or newer. On Linux the first build also needs unzip and the desktop development headers. These packages cover the extra dependencies on Ubuntu with Mesa.
+Use Blood and a native compiler from the [Rend toolchain](../README.md#start-here). Studio needs no Node.js or Bun. On Linux the first build also needs unzip and the desktop development headers. These packages cover the extra dependencies on Ubuntu with Mesa.
 
 ```sh
 sudo apt-get install unzip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
@@ -12,11 +12,11 @@ sudo apt-get install unzip libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-ra
 ./rend studio
 ```
 
-The first build fetches the [locked Blood UI packages](deps/package.lock), Lua 5.4.9 and, on Linux, wgpu-native. The [build](build.mjs) checks each archive against a pinned digest. A [small Linux patch](linux.patch) gives the private copy of Blood UI 0.0.19 key releases, pointer modifiers and nearest-neighbor sampling for pixel art. On a Mac a [smaller patch](mac.patch) keeps enlarged pixels sharp. Later launches reuse the executable until its sources change. The Linux window uses Wayland or X11 and Vulkan. On WSL, use WSLg. Linux x86-64 and Apple silicon Macs are the tested desktops.
+The first build fetches the [locked Blood UI packages](deps/package.lock), Lua 5.4.9 and, on Linux, wgpu-native. The [build](../tools/export/projects/src/studio_kit.blood) checks each archive against a pinned digest. A [small Linux patch](linux.patch) gives the private copy of Blood UI 0.0.19 key releases, pointer modifiers and nearest-neighbor sampling for pixel art. On a Mac a [smaller patch](mac.patch) keeps enlarged pixels sharp. Later launches reuse the executable until its sources change. The Linux window uses Wayland or X11 and Vulkan. On WSL, use WSLg. Linux x86-64 and Apple silicon Macs are the tested desktops.
 
 If you keep LLVM in the checkout, the Rend launcher uses `.rend/llvm/bin/clang` and its sibling `wasm-ld` when present. Explicit `BLOOD_CC` and `BLOOD_WASM_LD` choices take precedence.
 
-`./rend studio build` prints the path to the standalone executable. You can run it outside the checkout with the system display and font libraries. It includes the game, editor and MCP server. Node, Blood and a browser are only needed for development or running separate Rend commands.
+`./rend studio build` prints the path to the standalone executable. You can run it outside the checkout with the system display and font libraries. It includes the game, editor and MCP server. Playing an exported game in a browser is a [separate Rend command](../docs/games.md) with its own requirements.
 
 ### Build a Mac app
 
@@ -238,14 +238,14 @@ Each step holds the same buttons for 1–600 ticks at 60 Hz, ending early on a w
 ```sh
 BLOOD_NO_VERDICT_CACHE=1 ./rend studio test --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend studio test --release --guard --format=compact
+./tools/check-studio --open
 node tests/studio.mjs
 node tests/studio.mjs --window
-node tests/studio-app.mjs --open
 python3 tests/studio-x11.py
 ```
 
 The [integration test](../tests/studio.mjs) uses a disposable project. It launches the executable over MCP, changes the scene, converts an image, reopens the project, builds the courier, still and animated exports through Rend and compares every pixel at frame boundaries and the loop restart. It also checks private scripts, committing a preview after removing its source, error recovery, response sizes and resource limits. The `--window` variant opens a native window and needs a display.
 
-The [Mac app test](../tests/studio-app.mjs) builds the app, unzips it in another folder, checks its signature and contents and exports a game from the root folder. `--open` also starts it as Finder does. It does not contact Apple.
+[`./tools/check-studio`](../tools/check-studio) copies what Studio needs into an empty folder and hides Node and Bun. It builds Studio there, runs its tests and exports a game from the root folder. On a Mac it also packs the app, unzips it in another folder and checks its signature and contents. `--open` then starts that app as Finder does. Leave it out on Linux. The check does not contact Apple.
 
 The [Linux input test](../tests/studio-x11.py) starts private X servers at two sizes. It checks the compact window's inspector and canvas, a Shift-drag on screen and over MCP, held keys, releases and undoing edits from either MCP mode with the keyboard. On Ubuntu install `xvfb`, `xauth`, `libxtst6` and `x11-utils` for `xwininfo`.

@@ -1,0 +1,148 @@
+namespace line
+
+fn refused(args: [str]) -> str {
+    try { line_options(args)?; "" } catch { Invalid { message } => message }
+}
+
+test "line: options are read, and a wrong one is named" {
+    let usual = line_options(["http://127.0.0.1:4000"])?
+    assert usual.delay == 80 && usual.uneven == 0 && usual.ends == 0 && usual.port == 0 && usual.host == "127.0.0.1"
+    let all = line_options(["--delay=200", "ws://x:1", "--uneven", "150", "--cut", "0.5", "--port", "4100", "--host", "10.0.0.2"])?
+    assert all.server == "ws://x:1" && all.delay == 200 && all.uneven == 150 && all.ends == 500000000 && all.port == 4100
+    assert line_said(all, 4100) == "ws://10.0.0.2:4100/ leads to ws://x:1, 200 to 350 ms longer there and back, and breaks off after 0.5 s. Ctrl-C closes it.\n"
+    assert line_options(["http://x", "--still", "40", "--cut", "0"])?.ends == 40000000000
+    assert line_options(["http://x", "--still", "40", "--cut", "2"])?.ends == 2000000000
+    assert line_options([])?.server == "" && line_options(["http://x", "http://y"])?.server == ""
+    assert line_options(["--help"])?.help
+    assert refused(["http://x", "--delay", "soon"]) == "--delay takes a whole number"
+    assert refused(["http://x", "--delay", "-1"]) == "--delay takes a whole number"
+    assert refused(["http://x", "--cut", "nan"]).starts_with("--cut takes")
+    assert refused(["http://x", "--port", "65536"]) == "--port takes at most 65535"
+    assert refused(["http://x", "--port"]) == "--port needs a value"
+    assert refused(["http://x", "--loss", "1"]).starts_with("line has no --loss option")
+}
+
+/// Lets a line with sockets of this computer do what is due, without letting time pass.
+fn settle(mut door: LineDoor) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    for _ in 0..12 { line_turn(mut door, .Some(2000000))? }
+}
+
+fn heard(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let bytes = std.bytes.Bytes.new()
+    try { if std.sys.Net.recv_upto(fd, mut bytes, 4096)? == 0 { "(end)" } else { bytes.to_str()? } } catch {
+        std.sys.IoError { kind, .. } => if kind == .WouldBlock { "(nothing)" } else { "(broken)" },
+        std.Malformed { .. } => "(garbled)"
+    }
+}
+
+/// A port where nobody listens anymore.
+fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move server)
+    std.sys.Net.local_port(server)?
+}
+
+fn meet(options: [str], server: std.os.Fd) -> LineDoor
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock } fails { Invalid, std.sys.IoError } {
+    let args: Vec<str> = ["http://127.0.0.1:${std.sys.Net.local_port(server)?}"]
+    for option in options { args.push(option.clone()) }
+    line_open(line_options(args)?)?
+}
+
+test "line: words arrive when they are due and not before, and an end follows the last of them" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Test } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let door = meet(["--delay", "100"], server)?
+        defer line_shut(move door)
+        let near = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(door.listener)?), .None)?
+        defer std.sys.Net.close_quiet(move near)
+        std.sys.Net.set_nonblocking(near, true)?
+        settle(mut door)?
+        let far = std.sys.Net.accept_nonblocking(server)?
+        defer std.sys.Net.close_quiet(move far)
+
+        std.sys.Net.send(near, std.bytes.of_str("one "))?
+        settle(mut door)?
+        std.sys.Clock.Test.advance(std.time.millis(30))
+        std.sys.Net.send(near, std.bytes.of_str("two"))?
+        std.sys.Net.shutdown_write(near)?
+        settle(mut door)?
+        std.sys.Clock.Test.advance(std.time.millis(19))
+        settle(mut door)?
+        assert heard(far) == "(nothing)"
+        std.sys.Clock.Test.advance(std.time.millis(1))
+        settle(mut door)?
+        assert heard(far) == "one "
+        assert heard(far) == "(nothing)"
+        std.sys.Clock.Test.advance(std.time.millis(30))
+        settle(mut door)?
+        assert heard(far) == "two"
+        assert heard(far) == "(end)"
+
+        // The server may still answer, and the line is over once it has ended too.
+        std.sys.Net.send(far, std.bytes.of_str("three"))?
+        std.sys.Net.shutdown_write(far)?
+        settle(mut door)?
+        assert heard(near) == "(nothing)" && door.spans.len() == 1
+        std.sys.Clock.Test.advance(std.time.millis(50))
+        settle(mut door)?
+        assert heard(near) == "three" && heard(near) == "(end)"
+        assert door.spans.is_empty()
+    }
+}
+
+test "line: an uneven line keeps the order" {
+    let way = LineWay {}
+    line_put(mut way, std.bytes.Bytes.new(), 90)
+    line_put(mut way, std.bytes.Bytes.new(), 40)
+    line_put(mut way, std.bytes.Bytes.new(), 120)
+    let dues: Vec<u64> = []
+    while way.parts.pop_front() is .Some(part) { dues.push(part.due) }
+    assert dues == [90, 90, 120]
+}
+
+test "line: a cut tells both sides, and a line that goes still tells nobody" {
+    for how in ["--cut", "--still"] {
+        provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Test } {
+            let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            defer std.sys.Net.close_quiet(move server)
+            let door = meet(["--delay", "0", how.clone(), "2"], server)?
+            defer line_shut(move door)
+            let near = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(door.listener)?), .None)?
+            defer std.sys.Net.close_quiet(move near)
+            std.sys.Net.set_nonblocking(near, true)?
+            settle(mut door)?
+            let far = std.sys.Net.accept_nonblocking(server)?
+            defer std.sys.Net.close_quiet(move far)
+            std.sys.Net.send(near, std.bytes.of_str("a"))?
+            settle(mut door)?
+            assert heard(far) == "a"
+            std.sys.Clock.Test.advance(std.time.millis(1999))
+            settle(mut door)?
+            assert heard(near) == "(nothing)" && heard(far) == "(nothing)"
+            std.sys.Clock.Test.advance(std.time.millis(1))
+            settle(mut door)?
+            if how == "--cut" {
+                assert heard(near) == "(end)" && heard(far) == "(end)" && door.spans.is_empty()
+            } else {
+                std.sys.Net.send(near, std.bytes.of_str("b"))?
+                std.sys.Net.send(far, std.bytes.of_str("c"))?
+                settle(mut door)?
+                assert heard(near) == "(nothing)" && heard(far) == "(nothing)" && door.spans.len() == 1
+            }
+        }
+    }
+}
+
+test "line: a server that is not there ends the visitor's connection" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.Clock.Test } {
+        let door = line_open(line_options(["http://127.0.0.1:${free_port()?}", "--delay", "0"])?)?
+        defer line_shut(move door)
+        let near = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(door.listener)?), .None)?
+        defer std.sys.Net.close_quiet(move near)
+        std.sys.Net.set_nonblocking(near, true)?
+        settle(mut door)?
+        assert heard(near) == "(end)" && door.spans.is_empty()
+    }
+}

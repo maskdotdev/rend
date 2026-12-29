@@ -1,0 +1,158 @@
+// The parts of a program. They live in one list and name each other by their place there. 0 stands for nothing.
+namespace bundle
+
+@derive(Copy, Eq)
+enum Kind {
+    // An Object holds Property and Spread. A Function has a name, Params and a body, a Class a name, its parent and its members.
+    None, Name, Word, Number, Text, Pattern, Template, Quasi, Array, Hole, Object, Property, Function, Params, Class, Unary, Update,
+    Binary, Assign, Choose, Call, New, Member, Index, Tagged, Sequence, Parens, Spread, Await, Yield, This, Super, Null, True, False,
+    Undefined, Meta, Target, Import,
+    Program, Block, Var, Declare, Expression, If, For, ForIn, ForOf, While, Do, Return, Break, Continue, Throw, Try, Switch, Case, Label,
+    Empty, Debugger, Imports, Exports, Rename, ExportAll, Export, Default
+}
+
+const OPTIONAL: u32 = 1 // of a Member, Index or Call after ?.
+const GROUPED: u32 = 2 // stood in parentheses, which end a chain of ?.
+const COMPUTED: u32 = 4 // a key in brackets
+const SHORT: u32 = 8 // { a }
+const METHOD: u32 = 16
+const GETTER: u32 = 32
+const SETTER: u32 = 64
+const STATIC: u32 = 128
+const FIELD: u32 = 256
+const ASYNC: u32 = 512
+const GENERATOR: u32 = 1024
+const ARROW: u32 = 2048
+const DECLARED: u32 = 4096 // a function or a class that is a statement
+const PREFIX: u32 = 8192
+const PURE: u32 = 16384 // a comment promises that this call only makes its result
+const AWAIT: u32 = 32768 // for await
+const PRIVATE: u32 = 65536
+const EARLY: u32 = 131072 // a Declare of `var`, which can be read before it has its value
+
+/// `text` is a name, a sign or the letters of a value, `sym` what a Name means, and `first`, `last` and `next` link its parts.
+@derive(Copy)
+struct Node { k: Kind, flags: u32 = 0, text: u32 = 0, sym: u32 = 0, first: u32 = 0, last: u32 = 0, next: u32 = 0, from: u32 = 0 }
+
+/// Something with a name. `link` is the one that an import stands for, `space` the module of `import * as`, `unit` what
+/// declares it, `writes` counts what happens to it after that.
+@derive(Copy)
+struct Symbol {
+    name: u32, scope: u32, uses: u32 = 0, writes: u32 = 0, link: u32 = 0, space: u32 = 0, unit: u32 = 0, once: bool = false, live: bool = false,
+    slot: u32 = 0, short: u32 = 0
+}
+
+struct Scope { up: u32, function: bool, names: Map<u32, u32> = Map.new<u32, u32>(), symbols: Vec<u32> = [] }
+
+/// `wants` are the names of other modules as they are written, `files` where they are and `gets` those modules.
+struct Module {
+    path: str, text: str, root: u32, scope: u32 = 0, wants: Vec<str> = [], files: Vec<str> = [], gets: Vec<u64> = [],
+    gives: Map<u32, u32> = Map.new<u32, u32>(), // the symbol behind each exported name
+    order: Vec<u32> = [], // and their order
+    later: Vec<Later> = [], all: Vec<u64> = []
+}
+
+/// An export that another module has: `from` one of `gets`, its `name` there and `gives` here. An import has a symbol instead.
+@derive(Copy)
+struct Later { from: u64, name: u32, gives: u32 = 0, sym: u32 = 0, at: u32 }
+
+/// Everything about one bundle. `text`, `name` and `token` belong to the file that is being read.
+struct Tree {
+    nodes: Vec<Node>, words: Vec<str> = [], ids: Map<str, u32> = Map.new<str, u32>(),
+    symbols: Vec<Symbol>, scopes: Vec<Scope> = [], modules: Vec<Module> = [],
+    globals: Map<u32, bool> = Map.new<u32, bool>(), twice: u32 = 0, defines: Vec<(str, str)> = [],
+    name: str = "", text: str = "", token: Token = Token { mark: .End, text: 0, from: 0, to: 0 },
+    no_in: bool = false, changed: bool = false, esm: bool = true
+}
+
+fn new_tree() -> Tree {
+    let t = Tree { nodes: [Node { k: .None }], symbols: [Symbol { name: 0, scope: 0 }] }
+    intern(mut t, "")
+    t
+}
+
+fn make(mut t: Tree, k: Kind, text: u32, from: u64) -> u32 {
+    t.nodes.push(Node { k, text, from: from.to_u32() })
+    (t.nodes.len() - 1).to_u32()
+}
+
+fn node(t: Tree, n: u32) -> Node { t.nodes[n.to_u64()] }
+fn kind(t: Tree, n: u32) -> Kind { t.nodes[n.to_u64()].k }
+fn has(t: Tree, n: u32, flag: u32) -> bool { t.nodes[n.to_u64()].flags & flag != 0 }
+fn mark(mut t: Tree, n: u32, flags: u32) { t.nodes[n.to_u64()].flags = t.nodes[n.to_u64()].flags | flags }
+fn word(t: Tree, n: u32) -> str { t.words[t.nodes[n.to_u64()].text.to_u64()].clone() }
+fn says(t: Tree, n: u32, text: str) -> bool { t.words[t.nodes[n.to_u64()].text.to_u64()] == text }
+
+fn add(mut t: Tree, parent: u32, child: u32) {
+    t.nodes[child.to_u64()].next = 0
+    let p = parent.to_u64()
+    let last = t.nodes[p].last
+    if last == 0 { t.nodes[p].first = child } else { t.nodes[last.to_u64()].next = child }
+    t.nodes[p].last = child
+}
+
+/// A place that holds nothing, such as the missing name of a function.
+fn add_none(mut t: Tree, parent: u32) {
+    let none = make(mut t, .None, 0, 0)
+    add(mut t, parent, none)
+}
+
+fn kids(t: Tree, n: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = t.nodes[n.to_u64()].first
+    while at != 0 { out.push(at); at = t.nodes[at.to_u64()].next }
+    out
+}
+
+fn kid(t: Tree, n: u32, i: u64) -> u32 {
+    let at = t.nodes[n.to_u64()].first
+    for _ in 0..i { at = t.nodes[at.to_u64()].next }
+    at
+}
+
+fn set_kids(mut t: Tree, n: u32, list: [u32]) {
+    t.nodes[n.to_u64()].first = 0
+    t.nodes[n.to_u64()].last = 0
+    for one in list { add(mut t, n, one) }
+}
+
+/// Puts what `m` is into the place of `n`.
+fn become(mut t: Tree, n: u32, m: u32) {
+    let old = t.nodes[n.to_u64()]
+    t.nodes[n.to_u64()] = t.nodes[m.to_u64()]
+    t.nodes[n.to_u64()].next = old.next
+    t.nodes[n.to_u64()].flags = t.nodes[n.to_u64()].flags | old.flags & GROUPED
+    t.changed = true
+}
+
+/// Makes `n` a part of this kind with these parts inside.
+fn turn(mut t: Tree, n: u32, k: Kind, text: str, list: [u32]) {
+    let id = intern(mut t, text)
+    let old = node(t, n)
+    t.nodes[n.to_u64()] = Node { k, text: id, next: old.next, from: old.from }
+    for one in list { add(mut t, n, one) }
+    t.changed = true
+}
+
+/// The same part once more, to stand elsewhere.
+fn twin(mut t: Tree, n: u32) -> u32 {
+    t.nodes.push(node(t, n))
+    (t.nodes.len() - 1).to_u32()
+}
+
+fn copy(mut t: Tree, n: u32) -> u32 {
+    let to = twin(mut t, n)
+    let list = kids(t, n)
+    let inside: Vec<u32> = []
+    for one in list { inside.push(copy(mut t, one)) }
+    set_kids(mut t, to, inside)
+    t.nodes[to.to_u64()].next = 0
+    to
+}
+
+/// What a symbol stands for in the end.
+fn final(t: Tree, sym: u32) -> u32 {
+    let at = sym
+    while t.symbols[at.to_u64()].link != 0 { at = t.symbols[at.to_u64()].link }
+    at
+}

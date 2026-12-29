@@ -28,12 +28,12 @@ Every pixel game records and replays input with the same two players. The game s
 
 ## Connect a builder
 
-Pass the parsed `export.json`. All three functions ignore settings outside those above and throw on invalid ones.
+Pass the parsed `export.json`. The two functions in `tape.mjs` ignore settings outside those above and throw on invalid ones. A page gets settings that the project tool has checked.
 
 | Target | Call | Then |
 | --- | --- | --- |
 | Tools | `tapeCodec(project)` | Returns `{ Tape, openTape, worldHash }`. |
-| Web | `tapeScript(project)` | Put the text before the host in the same module, ahead of the minifier. It declares `Tape`, `openTape` and `worldHash`, so the host must not. |
+| Web | `html_tape` in [html_tape.blood](../tools/export/projects/src/html_tape.blood), or `await tapeScript(project)` from `build.mjs` | The page build puts the text before the host in the same module, ahead of the minifier. It declares `Tape`, `openTape` and `worldHash`, so the host must not. |
 | C | `tapeHeader(project)` | Write it as `pixel_tape_format.h` in the build directory. Pass that directory and `platform/native/macos` with `-I`, then include `pixel_tape.h`. |
 
 Add the returned text to the cache key. It changes with the settings and the format, and the web text also contains the player's source. A C build must hash `pixel_tape.h` separately. Compile each game separately, since the header fixes one format per translation unit.

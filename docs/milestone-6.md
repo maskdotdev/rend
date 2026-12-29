@@ -19,7 +19,7 @@ For **Wispwake**, run `./rend export wispwake --player cartridge`. Tap the two s
 
 For the [lightweight Apple silicon player](milestone-7.md), add `--target macos --player blood` to a Sunskip export. It needs only WAMR from the two native libraries below. Use `--player both` for paired downloads. The default and the measurements on this page use SDL.
 
-Start with [Blood 0.0.19](../README.md#find-and-replay-a-bug-without-a-display), [Clang and wasm-ld](preview.md#set-up-a-workstation), Node.js 22.16+ and Python 3.9+. Web builds use Bun. Native builds use Git, CMake 3.21+, a target compiler and `zip`. The first native build fetches pinned [SDL 3.4.20 and WAMR 2.4.6](../tools/lib/portable.sh). Set `SDL_SOURCE` and `WAMR_SOURCE` to existing Git checkouts of those commits to build with local sources. Later exports reuse each platform's build directory.
+Start with [Blood 0.0.19](../README.md#find-and-replay-a-bug-without-a-display), [Clang and wasm-ld](preview.md#set-up-a-workstation), Node.js 22.16+ and Python 3.9+. Native builds use Git, CMake 3.21+, a target compiler and `zip`. The first native build fetches pinned [SDL 3.4.20 and WAMR 2.4.6](../tools/lib/portable.sh). Set `SDL_SOURCE` and `WAMR_SOURCE` to existing Git checkouts of those commits to build with local sources. Later exports reuse each platform's build directory.
 
 ~~~sh
 # One compilation of the game, several independent packages on a Mac
@@ -38,7 +38,7 @@ Use `--out DIR` to pick another root. Each `GAME/vN/TARGET[-ARCH]` directory con
 
 | Target | Build prerequisites and output | How to play |
 | --- | --- | --- |
-| `web` | Bun bundles a single `index.html` with an inline Blood Wasm module, art and shaders. | Open the file in a WebGL 2 browser. A browser that disallows file storage can still play. To keep progress, allow storage and replace the file at the same URL. |
+| `web` | [Rend's bundler](../tools/bundle/src/bundle.blood) makes a single `index.html` with an inline Blood Wasm module, art and shaders. | Open the file in a WebGL 2 browser. A browser that disallows file storage can still play. To keep progress, allow storage and replace the file at the same URL. |
 | `macos` | Mac with Xcode. ZIP of an ad hoc signed `.app` for arm64 or x64. Deployment target 12.0. | Extract the bundle and open it locally. Public distribution needs developer signing and notarization. |
 | `linux` | Linux, C and C++ compilers, pkg-config and SDL build prerequisites including X11 and OpenGL headers. For a cross build add `aarch64-linux-gnu` or `x86_64-linux-gnu` GCC, G++ and the target development libraries. | Extract the ZIP and run `./Sunskip` or `./Wispwake` with the adjacent `game/` directory. Requires a compatible GNU/Linux system and OpenGL 3.3. |
 | `windows` | The [pinned LLVM-MinGW toolchain](../tools/lib/mingw.sh) downloads on supported Mac and Linux hosts. `LLVM_MINGW` selects an existing install. Builds x64 by default or arm64. | Extract the ZIP and launch the `.exe` beside `game/`. Use a driver supporting OpenGL 3.3. |

@@ -1,0 +1,1 @@
+Package { name: "line", caps: [.Net, .Clock, .Env, .Stdio], entry: "line.main" }

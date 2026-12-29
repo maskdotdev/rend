@@ -5,10 +5,12 @@ import { execFileSync } from "node:child_process"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { performance } from "node:perf_hooks"
-import { pack, packCanvas, pictureCells, canvasCells } from "../tools/art/pack.mjs"
+import { pack } from "../tools/art/pack.mjs"
+import { readPictureCells } from "../tools/export/resolver.mjs"
+import { canvasCells, packCanvas } from "./canvas-art.mjs"
 
 const [home, method] = process.argv.slice(2)
-const methods = { pack, packCanvas, pictureCells, canvasCells }
+const methods = { pack, packCanvas, readPictureCells, canvasCells }
 const run = (home, method) => methods[method]({ home, width: 960, height: 540 })
 if (home) {
   await run(home, method)
@@ -39,7 +41,7 @@ if (home) {
       ["Quad cells", { sprites, fonts }, true],
     ]) {
       writeFileSync(join(dir, "assets/pack.json"), JSON.stringify(recipe))
-      const pair = quad ? ["canvasCells", "pictureCells"] : ["packCanvas", "pack"]
+      const pair = quad ? ["canvasCells", "readPictureCells"] : ["packCanvas", "pack"]
       const [ref, got] = await Promise.all(pair.map(m => run(dir, m)))
       if (quad) {
         assert.deepEqual(got.type, ref.type)

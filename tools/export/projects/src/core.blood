@@ -537,22 +537,26 @@ priv fn core_printable(text: str) -> bool {
     true
 }
 
-// Every key that has the same position on a Mac keyboard and in a browser. KeyV is missing on purpose.
-priv const CORE_KEYS: [str; 93] = ["KeyA", "KeyS", "KeyD", "KeyF", "KeyH", "KeyG", "KeyZ", "KeyX", "KeyC",
-    "IntlBackslash", "KeyB", "KeyQ", "KeyW", "KeyE", "KeyR", "KeyY", "KeyT",
-    "Digit1", "Digit2", "Digit3", "Digit4", "Digit6", "Digit5", "Equal", "Digit9",
-    "Digit7", "Minus", "Digit8", "Digit0", "BracketRight", "KeyO", "KeyU",
-    "BracketLeft", "KeyI", "KeyP", "Enter", "KeyL", "KeyJ", "Quote", "KeyK",
-    "Semicolon", "Backslash", "Comma", "Slash", "KeyN", "KeyM", "Period", "Tab",
-    "Space", "Backquote", "Backspace", "Escape", "NumpadDecimal", "NumpadMultiply",
-    "NumpadAdd", "NumLock", "NumpadDivide", "NumpadEnter", "NumpadSubtract",
-    "NumpadEqual", "Numpad0", "Numpad1", "Numpad2", "Numpad3", "Numpad4", "Numpad5",
-    "Numpad6", "Numpad7", "Numpad8", "Numpad9", "IntlYen", "IntlRo", "F5", "F6",
-    "F7", "F3", "F8", "F9", "F11", "F10", "F12", "Home", "PageUp",
-    "Delete", "F4", "End", "F2", "PageDown", "F1", "ArrowLeft",
-    "ArrowRight", "ArrowDown", "ArrowUp"]
+// KeyboardEvent.code to the macOS virtual key at the same position of the keyboard. KeyV is missing on purpose.
+priv const CORE_KEYS: [(str, u64); 93] = [
+    ("KeyA", 0), ("KeyS", 1), ("KeyD", 2), ("KeyF", 3), ("KeyH", 4), ("KeyG", 5), ("KeyZ", 6), ("KeyX", 7), ("KeyC", 8),
+    ("IntlBackslash", 10), ("KeyB", 11), ("KeyQ", 12), ("KeyW", 13), ("KeyE", 14), ("KeyR", 15), ("KeyY", 16),
+    ("KeyT", 17), ("Digit1", 18), ("Digit2", 19), ("Digit3", 20), ("Digit4", 21), ("Digit6", 22), ("Digit5", 23),
+    ("Equal", 24), ("Digit9", 25), ("Digit7", 26), ("Minus", 27), ("Digit8", 28), ("Digit0", 29), ("BracketRight", 30),
+    ("KeyO", 31), ("KeyU", 32), ("BracketLeft", 33), ("KeyI", 34), ("KeyP", 35), ("Enter", 36), ("KeyL", 37),
+    ("KeyJ", 38), ("Quote", 39), ("KeyK", 40), ("Semicolon", 41), ("Backslash", 42), ("Comma", 43), ("Slash", 44),
+    ("KeyN", 45), ("KeyM", 46), ("Period", 47), ("Tab", 48), ("Space", 49), ("Backquote", 50), ("Backspace", 51),
+    ("Escape", 53), ("NumpadDecimal", 65), ("NumpadMultiply", 67), ("NumpadAdd", 69), ("NumLock", 71),
+    ("NumpadDivide", 75), ("NumpadEnter", 76), ("NumpadSubtract", 78), ("NumpadEqual", 81), ("Numpad0", 82),
+    ("Numpad1", 83), ("Numpad2", 84), ("Numpad3", 85), ("Numpad4", 86), ("Numpad5", 87), ("Numpad6", 88),
+    ("Numpad7", 89), ("Numpad8", 91), ("Numpad9", 92), ("IntlYen", 93), ("IntlRo", 94), ("F5", 96), ("F6", 97),
+    ("F7", 98), ("F3", 99), ("F8", 100), ("F9", 101), ("F11", 103), ("F10", 109), ("F12", 111), ("Home", 115),
+    ("PageUp", 116), ("Delete", 117), ("F4", 118), ("End", 119), ("F2", 120), ("PageDown", 121), ("F1", 122),
+    ("ArrowLeft", 123), ("ArrowRight", 124), ("ArrowDown", 125), ("ArrowUp", 126)
+]
 
-priv fn core_key_code(code: str) fails { Invalid } {
+priv fn core_key_code(code: str) -> u64 fails { Invalid } {
     if code == "KeyV" { fail Invalid { message: "KeyV is reserved for saving a replay" } }
-    if !core_among(CORE_KEYS, code) { fail Invalid { message: "$code is not a key every player can bind" } }
+    for key in CORE_KEYS { if key.0 == code { return key.1 } }
+    fail Invalid { message: "$code is not a key every player can bind" }
 }
