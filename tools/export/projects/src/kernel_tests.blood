@@ -64,7 +64,7 @@ test "every program can be put together from this repository" {
         for target in ["scalar", "native", "macos-x64", "windows-arm64"] {
             let stream = kernel_stream(root, target, true, true, true)?
             assert (stream.files.lookup("src/upload.blood") ?? "").contains("@export(\"rend_detail_wait\")\npub fn detail_wait(")
-            assert stream.target == if target == "scalar" { "portable" } else { "native" }
+            assert stream.target == match target { "scalar" => "portable", "windows-arm64" => target, _ => "native" }
         }
         let said = try { let _ = kernel_stream(root, "toaster", false, false, false)?; "" } catch { Invalid { message } => message }
         assert said == "Cannot compile the picture decoder for 'toaster'"

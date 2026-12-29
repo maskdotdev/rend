@@ -498,8 +498,10 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         if ./rend export ../moth --version 2 2> reason; then exit 1; fi
         grep -qF 'Refusing to overwrite unrelated files' reason
         cmp kept "$page"
-        if ./rend export ../moth --target windows --version 3 2> reason; then exit 1; fi
-        grep -qF 'without Node.js' reason
+        # Only the compact downloads of the two oldest games still ask for it.
+        cp "$dir/catalog/examples/sunskip/"*.json examples/sunskip/
+        if ./rend export sunskip --player cartridge --target web 2> reason; then exit 1; fi
+        grep -qF 'Exports of compact cartridges still need Node.js.' reason
     )
     pages='A new game became a page and a site that passed their checks. The game, a recording and practice opened. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command.'
 else
@@ -531,6 +533,37 @@ if [ "$(uname -sm)" = 'Darwin arm64' ] && [ -d "$dir/moth" ]; then
         grep -qF 'Download changed after export' reason
     )
     pages="$pages It also became a signed Mac app and a release that was checked."
+fi
+# A release with the player for every other computer and phone, here for this one. The compiler takes over from Blood
+# for its two libraries, so it needs CMake and their sources from an earlier export.
+sdl=${SDL_SOURCE:-$PWD/.rend/deps/SDL-3.4.20}
+wamr=${WAMR_SOURCE:-$PWD/.rend/scene/WAMR-2.4.6}
+if [ -d "$dir/moth" ] && [ -d "$sdl" ] && [ -d "$wamr" ] && command -v cmake >/dev/null; then
+    for file in platform/export platform/portable tools/lib tools/export/native tools/export/apple tools/export/desktop \
+                tools/export/Icon.swift; do
+        cp -R "$file" "$dir/src/${file%/*}/"
+    done
+    find "$dir/src/platform/export" "$dir/src/tools/lib" -name '*.mjs' -exec rm {} +
+    # CMake finds its own files beside its real program, so a link to it would not do.
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v cmake)" > "$dir/bin/cmake"
+    chmod +x "$dir/bin/cmake"
+    for tool in make ninja git cc c++ gcc g++ pkg-config dirname cksum cut awk chmod iconutil env; do
+        if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
+    done
+    (
+        cd "$dir/src"
+        PATH=$dir/bin BLOOD_WASM_LD=$wasm_ld SDL_SOURCE=$sdl WAMR_SOURCE=$wamr
+        export PATH BLOOD_WASM_LD SDL_SOURCE WAMR_SOURCE
+        if command -v node || command -v bun; then exit 1; fi
+        case $(uname -s) in Darwin) target=macos ;; *) target=linux ;; esac
+        ./rend export ../moth --target "$target" --player portable --version 6 --json > exported
+        grep -qF "\"target\":\"$target\"" exported
+        ./rend export check ../moth --version 6 --runs 3 > checked
+        grep -qE "^$target-[a-z0-9-]+ passed in " checked
+    )
+    pages="$pages The player for other computers was packed and checked."
+else
+    pages="$pages Skipped its release with the portable player. It needs CMake and the sources that a first export fetches."
 fi
 # A stage keeps the cache itself, or every edit of a game would leave one behind for good.
 left=$(caches | while IFS= read -r origin; do grep -LF "\"$dir/src\"" "$origin" || :; done)
