@@ -1,0 +1,104 @@
+namespace map
+
+// Which pieces a view of the world needs, and how soon. It loads nothing: whoever does so asks for this in every frame and
+// drops what is no longer on the list.
+//
+// The world is a square of WORLD units a side, from the west and the north. That is a twentieth of a millimeter on the
+// ground, so whole numbers are fine enough for any view.
+
+pub const WORLD: i64 = 1099511627776
+pub const SHOWN: i64 = 512 // pixels of a screen that a piece covers at its own level
+pub const DEEPEST: u32 = 22
+
+/// The middle of a screen in the world, how many units one of its pixels covers, its size in pixels, and how many pixels a
+/// second it moves over the ground.
+@derive(Copy)
+pub struct View { x: i64, y: i64, step: i64, width: i64, height: i64, east: i64 = 0, south: i64 = 0 }
+
+/// A piece of a level, counted from the west and the north. The world goes on to both sides, so `column` can lie beyond it
+/// and says where to draw the piece. `soon` is in how many milliseconds it comes into view, and 0 if it is in view.
+@derive(Copy, Eq)
+pub struct Wanted { x: u32, y: u32, column: i64, soon: u32 }
+
+/// The level whose pieces are closest to their own size, at most by half a step larger or smaller.
+pub fn View.level(v: View) -> u32 {
+    let level = 0u32
+    // From one level to the next at the root of two, so between their squares at two.
+    while level < DEEPEST {
+        let wide = (WORLD >> level.to_i64()).to_f64() / (SHOWN * std.num.max(v.step, 1)).to_f64()
+        if wide * wide <= 2.0 { break }
+        level += 1
+    }
+    level
+}
+
+const AROUND: i64 = 260 // pixels around the view that are wanted also when it rests
+const AHEAD: i64 = 600 // milliseconds of the way that are wanted
+const FASTEST: i64 = 3000 // pixels a second. A faster view passes too much to load it all
+
+/// The pieces of a level in and around the view. Those in view come first, from the middle outwards, and then the others by
+/// when they are needed.
+pub fn View.pieces(v: View, level: u32, mut out: Vec<Wanted>) {
+    out.clear()
+    let wide = WORLD >> level.to_i64()
+    let step = std.num.max(v.step, 1)
+    let east = std.num.clamp(v.east, 0 - FASTEST, FASTEST)
+    let south = std.num.clamp(v.south, 0 - FASTEST, FASTEST)
+    let left = v.x - v.width * step / 2
+    let top = v.y - v.height * step / 2
+    let right = left + v.width * step
+    let bottom = top + v.height * step
+    let more = Edges { west: reach(0 - east), north: reach(0 - south), east: reach(east), south: reach(south) }
+    let last = (1i64 << level.to_i64()) - 1
+    for y in std.num.max(floored(top - more.north * step, wide), 0)..std.num.min(floored(bottom + more.south * step - 1, wide), last) + 1 {
+        for x in floored(left - more.west * step, wide)..floored(right + more.east * step - 1, wide) + 1 {
+            // How many pixels lie between the piece and the view on both axes.
+            let across = std.num.max(std.num.max(left - (x + 1) * wide, x * wide - right + 1), 0) / step
+            let down = std.num.max(std.num.max(top - (y + 1) * wide, y * wide - bottom + 1), 0) / step
+            let shown = (x + 1) * wide > left && x * wide < right && (y + 1) * wide > top && y * wide < bottom
+            let soon = if shown { 0i64 } else { std.num.max(std.num.max(until(across, if x * wide >= right { east } else { 0 - east }), until(down, if y * wide >= bottom { south } else { 0 - south })), 1) }
+            out.push(Wanted { x: (x & last).to_u32(), y: y.to_u32(), column: x, soon: soon.to_u32() })
+        }
+    }
+    // Insertion keeps the order of equals, and a screen has a few dozen pieces.
+    for i in 1..out.len() {
+        let one = out[i]
+        let j = i
+        while j > 0 && v.after(out[j - 1], one, wide) {
+            out[j] = out[j - 1]
+            j -= 1
+        }
+        out[j] = one
+    }
+}
+
+@derive(Copy)
+struct Edges { west: i64, north: i64, east: i64, south: i64 }
+
+/// How many pixels are wanted on a side towards which the view moves so fast.
+fn reach(speed: i64) -> i64 { AROUND + std.num.max(speed, 0) * AHEAD / 1000 }
+
+/// In how many milliseconds the view has come so many pixels further. It may turn at any time, so nothing is ever far off.
+fn until(pixels: i64, speed: i64) -> i64 { pixels * 1000 / std.num.max(speed, 400) }
+
+fn View.after(v: View, a: Wanted, b: Wanted, wide: i64) -> bool {
+    if a.soon != b.soon { return a.soon > b.soon }
+    v.away(a, wide) > v.away(b, wide)
+}
+
+fn View.away(v: View, n: Wanted, wide: i64) -> i64 {
+    let x = (n.column * wide + wide / 2 - v.x) / v.step
+    let y = (n.y.to_i64() * wide + wide / 2 - v.y) / v.step
+    x * x + y * y
+}
+
+/// The tile that a piece is painted from, `up` levels coarser than the best one there is, and which part of it. Tiles come
+/// down to level `finest`. A few levels up, one tile serves dozens of pieces and is nearly always there for a draft.
+pub fn source(level: u32, x: u32, y: u32, finest: u32, up: u32) -> Option<Piece> {
+    let own = std.num.min(level, finest)
+    if up > own { return .None }
+    let deeper = level - own + up
+    if deeper > 15 { return .None }
+    let mask = (1u32 << deeper) - 1
+    .Some(Piece { deeper, x: x & mask, y: y & mask, tile_x: x >> deeper, tile_y: y >> deeper })
+}

@@ -836,3 +836,80 @@ test "bands fit, also when the last one is short" {
         }
     }
 }
+
+priv fn at(x: f64, y: f64, zoom: u32, width: i64, height: i64) -> View {
+    View { x: (x * WORLD.to_f64()).to_i64(), y: (y * WORLD.to_f64()).to_i64(), step: (WORLD >> zoom.to_i64()) / SHOWN, width, height }
+}
+
+test "a view takes the level that fits its scale" {
+    for level in 0..19u32 {
+        let own = (WORLD >> level.to_i64()) / SHOWN
+        for (part, want) in [(1.0f64, 0i32), (1.40, 0), (0.72, 0), (1.42, 0 - 1), (0.70, 1)] {
+            let v = View { x: WORLD / 2, y: WORLD / 2, step: (own.to_f64() * part).to_i64(), width: 800, height: 600 }
+            assert v.level().to_i32() == std.num.max(level.to_i32() + want, 0)
+        }
+    }
+    assert View { x: 0, y: 0, step: 0, width: 800, height: 600 }.level() == DEEPEST
+}
+
+test "a view lists every piece that it shows, once, and from the middle" (seed: u64) {
+    let dice = seed * 6700417 + 9
+    let list: Vec<Wanted> = []
+    for _ in 0..40u64 {
+        let r = [0.0f64; 5]
+        for i in 0..5u64 {
+            dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            r[i] = (dice >> 40).to_f64() / 16777216.0
+        }
+        let v = at(r[0], r[1], 3 + (r[2] * 14.0).to_u32(), 300 + (r[3] * 1800.0).to_i64(), 300 + (r[4] * 900.0).to_i64())
+        v.east = ((r[3] - 0.5) * 9000.0).to_i64()
+        v.south = ((r[4] - 0.5) * 9000.0).to_i64()
+        let level = v.level()
+        let wide = WORLD >> level.to_i64()
+        v.pieces(level, mut list)
+        // Every corner and many places between have their piece, and it is in view.
+        for j in 0..9i64 {
+            for i in 0..9i64 {
+                let x = v.x - v.width * v.step / 2 + (v.width * v.step - 1) * i / 8
+                let y = v.y - v.height * v.step / 2 + (v.height * v.step - 1) * j / 8
+                if y < 0 || y >= WORLD { continue }
+                let found = [n for n in list if n.column == floored(x, wide) && n.y.to_i64() == y / wide]
+                assert found.len() == 1 && found[0].soon == 0
+                assert found[0].x.to_i64() == floored(x, wide) & (1i64 << level.to_i64()) - 1
+            }
+        }
+        for i in 1..list.len() {
+            assert list[i - 1].soon < list[i].soon || list[i - 1].soon == list[i].soon && v.away(list[i - 1], wide) <= v.away(list[i], wide)
+            // Nothing far away is asked for, however fast the view goes.
+            assert list[i].soon <= 1300
+        }
+        assert list.len() < 160
+    }
+}
+
+test "a moving view asks first for what lies ahead" {
+    let v = at(0.5, 0.5, 10, 1000, 800)
+    let list: Vec<Wanted> = []
+    v.pieces(10, mut list)
+    let rest = list.len()
+    v.east = 2000
+    v.pieces(10, mut list)
+    let ahead = [n for n in list if n.soon > 0 && n.column > 512]
+    let behind = [n for n in list if n.soon > 0 && n.column < 511]
+    assert list.len() > rest && ahead.len() > behind.len()
+    // The next column to the right comes before that to the left.
+    assert ahead[0].soon < behind[0].soon
+}
+
+test "a piece finds its tile, and coarser ones for a draft" {
+    // Level 17 has no tiles of its own. This one lies in 15/9651/12311 as part 1, 2 of 4.
+    let own = source(17, 38605, 49246, 15, 0) ?? Piece {}
+    assert own.deeper == 2 && own.tile_x == 9651 && own.tile_y == 12311 && own.x == 1 && own.y == 2
+    let far = source(17, 38605, 49246, 15, 3) ?? Piece {}
+    assert far.deeper == 5 && far.tile_x == 9651 >> 3 && far.tile_y == 12311 >> 3 && far.x == 38605 & 31 && far.y == 49246 & 31
+    assert source(2, 1, 1, 15, 3).is_none() && source(22, 0, 0, 6, 0).is_none()
+    // Both give the same ground, one of them only coarser.
+    for (x, y, tile_x, tile_y, deeper) in [(own.x, own.y, own.tile_x, own.tile_y, own.deeper), (far.x, far.y, far.tile_x, far.tile_y, far.deeper)] {
+        assert (tile_x << deeper) + x == 38605 && (tile_y << deeper) + y == 49246
+    }
+}

@@ -86,6 +86,26 @@ The alpha of water is 254 right at the shore and 0 from 80 pixels on. It falls w
 - Keep the picture straight. A browser that is told to premultiply it turns deep water black.
 - Moving water draws the screen again and again. Do that at 30 pictures a second, stop when none is in view, and stand still for people who ask for less motion.
 
+### Load what a view needs
+
+`View` says which pieces a screen needs, and `source` which tile each is painted from. Both only work it out. Whoever loads asks again in every frame and drops what is no longer on the list.
+
+```blood
+let view = map.View { x, y, step, width: 1080, height: 2400, east: 900, south: 0 } // the middle, units to a pixel, pixels a second
+view.pieces(view.level(), mut wanted)
+for piece in wanted { /* piece.soon is 0 in view, or the milliseconds until it is seen */ }
+let own = map.source(level, piece.x, piece.y, 15, 0)   // the best tile there is
+let draft = map.source(level, piece.x, piece.y, 15, 3) // three levels coarser, for the meantime
+```
+
+Pieces in view come first, from the middle outwards, then those ahead of a moving view. Load in this order:
+
+1. A few tiles from 8, 5 and 3 levels further up. One of them serves dozens of pieces, so there is nearly always something to paint a draft from.
+2. The own tiles of the pieces, and paint each draft again when its tile is there.
+3. Cancel what left the list, or a fast scroll fills the line with what nobody sees any more.
+
+Painting takes a few milliseconds and a tile a few hundred. In a browser over a line with 250 ms delay, dragging over Tokyo and Europe at 1,200 and 3,000 pixels a second left no empty screen. Without the first and third step it was up to 93%.
+
 ### Keep many pieces
 
 A piece of 512 × 512 pixels takes 1 MiB, and a screen needs dozens of them. `painted_blocks` in [Rend's block encoder](../tools/export/projects/src/blocks.blood) packs one in place to a quarter, as BC7 for desktops or as ASTC for phones and Apple's chips. `alpha_apart` moves the depth of water into a small texture of its own first, as BC4 or EAC. Together they take a byte and a half for a pixel with water and one without.
