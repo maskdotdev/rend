@@ -115,24 +115,27 @@ priv fn parted_rules(root: str, cwd: str, q: Query, compiler: str, current: str,
 
 /// Whether a picture failed because of the run and not because of its drawing.
 priv fn parted_played(message: str) -> bool {
-    message == PICTURE_DIVERGED || message.starts_with("The module stopped in rend_advance") || message.starts_with("Wasm refused rend_advance")
+    message == PICTURE_DIVERGED || message.starts_with("The module stopped in rend_advance") || message.starts_with("Wasm refused rend_advance") ||
+        // The view of a large world is native.
+        message.starts_with("The game stopped in rend_advance")
 }
 
-/// Pictures are played by the WebAssembly module, which knows only that the run went wrong. The native worker says where,
-/// as for a replay without a picture. When that one replays, the two builds disagree, which is a worse problem.
+/// Pictures are played by the WebAssembly module or the view of a large world, which know only that the run went wrong.
+/// The native worker says where, as for a replay without a picture. When that one replays, the two builds disagree,
+/// which is a worse problem.
 priv fn parted_picture(root: str, cwd: str, q: Query, compiler: str, message: str) -> Invalid
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     // The builds of the module and of the worker have names of their own, so --rules names no worker here.
     if !parted_played(message) || q.given.contains("rules") { return Invalid { message: message.clone() } }
     let exe = recording_build(root, q.project, compiler, .None) ?? return Invalid { message: message.clone() }
     let native: Result<std.json.Value, str> = try { .Ok(run_recording(root, exe, ["recording", q.file.clone(), "replay", "-", "-", "-", "-", "-", "-", "-"])?) } catch {
-        Invalid { message } => .Err(message)
+        Invalid { message: told } => .Err(told)
     }
     match native {
         .Err(told) => recording_advice(root, cwd, q, compiler, exe, told),
         // A module that stopped can also be the earlier build beside this one.
         .Ok(_) if message != PICTURE_DIVERGED && q.given.contains("against") => Invalid { message: message.clone() },
-        .Ok(_) => Invalid { message: "$message The native worker replays it as recorded, so the WebAssembly module plays these inputs differently\nCompare them with ./rend devices ${q.game} --recording ${parted_word(q.shown)}" },
+        .Ok(_) => Invalid { message: "$message The native worker replays it as recorded, so the build that draws plays these inputs differently\nCompare them with ./rend devices ${q.game} --recording ${parted_word(q.shown)}" },
     }
 }
 

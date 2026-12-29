@@ -82,6 +82,7 @@ test "parted: only a run that went wrong is asked about again" {
     assert parted_played(PICTURE_DIVERGED)
     assert parted_played("The module stopped in rend_advance: it divided by zero")
     assert parted_played("Wasm refused rend_advance")
+    assert parted_played("The game stopped in rend_advance: division_by_zero in moth:moth.step at src/moth.blood:9")
     for other in ["The module stopped in rend_draw: it divided by zero", "Wasm refused rend_draw", "out.png already exists", "Recording checksum does not match."] {
         assert !parted_played(other)
     }
