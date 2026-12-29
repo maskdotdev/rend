@@ -148,6 +148,7 @@ priv fn path_failure(kind: std.sys.IoKind, call: str, path: str) -> Invalid {
         .NotFound => "ENOENT: no such file or directory, $call '$path'",
         .NotDir => "ENOTDIR: not a directory, $call '$path'",
         .Denied => "EACCES: permission denied, $call '$path'",
+        .Exists => "EEXIST: file already exists, $call '$path'",
         .IsDir => "EISDIR: illegal operation on a directory, read",
         _ => "Could not $call '$path'",
     }

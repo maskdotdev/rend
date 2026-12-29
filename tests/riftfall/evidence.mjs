@@ -4,10 +4,10 @@ import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { project } from "../../tools/riftfall/build.mjs"
+import { project } from "./build.mjs"
 import { quadCamera } from "../../tools/pixels/camera.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
-import { machine, summary, Tape } from "../../tools/riftfall/world.mjs"
+import { machine, summary, Tape } from "./world.mjs"
 
 const fixed = x => Math.round(x * 1000) / 1000
 export function percentile(values, p) {
