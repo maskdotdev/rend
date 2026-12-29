@@ -27,10 +27,10 @@ painter.paint(ground, bytes, map.Piece { deeper: 1, x: 1, y: 0 }, 0x24495eff, ru
 | Field | What it says |
 | --- | --- |
 | `layer` | The layer of the tile |
-| `only` | What a thing has to say of itself, such as `"kind=park\|wood level>=2"`. A space means and, `\|` means or. `!=` also takes a thing that says nothing about it. True is 1 |
+| `only` | What a thing has to say of itself, such as `"kind=park\|wood level>=2"`. A space means and, `\|` means or. Numbers also take `<=` and `>=`. `!=` also takes a thing that says nothing about it. True is 1 |
 | `color` | `0xRRGGBBAA` |
-| `width` | Makes it a line of so many 256ths of a pixel. Without one, areas are filled |
-| `dash`, `gap` | Along the line, in 256ths of a pixel |
+| `width` | Makes it a line of so many 256ths of a pixel, up to 4096 pixels. Without one, areas are filled |
+| `dash`, `gap` | Along the line, in 256ths of a pixel. If both together are less than a pixel, the line is paler instead |
 | `round` | Whether a line ends round, by default yes |
 | `picture`, `share` | The number of a picture over the color, from 1, and how much of it shows, up to 256 |
 
@@ -55,9 +55,11 @@ On an i7-13700K under Linux, at 2048 × 2048 pixels for a whole tile (measured o
 
 | Tile, zoom 15 | Things read | Native | WebAssembly in V8, with reading the tile and the rules |
 | --- | ---: | ---: | ---: |
-| Midtown Manhattan | 3,003 | 16.0 ms | 20.2 ms |
-| Tokyo | 864 | 15.5 ms | 22.3 ms |
-| Central Park | 752 | 6.0 ms | 8.0 ms |
-| Open country | 15 | 1.0 ms | 1.6 ms |
+| Midtown Manhattan | 3,003 | 11.3 ms | 15.3 ms |
+| Tokyo | 864 | 11.5 ms | 14.6 ms |
+| Central Park | 752 | 4.3 ms | 5.4 ms |
+| Open country | 15 | 0.9 ms | 1.0 ms |
+
+A picture is painted in bands of at most 256 rows, every rule for one band and then the next. What is worked on stays in the cache that way, and a painter keeps about 1 MiB whatever the size of the picture.
 
 No phone has been measured yet.

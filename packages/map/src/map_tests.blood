@@ -338,7 +338,7 @@ test "rules find what they ask for" {
     let bytes = one(s)
     for (only, first, second) in [("", true, true), ("kind=park", true, false), ("kind=wood|parking", false, true), ("kind!=park", false, true),
         ("level<=3", true, false), ("level>=4", false, true), ("level=3|7", true, true), ("kind=park level=7", false, false),
-        ("name=park", false, false), ("name!=park", true, true), ("kind=par", false, false), ("level=park", false, false), ("  kind=park ", true, false)] {
+        ("name=park", false, false), ("name!=park", true, true), ("kind=par", false, false), ("level=park", false, false), ("  kind=park ", true, false), ("level=-", false, false), ("level>=-", false, false), ("level>=-1", true, true)] {
         let out = show(bytes, 16, Piece {}, [Rule { layer: "land", only: only.clone(), color: RED }], [])?
         assert (red(out[17]) == 255) == first && (red(out[25]) == 255) == second
     }
@@ -420,4 +420,105 @@ test "a second picture allocates nothing" {
     let before = std.perf.heap_allocs()
     p.paint(t, bytes.view_of(), Piece { deeper: 1, x: 1 }, 255, rules, [], mut out)
     assert std.perf.heap_allocs() == before
+}
+
+/// A feature whose pen makes the steps that are given, as they stand in the bytes.
+priv fn steps(says: Vec<u64>) -> std.bytes.Bytes {
+    let pen = std.bytes.Bytes.new()
+    for n in says { number(mut pen, n) }
+    let f = std.bytes.Bytes.new()
+    number(mut f, 24)
+    number(mut f, 2)
+    part(mut f, 4, pen)
+    let s = sketch("roads")
+    part(mut s.features, 2, f)
+    one(s)
+}
+
+test "steps of any size are refused and not added up" {
+    let t = tile()
+    // The largest steps there are, on their own and after each other, and just beyond what a tile may reach.
+    let all: Vec<Vec<u64>> = [[9, std.u64.MAX, 0, 10, 2, 2], [9, 0, std.u64.MAX - 1, 10, 2, 2], [9, 2, 2, 18, std.u64.MAX, 0, std.u64.MAX, 0],
+        [9, zigzag(64 * 4096 + 1), 0, 10, 2, 2], [9, zigzag(64 * 4096), 0, 10, 2, 0], [9, 2, 2, std.u64.MAX - 5, 2, 2]]
+    for says in all {
+        let refused = false
+        t.read(steps(says.clone()).view_of()) catch { Damaged { .. } => refused = true }
+        assert refused
+    }
+    t.read(steps([9, zigzag(0 - 64 * 4096), zigzag(64 * 4096), 10, 2, 0]).view_of())?
+    assert t.features() == 1
+}
+
+test "a dashed line that runs around the world costs no more than what shows" {
+    let s = sketch("rail")
+    draw(mut s, 2, [[0 - 260000, 2000, 260000, 2100]], "")
+    let bytes = one(s)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let p = painter(64)
+    let out = Vec.filled(64 * 64, 0u32)
+    let begun = std.perf.now_ns()
+    // At this depth the line is 4 million pixels long, and the second rule asks for a dash every 128th of a pixel.
+    for _ in 0..3u64 {
+        p.paint(t, bytes.view_of(), Piece { deeper: 10, x: 512, y: 512 }, 255,
+            [Rule { layer: "rail", color: RED, width: 500, dash: 300, gap: 300 }, Rule { layer: "rail", color: RED, width: 500, dash: 1, gap: 1 }], [], mut out)
+    }
+    assert (std.perf.now_ns() - begun) / 3 < 5000000
+}
+
+test "reading the next tile allocates nothing" {
+    let bytes = town()
+    let t = tile()
+    for _ in 0..2u64 { t.read(bytes.view_of())? }
+    let before = std.perf.heap_allocs()
+    let kept = [t.layers.len(), t.keys.len(), t.values.len(), t.tags.len(), t.ends.len(), t.points.len()]
+    t.read(bytes.view_of())?
+    assert std.perf.heap_allocs() == before
+    let now = [t.layers.len(), t.keys.len(), t.values.len(), t.tags.len(), t.ends.len(), t.points.len()]
+    for i in 0..6u64 { assert now[i] == kept[i] }
+}
+
+test "rows of any width are swept to their end" {
+    // A triangle under a line that takes 40 rows from the upper left to the right end, so each row crosses many pixels.
+    for side in [1u64, 2, 62, 63, 64, 65, 127, 128, 129, 1000, 2048, 4094, 4095, 4096] {
+        let c = cover(side)
+        let wide = side.to_i64() * 256
+        let deep = std.num.min(c.high, 40)
+        let high = deep.to_i64() * 256
+        let out = Vec.filled(side * deep, 0xff000000u32)
+        let ink = Ink { color: 0xffffffff, strength: 256, picture: [], width: 0, share: 0, left: 0, top: 0 }
+        for turned in [false, true] {
+            for (ax, ay, bx, by) in [(0i64, 0i64, wide, high), (wide, high, 0, high), (0, high, 0, 0)] {
+                if turned { c.edge(wide - bx, by, wide - ax, ay) } else { c.edge(ax, ay, bx, by) }
+            }
+            for pixel in mut out { pixel = 0xff000000 }
+            c.paint(ink, 0, mut out)
+            for y in 0..deep {
+                for i in 0..side {
+                    let x = if turned { side - 1 - i } else { i }
+                    let it = red(out[y * side + i])
+                    if (x + 1) * deep <= y * side { assert it == 255 } else if x * deep >= (y + 1) * side { assert it == 0 }
+                }
+            }
+        }
+        // It left nothing behind for the next shape.
+        for pixel in mut out { pixel = 0xff000000 }
+        c.paint(ink, 0, mut out)
+        for pixel in out { assert pixel == 0xff000000 }
+        for word in c.marks { assert word == 0 }
+        for x in 0..side { assert c.sums[x] == 0 }
+    }
+}
+
+test "bands fit, also when the last one is short" {
+    let bytes = town()
+    let art = leaves()
+    let pictures = [Picture { pixels: art.view_of(), width: 48 }]
+    let whole = show(bytes, 600, Piece { tile_x: 3, tile_y: 4 }, look(), pictures)?
+    for py in 0..2u32 {
+        for px in 0..2u32 {
+            let some = show(bytes, 300, Piece { deeper: 1, x: px, y: py, tile_x: 3, tile_y: 4 }, look(), pictures)?
+            for y in 0..300u32 { for x in 0..300u32 { assert some[(y * 300 + x).to_u64()] == whole[((py * 300 + y) * 600 + px * 300 + x).to_u64()] } }
+        }
+    }
 }

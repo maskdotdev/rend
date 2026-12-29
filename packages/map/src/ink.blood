@@ -22,7 +22,6 @@ fn solid(color: u32) -> u32 { OPAQUE | (color >> 24) | ((color >> 8) & 0xff00) |
 
 /// The row of the picture that lies under a row of what is painted.
 fn Ink.row(i: Ink, y: u64) -> [u32] {
-    if i.width == 0 { return i.picture[..0] }
     let at = (i.top + y) % (i.picture.len() / i.width) * i.width
     i.picture[at..at + i.width]
 }
@@ -30,21 +29,24 @@ fn Ink.row(i: Ink, y: u64) -> [u32] {
 @inline
 @overflow(wrap)
 fn Ink.over(i: Ink, texels: [u32], x: u64, much: u32, under: u32) -> u32 {
-    let out = blend(i.color, much * i.strength >> 8, under)
-    if texels.len() == 0 { return out }
-    lay(texels[(i.left + x) % texels.len()], much * i.share >> 8, out)
+    lay(texels[(i.left + x) % texels.len()], much * i.share >> 8, blend(i.color, much * i.strength >> 8, under))
 }
 
-/// Fills a stretch that is covered alike, beginning at `from`.
+/// Fills a stretch that is covered alike with the color.
 @overflow(wrap)
-fn Ink.stretch(i: Ink, texels: [u32], from: u64, much: u32, mut row: [u32]) {
+fn Ink.fill(i: Ink, much: u32, mut row: [u32]) {
     let k = much * i.strength >> 8
     if k == 256 {
         for pixel in mut row { pixel = i.color }
     } else if k != 0 {
         for pixel in mut row { pixel = blend(i.color, k, pixel) }
     }
-    if texels.len() == 0 { return }
+}
+
+/// And then with the picture, for a stretch that begins at `from`.
+@overflow(wrap)
+fn Ink.stretch(i: Ink, texels: [u32], from: u64, much: u32, mut row: [u32]) {
+    i.fill(much, mut row)
     let share = much * i.share >> 8
     let at = (i.left + from) % texels.len()
     let done = 0u64
