@@ -1,0 +1,11 @@
+// Starts the measurement in tools/export/projects/src/flow_time.blood, which explains it.
+namespace streaming
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { std.sys.Stdio.write_out(projects.flow_time(std.os.args())?)?; 0 } catch {
+            projects.Invalid { message } => { std.sys.Stdio.eprintln(message); 1 },
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot read this folder or write the table"); 1 },
+        }
+    }
+}

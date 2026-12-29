@@ -1,0 +1,377 @@
+// Plays the walk of flow_games.blood in real browsers while the card, the worker and the player misbehave:
+//
+//     REND_OS=darwin ./rend blood test tools/export/projects -k "streaming: "
+//
+// Every step has a time limit and an exact limit in bytes. The memory of the processes is printed next to them and never compared.
+namespace projects
+
+priv const FLOW_REST: u64 = 12 * SERVE_SECOND
+/// The budget, or two complete sets of levels while one replaces the other. At 8 MiB pressure asks for 1376256 + 327680 while
+/// 5570560 + 1376256 are shown.
+priv fn flow_most(budget: u64) -> u64 { if budget == 4 { 4 << 20 } else { 8650752 } }
+priv fn flow_view(budget: u64) -> Vec<u64> { if budget == 4 { [640, 360] } else { [960, 540] } }
+
+/// A page that plays. `name` says in every message where it went wrong, and `scene` is what it shows at rest.
+struct FlowPage { tab: str, name: str, budget: u64, meter: FlowMeter = FlowMeter {}, scene: Vec<u8> = [], rows: Vec<Vec<str>> = [], began: u64 = 0 }
+
+priv fn flow_visit(mut c: Chrome, file: str, name: str, budget: u64, more: str = "") -> FlowPage needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let tab = c.open(flow_view(budget), FLOW_PAGE)?
+    c.go(tab, "file://$file?test$more")?
+    c.until(tab, PAGE_READY, "ready")?
+    FlowPage { tab, name: name.clone(), budget }
+}
+
+fn FlowPage.press(p: FlowPage, mut c: Chrome, code: str, times: u64 = 1, ms: u64 = 0) needs { std.sys.Process } fails { Invalid } {
+    let _ = c.ask(p.tab, "flow.press(\"$code\", $times, $ms)")?
+}
+
+/// The base of each place that the plan asked for.
+fn FlowMeter.wants(m: FlowMeter) -> Vec<u64> {
+    [if m.plan[8 + 4 * i] == 6 || m.plan[8 + 4 * i] == 0 { FLOW_NONE } else { m.plan[10 + 4 * i].to_u64() } for i in 0..2u64]
+}
+
+/// Rest means that Blood has no more wishes, both places show what it asked for and nothing moved for a while.
+fn FlowPage.rest(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let end = std.sys.Clock.now() + FLOW_REST
+    let still = 0u64
+    let moved = 0u64
+    while still < 7 {
+        std.sys.Clock.sleep(std.time.millis(50))
+        c.meter(p.tab, mut p.meter)?
+        let calm = !p.meter.plan.is_empty() && p.meter.plan[129] == 0 && p.meter.world.len() == 5 && p.meter.wants() == p.meter.levels && moved == p.meter.moved
+        for i in 0..2u64 { if calm && p.meter.world[3 + i] != p.meter.plan[8 + 4 * i].to_u64() { calm = false } }
+        still = if calm { still + 1 } else { 0 }
+        moved = p.meter.moved
+        if std.sys.Clock.now() > end {
+            let shows = std.text.join(["$level" for level in p.meter.levels], ",")
+            fail flow_wrong("${p.name}, $what: still busy after 12 s, shows $shows, has ${p.meter.world.len()} words of the world")
+        }
+    }
+}
+
+fn FlowPage.expect(p: FlowPage, what: str, right: bool, wrong: str) fails { Invalid } { if !right { fail flow_wrong("${p.name}, $what: $wrong") } }
+
+fn FlowPage.begin(mut p: FlowPage, mut c: Chrome, what: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    c.meter(p.tab, mut p.meter)?
+    p.meter.begin(what)
+    p.began = std.sys.Clock.now()
+}
+
+/// What a step may do: move textures, nothing at all, show nothing for a while or end in another picture.
+@derive(Copy, Eq)
+enum FlowEnd { Moves, Still, Blank, Refused }
+
+/// Ends a step and compares what it did with what it may do.
+fn FlowPage.end(mut p: FlowPage, mut c: Chrome, may: FlowEnd) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let what = p.meter.phases[p.meter.phases.len() - 1].name.clone()
+    p.rest(mut c, what)?
+    p.meter.open = false
+    let phase = p.meter.phases[p.meter.phases.len() - 1].clone()
+    let plan = p.meter.plan.clone()
+    let resident = plan[7].to_u64()
+    let spares = plan[135].to_u64()
+    p.expect(what, may == .Blank || phase.blanks == 0, "a loaded picture was blank in ${phase.blanks} frames")?
+    p.expect(what, phase.peak <= flow_most(p.budget), "${phase.peak} bytes of textures, at most ${flow_most(p.budget)}")?
+    p.expect(what, resident + spares <= plan[6].to_u64(), "the plan passed its budget at rest")?
+    // After a refused format one place may keep its blocks. The plan then counts four times their size.
+    let same = may != .Refused
+    let right = if same { p.meter.bytes == resident + spares } else { p.meter.bytes <= resident + spares }
+    p.expect(what, right, "the card holds ${p.meter.bytes} bytes and the plan knows ${resident + spares}")?
+    p.expect(what, p.meter.queued() == 0, "a transfer was left behind")?
+    p.expect(what, may != .Still || phase.moved == 0, "moved a texture again")?
+    if same {
+        let now = html_unbase64(c.say(p.tab, "new Uint8Array(rendTest.pixels()).toBase64()")?) ?? []
+        p.expect(what, !now.is_empty(), "shows nothing")?
+        if p.scene.is_empty() { p.scene = now } else { p.expect(what, p.scene == now, "ends in another picture")? }
+    }
+    let reasons: Vec<str> = []
+    let overlap = 0u64
+    for each in phase.plans {
+        overlap = std.num.max(overlap, each.plan[137].to_u64())
+        for reason in flow_why(each) { if !core_among(reasons, reason) { reasons.push(reason.clone()) } }
+    }
+    p.rows.push([what, "${(std.sys.Clock.now() - p.began) / 1000000}", "${phase.moved}", "${phase.peak}", "$resident", "$spares", "$overlap", "${phase.queued}",
+        std.text.join(["$level" for level in p.meter.levels], ","), std.text.join(reasons, ", ")])
+}
+
+/// One step after the other, each with something that goes wrong.
+priv fn flow_faults(mut c: Chrome, file: str, name: str, budget: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let p = flow_visit(mut c, file, name, budget)?
+    p.rows.push(["step", "ms", "moved", "peak", "resident", "spares", "overlap", "queued", "levels", "why"])
+    p.press(mut c, "KeyX", 1, 50)?
+    p.begin(mut c, "open")?
+    p.press(mut c, "Space")?
+    p.end(mut c, .Moves)?
+    p.begin(mut c, "zoom and back")?
+    p.press(mut c, "KeyZ", 1, 400)?
+    p.press(mut c, "KeyZ")?
+    p.end(mut c, .Still)?
+    p.begin(mut c, "hide and return")?
+    let _ = c.ask(p.tab, "Object.defineProperty(document, \"hidden\", { configurable: true, get: () => true }), document.dispatchEvent(new Event(\"visibilitychange\"))")?
+    flow_sleep(600)
+    let _ = c.ask(p.tab, "delete document.hidden, document.dispatchEvent(new Event(\"visibilitychange\"))")?
+    p.end(mut c, .Still)?
+    p.begin(mut c, "resize and back")?
+    c.size(p.tab, [480, 270])?
+    flow_sleep(300)
+    c.size(p.tab, flow_view(budget))?
+    flow_sleep(300)
+    p.end(mut c, .Still)?
+    p.begin(mut c, "look in and out")?
+    p.press(mut c, "Space", 8, 250)?
+    p.end(mut c, .Still)?
+    p.begin(mut c, "memory refused")?
+    let _ = c.ask(p.tab, "flow.fault.memory = 1")?
+    p.press(mut c, "Space", 5, 300)?
+    c.meter(p.tab, mut p.meter)?
+    p.expect("memory refused", p.meter.met("memory") == 1, "nothing was refused")?
+    let _ = c.ask(p.tab, "dispatchEvent(new Event(\"pageshow\"))")?
+    p.end(mut c, .Moves)?
+    p.begin(mut c, "late and out of order")?
+    let _ = c.ask(p.tab, "flow.fault.late = [220, 25], 0")?
+    p.press(mut c, "Space", 4, 90)?
+    p.end(mut c, .Moves)?
+    p.expect("late and out of order", p.meter.met("late") > 0, "nothing was late")?
+    let _ = c.ask(p.tab, "flow.fault.late = null")?
+    p.begin(mut c, "reply with an error")?
+    let _ = c.ask(p.tab, "flow.fault.reply = 2")?
+    p.press(mut c, "Space", 5, 300)?
+    p.end(mut c, .Moves)?
+    p.expect("reply with an error", p.meter.met("reply") == 2, "${p.meter.met("reply")} replies failed")?
+    p.begin(mut c, "memory pressure")?
+    let _ = c.ask(p.tab, "dispatchEvent(new Event(\"memorypressure\"))")?
+    flow_sleep(500)
+    let _ = c.ask(p.tab, "dispatchEvent(new Event(\"pageshow\"))")?
+    p.end(mut c, .Moves)?
+    // Nothing can be shown while the card is away. Both places have to come back by themselves.
+    p.begin(mut c, "context lost")?
+    let _ = c.ask(p.tab, "(window.lost = $PAGE_CARD.getExtension(\"WEBGL_lose_context\")).loseContext()")?
+    flow_sleep(150)
+    let _ = c.ask(p.tab, "flow.say(\"returned\"), lost.restoreContext()")?
+    p.end(mut c, .Blank)?
+    let blank = (p.meter.blank - std.num.min(p.meter.returned, p.meter.blank)) / 1000
+    p.expect("context lost", blank < 3000, "blank for $blank ms after the context returned")?
+    p.begin(mut c, "block format refused")?
+    let _ = c.ask(p.tab, "flow.fault.upload = 1")?
+    p.press(mut c, "Space")?
+    p.end(mut c, .Refused)?
+    p.expect("block format refused", p.meter.met("upload") == 1 && p.meter.plan[4] == 0, "the plan still counts on blocks")?
+
+    // The same way without any block format from the start.
+    let plain = flow_visit(mut c, file, "$name without blocks", budget, "&plain")?
+    plain.press(mut c, "KeyX", 1, 50)?
+    plain.press(mut c, "Space", 11, 120)?
+    plain.rest(mut c, "at the end")?
+    let m = plain.meter.clone()
+    plain.expect("at the end", m.plan[4] == 0 && m.bytes == (m.plan[7] + m.plan[135]).to_u64(), "the card holds ${m.bytes} bytes and the plan knows ${m.plan[7] + m.plan[135]}")?
+    plain.expect("at the end", m.peak <= flow_most(budget) && m.blanks == 0, "${m.peak} bytes at most and ${m.blanks} blank frames")?
+    flow_say("$name, blank for $blank ms after a lost context, peak without blocks ${m.peak}", p.rows)
+}
+
+/// How many MiB each kind of process of Chromium uses. It is the only browser that names them.
+priv fn flow_processes(mut c: Chrome) -> Vec<str> needs { std.sys.Process } fails { Invalid } {
+    if c.kit { return ["", ""] }
+    let all = field(c.order("", "SystemInfo.getProcessInfo")?, "processInfo")
+    let out: Vec<str> = []
+    for kind in ["GPU", "renderer"] {
+        let ids: Vec<str> = []
+        for i in 0..all.len() { if explain_text(explain_item(all, i), "type") == kind { ids.push(explain_text(explain_item(all, i), "id")) } }
+        let sum = 0u64
+        for line in build_run("/bin/ps", ["-o", "rss=", "-p", std.text.join(ids, ",")], "/")?.out.split("\n") { sum += std.num.parse_u64(line.trim()) ?? 0 }
+        out.push("${sum / 1024}")
+    }
+    out
+}
+
+/// Three laps of 28 rooms. The same room has to hold the same textures after each.
+priv fn flow_leaks(mut c: Chrome, file: str, name: str, budget: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let p = flow_visit(mut c, file, name, budget)?
+    let rows: Vec<Vec<str>> = [["stop", "textures", "bytes", "made", "peak", "queued", "wasm", "GPU MiB", "page MiB"].to_vec()]
+    let first: Vec<u64> = []
+    let wrong: Vec<str> = []
+    p.press(mut c, "Space", 12, 60)?
+    for lap in 0..4u64 {
+        if lap > 0 { p.press(mut c, "Space", 28, 60)? }
+        p.rest(mut c, "lap $lap")?
+        let m = p.meter.clone()
+        let wasm = explain_number(c.ask(p.tab, "rendTest.stats().bytes")?)
+        let used = flow_processes(mut c)?
+        rows.push(["${m.world[1]}", "${m.textures.len()}", "${m.bytes}", "${m.made}", "${m.peak}", "${m.most}", "$wasm", used[0].clone(), used[1].clone()])
+        let now = [m.textures.len(), m.bytes, wasm].to_vec()
+        // The first lap fills the room that is left for textures without a place.
+        if lap == 1 { first = now } else if lap > 1 && first != now { wrong.push("$name, lap $lap: holds ${m.textures.len()} textures in ${m.bytes} bytes and a world in $wasm") }
+        p.expect("lap $lap", m.queued() == 0 && m.blanks == 0 && m.peak <= flow_most(budget), "${m.queued()} bytes left behind, ${m.blanks} blank frames, ${m.peak} bytes at most")?
+    }
+    flow_say("$name, the same room after each lap of 28 rooms", rows)
+    if !wrong.is_empty() { fail flow_wrong(std.text.join(wrong, "\n")) }
+}
+
+// ---- Recordings ----
+
+/// How a recording went without a card: the tick of each arrival, and how many ticks had other messages with it.
+priv struct FlowRun { hash: u32, order: Vec<(u64, FlowPicture)>, together: u64 }
+
+/// Plays a recording. Every arrival has to answer a request that still waits, once.
+priv fn flow_follow(mut w: FlowWorld, bytes: [u8]) -> FlowRun fails { Invalid } {
+    let tape = tape_open(tape_format(w.project), bytes)?
+    let first: Vec<u32> = [word for word in tape.data[tape.first..tape.until]]
+    w.reset(tape.seed, first)?
+    let run = FlowRun { hash: 0, order: [], together: 0 }
+    for tick in 0..tape.length.to_u64() {
+        let press = tape.input(tick.to_u32())
+        let batch: Vec<u32> = [word for word in tape.data[press.start..press.end]]
+        let open = w.open(false)
+        let (own, many) = w.heard(batch)
+        for i in 0..own.len() {
+            for other in own[..i] { if other == own[i] { fail flow_wrong("An arrival came twice in tick $tick") } }
+            let asked = false
+            for one in open { if one == own[i] { asked = true } }
+            if !asked { fail flow_wrong("In tick $tick file ${own[i].file} arrived without a request") }
+            run.order.push((tick, own[i]))
+        }
+        if !own.is_empty() && many > 1 { run.together += 1 }
+        w.step(press.keys, batch)?
+    }
+    run.hash = runs_hash(w.seat)
+    if run.hash != tape.final_hash { fail flow_wrong("The recording ends in ${run.hash} and says ${tape.final_hash}") }
+    run
+}
+
+/// 540 ticks in which a slow and a fast server take turns. Every arrival shares its tick with a new fact.
+priv fn flow_heard(mut w: FlowWorld) -> Vec<u8> fails { Invalid } {
+    let format = tape_format(w.project)
+    let tape = FlowTape {}
+    let asked = Map.new<str, u64>()
+    w.reset(1)?
+    for tick in 0..540u64 {
+        let run = tick >= 240 && tick < 300
+        let keys = if tick % (if run { 6 } else { 40 }) == 1 { 1u32 } else if tick % 90 == 50 { 2 } else { 0 }
+        let ready = w.arrived(w.open(true))
+        if !ready.is_empty() && tick % 7 != 3 && !run {
+            let name = std.text.join(["$word" for word in ready], ",")
+            let count = (asked.lookup(name) ?? 0) + 1
+            asked.insert(name, count)
+            if count < 5 { ready = [] }
+        }
+        let batch = if !ready.is_empty() || tick % 11 == 0 { w.told(tick.to_u32().wrapping_mul(2654435761), ready)? } else { [] }
+        w.step(keys, batch)?
+        tape.add(keys, batch, 1u32 << (32 - format.run))
+    }
+    tape.file(format, 1, runs_hash(w.seat))
+}
+
+/// Watches the recording under one budget and schedule of uploads. The page itself compares its last world and stops when it
+/// differs. Then the player takes over, and the new file has to start with every arrival of the old one in its order.
+priv fn flow_watch(mut c: Chrome, mut w: FlowWorld, file: str, name: str, budget: u64, fault: str, original: FlowRun) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let p = flow_visit(mut c, file, name, budget)?
+    let _ = c.ask(p.tab, "Object.assign(flow.fault, { $fault }), 0")?
+    let end = std.sys.Clock.now() + 60 * SERVE_SECOND
+    while c.ask(p.tab, "rendTest.stats().watching")?.as_bool() == .Some(true) {
+        let wrong = c.say(p.tab, "document.getElementById(\"failure\")?.textContent ?? \"\"")?
+        p.expect("the recording", wrong == "", wrong)?
+        p.expect("the recording", std.sys.Clock.now() < end, "takes longer than a minute")?
+        flow_sleep(100)
+    }
+    let played = explain_number(c.ask(p.tab, "rendTest.stats().played")?)
+    p.expect("the recording", played == 540, "played $played ticks")?
+    c.meter(p.tab, mut p.meter)?
+    let moved = p.meter.moved
+    p.press(mut c, "Space", 9, 160)?
+    p.press(mut c, "Space", 8, 60)?
+    flow_sleep(500)
+    c.press(p.tab, "v")?
+    let run = flow_follow(mut w, c.save()?)?
+    let same = run.order.len() > original.order.len() + 5
+    for i in 0..original.order.len() { if same && run.order[i] != original.order[i] { same = false } }
+    p.expect("taking over", same, "${run.order.len()} arrivals do not continue the ${original.order.len()} of the recording")?
+    ["$budget MiB", fault.clone(), "$moved", "${run.order.len()}", "${run.together}"]
+}
+
+// ---- The checks ----
+
+priv fn flow_browsers(run: |str, mut Chrome| -> Result<(), Invalid>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let wrong: Vec<str> = []
+    for engine in ["chromium", "webkit"] {
+        match try { chrome_open(engine)? } {
+            .Err(Invalid { message }) => wrong.push(message.clone()),
+            .Ok(c) => {
+                let done = run(engine, mut c)
+                let said = "${pond_said(done)}${chrome_close(move c)}"
+                if said != "" { wrong.push(said) }
+            },
+        }
+    }
+    if !wrong.is_empty() { fail flow_wrong(std.text.join(wrong, "\n")) }
+}
+
+/// Every browser walks under this budget. The walk never follows the order of `prefetch`, so every prediction is wrong.
+priv fn flow_walked(root: str, name: str, budget: u64, laps: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let file = "$root/.rend/qa/$name.html"
+    flow_built(root, flow_route(root, name, budget, ",\"prefetch\":[5,1,4,2]")?, file)?
+    flow_browsers({ engine, c => try {
+        if laps { flow_leaks(mut c, file, "$engine $budget MiB", budget)? } else { flow_faults(mut c, file, "$engine $budget MiB", budget)? }
+    } })?
+}
+
+priv fn flow_replayed(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let world = flow_world(root, flow_route(root, "flowheard", 4, "", true)?)?
+    let bytes = flow_heard(mut world)?
+    let run = flow_follow(mut world, bytes)?
+    // A tick has one message with all of its arrivals.
+    let ticks = 0u64
+    for i in 0..run.order.len() { if i == 0 || run.order[i].0 != run.order[i - 1].0 { ticks += 1 } }
+    let said = "540 ticks, ${run.order.len()} arrivals, ${run.together} ticks with facts and arrivals, hash ${run.hash}"
+    if run.hash != 3064609420 || run.together <= 8 || run.together != ticks { fail flow_wrong(said) }
+    std.sys.Stdio.eprintln(said)
+    for budget in [4u64, 8, 64] { flow_built(root, flow_route(root, "flowheard", budget, "", true)?, "$root/.rend/qa/flowheard-$budget.html", bytes)? }
+    flow_browsers({ engine, c => try {
+        let rows: Vec<Vec<str>> = [["budget", "fault", "moved", "arrivals", "together"].to_vec()]
+        for (budget, fault) in [(4u64, "late: null"), (8, "late: [150, 10]"), (64, "late: [5, 120]"), (4, "late: [60, 60], memory: 1")] {
+            rows.push(flow_watch(mut c, mut world, "$root/.rend/qa/flowheard-$budget.html", "$engine $budget MiB", budget, fault, run)?)
+        }
+        flow_say("$engine, one recording under different budgets and schedules", rows)
+    } })?
+}
+
+@tag("browser") @timeout(ms: 300000)
+test "streaming: faults leave the picture and the budget of 4 MiB alone" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        assert pond_said(try { flow_walked(root, "flowfour", 4, false)? }) == ""
+    }
+}
+
+@tag("browser") @timeout(ms: 300000)
+test "streaming: faults leave the picture and the budget of 8 MiB alone" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        assert pond_said(try { flow_walked(root, "floweight", 8, false)? }) == ""
+    }
+}
+
+@tag("browser") @timeout(ms: 300000)
+test "streaming: the same room holds the same textures after every lap" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        assert pond_said(try { flow_walked(root, "flowlaps", 8, true)? }) == ""
+    }
+}
+
+@tag("browser") @timeout(ms: 300000)
+test "streaming: a recording ends in the same world under every budget and schedule" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        assert pond_said(try { flow_replayed(root)? }) == ""
+    }
+}
+
+@tag("browser") @timeout(ms: 120000)
+test "streaming: Foxfire's pilot runs through five rooms as before" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let world = flow_world(root, flow_foxfire(root, "flowfox", 4)?)?
+        let run = flow_follow(mut world, flow_pilot(mut world)?)?
+        assert run.hash == 2226095632
+    }
+}
