@@ -69,56 +69,6 @@ export function quadShader(text, pages, clips = false, outlines = true, fontFirs
   })
 }
 
-// Check the source header. Color downloads keep the file, font downloads carry its packed alpha.
-export function checkPictureFile(file, bytes) {
-  const bad = () => { throw Error(`Supply a valid still PNG or WebP at ${file}.`) }
-  if (bytes.length > 12 << 20) throw Error(`Reduce ${file} to at most 12 MiB`)
-  if (bytes.length < 25) bad()
-  let width, height
-  if (file.endsWith(".png")) {
-    if (bytes.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452" ||
-        bytes.toString("hex", bytes.length - 12) !== "0000000049454e44ae426082") bad()
-    width = bytes.readUInt32BE(16)
-    height = bytes.readUInt32BE(20)
-  } else {
-    if (bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.readUInt32LE(4) + 8 !== bytes.length ||
-        bytes.toString("ascii", 8, 12) !== "WEBP" || bytes.readUInt32LE(16) > bytes.length - 20) bad()
-    const type = bytes.toString("ascii", 12, 16)
-    if (type === "VP8 " && bytes.length >= 30 && bytes.readUIntBE(23, 3) === 0x9d012a) {
-      width = bytes.readUInt16LE(26) & 16383
-      height = bytes.readUInt16LE(28) & 16383
-    } else if (type === "VP8L" && bytes[20] === 0x2f) {
-      const bits = bytes.readUInt32LE(21)
-      width = 1 + (bits & 16383)
-      height = 1 + (bits >>> 14 & 16383)
-    } else if (type === "VP8X" && bytes.length > 30 && !(bytes[20] & 2)) {
-      width = 1 + bytes.readUIntLE(24, 3)
-      height = 1 + bytes.readUIntLE(27, 3)
-    } else bad()
-  }
-  if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
-    throw Error(`Make both sides of ${file} multiples of 8 up to 4096.`)
-  }
-  return { width, height }
-}
-
-// Same eligibility as Blood's progressive encoder. The policy receives only
-// area, block alignment and whether a separately loadable mip exists.
-export function pictureArea(file, bytes = pictureBytes(file)) {
-  const { width, height } = checkPictureFile(file, bytes)
-  const area = width * height
-  if (width % 32 || height % 32) return area
-  return area + (area >= 65536 ? 0xc0000000 : 0x40000000)
-}
-
-export function pictureBytes(file) {
-  const path = join(root, file)
-  if (realpathSync(path) !== path) throw Error(`Supply a picture at ${file} without links.`)
-  const bytes = read(file)
-  checkPictureFile(file, bytes)
-  return bytes
-}
-
 // One PNG as before, or a count and one byte length per PNG, all little-endian, then the PNGs.
 export function packAtlas(pages) {
   if (pages.length < 1 || pages.length > 14) throw Error("Supply 1 to 14 pages for the atlas.")
