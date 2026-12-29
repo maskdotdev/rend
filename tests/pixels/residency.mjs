@@ -1,8 +1,9 @@
-// The two players use the same Blood policy, outside the game module.
+// The two presenters use the same Blood policy, outside the game world.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { test } from "node:test"
-import { streamModule, stripModule } from "../../tools/pixels/build.mjs"
+import { test, after } from "node:test"
+import { adaptiveWalk } from "./adaptive-walk.mjs"
+import { streamModule, stripModule, wasm } from "../../tools/pixels/build.mjs"
 
 async function planner(path) {
   const { instance: { exports: api } } = await WebAssembly.instantiate(readFileSync(await path))
@@ -16,11 +17,36 @@ async function planner(path) {
   }
 }
 
-for (const [name, build] of [
-  ["portable", () => streamModule("scalar",true,true,true)],
-  ["web", () => stripModule(true,true,true)],
-]) {
-  const path = await build()
+const browser = await wasm(adaptiveWalk({after}).project)
+const portable = await streamModule("scalar",true,true,true)
+const decoder = await stripModule(true,true,true)
+
+test("the web presenter alone schedules residency and agrees with every portable history word", async () => {
+  const worker = new WebAssembly.Module(readFileSync(decoder))
+  assert(!WebAssembly.Module.exports(worker).some(e => e.name === "rend_residency"))
+  const plans = await Promise.all([portable,browser].map(async file => {
+    const { instance:{ exports:api } } = await WebAssembly.instantiate(readFileSync(file))
+    const at = api.blood_alloc(512,16)
+    const words = new Uint32Array(api.memory.buffer, at, 128)
+    words.fill(0)
+    return { words, run:() => api.rend_residency(at,128) }
+  }))
+  let seed = 42
+  const pick = n => (seed = (Math.imul(seed,1664525)+1013904223) >>> 0) % n
+  for (let i = 0; i < 4096; ++i) {
+    const header = [13,1+pick(512),pick(33554433),+!pick(10),+!pick(5),pick(35)]
+    for (const {words} of plans) words.set(header)
+    for (let place = 0; place < 13; place++) {
+      const file = pick(3) ? pick(33)+1 : 0
+      const area = file ? [0x40000,0xc0400000,0x80100000,0xc0100000][file%4] : 0
+      for (const {words} of plans) words.set([file,area],8+4*place)
+    }
+    assert.equal(plans[0].run(),plans[1].run())
+    assert.deepEqual(plans[0].words,plans[1].words)
+  }
+})
+
+for (const [name, path] of [["portable",portable],["web",browser]]) {
   test(name+" pays for complete physical chains, reducing detail on pressure and restoring it", async () => {
     const plan = await planner(path)
     const m = 1 << 20
@@ -53,11 +79,7 @@ for (const [name, build] of [
   })
 }
 
-for (const [name, build] of [
-  ["portable", () => streamModule("scalar",true,true,true)],
-  ["web", () => stripModule(true,true,true)],
-]) {
-  const path = await build()
+for (const [name, path] of [["portable",portable],["web",decoder]]) {
   test(name+" compact refinements equal the retained bytes of a full BC3, ETC2 or ASTC encode", async () => {
     const {instance:{exports:api}} = await WebAssembly.instantiate(readFileSync(path))
     const width=128, capacity=width*64*85/64+4608, size=4*capacity

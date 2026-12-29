@@ -8,7 +8,7 @@ import { spawn } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { streamSources, streamBridge, blockBridge, policyBridge, openingSource, uploadSource } from "./stream.mjs"
+import { streamSources, streamBridge, blockBridge, presenterFiles, presenterBridge } from "./stream.mjs"
 import { natives } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
@@ -213,13 +213,15 @@ export async function compile(project, dir, target, developer = false, room = jo
   if (files.has(join(at, "src", generated))) throw Error(`${generated} is reserved for the generated session`)
   const main = { ...packages[0] }, homes = packages.map(({ at }) => at)
   const stream = !module && project.pictures
-  if (stream) {
+  const adaptive = project.pictures?.residencyMiB
+  if (stream || adaptive) {
     const library = { name: "image_stream", deps: [] }, folder = "platform/stream"
     if (packages.some(p => p.name === library.name || p.at === folder)) throw Error("image_stream belongs to the picture loader")
     main.deps = [...main.deps, library]
     homes.push(folder)
     files.set(join(folder, "package.blood"), manifest(library))
-    for (const [file, text] of streamSources(stream.blocks, stream.bake, stream.residencyMiB)) files.set(join(folder, file), text)
+    if (stream) for (const [file, text] of streamSources(stream.blocks, stream.bake, adaptive)) files.set(join(folder, file), text)
+    if (adaptive) for (const file of presenterFiles(target)) files.set(file, readFileSync(join(root, file), "utf8"))
   }
   if (developer === "press") {
     // Only this one file. The rest of the worker needs threads and a clock.
@@ -271,9 +273,8 @@ export async function compile(project, dir, target, developer = false, room = jo
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}` +
       (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
 
-    writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target) + (stream ? streamBridge : "") + (stream?.blocks ? blockBridge : "") + (stream?.residencyMiB ? policyBridge : "") +
-      (project.pictures?.residencyMiB && target !== "portable" ? uploadSource() : "") +
-      (project.pictures?.residencyMiB ? openingSource(target === "web") : ""))
+    writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target) +
+      (stream ? streamBridge : "") + (stream?.blocks ? blockBridge : "") + (adaptive ? presenterBridge(target) : ""))
 
     mkdirSync(out, { recursive: true })
     if (module) {

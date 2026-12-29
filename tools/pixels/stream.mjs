@@ -24,40 +24,61 @@ pub fn rend_blocks(mut pixels: [u32], w: u32, h: u32, y: u32, format: u32) -> u3
 }
 `
 
-export const clearsFile = "platform/stream/src/clears.blood"
-export const openingFile = "platform/stream/src/opening.blood"
-export function openingSource(web) {
-  const plan = readFileSync(join(root, clearsFile), "utf8").replace("namespace image_stream", "")
-    .replace("pub fn opening(", '@export("rend_opening")\npub fn rend_opening(')
-  if (!web) return plan
-  return plan + readFileSync(join(root, openingFile), "utf8").replace("namespace image_stream", "")
-    .replace("pub fn link_wait(", '@export("rend_link_wait")\npub fn rend_link_wait(')
-    .replace("pub fn black_page(", '@export("rend_black_page")\npub fn rend_black_page(')
-}
-
+const clearsFile = "platform/stream/src/clears.blood"
+const openingFile = "platform/stream/src/opening.blood"
 export const uploadFile = "platform/stream/src/upload.blood"
-// Compile this scalar function directly into the presenter-facing module.
-// It has no pointers into the world or the decoder's private memory.
-export function uploadSource() {
-  return readFileSync(join(root, uploadFile), "utf8").replace("namespace image_stream", "")
-    .replace("pub fn detail_wait(", '@export("rend_detail_wait")\npub fn rend_detail_wait(')
-    .replace("pub fn upload(", '@export("rend_upload")\npub fn rend_upload(')
+export const policyFile = "platform/stream/src/residency.blood"
+export const detailFile = "platform/stream/src/detail.blood"
+
+// Stage complete files under image_stream. Private helper names must
+// never become declarations in a game's namespace. The native decoder
+// already includes the planner and the refinement encoder.
+export function presenterFiles(target) {
+  if (target === "portable") return [clearsFile]
+  if (target === "web") return [clearsFile, uploadFile, openingFile, policyFile]
+  return [clearsFile, uploadFile]
 }
 
-export const policyFile = "platform/stream/src/residency.blood"
-export const policyBridge = `
+const openingBridge = `
+@export("rend_opening")
+pub fn rend_opening(words: [u32], mut plan: [u32], w: u32, h: u32) -> u32 {
+    image_stream.opening(words,mut plan,w,h)
+}
+`
+const scheduleBridge = `
+@export("rend_upload")
+pub fn rend_upload(state: u32, bytes: u32, busy: u32, gap: u32, blocks: u32) -> u32 {
+    image_stream.upload(state,bytes,busy,gap,blocks)
+}
+
+@export("rend_detail_wait")
+pub fn rend_detail_wait(pending: u32, frames: u32) -> u32 { image_stream.detail_wait(pending,frames) }
+
 @export("rend_residency")
 pub fn rend_residency(mut plan: [u32]) -> u32 { image_stream.residency(mut plan) }
+`
+const webBridge = `
+@export("rend_link_wait")
+pub fn rend_link_wait(polls: u32, query: u32) -> u32 { image_stream.link_wait(polls,query) }
 
+@export("rend_black_page")
+pub fn rend_black_page(file: [u8]) -> u32 { image_stream.black_page(file) }
+`
+const detailBridge = `
 @export("rend_detail")
 pub fn rend_detail(mut pixels: [u32], w: u32, h: u32, row: u32, format: u32, base: u32) -> u32 {
     image_stream.detail(mut pixels,w,h,row,format,base)
 }
 `
 
+export function presenterBridge(target) {
+  if (target === "portable") return openingBridge
+  return openingBridge + scheduleBridge + (target === "web" ? webBridge : detailBridge)
+}
+
 export function streamSources(blocks = false, baked = false, adaptive = false) {
   const files = new Map()
-  for (const source of [...streamFiles, ...(adaptive ? [policyFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])]) {
+  for (const source of [...streamFiles, ...(adaptive ? [policyFile, detailFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])]) {
     const text = readFileSync(join(root, source), "utf8").replace(/^namespace projects/, "namespace image_stream")
     const load = "if codec == 17 || codec == 19 { return baked_strip(data,mut out,w,h,index,codec) }"
     files.set("src/" + source.split("/").at(-1), text.replace("// @BAKED@", baked ? load : ""))

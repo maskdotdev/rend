@@ -2,10 +2,9 @@
 // the browser build. No timer, game input or GPU needed for policy tests.
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { readGame } from "../../tools/export/project.mjs"
-import { root, wasm, streamModule } from "../../tools/pixels/build.mjs"
+import { readFileSync } from "node:fs"
+import { adaptiveWalk } from "./adaptive-walk.mjs"
+import { wasm, streamModule } from "../../tools/pixels/build.mjs"
 import { opened, packPackets } from "../../tools/pixels/packet-art.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { yieldDetail } from "../../platform/web/pictures.mjs"
@@ -156,14 +155,7 @@ test("the default stream ships without the optional scheduler", async () => {
 })
 
 test("the exported browser presenter and standalone scalar decoder choose identical grants", async t => {
-  mkdirSync(join(root,".rend/qa"),{recursive:true})
-  const dir = mkdtempSync(join(root,".rend/qa/upload-")), home = join(dir,"walk")
-  t.after(() => rmSync(dir,{recursive:true,force:true}))
-  cpSync(join(root,"tests/games/walk"),home,{recursive:true})
-  const manifest = join(home,"export.json"), config = JSON.parse(readFileSync(manifest))
-  Object.assign(config.pictures,{blocks:true,bake:true,mipFirst:true,residencyMiB:8})
-  writeFileSync(manifest,JSON.stringify(config))
-  const project = readGame(home)
+  const { dir, project } = adaptiveWalk(t)
   const {instance:{exports:game}} = await WebAssembly.instantiate(readFileSync(await wasm(project)))
   const reference = await quadPainter()
   await t.test("Blood accepts only pixel-exact opaque opening lists", () => checkOpening(game,reference))

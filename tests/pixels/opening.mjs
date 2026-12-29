@@ -130,6 +130,56 @@ async function decodeOverlap(browser, url, mode) {
   } finally { await page.close() }
 }
 
+// A decoder should already be able to compile while getContext blocks.
+// Even a title that never asks for a picture must release the blob URL.
+async function decoderOverlap(browser, url, mode) {
+  const page = await browser.newPage()
+  try {
+    await page.addInitScript(mode => {
+      const surface = HTMLCanvasElement.prototype, get = surface.getContext
+      const revoke = URL.revokeObjectURL
+      let script
+      window.log = { calls:[], revoked:0, stopped:0, plans:0 }
+      surface.getContext = function(type) {
+        if (this.id === "game" && type === "webgl2" && !log.calls.includes("context")) log.calls.push("context")
+        return get.apply(this,arguments)
+      }
+      URL.revokeObjectURL = function(url) {
+        if (url === script) log.revoked++
+        return revoke.call(this,url)
+      }
+      window.Worker = class extends Worker {
+        constructor(url) {
+          script = url
+          log.calls.push("decoder")
+          if (mode === "constructor") throw Error("Rejected decoder")
+          super(url)
+        }
+        postMessage(data) {
+          if (data.place === -2 || data.plan) log.plans++
+          return super.postMessage(...arguments)
+        }
+        terminate() { log.stopped++; super.terminate() }
+      }
+      if (mode === "module") WebAssembly.instantiate = async () => { throw Error("Rejected game") }
+    },mode)
+    await page.goto(url)
+    if (mode === "play") {
+      await page.waitForFunction(() => !failure.hidden || window.rendTest && log.revoked)
+      await page.keyboard.press("Space")
+      await page.waitForFunction(() => !failure.hidden || rendTest.snapshot()[2] === 2)
+      assert.equal(await page.locator("#failure").textContent(),"")
+    } else {
+      await page.waitForFunction(() => !failure.hidden)
+      assert.match(await page.locator("#failure").textContent(),mode === "module" ? /Rejected game/ : /Rejected decoder/)
+    }
+    assert.deepEqual(await page.evaluate(() => log), {
+      calls:mode === "constructor" ? ["decoder"] : ["decoder","context"],
+      revoked:1, stopped:Number(mode === "module"), plans:0,
+    })
+  } finally { await page.close() }
+}
+
 // A real player has a non-preserving drawing buffer and a ResizeObserver.
 // A successful readPixels before its first refresh cannot prove that a
 // player can see the picture while the shader job is outstanding.
@@ -244,6 +294,7 @@ try {
       await verify(browser,url,ref,171,80,"lose")
       await verify(browser,url,ref,128,64,"error")
       await resize(browser,url)
+      for (const mode of ["play","module","constructor"]) await decoderOverlap(browser,url,mode)
       console.log(engine.name(),"image and shader overlap, exact clear, scissor, letterbox and shader pixels, lost and rejected links")
     } finally { await browser.close() }
   }

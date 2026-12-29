@@ -33,6 +33,7 @@ const SHARPEST = 1920; // pixels on the longer side of a picture that a GPU draw
 const PAD_DEAD = 0.45, PAD_BUTTONS = 0xfff; // every button except the directional pad
 
 const canvas = document.getElementById("game");
+const decoder = @VARIANTS@ && document.getElementById("decoder");
 const failure = document.getElementById("failure");
 const app = document.getElementById("app");
 
@@ -759,6 +760,7 @@ function install({ game: next, at, size }, paths) {
 const listeners = new AbortController();
 
 function fail(cause) {
+  if (@VARIANTS@) decoder?.close?.();
   if (@MUSIC@) music?.pause();
   cancelAnimationFrame(raf);
   listeners.abort();
@@ -893,6 +895,7 @@ function sharpen() {
 }
 
 async function start() {
+  if (@VARIANTS@) decoder.remove();
   // Pixel games send frames from the CPU. A test and a preview read the picture back.
   if (!@QUADS@) {
     context = canvas.getContext("2d", { alpha: false, willReadFrequently: !@PACKETS@ || testing || @PREVIEW@ });
@@ -925,7 +928,12 @@ async function start() {
     form = createForm(project, stage, canvas, listen, () => { down.clear(); release(); });
     formAt = allocate(form.size);
   }
-  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); }, game.rend_upload, @VARIANTS@ && game.rend_detail_wait);
+  if (@VARIANTS@) {
+    if (decoder.failure) throw Error(decoder.failure);
+    decoder.worker.onerror = event => fail(Error(event.message || "The picture decoder stopped"));
+  }
+  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); },
+    @VARIANTS@ && { game, at:allocate(128), worker:decoder.worker });
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, listen, route));
   if (project.art) await unpackArt(await images);
   else artAt = allocate(1);

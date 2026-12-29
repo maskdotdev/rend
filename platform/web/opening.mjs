@@ -2,6 +2,27 @@
 // belong to Blood. All handles, timers and surface dimensions stay here.
 import { fit } from "./quads.mjs"
 
+// The packer places this self-contained function ahead of the game bundle.
+// The inert script tag owns the decoder until the player takes it.
+export function startDecoder(tag) {
+  let url = URL.createObjectURL(new Blob([tag.textContent], { type:"text/javascript" }))
+  tag.textContent = ""
+  function release() {
+    if (url) URL.revokeObjectURL(url)
+    url = null
+  }
+  try {
+    const worker = tag.worker = new Worker(url)
+    // WebKit may still be reading the blob when the constructor returns.
+    worker.addEventListener("message", event => {
+      if (event.data === 0) event.stopImmediatePropagation()
+      release()
+    }, { once:true })
+    worker.onerror = event => { tag.failure = event.message || "Cannot start the picture decoder" }
+    tag.close = () => { release(); worker.terminate(); tag.close = null }
+  } catch (error) { release(); throw error }
+}
+
 export function firstFrame(game, words, scratch, redraw) {
   function paint(gl) {
     const across = gl.drawingBufferWidth, down = gl.drawingBufferHeight

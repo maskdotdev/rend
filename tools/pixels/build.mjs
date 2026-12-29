@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { streamFiles, streamSources, policyFile, clearsFile, openingFile, uploadFile, uploadSource, blockFile, restoreFile, inflateFile } from "./stream.mjs"
+import { streamFiles, streamSources, policyFile, detailFile, presenterFiles, uploadFile, blockFile, restoreFile, inflateFile } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
@@ -115,8 +115,7 @@ async function blood(project, target, files, tools, developer = false, outside =
   const stream = project.pictures && !["portable", "web"].includes(target)
   const adaptive = project.pictures?.residencyMiB
   const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session),
-    ...(stream ? streamFiles : []), ...(stream && adaptive ? [policyFile] : []), ...(adaptive ? [clearsFile] : []),
-    ...(adaptive && target !== "portable" ? [uploadFile] : []), ...(target === "web" && adaptive ? [openingFile] : []),
+    ...(stream ? streamFiles : []), ...(stream && adaptive ? [policyFile, detailFile] : []), ...(adaptive ? presenterFiles(target) : []),
     ...(stream && project.pictures.blocks ? [blockFile] : []), ...(stream && project.pictures.bake ? [restoreFile] : []), ...(developer === "press" ? [players] : [])],
     JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood-path", ...tools()))
   return cached(project, target, key, async dir => {
@@ -163,7 +162,7 @@ export async function streamModule(target = "scalar", blocks = false, baked = fa
   const tools = intel ? ["xcrun clang --version", "xcrun --show-sdk-path"] : native ? [] : [ld + " --version"]
   const env = win ? windows("aarch64") : {}
   const inputs = win ? ["tools/lib/natives.mjs", "tools/lib/mingw.sh"] : []
-  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...inputs, ...streamFiles, ...(adaptive ? [policyFile, uploadFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])],
+  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...inputs, ...streamFiles, ...(adaptive ? [policyFile, detailFile, uploadFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])],
     toolchain("./rend blood-path", ...tools) + (env.LIB ?? ""))
   const file = intel ? "stream.dylib" : win ? "stream.dll" : native ? "decode.a" : "decode.wasm"
   const dir = await cached({ name: "image_stream", title: "Stream decoder" }, target, key, dir => {
@@ -171,7 +170,9 @@ export async function streamModule(target = "scalar", blocks = false, baked = fa
     mkdirSync(join(cwd, "src"), { recursive: true })
     writeFileSync(join(cwd, "workspace.blood"), 'Workspace { members: ["."] }')
     writeFileSync(join(cwd, "package.blood"), 'Package { name: "image_stream", caps: [], entry: "image_stream.unpack", ffi: Ffi { symbols: ["rend_*"] } }')
-    if (adaptive) writeFileSync(join(cwd,"src/upload.blood"), "namespace image_stream\n" + uploadSource())
+    if (adaptive) writeFileSync(join(cwd, "src/upload.blood"), read(uploadFile).toString()
+      .replace(/^pub fn detail_wait\(/m, '@export("rend_detail_wait")\npub fn detail_wait(')
+      .replace(/^pub fn upload\(/m, '@export("rend_upload")\npub fn upload('))
     for (const [name, source] of streamSources(blocks, baked, adaptive)) {
       writeFileSync(join(cwd, name), source.replace(/^pub fn residency\(/m, '@export("rend_residency")\npub fn residency(')
         .replace(/^pub fn detail\(/m, '@export("rend_detail")\npub fn detail(')
@@ -198,7 +199,7 @@ export async function streamModule(target = "scalar", blocks = false, baked = fa
 export async function stripModule(blocks = false, baked = false, adaptive = false) {
   const source = "platform/web/strip", ld = linker()
   const shared = "tools/export/projects/src/packet_levels.blood"
-  const key = () => digest(["rend", "tools/pixels/build.mjs", shared, ...(adaptive ? [policyFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [inflateFile, restoreFile] : []), ...list(source, /\.blood$/)],
+  const key = () => digest(["rend", "tools/pixels/build.mjs", shared, ...(adaptive ? [detailFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [inflateFile, restoreFile] : []), ...list(source, /\.blood$/)],
     toolchain("./rend blood-path", ld + " --version"))
   const dir = await cached({ name: "strips", title: "Picture strips" }, "web", key, dir => {
     const cwd = join(dir, "build")
@@ -208,8 +209,7 @@ export async function stripModule(blocks = false, baked = false, adaptive = fals
       copyFileSync(here(file), target)
     }
     if (adaptive) {
-      writeFileSync(join(cwd, "src/residency.blood"), read(policyFile).toString().replace("namespace image_stream", "namespace strip")
-        .replace(/^pub fn residency\(/m, '@export("rend_residency")\npub fn residency(')
+      writeFileSync(join(cwd, "src/detail.blood"), read(detailFile).toString().replace("namespace image_stream", "namespace strip")
         .replace(/^pub fn detail\(/m, '@export("rend_detail")\npub fn detail('))
     }
     if (blocks) {
@@ -385,11 +385,11 @@ function minify(dir, source) {
 
 // The two offline payloads are independent. A verifier can unpack the code
 // and assets without running any page script.
-function bootstrap(source, context) {
+function bootstrap(source, opening) {
   // The adaptive loader runs before context creation. Avoid building a
   // JS string and iterating once per byte on browsers with a byte decoder.
   const packed = pack(Buffer.from(source))
-  const decode = context ? `const encodedHost="${packed}"
+  const decode = opening ? `const encodedHost="${packed}"
 let bytes
 if(Uint8Array.fromBase64)bytes=Uint8Array.fromBase64(encodedHost)
 else{const raw=atob(encodedHost);bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)}` :
@@ -397,20 +397,23 @@ else{const raw=atob(encodedHost);bytes=new Uint8Array(raw.length);for(let i=0;i<
   // Start decompressing before the parser reaches inline pictures. Open
   // the real canvas in parallel. The player gets this same context back
   // from getContext, with the same readback policy for tests.
-  const launch = context ? `const decoded=new Response(stream).text();
-(${context})(document.getElementById("game"),[location.search,location.hash].some(s=>new URLSearchParams(s.slice(1)).has("test")))
+  const launch = opening ? `const decoded=new Response(stream).text();
+(${opening.context})(document.getElementById("game"),[location.search,location.hash].some(s=>new URLSearchParams(s.slice(1)).has("test")))
 child.textContent=await decoded
 if(document.readyState==="loading")await new Promise(r=>document.addEventListener("DOMContentLoaded",r,{once:true}))` :
     "child.textContent=await new Response(stream).text()"
-  const body = `try{
+  const start = opening ? `const tag=document.getElementById("decoder")
+try{
+(${opening.start})(tag)` : "try{"
+  const body = `${start}
 ${decode}
 const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))
 const child=document.createElement("script")
 child.type="module"
 ${launch}
 document.body.append(child)
-}catch(e){const o=document.getElementById("failure");o.hidden=false;o.textContent=String(e)}`
-  return context ? `<script>(async()=>{${body}})()</script>\n` : `<script type="module">\n${body}\n</script>`
+}catch(e){${opening ? "tag.close?.();" : ""}const o=document.getElementById("failure");o.hidden=false;o.textContent=String(e)}`
+  return opening ? `<script type="application/octet-stream" id="decoder">${opening.code}</script>\n<script>(async()=>{${body}})()</script>\n` : `<script type="module">\n${body}\n</script>`
 }
 
 // A served page gets paths. An offline page has one non-executable element per piece, read only when needed.
@@ -499,9 +502,10 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     ...(screen && pads ? ["platform/web/screen-pads.css"] : [])]
   // A live preview can replace the packet without replacing the page.
   const progressive = pictures?.mipFirst && !preview
+  const adaptive = !!(progressive && pictures.residencyMiB)
   const baked = presentation?.blocks && !preview
   const imports = [[baked, "{ bakedAtlas }", "platform/web/baked.mjs"], [presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter, quadContext }`, "platform/web/quads.mjs"],
-    [progressive && pictures.residencyMiB, "{ firstFrame }", "platform/web/opening.mjs"],
+    [adaptive, "{ firstFrame }", "platform/web/opening.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
@@ -509,13 +513,13 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
     [project.wheel, `{ trackWheel }`, "platform/web/wheel.mjs"],
     [typing, `{ createForm }`, "platform/web/typing.mjs"],
-    [pictures, pictures?.fonts ? "{ createMasks as createPictures }" : progressive && pictures.residencyMiB ? "{ createAdaptive as createPictures }" : progressive ? "{ createProgressive as createPictures }" : pictures?.bake ? "{ createBaked as createPictures }" : "{ createPictures }", "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
+    [pictures, pictures?.fonts ? "{ createMasks as createPictures }" : adaptive ? "{ createAdaptive as createPictures }" : progressive ? "{ createProgressive as createPictures }" : pictures?.bake ? "{ createBaked as createPictures }" : "{ createPictures }", "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   const pages = presentation?.quads && await load("tools/pixels/lossless.mjs")
   if (pages) parts.push("tools/pixels/machine.mjs", "tools/pixels/lossless.mjs")
-  const strips = pictures && !pictures.fonts && await stripModule(pictures.blocks, pictures.bake, progressive && pictures.residencyMiB)
+  const strips = pictures && !pictures.fonts && await stripModule(pictures.blocks, pictures.bake, adaptive)
   if (strips) parts.push(strips)
   if (pictures) parts.push(...pictures.files)
   if (music) {
@@ -540,9 +544,9 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     let inline = ""
     if (pictures) {
       const { files, ...options } = pictures
-      if (strips) options.strips = pack(read(strips))
+      if (strips && !adaptive) options.strips = pack(read(strips))
       const previews = progressive ? Array(files.length).fill(null) : null
-      const areas = progressive && pictures.residencyMiB ? (options.areas = []) : null
+      const areas = adaptive ? (options.areas = []) : null
       if (beside) options.paths = await picturePaths(project, beside, previews, areas)
       else {
         let i = 0
@@ -566,7 +570,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(relative(dir, here(file)).replaceAll("\\", "/"))}\n`).join("") +
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
-      VARIANTS: String(!!(progressive && pictures.residencyMiB)),
+      VARIANTS: String(adaptive),
       BAKED: baked ? "bakedAtlas(inflate)" : "null", QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
       WHEEL: String(!!project.wheel),
       FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
@@ -576,7 +580,12 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       ONLINE: String(online), CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
     })
-    const opening = progressive && pictures.residencyMiB && (await load("platform/web/quads.mjs")).quadContext
+    const opening = adaptive && {
+      context: (await load("platform/web/quads.mjs")).quadContext,
+      start: (await load("platform/web/opening.mjs")).startDecoder,
+      code: minify(dir, `import { adaptiveDecoder } from ${JSON.stringify(relative(dir, here("platform/web/pictures.mjs")).replaceAll("\\", "/"))}
+adaptiveDecoder("${pack(read(strips))}")`),
+    }
     const boot = bootstrap(minify(dir, script), opening)
     writeFileSync(join(dir, name), fill(page, {
       DISPLAY: escape(project.display), DESCRIPTION: escape(project.description),

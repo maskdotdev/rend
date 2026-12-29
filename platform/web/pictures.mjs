@@ -14,7 +14,7 @@ function decodePictures(options, start, baked) {
     const { place, ticket, file, bitmap } = data
     if (place === undefined) { files[file] = data.bytes; return }
     try {
-      if (!bitmap && !data.bytes && !data.plan) {
+      if (!bitmap && !data.bytes) {
         data.bytes = base64(files[file]).buffer
       }
       await decode(data)
@@ -79,7 +79,7 @@ function masks() {
 }
 
 function colors(options, baked, base64) {
-  let onPage = false, boot, mip, state, at, capacity = 0
+  let onPage = false, boot, mip, at, capacity = 0
   async function compile() {
     const code = base64(options.strips)
     const stream = new Response(code).body.pipeThrough(new DecompressionStream("deflate"))
@@ -95,24 +95,10 @@ function colors(options, baked, base64) {
     // A prediction can arrive while the decoder is awaiting a bitmap copy.
     // Reserve its scratch before handing any views of memory to the browser.
     if (options.early) mip = api.blood_alloc(70000 + 262144,16)
-    if (options.adaptive) state = api.blood_alloc(512,16)
     return api
   }
-  return async ({ place, ticket, bytes, bitmap, format, plan, base = 0, refine }) => {
+  return async ({ place, ticket, bytes, bitmap, format, base = 0, refine }) => {
     const kernel = await (boot ??= start())
-    if (plan) {
-      // Preserve the history in the worker. Never view game memory here.
-      const words = new Uint32Array(kernel.memory.buffer, state, 128)
-      words.set(plan.subarray(0,6))
-      for (let i = 0; i < plan[0]; i++) {
-        words[8+4*i] = plan[6+2*i]
-        words[9+4*i] = plan[7+2*i]
-      }
-      const guess = kernel.rend_residency(state,128)
-      const bases = Array.from({ length:plan[0] }, (_, i) => words[10+4*i])
-      self.postMessage({ place, ticket, bases, guess })
-      return
-    }
     if (place === -1) return baked(kernel,mip,place,ticket,bytes,format)
     if (baked && bytes && new DataView(bytes).getUint32(0,true) === 0x32495052) {
       const needed = 70000 + 262144
@@ -364,18 +350,31 @@ function predictions({ paths, previews, forecast }, worker) {
 }
 
 // Only adaptive exports include the viewport and residency controller.
-function residency({ areas, residencyMiB, forecast }, slots, worker, listen, apply) {
-  let serial = 0, timer, pressure = false, ready = false, hint = forecast?.[0] || 0
+function residency(game, at, { areas, residencyMiB, forecast }, slots, listen, apply) {
+  // Private presentation history. Rebind after memory growth. No reference
+  // to a world, session, tape or worker buffer crosses this boundary.
+  new Uint32Array(game.memory.buffer, at, 128).fill(0)
+  let timer, pressure = false, ready = false, hint = forecast?.[0] || 0
   function submit(from) {
     if (from) hint = forecast?.[from] || 0
     const pixels = Math.min(33554432, innerWidth * innerHeight * devicePixelRatio ** 2)
-    const plan = new Uint32Array(6+2*slots.length)
+    const plan = new Uint32Array(game.memory.buffer, at, 128)
     plan.set([slots.length,residencyMiB,pixels,+pressure,+(apply.format() === 1),hint])
     for (const { place, file } of slots) {
-      plan[6+2*place] = file
-      plan[7+2*place] = areas[file-1] || 0
+      plan[8+4*place] = file
+      plan[9+4*place] = areas[file-1] || 0
     }
-    worker.postMessage({ place:-2, ticket:++serial, plan }, [plan.buffer])
+    const guess = game.rend_residency(at, 128)
+    hint = 0
+    // Release detail before promoting other slots.
+    for (const reduce of [true,false]) for (const slot of slots) {
+      const base = plan[10+4*slot.place]
+      if (slot.file && slot.base !== base && (base > slot.base) === reduce) {
+        slot.base = base
+        apply.request(slot)
+      }
+    }
+    apply.predict(guess)
   }
   listen(window, "resize", () => {
     clearTimeout(timer)
@@ -406,24 +405,10 @@ function residency({ areas, residencyMiB, forecast }, slots, worker, listen, app
         gl.uniform2f(each[name], (1 << base)-1, base)
       }
     },
-    lost() { ready = false; serial++; programs.length = 0 },
+    lost() { ready = false; programs.length = 0 },
     follow(changed, from) {
       if (!ready || changed) submit(from)
       ready = true
-    },
-    receive({ ticket, bases, guess, error }) {
-      if (ticket !== serial) return
-      if (error) throw Error(error)
-      hint = 0
-      // Release detail before promoting other slots.
-      for (const reduce of [true,false]) for (const slot of slots) {
-        const base = bases[slot.place]
-        if (slot.file && slot.base !== base && (base > slot.base) === reduce) {
-          slot.base = base
-          apply.request(slot)
-        }
-      }
-      apply.predict(guess)
     },
   }
 }
@@ -440,28 +425,45 @@ export async function yieldDetail(decide, slot, ticket, wanted) {
   return true
 }
 
-export function createAdaptive(project, listen, redraw, schedule, detailWait) {
-  return pictures(project, listen, redraw, colors, bakedBands, predictions, residency, schedule,
-    detailWait && yieldDetail.bind(null, detailWait))
+// The packer bundles this entry separately. The browser can compile the
+// Blood decoder while parsing the rest of the page and opening WebGL.
+export function adaptiveDecoder(strips) {
+  decodePictures({ early:true, strips, premultiplyAlpha:"premultiply", colorSpaceConversion:"none" }, colors, bakedBands)
+  self.postMessage(0) // The bootstrap can release the script even if the first page never needs a picture.
+}
+
+export function createAdaptive(project, listen, redraw, { game, at, worker }) {
+  return pictures(project, listen, redraw, worker, predictions, residency.bind(null,game,at),
+    game.rend_upload, yieldDetail.bind(null,game.rend_detail_wait))
 }
 
 export function createProgressive(project, listen, redraw) {
-  return pictures(project, listen, redraw, colors, bakedBands, predictions)
+  return pictures(project, listen, redraw, launch(project, colors, bakedBands, true), predictions)
 }
 
 export function createBaked(project, listen, redraw) {
-  return pictures(project, listen, redraw, colors, bakedBands)
+  return pictures(project, listen, redraw, launch(project, colors, bakedBands))
 }
 
 export function createPictures(project, listen, redraw) {
-  return pictures(project, listen, redraw, colors)
+  return pictures(project, listen, redraw, launch(project, colors))
 }
 
 export function createMasks(project, listen, redraw) {
-  return pictures(project, listen, redraw, masks)
+  return pictures(project, listen, redraw, launch(project, masks))
 }
 
-function pictures(project, listen, redraw, decoder, baked, predict, adaptive, schedule, detailWait) {
+function launch(project, decoder, baked, early = false) {
+  const options = { early, strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
+  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + decoder.toString() + (baked ? "," + baked.toString() : "") + ")"
+  const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+  const worker = new Worker(url)
+  // WebKit can still be reading the script when the constructor returns.
+  worker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true })
+  return worker
+}
+
+function pictures(project, listen, redraw, worker, predict, adaptive, schedule, detailWait) {
   // The presenter keeps the feedback words. The Blood call has scalar
   // arguments only and never sees the game, the tape or a decoder buffer.
   const grants = schedule && [schedule(0,0,0,0,0), schedule(0,0,0,0,1)]
@@ -476,12 +478,6 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive, sc
   let idleUpload, confirming
   let opened = false // whether everything the game first asked for has been there
   let format = 0, paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
-  const options = { adaptive:!!adaptive, early: !!predict, strips: project.pictures.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
-  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + "," + decoder.toString() + (baked ? "," + baked.toString() : "") + ")"
-  const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
-  const worker = new Worker(url)
-  // WebKit can still be reading the script when the constructor returns.
-  worker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true })
   if (!paths) {
     // Move the packed text once at startup. Copying several MB to the worker at a room change
     // would block the main thread. Only the worker unpacks it, on demand.
@@ -491,12 +487,11 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive, sc
     }
   }
   const mips = predict?.(project.pictures, worker)
-  const policy = adaptive?.(project.pictures, slots, worker, listen, {
+  const policy = adaptive?.(project.pictures, slots, listen, {
     request, format: () => format, predict: guess => mips.follow(0,slots,format,guess),
   })
   worker.onmessage = async ({ data }) => {
     const { place, ticket, blob } = data, slot = slots[place]
-    if (place === -2) return policy.receive(data)
     if (place === -1) return mips.receive(data)
     if (blob && slot.ticket === ticket) {
       try {
@@ -508,7 +503,7 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive, sc
           decode()
           return
         }
-        const bitmap = await createImageBitmap(blob, options)
+        const bitmap = await createImageBitmap(blob, { premultiplyAlpha:"premultiply", colorSpaceConversion:"none" })
         if (slot.ticket === ticket) {
           worker.postMessage({ place, ticket, bitmap, format: data.format, base:slot.base, refine:!!policy && !!slot.upload?.early }, [bitmap])
           return
@@ -607,8 +602,8 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive, sc
     bind(slot, slot.page || blank)
     if (policy && error === gl.OUT_OF_MEMORY) {
       cancel(slot)
-      if (policy.reduce()) slot.base = undefined
-      else failed(slot, "Texture memory exhausted")
+      slot.base = undefined
+      if (!policy.reduce()) failed(slot, "Texture memory exhausted")
     } else if (job.compressed) {
       format = 0
       if (policy) {
@@ -812,7 +807,7 @@ function pictures(project, listen, redraw, decoder, baked, predict, adaptive, sc
               kind = +!!job.queue[0].format
               grants[kind] ||= schedule(0,0,0,0,kind)
               granted = budget = (grants[kind] & 31) * 65536
-            } else if (baked && job.queue[0].format) budget = 1024 * 1024
+            } else if ((mips || project.pictures.bake) && job.queue[0].format) budget = 1024 * 1024
           } else if (!budget || performance.now() >= until) return
           // Keep the ordinary in-play allowance when a compressed page
           // finishes just before an RGBA fallback in another slot.
