@@ -347,9 +347,9 @@ priv fn proof_rejected_value(one: ProofRejected) -> std.json.Value {
 }
 
 /// The same report for a person. It adds nothing and leaves out only what is in the files it names.
-priv fn proof_print(report: std.json.Value, called: str) -> str {
+priv fn proof_print(report: std.json.Value) -> str {
     let content = proof_text(report, "content")
-    let lines: Vec<str> = ["$called version ${field(report, "version").as_u64() ?? 0}, ${if content == "" { "with no exported content" } else { "content ${content[..12]}" }}", ""]
+    let lines: Vec<str> = ["${proof_text(report, "game")} version ${field(report, "version").as_u64() ?? 0}, ${if content == "" { "with no exported content" } else { "content ${content[..12]}" }}", ""]
     let head = proof_pad("", 9)
     for stage in PROOF_STAGES { head.push(proof_pad(stage, 13)) }
     lines.push(proof_trim(head))
@@ -468,9 +468,8 @@ priv fn proof_command(root: str, cwd: str, args: [str]) -> (str, u8)
             }
         }
     }
-    let name = candidate.called.clone()
     let (report, open) = proof_report(proof_gather(root, candidate)?, required, waivers, refused, today)
-    let text = if asked.json { report.encode() } else { proof_print(report, name) }
+    let text = if asked.json { report.encode() } else { proof_print(report) }
     (text, if open { 0 } else { 1 })
 }
 

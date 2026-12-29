@@ -29,7 +29,8 @@ test "the gate opens for a real sustained run and closes when the build changes"
         let (report, open) = proof_test_open("macos:built,macos:sustained", [])?
         assert open && proof_test_state(report, "built") == "proven" && proof_test_state(report, "sustained") == "proven"
         assert proof_text(field(report, "weakest"), "device") == "Mac17,9, macOS 26.7.2"
-        assert proof_print(report, "coin").contains("Gate: open")
+        // The heading names the game and never its folder, since a report is passed on.
+        assert proof_print(report).contains("Gate: open") && proof_print(report).starts_with("coin version 3")
         // A run says nothing about a launch, a round or another target.
         assert !(proof_test_open("macos:played", [])?).1 && !(proof_test_open("ios:sustained", [])?).1
         // The same receipt beside other content.
@@ -63,7 +64,7 @@ test "evidence that cannot be used is named and counts for nothing" {
         let (report, open) = proof_test_open("macos:sustained", [])?
         assert !open && proof_test_state(report, "sustained") == "missing"
         assert field(report, "rejected").len() == 5
-        let text = proof_print(report, "coin")
+        let text = proof_print(report)
         for file in ["cut.json", "old.json", "other.json", "odd.json", "bare.json"] { assert text.contains(file) }
     }
 }
@@ -77,7 +78,7 @@ test "a waiver opens the gate by name and shows as waived" {
         let waiver = proof_waiver(parse_settings(raw)?, candidate, "2026-12-29")?
         let (report, open) = proof_test_open("macos:sustained", [waiver.clone()])?
         assert open && proof_test_state(report, "sustained") == "waived" && field(report, "weakest").is_null()
-        let text = proof_print(report, "coin")
+        let text = proof_print(report)
         assert text.contains("Waived, unverified") && text.contains("macos:sustained waived") && text.contains("it may stutter")
         assert (try { proof_waiver(parse_settings(raw)?, candidate, "2026-12-31")?; "" } catch { Invalid { message } => message }).contains("expired")
         // A run that failed stays failed, whoever signs.
