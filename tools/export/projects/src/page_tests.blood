@@ -1,13 +1,9 @@
-// Plays pages in a browser without a window, over the pipe that Chromium has for it, and needs nothing else for that:
+// Plays pages in a browser without a window, with nothing else but page_drive.blood for that:
 //
 //     REND_OS=darwin ./rend blood test tools/export/projects -k "page: "
 //
 // A page only understands JavaScript, so a question to one is a line of it. What an answer means is decided here.
 namespace projects
-
-/// Runs the browser with its files in the folder $1. It takes orders from the third pipe and answers in the fourth. It ends when
-/// the third closes, however this program ends.
-priv const PAGE_SHELL: str = r#"dir=$1; shift; "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$dir/log"; cat > /dev/null; rm -rf "$dir""#
 
 /// A clock of our own in place of the one of the screen.
 priv const PAGE_CLOCK: str = r#"{ let next, now = 100
@@ -19,92 +15,10 @@ priv const PAGE_CHOSEN: str = r#"[...settings.querySelectorAll("label")].map(one
 priv const PAGE_READY: str = r#"window.old ? "" : window.rendTest ? "ready" : document.getElementById("failure")?.hidden === false ? document.getElementById("failure").textContent : "" "#
 priv const PAGE_CARD: str = r#"document.getElementById("game").getContext("webgl2")"#
 
-priv struct Chrome { host: PictureHost, orders: u64 = 0, wrong: Vec<str> = [] }
-
-priv fn chrome_open() -> Chrome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    let file = browser_find()?
-    let dir = std.path.join(std.sys.temp_dir(), "rend-page-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
-    build_make(dir)?
-    let mac = std.sys.Env.var("REND_OS") == .Some("darwin")
-    Chrome { host: picture_host("/", "/bin/sh", ["-c", PAGE_SHELL.clone(), "sh", dir.clone(), file,
-        "--headless", "--remote-debugging-pipe", "--user-data-dir=$dir/data", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
-        "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-sync", "--mute-audio", "--hide-scrollbars",
-        "--use-mock-keychain", "--password-store=basic", "--force-color-profile=srgb", if mac { "--use-angle=metal" } else { "--enable-unsafe-swiftshader" },
-        if mac { "--enable-gpu" } else { "--no-sandbox" }, "about:blank"], "The browser")? }
-}
-
-/// The next message of the browser. They end with a zero.
-priv fn Chrome.hear(mut c: Chrome) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
-    let seen = c.host.cursor
-    loop {
-        let bytes = c.host.got.view_of()
-        while seen < bytes.len() && bytes[seen] != 0 { seen += 1 }
-        if seen < bytes.len() { break }
-        let rest = std.bytes.Bytes.with_capacity(65536 + bytes.len() - c.host.cursor)
-        rest.push_bytes(bytes[c.host.cursor..])
-        seen -= c.host.cursor
-        c.host.got = rest
-        c.host.cursor = 0
-        if (c.host.child.read_stdout_some(mut c.host.got) ?? 0) == 0 { fail Invalid { message: "The browser ended by itself" } }
-    }
-    let text = std.text.from_utf8_lossy(c.host.got.view_of()[c.host.cursor..seen])
-    c.host.cursor = seen + 1
-    std.json.Value.parse(text) ?? fail Invalid { message: "The browser said ${text[..std.num.min(text.len(), 200)]}" }
-}
-
-/// Gives an order and returns what the browser answers. `params` is JSON.
-priv fn Chrome.order(mut c: Chrome, tab: str, method: str, params: str = "{}") -> std.json.Value needs { std.sys.Process } fails { Invalid } {
-    c.orders += 1
-    let session = if tab == "" { "" } else { "\"sessionId\":\"$tab\"," }
-    let order = "{\"id\":${c.orders},$session\"method\":\"$method\",\"params\":$params}\u{0}"
-    if try { c.host.child.write_all(std.bytes.of_str(order))? } is .Err(_) { fail Invalid { message: "The browser takes no orders" } }
-    loop {
-        let heard = c.hear()?
-        if explain_text(heard, "method") == "Runtime.exceptionThrown" { c.wrong.push(field(field(heard, "params"), "exceptionDetails").encode()) }
-        if field(heard, "id").as_u64() != .Some(c.orders) { continue }
-        if has(heard, "error") { fail Invalid { message: "$method: ${field(heard, "error").encode()}" } }
-        return field(heard, "result").clone()
-    }
-}
-
-priv fn page_quoted(text: str) -> str { string_value(text).encode() }
-
-/// What an expression is worth in the page.
-priv fn Chrome.ask(mut c: Chrome, tab: str, text: str) -> std.json.Value needs { std.sys.Process } fails { Invalid } {
-    let said = c.order(tab, "Runtime.evaluate", "{\"expression\":${page_quoted(text)},\"returnByValue\":true,\"awaitPromise\":true}")?
-    if has(said, "exceptionDetails") { fail Invalid { message: "$text: ${field(said, "exceptionDetails").encode()}" } }
-    field(field(said, "result"), "value").clone()
-}
-
-priv fn Chrome.say(mut c: Chrome, tab: str, text: str) -> str needs { std.sys.Process } fails { Invalid } { c.ask(tab, text)?.as_str() ?? "" }
-
-/// Waits until an expression is this text.
-priv fn Chrome.until(mut c: Chrome, tab: str, text: str, wanted: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
-    let end = std.sys.Clock.now() + 20 * SERVE_SECOND
-    loop {
-        let said = c.say(tab, text)?
-        if said == wanted { return }
-        if std.sys.Clock.now() > end { fail Invalid { message: "$text stayed '$said'" } }
-        std.sys.Clock.sleep(std.time.millis(30))
-    }
-}
-
-priv fn Chrome.size(mut c: Chrome, tab: str, size: [u64]) needs { std.sys.Process } fails { Invalid } {
-    let _ = c.order(tab, "Emulation.setDeviceMetricsOverride", "{\"width\":${size[0]},\"height\":${size[1]},\"deviceScaleFactor\":1,\"mobile\":false}")?
-}
-
 /// Opens an address as somebody who was never there, and waits until its game can start.
 priv fn Chrome.visit(mut c: Chrome, url: str, size: [u64], clock: bool, still: bool = false) -> str needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
-    let person = explain_text(c.order("", "Target.createBrowserContext")?, "browserContextId")
-    let target = explain_text(c.order("", "Target.createTarget", "{\"url\":\"about:blank\",\"browserContextId\":\"$person\"}")?, "targetId")
-    let tab = explain_text(c.order("", "Target.attachToTarget", "{\"targetId\":\"$target\",\"flatten\":true}")?, "sessionId")
-    let _ = c.order(tab, "Runtime.enable")?
-    let _ = c.order(tab, "Page.enable")?
-    c.size(tab, size)?
-    let motion = if still { "reduce" } else { "no-preference" }
-    let _ = c.order(tab, "Emulation.setEmulatedMedia", "{\"features\":[{\"name\":\"prefers-reduced-motion\",\"value\":\"$motion\"}]}")?
-    if clock { let _ = c.order(tab, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${page_quoted(PAGE_CLOCK)}}")? }
-    let _ = c.order(tab, "Page.navigate", "{\"url\":${page_quoted(url)}}")?
+    let tab = c.open(size, if clock { PAGE_CLOCK } else { "" }, still)?
+    c.go(tab, url)?
     c.until(tab, PAGE_READY, "ready")?
     tab
 }
@@ -116,13 +30,6 @@ priv fn Chrome.hold(mut c: Chrome, tab: str, code: str) needs { std.sys.Process 
 /// The picture that the page shows, in RGBA.
 priv fn Chrome.look(mut c: Chrome, tab: str) -> Vec<u8> needs { std.sys.Process } fails { Invalid } {
     html_unbase64(c.say(tab, "new Uint8Array(rendTest.pixels()).toBase64()")?) ?? fail Invalid { message: "The page shows nothing" }
-}
-
-/// Closes the browser. A page may not have thrown anything.
-priv fn chrome_close(move c: Chrome) -> str needs { std.sys.Process } {
-    let Chrome { host, wrong, .. } = move c
-    picture_leave(move host)
-    std.text.join(wrong, " ")
 }
 
 // ---- The settings of a game with detail ----
@@ -330,5 +237,59 @@ test "page: water keeps its reflections through new sizes, a broken shader and a
         picture_leave(move dev)
         for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
         assert said == ""
+    }
+}
+
+// ---- The driver ----
+
+priv const PAGE_SMALL: str = r#"<!doctype html><title>x</title><body style="margin:0;background:#1a3c5e"><canvas id="game"></canvas><script>window.seen = [window.early, innerWidth, innerHeight, !!document.getElementById("game").getContext("webgl2")].join()
+addEventListener("keydown", event => { window.key = [event.code, event.key, event.isTrusted].join(); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["saved"])); a.download = "x.txt"; a.click() })
+if (location.search) setTimeout(() => { throw Error("on purpose") })</script>"#
+
+priv fn page_want(what: str, got: str, good: str) fails { Invalid } { if got != good { fail Invalid { message: "$what is $got and not $good" } } }
+
+/// Everything that page_drive.blood can do with one browser.
+priv fn page_driven(mut c: Chrome, url: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let tab = c.open([320, 200], "window.early = 7")?
+    for address in [url.clone(), ""] {
+        c.go(tab, address)?
+        c.until(tab, "document.readyState", "complete")?
+        page_want("the page", c.say(tab, "seen")?, "7,320,200,true")?
+    }
+    page_want("a list", c.ask(tab, "[1, {a: 2}]")?.encode(), "[1,{\"a\":2}]")?
+    page_want("a promise", c.ask(tab, "new Promise(done => setTimeout(() => done({b: 3}), 20))")?.encode(), "{\"b\":3}")?
+    page_want("nothing", c.say(tab, "undefined")?, "")?
+    if (try { c.ask(tab, "missing()")? }) is .Ok(_) { fail Invalid { message: "An error went unheard" } }
+    if (try { c.ask(tab, "new Promise((_, no) => setTimeout(() => no(Error('no')), 50))")? }) is .Ok(_) { fail Invalid { message: "A broken promise went unheard" } }
+    c.press(tab, "v")?
+    page_want("the key", c.say(tab, "key")?, "KeyV,v,true")?
+    page_want("the file", std.text.from_utf8_lossy(c.save()?).clone(), "saved")?
+    let shown = texture_png(c.shot(tab, [320, 200])?, "the page")?
+    page_want("the picture", "${shown.width} ${shown.height} ${shown.pixels[0] & 0xffffff}", "320 200 ${0x5e3c1au32}")?
+    c.size(tab, [200, 100])?
+    c.until(tab, "[innerWidth, innerHeight].join()", "200,100")?
+    // Another page of the same browser keeps its own script.
+    let other = c.open([100, 100])?
+    c.go(other, "$url?wrong")?
+    c.until(other, "document.readyState", "complete")?
+    page_want("the other page", c.say(other, "seen")?, ",100,100,true")?
+    let _ = c.ask(other, "new Promise(done => setTimeout(done, 50))")?
+    page_want("the first page", c.say(tab, "seen")?, "7,320,200,true")?
+}
+
+@tag("browser") @timeout(ms: 60000)
+test "page: both browsers take orders and tell what went wrong" {
+    provide { std.sys.Host } {
+        let file = std.path.join(std.sys.temp_dir(), "rend-drive-${std.sys.Process.pid()}.html")
+        build_write(file, PAGE_SMALL)?
+        for kind in ["chromium", "webkit"] {
+            let c = chrome_open(kind)?
+            let done = try { page_driven(mut c, "file://$file")? }
+            let errors = c.wrong.len()
+            let thrown = chrome_close(move c)
+            assert "$kind ${pond_said(done)}" == "$kind "
+            assert errors == 1 && thrown.contains("on purpose")
+        }
+        std.sys.Fs.remove(file) ?? ()
     }
 }
