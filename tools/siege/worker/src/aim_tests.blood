@@ -1,0 +1,79 @@
+namespace warden
+
+// A plain test of every circle against every fighter, to compare the fast count with.
+priv fn plain_crowds(team: [u32], radius: i64) -> Vec<[i32; 3]> {
+    let best: [[i32; 3]; 3] = [[0; 3]; 3]
+    let nearest: [i64; 3] = [0; 3]
+    for j in 0..18i64 {
+        for i in 0..42i64 {
+            let x = 196 + 32 * i
+            let y = 160 + 32 * j
+            let n: i32 = 0
+            let distance: i64 = 0
+            for u in 0..team.len() / 2 {
+                if team[2 * u + 1] & 255 == 0 { continue }
+                let dx = (team[2 * u] & 65535).to_i64() - x
+                let dy = (team[2 * u] >> 16).to_i64() - y
+                let d = dx * dx + dy * dy
+                if d <= radius * radius {
+                    n += 1
+                    distance += d
+                }
+            }
+            let part: u64 = if x < 420 { 0 } else if x < 960 { 1 } else { 2 }
+            if n > best[part][2] || (n > 0 && n == best[part][2] && distance < nearest[part]) {
+                best[part] = [x.to_i32(), y.to_i32(), n]
+                nearest[part] = distance
+            }
+        }
+    }
+    [b for b in best if b[2] > 0]
+}
+
+priv fn stand(mut fighters: [u32], id: u64, x: u32, y: u32, hp: u32) {
+    fighters[2 * id] = x | y << 16
+    fighters[2 * id + 1] = hp | 3 << 8
+}
+
+test "aim: a large crowd never counts its distances as fighters" {
+    let fighters: Vec<u32> = Vec.filled(20000, 0u32)
+    for i in 0..10000u64 { stand(mut fighters, i, 1284, 576, 12) }
+    let aim = Aim.new()
+    let (guards, beasts) = aim.sides(fighters, 4000)
+    assert guards.living == 4000 && beasts.living == 6000
+    assert guards.crowds == [[1284, 576, 4000]] && beasts.crowds == [[1284, 576, 6000]]
+    for i in 0..10000u64 { stand(mut fighters, i, 1284, 576, 0) }
+    let (none, nobody) = aim.sides(fighters, 4000)
+    assert none.living == 0 && none.crowds.is_empty() && nobody.crowds.is_empty()
+}
+
+test "aim: a tie goes to the earliest place and a circle includes its edge" {
+    let fighters: Vec<u32> = Vec.filled(20, 0u32)
+    stand(mut fighters, 0, 212, 176, 1) // as far from each of the first four places
+    stand(mut fighters, 4, 1508, 352, 1)
+    stand(mut fighters, 5, 1508, 457, 1)
+    stand(mut fighters, 6, 1508, 247, 1)
+    let aim = Aim.new()
+    let (guards, beasts) = aim.sides(fighters, 4)
+    assert guards.crowds == [[196, 160, 1]] && beasts.crowds == [[1508, 352, 3]]
+}
+
+test "aim: every place agrees with testing every circle, for many crowds" {
+    let aim = Aim.new()
+    let dice = Dice.new(55, 1)
+    for round in 0..24u64 {
+        // Few fighters give many ties. The first rounds stand all over the numbers that a position can hold.
+        let count: u64 = [3u64, 12, 60, 700][round % 4]
+        let fighters: Vec<u32> = Vec.filled(2 * count, 0u32)
+        for i in 0..count {
+            let wide = round < 8
+            let x = if wide { dice.roll(2000) } else { 180 + dice.roll(1331) }
+            let y = if wide { dice.roll(1000) } else { 144 + dice.roll(571) }
+            stand(mut fighters, i, x, y, dice.roll(8))
+        }
+        let split = count / 3
+        let (guards, beasts) = aim.sides(fighters, split)
+        assert guards.crowds == plain_crowds(fighters[0..2 * split], 150)
+        assert beasts.crowds == plain_crowds(fighters[2 * split..], 105)
+    }
+}

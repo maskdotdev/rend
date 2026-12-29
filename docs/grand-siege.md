@@ -9,7 +9,7 @@ There are **100,000 fighters** on the field at the start. The gate is on the lef
 
 The first command opens the native player on macOS and the browser elsewhere. The second opens the self-contained HTML file. For a battle you control from the start, use `./rend siege --grand native` or `./rend siege --grand web`. Run `./rend siege --grand build --target both` to get the paths without opening a window. The build needs the [Legions toolchain and local Fractara art](legions.md).
 
-To share a playable tour with no build tools at the other end, save it to a new file. The HTML opens directly. The ZIP uses the [optional Zopfli dependency](legions.md#offline-zip). It checks both decompressed streams and enforces a 1 MiB limit on the entire archive.
+To share a playable tour with no build tools at the other end, save it to a new file. The HTML opens directly. The [ZIP](legions.md#offline-zip) takes a few seconds longer to pack. Rend checks both decompressed streams and enforces a 1 MiB limit on the entire archive.
 
 ```sh
 ./rend siege --grand demo --save tour.html

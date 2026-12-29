@@ -27,7 +27,7 @@
 #   ./rend bundle FILE     put a web module and all that it imports into one short file
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
-#   ./rend siege          play Fractara on Mac and web, or search from the terminal
+#   ./rend siege          play the siege on Mac and web, search it or pack it to share
 #   ./rend live ARGS...    drive the running previews and verify their frames
 #   ./rend export GAME     build a standalone game for web, desktop or mobile
 #   ./rend ota ARGS...     install two shells and test signed local updates
@@ -193,7 +193,7 @@ is_game() {
 }
 recording_command=
 case ${1:-} in
-    run|inspect|fork|check|tune|render|runs|share|riftfall) recording_command=1 ;;
+    run|inspect|fork|check|tune|render|runs|share|riftfall|siege) recording_command=1 ;;
     # Without a game these open and drive the shell and its page.
     dev|live)
         case $1/${2:-} in
@@ -221,11 +221,6 @@ case ${1:-} in
         command -v node >/dev/null 2>&1 || die 'Measuring a game requires Node.js 20 or newer.'
         shift
         exec node "$root/tools/pixels/pace.mjs" "$@"
-        ;;
-    siege)
-        command -v node >/dev/null 2>&1 || die 'Siege commands require Node.js 20 or newer.'
-        shift
-        exec node "$root/tools/siege/cli.mjs" "$@"
         ;;
     ota)
         if [ -z "$recording_command" ]; then

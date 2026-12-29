@@ -1,4 +1,4 @@
-// Match tools/siege/play.c and the version 2 cases in tools/siege/search.mjs.
+// Match the digests and the version 2 cases in tools/siege/worker/src/cases.blood.
 // This runs only when opening Replays. The game loop never computes a digest.
 export async function saveBattle(state) {
   const Words = 32768, Fighters = 128, FightersEnd = Fighters + 10000 * 3, HeaderEnd = 20, LogStart = Words - 744

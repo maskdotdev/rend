@@ -1,0 +1,260 @@
+// The commands that play sieges and answer with one line of JSON.
+//
+//   playtest [--seed N] [--ticks N] [--agent | --cast TICK:SPELL:X:Y]... [--save FILE]
+//   search   [--seed N] [--at N] [--ticks N] [--trials N] [--jobs N] [--cast ...]... [--save FILE]
+//   sweep    [--seed N] [--trials N] [--ticks N] [--jobs N] [--agent | --orders FILE] [--save FILE]
+//   replay   FILE
+//
+// `--json` is accepted and changes nothing.
+namespace warden
+
+pub const FIRST_SEED: u32 = 1234
+priv const MOST_TRIALS: u32 = 100000
+priv const MOST_JOBS: u32 = 1024
+priv const MOST_SEED: u32 = 0xffffffff
+
+/// The casts of the command line, which must come before the tick after `last`.
+priv fn given_casts(ask: Asked, last: i64) -> Vec<Cast> fails { Refusal } {
+    let wishes: Vec<Wish> = []
+    for text in ask.casts { wishes.push(wish(text)?) }
+    checked(wishes, last)?
+}
+
+pub fn playtest(roster: Roster, args: [str]) -> str needs { std.sys.Fs } fails { Refusal } {
+    let ask = asked(args, ["seed", "ticks", "cast", "save"], ["agent", "json"], false)?
+    let save_as = ask.text("save")
+    need_free(save_as)?
+    for text in ask.casts { let _ = wish(text)? }
+    let seed = ask.whole("seed", FIRST_SEED, 0, MOST_SEED)?
+    let ticks = ask.whole("ticks", DURATION, 0, DURATION)?
+    let casts = given_casts(ask, ticks.to_i64())?
+    if ask.has("agent") && !casts.is_empty() { fail refused("Use --agent or explicit --cast orders") }
+    let world = World.new(roster)
+    let outcome = Outcome {}
+    if ask.has("agent") {
+        let (orders, end) = world.command(seed, ticks)?
+        casts = orders
+        outcome = end
+    } else { outcome = world.play(seed, casts, ticks)? }
+    let saved = save(roster, save_as, seed, ticks, casts, outcome)?
+    "\"seed\":$seed,\"ticks\":$ticks,\"casts\":${casts_json(casts)},${outcome.json()},\"digest\":\"${hex(outcome.battle)}\"$saved"
+}
+
+/// Writes every word of a siege at its end. The training library and the players are compared with it word by word.
+pub fn whole_state(roster: Roster, args: [str]) -> str needs { std.sys.Fs } fails { Refusal } {
+    let ask = asked(args, ["seed", "ticks", "cast", "save"], [], false)?
+    let path = ask.text("save") ?? fail refused("state needs --save FILE")
+    let ticks = ask.whole("ticks", DURATION, 0, DURATION)?
+    let world = World.new(roster)
+    let outcome = world.play(ask.whole("seed", FIRST_SEED, 0, MOST_SEED)?, given_casts(ask, ticks.to_i64())?, ticks)?
+    let out = std.bytes.Bytes.with_capacity(4 * world.state.len())
+    for word in world.state { out.push_u32_le(word) }
+    write_new(path, out.view_of())?
+    "\"words\":${world.state.len()},\"digest\":\"${hex(outcome.battle)}\""
+}
+
+/// Plays a case again. It is only worth something if it ends as it was recorded.
+pub fn proven(roster: Roster, path: str) -> Case needs { std.sys.Fs } fails { Refusal } {
+    let c = load(roster, path)?
+    let world = World.new(roster)
+    verify(path, c, world.play(c.seed, c.casts, c.ticks)?)?
+    c
+}
+
+/// The one file that a command reads.
+pub fn one_file(args: [str], flags: [str], usage: str) -> (str, Asked) fails { Refusal } {
+    let ask = asked(args, [], flags, true)?
+    if ask.words.len() != 1 { fail refused(usage.clone()) }
+    (ask.words[0].clone(), ask)
+}
+
+pub fn replay(roster: Roster, args: [str]) -> str needs { std.sys.Fs } fails { Refusal } {
+    let (path, _) = one_file(args, ["json"], "replay takes one case file")?
+    let c = proven(roster, path)?
+    "\"file\":${std.json.encode(path)},\"seed\":${c.seed},\"ticks\":${c.ticks},\"casts\":${casts_json(c.casts)},${c.expect.json()},\"digest\":\"${c.digest}\""
+}
+
+// ---- Times ----
+
+priv fn rounded(value: f64, scale: f64) -> str { number_text((value * scale).round() / scale) }
+
+/// Times the workers alone. `ticks` were really played.
+priv fn timing(all: Batched, trials: u64) -> str {
+    let seconds = all.wall.to_f64() / 1000000000.0
+    let ticks = all.ticks.to_f64()
+    let speed = "\"realtime\":${rounded(ticks / 60.0 / seconds, 10.0)},\"trialsPerSecond\":${rounded(trials.to_f64() / seconds, 10.0)},\"ticksPerSecond\":${rounded(ticks / seconds, 1.0)}"
+    "{\"jobs\":${all.jobs},\"ticks\":${all.ticks},\"ms\":${rounded(seconds * 1000.0, 1000.0)},\"cpuMs\":${rounded(all.cpu.to_f64() / 1000000.0, 1000.0)},$speed}"
+}
+
+// ---- Search ----
+
+/// If both gates fell, give the defenders credit for holding longer.
+priv fn better(a: Outcome, b: Outcome) -> std.Ordering {
+    let order = b.gate.cmp(a.gate)
+    if order is .Equal { order = b.tick.cmp(a.tick) }
+    if order is .Equal { order = b.kills.cmp(a.kills) }
+    if order is .Equal { order = a.losses.cmp(b.losses) }
+    order
+}
+
+/// What a player could tell apart: the score and the fighters, without the marks that a spell leaves elsewhere.
+@derive(Copy, Eq, Hash)
+priv struct Ending { phase: u32, tick: u32, gate: u32, kills: u32, losses: u32, fighters: u64 }
+
+priv fn ending(o: Outcome) -> Ending {
+    Ending { phase: o.phase, tick: o.tick, gate: o.gate, kills: o.kills, losses: o.losses, fighters: o.fighters }
+}
+
+priv struct Branch { trial: u64, casts: Vec<Cast>, end: Outcome }
+
+fn Branch.json(b: Branch, idle: Outcome) -> str {
+    let gain = "{\"gate\":${b.end.gate.to_i64() - idle.gate.to_i64()},\"kills\":${b.end.kills.to_i64() - idle.kills.to_i64()},\"losses\":${b.end.losses.to_i64() - idle.losses.to_i64()}}"
+    "{\"trial\":${b.trial},\"casts\":${casts_json(b.casts)},${b.end.json()},\"gain\":$gain}"
+}
+
+/// The script that does nothing is the last one that is played and trial 0 in a report.
+priv fn trial_of(index: u64, idle: u64) -> u64 { if index == idle { 0 } else { index + 1 } }
+
+pub fn search(roster: Roster, args: [str], cores: u32) -> str
+    needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock, Cpu } fails { Refusal } {
+    let ask = asked(args, ["seed", "at", "ticks", "trials", "jobs", "cast", "save"], ["json"], false)?
+    let save_as = ask.text("save")
+    need_free(save_as)?
+    for text in ask.casts { let _ = wish(text)? }
+    let seed = ask.whole("seed", FIRST_SEED, 0, MOST_SEED)?
+    let at = ask.whole("at", 600, 0, DURATION - 1)?
+    let ticks = ask.whole("ticks", 300, 1, DURATION - at)?
+    let requested = ask.whole("trials", 1000, 1, MOST_TRIALS)?
+    let jobs = ask.whole("jobs", cores, 1, MOST_JOBS)?
+    if !ask.casts.is_empty() && at == 0 { fail refused("--cast comes before --at, and nothing comes before tick 0") }
+    let prefix = given_casts(ask, at.to_i64() - 1)?
+    let from = World.new(roster)
+    let start = from.play(seed, prefix, at)?
+    if start.phase != 0 { fail refused("the siege ended at tick ${start.tick}, so nothing can branch from tick $at") }
+
+    // Casting everything at tick 0 reads each spell's full cooldown from the game.
+    let proof = World.new(roster)
+    let waits = proof.play(seed, [Cast { tick: 0, action: 1, x: 768, y: 432 }, Cast { tick: 0, action: 2, x: 768, y: 432 },
+        Cast { tick: 0, action: 3, x: 768, y: 432 }], 0)?.cooldowns
+    let end = at + ticks
+    let scripts = scripts_for(seed, at, end, start.cooldowns, waits, requested)
+    let ran = scripts.len()
+    scripts.push([])
+    let batch = Batch { roster, count: scripts.len().to_u32(), end, jobs, work: .Branches { from, scripts } }
+    let all = play_all(batch, cores)?
+    let idle = all.outcomes[ran]
+
+    let order = [i for i in 0..ran + 1]
+    order.sort_by({ (a: u64, b: u64) -> std.Ordering =>
+        let first = better(all.outcomes[a], all.outcomes[b])
+        // Of equals the one without casts comes first, then the earlier trial.
+        if first is .Equal { trial_of(a, ran).cmp(trial_of(b, ran)) } else { first }
+    })
+    let top: Vec<Branch> = []
+    for i in order {
+        if top.len() == 5 { break }
+        let outcome = all.outcomes[i]
+        // A siege can fall before the last casts. Keep the ones that happened.
+        let casts: Vec<Cast> = match batch.work { .Branches { scripts, .. } => scripts[i][0..outcome.casts.to_u64()].to_vec(), .Seeds { .. } => [] }
+        top.push(Branch { trial: trial_of(i, ran), casts, end: outcome })
+    }
+    let whole = prefix.clone()
+    for c in top[0].casts { whole.push(c) }
+    let again = proof.play(seed, whole, end)?
+    if again.battle != top[0].end.battle { fail Refusal { message: "the best branch did not replay from the start", status: 1 } }
+
+    let distinct = Set.new<Ending>()
+    let same: u64 = 0
+    let beat: u64 = 0
+    for i in 0..ran {
+        let outcome = all.outcomes[i]
+        distinct.insert(ending(outcome))
+        if ending(outcome) == ending(idle) { same += 1 }
+        if better(outcome, idle) is .Less { beat += 1 }
+    }
+    let saved = save(roster, save_as, seed, end, whole, again)?
+    let shown = [b.json(idle) for b in top]
+    let trials = "{\"requested\":$requested,\"ran\":$ran,\"distinctOutcomes\":${distinct.len()},\"sameAsBaseline\":$same,\"beatBaseline\":$beat}"
+    // The times include the baseline. Trials share the wait before their first cast, so `ticks` is less than trials
+    // times --ticks.
+    let asked_for = "\"seed\":$seed,\"at\":$at,\"ticks\":$ticks,\"prefix\":${casts_json(prefix)},\"trials\":$trials,\"timing\":${timing(all, ran)}"
+    let found = "\"start\":{${start.json()}},\"baseline\":{${idle.json()}},\"best\":${shown[0]},\"top\":[${std.text.join(shown, ",")}]"
+    "$asked_for,$found,\"digest\":\"${hex(again.battle)}\"$saved"
+}
+
+// ---- Sweep ----
+
+/// The first of equals stays, so ties go to the lower seed.
+priv fn worse(a: Outcome, b: Outcome) -> bool {
+    let breached = a.phase == 2
+    if breached != (b.phase == 2) { return breached }
+    if a.gate != b.gate { return a.gate < b.gate }
+    if breached && a.tick != b.tick { return a.tick < b.tick }
+    if a.losses != b.losses { return a.losses > b.losses }
+    a.kills < b.kills
+}
+
+pub fn sweep(roster: Roster, args: [str], cores: u32) -> str
+    needs { std.sys.Fs, std.tasks.Tasks, std.sys.Clock, Cpu } fails { Refusal } {
+    let ask = asked(args, ["seed", "trials", "ticks", "jobs", "orders", "cast", "save"], ["agent", "json"], false)?
+    let save_as = ask.text("save")
+    need_free(save_as)?
+    for text in ask.casts { let _ = wish(text)? }
+    if !ask.casts.is_empty() { fail refused("sweep accepts --agent or --orders FILE. Give individual casts to playtest") }
+    let agent = ask.has("agent")
+    let file = ask.text("orders")
+    if agent && file.is_some() { fail refused("Choose either --agent or --orders FILE") }
+    let seed = ask.whole("seed", FIRST_SEED, 0, MOST_SEED)?
+    // The last seed must still fit in a word.
+    let most = std.num.min(MOST_TRIALS.to_u64(), MOST_SEED.to_u64() - seed.to_u64() + 1).to_u32()
+    let trials = ask.whole("trials", 100, 1, most)?
+    let ticks = ask.whole("ticks", DURATION, 1, DURATION)?
+    let jobs = ask.whole("jobs", cores, 1, MOST_JOBS)?
+
+    // Prove the recording first. Then only its orders due by `ticks` go to the other seeds.
+    let orders: Vec<Cast> = []
+    let source = ""
+    if file is .Some(path) {
+        let c = proven(roster, path)?
+        for cast in c.casts { if cast.tick <= ticks { orders.push(cast) } }
+        source = ",\"orders\":{\"file\":${std.json.encode(path)},\"seed\":${c.seed},\"digest\":\"${c.digest}\",\"casts\":${orders.len()}}"
+    }
+    let all = play_all(Batch { roster, count: trials, end: ticks, jobs, work: .Seeds { first: seed, commander: agent, orders: orders.clone() } }, cores)?
+
+    let outcomes: [u32; 3] = [0; 3]
+    let gates: Vec<u32> = []
+    let lines = std.bytes.Bytes.with_capacity(trials.to_u64() * 80)
+    let worst: u64 = 0
+    for i in 0..all.outcomes.len() {
+        let o = all.outcomes[i]
+        outcomes[o.phase.to_u64()] += 1
+        gates.push(o.gate)
+        if worse(o, all.outcomes[worst]) { worst = i }
+        if i > 0 { lines.push_str("\n") }
+        for n in [o.casts, o.tick, o.phase, o.gate, o.kills, o.losses, o.cooldowns[0], o.cooldowns[1], o.cooldowns[2]] {
+            lines.push_u64(n.to_u64())
+            lines.push_str(" ")
+        }
+        lines.push_str("${hex(o.fighters)} ${hex(o.battle)}")
+    }
+    gates.sort()
+
+    let end = all.outcomes[worst]
+    let hardest = seed + worst.to_u32()
+    let saved = ""
+    if save_as.is_some() {
+        // The sweep keeps no orders of the commander, so play this seed again for them. A script keeps the casts
+        // made before the siege ended. Either way, prove that they lead to the same end.
+        let world = World.new(roster)
+        let casts = if agent { world.command(hardest, ticks)?.0 } else { orders[0..end.casts.to_u64()].to_vec() }
+        let again = world.play(hardest, casts, ticks)?
+        if again.battle != end.battle { fail Refusal { message: "seed $hardest did not replay as it did in the sweep", status: 1 } }
+        saved = save(roster, save_as, hardest, ticks, casts, again)?
+    }
+    let count = trials.to_u64()
+    let middle = number_text((gates[(count - 1) >> 1].to_f64() + gates[count >> 1].to_f64()) / 2.0)
+    let asked_for = "\"seed\":$seed,\"lastSeed\":${seed + (trials - 1)},\"trials\":$trials,\"ticks\":$ticks,\"agent\":$agent$source"
+    let ends = "\"outcomes\":{\"fighting\":${outcomes[0]},\"held\":${outcomes[1]},\"breached\":${outcomes[2]}},\"gate\":{\"min\":${gates[0]},\"median\":$middle,\"max\":${gates[count - 1]}}"
+    // The checksum covers every outcome in order of seed, so --jobs cannot change it.
+    "$asked_for,$ends,\"worst\":{\"seed\":$hardest,${end.json()},\"digest\":\"${hex(end.battle)}\"},\"checksum\":\"${checksum((move lines).into_str_lossy())}\",\"timing\":${timing(all, count)}$saved"
+}

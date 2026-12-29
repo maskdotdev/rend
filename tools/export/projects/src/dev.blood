@@ -431,7 +431,7 @@ priv fn dev_given(command: str, args: [str], takes: [str], flags: [str]) -> DevG
                 i += 1
             }
             out.values.insert(option, value)
-        } else { fail Invalid { message: "$command has no $option option. See ./rend $command GAME --help" } }
+        } else { fail Invalid { message: "$command has no $option option. See ./rend $command --help" } }
     }
     out
 }

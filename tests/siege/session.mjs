@@ -1,5 +1,5 @@
-// Usage: node tests/siege/session.mjs path/to/world.wasm path/to/native/play
-// Plays through serve() as an agent would, with JSON lines on stdin and stdout only.
+// Usage: node tests/siege/session.mjs path/to/worker
+// Plays a session of the worker in tools/siege/worker as an agent would, with JSON lines on stdin and stdout only.
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
@@ -7,24 +7,21 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { after, test } from "node:test"
-import { saveSession } from "../../tools/siege/search.mjs"
 
-if (process.argv.length !== 4) {
-  console.error("Usage: node tests/siege/session.mjs path/to/world.wasm path/to/native/play")
+if (process.argv.length !== 3) {
+  console.error("Usage: node tests/siege/session.mjs path/to/worker")
   process.exit(2)
 }
-const [wasm, native] = process.argv.slice(2).map((path) => resolve(path))
+const worker = resolve(process.argv[2])
 const home = mkdtempSync(join(tmpdir(), "rend-session-"))
 after(() => rmSync(home, { recursive: true, force: true }))
 
-const tool = (name) => JSON.stringify(new URL(`../../tools/siege/${name}.mjs`, import.meta.url).href)
-const script = (code, ...args) => ["--input-type=module", "-e", code, "--", ...args]
-const session = script(`import { serve } from ${tool("session")}\nawait serve(...process.argv.slice(1))`, wasm, native)
+const session = ["1000", "session"]
 const encode = (line) => (typeof line === "string" ? line : JSON.stringify(line))
 
 // Pipes every line in at once and returns one reply for each.
 function talk(...lines) {
-  const child = spawnSync(process.execPath, session, { input: lines.map((line) => encode(line) + "\n").join(""), encoding: "utf8", maxBuffer: 2 ** 28 })
+  const child = spawnSync(worker, session, { input: lines.map((line) => encode(line) + "\n").join(""), encoding: "utf8", maxBuffer: 2 ** 28 })
   assert.equal(child.stderr, "")
   assert.equal(child.status, 0)
   const replies = child.stdout.trimEnd().split("\n").map((line) => JSON.parse(line))
@@ -109,17 +106,6 @@ test("fast aiming agrees with testing every circle against every fighter", () =>
     assert.deepEqual(crowds.guards, reference(fighters, "guard", 150))
     assert.deepEqual(crowds.beasts, reference(fighters, "beast", 105))
   }
-})
-
-test("one changed fighter position blocks saving even with an identical score", () => {
-  const file = join(home, "changed.json")
-  const raw = spawnSync(native, ["snapshot", "1234", "60"], { input: "0" })
-  assert.equal(raw.status, 0)
-  const words = new Uint32Array(Uint8Array.from(raw.stdout.subarray(raw.stdout.indexOf(10) + 1)).buffer)
-  assert.equal(words.length, 16384)
-  words[128]++
-  assert.throws(() => saveSession(native, file, 1234, 60, [], words), /disagree/)
-  assert.equal(existsSync(file), false)
 })
 
 test("a fork repeats exactly and never leaks into its mark or another fork", () => {
@@ -235,16 +221,14 @@ test("a saved fork replays natively with only its own casts, and is never replac
   assert.deepEqual(written.casts, casts.map(([tick, action, x, y]) => ({ tick, action, x, y })))
   assert.deepEqual(written.expect, { verdict, tick, gate, kills, losses })
 
-  // Ask the native game directly, then the public replay command.
-  const orders = casts.map(([tick, action, x, y]) => [tick, ["rally", "fire", "frost"].indexOf(action) + 1, x, y].join(" "))
-  const direct = spawnSync(native, ["play", "1234", "400"], { input: [casts.length, ...orders].join("\n"), encoding: "utf8" })
-  const words = direct.stdout.trim().split(" ")
-  assert.deepEqual(words.slice(0, 6).map(Number), [3, 400, 0, gate, kills, losses], direct.stderr)
-  assert.equal(words[10], digest)
-  const code = `import { runAgent } from ${tool("search")}\nprocess.exitCode = await runAgent(process.argv[1], process.argv.slice(2))`
-  const replay = spawnSync(process.execPath, script(code, native, "replay", file), { encoding: "utf8" })
-  assert.equal(replay.status, 0, replay.stdout + replay.stderr)
-  assert.equal(JSON.parse(replay.stdout).digest, digest)
+  // Give a fresh battle the same orders, then replay the file.
+  const orders = casts.flatMap((cast) => ["--cast", cast.join(":")])
+  for (const args of [["playtest", "--seed", 1234, "--ticks", 400, ...orders], ["replay", file]]) {
+    const again = spawnSync(worker, ["1000", ...args.map(String)], { encoding: "utf8" })
+    assert.equal(again.status, 0, again.stdout + again.stderr)
+    const result = JSON.parse(again.stdout)
+    assert.deepEqual([result.casts.length, result.tick, result.gate, result.kills, result.losses, result.digest], [3, 400, gate, kills, losses, digest])
+  }
 })
 
 test("a finished siege can be saved", () => {
@@ -255,7 +239,7 @@ test("a finished siege can be saved", () => {
 })
 
 test("replies arrive while the session stays open, even for a line in pieces", { timeout: 20_000 }, async () => {
-  const child = spawn(process.execPath, session, { stdio: ["pipe", "pipe", "inherit"] })
+  const child = spawn(worker, session, { stdio: ["pipe", "pipe", "inherit"] })
   const closed = new Promise((done) => child.on("close", done))
   try {
     const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]()

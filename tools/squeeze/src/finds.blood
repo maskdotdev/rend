@@ -1,0 +1,94 @@
+// Where the bytes at a position have been before. Both formats describe them as a length and a distance back.
+namespace squeeze
+
+priv const FINDS_NONE: u32 = 0
+/// A match is long from here on. Nothing inside twice as long a one is looked up except for its end, and only this many bytes
+/// decide the order there.
+const FINDS_LONG: u64 = 325
+
+/// The useful matches of every position. Those of position i are list[at[i]..at[i + 1]], each with its length in the high 32
+/// bits and its distance in the low ones. Each is longer and farther away than the one before it.
+struct Finds { at: Vec<u64>, list: Vec<u64> }
+
+/// All bytes that follow in the same way, kept as one search tree for every start of three bytes. `most` is the longest match
+/// that counts and `depth` limits how many places are compared for one position. With `pairs` a repetition of only two bytes counts
+/// too, if it is near.
+fn finds_all(raw: [u8], window: u64, most: u64, depth: u64, pairs: bool) -> Finds {
+    let n = raw.len()
+    let out = Finds { at: Vec.with_capacity(n + 1), list: [] }
+    // Places are counted from one, so that zero means that there is none.
+    let heads = Vec.filled(1 << 16, FINDS_NONE)
+    let twos = Vec.filled(if pairs { 1 << 16 } else { 0 }, FINDS_NONE)
+    let tree = Vec.filled(2 * n, FINDS_NONE)
+    let quiet: u64 = 0
+    for i in 0..n {
+        out.at.push(out.list.len())
+        let inside = quiet > 0
+        if inside { quiet -= 1 }
+        let room = std.num.min(if inside { FINDS_LONG } else { most }, n - i)
+        if room < 3 { continue }
+        let two = raw[i].to_u64() | raw[i + 1].to_u64() << 8
+        if pairs {
+            let last = twos[two].to_u64()
+            twos[two] = (i + 1).to_u32()
+            if !inside && last != 0 && i + 1 - last <= 64 { out.list.push(2 << 32 | i + 1 - last) }
+        }
+        let slot = ((two | raw[i + 2].to_u64() << 16) * 0x9e3779b1 >> 16) & 0xffff
+        let place = heads[slot].to_u64()
+        heads[slot] = (i + 1).to_u32()
+        let below = 2 * i
+        let above = 2 * i + 1
+        let low: u64 = 0
+        let high: u64 = 0
+        let best: u64 = 2
+        let steps = depth
+        loop {
+            if place == 0 || i + 1 - place > window || steps == 0 {
+                tree[below] = FINDS_NONE
+                tree[above] = FINDS_NONE
+                break
+            }
+            let p = place - 1
+            let len = finds_same(raw, p, i, std.num.min(std.num.min(low, high), FINDS_LONG), room)
+            // A long comparison takes the time of several.
+            steps -= std.num.min(1 + (len >> 9), steps)
+            if len > best && !inside {
+                // The nearer pair is of no use when the longer match is as near.
+                if best == 2 && pairs && out.list.len() > out.at[i] && (out.list[out.list.len() - 1] & 0xffffffff) == i - p { out.list.truncate(out.at[i]) }
+                best = len
+                out.list.push(len << 32 | i - p)
+            }
+            if len == room {
+                tree[below] = tree[2 * p]
+                tree[above] = tree[2 * p + 1]
+                break
+            }
+            if raw[p + len] < raw[i + len] {
+                tree[below] = place.to_u32()
+                below = 2 * p + 1
+                place = tree[below].to_u64()
+                low = len
+            } else {
+                tree[above] = place.to_u32()
+                above = 2 * p
+                place = tree[above].to_u64()
+                high = len
+            }
+        }
+        if best >= 2 * FINDS_LONG { quiet = best - FINDS_LONG }
+    }
+    out.at.push(out.list.len())
+    out
+}
+
+/// How many bytes from `a` and `b` on are the same. The first `len` are known to be, and `most` is enough.
+fn finds_same(raw: [u8], a: u64, b: u64, len: u64, most: u64) -> u64 {
+    let at = len
+    while at + 8 <= most {
+        let x = std.bytes.load_u64_le(raw, a + at) ^ std.bytes.load_u64_le(raw, b + at)
+        if x != 0 { return at + (x.trailing_zeros() >> 3) }
+        at += 8
+    }
+    while at < most && raw[a + at] == raw[b + at] { at += 1 }
+    at
+}

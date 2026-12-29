@@ -1,0 +1,54 @@
+// What a search tries: legal spells at random places and times. The same seed always gives the same list.
+namespace warden
+
+priv const FIELD_LEFT: u32 = 180
+priv const FIELD_TOP: u32 = 144
+priv const FIELD_RIGHT: u32 = 1510
+priv const FIELD_BOTTOM: u32 = 714
+// Guards stop advancing here (CLASS_HOLDS in battle.blood), so trials rally no further right.
+priv const GUARDS_HOLD: u32 = 760
+// Trials aim and wait in these steps, so that no two differ by a hair.
+priv const AIM_STEP: u32 = 10
+priv const WAIT_STEP: u32 = 5
+
+/// Mulberry32, so a search repeats exactly.
+pub struct Dice { priv state: u32 }
+
+pub fn Dice.new(seed: u32, stream: u32) -> Dice { Dice { state: seed ^ (stream + 1).wrapping_mul(0x9e3779b1) } }
+
+/// A whole number below `n`.
+pub fn Dice.roll(mut d: Dice, n: u32) -> u32 {
+    d.state = d.state.wrapping_add(0x6d2b79f5)
+    let t = (d.state ^ d.state >> 15).wrapping_mul(d.state | 1)
+    t = t ^ t.wrapping_add((t ^ t >> 7).wrapping_mul(t | 61))
+    ((t ^ t >> 14).to_u64() * n.to_u64() >> 32).to_u32()
+}
+
+fn Dice.steps(mut d: Dice, low: u32, high: u32, step: u32) -> u32 { low + d.roll((high - low + step - 1) / step) * step }
+
+/// Different legal scripts for one window, in order of their first cast. Returns fewer than `limit` when a short
+/// window or long cooldowns leave few choices.
+pub fn scripts_for(seed: u32, from: u32, end: u32, cooldowns: [u32; 3], waits: [u32; 3], limit: u32) -> Vec<Vec<Cast>> {
+    let dice = Dice.new(seed, from)
+    let seen = Set.new<Vec<Cast>>()
+    let found: Vec<Vec<Cast>> = []
+    for _ in 0..limit.to_u64() * 20 {
+        if found.len() == limit.to_u64() { break }
+        let casts: Vec<Cast> = []
+        for k in 0..3u64 {
+            let ready = from + cooldowns[k]
+            while ready < end && dice.roll(4) != 0 {
+                let tick = dice.steps(ready, end, WAIT_STEP)
+                let x = dice.steps(FIELD_LEFT, if k == 0 { GUARDS_HOLD } else { FIELD_RIGHT }, AIM_STEP)
+                let y = dice.steps(FIELD_TOP, FIELD_BOTTOM, AIM_STEP)
+                casts.push(Cast { tick, action: k.to_u32() + 1, x, y })
+                ready = tick + waits[k]
+            }
+        }
+        if casts.is_empty() { continue }
+        casts.sort_by_key(|c| c.tick)
+        if seen.insert(casts.clone()) { found.push(casts) }
+    }
+    found.sort_by_key(|casts| casts[0].tick)
+    found
+}

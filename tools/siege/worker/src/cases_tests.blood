@@ -1,0 +1,160 @@
+namespace warden
+
+priv fn reason_of(text: str) -> str {
+    try {
+        let _ = checked([wish(text)?], 600)?
+        "fine"
+    } catch { Refusal { message, .. } => message }
+}
+
+test "cases: a cast on the command line names what is wrong" {
+    assert reason_of("60:fire:790:420") == "fine" && reason_of("600:rally:1535:863") == "fine"
+    for text in ["", "60:fire:790", "60:Fire:1:1", "-1:fire:1:1", "1.5:fire:1:1", "1:fire:1:1:1", "1:fire: 1:1"] {
+        assert reason_of(text) == "--cast must look like 60:fire:790:420, not ${std.json.encode(text)}"
+    }
+    assert reason_of("1:storm:1:1") == "cast 1: the spell must be rally, fire or frost"
+    assert reason_of("601:fire:1:1") == "cast 1: tick must be a whole number from 0 to 600, not 601"
+    assert reason_of("1:fire:1536:1") == "cast 1: x must be a whole number from 0 to 1535, not 1536"
+    assert reason_of("1:fire:1:864") == "cast 1: y must be a whole number from 0 to 863, not 864"
+}
+
+/// What replaying says about a case after each of these changes to its text.
+priv fn edited(home: str, changes: [(str, str)]) -> Vec<str> needs { std.sys.Fs } fails { Refusal, std.sys.IoError, std.Malformed } {
+    let roster = siege_of(1000)
+    let path = "$home/case.json"
+    let casts = [Cast { tick: 60, action: 2, x: 790, y: 420 }]
+    let world = World.new(roster)
+    let _ = save(roster, .Some(path.clone()), 1234, 90, casts, world.play(1234, casts, 90)?)?
+    let text = std.sys.Fs.read_text(path)?
+    let out: Vec<str> = []
+    for (old, new) in changes {
+        let place = "$home/${out.len()}.json"
+        write_new(place, std.bytes.of_str(text.replace(old, new)))?
+        let said = try {
+            let _ = proven(roster, place)?
+            "fine"
+        } catch { Refusal { message, .. } => message.replace(place, "FILE") }
+        out.push(said)
+    }
+    out.push(try { save(roster, .Some(path.clone()), 1, 90, [], Outcome {})? } catch { Refusal { message, .. } => message.replace(path, "FILE") })
+    out
+}
+
+test "cases: a changed file is refused and never replaced" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-warden")?
+        let home = temp.path().clone()
+        let said: Option<Vec<str>> = try edited(home, [("zzz", ""), ("790", "791"), ("1234", "1235"), ("\"tick\": 60,", ""), ("\"version\": 1", "\"version\": 2"), ("{\n", "{{\n"), ("\"seed\"", "\"note\": 1, \"seed\"")])
+        (move temp).close()?
+        let damaged = "FILE was edited or damaged: its fields do not match its checksum"
+        let version = "Expected version 1. The original siege uses version 1, Legions uses version 2 and Grand Siege uses version 3."
+        assert (said ?? []) == ["fine", damaged.clone(), damaged.clone(), "FILE: seed, ticks and every cast's tick, x and y must be numbers", "FILE has case version 2. $version",
+            "FILE cannot be read as a case: it is not JSON", damaged, "FILE already exists. Choose a new name."]
+    }
+}
+
+test "cases: another outcome is told apart from a damaged file" {
+    let was = Outcome { tick: 90, gate: 1000, kills: 3, losses: 2, battle: 7 }
+    let c = Case { seed: 1, ticks: 90, casts: [], expect: was, digest: hex(7) }
+    let said = try {
+        verify("a.json", c, Outcome { tick: 90, gate: 999, kills: 3, losses: 2, battle: 8, phase: 1 })?
+        ""
+    } catch { Refusal { message, status } => "$status $message" }
+    assert said == "1 a.json played differently. The game may have changed: verdict was fighting, now held; gate was 1000, now 999; digest was 0000000000000007, now 0000000000000008"
+}
+
+// ---- Inputs of Emberfall ----
+
+priv fn inputs_of(ticks: u32, end: Outcome, casts: [Cast]) -> Vec<Vec<u32>> {
+    let words = inputs(Case { seed: 1, ticks, casts: casts.to_vec(), expect: end, digest: "" })
+    [words[5 * i..5 * i + 4].to_vec() for i in 0..words.len() / 5]
+}
+
+priv fn open(tick: u32) -> Outcome { Outcome { tick } }
+
+test "players: orders become inputs at their own tick" {
+    assert inputs_of(0, open(0), []) == [[1, 8 + 16384, 0, 0], [1, 32, 0, 0]]
+    assert inputs_of(3, open(3), []) == [[1, 8, 0, 0], [2, 0, 0, 0], [1, 32, 0, 0]]
+    assert inputs_of(0, open(0), [Cast { tick: 0, action: 3, x: 1535, y: 863 }, Cast { tick: 0, action: 2, x: 0, y: 0 }])
+        == [[1, 8 + 8192 + 16384, 1535, 863], [1, 4096 + 16384, 0, 0], [1, 32, 0, 0]]
+    assert inputs_of(2, open(2), [Cast { tick: 0, action: 1, x: 1, y: 2 }, Cast { tick: 0, action: 2, x: 3, y: 4 }, Cast { tick: 0, action: 3, x: 5, y: 6 }])
+        == [[1, 8 + 2048 + 16384, 1, 2], [1, 4096 + 16384, 3, 4], [1, 8192, 5, 6], [1, 0, 0, 0], [1, 32, 0, 0]]
+    assert inputs_of(3, open(3), [Cast { tick: 1, action: 2, x: 1, y: 2 }, Cast { tick: 2, action: 1, x: 3, y: 4 }, Cast { tick: 3, action: 3, x: 5, y: 6 }])
+        == [[1, 8, 0, 0], [1, 4096, 1, 2], [1, 2048, 3, 4], [1, 8192 + 16384, 5, 6], [1, 32, 0, 0]]
+    // Nothing follows the outcome.
+    assert inputs_of(3600, Outcome { tick: 500, phase: 2 }, [Cast { tick: 100, action: 2, x: 1, y: 2 }])
+        == [[1, 8, 0, 0], [99, 0, 0, 0], [1, 4096, 1, 2], [399, 0, 0, 0]]
+}
+
+// ---- Searching ----
+
+test "search: scripts keep their order, their window and each cooldown" {
+    let waits: [u32; 3] = [600, 360, 480]
+    let scripts = scripts_for(9, 100, 1200, [0, 250, 0], waits, 400)
+    assert scripts.len() == 400
+    let first: u32 = 0
+    for script in scripts {
+        assert !script.is_empty() && script[0].tick >= first
+        first = script[0].tick
+        let ready: [u32; 3] = [100, 350, 100]
+        let before: u32 = 100
+        for c in script {
+            assert c.tick >= before && c.tick < 1200 && c.tick >= ready[c.action.to_u64() - 1]
+            assert c.x < STAGE_WIDTH && c.y < STAGE_HEIGHT
+            ready[c.action.to_u64() - 1] = c.tick + waits[c.action.to_u64() - 1]
+            before = c.tick
+        }
+    }
+    assert scripts_for(9, 100, 1200, [0, 250, 0], waits, 400) == scripts
+    assert scripts_for(10, 100, 1200, [0, 250, 0], waits, 400) != scripts
+}
+
+test "search: the number of workers changes the time and nothing else" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Cpu } {
+        let roster = siege_of(1000)
+        let from = World.new(roster)
+        let _ = from.play(5, [], 200)?
+        let scripts = scripts_for(5, 200, 320, [0; 3], [600, 360, 480], 40)
+        scripts.push([])
+        let batch = Batch { roster, count: 41, end: 320, jobs: 1, work: .Branches { from, scripts } }
+        let alone = play_all(batch, 8)?
+        batch.jobs = 6
+        let together = play_all(batch, 8)?
+        assert alone.jobs == 1 && together.jobs == 6 && together.ticks >= alone.ticks
+        assert alone.outcomes == together.outcomes
+        // One that cannot be played refuses them all.
+        batch.work = .Seeds { first: 1, commander: false, orders: [Cast { tick: 5, action: 2, x: 1, y: 1 }, Cast { tick: 6, action: 2, x: 1, y: 1 }] }
+        let said = try {
+            let _ = play_all(batch, 8)?
+            ""
+        } catch { Refusal { message, .. } => message }
+        assert said == "cast 2 at tick 6 is not ready: its cooldown has not finished"
+    }
+}
+
+/// Plays 90 ticks of each siege with one spell and compares the file with the state here, word by word.
+priv fn states_match(home: str) -> bool needs { std.sys.Fs } fails { Refusal, std.sys.IoError } {
+    for count in [1000u32, 10000] {
+        let roster = siege_of(count)
+        let path = "$home/$count.bin"
+        let _ = whole_state(roster, ["--seed", "7", "--ticks", "90", "--cast", "60:fire:790:420", "--save", path.clone()])?
+        let world = World.new(roster)
+        let _ = world.play(7, [Cast { tick: 60, action: 2, x: 790, y: 420 }], 90)?
+        let bytes = std.sys.Fs.read(path)?
+        if bytes.len() != 4 * world.state.len() { return false }
+        for i in 0..world.state.len() {
+            if std.bytes.load_u32_le(bytes, 4 * i) != world.state[i] { return false }
+        }
+    }
+    true
+}
+
+test "cases: a whole state is written word by word" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rend-warden")?
+        let home = temp.path().clone()
+        let same: Option<bool> = try states_match(home)
+        (move temp).close()?
+        assert same ?? false
+    }
+}
