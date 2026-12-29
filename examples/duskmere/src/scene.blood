@@ -342,10 +342,15 @@ fn write(mut c: rend.Canvas, words: str, x: i32, y: i32, tall: i32, ink: u32) ->
     at - x
 }
 
+/// Words over the lake. A plate keeps them clear of the moon and of the light behind the gate.
+fn message(mut c: rend.Canvas, words: str, tall: i32, ink: u32) {
+    let wide = write(mut c, words, 0, 0, tall, 0) + 28 * PX
+    c.solid(rend.area(320 * PX - wide / 2, 49 * PX, wide, tall + 18 * PX), 0x04121ab0)
+    middle(mut c, words, 58 * PX, tall, ink)
+}
+
 fn middle(mut c: rend.Canvas, words: str, y: i32, tall: i32, ink: u32) {
     let wide = write(mut c, words, 0, 0, tall, 0)
-    // A plate keeps the words clear of the moon and of the light behind the gate.
-    c.solid(rend.area(320 * PX - wide / 2 - 14 * PX, y - 9 * PX, wide + 28 * PX, tall + 18 * PX), 0x04121ab0)
     let _ = write(mut c, words, 320 * PX - wide / 2 + PX, y + PX, tall, 0x04121ac0)
     let _ = write(mut c, words, 320 * PX - wide / 2, y, tall, ink)
 }
@@ -372,9 +377,9 @@ fn World.hud(w: World, l: Look, x: i32, mut c: rend.Canvas) {
     let _ = write(mut c, words, 622 * PX - wide, 11 * PX, 16 * PX, if enough { GOLD } else { CREAM })
     c.put(FLY, rend.Put { x: 604 * PX - wide, y: 19 * PX, scale: 128 })
 
-    if w.outcome == 1 { middle(mut c, "THE GATE IS AWAKE", 58 * PX, 22 * PX, GOLD) }
-    else if w.outcome == 2 { middle(mut c, if w.lanterns == 0 { "YOUR LANTERNS ARE OUT" } else { "THE GATE NEEDS 8 LIGHTS" }, 58 * PX, 20 * PX, 0xff9a88ff) }
-    else if w.tick < 300 && w.paused == 0 { middle(mut c, "BRING 8 LIGHTS TO THE GATE", 58 * PX, 15 * PX, CREAM) }
+    if w.outcome == 1 { message(mut c, "THE GATE IS AWAKE", 22 * PX, GOLD) }
+    else if w.outcome == 2 { message(mut c, if w.lanterns == 0 { "YOUR LANTERNS ARE OUT" } else { "THE GATE NEEDS 8 LIGHTS" }, 20 * PX, 0xff9a88ff) }
+    else if w.tick < 300 && w.paused == 0 { message(mut c, "BRING 8 LIGHTS TO THE GATE", 15 * PX, CREAM) }
     if w.paused != 0 {
         c.solid(rend.area(0, 38 * PX, 640 * PX, 322 * PX), 0x04121a90)
         c.solid(rend.area(200 * PX, 136 * PX, 240 * PX, 88 * PX), 0x0c2c3cf0)
