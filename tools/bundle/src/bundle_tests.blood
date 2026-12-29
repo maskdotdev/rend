@@ -45,6 +45,17 @@ test "bundle: a file imported twice is there once, and a circle works" {
     ]) == "console.log(\"c\");function o($){return n($)}let n=$=>$?o($-1):\"end\";console.log(o(3));export{n as g};\n"
 }
 
+test "bundle: a file with the type text is one text, whatever is in it" {
+    assert page([
+        ("a.mjs", "import two from './b.vert' with { type: 'text' }\nimport * as b from './b.json'\nimport again from './b.json' with { \"type\": \"text\", }\nconsole.log(two, b.one, again)"),
+        ("b.vert", "say \"a\";\n// </b> \\n"),
+        ("b.json", "{\"one\":1}")
+    ]) == "let e=\"say \\\"a\\\";\\n// </b> \\\\n\";let n=\"{\\\"one\\\":1}\";console.log(e,1,n)"
+    let refusal = "refused: a.mjs:1:29: only JavaScript, JSON and a file with { type: \"text\" } can be imported"
+    assert page([("a.mjs", "import two from './b.vert'\t\twith { type: 'css' }"), ("b.vert", "")]) == refusal
+    assert page([("a.mjs", "import two from './b.vert' with { type: 'text' }")]) == "refused: a.mjs imports ./b.vert, and there is no b.vert"
+}
+
 test "bundle: given values decide what stays" {
     let text = "if (import.meta.PREVIEW !== false) console.log('preview')\nconst F = import.meta.SIZE * 2\nconsole.log(F, process.env.NODE_ENV)"
     provide { std.sys.MemFs } {

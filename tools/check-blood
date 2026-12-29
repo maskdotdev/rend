@@ -66,7 +66,7 @@ dd if=/dev/zero of="$dir/empty.rgba" bs=$((4 * (1024 * 512 + 342 * 190))) count=
 
 # Linux may have node in /usr/bin alongside the linker. Include just the build tools.
 for tool in sh cp cat cmp dd uname nproc getconf mkdir mktemp mv rm ls sleep tail sort grep sed find sha256sum shasum lockf flock \
-            curl base64 tr zip ditto plutil xcrun xcode-select codesign clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
+            curl base64 tr dirname zip ditto plutil xcrun xcode-select codesign clang ld ld.lld "ld.lld${compiler##*clang}" as ar dsymutil \
             objcopy llvm-objcopy "llvm-objcopy${compiler##*clang}"; do
     if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
 done
@@ -372,6 +372,9 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
     cp tools/pixels/worker/*.in "$dir/src/tools/pixels/worker/"
     cp tools/pixels/painter/*.in "$dir/src/tools/pixels/painter/"
     cp tools/export/help.txt "$dir/src/tools/export/"
+    cp platform/export/*.mjs "$dir/src/platform/export/"
+    cp tools/build-wasm "$dir/src/tools/"
+    cp -R examples/sunskip examples/wispwake "$dir/src/examples/"
     cp platform/native/macos/pixels.plist "$dir/src/platform/native/macos/"
     # This stands in for the program that opens a page or an app, and keeps what it was given.
     printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$OPENED"' > "$dir/bin/open"
@@ -501,12 +504,37 @@ if wasm_ld=$(./rend tools wasm-ld 2>/dev/null) && wasm_ld=$(command -v "$wasm_ld
         if ./rend export ../moth --version 2 2> reason; then exit 1; fi
         grep -qF 'Refusing to overwrite unrelated files' reason
         cmp kept "$page"
-        # Only the compact downloads of the two oldest games still ask for it.
-        cp "$dir/catalog/examples/sunskip/"*.json examples/sunskip/
-        if ./rend export sunskip --player cartridge --target web 2> reason; then exit 1; fi
-        grep -qF 'Exports of compact cartridges still need Node.js.' reason
+        # The compact downloads of the two oldest games.
+        for game in sunskip wispwake; do
+            ./rend export "$game" --player cartridge --version 3 --json > exported
+            grep -qF '"target":"web"' exported
+            ./rend export check "$game" --version 3 --runs 3 --json > checked
+        done
+        grep -qF '"actions":49,"ticks":' checked
+        page=.rend/exports/wispwake/v3/web/index.html
+        printf ' ' >> "$page"
+        if ./rend export check wispwake --version 3 2> reason; then exit 1; fi
+        grep -qF 'Download changed after export' reason
+        # A game with one broken rule. The play has to say in which action it went wrong. The last one is only wrong
+        # in the entry without drawing.
+        breaks() { # GAME FILE FROM TO REASON
+            cp "examples/$1/src/$2" kept
+            sed "s/$3/$4/" kept > "examples/$1/src/$2"
+            if cmp -s kept "examples/$1/src/$2"; then echo "Nothing in $2 reads $3" >&2; exit 1; fi
+            ./rend export "$1" --player cartridge --version 4 > said
+            cp kept "examples/$1/src/$2"
+            if ./rend export check "$1" --version 4 2> reason; then echo "Accepted $1 with $4" >&2; exit 1; fi
+            grep -qE "^rend export: $1 corpus, action [0-9]+ \([a-z ]+ at tick [0-9]+\): $5\$" reason || { cat reason >&2; exit 1; }
+        }
+        breaks sunskip sunskip.blood 'a\.score += 1 ' 'a.score += 2 ' 'score is 2, expected 1'
+        breaks sunskip arcade.blood 'best: a\.best, ' '' 'best is 0, expected 1'
+        breaks sunskip arcade.blood '3 => { if .*$' '3 => {},' 'held is 1, expected 0'
+        breaks sunskip arcade.blood 'a\.record(pressed, 0, mut output)' '&; if a.score == 1 { output[7] += 1 }' \
+            'rend_step returned [0-9]+ in word 7, expected [0-9]+'
+        breaks wispwake rules.blood 'if b\.help { return }' '' 'tick is 20, expected 12'
+        breaks wispwake rules.blood 'b\.streak = 0' '&; b.best = 0' 'best is 0, expected 5'
     )
-    pages='A new game became a page and a site that passed their checks. The game, a recording and practice opened. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command.'
+    pages='A new game became a page and a site that passed their checks. The game, a recording and practice opened. A recording became pictures. A run played on its shared page came back and replayed. An open page got an edit and answered a command. Both compact games were packed and played, and six broken rules were found.'
 else
     pages='Skipped web exports. Install wasm-ld, as docs/preview.md describes.'
 fi
@@ -550,7 +578,7 @@ if [ -d "$dir/moth" ] && [ -d "$sdl" ] && [ -d "$wamr" ] && command -v cmake >/d
     # CMake finds its own files beside its real program, so a link to it would not do.
     printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v cmake)" > "$dir/bin/cmake"
     chmod +x "$dir/bin/cmake"
-    for tool in make ninja git cc c++ gcc g++ pkg-config dirname cksum cut awk chmod iconutil env; do
+    for tool in make ninja git cc c++ gcc g++ pkg-config cksum cut awk chmod iconutil env; do
         if path=$(command -v "$tool"); then ln -sf "$path" "$dir/bin/$tool"; fi
     done
     (

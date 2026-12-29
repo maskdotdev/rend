@@ -153,11 +153,16 @@ fn split(mut t: Tree, root: u32) {
     set_kids(mut t, root, out)
 }
 
+/// A path without the mark of a file that is imported as a text.
+fn unmarked(path: str) -> str { if path.ends_with(AS_TEXT) { path[..path.len() - AS_TEXT.len()].clone() } else { path.clone() } }
+
 fn load(mut t: Tree, path: str, mut places: Map<str, u64>) needs { std.sys.Fs } fails { Invalid } {
     if places.contains(path) { return }
-    let text = text_of(path)?
+    let plain = unmarked(path)
+    let text = text_of(plain)?
     let table = path.ends_with(".json")
     if table { text = "export default $text" }
+    if plain != path { text = "export default ${std.json.Value.Str { value: text }.encode()}" }
     t.name = path.clone()
     t.text = text.clone()
     t.token = Token { mark: .End, text: 0, from: 0, to: 0 }
@@ -171,8 +176,9 @@ fn load(mut t: Tree, path: str, mut places: Map<str, u64>) needs { std.sys.Fs } 
     places.insert(path.clone(), 0)
     let files: Vec<str> = []
     for one in wants {
-        let file = located(path, one)?
-        files.push(file)
+        let name = unmarked(one)
+        let file = located(path, name)?
+        files.push(if name == one { file } else { "$file$AS_TEXT" })
     }
     for file in files { load(mut t, file, mut places)? }
     places.insert(path.clone(), t.modules.len())
