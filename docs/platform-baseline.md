@@ -34,7 +34,7 @@ No waiver was applied. The release owner still needs to assign actual devices an
 
 ## Smaller downloads
 
-29 December 2026. The table above stays as the record of `a507627`. This section compares `796ca88d` with the packages of `t3/rend-size`, built on the same M5 Pro with macOS 26.7.2, Blood 0.0.19, Bun 1.3.9, NDK 29.0.14206865, SDL 3.4.20 and WAMR 2.4.6. Exports use version 1, one build at a time and `MinSizeRel`. Riftfall uses the bundled artwork, chosen with `FRACTARA_ROOT=`.
+29 December 2026. The table above stays as the record of `a507627`. This section compares `0c08b769` with the merge of `t3/rend-size` into it, built on the same M5 Pro with macOS 26.7.2, Blood 0.0.19, NDK 29.0.14206865, SDL 3.4.20 and WAMR 2.4.6. Exports use version 1, one build at a time and `MinSizeRel`. Riftfall uses the bundled artwork, chosen with `FRACTARA_ROOT=`.
 
 ### Android
 
@@ -88,16 +88,20 @@ A page is one file. Nothing is playable before it has arrived and nothing follow
 
 | Page | Bytes before | Bytes after | gzip before | gzip after | 100 runs |
 | --- | ---: | ---: | ---: | ---: | --- |
-| Blank typed scene with quads | 27,157 | 26,444 | 24,652 | 23,964 | `ee0c7a4aeced326c` |
-| Lantern | 49,978 | 48,333 | 46,244 | 44,637 | `a97a9fe642715f25` |
-| Quiver | 26,558 | 25,733 | 24,596 | 23,824 | `7ab95d758f5dfe25` |
-| Riftfall | 872,578 | 866,117 | 824,775 | 818,565 | `157e33ae4ab6a5fc` |
+| Blank typed scene with quads | 26,170 | 25,912 | 23,681 | 23,457 | `ee0c7a4aeced326c` |
+| Lantern | 48,376 | 47,594 | 44,710 | 43,929 | `a97a9fe642715f25` |
+| Quiver | 25,375 | 25,095 | 23,493 | 23,216 | `7ab95d758f5dfe25` |
+| Riftfall | 867,036 | 864,249 | 819,194 | 816,678 | `157e33ae4ab6a5fc` |
 
-The gain comes from a better compressor for the same format. The game modules are identical. Unpacking them costs the same number of cycles. Riftfall's artwork takes twice as many, 3 million cycles more once per visit, for 4,275 bytes less. Live previews keep the faster compressor.
+The gain comes from [a compressor in Blood](../tools/export/projects/src/html_dense.blood) that looks longer for the same format. Every browser reads it as before. It weighs all copies of each length, finds where a new block pays and repeats that with the codes it got. Costs are whole numbers, so each computer writes the same bytes. The export unpacks each stream again and refuses one that differs. An export with Node and Bun hidden made the same Lantern page, byte for byte.
+
+The game modules are identical, and so is every pixel and room of the artwork. Lantern and the blank scene now carry their atlas of one tile as a WebP of 36 bytes instead of a PNG of 69. Unpacking a module takes 11 to 12% more instructions, 0.4 million more once per visit for Riftfall. Its artwork takes 0.4% more.
+
+Live previews keep level 9 of the standard library, because their author waits for them. Exporting Riftfall took 13 seconds of processor time instead of 10. The packed artwork is kept in `.rend/pages`, so only a change of it costs that again.
 
 ### What an update transfers
 
-Signed releases of Riftfall from a disposable publisher, installed with a stand-in client that did not open a window.
+Signed releases of Riftfall from a disposable publisher, installed with a stand-in client that did not open a window. These are from `980a2dfb`, before the merge. The page has become about 1,900 bytes smaller since then.
 
 | Change | Web | Mac app |
 | --- | ---: | ---: |

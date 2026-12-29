@@ -1,8 +1,9 @@
 namespace trials
 
 // Players that know nothing about the game they play. Every worker has them beside the game's own policies,
-// under numbers no policy can have. tools/pixels/session.mjs compiles this same file into the modules that
-// ./rend check and ./rend devices play, and tools/pixels/press.mjs has the names and numbers for JavaScript.
+// under numbers no policy can have. player_build.blood in tools/export/projects/src compiles this same file into
+// the modules that ./rend check and ./rend devices play, and tools/pixels/press.mjs has the names and numbers for
+// JavaScript.
 
 /// Holds the keys in the other bits for the whole run. Without any it presses nothing.
 pub const HOLD: u32 = 0x80000000

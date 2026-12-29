@@ -21,11 +21,13 @@ priv fn build_stamp(path: str) -> str needs { std.sys.Fs } fails { Invalid } {
     "${path}\0${found.dev}\0${found.inode}\0${found.len}\0${found.modified.ns}\0${found.changed.ns}"
 }
 
-/// Runs a program with this environment and no input and collects both outputs. Only a failed start is Invalid.
-priv fn build_run(exe: str, args: Vec<str>, cwd: str) -> BuildRun needs { std.sys.Process } fails { Invalid } {
+/// Runs a program without input and collects both outputs. `env` replaces this environment. Only a failed start is
+/// Invalid.
+priv fn build_run(exe: str, args: Vec<str>, cwd: str, env: Option<Vec<str>> = .None) -> BuildRun needs { std.sys.Process } fails { Invalid } {
     let command = std.sys.command(exe)
     for arg in args { std.sys.arg(mut command, arg) }
     std.sys.in_dir(mut command, cwd)
+    command.env = env.clone()
     let output = try { std.sys.Process.run_status(command)? } catch {
         std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", exe)
     }

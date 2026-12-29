@@ -1,0 +1,299 @@
+// The text of a finished page: the program that the bundler makes for this game, the large parts beside it and the
+// template around both.
+namespace projects
+
+/// The parts of a page that its program opens by itself: the game, its artwork and its recordings. The length of each
+/// but the last enters the program.
+priv struct HtmlParts { code: Vec<u8>, images: Vec<u8>, sounds: Vec<u8>, shown: bool, heard: bool }
+
+/// Scripts without a program that hold files, and what the settings say about them.
+priv struct HtmlFiles { text: str, settings: std.json.Value }
+
+/// Deflates a part of a page. A preview appears while its author waits, and only a download is worth more time.
+priv fn html_squeeze(plan: HtmlPlan, raw: [u8]) -> Vec<u8> fails { Invalid } { if plan.ask.preview { html_deflate(raw) } else { html_dense(raw)? } }
+
+priv fn html_boot(early: bool) -> str { if early { "platform/web/boot-early.html" } else { "platform/web/boot.html" } }
+
+priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pages: Pages, module: str, art: str, strips: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let project = plan.project.clone()
+    let ask = plan.ask
+    let parts = html_parts(root, plan, pages, module, art)?
+    // A served page gets paths. An offline page has one element without a program per file, read only when needed.
+    let beside = if ask.online { dir.clone() } else if ask.preview || ask.playtest { "$root/.rend/pixels/${explain_text(project, "name")}" } else { "" }
+    let first: Vec<std.json.Value> = []
+    let preload = ""
+    if ask.online {
+        for (bytes, early) in [(parts.code.view_of(), true), (parts.images.view_of(), parts.shown), (parts.sounds.view_of(), false)] {
+            if bytes.is_empty() { continue }
+            let path = html_beside(dir, bytes, ".bin")?
+            if early { preload = "$preload<link rel=\"preload\" href=\"$path\" as=\"fetch\">\n" }
+            first.push(media_list([string_value(path), std.json.Value.from_u64(bytes.len())]))
+        }
+    }
+
+    let settings = std.json.object()
+    html_client(mut settings, project)
+    html_pick(mut settings, project, ["vibration", "settings"])
+    if plan.typed || plan.pads || parts.heard {
+        let table = explain_text(field(project, "sounds"), "table")
+        let reads: Vec<str> = if table == "" || table.ends_with(".json") { [] } else { html_reads(table, path_read("$root/$table")?)? }
+        html_extras(mut settings, project, reads)?
+    }
+    if plan.quads { settings.push("drawErrors", html_draw_errors(project, ask.preview)) }
+    if draw_truthy(field(field(project, "messages"), "server")) { settings.push("askErrors", html_ask_errors()) }
+    let inline = std.bytes.Bytes.new()
+    if plan.pictures {
+        let shown = html_pictures(root, plan, pages, if strips == "" { "" } else { html_pack(player_bytes(strips)?) }, beside)?
+        inline.push_str(shown.text)
+        settings.push("pictures", shown.settings)
+    }
+    if plan.baked { inline.push_str(html_atlases(plan, pages, parts.images)?) }
+    let score = ""
+    if draw_truthy(field(project, "music")) {
+        let music = html_music(root, project, beside)?
+        score = music.text
+        settings.push("music", music.settings)
+    }
+
+    let payload = parts.code.clone()
+    payload.append_copy(parts.images)
+    payload.append_copy(parts.sounds)
+    let source = std.bytes.Bytes.new()
+    for one in imports { source.push_str("import ${one.names} from ${string_value(path_relative(dir, path_join(root, one.file))).encode()}\n") }
+    source.push_str(html_tape(project, path_read("$root/$HTML_TAPE")?)?)
+    source.push_str("\n${path_read("$root/$HTML_UNPACK")?}".replace("\nexport ", "\n")[1..])
+    source.push_str("\n")
+    source.push_str(html_fill(HTML_HOST, path_read("$root/$HTML_HOST")?, html_values(plan, parts, (move settings).finish().encode(), payload.len()))?)
+    let program = html_squeeze(plan, std.bytes.of_str(html_bundle(root, dir, std.text.from_utf8_lossy(source.view_of()), html_flags(plan))?))?
+    let boot = html_start(root, dir, plan, program, strips)?
+
+    let values = Map.new<str, str>()
+    values.insert("DISPLAY", html_escape(explain_text(project, "display")))
+    values.insert("DESCRIPTION", html_escape(explain_text(project, "description")))
+    let width = typed_whole(project, "width")
+    let height = typed_whole(project, "height")
+    values.insert("WIDTH", "$width")
+    values.insert("HEIGHT", "$height")
+    values.insert("ASPECT", html_percent(width, height))
+    values.insert("EARLY", if plan.adaptive { boot.clone() } else { "" })
+    values.insert("HOST", if plan.adaptive { "" } else { boot })
+    values.insert("GAME", if ask.online { media_list(move first).encode() } else { html_embed(payload) })
+    values.insert("PRELOAD", preload)
+    let hidden = "${if draw_truthy(field(project, "reader")) { ", #reader" } else { "" }}${if draw_truthy(field(project, "typing")) { ", #fields" } else { "" }}"
+    values.insert("STAGE", hidden.clone())
+    let style = ""
+    for file in html_styles(plan) {
+        let own = Map.new<str, str>()
+        if file == "platform/web/pads.css" { own.insert("STAGE", "$hidden${if plan.typed { ", #note:not(.small)" } else { "" }}") }
+        style = "$style${html_css(html_fill(file, path_read("$root/$file")?, own)?)}"
+    }
+    values.insert("STYLE", style)
+    values.insert("MUSIC", "$score${std.text.from_utf8_lossy(inline.view_of())}")
+    let safe = if draw_truthy(field(project, "screen")) { "<div id=\"safe\"></div>" } else { "" }
+    let note = if plan.typed { "\n  <p id=\"note\" role=\"status\" hidden></p>" } else { "" }
+    let pads = if plan.pads { "\n  <div id=\"pads\" hidden></div>" } else { "" }
+    values.insert("COVER", "$safe$note$pads")
+    html_fill(HTML_PAGE, path_read("$root/$HTML_PAGE")?, values)?
+}
+
+priv fn html_parts(root: str, plan: HtmlPlan, pages: Pages, module: str, art: str) -> HtmlParts needs { std.sys.Fs } fails { Invalid } {
+    let images: Vec<u8> = if art == "" { [] } else { player_bytes(art)? }
+    if art != "" && plan.quads { images = pages_lighter(pages, images, !plan.ask.preview)? }
+    let heard = draw_truthy(field(plan.project, "sounds"))
+    HtmlParts {
+        code: html_squeeze(plan, player_bytes(module)?)?, images, shown: art != "", heard,
+        sounds: if heard { html_squeeze(plan, html_recorded(root, field(field(plan.project, "sounds"), "recordings"))?)? } else { [] },
+    }
+}
+
+/// The recordings that a table of sounds plays, as a list of names and sizes before their bytes.
+priv fn html_recorded(root: str, named: std.json.Value) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    let list: Vec<std.json.Value> = []
+    let files = std.bytes.Bytes.new()
+    for name in core_keys(named) {
+        let bytes = player_bytes("$root/${explain_text(named, name)}")?
+        list.push(media_list([string_value(name), std.json.Value.from_u64(bytes.len())]))
+        files.push_bytes(bytes)
+    }
+    let names = media_list(move list).encode()
+    let out = std.bytes.Bytes.with_capacity(4 + names.len() + files.len())
+    out.push_u32_le(names.len().to_u32())
+    out.push_str(names)
+    out.push_bytes(files.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The pictures that a page loads while it runs, as files in `beside` or as elements.
+priv fn html_pictures(root: str, plan: HtmlPlan, pages: Pages, strips: str, beside: str) -> HtmlFiles needs { std.sys.Fs } fails { Invalid } {
+    let pictures = field(plan.project, "pictures")
+    let settings = std.json.object()
+    for name in core_keys(pictures) { if name != "files" { settings.push(name, field(pictures, name)) } }
+    if strips != "" && !plan.adaptive { settings.push("strips", string_value(strips)) }
+    let made = html_picture_list(root, plan.project, pages, plan.progressive)?
+    let text = std.bytes.Bytes.new()
+    let paths: Vec<std.json.Value> = []
+    let previews: Vec<std.json.Value> = []
+    let areas: Vec<std.json.Value> = []
+    for i in 0..made.len() {
+        let one = made[i]
+        areas.push(std.json.Value.from_u64(one.area))
+        for (bytes, id, extension) in [(one.preview.view_of(), "mip${i + 1}", ".mip"), (one.bytes.view_of(), "picture${i + 1}", one.extension.clone())] {
+            let early = extension == ".mip"
+            if early && bytes.is_empty() { previews.push(.Null); continue }
+            let name = id.clone()
+            if beside == "" { html_element(mut text, "application/octet-stream", id, "", bytes) } else { name = html_beside(beside, bytes, extension)? }
+            if early { previews.push(string_value(name)) } else { paths.push(string_value(name)) }
+        }
+    }
+    if plan.adaptive { settings.push("areas", media_list(move areas)) }
+    if beside != "" { settings.push("paths", media_list(move paths)) }
+    if plan.progressive { settings.push("previews", media_list(move previews)) }
+    HtmlFiles { text: std.text.from_utf8_lossy(text.view_of()), settings: (move settings).finish() }
+}
+
+/// A picture as a page reads it. `preview` has its small levels where the page shows those first.
+priv struct HtmlPicture { bytes: Vec<u8>, extension: str, preview: Vec<u8>, area: u64 }
+
+priv fn html_picture_list(root: str, project: std.json.Value, pages: Pages, early: bool) -> Vec<HtmlPicture> needs { std.sys.Fs } fails { Invalid } {
+    let pictures = field(project, "pictures")
+    let fonts = draw_truthy(field(pictures, "fonts"))
+    let baked = draw_truthy(field(pictures, "bake"))
+    let out: Vec<HtmlPicture> = []
+    for file in stage_strings(field(pictures, "files")) {
+        let raw = pages_picture(root, file)?
+        let area = pages_area(pages_sides(file, raw)?)
+        let extension = file[file.rfind(".") ?? 0..].clone()
+        if baked {
+            let made = pages_web(pages, raw, explain_text(pictures, "bake") == "smaller", early)?
+            let preview: Vec<u8> = []
+            if early && packet_has(made, 0, "RMP1") {
+                let end = 24 + packet_u32(made, 16)
+                preview = made[0..end].to_vec()
+                made = made[end..].to_vec()
+            }
+            if packet_has(made, 0, "RPI2") { extension = ".rpi" }
+            out.push(HtmlPicture { bytes: made, extension, preview, area })
+        } else if fonts {
+            out.push(HtmlPicture { bytes: pages_get(pages, .Mask, raw)?, extension: ".r8", preview: [], area })
+        } else { out.push(HtmlPicture { bytes: raw, extension, preview: [], area }) }
+    }
+    out
+}
+
+/// The pages of the atlas as blocks for the graphics card.
+priv fn html_atlases(plan: HtmlPlan, pages: Pages, images: [u8]) -> str needs { std.sys.Fs } fails { Invalid } {
+    let text = std.bytes.Bytes.new()
+    let made = pages_baked(pages, packet_prefix(images)?, 1)?
+    for i in 0..made.len() {
+        if !made[i].is_empty() { html_element(mut text, "application/octet-stream", "atlas$i", " data-bytes=\"${made[i].len()}\"", html_squeeze(plan, made[i])?) }
+    }
+    std.text.from_utf8_lossy(text.view_of())
+}
+
+priv fn html_element(mut text: std.bytes.Bytes, kind: str, id: str, more: str, bytes: [u8]) {
+    text.push_str("<script type=\"$kind\" id=\"$id\"$more>")
+    text.push_str(html_base64(bytes))
+    text.push_str("</script>\n")
+}
+
+priv fn html_music(root: str, project: std.json.Value, beside: str) -> HtmlFiles
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let music = field(project, "music")
+    let tracks: Vec<std.json.Value> = []
+    let text = std.bytes.Bytes.new()
+    let next = 0u64
+    let pulse = ""
+    for track in player_items(music, "tracks") {
+        let made = music_track(root, project, track)?
+        pulse = html_base64(player_bytes(made.pulse)?)
+        let parts: Vec<std.json.Value> = []
+        for part in made.parts {
+            let bytes = player_bytes(part.path)?
+            let place = std.json.Value.from_u64(next)
+            if beside == "" { html_element(mut text, "audio/mpeg", "music$next", "", bytes); next += 1 }
+            else { place = string_value(html_beside(beside, bytes, ".mp3")?) }
+            parts.push(media_list([place, std.json.Value.from_u64(part.frames)]))
+        }
+        let one = std.json.object()
+        one.push("volume", made.volume)
+        one.push("repeat", std.json.Value.from_u64(made.repeat))
+        one.push("parts", media_list(move parts))
+        tracks.push((move one).finish())
+    }
+    let settings = std.json.object()
+    settings.push("fade", field(music, "fade"))
+    settings.push("tracks", media_list(move tracks))
+    settings.push("pulse", string_value(pulse))
+    HtmlFiles { text: std.text.from_utf8_lossy(text.view_of()), settings: (move settings).finish() }
+}
+
+/// What platform/web/pixels.mjs has to know, by its names there.
+priv fn html_values(plan: HtmlPlan, parts: HtmlParts, settings: str, payload: u64) -> Map<str, str> {
+    let project = plan.project.clone()
+    let ask = plan.ask
+    let presentation = field(project, "presentation")
+    let messages = field(project, "messages")
+    let save = field(project, "save")
+    let bounded = draw_truthy(field(save, "words"))
+    let frame = if has(project, "frameWords") { typed_whole(project, "frameWords") } else { typed_whole(project, "width") * typed_whole(project, "height") }
+    let adapter = if draw_truthy(field(messages, "connection")) { "withConnection(connectMessages)" }
+        else if draw_truthy(field(messages, "adapter")) { "connectMessages" } else { "null" }
+    let out = Map.new<str, str>()
+    for (name, on) in [("PACKETS", plan.shown), ("VARIANTS", plan.adaptive), ("QUADS", plan.quads),
+        ("SPRITES", explain_text(project, "renderer") == "sprites"), ("LARGE", draw_truthy(field(presentation, "largeAtlas"))),
+        ("PICTURES", plan.pictures), ("MESSAGES", draw_truthy(messages)), ("SERVER", draw_truthy(field(messages, "server"))),
+        ("CONTINUOUS", draw_truthy(field(messages, "continuous"))), ("PRACTICE", ask.practice), ("BUTTONS", plan.pads),
+        ("SETTINGS", plan.panel), ("PREVIEW", ask.preview), ("PLAYTEST", ask.playtest), ("PACE", ask.pace), ("ONLINE", ask.online),
+        ("SAVES", draw_truthy(save) && !bounded), ("BOUNDED", bounded)] { out.insert(name.clone(), "$on") }
+    for name in ["WHEEL", "FINGERS", "TYPING", "SCREEN", "SOUNDS", "MUSIC", "VIBRATION", "READER", "AUDIO"] {
+        out.insert(name.clone(), "${draw_truthy(field(project, std.text.lower(name)))}")
+    }
+    for name in ["TYPED", "PAD", "TOUCH"] {
+        let key = std.text.lower(name)
+        out.insert(name.clone(), if has(project, key) { field(project, key).encode() } else { "undefined" })
+    }
+    out.insert("FRAME", "$frame")
+    out.insert("BAKED", if plan.baked { "bakedAtlas(inflate)" } else { "null" })
+    out.insert("MATERIALS", if plan.arrange == "" { "undefined" } else { plan.arrange.clone() })
+    out.insert("ADAPTER", adapter)
+    out.insert("PRACTICEAT", "${ask.at}")
+    out.insert("IMAGES", "${parts.images.len()}")
+    out.insert("PROJECT", settings.clone())
+    out.insert("DEMO", if ask.demo { "1" } else { "0" })
+    out.insert("REMATCH", if ask.rematch { "1" } else { "0" })
+    out.insert("TAPE", if ask.tape is .Some(tape) { html_pack(tape) } else { "" })
+    out.insert("CODE", "${parts.code.len()}")
+    out.insert("LENGTH", "$payload")
+    out
+}
+
+/// What unpacks and starts the program. A page that keeps only some pictures starts their decoder and the canvas before
+/// the program is there. Its player gets the same context back from getContext.
+priv fn html_start(root: str, dir: str, plan: HtmlPlan, program: [u8], strips: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let file = html_boot(plan.adaptive)
+    let values = Map.new<str, str>()
+    values.insert("HOST", html_embed(program))
+    values.insert("LENGTH", "${program.len()}")
+    values.insert("OPEN", html_export(HTML_OPEN, path_read("$root/$HTML_OPEN")?, "open")?)
+    let text = path_read("$root/$file")?
+    if !plan.adaptive { return html_fill(file, text, values)?.trim().clone() }
+    for (name, from, function) in [("WORKER", "display.mjs", "workerDisplay"), ("CONTEXT", "quads.mjs", "quadContext"), ("START", "opening.mjs", "startDecoder")] {
+        let module = "platform/web/$from"
+        values.insert(name.clone(), html_export(module, path_read("$root/$module")?, function)?)
+    }
+    let decoder = string_value(path_relative(dir, "$root/platform/web/pictures.mjs")).encode()
+    let packed = html_pack(player_bytes(strips)?)
+    values.insert("DECODER", html_bundle(root, dir, "import { adaptiveDecoder } from $decoder\nadaptiveDecoder(\"$packed\")", [])?)
+    html_fill(file, text, values)?
+}
+
+/// The width of a stage in percent of its height, with up to six digits after the point.
+priv fn html_percent(width: u64, height: u64) -> str {
+    let value = (2 * width * 100000000 + height) / (2 * height)
+    let left = value % 1000000
+    if left == 0 { return "${value / 1000000}" }
+    let digits = "${1000000 + left}"[1..].clone()
+    while digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    "${value / 1000000}.$digits"
+}

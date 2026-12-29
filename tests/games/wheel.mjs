@@ -20,8 +20,8 @@ const phone = words(1, 6, 390, 844, 0, 0, 0, 0)
 const place = 80 | 500 << 12, pinch = 1 << 24
 
 async function check() {
-  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib",
-    "tools/shade", "tools/art/pack.mjs", "tools/art/prepare.mjs", "platform/web", "platform/quads", "platform/course"]) {
+  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib",
+    "tools/shade", "tools/art/prepare.mjs", "platform/web", "platform/quads", "platform/course"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine", "platform/quads"] }\n')

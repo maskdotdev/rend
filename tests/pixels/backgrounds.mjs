@@ -1,17 +1,16 @@
 // A page change needs new pixels even if the rest of the quad list stays the same.
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
-import { presentationFolders, sources } from "../../tools/pixels/sources.mjs"
+import { sources } from "../../tools/pixels/sources.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { readFileSync, writeFileSync } from "node:fs"
 import { portableArt } from "../../tools/export/portable.mjs"
 import { decodeWebP } from "../../tools/export/resolver.mjs"
-import { alike } from "../../tools/pixels/lossless.mjs"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { presentation } from "../../tools/pixels/presentation.mjs"
-import { backgroundBytes, opened, packPackets } from "../../tools/pixels/packet-art.mjs"
+import { backgroundBytes, opened } from "../../tools/pixels/packet-art.mjs"
 import { backgroundPages, createQuads } from "../../platform/web/quads.mjs"
-import { quadModule } from "../../tools/pixels/build.mjs"
+import { artwork, quadModule } from "../../tools/pixels/build.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { BACKDROP, FINE, SPRITE, crowd, list, paint, quad } from "./quads.mjs"
 import { flashes } from "./flash-reference.mjs"
@@ -29,8 +28,7 @@ test("desktop artwork converts each WebP and preserves page order, filters and P
   footer.writeUInt32LE(bank.length, 24)
   footer.writeUInt32LE(1, 28)
   footer.writeUInt32LE(png.length, 20)
-  const block = (bank, info) => Buffer.concat([png, bank, Buffer.alloc(-(png.length + bank.length) & 3), info])
-  const raw = block(bank, footer)
+  const raw = Buffer.concat([png, bank, Buffer.alloc(-(png.length + bank.length) & 3), footer])
   const result = await portableArt({ presentation: { quads: 1024 } }, raw)
   const tail = result.subarray(-44)
   const pages = backgroundPages(result.subarray(png.length, png.length + tail.readUInt32LE(24)))
@@ -42,15 +40,6 @@ test("desktop artwork converts each WebP and preserves page order, filters and P
   const room = decodeWebP(webp)
   assert.deepEqual(decodePng(pages[1]), room)
   assert.ok(pages[1].length < 0.9 * encodePng(room).length, `the room takes ${pages[1].length} bytes`)
-  // A package from before that still shows the same, and one with another picture does not.
-  const older = data => {
-    const bank = backgroundBytes([png, encodePng({ ...room, data }), png]), info = Buffer.from(footer)
-    info.writeUInt32LE(bank.length, 24)
-    return block(bank, info)
-  }
-  const other = Buffer.from(room.data)
-  other[4 * 1000] ^= 1
-  assert.ok(alike(result, older(room.data)) && !alike(result, older(other)))
   assert.deepEqual(await portableArt({ presentation: { quads: 1024 } }, result), result)
 })
 
@@ -133,10 +122,6 @@ test("each picture uses its own background and refuses a missing page", async ()
   assert.deepEqual(Buffer.from(painter.draw(words, 2, 1)), blue.data)
 })
 
-test("the preview watches each shared background folder", () => {
-  const presentation = select(["assets/map.png", "@examples/other/assets/map.png", "@site/public/images/sky.webp"])
-  assert.deepEqual(presentationFolders({ presentation }), ["engine/shaders", "examples/other/assets", "site/public/images"])
-})
 test("the CPU meter reads exactly the pixels of the full picture, even with lights and turned edges", async () => {
   const painter = await quadPainter(paint())
   for (const [width, height] of [[64, 37], [337, 209], [960, 540]]) {
@@ -199,11 +184,11 @@ test("a rejected sample leaves the destination and light untouched", async () =>
 })
 
 test("packing names a shader's noise from a sine and packs it all the same", async t => {
-  const game = moth(undefined, { presentation: { fragment: ["grain.frag"] } }), said = t.mock.method(console, "error", () => {})
+  const game = moth(undefined, { presentation: { fragment: ["grain.frag"] } }), said = t.mock.method(process.stderr, "write", () => true)
   const pack = async noise => {
     writeFileSync(`${game.home}/grain.frag`, `// Grain.\nvec4 material(int which, vec2 uv, uint data, vec2 effects) {\n    return vec4(${noise});\n}\n`)
     said.mock.resetCalls()
-    assert.ok(opened(await packPackets(game)).fragment.includes(noise))
+    assert.ok(opened(readFileSync(await artwork(game))).fragment.includes(noise))
     return said.mock.calls.map(({ arguments: [text] }) => text)
   }
   const hints = await pack("fract(sin(uv.x * 12.9) * 43758.5)")

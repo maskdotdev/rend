@@ -1,0 +1,210 @@
+// Reads a recording. The checks, their order and their sentences match openTape in platform/web/pixel-tape.mjs and
+// tools/pixels/tape.mjs. All of the file is checked before the first tick is played. The native recorder takes a copy
+// of this file, so it uses nothing else of this package but Invalid.
+namespace projects
+
+priv const TAPE_HEADER: u64 = 6 // magic, seed, profile, length, final hash, checksum
+priv const TAPE_TICKS: u64 = 216000 // one hour at 60 ticks per second
+priv const TAPE_MOST: u64 = 2097152 // words of messages in one run
+priv const TAPE_FLAG: u32 = 0x80000000 // in the length, when messages follow the runs
+priv const TAPE_SAVED: u32 = 7 // the kind of a save, as in engine/src/play.blood
+priv const TAPE_STRIDE: u32 = 64 // ticks for each entry of `near`
+
+/// The settings of a game that decide what its recordings look like.
+priv struct TapeFormat {
+    /// One magic for each version of the rules, oldest first, and all of them in a sentence.
+    magics: Vec<u32>,
+    names: str,
+    /// Older magics that are no longer played, each with the sentence that says why.
+    retired: Vec<TapeRetired>,
+    /// Every key and flag that exists, and the size of the stage.
+    keys: u32, profile: u32, width: u32, height: u32,
+    /// How many bits x takes, and x and y together.
+    down: u32, run: u32,
+    /// Whether messages can follow the runs, how many of the game's own fit in a tick and how many words each has.
+    hears: bool = false, queue: u32 = 0, words: u32 = 0,
+    /// The greatest length of each kind of the engine, 0 for those not in use.
+    engine: Vec<u32> = [],
+    /// The kind that carries a save or the size of the stage, or 0.
+    first: u32 = 0,
+}
+
+priv struct TapeRetired { magic: u32, why: str }
+
+struct Recording {
+    seed: u32,
+    profile: u32,
+    version: u32, // from 1
+    length: u32,
+    final_hash: u32,
+    magic: u32,
+    down: u32,
+    run: u32,
+    /// Every word of the file. The length has lost its flag.
+    data: Vec<u32>,
+    /// The message with the first screen, including its kind and length. Both are 0 without one.
+    first: u64,
+    until: u64,
+    /// The tick at which each run ends (exclusive).
+    ends: Vec<u32>,
+    /// The run of every 64th tick. A run has at least one tick, so any other is at most 63 runs further.
+    near: Vec<u32>,
+    /// Where the messages of each tick are, or 0. Empty for a recording without messages.
+    mail: Vec<u32>,
+}
+
+/// One tick. Its messages are data[start..end], including the first screen.
+@derive(Copy)
+struct Press { keys: u32, x: u32, y: u32, start: u64, end: u64 }
+
+/// Checks the size of the header and the runs, in bytes.
+priv fn tape_size(size: u64) fails { Invalid } {
+    if size < (TAPE_HEADER + 2) * 4 { fail Invalid { message: "Replay file is too short" } }
+    if size > (TAPE_HEADER + TAPE_TICKS * 2) * 4 { fail Invalid { message: "Replay file is too long" } }
+    if (size - TAPE_HEADER * 4) % 8 != 0 { fail Invalid { message: "Replay file ends with an incomplete run" } }
+}
+
+priv fn tape_open(format: TapeFormat, bytes: [u8]) -> Recording fails { Invalid } {
+    let size = bytes.len()
+    let magic: u32 = if size < 4 { 0 } else { std.bytes.load_u32_le(bytes, 0) }
+    for one in format.retired { if one.magic == magic { fail Invalid { message: one.why.clone() } } }
+    let tailed = format.hears && size >= (TAPE_HEADER + 2) * 4 && bytes[15] >= 128
+    if !tailed {
+        tape_size(size)?
+    } else if size % 4 != 0 || size > (TAPE_HEADER + TAPE_TICKS * 2 + TAPE_MOST + 1) * 4 {
+        fail Invalid { message: "Invalid message file size." }
+    }
+
+    // The checksum covers the whole file with its own word at zero.
+    let count = size / 4
+    let data: Vec<u32> = Vec.with_capacity(count)
+    let sum: u32 = 2166136261
+    for i in 0..count {
+        let word = std.bytes.load_u32_le(bytes, 4 * i)
+        sum = (sum ^ (if i == 5 { 0u32 } else { word })).wrapping_mul(16777619)
+        data.push(word)
+    }
+    let sound = sum == data[5]
+
+    let tail = count // where the messages start
+    if tailed {
+        if !sound { fail Invalid { message: "Replay checksum does not match." } }
+        let used = data[count - 1].to_u64()
+        if used == 0 || used > TAPE_MOST || used + TAPE_HEADER + 3 > count {
+            fail Invalid { message: "Invalid replay message block." }
+        }
+        tail = count - 1 - used
+        data[3] = data[3] - TAPE_FLAG
+        tape_size(tail * 4)?
+    }
+    let version: u32 = 0
+    for i in 0..format.magics.len() { if format.magics[i] == magic { version = i.to_u32() + 1 } }
+    if version == 0 { fail Invalid { message: "Replay file is not in ${format.names} format" } }
+    if !sound { fail Invalid { message: "Replay checksum does not match" } }
+    let length = data[3]
+    if data[2] > format.profile { fail Invalid { message: "Replay profile is out of range" } }
+    if length < 1 || length.to_u64() > TAPE_TICKS { fail Invalid { message: "Replay tick count is out of range" } }
+
+    let runs = (tail - TAPE_HEADER) / 2
+    let ends: Vec<u32> = Vec.with_capacity(runs)
+    let near: Vec<u32> = Vec.with_capacity((length / TAPE_STRIDE + 1).to_u64())
+    let total: u32 = 0
+    let mark: u32 = 0 // the next tick that `near` needs
+    let across = (1u32 << format.down) - 1
+    let along = (1u32 << (format.run - format.down)) - 1
+    for run in 0..runs {
+        let keys = data[TAPE_HEADER + run * 2]
+        let packed = data[TAPE_HEADER + run * 2 + 1]
+        if keys & (0xffffffff ^ format.keys) != 0 { fail Invalid { message: "Replay run ${run} uses reserved key bits" } }
+        if packed & across >= format.width { fail Invalid { message: "Replay run ${run} has x out of range" } }
+        if (packed >> format.down) & along >= format.height { fail Invalid { message: "Replay run ${run} has y out of range" } }
+        total += (packed >> format.run) + 1
+        if total > length { fail Invalid { message: "Replay runs exceed the tick count" } }
+        ends.push(total)
+        while mark < total {
+            near.push(run.to_u32())
+            mark += TAPE_STRIDE
+        }
+    }
+    if total != length { fail Invalid { message: "Replay runs do not fill the tick count" } }
+
+    let first: u64 = 0
+    let until: u64 = 0
+    let mail: Vec<u32> = []
+    if tailed {
+        mail = Vec.filled(length.to_u64(), 0u32)
+        let next: u32 = 0 // the first tick that may still have messages
+        let at = tail
+        while at < count - 1 {
+            let tick = data[at]
+            let n = data[at + 1].to_u64()
+            if tick < next || tick >= length || n == 0 || at + n + 3 > count {
+                fail Invalid { message: "Invalid replay message tick or length." }
+            }
+            let screen = tape_batch(format, data, at + 2, at + 2 + n)?
+            if format.first == TAPE_SAVED && (tick != 0 || screen == 0 || data[screen + 1] == 0) {
+                fail Invalid { message: "A save belongs only at the start of a recording." }
+            }
+            if tick == 0 && screen != 0 {
+                first = screen
+                until = first + 2 + data[screen + 1].to_u64()
+            }
+            mail[tick.to_u64()] = at.to_u32()
+            next = tick + 1
+            at += n + 2
+        }
+    }
+    Recording {
+        seed: data[1], profile: data[2], version, length, final_hash: data[4], magic, down: format.down, run: format.run,
+        first, until, ends: move ends, near: move near, mail: move mail, data: move data,
+    }
+}
+
+/// Checks the messages of one tick. Returns where the one with the screen is, or 0. The word at `end` always exists,
+/// because the last word of the file follows all messages.
+priv fn tape_batch(format: TapeFormat, data: [u32], start: u64, end: u64) -> u64 fails { Invalid } {
+    let engine = false
+    for most in format.engine { if most != 0 { engine = true } }
+    let count: u32 = 0
+    let seen: u32 = 0
+    let screen: u64 = 0
+    let at = start
+    while at < end {
+        let kind = data[at]
+        let n = data[at + 1]
+        let max = format.words
+        if engine && kind < 16 {
+            max = format.engine[kind.to_u64()]
+            if max == 0 || (seen >> kind) & 1 != 0 { fail Invalid { message: "Invalid engine message." } }
+            seen = seen | 1 << kind
+            if kind == format.first { screen = at }
+        } else {
+            if kind < 16 { fail Invalid { message: "Replay needs a message kind of 16 or more." } }
+            count += 1
+            if count > format.queue { fail Invalid { message: "Replay has too many messages in one tick." } }
+        }
+        if n > max || at + 2 + n.to_u64() > end { fail Invalid { message: "Replay message is too long or incomplete." } }
+        at += n.to_u64() + 2
+    }
+    screen
+}
+
+/// What the player did at a tick below `length`. Any order works and nothing is allocated.
+fn Recording.input(t: Recording, tick: u32) -> Press {
+    let run = t.near[(tick / TAPE_STRIDE).to_u64()].to_u64()
+    while t.ends[run] <= tick { run += 1 }
+    let packed = t.data[TAPE_HEADER + run * 2 + 1]
+    let start: u64 = 0
+    let end: u64 = 0
+    if t.mail.len() != 0 {
+        let at = t.mail[tick.to_u64()].to_u64()
+        if at != 0 {
+            start = at + 2
+            end = at + 2 + t.data[at + 1].to_u64()
+        }
+    }
+    Press {
+        keys: t.data[TAPE_HEADER + run * 2], x: packed & ((1u32 << t.down) - 1),
+        y: (packed >> t.down) & ((1u32 << (t.run - t.down)) - 1), start, end,
+    }
+}

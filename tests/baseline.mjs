@@ -1,6 +1,6 @@
 // node --test tests/baseline.mjs
 // The baseline must notice planted faults: a run that is not deterministic, a changed tick, a page over its budget
-// and a report that claims another origin. It plays the Moth of docs/worlds.md, so it needs the compiler and Bun.
+// and a report that claims another origin. It plays the Moth of docs/worlds.md, so it needs the compiler.
 import assert from "node:assert/strict"
 import { execFile, execFileSync } from "node:child_process"
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"

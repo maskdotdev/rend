@@ -1,0 +1,85 @@
+// Keeps the finished game.rpk of a game under .rend/pixels/NAME/art.
+namespace projects
+
+priv const ART_LIMIT: u32 = 16 << 20
+/// The code that decides what a package contains.
+priv const ART_CODE: [str; 6] = ["packet", "texture", "media_recipe", "art_build", "kept", "core"]
+
+/// The path of game.rpk, or an empty text for a game without art.
+priv fn art_build(root: str, project: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let own = draw_truthy(field(project, "art"))
+    let presentation = field(project, "presentation")
+    let shown = !core_empty(presentation)
+    if !own && !shown { return "" }
+    let folder = path_resolve(root, explain_text(project, "home"))
+    let files: Vec<str> = []
+    let parts: Option<RecipeParts> = .None
+    let prepared = ""
+    if own {
+        let recipe = recipe_parts(folder, project)?
+        if path_exists(recipe.path) { files.push(recipe.path.clone()) }
+        if recipe.prepared {
+            prepared = art_prepared(root, folder, project, "art")?
+            files.push(prepared.clone())
+        } else { files.append_cloned(recipe_inputs(root, recipe)) }
+        parts = .Some(recipe)
+    }
+    let atlas = ""
+    if shown {
+        let made = field(presentation, "atlas")
+        if made.is_object() {
+            atlas = path_relative(root, art_file(art_made(root, project, explain_text(made, "from"))?, explain_text(made, "art"))?)
+        }
+        for file in packet_inputs(root, project, atlas)? { files.push("$root/$file") }
+    }
+    let settings = project.encode()
+    let code = "${path_read("$root/rend")?}\0${kept_hash(kept_code(root, ART_CODE)?)}"
+    let dir = kept_folder("$root/.rend/pixels/${explain_text(project, "name")}/art", explain_text(project, "title"),
+        || kept_hash([settings.clone(), code.clone(), kept_contents(files)? ?? ""])[0..24].clone(),
+        { dir =>
+            let bytes: Vec<u8> = []
+            if prepared != "" {
+                bytes = recipe_read(prepared)?
+                let _ = try { packet_prepared(mut bytes)? } catch { Invalid { message } => fail packet_invalid("Cannot read $prepared: $message") }
+            } else if parts is .Some(recipe) { bytes = recipe_block(root, recipe, project, false)?[32..].to_vec() }
+            if shown {
+                art_warn(root, project, atlas)?
+                bytes = packet_pack(root, project, bytes, atlas)?
+            }
+            let size = if bytes.len() > 4 { packet_u32(bytes, 0).to_u32() } else { 0u32 }
+            if size == 0 || size % 4 != 0 || size > ART_LIMIT { fail packet_invalid("game.rpk must unpack to whole words and at most 16 MiB") }
+            packet_publish("$dir/game.rpk", bytes)?
+        })?
+    "$dir/game.rpk"
+}
+
+/// The file that the recipe of the game in `folder` names as its `art` or its `icon`.
+priv fn art_prepared(root: str, folder: str, project: std.json.Value, name: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let recipe = field(media_recipe(folder)?.value, "prepared")
+    art_file(art_made(root, project, explain_text(recipe, "from"))?, explain_text(recipe, name))?
+}
+
+/// The icon of a game for its apps. A recipe can make it, and otherwise it lies beside the artwork.
+priv fn art_icon(root: str, project: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let folder = path_resolve(root, explain_text(project, "home"))
+    if has(field(media_recipe(folder)?.value, "prepared"), "icon") { return art_prepared(root, folder, project, "icon")? }
+    "$folder/assets/icon.icns"
+}
+
+/// Names the noise in a game's own shaders that differs between graphics cards.
+priv fn art_warn(root: str, project: std.json.Value, atlas: str) needs { std.sys.Fs, std.sys.Stdio } fails { Invalid } {
+    let presentation = field(project, "presentation")
+    let files = packet_files(root, project, atlas)?
+    let own: Vec<str> = []
+    if draw_truthy(field(presentation, "vertex")) { own.push(files.vertex.clone()) }
+    let given = field(presentation, "fragment").len()
+    for i in files.fragment.len() - given..files.fragment.len() { own.push(files.fragment[i].clone()) }
+    for file in own {
+        for line in noise_lines(path_read("$root/$file")?) {
+            std.sys.Stdio.eprintln("$file:$line: Noise from fract(sin(...)) differs between graphics cards. docs/drawing.md has one from whole numbers under \"A shader of your own\".")
+        }
+    }
+}

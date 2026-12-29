@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { root } from "../../tools/pixels/build.mjs"
+import { dev } from "./dev.mjs"
 import { portable } from "./portable-replay.mjs"
 import { block } from "../pixels/moth.mjs"
 import { createMessages } from "../../platform/web/messages.mjs"
@@ -21,8 +22,8 @@ const words = (...data) => new Uint32Array(data)
 const phone = words(1, 6, 390, 844, 40, 12, 20, 8), desk = words(1, 6, 1440, 900, 0, 0, 0, 0)
 
 async function check() {
-  const files = ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib", "tools/shade",
-    "platform/course", "platform/quads", "tools/preview", "tools/art/pack.mjs", "tools/art/prepare.mjs", "platform/web", "platform/updates"]
+  const files = ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
+    "platform/course", "platform/quads", "tools/preview", "tools/art/prepare.mjs", "platform/web", "platform/updates"]
   for (const file of files) {
     cpSync(file, join(dir, file), { recursive: true })
   }
@@ -299,8 +300,7 @@ async function browser(world, web, game, bare, replay, standard) {
     await assert.rejects(mixed.evaluate(() => forbidden()), /kind from 16/)
     assert.match(await mixed.locator("#failure").textContent(), /kind from 16/)
     // A checkpoint before the first input has a size but no recording to carry it yet.
-    const { preview } = await load("tools/pixels/preview.mjs")
-    const live = await preview("compass", { target: "web", seed: 7, open: false, paused: true, control: true })
+    const live = await dev("compass", { in: dir, paused: true })
     try {
       const tab = await chrome.newPage({ viewport: { width: 390, height: 844 } })
       await tab.goto(live.url)

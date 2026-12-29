@@ -1,0 +1,367 @@
+// ./rend export: makes the packages of a release, writes their receipts and says how large they are. Pages are made and
+// opened here. What only the programs of a platform can pack goes through tools/export/players.mjs.
+namespace projects
+
+priv const EXPORT_FORMAT: str = "rend.export.1"
+priv const EXPORT_PLAYERS: str = "tools/export/players.mjs"
+
+/// One game on its way into a release. `bundle` holds the built files of a compact cartridge and is empty for a session.
+priv struct ExportJob { root: str, project: std.json.Value, options: ExportOptions, release: str, bundle: str }
+
+priv fn export_command(root: str, cwd: str, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    try {
+        if export_options(root, cwd, args, export_here())? is .Some(options) { export_run(root, cwd, options)? }
+        else { std.sys.Stdio.write_out(path_read("$root/$EXPORT_HELP")?)? }
+        0
+    } catch {
+        // An adapter that printed its own reason leaves none.
+        Invalid { message } => {
+            if message != "" { std.sys.Stdio.eprintln("rend export: $message") }
+            1
+        },
+        std.sys.IoError { .. } => 2,
+    }
+}
+
+priv fn export_run(root: str, cwd: str, options: ExportOptions)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
+    let found = find_game(root, cwd, options.game)?
+    let renderer = renderer_for(root, found)
+    let project = resolve_game(root, found, renderer, true, true)?.project
+    let rows = targets(project, options.player == "portable" || options.player == "sdl")
+    for one in options.targets { if one.name == "online" { let _ = export_player(rows, one)? } }
+    let release = "${options.out}/${found.name}/v${options.version}"
+    // Compact releases and standalone four-field cartridges stay reproducible.
+    let compact = field(project, "controls").is_str()
+    let session = !compact
+    if compact {
+        let kind = export_kind(release)?
+        session = if options.player != "" { core_among(["session", "portable"], options.player) }
+            else if kind != "" { kind == "session" }
+            else { path_exists("${path_resolve(root, found.home)}/session.json") }
+        if session { project = resolve_game(root, found, renderer, false, true)?.project }
+    }
+    let job = ExportJob { root: root.clone(), project, options: options.clone(), release, bundle: "" }
+    if options.check {
+        if session { export_verify(job, called(root, found)?)? } else { export_cartridges(job)? }
+        return
+    }
+    if session {
+        if compact { rows = targets(job.project, options.player == "portable" || options.player == "sdl") }
+        job.options.targets = export_accept(job.project, options, rows)?
+        export_report(job)?
+        return
+    }
+    export_compact(job)?
+}
+
+/// Builds a compact cartridge once and passes the same files to each packager.
+priv fn export_compact(job: ExportJob)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, std.sys.IoError } {
+    let targets = job.options.targets
+    let blood = std.slice.any(targets, { one => one.player == "blood" })
+    let light = std.slice.any(targets, { one => one.player == "light" })
+    if (blood || light) && !(draw_truthy(field(job.project, "sprites")) && draw_truthy(field(job.project, "arcade"))) {
+        fail Invalid { message: "The ${if blood { "Blood" } else { "light" }} player needs a one-button sprite game, and ${explain_text(job.project, "title")} is not one" }
+    }
+    let bundle = export_scratch(job.root, "game")?
+    defer { let _ = try build_clear(bundle) }
+    let ask = export_asked_for(job)
+    ask.push("bundle", string_value(bundle))
+    ask.push("blood", .Bool { value: blood })
+    ask.push("light", .Bool { value: light })
+    ask.push("usual", .Bool { value: std.slice.any(targets, { one => one.player != "light" }) })
+    let _ = export_ask(job.root, "build", (move ask).finish(), bundle, false)?
+    let next = job.clone()
+    next.bundle = bundle.clone()
+    export_report(next)?
+}
+
+/// A compact release is opened, measured and played by the tools that made it. They print their own report.
+priv fn export_cartridges(job: ExportJob)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let folder = export_scratch(job.root, "check")?
+    defer { let _ = try build_clear(folder) }
+    let ask = export_asked_for(job)
+    ask.push("out", string_value(job.options.out))
+    ask.push("runs", std.json.Value.from_u64(job.options.runs))
+    ask.push("json", .Bool { value: job.options.json })
+    let _ = export_ask(job.root, "verify", (move ask).finish(), folder, true)?
+}
+
+/// A private folder for one run of this command.
+priv fn export_scratch(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let folder = "$root/.rend/export/$name-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    build_make(folder)?
+    folder
+}
+
+/// What every request to the adapter begins with.
+priv fn export_asked_for(job: ExportJob) -> std.json.ObjectBuilder {
+    let ask = std.json.object()
+    ask.push("project", job.project)
+    ask.push("version", std.json.Value.from_u64(job.options.version))
+    ask.push("verbose", .Bool { value: job.options.verbose })
+    ask
+}
+
+/// Runs one step of the adapter and returns its answer. With `aloud` it prints its own report instead.
+priv fn export_ask(root: str, op: str, ask: std.json.Value, folder: str, aloud: bool) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+    let node = art_node()
+    if node == "" {
+        fail Invalid { message: "Only web and online exports of a session work without Node.js. Install version 22.16 or newer for this one." }
+    }
+    let file = "$folder/$op.json"
+    build_write(file, ask.encode())?
+    let command = std.sys.command(node)
+    for arg in ["$root/$EXPORT_PLAYERS", op.clone(), file.clone()] { std.sys.arg(mut command, arg) }
+    std.sys.in_dir(mut command, root)
+    command.stderr = .Inherit
+    if aloud { command.stdout = .Inherit }
+    let done = try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", node)
+    }
+    let fine = match done.status { .Code { code } => code == 0, _ => false }
+    if aloud {
+        if !fine { fail Invalid { message: "" } }
+        return .Null
+    }
+    let answer = std.json.Value.parse(done.stdout) ?? .Null
+    if has(answer, "error") { fail Invalid { message: explain_text(answer, "error") } }
+    if !fine || !answer.is_object() { fail Invalid { message: "$EXPORT_PLAYERS stopped during $op" } }
+    answer
+}
+
+/// Packs each target and prints its path and size, or one JSON object at the end.
+priv fn export_report(job: ExportJob)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, std.sys.IoError } {
+    let made: Vec<std.json.Value> = []
+    let kind = if job.bundle == "" { "session" } else { "cartridge" }
+    for one in job.options.targets {
+        std.sys.Stdio.eprintln("Exporting ${explain_text(job.project, "title")} for ${one.key}…")
+        let result = export_pack(job, one, kind)?
+        if !job.options.json { std.sys.Stdio.write_out(export_words(job.project, one, result))? }
+        made.push(result)
+    }
+    if !job.options.json { return }
+    let out = std.json.object()
+    out.push("game", field(job.project, "name"))
+    out.push("exports", media_list(move made))
+    std.sys.Stdio.write_out("${(move out).finish().encode()}\n")?
+}
+
+priv fn export_words(project: std.json.Value, target: ExportTarget, result: std.json.Value) -> str {
+    let out: Vec<str> = [explain_text(result, "artifact")]
+    let gzip = if target.name == "web" { ", ${export_size(result, "compressedBytes")} with gzip" } else { "" }
+    out.push("  ${export_size(result, "downloadBytes")} bytes$gzip, including ${export_size(result, "shellBytes")} for the player")
+    if has(result, "initialBytes") {
+        let opening = field(result, "opening")
+        let parts = std.text.join(["$name ${export_size(opening, name)}" for name in core_keys(opening)], ", ")
+        out.push("  ${export_size(result, "initialBytes")} bytes to open the game, $parts")
+    }
+    let first = field(result, "firstPictures")
+    if typed_whole(first, "prefetchBytes") > 0 {
+        out.push("  Up to ${export_size(first, "bytes")} more bytes in the first second for ${typed_whole(first, "count")} requested pictures and ${export_size(first, "prefetchBytes")} bytes of predicted previews")
+    } else if first.is_object() {
+        let early = if draw_truthy(field(field(project, "messages"), "adapter")) { ", before its server has said anything" } else { "" }
+        out.push("  ${export_size(first, "bytes")} bytes more for the ${typed_whole(first, "count")} pictures that the game asks for in its first second$early")
+    }
+    let memory = field(result, "memory")
+    if memory.is_object() {
+        out.push("  Named buffers use ${export_size(memory, "namedBytes")} of ${export_size(memory, "namedLimitBytes")} bytes. Headless check passed.")
+        out.push("  Use a live check to measure foreground memory.")
+    }
+    if target.name == "ios" { out.push("  Sign and provision the device app before installing it.") }
+    "${std.text.join(out, "\n")}\n"
+}
+
+priv fn export_size(value: std.json.Value, name: str) -> str { typed_commas(typed_whole(value, name)) }
+
+/// Whether a release holds sessions or compact cartridges, or nothing yet. A corrupt or mixed folder must fail before
+/// anything opens or replaces a file in it.
+priv fn export_kind(release: str) -> str needs { std.sys.Fs } fails { Invalid } {
+    let kind = ""
+    for name in export_folders(release)? {
+        let file = "$release/$name/receipt.json"
+        if !path_exists(file) { continue }
+        let next = if field(export_receipt(file)?, "controls").is_object() { "session" } else { "cartridge" }
+        if kind != "" && kind != next { fail Invalid { message: "A release cannot mix sessions with compact cartridges" } }
+        kind = next
+    }
+    kind
+}
+
+/// The packages in a release, by name. A hidden folder belongs to an export that still runs.
+priv fn export_folders(release: str) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
+    if !path_exists(release) { return [] }
+    [entry.name.clone() for entry in path_list(release)? if entry.kind is .Dir && !entry.name.starts_with(".")]
+}
+
+priv fn export_receipt(file: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    std.json.Value.parse(path_read(file)?) ?? fail Invalid { message: "$file is not JSON" }
+}
+
+/// Makes one package beside the release, then moves it into place. A failure must leave the last good one alone, and
+/// the other players in this release checkable.
+priv fn export_pack(job: ExportJob, target: ExportTarget, kind: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let before = export_kind(job.release)?
+    if before != "" && before != kind {
+        fail Invalid { message: "A session export and a legacy cartridge need separate versions or output directories" }
+    }
+    let folder = "${job.release}/${target.key}"
+    let name = export_named(explain_text(job.project, "title"), target.name)
+    let artifact = "$folder/$name"
+    let receipt = "$folder/receipt.json"
+    build_make(job.release)?
+    if !export_ours(job.project, target.name, artifact, receipt)? {
+        fail Invalid { message: "Refusing to overwrite unrelated files in $folder. Pick another --out or --version." }
+    }
+    let stage = "${job.release}/.stage-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    build_make(stage)?
+    defer { let _ = try build_clear(stage) }
+    let temp = "$stage/$name"
+    let sizes = if kind == "session" && target.arch == "wasm32" { export_page(job.root, job.project, target.name, job.options.version, temp)? }
+        else { export_native(job, target, stage, temp)? }
+
+    let out = std.json.object()
+    out.push("format", string_value(EXPORT_FORMAT))
+    out.push("id", field(job.project, "id"))
+    out.push("version", std.json.Value.from_u64(job.options.version))
+    out.push("target", string_value(target.name))
+    out.push("arch", string_value(target.arch))
+    if target.player != "" { out.push("player", string_value(target.player)) }
+    out.push("renderer", field(job.project, "renderer"))
+    out.push("controls", field(job.project, "controls"))
+    out.push("file", string_value(name))
+    let result = export_joined(move out, sizes)
+    let text = std.json.format_pretty(result.encode()) ?? result.encode()
+    build_write("$stage/receipt.json", "$text\n")?
+
+    build_make(folder)?
+    if target.name == "online" && path_exists(artifact) { export_move(artifact, "$stage/old")? }
+    export_move(temp, artifact)?
+    export_move("$stage/receipt.json", receipt)?
+    let places = std.json.object()
+    places.push("artifact", string_value(artifact))
+    places.push("receipt", string_value(receipt))
+    export_joined(move places, result)
+}
+
+/// Adds the fields of an object to another one.
+priv fn export_joined(move out: std.json.ObjectBuilder, more: std.json.Value) -> std.json.Value {
+    for name in core_keys(more) { out.push(name, field(more, name)) }
+    (move out).finish()
+}
+
+priv fn export_move(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
+    if !build_rename(from, to)? { fail Invalid { message: "$from disappeared during the export. Run it again." } }
+}
+
+/// Whether what is in place came from an export of this game and nobody has touched it since. Nothing at all is fine.
+priv fn export_ours(project: std.json.Value, target: str, artifact: str, receipt: str) -> bool needs { std.sys.Fs } fails { Invalid } {
+    let made = path_exists(artifact)
+    if !path_exists(receipt) { return !made }
+    let old = export_receipt(receipt) ?? return false
+    if explain_text(old, "format") != EXPORT_FORMAT || !export_same(field(old, "id"), field(project, "id")) { return false }
+    if !made { return true }
+    if target != "online" { return explain_text(old, "sha256") == export_sha(player_bytes(artifact)?) }
+    let files = export_site(artifact)?
+    explain_text(old, "sha256") == files[0].sha256 && export_same(field(old, "site"), export_files(files))
+}
+
+/// Whether two values say the same. The order of the fields in an object says nothing.
+priv fn export_same(one: std.json.Value, two: std.json.Value) -> bool {
+    if one.is_object() && two.is_object() {
+        let names = core_keys(one)
+        if names.len() != core_keys(two).len() { return false }
+        for name in names { if !has(two, name) || !export_same(field(one, name), field(two, name)) { return false } }
+        return true
+    }
+    if one.is_array() && two.is_array() {
+        if one.len() != two.len() { return false }
+        for i in 0..one.len() { if !export_same(explain_item(one, i), explain_item(two, i)) { return false } }
+        return true
+    }
+    one.encode() == two.encode()
+}
+
+/// Packs a page, or a folder with one, and opens it again. Returns its measurements.
+priv fn export_page(root: str, project: std.json.Value, target: str, version: u64, temp: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let online = target == "online"
+    let how = std.json.object()
+    how.push("online", .Bool { value: online })
+    let source = html_build(root, project, (move how).finish())?
+    let page = path_read(source)?
+    export_need(export_count(page, "<title>") == 1, "The page needs one title")?
+    let stamped = page.replace("<title>", "${export_stamp(project, version)}\n<title>")
+    if online {
+        build_make("$temp/files")?
+        let beside = "${path_folder(source)}/files"
+        for entry in path_list(beside)? { export_copy("$beside/${entry.name}", "$temp/files/${entry.name}")? }
+        build_write("$temp/index.html", stamped)?
+    } else { build_write(temp, stamped)? }
+
+    let module = player_bytes("${player_checked(root, project, "web", "")?}/game.wasm")?
+    let files: Vec<ExportFile> = [export_file("game.wasm", module)]
+    let art: Vec<u8> = []
+    let packed = art_build(root, project)?
+    if packed != "" {
+        let bytes = player_bytes(packed)?
+        art = packet_prefix(bytes)?
+        let small = draw_truthy(field(field(project, "presentation"), "quads"))
+        files.push(export_file("game.rpk", if small { pages_lighter(pages_open(root)?, bytes, true)? } else { bytes }))
+    }
+    let sizes = export_open(project, target, version, temp, "")?.sizes
+    export_need(export_same(field(sizes, "files"), export_files(files)), "$target changed the game files during packaging")?
+    if !online || !draw_truthy(field(project, "pictures")) { return sizes }
+    let more = std.json.object()
+    more.push("firstPictures", export_first(root, project, module, art)?)
+    let out = std.json.object()
+    for name in core_keys(sizes) { out.push(name, field(sizes, name)) }
+    export_joined(move out, (move more).finish())
+}
+
+priv fn export_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
+    let _ = try { std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})? } catch {
+        std.sys.IoError { kind, path } => fail path_failure(kind, "copy", path)
+    }
+}
+
+/// Has the adapter pack for a platform, in the stage of this package.
+priv fn export_native(job: ExportJob, target: ExportTarget, stage: str, temp: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+    let place = std.json.object()
+    place.push("name", string_value(target.name))
+    place.push("arch", string_value(target.arch))
+    if target.player != "" { place.push("player", string_value(target.player)) }
+    place.push("key", string_value(target.key))
+    if job.options.interpret { place.push("interpret", .Bool { value: true }) }
+    let ask = export_asked_for(job)
+    ask.push("target", (move place).finish())
+    ask.push("temp", string_value(temp))
+    if job.bundle != "" { ask.push("bundle", string_value(job.bundle)) }
+    export_ask(job.root, if job.bundle == "" { "session" } else { "cartridge" }, (move ask).finish(), stage, false)?
+}
+
+/// What the site and the tests ask for: one page without a release around it. `page-export TARGET VERSION FILE` writes
+/// one and `page-check TARGET VERSION FILE [HASH] [FOLDER]` opens one, and leaves its game in a folder. Both answer
+/// with the measurements.
+priv fn export_request(root: str, cwd: str, op: str, args: [str]) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    if args.len() < 3 || args.len() > 5 || export_arches(args[0]) != ["wasm32"] { fail Invalid { message: USAGE } }
+    let version = export_whole(args[1], 99999999) ?? fail Invalid { message: "Expected a version" }
+    let project = player_settings()?
+    let file = path_resolve(cwd, args[2])
+    if op == "page-export" { return export_page(root, project, args[0], version, file)?.encode() }
+    let parts = export_open(project, args[0], version, file, if args.len() > 3 { args[3].clone() } else { "" })?
+    if args.len() > 4 {
+        let folder = path_resolve(cwd, args[4])
+        packet_publish("$folder/game.wasm", parts.module)?
+        packet_publish("$folder/art.bin", parts.art)?
+    }
+    parts.sizes.encode()
+}

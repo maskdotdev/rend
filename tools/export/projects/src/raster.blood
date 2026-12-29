@@ -8,7 +8,7 @@ priv fn raster_program(root: str, project: std.json.Value) -> (str, bool, str) n
     let expected = if sprites { "c140bdf404ec29e7f7eb1d2542ea2292c842ca19be52727dd8124a9222c55fbd" }
         else { "d760f7c2a04cb85447a9107497669459d7395446f90b04e346ee759752972ab9" }
     if build_hex(std.crypto.sha256(packet_read(root, files.vertex)?)) != expected[..24] {
-        fail Invalid { message: "${files.vertex}:1: native measurement needs the standard vertex projection" }
+        fail Invalid { message: "${files.vertex}:1: the CPU draws only with the standard vertex shader" }
     }
     let parts: Vec<(str, str)> = []
     let smooth = sprites || single_number(project, "width") != 960 || single_number(project, "height") != 540
@@ -26,24 +26,41 @@ priv fn raster_program(root: str, project: std.json.Value) -> (str, bool, str) n
 
 priv fn raster_files(mut files: Map<str, str>, root: str, project: std.json.Value, values: Map<str, str>)
     needs { std.sys.Fs } fails { Invalid } {
-    let (code, smooth, material) = raster_program(root, project)?
-    let sprites = explain_text(project, "renderer") == "sprites"
-    let names = Map.new<str, str>()
+    let (code, names) = raster_values(root, project)?
     for key in ["PREFIX", "NEEDS"] { names.insert(key.clone(), values.lookup(key) ?? "") }
     names.insert("LOAD", if single_textures(project) { "lens.load()?" } else { "" })
     names.insert("BROKEN", if single_textures(project) { "ProbeBroken { message } => { std.sys.Stdio.eprintln(message); 1 }," } else { "" })
+    names.insert("ATLAS", single_path(root, project, "atlas")?)
+    names.insert("BACKGROUND", single_path(root, project, "background")?)
+    files.insert("worker_entry/src/shade.blood", code)
+    for name in ["meter_frames", "meter_packets", "meter_look"] {
+        files.insert("worker_entry/src/$name.blood", stage_fill(single_template(root, name)?, names)?)
+    }
+    if single_textures(project) {
+        files.insert("worker_entry/src/meter_images.blood", stage_fill(single_template(root, "meter_images")?, names)?)
+    }
+}
+
+/// The compiled shaders of a game and what the templates of its renderer ask for.
+priv fn raster_values(root: str, project: std.json.Value) -> (str, Map<str, str>) needs { std.sys.Fs } fails { Invalid } {
+    let (code, smooth, material) = raster_program(root, project)?
+    let sprites = explain_text(project, "renderer") == "sprites"
+    let names = Map.new<str, str>()
     names.insert("MATERIAL", material)
     names.insert("SMOOTH", "${smooth}")
     names.insert("AW", if sprites { "512" } else { "1024" })
     names.insert("AH", if sprites { "256" } else { "512" })
     names.insert("LARGE", "${typed_flag(field(project, "presentation"), "largeAtlas")}")
     names.insert("HASATLAS", "${!core_empty(field(field(project, "presentation"), "atlas"))}")
-    names.insert("ATLAS", single_path(root, project, "atlas")?)
-    names.insert("BACKGROUND", single_path(root, project, "background")?)
-    files.insert("worker_entry/src/shade.blood", code)
-    files.insert("worker_entry/src/meter_frames.blood", stage_fill(single_template(root, "meter_frames")?, names)?)
-    files.insert("worker_entry/src/meter_packets.blood", stage_fill(single_template(root, "meter_packets")?, names)?)
-    if single_textures(project) {
-        files.insert("worker_entry/src/meter_images.blood", stage_fill(single_template(root, "meter_images")?, names)?)
-    }
+    (code, names)
+}
+
+/// The same renderer for the painter, which gets its pictures from the host and has no files.
+priv fn raster_painter(mut files: Map<str, str>, root: str, project: std.json.Value) needs { std.sys.Fs } fails { Invalid } {
+    let (code, names) = raster_values(root, project)?
+    names.insert("WIDTH", "${single_number(project, "width")}")
+    names.insert("HEIGHT", "${single_number(project, "height")}")
+    files.insert("shade", code)
+    files.insert("meter_packets", stage_fill(single_template(root, "meter_packets")?, names)?)
+    files.insert("camera", stage_fill(path_read("$root/$PAINTER_HOME/packets.blood.in")?, names)?)
 }

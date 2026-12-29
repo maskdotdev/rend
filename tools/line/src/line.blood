@@ -1,0 +1,387 @@
+namespace line
+
+struct Invalid { message: str }
+
+// Runs ./rend line. A way to a server that is as long, uneven and unreliable as a phone's. It passes bytes on and
+// reads none of them, so it is the same for every protocol and every client. One loop waits for all the sockets.
+const LINE_MS: u64 = 1000000
+const LINE_READ: u64 = 65536
+const LINE_HELD: u64 = 8 << 20 // a way that holds this much listens again once some of it has left
+
+struct LineOptions {
+    server: str = "", host: str = "127.0.0.1", port: u16 = 0, help: bool = false,
+    delay: u64 = 80, uneven: u64 = 0, // milliseconds there and back
+    cut: str = "", still: str = "", ends: u64 = 0 // as written, and the one that counts in nanoseconds
+}
+
+fn line_help() -> str {
+    "Usage: ./rend line SERVER [--delay MS] [--uneven MS] [--cut SECONDS] [--still SECONDS]
+                         [--host ADDRESS] [--port N]
+
+Open another address for SERVER, such as http://127.0.0.1:4000, with a bad connection in between. Point your adapter at it.
+
+  --delay MS      how much longer there and back takes together (default 80)
+  --uneven MS     up to this much more, different each time. What comes later waits for it, as on a real line (default 0)
+  --cut SECONDS   break every connection off after this long, without a word to either side
+  --still SECONDS after this long nothing passes anymore, and nobody is told. So ends a line that a phone has lost
+  --host ADDRESS  an address of this computer that a phone can reach (default 127.0.0.1)
+  --port N        a port that stays the same
+"
+}
+
+fn line_whole(text: str, name: str, most: u64) -> u64 fails { Invalid } {
+    let n = std.num.parse_u64(text) ?? fail Invalid { message: "--${name} takes a whole number" }
+    if n > most { fail Invalid { message: "--${name} takes at most ${most}" } }
+    n
+}
+
+fn line_seconds(text: str, name: str) -> u64 fails { Invalid } {
+    if text == "" { return 0 }
+    let n = std.num.parse_f64(text) ?? fail Invalid { message: "--${name} takes a number of seconds" }
+    if !(n >= 0.0 && n <= 86400.0) { fail Invalid { message: "--${name} takes 0 to 86400 seconds" } }
+    (n * 1000000000.0).to_u64()
+}
+
+fn line_options(args: [str]) -> LineOptions fails { Invalid } {
+    let o = LineOptions {}
+    let words = 0u64
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "-h" || arg == "--help" { o.help = true; return o }
+        if !arg.starts_with("-") { o.server = arg; words += 1; continue }
+        let end = arg.find("=") ?? arg.len()
+        let option = arg[..end].clone()
+        let name = if option.starts_with("--") { option[2..].clone() } else { "" }
+        let known: Vec<str> = ["delay", "uneven", "cut", "still", "host", "port"]
+        if !known.contains(name) {
+            fail Invalid { message: "line has no ${option} option. See ./rend line --help" }
+        }
+        let value = if end < arg.len() { arg[end + 1..].clone() } else {
+            if i == args.len() { fail Invalid { message: "--${name} needs a value" } }
+            i += 1
+            args[i - 1].clone()
+        }
+        if name == "delay" { o.delay = line_whole(value, name, 600000)? }
+        else if name == "uneven" { o.uneven = line_whole(value, name, 600000)? }
+        else if name == "port" { o.port = line_whole(value, name, 65535)?.to_u16() }
+        else if name == "host" { o.host = value }
+        else if name == "cut" { o.cut = if line_seconds(value, name)? == 0 { "" } else { value } }
+        else { o.still = if line_seconds(value, name)? == 0 { "" } else { value } }
+    }
+    if words != 1 { o.server = ""; return o }
+    o.ends = if o.cut != "" { line_seconds(o.cut, "cut")? } else { line_seconds(o.still, "still")? }
+    o
+}
+
+/// What travels one way. Its parts leave in their order, each when its time has come. One without bytes says that no more come.
+struct LinePart { due: u64, bytes: std.bytes.Bytes }
+
+struct LineWay {
+    parts: std.VecDeque<LinePart> = std.VecDeque.new<LinePart>(),
+    sent: u64 = 0, // of the first part
+    held: u64 = 0,
+    last: u64 = 0,
+    full: bool = false, // the socket takes nothing right now
+    heard: bool = false, // the near side has said all
+    told: bool = false // and the far side knows
+}
+
+/// One visitor and the connection to the server that belongs to them.
+linear struct LineSpan {
+    id: u64,
+    near: std.os.Fd,
+    far: std.os.Fd,
+    out: LineWay = LineWay {},
+    back: LineWay = LineWay {},
+    joined: bool, // the server has answered
+    tried: u64, // which of its addresses this is
+    ends: u64, // when it breaks off or goes still, or 0
+    still: bool = false,
+    over: bool = false,
+    near_for: std.sys.Interest = std.sys.Interest.empty(),
+    far_for: std.sys.Interest = std.sys.Interest.empty()
+}
+
+linear struct LineDoor {
+    listener: std.os.Fd,
+    poller: std.sys.Poller,
+    server: Vec<std.sys.SocketAddr>,
+    options: LineOptions,
+    chance: std.rand.Rng,
+    spans: Vec<LineSpan> = Vec.new_linear<LineSpan>(),
+    events: Vec<std.sys.PollEvent> = [],
+    next: u64 = 1
+}
+
+linear struct LineDial { fd: std.os.Fd, joined: bool, tried: u64 }
+
+/// Begins a connection to the first address from `tried` on that does not refuse at once.
+fn line_dial(server: [std.sys.SocketAddr], tried: u64) -> Option<LineDial> needs { std.sys.Net } {
+    let i = tried
+    while i < server.len() {
+        try {
+            return match std.sys.Net.connect_start(server[i])? {
+                .Connected { fd } => .Some(LineDial { fd: move fd, joined: true, tried: i }),
+                .InProgress { fd } => .Some(LineDial { fd: move fd, joined: false, tried: i })
+            }
+        } catch { std.sys.IoError { .. } => i += 1 }
+    }
+    .None
+}
+
+fn line_waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
+
+/// Takes in what the server or the visitor said. A connection that broke is over.
+fn line_hear(mut span: LineSpan, server: bool, now: u64, options: LineOptions, mut chance: std.rand.Rng) needs { std.sys.Net } {
+    if span.still || (if server { span.back.heard } else { span.out.heard }) { return }
+    let bytes = std.bytes.Bytes.new()
+    let heard = try {
+        if server { std.sys.Net.recv_upto(span.far, mut bytes, LINE_READ)? } else { std.sys.Net.recv_upto(span.near, mut bytes, LINE_READ)? }
+        true
+    } catch {
+        std.sys.IoError { kind, path } => { span.over = !line_waits(std.sys.IoError { kind, path }); false }
+    }
+    if !heard { return }
+    let due = now + options.delay * LINE_MS / 2 + chance.below(options.uneven * LINE_MS / 2 + 1)
+    if server { line_put(mut span.back, move bytes, due) } else { line_put(mut span.out, move bytes, due) }
+}
+
+fn line_put(mut way: LineWay, move bytes: std.bytes.Bytes, due: u64) {
+    way.last = std.num.max(way.last, due)
+    way.held += bytes.len()
+    way.heard = bytes.is_empty()
+    way.parts.push_back(LinePart { due: way.last, bytes: move bytes })
+}
+
+/// Hands on what is due. Returns false when the connection has broken.
+fn line_say(to: std.os.Fd, mut way: LineWay, now: u64) -> bool needs { std.sys.Net } {
+    while !way.full {
+        let left = true
+        let done = try {
+            let .Some(part) = way.parts.front() else { return true }
+            if part.due > now { return true }
+            if part.bytes.is_empty() {
+                std.sys.Net.shutdown_write(to)?
+                way.told = true
+                left = false
+            } else {
+                let took = std.sys.Net.send_from(to, part.bytes, way.sent)?
+                left = way.sent + took < part.bytes.len()
+                way.sent += took
+                way.held -= took
+            }
+            true
+        } catch {
+            std.sys.IoError { kind, path } => {
+                let e = std.sys.IoError { kind, path }
+                if !line_waits(e) { return false }
+                way.full = e.kind == .WouldBlock
+                true
+            }
+        }
+        if done && !left {
+            let _ = way.parts.pop_front()
+            way.sent = 0
+        }
+    }
+    true
+}
+
+fn line_watch(mut poller: std.sys.Poller, fd: std.os.Fd, token: u64, mut has: std.sys.Interest, wants: std.sys.Interest)
+    needs { std.sys.Poll } fails { std.sys.IoError } {
+    if has == wants { return }
+    let tag = std.sys.Token { raw: token }
+    if wants.is_empty() { std.sys.Poll.deregister_fd(mut poller, fd.borrow())? }
+    else if has.is_empty() { std.sys.Poll.register_fd(mut poller, fd.borrow(), tag, wants)? }
+    else { std.sys.Poll.modify_fd(mut poller, fd.borrow(), tag, wants)? }
+    has = wants
+}
+
+fn line_interest(hears: LineWay, says: LineWay, still: bool) -> std.sys.Interest {
+    let wants = std.sys.Interest.empty()
+    if !still && !hears.heard && hears.held < LINE_HELD { wants = wants.with(.Readable) }
+    if says.full { wants = wants.with(.Writable) }
+    wants
+}
+
+/// Moves one connection on to `now`, and says what to wait for next.
+fn line_step(mut span: LineSpan, mut poller: std.sys.Poller, now: u64, cuts: bool)
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if span.ends > 0 && now >= span.ends {
+        span.ends = 0
+        if cuts { span.over = true } else { span.still = true }
+    }
+    if span.over { return }
+    let whole = (!span.joined || line_say(span.far, mut span.out, now)) && line_say(span.near, mut span.back, now)
+    if !whole || (span.out.told && span.back.told) { span.over = true; return }
+    line_watch(mut poller, span.near, span.id * 2, mut span.near_for, line_interest(span.out, span.back, span.still))?
+    let far = if span.joined { line_interest(span.back, span.out, span.still) } else { std.sys.Interest.of(.Writable) }
+    line_watch(mut poller, span.far, span.id * 2 + 1, mut span.far_for, far)?
+}
+
+fn line_close(move span: LineSpan, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    let LineSpan { near, far, .. } = move span
+    std.sys.Poll.deregister_fd(mut poller, near.borrow()) ?? ()
+    std.sys.Poll.deregister_fd(mut poller, far.borrow()) ?? ()
+    std.sys.Net.close_quiet(move near)
+    std.sys.Net.close_quiet(move far)
+}
+
+/// Lets in everyone who waits at the door.
+fn line_accept(mut door: LineDoor, now: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    while true {
+        let near = try { std.sys.Net.accept_nonblocking(door.listener)? } catch {
+            std.sys.IoError { kind, path } => {
+                // Whoever hung up while waiting is no reason to close the door.
+                if kind == (.Other { code: std.os.ECONNABORTED }) { continue }
+                let e = std.sys.IoError { kind, path }
+                if e.is_interrupted() { continue }
+                if e.kind == .WouldBlock { return }
+                fail e
+            }
+        }
+        let .Some(dial) = line_dial(door.server, 0) else { std.sys.Net.close_quiet(move near); continue }
+        let LineDial { fd, joined, tried } = move dial
+        let ends = if door.options.ends > 0 { now + door.options.ends } else { 0 }
+        door.spans.push_linear(LineSpan { id: door.next, near: move near, far: move fd, joined, tried, ends })
+        door.next += 1
+    }
+}
+
+/// The server has answered or refused. Then its next address gets a try.
+fn line_join(mut span: LineSpan, mut poller: std.sys.Poller, server: [std.sys.SocketAddr]) needs { std.sys.Net, std.sys.Poll } {
+    span.joined = try { std.sys.Net.connect_finish(span.far)?; true } catch { std.sys.IoError { .. } => false }
+    if span.joined { return }
+    std.sys.Poll.deregister_fd(mut poller, span.far.borrow()) ?? ()
+    span.far_for = std.sys.Interest.empty()
+    let .Some(dial) = line_dial(server, span.tried + 1) else { span.over = true; return }
+    let LineDial { fd, joined, tried } = move dial
+    std.sys.Net.close_quiet(std.mem.replace(mut span.far, move fd))
+    span.joined = joined
+    span.tried = tried
+}
+
+/// How long the door can sleep before something is due.
+fn line_rest(door: LineDoor, now: u64) -> Option<u64> {
+    let at: Option<u64> = .None
+    for span in door.spans {
+        if span.ends > 0 { at = .Some(std.num.min(at ?? span.ends, span.ends)) }
+        if span.joined && !span.out.full { if span.out.parts.front() is .Some(part) { at = .Some(std.num.min(at ?? part.due, part.due)) } }
+        if !span.back.full { if span.back.parts.front() is .Some(part) { at = .Some(std.num.min(at ?? part.due, part.due)) } }
+    }
+    let .Some(due) = at else { return .None }
+    .Some(if due <= now { 0 } else { due - now })
+}
+
+/// Waits for the next thing to happen, at most `most` nanoseconds, and does everything that is due.
+fn line_turn(mut door: LineDoor, most: Option<u64>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let rest = line_rest(door, std.sys.Clock.now())
+    if most is .Some(limit) { rest = .Some(std.num.min(rest ?? limit, limit)) }
+    let _ = std.sys.Poll.wait(mut door.poller, mut door.events, rest)?
+    let now = std.sys.Clock.now()
+    let i = 0u64
+    while i < door.events.len() {
+        let event = door.events[i]
+        i += 1
+        if event.token.raw == 0 { line_accept(mut door, now)?; continue }
+        let at = 0u64
+        while at < door.spans.len() && door.spans[at].id != event.token.raw / 2 { at += 1 }
+        if at == door.spans.len() || door.spans[at].over { continue }
+        let far = event.token.raw % 2 == 1
+        if far && !door.spans[at].joined { line_join(mut door.spans[at], mut door.poller, door.server); continue }
+        if event.writable { if far { door.spans[at].out.full = false } else { door.spans[at].back.full = false } }
+        if event.readable { line_hear(mut door.spans[at], far, now, door.options, mut door.chance) }
+    }
+    let at = 0u64
+    while at < door.spans.len() {
+        line_step(mut door.spans[at], mut door.poller, now, door.options.cut != "")?
+        if door.spans[at].over {
+            let span = door.spans.swap_remove(at) ?? return
+            line_close(move span, mut door.poller)
+        } else { at += 1 }
+    }
+}
+
+fn line_find(host: str, port: u16) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } fails { Invalid } {
+    let bare = if host.starts_with("[") && host.ends_with("]") { host[1..host.len() - 1].clone() } else { host.clone() }
+    let found: Vec<std.sys.SocketAddr> = try { std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(bare)?, port)? } catch {
+        _ => fail Invalid { message: "Nothing is known under ${host}" }
+    }
+    if found.is_empty() { fail Invalid { message: "Nothing is known under ${host}" } }
+    found
+}
+
+fn line_open(options: LineOptions) -> LineDoor needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock } fails { Invalid } {
+    let url = std.url.parse(options.server) ?? fail Invalid { message: "${options.server} is no address of a server" }
+    if url.scheme != "http" && url.scheme != "ws" { fail Invalid { message: "The server's address has to begin with http:// or ws://" } }
+    let server = line_find(url.host, url.port ?? 80)?
+    let at = line_find(options.host, options.port)?[0]
+    try {
+        let listener = std.sys.Net.listen(at, std.sys.ListenOptions {})?
+        errdefer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let poller = std.sys.Poll.open()?
+        std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+        LineDoor { listener: move listener, poller, server, options: options.clone(), chance: std.rand.Rng { state: std.sys.Clock.now() } }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Invalid { message: "Cannot open ${at.text()}: ${line_reason(kind)}" }
+    }
+}
+
+fn line_shut(move door: LineDoor) needs { std.sys.Net, std.sys.Poll } {
+    let LineDoor { listener, poller, spans, .. } = move door
+    spans.drain_with { move span =>
+        let LineSpan { near, far, .. } = move span
+        std.sys.Net.close_quiet(move near)
+        std.sys.Net.close_quiet(move far)
+    }
+    std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Net.close_quiet(move listener)
+}
+
+fn line_reason(kind: std.sys.IoKind) -> str {
+    match kind {
+        .Other { code } => std.os.Errno { code }.message(),
+        .Denied => "not allowed",
+        _ => "it failed"
+    }
+}
+
+/// What the command says once the door is open. The first word is the address to use.
+fn line_said(options: LineOptions, port: u16) -> str {
+    let scheme = if options.server.starts_with("ws") { "ws" } else { "http" }
+    let host = if options.host.contains(":") && !options.host.starts_with("[") { "[${options.host}]" } else { options.host.clone() }
+    let more = if options.uneven > 0 { " to ${options.delay + options.uneven}" } else { "" }
+    let end = if options.cut != "" { ", and breaks off after ${options.cut} s" }
+        else if options.still != "" { ", and stops without a word after ${options.still} s" }
+        else { "" }
+    "${scheme}://${host}:${port}/ leads to ${options.server}, ${options.delay}${more} ms longer there and back${end}. Ctrl-C closes it.\n"
+}
+
+fn run(args: [str]) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
+    let options = line_options(args)?
+    if options.help || options.server == "" {
+        std.sys.Stdio.write_out(line_help())?
+        return if options.help { 0 } else { 1 }
+    }
+    let door = line_open(options)?
+    defer line_shut(move door)
+    std.sys.Stdio.write_out(line_said(options, std.sys.Net.local_port(door.listener)?))?
+    while true {
+        try { line_turn(mut door, .None)? } catch {
+            std.sys.IoError { kind, .. } => fail Invalid { message: "The line broke: ${line_reason(kind)}" }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())? } catch {
+            Invalid { message } => { std.sys.Stdio.eprintln("rend: ${message}"); 1 },
+            std.sys.IoError { .. } => 2
+        }
+    }
+}
