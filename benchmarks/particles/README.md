@@ -175,7 +175,7 @@ All 50,400 simulation states and interpolated draw lists matched across two layo
 
 ## GPU cost behind opaque walls
 
-On 29 December 2026 we compared `7bc9ff97` and `577f0e70` on the same M5 Pro with Blood 0.0.26. Rebuilding with the merged tools at `51324c13` and `2193e803` reproduced all 212 checked files across the two builds. These results use the same 25 pictures per scene on each side.
+On 29 December 2026 we compared `7bc9ff97` and `577f0e70` on the same M5 Pro with Blood 0.0.26. Three rebuilds with newer tools reproduced all 212 checked files across both builds. The last compared `33f9acb4` and `7a00706c`. The files include the signed Mac executables, the recorded lists and the mobile game libraries. These results use the same 25 pictures per scene on each side.
 
 Blood can reject a whole shape within the shared area of overlapping panels. On Metal, dense lists can also skip parts of a shape that disappear behind opaque solids. The [drawing rules](../../docs/drawing.md) explain when each path applies. To check both against unmasked pictures, run `node --test tests/pixels/paint.mjs` and, on a Mac, `node tests/pixels/metal.mjs masks`.
 
@@ -201,3 +201,9 @@ The short wall and translucent veil initially took 3.8% and 6.9% longer on the G
 The Mac prepared four, six and eight walls in 18.9%, 20.4% and 16.0% less CPU time. The iPhone SE simulator took 17.9%, 19.5% and 15.3% less. The Android 11 emulator took 22.6%, 20.0% and 16.9% less. Each comparison used 12 trials of 1,000 draws after 200 warm-up steps. All three ran on the same Mac.
 
 The stock and eight-wall recordings matched at all 50,400 simulated steps and their interpolated pictures. All 1,650 Metal particle pictures and 550 OpenGL ES pictures per virtual phone matched byte for byte. Two Riftfall recordings replayed 10,217 inputs and matched all 300 Metal pictures. Neither recording used the mask. Drawing on the CPU took 5.8% and 6.4% less time. The GPU timings for both stayed within 2% in the 3024 × 1701 repeat.
+
+### Android export
+
+The signed arm64 Particles APK shrank from 1,844,160 to 1,827,776 bytes. The included game library shrank from 110,264 to 97,040 bytes. With `REND_ANDROID_STENCIL=ON`, the player library grew by 1,176 bytes, within the same APK size after alignment. In the default build the instructions in the player remained byte-identical to those from before the option. Switching the setting on and then off in one build directory restored all packaged payloads. The APKs have their own signature records.
+
+On Linux, `node tests/pixels/quads-native.mjs --stencil` checks 18 lists and 18 ordinary-order controls on each of four ES 3 buffer layouts. The comparisons are exact. Adding a stencil to a 24-bit depth buffer preserved every channel, as did changing the draw order on each layout. In Mesa 25.0.7 with llvmpipe, switching from color alone to a surface with another attachment moved a few channels by one or two levels even when every list used ordinary draw order. Keep the surface layout fixed when looking for a change in blending.
