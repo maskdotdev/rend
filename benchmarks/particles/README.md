@@ -234,6 +234,16 @@ The first series at 3024 × 1701 used eight pairs per scene and rate, with one s
 
 At 120 Hz, four walls went from 1,845 to 720 misses and eight walls from 5,640 to 1,025. Six walls regressed from 1,013 to 1,103 despite 89 more pictures finishing on time. A separate 1920 × 1080 four-wall series went from 1,082 to 687 misses. Other jobs were active on the Mac. In the main 120 Hz series, median system CPU use was 77% on the reference and 95% on the candidate.
 
+We repeated six walls at 120 Hz twice more, with 12 pairs per repeat. The quieter comparison improved from 28 to 17 missed intervals. During a later integration run misses rose from 335 to 453. Across all 32 pairs, 40,219 → 40,666 pictures finished on time but 1,376 → 1,573 intervals were missed. The timer skipped 136 → 274 callbacks. No player in these 32 pairs raised its limit to three surfaces.
+
+With the target reduced to 1280 × 720 on the same Mac, six pairs per scene and rate produced the results below. System CPU use was lower in this series. Four walls missed fewer intervals at every rate. Eight walls missed two more at both 60 and 120 Hz.
+
+| Clock | Slots per build | On time | Missed intervals | GPU ready |
+| --- | ---: | ---: | ---: | ---: |
+| 30 Hz | 6,480 | 6,477 → 6,480 | 7 → 1 | 3.762 → 2.695 ms |
+| 60 Hz | 12,960 | 12,918 → 12,948 | 27 → 13 | 4.252 → 2.471 ms |
+| 120 Hz | 25,920 | 25,749 → 25,859 | 122 → 68 | 4.251 → 2.799 ms |
+
 ### When the surface or GPU is late
 
 At 960 × 540 the four-wall test held either the GPU queue or the next surface for 4.35 refresh periods twice a second. At 120 Hz a third test delivered every eighth callback 85% of a period late. These totals include all three series, with 18 pairs per condition at 30 and 60 Hz and 30 pairs per condition at 120 Hz. Each launch measured six seconds.
@@ -245,3 +255,5 @@ At 960 × 540 the four-wall test held either the GPU queue or the next surface f
 | 120 Hz | 45,772 → 50,006 | 10,253 → 10,197 | 3,408 → 3,458 | 0.010 → 0.008 ms/s |
 
 The main thread can now handle input while it waits for a surface at 30 and 60 Hz too. The wait column measures time inside resource checks. At 120 Hz with the GPU held, 730 more frames finished on time but the gaps cost another 50 intervals. The same test with a delayed surface recovered 74 intervals.
+
+After a burst of delays, the reference stayed at a limit of three surfaces. The new player ended at two in four of four trials each at 30 and 60 Hz, and ten of twelve at 120 Hz. After two bursts it ended at two in eight of twelve 120 Hz trials. Across both 120 Hz series, misses rose from 781 to 789 with one burst and from 1,064 to 1,129 with two. With continuous pressure it kept three in every trial and misses fell from 8,674 to 8,657. These are limits on available surfaces. Actual memory use depends on the driver.
