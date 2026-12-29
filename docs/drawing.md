@@ -359,6 +359,8 @@ On Android, try the same mask with `REND_ANDROID_STENCIL=ON ./rend export partic
 
 The Android exporter omits the option for players with room for fewer than 1,024 quads. If a phone cannot create the requested surface or context, the player retries without the request. It checks the available stencil bits once when the renderer opens and discards the mask after each use. On Linux, `node tests/pixels/quads-native.mjs --stencil` compares the ES 3 draw order with and without a mask across four buffer layouts. The Metal test uses the same lists.
 
+Android can lose the first swap on a new EGL surface. This matters when a game is paused and might wait indefinitely for the next input. On creation, resize or return from the background, the Android player posts one more picture on the next callback. After that a still game can stay idle. Run `node tests/games/screen.mjs --portable` to check the swap count, the unchanged replay and the fallback when no stencil surface is available.
+
 A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
 
 **One number that nobody sees can keep the card awake.** A bar whose rim pulses only when health is low should pass 0 at any other time, not a pulse that its material then ignores. `./rend pace` says at how many moments nothing moved between two ticks.
