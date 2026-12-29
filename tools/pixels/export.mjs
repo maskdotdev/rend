@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
-import { unpack } from "../../platform/web/unpack.mjs"
+import { embedded, pageHost } from "../lib/embed.mjs"
 import { artwork, native, root, wasm, web } from "./build.mjs"
 import { alike, encoder, lighter } from "./lossless.mjs"
 import { checkPictureFile } from "./packet-art.mjs"
@@ -88,7 +88,7 @@ function inspectPage(project, version, data, site) {
   const bundle = site ? Buffer.concat(pieces.map(([name, size]) => {
     need(site.files.some(file => file.name === name && file.bytes === size), `${name} is missing or has another size than the page expects`)
     return site.read(name)
-  })) : Buffer.from(unpack(text, Math.floor(Buffer.byteLength(text) / 7) * 6))
+  })) : embedded(text)
   const stream = (from, maxOutputLength) => {
     const { buffer, engine } = inflateSync(bundle.subarray(from), { info: true, maxOutputLength })
     return { bytes: buffer, end: from + engine.bytesWritten }
@@ -145,7 +145,7 @@ function inspectPage(project, version, data, site) {
 function inspectSite(project, page, pieces, { files, read }) {
   const opening = { page: files[0].bytes }
   for (const [i, [name, size]] of pieces.entries()) if (page.includes(`<link rel="preload" href="${name}"`)) opening[["code", project.art || project.presentation ? "artwork" : "sounds", "sounds"][i]] = size
-  const script = inflateSync(Buffer.from(page.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+  const script = pageHost(page)
   const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3)/g) ?? []
   const named = new Set([...asked, ...page.match(/files\/[0-9a-f]{24}\.bin/g)])
   need(named.size === files.length - 1 && files.slice(1).every(({ name }) => named.has(name)), "the page and the files beside it disagree")

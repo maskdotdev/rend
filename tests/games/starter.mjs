@@ -7,8 +7,8 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, write
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import { inflateSync } from "node:zlib"
 import { readGame } from "../../tools/export/project.mjs"
+import { pageHost } from "../../tools/lib/embed.mjs"
 import { decodePng } from "../../tools/lib/png.mjs"
 import { root, web } from "../../tools/pixels/build.mjs"
 import { findKnobs, withValues, writePatch } from "../pixels/knobs-reference.mjs"
@@ -87,7 +87,7 @@ function sounds() {
 }
 
 /** The script of a page, which carries the sounds. */
-const script = page => inflateSync(Buffer.from(readFileSync(page, "utf8").match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+const script = page => pageHost(readFileSync(page, "utf8"))
 
 /** The numbers and colors that a picture must have to show more than an empty stage. */
 function pictured(file) {

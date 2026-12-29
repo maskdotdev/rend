@@ -1,8 +1,10 @@
 // The writer must never emit markup, bidi controls or a partial UTF-8 character.
 import assert from "node:assert/strict"
 import { deflateSync } from "node:zlib"
-import { embed } from "../../tools/lib/embed.mjs"
+import { embed, embedded, OPEN, pageHost } from "../../tools/lib/embed.mjs"
 import { inflate, unpack } from "../../platform/web/unpack.mjs"
+
+const open = new Function("return " + OPEN)()
 
 export async function checkEmbedding() {
   const data = Buffer.alloc(65539)
@@ -17,6 +19,8 @@ export async function checkEmbedding() {
     assert.doesNotMatch(text, /[\x00-\x08\x0b-\x1f<\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\ufeff]/)
     assert.ok(Buffer.byteLength(text) <= Math.ceil(n / 6) * 7 + 2)
     assert.ok(block.equals(unpack(Buffer.from(text).toString(), n)))
+    assert.ok(block.equals(open(text).slice(0, n)), "the short reader in a page must agree")
+    assert.ok(block.equals(embedded(text).subarray(0, n)))
     if (!n) continue
     assert.throws(() => unpack(text.slice(0, -1), n))
     assert.throws(() => unpack(text + " ", n))
@@ -31,6 +35,13 @@ export async function checkEmbedding() {
   assert.throws(() => unpack("\ufaaf".repeat(2) + "~", 6))
   assert.throws(() => unpack("\t".repeat(6) + "\u00a1", 6))
   assert.throws(() => unpack(embed(Buffer.from([0, 1])), 1))
+
+  assert.ok(ones.equals(open(embed(ones)).slice(0, 6)))
+  // A page of today and one from before its program was packed like the game.
+  const program = 'const note = "é <"', stream = deflateSync(program)
+  assert.equal(pageHost(`<script id="host">${embed(stream)}</script>`), program)
+  assert.equal(pageHost(`<script type="module">try{atob("${stream.toString("base64")}")}`), program)
+  assert.throws(() => pageHost("<main></main>"), /no Rend web player/)
 
   // Cross two input chunks and exercise both the code and direct-to-Wasm paths.
   const packed = deflateSync(data)

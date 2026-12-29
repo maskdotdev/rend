@@ -1,3 +1,6 @@
+import { inflateSync } from "node:zlib"
+import { unpack } from "../../platform/web/unpack.mjs"
+
 // Pack arbitrary bytes as UTF-8 text in a non-executable HTML script element.
 // Six bytes become seven base-116 digits (116^7 is just above 2^48), and a character
 // taking N UTF-8 bytes carries exactly N digits, chosen by its first digit:
@@ -41,4 +44,26 @@ export function embed(bytes) {
     }
   }
   return Buffer.from(codes.buffer, 0, used * 2).toString("utf16le")
+}
+
+/** The start of a page as text: a function from what `embed` wrote to its bytes and a few zeros. It is short because every page
+ *  has it unpacked, and it checks nothing because the program's own stream ends in a checksum. */
+export const OPEN = `text=>{const d=[],b=[]
+for(const x of text){let c=x.charCodeAt()
+if(c<128)d.push(c-(c<11?9:c<60?30:31))
+else if(c<2048)c-=c<1536?160:192,d.push(96+c/116|0,c%116)
+else c-=c<55296?8304:10352,d.push(112+c/13456|0,(c/116|0)%116,c%116)}
+for(let i=0;i<d.length;i+=7){let v=0,p=2**40
+for(let j=0;j<7;)v=v*116+(d[i+j++]|0)
+for(;p>=1;p/=256)b.push(v/p&255)}
+return Uint8Array.from(b)}`
+
+/** The bytes in an element of a page, with up to five zeros after them. */
+export const embedded = text => Buffer.from(unpack(text, Math.floor(Buffer.byteLength(text) / 7) * 6))
+
+/** The program of a page, read without running anything. Pages built before 29 December 2026 have it as base64. */
+export function pageHost(page) {
+  const text = page.match(/id="host">([^<]*)</)?.[1], older = page.match(/atob\("([^"]+)"\)/)?.[1]
+  if (!text && !older) throw Error("This page has no Rend web player.")
+  return inflateSync(text ? embedded(text) : Buffer.from(older, "base64")).toString()
 }

@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync } from "node:zlib"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
-import { embed } from "../lib/embed.mjs"
+import { embed, OPEN } from "../lib/embed.mjs"
 import { natives } from "../lib/natives.mjs"
 import { compilerStamp, tools as find } from "../lib/tools.mjs"
 
@@ -250,10 +250,12 @@ function minify(dir, source, flags) {
 }
 
 // The two offline payloads are independent. A verifier can unpack the code
-// and assets without running any page script.
-function bootstrap(source) {
+// and assets without running any page script. See pageHost in tools/lib/embed.mjs.
+function bootstrap(length) {
   return `try{
-const bytes=Uint8Array.from(atob("${pack(Buffer.from(source))}"),c=>c.charCodeAt(0))
+const host=document.getElementById("host")
+const bytes=(${OPEN})(host.textContent).slice(0,${length})
+host.remove()
 const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))
 const child=document.createElement("script")
 child.type="module"
@@ -417,11 +419,12 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       ONLINE: String(online), CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
     })
+    const program = deflateSync(minify(dir, script, flags), { level: 9 })
     writeFileSync(join(dir, name), fill(page, {
       DISPLAY: escape(project.display), DESCRIPTION: escape(project.description),
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
-      HOST: bootstrap(minify(dir, script, flags)), GAME: online ? JSON.stringify(first) : embed(payload),
+      PROGRAM: embed(program), HOST: bootstrap(program.length), GAME: online ? JSON.stringify(first) : embed(payload),
       PRELOAD: first.slice(0, sounds ? -1 : undefined).map(([path]) => `<link rel="preload" href="${path}" as="fetch">\n`).join(""), STAGE: stage,
       STYLE: styles.map(file => {
         const css = fill(file, file === "platform/web/pads.css" ? { STAGE: stage + (typed ? ", #note:not(.small)" : "") } : {})

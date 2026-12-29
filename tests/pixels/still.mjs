@@ -35,6 +35,10 @@ for (const [name, handed] of names.flatMap(name => name === "chromium" ? [[name,
     const seen = await page.evaluate(async ({ list, arts, handed }) => {
       const element = document.querySelector("canvas"), canvas = handed ? element.transferControlToOffscreen() : element
       const { quadPresenter, pagedPresenter, singlePagePresenter, orderedMaterials } = await import("/quads.mjs")
+      const another = () => {
+        const copy = Object.assign(document.createElement("canvas"), { width: canvas.width, height: canvas.height })
+        return handed ? copy.transferControlToOffscreen() : copy
+      }
       const presenter = quadPresenter(canvas), gl = canvas.getContext("webgl2")
       const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0)), clear = gl.clear.bind(gl), found = {}
       let draws = 0
@@ -52,7 +56,7 @@ for (const [name, handed] of names.flatMap(name => name === "chromium" ? [[name,
       // The smaller export has no material sorter. It must draw the same shapes
       // and retain its working program when given artwork for a different player.
       for (const make of [pagedPresenter, singlePagePresenter]) {
-        const small = make(canvas.cloneNode())
+        const small = make(another())
         ;(await small.prepare(bytes(arts[0]))).commit()
         small.draw(words)
         if (String(small.read()) !== String(picture)) throw Error("The two players drew different shapes")
@@ -84,7 +88,7 @@ for (const [name, handed] of names.flatMap(name => name === "chromium" ? [[name,
       // The lightweight path uses the Blood list directly. Interleave a moving
       // material with shapes, cross dusk, and exercise both clearing and letterboxing.
       // Preserve the buffer so reading it doesn't trigger a second draw from the still-frame cache.
-      const direct = canvas.cloneNode(), ordered = singlePagePresenter(direct, { preserve: true }, orderedMaterials)
+      const direct = another(), ordered = singlePagePresenter(direct, { preserve: true }, orderedMaterials)
       ;(await ordered.prepare(bytes(arts[2]))).commit()
       const gpu = direct.getContext("webgl2"), upload = gpu.bufferSubData.bind(gpu)
       const layered = new Uint32Array(40 + 6 * 8)

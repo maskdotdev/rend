@@ -13,6 +13,7 @@ import { adopt, load, refusal } from "../../platform/web/pixel-preview.mjs"
 import { recordings } from "../../platform/web/sound.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { fork } from "./reference-fork.mjs"
+import { pageHost } from "../../tools/lib/embed.mjs"
 import { playtest, replay } from "../../tools/pixels/agent.mjs"
 import { artwork, sized, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
@@ -433,10 +434,23 @@ async function adoption() {
   assert.deepEqual(view("run"), before)
 }
 
+/** What the short script of a page unpacks and adds to it. */
+async function started(html) {
+  const failure = {}, host = { textContent: html.match(/id="host">([^<]*)</)[1], remove() { gone = true } }
+  let gone = false, child
+  const document = { getElementById: id => ({ host, failure })[id], createElement: () => ({}), body: { append(element) { child = element } } }
+  const run = Object.getPrototypeOf(async () => {}).constructor
+  await new run("document", html.match(/<script type="module">([^]*?)<\/script>/)[1])(document)
+  assert.ok(gone && child?.type === "module", failure.textContent)
+  return child.textContent
+}
+
 /** A built page and the script inside it. */
 async function built(project, options) {
   const html = readFileSync(await web(project, options), "utf8")
-  return { html, script: inflateSync(Buffer.from(html.match(/atob\("([^"]+)"\)/)[1], "base64")).toString() }
+  const script = pageHost(html)
+  assert.equal(await started(html), script, "the page starts another program than its tools read")
+  return { html, script }
 }
 
 /** Opens a real page with stand-ins for the parts of a browser. Its clock and its events are ours. */

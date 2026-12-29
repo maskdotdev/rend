@@ -202,6 +202,7 @@ function partName(tag, text) {
   }
   const id = attributes.get("id") ?? "", type = attributes.get("type") ?? ""
   if (id === "bundle") return "rules, engine and art"
+  if (id === "host") return "web player"
   if (/^picture\d+$/.test(id)) return "pictures"
   if (/^music\d+$/.test(id)) return "music"
   return /^$|^module$|^(text|application)\/(java|ecma)script\b/i.test(type.trim()) ? "web player" : `data ${id || type}`

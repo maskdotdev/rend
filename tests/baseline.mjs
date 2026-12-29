@@ -58,10 +58,10 @@ test("memory is read in bytes or not at all, and the parts of a page add up", ()
   assert.equal(peakBytes("  0.01 real\n   2048  maximum resident set size\n   99  peak memory footprint\n"), 2048)
   assert.equal(peakBytes("\tMaximum resident set size (kbytes): 2\n"), 2048)
   assert.equal(peakBytes("no such line"), null)
-  const page = `<!doctype html><style>a{}</style><p>é</p><script id="bundle" type="x">abcdef</script><script>play()</script>`, parts = pageParts(page)
+  const page = `<!doctype html><style>a{}</style><p>é</p><script id="bundle" type="x">abcdef</script><script type="x" id="host">pq</script><script>play()</script>`, parts = pageParts(page)
   assert.equal(parts.reduce((sum, { bytes }) => sum + bytes, 0), Buffer.byteLength(page))
   assert.deepEqual(Object.fromEntries(parts.filter(({ name }) => name !== "markup").map(({ name, bytes }) => [name, bytes])),
-    { "rules, engine and art": 6, "web player": 6, styles: 3 })
+    { "rules, engine and art": 6, "web player": 8, styles: 3 })
   // The text also occurs in its tag, a quoted > ends nothing, and only the attribute id names a part.
   const odd = `<!-- <script>no</script> --><script data-id="bundle" title="a > b id=music1">a</script><SCRIPT type='x' id='picture2'>x</SCRIPT >` +
     `<script id=music1 type=audio/mpeg>mp</script><script type="application/json" id="config">{}</script><script type="module">"<style>"</script>`
