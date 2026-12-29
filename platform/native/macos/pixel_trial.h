@@ -1,5 +1,6 @@
-// Confirms one launch of an updater build for tools/pixels/updates.mjs. Exported games are compiled
-// without this file, and updater builds have a bundle id of their own.
+// Confirms one launch of an updater build for ./rend ota game. The other side is
+// tools/export/projects/src/trial_app.blood. Exported games are compiled without this file, and
+// updater builds have a bundle id of their own.
 //
 //   REND_TRIAL_FILE   where to write {path, presented, save}. Every hook is idle without it.
 //   REND_TRIAL_SAVE   the profile to start from, absent before the first save
@@ -56,8 +57,9 @@ static void trial_start(void) {
     preferences = [TrialSave new];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, TRIAL_SECONDS * (int64_t)NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (trial_presented) return;
-        if (trial_refreshes) trial_fail(@"the game drew nothing", 1);
-        trial_fail(@"the window was never visible", TRIAL_UNSEEN);
+        if (trial_refreshes >= TRIAL_REFRESHES) trial_fail(@"the game drew nothing", 1);
+        // Another space or window may have hidden it for the rest of the time, which is not the game's doing.
+        trial_fail(trial_refreshes ? @"the window was not visible long enough" : @"the window was never visible", TRIAL_UNSEEN);
     });
 }
 

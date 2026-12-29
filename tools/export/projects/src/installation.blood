@@ -1,0 +1,387 @@
+// One installed game that follows a feed, for ./rend ota game.
+//
+//   state.json, lock   what stands for this installation and who holds it
+//   releases/          read-only builds, each in a folder named after its signed head
+//
+// A release holds the whole offline page or the whole signed app. It replaces nothing until a trial has run that exact copy as a
+// real client and brought back what the client presented. A trial gets a copy of the save in storage that is thrown away, so a bad
+// release cannot touch the player's own.
+//
+// The record is written before the first run, so whatever ends this process comes back to the old game and never tries the new
+// one again:
+//
+//   {"format":1,"highest":{"sequence","digest","status"},"active":{"head","save"},"previous":null or like active}
+//
+// `highest` is the newest release that this installation has accepted, installed or not. Its status is `trial` from before the
+// release first runs until that ends, `failed` when it ended badly and `seen` otherwise.
+namespace projects
+
+priv const RECORD_FORMAT: str = "1"
+/// The greatest profile, the single word that rend_profile returns.
+priv const SAVE_MOST: u64 = 4294967295
+/// Files that nobody changes: 0444, and 0555 for programs.
+priv const INSTALLED_FILE: u32 = 0x124
+priv const INSTALLED_PROGRAM: u32 = 0x16d
+
+/// This computer could not show the client, which is not held against the release.
+priv struct Unshown { message: str }
+
+/// What a trial runs: the client at `path`, in storage of its own that holds `save`.
+priv struct TrialAsk { path: str, sequence: u64, revision: str, contract: std.json.Value, save: Option<u64> }
+
+/// What the client confirmed: where it ran from, the SHA-256 of pixels that it put on its own surface, and what it stored then.
+/// Building again, or playing the module alone, proves nothing.
+priv struct TrialReceipt { path: str, presented: str, save: Option<u64> }
+
+/// How a trial ended.
+priv enum Tried { Ran { receipt: TrialReceipt }, Broke { message: str }, Unseen { message: str } }
+
+priv struct Highest { sequence: u64, digest: str, status: str }
+priv struct Installed { build: Release, save: Option<u64> }
+priv struct InstalledRecord { highest: Highest, active: Installed, previous: Option<Installed> }
+
+/// `contract` comes from the project and counts until the first release is installed. From then on the installed release decides.
+priv struct Installation {
+    store: Store, dir: str, key: Vec<u8>, name: str, target: str, contract: std.json.Value,
+    state: Option<InstalledRecord> = .None,
+    /// A write failed, so even the same save has to be written again.
+    dirty: bool = false,
+}
+
+/// How a command ended, with what is installed afterwards.
+priv struct Outcome {
+    outcome: str, sequence: Option<u64> = .None, high: Option<u64> = .None, revision: str = "", save: Option<u64> = .None,
+    path: str = "", presented: str = "", reason: str = "",
+}
+
+/// Opens one installation and locks it.
+priv fn installation_open(dir: str, key: [u8], name: str, target: str, contract: std.json.Value) -> Installation needs { std.sys.Fs } fails { Invalid } {
+    if !core_among(RELEASE_TARGETS, target) { fail Invalid { message: "unknown target $target" } }
+    let it = Installation { store: store_open(dir)?, dir: dir.clone(), key: key.to_vec(), name: name.clone(), target: target.clone(), contract: contract.clone() }
+    errdefer installation_close(move it)
+    store_make("$dir/releases")?
+    if store_read(it.store)? is .Some(stored) {
+        let record = record_open(stored, it.key, name)?
+        it.state = .Some(record.clone())
+        // A trial on record was interrupted.
+        if record.highest.status == "trial" { record.highest.status = "failed"; installation_persist(mut it, record)? }
+    }
+    installation_tidy(it)?
+    it
+}
+
+priv fn installation_close(move it: Installation) needs { std.sys.Fs } {
+    let Installation { store, .. } = move it
+    store_close(move store)
+}
+
+priv fn installation_told(it: Installation, outcome: str) -> Outcome {
+    let out = Outcome { outcome: outcome.clone() }
+    if it.state is .Some(state) {
+        out.sequence = .Some(state.active.build.sequence)
+        out.high = .Some(state.highest.sequence)
+        out.revision = state.active.build.revision.clone()
+        out.save = state.active.save
+    }
+    out
+}
+
+// Trying a release
+
+/// Tries the newest release of the feed in `dir` and switches to it when its client confirmed itself.
+priv fn installation_activate(mut it: Installation, dir: str, trial: TrialAsk -> Tried from { trial }) -> Outcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+    let head = feed_head(dir)?
+    let old = it.state.clone()
+    let next = release_open(head, it.key)?
+    installation_fits(it, next)?
+    if old is .Some(state) {
+        record_follows(next, state.highest)?
+        if next.digest == state.active.build.digest { return installation_told(it, "current") }
+        if next.digest == state.highest.digest && state.highest.status == "failed" {
+            let blocked = installation_told(it, "blocked")
+            blocked.reason = "release ${next.sequence} already failed on this device"
+            return blocked
+        }
+    }
+    installation_fresh(next)?
+    if old is .Some(state) { installation_persist(mut it, record_with(state, next, "seen"))? }
+    installation_tidy(it)?
+    installation_stage(it, next, dir)?
+    // Fetching may have taken a while.
+    installation_fresh(next)?
+    let before = it.state.clone()
+    if before is .Some(state) { installation_record(mut it, record_with(state, next, "trial"), before)? }
+    let active = Installed { build: next.clone(), save: if before is .Some(state) { state.active.save } else { .None } }
+    let receipt = try { installation_present(it, active, trial)? } catch {
+        Unshown { message } => {
+            if before is .Some(state) { installation_persist(mut it, record_with(state, next, "seen"))? }
+            fail Unshown { message }
+        }
+        Invalid { message } => {
+            // Nothing was installed, so nothing is remembered.
+            let state = before ?? fail Invalid { message }
+            installation_persist(mut it, record_with(state, next, "failed"))?
+            let failed = installation_told(it, "rolled-back")
+            failed.reason = message
+            return failed
+        }
+    }
+    let previous: Option<Installed> = if next.withdraw { .None } else if before is .Some(state) { .Some(state.active.clone()) } else { .None }
+    let highest = Highest { sequence: next.sequence, digest: next.digest.clone(), status: "seen" }
+    installation_record(mut it, InstalledRecord { highest, active, previous }, before)?
+    let done = installation_told(it, if before.is_none() { "installed" } else if next.withdraw { "withdrawn" } else { "updated" })
+    done.path = receipt.path
+    done.presented = receipt.presented
+    done
+}
+
+/// Runs the installed game, or the one before it. No feed is needed.
+priv fn installation_start(mut it: Installation, trial: TrialAsk -> Tried from { trial }) -> Outcome
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid, Unshown } {
+    let state = it.state.clone() ?? fail Invalid { message: "${it.name} is not installed yet" }
+    let problems: Vec<str> = []
+    for build in record_builds(state) {
+        let receipt = try { installation_present(it, Installed { build: build.clone(), save: state.active.save }, trial)? } catch {
+            Unshown { message } => fail Unshown { message }
+            Invalid { message } => { problems.push("release ${build.sequence} did not start: $message"); continue }
+        }
+        let recovered = !problems.is_empty()
+        if recovered {
+            let active = Installed { build: build.clone(), save: state.active.save }
+            installation_persist(mut it, InstalledRecord { highest: state.highest.clone(), active, previous: .None })?
+        }
+        let done = installation_told(it, if recovered { "recovered" } else { "started" })
+        done.path = receipt.path
+        done.presented = receipt.presented
+        done.reason = std.text.join(problems, "; ")
+        return done
+    }
+    fail Invalid { message: std.text.join(problems, "; ") }
+}
+
+/// Keeps the player's latest profile, read from the running client.
+priv fn installation_save(mut it: Installation, save: Option<u64>) needs { std.sys.Fs } fails { Invalid } {
+    let state = it.state.clone() ?? fail Invalid { message: "${it.name} is not installed yet" }
+    save_checked(save)?
+    if save == state.active.save && !it.dirty { return }
+    state.active.save = save
+    installation_persist(mut it, state)?
+}
+
+priv fn save_checked(save: Option<u64>) fails { Invalid } {
+    if save is .Some(word) { if word > SAVE_MOST { fail Invalid { message: "the save must be one unsigned word" } } }
+}
+
+/// Runs a client from the installed copy, which must still be intact afterwards.
+priv fn installation_present(it: Installation, one: Installed, trial: TrialAsk -> Tried from { trial }) -> TrialReceipt
+    needs { std.sys.Fs, std.sys.Process } fails { Invalid, Unshown } {
+    let path = installation_verify(it, one.build)?
+    let ask = TrialAsk { path: path.clone(), sequence: one.build.sequence, revision: one.build.revision.clone(), contract: one.build.contract.clone(), save: one.save }
+    let receipt = match trial(ask) {
+        .Ran { receipt } => receipt
+        .Broke { message } => fail Invalid { message }
+        .Unseen { message } => fail Unshown { message }
+    }
+    if receipt.path != path { fail Invalid { message: "the receipt is not from the installed client" } }
+    if !release_hash(receipt.presented) { fail Invalid { message: "the client did not confirm a presented frame" } }
+    if one.save.is_some() && receipt.save != one.save { fail Invalid { message: "the client changed the save it was given" } }
+    let _ = installation_verify(it, one.build)?
+    receipt
+}
+
+priv fn installation_fits(it: Installation, next: Release) fails { Invalid } {
+    if next.title != it.name { fail Invalid { message: "the release is for ${next.title}, this is ${it.name}" } }
+    let expected = if it.state is .Some(state) { state.active.build.contract.clone() } else { it.contract.clone() }
+    let changed = [name.clone() for name in RELEASE_CONTRACT if field(next.contract, name).encode() != field(expected, name).encode()]
+    if !changed.is_empty() { fail Invalid { message: "the release changes ${std.text.join(changed, ", ")}, which needs a new installation" } }
+    if installation_files(it, next).is_empty() { fail Invalid { message: "the release has no ${it.target} build" } }
+}
+
+priv fn installation_fresh(next: Release) needs { std.sys.Clock } fails { Invalid } {
+    if publisher_now() >= next.expires { fail Invalid { message: "update ${next.sequence} has expired" } }
+}
+
+/// The files of a release for the target of this installation.
+priv fn installation_files(it: Installation, build: Release) -> Vec<ReleaseFile> {
+    for target in build.targets { if target.0 == it.target { return target.1.clone() } }
+    []
+}
+
+priv fn installation_folder(it: Installation, build: Release) -> str { "${it.dir}/releases/${build.revision}" }
+
+/// What to run, once the page or the app holds exactly the signed files.
+priv fn installation_verify(it: Installation, build: Release) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let files = installation_files(it, build)
+    let path = "${installation_folder(it, build)}/${release_entry(files)}"
+    if release_listed(release_files(path)?).encode() != release_listed(files).encode() { fail Invalid { message: "release ${build.sequence} is damaged on disk" } }
+    if it.target == "macos" { release_app(path, explain_text(build.contract, "id"))? }
+    path
+}
+
+/// Puts the files of a release into its folder, all of them or none.
+priv fn installation_stage(it: Installation, build: Release, dir: str) needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    if try { installation_verify(it, build)? } is .Ok(_) { return }
+    let folder = installation_folder(it, build)
+    build_clear(folder)?
+    let draft = "${it.dir}/releases/.draft-${build.revision}"
+    build_clear(draft)?
+    {
+        errdefer { let _ = build_clear(draft) ?? () }
+        let folders: Vec<str> = []
+        installation_make(draft, "", mut folders)?
+        for file in installation_files(it, build) {
+            let bytes = installation_bytes(it, file, dir)?
+            installation_make(draft, path_folder(file.path), mut folders)?
+            store_write("$draft/${file.path}", bytes, if file.executable { INSTALLED_PROGRAM } else { INSTALLED_FILE })?
+        }
+        for one in folders { store_sync(one)? }
+        try { std.sys.Fs.rename(draft, folder)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "rename", draft) }
+    }
+    store_sync("${it.dir}/releases")?
+    let _ = installation_verify(it, build)?
+}
+
+/// Makes a folder of a draft and those above it, and adds the new ones to `folders`.
+priv fn installation_make(draft: str, inside: str, mut folders: Vec<str>) needs { std.sys.Fs } fails { Invalid } {
+    let at = draft.clone()
+    for part in "/$inside".split("/") {
+        if part != "" { at = "$at/$part" }
+        if folders.contains(at) { continue }
+        try { std.sys.Fs.create_dir_mode(at, STORE_FOLDER)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", at) }
+        folders.push(at.clone())
+    }
+}
+
+/// Copies a file that this installation already holds or fetches it. A copy has to pass the same check as a download, so one that
+/// was damaged on the disk is fetched again.
+priv fn installation_bytes(it: Installation, file: ReleaseFile, dir: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
+    if it.state is .Some(state) {
+        for build in record_builds(state) {
+            for held in installation_files(it, build) {
+                if held.sha256 != file.sha256 { continue }
+                if try { release_copy("${installation_folder(it, build)}/${held.path}", file)? } is .Ok(bytes) { return bytes }
+            }
+        }
+    }
+    let bytes = feed_file(dir, file.sha256, file.size)?
+    release_same(file, bytes)?
+    bytes
+}
+
+/// Keeps what the record can return to, and whatever an old client still runs from until the next update.
+priv fn installation_tidy(it: Installation) needs { std.sys.Fs } fails { Invalid } {
+    let keep = if it.state is .Some(state) { [build.revision.clone() for build in record_builds(state)] } else { [] }
+    for entry in path_list("${it.dir}/releases")? { if !keep.contains(entry.name) { build_clear("${it.dir}/releases/${entry.name}")? } }
+}
+
+// The record
+
+/// Memory moves first. A write that failed may still have reached the disk, and the next one must not lower the highest sequence.
+priv fn installation_persist(mut it: Installation, next: InstalledRecord) needs { std.sys.Fs } fails { Invalid } {
+    it.state = .Some(next.clone())
+    it.dirty = true
+    store_commit(it.store, record_encode(next))?
+    it.dirty = false
+}
+
+/// The same for a step that must not happen without its record. When writing fails, the old one stands again.
+priv fn installation_record(mut it: Installation, next: InstalledRecord, old: Option<InstalledRecord>) needs { std.sys.Fs } fails { Invalid } {
+    try { installation_persist(mut it, next)? } catch {
+        Invalid { message } => {
+            it.state = old.clone()
+            if old is .Some(before) { let _ = installation_persist(mut it, before) ?? () }
+            fail Invalid { message }
+        }
+    }
+}
+
+/// The record with this release as the newest one.
+priv fn record_with(state: InstalledRecord, next: Release, status: str) -> InstalledRecord {
+    let out = state.clone()
+    out.highest = Highest { sequence: next.sequence, digest: next.digest.clone(), status: status.clone() }
+    out
+}
+
+/// Refuses an older release, or a second one under a sequence that this installation has seen.
+priv fn record_follows(next: Release, highest: Highest) fails { Invalid } {
+    if next.sequence < highest.sequence { fail Invalid { message: "update ${next.sequence} is older than ${highest.sequence}, which this device has seen" } }
+    if next.sequence == highest.sequence && next.digest != highest.digest { fail Invalid { message: "this device has seen a different update ${next.sequence}" } }
+}
+
+/// The installed release and the one before it, which can start in its place.
+priv fn record_builds(state: InstalledRecord) -> Vec<Release> {
+    let out: Vec<Release> = [state.active.build.clone()]
+    if state.previous is .Some(earlier) { out.push(earlier.build.clone()) }
+    out
+}
+
+priv fn record_encode(state: InstalledRecord) -> std.json.Value {
+    let highest = std.json.object()
+    highest.push("sequence", std.json.Value.from_u64(state.highest.sequence))
+    highest.push("digest", string_value(state.highest.digest))
+    highest.push("status", string_value(state.highest.status))
+    let out = std.json.object()
+    out.push("format", std.json.Value.from_u64(1))
+    out.push("highest", (move highest).finish())
+    out.push("active", record_entry(state.active))
+    out.push("previous", if state.previous is .Some(earlier) { record_entry(earlier) } else { .Null })
+    (move out).finish()
+}
+
+priv fn record_entry(one: Installed) -> std.json.Value {
+    let out = std.json.object()
+    out.push("head", string_value(one.build.head))
+    out.push("save", save_value(one.save))
+    (move out).finish()
+}
+
+priv fn save_value(save: Option<u64>) -> std.json.Value { if save is .Some(word) { std.json.Value.from_u64(word) } else { .Null } }
+
+/// Checks every head in a stored record. A damaged record is an error and never a fresh start, because that would forget the
+/// highest sequence and lose the save.
+priv fn record_open(stored: std.json.Value, key: [u8], name: str) -> InstalledRecord fails { Invalid } {
+    try {
+        record_members("the record", stored, ["format", "highest", "active", "previous"])?
+        if field(stored, "format").encode() != RECORD_FORMAT { fail Invalid { message: "the format must be $RECORD_FORMAT" } }
+        let said = field(stored, "highest")
+        record_members("highest", said, ["sequence", "digest", "status"])?
+        let sequence = release_positive("", field(said, "sequence")) ?? fail Invalid { message: "the highest sequence is invalid" }
+        let digest = field(said, "digest").as_str() ?? ""
+        if !release_hash(digest) { fail Invalid { message: "the highest digest is invalid" } }
+        let status = field(said, "status").as_str() ?? ""
+        if !core_among(["seen", "trial", "failed"], status) { fail Invalid { message: "the highest status is unknown" } }
+        let highest = Highest { sequence, digest: digest.clone(), status: status.clone() }
+        let active = record_installed(field(stored, "active"), highest, key, name)?
+        let earlier = field(stored, "previous")
+        let previous: Option<Installed> = if earlier.is_null() { .None } else { .Some(record_installed(earlier, highest, key, name)?) }
+        InstalledRecord { highest, active, previous }
+    } catch { Invalid { message } => fail Invalid { message: "cannot trust the installed game's record: $message" } }
+}
+
+priv fn record_installed(entry: std.json.Value, highest: Highest, key: [u8], name: str) -> Installed fails { Invalid } {
+    record_members("an installed game", entry, ["head", "save"])?
+    let head = field(entry, "head").as_str() ?? fail Invalid { message: "an installed game has no head" }
+    let build = release_open(std.bytes.of_str(head), key)?
+    if build.title != name { fail Invalid { message: "it is for ${build.title} on $RELEASE_CHANNEL, this shell is $name on $RELEASE_CHANNEL" } }
+    if build.sequence > highest.sequence { fail Invalid { message: "game ${build.sequence} is installed, but the highest sequence is ${highest.sequence}" } }
+    if build.sequence == highest.sequence && build.digest != highest.digest { fail Invalid { message: "the highest digest does not match installed game ${build.sequence}" } }
+    Installed { build, save: save_read(field(entry, "save"))? }
+}
+
+/// A save is one unsigned word, or null before the first.
+priv fn save_read(value: std.json.Value) -> Option<u64> fails { Invalid } {
+    if value.is_null() { return .None }
+    let word = if value is .Number { .. } { release_number(value.encode()) } else { .None }
+    if word.is_none() { fail Invalid { message: "the save must be one unsigned word" } }
+    save_checked(word)?
+    word
+}
+
+priv fn record_members(what: str, value: std.json.Value, names: [str]) fails { Invalid } {
+    if value is .Object { .. } {} else { fail Invalid { message: "$what is not an object" } }
+    let keys = core_keys(value)
+    let whole = keys.len() == names.len()
+    for name in names { if !keys.contains(name) { whole = false } }
+    if !whole { fail Invalid { message: "$what must have exactly ${std.text.join(names.to_vec(), ", ")}" } }
+}
