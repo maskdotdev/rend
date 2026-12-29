@@ -19,7 +19,7 @@ export const out = project => join(root, ".rend/pixels", project.name)
 const here = file => resolve(root, file)
 const read = file => readFileSync(here(file))
 const silicon = process.platform === "darwin" && process.arch === "arm64"
-const macos = "platform/native/macos", ART_LIMIT = 16 << 20
+const macos = "platform/native/macos"
 
 function run(command, args) {
   execFileSync(command, args, { cwd: root, stdio: ["ignore", 2, 2] })
@@ -93,18 +93,6 @@ async function cached(project, kind, key, write) {
   }
 }
 
-// Only authoring tools link these programs. Reuse the same immutable build
-// cache as the game, with the generator's sources and compiler as inputs.
-const generatorFiles = name => list(`examples/${name}/art`, /\.blood$/)
-export async function artGenerator(name) {
-  if (!/^[a-z][a-z0-9_]*$/.test(name)) throw Error("Invalid generator name")
-  const key = () => digest(["rend", "workspace.blood", "package.lock", ...generatorFiles(name)], toolchain("./rend blood-path"))
-  const dir = await cached({ name, title: name + " artwork" }, "generator", key, out => {
-    run("./rend", ["blood", "build", name + "_art.main", "--release", "-o", join(out, "draw")])
-  })
-  return join(dir, "draw")
-}
-
 /** Runs the build in Blood. `developer` is true for inspection in the browser and "press" for local tools. */
 function player(op, project, target, developer, ...places) {
   const settings = project.edits ? { ...project, edits: Object.fromEntries(project.edits) } : project
@@ -144,87 +132,6 @@ export const streamModule = (target = "scalar", blocks = false, baked = false, a
 /** What the worker of a page converts pictures with. Only streamed color pages need it. */
 export const stripModule = (blocks = false, baked = false, adaptive = false) => kernel("strips", { blocks, baked, adaptive })
 
-/** The art and icon that another folder's art.mjs makes for this game, or null. They are made once for each
- *  version of the module, the environment variables it names and the files it read. */
-export async function prepared(project, recipe) {
-  recipe ??= (await load("tools/art/pack.mjs")).preparation(project.home)
-  if (!recipe) return null
-  const { from, art, icon } = recipe, module = `examples/${from}/art.mjs`, runner = "tools/art/prepare.mjs"
-  if (!existsSync(here(module)) || realpathSync(here(module)) !== join(realpathSync(root), module)) {
-    throw Error(`${project.home}/assets/pack.json needs ${module}, in this repository and without links`)
-  }
-  const code = () => {
-    const files = modules(module)
-    for (const source of generatorFiles(from)) files.add(source)
-    if (files.has("tools/art/palette.mjs")) {
-      for (const name of ["packet_palette", "packet_empty", "packet_bytes"]) files.add(`tools/export/projects/src/${name}.blood`)
-    }
-    if (files.has("tools/art/fonts.mjs")) {
-      files.add("package.lock")
-      files.add("tools/art/fonts/package.blood")
-      for (const file of readdirSync(here("tools/art/fonts/src")))
-        if (file.endsWith(".blood")) files.add("tools/art/fonts/src/" + file)
-      for (const name of ["woff", "ttf", "glyph", "kern", "distance", "letters", "bytes"]) files.add(`tools/export/projects/src/packet_${name}.blood`)
-    }
-    if (files.has("tools/art/png.mjs")) {
-      for (const name of ["packet_filter", "packet_bytes", "packet_rows", "texture"]) files.add(`tools/export/projects/src/${name}.blood`)
-    }
-    if (files.has("tools/art/squares.mjs")) {
-      for (const name of ["packet_empty", "packet_page", "packet_webp"]) files.add(`tools/export/projects/src/${name}.blood`)
-    }
-    if (files.has("tools/art/pack.mjs")) {
-      for (const name of ["packet", "packet_bytes", "packet_webp", "packet_vp", "packet_vp_kernel", "packet_rows", "packet_vp_tables", "packet_fonts", "packet_ttf", "packet_recipe", "packet_fit", "packet_smooth", "texture", "packet_cells", "packet_cue", "packet_rans", "packet_tiles", "packet_plate", "packet_prepared"]) {
-        files.add(`tools/export/projects/src/${name}.blood`)
-      }
-    }
-    return [...files, runner, "tools/art/package-lock.json"]
-  }
-  // A recipe may import artGenerator. Toolchain settings are already
-  // keyed below. Stop the environment scan at the build host so a PATH
-  // lookup in a platform linker cannot invalidate unrelated artwork.
-  // Keep hashing all source bytes, including the host, in code().
-  const variables = () => {
-    const host = "tools/pixels/build.mjs"
-    const recipe = modules(module, new Set([host]))
-    recipe.delete(host)
-    return [...new Set([...recipe].flatMap(file =>
-      [...read(file).toString().matchAll(/\bprocess\.env\.(\w+)/g)].map(([, name]) => name)))].sort()
-  }
-  const version = () => digest(code(), JSON.stringify([project.renderer, variables().map(name => [name, process.env[name]])]) + toolchain())
-  const revision = version(), home = join(root, ".rend/art", from, revision), list = join(home, "inputs.json")
-  const find = () => {
-    try { return join(home, digest(JSON.parse(readFileSync(list, "utf8")))) }
-    catch (error) { if (error.code === "ENOENT") return null; throw error }
-  }
-  let dir = find()
-  if (!dir || !existsSync(dir)) {
-    mkdirSync(home, { recursive: true })
-    const stage = mkdtempSync(join(home, ".build-"))
-    try {
-      try { run(process.execPath, [runner, module, stage, project.renderer ?? ""]) }
-      catch (error) {
-        const names = variables()
-        throw Error(`${module} could not make the art for ${project.title}.` +
-          (names.length ? ` It reads ${names.join(", ")} from the environment.` : ""), { cause: error })
-      }
-      if (revision !== version()) throw Error(`${module} changed during the build. Run it again.`)
-      renameSync(join(stage, "inputs.json"), list)
-      dir = find()
-      if (!dir) throw Error(`A file that ${module} read is gone. Run it again.`)
-      try { renameSync(stage, dir) }
-      catch (error) { if (!existsSync(dir)) throw error }
-    } finally {
-      rmSync(stage, { recursive: true, force: true })
-    }
-  }
-  const made = name => {
-    const file = join(dir, name)
-    if (!existsSync(file) || !lstatSync(file).isFile()) throw Error(`${module} made no ${name}`)
-    return file
-  }
-  return { art: made(art), icon: icon && made(icon) }
-}
-
 /** The project with the size of its world, which only the compiler knows for a typed one, and the layout and fields
  *  that player_world.blood found. `dir` names the folder of a build that exists already. */
 export async function sized(project, dir) {
@@ -232,27 +139,11 @@ export async function sized(project, dir) {
   return { ...project, ...JSON.parse(readFileSync(join(dir ?? dirname(await wasm(project)), "world.json"), "utf8")) }
 }
 
-/** The path of game.rpk, or null for a game without art. */
-export async function artwork(project) {
-  if (!project.art && !project.presentation) return null
-  const { pack, artInputs } = await load("tools/art/pack.mjs")
-  const source = project.art && (await prepared(project))?.art
-  const packets = project.presentation && await load("tools/pixels/packet-art.mjs")
-  const atlas = project.presentation?.atlas?.from
-    ? relative(root, (await prepared(project, project.presentation.atlas)).art) : undefined
-  const key = () => digest([...(project.art ? artInputs(project, source) : []),
-    ...(project.art ? ["tools/export/projects/src/packet_prepared.blood", "tools/export/resolver.mjs"] : []),
-    ...(packets ? [...modules("tools/pixels/packet-art.mjs"), ...packets.packingSources(), ...packets.packetFiles(project, atlas).inputs] : [])], JSON.stringify(project) + toolchain())
-  const dir = await cached(project, "art", key, async dir => {
-    const { bytes: original, report } = project.art ? await pack(project, source, join(dir, "game.rpk")) : {}
-    const bytes = packets ? await packets.packPackets(project, original, atlas, dir) : original
-    const size = bytes.length > 4 ? bytes.readUInt32LE(0) : 0
-    if (!size || size % 4 || size > ART_LIMIT) throw Error("game.rpk must unpack to whole words and at most 16 MiB")
-    if (!packets && !source) writeFileSync(join(dir, "game.rpk"), bytes)
-    writeFileSync(join(dir, "sizes.json"), JSON.stringify(report ?? {}, null, 2) + "\n")
-  })
-  return join(dir, "game.rpk")
-}
+/** The path of game.rpk, or null for a game without art. art_build.blood packs it and runs a game's own art.mjs. */
+export const artwork = async project => await building("art-build", [], project) || null
+
+/** The .icns file for the apps of a game, which its art.mjs can make as well. */
+export const icon = project => building("art-icon", [], project)
 
 /** The recordings that a table of sounds plays, as a list of names and sizes before their bytes. */
 function recorded({ sounds }) {
@@ -565,7 +456,7 @@ export async function native(project, { rematch = false, qa = false, version = 1
   if (practice && (preview || updates)) throw Error("Practice needs a standalone recording")
   const lib = await library(practice ? { ...project, typedPractice: true } : project), art = await artwork(project)
   project = await sized(project, lib)
-  const recipe = project.icon && ((await prepared(project))?.icon ?? join(project.home, "assets/icon.icns"))
+  const recipe = project.icon && await icon(project)
   const inputs = recipe ? [recipe] : []
   const quads = !!project.presentation?.quads, translator = "tools/shade/metal.mjs", opener = "tools/pixels/packet-art.mjs"
   const graphics = quads ? [macos + "/pixel_quads.m", macos + "/image.c"] : project.presentation ? ["platform/desktop/draw.c", "platform/desktop/packet_resources.c", macos + "/pixel_packets.c", macos + "/image.c"] : []
@@ -590,9 +481,9 @@ export async function native(project, { rematch = false, qa = false, version = 1
     if (qa) copyFileSync(here(qaHeader), join(include, "pixel_qa.h"))
     if (art) writeFileSync(join(resources, "game.rpk"), read(art))
     if (recipe) {
-      const icon = read(recipe)
-      if (icon.toString("latin1", 0, 4) !== "icns" || icon.readUInt32BE(4) !== icon.length) throw Error(`${recipe} made no ICNS`)
-      writeFileSync(join(resources, "Game.icns"), icon)
+      const bytes = read(recipe)
+      if (bytes.toString("latin1", 0, 4) !== "icns" || bytes.readUInt32BE(4) !== bytes.length) throw Error(`${recipe} made no ICNS`)
+      writeFileSync(join(resources, "Game.icns"), bytes)
     }
     writeFileSync(join(contents, "Info.plist"), fill(join(macos, "pixels.plist"), {
       DISPLAY: escape(project.display), TITLE: project.title, ID: project.id + (updates ? ".updates" : ""), VERSION: String(version),

@@ -7,7 +7,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
-import { packPackets } from "../../tools/pixels/packet-art.mjs"
+import { packPackets } from "../../tools/export/resolver.mjs"
 import { firstPictures } from "../../tools/pixels/export.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { sessionHeader } from "../../tools/export/portable.mjs"
@@ -77,7 +77,7 @@ try {
     const native = adaptive && await gameLibrary(project)
     const schema = native ? await sized(project, native) : project
     writeFileSync(join(dir, "cartridge.h"), sessionHeader(schema))
-    if (adaptive) writeFileSync(join(dir, "quad.art"), inflateSync(packPackets(project, null, null, dir).subarray(4)))
+    if (adaptive) writeFileSync(join(dir, "quad.art"), inflateSync(packPackets(project).subarray(4)))
     // Compare the GL driver's four compressed levels with a single
     // whole-page call in the independent browser build of the kernel.
     const {

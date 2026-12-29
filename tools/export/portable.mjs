@@ -10,7 +10,7 @@ import { decodeWebP, iconRgb } from "./resolver.mjs"
 import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
 import { tapeHeader } from "../pixels/tape.mjs"
-import { artwork, library, prepared, sized, streamModule, wasm } from "../pixels/build.mjs"
+import { artwork, icon, library, sized, streamModule, wasm } from "../pixels/build.mjs"
 import { natives, own } from "../lib/natives.mjs"
 import { sha256 } from "./project.mjs"
 
@@ -105,14 +105,11 @@ function largestPng(icns) {
   return png
 }
 
-async function icon(project, out) {
+async function writeIcon(project, out) {
   const file = join(project.home, "assets/icon.png")
   if (existsSync(file)) return copyFileSync(file, out)
   let png
-  if (project.icon) {
-    const path = (await prepared(project))?.icon ?? join(project.home, "assets/icon.icns")
-    png = largestPng(readFileSync(path))
-  }
+  if (project.icon) png = largestPng(readFileSync(await icon(project)))
   const data = iconRgb(png ?? Buffer.alloc(0))
   writeFileSync(out, encodePng({ width: 1024, height: 1024, data, channels: 3 }))
 }
@@ -193,7 +190,7 @@ export async function portable(project, platform, version, temp, run, native) {
     ...compiled ? [`set(REND_COMPILED "${compiled}")`, `set(REND_COMPILED_FILE ${natives[target]?.file ?? "game.a"})`] : [],
     `set(REND_LARGE_ATLAS ${project.presentation?.largeAtlas ? "ON" : "OFF"})`, "",
   ].join("\n"))
-  if (platform.name !== "windows" && platform.name !== "linux") await icon(project, join(bundle, "icon.png"))
+  if (platform.name !== "windows" && platform.name !== "linux") await writeIcon(project, join(bundle, "icon.png"))
   native({ ...project, bundle, sprites: project.renderer === "sprites" }, { ...platform, player: "sdl" }, version, dirname(temp), temp)
   const { sizes, module, art: delivered } = inspectPortable(project, { ...platform, target: platform.name, artifact: temp, compiled: !!compiled, streamLibrary }, run)
   const deliveredAtlases = sizes.files.filter(f => f.name.endsWith(".rgt"))

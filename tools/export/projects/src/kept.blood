@@ -46,3 +46,19 @@ priv fn kept_code(root: str, parts: [str]) -> Vec<str> needs { std.sys.Fs } fail
     for name in names { rows.push(path_read("$home/$name")?); rows.push(name.clone()) }
     rows
 }
+
+/// One hash for the names and contents of these files, or none when one of them is gone.
+priv fn kept_contents(files: [str]) -> Option<str> needs { std.sys.Fs } fails { Invalid } {
+    let hash = std.crypto.Sha256.new()
+    for file in files {
+        let bytes = try { std.sys.Fs.read(file)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == .NotFound { return .None }
+                fail path_failure(kind, "open", file)
+            }
+        }
+        hash.update("$file\0${bytes.len()}\0")
+        hash.update(bytes)
+    }
+    .Some(build_hex(hash.finish()))
+}

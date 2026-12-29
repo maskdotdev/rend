@@ -1,0 +1,86 @@
+namespace projects
+
+test "noise from a sine is named with its line" {
+    let usual = r#"float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+// fract(sin(x) * 43758.5) in a comment
+/* and one
+   fract(sin(x) * 43758.5) */ vec2 two(vec2 p) { return fract( sin (vec2(dot(p, p), p.x))
+    * 1e4); }
+float wave(float x) { return fract(sin(x) * 2.0) + fract(sin(x)) + sin(fract(x)) * 500.0; }
+"#
+    assert noise_lines(usual) == [2, 6]
+    assert noise_lines(usual.replace("\n", "\r\n")) == [2, 6]
+    for harmless in ["", "fract(sin(x", "defract(sin(x) * 900.0)", "/* fract(sin(x) * 900.0) */", "fract(sin(x) * 99.0)"] {
+        assert noise_lines(harmless).is_empty()
+    }
+}
+
+test "the shaders of Rend have no noise from a sine" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let files = path_list("$root/engine/shaders")?
+        assert files.len() > 8
+        for file in files { assert noise_lines(path_read("$root/engine/shaders/${file.name}")?).is_empty() }
+    }
+}
+
+test "the imports and variables of a recipe" {
+    let source = r#"import { a } from "./a.mjs"
+import "../b.mjs"
+export * from '../../tools/c.mjs'
+const { d } = await import( "./d.mjs" )
+import { join } from "node:path"
+const platform = "./no.mjs", home = process.env.ART_HOME ?? process.env.HOME2, all = { ...process.env, ...myprocess.env.NOT }
+import "../b.mjs"
+"#
+    assert art_imports(source) == ["./a.mjs", "../../tools/c.mjs", "../b.mjs", "./d.mjs", "../b.mjs"]
+    assert art_variables(source) == ["ART_HOME", "HOME2"]
+}
+
+priv fn art_case() needs { std.sys.Fs } fails { Invalid } {
+    for (file, text) in [
+        ("rend", "launcher"), ("tools/art/prepare.mjs", "runner"), ("tools/art/package-lock.json", "{}"),
+        ("examples/easel/art.mjs", "import { paint } from \"./paint.mjs\""),
+        ("examples/easel/paint.mjs", "import \"./art.mjs\"\nexport const paint = process.env.ART_CASE_PAINT"),
+        ("examples/easel/other.mjs", "")
+    ] {
+        build_make("/work/${path_folder(file)}")?
+        build_write("/work/$file", text)?
+    }
+}
+
+test "a recipe runs again after a change of what it consists of and of nothing else" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        art_case()?
+        let first = art_revision("/work", "examples/easel/art.mjs", "easel", "stage", "")?
+        assert art_modules("/work", "examples/easel/art.mjs")? == ["examples/easel/art.mjs", "examples/easel/paint.mjs"]
+        assert art_names("/work", art_modules("/work", "examples/easel/art.mjs")?)? == ["ART_CASE_PAINT"]
+        build_write("/work/examples/easel/other.mjs", "edited")?
+        build_write("/work/rend", "edited")?
+        assert art_revision("/work", "examples/easel/art.mjs", "easel", "stage", "")? == first
+        assert art_revision("/work", "examples/easel/art.mjs", "easel", "packets", "")? != first
+        for file in ["tools/art/prepare.mjs", "examples/easel/paint.mjs", "examples/easel/art/src/main.blood"] {
+            if file.ends_with(".blood") {
+                build_make("/work/examples/easel/art/src")?
+                build_write("/work/examples/easel/art/package.blood", "")?
+            }
+            build_write("/work/$file", "edited")?
+            let next = art_revision("/work", "examples/easel/art.mjs", "easel", "stage", "")?
+            assert next != first
+            first = next
+        }
+    } }
+}
+
+test "the inputs of a recipe are its own files once and the letters of its families" {
+    provide { std.sys.Host } { provide { std.sys.MemFs } {
+        build_make("/work/case/assets")?
+        for name in ["a.png", "s.wav", "unused.png", "face.ttf"] { build_write("/work/case/assets/$name", "")? }
+        build_write("/work/case/assets/pack.json", r#"{"sprites":[{"file":"a.png","width":8,"height":8},{"file":"a.png","width":4,"height":4}],"sounds":["s.wav"],"fonts":[{"family":"cinzel","size":9},{"file":"face.ttf","size":9}]}"#)?
+        let project = std.json.Value.parse(r#"{"width":32,"height":18,"audio":{"count":1,"table":24,"rate":11025}}"#)?
+        let parts = recipe_parts("/work/case", project)?
+        assert recipe_inputs("/work", parts) == ["/work/case/assets/a.png", "/work/case/assets/face.ttf", "/work/case/assets/s.wav", "/work/tools/art/strikes/cinzel.rfs"]
+    } }
+}

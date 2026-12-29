@@ -1,4 +1,4 @@
-// Runs one art module for tools/pixels/build.mjs, away from the players and the build itself.
+// Runs one art module for tools/export/projects/src/art_recipe.blood.
 // Usage: node tools/art/prepare.mjs MODULE OUT [RENDERER]
 // The module exports packArt(out, { renderer }). It writes its files to that folder and returns every path it read.
 import { rmSync, statSync, writeFileSync } from "node:fs"

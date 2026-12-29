@@ -34,8 +34,6 @@ function run(file, args, input) {
 }
 
 export function projects(op, args = [], settings) {
-  // Never publish art under a new source digest with an earlier packer from this process.
-  if ((op === "pack-packets" || op === "pack-prepared") && binary && cachedResolver() !== binary) binary = undefined
   binary ??= cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   return JSON.parse(run(binary, [root, process.cwd(), op, ...args], JSON.stringify(settings)))
 }
@@ -43,7 +41,7 @@ export function projects(op, args = [], settings) {
 /** Runs a long command of the same tool without holding up this process, so several can run at once. `env` adds to the
  *  environment. Its output comes back without the last line break. */
 export function building(op, args, settings, env = {}) {
-  // Like the packers above, a build must never come from an earlier tool.
+  // Never publish a build under a new source digest with an earlier tool from this process.
   binary = cachedResolver() ?? run(join(root, "rend"), ["projects-path"]).trimEnd()
   return new Promise((done, failed) => {
     const child = spawn(binary, [root, process.cwd(), op, ...args], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] })
@@ -53,7 +51,7 @@ export function building(op, args, settings, env = {}) {
     child.stdin.on("error", () => {}) // it ended first, and says why
     child.on("close", (status, signal) => {
       if (status !== 0) return failed(Error(said.stderr.trimEnd() || `The build failed (${signal ?? status})`))
-      process.stderr.write(said.stderr)
+      if (said.stderr) process.stderr.write(said.stderr)
       done(said.stdout.trimEnd())
     })
     child.stdin.end(JSON.stringify(settings))
@@ -82,6 +80,11 @@ export function readPictureCells(project) {
   if (offset !== bytes.length) throw Error("Unexpected data after picture cells")
   return { tiles, type }
 }
+
+/** The program that examples/NAME/art compiles to, for that folder's art.mjs. */
+export const artGenerator = name => building("art-generator", [name])
+/** A finished game.rpk with nothing but the presentation of a project. */
+export const packPackets = project => packBinary("pack-packets", JSON.stringify(project))
 export function packCells(input) { return packBinary("pack-cells", input) }
 
 export function fitRow(files, { width, height, count = files.length, cellWidth = 0, cellHeight = 0, percent = 100, mirror = false, threshold = 32 }) {

@@ -62,12 +62,6 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend to select the compiler" }
         return build_worker(root, assess_with(game, "measure", .Bool { value: true }), compiler, true)?
     }
-    if op == "pack-prepared" && args.len() == 5 {
-        let bytes = std.sys.Fs.read(args[3]) ?? fail packet_invalid("Cannot read prepared artwork")
-        let length = packet_prepared(mut bytes)?
-        std.sys.Fs.write_atomic(args[4], bytes) ?? fail packet_invalid("Cannot write prepared artwork")
-        return "${length}"
-    }
     if op == "test" { return test_workspace(root, cwd, args[3..])? }
     if op == "pack" { return packet_command(root, cwd, args[3..])? }
     if op == "games" { return games(root, cwd, args[3..])? }
@@ -86,21 +80,14 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         player_compile(job, player_files(job)?, player_tools(root, job.target)?, path_resolve(args[1], args[5]), path_resolve(args[1], args[6]))?
         return ""
     }
+    if op == "art-build" && args.len() == 3 { return art_build(root, player_settings()?)? }
+    if op == "art-icon" && args.len() == 3 { return art_icon(root, player_settings()?)? }
+    if op == "art-generator" && args.len() == 4 { return art_generator(root, args[3])? }
     if op == "art-kernel" && args.len() == 5 { return kernel_command(root, args[3..])? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
-    let packing = op == "pack-packets" && args.len() == 6
-    if packing || settings || (op == "targets" && args.len() == 4) {
+    if settings || (op == "targets" && args.len() == 4) {
         let input = std.sys.Stdio.read_all_bytes(16 * 1024 * 1024) ?? fail Invalid { message: "Cannot read project settings" }
         let raw = std.json.Value.parse_bytes(input.view_of()) ?? fail Invalid { message: "Invalid project JSON" }
-        if packing {
-            let prefix: Vec<u8> = []
-            if args[3] != "" { prefix = std.sys.Fs.read(args[3]) ?? fail Invalid { message: "Cannot read game artwork" } }
-            let block = packet_pack(root, raw, prefix, args[4])?
-            try { std.sys.Fs.write_atomic(args[5], block)? } catch {
-                std.sys.IoError { .. } => fail Invalid { message: "Cannot write packed artwork" }
-            }
-            return "${block.len()}"
-        }
         if op == "targets" { return targets(raw, args[3] == "portable" || args[3] == "sdl").encode() }
         let project = canonical(raw)
         let home = path_relative(root, args[4])
@@ -199,8 +186,11 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
             let input = std.sys.Stdio.read_all_bytes(16 << 20)?
             let game = std.json.Value.parse_bytes(input.view_of()) ?? fail packet_invalid("Expected project settings")
             let home = field(game, "home").as_str() ?? fail packet_invalid("Expected a game folder")
-            let folder = path_relative(args[0], path_resolve(args[0], home))
-            std.sys.Stdio.write_out(recipe_pack(args[0], folder, game, args[2] == "picture-cells")?)?
+            std.sys.Stdio.write_out(recipe_pack(args[0], path_resolve(args[0], home), game, args[2] == "picture-cells")?)?
+            return 0
+        }
+        if args.len() == 3 && args[2] == "pack-packets" {
+            std.sys.Stdio.write_out(packet_pack(args[0], player_settings()?, [], "")?)?
             return 0
         }
         if args.len() == 3 && core_among(["pack-cells", "pack-plates"], args[2]) {

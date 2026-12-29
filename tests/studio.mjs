@@ -179,7 +179,7 @@ try {
   }
   console.log("MCP round trip, structured and legacy results, project lock, persistence, stepping and source preview passed")
   for (const path of ["rend", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
-    "tools/art/pack.mjs", "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates"]) {
+    "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates"]) {
     cpSync(join(root, path), join(dir, path), { recursive: true })
   }
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine", "engine/motion"] }\n')

@@ -86,7 +86,7 @@ The six new arena paintings and the landmark sheet were generated for Riftfall. 
 
 In the pixels build the ten guardians use Rend’s tile codec and [compact sprite rows](../examples/riftfall/src/portraits.blood). The player keeps two color samples per word and expands the visible guardian for the same clipping, attack lighting and hit effects as other foes. The compact format preserves all four bits of each color and alpha channel. The replay journal still holds three seconds of inputs.
 
-The [twelve sound effects](../examples/riftfall/assets/audio) are edited game clips. To replace one, keep its name and export a plain, uncompressed 16-bit mono WAV at 22,050 Hz, at most two seconds long, with a 44-byte header. [The packer](../tools/art/pack.mjs) checks every header and measures the error before compressing a clip. The pickup and denial sounds come from Kenney's [Interface Sounds](https://kenney.nl/assets/interface-sounds) and the first victory cue from [Music Jingles](https://kenney.nl/assets/music-jingles), both CC0. The other nine are custom effects from Fractara.
+The [twelve sound effects](../examples/riftfall/assets/audio) are edited game clips. To replace one, keep its name and export a plain, uncompressed 16-bit mono WAV at 22,050 Hz, at most two seconds long, with a 44-byte header. [The packer](../tools/export/projects/src/packet_recipe.blood) checks every header and measures the error before compressing a clip. The pickup and denial sounds come from Kenney's [Interface Sounds](https://kenney.nl/assets/interface-sounds) and the first victory cue from [Music Jingles](https://kenney.nl/assets/music-jingles), both CC0. The other nine are custom effects from Fractara.
 
 ```sh
 ./rend export riftfall --targets macos,web
