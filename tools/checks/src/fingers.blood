@@ -1,0 +1,270 @@
+// ./tools/checks/run fingers [--browser] [--portable]
+// Drags two dots apart with two fingers. A game has to see every finger land, move, leave or vanish in this order, also when all
+// of it happens between two ticks, while the game waits or on a page that nobody sees.
+namespace checks
+
+priv const FINGERS_PHONE: Vec<u32> = [1, 6, 390, 844, 0, 0, 0, 0]
+priv const DOWN: u32 = 1
+priv const LEFT: u32 = 2
+priv const CANCELED: u32 = 3
+
+/// What a finger does in a message. It lands with the phase 0.
+priv fn finger(id: u32, x: u32, y: u32, phase: u32) -> u32 { id << 24 | y << 12 | x | phase << 28 }
+
+/// A message with these fingers and what comes behind it.
+priv fn touching(points: [u32], more: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = [2, points.len().to_u32()]
+    for word in points { out.push(word) }
+    for word in more { out.push(word) }
+    out
+}
+
+priv fn fingers(root: str, browser: bool, portable: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "fingers", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("pinch")?
+    for value in ["0", "11", "1.5", "\"2\"", "null"] { b.never(place, [("fingers", value.clone())], "fingers")? }
+    b.never(place, [("words", "2"), ("screen", ""), ("reader", "")], "typed world for fingers")?
+    same(count(b.with(place, [("fingers", "10")])?, "history")?, 54, "The words beside the world for ten fingers")?
+    let fixed = b.with(place, [("renderer", "\"pixels\""), ("screen", ""), ("reader", "")])?
+    let online = b.with(place, [("messages", r#"{ "words": 1, "queue": 1 }"#)])?
+    let game = b.with(place, [])?
+    same(count(game, "history")?, 46, "The words beside the world")?
+
+    let (bytes, _, _, _, long) = all {
+        fingers_played(b, game)?, fingers_refused(b, online)?, fingers_pixels(b, fixed)?, fingers_script(b, place, game)?, fingers_hour(b, game)?
+    }
+    say("Settings, pinch, swipe, tap, fixed pixels, screen, refusals, script and replay passed.")
+    say("Two moving fingers for an hour need $long bytes.")
+    let _ = all {
+        fingers_page(b, game, fixed, browser)?,
+        if portable { b.portable(game, "tests/games/screen.c", bytes)? }
+    }
+    if portable { say("The portable player replayed the run and wrote the same recording.") }
+    if b.chromium == "" { say("No browser is installed, so what a page does between two ticks was not checked.") }
+    if browser { say("Pinch, cancel, tap, limit, overlay, reader, mouse, blur, hidden page, rotation, download and takeover in Chromium passed.") }
+}
+
+/// Fingers that pinch, swipe and tap, and the recording of it.
+priv fn fingers_played(b: Bench, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    let tape = tape_new(game, 7)?
+    let a = finger(0, 100, 100, 0)
+    let down = finger(0, 90, 100, DOWN)
+    world.reset(7, FINGERS_PHONE)?
+    // Every batch with the world it has to lead to: two places and their values.
+    let batches: Vec<(Vec<u32>, u64, u32)> = [
+        (touching([a, finger(1, 200, 100, 0)], FINGERS_PHONE), 15, 0),
+        ([], 11, 100),
+        (touching([down, finger(1, 240, 100, DOWN)], []), 11, 150),
+        (touching([down, finger(1, 240, 100, LEFT)], []), 11, 150),
+        (touching([finger(0, 90, 160, LEFT)], []), 9, 0),
+        (touching([a], []), 9, 0),
+        (touching([finger(0, 100, 100, LEFT)], []), 15, 6),
+    ]
+    for one in batches {
+        world.tick(0, 0, 0, one.0)?
+        tape.add(0, 0, 0, one.0)?
+        same(world.word(one.1), one.2, "The word ${one.1} after ${shown(one.0)}")?
+    }
+    same(world.observe()?, "spread 150 taps 1 drag 110 calls 6", "The metrics")?
+    let bytes = tape.encode(world.state())
+    world.replay(tape_read(game, bytes)?)?
+    bytes
+}
+
+/// What no player can do with its fingers.
+priv fn fingers_refused(b: Bench, online: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(online)?
+    let a = finger(0, 100, 100, 0)
+    let c = finger(1, 200, 100, 0)
+    let down = finger(0, 90, 100, DOWN)
+    match try { world.reset(1, touching([a], []))? } {
+        .Ok(_) => fail Wrong { message: "A recording began with a finger" },
+        .Err(Wrong { message }) => need(message.contains("refused"), message)?,
+    }
+    world.reset(1, [])?
+    let before: Vec<Vec<u32>> = [touching([], []), touching([a, c, 0], []), touching([a, a], []), touching([finger(2, 10, 10, 0)], []),
+        touching([finger(0, 640, 1, 0)], []), touching([finger(0, 1, 360, 0)], []), touching([down], []), touching([a | 1 << 30], []),
+        touching([a], touching([c], [])), touching([finger(0, 390, 100, 0)], FINGERS_PHONE)]
+    for bad in before { fingers_never(mut world, bad)? }
+    world.tick(0, 0, 0, touching([a, c], []))?
+    let after: Vec<Vec<u32>> = [touching([a, c], []), touching([down], []), touching([down, down], []),
+        touching([a | 1 << 30, finger(1, 200, 100, DOWN)], []), FINGERS_PHONE.clone()]
+    for bad in after { fingers_never(mut world, bad)? }
+    let mail: Vec<u32> = [16, 1, 42]
+    for word in touching([down, finger(1, 200, 100, CANCELED)], []) { mail.push(word) }
+    world.tick(0, 0, 0, mail)?
+    same(picked(world.state(), [10, 14]), [1, 1], "The canceled finger and the message before it")?
+}
+
+/// The refused fingers come behind a message that the game would take.
+priv fn fingers_never(mut world: Machine, bad: [u32]) fails { Wrong } {
+    let mail: Vec<u32> = [16, 1, 42]
+    for word in bad { mail.push(word) }
+    world.refuses(mail)?
+}
+
+priv fn fingers_pixels(b: Bench, fixed: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(fixed)?
+    world.reset(1, [])?
+    world.tick(0, 0, 0, touching([finger(0, 100, 100, 0)], []))?
+    world.refuses(touching([finger(0, 640, 50, DOWN)], []))?
+    same(world.word(8), 1, "The fingers that landed on a fixed stage")?
+}
+
+/// Fingers in a script, in any order.
+priv fn fingers_script(b: Bench, place: str, game: std.json.Value) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let steps: Vec<str> = [r#""fingers":[[0,100,500],[1,200,500]],"ticks":2"#, r#""fingers":[[1,300,500],[0,50,500]]"#, r#""ticks":1"#,
+        r#""fingers":[[0,50,500]]"#, r#""fingers":[]"#]
+    write(b.kept("steps"), "[${std.text.join(["{\"keys\":\"none\",$step}" for step in steps], ",")}]")?
+    let run = b.report(["playtest", place.clone(), "--screen", "390x844", "--inputs", "steps", "--save", "run"])?
+    same(metrics_of(run)?, "spread 250 taps 0 drag 150 calls 4", "The metrics of the script")?
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of its replay")?
+    same(tape_read(game, bytes_of(b.kept("run"))?)?.ticks[1].mail, [], "The messages of a tick in which no finger moved")?
+}
+
+/// Two fingers that move in every tick for an hour, which is the longest recording. Returns its length.
+priv fn fingers_hour(b: Bench, game: std.json.Value) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    let tape = tape_new(game, 1)?
+    world.reset(1, [])?
+    for i in 0..TAPE_HOUR.to_u32() {
+        let phase = if i == 0 { 0u32 } else { DOWN }
+        let mail = touching([finger(0, i % 320, 20, phase), finger(1, 639 - i % 320, 20, phase)], [])
+        world.tick(0, 0, 0, mail)?
+        tape.add(0, 0, 0, mail)?
+    }
+    let bytes = tape.encode(world.state())
+    same(std.bytes.load_u32_le(bytes, bytes.len() - 4).to_u64(), TAPE_HOUR * 6, "The messages of an hour")?
+    bytes.len()
+}
+
+// ---- In a page ----
+
+/// Whatever fingers do between two ticks, with the module of the page alone. Each letter is an event or a tick.
+priv const FINGERS_BETWEEN: str = r#"(project => {
+  const fingers = trackFingers(project), history = new Uint32Array(project.history)
+  fingers.bind(history.buffer, 0)
+  const event = (type, pointerId, x) => fingers.point({ type: "pointer" + type, pointerId }, { x, y: 20, inside: true })
+  return steps => steps.map(([what, id, x]) => {
+    if (what === "interrupt") return fingers.interrupt()
+    if (what !== "tick" && what !== "wait") return event(what, id, x)
+    const messages = { length: 0 }
+    history[32] = 0
+    fingers.queue(messages)
+    const sent = Array.from(history.slice(34, 34 + history[32]))
+    if (what === "wait") fingers.interrupt()
+    else fingers.consumed(messages.length, false)
+    return messages.length === sent.length && sent
+  }).filter(Array.isArray).concat([fingers.busy ? [1] : []])
+})"#
+
+priv fn fingers_between(mut c: Browser, b: Bench, game: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    c.module(b, "fingers.mjs", "trackFingers")?
+    let steps = r#"[["down",50,30],["up",50,32],["tick"],["tick"],["tick"],["down",60,40],["down",70,60],["down",80,80],["tick"],
+        ["cancel",60],["tick"],["move",80,100],["tick"],["interrupt"],["down",90,20],["wait"],["move",90,21],["tick"]]"#
+    let told = c.look("$FINGERS_BETWEEN(${game.encode()})($steps)")?
+    let first = finger(0, 40, 20, 0)
+    let gone = finger(1, 60, 20, CANCELED)
+    let ticks: Vec<Vec<u32>> = [touching([finger(0, 30, 20, 0)], []), touching([finger(0, 32, 20, LEFT)], []), [],
+        touching([first, finger(1, 60, 20, 0)], []), touching([finger(0, 40, 20, CANCELED), finger(1, 60, 20, DOWN)], []), [],
+        touching([finger(0, 20, 20, 0), gone], []), touching([gone], []), []]
+    let want = std.text.join(["[${std.text.join(["$word" for word in tick], ",")}]" for tick in ticks], ",")
+    same(told.encode(), "[$want]", "The messages of each tick")?
+}
+
+priv fn fingers_page(b: Bench, game: std.json.Value, fixed: std.json.Value, whole: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    if b.chromium == "" && !whole { return }
+    let c = stage_open(b, "chromium", 640, 360)?
+    defer browser_close(move c)
+    fingers_between(mut c, b, game)?
+    if !whole { return }
+    c.touches()?
+    c.play(b.page(game, "")?, "test&seed=7")?
+    let a = (11u64, 150u64, 150u64)
+    let d = (22u64, 350u64, 150u64)
+    let e = (33u64, 450u64, 150u64)
+    c.fingers("Start", [a, d])?
+    same(picked(c.advance(1)?, [7, 8, 11]), [1, 2, 200], "Two fingers")?
+    c.fingers("Move", [(11, 110, 150), (22, 390, 150)])?
+    same(picked(c.advance(3)?, [7, 11, 12]), [2, 280, 80], "A pinch")?
+    c.fingers("Cancel", [])?
+    same(c.advance(1)?[10], 2, "Canceled fingers")?
+    // A tap between two ticks lands in one and leaves in the next.
+    c.tap(160, 160)?
+    same(c.advance(1)?[9], 0, "Taps when the finger lands")?
+    same(c.advance(1)?[9], 1, "Taps when it leaves")?
+    // The game takes two fingers. The third stays out until another lands.
+    c.fingers("Start", [a, d, e])?
+    same(c.advance(1)?[8], 5, "Fingers that landed with a third")?
+    c.fingers("End", [a])?
+    let _ = c.advance(1)?
+    c.fingers("Move", [(33, 470, 150)])?
+    same(picked(c.advance(1)?, [8, 19, 23]), [5, 0, 1], "The place of the first finger")?
+    c.fingers("End", [])?
+    let _ = c.advance(1)?
+    // A finger on a button of the page or on a place that the screen reader names is a press and no finger of the game.
+    let pad = c.words("(r=>[r.x+r.width/2,r.y+r.height/2].map(Math.round))(document.querySelector('#pad-primary').getBoundingClientRect())")?
+    c.fingers("Start", [(11, pad[0].to_u64(), pad[1].to_u64()), d])?
+    same(picked(c.advance(1)?, [8, 13, 16]), [6, 1, 350], "A finger on a button")?
+    c.fingers("End", [])?
+    let _ = c.advance(1)?
+    c.tap(32, 32)?
+    c.click(200, 200)?
+    c.scroll(200, 200, 100)?
+    same(picked(c.advance(2)?, [8, 13]), [6, 2], "A named place, the mouse and its wheel")?
+    c.fingers("Start", [a])?
+    let _ = c.advance(1)?
+    let _ = c.look("window.dispatchEvent(new Event('blur')),0")?
+    c.fingers("Move", [(11, 155, 150)])?
+    let _ = c.advance(3)?
+    need(c.look("rendTest.waiting()")?.as_bool() == .Some(true), "The game did not pause without the focus")?
+    let _ = c.look("window.dispatchEvent(new Event('focus')),0")?
+    c.press("Space")?
+    same(picked(c.advance(2)?, [8, 10]), [7, 3], "The finger that was down before the pause")?
+    c.fingers("End", [])?
+    c.fingers("Start", [d])?
+    let _ = c.advance(1)?
+    c.hidden(true)?
+    c.fingers("End", [])?
+    c.tap(100, 100)?
+    c.hidden(false)?
+    let _ = c.advance(4)?
+    need(c.look("rendTest.waiting()")?.as_bool() == .Some(true), "A tap on a hidden page resumed play")?
+    c.press("Space")?
+    same(picked(c.advance(3)?, [8, 10]), [8, 4], "Fingers of the hidden page")?
+    // The stage turns with the phone only when no finger is on it.
+    c.fingers("Start", [d])?
+    let _ = c.advance(1)?
+    c.size(360, 640)?
+    c.pass(240)
+    same(picked(c.advance(2)?, [0, 1]), [640, 360], "The stage under a finger")?
+    c.fingers("Move", [(22, 300, 120)])?
+    same(picked(c.advance(1)?, [16, 17]), [300, 120], "The finger on the turned phone")?
+    c.fingers("End", [])?
+    same(picked(c.advance(1)?, [0, 1]), [640, 360], "The stage when the finger leaves")?
+    let _ = c.advance(2)?
+    c.pass(80)
+    let last = c.advance(1)?
+    same(picked(last, [0, 1]), [360, 640], "The turned stage")?
+    let world = b.machine(game)?
+    world.replay(tape_read(game, c.saved()?)?)?
+    same(world.state(), last, "The world of the page")?
+
+    // A fixed stage has no size message to bring the rest of the inbox with it.
+    c.size(640, 360)?
+    c.play(b.page(fixed, "")?, "test&seed=7")?
+    c.fingers("Start", [a, d])?
+    let held = c.advance(1)?
+    same(held[11], 200, "Two fingers on a fixed stage")?
+    let drag = std.enc.base64_str(c.saved()?, .Standard)
+    c.fingers("End", [])?
+    c.play(b.page(fixed, "{\"tape\":\"$drag\"}")?, "test&seed=7")?
+    same(c.advance(1)?, held, "The recording in the page")?
+    c.press("Space")?
+    same(c.advance(2)?[10], 2, "Fingers of the recording after a takeover")?
+}

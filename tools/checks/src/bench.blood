@@ -142,7 +142,9 @@ priv fn copied(from: str, to: str) needs { std.sys.Process } fails { Wrong } {
 
 /// One new game and where the check keeps what it makes. `made` are the names of its games, which own folders in .rend, and
 /// `env` holds NAME=VALUE for every ./rend.
-pub struct Bench { root: str, outside: str, home: str, name: str, browser: bool, made: Vec<str>, env: Vec<str> = [] }
+pub struct Bench { root: str, outside: str, home: str, name: str, browser: bool, made: Vec<str>, env: Vec<str> = [],
+    /// Whether this is a Mac, and the installed browsers or nothing.
+    darwin: bool = false, chromium: str = "", webkit: str = "" }
 
 pub fn Bench.kept(b: Bench, file: str) -> str { "${b.outside}/$file" }
 
@@ -208,7 +210,8 @@ priv fn bench_open(root: str, prefix: str, browser: bool) -> Bench needs { std.s
     // A Mac's temporary folder is behind a link, and reports name the real place.
     let outside = try { std.sys.Fs.create_dir_mode(made, 448)?; std.sys.Fs.resolve(made)? } catch { e => fail file_trouble(e) }
     let name = "$prefix$mark"
-    Bench { root: root.clone(), home: "$outside/my game", outside, browser, made: [name.clone()], name }
+    Bench { root: root.clone(), home: "$outside/my game", outside, browser, made: [name.clone()], name,
+        darwin: std.sys.Env.var("REND_OS") == .Some("darwin"), chromium: projects.installed_browser() ?? "", webkit: webkit_program() }
 }
 
 /// A private copy of these files and folders, for a check that changes the tools or their catalog. Its commands run in it, with the

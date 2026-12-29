@@ -62,7 +62,7 @@ priv fn app_defines(project: std.json.Value, prefix: str, keys: Vec<str>) -> str
 priv fn app_flag(on: bool) -> str { if on { "1" } else { "0" } }
 
 /// pixel_tape_format.h, the recording format for pixel_tape.h.
-priv fn app_tape(project: std.json.Value) -> str {
+pub fn app_tape(project: std.json.Value) -> str {
     let format = html_format(project)
     let messages = draw_truthy(field(project, "messages"))
     let magics = field(format, "magics")

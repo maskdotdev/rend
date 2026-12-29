@@ -1,0 +1,444 @@
+// A browser without a window that a check drives as a player would. An installed Chromium speaks the DevTools protocol over two
+// pipes: JSON with a zero byte behind each message. The WebKit that Playwright installs speaks its own inspector's protocol over
+// the same pipes, where a page is a proxy with a target that a visit may replace. Nothing else has to be installed.
+namespace checks
+
+priv const BROWSER_SECOND: u64 = 1000000000
+priv const BROWSER_PATIENCE: u64 = 30 * BROWSER_SECOND
+/// The browser hears orders on its third pipe, answers on the fourth and ends when the first of them closes.
+priv const BROWSER_SHELL: str = r#"log=$1; shift; exec "$@" 3<&0 4>&1 </dev/null >/dev/null 2>"$log""#
+
+pub struct Browser {
+    child: std.sys.IoChild, got: std.bytes.Bytes = std.bytes.Bytes.new(), cursor: u64 = 0,
+    webkit: bool, darwin: bool, into: str,
+    /// The number of the last order, the page that hears them, and what happened that nobody has asked for yet, each with its page.
+    last: u64 = 0, page: str = "", events: Vec<(str, std.json.Value)> = [],
+    /// Each page of WebKit with its target, and the context that holds them.
+    targets: Vec<(str, str)> = [], context: str = "",
+    /// What every new page does before its own program, and how it begins.
+    begins: str = "", touch: bool = false, offline: bool = true, scale: u64 = 1,
+}
+
+priv struct Key { code: str, key: str, number: u64, text: str = "", edit: str = "" }
+
+/// A key by its place on the keyboard, with what it types and what a Mac does with it in a field.
+priv fn key_of(code: str) -> Key fails { Wrong } {
+    match code {
+        "Space" => return Key { code: "Space", key: " ", number: 32, text: " " },
+        "Enter" => return Key { code: "Enter", key: "Enter", number: 13, text: "\r", edit: "insertNewline:" },
+        "Tab" => return Key { code: "Tab", key: "Tab", number: 9, edit: "insertTab:" },
+        "Escape" => return Key { code: "Escape", key: "Escape", number: 27, edit: "cancelOperation:" },
+        "ArrowLeft" => return Key { code: "ArrowLeft", key: "ArrowLeft", number: 37, edit: "moveLeft:" },
+        "ArrowUp" => return Key { code: "ArrowUp", key: "ArrowUp", number: 38, edit: "moveUp:" },
+        "ArrowRight" => return Key { code: "ArrowRight", key: "ArrowRight", number: 39, edit: "moveRight:" },
+        "ArrowDown" => return Key { code: "ArrowDown", key: "ArrowDown", number: 40, edit: "moveDown:" },
+        _ => {},
+    }
+    if code.starts_with("Key") && code.len() == 4 {
+        let letter = code[3..].lower()
+        return Key { code: code.clone(), key: letter.clone(), number: std.bytes.of_str(code)[3].to_u64(), text: letter }
+    }
+    fail Wrong { message: "key_of does not know $code yet" }
+}
+
+priv fn quoted(text: str) -> str { std.json.Value.Str { value: text.clone() }.encode() }
+
+/// The address of a file on this computer.
+priv fn file_url(path: str) -> str {
+    let out = "file://"
+    for byte in std.bytes.of_str(path) {
+        let plain = byte >= 97 && byte <= 122 || byte >= 65 && byte <= 90 || byte >= 48 && byte <= 57 || byte == 47 || byte == 45 || byte == 46 || byte == 95
+        if plain { out.push_byte(byte) } else { out.push("%${std.enc.hex_str([byte])}") }
+    }
+    out
+}
+
+/// The newest WebKit of Playwright on this computer, or nothing.
+priv fn webkit_program() -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let best = ""
+    for cache in [std.sys.Env.var("PLAYWRIGHT_BROWSERS_PATH") ?? "", "$home/Library/Caches/ms-playwright", "$home/.cache/ms-playwright"] {
+        for one in std.sys.Fs.list(cache) ?? [] {
+            let file = "$cache/${one.name}/pw_run.sh"
+            if one.name.starts_with("webkit-") && there(file) && file > best { best = file }
+        }
+    }
+    best
+}
+
+/// Opens an installed Chromium with an empty page. `profile` keeps what pages store, and downloads get random names in the folder
+/// `into`. Pages reach only files until `reach` lets them go further.
+priv fn chromium_open(b: Bench, profile: str, into: str, width: u64, height: u64) -> Browser
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    need(b.chromium != "", "This check needs an installed Chromium, Chrome, Edge or Brave")?
+    let words: Vec<str> = [b.chromium.clone(), "--headless", "--remote-debugging-pipe", "--user-data-dir=$profile",
+        "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-background-networking", "--disable-component-update",
+        "--disable-default-apps", "--disable-sync", "--mute-audio", "--hide-scrollbars", "--use-mock-keychain", "--password-store=basic",
+        "--enable-unsafe-swiftshader", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--enable-precise-memory-info",
+        "--no-startup-window"]
+    if !b.darwin { words.push("--no-sandbox") }
+    let c = browser_started(b, words, profile, into, false)?
+    errdefer browser_close(move c)
+    let _ = c.order("Browser.setDownloadBehavior", "{\"behavior\":\"allowAndName\",\"downloadPath\":${quoted(into)},\"eventsEnabled\":true}")?
+    c.tab(width, height)?
+    c
+}
+
+/// Opens Playwright's WebKit in the same way. It keeps nothing.
+priv fn webkit_open(b: Bench, log: str, into: str, width: u64, height: u64) -> Browser
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    need(b.webkit != "", "This check needs WebKit. Install it with npx playwright install webkit")?
+    let c = browser_started(b, [b.webkit.clone(), "--inspector-pipe", "--headless", "--no-startup-window"], log, into, true)?
+    errdefer browser_close(move c)
+    let _ = c.order("Playwright.enable", "{}")?
+    c.context = text(c.order("Playwright.createContext", "{}")?, "browserContextId")?
+    let _ = c.order("Playwright.setDownloadBehavior", "{\"behavior\":\"allow\",\"downloadPath\":${quoted(into)},\"browserContextId\":${quoted(c.context)}}")?
+    c.tab(width, height)?
+    c
+}
+
+priv fn browser_started(b: Bench, words: [str], log: str, into: str, webkit: bool) -> Browser needs { std.sys.Process, std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.make_dir_all(into)? } catch { e => fail file_trouble(e) }
+    let cmd = std.sys.command("/bin/sh")
+    for word in ["-c", BROWSER_SHELL.clone(), "sh", "$log.log"] { std.sys.arg(mut cmd, word) }
+    for word in words { std.sys.arg(mut cmd, word) }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { e => fail file_trouble(e) }
+    Browser { child: move child, webkit, darwin: b.darwin, into: into.clone() }
+}
+
+/// Closes the browser as a person does, so that it still writes down what pages stored.
+priv fn browser_close(move c: Browser) needs { std.sys.Process, std.sys.Clock } {
+    let _ = try c.order(if c.webkit { "Playwright.close" } else { "Browser.close" }, "{}")
+    let Browser { child, .. } = move c
+    child.close_stdin()
+    if (child.wait_within(10 * BROWSER_SECOND) ?? .None).is_some() { let _ = child.close_exit() ?? .Unknown } else { child.abort() }
+}
+
+/// Opens another page, which hears the orders from here on. Give `page` its old value to go back.
+pub fn Browser.tab(mut c: Browser, width: u64, height: u64) needs { std.sys.Clock } fails { Wrong } {
+    if c.webkit {
+        c.page = text(c.order("Playwright.createPage", "{\"browserContextId\":${quoted(c.context)}}")?, "pageProxyId")?
+        let until = std.sys.Clock.now() + BROWSER_PATIENCE
+        while c.target() == "" { c.events.push(c.hear(until)? ?? fail Wrong { message: "WebKit made no page" }) }
+        let _ = c.order("Emulation.setActiveAndFocused", r#"{"active":true}"#)?
+    } else {
+        let target = text(c.order("Target.createTarget", r#"{"url":"about:blank"}"#)?, "targetId")?
+        c.page = text(c.order("Target.attachToTarget", "{\"targetId\":${quoted(target)},\"flatten\":true}")?, "sessionId")?
+        for method in ["Page.enable", "Runtime.enable", "Network.enable"] { let _ = c.order(method, "{}")? }
+        if c.begins != "" { let _ = c.order("Page.addScriptToEvaluateOnNewDocument", "{\"source\":${quoted(c.begins)}}")? }
+        if c.touch { let _ = c.order("Emulation.setTouchEmulationEnabled", r#"{"enabled":true}"#)? }
+    }
+    c.reach(!c.offline)?
+    c.size(width, height)?
+}
+
+/// Gives every page something to do before its own program, from its next visit on.
+pub fn Browser.first(mut c: Browser, script: str) needs { std.sys.Clock } fails { Wrong } {
+    c.begins = script.clone()
+    if c.webkit { let _ = c.order("Page.setBootstrapScript", "{\"source\":${quoted(script)}}")? }
+    else { let _ = c.order("Page.addScriptToEvaluateOnNewDocument", "{\"source\":${quoted(script)}}")? }
+}
+
+/// Whether pages may load more than files. An offline WebKit opens no files either, so there this changes nothing.
+pub fn Browser.reach(mut c: Browser, far: bool) needs { std.sys.Clock } fails { Wrong } {
+    c.offline = !far
+    if !c.webkit { let _ = c.order("Network.emulateNetworkConditions", "{\"offline\":${c.offline},\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}")? }
+}
+
+/// Turns or resizes the window.
+pub fn Browser.size(mut c: Browser, width: u64, height: u64) needs { std.sys.Clock } fails { Wrong } {
+    let sides = "\"width\":$width,\"height\":$height"
+    let kind = if c.webkit { "\"fixedLayout\":false" } else { "\"mobile\":false" }
+    let _ = c.order("Emulation.setDeviceMetricsOverride", "{$sides,$kind,\"deviceScaleFactor\":${c.scale}}")?
+    if c.webkit { let _ = c.order("Page.setScreenSizeOverride", "{$sides}")? }
+}
+
+// ---- Orders and events ----
+
+/// Asks the browser or, when the order is about one, the page. Returns the answer.
+pub fn Browser.order(mut c: Browser, method: str, params: str) -> std.json.Value needs { std.sys.Clock } fails { Wrong } {
+    let id = c.send(method, params)?
+    let until = std.sys.Clock.now() + BROWSER_PATIENCE
+    loop {
+        let heard = c.hear(until)? ?? fail Wrong { message: "The browser gave no answer to $method" }
+        let said = heard.1
+        if said.get_view("id") is .None { c.events.push(heard); continue }
+        if count(said, "id")? != id { continue }
+        if said.get_view("error") is .Some(why) { fail Wrong { message: "$method: ${why.encode()}" } }
+        break at(said, "result")?
+    }
+}
+
+/// Sends an order and returns its number. WebKit has orders for itself, for the proxy of a page and for the target behind it.
+pub fn Browser.send(mut c: Browser, method: str, params: str) -> u64 fails { Wrong } {
+    c.last += 1
+    let id = c.last
+    let said = "{\"id\":$id,\"method\":\"$method\",\"params\":$params"
+    let kind = method.split(".")[0]
+    let whole = if c.webkit { kind == "Playwright" } else { kind == "Browser" || kind == "Target" }
+    let line = if whole { "$said}" }
+    else if !c.webkit { "$said,\"sessionId\":${quoted(c.page)}}" }
+    else if kind == "Input" || kind == "Emulation" || kind == "Target" { "$said,\"pageProxyId\":${quoted(c.page)}}" }
+    else {
+        c.last += 1
+        let inner = "{\"targetId\":${quoted(c.target())},\"message\":${quoted("$said}")}}"
+        "{\"id\":${c.last},\"method\":\"Target.sendMessageToTarget\",\"params\":$inner,\"pageProxyId\":${quoted(c.page)}}"
+    }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(line)
+    bytes.push_bytes([0])
+    if try { c.child.write_all(bytes.view_of())? } is .Err(_) { fail Wrong { message: "The browser ended before $method" } }
+    id
+}
+
+/// The target of the page that hears the orders.
+pub fn Browser.target(c: Browser) -> str {
+    for one in c.targets { if one.0 == c.page { return one.1.clone() } }
+    ""
+}
+
+/// The next message with its page, or nothing when none comes until then.
+pub fn Browser.hear(mut c: Browser, until: u64) -> Option<(str, std.json.Value)> needs { std.sys.Clock } fails { Wrong } {
+    loop {
+        let said = c.message(until)? ?? return .None
+        let of = text(said, if c.webkit { "pageProxyId" } else { "sessionId" }) ?? ""
+        if !c.webkit { return .Some((of, said)) }
+        match text(said, "method") ?? "" {
+            "Target.dispatchMessageFromTarget" => {
+                // A visit can end in another target. What the old one still says is of no use.
+                if text(said, "params.targetId")? != c.behind(of) { continue }
+                return .Some((of, parsed(text(said, "params.message")?)?))
+            },
+            "Target.targetCreated" => {
+                let target = text(said, "params.targetInfo.targetId")?
+                if text(said, "params.targetInfo.type")? != "page" { continue }
+                c.dress(of, target, !(yes(said, "params.targetInfo.isProvisional") ?? false))?
+            },
+            "Target.didCommitProvisionalTarget" => c.moved(of, text(said, "params.newTargetId")?),
+            _ => return .Some((of, said)),
+        }
+    }
+}
+
+pub fn Browser.behind(c: Browser, page: str) -> str {
+    for one in c.targets { if one.0 == page { return one.1.clone() } }
+    ""
+}
+
+pub fn Browser.moved(mut c: Browser, page: str, target: str) {
+    for i in 0..c.targets.len() { if c.targets[i].0 == page { c.targets[i] = (page.clone(), target.clone()); return } }
+    c.targets.push((page.clone(), target.clone()))
+}
+
+/// Prepares a new target of WebKit, which waits until then.
+pub fn Browser.dress(mut c: Browser, page: str, target: str, stays: bool) fails { Wrong } {
+    let before = c.page.clone()
+    let old = c.behind(page)
+    c.page = page.clone()
+    c.moved(page, target)
+    for method in ["Page.enable", "Runtime.enable", "Network.enable"] { let _ = c.send(method, "{}")? }
+    if c.begins != "" { let _ = c.send("Page.setBootstrapScript", "{\"source\":${quoted(c.begins)}}")? }
+    let _ = c.send("Page.setTouchEmulationEnabled", "{\"enabled\":${c.touch}}")?
+    let _ = c.send("Target.resume", "{\"targetId\":${quoted(target)}}")?
+    if !stays { c.moved(page, old) }
+    c.page = before
+}
+
+pub fn Browser.message(mut c: Browser, until: u64) -> Option<std.json.Value> needs { std.sys.Clock } fails { Wrong } {
+    let from = c.cursor
+    loop {
+        let held = c.got.view_of()
+        while from < held.len() && held[from] != 0 { from += 1 }
+        if from < held.len() {
+            let said = std.json.Value.parse_bytes(held[c.cursor..from]) ?? fail Wrong { message: "The browser sent something other than JSON" }
+            c.cursor = from + 1
+            return .Some(said)
+        }
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(held[c.cursor..])
+        c.got = rest
+        c.cursor = 0
+        from = c.got.len()
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        let more = try { c.child.read_stdout_within(mut c.got, until - now)? } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return .None,
+            std.sys.IoError { kind, path } => fail file_trouble(std.sys.io(kind, path)),
+        }
+        if more == 0 { fail Wrong { message: "The browser ended by itself" } }
+    }
+}
+
+/// What the next event of this name says, of this page or of the browser, or nothing when it does not happen within this time.
+pub fn Browser.event(mut c: Browser, method: str, within: u64) -> Option<std.json.Value> needs { std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + within
+    loop {
+        for i in 0..c.events.len() {
+            let page = c.events[i].0.clone()
+            if text(c.events[i].1, "method")? == method && (page == "" || page == c.page || c.webkit && method.starts_with("Playwright.")) {
+                let found = c.events.remove(i) ?? break
+                return .Some(at(found.1, "params")?)
+            }
+        }
+        c.events.push(c.hear(until)? ?? return .None)
+    }
+}
+
+/// The mistakes in the page's own program up to now.
+pub fn Browser.failures(mut c: Browser) -> Vec<str> needs { std.sys.Clock } fails { Wrong } {
+    // An answer comes after everything that happened before the question.
+    let _ = c.look("0")?
+    [event.1.encode() for event in c.events if text(event.1, "method")? == "Runtime.exceptionThrown"]
+}
+
+// ---- What a player sees and does ----
+
+pub fn Browser.visit(mut c: Browser, url: str) needs { std.sys.Clock } fails { Wrong } {
+    while c.event("Page.loadEventFired", 0)?.is_some() {}
+    if c.webkit { let _ = c.order("Playwright.navigate", "{\"url\":${quoted(url)},\"pageProxyId\":${quoted(c.page)}}")? }
+    else {
+        let went = c.order("Page.navigate", "{\"url\":${quoted(url)}}")?
+        if went.get_view("errorText") is .Some(why) { fail Wrong { message: "Cannot open $url: ${why.encode()}" } }
+    }
+    if c.event("Page.loadEventFired", BROWSER_PATIENCE)?.is_some() { return }
+    let why = if c.webkit { text(c.event("Playwright.provisionalLoadFailed", 0)? ?? .Null, "error") ?? "" } else { "" }
+    fail Wrong { message: "$url did not finish loading. $why" }
+}
+
+/// The value of an expression in the page. Only Chromium waits for a promise.
+pub fn Browser.look(mut c: Browser, expression: str) -> std.json.Value needs { std.sys.Clock } fails { Wrong } {
+    let waits = if c.webkit { "" } else { ",\"awaitPromise\":true" }
+    let told = c.order("Runtime.evaluate", "{\"expression\":${quoted(expression)},\"returnByValue\":true$waits}")?
+    if told.get_view("exceptionDetails") is .Some(why) { fail Wrong { message: "$expression: ${why.encode()}" } }
+    if yes(told, "wasThrown") ?? false { fail Wrong { message: "$expression: ${at(told, "result")?.encode()}" } }
+    at(told, "result.value") ?? .Null
+}
+
+/// Waits until an expression in the page is true.
+pub fn Browser.until(mut c: Browser, expression: str) needs { std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + BROWSER_PATIENCE
+    while c.look(expression)?.as_bool() != .Some(true) {
+        need(std.sys.Clock.now() < until, "The page never came to $expression")?
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// Waits until an element is on the page with this text.
+pub fn Browser.reads(mut c: Browser, selector: str, words: str) needs { std.sys.Clock } fails { Wrong } {
+    c.until("(e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&e.textContent.includes(${quoted(words)}))(document.querySelector(${quoted(selector)}))")?
+}
+
+/// Sends a key with the modifiers in front of it, as in Shift+KeyA.
+pub fn Browser.key(mut c: Browser, chord: str, down: bool) needs { std.sys.Clock } fails { Wrong } {
+    let parts = chord.split("+")
+    let k = key_of(parts[parts.len() - 1])?
+    let mask = 0u64
+    for name in parts[..parts.len() - 1] {
+        mask += match name {
+            "Alt" => if c.webkit { 4 } else { 1 },
+            "Control" => 2,
+            "Meta" => if c.webkit { 8 } else { 4 },
+            "Shift" => if c.webkit { 1 } else { 8 },
+            _ => fail Wrong { message: "$chord has an unknown modifier" },
+        }
+    }
+    let commands = parts.len() > 1 && parts[0] != "Shift"
+    let edit = if parts[0] == "Meta" { match k.code { "KeyA" => "selectAll:", "KeyC" => "copy:", "KeyV" => "paste:", _ => "" } }
+        else if commands { "" } else { k.edit.clone() }
+    let kind = if !down { "keyUp" } else if c.webkit || k.text != "" && !commands { "keyDown" } else { "rawKeyDown" }
+    let more = ""
+    if down && k.text != "" && !commands { more = ",\"text\":${quoted(k.text)}${if c.webkit { ",\"unmodifiedText\":${quoted(k.text)}" } else { "" }}" }
+    if down && c.darwin && edit != "" {
+        more = if c.webkit { "$more,\"macCommands\":[\"$edit\"]" } else { "$more,\"commands\":[\"${edit[..edit.len() - 1]}\"]" }
+    }
+    let _ = c.order("Input.dispatchKeyEvent",
+        "{\"type\":\"$kind\",\"modifiers\":$mask,\"code\":\"${k.code}\",\"key\":${quoted(k.key)},\"windowsVirtualKeyCode\":${k.number}$more}")?
+}
+
+pub fn Browser.down(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } { c.key(code, true)? }
+
+pub fn Browser.up(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } { c.key(code, false)? }
+
+pub fn Browser.press(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } { c.down(code)?; c.up(code)? }
+
+/// Select, copy or paste with the key that this computer uses for it.
+pub fn Browser.edit(mut c: Browser, code: str) needs { std.sys.Clock } fails { Wrong } { c.press("${if c.darwin { "Meta" } else { "Control" }}+$code")? }
+
+/// Types small letters and spaces, key by key.
+pub fn Browser.types(mut c: Browser, words: str) needs { std.sys.Clock } fails { Wrong } {
+    for byte in std.bytes.of_str(words) { c.press(if byte == 32 { "Space" } else { "Key${std.text.from_utf8_lossy([byte]).upper()}" })? }
+}
+
+/// Puts text into a field at once, as a paste or an input method does.
+pub fn Browser.insert(mut c: Browser, words: str) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.order(if c.webkit { "Page.insertText" } else { "Input.insertText" }, "{\"text\":${quoted(words)}}")?
+}
+
+/// Moves the mouse there, or presses or releases its button: move, down or up.
+pub fn Browser.mouse(mut c: Browser, what: str, x: u64, y: u64, held: bool) needs { std.sys.Clock } fails { Wrong } {
+    let kind = if c.webkit { what.clone() } else { match what { "down" => "mousePressed", "up" => "mouseReleased", _ => "mouseMoved" } }
+    let button = if what == "move" && !held { "none" } else { "left" }
+    let _ = c.order("Input.dispatchMouseEvent", "{\"type\":\"$kind\",\"x\":$x,\"y\":$y,\"button\":\"$button\",\"buttons\":${if held { 1u64 } else { 0 }},\"clickCount\":${if what == "move" { 0u64 } else { 1 }}}")?
+}
+
+pub fn Browser.click(mut c: Browser, x: u64, y: u64) needs { std.sys.Clock } fails { Wrong } {
+    c.mouse("move", x, y, false)?
+    c.mouse("down", x, y, true)?
+    c.mouse("up", x, y, false)?
+}
+
+/// Taps with a finger.
+pub fn Browser.tap(mut c: Browser, x: u64, y: u64) needs { std.sys.Clock } fails { Wrong } {
+    if c.webkit { let _ = c.order("Input.dispatchTapEvent", "{\"x\":$x,\"y\":$y}")?; return }
+    c.fingers("Start", [(1, x, y)])?
+    c.fingers("End", [])?
+}
+
+/// Turns the mouse wheel there, in Chromium.
+pub fn Browser.scroll(mut c: Browser, x: u64, y: u64, down: i64) needs { std.sys.Clock } fails { Wrong } {
+    let _ = c.order("Input.dispatchMouseEvent", "{\"type\":\"mouseWheel\",\"x\":$x,\"y\":$y,\"deltaX\":0,\"deltaY\":$down}")?
+}
+
+/// Gives the pages a touch screen.
+pub fn Browser.touches(mut c: Browser) needs { std.sys.Clock } fails { Wrong } {
+    c.touch = true
+    let _ = c.order(if c.webkit { "Page.setTouchEmulationEnabled" } else { "Emulation.setTouchEmulationEnabled" }, r#"{"enabled":true}"#)?
+}
+
+/// Fingers that land or move, in Chromium: Start or Move. End lifts these, or all when there are none, and Cancel takes all.
+pub fn Browser.fingers(mut c: Browser, what: str, points: [(u64, u64, u64)]) needs { std.sys.Clock } fails { Wrong } {
+    let list = std.text.join(["{\"id\":${p.0},\"x\":${p.1},\"y\":${p.2}}" for p in points], ",")
+    let _ = c.order("Input.dispatchTouchEvent", "{\"type\":\"touch$what\",\"touchPoints\":[$list]}")?
+}
+
+/// Lets the page go on for a while.
+pub fn Browser.pass(mut c: Browser, millis: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(millis)) }
+
+/// The name that the page gave to its next download and the name it has in the folder, once it is all there. Nothing when none
+/// starts within this time.
+pub fn Browser.download(mut c: Browser, within: u64) -> Option<(str, str)> needs { std.sys.Clock } fails { Wrong } {
+    if c.webkit {
+        let begun = c.event("Playwright.downloadCreated", within)? ?? return .None
+        let id = text(begun, "uuid")?
+        let named = c.event("Playwright.downloadFilenameSuggested", BROWSER_PATIENCE)? ?? fail Wrong { message: "A download has no name" }
+        let done = c.event("Playwright.downloadFinished", BROWSER_PATIENCE)? ?? fail Wrong { message: "A download never ended" }
+        same("${text(named, "uuid")?} ${text(done, "uuid")?} ${text(done, "error") ?? ""}", "$id $id ", "The download")?
+        return .Some((text(named, "suggestedFilename")?, id))
+    }
+    let begun = c.event("Browser.downloadWillBegin", within)? ?? return .None
+    let id = text(begun, "guid")?
+    loop {
+        let news = c.event("Browser.downloadProgress", BROWSER_PATIENCE)? ?? fail Wrong { message: "A download never ended" }
+        if text(news, "guid")? != id || text(news, "state")? == "inProgress" { continue }
+        same(text(news, "state")?, "completed", "The state of the download")?
+        break .Some((text(begun, "suggestedFilename")?, id))
+    }
+}
+
+/// Writes what the page shows to a PNG.
+pub fn Browser.picture(mut c: Browser, file: str) needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    let shot = text(c.order("Page.captureScreenshot", r#"{"format":"png"}"#)?, "data")?
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(shot), .Standard) ?? fail Wrong { message: "The picture of the page is damaged" }
+    try { std.sys.Fs.write(file, bytes)? } catch { e => fail file_trouble(e) }
+}

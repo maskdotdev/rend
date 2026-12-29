@@ -247,11 +247,11 @@ priv fn edited_pages(b: Bench) needs { std.sys.Fs, std.sys.Process } fails { Wro
 // ---- A player at home ----
 
 /// Presses V until the page saves the recording, keeps it and says how many inputs it has.
-priv fn saved(b: Bench, mut c: Chromium, file: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
+priv fn saved(b: Bench, mut c: Browser, file: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Wrong } {
     // V has nothing to save before the first tick, which a busy computer can delay. Then it is pressed again.
     for _ in 0..6u64 {
         c.press("KeyV")?
-        let got = c.download(10 * CHROMIUM_SECOND)? ?? continue
+        let got = c.download(10 * BROWSER_SECOND)? ?? continue
         let _ = try { std.sys.Fs.copy_file(b.kept("downloads/${got.1}"), b.kept(file))? } catch { e => fail file_trouble(e) }
         let name = got.0.replace(".lantern", "")
         need(got.0.ends_with(".lantern"), "The recording is called ${got.0}")?
@@ -260,14 +260,14 @@ priv fn saved(b: Bench, mut c: Chromium, file: str) -> u64 needs { std.sys.Fs, s
     fail Wrong { message: "V saved no recording" }
 }
 
-priv fn best(mut c: Chromium, key: str) -> u64 needs { std.sys.Clock } fails { Wrong } {
+priv fn best(mut c: Browser, key: str) -> u64 needs { std.sys.Clock } fails { Wrong } {
     c.look("Number(localStorage.getItem(${quoted(key)}))")?.as_u64() ?? fail Wrong { message: "The best score is no number" }
 }
 
 /// Opens the page and waits until it asks for a key, since it would not hear an earlier one.
-priv fn arrive(b: Bench, page: str) -> Chromium needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
-    let c = chromium_open(b.kept("profile"), b.kept("downloads"), 960, 540)?
-    errdefer chromium_close(move c)
+priv fn arrive(b: Bench, page: str) -> Browser needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let c = chromium_open(b, b.kept("profile"), b.kept("downloads"), 960, 540)?
+    errdefer browser_close(move c)
     c.visit(file_url(page))?
     c.reads("#note", "Press Space to start")?
     c
@@ -276,7 +276,7 @@ priv fn arrive(b: Bench, page: str) -> Chromium needs { std.sys.Fs, std.sys.Env,
 /// A loss and the start of another try. Returns the best score and the length of the loss.
 priv fn first_visit(b: Bench, page: str, key: str) -> (u64, u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
     let c = arrive(b, page)?
-    defer chromium_close(move c)
+    defer browser_close(move c)
     same(best(mut c, key)?, 0, "The best score before the first try")?
     c.press("Space")?
     // Sparks fall alone at first. Whoever then stands still meets three thorns.
@@ -337,7 +337,7 @@ priv fn taken_home(b: Bench, artifact: str) -> (u64, u64) needs { std.sys.Fs, st
 
 priv fn second_visit(b: Bench, page: str, key: str, score: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Wrong } {
     let c = arrive(b, page)?
-    defer chromium_close(move c)
+    defer browser_close(move c)
     same(best(mut c, key)?, score, "The best score after the page was closed")?
     c.press("Space")?
     c.pass(700)

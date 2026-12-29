@@ -6,7 +6,11 @@ priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
   describe               what ./rend games says about games
   elsewhere              a game in a repository of its own with every command
   switch [--live]        one game with every renderer
-  starter [--browser]    a new game from ./rend new"
+  fingers [--browser] [--portable]
+                         touches from a browser or SDL to the rules
+  starter [--browser]    a new game from ./rend new
+  wheel [--browser] [--portable]
+                         the mouse wheel from a browser or SDL to the rules"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
@@ -29,12 +33,16 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
     let known = options.len() == (if browser { 1 } else { 0 })
     let live = has(options, "--live")
     let alone = options.len() == (if live { 1 } else { 0 })
+    let portable = has(options, "--portable")
+    let players = options.len() == (if browser { 1 } else { 0 }) + (if portable { 1 } else { 0 })
     match name {
         "contract" => return contract(root, options)?,
         "describe" if options.is_empty() => describe(root)?,
         "elsewhere" if options.is_empty() => elsewhere(root)?,
         "switch" if alone => renderers(root, live)?,
+        "fingers" if players => fingers(root, browser, portable)?,
         "starter" if known => starter(root, browser)?,
+        "wheel" if players => wheel(root, browser, portable)?,
         _ => return false,
     }
     true

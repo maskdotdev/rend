@@ -1,0 +1,181 @@
+// ./tools/checks/run wheel [--browser] [--portable]
+// Turns the mouse wheel over a list. Whole stage pixels have to reach the rules in one message for each tick, with a pinch apart
+// from them, in the machine, in pages and in the portable player.
+namespace checks
+
+priv const WHEEL_PLACE: u32 = 80 | 500 << 12
+priv const WHEEL_PINCH: u32 = 1 << 24
+priv const WHEEL_PHONE: Vec<u32> = [1, 6, 390, 844, 0, 0, 0, 0]
+
+/// Two numbers with a sign in one word.
+priv fn turned(across: i64, down: i64) -> u32 { ((across & 65535) | (down & 65535) << 16).to_u32() }
+
+/// A number with a sign as the world keeps it.
+priv fn signed(value: i64) -> u32 { (value & 0xffffffff).to_u32() }
+
+priv fn wheel(root: str, browser: bool, portable: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "wheel", browser)?
+    defer bench_close(b)
+    b.home = b.outside.clone()
+    let place = b.fixture("scroll")?
+    for value in ["1", "\"true\"", "null"] { b.never(place, [("wheel", value.clone())], "wheel")? }
+    b.never(place, [("words", "2"), ("screen", "")], "typed world for wheel")?
+    let off = b.with(place, [("wheel", ""), ("screen", "")])?
+    let fixed = b.with(place, [("renderer", "\"pixels\""), ("screen", "")])?
+    let sized = b.with(place, [])?
+    let game = b.with(place, [("messages", r#"{ "words": 1, "queue": 1 }"#)])?
+    same("${count(off, "history")?} ${count(fixed, "history")?} ${count(game, "history")?}", "32 40 52", "The words beside the world")?
+
+    let (bytes, _, _) = all { wheel_rules(b, game)?, wheel_pixels(b, fixed)?, wheel_script(b, place)? }
+    say("Settings, both turns, bounds, fixed pixels, screen, script and replay passed.")
+    let _ = all {
+        if portable {
+            b.portable(sized, "tests/games/screen.c", bytes)?
+        },
+        if browser {
+            let (first, second) = all { b.page(fixed, "")?, b.page(game, "")? }
+            let _ = all { wheel_page(b, "chromium", first, second, game)?, wheel_page(b, "webkit", first, second, game)? }
+        }
+    }
+    if portable { say("The portable player replayed the run and wrote the same recording.") }
+    if browser { say("The wheel in Chromium and WebKit passed.") }
+}
+
+/// Both turns of one tick, what the rules refuse, and the recording.
+priv fn wheel_rules(b: Bench, game: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(game)?
+    let both: Vec<u32> = [5, 4, WHEEL_PLACE, turned(-3, 20), WHEEL_PLACE | WHEEL_PINCH, turned(0, -7)]
+    match try { world.reset(7, both)? } {
+        .Ok(_) => fail Wrong { message: "A recording began with a turn of the wheel" },
+        .Err(Wrong { message }) => need(message.contains("refused"), message)?,
+    }
+    world.reset(7, WHEEL_PHONE)?
+    let mail = both.clone()
+    for word in WHEEL_PHONE { mail.push(word) }
+    world.tick(0, 0, 0, mail)?
+    let after: Vec<u32> = [1, 0, 1, 1, 0, 80, 500, signed(-3), 20, 20, 7]
+    same(world.state(), after, "The world after both turns")?
+    let tape = tape_new(game, 7)?
+    tape.add(0, 0, 0, mail)?
+    let bytes = tape.encode(world.state())
+    world.replay(tape_read(game, bytes)?)?
+
+    let bad: Vec<Vec<u32>> = [[5, 0], [5, 1, 0], [5, 3, 0, 1, 0], [5, 2, 390, 1], [5, 2, 844 << 12, 1], [5, 2, 2 << 24, 1], [5, 2, 0, 0],
+        [5, 2, 0, 32768], [5, 2, 0, 0x80000000], [5, 4, 0, 1, 0, 1], [5, 4, WHEEL_PINCH, 1, 0, 1], [5, 4, 0, 1, WHEEL_PINCH, 0],
+        [5, 2, 0, 1, 5, 2, WHEEL_PINCH, 1]]
+    for one in bad {
+        let mail: Vec<u32> = [16, 0]
+        for word in one { mail.push(word) }
+        world.refuses(mail)?
+    }
+    // A correct checksum does not make a malformed turn playable.
+    let forged = tape_new(game, 7)?
+    forged.add(0, 0, 0, [5, 2, 0, 32768])?
+    match try { world.replay(tape_read(game, forged.encode(after))?)? } {
+        .Ok(_) => fail Wrong { message: "A recording with an impossible turn was played" },
+        .Err(Wrong { message }) => need(message.contains("refused"), message)?,
+    }
+    match try { tape.add(0, 0, 0, [5, 5, 0, 1, 2, 3, 4])? } {
+        .Ok(_) => fail Wrong { message: "A recording took a turn that is too long" },
+        .Err(Wrong { message }) => need(message.contains("too long"), message)?,
+    }
+    bytes
+}
+
+/// A game without a screen of its own gets the largest turns as they are.
+priv fn wheel_pixels(b: Bench, fixed: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let world = b.machine(fixed)?
+    world.reset(1, [])?
+    world.tick(0, 0, 0, [5, 2, 0, turned(32767, -32767)])?
+    same(world.state()[7..10].to_vec(), [32767, signed(-32767), 0], "The largest turn")?
+}
+
+/// A script that turns the wheel, and its recording in a process of its own.
+priv fn wheel_script(b: Bench, place: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let turn = r#""x":80,"y":500,"across":-3,"down":20"#
+    write(b.kept("steps"), "[{\"keys\":\"none\",\"wheel\":{$turn,\"pinch\":false},\"ticks\":3},{\"keys\":\"none\",\"wheel\":{$turn,\"pinch\":true}}]")?
+    let run = b.report(["playtest", place.clone(), "--screen", "390x844", "--inputs", "steps", "--save", "run"])?
+    same(metrics_of(run)?, "scroll 20 calls 1 pinches 1", "The metrics of the script")?
+    same(count(b.report(["replay", place.clone(), "run"])?, "hash")?, count(run, "hash")?, "The end of its replay")?
+}
+
+/// Turns the wheel over a page. Returns whether the page kept the browser from scrolling itself.
+priv fn roll(mut c: Browser, across: i64, down: i64, mode: u64, pinch: bool, x: u64) -> bool needs { std.sys.Clock } fails { Wrong } {
+    c.look("!game.dispatchEvent(new WheelEvent('wheel',{clientX:$x,clientY:100,deltaMode:$mode,deltaX:$across,deltaY:$down,ctrlKey:$pinch,cancelable:true}))")?.as_bool() == .Some(true)
+}
+
+priv fn wheel_page(b: Bench, name: str, fixed: str, own: str, game: std.json.Value)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { Wrong } {
+    let c = stage_open(b, name, 1280, 720)?
+    defer browser_close(move c)
+    c.play(fixed, "test&seed=7")?
+    // Nothing counts before the run begins.
+    let _ = roll(mut c, 0, 100, 0, false, 200)?
+    same(c.advance(1)?[0], 0, "Ticks before the start in $name")?
+    let _ = roll(mut c, 0, 100, 0, false, 200)?
+    c.press("Space")?
+    same(c.advance(1)?[2], 0, "Turns from before the start in $name")?
+    // The stage is drawn at twice its size, so one pixel of the wheel is half of one there and waits for the next.
+    need(roll(mut c, -1, 1, 0, false, 200)?, "The page in $name scrolls itself")?
+    same(c.advance(1)?[2], 0, "Half a pixel in $name")?
+    need(roll(mut c, 0, -8, 0, true, 200)? && roll(mut c, -1, 1, 0, false, 200)? && roll(mut c, -2, 3, 1, false, 240)?, "The page in $name scrolls itself")?
+    same(c.advance(1)?, [3, 0, 1, 1, 2, 120, 50, signed(-17), 25, 25, 4], "Pixels, lines and a pinch in $name")?
+    let _ = roll(mut c, -1, 1, 2, false, 200)?
+    same(c.advance(1)?[7..10].to_vec(), [signed(-640), 360, 385], "A turn by whole pages in $name")?
+    let _ = roll(mut c, -200000, 200000, 0, false, 200)?
+    same(c.advance(1)?[7..9].to_vec(), [signed(-32767), 32767], "The largest turn in $name")?
+    same(c.advance(1)?[2], 3, "Turns after a tick without one in $name")?
+    // What is left over goes when the game pauses, and nothing arrives until it goes on.
+    let _ = roll(mut c, 0, 5, 0, false, 200)?
+    c.press("Escape")?
+    let _ = roll(mut c, 0, 4, 0, false, 200)?
+    same(c.advance(1)?[2], 3, "Turns during a pause in $name")?
+    need(c.look("rendTest.waiting()")?.as_bool() == .Some(true), "The game in $name did not pause")?
+    c.press("Space")?
+    same(c.advance(1)?[2], 3, "Turns from the pause in $name")?
+    let _ = roll(mut c, 0, 1, 0, false, 200)?
+    same(c.advance(1)?[2], 3, "Half a pixel after the pause in $name")?
+    c.hidden(true)?
+    let _ = roll(mut c, 0, 100, 0, false, 200)?
+    c.hidden(false)?
+    c.press("Space")?
+    same(c.advance(3)?[2], 3, "Turns while nobody looks in $name")?
+    // Half a pixel stays behind after a turn and counts with the next.
+    let _ = roll(mut c, 3, 0, 0, false, 200)?
+    let _ = c.advance(1)?
+    let _ = roll(mut c, 1, 0, 0, false, 200)?
+    let rest = c.advance(1)?
+    same(picked(rest, [2, 7, 8]), [5, 1, 0], "A pixel and a half, then half of one in $name")?
+
+    c.play(own, "test&seed=7")?
+    c.press("Space")?
+    let _ = c.advance(1)?
+    let _ = roll(mut c, 1, 2, 0, false, 200)?
+    let _ = roll(mut c, 0, -8, 0, true, 200)?
+    let _ = roll(mut c, 1, 2, 0, false, 1100)?
+    let state = c.advance(2)?
+    same(state[2..].to_vec(), [1, 1, 1, 1100, 100, 2, 4, 4, 8], "Both turns on a stage of its own size in $name")?
+    let bytes = c.saved()?
+    let tape = tape_read(game, bytes)?
+    same(tape.ticks[1].mail, [5, 4, 1100 | 100 << 12, turned(2, 4), 200 | 100 << 12 | WHEEL_PINCH, turned(0, -8)], "The turns in the recording of $name")?
+    let world = b.machine(game)?
+    world.replay(tape)?
+    same(world.state(), state, "The world of the page in $name")?
+    // The page plays the recording itself and takes no turn meanwhile.
+    let watched = b.page(game, "{\"tape\":\"${std.enc.base64_str(bytes, .Standard)}\"}")?
+    c.play(watched, "test&seed=7")?
+    let _ = roll(mut c, 0, 10, 0, false, 200)?
+    same(c.advance(tape.ticks.len())?, state, "The recording in the page of $name")?
+
+    // A turn belongs to the last picture, even when a smaller stage is ready.
+    c.press("Space")?
+    let _ = c.advance(1)?
+    c.size(640, 360)?
+    c.pass(240)
+    let _ = roll(mut c, 1, 1, 0, false, 550)?
+    same(c.advance(1)?[5..9].to_vec(), [550, 100, 1, 1], "A turn before the smaller stage in $name")?
+    same(c.words("rendTest.packets().slice(36,38)")?, [1280, 720], "The stage of that picture in $name")?
+    let _ = c.advance(2)?
+    same(c.words("rendTest.packets().slice(36,38)")?, [640, 360], "The smaller stage in $name")?
+}
