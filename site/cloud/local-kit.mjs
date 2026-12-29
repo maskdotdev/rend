@@ -46,6 +46,9 @@ try {
       "docs",
       "engine",
       "examples",
+      // Studio plays the self-contained Grand Siege page. Rebuilding the field
+      // from this backdrop also requires the separate Fractara art checkout.
+      ":(exclude)examples/siege/assets/emberfall.png",
       "platform",
       "rend",
       "tools",
@@ -106,7 +109,7 @@ try {
     replaceOnce(
       readFileSync(docs, "utf8"),
       /\[Grand Siege\].*?cannot find them\./,
-      "The finished Grand Siege player is included in this kit.",
+      "The finished Grand Siege player is included in this kit. Rebuilding its artwork requires the full Rend repository and the separate Fractara art checkout.",
     ),
   )
   writeFileSync(
@@ -120,8 +123,13 @@ try {
     env: { ...process.env, COPYFILE_DISABLE: "1" },
   })
   const bytes = statSync(zip).size
-  assert(bytes < 25 * 1024 * 1024)
+  assert(bytes < 25 * 1024 * 1024, `Rend-Studio.zip must be under 25 MiB. Got ${bytes} bytes.`)
   const files = execFileSync("unzip", ["-Z1", zip], { encoding: "utf8" }).trim().split("\n")
+  assert(!files.includes("Rend-Studio/examples/siege/assets/emberfall.png"))
+  const bundled = execFileSync("unzip", ["-p", zip, "Rend-Studio/site/Grand-Siege.html"], {
+    maxBuffer: 80 * 1024 * 1024,
+  })
+  assert(bundled.equals(Buffer.from(page)), "The kit must include the complete verified Grand Siege player")
   assert(
     !files.some((n) =>
       /\/(\.rend|\.git|\.env|node_modules|\.wrangler|\.DS_Store)(\/|$)|\.(pem|key|p12)$/.test(n),
