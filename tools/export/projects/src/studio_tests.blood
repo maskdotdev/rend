@@ -71,3 +71,10 @@ test "studio: packages are copied with their folders and a wrong file is not a d
         assert studio_digest("/none") == ""
     }
 }
+
+test "studio: the name of our movements differs from that of Blood's" {
+    assert studio_apart("Package { name: \"motion\", deps: [Dep { name: \"rend\" }] }") == "Package { name: \"rend_motion\", deps: [Dep { name: \"rend\" }] }"
+    assert studio_apart("namespace motion\n\nfn f() -> [motion.Cel] { motion.cel(w.motion.at, slow_motion.x) }\n")
+        == "namespace rend_motion\n\nfn f() -> [rend_motion.Cel] { rend_motion.cel(w.motion.at, slow_motion.x) }\n"
+    assert studio_apart("motion.age") == "rend_motion.age" && studio_apart("// In motion\n") == "// In motion\n"
+}

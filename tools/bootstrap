@@ -3,7 +3,7 @@
 # point at an existing official release archive for offline worktrees.
 set -eu
 
-version=0.0.19
+version=0.0.26
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 toolchain=$root/.rend/toolchain
 
@@ -27,21 +27,21 @@ fi
 case $(uname -s)-$(uname -m) in
     Darwin-arm64)
         platform=macos-arm64
-        asset=923816011
-        size=121604720
-        expected=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
+        asset=960371957
+        size=139697893
+        expected=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
         ;;
     Linux-aarch64 | Linux-arm64)
         platform=linux-arm64
-        asset=923816015
-        size=122922046
-        expected=248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
+        asset=960371954
+        size=141922079
+        expected=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
         ;;
     Linux-x86_64 | Linux-amd64)
         platform=linux-x86_64
-        asset=923816013
-        size=125343511
-        expected=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+        asset=960371946
+        size=144212448
+        expected=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
         ;;
     *) die "no pinned Blood release for $(uname -s) $(uname -m)" ;;
 esac

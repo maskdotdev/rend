@@ -211,7 +211,7 @@ const appFlags = job => ["-DREND_COURSE_APP", "-DCOURSE_LAST=" + JSON.stringify(
 
 async function iphoneApp(job, simulator, signing) {
   const dir = await link(job, simulator ? "ios-simulator-arm64" : "ios-arm64", ["xcrun", "--sdk", simulator ? "iphonesimulator" : "iphoneos", "clang"], [...appFlags(job),
-    "-target", "arm64-apple-ios17.0" + (simulator ? "-simulator" : ""), "-fobjc-arc", join(root, "platform/course/ios/main.m"), "-framework", "UIKit"])
+    "-target", "arm64-apple-ios17.4" + (simulator ? "-simulator" : ""), "-fobjc-arc", join(root, "platform/course/ios/main.m"), "-framework", "UIKit"])
   const key = signing ? "-" + createHash("sha256").update(signing.identity).update(readFileSync(signing.profile)).digest("hex").slice(0, 16) : ""
   return whole(`${dir}${key}.app`, app => packIphone(app, dir, { name: job.name, title: job.project.display, simulator, signing }))
 }

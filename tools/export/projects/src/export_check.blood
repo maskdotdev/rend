@@ -126,10 +126,11 @@ priv fn export_opened(job: ExportJob, target: ExportTarget, info: std.json.Value
     }
 }
 
-/// Compares what was measured with the receipt. Releases from before 29 December 2026 name no compressor. Theirs packs
-/// a page a few percent larger or smaller than ours, so there these sizes only have to be close.
+/// Compares what was measured with the receipt. Releases from before 29 December 2026 name no compressor, and later ones
+/// may name an earlier one. Theirs packs a page a few percent larger or smaller than ours, so there these sizes only have
+/// to be close.
 priv fn export_measured(name: str, target: ExportTarget, info: std.json.Value, sizes: std.json.Value) fails { Invalid } {
-    let older = target.arch == "wasm32" && !has(info, "compressor")
+    let older = target.arch == "wasm32" && !export_same(field(info, "compressor"), field(sizes, "compressor"))
     for key in core_keys(sizes) {
         let wanted = field(info, key)
         if export_same(wanted, field(sizes, key)) || key == "opening" && !has(info, key) { continue }

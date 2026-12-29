@@ -1,6 +1,6 @@
 --- a/mac/shaders.metal.inc
 +++ b/mac/shaders.metal.inc
-@@ -915,7 +915,7 @@
+@@ -970,7 +970,7 @@
      } else if (clip_reject(m.clip, pt)) {
          discard_fragment();
      }

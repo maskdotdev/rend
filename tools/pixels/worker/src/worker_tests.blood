@@ -5,7 +5,6 @@ struct Clockwork { world: Vec<u32> }
 
 impl Game for Clockwork {
     fn open(words: u64) -> Self { Clockwork { world: Vec.filled(words, 0u32) } }
-    fn hash(g: Self) -> u32 { digest(g.world) }
     fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool {
         if policy == 1 && seed % 10 == 9 { return false }
         g.world[0] = seed
@@ -27,53 +26,60 @@ impl Game for Clockwork {
     }
 }
 
+layer Clockwork.Lanes: Lanes {
+    fn play(plan: Plan, board: Board) -> Lane { work<Clockwork>(plan, board, { g => digest(g.world) }) }
+}
+
 // Never ends by itself.
 struct Endless { world: Vec<u32> }
 
 impl Game for Endless {
     fn open(words: u64) -> Self { Endless { world: Vec.filled(words, 0u32) } }
-    fn hash(g: Self) -> u32 { digest(g.world) }
     fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool { g.world[0] = seed + policy; true }
     fn step(mut g: Self, policy: u32) -> bool { g.world[0] = g.world[0].wrapping_add(policy); true }
     fn outcome(g: Self) -> u32 { RUNNING }
     fn observe(g: Self, version: u32, mut fields: [u32]) -> u32 { 0 }
 }
 
+layer Endless.Lanes: Lanes {
+    fn play(plan: Plan, board: Board) -> Lane { work<Endless>(plan, board, { g => digest(g.world) }) }
+}
+
 priv fn plan(seed: u32, count: u32, jobs: u32, policy: u32) -> Plan {
     Plan { seed, count, jobs, policy, ticks: 5000, words: 3, version: 1, reductions: [.Sum, .Max, .Last], detail: true }
 }
 
-priv fn stopped(p: Plan) -> Stopped needs { std.tasks.Tasks } {
-    match try { run<Clockwork>(p)? } {
+priv fn stopped(p: Plan) -> Stopped needs { std.tasks.Tasks, Lanes } {
+    match try { run(p)? } {
         .Ok(_) => .Cancelled { completed: 0xffffffff },
         .Err(error) => error,
     }
 }
 
 test "totals and rows are the same for any number of workers" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, Clockwork.Lanes } {
         // Seeds 0 to 7 avoid the invalid outcome.
-        let one = run<Clockwork>(plan(0, 8, 1, 0))?
+        let one = run(plan(0, 8, 1, 0))?
         assert one.totals.metrics == [28, 7, 7]
         assert one.totals.runs == 8 && one.totals.wins == 3 && one.totals.losses == 5
         assert one.totals.first_win == 0 && one.totals.first_loss == 1
         assert one.totals.longest == 8 && one.totals.inputs == 36
         assert one.rows[0..6] == [WON, 1, digest([0, 1, 1]), 0, 0, 0]
         for jobs in 2..=8u32 {
-            let many = run<Clockwork>(plan(0, 8, jobs, 0))?
+            let many = run(plan(0, 8, jobs, 0))?
             assert many.rows == one.rows
             assert many.totals.metrics == one.totals.metrics
             assert many.totals.first_win == 0 && many.totals.first_loss == 1
             assert many.totals.hash == one.totals.hash && many.totals.inputs == 36
         }
-        let edge = run<Clockwork>(plan(0xffffffff, 1, 1, 0))?
+        let edge = run(plan(0xffffffff, 1, 1, 0))?
         assert edge.totals.metrics == [0xffffffff, 0xffffffff, 0xffffffff]
         assert edge.totals.first_win == 0xffffffff && edge.totals.wins == 1
     }
 }
 
 test "the lowest failing seed is reported for any number of workers" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, Clockwork.Lanes } {
         for jobs in 1..=12u32 {
             assert stopped(plan(9, 60, jobs, 1)) == .Refused { seed: 9, tick: 0, call: .Start, value: 0 }
             assert stopped(plan(19, 60, jobs, 2)) == .Refused { seed: 19, tick: 3, call: .Step, value: 0 }
@@ -86,13 +92,13 @@ test "the lowest failing seed is reported for any number of workers" {
 }
 
 test "a cancelled scope stops campaigns that would never end" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, Endless.Lanes } {
         for jobs in [1u32, 4] {
             let endless = plan(0, 4, jobs, 1)
             endless.ticks = 0xffffffff
             endless.reductions = []
             let late = try {
-                with_timeout(std.time.millis(30)) { let _ = run<Endless>(endless)? }
+                with_timeout(std.time.millis(30)) { let _ = run(endless)? }
                 false
             } catch {
                 std.tasks.Timeout { .. } => true,
@@ -109,15 +115,18 @@ struct Instant { world: Vec<u32> }
 
 impl Game for Instant {
     fn open(words: u64) -> Self { Instant { world: Vec.filled(words, 0u32) } }
-    fn hash(g: Self) -> u32 { digest(g.world) }
     fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool { policy == 0 }
     fn step(mut g: Self, policy: u32) -> bool { false }
     fn outcome(g: Self) -> u32 { WON }
     fn observe(g: Self, version: u32, mut fields: [u32]) -> u32 { 0 }
 }
 
+layer Instant.Lanes: Lanes {
+    fn play(plan: Plan, board: Board) -> Lane { work<Instant>(plan, board, { g => digest(g.world) }) }
+}
+
 test "a scope that is already cancelled starts no campaign" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, Instant.Lanes } {
         for jobs in [1u32, 4] {
             for policy in 0..2u32 {
                 let instant = plan(0, 64, jobs, policy)
@@ -127,7 +136,7 @@ test "a scope that is already cancelled starts no campaign" {
                 let _ = try {
                     with_timeout(std.time.millis(5)) {
                         while !std.tasks.scope_cancelled() {}
-                        let result = try { run<Instant>(instant)? }
+                        let result = try { run(instant)? }
                         let right = result is .Err(.Cancelled { completed: 0 })
                         answer.store(if right { 1 } else { 2 }, std.sync.Ordering.Release)
                     }
@@ -143,7 +152,6 @@ struct Astray { world: Vec<u32> }
 
 impl Game for Astray {
     fn open(words: u64) -> Self { Astray { world: Vec.filled(words, 0u32) } }
-    fn hash(g: Self) -> u32 { digest(g.world) }
     fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool { g.world[0] = 3; true }
     fn step(mut g: Self, policy: u32) -> bool { false }
     fn outcome(g: Self) -> u32 { g.world[0] }
@@ -153,25 +161,29 @@ impl Game for Astray {
     }
 }
 
+layer Astray.Lanes: Lanes {
+    fn play(plan: Plan, board: Board) -> Lane { work<Astray>(plan, board, { g => digest(g.world) }) }
+}
+
 test "an invalid outcome is refused before anything observes it" {
-    provide { std.tasks.PoolTasks } {
-        let error = try { run<Astray>(plan(5, 1, 1, 0))? }
+    provide { std.tasks.PoolTasks, Astray.Lanes } {
+        let error = try { run(plan(5, 1, 1, 0))? }
         assert error is .Err(.Refused { seed: 5, tick: 0, call: .Outcome, value: 3 })
     }
 }
 
-priv fn spent(count: u32, words: u64) -> (u64, u64) needs { std.tasks.Tasks } fails { Stopped } {
+priv fn spent(count: u32, words: u64) -> (u64, u64) needs { std.tasks.Tasks, Lanes } fails { Stopped } {
     let p = plan(0, count, 1, 0)
     p.words = words
     p.detail = false
     let allocs = std.perf.heap_allocs()
     let bytes = std.perf.heap_bytes()
-    let _ = run<Clockwork>(p)?
+    let _ = run(p)?
     (std.perf.heap_allocs() - allocs, std.perf.heap_bytes() - bytes)
 }
 
 test "a worker allocates one world and nothing more per campaign" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, Clockwork.Lanes } {
         let (allocs, bytes) = spent(1, 16384)?
         assert bytes >= 65536 && bytes < 65536 + 4096
         let (more, same) = spent(8, 16384)?

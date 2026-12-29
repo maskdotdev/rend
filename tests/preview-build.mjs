@@ -12,8 +12,8 @@ const library = process.platform === "darwin" ? ".dylib" : ".so"
 const source = "examples/wispwake/src/frame.blood"
 const shader = "engine/shaders/stage.frag"
 const materialPath = "examples/wispwake/assets/material.json"
-const NATIVE = "build wispwake.frame --dev --opt 1 --emit cdylib -o"
-const WASM = "build wispwake.frame --dev --opt 1 --target wasm32-unknown-unknown --emit cdylib -o"
+const NATIVE = "build --db .blood wispwake.frame --dev --opt 1 --emit cdylib -o"
+const WASM = "build --db .blood wispwake.frame --dev --opt 1 --target wasm32-unknown-unknown --emit cdylib -o"
 
 const fakeRend = `#!/bin/sh
 set -eu
@@ -155,7 +155,7 @@ test("a failed compile keeps its diagnostics and publishes nothing", async (t) =
   await p.put(source, "broken")
   await p.put(shader, "new shader")
   await p.put("hook", `[ $kind = native ] || { echo 'frame.blood:3: bad type' >&2; exit 1; }`)
-  await assert.rejects(p.build(), /compiler build wispwake\.frame .* failed \(exit 1\)\nframe\.blood:3: bad type/)
+  await assert.rejects(p.build(), /compiler build --db \.blood wispwake\.frame .* failed \(exit 1\)\nframe\.blood:3: bad type/)
   assert.deepEqual(await p.files(), before)
 
   // The native half succeeded, but the retry must not trust it.
