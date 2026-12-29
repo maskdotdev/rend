@@ -17,7 +17,7 @@ pub struct Rule {
     rim: bool = false, // draw the line along the rim of areas, and only on their inside. Half of the width shows, and
                        // none where two areas with a rim touch
     depth: u32 = 0, // write into the alpha of areas how far each pixel is from their rim: 254 there, and 0 so many 256ths of
-                    // a pixel away from it. All else keeps 255
+                    // a pixel away from it. Between them it falls with the root of the way. All else keeps 255
     picture: u32 = 0, // the number of a picture over the color, counted from 1
     share: u32 = 256 // how much of that picture shows, up to 256
 }

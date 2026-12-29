@@ -65,7 +65,7 @@ map.Rule { layer: "water", depth: 80 * 256 },
 map.Rule { layer: "roads", color: 0x504f47ff, width: 20 * 256 }
 ```
 
-The alpha of water is 254 right at the shore and 0 from 80 pixels on. A shader reads it with the color, leaves at once for all that is 255 and draws the rest: a line of foam at `fract(distance / 15.0 + time * 0.2)` runs towards every coast there is. What is painted later, such as a road on a bridge, takes the alpha back to 255. Pictures leave it as it is.
+The alpha of water is 254 right at the shore and 0 from 80 pixels on. It falls with the root of the distance, so it is finest where foam and shallows need it, and a shader gets the pixels back with `x * x * 80.0`, where `x` is `1.0 - alpha * 255.0 / 254.0`. It reads the alpha with the color, leaves at once for all that is 255 and draws the rest: a line of foam at `fract(distance / 15.0 + time * 0.2)` runs towards every coast there is. What is painted later, such as a road on a bridge, takes the alpha back to 255. Pictures leave it as it is.
 
 - Use one `depth` rule for all waters that touch, not one for each kind, or a thin line can show between them.
 - The distance jumps beside a bridge. Between two such pixels a smooth texture gives values that mean nothing. If the smooth and the nearest one differ by much, take the nearest.

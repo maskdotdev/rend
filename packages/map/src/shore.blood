@@ -200,13 +200,15 @@ fn Stretch.measure(t: Stretch, x: u64, y: u64, mut near: [f32]) {
 @overflow(wrap)
 fn shade(near: [f32], tints: [u32], depth: u32, inside: [u8], mut row: [u32]) {
     let steps = (tints.len() - 1).to_u32()
-    let deepest = std.num.max(depth / 16, 1)
+    let deepest = depth.to_f32() / 256.0
     for i in 0..std.num.min(row.len(), std.num.min(near.len(), inside.len())) {
         if inside[i] == 0 { continue }
-        let step = std.num.min((near[i].sqrt() * FINE + 0.5).to_u32(), steps)
+        let far = near[i].sqrt()
+        let step = std.num.min((far * FINE + 0.5).to_u32(), steps)
         let tint = tints[step.to_u64()]
         if tint != 0 { row[i] = lay(tint, partly(256, inside[i]), row[i]) }
-        if depth != 0 { row[i] = lowered(row[i], inside[i], 254 - std.num.min(step * 254 / deepest, 254)) }
+        // The root makes it finer the nearer the rim is.
+        if depth != 0 { row[i] = lowered(row[i], inside[i], (254.5 - 254.0 * std.num.min(far / deepest, 1.0).sqrt()).to_u32()) }
     }
 }
 
