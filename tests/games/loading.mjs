@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { pathToFileURL } from "node:url"
 import { pageHost } from "../../tools/lib/embed.mjs"
+import { decodePng } from "../../tools/lib/png.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { difference, loadPlaywright } from "../../tools/pixels/pictures.mjs"
 import { dev } from "./dev.mjs"
@@ -534,9 +535,19 @@ async function browser(engine, game, world) {
     replay(world, tape)
     assert.deepEqual(world.s, state)
     await compare(page)
-    if (engine.name() === "chromium") { // what --evidence and a shader that tools/shade refuses ask for
+    if (engine.name() === "chromium") { // what --evidence, the flash meter and tools that draw without a window ask for
+      // ./rend replay opens the pictures itself, in Blood.
+      writeFileSync(join(dir, "seen.walk"), bytes)
+      const drawn = JSON.parse(execFileSync(join(dir, "rend"), ["replay", game.name, "seen.walk", "--frame", "seen.png"], { cwd: dir, encoding: "utf8" }))
+      const still = decodePng(readFileSync(join(dir, "seen.png")), "seen.png")
+      assert(drawn.verified)
+      assert.deepEqual([still.width, still.height], [128, 64])
+      assert(difference(await camera(world.frame(256), 128, 64), still.data, 128).same, "./rend replay --frame drew something else")
       const { pictures } = await load("pixels/pictures"), { buffer, byteOffset, byteLength } = world.frame(256).slice()
-      const { quadCamera } = await load("pixels/camera"), frame = Buffer.from(buffer, byteOffset, byteLength), at = 4 * (18 + game.pictures.first)
+      const frame = Buffer.from(buffer, byteOffset, byteLength), at = 4 * (18 + game.pictures.first)
+      const words = list => new Uint32Array(Uint8Array.from(list).buffer)
+      // A camera lends its memory only until it draws again, and here three frames want it at once.
+      const shared = list => camera.inTurn(async () => Uint8Array.from(await camera(words(list), 128, 64)))
       const [one, two] = [at, at + 4].map(at => frame.readUInt32LE(at))
       // The third frame needs a picture in the first place that the second is just replacing. One file is a PNG and the other a
       // WebP, so either may be there first.
@@ -546,11 +557,9 @@ async function browser(engine, game, world) {
           ids.forEach((id, i) => list.writeUInt32LE(id, at + 4 * i))
           return list
         })
-        for (const list of lists) expected.push(Uint8Array.from(await camera(new Uint32Array(Uint8Array.from(list).buffer), 128, 64)))
+        for (const list of lists) expected.push(Uint8Array.from(await camera(words(list), 128, 64)))
         const draw = async present => [await present(lists[0]), ...await Promise.all(lists.slice(1).map(list => present(list)))]
-        const shared = await quadCamera(game), words = list => new Uint32Array(Uint8Array.from(list).buffer)
-        const cpu = list => shared.inTurn(async () => Buffer.from(await shared(words(list), game.width, game.height)))
-        for (const shown of [await pictures(game, draw), await draw(cpu)]) for (const [i, picture] of shown.entries()) {
+        for (const shown of [await pictures(game, draw), await pictures(game, draw, { card: true }), await draw(shared)]) for (const [i, picture] of shown.entries()) {
           for (const [n, other] of expected.entries()) assert.equal(difference(other, picture, 128).same, n === i, `frame ${i} against ${n}`)
         }
       }
