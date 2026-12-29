@@ -10,6 +10,9 @@ priv struct HtmlParts { code: Vec<u8>, images: Vec<u8>, sounds: Vec<u8>, shown: 
 /// browser has read the ones in `late`.
 priv struct HtmlFiles { text: str, late: Vec<str>, settings: std.json.Value }
 
+/// Deflates a part of a page. A preview appears while its author waits, and only a download is worth more time.
+priv fn html_squeeze(plan: HtmlPlan, raw: [u8]) -> Vec<u8> fails { Invalid } { if plan.ask.preview { html_deflate(raw) } else { html_dense(raw)? } }
+
 priv fn html_boot(early: bool) -> str { if early { "platform/web/boot-early.html" } else { "platform/web/boot.html" } }
 
 priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pages: Pages, module: str, art: str, strips: str) -> str
@@ -48,7 +51,7 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
         late = shown.late.clone()
         settings.push("pictures", shown.settings)
     }
-    if plan.baked { inline.push_str(html_atlases(pages, parts.images)?) }
+    if plan.baked { inline.push_str(html_atlases(plan, pages, parts.images)?) }
     let score = ""
     if draw_truthy(field(project, "music")) {
         let music = html_music(root, project, beside)?
@@ -65,7 +68,7 @@ priv fn html_page(root: str, dir: str, plan: HtmlPlan, imports: [HtmlImport], pa
     source.push_str("\n${path_read("$root/$HTML_UNPACK")?}".replace("\nexport ", "\n")[1..])
     source.push_str("\n")
     source.push_str(html_fill(HTML_HOST, path_read("$root/$HTML_HOST")?, html_values(plan, parts, (move settings).finish().encode(), payload.len()))?)
-    let program = html_deflate(std.bytes.of_str(html_bundle(root, dir, std.text.from_utf8_lossy(source.view_of()), html_flags(plan))?))
+    let program = html_squeeze(plan, std.bytes.of_str(html_bundle(root, dir, std.text.from_utf8_lossy(source.view_of()), html_flags(plan))?))?
     let boot = html_start(root, dir, plan, program, strips)?
 
     let values = Map.new<str, str>()
@@ -114,11 +117,11 @@ priv fn html_opening(first: str, late: Vec<str>, score: str) -> str {
 
 priv fn html_parts(root: str, plan: HtmlPlan, pages: Pages, module: str, art: str) -> HtmlParts needs { std.sys.Fs } fails { Invalid } {
     let images: Vec<u8> = if art == "" { [] } else { player_bytes(art)? }
-    if art != "" && plan.quads { images = pages_lighter(pages, images)? }
+    if art != "" && plan.quads { images = pages_lighter(pages, images, !plan.ask.preview)? }
     let heard = draw_truthy(field(plan.project, "sounds"))
     HtmlParts {
-        code: html_deflate(player_bytes(module)?), images, shown: art != "", heard,
-        sounds: if heard { html_recorded(root, field(field(plan.project, "sounds"), "recordings"))? } else { [] },
+        code: html_squeeze(plan, player_bytes(module)?)?, images, shown: art != "", heard,
+        sounds: if heard { html_squeeze(plan, html_recorded(root, field(field(plan.project, "sounds"), "recordings"))?)? } else { [] },
     }
 }
 
@@ -136,7 +139,7 @@ priv fn html_recorded(root: str, named: std.json.Value) -> Vec<u8> needs { std.s
     out.push_u32_le(names.len().to_u32())
     out.push_str(names)
     out.push_bytes(files.view_of())
-    html_deflate(out.view_of())
+    std.bytes.Bytes.into_vec(move out)
 }
 
 /// The pictures that a page loads while it runs, as files in `beside` or as elements.
@@ -205,11 +208,11 @@ priv fn html_picture_list(root: str, project: std.json.Value, pages: Pages, earl
 }
 
 /// The pages of the atlas as blocks for the graphics card.
-priv fn html_atlases(pages: Pages, images: [u8]) -> str needs { std.sys.Fs } fails { Invalid } {
+priv fn html_atlases(plan: HtmlPlan, pages: Pages, images: [u8]) -> str needs { std.sys.Fs } fails { Invalid } {
     let text = std.bytes.Bytes.new()
     let made = pages_baked(pages, packet_prefix(images)?, 1)?
     for i in 0..made.len() {
-        if !made[i].is_empty() { html_element(mut text, "application/octet-stream", "atlas$i", " data-bytes=\"${made[i].len()}\"", html_deflate(made[i])) }
+        if !made[i].is_empty() { html_element(mut text, "application/octet-stream", "atlas$i", " data-bytes=\"${made[i].len()}\"", html_squeeze(plan, made[i])?) }
     }
     std.text.from_utf8_lossy(text.view_of())
 }

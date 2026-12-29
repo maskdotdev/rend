@@ -347,6 +347,8 @@ The same export commands work for `riftfall` or `yourname`. Choose a fresh versi
 
 Each ZIP or HTML file must be smaller than 1,000,000 bytes by default. A project can set its own byte budget with `downloadLimit` in `export.json`. [Emberfall](../examples/emberfall/export.json) uses 1,835,008 bytes (1.75 MiB) to include the battlefield and sprites.
 
+An Android package has a second limit. Everything beside the game's own rules, machine code, art and icon must stay below 700,000 bytes. An export that exceeds it names the five largest parts. To see all parts of a package, which add up to the file, run `python3 tools/export/measure.py android FILE.apk --parts`. It also reads the archives of the other native targets.
+
 The export check reads the downloads, verifies their receipts, runs the packaged Wasm module and the Mac executable, and compares simulation and draw checkpoints. The live test separately checks actual Mac surfaces, Chromium and WebKit. It needs Playwright and the two browsers installed, with the test windows visible.
 
 ## Compare the players

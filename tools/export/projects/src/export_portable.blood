@@ -20,7 +20,7 @@ priv fn export_portable(job: ExportJob, target: ExportTarget, stage: str, temp: 
     let bundle = "$stage/session"
     let made = portable_bundle(job, target, bundle)?
     portable_player(job, target, bundle, "$stage/app", temp, [])?
-    let opened = export_inside(job.project, target, temp, "", made.code != "", made.stream)?
+    let opened = export_inside(job.project, target, temp, "", made.code != "", made.stream, true)?
     let files: Vec<ExportFile> = [export_file("game.wasm", made.module)]
     if !made.art.is_empty() { files.push(export_file("game.bin", made.art)) }
     for page in made.pages { files.push(page.clone()) }
@@ -303,10 +303,17 @@ priv fn portable_backdrop(page: [u8]) -> Vec<u8> fails { Invalid } {
     if page.len() < 30 || !packet_has(page, 0, "RIFF") || !packet_has(page, 8, "WEBPVP8 ") || zip_u16(page, 26) & 16383 > 4096 || zip_u16(page, 28) & 16383 > 4096 {
         fail packet_invalid("Invalid portable backdrop")
     }
+    // This kind of WebP has no alpha. A painted room needs a filter for each row to become small.
     let picture = recipe_webp("The backdrop", page)?
-    let data = std.bytes.Bytes.with_capacity(picture.pixels.len() * 4)
-    for pixel in picture.pixels { data.push_u32_le(pixel) }
-    sheet_png(picture.width, picture.height, std.bytes.Bytes.view_of(data), 4)
+    let data = std.bytes.Bytes.with_capacity(8 + picture.pixels.len() * 3)
+    data.push_u32_le(picture.width.to_u32())
+    data.push_u32_le(picture.height.to_u32())
+    for pixel in picture.pixels {
+        data.push_byte((pixel & 255).to_u8())
+        data.push_byte((pixel >> 8 & 255).to_u8())
+        data.push_byte((pixel >> 16 & 255).to_u8())
+    }
+    sheet_rows(picture.width, picture.height, png_rows(data.view_of())?, 3)
 }
 
 /// Writes the icon of an app: the picture in the game's folder, the largest one in its Mac icon or one with its first letter.

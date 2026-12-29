@@ -291,9 +291,9 @@ test "a page explains the refusals that its game can meet" {
 test "recordings travel behind a list of their names and sizes" {
     provide { std.sys.MemFs } {
         media_put("/work/a", r#"{"b.mp3":"four","c.mp3":"xyz"}"#)?
-        let packed = html_recorded("/work", html_json(r#"{"hit":"a/b.mp3","fall":"a/c.mp3"}"#))?
+        let raw = html_recorded("/work", html_json(r#"{"hit":"a/b.mp3","fall":"a/c.mp3"}"#))?
         let list = r#"[["hit",4],["fall",3]]"#
-        let raw = html_inflated(packed, 4 + list.len() + 7)
+        assert raw.len() == 4 + list.len() + 7
         assert packet_u32(raw, 0) == list.len()
         assert std.text.from_utf8_lossy(raw[4..]) == "${list}fourxyz"
     }

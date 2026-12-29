@@ -113,7 +113,7 @@ priv fn export_opened(job: ExportJob, target: ExportTarget, info: std.json.Value
         return ExportOpened { sizes: parts.sizes, module: parts.module, art: parts.art, exe: "" }
     }
     if target.player == "portable" {
-        return export_inside(job.project, target, artifact, explain_text(info, "sha256"), draw_truthy(field(info, "compiled")), false)?
+        return export_inside(job.project, target, artifact, explain_text(info, "sha256"), draw_truthy(field(info, "compiled")), false, false)?
     }
     build_make(folder)?
     let app = export_app_open(job.root, job.project, job.options.version, artifact, explain_text(info, "sha256"), folder)?

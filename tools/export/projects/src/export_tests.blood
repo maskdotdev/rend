@@ -298,6 +298,17 @@ test "artwork is the same when it shows the same" {
     assert !export_alike(block, export_block("rows", png, [], 0), true)
     assert !export_alike(block, [], true)
 
+    // A native package has its rooms without the alpha that nothing uses.
+    let dots = html_noise(32 * 32 * 3)
+    let full: Vec<u8> = []
+    for i in 0..dots.len() { full.push(dots[i]); if i % 3 == 2 { full.push(255) } }
+    let bare = sheet_png(32, 32, dots, 3)
+    let room = export_block("rows", png, sheet_png(32, 32, full, 4), 0)
+    assert bare[25] == 2
+    assert export_alike(room, export_block("rows", png, bare, 0), true)
+    dots[700] = dots[700] ^ 1
+    assert !export_alike(room, export_block("rows", png, sheet_png(32, 32, dots, 3), 0), true)
+
     let several = std.bytes.Bytes.new()
     several.push_str("RBG1")
     for word in [2u32, 3, 1] { several.push_u32_le(word) }

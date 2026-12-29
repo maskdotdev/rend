@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tools/export"))
 from player import check_player  # noqa: E402
 
-LIBRARIES = ("lib/arm64-v8a/libmain.so", "lib/arm64-v8a/libSDL3.so")
+MAIN, SDL = "lib/arm64-v8a/libmain.so", "lib/arm64-v8a/libSDL3.so"
 MAC, PHONE = "Sunskip.app/Contents/MacOS/Sunskip", "Sunskip.app/Sunskip"
 MAC_PLIST, PHONE_PLIST = "Sunskip.app/Contents/Info.plist", "Sunskip.app/Info.plist"
 
@@ -40,7 +40,7 @@ def plist(platform, title="Sunskip", form=plistlib.FMT_XML, **extra):
 ELF_ARM, ELF_X64, PE_ARM, PE_X64 = elf(183), elf(62), pe(0xAA64), pe(0x8664)
 MACH_ARM, MACH_X64 = mach_o(0x0100000C), mach_o(0x01000007)
 LIBRARY = elf(183, entry=0)
-APK = {**dict.fromkeys(LIBRARIES, LIBRARY), "classes.dex": b"dex\n039\0" + bytes(100)}
+APK = {MAIN: LIBRARY + b"\0JNI_OnLoad\0SDL_main\0", "classes.dex": b"dex\n039\0" + bytes(100)}
 PLAYERS = {
     ("linux", "arm64"): {"Sunskip": ELF_ARM},
     ("linux", "x64"): {"Sunskip": ELF_X64},
@@ -92,8 +92,8 @@ class Player(unittest.TestCase):
         self.refuse(f"{MAC!r} {x64}", "macos", "arm64", {MAC: MACH_X64})
         for target in "ios", "ios-simulator":
             self.refuse(f"{PHONE!r} {x64}", target, "arm64", {PHONE: MACH_X64})
-        for name in LIBRARIES:
-            self.refuse(f"{name!r} {x64}", "android", "arm64", {name: elf(62, entry=0)})
+        for name in MAIN, SDL:
+            self.refuse(f"{name!r} {x64}", "android", "arm64", {MAIN: LIBRARY, name: elf(62, entry=0)})
         self.refuse("processor 0x14c", "windows", "x64", {"Sunskip.exe": pe(0x14C, magic=0x10B)})
 
     def test_missing_files_are_named(self):
@@ -102,6 +102,10 @@ class Player(unittest.TestCase):
                 self.refuse(f"there is no {name!r}", target, arch, {name: None})
         self.refuse("there is no 'Wispwake'", "linux", "x64", title="Wispwake")
         self.refuse("there is no 'Sunskip'", "linux", "x64", {"Sunskip": None, "Sunskip/": b""})
+
+    def test_android_needs_sdl_in_either_place(self):
+        self.check("android", "arm64", {MAIN: LIBRARY, SDL: LIBRARY})  # An older package.
+        self.refuse(f"there is no {SDL!r}", "android", "arm64", {MAIN: LIBRARY})
 
     def test_unix_players_need_the_executable_bit(self):
         for target, arch in PLAYERS:
@@ -113,7 +117,7 @@ class Player(unittest.TestCase):
             ("linux", "x64", "Sunskip", "not a 64-bit ELF", ELF_X64[:63], MACH_X64, elf(62, bits=1)),
             ("windows", "x64", "Sunskip.exe", "not a Windows executable", PE_X64[:140], PE_X64[:40], ELF_X64),
             ("macos", "arm64", MAC, "not a 64-bit Mach-O", MACH_ARM[:31], ELF_ARM, b"\xca\xfe\xba\xbe" + bytes(60)),
-            ("android", "arm64", LIBRARIES[0], "not a 64-bit ELF", LIBRARY[:20], MACH_ARM),
+            ("android", "arm64", MAIN, "not a 64-bit ELF", LIBRARY[:20], MACH_ARM),
             ("android", "arm64", "classes.dex", "not Android bytecode", b"dex\n039", b"PK\3\4" + bytes(60)),
         ]
         for target, arch, name, reason, *bad in cases:
@@ -123,7 +127,7 @@ class Player(unittest.TestCase):
     def test_the_wrong_kind_of_binary_is_refused(self):
         self.refuse("not an executable", "linux", "x64", {"Sunskip": elf(62, kind=1)})
         self.refuse("not an executable", "linux", "x64", {"Sunskip": elf(62, entry=0)})
-        self.refuse("not a shared library", "android", "arm64", {LIBRARIES[1]: elf(183, kind=2)})
+        self.refuse("not a shared library", "android", "arm64", {MAIN: elf(183, kind=2)})
         self.refuse("is a DLL", "windows", "x64", {"Sunskip.exe": pe(0x8664, flags=0x2022)})
         self.refuse("not PE32+", "windows", "x64", {"Sunskip.exe": pe(0x8664, magic=0x10B)})
         self.refuse("not an executable", "macos", "arm64", {MAC: mach_o(0x0100000C, kind=6)})

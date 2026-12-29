@@ -2,8 +2,9 @@
 // packages of a game need is read: one volume, stored or deflated files and less than 4 GiB.
 namespace projects
 
-/// One file or folder. `at` is where its packed bytes begin and `mode` the file mode that a Unix program gave it.
-priv struct ZipEntry { name: str, method: u64, mode: u64, crc: u32, packed: u64, size: u64, at: u64 }
+/// One file or folder. `head` is where it begins, `at` where its packed bytes do and `mode` the file mode that a Unix
+/// program gave it.
+priv struct ZipEntry { name: str, method: u64, mode: u64, crc: u32, packed: u64, size: u64, head: u64, at: u64 }
 
 priv const ZIP_END: u64 = 22
 priv const ZIP_HEAD: u64 = 46
@@ -66,7 +67,7 @@ priv fn zip_entry(data: [u8], at: u64, named: u64, until: u64) -> ZipEntry fails
     if from + packed > until || method == 0 && packed != size || data[head + ZIP_LOCAL..head + ZIP_LOCAL + named] != raw {
         fail Invalid { message: "'$name' differs from its entry in the ZIP" }
     }
-    ZipEntry { name, method, mode: packet_u32(data, at + 38) >> 16, crc: std.bytes.load_u32_le(data, at + 16), packed, size, at: from }
+    ZipEntry { name, method, mode: packet_u32(data, at + 38) >> 16, crc: std.bytes.load_u32_le(data, at + 16), packed, size, head, at: from }
 }
 
 /// Unpacks one entry and checks it.
