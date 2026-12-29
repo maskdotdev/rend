@@ -1,5 +1,5 @@
-// ./rend export: makes the packages of a release, writes their receipts and says how large they are. Pages are made and
-// opened here. What only the programs of a platform can pack goes through tools/export/players.mjs.
+// ./rend export: makes the packages of a release, writes their receipts and says how large they are. Pages and
+// Mac apps are made and opened here. The portable player and compact cartridges go through tools/export/players.mjs.
 namespace projects
 
 priv const EXPORT_FORMAT: str = "rend.export.1"
@@ -21,7 +21,7 @@ priv fn export_command(root: str, cwd: str, args: [str]) -> u8
             if message != "" { std.sys.Stdio.eprintln("rend export: $message") }
             1
         },
-        std.sys.IoError { .. } => 2,
+        std.sys.IoError { kind, path } => path_stopped(kind, path),
     }
 }
 
@@ -123,7 +123,7 @@ priv fn export_ask(root: str, op: str, ask: std.json.Value, folder: str, aloud: 
     needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
     let node = art_node()
     if node == "" {
-        fail Invalid { message: "Only web and online exports of a session work without Node.js. Install version 22.16 or newer for this one." }
+        fail Invalid { message: "Only web, online and Apple silicon exports of a session work without Node.js. Install version 22.16 or newer for this one." }
     }
     let file = "$folder/$op.json"
     build_write(file, ask.encode())?
@@ -141,7 +141,8 @@ priv fn export_ask(root: str, op: str, ask: std.json.Value, folder: str, aloud: 
         return .Null
     }
     let answer = std.json.Value.parse(done.stdout) ?? .Null
-    if has(answer, "error") { fail Invalid { message: explain_text(answer, "error") } }
+    let reason = explain_text(answer, "error")
+    if reason != "" { fail Invalid { message: reason } }
     if !fine || !answer.is_object() { fail Invalid { message: "$EXPORT_PLAYERS stopped during $op" } }
     answer
 }
@@ -244,7 +245,7 @@ priv fn export_pack(job: ExportJob, target: ExportTarget, kind: str) -> std.json
     let temp = "$stage/$name"
     let content = if kind == "session" { content_digest(job.root, job.source)? } else { "" }
     let pace: Option<std.json.Value> = if job.options.pace > 0 { .Some(export_stopwatch(job.options.pace, content)?) } else { .None }
-    let sizes = if kind == "session" && target.arch == "wasm32" { export_page(job.root, job.project, target.name, job.options.version, temp)? }
+    let sizes = if kind == "session" && target.player != "portable" { export_plain(job.root, job.project, target.name, job.options.version, temp)? }
         else { export_native(job, target, pace, stage, temp)? }
     // Somebody may have saved a file while this packed. Then the receipt would vouch for another game.
     if content != "" && content_digest(job.root, job.source)? != content {
@@ -329,6 +330,12 @@ priv fn export_same(one: std.json.Value, two: std.json.Value) -> bool {
     one.encode() == two.encode()
 }
 
+/// Makes a package that needs no adapter.
+priv fn export_plain(root: str, project: std.json.Value, target: str, version: u64, temp: str) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    if target == "macos" { export_app(root, project, version, temp)? } else { export_page(root, project, target, version, temp)? }
+}
+
 /// Packs a page, or a folder with one, and opens it again. Returns its measurements.
 priv fn export_page(root: str, project: std.json.Value, target: str, version: u64, temp: str) -> std.json.Value
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
@@ -389,16 +396,17 @@ priv fn export_native(job: ExportJob, target: ExportTarget, pace: Option<std.jso
     export_ask(job.root, if job.bundle == "" { "session" } else { "cartridge" }, (move ask).finish(), stage, false)?
 }
 
-/// What the site and the tests ask for: one page without a release around it. `page-export TARGET VERSION FILE` writes
-/// one and `page-check TARGET VERSION FILE [HASH] [FOLDER]` opens one, and leaves its game in a folder. Both answer
-/// with the measurements.
+/// What the site and the tests ask for: one page or Mac app without a release around it. `page-export TARGET VERSION FILE`
+/// writes one and `page-check TARGET VERSION FILE [HASH] [FOLDER]` opens a page, and leaves its game in a folder. Both
+/// answer with the measurements.
 priv fn export_request(root: str, cwd: str, op: str, args: [str]) -> str
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid } {
-    if args.len() < 3 || args.len() > 5 || export_arches(args[0]) != ["wasm32"] { fail Invalid { message: USAGE } }
+    let mac = args.len() > 0 && args[0] == "macos" && op == "page-export"
+    if args.len() < 3 || args.len() > 5 || !mac && export_arches(args[0]) != ["wasm32"] { fail Invalid { message: USAGE } }
     let version = export_whole(args[1], 99999999) ?? fail Invalid { message: "Expected a version" }
     let project = player_settings()?
     let file = path_resolve(cwd, args[2])
-    if op == "page-export" { return export_page(root, project, args[0], version, file)?.encode() }
+    if op == "page-export" { return export_plain(root, project, args[0], version, file)?.encode() }
     let parts = export_open(project, args[0], version, file, if args.len() > 3 { args[3].clone() } else { "" })?
     if args.len() > 4 {
         let folder = path_resolve(cwd, args[4])

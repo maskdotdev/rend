@@ -29,8 +29,8 @@ priv struct PictureShot {
 /// differently explains more.
 priv struct PictureReel { seat: RunsSeat, view: PictureView, tick: u64 = 0, next: u64 = 0, part: u64 = 0, trouble: str = "" }
 
-/// How a recording ended.
-priv struct PictureEnd { outcome: str, metrics: Vec<u32>, hash: u32 }
+/// How a recording ended. `flags` are those of the session, which only a whole one has.
+priv struct PictureEnd { outcome: str, metrics: Vec<u32>, hash: u32, flags: u32 }
 
 /// Why a game's own drawing was refused, by the word that it leaves behind.
 priv fn picture_refused(why: u64) -> str {
@@ -166,5 +166,6 @@ priv fn picture_end(m: WasmModule, mut reel: PictureReel, tape: Recording) -> Pi
     let hash = runs_hash(reel.seat)
     if hash != tape.final_hash { fail Invalid { message: PICTURE_DIVERGED } }
     if reel.trouble != "" { fail Invalid { message: reel.trouble.clone() } }
-    PictureEnd { outcome: runs_outcome(m, mut reel.seat)?, metrics: runs_observe(m, mut reel.seat)?, hash }
+    let flags = module_word(reel.seat.machine.memory, reel.seat.room.answer.at, 0).to_u32()
+    PictureEnd { outcome: runs_outcome(m, mut reel.seat)?, metrics: runs_observe(m, mut reel.seat)?, hash, flags }
 }
