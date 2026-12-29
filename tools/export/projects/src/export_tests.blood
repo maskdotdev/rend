@@ -1,5 +1,5 @@
 // The packages in here are put together by hand, so that a mistake in what writes them cannot hide one in what opens
-// them. tests/export-cli.mjs and tests/games/describe.mjs run the whole command.
+// them. tests/export-cli.mjs and tools/checks/src/describe.blood run the whole command.
 namespace projects
 
 priv fn export_told(line: str, system: str, arch: str) -> str {

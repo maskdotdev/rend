@@ -245,7 +245,14 @@ async function commands({ wasm, headless }, { trials, workerFiles }) {
 
   const config = "examples/comet/export.json", source = readFileSync(join(dir, config), "utf8")
   assert.equal(project.downloadLimit, 1_000_000)
+  // The JS host asks the executable that the launcher chose, and reads the settings anew every time.
+  const { cachedResolver } = await load("tools/export/resolver.mjs")
+  assert.equal(cachedResolver(), (await rend("projects-path")).trimEnd())
   try {
+    put(config, source.replace('"width":32', '"width":64'))
+    assert.equal(readProject("comet").width, 64)
+    put(config, '{\n  "width": }')
+    assert.throws(() => readProject("comet"), /export\.json — .*line 2 column \d+/)
     put(config, JSON.stringify({ ...JSON.parse(source), downloadLimit: -1 }))
     assert.throws(() => readProject("comet"), /download limit/)
     put(config, JSON.stringify({ ...JSON.parse(source), downloadLimit: 100 }))

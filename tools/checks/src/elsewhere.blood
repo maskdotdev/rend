@@ -1,0 +1,191 @@
+// ./tools/checks/run elsewhere
+// Keeps the Moth in a repository of its own outside this one, in a folder with another name, and uses it from there with every
+// command. Nothing may be written into its folder, and nothing in a download may tell where it was.
+namespace checks
+
+priv const LUCK: str = "namespace luck\n\npub fn long() -> u32 { 1800 }\n"
+
+priv fn elsewhere(root: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let b = bench_open(root, "elsewhere", false)?
+    defer bench_close(b)
+    let name = b.unique("moth")?
+    b.home = b.kept("night garden")
+    settled(b, name)?
+    found(b, name)?
+    let before = own_files(b)?
+    all { terminal(b, name)?, downloads(b, name)? }
+    pages(b, name)?
+    patched(b)?
+    need(own_files(b)? == before, "A command wrote into the game's folder")?
+    say("Tested, played, checked, patched, exported, edited and shared a game in its own repository.")
+}
+
+/// All files of the game but those of Git.
+priv fn own_files(b: Bench) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { Wrong } {
+    let own: Vec<(str, Vec<u8>)> = []
+    for one in everything(b.home)? { if !one.0.starts_with(".git") { own.push(one.clone()) } }
+    own
+}
+
+/// The rules use a second package that lives in the same folder.
+priv fn settled(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let luck = r#"Dep { name: "luck", source: .Path { path: "luck" } }"#
+    write("${b.home}/package.blood", "Package { name: \"$name\", caps: [], deps: [Dep { name: \"rend\" }, $luck] }\n")?
+    write("${b.home}/luck/package.blood", "Package { name: \"luck\", caps: [], deps: [] }\n")?
+    write("${b.home}/luck/src/luck.blood", LUCK)?
+    write("${b.home}/export.json", block(b.root, "export.json")?)?
+    for file in ["src/moth.blood", "src/moth_tests.blood"] {
+        write("${b.home}/$file", block(b.root, file)?.replace("namespace moth", "namespace $name").replace("w.tick == LONG", "w.tick == luck.long()"))?
+    }
+    try { std.sys.Fs.make_dir_all(b.kept("runs"))? } catch { e => fail file_trouble(e) }
+    need(ran("/usr/bin/git", ["init", "-q", b.home.clone()], b.outside, [])?.code == 0, "Git made no repository")?
+}
+
+/// Which files belong to the game, and what is refused before any build.
+priv fn found(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let project = b.project(b.home)?
+    same(text(project, "name")?, name, "The name")?
+    same(b.ask(["find", "${b.root}/examples/quiver"], "")?, b.ask(["find", "quiver"], "")?, "A game by its folder")?
+    let sources: Vec<str> = ["sources", name.clone(), text(project, "home")?, "game"]
+    let packages = at(parsed(b.ask(sources, "")?)?, "packages")?
+    let homes: Vec<str> = []
+    for i in 0..packages.len() { homes.push(text(packages, "$i.home")?) }
+    need(homes.len() == 3 && homes[0].ends_with("/night garden") && homes[1] == "engine" && homes[2].ends_with("/night garden/luck"),
+        "The game is made of ${std.text.join(homes, ", ")}")?
+
+    let manifest = read("${b.home}/package.blood")?
+    wrong_manifest(b, sources, manifest.replace(name, "quiver"), "has the name of examples/quiver")?
+    wrong_manifest(b, sources, manifest.replace(name, "Moth"), "needs a lowercase name")?
+    // The name can stand anywhere in the record.
+    write("${b.home}/package.blood", "// name: \"old\"\n${manifest.replace("name: \"$name\", ", "").replace("] }\n", "], name: \"$name\" }\n")}")?
+    same(text(b.project(b.home)?, "name")?, name, "A name at the end of the record")?
+    copied("${b.home}/luck", b.kept("luck"))?
+    wrong_manifest(b, sources, manifest.replace(r#"path: "luck""#, r#"path: "../luck""#), "must be in this repository or the game's folder")?
+    let link = "${b.home}/src/link.blood"
+    need(ran("/bin/ln", ["-s", b.kept("luck/src/luck.blood"), link.clone()], b.outside, [])?.code == 0, "Cannot make a link")?
+    let linked = b.asked(sources, "")?
+    need(linked.code != 0 && in_order(linked.err, ["link.blood must be ", " without links"]), "A link is no source: ${linked.err}")?
+    try { std.sys.Fs.remove(link)? } catch { e => fail file_trouble(e) }
+    let nothing = b.asked(["game", b.outside.clone()], "")?
+    need(nothing.code != 0 && in_order(nothing.err, ["There is no game at ", "package.blood"]), "An empty folder is a game: ${nothing.err}")?
+
+    let twin = b.kept("Twin")
+    copied(b.home, twin)?
+    let both = b.asked(["select", b.home.clone(), twin.clone()], "")?
+    need(both.code != 0 && both.err.contains("are both called"), "Two games have one name: ${both.err}")?
+    same(parsed(b.ask(["select", b.home.clone(), b.home.clone(), "quiver"], "")?)?.len(), 3, "The games of a selection")?
+    // A folder can start with a capital letter, and the launcher still knows it for a game.
+    b.refuses(["live", "Twin/.", "status"], "Start ./rend dev Twin/. --paused first")?
+    try { std.sys.Fs.remove_tree(twin)? } catch { e => fail file_trouble(e) }
+}
+
+priv fn wrong_manifest(b: Bench, sources: [str], text: str, says: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let file = "${b.home}/package.blood"
+    let before = read(file)?
+    write(file, text)?
+    let game = b.asked(["game", b.home.clone()], "")?
+    let done = if game.code == 0 { b.asked(sources, "")? } else { game }
+    write(file, before)?
+    need(done.code != 0 && done.err.contains(says), "This manifest should be refused with '$says': $text ${done.err}")?
+}
+
+priv fn terminal(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let tested = b.rend(["test", ".", "--format=compact"])?
+    need(tested.contains("executed=1 passed=1"), tested)?
+    let tape = b.kept("runs/first.moth")
+    let played = b.report(["playtest", ".", "--policy", "dodger", "--seed", "1", "--save", tape.clone()])?
+    same(text(played, "game")?, name, "The game that was played")?
+    let (shown, seen, _, many, checked) = all {
+        b.report(["replay", ".", tape.clone(), "--sheet", b.kept("runs/sheet.png")])?,
+        b.report(["inspect", b.home.clone(), tape.clone(), "--at", "20", "--json"])?,
+        b.report(["fork", ".", tape.clone(), "--at", "200", "--keys", "ArrowLeft", "--policy", "dodger", "--save", b.kept("runs/other.moth")])?,
+        b.report(["playtest", ".", "--policy", "dodger", "--trials", "20"])?,
+        b.report(["check", ".", "--json"])?
+    }
+    same(count(shown, "hash")?, count(played, "hash")?, "The end of the recording")?
+    same(count(seen, "at.tick")?, 20, "The moment that was asked for")?
+    same(count(many, "runs")?, 20, "The number of runs")?
+    need(yes(checked, "passed")?, checked.encode())?
+}
+
+/// A patch counts from the game's folder, as Git in its own repository writes it.
+priv fn patched(b: Bench) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let rules = "${b.home}/src/moth.blood"
+    let before = read(rules)?
+    let git: Vec<str> = ["-C", b.home.clone()]
+    for more in [["add", "-A"].to_vec(), ["diff", "--no-color", "--no-ext-diff", "--no-prefix", "--src-prefix=a/", "--dst-prefix=b/"].to_vec()] {
+        let args = git.clone()
+        for word in more { args.push(word.clone()) }
+        let done = ran("/usr/bin/git", args, b.outside, [])?
+        need(done.code == 0, "git ${spoken(args)}: ${done.err}")?
+        if more[0] == "add" { edited(rules, "REACH: i32 = 9", "REACH: i32 = 12")? } else { write(b.kept("runs/reach.patch"), done.out)? }
+    }
+    write(rules, before)?
+    need(in_order(read(b.kept("runs/reach.patch"))?, ["--- a/src/moth.blood\n+++ b/src/moth.blood\n", "+const REACH: i32 = 12"]), "Git wrote no patch")?
+    let batch: Vec<str> = ["playtest", ".", "--policy", "still", "--trials", "50"]
+    let other = batch.clone()
+    other.push("--patch")
+    other.push(b.kept("runs/reach.patch"))
+    let (plain, wider) = all { b.report(batch)?, b.report(other)? }
+    need(at(plain, "metrics")?.encode() != at(wider, "metrics")?.encode(), "The patch changed no run")?
+    need(read(rules)? == before, "A patch was applied to the game")?
+}
+
+/// No file of an export says where the game was, and the same files inside this repository make the same module.
+priv fn downloads(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let made = b.report(["export", ".", "--version", "1", "--json"])?
+    let page = text(made, "exports.0.artifact")?
+    need(page.starts_with("${b.root}/.rend/exports/$name/"), "The export went to $page")?
+    let _ = b.report(["export", "check", ".", "--version", "1", "--json"])?
+    let own = b.outside[(b.outside.rfind("/") ?? 0) + 1..].clone()
+    for file in [page, text(made, "exports.0.receipt")?] {
+        let held = std.text.from_utf8_lossy(bytes_of(file)?)
+        for place in [own.clone(), "night garden"] { need(!held.contains(place), "$file says where the game was")? }
+    }
+    let copy = "${b.root}/.rend/qa/$name"
+    try { std.sys.Fs.make_dir_all("${b.root}/.rend/qa")? } catch { e => fail file_trouble(e) }
+    copied(b.home, copy)?
+    let _ = try std.sys.Fs.remove_tree("$copy/.git")
+    let one = b.module(b.project(b.home)?, false)?
+    let two = b.module(b.project(copy)?, false)?
+    need(bytes_of("$one/game.wasm")? == bytes_of("$two/game.wasm")?, "The module depends on where the game is")?
+}
+
+priv fn pages(b: Bench, name: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let rules = "${b.home}/src/moth.blood"
+    let luck = "${b.home}/luck/src/luck.blood"
+    let before = read(rules)?
+    {
+        let dev = b.serve(["dev", ".", "--target", "web", "--no-open", "--paused", "--seed", "3"])?
+        defer serving_leave(move dev)
+        let url = dev.starts("http:")?.split(" ")[0].clone()
+        let status = "${origin(url)}/preview"
+        let _ = fetched(b, url)?
+        let first = served(b, status)?
+        // Nobody has the page open, so the command finds the preview by the game's folder.
+        let marked = false
+        for one in std.sys.Fs.list("${b.root}/.rend/pixels") ?? [] { if one.name.starts_with(".live-$name.") { marked = true } }
+        need(marked, "Nothing tells ./rend live of this preview")?
+        edited(rules, "0x141832ff", "0x182034ff")?
+        let second = revised(b, status, first)?
+        write(luck, LUCK.replace("1800", "900"))?
+        let third = revised(b, status, second)?
+        need(third != first, "An edit of the second package changed nothing")?
+        write(rules, before)?
+        write(luck, LUCK)?
+        // Each save can be served on its own.
+        let now = revised(b, status, third)?
+        if now != first { now = revised(b, status, now)? }
+        same(now, first, "The revision after both edits were undone")?
+    }
+    let asleep = ran("${b.root}/rend", ["live", ".", "status"], b.home, [])?
+    need(asleep.code != 0 && asleep.err.contains("No active preview for $name. Start ./rend dev . --paused first"), "Without a preview: ${asleep.err}")?
+    let share = b.serve(["share", ".", "--port", "0"])?
+    defer serving_leave(move share)
+    let shared = share.starts("http:")?.split(" ")[0].clone()
+    let _ = share.starts("Ready: $name")?
+    need(fetched(b, "$shared/$name/")?.contains("\"game\":\"$name\""), "The shared page is of another game")?
+    let runs = b.rend(["runs", "."])?
+    need(in_order(runs, ["Nobody has played $name ", " ./rend share '${b.home}'"]), "Without players: $runs")?
+}

@@ -115,56 +115,18 @@ priv fn wrong_setting(b: Bench, folder: str, settings: str) needs { std.sys.Fs, 
 
 // ---- The preview ----
 
-/// A command that keeps running and says a line of JSON whenever something happened.
-pub struct Preview { child: std.sys.IoChild, got: std.bytes.Bytes = std.bytes.Bytes.new() }
-
-pub fn Preview.said(mut p: Preview) -> std.json.Value needs { std.sys.Clock } fails { Wrong } {
-    let until = std.sys.Clock.now() + 120 * CHROMIUM_SECOND
-    loop {
-        let held = std.text.from_utf8_lossy(p.got.view_of())
-        if held.contains("\n") {
-            let end = held.find("\n") ?? 0
-            p.got = std.bytes.Bytes.new()
-            p.got.push_str(held[end + 1..])
-            break parsed(held[..end])?
-        }
-        let now = std.sys.Clock.now()
-        let more = if now >= until { 0 } else { p.child.read_stdout_within(mut p.got, until - now) ?? 0 }
-        need(more > 0, "The preview said nothing more")?
-    }
-}
-
-priv fn preview_leave(move p: Preview) needs { std.sys.Process } {
-    let Preview { child, .. } = move p
-    // As Ctrl-C does.
-    let _ = try std.sys.Process.kill(child.pid().to_u64(), 2)
-    if (child.wait_within(10 * CHROMIUM_SECOND) ?? .None).is_some() { let _ = child.close_exit() ?? .Unknown } else { child.abort() }
-}
-
-priv fn fetched(b: Bench, url: str) -> str needs { std.sys.Process } fails { Wrong } {
-    let got = ran("/usr/bin/curl", ["-fsS", "--max-time", "20", url.clone()], b.outside, [])?
-    need(got.code == 0, "$url: ${got.err}")?
-    got.out
-}
-
 /// The preview keeps the last game that worked, and takes the repaired one.
 priv fn preview(b: Bench, folder: str, rules: str, line: u64, good: str, broken: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Wrong } {
-    let cmd = std.sys.command("${b.root}/rend")
-    for word in ["dev", folder.clone(), "--target", "web", "--no-open", "--json"] { std.sys.arg(mut cmd, word) }
-    std.sys.in_dir(mut cmd, b.outside)
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
-    let child = try { std.sys.spawn_io(cmd, options)? } catch { e => fail file_trouble(e) }
-    let p = Preview { child: move child }
-    defer preview_leave(move p)
-    let opened = p.said()?
+    let p = b.serve(["dev", folder.clone(), "--target", "web", "--no-open", "--json"])?
+    defer serving_leave(move p)
+    let opened = parsed(p.line()?)?
     need(yes(opened, "ok")?, opened.encode())?
     same(text(opened, "game")?, folder, "The game of the preview")?
     let url = text(opened, "url")?
     let revision = at(opened, "revision")?.encode()
-    let origin = url.split("/")
-    let status = "${origin[0]}//${origin[2]}/preview"
+    let status = "${origin(url)}/preview"
     write(rules, broken)?
-    let refused = p.said()?
+    let refused = parsed(p.line()?)?
     need(at(refused, "ok")?.as_bool() == .Some(false), refused.encode())?
     same(at(refused, "revision")?.encode(), revision, "The revision after a mistake")?
     same(text(refused, "file")?, rules, "The file that the preview names")?
@@ -173,9 +135,5 @@ priv fn preview(b: Bench, folder: str, rules: str, line: u64, good: str, broken:
     same(at(parsed(fetched(b, status)?)?, "revision")?.encode(), revision, "The revision that is served")?
     let _ = fetched(b, url)?
     write(rules, renumber(good, "GLIDE: i32 = ", "1500")?)?
-    let until = std.sys.Clock.now() + 60 * CHROMIUM_SECOND
-    while at(parsed(fetched(b, status)?)?, "revision")?.encode() == revision {
-        need(std.sys.Clock.now() < until, "The repaired game never came")?
-        std.sys.Clock.sleep(std.time.millis(50))
-    }
+    let _ = revised(b, status, revision)?
 }

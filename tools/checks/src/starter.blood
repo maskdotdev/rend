@@ -214,11 +214,7 @@ priv fn variant(b: Bench, first: StarterRun, standard: StarterPage, tier: str, c
 // ---- The five edits of "Change something" ----
 
 /// Changes the text of a file as the guide says, and fails when the guide no longer fits the file.
-priv fn edit(b: Bench, file: str, from: str, to: str) needs { std.sys.Fs } fails { Wrong } {
-    let now = read("${b.home}/$file")?
-    need(now.contains(from), "$file has no $from")?
-    write("${b.home}/$file", now.replace(from, to))?
-}
+priv fn edit(b: Bench, file: str, from: str, to: str) needs { std.sys.Fs } fails { Wrong } { edited("${b.home}/$file", from, to)? }
 
 priv fn changed(b: Bench, first: StarterRun) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
     edit(b, "src/lantern.blood", "GLIDE: i32 = 1180", "GLIDE: i32 = 1500")?

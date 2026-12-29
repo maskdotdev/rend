@@ -72,7 +72,7 @@ cd ../moth && ../rend/rend playtest . --policy dodger --seed 1
 - A patch from `tune` counts from the game's folder, so its own Git can apply it.
 - Compact cartridges and [signed updates](#build-and-update) stay in this repository for now.
 
-`node tests/games/elsewhere.mjs` uses a game this way with every command.
+`./tools/checks/run elsewhere` uses a game this way with every command.
 
 ## Play, inspect and change one input
 
@@ -360,7 +360,7 @@ The first visit fetches the page, code and packed art. Together they must fit `d
 ## Keep the paths together
 
 - `node tests/games/contract.mjs NAME...` checks only those games, so several can run side by side.
-- `node --test tests/games/describe.mjs` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
+- `./tools/checks/run describe` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
 - `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
 - `./tools/check-games --full` compares single runs and parallel workers, and requires the same picture from all three renderers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
 - `node tests/games/pictures.mjs` compares pictures from the terminal with Chromium, for every game that draws packets.

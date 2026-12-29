@@ -16,6 +16,11 @@ priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write
 
 // ---- Text and files ----
 
+priv fn has(words: [str], word: str) -> bool {
+    for one in words { if one == word { return true } }
+    false
+}
+
 /// Whether all of these are in the text, one after the other.
 priv fn in_order(text: str, parts: [str]) -> bool {
     let at = 0u64
@@ -50,8 +55,19 @@ priv fn bytes_of(file: str) -> Vec<u8> needs { std.sys.Fs } fails { Wrong } {
     try { std.sys.Fs.read(file)? } catch { e => fail file_trouble(e) }
 }
 
+/// Puts `to` in place of a text that has to be in the file.
+priv fn edited(file: str, from: str, to: str) needs { std.sys.Fs } fails { Wrong } {
+    let now = read(file)?
+    need(now.contains(from), "$file has no $from")?
+    write(file, now.replace(from, to))?
+}
+
+/// Writes a file, and the folders above it when they are missing.
 priv fn write(file: str, text: str) needs { std.sys.Fs } fails { Wrong } {
-    try { std.sys.Fs.write(file, std.bytes.of_str(text))? } catch { e => fail file_trouble(e) }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.Fs.write(file, std.bytes.of_str(text))?
+    } catch { e => fail file_trouble(e) }
 }
 
 priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
@@ -80,6 +96,8 @@ priv fn at(report: std.json.Value, place: str) -> std.json.Value fails { Wrong }
     here
 }
 
+priv fn lacks(report: std.json.Value, key: str) -> bool { let _ = report.get_view(key) ?? return true; false }
+
 priv fn text(report: std.json.Value, place: str) -> str fails { Wrong } {
     at(report, place)?.as_str() ?? fail Wrong { message: "$place is no text in ${report.encode()}" }
 }
@@ -102,7 +120,7 @@ priv fn parsed(said: str) -> std.json.Value fails { Wrong } {
 
 priv fn spoken(args: [str]) -> str { std.text.join(args.to_vec(), " ") }
 
-priv struct Ran { code: u64, out: str, err: str }
+pub struct Ran { code: u64, out: str, err: str }
 
 /// Runs a program to its end. `env` holds NAME=VALUE for this one alone.
 priv fn ran(program: str, args: [str], cwd: str, env: [str]) -> Ran needs { std.sys.Process } fails { Wrong } {
@@ -116,10 +134,23 @@ priv fn ran(program: str, args: [str], cwd: str, env: [str]) -> Ran needs { std.
     Ran { code, out: done.stdout, err: done.stderr }
 }
 
+/// Copies a folder with all that is in it to a place that does not exist yet.
+priv fn copied(from: str, to: str) needs { std.sys.Process } fails { Wrong } {
+    let done = ran("/bin/cp", ["-R", from.clone(), to.clone()], "/", [])?
+    need(done.code == 0, "Cannot copy $from: ${done.err}")?
+}
+
 /// One new game and where the check keeps what it makes. `made` are the names of its games, which own folders in .rend.
 pub struct Bench { root: str, outside: str, home: str, name: str, browser: bool, made: Vec<str> }
 
 pub fn Bench.kept(b: Bench, file: str) -> str { "${b.outside}/$file" }
+
+/// A name that nothing else has. What ./rend builds under it goes when the check ends.
+pub fn Bench.unique(mut b: Bench, prefix: str) -> str needs { std.sys.Random } fails { Wrong } {
+    let name = "${prefix}_${random_mark()?}"
+    b.made.push(name.clone())
+    name
+}
 
 /// What ./rend prints when it is called in the folder of the game. It has to work.
 pub fn Bench.rend(b: Bench, args: [str]) -> str needs { std.sys.Process } fails { Wrong } {
@@ -142,6 +173,13 @@ priv fn refusal(args: [str], done: Ran) -> std.json.Value fails { Wrong } {
     problem
 }
 
+/// The same for people: the command has to fail and say this.
+pub fn Bench.refuses(b: Bench, args: [str], cause: str) needs { std.sys.Process } fails { Wrong } {
+    let done = ran("${b.root}/rend", args, b.outside, [])?
+    need(done.code != 0, "./rend ${spoken(args)} did not fail")?
+    need(done.err.contains(cause), "./rend ${spoken(args)} should say '$cause' and says ${done.err}")?
+}
+
 /// The same for a command that also tells people the cause as text.
 pub fn Bench.explained(b: Bench, args: [str], env: [str]) -> std.json.Value needs { std.sys.Process } fails { Wrong } {
     let done = ran("${b.root}/rend", args, b.outside, env)?
@@ -159,8 +197,12 @@ pub fn Bench.shell(b: Bench, line: str) -> str needs { std.sys.Process } fails {
     done.out
 }
 
+priv fn random_mark() -> str needs { std.sys.Random } fails { Wrong } {
+    std.enc.hex_str(std.sys.Random.bytes(5) ?? fail Wrong { message: "This computer gave no random numbers" })
+}
+
 priv fn bench_open(root: str, prefix: str, browser: bool) -> Bench needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Wrong } {
-    let mark = std.enc.hex_str(std.sys.Random.bytes(5) ?? fail Wrong { message: "This computer gave no random numbers" })
+    let mark = random_mark()?
     let made = "${std.sys.temp_dir()}/rend-$prefix-$mark"
     // A Mac's temporary folder is behind a link, and reports name the real place.
     let outside = try { std.sys.Fs.create_dir_mode(made, 448)?; std.sys.Fs.resolve(made)? } catch { e => fail file_trouble(e) }

@@ -15,8 +15,8 @@ for option do
     esac
 done
 node tests/games/contract.mjs "$@"
-node --test tests/games/describe.mjs
-node tests/games/elsewhere.mjs
+./tools/checks/run describe
+./tools/checks/run elsewhere
 for test in messages facts screen fingers wheel; do
     if "$live"; then node "tests/games/$test.mjs" --browser --portable
     else node "tests/games/$test.mjs"

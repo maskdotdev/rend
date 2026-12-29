@@ -1,0 +1,71 @@
+// Commands that keep running, such as ./rend dev and ./rend share, and the pages that they serve.
+namespace checks
+
+priv const SECOND: u64 = 1000000000
+
+pub struct Serving { child: std.sys.IoChild, got: std.bytes.Bytes = std.bytes.Bytes.new(), said: str = "" }
+
+/// Starts ./rend in the folder of the game, or beside it when there is none yet.
+pub fn Bench.serve(b: Bench, args: [str]) -> Serving needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let cmd = std.sys.command("${b.root}/rend")
+    for word in args { std.sys.arg(mut cmd, word) }
+    std.sys.in_dir(mut cmd, if there(b.home) { b.home } else { b.outside })
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { e => fail file_trouble(e) }
+    Serving { child: move child }
+}
+
+/// The next line that it prints. `said` keeps all of them.
+pub fn Serving.line(mut s: Serving) -> str needs { std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + 120 * SECOND
+    loop {
+        let held = std.text.from_utf8_lossy(s.got.view_of())
+        if held.contains("\n") {
+            let end = held.find("\n") ?? 0
+            s.got = std.bytes.Bytes.new()
+            s.got.push_str(held[end + 1..])
+            s.said = "${s.said}${held[..end + 1]}"
+            break held[..end].clone()
+        }
+        let now = std.sys.Clock.now()
+        let more = if now >= until { 0 } else { s.child.read_stdout_within(mut s.got, until - now) ?? 0 }
+        need(more > 0, "The command said nothing more after ${s.said}$held")?
+    }
+}
+
+/// The first line from here on that starts like this.
+pub fn Serving.starts(mut s: Serving, mark: str) -> str needs { std.sys.Clock } fails { Wrong } {
+    loop {
+        let line = s.line()?
+        if line.starts_with(mark) { break line }
+    }
+}
+
+/// Ends it as Ctrl-C does.
+priv fn serving_leave(move s: Serving) needs { std.sys.Process } {
+    let Serving { child, .. } = move s
+    let _ = try std.sys.Process.kill(child.pid().to_u64(), 2)
+    if (child.wait_within(10 * SECOND) ?? .None).is_some() { let _ = child.close_exit() ?? .Unknown } else { child.abort() }
+}
+
+priv fn fetched(b: Bench, url: str) -> str needs { std.sys.Process } fails { Wrong } {
+    let got = ran("/usr/bin/curl", ["-fsS", "--max-time", "20", url.clone()], b.outside, [])?
+    need(got.code == 0, "$url: ${got.err}")?
+    got.out
+}
+
+priv fn origin(url: str) -> str { let parts = url.split("/"); "${parts[0]}//${parts[2]}" }
+
+/// The revision that a preview serves.
+priv fn served(b: Bench, status: str) -> str needs { std.sys.Process } fails { Wrong } { at(parsed(fetched(b, status)?)?, "revision")?.encode() }
+
+/// Waits until a preview serves another revision than this one, and says which.
+priv fn revised(b: Bench, status: str, old: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Wrong } {
+    let until = std.sys.Clock.now() + 60 * SECOND
+    loop {
+        let now = served(b, status)?
+        if now != old { break now }
+        need(std.sys.Clock.now() < until, "The edited game never came")?
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
