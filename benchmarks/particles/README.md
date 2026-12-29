@@ -236,6 +236,8 @@ At 120 Hz, four walls went from 1,845 to 720 misses and eight walls from 5,640 t
 
 We repeated six walls at 120 Hz twice more, with 12 pairs per repeat. The quieter comparison improved from 28 to 17 missed intervals. During a later integration run misses rose from 335 to 453. Across all 32 pairs, 40,219 → 40,666 pictures finished on time but 1,376 → 1,573 intervals were missed. The timer skipped 136 → 274 callbacks. No player in these 32 pairs raised its limit to three surfaces.
 
+We also replayed the 64 recorded six-wall schedules on both players. Each received the same 99,372 callbacks, including warm-up, at the same simulation ticks. The real timer could still fire late. Median time from actual callback arrival to GPU completion fell from 5.577 to 5.380 ms, while the 95th percentile rose from 8.359 to 8.474 ms. Both values use the median across launches. Misses fell in 32 pairs, tied in three and rose in 29. In total they rose from 2,952 to 3,103, and on-time frames fell from 77,284 to 77,007. The timer itself missed the requested callback time by 1.016 → 1.211 ms at the 95th percentile. Keep six walls under contention as a regression case.
+
 With the target reduced to 1280 × 720 on the same Mac, six pairs per scene and rate produced the results below. System CPU use was lower in this series. Four walls missed fewer intervals at every rate. Eight walls missed two more at both 60 and 120 Hz.
 
 | Clock | Slots per build | On time | Missed intervals | GPU ready |
