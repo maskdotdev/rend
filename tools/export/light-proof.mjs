@@ -1,4 +1,4 @@
-// Checks memory measurements of the light player against the budget from budget.mjs. The headless numbers come
+// Checks memory measurements of the light player against the budget from cartridge_light.blood. The headless numbers come
 // from the player without a window, the live trials from tests/light-play.swift. How many trials are enough is
 // up to the caller.
 const ROUNDS = 120, TICKS = 36000 // The headless run: five seconds a round.
