@@ -5,9 +5,9 @@ import assert from "node:assert/strict"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { adaptiveWalk } from "./adaptive-walk.mjs"
-import { wasm, streamModule } from "../../tools/pixels/build.mjs"
-import { inspect, make } from "../../tools/pixels/export.mjs"
-import { opened, packPackets } from "../../tools/pixels/packet-art.mjs"
+import { exportPage, openPage, wasm, streamModule } from "../../tools/pixels/build.mjs"
+import { packPackets } from "../../tools/export/resolver.mjs"
+import { opened } from "../../tools/pixels/packet-art.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { yieldDetail } from "../../platform/web/pictures.mjs"
 
@@ -171,7 +171,7 @@ test("the exported browser presenter and standalone scalar decoder choose identi
   assert.equal(game.rend_link_wait(0,0),16)
   // Derive the defaults from the real packer. The WebGL shortcut must
   // never accept a partial match, even with the same size and PNG header.
-  const {atlas, lake} = opened(packPackets(project, undefined, undefined, dir))
+  const {atlas, lake} = opened(packPackets(project))
   for (const [file, side] of [[atlas[0],8],[lake,1]]) {
     const ptr = game.blood_alloc(file.length+1,16)
     const bytes = new Uint8Array(game.memory.buffer,ptr,file.length)
@@ -201,9 +201,8 @@ test("the exported browser presenter and standalone scalar decoder choose identi
 
 test("the verifier takes pictures in download order and refuses copies and gaps", async t => {
   const { dir, project } = adaptiveWalk(t), artifact = join(dir,"walk.html")
-  const game = { ...project, targets:["web"] }
-  await make(game,{name:"web",arch:"wasm32"},1,artifact)
-  const check = () => inspect(game,{target:"web",arch:"wasm32",version:1,artifact},null,()=>{})
+  exportPage(project,"web",1,artifact)
+  const check = () => openPage(project,"web",1,artifact)
   check()
   const page = readFileSync(artifact,"utf8"), tag = id => page.match(new RegExp(`<script [^>]*id="${id}">[^<]*</script>\n`))[0]
   const one = tag("picture1"), two = tag("picture2"), open = page.indexOf("decoder.open()</script>")

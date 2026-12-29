@@ -123,14 +123,3 @@ fn meter_draw(lens: MeterLens, frame: [u32], mut shown: [u32], first: u64, last:
         }
     }
 }
-
-fn ProbeMeter.expose(mut m: ProbeMeter, mut run: @PREFIX@RendRun)@NEEDS@ fails { Refused } {
-    if !run.picture(m.before, mut m.frame) { fail Refused { message: "The game refused to draw" } }
-    let pixels = std.mem.replace(mut m.lens.shown, [])
-    meter_draw(m.lens, m.frame, mut pixels, 0, m.lens.ys.len())?
-    m.lens.shown = move pixels
-}
-
-fn ProbeMeter.measure(mut m: ProbeMeter) -> Option<std.json.Value> {
-    flash_read(mut m.detector, [], m.lens.shown, false)
-}

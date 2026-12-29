@@ -1,0 +1,240 @@
+// Writes the one generated file of a player build, from tools/pixels/session.blood.in. It joins a game to the
+// functions that every player calls. Both kinds of game export the same ones. A function that the game does not
+// define is left out, along with everything only it would need.
+namespace projects
+
+// A game defines these to opt in. The compiler reports which ones exist.
+priv const PLAYER_OPTIONAL: [str; 9] = ["search_action", "tick_version", "describe", "events", "pointer", "touch", "pad", "window", "prepare_quads"]
+
+/// What a build is for. `target` is web, portable, native or a device of player_device. `developer` is empty for a
+/// player, "yes" for one that also answers questions about the game, and "press" for the headless tools, which get
+/// the simple players on top.
+priv struct PlayerJob { root: str, project: std.json.Value, name: str, home: str, typed: bool, target: str, developer: str }
+
+priv fn player_job(root: str, project: std.json.Value, target: str, developer: str) -> PlayerJob {
+    PlayerJob {
+        root: root.clone(), project: project.clone(),
+        name: explain_text(project, "name"), home: explain_text(project, "home"), typed: typed_flag(project, "typed"),
+        target: target.clone(), developer: developer.clone(),
+    }
+}
+
+/// Whether the settings ask for something. A list counts even when it is empty.
+priv fn player_asks(project: std.json.Value, key: str) -> bool { !core_empty(field(project, key)) }
+
+priv fn player_quads(project: std.json.Value) -> bool { player_asks(field(project, "presentation"), "quads") }
+
+/// A whole number from the settings. Without a value it is 0, unless the game cannot do without.
+priv fn player_count(project: std.json.Value, holder: std.json.Value, key: str, most: u64, needed: bool = false) -> u64 fails { Invalid } {
+    let value = field(holder, key)
+    if value is .Null && !needed { return 0 }
+    if value.as_u64() is .Some(n) { if n <= most { return n } }
+    let got = if value is .Null { "nothing" } else { value.encode() }
+    fail Invalid { message: "${explain_text(project, "name")} needs $key from 0 to $most, got $got" }
+}
+
+/// What the project asks for, as the functions it must define.
+priv fn player_required(job: PlayerJob) -> Vec<str> {
+    if job.typed { return ["World"] }
+    let project = job.project
+    let policies = field(project, "policies").len() > 0
+    let out: Vec<str> = ["reset", "tick", if player_quads(project) { "draw" } else { "paint" }]
+    if policies { out.push("agent") } else if player_asks(project, "demo") { out.push("spectator") }
+    if player_asks(project, "save") { out.push("profile") }
+    if player_asks(project, "audio") { out.push("sound") }
+    if player_asks(project, "sounds") || player_asks(project, "vibration") { out.push("events") }
+    if player_asks(project, "art") { out.push("prepare") }
+    if player_asks(project, "backdrop") { out.push("backdrop"); out.push("load_backdrop") }
+    if player_asks(project, "history") { out.push("open_history"); out.push("live"); out.push("practice") }
+    if job.developer != "" && policies { out.push("start_profile"); out.push("outcome") }
+    if job.developer != "" && core_keys(field(project, "metrics")).len() > 0 { out.push("observe") }
+    out
+}
+
+priv fn player_masks(project: std.json.Value) -> str fails { Invalid } {
+    let masks: Vec<str> = []
+    for key in ["primary", "secondary", "confirm", "left", "right", "up", "down"] {
+        masks.push("$key: ${player_count(project, field(project, "controls"), key, 0xffff_ffff)?}")
+    }
+    "rend.pixels.Controls { ${std.text.join(masks, ", ")} }"
+}
+
+/// Arguments in order, without the ones that this game has no use for.
+priv fn player_list(all: [(bool, str)]) -> str {
+    let out: Vec<str> = []
+    for (when, text) in all { if when { out.push(text.clone()) } }
+    std.text.join(out, ", ")
+}
+
+/// How the session of a game that keeps its world in numbered words reaches its functions.
+priv fn player_hooks(job: PlayerJob, defines: [str]) -> str fails { Invalid } {
+    let project = job.project
+    let controls = field(project, "controls")
+    let art = player_asks(project, "art")
+    let backdrop = player_asks(project, "backdrop")
+    let history = player_asks(project, "history")
+    let policies = field(project, "policies").len()
+    let shown = player_asks(project, "presentation")
+    let quads = player_quads(project)
+    // A packet host also needs shaders and textures. Keep those bytes outside the
+    // game's view, including while preparing sounds or decoding a backdrop.
+    let packed = art && shown
+    let prefix = if packed { "let count = rend.checkpoint.resources(art)\n    if count == 0 { return 0 }\n    " } else { "" }
+    let game_art = if packed { "art[..count]" } else { "art" }
+    let words = player_count(project, project, "words", 1 << 26, true)?
+    let width = player_count(project, project, "width", 16384, true)?
+    let height = player_count(project, project, "height", 16384, true)?
+    if words == 0 || width == 0 || height == 0 { fail Invalid { message: "${job.name} needs words, width and height above 0" } }
+    let masks = player_masks(project)?
+    let method = if quads { "draw" } else { "paint" }
+    let paint = "$method(${player_list([(true, "s, prev, alpha"), (art, game_art.clone()), (backdrop, "wall"), (history, "h"), (true, "mut pixels")])})"
+    // A reload can hand paint a reused buffer. Never accept the previous count
+    // when a new game returns success without writing its own draw list.
+    let draw = if shown && !quads {
+        "for i in 0..40 { pixels[i] = 0 }\n        if $paint != 1 || !rend.checkpoint.packets(pixels) { return 0 }\n        pixels[36] = $width\n        pixels[37] = $height\n        1"
+    } else { paint }
+    let out: Vec<str> = [
+        "fn words() -> u64 { $words }",
+        "fn history() -> u64 { ${player_count(project, project, "history", 1 << 26)?} }",
+        "fn width() -> u32 { $width }",
+        "fn height() -> u32 { $height }",
+        "fn frame_words() -> u64 { ${player_count(project, project, "frameWords", 1 << 24)?} }",
+        "fn versions() -> u32 { ${field(field(project, "tape"), "magic").len()} }",
+        "fn keys() -> u32 { ${player_count(project, project, "keys", 0xffff_ffff, true)?} }",
+        "fn policies() -> u32 { $policies }",
+        "fn demos() -> bool { ${player_asks(project, "demo")} }",
+        "fn saves() -> bool { ${player_asks(project, "save")} }",
+        "fn blurs() -> bool { ${player_count(project, controls, "blur", 0xffff_ffff)? != 0} }",
+        "fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { reset(seed, profile, mut s) }",
+        "fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { ${if core_among(defines, "tick_version") { "tick_version(version, keys, x, y, mut s)" } else { "tick(keys, x, y, mut s)" }} }",
+        "fn $method(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [${if quads { "rend.Canvas" } else { "u32" }}]) -> u32 { $prefix$draw }",
+    ]
+    if policies > 0 { out.push("fn agent(s: [u32], policy: u32) -> u32 { agent(s, policy) }") }
+    if player_asks(project, "demo") {
+        out.push("fn spectator(s: [u32]) -> u32 { ${if core_among(defines, "spectator") { "spectator(s)" } else { "if outcome(s) != 0 { rend.pixels.AGAIN } else { agent(s, 0) }" }} }")
+    }
+    if player_asks(project, "save") { out.push("fn profile(s: [u32]) -> u32 { profile(s) }") }
+    if player_asks(project, "audio") { out.push("fn sound(s: [u32]) -> u32 { sound(s) }") }
+    if core_among(defines, "events") { out.push("fn events(s: [u32]) -> rend.Events { events(s) }") }
+    if core_among(defines, "describe") { out.push("fn describe(s: [u32]) -> Option<rend.pixels.Scene> { .Some(describe(s)) }") }
+    if art {
+        let prepare = if quads && core_among(defines, "prepare_quads") { "prepare_quads" } else { "prepare" }
+        out.push("fn prepare(mut art: [u32], mut wall: [u32]) -> u32 { $prefix$prepare(${player_list([(true, "mut $game_art"), (backdrop, "mut wall")])}) }")
+    }
+    if backdrop {
+        out.push("fn backdrop(s: [u32]) -> Option<u32> { .Some(backdrop(s)) }")
+        out.push("fn load_backdrop(index: u32, art: [u32], mut wall: [u32]) -> u32 { ${prefix}load_backdrop(${player_list([(true, "index"), (art, game_art), (true, "mut wall")])}) }")
+    }
+    if history {
+        out.push("fn open_history(version: u32, mut h: [u32]) -> u32 { open_history(version, mut h) }")
+        out.push("fn live(keys: u32, x: u32, y: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 { live(keys, x, y, allow, mut s, mut h) }")
+        out.push("fn practice(s: [u32], h: [u32]) -> rend.pixels.Practice { practice(s, h) }")
+    }
+    if core_among(defines, "pointer") { out.push("fn pointer(screen: u32, x: u32, y: u32) -> u32 { pointer(screen, x, y) }") }
+    if player_asks(project, "touch") {
+        let touch = if core_among(defines, "touch") { "touch(${player_list([(true, "screen"), (history, "practice"), (true, "x, y")])})" }
+            else { "rend.pixels.touch_halves($masks, $width, x)" }
+        out.push("fn touch(screen: u32, practice: bool, x: u32, y: u32) -> u32 { $touch }")
+    }
+    if player_asks(project, "pad") {
+        let pad = if core_among(defines, "pad") { "pad(screen, button, layout)" } else { "rend.pixels.pad_buttons($masks, button)" }
+        out.push("fn pad(screen: u32, button: u32, layout: rend.pixels.Pad) -> u32 { $pad }")
+    }
+    "    ${std.text.join(out, "\n    ")}"
+}
+
+/// An exported function between empty lines.
+priv fn player_export(name: str, rest: str) -> str { "\n@export(\"$name\")\npub fn $name$rest\n" }
+
+/// The functions that only some games, players or tools need.
+priv fn player_tail(job: PlayerJob, defines: [str], call: str, owner: str, world: str) -> str {
+    let project = job.project
+    let web = job.target == "web"
+    let out = ""
+    if job.typed && player_asks(project, "typedPractice") {
+        out.push(player_export("rend_practice_at", "(length: u32, at: u32, action: u32) -> u32 { rend.play.practice_at(length, at, action) }"))
+        out.push(player_export("rend_practice", "(mut h: [u32], mut o: [u32]) -> u32 { rend.play.practice(mut h, mut o${if player_asks(project, "messages") { ", REND_INBOX" } else { "" }}) }"))
+    }
+    if player_asks(project, "sounds") || player_asks(project, "vibration") || (job.typed && job.developer != "") {
+        out.push(player_export("rend_events", "(r: [$world], mut e: [u32]) -> u32 { ${call}events<$owner>(${if job.typed { "REND_RULES, " } else { "" }}r, mut e) }"))
+    }
+    if player_asks(project, "music") {
+        out.push(player_export("rend_music", "(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } else { 0 } }"))
+    }
+    if web && player_asks(project, "reader") {
+        out.push(player_export("rend_read", "(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<World>(r[0], mut page[0]) }"))
+    }
+    if web && player_asks(project, "typing") {
+        out.push(player_export("rend_fields", "(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World>(r[0], mut form[0]) }"))
+    }
+    if field(field(field(project, "messages"), "server"), "facts").len() > 0 {
+        out.push(player_export("rend_facts", "(mut r: [World], mut h: [u32]) -> u32 { rend.play.facts<World>(mut r, mut h) }"))
+    }
+    if job.target == "native" { out.push(player_window(job, core_among(defines, "window"))) }
+    if job.developer != "" { out.push(player_answers(job, defines)) }
+    if job.developer == "press" {
+        // Writes the keys and the place to press, or returns 0 when the game's own policy decides.
+        out.push(player_export("rend_press", "(policy: u32, seed: u32, tick: u32, keys: u32, width: u32, height: u32, mut o: [u32]) -> u32 {\n    let .Some(p) = trials.press(policy, seed, tick, keys, width, height) else { return 0 }\n    o[0] = p.keys\n    o[1] = p.x\n    o[2] = p.y\n    1\n}"))
+    }
+    out
+}
+
+/// Only the Mac player manages its window. A game of words may draw its own buttons over the finished picture.
+priv fn player_window(job: PlayerJob, own: bool) -> str {
+    let draw = if own { "if pixels.len() != ${typed_whole(job.project, "width") * typed_whole(job.project, "height")} { 0 } else { window(token >> 1, hover, full != 0, mut pixels) }" } else { "1" }
+    let at = player_export("rend_buttons_at", "(flags: u32, x: u32, y: u32, width: u32, height: u32) -> u32 {\n    rend.pixels.buttons_at($own, flags, x, y, width, height)\n}")
+    let lit = player_export("rend_buttons_draw", "(lit: u32, held: u32, full: u32, scale: u32, mut pixels: [u32]) -> u32 {\n    rend.pixels.buttons_draw(lit, held != 0, full != 0, scale, mut pixels)\n}")
+    "$at$lit${player_export("rend_window_draw", "(token: u32, hover: u32, full: u32, mut pixels: [u32]) -> u32 {\n    $draw\n}")}"
+}
+
+/// Only the headless tools can ask for game observations and search decisions.
+priv fn player_answers(job: PlayerJob, defines: [str]) -> str {
+    if job.typed {
+        return "${player_export("rend_outcome", "(r: [World]) -> u32 { World.outcome(r[0]) }")}${player_export("rend_observe", "(r: [World], mut fields: [u32]) -> u32 { World.observe(r[0], mut fields) }")}"
+    }
+    let out = ""
+    if field(job.project, "policies").len() > 0 {
+        out.push(player_export("rend_start_profile", "(policy: u32) -> u32 { start_profile(policy) }"))
+        out.push(player_export("rend_outcome", "(s: [u32]) -> u32 { outcome(s) }"))
+    }
+    if core_keys(field(job.project, "metrics")).len() > 0 {
+        out.push(player_export("rend_observe", "(s: [u32], mut fields: [u32]) -> u32 {\n    observe(${typed_whole(job.project, "observations")}, s, mut fields)\n}"))
+    }
+    if core_among(defines, "search_action") {
+        out.push(player_export("rend_action", "(index: u32, a: u32, b: u32, c: u32) -> u32 { search_action(index, a, b, c) }"))
+    }
+    out
+}
+
+/// The generated file for either kind of game. The players call the same functions with the same arguments.
+priv fn player_text(job: PlayerJob, defines: [str]) -> str needs { std.sys.Fs } fails { Invalid } {
+    let project = job.project
+    let messages = player_asks(project, "messages")
+    let quads = player_quads(project)
+    let session = if job.typed { "rend.play" } else { "rend.pixels" }
+    let call = "$session."
+    let owner = if job.typed { "World" } else { "RendSession" }
+    let world = if job.typed { "World" } else { "u32" }
+    let rules = if job.typed { "REND_RULES, " } else { "" }
+    let draw = if !quads || !job.typed { "$call${if quads { "list" } else { "draw" }}<$owner>(${rules}r, h, p, art, mut wall, alpha, mut pixels, mut o)" }
+        else if player_adaptive(project) { "rend.play.present_list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h, mut wall)" }
+        else { "rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h)" }
+    let head = if !job.typed { "pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${player_hooks(job, defines)?}\n}" } else {
+        let inbox = if messages { "\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${typed_inbox(project)} }" } else { "" }
+        "const REND_RULES: rend.play.Rules = rend.play.Rules { ${typed_rules(project)} }$inbox"
+    }
+    let values = Map.new<str, str>()
+    values.insert("MESSAGES", if messages { ", REND_INBOX" } else { "" })
+    values.insert("GAME", job.name.clone())
+    values.insert("SESSION", session)
+    values.insert("TAIL", player_tail(job, defines, call, owner, world))
+    values.insert("CALL", call)
+    values.insert("OWNER", owner)
+    values.insert("WORLD", world)
+    values.insert("RULES", rules)
+    values.insert("ONLY", if job.typed { "REND_RULES" } else { "" })
+    values.insert("PICTURE", if quads { "rend.Canvas" } else { "u32" })
+    values.insert("DRAW", draw)
+    values.insert("HEAD", head)
+    stage_fill(path_read(path_join(job.root, PLAYER_TEMPLATE))?, values)?
+}

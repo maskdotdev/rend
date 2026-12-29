@@ -1,0 +1,421 @@
+// Opens the pages of an export as a player receives them. Nothing here reads a source, builds or starts a browser, so
+// it also works on a computer without a compiler, and a damaged download stops here and not in a player.
+namespace projects
+
+priv const EXPORT_MODULE: u64 = 8388608
+priv const EXPORT_ART: u64 = 16777216
+/// Names the compressor behind the gzip sizes in a receipt. A test pins what it makes of one text. Count up when that
+/// changes, or releases from before the change fail their check.
+priv const EXPORT_GZIP: str = "blood-1"
+
+/// A file as a receipt names it.
+priv struct ExportFile { name: str, bytes: u64, sha256: str }
+
+/// A script element whose text has no tag in it, with the places of the text and of the whole element.
+priv struct ExportElement { tag: str, at: u64, from: u64, to: u64, end: u64 }
+
+priv struct ExportStream { bytes: Vec<u8>, used: u64 }
+
+/// What a finished page holds. `sizes` goes into its receipt.
+priv struct ExportParts { module: Vec<u8>, art: Vec<u8>, sizes: std.json.Value }
+
+priv fn export_need(passed: bool, message: str) fails { Invalid } { if !passed { fail Invalid { message: message.clone() } } }
+
+priv fn export_sha(bytes: [u8]) -> str { std.text.to_hex(pages_sum(bytes)) }
+
+priv fn export_file(name: str, bytes: [u8]) -> ExportFile { ExportFile { name: name.clone(), bytes: bytes.len(), sha256: export_sha(bytes) } }
+
+priv fn export_files(files: [ExportFile]) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for file in files {
+        let one = std.json.object()
+        one.push("name", string_value(file.name))
+        one.push("bytes", std.json.Value.from_u64(file.bytes))
+        one.push("sha256", string_value(file.sha256))
+        out.push((move one).finish())
+    }
+    media_list(move out)
+}
+
+priv fn export_gzip(bytes: [u8]) -> u64 { std.compress.gzip.compress_level(bytes, 9).len() }
+
+/// Unpacks one zlib stream and says where it ended.
+priv fn export_inflate(packed: [u8], most: u64) -> ExportStream fails { Invalid } {
+    let bytes: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: most, max_blocks: 1048576 }
+    let done = try { std.compress.deflate.inflate_zlib_consumed_into(packed, options, mut bytes)? } catch {
+        std.compress.deflate.Error.OutputTooLarge => fail Invalid { message: "a part of the download is too large" },
+        _ => fail Invalid { message: "a part of the download does not unpack" },
+    }
+    ExportStream { bytes, used: done.consumed }
+}
+
+/// The place of `needle` at or after `from`, or the end of the text.
+priv fn export_find(text: str, needle: str, from: u64) -> u64 { std.text.find_from(text, needle, from) ?? text.len() }
+
+priv fn export_word(byte: u8) -> bool { byte >= 48 && byte <= 57 || byte >= 65 && byte <= 90 || byte >= 97 && byte <= 122 || byte == 95 }
+
+priv fn export_count(text: str, needle: str) -> u64 {
+    let count = 0u64
+    let at = export_find(text, needle, 0)
+    while at < text.len() {
+        count += 1
+        at = export_find(text, needle, at + needle.len())
+    }
+    count
+}
+
+priv fn export_elements(page: str) -> Vec<ExportElement> {
+    let out: Vec<ExportElement> = []
+    let at = export_find(page, "<script ", 0)
+    while at < page.len() {
+        let next = at + 8
+        let from = export_find(page, ">", next) + 1
+        if from > page.len() { break }
+        let to = export_find(page, "<", from)
+        if page[to..].starts_with("</script>") {
+            next = to + 9
+            out.push(ExportElement { tag: page[at..from].clone(), at, from, to, end: next })
+        }
+        at = export_find(page, "<script ", next)
+    }
+    out
+}
+
+/// Whether a tag has an attribute, as text.
+priv fn export_has(tag: str, attribute: str) -> bool {
+    let at = export_find(tag, attribute, 0)
+    while at < tag.len() {
+        if at > 0 && !export_word(tag.byte(at - 1)) { return true }
+        at = export_find(tag, attribute, at + 1)
+    }
+    false
+}
+
+/// The number between two parts of a tag.
+priv fn export_number(tag: str, before: str, after: str) -> Option<u64> {
+    if !tag.starts_with(before) || !tag.ends_with(after) || tag.len() <= before.len() + after.len() { return .None }
+    let digits = tag[before.len()..tag.len() - after.len()].clone()
+    for i in 0..digits.len() { if digits.byte(i) < 48 || digits.byte(i) > 57 { return .None } }
+    let number = std.num.parse_u64(digits) ?? return .None
+    if "$number" == digits { .Some(number) } else { .None }
+}
+
+/// The text of a page without some of its parts, which are in order.
+priv fn export_without(page: str, parts: [(u64, u64)]) -> Vec<u8> {
+    let bytes = std.bytes.of_str(page)
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let at = 0u64
+    for part in parts {
+        out.push_bytes(bytes[at..part.0])
+        at = part.1
+    }
+    out.push_bytes(bytes[at..])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn export_stamp(project: std.json.Value, version: u64) -> str {
+    "<meta name=\"rend-export\" content=\"${explain_text(project, "id")} $version\">"
+}
+
+priv fn export_wants_art(project: std.json.Value) -> bool { draw_truthy(field(project, "art")) || draw_truthy(field(project, "presentation")) }
+
+/// Whether a path is a file or a folder itself. A link is neither.
+priv fn export_is(path: str, wanted: std.sys.FileKind) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.kind == wanted } catch { std.sys.IoError { .. } => false }
+}
+
+/// Every file of a folder made for a site, the page first. Anything else in it, a link or a wrong name is an error.
+priv fn export_site(folder: str) -> Vec<ExportFile> needs { std.sys.Fs } fails { Invalid } {
+    let shape = Invalid { message: "Expected only index.html and files/ in $folder" }
+    if !export_is(folder, .Dir) || !export_is("$folder/files", .Dir) { fail shape }
+    let names: Vec<str> = [entry.name.clone() for entry in path_list(folder)?]
+    if names != ["files", "index.html"] { fail Invalid { message: "Expected only index.html and files/ in $folder" } }
+    let wanted: Vec<str> = ["index.html"]
+    for entry in path_list("$folder/files")? { wanted.push("files/${entry.name}") }
+    let out: Vec<ExportFile> = []
+    for name in wanted {
+        let path = "$folder/$name"
+        if !export_is(path, .File) { fail Invalid { message: "Expected a regular file at $path" } }
+        let file = export_file(name, player_bytes(path)?)
+        if name != "index.html" && name != "files/${file.sha256[0..24]}${name[name.rfind(".") ?? name.len()..]}" {
+            fail Invalid { message: "Unexpected file or wrong hash at $path" }
+        }
+        out.push(file)
+    }
+    out
+}
+
+/// Opens a finished page, or the folder of one. `expected` is the hash in its receipt, or nothing for a new one.
+priv fn export_open(project: std.json.Value, target: str, version: u64, artifact: str, expected: str) -> ExportParts
+    needs { std.sys.Fs } fails { Invalid } {
+    let online = target == "online"
+    let files: Vec<ExportFile> = if online { export_site(artifact)? } else { [] }
+    let data = player_bytes(if online { "$artifact/index.html" } else { artifact.clone() })?
+    let hash = export_sha(data)
+    if expected != "" && hash != expected { fail Invalid { message: "Download changed after export at $artifact" } }
+    try { export_read(project, version, data, hash, if online { artifact.clone() } else { "" }, files)? } catch {
+        Invalid { message } => fail Invalid { message: "$artifact: $message" }
+    }
+}
+
+priv fn export_read(project: std.json.Value, version: u64, data: [u8], hash: str, folder: str, files: [ExportFile]) -> ExportParts
+    needs { std.sys.Fs } fails { Invalid } {
+    let page = std.text.from_utf8(data.to_vec()) ?? fail Invalid { message: "the page is not UTF-8" }
+    let title = "<title>${html_escape(explain_text(project, "display"))}</title>"
+    if export_count(page, "<title>") != 1 || export_count(page, title) != 1 ||
+        export_count(page, "<meta name=\"rend-export\"") != 1 || export_count(page, export_stamp(project, version)) != 1 {
+        fail Invalid { message: "the page does not match the project or version" }
+    }
+    let elements = export_elements(page)
+    let bundles: Vec<u64> = [i for i in 0..elements.len() if export_has(elements[i].tag, "id=\"bundle\"")]
+    if bundles.len() != 1 { fail Invalid { message: "expected one game bundle, found ${bundles.len()}" } }
+    let text = page[elements[bundles[0]].from..elements[bundles[0]].to].clone()
+    let pieces: Vec<(str, u64)> = []
+    let bundle: Vec<u8> = []
+    if folder == "" {
+        bundle = html_unembed(text) ?? fail Invalid { message: "the game bundle holds other characters than an export writes" }
+    } else {
+        pieces = export_pieces(text)?
+        for piece in pieces {
+            if !std.slice.any(files, { file => file.name == piece.0 && file.bytes == piece.1 }) {
+                fail Invalid { message: "${piece.0} is missing or has another size than the page expects" }
+            }
+            bundle.append_copy(player_bytes("$folder/${piece.0}")?)
+        }
+    }
+
+    // Each zlib stream knows its own end. An offline page has padding after the last one.
+    let module = export_inflate(bundle, EXPORT_MODULE)?
+    let end = module.used
+    let art: Vec<u8> = []
+    let made: Vec<ExportFile> = [export_file("game.wasm", module.bytes)]
+    if export_wants_art(project) {
+        let from = end
+        if from + 4 > bundle.len() { fail Invalid { message: "the page has no art" } }
+        let stream = export_inflate(bundle[from + 4..], EXPORT_ART)?
+        export_need(stream.bytes.len() == packet_u32(bundle, from), "the art has another size than it declares")?
+        end = from + 4 + stream.used
+        made.push(export_file("game.rpk", bundle[from..end]))
+        art = stream.bytes
+    }
+    if draw_truthy(field(project, "sounds")) {
+        let stream = export_inflate(bundle[end..], EXPORT_ART)?
+        export_need(export_recordings(project, stream.bytes), "the page holds other recordings than the project")?
+        end += stream.used
+    }
+    let rest = bundle.len() - end
+    if rest >= 6 || std.slice.any(bundle[end..], { byte => byte != 0 }) { fail Invalid { message: "the bundle has data after the game" } }
+    if draw_truthy(field(field(project, "presentation"), "blocks")) { export_atlases(page, elements, art)? }
+
+    let sizes = std.json.object()
+    sizes.push("sha256", string_value(hash))
+    let opens = data.len()
+    if folder == "" {
+        sizes.push("downloadBytes", std.json.Value.from_u64(data.len()))
+        let shell = export_gzip(export_shell(project, page, elements, bundles[0])?)
+        let packed = export_gzip(data)
+        sizes.push("installedBytes", std.json.Value.from_u64(data.len()))
+        export_compressed(mut sizes, packed, shell)
+        sizes.push("files", export_files(made))
+    } else {
+        let opening = export_beside(project, page, pieces, folder, files)?
+        let all = 0u64
+        for file in files { all += file.bytes }
+        opens = 0
+        for name in core_keys(opening) { opens += typed_whole(opening, name) }
+        sizes.push("downloadBytes", std.json.Value.from_u64(all))
+        sizes.push("files", export_files(made))
+        sizes.push("site", export_files(files))
+        sizes.push("opening", opening)
+        sizes.push("initialBytes", std.json.Value.from_u64(opens))
+        sizes.push("installedBytes", std.json.Value.from_u64(all))
+        let shell = export_gzip(data)
+        export_compressed(mut sizes, shell + all - data.len(), shell)
+    }
+    let limit = typed_whole(project, "downloadLimit")
+    export_need(opens < limit, "the download has $opens bytes and must stay under $limit")?
+    ExportParts { module: module.bytes, art, sizes: (move sizes).finish() }
+}
+
+priv fn export_compressed(mut sizes: std.json.ObjectBuilder, packed: u64, shell: u64) {
+    sizes.push("compressedBytes", std.json.Value.from_u64(packed))
+    sizes.push("shellBytes", std.json.Value.from_u64(shell))
+    sizes.push("contentBytes", std.json.Value.from_u64(packed - std.num.min(packed, shell)))
+    sizes.push("compressor", string_value(EXPORT_GZIP))
+}
+
+/// The files of a page for a site that make up its bundle.
+priv fn export_pieces(text: str) -> Vec<(str, u64)> fails { Invalid } {
+    let list = std.json.Value.parse(text) ?? fail Invalid { message: "the page has no list of the files in its bundle" }
+    let out: Vec<(str, u64)> = []
+    for i in 0..list.len() {
+        let one = explain_item(list, i)
+        out.push((explain_item(one, 0).as_str() ?? "", typed_at(one, 1)))
+    }
+    out
+}
+
+/// Whether the recordings behind a list of their names and sizes are those of the project.
+priv fn export_recordings(project: std.json.Value, bytes: [u8]) -> bool {
+    if bytes.len() < 4 { return false }
+    let end = 4 + packet_u32(bytes, 0)
+    if end > bytes.len() { return false }
+    let list = std.json.Value.parse_bytes(bytes[4..end]) ?? return false
+    let names: Vec<str> = []
+    for i in 0..list.len() {
+        let one = explain_item(list, i)
+        names.push(explain_item(one, 0).as_str() ?? "")
+        end += typed_at(one, 1)
+    }
+    end == bytes.len() && names == core_keys(field(field(project, "sounds"), "recordings"))
+}
+
+/// An offline page without the game, its artwork, pictures and music. It checks the pictures and the music on the way.
+priv fn export_shell(project: std.json.Value, page: str, elements: [ExportElement], bundle: u64) -> Vec<u8> fails { Invalid } {
+    let pictures = field(project, "pictures")
+    let music = field(project, "music")
+    let cut: Vec<(u64, u64)> = []
+    let previews = Map.new<u64, Vec<u8>>()
+    let shown = 0u64
+    let heard = 0u64
+    let files = stage_strings(field(pictures, "files"))
+    let held = Vec.filled<bool>(files.len(), false)
+    // An adaptive page holds its pictures in the order of their download. Any other has them by number.
+    let ordered = !draw_truthy(field(pictures, "residencyMiB"))
+    for i in 0..elements.len() {
+        let one = elements[i]
+        if !draw_truthy(pictures) { break }
+        let id = export_number(one.tag, "<script type=\"application/octet-stream\" id=\"mip", "\">") ?? continue
+        export_need(!previews.contains(id), "duplicate mip preview")?
+        previews.insert(id, html_unbase64(page[one.from..one.to]) ?? [])
+    }
+    for i in 0..elements.len() {
+        let one = elements[i]
+        if i == bundle { cut.push((one.from, one.to)); continue }
+        if export_atlas_tag(one.tag).is_some() { cut.push((one.at, one.end)); continue }
+        if draw_truthy(pictures) {
+            if export_number(one.tag, "<script type=\"application/octet-stream\" id=\"mip", "\">").is_some() { cut.push((one.at, one.end)); continue }
+            let picture = "<script type=\"application/octet-stream\" id=\"picture"
+            if one.tag.starts_with(picture) {
+                let id = export_number(one.tag, picture, "\">") ?? 0
+                shown += 1
+                export_need(id > 0 && id <= files.len() && (id == shown || !ordered), "the page has a missing or invalid picture")?
+                export_need(!held[id - 1], "the page has a missing or invalid picture")?
+                held[id - 1] = true
+                let bytes = html_unbase64(page[one.from..one.to]) ?? fail Invalid { message: "the page has a missing or invalid picture" }
+                export_picture(pictures, files[id - 1], bytes, previews.remove(id))?
+                cut.push((one.at, one.end))
+                continue
+            }
+        }
+        if draw_truthy(music) && export_number(one.tag, "<script type=\"audio/mpeg\" id=\"music", "\">") is .Some(id) {
+            let start = if one.to - one.from >= 4 { html_unbase64(page[one.from..one.from + 4]) ?? [] } else { [] }
+            export_need(id == heard && export_mp3(start), "the page has a missing or invalid music piece")?
+            heard += 1
+            cut.push((one.at, one.end))
+        }
+    }
+    if draw_truthy(pictures) { export_need(previews.len() == 0 && shown == files.len(), "the page is missing pictures")? }
+    if draw_truthy(music) { export_need(heard >= field(music, "tracks").len(), "the page is missing music")? }
+    export_without(page, cut)
+}
+
+priv fn export_mp3(bytes: [u8]) -> bool { bytes.len() >= 2 && bytes[0] == 255 && bytes[1] == 251 }
+
+/// Checks the files beside a page for a site. The page and its unpacked program name every file they will ever ask for.
+/// The game opens with those that the page asks for in its head. Recordings of sounds follow after the first picture.
+priv fn export_beside(project: std.json.Value, page: str, pieces: [(str, u64)], folder: str, files: [ExportFile]) -> std.json.Value
+    needs { std.sys.Fs } fails { Invalid } {
+    let opening = std.json.object()
+    opening.push("page", std.json.Value.from_u64(files[0].bytes))
+    for i in 0..pieces.len() {
+        if export_count(page, "<link rel=\"preload\" href=\"${pieces[i].0}\"") == 0 { continue }
+        opening.push(if i == 0 { "code" } else if i == 1 && export_wants_art(project) { "artwork" } else { "sounds" }, std.json.Value.from_u64(pieces[i].1))
+    }
+    let program = export_host(page)?
+    let asked = export_asked(program, ["png", "webp", "mp3", "r8", "rpi", "mip"])
+    let named = asked.clone()
+    named.append_move(export_asked(page, ["bin"]))
+    named.sort()
+    named.dedup()
+    let kept: Vec<str> = [files[i].name.clone() for i in 1..files.len()]
+    kept.sort()
+    export_need(named == kept, "the page and the files beside it disagree")?
+
+    let pictures = field(project, "pictures")
+    let shown: Vec<str> = [name.clone() for name in asked if !name.ends_with(".mp3") && !name.ends_with(".mip")]
+    let heard: Vec<str> = [name.clone() for name in asked if name.ends_with(".mp3")]
+    export_need(shown.len() == field(pictures, "files").len(), "the page is missing pictures")?
+    export_need(heard.len() >= field(field(project, "music"), "tracks").len(), "the page is missing music")?
+    // Keep which preview belongs to which file, even for repeated pictures. A bag of valid checksums would also accept
+    // two swapped paths.
+    let previews: Vec<str> = []
+    if draw_truthy(field(pictures, "mipFirst")) {
+        previews = stage_strings(export_previews(program))
+        export_need(previews.len() == shown.len(), "missing mip table")?
+    }
+    let early: Vec<str> = [name.clone() for name in asked if name.ends_with(".mip")]
+    export_need(early == [name.clone() for name in previews if name != ""], "invalid mip table")?
+    for i in 0..shown.len() {
+        export_need(shown[i].ends_with(".r8") == draw_truthy(field(pictures, "fonts")), "wrong picture type")?
+        let preview: Option<Vec<u8>> = if i < previews.len() && previews[i] != "" { .Some(player_bytes("$folder/${previews[i]}")?) } else { .None }
+        export_picture(pictures, shown[i], player_bytes("$folder/${shown[i]}")?, preview)?
+    }
+    for name in heard { export_need(export_mp3(player_bytes("$folder/$name")?), "the page has an invalid music piece")? }
+    (move opening).finish()
+}
+
+/// The files with one of these endings that a text names, in its order.
+priv fn export_asked(text: str, endings: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = export_find(text, "files/", 0)
+    while at < text.len() {
+        let end = at + 6
+        while end < text.len() && end < at + 30 && export_hex(text.byte(end)) { end += 1 }
+        if end == at + 30 && end < text.len() && text.byte(end) == 46 {
+            for ending in endings {
+                if !text[end + 1..].starts_with(ending) { continue }
+                end += 1 + ending.len()
+                out.push(text[at..end].clone())
+                break
+            }
+        }
+        at = export_find(text, "files/", end)
+    }
+    out
+}
+
+priv fn export_hex(byte: u8) -> bool { byte >= 48 && byte <= 57 || byte >= 97 && byte <= 102 }
+
+/// The table of the small pictures that go ahead of large ones.
+priv fn export_previews(program: str) -> std.json.Value {
+    let at = export_find(program, "previews:[", 0)
+    while at < program.len() {
+        let end = export_find(program, "]", at) + 1
+        if (at == 0 || !export_word(program.byte(at - 1))) && end <= program.len() {
+            return std.json.Value.parse(program[at + 9..end]) ?? media_list([])
+        }
+        at = export_find(program, "previews:[", at + 1)
+    }
+    media_list([])
+}
+
+/// The program of a page, read without running anything. Pages from before 29 December 2026 have it as base64.
+priv fn export_host(page: str) -> str fails { Invalid } {
+    let packed: Option<Vec<u8>> = .None
+    let at = export_find(page, "id=\"host\">", 0) + 10
+    if at < page.len() {
+        let end = export_find(page, "<", at)
+        if end > at && end < page.len() { packed = html_unembed(page[at..end]) }
+    }
+    if packed.is_none() {
+        for mark in ["atob(\"", "const encodedHost=\""] {
+            let from = export_find(page, mark, 0) + mark.len()
+            if from >= page.len() || packed.is_some() { continue }
+            packed = html_unbase64(page[from..export_find(page, "\"", from)])
+        }
+    }
+    let bytes = packed ?? fail Invalid { message: "This page has no Rend web player." }
+    std.text.from_utf8_lossy(export_inflate(bytes, EXPORT_ART)?.bytes)
+}

@@ -1,0 +1,116 @@
+namespace projects
+
+// Studio's UI packages, graphics library and Lua, each checked against a pinned hash before it is used.
+// An edit of this file fetches and patches the packages again.
+
+priv const STUDIO_LUA: str = "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"
+priv const STUDIO_GPU_ARM64: str = "015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a"
+priv const STUDIO_GPU_X64: str = "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+
+priv fn studio_patch(s: Studio) -> str { if s.system == "darwin" { "studio/mac.patch" } else { "studio/linux.patch" } }
+
+/// Names the packages by everything that decides them.
+priv fn studio_kit_stamp(s: Studio) -> str needs { std.sys.Fs } fails { Invalid } {
+    let parts: Vec<str> = [s.system.clone(), s.arch.clone()]
+    for path in ["studio/deps/package.lock", "studio/deps/package.blood", "tools/export/projects/src/studio_kit.blood", studio_patch(s)] {
+        parts.push(path_read("${s.root}/$path")?)
+    }
+    build_hex(std.crypto.sha256(std.text.join(parts, "\0")))
+}
+
+/// Blood 0.0.19's Linux host uses inline assembly to declare optional system libraries, so it only builds as a
+/// workspace member. Fetch and verify every package, then put them beside the staged sources.
+priv fn studio_packages(s: Studio, stamp: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
+    let lock = path_read("${s.root}/studio/deps/package.lock")?
+    let locked = studio_locked(lock)
+    let paths: Vec<str> = []
+    for (_, path) in locked { paths.push(path.clone()) }
+    let deps = "${s.home}/deps"
+    let build = "${s.home}/build"
+    let ready = "$build/pkg/$stamp"
+    if path_exists(ready) { return paths }
+    build_make(deps)?
+    build_write("$deps/workspace.blood", studio_workspace(["."]))?
+    build_write("$deps/package.lock", lock)?
+    build_write("$deps/package.blood", path_read("${s.root}/studio/deps/package.blood")?)?
+    // --frozen refuses to download, so it only works on a computer that has the packages already.
+    // A plain fetch gets them and checks each against its hash. It must not choose others.
+    studio_run(deps, s.blood, ["pkg", "fetch"])?
+    if path_read("$deps/package.lock")? != lock { fail Invalid { message: "Fetching the UI packages changed studio/deps/package.lock" } }
+    build_clear("$build/pkg")?
+    for (hash, path) in locked { studio_copy("$deps/.blood/pkgs/$hash", "$build/$path")? }
+    if s.system == "linux" { studio_gpu(s)? }
+    // Patch only the staged Blood 0.0.19 hosts. Both smooth enlarged pictures, which blurs pixel art.
+    // The Linux backend also drops key releases and pointer modifiers.
+    studio_run(s.root, "git", ["apply", "--no-index", "--directory=.rend/studio/build/pkg/ui", studio_patch(s)])?
+    build_write(ready, "")?
+    paths
+}
+
+/// The hash and the folder of each package in a lock file.
+priv fn studio_locked(lock: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let hash = ""
+    for row in lock.split("\n") {
+        let line = row.trim()
+        if line.starts_with("hash: \"blake3:") { hash = line.split(":")[2].replace("\"", "") }
+        if line.starts_with("path: \"pkg/") && hash != "" {
+            out.push((hash, line.split("\"")[1].clone()))
+            hash = ""
+        }
+    }
+    out
+}
+
+priv fn studio_copy(from: str, to: str) needs { std.sys.Fs } fails { Invalid } {
+    build_make(to)?
+    try {
+        for entry in std.fs_ops.walk_dir(from)? {
+            let path = "$to/${path_relative(from, entry.path)}"
+            if entry.is_dir { std.sys.Fs.make_dir_all(path)? } else { std.sys.Fs.copy_file(entry.path, path)? }
+        }
+    } catch { std.sys.IoError { kind, path } => fail path_failure(kind, "copy", path) }
+}
+
+/// Links wgpu into the Linux binary so a second computer only needs the system display and font libraries.
+priv fn studio_gpu(s: Studio) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
+    let arm = s.arch == "arm64"
+    let name = "wgpu-linux-${if arm { "aarch64" } else { "x86_64" }}-release.zip"
+    let zip = studio_download(s, name, "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/$name",
+        if arm { STUDIO_GPU_ARM64 } else { STUDIO_GPU_X64 }, "wgpu-native v29.0.1.1 for Studio")?
+    let folder = "${s.home}/build/pkg/ui/linux/third_party"
+    studio_run(folder, "unzip", ["-oqj", "$zip", "include/webgpu/*.h", "-d", "webgpu"])?
+    studio_run(folder, "unzip", ["-oqj", "$zip", "lib/libwgpu_native.a"])?
+}
+
+/// Only Studio links Lua. The exported games and the other tools do without it.
+priv fn studio_lua(s: Studio) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
+    let folder = "${s.home}/build/studio/lua"
+    if path_exists("$folder/$STUDIO_LUA") { return }
+    let tar = studio_download(s, "lua-5.4.9.tar.gz", "https://www.lua.org/ftp/lua-5.4.9.tar.gz", STUDIO_LUA, "Lua 5.4.9 for Studio code mode")?
+    build_clear(folder)?
+    build_make(folder)?
+    studio_run(folder, "tar", ["-xzf", tar, "--strip-components=2", "lua-5.4.9/src"])?
+    build_write("$folder/$STUDIO_LUA", "")?
+}
+
+/// A file with this hash, from an earlier build or the network.
+priv fn studio_download(s: Studio, name: str, url: str, hash: str, title: str) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { Invalid } {
+    let deps = "${s.home}/deps"
+    let file = "$deps/$name"
+    if studio_digest(file) == hash { return file }
+    std.sys.Stdio.eprintln("Downloading $title")
+    studio_run(deps, "curl", ["-fsSL", "--retry", "3", "-o", "$file", "$url"])?
+    if studio_digest(file) != hash { fail Invalid { message: "Unexpected digest for $name" } }
+    file
+}
+
+/// The SHA-256 of a file. It is empty if the file cannot be read.
+priv fn studio_digest(path: str) -> str needs { std.sys.Fs } {
+    let digest = try { std.crypto.sha256(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => return "" }
+    let bytes: Vec<u8> = []
+    for byte in digest { bytes.push(byte) }
+    std.text.to_hex(bytes)
+}

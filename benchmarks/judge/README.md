@@ -15,7 +15,7 @@ node --test benchmarks/judge/test-bots.mjs       # check the bots and prediction
 node --test benchmarks/judge/test-games.mjs      # check on the real games that the bots see no further than a player
 ```
 
-The kit, the measurements and the last test build Blood for WebAssembly. The kit also needs Bun, and Riftfall's art needs `npm ci --prefix tools/art`.
+The kit, the measurements and the last test build Blood for WebAssembly. Riftfall's art needs `npm ci --prefix tools/art`.
 
 ## The rating
 

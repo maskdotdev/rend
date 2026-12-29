@@ -36,119 +36,25 @@ async function studio(project, spots, args = []) {
       const id = url.match(/^http:\/\/renderer\.local\/picture\/(\d+)$/)?.[1]
       const file = project.pictures?.files[id - 1]
       if (file) return route.fulfill({ contentType: file.endsWith(".webp") ? "image/webp" : "image/png", body: readFileSync(join(root, file)) })
-      const module = ["renderer", "packet-presenter", "quads"].find(name => url === `http://renderer.local/${name}.mjs`)
+      const module = ["darkroom", "renderer", "packet-presenter", "quads"].find(name => url === `http://renderer.local/${name}.mjs`)
       if (!module) return route.abort()
       await route.fulfill({ contentType: "text/javascript", body: readFileSync(join(root, "platform/web", module + ".mjs")) })
     })
     await page.goto("http://renderer.local/")
-    const gpu = await page.evaluate(async ({ width, height, quads, sprites, large, assets, first, places, spots }) => {
-      const canvas = document.querySelector("canvas")
-      canvas.width = width
-      canvas.height = height
-      // An isolated draw may come from anywhere in a run. Decode the named files directly,
-      // independently of the streaming player's worker and uploads.
-      const pages = []
-      const pictures = places && { sample(gl, program) {
-        for (let i = first; i < first + places; i++) gl.uniform1i(program["uPage" + i] ?? null, i + 2)
-      }, attach(gl, texture) {
-        for (let i = first; i < first + places; i++) {
-          const unit = i + 2
-          let held = 0, page
-          pages.push(async list => {
-            const id = list[18 + i]
-            if (!id || id === held) return
-            const bitmap = await createImageBitmap(await (await fetch("/picture/" + id)).blob(),
-              { colorSpaceConversion: "none", premultiplyAlpha: "premultiply" })
-            if (page) gl.deleteTexture(page)
-            page = texture(unit, bitmap, 3)
-            held = id
-            bitmap.close()
-            renderer.wake()
-          })
-        }
-      } }
-      // The presenter draws nothing for a list like the last one, so between two pictures the canvas has to keep the first.
-      let lost = false
-      const renderer = quads ? (await import("/quads.mjs")).quadPresenter(canvas, { pictures, preserve: true, lost() { lost = true } })
-        : (await import("/packet-presenter.mjs")).packetPresenter(width, height, sprites, large)
-      const ctx = quads ? null : canvas.getContext("2d", { alpha: false, willReadFrequently: true })
+    const gpu = await page.evaluate(async ({ spots, assets, ...options }) => {
       const bytes = block => Uint8Array.fromBase64 ? Uint8Array.fromBase64(block) : Uint8Array.from(atob(block), c => c.charCodeAt(0))
-      ;(await renderer.prepare(bytes(assets))).commit()
       const text = ({ buffer }) => {
-        const data = new Uint8Array(buffer) // clamped bytes have no toBase64
+        const data = new Uint8Array(buffer)
         if (data.toBase64) return data.toBase64()
         let result = ""
         for (let i = 0; i < data.length; i += 32768) result += String.fromCharCode(...data.subarray(i, i + 32768))
         return btoa(result)
       }
-      async function show(list) {
-        if (pages.length) await Promise.all(pages.map(load => load(list)))
-        renderer.draw(list, ctx)
-      }
-      const draw = block => show(new Uint32Array(bytes(block).buffer))
-      const resize = (width, height) => {
-        if (canvas.width !== width) canvas.width = width
-        if (canvas.height !== height) canvas.height = height
-      }
-      const gl = quads && canvas.getContext("webgl2")
-      // A card that is gone draws nothing, which must never pass for a picture.
-      const check = () => {
-        if (lost || gl.isContextLost()) throw Error("The browser took the graphics card away")
-        if (gl.drawingBufferWidth !== canvas.width || gl.drawingBufferHeight !== canvas.height) throw Error(`WebGL has no room for ${canvas.width} x ${canvas.height} pixels`)
-        const error = gl.getError()
-        if (error) throw Error(`WebGL could not draw or read the picture (error ${error})`)
-      }
-      let piece = "" // of the stage, when the canvas holds nothing else
-      // Pictures may be asked for before the last one is there. They still share one canvas.
-      let turn = Promise.resolve()
-      const inTurn = work => (...args) => {
-        const next = turn.then(() => work(...args))
-        turn = next.catch(() => {})
-        return next
-      }
-      window.present = inTurn(async block => {
-        if (piece) {
-          piece = ""
-          gl.disable(gl.SCISSOR_TEST)
-          renderer.wake()
-        }
-        resize(width, height)
-        await draw(block)
-        if (!gl) return text(ctx.getImageData(0, 0, width, height).data)
-        const pixels = renderer.read()
-        check()
-        return text(pixels)
-      })
-      // The light is a small picture of its own, which a piece of the stage needs whole.
-      if (gl) {
-        const bind = gl.bindFramebuffer
-        gl.bindFramebuffer = (target, frame) => {
-          bind.call(gl, target, frame)
-          if (piece) gl[frame ? "disable" : "enable"](gl.SCISSOR_TEST)
-        }
-      }
-      let found, turned
-      // A piece of the stage, on a canvas that is `zoom` times as large. The card fills no pixel outside of it.
-      window.enlarge = inTurn(async (block, { x, y, w, h, zoom }) => {
-        const list = new Uint32Array(bytes(block).buffer), [across, down] = list.subarray(36, 38)
-        const place = [x * zoom, (down - y - h) * zoom, w * zoom, h * zoom], [, , wide, high] = place, row = wide * 4
-        if (piece !== String(place)) {
-          piece = String(place)
-          gl.enable(gl.SCISSOR_TEST)
-          gl.scissor(...place)
-          renderer.wake()
-          found = new Uint8Array(row * high)
-          turned = new Uint8Array(row * high)
-        }
-        resize(across * zoom, down * zoom)
-        await show(list)
-        gl.readPixels(...place, gl.RGBA, gl.UNSIGNED_BYTE, found)
-        for (let line = 0; line < high; line++) turned.set(found.subarray(line * row, (line + 1) * row), (high - 1 - line) * row)
-        check()
-        return text(turned)
-      })
-      if (!gl) return ""
-      const info = gl.getExtension("WEBGL_debug_renderer_info"), gpu = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER))
+      const { width, height } = options, words = block => new Uint32Array(bytes(block).buffer)
+      const { darkroom } = await import("/darkroom.mjs")
+      const { gl, gpu, draw, check, present, enlarge } = await darkroom(document.querySelector("canvas"), { ...options, assets: bytes(assets) })
+      window.present = async block => text(await present(words(block)))
+      window.enlarge = async (block, view) => text(await enlarge(words(block), view))
       if (!spots) return gpu
       const { xs, ys } = spots
       check()
@@ -167,7 +73,7 @@ async function studio(project, spots, args = []) {
         for (let start = 0; start < blocks.length;) {
           const count = pack ? Math.min(capacity, blocks.length - start) : 1
           for (let i = 0; i < count; i++) {
-            await draw(blocks[start++])
+            await draw(words(blocks[start++]))
             gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pack ? i * area * 4 : bytesOut)
           }
           if (pack) gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, bytesOut, 0, count * area * 4)

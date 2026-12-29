@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url"
 import { pageHost } from "../../tools/lib/embed.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 import { difference, loadPlaywright } from "../../tools/pixels/pictures.mjs"
+import { dev } from "./dev.mjs"
+import { share } from "../pixels/sharing.mjs"
 
 process.chdir(root)
 process.env.BLOOD = execFileSync("./rend", ["blood-path"], { encoding: "utf8" }).trim()
@@ -19,8 +21,8 @@ const words = (...data) => new Uint32Array(data)
 const both = words(4, 4, 0, 1, 1, 2)
 
 try {
-  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib", "tools/shade",
-    "platform/course", "platform/quads", "tools/preview", "tools/art/pack.mjs", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
+  for (const file of ["rend", "package.lock", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/bundle", "tools/lib", "tools/shade",
+    "platform/course", "platform/quads", "tools/preview", "tools/art/prepare.mjs", "platform/web", "platform/updates"]) {
     cpSync(file, join(dir, file), { recursive: true })
   }
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine", "platform/quads"] }\n')
@@ -222,14 +224,12 @@ async function headless(readGame, machine, game, world) {
   const build = await load("pixels/build")
   await assert.rejects(build.native(game), /--target macos/)
   assert((await build.wasm(game, false, true)).endsWith("game.wasm"))
-  const { players } = await load("export/targets")
-  for (const row of players(game)) {
+  const { projects } = await load("export/resolver")
+  for (const row of projects("targets", [""], game)) {
     assert.equal(row.player, ["web", "online"].includes(row.target) ? "session" : "portable")
   }
-  const { inspect, make } = await load("pixels/export")
-  const artifact = join(dir, "download.html"), target = { name: "web", arch: "wasm32" }
-  const { downloadBytes } = await make(game, target, 1, artifact)
-  const check = project => inspect(project, { target: "web", arch: target.arch, version: 1, artifact }, null, () => {})
+  const artifact = join(dir, "download.html"), { downloadBytes } = build.exportPage(game, "web", 1, artifact)
+  const check = project => build.openPage(project, "web", 1, artifact)
   assert.throws(() => check({ ...game, downloadLimit: downloadBytes - 1 }), /must stay under/)
   const page = readFileSync(artifact, "utf8")
   await strips(page)
@@ -246,10 +246,8 @@ async function headless(readGame, machine, game, world) {
   assert.throws(() => check(game), /multiples of 8/)
   writeFileSync(artifact, page.replace('id="picture6"', 'id="missing"'))
   assert.throws(() => check(game), /missing pictures/)
-  const { share } = await load("pixels/share")
-  const server = await share(["walk"])
+  const server = await share(["walk"], { home: join(dir, "runs"), from: dir })
   try {
-    await server.ready
     const file = (await build.picturePaths(game))[0], url = server.url + "/walk/"
     const served = await fetch(url)
     assert.match(served.headers.get("Content-Security-Policy"), /worker-src blob:/)
@@ -389,15 +387,14 @@ async function cost(readGame, { createCanvas, loadImage }) {
   writeFileSync(path, readFileSync(path, "utf8").replace("one.png", "one.webp"))
   const game = readGame("walk")
   const { web } = await load("pixels/build")
-  const { preview } = await load("pixels/preview")
-  const dev = await preview(game.name, { target: "web", seed: 1, open: false })
+  const session = await dev(game.name, { in: dir, seed: 1 })
   console.log("2048 × 2048 WebP bytes", bytes.length)
   try {
     const offline = pathToFileURL(await web(game)).href + "?test"
-    await measure(chromium, dev.url + "&test")
+    await measure(chromium, session.url + "&test")
     await measure(chromium, offline, true)
     await measure(webkit, offline)
-  } finally { await dev.close() }
+  } finally { await session.close() }
 
   async function measure(engine, url, force = false) {
     const client = await engine.launch(engine === chromium ? { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] } : {})
@@ -458,10 +455,9 @@ async function browser(engine, game, world) {
   const { web, picturePaths } = await load("pixels/build")
   const { quadCamera } = await load("pixels/camera")
   const { replay } = await load("pixels/agent")
-  const { preview } = await load("pixels/preview")
   const paths = await picturePaths(game), camera = await quadCamera(game)
   assert(paths.every(path => /^files\/[0-9a-f]{24}\.(png|webp)$/.test(path)))
-  const dev = await preview(game.name, { target: "web", seed: 1, open: false })
+  const session = await dev(game.name, { in: dir, seed: 1 })
   const client = await engine.launch()
   const warnings = [], errors = []
   const open = async () => {
@@ -511,7 +507,7 @@ async function browser(engine, game, world) {
   const one = join(home, "one.png"), original = readFileSync(one)
   try {
     for (const [i, path] of paths.entries()) {
-      const response = await fetch(new URL(path, dev.url))
+      const response = await fetch(new URL(path, session.url))
       assert.match(response.headers.get("cache-control"), /immutable/)
       assert.equal(response.headers.get("content-type"), path.endsWith(".webp") ? "image/webp" : "image/png")
       assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(join(dir, game.pictures.files[i])))
@@ -524,7 +520,7 @@ async function browser(engine, game, world) {
       return attempts.length <= 2 ? route.fulfill({ status: 503 }) : route.continue()
     })
     await page.route("**/" + paths[1], route => ++damaged === 1 ? route.fulfill({ body: "bad" }) : route.continue())
-    await start(page, dev.url + "&test")
+    await start(page, session.url + "&test")
     assert.equal(attempts.length, 0)
     await page.keyboard.press("Space")
     assert.deepEqual(await page.evaluate(() => advance(5)), words(5, 1, 0, 0, 0))
@@ -540,7 +536,7 @@ async function browser(engine, game, world) {
     await compare(page)
     if (engine.name() === "chromium") { // what --evidence and a shader that tools/shade refuses ask for
       const { pictures } = await load("pixels/pictures"), { buffer, byteOffset, byteLength } = world.frame(256).slice()
-      const { darkroom } = await load("pixels/camera"), frame = Buffer.from(buffer, byteOffset, byteLength), at = 4 * (18 + game.pictures.first)
+      const { quadCamera } = await load("pixels/camera"), frame = Buffer.from(buffer, byteOffset, byteLength), at = 4 * (18 + game.pictures.first)
       const [one, two] = [at, at + 4].map(at => frame.readUInt32LE(at))
       // The third frame needs a picture in the first place that the second is just replacing. One file is a PNG and the other a
       // WebP, so either may be there first.
@@ -552,7 +548,9 @@ async function browser(engine, game, world) {
         })
         for (const list of lists) expected.push(Uint8Array.from(await camera(new Uint32Array(Uint8Array.from(list).buffer), 128, 64)))
         const draw = async present => [await present(lists[0]), ...await Promise.all(lists.slice(1).map(list => present(list)))]
-        for (const shown of [await pictures(game, draw), await darkroom(game, undefined, draw)]) for (const [i, picture] of shown.entries()) {
+        const shared = await quadCamera(game), words = list => new Uint32Array(Uint8Array.from(list).buffer)
+        const cpu = list => shared.inTurn(async () => Buffer.from(await shared(words(list), game.width, game.height)))
+        for (const shown of [await pictures(game, draw), await draw(cpu)]) for (const [i, picture] of shown.entries()) {
           for (const [n, other] of expected.entries()) assert.equal(difference(other, picture, 128).same, n === i, `frame ${i} against ${n}`)
         }
       }
@@ -560,7 +558,7 @@ async function browser(engine, game, world) {
     const first = Array.from({ length: tape.length }, (_, i) => tape.at(i)[3]).findIndex(Boolean)
     assert(first >= 5)
     // Stop the server at the first arrival. Both download order and wall time may differ from play.
-    const cold = await open(), url = new URL(dev.url)
+    const cold = await open(), url = new URL(session.url)
     const html = readFileSync(await web(game, { preview: true, tape: bytes }))
     await cold.route(url.origin + "/cold*", route => route.fulfill({ contentType: "text/html", body: html }))
     await cold.route("**/pixel-preview.mjs", route => route.fulfill({ contentType: "text/javascript", body: "export function connect(){}" }))
@@ -610,7 +608,7 @@ async function browser(engine, game, world) {
     let resume
     const wait = new Promise(done => { resume = done })
     await fast.route("**/" + paths[0], async route => { await wait; await route.continue().catch(() => {}) })
-    await start(fast, dev.url + "&test")
+    await start(fast, session.url + "&test")
     await fast.keyboard.press("Space")
     await fast.evaluate(() => advance(2))
     await fast.keyboard.press("Space")
@@ -670,7 +668,7 @@ async function browser(engine, game, world) {
     console.log(engine.name(), "retry, recorded wait, offline, restore, hot reload and 200 changes of both textures passed")
   } finally {
     await client.close()
-    await dev.close()
+    await session.close()
     writeFileSync(one, original)
   }
 }

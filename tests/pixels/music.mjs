@@ -2,20 +2,19 @@
 // records real samples. Only the display clock is ours, so a tick can happen at any point in a fade.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
-import { join } from "node:path"
+import { join, relative } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 import { scripted } from "../../tools/pixels/agent.mjs"
-import { root, wasm, web } from "../../tools/pixels/build.mjs"
-import { inspect, make } from "../../tools/pixels/export.mjs"
+import { pageHost } from "../../tools/lib/embed.mjs"
+import { exportPage, openPage, root, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { cut, pulse } from "../../tools/pixels/music.mjs"
-import { share } from "../../tools/pixels/share.mjs"
 import { adaptiveWalk } from "./adaptive-walk.mjs"
 import { forget, moth, tidy } from "./moth.mjs"
+import { share } from "./sharing.mjs"
 
 process.chdir(root)
 const require = createRequire(import.meta.url)
@@ -142,7 +141,7 @@ async function joins(browser, files) {
     return Math.max(...(await context.startRendering()).getChannelData(0))
   }, { url: moduleURL("music"), rate })
   assert.ok(Math.abs(peak - 0.25) < 0.0001, `the join doubled a sample to ${peak}`)
-  for (const { sweep, parts } of files) {
+  for (const { sweep, parts, pulse } of files) {
     const result = await page.evaluate(async ({ url, sweep, parts, rate, pulse }) => {
       const { musicOffset, schedule } = await import(url)
       const frames = 4 * rate, context = new OfflineAudioContext(2, frames * 2, rate)
@@ -170,7 +169,7 @@ async function joins(browser, files) {
       let jump = 0
       for (let i = frames - 2; i <= frames + 242; i++) jump = Math.max(jump, Math.abs(out[i] - out[i - 1]))
       return { delays, skipped: Math.round((offset - 0.1) * rate), bytes, jump, first: out[0], join: out[frames] }
-    }, { url: moduleURL("music"), sweep, parts, rate, pulse: pulse() })
+    }, { url: moduleURL("music"), sweep, parts, rate, pulse })
     console.log(browser.browserType().name(), sweep ? "sweep" : "tone", result)
     const delay = sweep ? result.skipped : result.skipped % 200
     assert.deepEqual(result.delays, [delay, delay])
@@ -386,11 +385,8 @@ async function exercise(browser, file) {
 async function failures(browser, project) {
   // The page asks for the selected track alone. Break the first request, then let the second through.
   const { name, home } = project
-  const html = readFileSync(await web(project, { playtest: true }), "utf8")
-  assert.ok(!html.includes("audio/mpeg"))
-  const build = async () => ({ project, html, rules: "a".repeat(24) })
-  const server = await share([name], { build, to: () => join(home, "runs"), key: "test", report() {} })
-  await server.ready
+  const server = await share([home], { home: join(home, "runs") })
+  assert.ok(!(await (await fetch(`${server.url}/${name}/`)).text()).includes("audio/mpeg"))
   const page = await browser.newPage(), requests = []
   try {
     await page.route("**/*.mp3", route => {
@@ -462,7 +458,7 @@ async function arriving(browser) {
   tone(join(dir, "walk/line.wav"), 4, t => Math.cos(2 * Math.PI * t * 240))
   const rules = join(dir, "walk/src/walk.blood")
   writeFileSync(rules, readFileSync(rules, "utf8").replace("    fn outcome(", "    fn music(w: Self) -> u32 { if w.rooms == 0 { 0 } else { 1 } }\n    fn outcome("))
-  const html = readFileSync(await web({ ...project, music: { fade: 0.12, tracks: [{ file: join(dir, "walk/line.wav"), volume: 1 }] } })), cut = html.indexOf('id="music0"') + 100
+  const html = readFileSync(await web({ ...project, music: { fade: 0.12, tracks: [{ file: relative(root, join(dir, "walk/line.wav")), volume: 1 }] } })), cut = html.indexOf('id="music0"') + 100
   assert.ok(cut > 100 && html.indexOf("decoder.open()") < cut)
   let body
   const server = createServer((request, response) => {
@@ -501,30 +497,24 @@ async function arriving(browser) {
 
 const browser = await chromium.launch()
 try {
-  const project = fixture(), file = join(project.home, "game.html"), target = { name: "web", arch: "wasm32" }
-  const sizes = await make(project, target, 1, file)
+  const project = fixture(), file = join(project.home, "game.html"), sizes = exportPage(project, "web", 1, file)
   const ordinary = readFileSync(await web({ ...project, music: undefined }))
   const music = readFileSync(file, "utf8").match(/<script type="audio\/mpeg"[^]*?<\/script>\n/g).join("")
   assert.ok(sizes.downloadBytes > ordinary.length + music.length)
   console.log("Page", sizes.downloadBytes, "bytes, including", music.length, "of music. Without music or the export stamp", ordinary.length)
-  assert.throws(() => inspect({ ...project, downloadLimit: sizes.downloadBytes },
-    { target: "web", arch: target.arch, version: 1, artifact: file }), /download has/)
+  assert.throws(() => openPage({ ...project, downloadLimit: sizes.downloadBytes }, "web", 1, file), /download has/)
   const broken = track => web({ ...project, music: { ...project.music, tracks: [track] } })
   await assert.rejects(broken({ file: join(project.home, "absent.wav") }), /Supply a music file/)
   await assert.rejects(broken({ ...project.music.tracks[0], loopEnd: 10 }), /Set the loop inside/)
-  const files = [false, true].map(sweep => {
+  const files = []
+  for (const sweep of [false, true]) {
     const file = join(project.home, "join.wav")
     tone(file, 8, t => Math.cos(2 * Math.PI * t * (sweep ? 120 + 15 * t : 240)))
-    const { lengths } = cut({ file, loopStart: 0 }, project.home)
-    assert.deepEqual(lengths, [rate * 4, rate * 4])
-    const parts = lengths.map((_, i) => {
-      const path = join(project.home, i + ".mp3")
-      const bytes = readFileSync(path)
-      unlinkSync(path)
-      return bytes.toString("base64")
-    })
-    return { sweep, parts }
-  })
+    const page = readFileSync(await web({ ...project, music: { ...project.music, tracks: [{ file, volume: 1, loopStart: 0 }] } }), "utf8")
+    const settings = pageHost(page).match(/pulse:"([^"]+)"/), lengths = pageHost(page).match(/parts:(\[\[[\de,[\]]+\]\])/)
+    assert.deepEqual(JSON.parse(lengths[1]), [[0, rate * 4], [1, rate * 4]])
+    files.push({ sweep, pulse: settings[1], parts: [...page.matchAll(/id="music\d+">([^<]+)</g)].map(([, data]) => data) })
+  }
   await joins(browser, files)
   for (const engine of [webkit, firefox]) {
     const other = await engine.launch()

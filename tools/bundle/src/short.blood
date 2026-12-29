@@ -1,0 +1,76 @@
+// Gives everything the shortest name that is free where it is used. Names in functions beside each other are the same,
+// and what is used most gets the shortest.
+namespace bundle
+
+@derive(Copy)
+struct Slot { uses: u32, first: u32 }
+
+fn shorten(mut t: Tree) {
+    count(mut t, true)
+    let starts_at: Vec<u32> = [] // the first slot of each scope
+    let ends_at: Vec<u32> = []
+    let slots: Vec<Slot> = []
+    let top: Vec<u32> = []
+    for i in 0..t.scopes.len() {
+        let up = t.scopes[i].up
+        let next = if up == 0 { 0 } else { ends_at[up.to_u64()] }
+        starts_at.push(next)
+        for sym in t.scopes[i].symbols.clone() {
+            let s = t.symbols[sym.to_u64()]
+            if s.link != 0 || s.uses == 0 { continue }
+            if up == 0 { top.push(sym); continue }
+            t.symbols[sym.to_u64()].slot = next
+            while slots.len() <= next.to_u64() { slots.push(Slot { uses: 0, first: slots.len().to_u32() }) }
+            slots[next.to_u64()].uses += s.uses
+            next += 1
+        }
+        ends_at.push(next)
+    }
+    for sym in top {
+        t.symbols[sym.to_u64()].slot = slots.len().to_u32()
+        slots.push(Slot { uses: t.symbols[sym.to_u64()].uses, first: slots.len().to_u32() })
+    }
+    slots.sort_by({ (a: Slot, b: Slot) -> Ordering =>
+        if a.uses != b.uses { b.uses.cmp(a.uses) } else { a.first.cmp(b.first) }
+    })
+    let letters = frequent(t)
+    let names: Vec<u32> = Vec.filled(slots.len(), 0u32)
+    let i = 0u64
+    for one in slots {
+        let text = short_name(letters, i)
+        i += 1
+        while reserved(text) || t.globals.contains(intern(mut t, text)) { text = short_name(letters, i); i += 1 }
+        names[one.first.to_u64()] = intern(mut t, text)
+    }
+    for i in 1..t.symbols.len() {
+        if t.symbols[i].uses > 0 && t.symbols[i].link == 0 { t.symbols[i].short = names[t.symbols[i].slot.to_u64()] }
+    }
+}
+
+const LETTERS: str = "etnarisoldcuhpfmgvbywxkSCETRAILNOPDMFBUWVHGzqjXYKZQJ_$0123456789"
+
+/// The letters of names, starting with those that the rest of the program has most. That helps to compress it.
+fn frequent(t: Tree) -> Vec<u8> {
+    let counts: Vec<u64> = Vec.filled(256, 0u64)
+    let text = write(t, true)
+    for i in 0..text.len() { let c = text.byte(i).to_u64(); counts[c] = counts[c] + 1 }
+    let out: Vec<u8> = []
+    for i in 0..LETTERS.len() { out.push(LETTERS.byte(i)) }
+    out.sort_by({ (a: u8, b: u8) -> Ordering => counts[b.to_u64()].cmp(counts[a.to_u64()]) })
+    out
+}
+
+/// The name at this place in the row of all names, short ones first. A digit cannot start one.
+fn short_name(letters: [u8], place: u64) -> str {
+    let firsts: Vec<u8> = []
+    for c in letters { if !digit(c) { firsts.push(c) } }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(firsts[place % firsts.len()])
+    let rest = place / firsts.len()
+    while rest > 0 {
+        rest -= 1
+        out.push_byte(letters[rest % letters.len()])
+        rest = rest / letters.len()
+    }
+    out.into_str_lossy()
+}

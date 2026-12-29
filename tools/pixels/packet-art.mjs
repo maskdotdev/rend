@@ -1,11 +1,10 @@
-// A packet presenter travels with a game like any other artwork. Keep the game's own
-// atlas and sound table at offset zero. The footer names the four appended blobs by size.
-// Never package a source directory or consult a network asset at runtime.
-import { readFileSync, realpathSync, readdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs"
+// Opens the block that tools/export/projects/src/packet.blood packs, names the files that go into it and joins a
+// game's own shader to the shared one. The game's own atlas and sound table start at zero, and a footer names the
+// blobs behind them by size.
+import { readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { inflateSync } from "node:zlib"
-import { projects } from "../export/resolver.mjs"
 import { atlasPages } from "../../platform/web/quads.mjs"
 import { source } from "./presentation.mjs"
 
@@ -68,18 +67,6 @@ export function quadShader(text, pages, clips = false, outlines = true, fontFirs
     }
     return `${indent}if (vPage > 0u) {\n` + pick(1, pages - 1, indent + "    ") + `${indent}}\n`
   })
-}
-
-/** The lines of a shader with `fract(sin(...) * 43758.5)`, the usual noise from a sine. Other spellings pass unseen. */
-export function sineNoise(text) {
-  const code = text.replace(/\/\*[^]*?\*\/|\/\/.*/g, comment => comment.replace(/[^\n]/g, " ")), lines = []
-  for (const { 0: start, index } of code.matchAll(/\bfract\s*\(\s*sin\s*\(/g)) {
-    let at = index + start.length
-    for (let open = 1; open && at < code.length; at++) open += code[at] === "(" ? 1 : code[at] === ")" ? -1 : 0
-    const factor = code.slice(at).match(/^\s*\*\s*([\d.]+(?:e\+?\d+)?)/i)
-    if (factor && Number(factor[1]) >= 100) lines.push(code.slice(0, index).split("\n").length)
-  }
-  return lines
 }
 
 // Check the source header. Color downloads keep the file, font downloads carry its packed alpha.
@@ -153,33 +140,4 @@ export function backgroundBytes(images) {
   head.writeUInt32LE(images.length, 4)
   images.forEach((image, i) => head.writeUInt32LE(image.length, 8 + i * 4))
   return Buffer.concat([head, ...images])
-}
-
-export function packingSources() {
-  const dir = "tools/export/projects/src"
-  return readdirSync(join(root, dir)).filter(name => name.startsWith("packet") && name.endsWith(".blood") &&
-    !name.endsWith("_tests.blood")).sort().map(name => join(dir, name))
-}
-
-// The cache gives each writer a private directory. Keep large binary data out of JSON.
-export function packPackets(project, prefix, prepared, dir) {
-  const { presentation: p } = project
-  if (p.vertex || p.fragment) {
-    const files = packetFiles(project, prepared)
-    const shaders = [p.vertex && files.vertex, ...(p.fragment ? files.fragment.slice(-p.fragment.length) : [])].filter(Boolean)
-    for (const file of shaders) for (const line of sineNoise(read(file).toString())) {
-      console.error(`${file}:${line}: Noise from fract(sin(...)) differs between graphics cards. docs/drawing.md has one from whole numbers under "A shader of your own".`)
-    }
-  }
-  const scratch = dir ? null : mkdtempSync(join(root, ".rend/packet-"))
-  dir ??= scratch
-  const input = prefix ? join(dir, "original.rpk") : "", output = join(dir, "game.rpk")
-  try {
-    if (prefix) writeFileSync(input, prefix)
-    projects("pack-packets", [input, prepared ?? "", output], project)
-    return readFileSync(output)
-  } finally {
-    if (scratch) rmSync(scratch, { recursive: true, force: true })
-    else if (prefix) rmSync(input, { force: true })
-  }
 }

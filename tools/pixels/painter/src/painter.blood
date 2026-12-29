@@ -1,0 +1,133 @@
+// Turns what games draw into pixels for ./rend replay --frame and --sheet. No game goes into it, so an edit to the rules
+// of one never builds it again. A host sends messages of whole words, the least byte first. Each starts with eight of them:
+//
+//   1 words index width height 0 0 0     a page of the atlas in RGBA. Without any words its place is empty
+//   2 words index width height 0 0 0     a background
+//   3 words width height x y w h         what a game drew. The picture has this size and the answer only this piece of it
+//   4 0 0 0 0 0 0 0                      draws all that was asked for since the last one
+//
+// The answers come in the order of the questions, each as two words and bytes: 1, their number and the piece in RGBA, or 0, their
+// number and a sentence that says why there is none. camera.blood knows how one kind of game is drawn.
+namespace painter
+
+const HEAD: u64 = 8
+const PAGE: u32 = 1
+const BACK: u32 = 2
+const DRAW: u32 = 3
+const GO: u32 = 4
+
+struct Refused { message: str }
+
+/// A picture to draw, and which piece of it the host wants.
+struct Shot { list: Vec<u32>, width: u64, height: u64, x: u64, y: u64, w: u64, h: u64 }
+
+/// Some rows of the piece, which one lane draws.
+@derive(Copy)
+struct Band { shot: u64, first: u64, last: u64 }
+
+struct Drawn { bytes: Vec<u8> = [], wrong: str = "" }
+
+/// Reads whole words. The last ones of a read stay for the next message.
+struct Reader { bytes: std.bytes.Bytes }
+
+/// Whether as many bytes are there. `false` means that the host has said everything.
+fn Reader.wait(mut r: Reader, size: u64) -> bool needs { std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    while r.bytes.len() < size {
+        if std.sys.Stdio.read_in(mut r.bytes)? != 0 { continue }
+        if r.bytes.is_empty() { return false }
+        fail Refused { message: "The last message is not complete" }
+    }
+    true
+}
+
+fn words(bytes: [u8]) -> Vec<u32> {
+    let out = Vec.filled(bytes.len() / 4, 0u32)
+    for i in 0..out.len() { out[i] = std.bytes.load_u32_le(bytes, i * 4) }
+    out
+}
+
+/// The rows of a shot as bytes.
+fn band(camera: Camera, shot: Shot, one: Band) -> Drawn {
+    try { Drawn { bytes: camera.draw(shot, one.first, one.last)? } } catch { Refused { message } => Drawn { wrong: message } }
+}
+
+/// Cuts a shot into bands for the lanes that are left over. A band starts on an even row of the picture, because the
+/// materials of a shader compare neighbours in squares of two.
+fn cut(mut bands: Vec<Band>, shot: u64, one: Shot, lanes: u64) {
+    let from = one.y / 2
+    let to = (one.y + one.h + 1) / 2
+    let many = std.num.max(1, std.num.min(lanes, std.num.min(to - from, one.w * one.h / 16384)))
+    for i in 0..many {
+        let first = std.num.max(one.y, 2 * (from + (to - from) * i / many))
+        let last = std.num.min(one.y + one.h, 2 * (from + (to - from) * (i + 1) / many))
+        bands.push(Band { shot, first, last })
+    }
+}
+
+fn answer(shots: [Shot], camera: Camera) needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let bands: Vec<Band> = []
+    for i in 0..shots.len() { cut(mut bands, i, shots[i], (LANES + shots.len() - 1) / shots.len()) }
+    let done = std.tasks.par_map_dynamic(bands, 1, { one => band(camera, shots[one.shot], one) })
+    let at = 0u64
+    while at < bands.len() {
+        let end = at
+        let size = 0u64
+        let wrong = ""
+        while end < bands.len() && bands[end].shot == bands[at].shot {
+            size += done[end].bytes.len()
+            if wrong == "" { wrong = done[end].wrong.clone() }
+            end += 1
+        }
+        let head = std.bytes.Bytes.with_capacity(8)
+        head.push_u32_le(if wrong == "" { 1 } else { 0 })
+        head.push_u32_le((if wrong == "" { size } else { wrong.len() }).to_u32())
+        std.sys.Stdio.write_out(head.view_of())?
+        if wrong == "" { for i in at..end { std.sys.Stdio.write_out(done[i].bytes)? } }
+        else { std.sys.Stdio.write_out(std.bytes.of_str(wrong))? }
+        at = end
+    }
+}
+
+const LANES: u64 = 12
+
+fn serve() needs { std.sys.Stdio, std.tasks.Tasks } fails { Refused, std.sys.IoError } {
+    let camera = Camera.new()
+    let reader = Reader { bytes: std.bytes.Bytes.new() }
+    let shots: Vec<Shot> = []
+    while reader.wait(4 * HEAD)? {
+        let head = words(reader.bytes.view_of()[0..4 * HEAD])
+        let size = 4 * (HEAD + head[1].to_u64())
+        if !reader.wait(size)? { return }
+        let body = words(reader.bytes.view_of()[4 * HEAD..size])
+        reader.bytes.consume(size)
+        let at = [head[i].to_u64() for i in 2..HEAD]
+        match head[0] {
+            PAGE => camera.page(at[0], at[1], at[2], move body)?,
+            BACK => camera.back(at[0], at[1], at[2], move body)?,
+            DRAW => {
+                if at[4] == 0 || at[5] == 0 || at[2] + at[4] > at[0] || at[3] + at[5] > at[1] { fail Refused { message: "A piece reaches outside its picture" } }
+                shots.push(Shot { list: move body, width: at[0], height: at[1], x: at[2], y: at[3], w: at[4], h: at[5] })
+            },
+            GO => {
+                if !shots.is_empty() {
+                    camera.ready()?
+                    answer(shots, camera)?
+                }
+                shots = []
+            },
+            _ => fail Refused { message: "Unknown message ${head[0]}" },
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            serve()?
+            0
+        } catch {
+            Refused { message } => { std.sys.Stdio.eprintln(message); 1 },
+            std.sys.IoError { .. } => 2
+        }
+    }
+}
