@@ -305,7 +305,7 @@ Start with the [three-file example](pixels.md#start-a-project). Give the game it
 
 For a game with multiple [presentations](drawing.md), select one before the command, for example `./rend --renderer pixels run riftfall`. The manifest's `renderer` is the default. A world of words supplies `draw` for quads and `paint` for pixel and packet renderers.
 
-The project’s width and height set the default logical canvas. A typed game that draws quads can [follow the screen](worlds.md#follow-the-screen). For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tests/games/switch.mjs).
+The project’s width and height set the default logical canvas. A typed game that draws quads can [follow the screen](worlds.md#follow-the-screen). For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tools/checks/src/switch.blood).
 
 Set `presentation.atlas`, `background`, `vertex`, `fragment` and `material` in the project for a custom stage. Fragment files concatenate in order. The material has four numbers for water, glow, exposure and hue. A larger sheet uses `largeAtlas: true`. See [Foxfire](../examples/foxfire/export.json). Paths are relative to the game. A shared file may use `@examples/NAME/...`, `@engine/shaders/...` or `@site/public/...`. A prepared atlas names its `from` project and PNG `art` output. Only `atlas` is configurable on the sprite presenter.
 
@@ -359,7 +359,7 @@ The first visit fetches the page, code and packed art. Together they must fit `d
 
 ## Keep the paths together
 
-- `node tests/games/contract.mjs NAME...` checks only those games, so several can run side by side.
+- `./tools/checks/run contract NAME...` checks only those games, so several can run side by side.
 - `./tools/checks/run describe` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
 - `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
 - `./tools/check-games --full` compares single runs and parallel workers, and requires the same picture from all three renderers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.

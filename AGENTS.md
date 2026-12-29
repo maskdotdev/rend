@@ -59,7 +59,7 @@ Follow [Blood self-sufficiency](docs/engineering-plan.md#blood-self-sufficiency)
 
 ## Before handing off
 
-For shared game work run `./tools/check-games --full`. Add `--live` with real players and local artwork available. Name games after `node tests/games/contract.mjs` to split its work. Extend the shared checks when adding a capability. The unregistered fixture in `tests/games/switch.mjs` must keep its inputs, recordings and save contract when its renderer changes.
+For shared game work run `./tools/check-games --full`. Add `--live` with real players and local artwork available. Name games after `./tools/checks/run contract` to split its work. Extend the shared checks when adding a capability. The unregistered fixture in `tools/checks/src/switch.blood` must keep its inputs, recordings and save contract when its renderer changes.
 
 Use `./rend blood` for the pinned compiler. The launcher serializes builds in a shared checkout. Use separate worktrees for concurrent source edits. For parallel play, run one process per world from the same release executable and give each writer its own case path.
 

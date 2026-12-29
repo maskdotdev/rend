@@ -3,12 +3,12 @@ namespace checks
 
 /// Asks the tool one question from the folder with the games. `settings` is what it reads as JSON.
 pub fn Bench.asked(b: Bench, words: [str], settings: str) -> Ran needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
-    let tool = ran("${b.root}/rend", ["projects-path"], b.root, [])?.out.trim().clone()
+    let tool = ran("${b.root}/rend", ["projects-path"], b.root, b.env)?.out.trim().clone()
     let given = b.kept("asked-${random_mark()?}.json")
     write(given, settings)?
     let args: Vec<str> = ["-c", "given=$1; shift; exec \"$@\" <\"$given\"", "sh", given.clone(), tool, b.root.clone(), b.outside.clone()]
     for word in words { args.push(word.clone()) }
-    let done = ran("/bin/sh", args, b.outside, [])?
+    let done = ran("/bin/sh", args, b.outside, b.env)?
     let _ = try std.sys.Fs.remove(given)
     done
 }
@@ -27,4 +27,11 @@ pub fn Bench.project(b: Bench, game: str) -> std.json.Value needs { std.sys.Fs, 
 /// The folder with game.wasm and world.json. `tools` adds what only local tools may call.
 pub fn Bench.module(b: Bench, project: std.json.Value, tools: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     b.ask(["player-build", "web", if tools { "press" } else { "" }], project.encode())?
+}
+
+/// The artwork of a game as its rules get it, or nothing when it has none.
+pub fn Bench.artwork(b: Bench, project: std.json.Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    if !yes(project, "art")? { return [] }
+    let packed = bytes_of(b.ask(["art-build"], project.encode())?)?
+    std.compress.deflate.inflate_zlib(packed[4..], std.compress.deflate.Options { max_out: 16777216 }) ?? fail Wrong { message: "The packed artwork is damaged" }
 }

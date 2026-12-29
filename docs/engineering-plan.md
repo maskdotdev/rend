@@ -32,7 +32,7 @@ Pin the source revision, compiler, build flags, artifact identity, target, seed,
 
 | Fixture | What it protects |
 | --- | --- |
-| [External Moth](../tools/checks/src/elsewhere.blood) and [unregistered Beacon](../tests/games/switch.mjs) | No registration, no writes to an external project, renderer changes preserve inputs, saves and recordings |
+| [External Moth](../tools/checks/src/elsewhere.blood) and [unregistered Beacon](../tools/checks/src/switch.blood) | No registration, no writes to an external project, renderer changes preserve inputs, saves and recordings |
 | [Quiver](../examples/quiver) | Small download, simple controls, loss and winning fork at input 57 |
 | [Driftline and Foxfire](worlds.md) | Typed fields, source edits, website play and round trips through the shared session |
 | [Riftfall](../tests/riftfall/cases/README.md) | A recorded loss and dungeon run, failure and recovery, practice isolation, Quads and Pixels. Use old cases to characterize behavior during conversion. |
@@ -765,7 +765,7 @@ The first implementation includes [baseline reports](baseline.md), [six-platform
 
 | Order | Scope and starting point | Done when |
 | --- | --- | --- |
-| 1A | Baseline in [catalog checks](../tests/games/contract.mjs), [worker](../tools/pixels/worker.mjs), [exports](../tools/export/projects/src/export_command.blood) and [pacing](../tools/pixels/pace.mjs) | One report ties the exact revision to outcomes, hashes, time, memory, bytes and missing targets. Seeded faults in a tick, a budget and a result identity are caught. |
+| 1A | Baseline in [catalog checks](../tools/checks/src/contract.blood), [worker](../tools/pixels/worker.mjs), [exports](../tools/export/projects/src/export_command.blood) and [pacing](../tools/pixels/pace.mjs) | One report ties the exact revision to outcomes, hashes, time, memory, bytes and missing targets. Seeded faults in a tick, a budget and a result identity are caught. |
 | 1B | Device inventory and first exported game | Name physical low-end devices, assign owners, attempt all six installs and report actual gaps. No guessed passes. |
 | 1C | OTA failure tests in [update fixtures](../tests/pixels/updates.mjs) | In disposable storage, a simulated remote feed changes one pack, stops mid-transfer, recovers offline and rejects a bad candidate. No deployment required. |
 | 2A | Resolved project and [typed practice](worlds.md#take-over-a-loss-in-a-player) | One set of declarations drives builds and diagnostics. [Chromium](../tests/pixels/packets.mjs) and [Mac](../tests/pixels/practice-mac.mjs) rewind a tiny typed game without touching its tape or save. |

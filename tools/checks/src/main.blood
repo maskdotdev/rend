@@ -1,8 +1,11 @@
 namespace checks
 
 priv const USAGE: str = "Usage: ./tools/checks/run NAME [OPTIONS]
+  contract [GAME...] [--full] [--live]
+                         every game with the public commands, or only these
   describe               what ./rend games says about games
   elsewhere              a game in a repository of its own with every command
+  switch [--live]        one game with every renderer
   starter [--browser]    a new game from ./rend new"
 
 pub fn main() -> u8 {
@@ -24,9 +27,13 @@ priv fn chosen(root: str, name: str, options: [str]) -> bool
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
     let browser = has(options, "--browser")
     let known = options.len() == (if browser { 1 } else { 0 })
+    let live = has(options, "--live")
+    let alone = options.len() == (if live { 1 } else { 0 })
     match name {
+        "contract" => return contract(root, options)?,
         "describe" if options.is_empty() => describe(root)?,
         "elsewhere" if options.is_empty() => elsewhere(root)?,
+        "switch" if alone => renderers(root, live)?,
         "starter" if known => starter(root, browser)?,
         _ => return false,
     }
