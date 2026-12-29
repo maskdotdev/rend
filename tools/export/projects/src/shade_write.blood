@@ -27,30 +27,41 @@ priv struct ShadeWriter {
     gone: str = "",
     versions: Vec<ShadeVersion> = [],
     loops: Map<str, str>,
+    vertex: bool = false,
 }
 
 /// Translates a fragment shader, whose parts are pairs of a file name and its text, into the source of a file in
 /// `namespace worker_entry` with fn shade_pixel(p: ShadeInputs) -> u32. What Rend cannot draw exactly is Invalid with
 /// its file and line.
-priv fn shade_compile(parts: [(str, str)]) -> str fails { Invalid } {
-    let r = shade_read(parts)?
-    let w = ShadeWriter { out: std.bytes.Bytes.new(), cells: Map.new<u64, Vec<ShadeCell>>(), pictures: Map.new<u64, str>(), loops: Map.new<str, str>() }
+priv fn shade_compile(parts: [(str, str)]) -> str fails { Invalid } { shade_emit(shade_read(parts)?, SHADE_PACKETS) }
+
+/// Writes what was read. `inputs` has the source of ShadeInputs and of what reads its pictures.
+priv fn shade_emit(r: ShadeReader, inputs: str) -> str {
+    let names = std.text.join([one.clone() for one in r.files], ", ").replace("\n", " ")
+    let head = "// Made by ./rend from $names. Do not edit.\nnamespace worker_entry\n"
+    "$head$SHADE_RUNTIME$inputs${shade_entry(r)}${shade_functions(r, false)}"
+}
+
+/// The functions of a shader. Those of a `vertex` shader have names of their own, so both can be in one file.
+priv fn shade_functions(r: ShadeReader, vertex: bool) -> str {
+    let w = ShadeWriter { out: std.bytes.Bytes.new(), cells: Map.new<u64, Vec<ShadeCell>>(), pictures: Map.new<u64, str>(), loops: Map.new<str, str>(), vertex }
     let main = r.main
-    w.versions.push(ShadeVersion { key: "$main", name: "shade_main", to: main, fixed: Map.new<u64, ShadeCell>() })
+    w.versions.push(ShadeVersion { key: "$main", name: "${shade_side(w)}_main", to: main, fixed: Map.new<u64, ShadeCell>() })
     let next = 0u64
     while next < w.versions.len() {
         shade_function(mut w, r, next)
         next = next + 1
     }
     let ShadeWriter { out, loops, .. } = move w
-    let names = std.text.join([one.clone() for one in r.files], ", ").replace("\n", " ")
-    let head = "// Made by ./rend from $names. Do not edit.\nnamespace worker_entry\n"
     let guards = std.bytes.Bytes.new()
     for name in loops.keys() {
         guards.push_str("\n/// ${loops.lookup(name) ?? ""}: this loop turns more than 65,536 times for one pixel.\nfn $name(turns: u32) { assert turns <= 65536u32 }\n")
     }
-    "$head$SHADE_RUNTIME${shade_entry(r)}${guards.into_str_lossy()}${out.into_str_lossy()}"
+    "${guards.into_str_lossy()}${out.into_str_lossy()}"
 }
+
+priv fn shade_side(w: ShadeWriter) -> str { if w.vertex { "vertex" } else { "shade" } }
+priv fn shade_side_type(w: ShadeWriter) -> str { if w.vertex { "Vertex" } else { "Shade" } }
 
 /// The uniforms, inputs and outputs that a shader declares, so that a host can tell what it needs.
 priv fn shade_declares(parts: [(str, str)]) -> Vec<str> fails { Invalid } {
@@ -89,11 +100,12 @@ priv fn shade_entry(r: ShadeReader) -> str {
         for i in 0..v.of.n {
             let from = if v.of.n == 1 { "p.${v.name}" } else { "p.${v.name}[$i]" }
             let value = if v.name == "gl_FragCoord" && i < 2 { if i == 0 { "x" } else { "shade_f(p.frame_height) - y" } }
-                else if v.name == "vLocal" || v.name == "vTexel" {
+                else if v.name == "vLocal" || v.name == "vTexel" || v.name == "vAt" {
                     smooth = true
                     "shade_smooth(p.${v.name}[$i], p.${v.name}_dx[$i], p.${v.name}_dy[$i], across, down)"
                 }
                 else if v.of.base == .Int { "shade_i($from)" }
+                else if v.of.base == .Uint { "shade_u($from)" }
                 else { "shade_f($from)" }
             fields.push_str("    ${v.name}_$i: ${shade_lane_type(v.of.base)},\n")
             fill.push_str("        ${v.name}_$i: $value,\n")
@@ -350,14 +362,21 @@ priv fn shade_version(mut w: ShadeWriter, r: ShadeReader, to: u64, given: [Vec<S
     }
     for i in 0..w.versions.len() { if w.versions[i].key == key { return i } }
     let at = w.versions.len()
-    w.versions.push(ShadeVersion { key, name: "shade_fn${at}_${r.functions[to].name}", to, fixed })
+    w.versions.push(ShadeVersion { key, name: "${shade_side(w)}_fn${at}_${r.functions[to].name}", to, fixed })
     at
 }
 
-/// The output of the shader.
-priv fn shade_output(r: ShadeReader) -> u64 {
-    for i in 0..r.vars.len() { if r.vars[i].host && !r.vars[i].fixed { return i } }
-    SHADE_NONE
+/// What the shader gives back: a color or, from a vertex shader, a position and what it says about the quad.
+priv fn shade_outputs(r: ShadeReader) -> Vec<u64> { [i for i in 0..r.vars.len() if r.vars[i].host && !r.vars[i].fixed] }
+
+/// The name and type of each number in these outputs.
+priv fn shade_output_fields(r: ShadeReader, outputs: [u64]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in outputs {
+        let v = r.vars[i].clone()
+        for k in 0..v.of.n { out.push((if v.name == "oColor" { ["r", "g", "b", "a"][k].clone() } else { "${v.name}_$k" }, shade_lane_type(v.of.base))) }
+    }
+    out
 }
 
 /// Writes one version of a function.
@@ -366,7 +385,8 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
     let name = w.versions[version].name.clone()
     let f = r.functions[to].clone()
     let main = to == r.main
-    let output = shade_output(r)
+    let outputs = if main || f.touches { shade_outputs(r) } else { [] }
+    let sent = shade_output_fields(r, outputs)
     w.cells = Map.new<u64, Vec<ShadeCell>>()
     w.pictures = Map.new<u64, str>()
     w.regions = []
@@ -383,7 +403,7 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
     }
 
     // What goes in.
-    let takes: Vec<str> = ["h: ShadeLanes"]
+    let takes: Vec<str> = ["h: ${shade_side_type(w)}Lanes"]
     let masked = !main && shade_masked(r, to)
     if masked { takes.push("m: simd<bool, 4>") }
     let given: Vec<Vec<ShadeCell>> = []
@@ -405,7 +425,7 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
         }
         given.push(cells)
     }
-    if !main && f.touches { for k in 0u64..4 { takes.push("o$k: simd<f32, 4>") } }
+    if !main { for k in 0..sent.len() { takes.push("o$k: ${sent[k].1}") } }
 
     // What comes back.
     let back: Vec<(str, str)> = []
@@ -414,7 +434,7 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
         let p = f.params[i]
         if p.out { for k in 0..p.of.n { back.push(("p${i}_$k", shade_lane_type(p.of.base))) } }
     }
-    if main || f.touches { for k in ["r", "g", "b", "a"] { back.push((k.clone(), "simd<f32, 4>")) } }
+    back.append_cloned(sent)
     if f.discards { back.push(("gone", "simd<bool, 4>")) }
     let kind = shade_back_name(r, w, version)
     if back.len() > 0 {
@@ -453,10 +473,15 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
         let cells = if changes { shade_locals(mut w, shade_stem(r.vars[p.var].name), p.of, given[i]) } else { given[i].clone() }
         w.cells.insert(p.var, cells)
     }
-    if main || f.touches {
+    let k = 0u64
+    for output in outputs {
+        let v = r.vars[output].clone()
         let start: Vec<ShadeCell> = []
-        if !main { for k in 0u64..4 { start.push(ShadeCell { text: "o$k", base: .Float }) } }
-        let cells = shade_locals(mut w, "oColor", shade_type(.Float, 4), start)
+        for _ in 0..v.of.n {
+            if !main { start.push(ShadeCell { text: "o$k", base: v.of.base }) }
+            k += 1
+        }
+        let cells = shade_locals(mut w, v.name, v.of, start)
         w.cells.insert(output, cells)
     }
     w.result = if f.of.base == .Void { [] } else { shade_locals(mut w, "result", f.of, []) }
@@ -466,7 +491,7 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
     if back.len() > 0 {
         let values: Vec<str> = [one.text.clone() for one in w.result]
         for p in f.params { if p.out { for cell in w.cells.lookup(p.var) ?? [] { values.push(cell.text.clone()) } } }
-        if main || f.touches { for cell in w.cells.lookup(output) ?? [] { values.push(cell.text.clone()) } }
+        for output in outputs { for cell in w.cells.lookup(output) ?? [] { values.push(cell.text.clone()) } }
         if f.discards { values.push("gone") }
         let fields: Vec<str> = []
         for i in 0..back.len() { fields.push("${back[i].0}: ${values[i]}") }
@@ -476,7 +501,7 @@ priv fn shade_function(mut w: ShadeWriter, r: ShadeReader, version: u64) {
 }
 
 priv fn shade_back_name(r: ShadeReader, w: ShadeWriter, version: u64) -> str {
-    if w.versions[version].to == r.main { "ShadeMain" } else { "ShadeBack$version" }
+    if w.versions[version].to == r.main { "${shade_side_type(w)}Main" } else { "${shade_side_type(w)}Back$version" }
 }
 
 /// A parameter without a name still needs one in Blood.
@@ -620,7 +645,7 @@ priv fn shade_guard(mut w: ShadeWriter, r: ShadeReader, at: ShadeAt) -> str {
     let name = std.bytes.Bytes.new()
     for i in 0..place.len() { name.push_byte(if shade_word(place.byte(i)) { place.byte(i) } else { '_' }) }
     // Two files may only differ in signs, so the number of the file is in the name too.
-    let whole = "shade_endless_${at.file}_${name.into_str_lossy()}"
+    let whole = "${shade_side(w)}_endless_${at.file}_${name.into_str_lossy()}"
     w.loops.insert(whole.clone(), place.replace("\n", " "))
     whole
 }
@@ -873,8 +898,9 @@ priv fn shade_eval_sample(mut w: ShadeWriter, r: ShadeReader, x: ShadeExpr) -> V
     }
     let place = shade_eval(mut w, r, x.a)
     let name = shade_fresh(mut w, "t")
-    let how = if x.op == "texture" { "texture" } else { "texel" }
-    shade_line(mut w, "let $name = shade_$how($picture, ${place[0].text}, ${place[1].text})")
+    let level = if x.op == "textureLod" { ", ${shade_eval(mut w, r, x.b)[0].text}" } else { "" }
+    let how = if x.op == "texture" { "texture" } else if x.op == "textureLod" { "level" } else { "texel" }
+    shade_line(mut w, "let $name = shade_$how($picture, ${place[0].text}, ${place[1].text}$level)")
     [ShadeCell { text: "$name.$part", base: .Float } for part in ["r", "g", "b", "a"]]
 }
 
@@ -891,7 +917,10 @@ priv fn shade_eval_call(mut w: ShadeWriter, r: ShadeReader, x: ShadeExpr) -> Vec
         if f.params[i].of.base == .Sampler { args.push(w.pictures.lookup(r.exprs[x.args[i]].var) ?? "") }
         for k in 0..given[i].len() { if !w.versions[version].fixed.contains(i * 64 + k) { args.push(given[i][k].text.clone()) } }
     }
-    let output = if f.touches { w.cells.lookup(shade_output(r)) ?? [] } else { [] }
+    let outputs = if f.touches { shade_outputs(r) } else { [] }
+    let sent = shade_output_fields(r, outputs)
+    let output: Vec<ShadeCell> = []
+    for one in outputs { output.append_cloned(w.cells.lookup(one) ?? []) }
     for cell in output { args.push(cell.text.clone()) }
     let call = "${w.versions[version].name}(${std.text.join(args, ", ")})"
     let outs = false
@@ -903,8 +932,7 @@ priv fn shade_eval_call(mut w: ShadeWriter, r: ShadeReader, x: ShadeExpr) -> Vec
     let back = shade_fresh(mut w, "t")
     shade_line(mut w, "let $back = $call")
     for i in 0..output.len() {
-        let part = ["r", "g", "b", "a"][i].clone()
-        shade_line(mut w, "${output[i].text} = $back.$part")
+        shade_line(mut w, "${output[i].text} = $back.${sent[i].0}")
     }
     for i in 0..f.params.len() {
         if !f.params[i].out { continue }

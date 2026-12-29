@@ -614,7 +614,7 @@ Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, 
 
 **Kind 6, glyph.** The place in the atlas is that of a sprite without mirror, held half a texel inside the source. `a` is the alpha of level 0 there, read with linear filtering. It holds the distance to the edge of the letter, 0.5 on it, more inside, with 8 texels from 0 to 1. Red, green and blue of the atlas mean nothing. With `n` the smaller of width / source width and height / source height, the edge is `s = min(max(1 / (8 n), extra / 1000), 1)` wide, which is one pixel without `extra`. It lies at `e = 1 - effect / 1000`, held between `s / 2` and `1 - s / 2`, so 500 is the letter as designed. The result is `color * clamp((a - e) / s + 0.5, 0, 1)`. A glyph is hard, so it has no extra half pixel around it, and the outermost texels of its source have alpha 0.
 
-**Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`. The CPU reference cannot run it. [tools/shade](../tools/shade) can.
+**Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`. By itself the CPU reference refuses them, since it knows no game. For `./rend replay --frame` and `--sheet` the game's shader is [compiled into it](../tools/export/projects/src/shade_quads.blood).
 
 **Blend.** With add, alpha becomes 0. Then the pixel becomes `result + pixel * (1 - alpha)` for red, green and blue, held at 1 and rounded to 8 bits after every quad. The picture starts black.
 

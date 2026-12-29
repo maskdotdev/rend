@@ -95,12 +95,15 @@ priv fn kernel_quads(root: str) -> Kernel needs { std.sys.Fs } fails { Invalid }
         target: "web", args: [], output: "quads.wasm" }
 }
 
-/// The program that draws pictures for this machine. Every game with quads shares one. A game with packets gets the one of
-/// its shaders, its material and the size of its stage.
-priv fn kernel_painter(root: str, project: std.json.Value) -> Kernel needs { std.sys.Fs } fails { Invalid } {
+/// The program that draws pictures for this machine. Games with quads share one, unless they have a shader of their own,
+/// which `art` holds. A game with packets gets the one of its shaders, its material and the size of its stage.
+priv fn kernel_painter(root: str, project: std.json.Value, art: [u8]) -> Kernel needs { std.sys.Fs } fails { Invalid } {
     let title = "The painter"
     if single_quads(project) {
-        return Kernel { home: "painter/quads", title, files: kernel_packages(root, ["engine", "platform/quads", PAINTER_HOME.clone()])?, entry: "painter.main",
+        let own = draw_truthy(field(field(project, "presentation"), "fragment"))
+        let files = kernel_packages(root, ["engine", "platform/quads", PAINTER_HOME.clone()])?
+        if own { files.insert("platform/quads/src/material.blood", shade_quads(root, project, art)?) }
+        return Kernel { home: if own { "painter/materials" } else { "painter/quads" }, title, files, entry: "painter.main",
             target: "program", args: [], output: "painter" }
     }
     let files = Map.new<str, str>()

@@ -5,37 +5,6 @@ namespace projects
 /// A shader works on a square of 2 x 2 pixels at once, one in each lane: top left, top right, bottom left and bottom
 /// right. A bool in each lane, called a mask, says which pixels take part.
 priv const SHADE_RUNTIME: str = r#"
-/// A picture with 0xAABBGGRR for each texel, in rows from the top. It holds width * height of them and at least one.
-/// It is read between its texels when `smooth`. Outside it, the nearest texel at its edge is read.
-@derive(Copy)
-struct ShadePicture { texels: view [u32], width: u32, height: u32, smooth: bool }
-
-/// Everything a shader may read at one pixel. Smooth values are those at the point (left, top), which is a corner of
-/// the packet with y growing downward, and how much they grow for each pixel to the right (dx) and down (dy).
-@derive(Copy)
-struct ShadeInputs {
-    gl_FragCoord: [f32; 4],
-    frame_height: f32,
-    left: f32,
-    top: f32,
-    vLocal: [f32; 2],
-    vLocal_dx: [f32; 2],
-    vLocal_dy: [f32; 2],
-    vTexel: [f32; 2],
-    vTexel_dx: [f32; 2],
-    vTexel_dy: [f32; 2],
-    vKind: i32,
-    vRegion: [i32; 4],
-    vColor: [f32; 4],
-    vRadius: [f32; 2],
-    vEffect: [f32; 2],
-    uTime: f32,
-    uStage: [f32; 2],
-    uMaterial: [f32; 4],
-    uLake: ShadePicture,
-    uAtlas: ShadePicture,
-}
-
 /// The color of one pixel as 0xAABBGGRR with straight alpha.
 fn shade_pixel(p: ShadeInputs) -> u32 {
     let c = shade_color(p)
@@ -273,6 +242,48 @@ fn shade_dFdy(x: simd<f32, 4>) -> simd<f32, 4> { shade_f(x.lane(0) - x.lane(2)) 
 @inline
 fn shade_fwidth(x: simd<f32, 4>) -> simd<f32, 4> { shade_abs(shade_dFdx(x)) + shade_abs(shade_dFdy(x)) }
 
+// ---- The square around a pixel ----
+
+/// A smooth value at the middle of each pixel, given how far that is from the corner of the packet.
+@inline
+fn shade_smooth(start: f32, dx: f32, dy: f32, across: simd<f32, 4>, down: simd<f32, 4>) -> simd<f32, 4> {
+    (shade_f(start) + across * shade_f(dx)) + down * shade_f(dy)
+}
+"#
+
+/// What a game with packets gives its shader. shade_quads.blood has the same for quads.
+priv const SHADE_PACKETS: str = r#"
+/// A picture with 0xAABBGGRR for each texel, in rows from the top. It holds width * height of them and at least one.
+/// It is read between its texels when `smooth`. Outside it, the nearest texel at its edge is read.
+@derive(Copy)
+struct ShadePicture { texels: view [u32], width: u32, height: u32, smooth: bool }
+
+/// Everything a shader may read at one pixel. Smooth values are those at the point (left, top), which is a corner of
+/// the packet with y growing downward, and how much they grow for each pixel to the right (dx) and down (dy).
+@derive(Copy)
+struct ShadeInputs {
+    gl_FragCoord: [f32; 4],
+    frame_height: f32,
+    left: f32,
+    top: f32,
+    vLocal: [f32; 2],
+    vLocal_dx: [f32; 2],
+    vLocal_dy: [f32; 2],
+    vTexel: [f32; 2],
+    vTexel_dx: [f32; 2],
+    vTexel_dy: [f32; 2],
+    vKind: i32,
+    vRegion: [i32; 4],
+    vColor: [f32; 4],
+    vRadius: [f32; 2],
+    vEffect: [f32; 2],
+    uTime: f32,
+    uStage: [f32; 2],
+    uMaterial: [f32; 4],
+    uLake: ShadePicture,
+    uAtlas: ShadePicture,
+}
+
 // ---- Pictures ----
 
 @derive(Copy)
@@ -323,13 +334,5 @@ fn shade_texture(s: ShadePicture, x: simd<f32, 4>, y: simd<f32, 4>) -> ShadeTexe
         b: shade_mix(shade_mix(a.b, b.b, fx), shade_mix(c.b, d.b, fx), fy),
         a: shade_mix(shade_mix(a.a, b.a, fx), shade_mix(c.a, d.a, fx), fy),
     }
-}
-
-// ---- The square around a pixel ----
-
-/// A smooth value at the middle of each pixel, given how far that is from the corner of the packet.
-@inline
-fn shade_smooth(start: f32, dx: f32, dy: f32, across: simd<f32, 4>, down: simd<f32, 4>) -> simd<f32, 4> {
-    (shade_f(start) + across * shade_f(dx)) + down * shade_f(dy)
 }
 "#

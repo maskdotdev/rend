@@ -33,8 +33,7 @@ GAME is a name from ./rend games or the path of a game's folder anywhere, such a
   --rules NAME    play an earlier build of the game that is still in .rend/recorders
   --patch FILE    use the game as it would be with a patch from tune, without applying it
 
-Pictures need no window. A game with a shader that the CPU does not know is drawn by an installed Chrome, Chromium,
-Edge or Brave. REND_BROWSER names the program of another one.
+Pictures need no window, browser or graphics card. The game's own shaders are compiled for the CPU.
 
   --frame FILE    write the picture to a new PNG, at --at N or the end of the recording
   --sheet FILE    write one picture with a few labelled moments to a new PNG. Without a choice it shows

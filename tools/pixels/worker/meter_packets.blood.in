@@ -1,6 +1,7 @@
 namespace worker_entry
 
-// The stock stage and sprite vertices map integral packet edges to logical pixels.
+// The stock stage and sprite vertices map integral packet edges to logical pixels. A game's own vertex shader says where
+// they are, and then all that the fragment shader gets.
 // Sorted sample coordinates let us skip an entire packet before preparing its varyings.
 struct MeterLens {
     xs: Vec<u64>, ys: Vec<u64>, shown: Vec<u32>,
@@ -62,12 +63,15 @@ fn meter_draw(lens: MeterLens, frame: [u32], mut shown: [u32], first: u64, last:
         let top = frame[k+2].to_i32().to_i64() - 4096
         let width = frame[k+3].to_i64()
         let height = frame[k+4].to_i64()
-        let x0 = meter_bound(lens.xs, left)
-        let x1 = meter_bound(lens.xs, left + width)
+        // @STOCK@
+        let edges = [left, left + width, top, top + height]
+        let x0 = meter_bound(lens.xs, edges[0])
+        let x1 = meter_bound(lens.xs, edges[1])
         if x0 == x1 { continue }
-        let y0 = std.num.max(first, meter_bound(lens.ys, top))
-        let y1 = std.num.min(last, meter_bound(lens.ys, top + height))
+        let y0 = std.num.max(first, meter_bound(lens.ys, edges[2]))
+        let y1 = std.num.min(last, meter_bound(lens.ys, edges[3]))
         if y0 >= y1 { continue }
+        // @END_STOCK@
         let sx = frame[k+5].to_i64()
         let sy = frame[k+6].to_i64()
         let sw = frame[k+7].to_i64()
@@ -89,6 +93,15 @@ fn meter_draw(lens: MeterLens, frame: [u32], mut shown: [u32], first: u64, last:
             uAtlas: ShadePicture { texels: lens.atlas.view_of(), width: lens.aw, height: lens.ah, smooth: false },
             uLake: ShadePicture { texels: lens.back.view_of(), width: lens.bw, height: lens.bh, smooth: @SMOOTH@ }
         }
+        // @OWN@
+        let edges = vertex_place(frame[k..k + 12], mut p)?
+        let x0 = meter_bound(lens.xs, edges[0])
+        let x1 = meter_bound(lens.xs, edges[1])
+        if x0 == x1 { continue }
+        let y0 = std.num.max(first, meter_bound(lens.ys, edges[2]))
+        let y1 = std.num.min(last, meter_bound(lens.ys, edges[3]))
+        if y0 >= y1 { continue }
+        // @END_OWN@
         // A whole picture can use all four SIMD lanes together. Align from
         // the top of the screen so derivatives agree at odd packet edges.
         if lens.xs.len() == METER_WIDTH && lens.ys.len() == METER_HEIGHT {

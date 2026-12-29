@@ -1,0 +1,10 @@
+namespace quads
+
+// The CPU cannot know the shader of a game, so by itself this renderer refuses its materials. For ./rend replay --frame the
+// build puts another file in this place, which it makes from quads.frag and the game's own shader. See
+// tools/export/projects/src/shade_quads.blood.
+
+const MATERIALS: bool = false
+
+/// Fills the pixels of a quad of kind 128 or above. `p` is already cut to its clip.
+fn fill(q: Quad, p: Place, view: View, pages: [Art], mask: [u32], mut dst: [u32]) {}

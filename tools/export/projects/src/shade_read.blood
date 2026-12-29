@@ -781,6 +781,8 @@ priv fn shade_sample(mut r: ShadeReader, name: str, args: [u64], at: ShadeAt) ->
         fail shade_wrong(r, at, "$name takes a sampler2D and ($takes)")
     }
     let last = args[args.len() - 1]
+    // How far neighboring pixels read apart chooses the smaller copy.
+    if r.given.levels && name == "texture" && r.inside != SHADE_NONE { r.functions[r.inside].slopes = true }
     if r.given.levels && name == "textureLod" {
         let var = r.exprs[args[0]].var
         return shade_new(mut r, ShadeExpr { k: .Sample, of: shade_type(.Float, 4), at, op: name.clone(), a: args[1], b: last, var })
