@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { called, gameArgument, readGame } from "../export/project.mjs"
+import { diagnosis } from "../export/resolver.mjs"
 import { headless } from "./build.mjs"
 import { develop } from "./camera.mjs"
 import { replay } from "./agent.mjs"
@@ -121,8 +122,8 @@ A replacement keeps the recorded keys or pointer when you leave out --keys or --
 Every recording is verified from its first input before it is shown or forked.`
 
 const allowed = {
-  run: ["seed", "demo", "target", "patch"],
-  replay: ["at", "frame", "sheet", "count", "when", "crop", "zoom", "between", "against", "slow", "target", "rematch", "evidence", "browser", "rules", "practice", "policy", "save", "patch"],
+  run: ["seed", "demo", "target", "patch", "json"],
+  replay: ["at", "frame", "sheet", "count", "when", "crop", "zoom", "between", "against", "slow", "target", "rematch", "evidence", "browser", "rules", "practice", "policy", "save", "patch", "json"],
   runs: ["last", "json"],
 }
 const players = ["macos", "web", "both"], switches = ["demo", "rematch", "json"], lists = ["practice"]
@@ -283,10 +284,14 @@ async function main() {
       throw Error("--evidence needs a folder separate from the frame file")
     }
   }
-  const chosen = gameArgument(game)
+  const chosen = asked = gameArgument(game)
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
   const own = readGame(chosen)
   const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
+  if (file && !existsSync(file)) {
+    const quoted = "'" + file.replaceAll("'", "'\\''") + "'", [policy] = project.policies ?? []
+    throw Error(`There is no recording at ${file}` + (policy ? `\nTry ./rend playtest ${called(project)} --policy ${policy} --seed 1 --save ${quoted}` : ""))
+  }
   const report = command === "run" ? await runGame(project, o)
     : command === "runs" ? await runRuns(project, o)
     : await runReplay(project, file, o)
@@ -295,4 +300,10 @@ async function main() {
   console.log(typeof report === "string" ? report : JSON.stringify(report))
 }
 
-main().catch(error => { console.error("rend: " + error.message); process.exitCode = 1 })
+let asked
+main().catch(error => {
+  const { report, text } = diagnosis(process.argv[2], asked, error.message)
+  if (process.argv.includes("--json")) console.log(JSON.stringify(report))
+  console.error("rend: " + text)
+  process.exitCode = 1
+})

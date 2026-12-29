@@ -14,6 +14,7 @@ import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
 import { tapeText } from "./tape.mjs"
 import { sources, watchSources } from "./sources.mjs"
+import { diagnosis } from "../export/resolver.mjs"
 import { refusal } from "../../platform/web/pixel-preview.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -28,6 +29,7 @@ A build that fails, or cannot continue the session, leaves the running game alon
   --port N        port on 127.0.0.1 (default: any free port)
   --no-open       print the address without opening a browser
   --paused        start at tick zero for ./rend live GAME step, verify or branch
+  --json          print the address and every revision as a line of JSON
   --server        start this game's development server, when supplied
   --duo           request both seats from the game's server. Implies --server
   -h, --help      show this help
@@ -54,6 +56,11 @@ function link(archive, file) {
 function print(target, revision, error) {
   console.log(`${target.padEnd(6)} ${revision} ${error ? "kept the running game. " + error : "running"}`)
 }
+
+// `failure` says where the source is broken, and `revision` is then the one that still runs. A player that refuses
+// a revision only has a reason.
+const printJson = (target, revision, error, failure) =>
+  console.log(JSON.stringify({ target, revision, ok: !error, ...(failure ?? (error && { error })) }))
 
 // Tests may supply their own project reader, sources and builders.
 export async function preview(name, { target = "both", seed = randomInt(2 ** 32), port = 0, open = true,
@@ -230,7 +237,9 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
         current = next
       } catch (error) {
         await sleep(50)
-        if (!edited && !stopping) report("build", current.revision, error.message)
+        if (edited || stopping) continue
+        const { report: { feature, target, ...failure }, text } = diagnosis("dev", name, error.message)
+        report("build", current.revision, text, failure)
       }
     }
     building = false
@@ -291,7 +300,7 @@ async function main(args) {
   }
   const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
     target: { type: "string" }, seed: { type: "string" }, port: { type: "string" },
-    "no-open": { type: "boolean" }, paused: { type: "boolean" }, help: { type: "boolean", short: "h" },
+    "no-open": { type: "boolean" }, paused: { type: "boolean" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (o.help) return console.log(usage.trimEnd())
   if (positionals.length !== 1) throw Error("Name one game or its folder. See ./rend dev GAME --help.")
@@ -304,8 +313,12 @@ async function main(args) {
   process.chdir(root)
   const target = o.target ?? (process.platform === "darwin" && process.arch === "arm64" ? "both" : "web")
   const session = await preview(game, { target, seed: number("seed", 2 ** 32 - 1),
-    port: number("port", 65535), open: !o["no-open"], control: true, paused: o.paused, ended: () => process.exit() })
+    port: number("port", 65535), open: !o["no-open"], control: true, paused: o.paused, report: o.json ? printJson : print, ended: () => process.exit() })
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, session.close)
+  if (o.json) {
+    return console.log(JSON.stringify({ target: "dev", revision: session.revision(), ok: true, game: positionals[0],
+      seed: session.seed, pid: process.pid, url: session.url || undefined }))
+  }
   if (session.recordedReplies) {
     console.log("Offline practice uses recorded replies. Start with --server for a live world.")
   }
@@ -313,5 +326,10 @@ async function main(args) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  main(process.argv.slice(2)).catch(error => { console.error("dev: " + error.message); process.exitCode = 1 })
+  main(process.argv.slice(2)).catch(error => {
+    const { report, text } = diagnosis("dev", process.argv[2], error.message)
+    if (process.argv.includes("--json")) console.log(JSON.stringify(report))
+    console.error("dev: " + text)
+    process.exitCode = 1
+  })
 }

@@ -95,10 +95,15 @@ priv fn recording_query(root: str, cwd: str, op: str, args: [str]) -> Query need
     Query { project, game: called(root, found)?, file: path_resolve(cwd, files[1]), shown: files[1].clone(), given, scripts, mode, save }
 }
 
-priv fn recording_file(project: std.json.Value, file: str) needs { std.sys.Fs } fails { Invalid } {
+priv fn recording_file(project: std.json.Value, game: str, file: str) needs { std.sys.Fs } fails { Invalid } {
     let max = if has(project, "messages") { 10u64 } else { 2u64 }
     let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } catch {
-        std.sys.IoError { kind, .. } => fail path_failure(kind, "stat", file)
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound { fail path_failure(kind, "stat", file) }
+            let policy = field(project, "policies").at(0) ?? .Null
+            let hint = if policy.as_str() is .Some(name) { "\nTry ./rend playtest $game --policy $name --seed 1 --save ${explain_shell(file)}" } else { "" }
+            fail Invalid { message: "There is no recording at $file$hint" }
+        }
     }
     if !(stat.kind is .File) || stat.len > max * 1048576 {
         fail Invalid { message: "The recording must be a file of at most $max MiB" }
@@ -175,7 +180,7 @@ priv fn recording_command(root: str, cwd: str, op: str, args: [str]) -> str
     for arg in args { if arg == "--help" || arg == "-h" { return recording_help() } }
     let q = recording_query(root, cwd, op, args)?
     let compiler = std.os.env("REND_BLOOD") ?? fail Invalid { message: "Use ./rend $op to select the compiler" }
-    recording_file(q.project, q.file)?
+    recording_file(q.project, q.game, q.file)?
     if op == "inspect" { return inspect_recording(root, cwd, q, compiler)? }
     let request = recording_args(q)?
     let exe = recording_build(root, q.project, compiler, q.given.lookup("rules"))?

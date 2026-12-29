@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual, parseArgs } from "node:util"
 import { tools } from "../lib/tools.mjs"
 import { targets as platforms, playerFor } from "./targets.mjs"
-import { projects } from "./resolver.mjs"
+import { diagnosis, projects } from "./resolver.mjs"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
 import { buildGame, gameArgument, readGame, sha256 } from "./project.mjs"
@@ -256,6 +256,7 @@ function releaseKind(project, { out, version }) {
 
 async function main() {
   const opts = options()
+  asked = opts?.name
   if (!opts) return console.log(help)
   process.chdir(root)
   run.verbose = opts.verbose
@@ -297,9 +298,12 @@ async function main() {
   }
 }
 
+let asked
 try {
   await main()
 } catch (error) {
-  console.error("rend export: " + error.message)
+  const { report, text } = diagnosis("export", asked, error.message)
+  if (process.argv.includes("--json")) console.log(JSON.stringify(report))
+  console.error("rend export: " + text)
   process.exitCode = 1
 }

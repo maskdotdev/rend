@@ -60,7 +60,17 @@ if [ -z "${BLOOD_CC:-}" ] && [ -x "$state/llvm/bin/clang" ]; then
     fi
 fi
 
+# With --json a missing tool is reported as the commands report every other failure. Standard output can be
+# captured where a tool is looked up, so keep the real one.
+json_command=
+case " $* " in *" --json "*) json_command=${1:-}; exec 3>&1 ;; esac
 die() {
+    if [ -n "$json_command" ]; then
+        next="./rend help $json_command"
+        case $* in *nstall*|*Node.js*) next='Install the missing tool, then check with ./rend tools starter' ;; esac
+        cause=$(printf '%s' "$*" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        printf '{"feature":"%s","target":"","ok":false,"error":"%s","cause":"%s","next":"%s"}\n' "$json_command" "$cause" "$cause" "$next" >&3
+    fi
     printf 'rend: %s\n' "$*" >&2
     exit 1
 }
@@ -430,10 +440,24 @@ build_if_needed() {
 
 # A game needs no entry in workspace.blood, so its tests run in a private one.
 test_game() {
+    own=
+    case $1 in */*|.|..) own=$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P) || own= ;; esac
+    checkout=$root
     # Packages are prepared there too, so another game's manifest cannot stop this one.
     root=$(node "$root/tools/pixels/test.mjs" "$1") || exit 1
     cd "$root"
     shift
+    # The compiler sees a private copy, so name the author's own files.
+    if [ -n "$own" ]; then
+        said=$(mktemp -d "$root/.said.XXXXXX")
+        status=0
+        run_blood_compiler test "$@" > "$said/out" 2> "$said/err" || status=$?
+        projects=$(cd "$checkout" && ./rend projects-path)
+        [ ! -s "$said/err" ] || "$projects" "$checkout" "$checkout" diagnose-sources "${root##*/}" "$own" < "$said/err" >&2
+        [ ! -s "$said/out" ] || "$projects" "$checkout" "$checkout" diagnose-sources "${root##*/}" "$own" < "$said/out"
+        rm -r "$said"
+        return "$status"
+    fi
     run_blood_compiler test "$@"
 }
 

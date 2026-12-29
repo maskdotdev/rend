@@ -169,7 +169,10 @@ priv fn build_revision(job: BuildJob, files: Map<str, str>, parent: str, to: str
     }
     match result {
         .Ok(fits) => fits,
-        .Err(Invalid { message }) => fail Invalid { message: message.clone() },
+        .Err(Invalid { message }) => {
+            let home = field(job.project, "home").as_str() ?? ""
+            fail Invalid { message: diagnose_sources(job.root, Found { name: job.name.clone(), home }, message) }
+        },
     }
 }
 

@@ -2,7 +2,9 @@
 // Follows docs/first-game.md outside the repository. Only creation and our edits can write into the game.
 // --browser also exercises the custom material in a real Chromium replay.
 import assert from "node:assert/strict"
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
+import { once } from "node:events"
+import { createInterface } from "node:readline"
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -172,6 +174,92 @@ async function variants(tape, played, standard, cheap) {
   }
 }
 
+/** Whatever goes wrong in the first hour names the author's own file, the line and one thing to do that works. The
+ *  folder has letters that no package name can have. */
+async function failures() {
+  const folder = kept("Nächt " + name), own = "naecht" + name, rules = join(folder, "src/lantern.blood"), settings = join(folder, "export.json")
+  forget(...["pixels", "workers", "tests", "exports"].map(kind => join(root, ".rend", kind, own)))
+  const made = await report("new", folder, "--json"), shown = JSON.parse(readFileSync(settings, "utf8"))
+  assert.deepEqual([made.name, shown.display, shown.save.mac], [own, `Nächt ${name[0].toUpperCase()}${name.slice(1)}`, shown.title])
+
+  /** The report of a command that must fail, which a person reads as text at the same time. */
+  const failed = async (args, env) => {
+    const error = await run(launcher, args.map(String), { cwd: outside, env: { ...process.env, ...env } }).then(() => assert.fail(args + " worked"), error => error)
+    const problem = JSON.parse(error.stdout)
+    assert.deepEqual([error.code, problem.ok, problem.feature], [1, false, args[0]])
+    assert.ok(error.stderr.includes(problem.cause), error.stderr)
+    return problem
+  }
+  const shell = async line => (await run("sh", ["-c", line], { cwd: root })).stdout
+  const loss = kept("it's lost.lantern")
+
+  // Each next step is a command to run as it stands.
+  const night = JSON.parse((await run(launcher, ["new", "夜の庭", "--json"], { cwd: outside }).then(() => assert.fail(), error => error)).stdout)
+  assert.match(night.next, /--name mygame$/)
+  assert.equal(existsSync(kept("夜の庭")), false)
+  const absent = await failed(["replay", folder, loss, "--json"])
+  assert.match(absent.cause, /^There is no recording at /)
+  assert.equal(JSON.parse(await shell(absent.next.replace("pilot", "still"))).outcome, "loss")
+  const why = await run(launcher, ["inspect", folder, loss, "--why"], { cwd: outside }).then(() => assert.fail(), error => error.stderr.split("\nTry ")[1])
+  assert.match(await shell(why), /fork /)
+
+  // Tools that are missing. Nothing of this game is built for the web yet.
+  const linker = await failed(["export", folder, "--json"], { BLOOD_WASM_LD: "/nowhere/wasm-ld" })
+  assert.deepEqual([/wasm-ld/.test(linker.cause), linker.next], [true, "Install the missing tool, then check with ./rend tools starter"])
+  const node = await failed(["export", folder, "--json"], { PATH: "/usr/bin:/bin" })
+  assert.deepEqual([/Node\.js/.test(node.cause), node.next], [true, linker.next])
+
+  const good = readFileSync(rules, "utf8"), line = good.split("\n").findIndex(line => line.includes("const GLIDE")) + 1
+  const broken = good.replace(/(GLIDE: i32 = )\d+/, "$1missing_speed"), next = `Correct ${rules}:${line} and run the same command again`
+  writeFileSync(rules, broken)
+  const problems = await Promise.all([["playtest", folder, "--policy", "pilot", "--json"], ["check", folder, "--json"],
+    ["export", folder, "--json"], ["replay", folder, loss, "--sheet", kept("no.png"), "--json"]].map(args => failed(args)))
+  for (const problem of problems) {
+    assert.deepEqual([problem.target, problem.cause, problem.file, problem.line, problem.next], [folder, "unbound_name: missing_speed", rules, line, next])
+  }
+  const tests = await run(launcher, ["test", folder], { cwd: outside }).then(() => assert.fail(), error => error)
+  assert.equal(tests.code, 2)
+  assert.ok((tests.stdout + tests.stderr).includes(`--> ${rules}:${line}:`), tests.stdout + tests.stderr)
+  writeFileSync(rules, good)
+
+  const config = readFileSync(settings, "utf8")
+  writeFileSync(settings, config.replace(/"width": \d+/, '"width": "wide"'))
+  for (const problem of await Promise.all([failed(["games", folder, "--json"]), failed(["export", folder, "--json"])])) {
+    assert.deepEqual([problem.file, problem.line], [settings, config.split("\n").findIndex(line => line.includes('"width"')) + 1])
+  }
+  writeFileSync(settings, config)
+  assert.equal(JSON.parse(await rend("replay", folder, loss, "--json")).outcome, "loss")
+
+  // The preview keeps the last game that worked, and takes the repaired one.
+  const child = spawn(launcher, ["dev", folder, "--target", "web", "--no-open", "--json"], { cwd: outside, stdio: ["ignore", "pipe", "ignore"] })
+  try {
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator](), said = async () => JSON.parse((await lines.next()).value)
+    const { url, revision } = await said(), current = async () => (await (await fetch(new URL("/preview", url))).json()).revision
+    writeFileSync(rules, broken)
+    const refused = await said()
+    assert.deepEqual([refused.ok, refused.revision, refused.file, refused.line, refused.next], [false, revision, rules, line, `Correct ${rules}:${line} and save it`])
+    assert.equal(await current(), revision)
+    assert.equal((await fetch(url)).status, 200)
+    writeFileSync(rules, good.replace(/(GLIDE: i32 = )\d+/, "$11500"))
+    const end = Date.now() + 60_000
+    while (await current() === revision) {
+      assert.ok(Date.now() < end, "the repaired game never came")
+      await new Promise(done => setTimeout(done, 50))
+    }
+  } finally {
+    child.kill("SIGINT")
+    await once(child, "close")
+  }
+
+  // The recording belongs to the rules before that edit.
+  for (const more of [[], ["--sheet", kept("old.png")]]) {
+    const old = await failed(["replay", folder, loss, ...more, "--json"])
+    assert.match(old.error, /^Replay diverged from the recorded state\./)
+    assert.match(old.cause, /changed since this run was recorded/)
+    assert.match(old.next, /^Undo the last edit to the rules, or record this version with /)
+  }
+}
+
 /** The edited game has its new sound and controls in both forms of the player. */
 async function editedPages() {
   const game = readGame(home)
@@ -192,7 +280,7 @@ try {
   const played = await report("playtest", ".", "--policy", "pilot", "--seed", 1, "--save", tape)
   assert.deepEqual([played.game, played.outcome, played.inputs], [name, "win", 1800])
   // Building the page and the tests each wait for the compiler. The rest only plays.
-  const [bytes, tests, [much, little]] = await Promise.all([download(), rend("test", ".", "--format=compact"), recording(tape, played), players(), checked()])
+  const [bytes, tests, [much, little]] = await Promise.all([download(), rend("test", ".", "--format=compact"), recording(tape, played), players(), checked(), failures()])
   assert.match(tests, /passed=[1-9]\d* failed=0 skipped=0 refused=0/)
   assert.deepEqual([files(home), contents()], before, "a command wrote into the game's folder")
   await variants(tape, played, bytes, little)
@@ -202,6 +290,6 @@ try {
   assert.notEqual(changed.hash, played.hash)
   const end = await report("inspect", ".", edited, "--json")
   assert.deepEqual([end.hash, end.at.tick, end.at.world.score], [changed.hash, changed.inputs, changed.metrics.score])
-  console.log(`Created, tested, played, drew, checked and exported the starter, ${bytes[0]} bytes (${bytes[1]} with gzip).
+  console.log(`Created, tested, played, drew, checked, broke, repaired and exported the starter, ${bytes[0]} bytes (${bytes[1]} with gzip).
 A picture paints its screen ${much} times over, and ${little} times with DETAIL at 0.`)
 } finally { tidy() }

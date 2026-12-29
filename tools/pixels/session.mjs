@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 import { streamSources, streamBridge, blockBridge, presenterFiles, presenterBridge } from "./stream.mjs"
 import { natives } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
+import { ownSources } from "../export/resolver.mjs"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
 import { checkPadding, checkWorld, describeWorld } from "./world.mjs"
 
@@ -26,19 +27,26 @@ export const players = "tools/pixels/worker/src/press.blood"
 // A game defines these to opt in. The compiler reports which ones exist.
 const optional = ["search_action", "tick_version", "describe", "events", "pointer", "touch", "pad", "window", "prepare_quads"]
 
-function run(command, args, { cwd, env, capture = false }) {
+/** `capture` returns what the command prints. With `project`, a failure names the author's own files. */
+function run(command, args, { cwd, env, capture = false, project }) {
   return new Promise((done, failed) => {
-    const child = spawn(command, args, { cwd, env, stdio: ["ignore", capture ? "pipe" : 2, 2] })
-    let text = ""
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", capture || project ? "pipe" : 2, project ? "pipe" : 2] })
+    let text = "", notes = ""
     child.stdout?.setEncoding("utf8").on("data", part => { text += part })
+    child.stderr?.setEncoding("utf8").on("data", part => { notes += part })
     child.on("error", failed)
     child.on("close", (code, signal) => {
-      if (code === 0 || capture && code === 2) done(text)
-      else {
-        let details = text
-        try { details = JSON.parse(text).diagnostics.join("\n") } catch {}
-        failed(Error([`${command} ${args.slice(0, 2).join(" ")} failed with ${signal ?? "status " + code}`, details].filter(Boolean).join("\n")))
+      const own = said => project && said ? ownSources(project, said) : said
+      if (code === 0 || capture && code === 2) {
+        if (!capture) notes = text + notes
+        if (notes) console.error(own(notes))
+        return done(text)
       }
+      let details = text
+      try { details = JSON.parse(text).diagnostics.join("\n") } catch {}
+      const ended = `${command} ${args.slice(0, 2).join(" ")} failed with ${signal ?? "status " + code}`
+      details = own([details, notes].filter(Boolean).join("\n"))
+      failed(Error([project && details ? "Blood build failed" : ended, details].filter(Boolean).join("\n")))
     })
   })
 }
@@ -272,7 +280,7 @@ export async function compile(project, dir, target, developer = false, room = jo
       hooksToFind.add("outcome")
     }
     const symbols = [...hooksToFind].map(hook => `${name}.${hook}`)
-    const reply = await run("./rend", ["blood", "show", "--json", "--sig", ...symbols], { cwd: stage, env, capture: true })
+    const reply = await run("./rend", ["blood", "show", "--json", "--sig", ...symbols], { cwd: stage, env, capture: true, project })
     let report
     try { report = JSON.parse(reply) } catch { throw Error(`Blood could not read ${project.home}`) }
     const items = report.items ?? (symbols.length === 1 ? [report].filter(({ name }) => name) : null) // one symbol comes without a list
@@ -291,7 +299,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     if (module) {
       if (target === "portable") env.BLOOD_CPU = "-mno-simd128"
       const file = join(out, "game.wasm"), header = join(out, "game.h")
-      await run("./tools/build-wasm", [entry, file, ...typed ? [header] : []], { cwd: stage, env })
+      await run("./tools/build-wasm", [entry, file, ...typed ? [header] : []], { cwd: stage, env, project })
       if (typed) {
         const text = readFileSync(header, "utf8")
         await checkWorld(project, readFileSync(file), text)
@@ -300,7 +308,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     } else {
       await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", device ? device.emit : "staticlib",
         ...device ? ["--target", device.triple] : process.platform === "darwin" ? ["--lto", "thin"] : [], "--rt-prefix", "game",
-        "--emit-header", join(out, "game.h"), "-o", join(out, device ? device.file : "game.a")], { cwd: stage, env })
+        "--emit-header", join(out, "game.h"), "-o", join(out, device ? device.file : "game.a")], { cwd: stage, env, project })
       if (typed || project.presentation?.quads) {
         const header = join(out, "game.h"), text = readFileSync(header, "utf8")
         if (typed) {

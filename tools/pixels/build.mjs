@@ -55,8 +55,12 @@ function toolchain(...commands) {
     return versions.get(command)
   })])
 }
-const linker = () => process.env.BLOOD_WASM_LD ||
-  (existsSync(here(".rend/llvm/bin/wasm-ld")) ? ".rend/llvm/bin/wasm-ld" : find("wasm-ld")[0])
+/** A path that exists is taken as it is. The launcher looks for any other linker, or says what to install. */
+const linker = () => {
+  const chosen = process.env.BLOOD_WASM_LD
+  if (chosen && existsSync(resolve(root, chosen))) return chosen
+  return !chosen && existsSync(here(".rend/llvm/bin/wasm-ld")) ? ".rend/llvm/bin/wasm-ld" : find("wasm-ld")[0]
+}
 
 /** A recipe and every file it imports by a relative path. */
 function modules(file, found = new Set()) {
