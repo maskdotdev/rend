@@ -17,6 +17,14 @@ priv fn replays_asked(op: str, cwd: str, files: [str]) -> bool needs { std.sys.F
     op == "replay" && (files.len() > 2 || (files.len() == 2 && path_is_dir(path_resolve(cwd, files[1]))))
 }
 
+/// Refuses what belongs to one recording. A player shows a single run, so the only target here is none.
+priv fn replays_options(given: Map<str, str>) fails { Invalid } {
+    for key in given.keys_view() {
+        if core_among(["rules", "patch"], key) || key == "target" && (given.lookup("target") ?? "") == "headless" { continue }
+        fail Invalid { message: "--$key is for a single recording" }
+    }
+}
+
 /// Every file as the caller would write it. A folder stands for the game's own recordings in it, by name.
 priv fn replays_files(cwd: str, project: std.json.Value, asked: [str]) -> Vec<str> needs { std.sys.Fs } fails { Invalid } {
     let ending = ".${explain_text(field(project, "tape"), "extension")}"
@@ -77,11 +85,7 @@ priv fn replays_play(root: str, exe: str, paths: [str]) -> Replays needs { std.s
 /// The report and the exit code. Nothing but recordings that all end in their own worlds gives 0.
 priv fn replays_command(root: str, cwd: str, q: Query, asked: [str], compiler: str) -> (str, u8)
     needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Invalid } {
-    for key in q.given.keys_view() {
-        if !core_among(["rules", "patch", "target"], key) {
-            fail Invalid { message: "--$key is for a single recording" }
-        }
-    }
+    replays_options(q.given)?
     let files = replays_files(cwd, q.project, asked)?
     let paths: Vec<str> = []
     for file in files {

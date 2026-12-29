@@ -4,6 +4,19 @@ priv fn replays_told(mut all: Replays, out: str, first: u64, asked: u64, ended: 
     try { "${replays_read(mut all, out, first, asked, ended)?}" } catch { Invalid { message } => message }
 }
 
+priv fn replays_allowed(words: [str]) -> str {
+    try { replays_options(pictures_options(words))?; "verifies" } catch { Invalid { message } => message.clone() }
+}
+
+test "replays: many recordings never open a player" {
+    assert replays_allowed([]) == "verifies"
+    assert replays_allowed(["rules", "0123456789ab", "patch", "/a.patch", "target", "headless"]) == "verifies"
+    for name in ["macos", "web", "both", ""] { assert replays_allowed(["target", name.clone()]) == "--target is for a single recording" }
+    for key in ["at", "frame", "sheet", "practice", "rematch", "evidence", "browser"] {
+        assert replays_allowed([key.clone(), "1"]) == "--$key is for a single recording"
+    }
+}
+
 test "replays: every line counts for its own file" {
     let all = Replays {}
     assert replays_told(mut all, "{\"inputs\":7,\"outcome\":\"win\"}\n!Too short\n{\"inputs\":5,\"outcome\":\"running\"}\n", 0, 3, true) == "3"

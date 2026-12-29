@@ -261,7 +261,7 @@ Name several files, or a folder, to check them all in one command. A folder stan
 ./rend replay moth first.moth lost.moth runs/ --rules NAME
 ```
 
-One report counts the recordings, their inputs and how they ended. `verified` is true, and the exit code 0, only when every one of them ends in its own world. Otherwise `failed` lists each file with its reason, and the error explains the first as if you had replayed it alone, with a command that repeats it. A recording that is damaged or traps does not keep the others from being checked. A folder without recordings is refused. `--at`, pictures and practice are for a single file.
+One report counts the recordings, their inputs and how they ended. `verified` is true, and the exit code 0, only when every one of them ends in its own world. Otherwise `failed` lists each file with its reason, and the error explains the first as if you had replayed it alone, with a command that repeats it. A recording that is damaged or traps does not keep the others from being checked. A folder without recordings is refused. `--at`, pictures, practice and players are for a single file.
 
 Use this before a release. One program verifies them all, so a thousand short runs take about as long as starting the tools a few dozen times.
 
