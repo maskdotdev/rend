@@ -4,6 +4,23 @@ The engine and the sample game are Blood. Start with [the quickstart](README.md)
 
 Follow [Blood self-sufficiency](docs/engineering-plan.md#blood-self-sufficiency). Put portable behavior in Blood, keep platform calls at the edges and compare performance, memory, recordings and shipped bytes before replacing a working path. Run `./tools/check-blood` for native CLI and launcher changes. It exercises Lantern, Swarm and the Targets fixture from a clean build without JavaScript, Node or Bun.
 
+## Decide where a feature belongs
+
+Rend is a general engine. Before you build anything new, choose one of three places for it and name that place in the plan and the commit.
+
+| Place | It belongs there if | Examples |
+| --- | --- | --- |
+| **Core**, `engine/` and the players | most games would use it, whether a platformer, a card game or an online world | pictures streamed or made during play, lighting, smooth zoom, work in the background |
+| **Package**, a workspace package that a game names in `package.blood` | several kinds of games would use it and most would not | [`motion`](engine/motion/src/motion.blood), a map of the real world, a set of buttons and panels |
+| **Game**, its own folder | only this game would use it | its creatures, art, rules and the messages of its server |
+
+- **Split what a game asks for.** Find the general ability behind the request and build only that in the core. A game with a live map needs pictures made during play. Those belong in the core, the map in a package and the look of the land in the game.
+- **When in doubt, start lower.** Keep it in the game or a package until a second, different game needs it, then [promote it](docs/engineering-plan.md#6--keep-ambition-without-making-every-experiment-permanent).
+- **The core knows no game and no package.** It never names one, depends on one or has a branch for one.
+- **What a game leaves out costs it nothing.** Its download, memory and time per tick stay the same without the package. Compare the exports of a game that does not use it.
+- **Prove it with something else.** A new core ability or package needs a small test game that is not the game that asked for it.
+- **Look for the same work first.** Check the open branches and threads on every computer before you start, and extend what is there.
+
 ## Find the owner
 
 - Start with [game sessions](docs/games.md). All playable projects under `examples/` use `./rend games` and one session. Add a capability to the shared Blood session or a game callback. Renderer choices belong in the presenter and its asset recipe. Keep existing cartridge, case and tape formats readable.
