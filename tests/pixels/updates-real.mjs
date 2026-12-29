@@ -181,7 +181,7 @@ async function check(name, steps) {
   if (name === 'riftfall' && recipe.renderer === 'quads') {
     // Change the page actually drawn by the title, then damage the table of prepared sprites.
     game.art = ['export.json', '"assets/chambers/0.webp"', '"assets/chambers/4.webp"']
-    game.brokenArt = ['quads.mjs', 'header[20] = 0x32714652', 'header[20] = 0', /rend_prepare returned 0/]
+    game.brokenArt = ['art/src/banks.blood', '0x32714652', '0x00000000', /rend_prepare returned 0/]
   }
   await writeFile(project, JSON.stringify({ ...recipe, id: recipe.id + '.scratch' }, null, 2))
 
