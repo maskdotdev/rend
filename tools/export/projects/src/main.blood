@@ -52,6 +52,8 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     let op = args[2].clone()
     if core_among(["fork", "replay", "inspect"], op) { return recording_command(root, cwd, op, args[3..])? }
     if op == "playtest" { return playtest(root, cwd, args[3..])? }
+    if op == "run" { return launch_command(root, cwd, args[3..])? }
+    if op == "open" && args.len() == 3 { return launch_request(root, player_settings()?)? }
     if op == "render" {
         let usage = "Usage: ./rend render GAME [--stream] < packets.bin > frames.rgba\nRead up to 64 whole sprite or stage frames, in little-endian words. With --stream prefix each batch with its one-byte frame count."
         if args.len() != 4 && !(args.len() == 5 && args[4] == "--stream") { fail Invalid { message: usage } }
@@ -238,6 +240,6 @@ priv fn run(args: [str]) -> u8
             std.sys.Stdio.eprintln("rend: ${diagnose_text(found)}")
             1
         },
-        std.sys.IoError { .. } => 2,
+        std.sys.IoError { kind, path } => path_stopped(kind, path),
     }
 }

@@ -68,7 +68,11 @@ case " $* " in *" --json "*) json_command=${1:-}; exec 3>&1 ;; esac
 die() {
     if [ -n "$json_command" ]; then
         next="./rend help $json_command"
-        case $* in *nstall*|*Node.js*) next='Install the missing tool, then check with ./rend tools starter' ;; esac
+        # The starter needs no Node.js, so its check says nothing about it.
+        case $* in
+            *Node.js*) next='Install Node.js, then run the same command again' ;;
+            *nstall*) next='Install the missing tool, then check with ./rend tools starter' ;;
+        esac
         cause=$(printf '%s' "$*" | sed 's/\\/\\\\/g; s/"/\\"/g')
         printf '{"feature":"%s","target":"","ok":false,"error":"%s","cause":"%s","next":"%s"}\n' "$json_command" "$cause" "$cause" "$next" >&3
     fi
@@ -157,9 +161,7 @@ if [ "${1:-}" = tools ]; then
         2:starter)
             need_wasm
             "$root/rend" blood-path --prepare >/dev/null
-            printf 'Ready for ./rend new, dev and web export (Blood %s, %s, %s)\n' "$blood_version" "$clang" "$wasm_ld"
-            node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' 2>/dev/null ||
-                printf 'Only ./rend run and a recording in a player also need Node.js 20 or newer.\n' ;;
+            printf 'Ready for ./rend new, dev and web export (Blood %s, %s, %s)\n' "$blood_version" "$clang" "$wasm_ld" ;;
         2:native) need_clang 16 'Native builds'; printf '%s\n' "$clang" ;;
         # The checks also build code that Clang 16 and 17 reject.
         2:check) need_clang 18 'The checks'; printf '%s\n' "$clang" ;;
@@ -204,10 +206,8 @@ is_game() {
     esac
 }
 recording_command=
-game_command=
 case ${1:-} in
-    inspect|fork|check|tune|render|runs|share) recording_command=1 ;;
-    run) game_command=1 ;;
+    run|inspect|fork|check|tune|render|runs|share) recording_command=1 ;;
     # Without a game these open and drive the shell and its page.
     dev|live)
         case $1/${2:-} in
@@ -221,24 +221,8 @@ case ${1:-} in
                 exec node "$root/tools/pixels/server.mjs" "$@" ;;
         esac ;;
     # A saved case is a file. Only the name of a game selects its recordings.
-    replay)
-        if [ ! -f "${2:-}" ] && is_game "${2:-}"; then
-            recording_command=1
-            previous=
-            for arg in "$@"; do
-                case "$previous/$arg" in
-                    # None of these opens a player, and the Blood command says so.
-                    */--sheet|*/--sheet=*|*/--practice|*/--practice=*|*/--rules|*/--rules=*) game_command=; break ;;
-                    */--rematch|*/--evidence|*/--browser|*/--target=web|*/--target=macos|*/--target=both|--target/web|--target/macos|--target/both) game_command=1 ;;
-                esac
-                previous=$arg
-            done
-        fi ;;
+    replay) if [ ! -f "${2:-}" ] && is_game "${2:-}"; then recording_command=1; fi ;;
 esac
-if [ -n "$game_command" ]; then
-    command -v node >/dev/null 2>&1 || die 'Game commands require Node.js 20 or newer.'
-    exec node "$root/tools/pixels/cli.mjs" "$@"
-fi
 case ${1:-} in
     devices)
         command -v node >/dev/null 2>&1 || die 'Comparing devices requires Node.js 20 or newer.'

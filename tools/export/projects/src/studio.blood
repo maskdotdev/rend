@@ -37,7 +37,7 @@ priv fn studio(root: str, cwd: str, args: [str]) -> u8
             std.sys.Stdio.eprintln("rend studio: $message")
             1
         },
-        std.sys.IoError { .. } => 2,
+        std.sys.IoError { kind, path } => path_stopped(kind, path),
     }
 }
 

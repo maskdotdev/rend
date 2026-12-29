@@ -4,7 +4,7 @@
 
 In [Lantern](../templates/lantern), you guide a moth over a forest pond for thirty seconds, gather sparks and dodge thorns. This page takes a copy from its first start to a file you can give to someone. On the way you change a rule, break the build, record a loss, turn it into a win and check that the score survives a restart.
 
-You write the game in Blood and keep its settings and sounds in JSON.
+You write the game in Blood and keep its settings and sounds in JSON. You need no Node.js from the live preview to the finished page.
 
 ## Check your tools
 
@@ -18,11 +18,12 @@ It downloads the pinned Blood compiler if needed, looks for the rest and says ho
 
 | To | You need |
 | --- | --- |
-| `new`, `test`, `playtest`, `replay`, a `--sheet`, `inspect`, `fork`, `check --native` | Blood and Clang |
-| `dev` and `export` for the web | also `wasm-ld` |
-| the whole `check`, `run`, a recording in a player | also Node.js |
+| `new`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check --native` | Blood and Clang |
+| a `--sheet`, and `dev`, `run`, a recording in a player and `export` for the web | also `wasm-ld` |
+| `run`, a recording in a player and `export --target macos` as a Mac app | Apple silicon and the Xcode Command Line Tools |
+| the WebAssembly comparison in `check`, `replay --evidence`, `pace` | also `wasm-ld` and Node.js |
 
-On a Mac, `wasm-ld` comes from `brew install llvm lld`. If it is somewhere else, set `BLOOD_WASM_LD` to its path.
+Without Node.js, `check` compares native runs only and says so. On a Mac, `wasm-ld` comes from `brew install llvm lld`. If it is somewhere else, set `BLOOD_WASM_LD` to its path.
 
 ## Create and play
 

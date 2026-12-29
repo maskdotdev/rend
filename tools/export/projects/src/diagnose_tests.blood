@@ -101,5 +101,24 @@ test "diagnose: --json reaches a command only if it knows the option" {
     assert std.text.join(diagnose_args(["/r", "/", "playtest", "moth", "--json", "--seed", "1"]), " ") == "/r / playtest moth --seed 1"
     assert diagnose_args(["/r", "/", "playtest", "moth", "--watch", "--json"]).len() == 6
     assert diagnose_args(["/r", "/", "inspect", "moth", "--json"]).len() == 5
+    for command in ["run", "replay", "fork"] {
+        assert core_among(DIAGNOSE_COMMANDS, command)
+        assert diagnose_args(["/r", "/", command.clone(), "moth", "--json"]).len() == 4
+    }
     assert diagnose_asked(["--json", "moth"]) == "moth" && diagnose_asked(["--seed", "1"]) == "" && diagnose_asked([]) == ""
+}
+
+test "diagnose: the game is found behind the options of a command" {
+    assert diagnose_asked(["--target", "web", "--demo", "../moth", "--json"]) == "../moth"
+    assert diagnose_asked(["--target=web", "../moth"]) == "../moth"
+    assert diagnose_asked(["--at", "3", "--keys", "none", "../moth", "lost"]) == "../moth"
+    // This could be the value of an option that nobody knows.
+    assert diagnose_asked(["--colour", "red", "../moth"]) == "" && diagnose_asked(["--target"]) == ""
+}
+
+test "diagnose: evidence without Node.js says to install it" {
+    provide { std.sys.MemFs } {
+        let found = diagnose("/repo", "/games", "replay", "", "--evidence watches the players with Playwright, which needs Node.js 20 or newer. Everything else works without it")
+        assert found.next == "Install Node.js, then run the same command again" && found.place.is_none()
+    }
 }
