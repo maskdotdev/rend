@@ -81,7 +81,7 @@ fn Scale.hides(s: Scale, f: Feature, side: i64, deep: i64, more: i64) -> bool {
 /// are those that the tile was read from.
 pub fn Painter.paint(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u32, rules: [Rule], pictures: [Picture], mut out: [u32]) {
     let side = p.cover.side
-    assert out.len() == side * side && piece.deeper < 16 && side << piece.deeper <= 65536
+    assert out.len() == side * side && piece.deeper < 16 && side << piece.deeper <= 65536 && piece.x >> piece.deeper == 0 && piece.y >> piece.deeper == 0
     let left = ((piece.tile_x.to_u64() << piece.deeper) + piece.x.to_u64()) * side
     let top = ((piece.tile_y.to_u64() << piece.deeper) + piece.y.to_u64()) * side
     p.unroll(pictures, left)
@@ -119,11 +119,13 @@ fn Painter.band(mut p: Painter, tile: Tile, bytes: [u8], piece: Piece, ground: u
         if rule.follows_rim() {
             let g = p.shore.glows[i]
             next = g.to
+            p.shore.stretches.clear()
+            p.rims(tile, bytes, piece, rule, g.reach, y)
+            if g.depth == 0 && p.shore.stretches.len() == 0 { continue }
             p.collect(tile, bytes, piece, rule, false, y)
             if p.cover.top >= p.cover.bottom { continue }
             if p.inside.len() < side * p.cover.high { p.inside = Vec.filled(side * p.cover.high, 0) }
             p.cover.keep(mut p.inside.items.slice_mut(0, side * p.cover.deep))
-            p.rims(tile, bytes, piece, rule, g.reach, y)
             p.shore.paint(g, side, p.inside.view_of()[..side * p.cover.deep], mut out)
             continue
         }

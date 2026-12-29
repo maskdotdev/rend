@@ -133,7 +133,8 @@ fn Cover.corner(mut c: Cover, at: Spot, m: Way, n: Way, pen: Pen) {
     let b = at.go(n)
     if a == b { return }
     let turn = m.x * n.y - m.y * n.x
-    if turn < 0.0 { c.arc(at, m, n, a, b, pen, 0) } else {
+    // Straight back has no outer side, and its round piece goes around the end.
+    if turn < 0.0 || turn == 0.0 && m.x * n.x + m.y * n.y < 0.0 { c.arc(at, m, n, a, b, pen, 0) } else {
         c.between(a, at)
         c.between(at, b)
     }

@@ -36,7 +36,7 @@ painter.paint(ground, bytes, map.Piece { deeper: 1, x: 1, y: 0 }, 0x24495eff, ru
 | `depth` | Writes into the alpha of areas how far each pixel is from their rim, see [below](#let-water-move) |
 | `picture`, `share` | The number of a picture over the color, from 1, and how much of it shows, up to 256 |
 
-A picture is premultiplied RGBA that repeats without a seam. It is fixed to the world and not to the tile, so give `tile_x` and `tile_y` in the piece and it goes on from one tile to the next. `repeat` says how many pixels wide one repeat is painted, smoothly larger or smaller. Clouds of light and shade hold no detail, so a small picture that is drawn eight times as large looks the same and needs a 64th of the memory. Do not shrink one to less than half, or its details flicker.
+A picture is premultiplied RGBA that repeats without a seam. It is fixed to the world and not to the tile, so give `tile_x` and `tile_y` in the piece and it goes on from one tile to the next. `repeat` says how many pixels wide one repeat is painted, smoothly larger or smaller. Clouds of light and shade hold no detail, so a small picture that is drawn eight times as large looks the same and needs a 64th of the memory. Do not shrink one to less than half, or its details flicker. One that comes in the size it is painted in is the fastest. A side may have up to 16,384 pixels.
 
 ```blood
 let pictures = [

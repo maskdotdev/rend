@@ -345,6 +345,39 @@ test "the alpha of water says how far the shore is" (seed: u64) {
     }
 }
 
+test "a rule can draw a rim and write the depth at once" {
+    let s = sketch("water")
+    draw(mut s, 3, [square(0 - 128, 1024, 5000)], "")
+    let one_rule = show(one(s), 128, Piece {}, [Rule { layer: "water", color: RED, width: 4 * 256, rim: true, depth: 40 * 256 }], [])?
+    let two = show(one(s), 128, Piece {}, [Rule { layer: "water", color: RED, width: 4 * 256, rim: true }, Rule { layer: "water", depth: 40 * 256 }], [])?
+    assert one_rule == two && one_rule[60 * 128 + 64] >> 24 > 0 && one_rule[80 * 128 + 64] >> 24 == 0
+}
+
+test "the depth of two waters meets without a line, also in the middle of a pixel" {
+    let s = sketch("water")
+    draw(mut s, 3, [[0 - 128, 0 - 128, 4224, 0 - 128, 4224, 2032, 0 - 128, 2032]], "kind=ocean")
+    draw(mut s, 3, [[0 - 128, 2032, 4224, 2032, 4224, 4224, 0 - 128, 4224]], "kind=river")
+    for turned in [false, true] {
+        let a = Rule { layer: "water", only: "kind=ocean", depth: 8 * 256 }
+        let b = Rule { layer: "water", only: "kind=river", depth: 8 * 256 }
+        let out = show(one(s), 128, Piece {}, if turned { [b, a] } else { [a, b] }, [])?
+        for y in 20..100u64 { assert out[y * 128 + 64] >> 24 == 0 }
+    }
+}
+
+test "a tile that was made to be slow costs a limited time" {
+    // A thousand edges from top to bottom, each beside all the others.
+    let s = sketch("water")
+    for i in 0..500i64 { draw(mut s, 3, [[8 * i, 0 - 2048, 8 * i + 4, 0 - 2048, 8 * i + 4, 6144, 8 * i, 6144]], "") }
+    let bytes = one(s)
+    let t = tile()
+    t.read(bytes.view_of())?
+    let p = painter(64)
+    let out = Vec.filled(64 * 64, 0u32)
+    p.paint(t, bytes.view_of(), Piece {}, 255, [Rule { layer: "water", color: RED, width: 256, rim: true }], [], mut out)
+    assert p.seams.work > WORK && p.seams.work < WORK + 2000000
+}
+
 test "a coast of a thousand screens fits from piece to piece" {
     let s = sketch("water")
     draw(mut s, 3, [[0 - 90000, 0 - 7000, 91000, 9000, 0 - 90000, 9000]], "")
@@ -431,6 +464,25 @@ priv fn away(way: Vec<i64>, px: i64, py: i64) -> f64 {
         best = std.num.min(best, (x - t * dx) * (x - t * dx) + (y - t * dy) * (y - t * dy))
     }
     best
+}
+
+test "a line that turns straight back has a round end" {
+    for back in [2048i64, 2049] {
+        let s = sketch("roads")
+        draw(mut s, 2, [[512, 2048, 2048, 2048, 512, back]], "")
+        let out = show(one(s), 128, Piece {}, [Rule { layer: "roads", color: RED, width: 16 * 256 }], [])?
+        assert red(out[64 * 128 + 68]) == 255 && red(out[64 * 128 + 73]) == 0
+    }
+}
+
+test "a picture that is too tall is left out" {
+    let s = sketch("land")
+    draw(mut s, 3, [square(0, 0, 4096)], "")
+    let art = Vec.filled(16385, 0xffffffffu32)
+    for (tall, want) in [(16384u64, 255i64), (16385, 0)] {
+        let out = show(one(s), 8, Piece {}, [Rule { layer: "land", color: 0x000000ff, picture: 1 }], [Picture { pixels: art.view_of()[..tall], width: 1, repeat: 2 }])?
+        assert red(out[0]) == want
+    }
 }
 
 test "a line covers all that is near it and nothing else" (seed: u64) {

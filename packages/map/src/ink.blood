@@ -20,6 +20,7 @@ fn drape(pictures: [Picture], number: u32) -> Option<Drape> {
     let width = from.width.to_u64()
     if width == 0 || from.pixels.len() == 0 || from.pixels.len() % width != 0 || width > LARGEST * 4 || from.repeat > 65536 { return .None }
     let height = from.pixels.len() / width
+    if height > LARGEST * 4 { return .None }
     let across = if from.repeat == 0 { width } else { from.repeat.to_u64() }
     .Some(Drape { pixels: from.pixels, width, height, across, down: std.num.max(across * height / width, 1) })
 }

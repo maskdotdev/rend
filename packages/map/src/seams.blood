@@ -10,6 +10,7 @@ namespace map
 const STRIPS: u64 = 1024 // of a tile, from top to bottom. A place looks only at the edges in its own
 const LISTED: u64 = 1048576 // more than any real tile has. Beyond that areas have a rim everywhere
 const PARTS: f64 = 256.0 // the most that one edge is cut into
+const WORK: u64 = 16777216 // edges that are looked at for one piece. The densest harbor needs a hundredth of it. Beyond that the rest is free
 
 /// An edge. The area lies on its right, or for -1 on its left. An outline and its holes have the same `area`.
 @derive(Copy)
@@ -22,7 +23,7 @@ struct Rim { first: u32 = 0, last: u32 = 0, asked: bool = false }
 struct Seams {
     rims: Vec<Rim> = [], // for each thing of the tile
     points: Vec<Point> = [], ends: Vec<u32> = [], // the lines, and where the points of each end
-    sides: Vec<Side> = [], areas: u32 = 0,
+    sides: Vec<Side> = [], areas: u32 = 0, work: u64 = 0,
     listed: Vec<u32> = [], strips: Vec<u32> = [] // the edges that cross each strip, and where those of a strip end
 }
 
@@ -31,17 +32,19 @@ fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule]) {
     s.rims.clear()
     s.points.clear()
     s.ends.clear()
-    s.areas = 0
+    s.work = 0
     for _ in 0..tile.features.len() { s.rims.push(Rim {}) }
     for layer in tile.layers {
         s.sides.clear()
+        s.areas = 0
         for i in 0..rules.len() {
             let rule = rules[i]
             // Several rims of the same areas count once.
             if rule.follows_rim() && !(i > 0 && rules[i - 1].follows_rim() && rules[i - 1].asks_like(rule)) && same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { s.gather(tile, layer, bytes, rule.only) }
         }
         if s.sides.len() == 0 { continue }
-        let sorted = s.sort(layer.extent)
+        // An area alone has nothing to touch.
+        let sorted = s.areas > 1 && s.sort(layer.extent)
         for n in layer.first..layer.last {
             let rim = s.rims[n]
             if !rim.asked { continue }
@@ -67,7 +70,7 @@ fn Seams.gather(mut s: Seams, tile: Tile, layer: Layer, bytes: [u8], only: str) 
         let from = if f.ring == 0 { 0u64 } else { tile.ends[f.ring.to_u64() - 1].to_u64() }
         for r in f.ring.to_u64()..(f.ring + f.rings).to_u64() {
             let end = tile.ends[r].to_u64()
-            if leans(tile.points.view_of()[from..end]) * turn.to_i64() > 0 { s.areas += 1 } // or it is a hole in the one before
+            if r == f.ring.to_u64() || leans(tile.points.view_of()[from..end]) * turn.to_i64() > 0 { s.areas += 1 } // or it is a hole in the one before
             for i in from..end { s.sides.push(Side { a: tile.points[if i == from { end - 1 } else { i - 1 }], b: tile.points[i], turn, area: s.areas }) }
             from = end
         }
@@ -83,6 +86,7 @@ fn Seams.sort(mut s: Seams, extent: u32) -> bool {
     for _ in 0..STRIPS + 1 { s.strips.push(0) }
     let count = 0u64
     for side in s.sides {
+        if side.a.y == side.b.y { continue } // no row of places crosses it
         let from = strip(std.num.min(side.a.y, side.b.y), extent)
         let to = strip(std.num.max(side.a.y, side.b.y), extent)
         count += to + 1 - from
@@ -93,6 +97,7 @@ fn Seams.sort(mut s: Seams, extent: u32) -> bool {
     if s.listed.len() < count { s.listed = Vec.filled(count, 0) }
     for n in 0..s.sides.len() {
         let side = s.sides[n]
+        if side.a.y == side.b.y { continue }
         for i in strip(std.num.min(side.a.y, side.b.y), extent)..strip(std.num.max(side.a.y, side.b.y), extent) + 1 {
             s.listed[s.strips[i].to_u64()] = n.to_u32()
             s.strips[i] += 1
@@ -126,7 +131,7 @@ fn Seams.trace(mut s: Seams, side: Side, extent: u32, sorted: bool) {
 }
 
 /// The place between two samples where an edge begins or stops to be free.
-fn Seams.border(s: Seams, side: Side, k: f64, parts: f64, long: f64, extent: u32) -> Point {
+fn Seams.border(mut s: Seams, side: Side, k: f64, parts: f64, long: f64, extent: u32) -> Point {
     let from = (k - 1.0) / parts
     let to = k / parts
     let before = s.free(side, from, long, extent)
@@ -150,7 +155,7 @@ fn Seams.done(s: Seams) -> u64 { if s.ends.len() == 0 { 0 } else { s.ends[s.ends
 
 /// Whether no other area lies just outside of an edge, `part` of the way along it. Between two that touch, a tile often
 /// leaves a gap or an overlap of a few of its units.
-fn Seams.free(s: Seams, side: Side, part: f64, long: f64, extent: u32) -> bool {
+fn Seams.free(mut s: Seams, side: Side, part: f64, long: f64, extent: u32) -> bool {
     let dx = (side.b.x - side.a.x).to_f64()
     let dy = (side.b.y - side.a.y).to_f64()
     // Twice the size, so that most places do not fall on a corner.
@@ -161,11 +166,16 @@ fn Seams.free(s: Seams, side: Side, part: f64, long: f64, extent: u32) -> bool {
 /// Whether a place, which is given in half units, lies in any area but its own. Counts how often the edges on the left run
 /// around it.
 @overflow(wrap)
-fn Seams.inside(s: Seams, x: i64, y: i64, own: u32, extent: u32) -> bool {
+fn Seams.inside(mut s: Seams, x: i64, y: i64, own: u32, extent: u32) -> bool {
     let i = strip((y >> 1).to_i32(), extent)
+    let first = if i == 0 { 0u64 } else { s.strips[i - 1].to_u64() }
+    let last = s.strips[i].to_u64()
+    if s.work > WORK { return false }
+    s.work += last - first
     let turns = 0i32
-    for n in s.listed.view_of()[(if i == 0 { 0u64 } else { s.strips[i - 1].to_u64() })..s.strips[i].to_u64()] {
-        let e = s.sides[n.to_u64()]
+    let sides = s.sides.view_of()
+    for n in s.listed.view_of()[first..last] {
+        let e = sides[n.to_u64()]
         let ay = 2 * e.a.y.to_i64()
         let by = 2 * e.b.y.to_i64()
         if (ay <= y) == (by <= y) || e.area == own { continue }
