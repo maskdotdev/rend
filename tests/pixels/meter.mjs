@@ -67,8 +67,10 @@ export function installMeter() {
     if (phase && last) {
       const ms = now-last
       phase.gaps.push(ms)
-      const [,,, one, two] = window.rendTest.snapshot(), stop = window.rendTest.snapshot()[1]
-      phase.frames.push([ms,stop,...(meter.levels ?? [9,9]),one,two])
+      const world = window.rendTest.snapshot(), levels = meter.levels ?? [9,9]
+      // Foxfire shows one of its two places and calls each stretch of the way a stop.
+      if (meter.room) { const stop = Math.floor(world[0]/meter.room); phase.frames.push([ms,stop,levels[stop%2]]) }
+      else phase.frames.push([ms,world[1],...levels])
     }
     last = now
     requestAnimationFrame(frame)

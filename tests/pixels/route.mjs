@@ -8,7 +8,9 @@ import { readGame } from "../../tools/export/project.mjs"
 import { root } from "../../tools/pixels/build.mjs"
 
 let pages
-async function artwork() {
+/** Six encoded pages. The last one is tiny. */
+export const artwork = () => pages ??= paint()
+async function paint() {
   const { createCanvas, loadImage } = createRequire(join(root,"tools/art/package.json"))("@napi-rs/canvas")
   async function page(file, mirror) {
     const canvas = createCanvas(2048,2048), g = canvas.getContext("2d")
@@ -42,7 +44,7 @@ function listen(source) {
 }
 
 export async function routeGame(dir, residencyMiB, extra = {}, heard = false) {
-  pages ??= await artwork()
+  const pages = await artwork()
   const home = join(dir,"route-"+residencyMiB), files = pages.map((_,i) => i+1+(i === 5 ? ".png" : ".webp"))
   mkdirSync(join(home,"src"),{recursive:true})
   const source = readFileSync(join(root,"tests/pixels/route/route.blood"),"utf8")
