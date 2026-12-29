@@ -8,14 +8,14 @@
 // without a window draws on the processor. The reference has no materials, so those need a browser.
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join } from "node:path"
 import { crc32 } from "node:zlib"
 import { swarm } from "../../benchmarks/swarm/project.mjs"
 import { building } from "../../tools/export/resolver.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
-import { artwork, root, sized } from "../../tools/pixels/build.mjs"
+import { artwork, native, root, sized } from "../../tools/pixels/build.mjs"
 import { header } from "../../tools/pixels/host.mjs"
 import { backgroundBytes, opened, packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
@@ -203,6 +203,20 @@ if (wanted("library")) {
     const picture = (await player(plain, undefined, { harm, heard: text => log = text }))(small, jobs)[0]
     tell(picture.equals(right) && LOADS.test(log), `a library ${what} leaves the same picture and says why`)
   }
+  // The app gets the very library that was compared above, under its signature.
+  const { folder } = await program("metal", opened(readFileSync(art))), app = await native(project)
+  const inside = readFileSync(join(app, "Contents/MacOS", project.title)).includes(readFileSync(at(folder, "quads.metallib")))
+  const signed = spawnSync("codesign", ["--verify", "--strict", "--deep", app]).status === 0
+  tell(inside && signed, "the signed Mac app has this library inside")
+  // Without Apple's shader compiler a build has the text alone.
+  const tools = join(dir, "tools"), bare = join(dir, "bare"), request = { metal: "text", sum: 7, prebuilt: true }
+  for (const folder of [tools, bare]) mkdirSync(folder)
+  writeFileSync(join(tools, "xcrun"), "#!/bin/sh\necho 'error: cannot execute tool metal' >&2\nexit 1\n")
+  chmodSync(join(tools, "xcrun"), 0o755)
+  assert.equal(await building("metal-library", [bare], request, { PATH: tools + delimiter + process.env.PATH }), "[]")
+  const alone = readFileSync(join(bare, "quads_metal.h"), "utf8")
+  assert.match(alone, /^#define REND_QUADS_SUM 7u\n#define REND_QUADS_SOURCE /)
+  assert.doesNotMatch(alone, /REND_QUADS_BUILT/)
   const neither = await player(plain, undefined, { harm: folder => { harms.empty(folder); unreadable(folder) } })
   assert.throws(() => neither(small, jobs), /the shaders do not compile: [^]*the player compiled this/)
 }
