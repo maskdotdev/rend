@@ -86,6 +86,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
         player_compile(job, player_files(job)?, player_tools(root, job.target)?, path_resolve(args[1], args[5]), path_resolve(args[1], args[6]))?
         return ""
     }
+    if op == "art-kernel" && args.len() == 5 { return kernel_command(root, args[3..])? }
     let settings = (op == "settings" || op == "presentation") && args.len() == 6
     let packing = op == "pack-packets" && args.len() == 6
     if packing || settings || (op == "targets" && args.len() == 4) {

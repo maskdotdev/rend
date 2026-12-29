@@ -7,13 +7,12 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { dirname, extname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { streamFiles, streamSources, policyFile, detailFile, uploadFile, blockFile, restoreFile, inflateFile } from "./stream.mjs"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed, OPEN } from "../lib/embed.mjs"
 import { building } from "../export/resolver.mjs"
 import { natives, windows } from "../lib/natives.mjs"
-import { compilerStamp, tools as find } from "../lib/tools.mjs"
+import { compilerStamp } from "../lib/tools.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
 export const out = project => join(root, ".rend/pixels", project.name)
@@ -56,8 +55,6 @@ function toolchain(...commands) {
     return versions.get(command)
   })])
 }
-const linker = () => process.env.BLOOD_WASM_LD ||
-  (existsSync(here(".rend/llvm/bin/wasm-ld")) ? ".rend/llvm/bin/wasm-ld" : find("wasm-ld")[0])
 
 /** A recipe and every file it imports by a relative path. */
 function modules(file, found = new Set()) {
@@ -132,99 +129,20 @@ export const wasm = async (project, developer = false, portable = false) =>
  *  The site uses wasm(project, true) to leave those players out of its download. */
 export const headless = project => wasm(project, "press")
 
+// The small programs beside a game, which kernel.blood builds and keeps. Each answer is the path of a file.
+const kernel = (name, { blocks, baked, adaptive } = {}, env) => building("art-kernel",
+  [name, Object.entries({ blocks, baked, adaptive }).flatMap(([flag, on]) => on ? [flag] : []).join()], null, env)
+
 /** The CPU renderer of the quad list as a Wasm module. No game goes into it, so all of them share one. */
-export async function quadModule() {
-  const files = ["rend", "tools/build-wasm", "tools/pixels/build.mjs", ...["engine", "platform/quads"].flatMap(home =>
-    [`${home}/package.blood`, ...list(`${home}/src`, /(?<!_tests)\.blood$/)])]
-  const key = () => digest(files, toolchain("./rend blood-path", linker() + " --version"))
-  const dir = await cached({ name: "quads", title: "The quad renderer" }, "web", key, async dir =>
-    run("./tools/build-wasm", ["quads.draw", join(dir, "quads.wasm")]))
-  return join(dir, "quads.wasm")
-}
+export const quadModule = () => kernel("quads")
 
-// The scalar variant runs on hosts without a Blood machine-code target.
-// The standalone native variant is for the SDL verification harness.
-export async function streamModule(target = "scalar", blocks = false, baked = false, adaptive = false) {
-  const intel = target === "macos-x64", win = target === "windows-arm64", native = target !== "scalar"
-  const ld = native ? null : linker()
-  const tools = intel ? ["xcrun clang --version", "xcrun --show-sdk-path"] : native ? [] : [ld + " --version"]
-  const env = win ? windows("aarch64") : {}
-  const inputs = win ? ["tools/lib/natives.mjs", "tools/lib/mingw.sh"] : []
-  const key = () => digest(["rend", "tools/pixels/build.mjs", "tools/pixels/stream.mjs", ...inputs, ...streamFiles, ...(adaptive ? [policyFile, detailFile, uploadFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [restoreFile] : [])],
-    toolchain("./rend blood-path", ...tools) + (env.LIB ?? ""))
-  const file = intel ? "stream.dylib" : win ? "stream.dll" : native ? "decode.a" : "decode.wasm"
-  const dir = await cached({ name: "image_stream", title: "Stream decoder" }, target, key, dir => {
-    const cwd = join(dir, "build")
-    mkdirSync(join(cwd, "src"), { recursive: true })
-    writeFileSync(join(cwd, "workspace.blood"), 'Workspace { members: ["."] }')
-    writeFileSync(join(cwd, "package.blood"), 'Package { name: "image_stream", caps: [], entry: "image_stream.unpack", ffi: Ffi { symbols: ["rend_*"] } }')
-    if (adaptive) writeFileSync(join(cwd, "src/upload.blood"), read(uploadFile).toString()
-      .replace(/^pub fn detail_wait\(/m, '@export("rend_detail_wait")\npub fn detail_wait(')
-      .replace(/^pub fn upload\(/m, '@export("rend_upload")\npub fn upload('))
-    for (const [name, source] of streamSources(blocks, baked, adaptive)) {
-      writeFileSync(join(cwd, name), source.replace(/^pub fn residency\(/m, '@export("rend_residency")\npub fn residency(')
-        .replace(/^pub fn detail\(/m, '@export("rend_detail")\npub fn detail(')
-        .replace(/^pub fn unpack\(/m, '@export("rend_unstrip")\npub fn unpack(')
-        .replace(/^pub fn blocks\(/m, '@export("rend_blocks")\npub fn blocks('))
-    }
-    const compiler = execFileSync("./rend", ["blood-path"], { cwd: root, encoding: "utf8" }).trim()
-    // Blood supports dynamic libraries on Intel Macs. Resolve cross-unit
-    // relocations with full LTO before linking the Mach-O image.
-    const emit = intel ? ["--emit", "cdylib", "--target", "x86_64-apple-macosx12.0", "--lto", "full"] :
-      win ? ["--emit", "cdylib", "--target", "aarch64-pc-windows-msvc"] : ["--emit", "staticlib"]
-    const options = native ? [...emit, "--rt-prefix", "game", "--emit-header", join(dir, "game.h")] :
-      ["--target", "wasm32-unknown-unknown", "--emit", "cdylib"]
-    execFileSync(compiler, ["build", "image_stream.unpack", "--release", "--opt", "3", ...options, "-o", join(dir, file)],
-      { cwd, stdio: ["ignore", 2, 2], env: native ? { ...process.env, ...env } :
-        { ...process.env, BLOOD_CPU: "-mno-simd128", BLOOD_WASM_LD: existsSync(here(ld)) ? here(ld) : ld } })
-    if (intel) execFileSync("xcrun", ["install_name_tool", "-id", "@executable_path/../Frameworks/stream.dylib", join(dir, file)])
-    rmSync(cwd, { recursive: true })
-  })
-  return join(dir, file)
-}
+/** The decoder of streamed pictures for hosts without a Blood machine-code target, or as a "native" library for the SDL
+ *  checks and for a device. */
+export const streamModule = (target = "scalar", blocks = false, baked = false, adaptive = false) =>
+  kernel(target, { blocks, baked, adaptive }, target === "windows-arm64" ? windows("aarch64") : {})
 
-// The worker lives outside the game. Only streamed color pages need this kernel.
-export async function stripModule(blocks = false, baked = false, adaptive = false) {
-  const source = "platform/web/strip", ld = linker()
-  const shared = "tools/export/projects/src/packet_levels.blood"
-  const key = () => digest(["rend", "tools/pixels/build.mjs", shared, ...(adaptive ? [detailFile] : []), ...(blocks ? [blockFile] : []), ...(baked ? [inflateFile, restoreFile] : []), ...list(source, /\.blood$/)],
-    toolchain("./rend blood-path", ld + " --version"))
-  const dir = await cached({ name: "strips", title: "Picture strips" }, "web", key, dir => {
-    const cwd = join(dir, "build")
-    for (const file of list(source, /\.blood$/)) {
-      const target = join(cwd, relative(source, file))
-      mkdirSync(dirname(target), { recursive: true })
-      copyFileSync(here(file), target)
-    }
-    if (adaptive) {
-      writeFileSync(join(cwd, "src/detail.blood"), read(detailFile).toString().replace("namespace image_stream", "namespace strip")
-        .replace(/^pub fn detail\(/m, '@export("rend_detail")\npub fn detail('))
-    }
-    if (blocks) {
-      writeFileSync(join(cwd, "src/blocks.blood"), read(blockFile).toString().replace("namespace projects", "namespace strip")
-        .replace("pub fn blocks(", '@export("blocks")\npub fn blocks('))
-    }
-    if (baked) {
-      for (const file of [inflateFile, restoreFile]) {
-        writeFileSync(join(cwd, "src", file.split("/").at(-1)), read(file).toString().replace("namespace image_stream","namespace strip"))
-      }
-      writeFileSync(join(cwd, "src/gpu.blood"), `namespace strip
-@export("unbake")
-pub fn unbake(data: [u8], mut out: [u32], w: u32, h: u32, expand: u32, crc: u32) -> u32 {
-    if w == 0 || h == 0 || w > 4096 || h > 4096 || std.hash.crc32(data) != crc { return 0 }
-    baked_strip(data, mut out, w.to_u64(), h.to_u64(), expand, 17)
-}
-`)
-    }
-    writeFileSync(join(cwd, "src/levels.blood"), read(shared).toString().replace("namespace projects", "namespace strip"))
-    const compiler = execFileSync("./rend", ["blood-path"], { cwd: root, encoding: "utf8" }).trim()
-    execFileSync(compiler, ["build", "strip.convert", "--release", "--target", "wasm32-unknown-unknown",
-      "--emit", "cdylib", "-o", join(dir, "strip.wasm")], { cwd, stdio: ["ignore", 2, 2],
-      env: { ...process.env, BLOOD_WASM_LD: existsSync(here(ld)) ? here(ld) : ld } })
-    rmSync(cwd, { recursive: true })
-  })
-  return join(dir, "strip.wasm")
-}
+/** What the worker of a page converts pictures with. Only streamed color pages need it. */
+export const stripModule = (blocks = false, baked = false, adaptive = false) => kernel("strips", { blocks, baked, adaptive })
 
 /** The art and icon that another folder's art.mjs makes for this game, or null. They are made once for each
  *  version of the module, the environment variables it names and the files it read. */

@@ -139,9 +139,24 @@ priv fn player_ask(program: str, args: Vec<str>, root: str, env: Vec<str>) -> st
 }
 
 /// The compiler and linker that a build would use. Names a missing linker or an old Clang before anything else happens.
-priv fn player_linker(job: PlayerJob, by: PlayerTools) -> Vec<str> needs { std.sys.Process } fails { Invalid } {
-    let kind = if player_module(job.target) { "wasm" } else { "native" }
-    [line.clone() for line in player_ask("${job.root}/rend", ["tools", kind], job.root, by.env)?.split("\n")]
+priv fn player_linker(root: str, module: bool, by: PlayerTools) -> Vec<str> needs { std.sys.Process } fails { Invalid } {
+    [line.clone() for line in player_ask("$root/rend", ["tools", if module { "wasm" } else { "native" }], root, by.env)?.split("\n")]
+}
+
+/// The compiler, the linker and what both read from the environment.
+priv fn player_identity(root: str, module: bool, by: PlayerTools) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
+    let rows: Vec<str> = [build_stamp(by.compiler)?]
+    let linker = player_linker(root, module, by)?
+    let program = if module { linker[linker.len() - 1].clone() } else if player_mac() { "xcrun" } else { linker[0].clone() }
+    rows.push(player_ask(program, if program == "xcrun" { ["clang", "--version"] } else { ["--version"] }, root, by.env)?)
+    let env: Vec<str> = []
+    for entry in by.env {
+        let name = entry.split("=")[0]
+        if name == "BLOOD" || name.starts_with("BLOOD_") || core_among(PLAYER_ENV, name) { env.push(entry.clone()) }
+    }
+    env.sort()
+    rows.append_cloned(env)
+    rows
 }
 
 /// Runs the compiler in the workspace of a build.
@@ -155,7 +170,7 @@ priv fn player_blood(by: PlayerTools, cwd: str, args: Vec<str>) -> BuildRun need
 /// remove.
 priv fn player_compile(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: str, room: str)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let _ = player_linker(job, by)?
+    let _ = player_linker(job.root, player_module(job.target), by)?
     let work = "$room/stage-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
     build_make(work)?
     let made = try { player_make(job, stage, by, dir, work)? }
@@ -213,58 +228,24 @@ priv fn player_make(job: PlayerJob, stage: PlayerStage, by: PlayerTools, dir: st
 priv fn player_built(job: PlayerJob) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let stage = player_files(job)?
     let by = player_tools(job.root, job.target)?
-    let key = player_key(job, stage, by)?
     let home = "${job.root}/.rend/pixels"
-    let parent = "$home/${job.name}/${job.target}"
-    let to = "$parent/$key"
-    if path_exists(to) { return to }
-    let dir = "$parent/.build-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
-    build_make(dir)?
-    let made = try {
-        player_compile(job, stage, by, dir, home)?
-        if player_key(job, player_files(job)?, by)? != key { fail Invalid { message: "${explain_text(job.project, "title")} changed during the build. Run it again." } }
-        player_publish(dir, to)?
-    }
-    build_clear(dir)?
-    match made {
-        .Ok(_) => to,
-        .Err(Invalid { message }) => fail Invalid { message: message.clone() },
-    }
-}
-
-/// One rename publishes a finished folder. Another process building the same can win, and its files are as good.
-priv fn player_publish(dir: str, to: str) needs { std.sys.Fs } fails { Invalid } {
-    let moved = try { build_rename(dir, to)? } catch {
-        Invalid { message } => if path_exists(to) { true } else { fail Invalid { message } }
-    }
-    if !moved { fail Invalid { message: "The finished build disappeared from '$dir'" } }
+    let first = true
+    kept_folder("$home/${job.name}/${job.target}", explain_text(job.project, "title"), || {
+        // Read the files again only for the second question.
+        let now = if first { player_key(job, stage, by)? } else { player_key(job, player_files(job)?, by)? }
+        first = false
+        now
+    }, { dir => player_compile(job, stage, by, dir, home)? })?
 }
 
 /// Names everything that decides what a build becomes, and the code here that writes and checks it.
 priv fn player_key(job: PlayerJob, stage: PlayerStage, by: PlayerTools) -> str needs { std.sys.Fs, std.sys.Process } fails { Invalid } {
-    let hash = std.crypto.Sha256.new()
-    let rows: Vec<str> = [job.target.clone(), job.developer.clone(), job.project.encode(), build_stamp(by.compiler)?]
-    let linker = player_linker(job, by)?
-    let program = if player_module(job.target) { linker[linker.len() - 1].clone() } else if player_mac() { "xcrun" } else { linker[0].clone() }
-    rows.push(player_ask(program, if program == "xcrun" { ["clang", "--version"] } else { ["--version"] }, job.root, by.env)?)
-    let env: Vec<str> = []
-    for entry in by.env {
-        let name = entry.split("=")[0]
-        if name == "BLOOD" || name.starts_with("BLOOD_") || core_among(PLAYER_ENV, name) { env.push(entry.clone()) }
-    }
-    env.sort()
-    rows.append_cloned(env)
-    let code = "${job.root}/$STREAM_CODE"
-    let names: Vec<str> = ["typed.blood"]
-    for entry in path_list(code)? {
-        if (entry.name.starts_with("player_") || entry.name.starts_with("wasm_")) && !entry.name.ends_with("_tests.blood") { names.push(entry.name.clone()) }
-    }
-    names.sort()
-    for name in names { rows.push(path_read("$code/$name")?) }
+    let rows: Vec<str> = [job.target.clone(), job.developer.clone(), job.project.encode()]
+    rows.append_cloned(player_identity(job.root, player_module(job.target), by)?)
+    rows.append_cloned(kept_code(job.root, ["typed.", "player_", "wasm_"])?)
     rows.push(path_read("${job.root}/$PLAYER_TEMPLATE")?)
     for name in build_names(stage.files) { rows.push(name.clone()); rows.push(stage.files.lookup(name) ?? "") }
-    for row in rows { hash.update("${row.len()}\0"); hash.update(row) }
-    build_hex(hash.finish())
+    kept_hash(rows)
 }
 
 /// Which of the functions that this build could use the game has. Fails if it lacks one that it needs.
