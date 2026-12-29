@@ -1,0 +1,305 @@
+// ./rend ota game: signed updates of a game, tried on this computer.
+namespace projects
+
+priv const UPDATES_HELP: str = r#"Usage  ./rend ota game COMMAND GAME [options]
+
+Try signed updates of a game on this computer. Exported games never contain
+any of this, and nothing here can publish to players or stores.
+
+  create GAME        make a private key and an empty feed
+  sign GAME          build this checkout and sign it as the next release
+  activate GAME      try the latest release in a real client, then switch to it
+  play GAME          open the installed game and follow the feed
+  rollback GAME N    sign the files of release N again under a new sequence
+  status GAME        show the installed and offered releases
+
+  --targets LIST     what to sign, web (default), macos or web,macos
+  --page FILE        sign this page, such as one from ./rend export, and build none for web
+  --target NAME      the installation to use, web (default) or macos
+  --browser NAME     chromium (default) or webkit, for web
+  --dir DIR          project folder (default .rend/updates/GAME in this checkout)
+  --json             print JSON, one object per line
+  -h, --help         show this help
+
+Each target is installed on its own, with a save that starts empty and never touches
+the exported game's. A Mac trial needs an unlocked screen and opens a small window
+for about a second. Mac releases are updater builds for this computer. Use
+./rend export for a game to share.
+"#
+
+priv const UPDATES_COMMANDS: [str; 6] = ["create", "sign", "activate", "play", "rollback", "status"]
+/// The rest between two looks at the feed.
+priv const UPDATES_REST: u64 = SERVE_SECOND / 2
+
+priv struct UpdatesAsk {
+    command: str = "help", game: str = "", sequence: u64 = 0,
+    targets: Vec<str> = [], page: str = "", target: str = "web", browser: str = "chromium", dir: str = "", json: bool = false,
+    /// Tests play in a browser without a window.
+    hidden: bool = false,
+}
+
+/// The command and its options. Whatever fails here is a misuse that has touched nothing.
+priv fn updates_asked(args: [str]) -> UpdatesAsk fails { Invalid } {
+    let given = dev_given("ota game", args, ["--targets", "--page", "--target", "--browser", "--dir"], ["--json"])?
+    let command = if given.words.is_empty() { "" } else { given.words[0].clone() }
+    if given.values.contains("--help") || command == "help" { return UpdatesAsk {} }
+    if !core_among(UPDATES_COMMANDS, command) { fail Invalid { message: "Choose a command from ${std.text.join(UPDATES_COMMANDS.to_vec(), ", ")}" } }
+    let takes: Vec<str> = match command {
+        "sign" => ["--targets", "--page"]
+        "activate" => ["--target", "--browser"]
+        "play" => ["--target", "--browser"]
+        "status" => ["--target"]
+        _ => []
+    }
+    for option in ["--targets", "--page", "--target", "--browser"] {
+        if given.values.contains(option) && !takes.contains(option) { fail Invalid { message: "$command does not accept $option" } }
+    }
+    if given.words.len() < 2 { fail Invalid { message: "$command needs the name or the folder of a game" } }
+    let rest = given.words[2..]
+    let sequence = if command == "rollback" && rest.len() == 1 && rest[0].len() < 16 { release_number(rest[0]) ?? 0 } else { 0 }
+    if command == "rollback" { if sequence == 0 { fail Invalid { message: "rollback needs one sequence" } } }
+    else if !rest.is_empty() { fail Invalid { message: "Unexpected '${rest[0]}'" } }
+    let known = std.text.join(RELEASE_TARGETS.to_vec(), ", ")
+    let targets = [one.clone() for one in (given.values.lookup("--targets") ?? "web").split(",")]
+    for one in targets { if !core_among(RELEASE_TARGETS, one) { fail Invalid { message: "Choose --targets from $known" } } }
+    let page = given.values.lookup("--page") ?? ""
+    if page != "" && !targets.contains("web") { fail Invalid { message: "--page is only for --targets web" } }
+    let target = given.values.lookup("--target") ?? "web"
+    if !core_among(RELEASE_TARGETS, target) { fail Invalid { message: "Choose --target from $known" } }
+    let browser = given.values.lookup("--browser") ?? "chromium"
+    if !core_among(["chromium", "webkit"], browser) { fail Invalid { message: "Choose --browser chromium or webkit" } }
+    if given.values.contains("--browser") && target != "web" { fail Invalid { message: "--browser is only for --target web" } }
+    UpdatesAsk {
+        command, game: given.words[1].clone(), sequence, targets, page, target, browser, dir: given.values.lookup("--dir") ?? "",
+        json: given.values.contains("--json"),
+    }
+}
+
+// What it prints
+
+priv fn updates_text(value: std.json.Value, json: bool) -> str {
+    if json { return "${value.encode()}\n" }
+    let lines: Vec<str> = [explain_text(value, "outcome")]
+    for name in core_keys(value) {
+        let one = field(value, name)
+        if name == "ok" || name == "outcome" || one.is_null() { continue }
+        lines.push("  ${name}${" ".repeat(10 - std.num.min(name.len(), 10))}  ${explain_show(one)}")
+    }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+priv fn updates_said(outcome: str) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    out.push("ok", .Bool { value: true })
+    out.push("outcome", string_value(outcome))
+    out
+}
+
+/// Which release an installation runs, and the newest that it has seen.
+priv fn updates_known(done: Outcome) -> Vec<(str, std.json.Value)> {
+    [("sequence", save_value(done.sequence)), ("highWater", save_value(done.high)),
+        ("revision", if done.revision == "" { .Null } else { string_value(done.revision) }), ("save", save_value(done.save))]
+}
+
+priv fn updates_outcome(done: Outcome) -> std.json.Value {
+    let out = updates_said(done.outcome)
+    for (name, value) in updates_known(done) { out.push(name, value) }
+    if done.path != "" { out.push("path", string_value(done.path)) }
+    if done.presented != "" { out.push("presented", string_value(done.presented)) }
+    if done.reason != "" { out.push("reason", string_value(done.reason)) }
+    (move out).finish()
+}
+
+priv fn updates_offer(release: Release) -> Vec<(str, std.json.Value)> {
+    [("sequence", std.json.Value.from_u64(release.sequence)), ("action", string_value(if release.withdraw { "withdraw" } else { "update" })),
+        ("targets", core_list([one.0.clone() for one in release.targets])), ("expires", std.json.Value.from_u64(release.expires)),
+        ("digest", string_value(release.digest))]
+}
+
+priv fn updates_object(parts: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let out = std.json.object()
+    for (name, value) in parts { out.push(name, value) }
+    (move out).finish()
+}
+
+priv fn updates_print(value: std.json.Value, json: bool) needs { std.sys.Stdio } { std.sys.Stdio.write_out(updates_text(value, json)) ?? () }
+
+// Clients
+
+/// The game that is open for the player: one page or one app, or neither between two of them.
+priv struct Client { pages: Vec<TrialPage> = [], apps: Vec<TrialApp> = [] }
+
+/// Opens the game for the player. Whatever goes wrong is said in what it returns.
+priv fn client_open(mut held: Client, asked: UpdatesAsk, browser: str, ask: TrialAsk) -> Tried
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    try {
+        if asked.target == "macos" {
+            let (app, receipt) = app_open(ask, true)?
+            held.apps.push(move app)
+            return .Ran { receipt }
+        }
+        let (page, receipt) = page_open(asked.browser, browser, !asked.hidden, ask)?
+        held.pages.push(move page)
+        .Ran { receipt }
+    } catch {
+        Invalid { message } => .Broke { message }
+        Unshown { message } => .Unseen { message }
+    }
+}
+
+priv fn client_closed(mut held: Client) -> bool needs { std.sys.Clock } { if held.apps.is_empty() { page_closed(mut held.pages[0]) } else { app_closed(mut held.apps[0]) } }
+
+priv fn client_save(mut held: Client) -> Option<u64> needs { std.sys.Fs, std.sys.Clock } fails { Invalid } {
+    if held.apps.is_empty() { page_save(mut held.pages[0])? } else { app_save(held.apps[0])? }
+}
+
+priv fn client_close(mut held: Client) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { client_end(std.mem.replace(mut held, Client {})) }
+
+priv fn client_end(move held: Client) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let Client { pages, apps } = move held
+    pages.drain_with { move page => page_close(move page) }
+    apps.drain_with { move app => app_close(move app) }
+}
+
+/// Tries a release in a client that ends with the trial.
+priv fn client_trial(asked: UpdatesAsk, browser: str, ask: TrialAsk) -> Tried needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    try { .Ran { receipt: if asked.target == "macos" { app_trial(ask)? } else { page_trial(asked.browser, browser, ask)? } } } catch {
+        Invalid { message } => .Broke { message }
+        Unshown { message } => .Unseen { message }
+    }
+}
+
+// Commands
+
+/// Everything that following a feed needs. `watched` is the browser with a window and `hidden` the one for trials.
+priv struct Playing { ask: UpdatesAsk, feed: str, watched: str, hidden: str, client: Client = Client {}, problem: str = "" }
+
+/// Keeps a game open and follows its feed until the player closes it or stops this command.
+priv fn updates_play(mut it: Installation, ask: UpdatesAsk, feed: str, watched: str, hidden: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { Invalid, Unshown } {
+    let signals = std.sys.Signals.open([.Int, .Term]) ?? fail Invalid { message: "This system does not tell when to stop" }
+    defer std.sys.Signals.close(move signals) ?? ()
+    let play = Playing { ask: ask.clone(), feed: feed.clone(), watched: watched.clone(), hidden: hidden.clone() }
+    defer updates_leave(move play)
+    updates_begin(mut it, mut play)?
+    while updates_turn(mut it, mut play)? { if (std.sys.Signals.wait(signals, .Some(UPDATES_REST)) ?? .None).is_some() { break } }
+    installation_save(mut it, client_save(mut play.client)?)?
+}
+
+priv fn updates_begin(mut it: Installation, mut play: Playing)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, Unshown } {
+    let done = installation_start(mut it) { one => client_open(mut play.client, play.ask, play.watched, one) }?
+    updates_print(updates_outcome(done), play.ask.json)
+}
+
+/// Keeps the progress and looks at the feed once. The old client runs through every trial, and only a confirmed release takes
+/// its place and its save. Returns whether the player still plays.
+priv fn updates_turn(mut it: Installation, mut play: Playing) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid, Unshown } {
+    installation_save(mut it, client_save(mut play.client)?)?
+    if client_closed(mut play.client) { return false }
+    let done = try { installation_activate(mut it, play.feed) { one => client_trial(play.ask, play.hidden, one) }? } catch {
+        Invalid { message } => Outcome { outcome: "refused", reason: message }
+        Unshown { message } => Outcome { outcome: "refused", reason: message }
+    }
+    // The feed says the same most of the time.
+    if done.outcome == "refused" { if done.reason != play.problem { updates_print(updates_refused(done.reason), play.ask.json) } }
+    else if done.outcome != "current" && done.outcome != "blocked" { updates_print(updates_outcome(done), play.ask.json) }
+    play.problem = if done.outcome == "refused" { done.reason.clone() } else { "" }
+    if done.outcome != "updated" && done.outcome != "withdrawn" { return true }
+    installation_save(mut it, client_save(mut play.client)?)?
+    if client_closed(mut play.client) { return false }
+    client_close(mut play.client)
+    updates_begin(mut it, mut play)?
+    true
+}
+
+priv fn updates_leave(move play: Playing) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let Playing { client, .. } = move play
+    client_end(move client)
+}
+
+priv fn updates_refused(reason: str) -> std.json.Value {
+    let out = updates_said("refused")
+    out.push("reason", string_value(reason))
+    (move out).finish()
+}
+
+/// Runs one command and returns its status.
+priv fn updates_run(root: str, cwd: str, ask: UpdatesAsk)
+    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } fails { Invalid, Unshown } {
+    let found = find_game(root, cwd, ask.game)?
+    let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project
+    let contract = release_contract(project)
+    let dir = if ask.dir == "" { "$root/.rend/updates/${found.name}" } else { path_resolve(cwd, ask.dir) }
+    let publisher = "$dir/publisher"
+    if ask.command == "create" {
+        publisher_create(publisher)?
+        updates_print(updates_object([("ok", .Bool { value: true }), ("outcome", string_value("created")), ("publisher", string_value(publisher))]), ask.json)
+        return 0
+    }
+    if !path_exists("$publisher/public.key") { fail Invalid { message: "Start with ./rend ota game create ${called(root, found)?}" } }
+    if ask.command == "sign" || ask.command == "rollback" {
+        let until = publisher_now() + PUBLISHER_WEEK
+        let release = if ask.command == "rollback" { publisher_withdraw(publisher, found.name, ask.sequence, until)? } else {
+            let outputs: Vec<(str, str)> = []
+            if ask.targets.contains("web") { outputs.push(("web", if ask.page == "" { html_build(root, project, updates_object([]))? } else { path_resolve(cwd, ask.page) })) }
+            if ask.targets.contains("macos") { outputs.push(("macos", app_build(root, project, updates_object([("updates", .Bool { value: true })]))?)) }
+            publisher_sign(publisher, found.name, contract, outputs, until)?
+        }
+        let out = updates_said("signed")
+        for (name, value) in updates_offer(release) { out.push(name, value) }
+        updates_print((move out).finish(), ask.json)
+        return 0
+    }
+
+    let key = publisher_key(publisher)?
+    let installed = "$dir/installed/${ask.target}"
+    if ask.command == "status" {
+        let offered: std.json.Value = if path_exists("$publisher/feed/state.json") { updates_object(updates_offer(release_open(feed_head(publisher)?, key)?)) } else { .Null }
+        if !path_exists(installed) {
+            updates_print(updates_object([("ok", .Bool { value: true }), ("outcome", string_value("not installed")), ("offered", offered)]), ask.json)
+            return 0
+        }
+        let it = installation_open(installed, key, found.name, ask.target, contract)?
+        defer installation_close(move it)
+        let known = installation_told(it, "")
+        let out = updates_said(if known.sequence.is_some() { "installed" } else { "not installed" })
+        out.push("installed", updates_object(updates_known(known)))
+        out.push("offered", offered)
+        updates_print((move out).finish(), ask.json)
+        return 0
+    }
+    // The browsers come first, because a missing one is no fault of the release.
+    let hidden = if ask.target == "web" { page_browser(ask.browser, false)? } else { "" }
+    let watched = if ask.target == "web" && ask.command == "play" { page_browser(ask.browser, true)? } else { "" }
+    // One that quits early must not end this command.
+    std.sys.Process.ignore_sigpipe()
+    let it = installation_open(installed, key, found.name, ask.target, contract)?
+    defer installation_close(move it)
+    if ask.command == "play" { updates_play(mut it, ask, publisher, watched, hidden)?; return 0 }
+    let done = installation_activate(mut it, publisher) { one => client_trial(ask, hidden, one) }?
+    updates_print(updates_outcome(done), ask.json)
+    if done.outcome == "rolled-back" || done.outcome == "blocked" { 1 } else { 0 }
+}
+
+/// 2 for a misuse and 1 for everything else that did not work.
+priv fn updates_command(root: str, cwd: str, args: [str])
+    -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Signals } {
+    let json = core_among(args, "--json")
+    let ask = try { updates_asked(args)? } catch { Invalid { message } => {
+        updates_failed(message, json)
+        if !json { std.sys.Stdio.eprintln("Run ./rend ota game help for usage.") }
+        return 2
+    } }
+    if ask.command == "help" { std.sys.Stdio.write_out(UPDATES_HELP) ?? (); return 0 }
+    try { updates_run(root, cwd, ask)? } catch {
+        Invalid { message } => { updates_failed(message, json); 1 }
+        Unshown { message } => { updates_failed(message, json); 1 }
+    }
+}
+
+priv fn updates_failed(message: str, json: bool) needs { std.sys.Stdio } {
+    if json { updates_print(updates_object([("ok", .Bool { value: false }), ("error", string_value(message))]), true) }
+    else { std.sys.Stdio.eprintln("rend: $message") }
+}

@@ -331,7 +331,7 @@ createServer(async (req, res) => {
     if (path === "/trial") {
       const base = (await packaged()).files.get("web")
       const { bytes: revision } = await compile(body, "web")
-      return end(200, JSON.stringify(await trial(games.quiver, base, revision)), "application/json")
+      return end(200, JSON.stringify(await trial("quiver", base, revision)), "application/json")
     }
     if (path === "/compile-game") {
       const { module, world } = await compileArcade(body.name, body.files)
