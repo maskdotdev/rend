@@ -336,7 +336,12 @@ priv fn room_recording(root: str, cwd: str, op: str, args: [str]) -> Option<(str
     }
     if words.len() != 2 { return .None }
     let file = path_resolve(cwd, words[1])
-    if !path_exists(file) || !room_taped(file) { return .None }
+    if !path_exists(file) || !room_taped(file) {
+        // A game that is nothing but a room has no other recordings.
+        let home = room_home(root, cwd, words[0]) ?? return .None
+        if path_exists(path_resolve(root, path_join(home, "export.json"))) { return .None }
+        fail Invalid { message: if path_exists(file) { "$file is no recording of a room" } else { "There is no recording at $file" } }
+    }
     let known: Vec<str> = match op { "replay" => ["json"], "inspect" => ["at", "when", "track", "against", "fields", "json"], _ => ["at", "seat", "keys", "stick", "ticks", "until", "save", "json"] }
     for name in given.keys() { if !core_among(known, name) { fail Invalid { message: "$op has no --$name option for the recording of a room. It knows --${std.text.join(known, ", --")}" } } }
     let g = room_game(root, cwd, words[0])?

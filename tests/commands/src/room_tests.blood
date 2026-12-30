@@ -113,3 +113,28 @@ test "room: a broken rule fails the author's own test, with their own file named
         assert refused(root, ["room", "examples/foxfire"])?.contains("has no room")
     }
 }
+
+@timeout(ms: 600000)
+test "room: a server that is killed starts again, and what belongs to Linux is refused elsewhere" {
+    provide { std.sys.Host } {
+        let root = home()?
+        let dir = scratch(root, "room")?
+        defer remove([dir.clone()])
+        let file = "$dir/live.rpc"
+        let said = report(root, ["room", ORCHARD, "--sockets", "--players", "4", "--seconds", "14", "--kill", "7", "--seed", "3", "--save", file.clone(), "--json"])?
+        assert text(said, "holds") == "true" && text(said, "seen.different") == "0" && count(said, "seen.leaked") == 0
+        assert count(said, "lives") == 2 && text(said, "lives.0.died") == "true" && text(said, "lives.1.died") == "false"
+        assert text(said, "way.quic") == "false" && text(said, "way.lab") == "false"
+        assert text(report(root, ["replay", ORCHARD, file.clone()])?, "verified") == "true"
+        for (options, reason) in [
+            ("--sockets --loss 5", "--loss needs --lab"), ("--disk 8", "--disk needs --lab"), ("--no-udp 2", "--no-udp needs --lab"),
+            ("--kill 7", "Add --sockets or --lab"), ("--sockets --lab", "Choose --sockets or --lab"), ("--players 17", "--players"),
+            ("--loss 91", "from 0 to 90"), ("--quick", "no --quick option")
+        ] {
+            assert refused(root, joined(["room", ORCHARD], [word.clone() for word in options.split(" ")]))?.contains(reason)
+        }
+        assert refused(root, ["room", ORCHARD, "--save", file])?.contains("Choose a new file")
+        assert refused(root, ["replay", ORCHARD, "$dir/none.rpc"])?.contains("There is no recording at $dir/none.rpc")
+        assert refused(root, ["replay", ORCHARD, "$root/$ORCHARD/room/room.json"])?.contains("is no recording of a room")
+    }
+}
