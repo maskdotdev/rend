@@ -203,7 +203,7 @@ priv fn lagoon_play(root: str, dir: str, mut c: Chrome, night: bool) needs { std
     for (round, code, ticks) in [(1u64, "ArrowRight", 40u64), (2, "", 90), (3, "ArrowRight", 151)] {
         if code != "" { c.hold(tab, code)? }
         let _ = c.ask(tab, "advance($ticks)")?
-        if code != "" { pieces_release(mut c, tab, code)? }
+        if code != "" { c.release(tab, code)? }
         for tier in 0..3u64 {
             c.choose(tab, "Detail", ["100", "50", "0"][tier])?
             lagoon_rest(mut c, tab)?
