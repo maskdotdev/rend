@@ -41,6 +41,25 @@ All 1,925 particle and 300 Riftfall Metal pictures matched byte for byte, includ
 
 The signed Mac executables changed from 210,608 to 194,384 bytes for Particles and from 623,680 to 508,656 for Riftfall. Web pages grew by 245 and 294 bytes respectively. The current Android release package for Particles went from 693,114 to 680,826 bytes. The stencil option adds 1,096 bytes to the native player but fits in the same aligned package size. Each Android export replayed 100 runs with the same hash.
 
+### Fixed clocks on the integrated Metal player
+
+We ran the recordings at 3024 × 1701 on a real Metal queue with a synthetic 30, 60 or 120 Hz clock. Each pass included six pairs per scene and rate, three in each order. We measured 12 seconds per launch after one second of warm-up. Each pass kept all 108 launches. The repeat used the same binaries, recordings and launch order. Before each repeat launch we checked system-wide CPU use in two-second samples, starting at 50% or below, or after 30 samples.
+
+The first column of counts measures pictures ready by the next scheduled refresh. The second measures gaps between GPU completions, rounded to refresh intervals, counting the intervals beyond the first. A late picture can still arrive close to its neighbor. Readiness is the median time from the scheduled frame start to GPU completion, taking a median per launch first. This test cannot measure presentation to a display.
+
+| Pass | Clock | On time / slots per build | Missed GPU intervals | GPU ready |
+| --- | ---: | ---: | ---: | ---: |
+| First | 30 Hz | 6,464 → 6,476 / 6,480 | 21 → 13 | 8.63 → 5.87 ms |
+| First | 60 Hz | 12,444 → 12,742 / 12,960 | 133 → 136 | 7.34 → 6.04 ms |
+| First | 120 Hz | 12,200 → 21,678 / 25,920 | 4,978 → 1,292 | 8.13 → 5.21 ms |
+| Repeat | 30 Hz | 6,480 → 6,480 / 6,480 | 1 → 3 | 8.17 → 6.89 ms |
+| Repeat | 60 Hz | 12,959 → 12,950 / 12,960 | 0 → 6 | 8.05 → 6.46 ms |
+| Repeat | 120 Hz | 19,649 → 25,710 / 25,920 | 217 → 44 | 6.07 → 5.11 ms |
+
+Median host CPU use fell from 76.1% to 38.3% on the repeat. At 120 Hz with four walls, the repeat had 66 → 11 missed intervals and 8,011 → 8,584 pictures ready on time out of 8,640. With eight walls, missed intervals fell from 136 to 4. With six walls, they rose from 15 to 29. One six-wall launch accounted for 25 of the 29, including an 82.93 ms gap. The timer never delivered 11 of its scheduled callbacks.
+
+At 60 Hz the update had six long gaps on the repeat. The callback ending each gap began 2.54 to 14.92 ms late. None of those six callbacks recorded a timeout on a surface or draw list. The updated player still missed nine more deadlines than the reference in this pass. Timing the GPU in isolation would miss that cost.
+
 ### Four walls on Android 11
 
 The host export check replayed 960,000 ticks per package to `079dd376d2a73363`. We then installed the three signed packages on an Android 11 arm64 emulator at 1280 × 720. Of 12 captures per app, the reference had four black images after returning from the background. Both updated builds restored the exact paused image on both returns, then moved on the next input. These builds link SDL statically. The [earlier export test](#android-export) used a different package layout.
