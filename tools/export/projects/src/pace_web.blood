@@ -3,18 +3,11 @@ namespace projects
 
 priv const PACE_ROWS: u64 = 48 << 20
 priv const PACE_PICTURE: u64 = 128 << 20
+priv const PACE_LOOK: u64 = SERVE_SECOND / 5 // how often to see whether the browser still runs
 priv struct PacePage { html: Vec<u8>, build: str, start: str }
 priv struct PaceVisit { url: str, on: str, dir: str, watch: PaceWatch, waiting: bool = false, done: bool = false, matched: bool = true }
 
 /// The command accepts one address of this machine, never all interfaces.
-priv const PACE_LOOK: u64 = SERVE_SECOND / 5 // how often to see whether the browser still runs
-
-priv fn pace_body(kind: str, bytes: [u8]) -> ServeReply {
-    let body = std.bytes.Bytes.with_capacity(bytes.len())
-    body.push_bytes(bytes)
-    ServeReply { kind: kind.clone(), headers: serve_headers(SERVE_POLICY), body: move body }
-}
-
 priv fn pace_address(host: str, port: u64) -> std.sys.SocketAddr needs { std.sys.Net } fails { Invalid } {
     if host == "127.0.0.1" { return std.sys.SocketAddr.localhost(port.to_u16()) }
     let own = share_addresses()
@@ -23,6 +16,15 @@ priv fn pace_address(host: str, port: u64) -> std.sys.SocketAddr needs { std.sys
         if (try std.sys.SocketAddr.parse_ip(host, port.to_u16())) is .Ok(at) { return at }
     }
     fail Invalid { message: "$host is no address of this computer. It has ${std.text.join(own, " and ")}" }
+}
+
+/// The first line of a longer explanation.
+priv fn pace_line(text: str) -> str { text[..(text.find("\n") ?? text.len())].trim().clone() }
+
+priv fn pace_served(html: [u8]) -> ServeReply {
+    let body = std.bytes.Bytes.with_capacity(html.len())
+    body.push_bytes(html)
+    ServeReply { kind: "text/html; charset=utf-8", headers: serve_headers(SERVE_POLICY), body: move body }
 }
 
 priv fn pace_page(job: PaceJob) -> PacePage
@@ -137,7 +139,7 @@ priv fn pace_web_route(job: PaceJob, page: PacePage, mut visit: PaceVisit, prefi
             redirect.headers.push(("Location", "$prefix${page.start}"))
             return redirect
         }
-        let reply = pace_body("text/html; charset=utf-8", page.html)
+        let reply = pace_served(page.html)
         // The display worker may keep time even for a game without streamed pictures.
         reply.headers = serve_headers("$SERVE_POLICY; worker-src blob:")
         return reply
@@ -236,7 +238,7 @@ priv fn pace_web(job: PaceJob, mut results: Vec<std.json.Value>) -> bool
             if !pace_web_one(job, page, mut server, url, on, mut results)? { passed = false }
         } catch {
             DeviceSkip { message } => std.sys.Stdio.eprintln("$on: $message"),
-            Invalid { message } => { std.sys.Stdio.eprintln("$on: ${devices_first_line(message)}"); passed = false },
+            Invalid { message } => { std.sys.Stdio.eprintln("$on: ${pace_line(message)}"); passed = false },
         }
     }
     if core_among(job.options.on, "page") {

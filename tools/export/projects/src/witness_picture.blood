@@ -1,6 +1,5 @@
 // The other side of a measurement. A fresh WebAssembly session plays the recording without the player, up to the input
 // that the player reached. Evidence asks for many pictures in order. Each pace run has a stopping point of its own.
-// The processor draws every picture here, so a graphics card is never compared with itself.
 namespace projects
 
 priv struct WitnessRun { module: WasmModule, reel: PictureReel }
@@ -68,6 +67,7 @@ priv fn witness_check(mut w: PictureWitness, tape: Recording, tick: u64, alpha: 
     }
     // Sprite and stage games draw into a fixed-capacity buffer. Only its used commands travel to the presenter.
     witness_commands(mut frame, packets, label)?
+    // The painter draws every shader on the processor, so it is a reference for a page and for Metal alike.
     let frames: Vec<Vec<u8>> = [move frame]
     let made = easel_develop(mut w.easel, move frames)?
     witness_colors(made[0], pixels, label, mac)?
@@ -105,12 +105,13 @@ priv fn witness_colors(expected: [u8], shown: [u8], label: str, mac: bool) -> f6
     mean
 }
 
-/// Pace asks the processor to draw at the size of the measured screen, which can differ from the game's stage.
+/// Pace asks the painter to draw at the size of the measured screen, which can differ from the game's stage.
 priv fn witness_compare(root: str, project: std.json.Value, width: u64, height: u64, list: [u8], pixels: [u8]) -> std.json.Value
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     if !single_quads(project) || list.len() < 160 || module_word(list, 0, 0) != 5 { fail Invalid { message: "Incomplete quad list" } }
     let e = easel_new(root, project, .None)
     errdefer easel_leave(move e, false)
+    e.open()?
     e.project = assess_with(assess_with(project, "width", std.json.Value.from_u64(width)), "height", std.json.Value.from_u64(height))
     let frames: Vec<Vec<u8>> = [list.to_vec()]
     let made = easel_develop(mut e, move frames)?
