@@ -1,0 +1,296 @@
+namespace rooms
+
+// The player's side of a room, for a window as well as for a bot. Like the room it knows no socket and no clock.
+
+const SPARE: u32 = 2 // ticks that a hold arrives before its own, on an ordinary day
+const QUIET_NS: u64 = 2_000_000_000 // without a word for this long, the line is gone
+const WARM_NS: u64 = 1_000_000_000 // of measuring the way before the first step
+const AGE_NS: u64 = 4_000_000_000 // after which a measurement of the way is replaced, because ways change
+
+/// What a picture showed, for whoever judges it later.
+@derive(Copy)
+pub struct Glance { pub at: u64, pub seat: u8, pub held: u32, pub steers: u32, pub x: i32 = 0, pub y: i32 = 0, pub stands: bool = false }
+
+/// The picture of a tick was complete, and this was its digest.
+@derive(Copy)
+pub struct Whole { pub at: u64, pub seat: u8, pub plain: bool, pub tick: u32, pub digest: u32 }
+
+pub struct Guest<B: Bot> {
+    pub bot: B,
+    pub plan: Plan,
+    pub seen: Seen,
+    priv stamp: u32,
+    priv secret: Secret = Secret {},
+    priv ticket: bool = true,
+    priv session: net.Session = net.Session.new(LANES),
+    priv epoch: u32 = 0,
+    priv holds: Holds = Holds {},
+    priv pace: net.Clock,
+    priv next_pace: net.Clock,
+    priv paced: u64 = 0,
+    priv base: Option<u32> = .None, // the tick of frame 0
+    priv frames: u64 = 0,
+    priv drift: u32 = 0,
+    priv since: u64 = 0, // when the room last moved something, or when this try began
+    priv welcomed: u64 = 0, // when, or 0
+    priv failed: u32 = 0,
+    priv waiting: Vec<(u32, std.bytes.Bytes)> = [], // changes that belong to a later picture
+    priv early: Vec<(u8, std.bytes.Bytes)> = [], // what overtook the welcome
+    priv applied: u32 = 0,
+    priv asking: Bucket = Bucket { left: 20_000 },
+    pub anew: bool = false, // whoever drives this should drop the line and begin another
+    pub plain: bool = false, // QUIC does not get through here, so everything goes over a WebSocket
+    pub out: Vec<Parcel> = [],
+    pub refused: Option<Why> = .None,
+    pub logs: bool = false,
+    pub glances: Vec<Glance> = [],
+    pub wholes: Vec<Whole> = [],
+    pub wrong: u64 = 0, // pictures that were not what the room meant. There must never be one
+    pub dials: u32 = 0,
+    pub lost: u64 = 0, // wishes of which nobody knows what became, because the room began anew
+    pub refusals: u64 = 0 // wishes that came too fast
+}
+
+pub fn Guest.new<B: Bot>(move plan: Plan, seed: u64) -> Guest<B> {
+    let tick = plan.tick_ns()
+    let shapes = plan.shapes.clone()
+    let stamp = plan.stamp()
+    Guest<B> { bot: B.sit(seed), plan: move plan, seen: Seen { shapes: move shapes }, stamp, pace: net.Clock.new(tick), next_pace: net.Clock.new(tick) }
+}
+
+/// Goes in with a ticket. After a refusal this is the only way back.
+pub fn Guest.admit<B: Bot>(mut g: Guest<B>, ticket: Secret) {
+    g.secret = ticket
+    g.ticket = true
+    g.refused = .None
+    g.anew = true
+}
+
+/// The driver begins to connect.
+pub fn Guest.dialed<B: Bot>(mut g: Guest<B>, now: u64) {
+    g.anew = false
+    g.since = now
+    g.welcomed = 0
+    g.dials += 1
+    g.early.clear()
+    g.out.clear()
+}
+
+/// The line is there. The first word on it says who this is.
+pub fn Guest.opened<B: Bot>(mut g: Guest<B>) {
+    g.epoch += 1
+    let heard = g.session.heard()
+    let hello = Hello { kind: if g.ticket { TICKET } else { TOKEN }, stamp: g.stamp, secret: g.secret, epoch: g.epoch, facts: heard[0], talk: heard[1] }
+    g.out.push(Parcel { to: 0, channel: net.CONTROL, bytes: hello.write() })
+}
+
+/// The line broke. The next picture asks for another.
+pub fn Guest.dropped<B: Bot>(mut g: Guest<B>) { if g.refused is .None { g.anew = true } }
+
+pub fn Guest.playing<B: Bot>(g: Guest<B>) -> bool { g.welcomed > 0 && g.refused is .None }
+
+pub fn Guest.heard<B: Bot>(mut g: Guest<B>, channel: u8, bytes: [u8], now: u64) {
+    if channel == net.CONTROL {
+        if bytes.len() == 2 && bytes[0] == REFUSED { g.turned(why(bytes[1])); return }
+        let w = read_welcome(bytes) ?? return
+        if w.epoch != g.epoch || g.welcomed > 0 { return }
+        if w.fresh { g.begins() } else if !g.session.resume(w.epoch, [w.asks, w.talk]) { g.anew = true; return }
+        g.seen.seat = w.seat.to_u64()
+        g.secret = w.token
+        g.ticket = false
+        g.welcomed = now
+        g.since = now
+        g.failed = 0
+        for (which, body) in std.mem.replace(mut g.early, []) { g.told(which, body.view_of()) }
+        return
+    }
+    if channel == net.LOOSE {
+        if g.welcomed > 0 { g.since = now; if !g.moved(bytes, now) { g.anew = true } }
+        return
+    }
+    // The streams of QUIC do not wait for each other, so this may overtake the welcome. It comes only once.
+    if g.welcomed > 0 { g.told(channel, bytes) }
+    else if g.early.len() < net.MOST_KEPT { g.early.push((channel, std.bytes.Bytes.from_vec(bytes.to_vec()))) }
+}
+
+/// Nothing that either side remembered counts any more.
+fn Guest.begins<B: Bot>(mut g: Guest<B>) {
+    g.lost += g.session.lanes[0].waiting()
+    g.session = net.Session.new(LANES)
+    g.waiting.clear()
+    g.applied = 0
+    let shapes = std.mem.replace(mut g.seen.shapes, [])
+    g.seen = Seen { shapes: move shapes, steers: g.seen.steers }
+}
+
+fn Guest.turned<B: Bot>(mut g: Guest<B>, why: Why) {
+    // Only this one is worth another try by itself. Whoever lost the seat to a newer line must not fight for it.
+    if why == .Behind { g.anew = true; return }
+    g.refused = .Some(why)
+    g.welcomed = 0
+}
+
+fn Guest.told<B: Bot>(mut g: Guest<B>, channel: u8, bytes: [u8]) {
+    let from = g.session.take(channel, bytes) ?? return
+    g.took(channel, std.bytes.load_u32_le(bytes, 0), bytes[from..])
+}
+
+fn Guest.took<B: Bot>(mut g: Guest<B>, channel: u8, number: u32, body: [u8]) {
+    if channel == FACTS { g.waiting.push((number, std.bytes.Bytes.from_vec(body.to_vec()))); return }
+    if body.len() < 2 { return }
+    if body[0] == CHAT { g.seen.heard.push(Line { seat: body[1].to_u64(), text: std.text.from_utf8_lossy(body[2..]) }) }
+    if body[0] == RENEWED { if Secret.of(body[1..]) is .Some(secret) { g.secret = secret } }
+}
+
+/// Where everything is, and copies of the latest changes. False if it makes no sense.
+fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
+    if bytes.len() < 28 { return false }
+    let tick = std.bytes.load_u32_le(bytes, 0)
+    let told = std.bytes.load_u32_le(bytes, 4)
+    let stamp = std.bytes.load_u32_le(bytes, 16)
+    let rested = std.bytes.load_u16_le(bytes, 20).to_u32()
+    let flags = bytes[22]
+    let digest = std.bytes.load_u32_le(bytes, 23)
+    if !g.session.lanes[0].confirm(std.bytes.load_u32_le(bytes, 8)) || !g.session.lanes[1].confirm(std.bytes.load_u32_le(bytes, 12)) { return false }
+    g.pace.heard(tick, now)
+    g.next_pace.heard(tick, now)
+    if stamp != 0 && rested != 65535 {
+        let went = (((now / 1000) & 0xffff_ffff).to_u32() | 1).wrapping_sub(stamp).to_u64() * 1000
+        let there = rested.to_u64() * 4000
+        if went >= there && went < now { g.pace.answered(now - (went - there), now); g.next_pace.answered(now - (went - there), now) }
+    }
+    let used = 0u64
+    let rows = unpack_rows(bytes[27..], g.seen.shapes, mut used) ?? return false
+    let r = std.bytes.Reader.new(bytes[27 + used..])
+    let copies = r.u8() ?? return false
+    for _ in 0..copies {
+        let number = r.u32_le() ?? return false
+        let size = r.u16_le() ?? return false
+        let body = r.take(size.to_u64()) ?? return false
+        if g.session.lanes[FACTS.to_u64() - 1].take(number) { g.took(FACTS, number, body) }
+    }
+    if tick <= g.seen.tick { return true } // an old one. Only the copies were of use
+    g.seen.tick = tick
+    g.seen.moved(move rows, flags & PARTIAL == 0, g.plan.within(1000))
+    let left: Vec<(u32, std.bytes.Bytes)> = []
+    let waiting = std.mem.replace(mut g.waiting, [])
+    for (number, body) in move waiting {
+        // What belongs to a later picture waits for it, so that no picture ever shows something that was not true together.
+        if number > told { left.push((number, move body)); continue }
+        if !g.seen.changed(body.view_of()) { return false }
+        g.applied = number
+    }
+    g.waiting = move left
+    if g.applied >= told && flags & PARTIAL == 0 {
+        let mine = g.seen.newest.digest(g.seen.shapes, g.seen.kept.digest(g.seen.shapes, tick))
+        if mine != digest { g.wrong += 1 }
+        if g.logs { g.wholes.push(Whole { at: now, seat: g.seen.seat.to_u8(), plain: flags & PLAIN != 0, tick, digest: mine }) }
+    }
+    true
+}
+
+/// One picture. The player looks, acts and says what they did.
+pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
+    if !(g.refused is .None) { return }
+    if !g.anew && g.dials > 0 && now > g.since + QUIET_NS {
+        if g.welcomed == 0 {
+            g.failed += 1
+            // UDP does not get through here. The same session goes on over a WebSocket.
+            if g.failed >= 2 { g.plain = true }
+        }
+        g.anew = true
+    }
+    if now > g.paced + AGE_NS {
+        // The way may have become longer, or the server may have stood still. The older clock had its time to learn.
+        if g.paced > 0 { g.pace = g.next_pace; g.next_pace = net.Clock.new(g.plan.tick_ns()) }
+        g.paced = now
+    }
+    let wants: Option<u32> = if g.welcomed > 0 { g.pace.steers(now, SPARE) } else { .None }
+    if g.base is .None && g.welcomed > 0 && now > g.welcomed + WARM_NS {
+        if wants is .Some(tick) { if tick.to_u64() > g.frames { g.base = .Some(tick - g.frames.to_u32()) } }
+    }
+    if g.base is .Some(base) { g.acts(base, wants, now) }
+    g.frames += 1
+    if g.logs && g.seen.tick > 0 {
+        let look = Glance { at: now, seat: g.seen.seat.to_u8(), held: g.seen.tick, steers: g.seen.steers }
+        if B.stand(g.seen) is .Some((x, y)) { look = Glance { x, y, stands: true, ..look } }
+        g.glances.push(look)
+    }
+    // Everybody else has seen these by now.
+    g.seen.once = Table {}
+    g.seen.heard.clear()
+    if g.welcomed > 0 && !g.anew { g.says(now) }
+}
+
+fn Guest.acts<B: Bot>(mut g: Guest<B>, base: u32, wants: Option<u32>, now: u64) {
+    let tick = base + g.frames.to_u32()
+    // The clocks of two computers drift, and a server may stand still for a while. Follow it once that is certain.
+    if wants is .Some(want) {
+        if want > tick + 1 || want + 1 < tick { g.drift += 1 } else { g.drift = 0 }
+        if g.drift > g.plan.within(500) {
+            g.drift = 0
+            if want > tick {
+                let same = g.holds.at(tick - 1) ?? Hold {}
+                for t in tick..want { g.holds.say(t, same) }
+                g.base = .Some(want - g.frames.to_u32())
+                tick = want
+            } else if g.frames.to_u32() < want { g.base = .Some(want - g.frames.to_u32()) }
+        }
+    }
+    g.seen.steers = tick
+    g.look(tick)
+    // Behind after such a correction, the ticks up to there have been steered already.
+    if tick <= g.holds.last { return }
+    let asks = Asks {}
+    let hold = B.play(mut g.bot, g.seen, mut asks)
+    g.holds.say(tick, hold)
+    g.look(tick)
+    for o in asks.list { g.asks(tick, o, now) }
+    for line in asks.lines { let bytes = std.bytes.of_str(line); if bytes.len() <= TEXT_MOST { let _ = g.session.lanes[1].say(bytes.view_of()) } }
+}
+
+/// Collects what the player held since the picture.
+fn Guest.look<B: Bot>(mut g: Guest<B>, tick: u32) {
+    g.seen.ahead.clear()
+    for t in g.seen.tick + 1..std.num.max(tick, g.seen.tick) + 1 { if g.holds.at(t) is .Some(hold) { g.seen.ahead.push(hold) } }
+}
+
+fn Guest.asks<B: Bot>(mut g: Guest<B>, tick: u32, o: Order, now: u64) {
+    let n = shaped(g.plan.shapes, o.kind, .Ask) ?? { g.refusals += 1; return }
+    let shape = g.plan.shapes[n]
+    if !shape.allows(o.words) || !g.asking.take(g.plan.asks, g.plan.asks, now) { g.refusals += 1; return }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(tick)
+    out.push_u32_le(g.seen.tick)
+    out.push_byte(o.kind)
+    let b = Bits {}
+    shape.pack(o.words, o.words.len(), mut b)
+    b.end()
+    out.push_bytes(b.out.view_of())
+    let _ = g.session.lanes[0].say(out.view_of())
+}
+
+fn Guest.says<B: Bot>(mut g: Guest<B>, now: u64) {
+    for i in 0..LANES {
+        while true {
+            let bytes = std.bytes.Bytes.new()
+            if !g.session.lanes[i].next(mut bytes) { break }
+            g.out.push(Parcel { to: 0, channel: (i + 1).to_u8(), bytes })
+        }
+    }
+    let heard = g.session.heard()
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(((now / 1000) & 0xffff_ffff).to_u32() | 1)
+    out.push_u32_le(heard[0])
+    out.push_u32_le(heard[1])
+    g.holds.write(mut out)
+    if g.plain { out.push_byte(0) } else {
+        let copies = std.bytes.Bytes.new()
+        out.push_byte(g.session.lanes[0].again_within(ASK_REPEATS, 300, mut copies))
+        out.push_bytes(copies.view_of())
+    }
+    g.out.push(Parcel { to: 0, channel: net.LOOSE, bytes: out })
+}
+
+/// What a new session needs to go on after this program was started again. Whoever keeps it holds the seat.
+pub fn Guest.token<B: Bot>(g: Guest<B>) -> Secret { g.secret }

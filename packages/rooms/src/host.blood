@@ -1,0 +1,540 @@
+namespace rooms
+
+// Runs one room on the server. It knows no socket and no clock: whoever drives it says who called, what came in and that a
+// tick is due, and takes away what is to be sent. So a test plays a bad evening in a moment, and a recording of what `step`
+// was given is enough to play it again.
+
+const LEAVE_MS: u64 = 20_000 // that a seat waits for somebody whose line is down
+const HOLD_MS: u64 = 200 // that a key stays down without news
+const TICKET_NS: u64 = 30_000_000_000
+const TOKEN_NS: u64 = 600_000_000_000 // half of it goes by, then a new one is on its way
+const HELLO_NS: u64 = 3_000_000_000 // to say who one is
+const BYE_NS: u64 = 500_000_000 // for the reason to arrive before the line ends
+const SPAN: u64 = 1000 // bytes of changes in one message, so that each also fits into a datagram
+
+struct Peer { id: u64, address: u64, whole: bool, since: u64, seat: Option<u64> = .None, over: bool = false, loose: Bucket = Bucket { left: 120_000 } }
+
+/// Something that a player asked for and that waits for its tick.
+struct Asked { due: u32, seen: u32, kind: u8, words: Vec<u32> }
+
+struct Place {
+    taken: bool = false,
+    who: u64 = 0,
+    life: u32 = 0,
+    session: net.Session = net.Session.new(LANES),
+    peer: Option<u64> = .None,
+    whole: bool = false,
+    token: Secret = Secret {},
+    until: u64 = 0,
+    next: Option<(Secret, u32)> = .None, // the token that takes over once the player has it, and its number on the lane
+    fresh: bool = true, // the next greeting begins with the whole picture
+    steers: Steers = Steers {},
+    gone: u32 = 0, // the tick when the line went down
+    asked: std.VecDeque<Asked> = std.VecDeque.new<Asked>(),
+    kept: Table = Table {},
+    stamp: u32 = 0,
+    stamped: u64 = 0,
+    asks: Bucket = Bucket { left: 80_000 },
+    talk: Bucket = Bucket { left: 5_000 },
+    jams: u32 = 0,
+    ease: u32 = 0,
+    level: u32 = 0
+}
+
+/// What came of all this, for whoever watches over the server.
+@derive(Copy, Eq)
+pub struct Count {
+    pub joined: u64 = 0, pub back: u64 = 0, pub refused: u64 = 0, pub cut: u64 = 0, pub left: u64 = 0,
+    pub wrong: u64 = 0, // records of the game outside their limits
+    pub ignored: u64 = 0, // messages of those who have no say
+    pub squeezed: u64 = 0, // rows that did not fit
+    pub plain: u64 = 0, // ticks without decoration, for each seat
+    pub slips: u64 = 0 // moments that the server did not play, because it could not keep up
+}
+
+pub struct Host<R: Room> {
+    pub room: R,
+    pub plan: Plan,
+    pub tick: u32 = 0,
+    priv stamp: u32,
+    priv places: Vec<Place> = [],
+    priv peers: Vec<Peer> = [],
+    priv door: Door = Door {},
+    priv secrets: Vec<Secret> = [], // from the system, for the next tokens and tickets
+    priv store: Store = Store {},
+    priv open: Vec<u32> = [], // numbers that the store has not answered
+    priv answers: Vec<Letter> = [],
+    pub asked: Vec<Order> = [], // for the store. Whoever drives this takes them away
+    pub out: Vec<Parcel> = [],
+    pub ended: Vec<u64> = [], // lines to cut, once what is in `out` has been sent
+    pub level: u32 = 0, // what is left out: 1 the decoration, 2 also movement in the distance, 3 also whoever is new
+    priv strain: u32 = 0,
+    priv ease: u32 = 0,
+    pub over: bool = false,
+    pub count: Count = Count {},
+    pub tape: Tape = Tape {}
+}
+
+pub fn Host.new<R: Room>(move plan: Plan, seed: u64) -> Host<R> {
+    let stamp = plan.stamp()
+    let h = Host<R> { room: R.open(seed), plan: move plan, stamp }
+    for _ in 0..h.plan.seats { h.places.push(Place {}) }
+    h
+}
+
+// ---- who comes and goes
+
+/// Random numbers from the system. The room asks for more with `thirsty` and takes nobody in without them.
+pub fn Host.drink<R: Room>(mut h: Host<R>, secret: Secret) { h.secrets.push(secret) }
+pub fn Host.thirsty<R: Room>(h: Host<R>) -> bool { h.secrets.len() < h.plan.seats * 2 + 8 }
+
+/// A ticket for this player. It is good for half a minute and for one entry.
+pub fn Host.ticket<R: Room>(mut h: Host<R>, who: u64, now: u64) -> Option<Secret> {
+    if h.door.tickets.len() >= 1024 { return .None }
+    let secret = h.secrets.pop() ?? return .None
+    h.door.tickets.push(Ticket { secret, who, until: now + TICKET_NS })
+    .Some(secret)
+}
+
+/// Somebody connected. `address` stands for the network that they came from, and `whole` says that nothing gets lost on
+/// this line and nothing overtakes. False if they have to go at once.
+pub fn Host.opened<R: Room>(mut h: Host<R>, id: u64, address: u64, whole: bool, now: u64) -> bool {
+    if h.peers.len() >= h.plan.seats * 2 + 64 { h.count.refused += 1; return false }
+    if !h.door.knock(address, now) { h.count.refused += 1; return false }
+    h.peers.push(Peer { id, address, whole, since: now })
+    true
+}
+
+fn Host.peer<R: Room>(h: Host<R>, id: u64) -> Option<u64> {
+    for i in 0..h.peers.len() { if h.peers[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The line is gone.
+pub fn Host.closed<R: Room>(mut h: Host<R>, id: u64) {
+    let i = h.peer(id) ?? return
+    let p = h.peers.swap_remove(i) ?? return
+    h.door.leave(p.address)
+    if p.seat is .Some(seat) { h.part(seat) }
+}
+
+/// The seat goes on without a line.
+fn Host.part<R: Room>(mut h: Host<R>, seat: u64) {
+    h.places[seat].peer = .None
+    h.places[seat].gone = h.tick
+    h.count.cut += 1
+}
+
+/// Ends a line and says why. From now on it has no say, and nothing but the reason is sent to it.
+fn Host.shut<R: Room>(mut h: Host<R>, i: u64, why: Why, now: u64) {
+    if h.peers[i].over { return }
+    if h.peers[i].seat is .Some(seat) { h.part(seat) }
+    h.peers[i].seat = .None
+    h.peers[i].over = true
+    h.peers[i].since = now
+    let id = h.peers[i].id
+    // What was meant for the player is not for this line any more.
+    h.out.retain { p => p.to != id }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(REFUSED)
+    bytes.push_byte(why.number())
+    h.out.push(Parcel { to: id, channel: net.CONTROL, bytes })
+}
+
+/// Something came in over a line.
+pub fn Host.heard<R: Room>(mut h: Host<R>, id: u64, channel: u8, bytes: [u8], now: u64) {
+    let i = h.peer(id) ?? { h.count.ignored += 1; return }
+    if h.peers[i].over { h.count.ignored += 1; return }
+    let .Some(seat) = h.peers[i].seat else {
+        // A player says nothing else before the answer to the greeting.
+        if channel == net.CONTROL { h.greeted(i, bytes, now) } else { h.shut(i, .Nonsense, now) }
+        return
+    }
+    if channel == net.LOOSE {
+        if !h.peers[i].loose.take(h.plan.ticks * 2, h.plan.ticks * 2, now) { h.count.ignored += 1; return }
+        if !h.loose(seat, bytes, now) { h.shut(i, .Nonsense, now) }
+    } else if channel == ASKS || channel == TALK {
+        let from = h.places[seat].session.take(channel, bytes) ?? {
+            // A copy of what came another way, or something out of its order.
+            h.count.ignored += 1
+            return
+        }
+        h.said(i, seat, channel, bytes[from..], now)
+    } else { h.shut(i, .Nonsense, now) }
+}
+
+fn Host.said<R: Room>(mut h: Host<R>, i: u64, seat: u64, channel: u8, body: [u8], now: u64) {
+    if channel == TALK { h.talks(seat, body, now); return }
+    if !h.places[seat].asks.take(h.plan.asks, h.plan.asks * 4, now) { h.shut(i, .Flood, now); return }
+    if !h.asks(seat, body) { h.shut(i, .Nonsense, now) }
+}
+
+fn Host.greeted<R: Room>(mut h: Host<R>, i: u64, bytes: [u8], now: u64) {
+    let hello = read_hello(bytes) ?? { h.shut(i, .Nonsense, now); return }
+    let refusal: Option<Why> = if hello.stamp != h.stamp { .Some(.Version) } else if h.over { .Some(.Over) }
+        else if hello.epoch == 0 { .Some(.Nonsense) } else if hello.kind == TICKET { h.enters(i, hello, now) } else { h.returns(i, hello, now) }
+    if refusal is .Some(why) { h.count.refused += 1; h.shut(i, why, now) }
+}
+
+/// Takes in whoever has a ticket. A player who is here already goes on with their seat, so nobody ever sits here twice.
+fn Host.enters<R: Room>(mut h: Host<R>, i: u64, hello: Hello, now: u64) -> Option<Why> {
+    let who = h.door.whose(hello.secret, now) ?? return .Some(.Ticket)
+    let seat: Option<u64> = .None
+    for n in 0..h.places.len() { if h.places[n].taken && h.places[n].who == who { seat = .Some(n); break } }
+    if seat is .None {
+        if h.level >= 3 { return .Some(.Busy) }
+        for n in 0..h.places.len() { if !h.places[n].taken { seat = .Some(n); break } }
+        // The ticket stays good, so that they can try again as long as it lasts.
+        let .Some(n) = seat else { return .Some(.Full) }
+        if h.secrets.is_empty() { return .Some(.Busy) }
+        h.places[n] = Place { taken: true, who, life: h.places[n].life + 1 }
+        h.count.joined += 1
+    }
+    let n = seat ?? return .Some(.Full)
+    let token = h.secrets.pop() ?? return .Some(.Busy)
+    h.door.spend(hello.secret)
+    // Whoever comes with a ticket remembers nothing, so everything is told anew.
+    h.places[n].fresh = true
+    h.places[n].token = token
+    h.places[n].next = .None
+    h.places[n].until = now + TOKEN_NS
+    h.seated(i, n, hello, now)
+    .None
+}
+
+fn Host.returns<R: Room>(mut h: Host<R>, i: u64, hello: Hello, now: u64) -> Option<Why> {
+    let seat: Option<u64> = .None
+    for n in 0..h.places.len() {
+        let p = h.places[n]
+        if !p.taken || now > p.until { continue }
+        let renewed = if p.next is .Some((secret, _)) { secret.is(hello.secret) } else { false }
+        if p.token.is(hello.secret) || renewed { seat = .Some(n) }
+    }
+    let n = seat ?? return .Some(.Unknown)
+    // A copy of an old greeting. The one that is here is newer.
+    if hello.epoch <= h.places[n].session.epoch { return .Some(.Taken) }
+    if !h.places[n].fresh && !h.places[n].session.resume(hello.epoch, [hello.facts, hello.talk]) { return .Some(.Nonsense) }
+    h.count.back += 1
+    h.seated(i, n, hello, now)
+    .None
+}
+
+fn Host.seated<R: Room>(mut h: Host<R>, i: u64, seat: u64, hello: Hello, now: u64) {
+    if h.places[seat].peer is .Some(old) {
+        // The newest line has the seat. The older one has no rights left from this moment on.
+        if h.peer(old) is .Some(k) { h.shut(k, .Taken, now) }
+    }
+    let fresh = h.places[seat].fresh
+    if fresh {
+        h.places[seat].session = net.Session.new(LANES)
+        h.places[seat].session.epoch = hello.epoch
+        h.places[seat].kept = Table {}
+        h.places[seat].next = .None
+        h.places[seat].fresh = false
+    }
+    h.places[seat].peer = .Some(h.peers[i].id)
+    h.places[seat].whole = h.peers[i].whole
+    h.places[seat].stamp = 0
+    h.places[seat].stamped = 0
+    h.places[seat].level = 0
+    h.peers[i].seat = .Some(seat)
+    let heard = h.places[seat].session.heard()
+    let welcome = Welcome { seat: seat.to_u8(), fresh, epoch: hello.epoch, tick: h.tick, token: h.places[seat].token, asks: heard[0], talk: heard[1] }
+    h.out.push(Parcel { to: h.peers[i].id, channel: net.CONTROL, bytes: welcome.write() })
+}
+
+// ---- what players say
+
+/// What comes every tick: where the player is with their hearing, what they hold, and copies of what they asked for.
+fn Host.loose<R: Room>(mut h: Host<R>, seat: u64, bytes: [u8], now: u64) -> bool {
+    if bytes.len() < 13 || bytes.len() > LOOSE_MOST { return false }
+    let stamp = std.bytes.load_u32_le(bytes, 0)
+    let facts = std.bytes.load_u32_le(bytes, 4)
+    let talk = std.bytes.load_u32_le(bytes, 8)
+    if facts > h.places[seat].session.lanes[0].said() || talk > h.places[seat].session.lanes[1].said() { return false }
+    let used = h.places[seat].steers.hear(bytes[12..], h.plan.keys) ?? return false
+    let _ = h.places[seat].session.lanes[0].confirm(facts)
+    let _ = h.places[seat].session.lanes[1].confirm(talk)
+    h.places[seat].stamp = stamp
+    h.places[seat].stamped = now
+    if h.places[seat].next is .Some((secret, number)) {
+        // The player has the new token, so the old one opens nothing any more.
+        if talk >= number { h.places[seat].token = secret; h.places[seat].next = .None; h.places[seat].until = now + TOKEN_NS }
+    }
+    let r = std.bytes.Reader.new(bytes[12 + used..])
+    let copies = r.u8() ?? return false
+    let i = h.peer(h.places[seat].peer ?? return true) ?? return true
+    for _ in 0..copies {
+        let number = r.u32_le() ?? return false
+        let size = r.u16_le() ?? return false
+        let body = r.take(size.to_u64()) ?? return false
+        if h.places[seat].session.lanes[ASKS.to_u64() - 1].take(number) { h.said(i, seat, ASKS, body, now) }
+        if h.peers[i].over { return true }
+    }
+    r.remaining() == 0
+}
+
+/// Something that a player asks for. It is given to the room in the tick that it names, or in the next one if that is over.
+fn Host.asks<R: Room>(mut h: Host<R>, seat: u64, body: [u8]) -> bool {
+    if body.len() < 9 { return false }
+    let tick = std.bytes.load_u32_le(body, 0)
+    let seen = std.bytes.load_u32_le(body, 4)
+    let kind = body[8]
+    let n = shaped(h.plan.shapes, kind, .Ask) ?? return false
+    let words: Vec<u32> = []
+    let at = 72u64
+    let shape = h.plan.shapes[n]
+    shape.unpack(body, mut at, shape.fields.len(), mut words) ?? return false
+    if (at + 7) / 8 != body.len() { return false }
+    let due = std.num.clamp(tick, h.tick + 1, h.tick + 1 + h.plan.within(500))
+    h.places[seat].asked.push_back(Asked { due, seen, kind, words })
+    true
+}
+
+/// A line of talk goes to whoever can hear it, and nowhere else.
+fn Host.talks<R: Room>(mut h: Host<R>, seat: u64, body: [u8], now: u64) {
+    if body.len() == 0 || body.len() > TEXT_MOST { return }
+    let _ = std.text.from_utf8(body.to_vec()) catch { _ => return }
+    if !h.places[seat].talk.take(1, 5, now) { return }
+    let line = std.bytes.Bytes.new()
+    line.push_byte(CHAT)
+    line.push_byte(seat.to_u8())
+    line.push_bytes(body)
+    for to in 0..h.places.len() {
+        // Whoever has no line at the moment misses it, as in a real room.
+        if h.places[to].peer is .Some(_) && (to == seat || R.hears(h.room, seat, to)) { let _ = h.places[to].session.lanes[1].say(line.view_of()) }
+    }
+}
+
+// ---- the store
+
+/// The store has answered. Only an answer that is still missing counts, and only once.
+pub fn Host.answered<R: Room>(mut h: Host<R>, number: u32, kind: u8, words: [u32]) -> bool {
+    let n = shaped(h.plan.shapes, kind, .Answer) ?? return false
+    if !h.open.contains(number) || !h.plan.shapes[n].allows(words) { return false }
+    h.open.retain { o => o != number }
+    h.answers.push(Letter { from: STORE, number, back: 0, kind, words: words.to_vec() })
+    true
+}
+
+// ---- one tick
+
+/// The line could not take what the last tick had for it. After some of these it gets less.
+pub fn Host.jammed<R: Room>(mut h: Host<R>, id: u64) {
+    let i = h.peer(id) ?? return
+    let seat = h.peers[i].seat ?? return
+    h.places[seat].jams += 1
+    h.places[seat].ease = 0
+    if h.places[seat].jams >= 4 { h.places[seat].jams = 0; h.places[seat].level = std.num.min(h.places[seat].level + 1, 2) }
+}
+
+/// Notes how late the server is. It takes a quarter of a second to leave something out and three to bring it back.
+fn Host.feel<R: Room>(mut h: Host<R>, late: u64) {
+    let tick = h.plan.tick_ns()
+    if late > tick * 2 { h.strain += 1; h.ease = 0 } else if late < tick / 2 { h.ease += 1; h.strain = 0 }
+    if h.strain >= h.plan.within(250) { h.strain = 0; h.level = std.num.min(h.level + 1, 3) }
+    if h.ease >= h.plan.within(3000) { h.ease = 0; h.level = h.level.saturating_sub(1) }
+}
+
+/// Plays one tick. `due` is when it should have begun, and `words` copies the state, for the recording.
+pub fn Host.turn<R: Room>(mut h: Host<R>, now: u64, due: u64, words: (R) -> Vec<u32>) {
+    h.feel(now.saturating_sub(due))
+    h.tick += 1
+    let seats: Vec<Seat> = []
+    let mail = std.mem.replace(mut h.answers, [])
+    mail.sort_by_key { l => l.number }
+    for seat in 0..h.places.len() {
+        if h.places[seat].taken && h.places[seat].peer is .None && h.tick - h.places[seat].gone > h.plan.within(LEAVE_MS) {
+            h.places[seat] = Place { life: h.places[seat].life }
+            h.count.left += 1
+        }
+        let hold = h.places[seat].steers.settle(h.tick, h.plan.within(HOLD_MS))
+        let p = h.places[seat]
+        seats.push(Seat { taken: p.taken, here: p.peer is .Some(_), life: p.life, who: p.who, hold: if p.taken { hold } else { Hold {} } })
+        while h.places[seat].asked.front() is .Some(first) {
+            if first.due > h.tick { break }
+            let asked = h.places[seat].asked.pop_front() ?? break
+            mail.push(Letter { from: seat, number: 0, back: std.num.min(h.tick.saturating_sub(asked.seen), h.plan.within(h.plan.back_ms)), kind: asked.kind, words: asked.words })
+        }
+    }
+    if h.tape.begins() { h.tape.begin(h.tick, words(h.room), h.store.next) }
+    R.step(mut h.room, seats, mail, mut h.store)
+    let orders = std.mem.replace(mut h.store.orders, [])
+    h.tape.turn(seats, mail, orders)
+    if h.tape.checks() { h.tape.check(words(h.room)) }
+    for o in move orders { h.open.push(o.number); h.asked.push(o) }
+    for seat in 0..h.places.len() { if h.places[seat].taken { h.tell(seat, now) } }
+    h.tidy(now)
+}
+
+/// Ends what has gone on for too long.
+fn Host.tidy<R: Room>(mut h: Host<R>, now: u64) {
+    if !h.over && R.over(h.room) { h.close(now) }
+    h.door.tickets.retain { t => now <= t.until }
+    for i in 0..h.peers.len() {
+        if h.peers[i].over { if now > h.peers[i].since + BYE_NS && !h.ended.contains(h.peers[i].id) { h.ended.push(h.peers[i].id) } }
+        else if h.peers[i].seat is .None && now > h.peers[i].since + HELLO_NS { h.shut(i, .Nonsense, now) }
+    }
+    for seat in 0..h.places.len() {
+        if !h.places[seat].taken || !(h.places[seat].next is .None) || now + TOKEN_NS / 2 < h.places[seat].until { continue }
+        let secret = h.secrets.pop() ?? continue
+        let line = std.bytes.Bytes.new()
+        line.push_byte(RENEWED)
+        secret.write(mut line)
+        if h.places[seat].session.lanes[1].say(line.view_of()) is .Some(number) { h.places[seat].next = .Some((secret, number)) }
+    }
+}
+
+/// Ends the match for everybody. What was asked of the store before stays asked.
+pub fn Host.close<R: Room>(mut h: Host<R>, now: u64) {
+    h.over = true
+    for i in 0..h.peers.len() { h.shut(i, .Over, now) }
+}
+
+/// The server could not keep up for so long that it leaves out that time.
+pub fn Host.slipped<R: Room>(mut h: Host<R>) { h.count.slips += 1 }
+
+/// The seat that this line speaks for.
+pub fn Host.seat<R: Room>(h: Host<R>, id: u64) -> Option<u64> { h.peers[h.peer(id) ?? return .None].seat }
+
+/// How many ticks the player of this seat was late for, since they sat down.
+pub fn Host.late<R: Room>(h: Host<R>, seat: u64) -> u32 { h.places[seat].steers.late }
+
+// ---- what a seat is told
+
+fn Host.tell<R: Room>(mut h: Host<R>, seat: u64, now: u64) {
+    let level = std.num.max(h.level, h.places[seat].level)
+    if level > 0 { h.count.plain += 1 }
+    let v = View {}
+    R.view(h.room, seat, mut v)
+    let s = sight(v, h.plan.shapes, level == 0)
+    h.count.wrong += s.wrong
+    for body in changes(h.places[seat].kept, s, h.plan.shapes, h.tick) {
+        if h.places[seat].session.lanes[0].say(body.view_of()) is .None {
+            // Too far behind to ever catch up. The next line gets the whole picture.
+            h.places[seat].fresh = true
+        }
+    }
+    let digest = s.newest.digest(h.plan.shapes, s.kept.digest(h.plan.shapes, h.tick))
+    h.places[seat].kept = s.kept
+    let id = h.places[seat].peer ?? return
+    if h.places[seat].fresh { if h.peer(id) is .Some(i) { h.shut(i, .Behind, now) }; return }
+    for i in 0..LANES {
+        while true {
+            let bytes = std.bytes.Bytes.new()
+            if !h.places[seat].session.lanes[i].next(mut bytes) { break }
+            h.out.push(Parcel { to: id, channel: (i + 1).to_u8(), bytes })
+        }
+    }
+    // In the distance everything still moves, only not in every tick.
+    let near = level >= 2 && (h.tick + seat.to_u32()) % 4 != 0
+    let heard = h.places[seat].session.heard()
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(h.tick)
+    out.push_u32_le(h.places[seat].session.lanes[0].said())
+    out.push_u32_le(heard[0])
+    out.push_u32_le(heard[1])
+    out.push_u32_le(h.places[seat].stamp)
+    let rested = if h.places[seat].stamped == 0 { 65535 } else { std.num.min((now - h.places[seat].stamped) / 4000, 65535) }
+    out.push_u16_le(rested.to_u16())
+    let most = if h.places[seat].whole { net.LONGEST - 8 } else { LOOSE_MOST - 1 }
+    let (rows, whole) = pack_rows(s.newest, h.plan.shapes, near, most - 27, h.tick, mut h.count.squeezed)
+    out.push_byte((if whole { 0 } else { PARTIAL }) | (if level > 0 { PLAIN } else { 0 }))
+    out.push_u32_le(digest)
+    out.push_bytes(rows.view_of())
+    // On a line where nothing gets lost a copy would only be a burden.
+    if h.places[seat].whole { out.push_byte(0) } else {
+        let copies = std.bytes.Bytes.new()
+        out.push_byte(h.places[seat].session.lanes[0].again_within(REPEATS, most - out.len(), mut copies))
+        out.push_bytes(copies.view_of())
+    }
+    h.out.push(Parcel { to: id, channel: net.LOOSE, bytes: out })
+}
+
+/// The differences between what the seat knew and what it may know now, and what happens in this tick.
+fn changes(before: Table, now: Sight, shapes: [Shape], tick: u32) -> Vec<std.bytes.Bytes> {
+    let all: Vec<std.bytes.Bytes> = []
+    let b = begin(tick)
+    let empty = true
+    let i = 0u64
+    let k = 0u64
+    while i < before.rows.len() || k < now.kept.rows.len() {
+        // Which comes first in the order of both tables: something that is gone, something new, or the same thing twice.
+        let c = if i == before.rows.len() { 1 } else if k == now.kept.rows.len() { -1 } else {
+            let a = before.rows[i].kind
+            let z = now.kept.rows[k].kind
+            if a != z { if a < z { -1 } else { 1 } } else {
+                let shape = shapes[a.to_u64() - 1]
+                order(before.row(i, shape.fields.len()), now.kept.row(k, shape.fields.len()), shape.keys)
+            }
+        }
+        if c < 0 {
+            let shape = shapes[before.rows[i].kind.to_u64() - 1]
+            b.put(GONE, 2)
+            b.put(before.rows[i].kind.to_u32(), 6)
+            shape.pack(before.row(i, shape.fields.len()), shape.keys, mut b)
+            empty = false
+        } else {
+            let shape = shapes[now.kept.rows[k].kind.to_u64() - 1]
+            let row = now.kept.row(k, shape.fields.len())
+            if c > 0 || !same(before.row(i, shape.fields.len()), row) { put_row(SET, now.kept.rows[k].kind, shape, row, mut b); empty = false }
+        }
+        if c <= 0 { i += 1 }
+        if c >= 0 { k += 1 }
+        if b.len() > SPAN - 140 { all.push(finish(mut b)); b = begin(tick); empty = true }
+    }
+    for n in 0..now.once.rows.len() {
+        let shape = shapes[now.once.rows[n].kind.to_u64() - 1]
+        put_row(HAPPENS, now.once.rows[n].kind, shape, now.once.row(n, shape.fields.len()), mut b)
+        empty = false
+        if b.len() > SPAN - 140 { all.push(finish(mut b)); b = begin(tick); empty = true }
+    }
+    if !empty { all.push(finish(mut b)) }
+    all
+}
+
+fn begin(tick: u32) -> Bits { let b = Bits {}; b.put(tick, 32); b }
+fn put_row(what: u32, kind: u8, shape: Shape, row: [u32], mut b: Bits) { b.put(what, 2); b.put(kind.to_u32(), 6); shape.pack(row, row.len(), mut b) }
+fn finish(mut b: Bits) -> std.bytes.Bytes { b.put(0, 2); b.end(); std.mem.replace(mut b.out, std.bytes.Bytes.new()) }
+
+/// Packs where everything is. Each kind has its number and how many there are. False if something is missing.
+fn pack_rows(t: Table, shapes: [Shape], near: bool, most: u64, tick: u32, mut squeezed: u64) -> (std.bytes.Bytes, bool) {
+    let total = 6u64
+    let chosen: Vec<bool> = []
+    for r in t.rows {
+        let take = !near || !r.far
+        chosen.push(take)
+        if take { total += 14 + shapes[r.kind.to_u64() - 1].bits() }
+    }
+    // If it does not fit, some of what is far away has to wait. Everything gets its turn.
+    let n = t.rows.len()
+    for step in 0..n * 2 {
+        if total <= most * 8 { break }
+        let i = (step + tick.to_u64() * 7) % n
+        if !chosen[i] || (!t.rows[i].far && step < n) { continue }
+        chosen[i] = false
+        squeezed += 1
+        total -= 14 + shapes[t.rows[i].kind.to_u64() - 1].bits()
+    }
+    let b = Bits {}
+    let whole = true
+    let i = 0u64
+    while i < n {
+        let kind = t.rows[i].kind
+        let count = 0u32
+        let end = i
+        while end < n && t.rows[end].kind == kind && count < 255 { if chosen[end] { count += 1 } else { whole = false }; end += 1 }
+        if count > 0 {
+            let shape = shapes[kind.to_u64() - 1]
+            b.put(kind.to_u32(), 6)
+            b.put(count, 8)
+            for k in i..end { if chosen[k] { shape.pack(t.row(k, shape.fields.len()), shape.fields.len(), mut b) } }
+        }
+        i = end
+    }
+    b.put(0, 6)
+    b.end()
+    (b.out, whole)
+}
+
+fn Shape.bits(s: Shape) -> u64 { let n = 0u64; for f in s.fields { n += f.width() }; n }

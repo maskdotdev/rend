@@ -1,0 +1,244 @@
+namespace rooms
+
+// Says afterwards what the players of a match really saw. It plays the recording again, asks `view` once more for every
+// seat and tick, and compares that with what each player held. It shares no memory with the match that it judges.
+
+/// What one player noted down. Its times are those of the server's clock.
+pub struct Notes { pub glances: Vec<Glance> = [], pub wholes: Vec<Whole> = [] }
+
+pub struct Judge {
+    pub ticks: u32 = 0,
+    pub compared: u64 = 0, // complete pictures that were compared with what `view` shows this seat in that tick
+    pub different: Vec<(u8, u32)> = [], // seats and ticks where they were not the same
+    pub ages: Vec<u32> = [], // how old each picture was, in microseconds
+    pub errors: Vec<u32> = [], // how far off each player drew themselves, in thousandths of a unit
+    pub newcomers: Vec<u32> = [], // from the tick that first shows somebody until they are in a picture, in microseconds
+    pub unseen: u32 = 0, // newcomers that never were in a picture while they were there
+    pub stood: Vec<(u8, u32)> = [], // for each seat, the longest time without a newer picture, in microseconds
+    pub walked: Vec<u32> = [], // for each seat, the ticks in which its body moved
+    pub records: u64 = 0, // that were found in what was sent and looked up in what `view` shows
+    pub leaked: Vec<str> = [], // what was sent and `view` does not show
+    priv expected: Vec<Truth> = [],
+    priv seats: u64 = 0,
+    priv first: u32 = 0
+}
+
+struct Truth { full: u32 = 0, plain: u32 = 0, x: i32 = 0, y: i32 = 0, stands: bool = false, came: u8 = 0 }
+
+/// Plays everything that is left of the recording and notes what each seat was allowed to see. `taps` is what was sent.
+pub fn Judge.of<R: Room, B: Bot>(mut r: Replay<R>, taps: [Tap], words: (R) -> Vec<u32>) -> Judge fails { Parted } {
+    let seats = r.seats.len()
+    let j = Judge { seats, first: r.tick + 1, walked: Vec.filled(seats, 0u32) }
+    let known: Vec<Table> = []
+    let before: Vec<Sight> = []
+    for _ in 0..seats { known.push(Table {}); before.push(Sight {}) }
+    let leaves = leaves(taps, r.plan.shapes, mut j.leaked)
+    let leaf = 0u64
+    while r.next(words)? {
+        r.play(words)?
+        j.ticks += 1
+        let sights: Vec<Sight> = []
+        for seat in 0..seats {
+            let t = Truth {}
+            if r.seats[seat].taken {
+                let v = View {}
+                R.view(r.room, seat, mut v)
+                let s = sight(v, r.plan.shapes, true)
+                let kept = s.kept.digest(r.plan.shapes, r.tick)
+                t.full = s.newest.digest(r.plan.shapes, kept)
+                let bare = s.newest.without_decoration(r.plan.shapes)
+                t.plain = bare.digest(r.plan.shapes, kept)
+                t.came = bare.newer_than(known[seat], r.plan.shapes)
+                known[seat] = move bare
+                let seen = Seen { seat, tick: r.tick, steers: r.tick, shapes: r.plan.shapes.clone(), newest: s.newest.clone(), kept: s.kept.clone() }
+                if B.stand(seen) is .Some((x, y)) {
+                    t.x = x
+                    t.y = y
+                    t.stands = true
+                    if j.expected.len() >= seats {
+                        let b = j.expected[j.expected.len() - seats]
+                        if b.stands && (b.x != x || b.y != y) { j.walked[seat] += 1 }
+                    }
+                }
+                sights.push(move s)
+            } else { known[seat] = Table {}; sights.push(Sight {}) }
+            j.expected.push(t)
+        }
+        while leaf < leaves.len() && leaves[leaf].tick <= r.tick {
+            let l = leaves[leaf]
+            leaf += 1
+            if l.tick < r.tick { continue }
+            if l.check(sights[l.seat], before[l.seat], r.plan.shapes, mut j.records) is .Some(what) {
+                if j.leaked.len() < 20 { j.leaked.push("Seat ${l.seat} was sent ${what} in tick ${l.tick}.") }
+            }
+        }
+        before = move sights
+    }
+    j
+}
+
+fn Judge.at(j: Judge, tick: u32, seat: u8) -> Option<Truth> {
+    if tick < j.first || tick >= j.first + j.ticks || seat.to_u64() >= j.seats { return .None }
+    .Some(j.expected[(tick - j.first).to_u64() * j.seats + seat.to_u64()])
+}
+
+/// Compares what one player noted. `played` says when each tick was played, from tick 1 on, and what comes before `from`
+/// does not count, because nobody plays while they are still joining.
+pub fn Judge.compare(mut j: Judge, n: Notes, played: [u64], from: u64) {
+    let worst = 0u32
+    let seat = 0u8
+    for g in n.glances {
+        if g.at < from || g.held == 0 || g.held.to_u64() > played.len() { continue }
+        seat = g.seat
+        let age = us(g.at.saturating_sub(played[g.held.to_u64() - 1]))
+        j.ages.push(age)
+        worst = std.num.max(worst, age)
+        if g.stands && g.steers > 0 {
+            if j.at(g.steers, g.seat) is .Some(t) { if t.stands { j.errors.push(apart(g.x - t.x, g.y - t.y)) } }
+        }
+    }
+    j.stood.push((seat, worst))
+    // The first complete picture of a tick after somebody came is the first that has them.
+    let at = 0u64
+    for w in n.wholes {
+        if j.at(w.tick, w.seat) is .Some(t) {
+            j.compared += 1
+            if w.digest != (if w.plain { t.plain } else { t.full }) { j.different.push((w.seat, w.tick)) }
+        }
+    }
+    if n.wholes.is_empty() { return }
+    for tick in std.num.max(n.wholes[0].tick + 1, j.first)..j.first + j.ticks {
+        let t = j.at(tick, n.wholes[0].seat) ?? continue
+        if t.came == 0 || played[tick.to_u64() - 1] < from { continue }
+        while at < n.wholes.len() && n.wholes[at].tick < tick { at += 1 }
+        if at == n.wholes.len() { j.unseen += t.came.to_u32(); break }
+        // Then the player has to look.
+        let look = n.wholes[at].at
+        let k = after(n.glances, look)
+        if k is .Some(when) { for _ in 0..t.came { j.newcomers.push(us(when.saturating_sub(played[tick.to_u64() - 1]))) } } else { j.unseen += t.came.to_u32() }
+    }
+}
+
+/// When the first picture at or after this moment was.
+fn after(glances: [Glance], at: u64) -> Option<u64> {
+    let low = 0u64
+    let high = glances.len()
+    while low < high { let mid = (low + high) / 2; if glances[mid].at < at { low = mid + 1 } else { high = mid } }
+    if low == glances.len() { .None } else { .Some(glances[low].at) }
+}
+
+fn us(ns: u64) -> u32 { std.num.min(ns / 1000, 4_000_000_000).to_u32() }
+
+fn apart(x: i32, y: i32) -> u32 {
+    let (a, b) = (x.to_i64() * 1000, y.to_i64() * 1000)
+    std.num.min((a * a + b * b).to_u64().isqrt(), 4_000_000_000).to_u32()
+}
+
+/// The value that this share of all, in thousandths, does not exceed.
+pub fn share_of(all: [u32], thousandths: u64) -> u32 {
+    if all.is_empty() { return 0 }
+    let sorted = all.to_vec()
+    sorted.sort()
+    sorted[std.num.min(sorted.len() * thousandths / 1000, sorted.len() - 1)]
+}
+
+fn Table.without_decoration(t: Table, shapes: [Shape]) -> Table {
+    let out = Table {}
+    for i in 0..t.rows.len() {
+        let shape = shapes[t.rows[i].kind.to_u64() - 1]
+        if !shape.decoration { out.push(t.rows[i].kind, t.rows[i].far, t.row(i, shape.fields.len())) }
+    }
+    out
+}
+
+/// How many here have a key that is not in the other table.
+fn Table.newer_than(t: Table, before: Table, shapes: [Shape]) -> u8 {
+    let came = 0u8
+    let k = 0u64
+    for i in 0..t.rows.len() {
+        let kind = t.rows[i].kind
+        let shape = shapes[kind.to_u64() - 1]
+        let row = t.row(i, shape.fields.len())
+        while k < before.rows.len() && (before.rows[k].kind < kind || (before.rows[k].kind == kind && order(before.row(k, shape.fields.len()), row, shape.keys) < 0)) { k += 1 }
+        let known = k < before.rows.len() && before.rows[k].kind == kind && order(before.row(k, shape.fields.len()), row, shape.keys) == 0
+        if !known && shape.keys > 0 && came < 255 { came += 1 }
+    }
+    came
+}
+
+/// Something that left the server for a seat, in the bytes that a network would see.
+pub struct Tap { pub tick: u32, pub seat: u64, pub channel: u8, pub bytes: std.bytes.Bytes }
+
+/// One message about one tick, taken out of what was sent.
+struct Leaf { tick: u32, seat: u64, moves: bool, body: std.bytes.Bytes }
+
+/// Takes what was sent apart, down to the last byte. It reads by itself and trusts nothing that the server says about it.
+fn leaves(taps: [Tap], shapes: [Shape], mut wrong: Vec<str>) -> Vec<Leaf> {
+    let out: Vec<Leaf> = []
+    for t in taps {
+        let bytes = t.bytes.view_of()
+        if t.channel == FACTS {
+            if bytes.len() < 9 { wrong.push("A change in tick ${t.tick} is too short."); continue }
+            out.push(Leaf { tick: std.bytes.load_u32_le(bytes, 4), seat: t.seat, moves: false, body: std.bytes.Bytes.from_vec(bytes[4..].to_vec()) })
+        } else if t.channel == net.LOOSE {
+            if bytes.len() < 28 { wrong.push("A picture in tick ${t.tick} is too short."); continue }
+            let used = 0u64
+            let _ = unpack_rows(bytes[27..], shapes, mut used) ?? { wrong.push("A picture in tick ${t.tick} cannot be read."); continue }
+            out.push(Leaf { tick: std.bytes.load_u32_le(bytes, 0), seat: t.seat, moves: true, body: std.bytes.Bytes.from_vec(bytes[27..27 + used].to_vec()) })
+            let r = std.bytes.Reader.new(bytes[27 + used..])
+            let copies = r.u8() ?? 0
+            for _ in 0..copies {
+                let _ = r.u32_le()
+                let size = r.u16_le() ?? 0
+                let body = r.take(size.to_u64()) ?? { wrong.push("A copy in tick ${t.tick} is cut off."); break }
+                if body.len() >= 5 { out.push(Leaf { tick: std.bytes.load_u32_le(body, 0), seat: t.seat, moves: false, body: std.bytes.Bytes.from_vec(body.to_vec()) }) }
+            }
+            if r.remaining() != 0 { wrong.push("A picture in tick ${t.tick} has ${r.remaining()} bytes that belong to nothing.") }
+        }
+    }
+    out.sort_by_key { l => l.tick }
+    out
+}
+
+/// Every record in a message must be one that `view` shows this seat in that very tick. Something can only be gone that
+/// this seat could see before.
+fn Leaf.check(l: Leaf, now: Sight, before: Sight, shapes: [Shape], mut records: u64) -> Option<str> {
+    let bytes = l.body.view_of()
+    let at = 0u64
+    if l.moves {
+        while true {
+            let kind = bits(bytes, mut at, 6) ?? return .Some("cut off")
+            if kind == 0 { break }
+            let count = bits(bytes, mut at, 8) ?? return .Some("cut off")
+            for _ in 0..count { if one_of(now.newest, shapes, kind, bytes, mut at, false) is .Some(why) { return .Some(why) }; records += 1 }
+        }
+    } else {
+        at = 32
+        while true {
+            let what = bits(bytes, mut at, 2) ?? return .Some("cut off")
+            if what == 0 { break }
+            let kind = bits(bytes, mut at, 6) ?? return .Some("cut off")
+            let table = if what == HAPPENS { now.once } else if what == SET { now.kept } else { before.kept }
+            if one_of(table, shapes, kind, bytes, mut at, what == GONE) is .Some(why) { return .Some(why) }
+            records += 1
+        }
+    }
+    // Only the end of the last byte may be left, and it has to be empty.
+    if (at + 7) / 8 != bytes.len() { return .Some("${bytes.len() - at / 8} bytes that belong to nothing") }
+    let left = (8 - at % 8) % 8
+    if (bits(bytes, mut at, left) ?? 1) != 0 { return .Some("bits that belong to nothing") }
+    .None
+}
+
+fn one_of(t: Table, shapes: [Shape], kind: u32, bytes: [u8], mut at: u64, gone: bool) -> Option<str> {
+    if kind == 0 || kind.to_u64() > shapes.len() { return .Some("a record that has no name") }
+    let shape = shapes[kind.to_u64() - 1]
+    let words: Vec<u32> = []
+    shape.unpack(bytes, mut at, if gone { shape.keys } else { shape.fields.len() }, mut words) ?? return .Some("cut off")
+    for i in 0..t.rows.len() {
+        if t.rows[i].kind.to_u32() != kind { continue }
+        let row = t.row(i, shape.fields.len())
+        if if gone { order(row, words, shape.keys) == 0 } else { same(row, words) } { return .None }
+    }
+    .Some(said(kind.to_u8(), words, shapes))
+}

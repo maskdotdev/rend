@@ -1,0 +1,142 @@
+namespace rooms
+
+// What a room and a player say to each other. The lanes and their numbers are those of `net`.
+
+pub const FACTS: u8 = 1 // from the room: what changed for this seat, tick by tick
+pub const ASKS: u8 = 1 // from the player
+pub const TALK: u8 = 2 // both ways: what players write, and what the room has to tell them. No recording knows it
+const LANES: u64 = 2
+
+const TICKET: u8 = 1
+const TOKEN: u8 = 2
+const WELCOME: u8 = 3
+const REFUSED: u8 = 4
+
+const CHAT: u8 = 1
+const RENEWED: u8 = 2
+const NOTICE: u8 = 3
+
+const SET: u32 = 1
+const GONE: u32 = 2
+const HAPPENS: u32 = 3
+
+const PARTIAL: u8 = 1 // what is in the distance has been left out
+const PLAIN: u8 = 2 // the decoration has been left out
+
+/// The longest message that fits into every datagram, also while a connection has not yet found out what its way carries.
+pub const LOOSE_MOST: u64 = 1100
+pub const TEXT_MOST: u64 = 200 // bytes of a line that a player writes
+const REPEATS: u64 = 4 // how often a change goes along with the movement
+const ASK_REPEATS: u64 = 8
+
+/// Why a door stays closed or a line ends.
+@derive(Copy, Eq)
+pub enum Why {
+    Full, // no seat is free
+    Busy, // the room is late already and takes nobody else
+    Ticket, // unknown, used before or too old
+    Version, // the player's game is another one
+    Unknown, // no such session. The room may have been started again
+    Taken, // a newer line has the seat
+    Behind, // too far behind to catch up. The next line starts with the whole picture
+    Nonsense, // bytes that no player sends
+    Flood, // more than anybody can press
+    Over // the match has ended or the server closes
+}
+
+fn Why.number(w: Why) -> u8 {
+    match w { .Full => 1, .Busy => 2, .Ticket => 3, .Version => 4, .Unknown => 5, .Taken => 6, .Behind => 7, .Nonsense => 8, .Flood => 9, .Over => 10 }
+}
+
+fn why(n: u8) -> Why {
+    match n { 1 => .Full, 2 => .Busy, 3 => .Ticket, 4 => .Version, 5 => .Unknown, 6 => .Taken, 7 => .Behind, 9 => .Flood, 10 => .Over, _ => .Nonsense }
+}
+
+pub fn Why.said(w: Why) -> str {
+    match w {
+        .Full => "The room is full.", .Busy => "The room is too busy to take anybody else.",
+        .Ticket => "This ticket is unknown, too old or was used before.", .Version => "This game and the room are not the same version.",
+        .Unknown => "The room does not know this player any more.", .Taken => "Somebody went on with this seat over a newer connection.",
+        .Behind => "The connection fell too far behind.", .Nonsense => "The connection sent something that makes no sense.",
+        .Flood => "The connection sent too much.", .Over => "The match is over."
+    }
+}
+
+/// Something to send. `to` is the connection. A player has only one.
+pub struct Parcel { pub to: u64, pub channel: u8, pub bytes: std.bytes.Bytes }
+
+/// The first message on every connection.
+struct Hello { kind: u8, stamp: u32, secret: Secret, epoch: u32, facts: u32, talk: u32 }
+
+fn Hello.write(h: Hello) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(h.kind)
+    out.push_u32_le(h.stamp)
+    h.secret.write(mut out)
+    out.push_u32_le(h.epoch)
+    out.push_u32_le(h.facts)
+    out.push_u32_le(h.talk)
+    out
+}
+
+fn read_hello(bytes: [u8]) -> Option<Hello> {
+    if bytes.len() != 33 || (bytes[0] != TICKET && bytes[0] != TOKEN) { return .None }
+    .Some(Hello {
+        kind: bytes[0], stamp: std.bytes.load_u32_le(bytes, 1), secret: Secret.of(bytes[5..21]) ?? return .None,
+        epoch: std.bytes.load_u32_le(bytes, 21), facts: std.bytes.load_u32_le(bytes, 25), talk: std.bytes.load_u32_le(bytes, 29)
+    })
+}
+
+/// `fresh` says that the seat's session begins anew, so nothing that either side remembers counts any more.
+struct Welcome { seat: u8, fresh: bool, epoch: u32, tick: u32, token: Secret, asks: u32, talk: u32 }
+
+fn Welcome.write(w: Welcome) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(WELCOME)
+    out.push_byte(w.seat)
+    out.push_byte(if w.fresh { 1 } else { 0 })
+    out.push_u32_le(w.epoch)
+    out.push_u32_le(w.tick)
+    w.token.write(mut out)
+    out.push_u32_le(w.asks)
+    out.push_u32_le(w.talk)
+    out
+}
+
+fn read_welcome(bytes: [u8]) -> Option<Welcome> {
+    if bytes.len() != 35 || bytes[0] != WELCOME || bytes[2] > 1 { return .None }
+    .Some(Welcome {
+        seat: bytes[1], fresh: bytes[2] == 1, epoch: std.bytes.load_u32_le(bytes, 3), tick: std.bytes.load_u32_le(bytes, 7),
+        token: Secret.of(bytes[11..27]) ?? return .None, asks: std.bytes.load_u32_le(bytes, 27), talk: std.bytes.load_u32_le(bytes, 31)
+    })
+}
+
+/// What both sides have to agree on. It comes from the game's `room.json`.
+pub struct Plan {
+    pub version: u32 = 1,
+    pub seats: u64 = 16,
+    pub ticks: u64 = 60, // in a second
+    pub keys: u16 = 65535, // those that mean something
+    pub back_ms: u64 = 150, // how far a shot looks back at most
+    pub asks: u64 = 20, // how many things a player may ask for in a second, over a while
+    pub shapes: Vec<Shape> = []
+}
+
+pub fn Plan.tick_ns(p: Plan) -> u64 { (1_000_000_000 + p.ticks - 1) / p.ticks }
+
+/// A time in ticks, at least one.
+pub fn Plan.within(p: Plan, ms: u64) -> u32 { std.num.max(ms * p.ticks / 1000, 1).to_u32() }
+
+pub fn Plan.stamp(p: Plan) -> u32 { stamp(p.shapes, p.version ^ (p.ticks.to_u32() << 16) ^ (p.seats.to_u32() << 24)) }
+
+/// So many at once and so many more in a second.
+struct Bucket { left: u64, at: u64 = 0 }
+
+fn Bucket.take(mut b: Bucket, a_second: u64, most: u64, now: u64) -> bool {
+    // In thousandths, so that a slow rate fills up too.
+    let more = std.num.min(now.saturating_sub(b.at), 60_000_000_000) * a_second / 1_000_000
+    if more > 0 { b.left = std.num.min(b.left + more, most * 1000); b.at = now }
+    if b.left < 1000 { return false }
+    b.left -= 1000
+    true
+}

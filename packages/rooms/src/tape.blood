@@ -1,0 +1,229 @@
+namespace rooms
+
+// The recording of a room: what `step` was given, and nothing else. It comes in pieces of a minute. Each begins with the
+// whole state, so it can be played without the ones before it, and is only written when it is complete, so a crash costs
+// the piece that was under way. What players write to each other is not in here, because `step` never sees it.
+//
+// A piece is a head and some parts, each packed on its own. The first part has the state, the letters, the orders and a
+// hash of the state for every second. Then comes one part for each seat, with what was held and only where it changed.
+
+const MARK: u32 = 0x3143_5052 // RPC1
+const HEAD: u64 = 48
+
+pub struct Tape {
+    pub on: bool = false,
+    pub room: u64 = 0, // the number of this match, so that pieces of two never get mixed up
+    pub rules: u64 = 0, // which build played it
+    priv stamp: u32 = 0,
+    priv second: u32 = 60, // ticks
+    priv span: u32 = 3600,
+    priv number: u32 = 0,
+    priv first: u32 = 0,
+    priv ticks: u32 = 0,
+    priv before: Vec<Seat> = [], // the seats in the last tick
+    priv main: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv events: Line32 = Line32 {},
+    priv hashes: Vec<u32> = [],
+    priv tracks: Vec<Track> = [],
+    priv jobs: Vec<Job> = [], // finished pieces that are not packed yet
+    pub done: Vec<std.bytes.Bytes> = [] // packed, for whoever writes them away
+}
+
+/// Things that happen now and then, each with the ticks since the one before it.
+struct Line32 { bytes: std.bytes.Bytes = std.bytes.Bytes.new(), last: u32 = 0 }
+
+/// What one seat held.
+struct Track { keys: Line32 = Line32 {}, gaps: Line32 = Line32 {}, lead: std.bytes.Bytes = std.bytes.Bytes.new(), rest: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+struct Job { head: std.bytes.Bytes, parts: Vec<std.bytes.Bytes>, packed: std.bytes.Bytes = std.bytes.Bytes.new(), next: u64 = 0 }
+
+/// Begins a recording. A piece has `seconds` of play, a minute unless somebody wants to see the joints.
+pub fn Tape.new(plan: Plan, room: u64, rules: u64, seconds: u32) -> Tape {
+    let second = plan.ticks.to_u32()
+    let t = Tape { on: true, room, rules, stamp: plan.stamp(), second, span: second * std.num.max(seconds, 1) }
+    for _ in 0..plan.seats { t.before.push(Seat {}); t.tracks.push(Track {}) }
+    t
+}
+
+fn Tape.begins(t: Tape) -> bool { t.on && t.ticks == 0 }
+
+/// A piece begins before this tick, with this state. `next` is the number of the next order.
+fn Tape.begin(mut t: Tape, tick: u32, move words: Vec<u32>, next: u32) {
+    t.first = tick
+    t.main = std.bytes.Bytes.new()
+    number(words.len(), mut t.main)
+    // The same byte of every word stands together. Most of the upper ones are zero.
+    for shift in [0u32, 8, 16, 24] { for w in words { t.main.push_byte(((w >> shift) & 255).to_u8()) } }
+    number(next.to_u64(), mut t.main)
+    for s in t.before { put_seat(s, mut t.main); put_hold(s.hold, mut t.main) }
+    t.events = Line32 {}
+    t.hashes = []
+    for i in 0..t.tracks.len() { t.tracks[i] = Track {} }
+}
+
+fn Line32.at(mut l: Line32, tick: u32) { number((tick - l.last).to_u64(), mut l.bytes); l.last = tick }
+
+const SEAT: u8 = 1
+const LETTER: u8 = 2
+const ORDER: u8 = 3
+
+/// Takes down one tick.
+fn Tape.turn(mut t: Tape, seats: [Seat], mail: [Letter], orders: [Order]) {
+    if !t.on { return }
+    let tick = t.ticks
+    t.ticks += 1
+    for i in 0..seats.len() {
+        let now = seats[i]
+        let then = t.before[i]
+        if now.taken != then.taken || now.here != then.here || now.life != then.life || now.who != then.who {
+            t.events.at(tick)
+            t.events.bytes.push_byte(SEAT)
+            t.events.bytes.push_byte(i.to_u8())
+            put_seat(now, mut t.events.bytes)
+        }
+        t.tracks[i].take(tick, then.hold, now.hold)
+        t.before[i] = now
+    }
+    for l in mail {
+        t.events.at(tick)
+        t.events.bytes.push_byte(LETTER)
+        t.events.bytes.push_byte(l.from.to_u8())
+        t.events.bytes.push_byte(l.kind)
+        number(l.number.to_u64(), mut t.events.bytes)
+        number(l.back.to_u64(), mut t.events.bytes)
+        put_words(l.words, mut t.events.bytes)
+    }
+    for o in orders {
+        t.events.at(tick)
+        t.events.bytes.push_byte(ORDER)
+        t.events.bytes.push_byte(o.kind)
+        number(o.number.to_u64(), mut t.events.bytes)
+        put_words(o.words, mut t.events.bytes)
+    }
+}
+
+/// Whether a second is over.
+fn Tape.checks(t: Tape) -> bool { t.on && t.ticks > 0 && t.ticks % t.second == 0 }
+
+fn Tape.check(mut t: Tape, words: [u32]) {
+    t.hashes.push(hash(words))
+    if t.ticks >= t.span { t.cut() }
+}
+
+/// Ends the piece that is under way, at the end of a match. Whoever calls this packs what is left with `work`.
+pub fn Tape.end(mut t: Tape, words: [u32]) {
+    if !t.on || t.ticks == 0 { return }
+    if t.ticks % t.second != 0 { t.hashes.push(hash(words)) }
+    t.cut()
+    t.on = false
+}
+
+fn Tape.cut(mut t: Tape) {
+    let main = std.mem.replace(mut t.main, std.bytes.Bytes.new())
+    number(t.events.bytes.len(), mut main)
+    main.push_bytes(t.events.bytes.view_of())
+    number(t.hashes.len(), mut main)
+    for h in t.hashes { main.push_u32_le(h) }
+    let parts: Vec<std.bytes.Bytes> = [main]
+    for k in t.tracks {
+        let part = std.bytes.Bytes.new()
+        put_bytes(k.keys.bytes, mut part)
+        put_bytes(k.gaps.bytes, mut part)
+        put_bytes(k.lead, mut part)
+        put_bytes(k.rest, mut part)
+        parts.push(part)
+    }
+    let head = std.bytes.Bytes.new()
+    head.push_u64_le(t.room)
+    head.push_u64_le(t.rules)
+    head.push_u32_le(t.stamp)
+    head.push_u32_le(t.number)
+    head.push_u32_le(t.first)
+    head.push_u32_le(t.ticks)
+    head.push_u32_le(t.second)
+    t.jobs.push(Job { head, parts })
+    t.number += 1
+    t.ticks = 0
+}
+
+/// Packs one part of a finished piece, if there is one. Called once a tick, no tick has to wait for a whole piece.
+pub fn Tape.work(mut t: Tape) -> bool {
+    if t.jobs.is_empty() { return false }
+    let n = t.jobs[0].next
+    let raw = t.jobs[0].parts[n].len()
+    let small = brotli.compress(t.jobs[0].parts[n].view_of())
+    number(raw, mut t.jobs[0].packed)
+    number(small.len(), mut t.jobs[0].packed)
+    t.jobs[0].packed.push_bytes(small.view_of())
+    t.jobs[0].next += 1
+    if t.jobs[0].next < t.jobs[0].parts.len() { return true }
+    let job = t.jobs.remove(0) ?? return false
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(job.head.view_of())
+    rest.push_u32_le(job.parts.len().to_u32())
+    rest.push_bytes(job.packed.view_of())
+    let whole = std.bytes.Bytes.new()
+    whole.push_u32_le(MARK)
+    whole.push_u32_le(rest.len().to_u32())
+    whole.push_u32_le(std.hash.crc32(rest.view_of()))
+    whole.push_bytes(rest.view_of())
+    t.done.push(whole)
+    true
+}
+
+/// The numbers of both sides of a stick, the way they are stored. Whoever aims moves on a circle, so one side says almost
+/// everything about the other. The smaller one leads, because there a turn shows more.
+fn foretold(before: Hold, lead: i32, crosswise: bool) -> i32 {
+    let x = before.x.to_i32()
+    let y = before.y.to_i32()
+    let other = if crosswise { x } else { y }
+    let long = x * x + y * y
+    if long < 15_700 || long > 16_600 { return other }
+    let left = std.num.max(16_129 - lead * lead, 0).to_u64()
+    let root = left.isqrt()
+    // To the nearest whole number.
+    let side = (if left - root * root > root { root + 1 } else { root }).to_i32()
+    if other < 0 { -side } else { side }
+}
+
+fn crosswise(h: Hold) -> bool { h.y.to_i32().abs() < h.x.to_i32().abs() }
+
+fn Track.take(mut k: Track, tick: u32, before: Hold, now: Hold) {
+    if now.keys != before.keys { k.keys.at(tick); number(now.keys.to_u64(), mut k.keys.bytes) }
+    if now.x == before.x && now.y == before.y { return }
+    k.gaps.at(tick)
+    let cross = crosswise(before)
+    let lead = if cross { now.y.to_i32() } else { now.x.to_i32() }
+    let last = if cross { before.y.to_i32() } else { before.x.to_i32() }
+    let rest = if cross { now.x.to_i32() } else { now.y.to_i32() }
+    signed(lead - last, mut k.lead)
+    signed(rest - foretold(before, lead, cross), mut k.rest)
+}
+
+fn put_seat(s: Seat, mut out: std.bytes.Bytes) {
+    out.push_byte((if s.taken { 1u8 } else { 0 }) | (if s.here { 2u8 } else { 0 }))
+    number(s.life.to_u64(), mut out)
+    number(s.who, mut out)
+}
+
+fn put_hold(h: Hold, mut out: std.bytes.Bytes) { number(h.keys.to_u64(), mut out); signed(h.x.to_i32(), mut out); signed(h.y.to_i32(), mut out) }
+
+fn put_bytes(bytes: std.bytes.Bytes, mut out: std.bytes.Bytes) { number(bytes.len(), mut out); out.push_bytes(bytes.view_of()) }
+
+fn put_words(words: [u32], mut out: std.bytes.Bytes) { number(words.len(), mut out); for w in words { number(w.to_u64(), mut out) } }
+
+/// A number in as few bytes as it needs, seven bits in each.
+fn number(n: u64, mut out: std.bytes.Bytes) {
+    let left = n
+    while left >= 128 { out.push_byte(((left & 127) | 128).to_u8()); left >>= 7 }
+    out.push_byte(left.to_u8())
+}
+
+fn signed(n: i32, mut out: std.bytes.Bytes) { number(if n < 0 { (-(n.to_i64())).to_u64() * 2 - 1 } else { n.to_u64() * 2 }, mut out) }
+
+/// One number for a whole state.
+pub fn hash(words: [u32]) -> u32 {
+    let h = 0x811c_9dc5u32
+    for w in words { h = blend(h, w) }
+    h
+}

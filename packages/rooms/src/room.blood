@@ -67,3 +67,20 @@ pub fn Store.ask<T: Record>(mut s: Store, r: T) -> u32 {
     s.next += 1
     s.next - 1
 }
+
+/// Reads an order as the record that it was, for a shop.
+pub fn Order.read<T: Record>(o: Order) -> Option<T> { if o.kind == T.kind() { .Some(T.get(o.words)) } else { .None } }
+
+/// The answer to an order.
+pub fn Order.answer<T: Record>(o: Order, r: T) -> Order {
+    let words: Vec<u32> = []
+    r.put(mut words)
+    Order { number: o.number, kind: T.kind(), words }
+}
+
+/// Stands in for the database as long as a game has none. It decides by itself and by what it decided before, so whoever
+/// keeps the orders in a file has everything. What it is asked for twice, it must never do twice: the driver sees to that.
+pub trait Shop {
+    fn open() -> Self
+    fn serve(mut s: Self, order: Order) -> Option<Order>
+}

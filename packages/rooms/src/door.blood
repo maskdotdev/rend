@@ -1,0 +1,69 @@
+namespace rooms
+
+// Who gets in. A ticket is 128 random bits from the system, good for one entry and a short time. Whoever hands them out
+// knows the player. The room only knows the number on it. After that the player has a token, which changes while they play.
+
+/// 128 bits that nobody can guess. They come from the system's own source, never from a formula.
+@derive(Copy)
+pub struct Secret { priv a: u64 = 0, priv b: u64 = 0 }
+
+pub fn Secret.of(bytes: [u8]) -> Option<Secret> {
+    if bytes.len() != 16 { return .None }
+    let s = Secret { a: std.bytes.load_u64_le(bytes, 0), b: std.bytes.load_u64_le(bytes, 8) }
+    if s.a == 0 && s.b == 0 { .None } else { .Some(s) }
+}
+
+pub fn Secret.write(s: Secret, mut out: std.bytes.Bytes) { out.push_u64_le(s.a); out.push_u64_le(s.b) }
+
+/// Takes equally long for every pair.
+fn Secret.is(s: Secret, other: Secret) -> bool { ((s.a ^ other.a) | (s.b ^ other.b)) == 0 && (s.a | s.b) != 0 }
+
+struct Ticket { secret: Secret, who: u64, until: u64 }
+
+/// How often an address may knock and how many lines it may have at once. A family or a school shares one address, so
+/// these are far above what one player needs.
+const LINES: u32 = 16
+const KNOCKS: u32 = 32
+const KNOCK_NS: u64 = 500_000_000 // until another one is allowed
+const VISITORS: u64 = 1024 // addresses that are remembered
+
+struct Visitor { address: u64, lines: u32 = 0, knocks: u32 = 0, at: u64 }
+struct Door { visitors: Vec<Visitor> = [], tickets: Vec<Ticket> = [], pub turned: u64 = 0 }
+
+/// Somebody from this address knocks. False if it has too many lines or came too often.
+fn Door.knock(mut d: Door, address: u64, now: u64) -> bool {
+    let at = 0u64
+    while at < d.visitors.len() && d.visitors[at].address != address { at += 1 }
+    if at == d.visitors.len() {
+        if at >= VISITORS {
+            // Only who has no line and has been quiet for long enough may be forgotten. Nobody gets a fresh start by crowding.
+            d.visitors.retain { v => v.lines > 0 || now < v.at + KNOCKS.to_u64() * KNOCK_NS }
+            if d.visitors.len() >= VISITORS { d.turned += 1; return false }
+            at = d.visitors.len()
+        }
+        d.visitors.push(Visitor { address, at: now })
+    }
+    let past = std.num.min(now.saturating_sub(d.visitors[at].at) / KNOCK_NS, KNOCKS.to_u64())
+    if past > 0 {
+        d.visitors[at].knocks = d.visitors[at].knocks.saturating_sub(past.to_u32())
+        d.visitors[at].at = now
+    }
+    if d.visitors[at].lines >= LINES || d.visitors[at].knocks >= KNOCKS { d.turned += 1; return false }
+    if d.visitors[at].knocks == 0 { d.visitors[at].at = now }
+    d.visitors[at].knocks += 1
+    d.visitors[at].lines += 1
+    true
+}
+
+fn Door.leave(mut d: Door, address: u64) {
+    for i in 0..d.visitors.len() { if d.visitors[i].address == address { d.visitors[i].lines = d.visitors[i].lines.saturating_sub(1) } }
+}
+
+/// Whose ticket this is, if it is good. It stays good until `spend`.
+fn Door.whose(d: Door, secret: Secret, now: u64) -> Option<u64> {
+    let who: Option<u64> = .None
+    for t in d.tickets { if t.secret.is(secret) && now <= t.until { who = .Some(t.who) } }
+    who
+}
+
+fn Door.spend(mut d: Door, secret: Secret) { d.tickets.retain { t => !t.secret.is(secret) } }

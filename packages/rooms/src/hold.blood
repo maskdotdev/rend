@@ -1,0 +1,119 @@
+namespace rooms
+
+// What a player holds, tick by tick, like `net.Steered` with a stick. Every message repeats the last eight ticks, each as
+// the difference to the one after it, because a stick that moves would otherwise fill half of what a player may send.
+
+const REPEATED: u64 = 8
+const RING: u32 = 128 // ticks ahead or back that are kept
+
+/// The player's side.
+struct Holds { holds: [Hold; 128] = [Hold {}; 128], first: u32 = 0, last: u32 = 0 }
+
+/// The ticks have to follow each other. After a gap everything before it is forgotten.
+fn Holds.say(mut s: Holds, tick: u32, hold: Hold) {
+    if s.first == 0 || tick != s.last + 1 { s.first = tick }
+    s.last = tick
+    s.holds[(tick % RING).to_u64()] = hold
+    if s.last - s.first >= RING { s.first = s.last - RING + 1 }
+}
+
+fn Holds.at(s: Holds, tick: u32) -> Option<Hold> {
+    if s.first == 0 || tick < s.first || tick > s.last { return .None }
+    .Some(s.holds[(tick % RING).to_u64()])
+}
+
+/// Appends the newest tick, how many there are, and what was held, the newest first.
+fn Holds.write(s: Holds, mut out: std.bytes.Bytes) {
+    let count = if s.first == 0 { 0u64 } else { std.num.min((s.last - s.first + 1).to_u64(), REPEATED) }
+    out.push_u32_le(s.last)
+    let b = Bits {}
+    b.put(count.to_u32(), 4)
+    let after = Hold {}
+    for back in 0..count {
+        let hold = s.at(s.last - back.to_u32()) ?? Hold {}
+        write_hold(hold, after, mut b)
+        after = hold
+    }
+    b.end()
+    out.push_bytes(b.out.view_of())
+}
+
+fn write_hold(hold: Hold, after: Hold, mut out: Bits) {
+    if hold == after { out.put(0, 1); return }
+    out.put(1, 1)
+    out.put(if hold.keys == after.keys { 0 } else { 1 }, 1)
+    if hold.keys != after.keys { out.put(hold.keys.to_u32(), 16) }
+    for (now, then) in [(hold.x.to_i32(), after.x.to_i32()), (hold.y.to_i32(), after.y.to_i32())] {
+        let d = now - then
+        if d == 0 { out.put(0, 2) }
+        else if d >= -8 && d < 8 { out.put(1, 2); out.put((d + 8).to_u32(), 4) }
+        else { out.put(2, 2); out.put((now + 128).to_u32(), 8) }
+    }
+}
+
+fn read_hold(bytes: [u8], mut at: u64, after: Hold) -> Option<Hold> {
+    if (bits(bytes, mut at, 1) ?? return .None) == 0 { return .Some(after) }
+    let hold = after
+    if (bits(bytes, mut at, 1) ?? return .None) == 1 { hold.keys = (bits(bytes, mut at, 16) ?? return .None).to_u16() }
+    hold.x = read_side(bytes, mut at, after.x)?
+    hold.y = read_side(bytes, mut at, after.y)?
+    .Some(hold)
+}
+
+/// A stick goes from -127 to 127 and no further, whatever the bytes say.
+fn read_side(bytes: [u8], mut at: u64, after: i8) -> Option<i8> {
+    let kind = bits(bytes, mut at, 2) ?? return .None
+    let n = after.to_i32()
+    if kind == 1 { n += (bits(bytes, mut at, 4) ?? return .None).to_i32() - 8 }
+    else if kind == 2 { n = (bits(bytes, mut at, 8) ?? return .None).to_i32() - 128 }
+    else if kind == 3 { return .None }
+    if n < -127 || n > 127 { return .None }
+    .Some(n.to_i8())
+}
+
+/// The room's side. It settles exactly one hold for each tick, whatever arrives.
+struct Steers {
+    holds: [Hold; 128] = [Hold {}; 128],
+    ticks: [u32; 128] = [0u32; 128], // which tick each of them is for
+    settled: u32 = 0,
+    held: Hold = Hold {},
+    since: u32 = 0,
+    late: u32 = 0 // ticks that went by without their own
+}
+
+/// Reads what `Holds.write` wrote and returns where it ends. What comes for a settled tick, or for one that is far away,
+/// changes nothing. `.None` if the bytes make no sense, and then nothing has changed either.
+fn Steers.hear(mut s: Steers, bytes: [u8], keys: u16) -> Option<u64> {
+    if bytes.len() < 5 { return .None }
+    let newest = std.bytes.load_u32_le(bytes, 0)
+    let at = 32u64
+    let count = bits(bytes, mut at, 4) ?? return .None
+    if count.to_u64() > REPEATED || count > newest { return .None }
+    let all: [Hold; 8] = [Hold {}; 8]
+    let after = Hold {}
+    for back in 0..count.to_u64() {
+        after = read_hold(bytes, mut at, after) ?? return .None
+        all[back] = after
+    }
+    for back in 0..count {
+        let tick = newest - back
+        if tick <= s.settled || tick - s.settled >= RING { continue }
+        s.holds[(tick % RING).to_u64()] = Hold { keys: all[back.to_u64()].keys & keys, ..all[back.to_u64()] }
+        s.ticks[(tick % RING).to_u64()] = tick
+    }
+    .Some((at + 7) / 8)
+}
+
+/// What the player does in `tick`. Without news the last one holds on for `keeps` ticks. Then everything is let go.
+fn Steers.settle(mut s: Steers, tick: u32, keeps: u32) -> Hold {
+    let at = (tick % RING).to_u64()
+    s.settled = tick
+    if s.ticks[at] == tick {
+        s.held = s.holds[at]
+        s.since = tick
+    } else {
+        s.late += 1
+        if tick - s.since > keeps { s.held = Hold {} }
+    }
+    s.held
+}

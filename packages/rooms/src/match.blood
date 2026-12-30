@@ -1,0 +1,228 @@
+namespace rooms
+
+// A room and its players in one program, with a way between them that is long and loses things. Time is a number here, so
+// an evening takes a moment, and the same seed gives the same evening. What is measured here says whether the rules and
+// the session are right. How fast a server is, and what a real network does to it, only the sockets can say.
+
+const MS: u64 = 1_000_000
+const SLOTS: u64 = 8192 // ms that something may be on its way
+
+/// The way between one player and the room.
+@derive(Copy)
+pub struct Road { pub delay_ms: u64 = 0, pub sway_ms: u64 = 0, pub loss: u64 = 0 } // one way, and lost ones of 10,000
+
+struct Reply { at: u64, order: Order }
+
+struct Flight { line: u64, up: bool, channel: u8, bytes: std.bytes.Bytes }
+
+/// One connection, of which a player may have had several.
+struct Path { guest: u64, whole: bool, open: bool = true, said: u64, last_up: u64 = 0, last_down: u64 = 0 }
+
+pub struct Match<R: Room, B: Bot, S: Shop> {
+    pub host: Host<R>,
+    pub guests: Vec<Guest<B>> = [],
+    pub shop: S,
+    pub now: u64 = 0,
+    pub road: Road,
+    pub ticks: Vec<u64> = [], // when each tick was played, for whoever judges the pictures
+    pub up: Vec<u64> = [], // bytes from each player, with what the network adds
+    pub down: Vec<u64> = [],
+    pub served: Vec<(Order, Option<Order>)> = [],
+    pub shop_ms: u64 = 40,
+    pub listens: bool = false,
+    pub taps: Vec<Tap> = [], // everything that left the server, if somebody listens
+    priv offsets: Vec<u64> = [],
+    priv lines: Vec<Option<u64>> = [], // the newest path of each guest
+    priv deaf: Vec<u64> = [], // until when nothing gets through to or from them
+    priv paths: Vec<Path> = [],
+    priv slots: Vec<Vec<Flight>> = [],
+    priv answers: std.VecDeque<Reply> = std.VecDeque.new<Reply>(),
+    priv due: u64 = 0,
+    priv rng: std.rand.Rng
+}
+
+/// Bytes that UDP, IP and QUIC add to one datagram, roughly.
+const AROUND: u64 = 28 + 27
+
+pub fn Match.new<R: Room, B: Bot, S: Shop>(plan: Plan, seed: u64, players: u64, road: Road) -> Match<R, B, S> {
+    let rng = std.rand.seeded(seed)
+    let m = Match<R, B, S> { host: Host.new(plan.clone(), seed), shop: S.open(), road, rng, now: MS }
+    for _ in 0..SLOTS { m.slots.push([]) }
+    for i in 0..players {
+        let guest: Guest<B> = Guest.new(plan.clone(), seed * 1000 + i)
+        m.guests.push(move guest)
+        m.up.push(0)
+        m.down.push(0)
+        // No two clocks agree about what time it is, and nobody looks at the same moment.
+        m.offsets.push(m.rng.below(1_000_000) * MS + m.rng.below(16) * MS)
+        m.lines.push(.None)
+        m.deaf.push(0)
+    }
+    m.fill()
+    for i in 0..players { m.admit(i) }
+    m
+}
+
+fn Match.fill<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>) {
+    while m.host.thirsty() { m.host.drink(Secret { a: m.rng.next(), b: m.rng.next() | 1 }) }
+}
+
+/// Gives this player a new ticket. Who a player is stays the same.
+pub fn Match.admit<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, guest: u64) {
+    if m.host.ticket(1000 + guest, m.now) is .Some(ticket) { m.guests[guest].admit(ticket) }
+}
+
+/// Nothing gets through to this player or from them for a while. Nobody is told.
+pub fn Match.cut<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, guest: u64, ms: u64) { m.deaf[guest] = m.now + ms * MS }
+
+/// The server's process ends and another one begins, with whatever the shop has written down.
+pub fn Match.restart<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, seed: u64) {
+    m.host = Host.new(m.host.plan.clone(), seed)
+    m.fill()
+    m.ticks.clear()
+    m.due = m.now
+    for i in 0..m.paths.len() { m.paths[i].open = false }
+    // The system of the server tells whoever still writes to it that nobody is there.
+    for i in 0..m.guests.len() { m.guests[i].dropped() }
+    m.answers = std.VecDeque.new<Reply>()
+}
+
+pub fn Match.guest_now<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, guest: u64) -> u64 { m.now + m.offsets[guest] }
+
+/// Plays on for a while.
+pub fn Match.run<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, ms: u64, words: (R) -> Vec<u32>) { for _ in 0..ms { m.step(words) } }
+
+fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec<u32>) {
+    m.now += MS
+    let ms = m.now / MS
+    let slot = std.mem.replace(mut m.slots[ms % SLOTS], [])
+    for f in move slot { m.lands(move f) }
+    while m.answers.front() is .Some(first) {
+        if first.at > m.now { break }
+        let a = m.answers.pop_front() ?? break
+        let _ = m.host.answered(a.order.number, a.order.kind, a.order.words)
+    }
+    if m.due == 0 { m.due = m.now }
+    if m.now >= m.due && !m.host.over {
+        m.fill()
+        m.host.turn(m.now, m.due, words)
+        m.ticks.push(m.now)
+        m.due += m.host.plan.tick_ns()
+        for o in move std.mem.replace(mut m.host.asked, []) {
+            let answer = m.shop.serve(o)
+            if answer is .Some(a) { m.answers.push_back(Reply { at: m.now + m.shop_ms * MS, order: a.clone() }) }
+            m.served.push((move o, move answer))
+        }
+    }
+    for p in std.mem.replace(mut m.host.out, []) {
+        if m.listens { if m.host.seat(p.to) is .Some(seat) { m.taps.push(Tap { tick: m.host.tick, seat, channel: p.channel, bytes: p.bytes.clone() }) } }
+        m.sends(p.to, false, p.channel, p.bytes)
+    }
+    for id in std.mem.replace(mut m.host.ended, []) { m.ends(id) }
+    let _ = m.host.tape.work()
+    for i in 0..m.guests.len() {
+        // A picture 60 times a second, each player at their own moment.
+        if (ms + i * 7) * 60 / 1000 != (ms + i * 7 - 1) * 60 / 1000 { m.pictures(i) }
+    }
+    for i in 0..m.paths.len() {
+        // A line on which nothing has come for ten seconds is over, whoever thought otherwise.
+        if m.paths[i].open && m.now > m.paths[i].said + 10_000 * MS { m.paths[i].open = false; m.host.closed(i + 1) }
+    }
+}
+
+fn Match.pictures<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
+    let there = m.guest_now(i)
+    if m.guests[i].anew {
+        if m.lines[i] is .Some(old) { if m.paths[old - 1].open { m.ends(old) } }
+        let whole = m.guests[i].plain
+        m.paths.push(Path { guest: i, whole, said: m.now })
+        let id = m.paths.len()
+        m.lines[i] = .Some(id)
+        m.guests[i].dialed(there)
+        // The greetings of both computers take one way there and back, over a WebSocket three.
+        m.post(id, true, 254, std.bytes.Bytes.new(), if whole { 5 } else { 1 })
+    }
+    m.guests[i].frame(there)
+    m.drains(i)
+}
+
+fn Match.drains<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
+    let id = m.lines[i] ?? return
+    for p in std.mem.replace(mut m.guests[i].out, []) { m.sends(id, true, p.channel, p.bytes) }
+}
+
+fn Match.ends<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64) {
+    if !m.paths[id - 1].open { return }
+    m.paths[id - 1].open = false
+    m.host.closed(id)
+    m.post(id, false, 253, std.bytes.Bytes.new(), 1)
+}
+
+fn Match.sends<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, bytes: std.bytes.Bytes) {
+    if id == 0 || id > m.paths.len() || !m.paths[id - 1].open { return }
+    let i = m.paths[id - 1].guest
+    if up { m.up[i] += bytes.len() + AROUND } else { m.down[i] += bytes.len() + AROUND }
+    m.post(id, up, channel, bytes, 1)
+}
+
+/// Puts something on its way. On a stream what is lost is sent again, and on a whole line nothing overtakes it.
+fn Match.post<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, id: u64, up: bool, channel: u8, bytes: std.bytes.Bytes, ways: u64) {
+    let path = m.paths[id - 1]
+    let at = m.now
+    for _ in 0..ways {
+        while true {
+            let deaf = at < m.deaf[path.guest]
+            if !deaf && m.rng.below(10_000) >= m.road.loss { break }
+            if channel == net.LOOSE && !path.whole { return }
+            // The sender notices after a way there and back, and a little more.
+            at += (m.road.delay_ms * 2 + m.road.delay_ms / 2 + 5) * MS
+        }
+        at += (m.road.delay_ms + m.rng.below(m.road.sway_ms + 1)) * MS
+    }
+    if path.whole {
+        at = std.num.max(at, if up { path.last_up } else { path.last_down })
+        if up { m.paths[id - 1].last_up = at } else { m.paths[id - 1].last_down = at }
+    }
+    let slot = std.num.min(std.num.max(at / MS, m.now / MS + 1), m.now / MS + SLOTS - 1)
+    m.slots[slot % SLOTS].push(Flight { line: id, up, channel, bytes: bytes.clone() })
+}
+
+fn Match.lands<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, move f: Flight) {
+    let path = m.paths[f.line - 1]
+    let i = path.guest
+    let there = m.guest_now(i)
+    if f.up {
+        if !path.open { return }
+        m.paths[f.line - 1].said = m.now
+        if f.channel == 254 {
+            if m.host.opened(f.line, 7 + i, path.whole, m.now) { m.post(f.line, false, 254, std.bytes.Bytes.new(), 1) } else { m.ends(f.line) }
+        } else { m.host.heard(f.line, f.channel, f.bytes.view_of(), m.now) }
+        return
+    }
+    // What an old line still brings is nobody's any more.
+    if m.lines[i] != .Some(f.line) { return }
+    if f.channel == 254 { m.guests[i].opened() }
+    else if f.channel == 253 { m.guests[i].dropped() }
+    else { m.guests[i].heard(f.channel, f.bytes.view_of(), there) }
+    if f.channel == 254 { m.drains(i) }
+}
+
+/// The line that this player uses, for tests that say something on it that no player would.
+pub fn Match.line<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, guest: u64) -> u64 { m.lines[guest] ?? 0 }
+
+/// Ends the match and returns the recording, if there is one.
+pub fn Match.tape<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec<u32>) -> std.bytes.Bytes {
+    m.host.tape.end(words(m.host.room))
+    while m.host.tape.work() {}
+    let all = std.bytes.Bytes.new()
+    for piece in m.host.tape.done { all.push_bytes(piece.view_of()) }
+    all
+}
+
+/// What this player noted, in the server's time.
+pub fn Match.notes<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, guest: u64) -> Notes {
+    let n = Notes {}
+    for g in m.guests[guest].glances { n.glances.push(Glance { at: g.at - m.offsets[guest], ..g }) }
+    for w in m.guests[guest].wholes { n.wholes.push(Whole { at: w.at - m.offsets[guest], ..w }) }
+    n
+}

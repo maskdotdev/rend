@@ -1,0 +1,90 @@
+namespace rooms
+
+// Whole matches in the pond, over a way that is long and loses things.
+
+@derive(Copy)
+priv struct Diver { rng: u64, hold: Hold = Hold {}, hungry: u32 = 0, plays: u32 = 0 }
+
+impl Bot for Diver {
+    fn sit(seed: u64) -> Self { Diver { rng: seed } }
+    fn play(mut b: Self, seen: Seen, mut asks: Asks) -> Hold {
+        b.plays += 1
+        let rng = std.rand.seeded(b.rng + b.plays.to_u64())
+        if rng.below(20) == 0 { b.hold = Hold { keys: rng.below(2).to_u16(), x: (rng.below(255).to_i32() - 127).to_i8(), y: (rng.below(255).to_i32() - 127).to_i8() } }
+        if b.plays % 120 == 0 { asks.ask(Hungry { slices: 1 + rng.below(9).to_u32() }); b.hungry += 1 }
+        if b.plays % 300 == 0 { asks.write("Quack ${b.plays}") }
+        b.hold
+    }
+    fn stand(seen: Seen) -> Option<(i32, i32)> {
+        for d in seen.all<Swims>() {
+            if d.seat.to_u64() != seen.seat { continue }
+            let x = d.x
+            let y = d.y
+            for h in seen.ahead { x = std.num.clamp(x + h.x.to_i32() / 25, -1000, 1000); y = std.num.clamp(y + h.y.to_i32() / 25, -1000, 1000) }
+            return .Some((x, y))
+        }
+        .None
+    }
+}
+
+@derive(Copy)
+priv struct Baker { slices: u32 = 0 }
+impl Shop for Baker {
+    fn open() -> Self { Baker {} }
+    fn serve(mut s: Self, order: Order) -> Option<Order> {
+        let bake = order.read<Bake>() ?? return .None
+        s.slices += bake.slices
+        .Some(order.answer(Baked { slices: bake.slices }))
+    }
+}
+
+priv fn pond_plan(seats: u64) -> Plan { Plan { version: 1, seats, ticks: 60, keys: 1, back_ms: 150, asks: 20, shapes: pond_shapes() } }
+
+/// The pond as whole words. A game has this done by one copy of its memory.
+priv fn pond_words(z: Pond) -> Vec<u32> {
+    let w: Vec<u32> = [(z.seed & 0xffff_ffff).to_u32(), (z.seed >> 32).to_u32(), z.tick, (z.heron + 1000).to_u32()]
+    for d in z.ducks { for n in [if d.there { 1u32 } else { 0 }, (d.x + 1000).to_u32(), (d.y + 1000).to_u32(), d.bread, d.order, d.quacks] { w.push(n) } }
+    for n in z.lives { w.push(n) }
+    for n in z.whose { w.push(n) }
+    w
+}
+
+priv fn pond_from(w: [u32]) -> Pond {
+    let z = Pond { seed: w[0].to_u64() | w[1].to_u64() << 32, tick: w[2], heron: w[3].to_i32() - 1000 }
+    for i in 0..4u64 {
+        let at = 4 + i * 6
+        z.ducks[i] = Duck { there: w[at] != 0, x: w[at + 1].to_i32() - 1000, y: w[at + 2].to_i32() - 1000, bread: w[at + 3], order: w[at + 4], quacks: w[at + 5] }
+        z.lives[i] = w[28 + i]
+        z.whose[i] = w[32 + i]
+    }
+    z
+}
+
+/// Judges a match from its recording. Whatever goes wrong with the recording fails the test.
+priv fn pond_judge(plan: Plan, move all: Vec<Piece>, from: u32, taps: [Tap]) -> Judge {
+    let replay = Replay.new(plan.clone(), all, from, pond_from) catch { e => { assert "${e.tick}: ${e.why}" == ""; return Judge {} } }
+    Judge.of<Pond, Diver>(mut replay, taps, pond_words) catch { e => { assert "${e.tick}: ${e.why}" == ""; return Judge {} } }
+}
+
+test "four players over 150 ms and five percent loss hold exactly what view shows them" {
+    let plan = pond_plan(4)
+    let m: Match<Pond, Diver, Baker> = Match.new(plan, 3, 4, Road { delay_ms: 75, sway_ms: 5, loss: 500 })
+    m.host.tape = Tape.new(plan, 77, 5, 5)
+    m.listens = true
+    for i in 0..4u64 { m.guests[i].logs = true }
+    m.run(20_000, pond_words)
+    assert m.host.count.joined == 4 && m.host.count.back == 0 && m.host.count.cut == 0
+    assert m.host.count.wrong == 0 && m.served.len() > 10
+    let tape = m.tape(pond_words)
+    let (all, broken) = pieces(tape.view_of())
+    assert broken is .None
+    assert all.len() == 4
+    let j = pond_judge(plan, move all, 1, m.taps)
+    for i in 0..4u64 { let n = m.notes(i); assert m.guests[i].wrong == 0; j.compare(n, m.ticks, 3_000_000_000) }
+    assert j.leaked == []
+    assert j.different == [] && j.compared > 4000 && j.records > 20_000
+    assert j.unseen == 0
+    assert share_of(j.errors, 990) == 0
+    assert share_of(j.ages, 990) < 130_000
+    for w in j.walked { assert w > 500 }
+}
