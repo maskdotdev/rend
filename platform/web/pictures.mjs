@@ -1471,7 +1471,7 @@ export function createPieces(config, ask, redraw, card) {
   }
 }
 
-/** Opens a picture in the worker that `decodePictures` starts and fills its sides up to whole squares of 8 texels with what is at its rim. */
+/** Opens a picture in the worker that `decodePictures` starts and fills its sides up to multiples of 8 texels, or of 32 in blocks, with what is at its rim. */
 function padded(options, colors, base64) {
   const decode = colors(options, undefined, base64)
   return async ({ bytes, bitmap, ...rest }) => {
@@ -1481,7 +1481,7 @@ function padded(options, colors, base64) {
       // Some WebKit workers cannot open a blob from a local page. The page tries it then, also with a damaged file.
       try { bitmap = await createImageBitmap(blob, options) } catch { self.postMessage({ ...rest, blob }); return }
     }
-    const { width, height } = bitmap, w = width + 7 & ~7, h = height + 7 & ~7
+    const { width, height } = bitmap, more = rest.format ? 31 : 7, w = width + more & ~more, h = height + more & ~more
     if (w !== width || h !== height) {
       const canvas = new OffscreenCanvas(w, h), to = canvas.getContext("2d")
       to.imageSmoothingEnabled = false
@@ -1496,12 +1496,24 @@ function padded(options, colors, base64) {
 }
 
 /** The pictures that a game shows by name. Blood decides which ones lie on the card, how sharp and where, see platform/pieces/src/library.blood. */
-export function createLibrary({ library: config, pictures: numbered }, ask, redraw) {
+export function createLibrary({ library: config, pictures: numbered }, ask, redraw, card) {
   const { table: encoded, paths, memoryMiB } = config, NO_UPLOADS = 0xffffffff, DROP = 1, UPLOAD = 2, UNIT = 12, COPIES = 4
+  // The numbers for the encoder and the card. A picture looks the more like its file, the sooner its kind stands here.
+  const KINDS = [["EXT_texture_compression_bptc", 4, 0x8e8c], ["WEBGL_compressed_texture_astc", 3, 0x93b0], ["WEBGL_compressed_texture_s3tc", 1, 0x83f3], ["WEBGL_compressed_texture_etc", 2, 0x9278]]
   const options = { strips: config.strips ?? numbered.strips, premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
   const table = Uint8Array.fromBase64?.(encoded) ?? Uint8Array.from(atob(encoded), letter => letter.charCodeAt()), sizes = new Uint32Array(table.buffer)
   const now = () => performance.now() >>> 0, jobs = new Map(), warned = new Set()
   let buffer, at, act, world, gl, made, layers, wide, high, worker, decoding, spent = 0, last = 0, sent = 0
+  let format, kind // how the card keeps them: 0 for pixels, else the number for the encoder
+
+  // Asks the card which blocks it knows, and says whether that is news.
+  function choose(card) {
+    const old = format;
+    [, format, kind] = config.blocks && card && KINDS.find(([name]) => card.getExtension(name)) || [, 0, card?.RGBA8]
+    return old !== format
+  }
+  // The encoder leaves out as many of the largest copies as nobody needs.
+  function packing(base) { return format && (format | base << 4) }
 
   function begin() {
     const script = "(" + decodePictures + ")(" + JSON.stringify(options) + "," + padded + "," + colors + ")"
@@ -1527,6 +1539,22 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     ask("rend_library_failed", at, 1, ticket, now())
   }
 
+  // Begins with an empty card. What is on its way may be packed for another one.
+  function open() {
+    for (const ticket of [...jobs.keys()]) drop(ticket)
+    worker?.terminate()
+    begin()
+    const size = ask("rend_library_size")
+    new Uint8Array(buffer, at, size).fill(0)
+    new Uint8Array(buffer, at + size).set(table)
+    const most = ask("rend_library_open", at, 1, at + size, table.length / 4, memoryMiB * 1024, format ? 1 : 0)
+    if (!most) throw Error("Give library.memoryMiB room for at least two layers")
+    layers ??= most
+    if (layers < most) ask("rend_library_lost", at, 1, layers)
+    wide = ask("rend_library_side", at, 1, 0)
+    high = ask("rend_library_side", at, 1, 1)
+  }
+
   function drop(ticket) {
     const job = jobs.get(ticket)
     job?.controller?.abort()
@@ -1539,13 +1567,13 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     if (decoding || !(decoding = ask("rend_library_decode", at, 1))) return
     const job = jobs.get(decoding), { bytes, base } = job
     job.bytes = undefined
-    worker.postMessage({ place: 0, ticket: decoding, bytes, base }, paths ? [bytes] : [])
+    worker.postMessage({ place: 0, ticket: decoding, bytes, base, format: packing(base) }, paths ? [bytes] : [])
   }
 
   function heard({ data }) {
     const { ticket, blob, error, port, rows, more } = data, job = jobs.get(ticket)
     if (blob && job) {
-      return createImageBitmap(blob, options).then(bitmap => worker.postMessage({ place: 0, ticket, bitmap, base: job.base }, [bitmap]), error => {
+      return createImageBitmap(blob, options).then(bitmap => worker.postMessage({ place: 0, ticket, bitmap, base: job.base, format: packing(job.base) }, [bitmap]), error => {
         decoding = 0
         failed(ticket, error)
         decode()
@@ -1555,9 +1583,9 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     if (!more) decoding = 0
     if (error) failed(ticket, error)
     else if (job && rows) {
-      const size = sizes[3 * job.number + 1]
+      const size = sizes[3 * job.number + 1], more = format ? 31 : 7
       job.strips.push(data)
-      if (data.width !== (size & 65535) + 7 >> 3 << 3 || data.height !== (size >>> 16) + 7 >> 3 << 3) failed(ticket, "It has another size")
+      if (data.width !== ((size & 65535) + more & ~more) || data.height !== ((size >>> 16) + more & ~more)) failed(ticket, "It has another size")
       else ask("rend_library_arrived", at, 1, ticket, rows)
     }
     decode()
@@ -1576,7 +1604,9 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
         const hash = await crypto.subtle?.digest("SHA-256", bytes)
         if (hash && !paths[number].includes(Array.from(new Uint8Array(hash, 0, 12), byte => byte.toString(16).padStart(2, "0")).join(""))) throw Error("The file is damaged")
         job.bytes = bytes
-      } catch (error) { return failed(ticket, error) } finally { clearTimeout(timeout) }
+      } catch (error) { return jobs.get(ticket) === job && failed(ticket, error) } finally { clearTimeout(timeout) }
+      // After `open` tickets begin anew.
+      if (jobs.get(ticket) !== job) return
     }
     if (ask("rend_library_arrived", at, 1, ticket, 0)) decode()
   }
@@ -1586,8 +1616,10 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     gl.activeTexture(gl.TEXTURE0 + UNIT)
     for (let k = halved; k < COPIES; k++) {
       const level = k - halved, w = width >> k, h = rows >> k
-      const pixels = strip.levels[k].subarray((y - strip.y >> k) * w * 4).subarray(0, w * h * 4)
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, (place & 255) * 8 >> level, ((place >> 8 & 255) * 8 >> level) + (y >> k), place >> 16 & 31, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      const left = (place & 255) * 8 >> level, top = ((place >> 8 & 255) * 8 >> level) + (y >> k), layer = place >> 16 & 31
+      const row = format ? w : w * 4, pixels = strip.levels[k].subarray((y - strip.y >> k) * row).subarray(0, h * row)
+      if (format) gl.compressedTexSubImage3D(gl.TEXTURE_2D_ARRAY, level, left, top, layer, w, h, 1, kind, pixels)
+      else gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, left, top, layer, w, h, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
       sent += pixels.length
     }
     if (y + rows < strip.y + strip.rows) return
@@ -1624,6 +1656,7 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     ask("rend_library_lost", at, 1, layers)
   }
 
+  choose(card)
   return {
     /** How many bytes of the game's memory it needs. */
     size: game => game.rend_library_size() + table.length,
@@ -1631,18 +1664,7 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     /** Begins anew, also when another build of the game takes over. */
     open(run) {
       world = run
-      for (const ticket of [...jobs.keys()]) drop(ticket)
-      worker?.terminate()
-      begin()
-      const size = ask("rend_library_size")
-      new Uint8Array(buffer, at, size).fill(0)
-      new Uint8Array(buffer, at + size).set(table)
-      const most = ask("rend_library_open", at, 1, at + size, table.length / 4, memoryMiB * 1024)
-      if (!most) throw Error("Give library.memoryMiB room for at least two layers")
-      layers ??= most
-      if (layers < most) ask("rend_library_lost", at, 1, layers)
-      wide = ask("rend_library_side", at, 1, 0)
-      high = ask("rend_library_side", at, 1, 1)
+      open()
     },
     /** Puts the places on the card into a finished list, for a screen of that size. */
     settle(list, words, width, height) {
@@ -1660,16 +1682,21 @@ export function createLibrary({ library: config, pictures: numbered }, ask, redr
     sample(each) { gl.uniform1i(each.uLibrary ?? null, UNIT) },
     attach(context) {
       gl = context
+      // The browser may give another card back.
+      if (!made && choose(gl)) {
+        layers = undefined
+        open()
+      }
       while (!made) {
         while (gl.getError()) if (gl.isContextLost()) return
-        const kind = gl.TEXTURE_2D_ARRAY
+        const way = gl.TEXTURE_2D_ARRAY
         made = gl.createTexture()
         gl.activeTexture(gl.TEXTURE0 + UNIT)
-        gl.bindTexture(kind, made)
-        for (const way of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(kind, way, gl.CLAMP_TO_EDGE)
-        gl.texParameteri(kind, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-        gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
-        gl.texStorage3D(kind, COPIES, gl.RGBA8, wide, high, layers)
+        gl.bindTexture(way, made)
+        for (const side of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(way, side, gl.CLAMP_TO_EDGE)
+        gl.texParameteri(way, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+        gl.texParameteri(way, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+        gl.texStorage3D(way, COPIES, kind, wide, high, layers)
         if (gl.getError() !== gl.OUT_OF_MEMORY) return
         gl.deleteTexture(made)
         if (layers === 2) throw Error("The graphics card has no memory for the pictures of the library")

@@ -17,7 +17,7 @@ priv fn library_of(project: std.json.Value) -> bool { !core_empty(field(project,
 priv fn library_settings(raw: std.json.Value, typed: bool, config: str, root: str, home: str) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
     let p = field(raw, "library")
     if !typed || field(raw, "renderer").as_str() != .Some("quads") { fail Invalid { message: "$config needs a typed world and the quads renderer for library" } }
-    core_record(p, "library setting", ["folder", "memoryMiB"], config)?
+    core_record(p, "library setting", ["folder", "memoryMiB", "blocks"], config)?
     let asked = field(p, "folder").as_str() ?? ""
     let folder = source_path(home, asked)
     if asked == "" || asked.starts_with("@") || asked.starts_with("/") || path_outside(asked) || !path_is_dir(path_join(root, folder)) {
@@ -30,6 +30,7 @@ priv fn library_settings(raw: std.json.Value, typed: bool, config: str, root: st
     let out = std.json.object()
     out.push("folder", string_value(folder))
     out.push("memoryMiB", std.json.Value.from_u64(memory))
+    if draw_switch(p, "blocks", config, "library.blocks")? { out.push("blocks", .Bool { value: true }) }
     out.finish()
 }
 
@@ -51,6 +52,7 @@ priv fn library_pictures(root: str, project: std.json.Value) -> Vec<LibraryPictu
 
 /// A player keeps them in at least two layers of one texture, so that what comes finds room beside what is in view. Each side of a
 /// layer has 1,024 texels, or 2,048 when a picture is longer there. 64 texels take 340 bytes with their smaller copies.
+/// No card has to know blocks, so they do not count here.
 priv fn library_fits(project: std.json.Value, pictures: [LibraryPicture]) fails { Invalid } {
     let (wide, high) = (1024u64, 1024u64)
     for one in pictures {

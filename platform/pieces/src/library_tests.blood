@@ -1,8 +1,8 @@
 namespace pieces
 
-priv fn library_of(sizes: [(u32, u32)], memory_kib: u32) -> Vec<Library> {
-    let out: Vec<Library> = [Library { act: [0; 8], pictures: 0, wide: 0, high: 0, layers: 0, frame: 0, now: 0, tickets: 0, shown: 0, count: 0, tight: 0, near: 0, full: 0, soon: [0; 64],
-        pace: Pace {}, loads: [Load {}; 8], left: [Left {}; 8], leaving: 0, view: [0; 1024], kept: [0; 1024], map: [0; 49152], ages: [0; 1024], ids: [0; 4096], held: [Held {}; 4096] }]
+priv fn library_of(sizes: [(u32, u32)], memory_kib: u32, blocks: bool = false) -> Vec<Library> {
+    let out: Vec<Library> = [Library { act: [0; 8], pictures: 0, wide: 0, high: 0, layers: 0, unit: 0, frame: 0, now: 0, tickets: 0, shown: 0, count: 0, tight: 0, near: 0, full: 0, soon: [0; 64],
+        pace: Pace {}, loads: [Load {}; 8], left: [Left {}; 8], leaving: 0, view: [0; 1024], kept: [0; 1024], map: [0; 65536], ages: [0; 1024], ids: [0; 4096], held: [Held {}; 4096] }]
     let table: Vec<u32> = []
     for i in 0..sizes.len() {
         // Every third picture has holes.
@@ -10,7 +10,7 @@ priv fn library_of(sizes: [(u32, u32)], memory_kib: u32) -> Vec<Library> {
         table.push(sizes[i].0 | sizes[i].1 << 16)
         table.push(if i % 3 == 2 { 0 } else { 0x80604000 + i.to_u32() * 256 | 255 })
     }
-    assert out[0].open(table, memory_kib) != 0
+    assert out[0].open(table, memory_kib, blocks) != 0
     out
 }
 
@@ -52,8 +52,8 @@ priv fn Sheet.write(mut c: Sheet, l: Library, picture: u32, place: u32, y: u32, 
     let one = l.held[picture.to_u64()]
     // Rows of the picture that is halved, in squares. Several uploads can fill one of them.
     for v in (y >> h) / 8..((y + rows + (1 << h) - 1 >> h) + 7) / 8 {
-        if v >= one.down(h) { continue }
-        for u in 0..one.across(h) { c.squares[((s.layer * c.high + s.y + v) * c.wide + s.x + u).to_u64()] = (picture + 1, h, v) }
+        if v >= l.down(one, h) { continue }
+        for u in 0..l.across(one, h) { c.squares[((s.layer * c.high + s.y + v) * c.wide + s.x + u).to_u64()] = (picture + 1, h, v) }
     }
 }
 
@@ -67,8 +67,8 @@ priv fn Sheet.agrees(c: Sheet, l: Library, before: [u32], list: [u32]) -> bool {
         let one = l.held[n]
         let s = spot_of(place)
         let h = halved_of(place)
-        if s.x + one.across(h) > c.wide || s.y + one.down(h) > c.high || s.layer >= l.layers { return false }
-        for v in 0..one.down(h) { for u in 0..one.across(h) {
+        if s.x + l.across(one, h) > c.wide || s.y + l.down(one, h) > c.high || s.layer >= l.layers { return false }
+        for v in 0..l.down(one, h) { for u in 0..l.across(one, h) {
             if c.squares[((s.layer * c.high + s.y + v) * c.wide + s.x + u).to_u64()] != (n.to_u32() + 1, h, v) { return false }
         } }
     }
@@ -95,10 +95,10 @@ priv fn play(mut l: Library, mut c: Sheet, all: [(u64, u32)], frames_left: u64, 
             if c.decoding == 0 { break }
             let o = l.loads[l.ticket(c.decoding)]
             let e = l.held[o.picture.to_u64()]
-            let rows = strip(e.across(0) * 8)
+            let rows = l.strip(l.across(e, 0) * 8)
             if o.got >= o.sent + 2 * rows { break }
-            assert l.arrived(c.decoding, std.num.min(rows, e.down(0) * 8 - o.got))
-            if o.got + rows >= e.down(0) * 8 { c.decoding = 0 }
+            assert l.arrived(c.decoding, std.num.min(rows, l.down(e, 0) * 8 - o.got))
+            if o.got + rows >= l.down(e, 0) * 8 { c.decoding = 0 }
         }
         let bytes = 0u64
         loop {
@@ -107,9 +107,17 @@ priv fn play(mut l: Library, mut c: Sheet, all: [(u64, u32)], frames_left: u64, 
             let a = l.act
             if what == LIBRARY_LOAD { c.coming.push((a[0], a[1], 0)); c.loads += 1; continue }
             if what != UPLOAD { continue }
+            if l.unit != 1 {
+                let s = spot_of(a[3])
+                for copy in halved_of(a[3])..COPIES {
+                    let level = copy - halved_of(a[3])
+                    if ((s.x * 8 >> level) | (s.y * 8 >> level) | a[1] >> copy | a[2] >> copy | a[4] >> copy) % 4 != 0 { c.broken = true }
+                }
+            }
             for k in 0..c.coming.len() { if c.coming[k].0 == a[0] { let picture = c.coming[k].1; c.write(l, picture, a[3], a[1], a[2]) } }
-            for copy in halved_of(a[3])..COPIES { bytes += (4 * (a[4] >> copy) * (a[2] >> copy)).to_u64() }
+            for copy in halved_of(a[3])..COPIES { bytes += ((if l.unit == 1 { 4u32 } else { 1 }) * (a[4] >> copy) * (a[2] >> copy)).to_u64() }
         }
+        if l.pace.spent.to_u64() != bytes { c.broken = true } // what an upload counts is what it sends
         c.sent += bytes
         c.most = std.num.max(c.most, bytes)
         if !c.agrees(l, before, shown) { c.broken = true }
@@ -145,14 +153,20 @@ test "library: a picture shows its average color until all of it is there, and o
 
 test "library: a damaged table, a damaged list and a memory for less than two layers are refused, and an unknown number shows nothing" {
     let all = library_of([(60, 41)], 16384)
-    assert all[0].open([5, 8 | 8 << 16, 0, 5, 8 | 8 << 16, 0], 16384) == 0
-    assert all[0].open([5, 8, 0], 16384) == 0
-    assert all[0].open([5, 2049 | 8 << 16, 0], 65536) == 0
-    assert all[0].open([5, 8 | 8 << 16], 65536) == 0
-    assert all[0].open([5, 2048 | 2048 << 16, 0], 43519) == 0
-    assert all[0].open([5, 2048 | 2048 << 16, 0], 43520) == 2
-    assert all[0].open([5, 1025 | 700 << 16, 0], 21760) == 2 && (all[0].wide, all[0].high) == (256, 128)
-    assert all[0].open([10, 60 | 41 << 16, 0], 16384) == 2
+    assert all[0].open([5, 8 | 8 << 16, 0, 5, 8 | 8 << 16, 0], 16384, false) == 0
+    assert all[0].open([5, 8, 0], 16384, false) == 0
+    assert all[0].open([5, 2049 | 8 << 16, 0], 65536, false) == 0
+    assert all[0].open([5, 8 | 8 << 16], 65536, false) == 0
+    assert all[0].open([5, 2048 | 2048 << 16, 0], 43519, false) == 0
+    assert all[0].open([5, 2048 | 2048 << 16, 0], 43520, false) == 2
+    assert all[0].open([5, 1025 | 700 << 16, 0], 21760, false) == 2 && (all[0].wide, all[0].high) == (256, 128)
+    assert all[0].open([10, 60 | 41 << 16, 0], 16384, false) == 2
+    // In blocks they need a quarter of the memory. No layer lies behind the end of the map.
+    let large: Vec<u32> = []
+    for i in 0..60u32 { large.append_move([i + 1, 2048 | 2048 << 16, 0]) }
+    assert all[0].open(large, 10879, true) == 0 && all[0].open(large, 10880, true) == 2
+    assert all[0].open(large, 524288, true) == LAYERS && all[0].map.len() == (LAYERS * all[0].high * (all[0].wide / 32)).to_u64()
+    assert all[0].open([10, 60 | 41 << 16, 0], 16384, false) == 2
     let list = frames(all[0], [(0, 0)])
     list[HEAD + 3] = 11
     assert all[0].settle(mut list, 1000, 1000, 0)
@@ -274,14 +288,15 @@ priv fn chance(mut seed: u32, below: u32) -> u32 {
 }
 
 test "library: in a long walk through hundreds of pictures nothing ever shows a wrong or half a picture" {
-    for round in 1..5u32 {
+    for round in 1..8u32 {
+        let blocks = round > 4
         let seed = round * 7919
         let sizes: Vec<(u32, u32)> = []
         for _ in 0..240 {
             let side = [24u32, 60, 100, 250, 500, 900][chance(mut seed, 6).to_u64()]
             sizes.push((side + chance(mut seed, 40), side + chance(mut seed, 90)))
         }
-        let all = library_of(sizes, 16384)
+        let all = library_of(sizes, if blocks { 5440 } else { 16384 }, blocks)
         let c = sheet(all[0])
         let now = 0u32
         for step in 0..60u64 {
@@ -295,10 +310,10 @@ test "library: in a long walk through hundreds of pictures nothing ever shows a 
         for i in 0..all[0].count.to_u64() {
             let e = all[0].held[all[0].kept[i].to_u64()]
             assert e.at.to_u64() == i
-            taken += e.across(halved_of(e.place)) * e.down(halved_of(e.place))
+            taken += all[0].across(e, halved_of(e.place)) * all[0].down(e, halved_of(e.place))
         }
-        for i in 0..all[0].leaving.to_u64() { let o = all[0].left[i]; let e = all[0].held[o.picture.to_u64()]; taken += e.across(halved_of(o.place)) * e.down(halved_of(o.place)) }
-        for o in all[0].loads { if o.place != 0 { let e = all[0].held[o.picture.to_u64()]; taken += e.across(halved_of(o.place)) * e.down(halved_of(o.place)) } }
+        for i in 0..all[0].leaving.to_u64() { let o = all[0].left[i]; let e = all[0].held[o.picture.to_u64()]; taken += all[0].across(e, halved_of(o.place)) * all[0].down(e, halved_of(o.place)) }
+        for o in all[0].loads { if o.place != 0 { let e = all[0].held[o.picture.to_u64()]; taken += all[0].across(e, halved_of(o.place)) * all[0].down(e, halved_of(o.place)) } }
         assert all[0].used() == taken
         // A frame gets a MiB at most, and the last eight rows that no longer fit.
         assert c.most <= 1 << 20
@@ -434,7 +449,8 @@ priv fn lay(mut l: Library, n: u64, s: Spot, seen: u32) {
     l.kept[l.count.to_u64()] = n.to_u16()
     l.count += 1
     let e = l.held[n]
-    l.mark(s, e.across(0), e.down(0), true)
+    let (w, h) = (l.across(e, 0), l.down(e, 0))
+    l.mark(s, w, h, true)
 }
 
 test "library: pictures in view that stand among old small ones never keep a large one from a layer without any" {
@@ -485,4 +501,20 @@ test "library: what had no room gets sharp soon after there is some, however lon
     // Two seconds until the next look.
     let _ = play(mut all[0], mut c, [(0, 0), (1, 0)], 200, mut now)
     assert all[0].unsharp() == 0 && !c.broken
+}
+
+test "library: in blocks nothing takes the place of an old picture that begins between them" {
+    let all = library_of([(32, 32), (64, 64), (1024, 1024)], 16384, true)
+    // All was just in view but the second. It is halved once, so it can begin at every second square.
+    let places = [(6u32, 0u32, 90u32), (2, 1, 5), (0, 0, 90)]
+    for i in 0..3u64 {
+        let (x, halved, seen) = places[i]
+        all[0].held[i].place = Spot { x, y: 0, layer: 0 }.place(halved)
+        all[0].held[i].seen = seen
+        all[0].kept[i] = i.to_u16()
+    }
+    all[0].count = 3
+    all[0].layers = 1
+    assert all[0].worn(4, 4, 4, 50) is .None
+    assert all[0].worn(4, 4, 2, 50) == .Some(Gap { at: Spot { x: 2, y: 0, layer: 0 }, w: 4, h: 4 })
 }

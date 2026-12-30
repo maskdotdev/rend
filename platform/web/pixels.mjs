@@ -1225,7 +1225,7 @@ async function start() {
     deskAt = allocate(game.rend_desk_size() / 4);
   }
   if (@LIBRARY@) {
-    library = createLibrary(project, ask, () => { dirty = true; });
+    library = createLibrary(project, ask, () => { dirty = true; }, graphics);
     showLibrary(library);
     libraryAt = allocate(library.size(game) / 4);
   }
