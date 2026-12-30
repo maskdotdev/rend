@@ -270,7 +270,7 @@ Give the box in stage pixels or in the units of the current camera. Use a positi
 
 The list checks each quad against the box in stage pixels, allowing half a pixel for a soft edge. It leaves out a quad outside the box and gives one inside no clip number. Ask only for rows near the window so the game spends no time laying out the rest.
 
-A picture can have 255 different boxes and as many open at once, or 253 with [numbers of its own](#numbers-for-one-picture). Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
+A picture can have 255 different boxes and as many open at once. With [numbers of its own](#numbers-for-one-picture) it can have 253 different ones. Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
 
 `light` and `dusk` still light the whole scene. Their small picture is smoothed over the stage, so it cannot give a hard edge. For a light that stops at the window use `glow` with `add` after dusk.
 
