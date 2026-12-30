@@ -11,13 +11,14 @@ const TICKET: u8 = 1
 const TOKEN: u8 = 2
 const WELCOME: u8 = 3
 const REFUSED: u8 = 4
+const LEAVES: u8 = 5 // from the player, who gives the seat back
 
 const CHAT: u8 = 1
 const RENEWED: u8 = 2
 const NOTICE: u8 = 3
 
 const SET: u32 = 1
-const GONE: u32 = 2
+const GONE_ROW: u32 = 2
 const HAPPENS: u32 = 3
 
 const PARTIAL: u8 = 1 // what is in the distance has been left out

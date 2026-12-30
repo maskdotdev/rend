@@ -222,7 +222,7 @@ fn Leaf.check(l: Leaf, bytes: [u8], now: Sight, before: Sight, shapes: [Shape], 
             if what == 0 { break }
             let kind = bits(bytes, mut at, 6) ?? return .Some("cut off")
             let table = if what == HAPPENS { now.once } else if what == SET { now.kept } else { before.kept }
-            if one_of(table, shapes, kind, bytes, mut at, what == GONE) is .Some(why) { return .Some(why) }
+            if one_of(table, shapes, kind, bytes, mut at, what == GONE_ROW) is .Some(why) { return .Some(why) }
             records += 1
         }
     }

@@ -8,7 +8,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 76] = [
+priv const ROOM_GUARDS: [Guard; 94] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -48,7 +48,7 @@ priv const ROOM_GUARDS: [Guard; 76] = [
 
     // What players are told.
     Guard { name: "a seat gets its own view", file: "rooms/host", from: "R.view(h.room, seat, mut v)", to: "R.view(h.room, (seat + 1) % h.places.len(), mut v)", finds: "four players over 150 ms" },
-    Guard { name: "what is not shown any more is taken away", file: "rooms/host", from: "            b.put(GONE, 2)\n            b.put(before.rows[i].kind.to_u32(), 6)\n            shape.pack(before.row(i, shape.fields.len()), shape.keys, mut b)\n            empty = false\n", to: "            let _ = shape.keys\n", finds: "four players over 150 ms" },
+    Guard { name: "what is not shown any more is taken away", file: "rooms/host", from: "            b.put(GONE_ROW, 2)\n            b.put(before.rows[i].kind.to_u32(), 6)\n            shape.pack(before.row(i, shape.fields.len()), shape.keys, mut b)\n            empty = false\n", to: "            let _ = shape.keys\n", finds: "four players over 150 ms" },
     Guard { name: "a change waits for its picture", file: "rooms/guest", from: "        if number > told { left.push((number, move body)); continue }\n", to: "", finds: "whoever is cut off comes back" },
     Guard { name: "a record outside its limits is not shown", file: "rooms/view", from: "!shape.allows(words) || ", to: "", finds: "a record outside its limits, or there twice" },
     Guard { name: "a record that is there twice is not shown", file: "rooms/view", from: "        if twice { out.wrong += 1; continue }\n", to: "", finds: "a record outside its limits, or there twice" },
@@ -81,6 +81,26 @@ priv const ROOM_GUARDS: [Guard; 76] = [
     Guard { name: "a tick packs one part and no more", file: "rooms/tape", from: "        return true\n    }\n    let job", to: "        return t.work()\n    }\n    let job", finds: "a full piece waits for nobody" },
     Guard { name: "a fork does not use answers to other questions", file: "rooms/fork", from: "            f.replay.mail.retain { l => l.from != STORE || l.number < common }\n", to: "            let _ = common\n", finds: "a fork that changes nothing" },
     Guard { name: "a fork keeps the answers that were on their way", file: "rooms/fork", from: " || l.number < common", to: " || l.number < common * 0", finds: "a fork that changes nothing" },
+
+    // A window, inside and outside of its world.
+    Guard { name: "a short press is never lost", file: "rooms/window", from: "Hold { keys: i.pressed.to_u16(), ..hold }", to: "hold", finds: "a short press between two ticks" },
+    Guard { name: "a step without news steers nothing again", file: "rooms/window", from: "    i.due = 0\n    i.others(", to: "    i.others(", finds: "a short press between two ticks" },
+    Guard { name: "a turn is given up little by little", file: "rooms/window", from: "        if body > 0 { less = std.num.min(less, std.num.max(body / 12, 1).to_i64()) }\n", to: "        less = off.abs()\n", finds: "a room that moves the body" },
+    Guard { name: "nobody slides across the map", file: "rooms/window", from: "        if off.abs() > far(body) { jumps = true; break }\n", to: "", finds: "a room that moves the body" },
+    Guard { name: "a wish leaves the world once", file: "rooms/window", from: "    i.asked = 0\n    let told", to: "    let told", finds: "somebody with a window goes in" },
+    Guard { name: "a world that knows nothing shows nothing", file: "rooms/window", from: "    if i.known == 0 { return }", to: "    if i.known == 9 { return }", finds: "whoever leaves gives the seat back" },
+    Guard { name: "a world believes no number beyond its limits", file: "rooms/window", from: "        if row[f] > span { return .None }\n", to: "", finds: "a world believes only what" },
+    Guard { name: "a world reads no message past its end", file: "rooms/window", from: "        if end > words.len() { return }\n", to: "", finds: "no message can break a world" },
+    Guard { name: "an older picture changes nothing", file: "rooms/window", from: "body[0] <= past[before] || ", to: "", finds: "a world believes only what" },
+    Guard { name: "a picture is whole or not there", file: "rooms/window", from: "    let next = place * stride\n", to: "    let next = place * stride\n    i.place = place.to_u32()\n", finds: "a world believes only what" },
+    Guard { name: "more than a world has places for waits a step", file: "rooms/player", from: " || (once > 0 && once + first.once > AT_ONCE)", to: "", finds: "a window that is away for a moment" },
+    Guard { name: "a world that asks is told everything", file: "rooms/player", from: "    if words[0] & NEEDS != 0 { p.anew = true }\n", to: "", finds: "whoever leaves gives the seat back" },
+    Guard { name: "a room that began anew is told anew", file: "rooms/player", from: "p.begun = g.begun; p.anew = true;", to: "p.begun = g.begun;", finds: "a window learns that" },
+    Guard { name: "a hidden window says that it is there", file: "rooms/player", from: "    if g.pace.steers(now, SPARE) is .Some(tick) { if tick > g.holds.last { g.holds.say(tick, Hold {}) } }\n    g.says(now)\n", to: "", finds: "a hidden window stays in the room" },
+    Guard { name: "a hidden window leaves after a minute", file: "rooms/player", from: "    if now > p.last + STAYS_NS { p.rests = true; p.closes = true; g.anew = false; g.welcomed = 0; return }\n", to: "", finds: "a hidden window stays in the room" },
+    Guard { name: "whoever comes back begins at the newest picture", file: "rooms/player", from: "    if p.queue.len() > BEHIND { p.anew = true }\n", to: "", finds: "a hidden window stays in the room" },
+    Guard { name: "the room hangs up after a goodbye", file: "rooms/player", from: "(g.anew || now > p.parts + PARTS_NS)", to: "true", finds: "whoever leaves gives the seat back" },
+    Guard { name: "a goodbye frees the seat", file: "rooms/host", from: "    if channel == net.CONTROL && bytes.len() == 1 && bytes[0] == LEAVES { h.freed(i, seat, now); return }\n", to: "", finds: "whoever leaves gives the seat back" },
 
     // The rules of the test game.
     Guard { name: "nobody is faster on the diagonal", file: "orchard/orchard", from: "let long = std.num.max(std.num.max(x * x + y * y - 1, 0).to_u32().isqrt().to_i32() + 1, 127)", to: "let long = 127", finds: "nobody walks faster" },

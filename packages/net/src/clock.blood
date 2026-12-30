@@ -31,4 +31,7 @@ pub fn Clock.steers(c: Clock, now: u64, spare: u32) -> Option<u32> {
     .Some(((now + round - arrival) / c.tick_ns).to_u32() + 1 + spare)
 }
 
+/// How long the room has existed, as the fastest message so far makes it look from here.
+pub fn Clock.passed(c: Clock, now: u64) -> Option<u64> { .Some(now.saturating_sub(c.arrival ?? return .None)) }
+
 pub fn Clock.round_trip(c: Clock) -> Option<u64> { c.round }

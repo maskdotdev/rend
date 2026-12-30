@@ -1,0 +1,363 @@
+namespace rooms
+
+// Somebody with a window in the pond. The arrays are written by hand here. A game has them written from its `room.json`.
+
+priv const LAKE_SLOTS: [Slots; 4] = [
+    Slots { way: .Newest, keys: 1, fields: 3, slots: 4, smooth: 6, at: 0, spans: 0 },
+    Slots { way: .Kept, fields: 1, slots: 1, at: 0, spans: 3 },
+    Slots { way: .Once, fields: 1, slots: 8, direct: false, at: 0, spans: 4 },
+    Slots { way: .Newest, keys: 1, fields: 1, slots: 2, direct: false, at: 16, spans: 5 }
+]
+priv const LAKE_SPANS: [u32; 6] = [3, 2000, 2000, 100, 3, 2000]
+
+@derive(Copy, Eq) @repr(C)
+priv struct Lake {
+    inside: Inside = Inside {}, past: [u32; 252] = [0u32; 252], kept: [u32; 2] = [0u32; 2], once: [u32; 16] = [0u32; 16],
+    now: [u32; 20] = [0u32; 20], heard: u32 = 0, asks: u32 = 0
+}
+
+impl Moves for Swims {
+    fn steer(s: Self, hold: Hold) -> Self {
+        Swims { x: std.num.clamp(s.x + hold.x.to_i32() / 25, -1000, 1000), y: std.num.clamp(s.y + hold.y.to_i32() / 25, -1000, 1000), ..s }
+    }
+}
+
+priv fn Lake.step(mut w: Lake, news: [u32], hold: Hold) {
+    if news.len() > 0 { w.inside.receive(LAKE_SLOTS, LAKE_SPANS, mut w.past, mut w.kept, mut w.once, NEWS, news) }
+    w.inside.step<Swims>(LAKE_SLOTS, LAKE_SPANS, 0, 100, w.past, hold, mut w.now)
+    for n in 0..8u64 { w.heard += w.once[n * 2]; w.once[n * 2] = 0 }
+}
+
+priv fn Lake.duck(w: Lake, seat: u64) -> Option<Swims> { if w.now[seat * 4] == 0 { .None } else { .Some(Swims.get(w.now[seat * 4 + 1..seat * 4 + 4])) } }
+
+/// Whether the world has exactly what this seat was shown, nothing more and nothing else. After a while without a line
+/// so much has happened that it takes a few steps to tell.
+priv fn Lake.agrees(w: Lake, seen: Seen) -> bool {
+    let newest = w.past[w.inside.place.to_u64() * 21..(w.inside.place.to_u64() + 1) * 21]
+    if newest[0] != seen.tick { return false }
+    let swims = 0u64
+    for n in 0..4u64 {
+        if newest[1 + n * 4] == 0 { continue }
+        let there = Swims.get(newest[n * 4 + 2..n * 4 + 5])
+        let found = false
+        for o in seen.all<Swims>() { found = found || o == there }
+        if !found { return false }
+        swims += 1
+    }
+    let ripples = 0u64
+    for n in 0..2u64 { if newest[17 + n * 2] != 0 { ripples += 1; if seen.one<Ripple>() != .Some(Ripple.get(newest[18 + n * 2..19 + n * 2])) { return false } } }
+    let owns: Option<Owns> = if w.kept[0] == 0 { .None } else { .Some(Owns.get(w.kept[1..2])) }
+    swims == seen.all<Swims>().len() && ripples == seen.all<Ripple>().len() && owns == seen.one<Owns>()
+}
+
+/// One moment of a player with a window, for whoever judges it later.
+priv struct Moment { at: u64, state: u32, tick: u32, body: Option<Swims>, drawn: [Swims; 4], shown: u64, aim: u32, newest: u32, heard: u32 }
+
+/// A match in which the first player has a window. The others are divers.
+priv struct Evening {
+    m: Match<Pond, Diver, Baker>, p: Player = Player {}, w: Lake = Lake {}, ponds: Vec<Pond> = [], moments: Vec<Moment> = [],
+    tape: Vec<(Vec<u32>, Hold, u32)> = [], hidden: bool = false, asks: bool = false, still: bool = false, strange: u64 = 0
+}
+
+priv const JOINS: u32 = 1
+priv const LEAVING: u32 = 2
+priv const ASKING: u32 = 4
+
+priv fn evening(seed: u64, players: u64, road: Road) -> Evening {
+    let e = Evening { m: pond_match(seed, players, road) }
+    e.m.windows = 1
+    e.m.guests[0].logs = false
+    e
+}
+
+/// What a game does in one step, with its buttons.
+priv fn Lake.plays(mut w: Lake, news: [u32], hold: Hold, presses: u32) {
+    if presses & JOINS != 0 { w.inside.join() }
+    if presses & LEAVING != 0 { w.inside.leave() }
+    w.step(news, hold)
+    if presses & ASKING != 0 && w.inside.ask(Hungry { slices: 1 }) { w.asks += 1 }
+}
+
+priv fn Evening.run(mut e: Evening, ms: u64) { e.presses(ms, 0) }
+
+/// Plays on, and presses these buttons in the first step.
+priv fn Evening.presses(mut e: Evening, ms: u64, move first: u32) {
+    for _ in 0..ms {
+        e.m.run(1, pond_words)
+        if e.m.host.tick.to_u64() < e.ponds.len() { e.ponds.clear() }
+        if e.ponds.len() < e.m.host.tick.to_u64() { e.ponds.push(e.m.host.room) }
+        if e.hidden {
+            let there = e.m.guest_now(0)
+            e.p.idle(mut e.m.guests[0], there)
+            e.m.drains(0)
+            if e.p.closes(e.m.guests[0], there) { e.m.hangs(0); e.m.lines[0] = .None }
+            continue
+        }
+        if !e.m.looks(0) { continue }
+        let n = e.moments.len()
+        // Walks about, sometimes with a stick that turns in the middle of a tick.
+        let turn = n / 23 % 5
+        let hold = if e.still { Hold {} } else { Hold { keys: if n % 200 < 40 { 1 } else { 0 }, x: ([100i32, -60, 0, 127, -127][turn]).to_i8(), y: ([-127i32, 80, 0, 10, 127][turn]).to_i8() } }
+        let presses = first | if e.asks && n % 150 == 0 { ASKING } else { 0 }
+        first = 0
+        let w = e.w
+        let said: Vec<u32> = []
+        e.m.window(0, mut e.p, { news =>
+            said = news.to_vec()
+            w.plays(news, hold, presses)
+            let words = [0u32; 100]
+            let count = w.inside.send(mut words)
+            words[..count.to_u64()].to_vec()
+        })
+        e.w = w
+        e.tape.push((move said, hold, presses))
+        let drawn = [Swims { seat: 99 }; 4]
+        for i in 0..4u64 { if w.duck(i) is .Some(d) { drawn[i] = d } }
+        if w.inside.state == PLAYING && e.p.queue.is_empty() && !w.agrees(e.m.guests[0].seen) { e.strange += 1 }
+        e.moments.push(Moment { at: e.m.now, state: w.inside.state, tick: w.inside.tick, body: w.inside.mine<Swims>(), drawn, shown: e.p.shown, aim: w.inside.aim, newest: w.past[w.inside.place.to_u64() * 21], heard: w.heard })
+    }
+}
+
+priv fn Evening.seat(e: Evening) -> Option<u64> { e.m.host.seat(e.m.line(0)) }
+
+/// The messages alone play the same evening again, to the last bit.
+priv fn Evening.replays(e: Evening) -> bool {
+    let w = Lake {}
+    for (news, hold, presses) in e.tape { w.plays(news, hold, presses) }
+    w == e.w
+}
+
+/// Every quack since this moment was heard, and once. How many there were.
+priv fn Evening.quacks(e: Evening, from: u64) -> u32 {
+    let (a, z) = (e.moments[from], e.moments[e.moments.len() - 1])
+    let quacks = 0u32
+    for t in a.newest..z.newest { for d in e.ponds[t.to_u64()].ducks { if d.quacks == t + 1 { quacks += 1 } } }
+    assert z.heard - a.heard == quacks
+    quacks
+}
+
+test "somebody with a window goes in, moves at once and sees the others where they were a moment ago" {
+    let e = evening(5, 4, Road { delay_ms: 75, sway_ms: 5, loss: 500 })
+    e.asks = true
+    e.run(500)
+    let none = [0u32; 100]
+    assert e.w.inside.state == OUT && e.w.inside.send(mut none) == 0 && !e.p.wants
+    e.presses(300, JOINS)
+    assert e.w.inside.state == CONNECTING
+    e.run(20_000)
+    assert e.w.inside.state == PLAYING && e.m.guests[0].wrong == 0 && e.strange == 0
+    let me = e.w.inside.seat.to_u64()
+    let ages: Vec<u32> = []
+    let errors: Vec<u32> = []
+    let strange = 0u64
+    let from = 0u64
+    for n in 0..e.moments.len() {
+        let o = e.moments[n]
+        if o.state != PLAYING { assert from == 0; continue }
+        if from == 0 { from = n; assert o.at < 2500 * MS }
+        // Where the room had the own body in the tick that the player steered.
+        if o.tick.to_u64() <= e.ponds.len() {
+            let d = e.ponds[o.tick.to_u64() - 1].ducks[me]
+            let b = o.body ?? { assert false; return }
+            errors.push(std.num.max((d.x - b.x).abs(), (d.y - b.y).abs()).to_u32())
+        }
+        ages.push(((o.at - e.m.ticks[0]).saturating_sub(o.shown) / 1000).to_u32() + 16_667)
+        // Everybody else is between two places of two ticks that follow each other closely.
+        for i in 0..4u64 {
+            if i == me { continue }
+            let (a, b) = (e.ponds[o.aim.to_u64() - 1].ducks[i], e.ponds[std.num.min(o.aim.to_u64() + 3, e.ponds.len()) - 1].ducks[i])
+            if (o.drawn[i].x - a.x).abs() > (b.x - a.x).abs() + 15 { strange += 1 }
+        }
+    }
+    assert ages.len() > 1000 && share_of(errors, 990) == 0 && share_of(ages, 990) < 150_000 && strange == 0
+    assert e.quacks(from + 10) > 10
+    // Every wish came in, and once.
+    e.asks = false
+    e.run(2000)
+    assert e.w.asks == 8 && e.m.host.places[me].session.lanes[0].heard() == 8
+    assert e.replays()
+    let _ = pond_after(mut e.m, 3_000_000_000)
+}
+
+/// A message in which nobody has moved.
+priv fn brief(fresh: u32, due: u32, steers: u32) -> [u32; 4] { [PLAYING | fresh | due << 16, steers, 0, 0] }
+
+test "a short press between two ticks counts, and a step without news forgets nothing" {
+    let w = Lake {}
+    w.inside.join()
+    w.step(brief(FRESH, 1, 10), Hold { keys: 1, x: 50 })
+    assert w.inside.held == hold_word(Hold { keys: 1, x: 50 })
+    w.step([], Hold {})
+    w.step(brief(0, 0, 10), Hold { keys: 2 })
+    assert w.inside.holds[10] == hold_word(Hold { keys: 1, x: 50 })
+    w.step(brief(0, 1, 11), Hold { x: 3 })
+    assert w.inside.held == hold_word(Hold { keys: 2, x: 3 }) && w.inside.holds[11] == w.inside.held && w.inside.holds[10] == hold_word(Hold { keys: 1, x: 50 })
+    w.step(brief(0, 1, 12), Hold { x: 3 })
+    assert w.inside.held == hold_word(Hold { x: 3 })
+}
+
+test "a room that moves the body is followed little by little, and a new place is taken at once" {
+    let e = evening(6, 2, Road { delay_ms: 40, sway_ms: 5, loss: 200 })
+    e.presses(3000, JOINS)
+    e.still = true
+    e.run(1000)
+    let me = e.w.inside.seat.to_u64()
+    let before = e.moments.len()
+    e.m.host.room.ducks[me].x = 300
+    e.run(1500)
+    e.m.host.room.ducks[me].x = 360
+    e.run(1500)
+    assert e.w.duck(me) == .Some(Swims { seat: me.to_u32(), x: 360, y: e.m.host.room.ducks[me].y })
+    let jumps = 0u64
+    let turns = 0u64
+    for n in before..e.moments.len() {
+        let step = (e.moments[n].drawn[me].x - e.moments[n - 1].drawn[me].x).abs()
+        if step > 8 { jumps += 1 } else if step > 0 { turns += 1 }
+    }
+    assert jumps <= 1 && turns > 8
+    let far = e.moments.len()
+    e.m.host.room.ducks[me].x = -900
+    e.run(500)
+    let seen = 0u64
+    for n in far..e.moments.len() { if e.moments[n].drawn[me].x != e.moments[n - 1].drawn[me].x { seen += 1 } }
+    assert seen == 1 && e.w.duck(me) is .Some(d) && d.x == -900
+}
+
+test "a hidden window stays in the room for a minute, and is back in the picture at once" {
+    let e = evening(7, 3, Road { delay_ms: 75, sway_ms: 5, loss: 500 })
+    e.presses(4000, JOINS)
+    let seat = e.seat() ?? 9
+    e.hidden = true
+    e.run(30_000)
+    let there = e.m.host.places[seat]
+    assert there.taken && there.life == 1 && there.steers.held == Hold {} && e.m.host.count.back == 0
+    e.hidden = false
+    let n = e.moments.len()
+    e.run(60)
+    assert e.moments.len() > n && e.w.inside.state == PLAYING && e.strange == 0
+    for k in n..e.moments.len() { assert e.moments[k].state == PLAYING }
+    // Not everything that was missed, one step after the other, but how it is now.
+    assert e.p.queue.is_empty()
+    e.run(1000)
+    assert e.moments[e.moments.len() - 1].tick > e.m.host.tick && e.replays()
+    // After a minute the window says goodbye itself, and the seat waits as after any broken line.
+    e.hidden = true
+    e.run(62_000)
+    assert e.m.host.places[seat].taken && e.seat() is .None
+    e.hidden = false
+    e.run(17)
+    assert e.w.inside.state == AWAY
+    e.run(3000)
+    assert e.w.inside.state == PLAYING && e.seat() == .Some(seat) && e.m.host.places[seat].life == 1
+    e.hidden = true
+    e.run(90_000)
+    assert !e.m.host.places[seat].taken
+    // Nobody knows the player any more, so another ticket is fetched without a word.
+    e.hidden = false
+    e.run(4000)
+    assert e.w.inside.state == PLAYING && e.m.host.places[e.seat() ?? 9].life == 2 && e.strange == 0 && e.replays()
+}
+
+test "a window that is away for a moment says so and goes on" {
+    let e = evening(8, 3, Road { delay_ms: 40, sway_ms: 5 })
+    e.presses(4000, JOINS)
+    let seat = e.seat()
+    let from = e.moments.len() - 1
+    e.m.cut(0, 6000)
+    e.run(2500)
+    assert e.w.inside.state == AWAY
+    e.run(6000)
+    assert e.w.inside.state == PLAYING && e.seat() == seat && e.strange == 0 && e.m.host.count.joined == 3
+    // What happened meanwhile is told a few at a time, because a world has no places for more.
+    assert e.quacks(from) > 8
+    e.m.cut(0, 60_000)
+    e.run(18_000)
+    assert e.w.inside.state == GONE && e.replays()
+}
+
+test "whoever leaves gives the seat back at once, and can go in again" {
+    let e = evening(9, 2, Road { delay_ms: 40, sway_ms: 5, loss: 200 })
+    e.presses(4000, JOINS)
+    let seat = e.seat() ?? 9
+    e.presses(400, LEAVING)
+    assert e.w.inside.state == OUT && !e.m.host.places[seat].taken && e.m.host.count.left == 1
+    e.run(2000)
+    assert e.w.inside.state == OUT && e.m.line(0) == 0
+    e.presses(4000, JOINS)
+    assert e.w.inside.state == PLAYING && e.strange == 0 && e.w.inside.known == 1
+    // A world that starts anew and goes in again at once keeps its seat and is told everything.
+    let seat = e.seat()
+    e.w = Lake {}
+    e.w.inside.join()
+    e.run(200)
+    assert e.w.inside.state == PLAYING && e.seat() == seat && e.strange == 0
+}
+
+test "a window learns that the room is full, over, in other hands or a new one" {
+    let e = evening(10, 5, Road { delay_ms: 20 })
+    e.run(2000)
+    e.presses(3000, JOINS)
+    assert e.w.inside.state == FULL
+    let e = evening(11, 2, Road { delay_ms: 20 })
+    e.presses(4000, JOINS)
+    // The same player goes in from another device.
+    let ticket = e.m.host.ticket(1000, e.m.now) ?? Secret {}
+    assert e.m.host.opened(900, 55, false, e.m.now)
+    e.m.host.heard(900, net.CONTROL, Hello { kind: TICKET, stamp: e.m.host.stamp, secret: ticket, epoch: 1, facts: 0, talk: 0 }.write().view_of(), e.m.now)
+    e.run(1000)
+    assert e.w.inside.state == TAKEN
+    let e = evening(12, 2, Road { delay_ms: 20 })
+    e.presses(4000, JOINS)
+    e.m.restart(99)
+    e.run(300)
+    assert e.w.inside.state == AWAY
+    e.run(5000)
+    assert e.w.inside.state == PLAYING && e.strange == 0 && e.w.past[e.w.inside.place.to_u64() * 21] <= e.m.host.tick && e.replays()
+}
+
+/// A picture of this tick with one swimmer in it.
+priv fn swimmer(tick: u32, seat: u32, x: u32, size: u64) -> Vec<u32> {
+    let b = Bits {}
+    for (n, width) in [(1u32, 6u64), (1, 8), (seat, 2), (x, 11), (1000, 11), (0, 6)] { b.put(n, width) }
+    b.end()
+    let bytes = b.out.view_of()
+    let words: Vec<u32> = [PLAYING, 0, tick, 0, PICTURE | ((size + 1).to_u32() << 8), tick]
+    for i in 0..size { words.push(0); for k in 0..4u64 { if i * 4 + k < bytes.len() { words[6 + i] |= bytes[i * 4 + k].to_u32() << (k * 8).to_u32() } } }
+    words
+}
+
+test "a world believes only what a room can say" {
+    let w = Lake {}
+    w.inside.join()
+    w.step(brief(FRESH, 0, 0), Hold {})
+    w.step(swimmer(10, 2, 1500, 2), Hold {})
+    assert w.duck(2) == .Some(Swims { seat: 2, x: 500 })
+    // A number that is too large, half a picture, and one from before.
+    for words in [swimmer(11, 2, 2047, 2), swimmer(12, 2, 1700, 1), swimmer(9, 2, 1600, 2), swimmer(10, 2, 1600, 2)] {
+        let before = w
+        w.step(words, Hold {})
+        assert w.past[w.inside.place.to_u64() * 21] == 10 && w.past[w.inside.place.to_u64() * 21..(w.inside.place.to_u64() + 1) * 21] == before.past[before.inside.place.to_u64() * 21..(before.inside.place.to_u64() + 1) * 21]
+    }
+    w.step(swimmer(20, 2, 1600, 2), Hold {})
+    assert w.duck(2) == .Some(Swims { seat: 2, x: 600 })
+}
+
+test "no message can break a world" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let w = Lake {}
+    w.inside.join()
+    for _ in 0..200 {
+        let words: Vec<u32> = [(rng.next() >> 32).to_u32(), rng.below(300).to_u32(), rng.below(300).to_u32(), (rng.next() >> 32).to_u32()]
+        if rng.below(8) == 0 { words[1] = (rng.next() >> 32).to_u32(); words[2] = (rng.next() >> 32).to_u32() }
+        for _ in 0..rng.below(4) {
+            let size = rng.below(30)
+            words.push(rng.below(4).to_u32() | (size.to_u32() << 8))
+            words.push(rng.below(300).to_u32())
+            for _ in 1..size { words.push(if rng.below(3) == 0 { 1 << rng.below(32).to_u32() } else { (rng.next() >> 32).to_u32() }) }
+        }
+        w.step(words[..words.len() - rng.below(3)], Hold { keys: 1, x: 127, y: -127 })
+        let out = [0u32; 100]
+        assert w.inside.send(mut out) <= 67
+        for n in 0..4u64 { if w.now[n * 4] != 0 { assert w.now[n * 4 + 1] <= 3 && w.now[n * 4 + 2] <= 2000 && w.now[n * 4 + 3] <= 2000 } }
+    }
+}

@@ -143,6 +143,18 @@ fn Host.shut<R: Room>(mut h: Host<R>, i: u64, why: Why, now: u64) {
     h.out.push(Parcel { to: id, channel: net.CONTROL, bytes })
 }
 
+/// The player gives the seat back, so somebody else can have it at once.
+fn Host.freed<R: Room>(mut h: Host<R>, i: u64, seat: u64, now: u64) {
+    h.places[seat] = Place { life: h.places[seat].life }
+    h.count.left += 1
+    h.peers[i].seat = .None
+    h.peers[i].over = true
+    h.peers[i].since = now
+    let id = h.peers[i].id
+    h.out.retain { p => p.to != id }
+    h.ended.push(id)
+}
+
 /// Something came in over a line.
 pub fn Host.heard<R: Room>(mut h: Host<R>, id: u64, channel: u8, bytes: [u8], now: u64) {
     let i = h.peer(id) ?? { h.count.ignored += 1; return }
@@ -152,6 +164,7 @@ pub fn Host.heard<R: Room>(mut h: Host<R>, id: u64, channel: u8, bytes: [u8], no
         if channel == net.CONTROL { h.greeted(i, bytes, now) } else { h.shut(i, .Nonsense, now) }
         return
     }
+    if channel == net.CONTROL && bytes.len() == 1 && bytes[0] == LEAVES { h.freed(i, seat, now); return }
     if channel == net.LOOSE {
         if !h.peers[i].loose.take(h.plan.ticks * 2, h.plan.ticks * 2, now) { h.count.ignored += 1; return }
         if !h.loose(seat, bytes, now) { h.shut(i, .Nonsense, now) }
@@ -484,7 +497,7 @@ fn changes(before: Table, now: Sight, shapes: [Shape], tick: u32) -> Vec<std.byt
         }
         if c < 0 {
             let shape = shapes[before.rows[i].kind.to_u64() - 1]
-            b.put(GONE, 2)
+            b.put(GONE_ROW, 2)
             b.put(before.rows[i].kind.to_u32(), 6)
             shape.pack(before.row(i, shape.fields.len()), shape.keys, mut b)
             empty = false

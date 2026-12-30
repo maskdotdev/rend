@@ -57,7 +57,9 @@ pub struct Guest<B: Bot> {
     pub dials: u32 = 0,
     pub begun: u32 = 0, // how often a room began anew for this player. What was noted before belongs to another one
     pub lost: u64 = 0, // wishes of which nobody knows what became, because the room began anew
-    pub refusals: u64 = 0 // wishes that came too fast
+    pub refusals: u64 = 0, // wishes that came too fast
+    priv hands: bool = false, // a window wants to have everything that comes in
+    priv handed: Vec<Handed> = []
 }
 
 pub fn Guest.new<B: Bot>(move plan: Plan, seed: u64) -> Guest<B> {
@@ -137,6 +139,7 @@ fn Guest.begins<B: Bot>(mut g: Guest<B>) {
     g.lost += g.session.lanes[0].waiting()
     g.session = net.Session.new(LANES)
     g.waiting.clear()
+    g.handed.clear()
     g.applied = 0
     let shapes = std.mem.replace(mut g.seen.shapes, [])
     g.seen = Seen { shapes: move shapes }
@@ -203,8 +206,10 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
     for (number, body) in move waiting {
         // What belongs to a later picture waits for it, so that no picture ever shows something that was not true together.
         if number > told { left.push((number, move body)); continue }
+        let before = g.seen.once.rows.len()
         if !g.seen.changed(body.view_of()) { return false }
         g.applied = number
+        if g.hands { g.handed.push(Handed { what: CHANGES, at: now, tick, once: g.seen.once.rows.len() - before, bytes: move body }) }
     }
     g.waiting = move left
     if g.applied >= told && flags & PARTIAL == 0 {
@@ -212,13 +217,48 @@ fn Guest.moved<B: Bot>(mut g: Guest<B>, bytes: [u8], now: u64) -> bool {
         if mine != digest { g.wrong += 1 }
         if g.logs { g.wholes.push(Whole { at: now, seat: g.seen.seat.to_u8(), plain: flags & PLAIN != 0, tick, digest: mine }) }
     }
+    if g.hands {
+        g.handed.push(g.pictured(now))
+        g.seen.once = Table {}
+        g.seen.heard.clear()
+    }
     true
+}
+
+/// Where everything is, for a window.
+fn Guest.pictured<B: Bot>(g: Guest<B>, now: u64) -> Handed {
+    let squeezed = 0u64
+    let (bytes, _) = pack_rows(g.seen.newest, g.seen.shapes, false, NEWS_WORDS * 3, g.seen.tick, mut squeezed)
+    Handed { what: PICTURE, at: now, tick: g.seen.tick, once: 0, bytes }
+}
+
+/// Gives the seat back. Nobody waits for this player any more.
+fn Guest.leaves<B: Bot>(mut g: Guest<B>) {
+    if g.playing() && !g.anew { g.out.push(Parcel { to: 0, channel: net.CONTROL, bytes: std.bytes.Bytes.from_vec([LEAVES]) }) }
+    g.welcomed = 0
+    g.refused = .None
+    g.anew = false
 }
 
 /// One picture, however many of them there are in a second. For every tick that has passed the player looks, acts and says
 /// what they did.
 pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
     if !(g.refused is .None) { return }
+    g.watch(now)
+    // After a long pause it goes on from now. What was not played then is not played any more.
+    if g.next == 0 || now > g.next + 500_000_000 { g.next = now }
+    while g.next <= now { g.next += g.plan.tick_ns(); g.beat(now) }
+    g.look(g.seen.steers)
+    if g.logs && g.seen.tick > 0 {
+        let look = Glance { at: now, seat: g.seen.seat.to_u8(), held: g.seen.tick, steers: g.seen.steers }
+        if B.stand(g.seen) is .Some((x, y)) { look = Glance { x, y, stands: true, ..look } }
+        g.seen.dated(mut look)
+        g.glances.push(look)
+    }
+}
+
+/// Notices a line that is gone and a way that has become another one.
+fn Guest.watch<B: Bot>(mut g: Guest<B>, now: u64) {
     if !g.anew && g.dials > 0 && now > g.since + QUIET_NS {
         if g.welcomed == 0 {
             g.failed += 1
@@ -233,58 +273,51 @@ pub fn Guest.frame<B: Bot>(mut g: Guest<B>, now: u64) {
         if g.paced > 0 { g.pace = g.next_pace; g.next_pace = net.Clock.new(g.plan.tick_ns()) }
         g.paced = now
     }
-    // After a long pause it goes on from now. What was not played then is not played any more.
-    if g.next == 0 || now > g.next + 500_000_000 { g.next = now }
-    while g.next <= now { g.next += g.plan.tick_ns(); g.beat(now) }
-    g.look(g.seen.steers)
-    if g.logs && g.seen.tick > 0 {
-        let look = Glance { at: now, seat: g.seen.seat.to_u8(), held: g.seen.tick, steers: g.seen.steers }
-        if B.stand(g.seen) is .Some((x, y)) { look = Glance { x, y, stands: true, ..look } }
-        g.seen.dated(mut look)
-        g.glances.push(look)
-    }
 }
 
 /// One tick of the player's own.
 fn Guest.beat<B: Bot>(mut g: Guest<B>, now: u64) {
-    let wants: Option<u32> = if g.welcomed > 0 { g.pace.steers(now, SPARE) } else { .None }
-    if g.base is .None && g.welcomed > 0 && now > g.welcomed + WARM_NS {
-        // A player may have been waiting for longer than the room exists, so this can be below zero.
-        if wants is .Some(tick) { g.base = .Some(tick.wrapping_sub(g.beats.to_u32())) }
+    if g.turns(now) is .Some((from, tick)) {
+        let same = g.holds.at(from - 1) ?? Hold {}
+        for t in from..tick { g.holds.say(t, same) }
+        g.look(tick)
+        let asks = Asks {}
+        let hold = B.play(mut g.bot, g.seen, mut asks)
+        g.holds.say(tick, hold)
+        g.look(tick)
+        for o in asks.list { g.asks(tick, g.seen.tick, o, now) }
+        for line in asks.lines { let bytes = std.bytes.of_str(line); if bytes.len() <= TEXT_MOST { let _ = g.session.lanes[1].say(bytes.view_of()) } }
     }
-    if g.base is .Some(base) { g.acts(base, wants, now) }
-    g.beats += 1
     // Everybody else has seen these by now.
     g.seen.once = Table {}
     g.seen.heard.clear()
     if g.welcomed > 0 && !g.anew { g.says(now) }
 }
 
-fn Guest.acts<B: Bot>(mut g: Guest<B>, base: u32, wants: Option<u32>, now: u64) {
-    let tick = base.wrapping_add(g.beats.to_u32())
+/// Counts one tick of the player's own and says which ticks of the room are steered in it. That is one, none before the way
+/// is measured, and several after the room turned out to be ahead.
+fn Guest.turns<B: Bot>(mut g: Guest<B>, now: u64) -> Option<(u32, u32)> {
+    let wants: Option<u32> = if g.welcomed > 0 { g.pace.steers(now, SPARE) } else { .None }
+    if g.base is .None && g.welcomed > 0 && now > g.welcomed + WARM_NS {
+        // A player may have been waiting for longer than the room exists, so this can be below zero.
+        if wants is .Some(tick) { g.base = .Some(tick.wrapping_sub(g.beats.to_u32())) }
+    }
+    let beat = g.beats.to_u32()
+    g.beats += 1
+    let from = (g.base ?? return .None).wrapping_add(beat)
+    let tick = from
     // The clocks of two computers drift, and a server may stand still for a while. Follow it once that is certain.
     if wants is .Some(want) {
         if want > tick + 1 || want + 1 < tick { g.drift += 1 } else { g.drift = 0 }
         if g.drift > g.plan.within(500) {
             g.drift = 0
-            if want > tick {
-                let same = g.holds.at(tick - 1) ?? Hold {}
-                for t in tick..want { g.holds.say(t, same) }
-                g.base = .Some(want.wrapping_sub(g.beats.to_u32()))
-                tick = want
-            } else { g.base = .Some(want.wrapping_sub(g.beats.to_u32())) }
+            g.base = .Some(want.wrapping_sub(beat))
+            if want > tick { tick = want }
         }
     }
     g.seen.steers = tick
-    g.look(tick)
     // Behind after such a correction, the ticks up to there have been steered already.
-    if tick <= g.holds.last { return }
-    let asks = Asks {}
-    let hold = B.play(mut g.bot, g.seen, mut asks)
-    g.holds.say(tick, hold)
-    g.look(tick)
-    for o in asks.list { g.asks(tick, o, now) }
-    for line in asks.lines { let bytes = std.bytes.of_str(line); if bytes.len() <= TEXT_MOST { let _ = g.session.lanes[1].say(bytes.view_of()) } }
+    if tick <= g.holds.last { .None } else { .Some((from, tick)) }
 }
 
 /// Collects what the player held since the picture.
@@ -293,13 +326,13 @@ fn Guest.look<B: Bot>(mut g: Guest<B>, tick: u32) {
     for t in g.seen.tick + 1..std.num.max(tick, g.seen.tick) + 1 { if g.holds.at(t) is .Some(hold) { g.seen.ahead.push(hold) } }
 }
 
-fn Guest.asks<B: Bot>(mut g: Guest<B>, tick: u32, o: Order, now: u64) {
+fn Guest.asks<B: Bot>(mut g: Guest<B>, tick: u32, seen: u32, o: Order, now: u64) {
     let n = shaped(g.plan.shapes, o.kind, .Ask) ?? { g.refusals += 1; return }
     let shape = g.plan.shapes[n]
     if !shape.allows(o.words) || !g.asking.take(g.plan.asks, g.plan.asks, now) { g.refusals += 1; return }
     let out = std.bytes.Bytes.new()
     out.push_u32_le(tick)
-    out.push_u32_le(g.seen.tick)
+    out.push_u32_le(seen)
     out.push_byte(o.kind)
     let b = Bits {}
     shape.pack(o.words, o.words.len(), mut b)

@@ -108,7 +108,7 @@ fn Seen.changed(mut s: Seen, body: [u8]) -> bool {
         let n = shaped(s.shapes, kind, if what == HAPPENS { .Once } else { .Kept }) ?? return false
         let shape = s.shapes[n]
         let words: Vec<u32> = []
-        shape.unpack(body, mut at, if what == GONE { shape.keys } else { shape.fields.len() }, mut words) ?? return false
+        shape.unpack(body, mut at, if what == GONE_ROW { shape.keys } else { shape.fields.len() }, mut words) ?? return false
         if what == HAPPENS { s.once.push(kind, false, words); continue }
         s.kept = s.kept.with(kind, shape, words, what == SET)
     }

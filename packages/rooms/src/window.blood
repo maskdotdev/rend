@@ -1,0 +1,366 @@
+namespace rooms
+
+// The part of a room that is inside the world of a game with a window. Everything comes in with `receive` and goes out with
+// `send`, so the messages alone play the same evening again, without a server. A world has to be one struct of a fixed size,
+// so the records are in arrays here, with a place for each. Rend writes those arrays from `room.json`, together with the
+// calls of these functions. player.blood is the other half, outside of the world.
+
+pub const OUT: u32 = 0 // not in a room
+pub const CONNECTING: u32 = 1
+pub const PLAYING: u32 = 2
+pub const AWAY: u32 = 3 // the line is down, and the seat waits
+pub const FULL: u32 = 4
+pub const OVER: u32 = 5
+pub const GONE: u32 = 6 // the server does not answer
+pub const TAKEN: u32 = 7 // the player went on in another window
+pub const OLD: u32 = 8 // the game and the room are not the same version
+
+/// The kind of message that comes in. The words of one are in `Player.before`.
+pub const NEWS: u32 = 16
+const FRESH: u32 = 16 // nothing that came before counts any more
+const PICTURE: u32 = 1
+const CHANGES: u32 = 2
+const WANTS: u32 = 1 << 16 // in what goes out: the player wants to be in the room
+const NEEDS: u32 = 1 << 17 // and this world knows nothing about it yet
+
+const PICTURES: u64 = 12 // that are remembered
+const STEERED: u32 = 64 // ticks that are played again after each picture, at most
+const WIDEST: u64 = 16 // fields of a record
+const LATEST: u32 = 4_000_000_000 // no room lasts for so many ticks
+
+/// How a body moves in one tick. The rules of the room use the same function, so that both agree to the last bit.
+pub trait Moves { fn steer(s: Self, hold: Hold) -> Self }
+
+/// Where the records of one kind are kept.
+@derive(Copy)
+pub struct Slots {
+    pub way: Way, pub keys: u64 = 0, pub fields: u64, pub slots: u64,
+    pub direct: bool = true, // the number of the key is the place
+    pub smooth: u32 = 0, // the fields that move, one bit each
+    pub at: u64 = 0, // where its places begin, in the array for this way
+    pub spans: u64 = 0 // where its ranges begin
+}
+
+@derive(Copy, Eq) @repr(C)
+pub struct Inside {
+    pub state: u32 = 0, pub seat: u32 = 0,
+    pub tick: u32 = 0, // the last one that the player steered
+    pub aim: u32 = 0, // the picture that is drawn. The room judges a shot by it
+    priv joins: u32 = 0, priv within: u32 = 0, priv known: u32 = 0,
+    priv news: u32 = 0, priv called: u32 = 0,
+    priv due: u32 = 0, priv steers: u32 = 0, priv shown: u32 = 0, priv part: u32 = 0, priv phase: u32 = 0,
+    priv place: u32 = 0, // of the newest picture
+    priv pressed: u32 = 0, // keys that went down since the last tick, so that a short press is never lost
+    priv held: u32 = 0, priv holds: [u32; 64] = [0u32; 64],
+    priv stands: u32 = 0, priv own: [u32; 16] = [0u32; 16], priv was: [u32; 16] = [0u32; 16], priv off: [i32; 16] = [0i32; 16],
+    priv asked: u32 = 0, priv wishes: [u32; 64] = [0u32; 64]
+}
+
+/// Not in a room.
+pub fn Inside.new() -> Inside { Inside {} }
+
+fn hold_word(h: Hold) -> u32 { h.keys.to_u32() | ((h.x.to_i32() + 128).to_u32() << 16) | ((h.y.to_i32() + 128).to_u32() << 24) }
+fn word_hold(w: u32) -> Hold {
+    // Nobody pushes a stick further than 127, whatever a recording says. A word that nobody wrote is nothing held.
+    if w == 0 { return Hold {} }
+    Hold { keys: (w & 65535).to_u16(), x: std.num.max(((w >> 16) & 255).to_i32() - 128, -127).to_i8(), y: std.num.max((w >> 24).to_i32() - 128, -127).to_i8() }
+}
+
+pub fn Inside.join(mut i: Inside) {
+    i.joins = (i.joins + 1) & 65535
+    i.within = 1
+    i.state = CONNECTING
+}
+
+pub fn Inside.leave(mut i: Inside) { i.within = 0; i.state = OUT; i.due = 0 }
+
+// ---- what comes in
+
+/// Takes in one message. What makes no sense changes nothing but the rest of that message.
+pub fn Inside.receive(mut i: Inside, slots: [Slots], spans: [u32], mut past: [u32], mut kept: [u32], mut once: [u32], kind: u32, words: [u32]) {
+    if kind != NEWS || words.len() < 4 || words[1] > LATEST { return }
+    i.news = 1
+    if i.within == 0 { return }
+    if words[0] & FRESH != 0 {
+        clear(mut past); clear(mut kept); clear(mut once)
+        i.known = 1
+        i.stands = 0
+        i.place = 0
+    }
+    if i.known == 0 { return } // the rest makes sense only to a world that was told everything before
+    i.state = words[0] & 15
+    i.seat = (words[0] >> 8) & 255
+    i.due = std.num.min(words[0] >> 16, STEERED)
+    i.steers = words[1]
+    i.shown = words[2]
+    i.part = words[3] & 65535
+    i.phase = words[3] >> 16
+    let at = 4u64
+    while at < words.len() {
+        let end = at + 1 + (words[at] >> 8).to_u64()
+        if end > words.len() { return }
+        if words[at] & 255 == PICTURE { i.pictured(slots, spans, mut past, words[at + 1..end]) }
+        else if words[at] & 255 == CHANGES { changed(slots, spans, mut kept, mut once, words[at + 1..end]) }
+        at = end
+    }
+}
+
+fn clear(mut words: [u32]) { for n in 0..words.len() { words[n] = 0 } }
+
+/// Numbers next to each other in words, in the order in which `Bits` put them into bytes.
+fn pull(words: [u32], mut at: u64, width: u64) -> Option<u32> {
+    if width == 0 { return .Some(0) }
+    if at + width > words.len() * 32 { return .None }
+    let low = at % 32
+    let n = words[at / 32].to_u64() >> low
+    if low + width > 32 { n |= words[at / 32 + 1].to_u64() << (32 - low) }
+    at += width
+    .Some((n & ((1u64 << width) - 1)).to_u32())
+}
+
+fn Slots.pull(s: Slots, spans: [u32], words: [u32], mut at: u64, count: u64, mut row: [u32]) -> Option<()> {
+    for f in 0..count {
+        let span = spans[s.spans + f]
+        let width = 0u64
+        while width < 32 && (span >> width.to_u32()) != 0 { width += 1 }
+        row[f] = pull(words, mut at, width) ?? return .None
+        if row[f] > span { return .None }
+    }
+    .Some(())
+}
+
+/// The place of this record in a table, if it is there. `from` is where the places of its kind begin.
+fn Slots.find(s: Slots, spans: [u32], table: [u32], from: u64, row: [u32]) -> Option<u64> {
+    if s.direct {
+        let n = 0u64
+        for f in 0..s.keys { n = n * (spans[s.spans + f].to_u64() + 1) + row[f].to_u64() }
+        return if n < s.slots { .Some(n) } else { .None }
+    }
+    for n in 0..s.slots {
+        let o = from + n * (s.fields + 1)
+        if table[o] != 0 && order(table[o + 1..o + 1 + s.keys], row, s.keys) == 0 { return .Some(n) }
+    }
+    .None
+}
+
+fn Slots.free(s: Slots, table: [u32], from: u64) -> Option<u64> {
+    for n in 0..s.slots { if table[from + n * (s.fields + 1)] == 0 { return .Some(n) } }
+    .None
+}
+
+fn Slots.write(s: Slots, mut table: [u32], from: u64, n: u64, row: [u32]) {
+    let o = from + n * (s.fields + 1)
+    table[o] = 1
+    for f in 0..s.fields { table[o + 1 + f] = row[f] }
+}
+
+/// Where everything is in one tick. It becomes the newest picture once all of it made sense.
+fn Inside.pictured(mut i: Inside, slots: [Slots], spans: [u32], mut past: [u32], body: [u32]) {
+    let stride = past.len() / PICTURES
+    let before = i.place.to_u64() * stride
+    if body.len() < 2 || body[0] <= past[before] || body[0] > LATEST { return }
+    let place = (i.place.to_u64() + 1) % PICTURES
+    let next = place * stride
+    for n in next..next + stride { past[n] = 0 }
+    let at = 32u64
+    let row = [0u32; 16]
+    while true {
+        let kind = (pull(body, mut at, 6) ?? return).to_u64()
+        if kind == 0 { break }
+        if kind > slots.len() || slots[kind - 1].way != .Newest { return }
+        let s = slots[kind - 1]
+        let count = pull(body, mut at, 8) ?? return
+        for _ in 0..count {
+            s.pull(spans, body, mut at, s.fields, mut row) ?? return
+            // A record keeps its place from picture to picture, so that its movement can be drawn.
+            let n = s.find(spans, past, before + 1 + s.at, row)
+            if n is .Some(k) { if past[next + 1 + s.at + k * (s.fields + 1)] != 0 { n = .None } }
+            if n is .None && !s.direct {
+                for k in 0..s.slots {
+                    let o = 1 + s.at + k * (s.fields + 1)
+                    if past[before + o] == 0 && past[next + o] == 0 { n = .Some(k); break }
+                }
+                if n is .None { n = s.free(past, next + 1 + s.at) }
+            }
+            if n is .Some(k) { s.write(mut past, next + 1 + s.at, k, row) }
+        }
+    }
+    past[next] = body[0]
+    i.place = place.to_u32()
+}
+
+/// One message of changes, as the room sent it.
+fn changed(slots: [Slots], spans: [u32], mut kept: [u32], mut once: [u32], body: [u32]) {
+    let at = 32u64
+    let row = [0u32; 16]
+    while true {
+        let what = pull(body, mut at, 2) ?? return
+        let kind = (pull(body, mut at, 6) ?? return).to_u64()
+        if what == 0 || kind == 0 || kind > slots.len() { return }
+        let s = slots[kind - 1]
+        if s.way != (if what == HAPPENS { Way.Once } else { Way.Kept }) { return }
+        s.pull(spans, body, mut at, if what == GONE_ROW { s.keys } else { s.fields }, mut row) ?? return
+        if what == HAPPENS { if s.free(once, s.at) is .Some(n) { s.write(mut once, s.at, n, row) }; continue }
+        let there = s.find(spans, kept, s.at, row)
+        if what == GONE_ROW { if there is .Some(n) { kept[s.at + n * (s.fields + 1)] = 0 }; continue }
+        if there is .None { there = s.free(kept, s.at) }
+        if there is .Some(n) { s.write(mut kept, s.at, n, row) }
+    }
+}
+
+// ---- one step
+
+/// Moves the own body and works out where everybody is drawn. `now` has the places of one picture, without its tick. `me` is
+/// the kind of the own body, from 0.
+pub fn Inside.step<T: Record + Moves + std.Clone>(mut i: Inside, slots: [Slots], spans: [u32], me: u64, body: i32, past: [u32], hold: Hold, mut now: [u32]) {
+    i.called = i.news
+    i.news = 0
+    i.asked = 0
+    let told = i.tick
+    i.pressed |= hold.keys.to_u32()
+    if i.due > 0 && i.steers >= i.due {
+        // After a gap nothing is known about the ticks in it. The room lets go of everything then, and so does this.
+        if i.steers - i.due != i.tick { for n in 0..STEERED.to_u64() { i.holds[n] = 0 } }
+        i.held = hold_word(Hold { keys: i.pressed.to_u16(), ..hold })
+        for t in i.steers - i.due + 1..i.steers + 1 { i.holds[(t % STEERED).to_u64()] = i.held }
+        i.pressed = 0
+        i.tick = i.steers
+    }
+    i.due = 0
+    i.others(slots, past, body, mut now)
+    let s = slots[me]
+    let stride = past.len() / PICTURES
+    let at = i.place.to_u64() * stride
+    let from = at + 1 + s.at + i.seat.to_u64() * (s.fields + 1)
+    if i.seat.to_u64() >= s.slots || past[from] == 0 {
+        i.stands = 0
+        if i.seat.to_u64() < s.slots { now[s.at + i.seat.to_u64() * (s.fields + 1)] = 0 }
+        return
+    }
+    // The room has said where the body was in the newest picture. Whatever was held since is played again from there.
+    let tick = past[at]
+    let own = Record.get<T>(past[from + 1..from + 1 + s.fields])
+    let was = own.clone()
+    let then: Option<T> = if tick == told { .Some(own.clone()) } else { .None }
+    for t in std.num.max(tick, i.tick.saturating_sub(STEERED - 1)) + 1..std.num.max(tick, i.tick) + 1 {
+        was = own.clone()
+        own = Moves.steer<T>(own, word_hold(i.holds[(t % STEERED).to_u64()]))
+        if t == told { then = .Some(own.clone()) }
+    }
+    i.correct(s, body, if i.stands == 0 { .None } else { then })
+    i.stands = 1
+    let words: Vec<u32> = []
+    Record.put<T>(own, mut words)
+    Record.put<T>(was, mut words)
+    let to = s.at + i.seat.to_u64() * (s.fields + 1)
+    now[to] = 1
+    for f in 0..s.fields {
+        i.own[f] = words[f]
+        i.was[f] = words[s.fields + f]
+        now[to + 1 + f] = i.own[f]
+        if s.smooth >> f.to_u32() & 1 == 0 { continue }
+        let place = i.was[f].to_i64() + ((i.own[f].to_i64() - i.was[f].to_i64()) * i.phase.to_i64() >> 16) + i.off[f].to_i64()
+        now[to + 1 + f] = std.num.clamp(place, 0, spans[s.spans + f].to_i64()).to_u32()
+    }
+}
+
+/// `then` is where the body was in the last tick that was drawn, by what is known now. The picture keeps the difference and
+/// gives it up little by little, never more than a twelfth of a body at once. If the body is somewhere else altogether, as
+/// after a new start, it is simply there.
+fn Inside.correct<T: Record>(mut i: Inside, s: Slots, body: i32, then: Option<T>) {
+    let .Some(t) = then else { for f in 0..WIDEST { i.off[f] = 0 }; return }
+    let words: Vec<u32> = []
+    t.put(mut words)
+    let jumps = false
+    for f in 0..s.fields {
+        if s.smooth >> f.to_u32() & 1 == 0 { continue }
+        let off = i.off[f].to_i64() + i.own[f].to_i64() - words[f].to_i64()
+        if off.abs() > far(body) { jumps = true; break }
+        let less = std.num.max(off.abs() / 8, 1)
+        if body > 0 { less = std.num.min(less, std.num.max(body / 12, 1).to_i64()) }
+        i.off[f] = (if off > 0 { off - less } else if off < 0 { off + less } else { 0 }).to_i32()
+    }
+    if jumps { for f in 0..WIDEST { i.off[f] = 0 } }
+}
+
+/// A way that nobody goes in one tick.
+fn far(body: i32) -> i64 { if body > 0 { body.to_i64() * 4 } else { 2_000_000_000 } }
+
+/// Draws everybody between two pictures that really were. The later one has usually arrived. If not, they wait at the
+/// earlier one, because nobody knows where they went.
+fn Inside.others(mut i: Inside, slots: [Slots], past: [u32], body: i32, mut now: [u32]) {
+    let stride = past.len() / PICTURES
+    let a: Option<u64> = .None
+    let b: Option<u64> = .None
+    for n in 0..PICTURES {
+        let tick = past[n * stride]
+        if tick == 0 { continue }
+        if tick <= i.shown { if tick > (if a is .Some(k) { past[k] } else { 0 }) { a = .Some(n * stride) } }
+        else if tick < (if b is .Some(k) { past[k] } else { 4_294_967_295 }) { b = .Some(n * stride) }
+    }
+    let from = a ?? b ?? return
+    i.aim = past[from]
+    for n in 0..now.len() { now[n] = past[from + 1 + n] }
+    let to = b ?? return
+    if to == from { return }
+    let part = (((i.shown - i.aim).to_u64() << 16) + i.part.to_u64()) / (past[to] - i.aim).to_u64()
+    for s in slots {
+        if s.way != .Newest || s.smooth == 0 { continue }
+        for k in 0..s.slots {
+            let o = 1 + s.at + k * (s.fields + 1)
+            if past[from + o] == 0 || past[to + o] == 0 || order(past[from + o + 1..from + o + 1 + s.keys], past[to + o + 1..to + o + 1 + s.keys], s.keys) != 0 { continue }
+            for f in 0..s.fields {
+                if s.smooth >> f.to_u32() & 1 == 0 { continue }
+                let was = past[from + o + 1 + f].to_i64()
+                let way = past[to + o + 1 + f].to_i64() - was
+                if way.abs() <= far(body) { now[o + f] = (was + (way * part.to_i64() >> 16)).to_u32() }
+            }
+        }
+    }
+}
+
+/// Where a record was in the picture that is drawn, as an index into `past`.
+pub fn Inside.then(i: Inside, s: Slots, past: [u32], n: u64) -> Option<u64> {
+    if n >= s.slots || i.aim == 0 { return .None }
+    let stride = past.len() / PICTURES
+    for k in 0..PICTURES {
+        let o = k * stride + 1 + s.at + n * (s.fields + 1)
+        if past[k * stride] == i.aim { return if past[o] != 0 { .Some(o + 1) } else { .None } }
+    }
+    .None
+}
+
+/// One number of a record, as it travels. A window tells by it whether a place has another record now.
+pub fn word<T: Record>(r: T, n: u64) -> u32 {
+    let words: Vec<u32> = []
+    r.put(mut words)
+    words[n]
+}
+
+/// The own body as the rules have it in `tick`.
+pub fn Inside.mine<T: Record>(i: Inside) -> Option<T> { if i.stands == 0 { .None } else { .Some(T.get(i.own)) } }
+
+// ---- what goes out
+
+/// False if there is no room for it in this step, or nobody to ask.
+pub fn Inside.ask<T: Record>(mut i: Inside, r: T) -> bool {
+    let words: Vec<u32> = []
+    r.put(mut words)
+    let at = i.asked.to_u64()
+    if i.state != PLAYING || at + 1 + words.len() > i.wishes.len() { return false }
+    i.wishes[at] = T.kind().to_u32() | (words.len().to_u32() << 8)
+    for n in 0..words.len() { i.wishes[at + 1 + n] = words[n] }
+    i.asked += 1 + words.len().to_u32()
+    true
+}
+
+/// Whether the player wants to be in the room, what they hold, what they see and what they ask for. Nothing at all as long
+/// as nobody outside believes that this world is in a room.
+pub fn Inside.send(i: Inside, mut words: [u32]) -> u32 {
+    if i.within == 0 && i.called == 0 { return 0 }
+    words[0] = i.joins | (if i.within != 0 { WANTS } else { 0 }) | (if i.known == 0 { NEEDS } else { 0 })
+    words[1] = i.held
+    words[2] = i.aim
+    for n in 0..i.asked.to_u64() { words[3 + n] = i.wishes[n] }
+    3 + i.asked
+}

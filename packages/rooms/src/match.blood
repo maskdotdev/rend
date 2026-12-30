@@ -35,6 +35,7 @@ pub struct Match<R: Room, B: Bot, S: Shop> {
     pub taps: Vec<Tap> = [], // everything that left the server, if somebody listens
     pub lag: u64 = 0, // ms that the server begins every tick too late
     pub muted: u64 = 0, // so many of the first players have a network that lets no UDP through
+    pub windows: u64 = 0, // so many of the first players have a window, and whoever plays them drives them
     priv offsets: Vec<u64> = [],
     priv lines: Vec<Option<u64>> = [], // the newest path of each guest
     priv deaf: Vec<u64> = [], // until when nothing gets through to or from them
@@ -126,7 +127,7 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
     let _ = m.host.tape.work()
     for i in 0..m.guests.len() {
         // A picture 60 times a second, each player at their own moment.
-        if (ms + i * 7) * 60 / 1000 != (ms + i * 7 - 1) * 60 / 1000 { m.pictures(i) }
+        if i >= m.windows && m.looks(i) { m.pictures(i) }
     }
     for i in 0..m.paths.len() {
         // A line on which nothing has come for ten seconds is over, whoever thought otherwise.
@@ -134,21 +135,43 @@ fn Match.step<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, words: (R) -> Vec
     }
 }
 
+/// Whether this player looks in this millisecond.
+fn Match.looks<R: Room, B: Bot, S: Shop>(m: Match<R, B, S>, i: u64) -> bool { (m.now / MS + i * 7) * 60 / 1000 != (m.now / MS + i * 7 - 1) * 60 / 1000 }
+
 fn Match.pictures<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
     let there = m.guest_now(i)
-    if m.guests[i].calls(there) {
-        // The old line says goodbye, if that gets through.
-        if m.lines[i] is .Some(old) { if m.paths[old - 1].open { m.post(old, true, 253, std.bytes.Bytes.new(), 1) } }
-        let whole = m.guests[i].plain
-        m.paths.push(Path { guest: i, whole, said: m.now })
-        let id = m.paths.len()
-        m.lines[i] = .Some(id)
-        m.guests[i].dialed(there)
-        // The greetings of both computers take one way there and back, over a WebSocket three.
-        m.post(id, true, 254, std.bytes.Bytes.new(), if whole { 5 } else { 1 })
-    }
+    if m.guests[i].calls(there) { m.dials(i) }
     m.guests[i].frame(there)
     m.drains(i)
+}
+
+fn Match.dials<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
+    m.hangs(i)
+    let whole = m.guests[i].plain
+    m.paths.push(Path { guest: i, whole, said: m.now })
+    let id = m.paths.len()
+    m.lines[i] = .Some(id)
+    m.guests[i].dialed(m.guest_now(i))
+    // The greetings of both computers take one way there and back, over a WebSocket three.
+    m.post(id, true, 254, std.bytes.Bytes.new(), if whole { 5 } else { 1 })
+}
+
+/// The old line says goodbye, if that gets through.
+fn Match.hangs<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
+    if m.lines[i] is .Some(old) { if m.paths[old - 1].open { m.post(old, true, 253, std.bytes.Bytes.new(), 1) } }
+}
+
+/// One step of a player with a window. `play` is their world: it is given the message and answers with its request.
+pub fn Match.window<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64, mut p: Player, play: ([u32]) -> Vec<u32>) {
+    let there = m.guest_now(i)
+    if p.fetches(there) { if m.host.ticket(1000 + i.to_u32(), m.now) is .Some(ticket) { p.invited(mut m.guests[i], ticket) } }
+    if p.calls(mut m.guests[i], there) { m.dials(i) }
+    let news: Vec<u32> = []
+    p.before(mut m.guests[i], there, mut news)
+    let answer = play(news)
+    p.after(mut m.guests[i], answer, there)
+    m.drains(i)
+    if p.closes(m.guests[i], there) { m.hangs(i); m.lines[i] = .None }
 }
 
 fn Match.drains<R: Room, B: Bot, S: Shop>(mut m: Match<R, B, S>, i: u64) {
