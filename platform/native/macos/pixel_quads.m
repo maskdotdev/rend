@@ -49,8 +49,9 @@ static dispatch_group_t answered; // The asking thread owns the drawable until i
 static id<CAMetalDrawable> drawable;
 static enum { NO_REQUEST, ASKED, WAITING_FOR_LIST, DEFERRED, LATE } request; // A request can outlive several refreshes.
 static bool surface_ready; // Acquiring a surface and using it before the deadline are separate events.
+enum { FAST_MISS = 16, FULL_PRESSURE = 80 };
 static unsigned surface_pressure, quiet_left, quiet_goal;
-static double fast_period; // Only on displays faster than 80 Hz.
+static double present_by; // Three periods from the start of this callback, only above 80 Hz.
 static double checked; // Submission whose reported presentation can still postpone a reduction.
 static double reduced; // Last reduction on this active layer. Growth and trimming clear it.
 static dispatch_block_t pending_draw;
@@ -595,7 +596,8 @@ void quads_ask(CAMetalLayer *layer) {
 
 double quads_deadline(double timestamp, double target, double arrived, bool first) {
     const double interval = target - timestamp;
-    fast_period = interval > 0 && interval < 1.0 / 80 ? interval : 0;
+    // The surface is already in use while we prepare and submit the picture.
+    present_by = interval > 0 && interval < 1.0 / 80 ? arrived + 3 * interval : 0;
     if (request && request != ASKED) return arrived;
     const double period = MIN(interval, 1.0 / 60.0); // A display slowdown must not lengthen the stall.
     // Opening or resuming has no prefetch. Give the first picture its usual startup allowance.
@@ -621,7 +623,12 @@ static void missed_surface(void) {
     // A late surface counts once no matter how many refreshes the request outlives.
     // At 120 Hz, three misses every 24 submissions would erase their own pressure
     // between bursts. Give each initial miss the same weight in time as at 60 Hz.
-    surface_pressure += fast_period && !quiet_left && !trying_two() ? 16 : 8;
+    const bool fast = present_by && !quiet_left && !trying_two();
+    // A deferred request has already cost a refresh with a free list. If a
+    // whole previous miss remains (one point spent on its submission), open
+    // the third surface now. A short acquisition timeout alone is weaker evidence.
+    if (fast && request == DEFERRED && surface_pressure >= FAST_MISS - 1) surface_pressure = FULL_PRESSURE;
+    surface_pressure += fast ? FAST_MISS : 8;
     request = LATE;
 }
 
@@ -633,8 +640,8 @@ static void size_pool(CAMetalLayer *layer) {
     // recent reduction, two consecutive misses (8 - 1 each) are enough to
     // restore it. One stalled request still counts once, however long it lasts.
     const bool trial = trying_two();
-    if (surface_pressure > 80 || (trial && surface_pressure >= 14)) {
-        surface_pressure = 80;
+    if (surface_pressure > FULL_PRESSURE || (trial && surface_pressure >= 14)) {
+        surface_pressure = FULL_PRESSURE;
         if (layer.maximumDrawableCount < 3) {
             layer.maximumDrawableCount = 3;
             // If the smaller pool immediately fell behind, back off before trying again.
@@ -752,11 +759,11 @@ uint32_t *quads_list(CAMetalLayer *layer, double seconds) {
 // No wait, retained drawable, or callback on the ordinary two-surface path.
 static void sample_display(id<CAMetalDrawable> next) {
     const double start = checked = sent;
-    const double late = start + 3 * fast_period;
+    const double late = present_by;
     void (^report)(id<MTLDrawable>) = ^(id<MTLDrawable> frame) {
         if (frame.presentedTime < late) return;
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (checked == start && fast_period && quiet_left) quiet_left = quiet_goal;
+            if (checked == start && present_by && quiet_left) quiet_left = quiet_goal;
         });
     };
 #ifdef REND_QA
@@ -777,7 +784,7 @@ bool quads_show(char error[512]) {
         if (quads_receipt && !receipt(work, next, error)) return false;
 #endif
         sent = CACurrentMediaTime();
-        if (quiet_left == 16 && fast_period) sample_display(next);
+        if (quiet_left == 16 && present_by) sample_display(next);
 #ifdef REND_QA
         if (resuming) ++quads_delays.resumed;
         if (quads_watch) quads_watch(work, next);

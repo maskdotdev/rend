@@ -218,11 +218,12 @@ static void clusters(int hz) {
 @end
 
 static int samples;
-static double delivery;
+static double callback_start, delivery;
 static void report_sample(double submission, void (^report)(id<MTLDrawable>)) {
     ++samples;
     Sample *item = [Sample new];
-    item.presentedTime = submission + delivery;
+    (void)submission;
+    item.presentedTime = callback_start + delivery;
     report((id<MTLDrawable>)item);
 }
 
@@ -233,13 +234,45 @@ static bool delivered(void) {
     return heard;
 }
 
-static bool ready_frame(void) {
-    quads_deadline(0, 1.0 / 120, 0, false);
+static bool ready_frame(int hz) {
+    // Account for work between the start of a refresh and the submission.
+    callback_start = CACurrentMediaTime() - 0.125 / hz;
+    quads_deadline(0, 1.0 / hz, callback_start, false);
     [display free];
     if (!show(0.5)) return false;
     [finishing waitUntilCompleted];
     finishing = nil;
     return true;
+}
+
+// A request which only resumes after its cutoff has already cost a refresh.
+// Hold the drawing list free so that the display is the only cause.
+static bool expired_offer(int hz, int extra) {
+    quads_deadline(0, 1.0 / hz, 0, false);
+    __block bool answered = false;
+    for (int i = 0; i <= extra; ++i)
+        if (!quads_defer(display, DBL_MAX, ^{ answered = true; })) return false;
+    [display free];
+    for (int i = 0; i < 500 && !answered; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, false);
+    if (!answered || quads_defer(display, DBL_MAX, ^{}) || !show(0)) return false;
+    [finishing waitUntilCompleted];
+    finishing = nil;
+    return true;
+}
+
+static void repeated_expiry(int hz) {
+    quads_watch = remember;
+    bool ok = quads_trim(true, CACurrentMediaTime());
+    for (int i = 0; ok && i < 4; ++i) {
+        ok = expired_offer(hz, i == 0 ? 6 : 0) && display.maximumDrawableCount == 2;
+        for (int j = 0; ok && j < 19; ++j) ok = ready_frame(hz);
+    }
+    expect(ok, "one expired offer in twenty keeps two surfaces");
+    ok = ok && expired_offer(hz, 0) && display.maximumDrawableCount == 2 && expired_offer(hz, 0);
+    if (hz > 80) expect(ok && display.maximumDrawableCount == 3, "two lost refreshes waiting for successive surfaces open a third");
+    else expect(ok && display.maximumDrawableCount == 2, "two lost refreshes keep the smaller pool at 80 Hz and below");
+    quads_watch = NULL;
+    if (display.maximumDrawableCount == 3) quiet_display();
 }
 
 static void steady_layer(void) {
@@ -250,13 +283,15 @@ static void steady_layer(void) {
     int n = 0;
     while (n < 480 && display.maximumDrawableCount == 3) {
         const int checked = samples;
-        if (!ready_frame() || (samples != checked && !delivered())) { ok = false; break; }
+        if (!ready_frame(120) || (samples != checked && !delivered())) { ok = false; break; }
+        // Three periods from callback arrival can be just under three from submission.
+        if (samples == 1) delivery = 3.01 / 120;
         if (++n == 320) {
             expect(samples >= 2 && samples < 5, "a busy compositor is sampled sparsely");
             delivery = 2.5 / 120;
         }
     }
-    expect(ok && n > 320, "three refreshes in flight keep the third surface even when both lists are free");
+    expect(ok && n > 320, "a presentation three periods after the callback still needs the third surface");
     expect(n < 480 && display.maximumDrawableCount == 2, "prompt presentations let the player retire the extra surface");
     quads_sample = NULL;
     quads_watch = NULL;
@@ -276,7 +311,7 @@ static void unanswered(bool hide) {
     quads_sample = postpone;
     quads_watch = remember;
     int left = 360;
-    while (!late_report && --left) if (!ready_frame()) break;
+    while (!late_report && --left) if (!ready_frame(120)) break;
     bool ok = late_report != nil;
     if (ok && hide) {
         ok = quads_trim(true, CACurrentMediaTime());
@@ -285,7 +320,7 @@ static void unanswered(bool hide) {
         late_report((id<MTLDrawable>)item);
         ok = delivered() && ok;
     }
-    for (int i = 0; ok && i < 32 && display.maximumDrawableCount == 3; ++i) ok = ready_frame();
+    for (int i = 0; ok && i < 32 && display.maximumDrawableCount == 3; ++i) ok = ready_frame(120);
     expect(ok && display.maximumDrawableCount == 2,
            hide ? "a report from before a hide cannot delay recovery" : "recovery never waits for a missing presentation");
     late_report = nil;
@@ -453,6 +488,9 @@ int main(int argc, char **argv) {
         steady_layer();
         unanswered(false);
         unanswered(true);
+        for (int hz = 30; hz <= 120; hz *= 2) repeated_expiry(hz);
+        repeated_expiry(80);
+        repeated_expiry(90);
         quads_deadline(0, 1.0 / 60, 0, false);
         expired_surfaces();
         quiet_display();
