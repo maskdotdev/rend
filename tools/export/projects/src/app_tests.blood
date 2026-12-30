@@ -59,9 +59,9 @@ test "a Mac app that cannot exist is refused" {
         (r#"{"pieces":{"tiles":[{"address":"http://example.org/{z}"}]}}"#, "{}", "The Mac player needs an address in pieces.tiles that begins with https:// and has only ASCII letters, and not 'http://example.org/{z}'. Give the whole address, or use --target web."),
         (r#"{"pieces":{"tiles":[{"address":"https://example.org/{z}"},{"address":"http://127.0.0.1:81/{z}"}]}}"#, "{}", "version 1"),
         (r#"{"pieces":{}}"#, r#"{"preview":true}"#, "version 1"),
-        (r#"{"pieces":{}}"#, r#"{"updates":true}"#, "The Mac update trial cannot show painted pieces yet. Use --target web."),
+        (r#"{"pieces":{}}"#, r#"{"updates":true}"#, "version 1"),
         (r#"{"pieces":{}}"#, "{}", "version 1"),
-        (r#"{"library":{}}"#, r#"{"updates":true}"#, "The Mac update trial cannot show a library yet. Use --target web."),
+        (r#"{"library":{}}"#, r#"{"updates":true}"#, "version 1"),
         (r#"{"library":{}}"#, "{}", "version 1"),
     ]
     for one in cases { assert app_told(one.0, one.1) == one.2 }

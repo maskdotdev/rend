@@ -1281,8 +1281,9 @@ export function createPieces(config, ask, redraw, card) {
   let courier // brings the tiles
   let world, desk, buffer, act, gl, colors, soft, white, spent = 0, last = 0, sent = 0, list = 0
 
-  function warn(message) {
-    if (!warned.has(message)) console.warn("Painted pieces: " + message)
+  // An error is the game's fault, and the trial of a release goes by it.
+  function warn(message, kind = "warn") {
+    if (!warned.has(message)) console[kind]("Painted pieces: " + message)
     warned.add(message)
   }
 
@@ -1332,7 +1333,7 @@ export function createPieces(config, ask, redraw, card) {
 
   function ended(index, failed, ticket = painters[index].ticket) {
     if (painters[index]) painters[index].ticket = 0
-    if (failed) { warn(failed); jobs.delete(ticket) }
+    if (failed) { warn(failed, "error"); jobs.delete(ticket) }
     ask("rend_desk_ended", desk, 1, index, ticket, failed ? 1 : 0, now())
     work()
   }

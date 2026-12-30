@@ -421,7 +421,11 @@ To sign a page that you already exported and tested, use `./rend ota game sign f
 
 With the window open, edit the game and run the sign command again in a second terminal. The running launcher follows the feed. A closed client can take the latest offer with `activate`. Look for the installed sequence in `status`. A signed offer alone does not mean the client started it.
 
-Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. The Mac checks a surface held by the compositor or copies a Metal drawable and waits for confirmation that it appeared. A browser can discard its WebGL drawing buffer after presentation. In that case the trial also checks the displayed canvas, by itself at the expected size. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available. After two or more releases, offer the first again under a new sequence with the following commands.
+Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. The Mac checks a surface held by the compositor or copies a Metal drawable and waits for confirmation that it appeared. A browser can discard its WebGL drawing buffer after presentation. In that case the trial also checks the displayed canvas, by itself at the expected size. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available.
+
+A release may bring another [painter](drawing.md#paint-parts-of-the-picture), other pictures for a [library](drawing.md#show-pictures-by-name) or other settings for them. Its trial also fails when a painter fails or when a rule stops while it says what a piece needs. A tile that does not arrive fails no trial, because that can be the fault of the network.
+
+After two or more releases, offer the first again under a new sequence with the following commands.
 
 ```sh
 ./rend ota game rollback foxfire 1
@@ -430,11 +434,11 @@ Each trial runs the exact installed files with a copy of the current save. It mu
 
 An update copies every file that the installed release or the one before it already holds, and fetches the rest. Each copy must have the signed size and hash, so a damaged one is fetched again. A web release is one HTML file, so any change fetches the whole page. On the Mac a new asset pack also fetches the executable and the bundle's seal, because the app's signature covers the pack.
 
-An interrupted download leaves the installed game and its save alone. The next attempt fetches everything that changed from the start, including files that had already arrived. No file may exceed 16 MiB. `play` tries again by itself, and `activate` tries once each time you run it. An update that failed its trial, or was cut off during it, is not tried again on that installation. Sign a new release instead. A Mac trial whose window was hidden, for example behind another app in full screen, does not count as a failure. Try it again when the screen is free.
+An interrupted download leaves the installed game and its save alone. The next attempt fetches everything that changed from the start, including files that had already arrived. No file may exceed 16 MiB, so a page or a Mac app with a larger library cannot be signed. `play` tries again by itself, and `activate` tries once each time you run it. An update that failed its trial, or was cut off during it, is not tried again on that installation. Sign a new release instead. A Mac trial whose window was hidden, for example behind another app in full screen, does not count as a failure. Try it again when the screen is free.
 
 A new application identity, resolution, save key, input mapping or set of player capabilities needs a new installation. Use a separate `--dir` for that installation from `create` onward. Changes to system integrations require rebuilding the player. These commands do not distribute games to other devices.
 
-`./tools/check-updates` repeats the failure and recovery tests in disposable folders. Foxfire and Riftfall each go through six releases, two broken on purpose. On Apple silicon the same games also run as Mac apps, which `--web` leaves out. The WebKit tests need the browser that `npx playwright install webkit` downloads.
+`./tools/check-updates` repeats the failure and recovery tests in disposable folders. Foxfire and Riftfall each go through six releases, two broken on purpose. A test game with painted pieces does the same, and one with a library is updated and rolled back. On Apple silicon the same games also run as Mac apps, which `--web` leaves out. The WebKit tests need the browser that `npx playwright install webkit` downloads.
 
 ### Try an update in Foxfire
 

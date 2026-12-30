@@ -86,7 +86,7 @@ existing formats.
 
 ## Show pictures by name
 
-*Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` and `./rend check` show a library. `./rend dev` exchanges the rules while the game runs, after which its pictures come again. It asks for a restart when a picture changed. The portable player has a library where it has [painted pieces](#paint-parts-of-the-picture). The packages for Windows and Android were built and opened so far, but not played.*
+*Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` and `./rend check` show a library. `./rend dev` exchanges the rules while the game runs, after which its pictures come again. It asks for a restart when a picture changed. A [signed update](pixels.md#test-a-signed-update-locally) may bring other pictures. The portable player has a library where it has [painted pieces](#paint-parts-of-the-picture). The packages for Windows and Android were built and opened so far, but not played.*
 
 Creatures, items and portraits often come in hundreds, and a picture needs only a few of them. Put each into a file of its own, in one folder of the game, and name the folder in `export.json`.
 
@@ -131,7 +131,8 @@ A player opens a picture when the game first shows it, and keeps it until anothe
 
 *Under construction. A page, the Mac player, the portable player and the pictures of `./rend replay` show pieces, also those from
 [tiles](#pieces-from-the-tiles-of-a-server). `./rend dev` exchanges the rules while the game runs, after which its pieces are painted
-again. It asks for a restart when the painter or its files changed. The portable player has pieces on macOS, Linux, iOS, Android and
+again. It asks for a restart when the painter or its files changed. A [signed update](pixels.md#test-a-signed-update-locally) may bring another
+painter. The portable player has pieces on macOS, Linux, iOS, Android and
 Windows with an x64 processor, where the computer that exports can compile for the target. An Android package with tiles was played in an emulator with Android 9 so far.
 The packages for Windows were built and opened, but not played.*
 

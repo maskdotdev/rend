@@ -6,7 +6,7 @@ namespace projects
 /// One change of a file in a game's folder. A broken one lists words of which the reason for its refusal has one.
 priv struct RealEdit { file: str, from: str, to: str, why: Vec<str> = [] }
 
-priv struct RealGame { name: str, save: Option<u64>, code: RealEdit, art: RealEdit, badCode: RealEdit, badArt: RealEdit }
+priv struct RealGame { name: str, folder: str = "examples", save: Option<u64>, code: RealEdit, art: RealEdit, badCode: RealEdit, badArt: RealEdit }
 
 priv const REAL_SHADER: [str; 3] = ["shader", "compile", "stage.frag"]
 
@@ -27,6 +27,20 @@ priv fn real_game(name: str) -> RealGame {
             badArt: RealEdit {
                 file: "forest.frag", from: "vec4 lantern(vec2 uv){", to: "#error broken forest shader\nvec4 lantern(vec2 uv){", why: REAL_SHADER.to_vec(),
             },
+        },
+        // The program that paints its pieces is a part of every release. A trial also ends when it fails, or when a rule cannot order a piece.
+        "museum" => RealGame {
+            name: name.clone(), folder: "tests/games", save: .None,
+            code: RealEdit { file: "src/museum.blood", from: "0x3a2c24ff", to: "0x204060ff" },
+            art: RealEdit { file: "painter/src/painter.blood", from: "full * (28 + ", to: "full * (20 + " },
+            badCode: RealEdit { file: "src/museum.blood", from: "p.place.to_i32() / ROWS / IN_ROOM", to: "p.place.to_i32() / (w.x - w.x) / IN_ROOM", why: ["division", "unreachable"] },
+            badArt: RealEdit { file: "painter/src/painter.blood", from: "if given.data.len() != 3 { return .Failed }", to: "if given.data.len() == 3 { return .Failed }", why: ["ainter"] },
+        },
+        // Pictures by name, which only the test below changes.
+        "album" => RealGame {
+            name: name.clone(), folder: "tests/games", save: .None,
+            code: RealEdit { file: "src/album.blood", from: "0x3a4c44ff", to: "0x204060ff" },
+            art: RealEdit { file: "", from: "", to: "" }, badCode: RealEdit { file: "", from: "", to: "" }, badArt: RealEdit { file: "", from: "", to: "" },
         },
         // The save is a bank of 219 shards. Its art edits change the page behind the title and damage the table of prepared sprites.
         _ => RealGame {
@@ -59,12 +73,14 @@ priv fn real_new(name: str, target: str) -> Rehearsal needs { std.sys.Fs, std.sy
     it.dir = "${it.tree}/.rend/updates/$name"
     it.installed = "${it.dir}/installed/$target"
     // Nothing may meet the installed game of the same name, such as its preferences.
-    let file = "${it.tree}/examples/$name/export.json"
+    let file = "${real_folder(it)}/export.json"
     let project = std.json.Value.parse(path_read(file)?) ?? fail Invalid { message: "$file is no JSON" }
     let id = explain_text(project, "id")
     let _ = real_edit(it, RealEdit { file: "export.json", from: "\"id\": \"$id\"", to: "\"id\": \"$id.scratch\"" })?
     it
 }
+
+priv fn real_folder(it: Rehearsal) -> str { "${it.tree}/${it.game.folder}/${it.game.name}" }
 
 priv fn real_end(move it: Rehearsal) needs { std.sys.Fs } {
     let Rehearsal { temp, .. } = move it
@@ -73,7 +89,7 @@ priv fn real_end(move it: Rehearsal) needs { std.sys.Fs } {
 
 /// Changes one place and returns the text from before.
 priv fn real_edit(it: Rehearsal, change: RealEdit) -> str needs { std.sys.Fs } fails { Invalid } {
-    let path = "${it.tree}/examples/${it.game.name}/${change.file}"
+    let path = "${real_folder(it)}/${change.file}"
     let text = path_read(path)?
     if text.split(change.from).len() != 2 { fail Invalid { message: "${change.file} no longer has one ${change.from}" } }
     build_write(path, text.replace(change.from, change.to))?
@@ -82,7 +98,7 @@ priv fn real_edit(it: Rehearsal, change: RealEdit) -> str needs { std.sys.Fs } f
 
 /// Runs the public command. A refused release ends with 1 and still says why.
 priv fn real_rend(it: Rehearsal, args: Vec<str>) -> (std.json.Value, i64) needs { std.sys.Process } fails { Invalid } {
-    let words: Vec<str> = ["ota", "game", args[0].clone(), it.game.name.clone()]
+    let words: Vec<str> = ["ota", "game", args[0].clone(), real_folder(it)]
     for arg in args[1..] { words.push(arg.clone()) }
     words.push("--json")
     let tries: u32 = 0
@@ -133,7 +149,7 @@ priv fn real_breaks(it: Rehearsal, change: RealEdit, sequence: u64) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
     let before = real_edit(it, change)?
     real_sign(it, sequence)?
-    build_write("${it.tree}/examples/${it.game.name}/${change.file}", before)?
+    build_write("${real_folder(it)}/${change.file}", before)?
     let (said, status) = real_rend(it, ["activate", "--target", it.target.clone()])?
     let reason = explain_text(said, "reason")
     let known = false
@@ -220,7 +236,7 @@ priv fn real_mac(name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     let it = real_play(name, "macos")?
     defer real_end(move it)
     // The app that players get from ./rend export cannot do any of this.
-    let made = build_run("${it.tree}/rend", ["export", name.clone(), "--target", "macos", "--version", "1", "--out", "${it.tree}/made", "--json"], it.tree)?
+    let made = build_run("${it.tree}/rend", ["export", real_folder(it), "--target", "macos", "--version", "1", "--out", "${it.tree}/made", "--json"], it.tree)?
     if made.status != 0 { fail Invalid { message: made.err } }
     let artifact = explain_text(player_items(std.json.Value.parse(made.out) ?? .Null, "exports")[0], "artifact")
     let opened = build_run("/usr/bin/ditto", ["-x", "-k", artifact, "${it.tree}/opened"], it.tree)?
@@ -290,3 +306,44 @@ test "real updates: foxfire on a Mac" { provide { std.sys.Host } { assert real_s
 @target(os: "macos")
 @timeout(ms: 600000)
 test "real updates: riftfall on a Mac" { provide { std.sys.Host } { assert real_said("riftfall", "macos") == "" } }
+
+@tag("browser")
+@timeout(ms: 600000)
+test "real updates: painted pieces in a browser" { provide { std.sys.Host } { assert real_said("museum", "web") == "" } }
+
+@tag("app")
+@target(os: "macos")
+@timeout(ms: 600000)
+test "real updates: painted pieces on a Mac" { provide { std.sys.Host } { assert real_said("museum", "macos") == "" } }
+
+/// A release with other rules and another picture under the same name, and the way back.
+priv fn real_album(target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Invalid, Unshown } {
+    let it = real_new("album", target)?
+    defer real_end(move it)
+    let _ = real_rend(it, ["create"])?
+    real_sign(it, 1)?
+    let first = real_works(it, "0 installed 1/1 -")?
+    let _ = real_edit(it, it.game.code)?
+    let covers = "${real_folder(it)}/pictures/covers"
+    let _ = app_run("/bin/cp", ["$covers/book-1.png", "$covers/book-0.png"], "/")?
+    real_sign(it, 2)?
+    if real_works(it, "0 updated 2/2 -")? == first { fail Invalid { message: "an edit did not reach the build" } }
+    let _ = real_rend(it, ["rollback", "1"])?
+    if real_works(it, "0 withdrawn 3/3 -")? != first { fail Invalid { message: "the rollback did not bring release 1 back" } }
+}
+
+priv fn real_album_said(target: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    try { real_album(target)?; "" } catch {
+        Invalid { message } => message
+        Unshown { message } => "not shown: $message"
+    }
+}
+
+@tag("browser")
+@timeout(ms: 600000)
+test "real updates: pictures by name in a browser" { provide { std.sys.Host } { assert real_album_said("web") == "" } }
+
+@tag("app")
+@target(os: "macos")
+@timeout(ms: 600000)
+test "real updates: pictures by name on a Mac" { provide { std.sys.Host } { assert real_album_said("macos") == "" } }
