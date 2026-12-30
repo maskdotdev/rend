@@ -20,9 +20,9 @@ priv fn shade_vertex(parts: [(str, str)]) -> str fails { Invalid } {
             fail Invalid { message: "${r.files[0]}: ${host.name} must be ${if host.flat { "a flat" } else { "a smooth" }} ${host.kind}" }
         }
         for k in 0..v.of.n {
-            let part = if v.of.n == 1 { host.name.clone() } else { "${host.name}[$k]" }
-            given = if host.flat { "$given    vertex_flat(c.${host.name}_$k.lane(2) == c.${host.name}_$k.lane(3))?\n    p.$part = c.${host.name}_$k.lane(3)\n" }
-                else { "$given    let ${host.name}_$k = vertex_smooth(c.${host.name}_$k, wide, high)?\n    p.$part = ${host.name}_$k.0\n    p.${host.name}_dx[$k] = ${host.name}_$k.1\n    p.${host.name}_dy[$k] = ${host.name}_$k.2\n" }
+            let place = if v.of.n == 1 { "" } else { "[$k]" }
+            given = if host.flat { "$given    vertex_flat(c.${host.name}_$k.lane(2) == c.${host.name}_$k.lane(3))?\n    p.${host.name}$place = c.${host.name}_$k.lane(3)\n" }
+                else { "$given    let ${host.name}_$k = vertex_smooth(c.${host.name}_$k, wide, high)?\n    p.${host.name}$place = ${host.name}_$k.0\n    p.${host.name}_dx[$k] = ${host.name}_$k.1\n    p.${host.name}_dy[$k] = ${host.name}_$k.2\n" }
         }
     }
     let fields = ""
