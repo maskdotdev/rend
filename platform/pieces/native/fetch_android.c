@@ -3,14 +3,20 @@
 #include <SDL3/SDL_system.h>
 #include <jni.h>
 
+enum { READS = 16384 }; // bytes at once
+
 static jclass tiles;
 static jmethodID start, stop, end_all;
 
 static jboolean add(JNIEnv *env, jclass of, jlong tile, jbyteArray bytes, jint size) {
     (void)of;
-    jbyte *at = (*env)->GetPrimitiveArrayCritical(env, bytes, NULL);
-    const bool room = at && tile_add((Tile *)(intptr_t)tile, at, (size_t)size);
-    if (at) (*env)->ReleasePrimitiveArrayCritical(env, bytes, at, JNI_ABORT);
+    jbyte part[READS];
+    bool room = true;
+    for (jint at = 0; room && at < size; at += READS) {
+        const jint some = size - at < READS ? size - at : READS;
+        (*env)->GetByteArrayRegion(env, bytes, at, some, part);
+        room = tile_add((Tile *)(intptr_t)tile, part, (size_t)some);
+    }
     return room;
 }
 
@@ -33,7 +39,7 @@ bool fetch_open(void) {
     const JNINativeMethod own[] = {{"add", "(J[BI)Z", (void *)add}, {"end", "(JI)V", (void *)end}};
     jclass found = (*env)->FindClass(env, "org/rend/game/Tiles");
     if (found && !(*env)->RegisterNatives(env, found, own, 2)) {
-        start = (*env)->GetStaticMethodID(env, found, "start", "(JILjava/lang/String;I)V");
+        start = (*env)->GetStaticMethodID(env, found, "start", "(JILjava/lang/String;II)V");
         stop = start ? (*env)->GetStaticMethodID(env, found, "stop", "(I)V") : NULL;
         end_all = stop ? (*env)->GetStaticMethodID(env, found, "close", "()V") : NULL;
         if (end_all) tiles = (*env)->NewGlobalRef(env, found);
@@ -45,7 +51,7 @@ bool fetch_open(void) {
 void fetch_start(Tile *tile, uint32_t ticket, const char *address) {
     JNIEnv *env = SDL_GetAndroidJNIEnv();
     jstring text = (*env)->NewStringUTF(env, address);
-    if (text) (*env)->CallStaticVoidMethod(env, tiles, start, (jlong)(intptr_t)tile, (jint)ticket, text, (jint)FETCH_SECONDS);
+    if (text) (*env)->CallStaticVoidMethod(env, tiles, start, (jlong)(intptr_t)tile, (jint)ticket, text, (jint)FETCH_SECONDS, (jint)FETCH_REFUSAL);
     if (text) (*env)->DeleteLocalRef(env, text);
     if (failed(env)) tile_end(tile, 0);
 }

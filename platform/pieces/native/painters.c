@@ -50,7 +50,7 @@ static void tell(Artist *me, uint32_t rows, bool soft, bool ended, const char *f
 static bool lay(Artist *me, size_t *size) {
     size_t all = 0;
     for (uint32_t i = 0; i < me->job.tiled; i++) all += me->tiles[i].size;
-    if (all > me->held) {
+    if (all > me->held || (all && me->held > 1 << 20 && me->held / 4 > all)) { // One large piece does not keep its memory for ever.
         free(me->tiled);
         me->tiled = malloc(all);
         me->held = me->tiled ? all : 0;

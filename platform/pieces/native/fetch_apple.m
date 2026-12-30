@@ -6,6 +6,8 @@
 @property NSURLSessionDataTask *task;
 @property Tile *tile; // NULL once it ended
 @property uint32_t ticket;
+@property int said;
+@property size_t refusal; // Bytes of it.
 @end
 @implementation Fetch
 @end
@@ -30,15 +32,20 @@
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response
     completionHandler:(void (^)(NSURLSessionResponseDisposition))go {
     (void)session;
-    const NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-    if (status != 200) [self end:task status:(int)status];
-    go(status == 200 ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
+    Fetch *fetch = [self of:task];
+    fetch.said = [response isKindOfClass:NSHTTPURLResponse.class] ? (int)((NSHTTPURLResponse *)response).statusCode : 0;
+    go(fetch.said ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
 }
 
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
     (void)session;
     Fetch *fetch = [self of:task];
     if (!fetch) return;
+    if (fetch.said != 200) {
+        fetch.refusal += data.length;
+        if (fetch.refusal > FETCH_REFUSAL) [task cancel];
+        return;
+    }
     __block bool room = true;
     [data enumerateByteRangesUsingBlock:^(const void *bytes, NSRange range, BOOL *stop) {
         room = tile_add(fetch.tile, bytes, range.length);
@@ -52,7 +59,8 @@
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     (void)session;
-    [self end:task status:error ? 0 : 200];
+    const int said = [self of:task].said;
+    [self end:task status:error && said == 200 ? 0 : said];
 }
 
 - (void)URLSession:(NSURLSession *)session didBecomeInvalidWithError:(NSError *)error {
@@ -102,6 +110,7 @@ void fetch_stop(uint32_t ticket) {
 }
 
 void fetch_close(void) {
+    if (!session) return;
     [session invalidateAndCancel];
     dispatch_semaphore_wait(fetches.gone, DISPATCH_TIME_FOREVER);
     session = nil;

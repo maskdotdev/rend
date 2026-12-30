@@ -5,12 +5,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 enum { MOST = 1024 + 256, ADDRESS = 4096, FIRST = 16384 }; // The desk knows 1,024, and some that it gave up wait to be forgotten.
+enum { STACK = 8 << 20 }; // Bytes.
 enum { DAMAGED = 0xffffffff, FLOOD = 0xfffffffe }; // What rend_unpack answers.
 
 struct Tile {
-    Tile *next; // among those that arrived
+    Tile *next; // among those that arrived, or before that among those that are still packed
     uint32_t ticket, most, size, room, held; // `held` belongs to the thread of the host.
     int status;
     bool large;
@@ -24,6 +28,10 @@ static Tile *tiles[MOST]; // NULL while it is on its way
 static struct { Tile *tiles[PAINTER_TILES]; unsigned count; } lent[PAINTERS];
 static pthread_mutex_t door = PTHREAD_MUTEX_INITIALIZER;
 static Tile *first, **last = &first;
+static Tile *packed, **end = &packed;
+static pthread_cond_t moved = PTHREAD_COND_INITIALIZER; // for `packed` and `closing`
+static pthread_t thread;
+static bool started, closing;
 static Tile *heard; // taken from the list and not told yet
 static void (*wake)(void);
 static char said[80];
@@ -59,14 +67,11 @@ bool tile_add(Tile *tile, const void *bytes, size_t size) {
     return true;
 }
 
-// Some servers send packed files without saying so. Memory that nobody writes to costs nothing.
+// Memory that nobody writes to costs nothing.
 static void unpack(Tile *tile) {
-    if (tile->size < 2 || tile->bytes[0] != 0x1f || tile->bytes[1] != 0x8b) return;
     uint8_t *plain = malloc(tile->most);
-    painter_thread_enter();
     const uint32_t size = plain ? rend_unpack(tile->bytes, tile->size, plain, tile->most) : DAMAGED;
     const bool trapped = painter_last_trap_code();
-    painter_thread_leave();
     if (size == FLOOD) tile->large = true;
     else if (size == DAMAGED || trapped) tile->status = 0;
     free(tile->bytes);
@@ -75,10 +80,7 @@ static void unpack(Tile *tile) {
     tile->size = tile->large || !tile->status ? 0 : size;
 }
 
-void tile_end(Tile *tile, int status) {
-    tile->status = status;
-    if (status == 200 && !tile->large) unpack(tile);
-    else tile->size = 0;
+static void arrive(Tile *tile) {
     if (tile->room > tile->size) { // It may stay for long.
         uint8_t *less = tile->size ? realloc(tile->bytes, tile->size) : NULL;
         if (!tile->size) free(tile->bytes);
@@ -92,12 +94,77 @@ void tile_end(Tile *tile, int status) {
     if (alone) wake();
 }
 
+// One tile at a time, so that they never need the memory of many, and none that is plain waits for one that is not.
+static void *work(void *none) {
+    (void)none;
+#ifdef __APPLE__
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#elif defined(__linux__)
+    setpriority(PRIO_PROCESS, 0, 5); // Of this thread alone.
+#endif
+    pthread_mutex_lock(&door);
+    while (!closing) {
+        if (!packed) {
+            pthread_cond_wait(&moved, &door);
+            continue;
+        }
+        pthread_mutex_unlock(&door);
+        painter_thread_enter();
+        for (;;) {
+            pthread_mutex_lock(&door);
+            Tile *tile = closing ? NULL : packed;
+            if (!tile) break;
+            packed = tile->next;
+            if (!packed) end = &packed;
+            tile->next = NULL;
+            pthread_mutex_unlock(&door);
+            unpack(tile);
+            arrive(tile);
+        }
+        pthread_mutex_unlock(&door);
+        painter_thread_leave(); // It keeps no memory while it rests.
+        pthread_mutex_lock(&door);
+    }
+    pthread_mutex_unlock(&door);
+    return NULL;
+}
+
+// Some servers send packed files without saying so.
+void tile_end(Tile *tile, int status) {
+    tile->status = status;
+    if (status != 200 || tile->large) tile->size = 0;
+    if (tile->size < 2 || tile->bytes[0] != 0x1f || tile->bytes[1] != 0x8b) {
+        arrive(tile);
+        return;
+    }
+    pthread_mutex_lock(&door);
+    if (!started) {
+        pthread_attr_t how;
+        pthread_attr_init(&how);
+        pthread_attr_setstacksize(&how, STACK);
+        started = !pthread_create(&thread, &how, work, NULL);
+        pthread_attr_destroy(&how);
+    }
+    const bool goes = started;
+    if (goes) {
+        *end = tile;
+        end = &tile->next;
+        pthread_cond_signal(&moved);
+    }
+    pthread_mutex_unlock(&door);
+    if (goes) return;
+    tile->size = 0;
+    tile->status = 0;
+    arrive(tile);
+}
+
 bool tiles_open(const TileSource *from, unsigned number, void (*call)(void)) {
     sources = from;
-    count = number;
     wake = call;
     *said = 0;
-    return fetch_open();
+    if (!fetch_open()) return false;
+    count = number;
+    return true;
 }
 
 bool tiles_fetch(uint32_t ticket, uint32_t source, uint32_t z, uint32_t x, uint32_t y) {
@@ -191,6 +258,18 @@ void tiles_return(unsigned painter) {
 void tiles_close(void) {
     if (!count) return;
     fetch_close();
+    pthread_mutex_lock(&door);
+    closing = true;
+    pthread_cond_signal(&moved);
+    pthread_mutex_unlock(&door);
+    if (started) pthread_join(thread, NULL);
+    started = closing = false;
+    for (Tile *tile = packed, *next; tile; tile = next) {
+        next = tile->next;
+        leave(tile);
+    }
+    packed = NULL;
+    end = &packed;
     TileNews news;
     while (tiles_heard(&news)) {}
     for (unsigned i = 0; i < PAINTERS; i++) tiles_return(i);

@@ -13,7 +13,8 @@ typedef struct CURLM CURLM;
 typedef struct { int msg; CURL *easy; union { void *whatever; int result; } data; } CURLMsg;
 enum { GLOBAL_ALL = 3, DONE = 1, OPT_WRITEDATA = 10001, OPT_URL = 10002, OPT_AGENT = 10018, OPT_ENCODING = 10102, OPT_PRIVATE = 10103, OPT_WRITEFUNCTION = 20011,
        OPT_FOLLOW = 52, OPT_MAXREDIRS = 68, OPT_NOSIGNAL = 99, OPT_TIMEOUT = 13, OPT_REDIR = 182, REDIR_HTTPS = 2, INFO_PRIVATE = 0x100015,
-       INFO_STATUS = 0x200002, ROUND = 1000 }; // Milliseconds.
+       INFO_STATUS = 0x200002,
+       ROUND = 1000, REST = 3600000 }; // Milliseconds, also without anything to do.
 
 static struct {
     int (*global_init)(long);
@@ -36,6 +37,7 @@ typedef struct Fetch {
     Tile *tile;
     CURL *easy;
     uint32_t ticket;
+    size_t refusal; // Bytes of it.
     bool stopped;
     char address[];
 } Fetch;
@@ -50,7 +52,9 @@ static size_t body(char *bytes, size_t one, size_t size, void *of) {
     Fetch *fetch = of;
     long status = 0;
     curl.easy_getinfo(fetch->easy, INFO_STATUS, &status);
-    return status == 200 && tile_add(fetch->tile, bytes, one * size) ? one * size : 0;
+    size *= one;
+    if (status == 200) return tile_add(fetch->tile, bytes, size) ? size : 0;
+    return (fetch->refusal += size) <= FETCH_REFUSAL ? size : 0;
 }
 
 static void begin(Fetch *fetch) {
@@ -108,8 +112,8 @@ static void *work(void *none) {
             fetch = next;
         }
         if (leave) return NULL;
-        int left = 0;
-        curl.multi_perform(all, &left);
+        int left = 0, coming = 0;
+        curl.multi_perform(all, &coming);
         for (CURLMsg *said; (said = curl.multi_read(all, &left));) {
             if (said->msg != DONE) continue;
             Fetch *of = NULL;
@@ -117,7 +121,7 @@ static void *work(void *none) {
             curl.easy_getinfo(said->easy, INFO_PRIVATE, &of);
             end(of, !failed);
         }
-        curl.multi_poll(all, NULL, 0, ROUND, &left);
+        curl.multi_poll(all, NULL, 0, coming ? ROUND : REST, &left); // fetch_start and the others end it.
     }
 }
 

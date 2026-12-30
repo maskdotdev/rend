@@ -4,7 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { FETCH_SECONDS = 30 }; // for a whole answer
+enum {
+    FETCH_SECONDS = 30, // for a whole answer
+    FETCH_REFUSAL = 65536, // Bytes. A refusal is read to its end as well if it has no more, which leaves the connection to the next tile.
+};
 
 typedef struct Tile Tile;
 
@@ -19,5 +22,5 @@ void fetch_close(void);
 // For the system's side, from any thread. Only the body of a 200 is added. False when it is more than a tile may have, and then
 // the rest need not come.
 bool tile_add(Tile *tile, const void *bytes, size_t size);
-// `status` is what the server said, or 0 if its answer did not come or not whole. The tile is gone after this.
+// `status` is what the server said, or 0 if its answer did not come or not whole. The tile is gone after this, which takes no time.
 void tile_end(Tile *tile, int status);

@@ -12,13 +12,17 @@ typedef struct Fetch {
     Tile *tile;
     HINTERNET server, request; // `request` is NULL once it is closed. What still happens then is told to nobody.
     uint32_t ticket;
+    _Atomic DWORD within; // The thread that is calling WinHTTP for this request.
+    DWORD what, size; // What it was told before the call returned.
     int status; // what tile_end will hear
+    int said; // by the server
+    size_t refusal; // Bytes of it.
     ULONGLONG started;
     char bytes[READS];
 } Fetch;
 
 static HINTERNET session;
-static CRITICAL_SECTION door; // One thread may enter it again, because a call to WinHTTP can tell of its step before it returns.
+static CRITICAL_SECTION door; // One thread may enter it again, because closing a request can tell of it before it returns.
 static CONDITION_VARIABLE gone;
 static Fetch *running;
 
@@ -43,23 +47,42 @@ static void end(Fetch *fetch) {
     free(fetch);
 }
 
-// The next step, unless another thread closed the request.
-static void step(Fetch *fetch, DWORD done) {
-    EnterCriticalSection(&door);
-    HINTERNET request = fetch->request;
-    const bool goes = !request || (done == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE ? WinHttpReceiveResponse(request, NULL)
-        : WinHttpReadData(request, fetch->bytes, READS, NULL));
-    LeaveCriticalSection(&door);
-    if (!goes) shut(fetch, 0);
+static int status_of(HINTERNET request) {
+    DWORD status = 0, size = sizeof status;
+    WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size,
+        WINHTTP_NO_HEADER_INDEX);
+    return (int)status;
 }
 
-static int status_of(Fetch *fetch) {
-    DWORD status = 0, size = sizeof status;
-    EnterCriticalSection(&door);
-    if (fetch->request) WinHttpQueryHeaders(fetch->request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-        &status, &size, WINHTTP_NO_HEADER_INDEX);
-    LeaveCriticalSection(&door);
-    return (int)status;
+// What WinHTTP told, with 0 for the beginning, and the step after it. A request that is closed meanwhile takes none. The next step can be
+// done before the call returns, which is told inside of it and goes on here, so that a large tile needs no deeper stack than a small one.
+static void go(Fetch *fetch, DWORD what, DWORD size) {
+    for (;;) {
+        if (what == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR || GetTickCount64() - fetch->started > 1000 * FETCH_SECONDS) return shut(fetch, 0);
+        if (what == WINHTTP_CALLBACK_STATUS_READ_COMPLETE) {
+            if (!size) return shut(fetch, fetch->said);
+            if (fetch->said != 200) {
+                if ((fetch->refusal += size) > FETCH_REFUSAL) return shut(fetch, fetch->said);
+            } else if (!tile_add(fetch->tile, fetch->bytes, size)) return shut(fetch, 0);
+        }
+        EnterCriticalSection(&door);
+        HINTERNET request = fetch->request;
+        BOOL goes = request != NULL;
+        fetch->within = GetCurrentThreadId();
+        fetch->what = 0;
+        if (request && what == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE) goes = (fetch->said = status_of(request)) != 0;
+        if (!goes) {}
+        else if (!what) goes = WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, (DWORD_PTR)fetch);
+        else if (what == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE) goes = WinHttpReceiveResponse(request, NULL);
+        else goes = WinHttpReadData(request, fetch->bytes, READS, NULL);
+        fetch->within = 0;
+        what = fetch->what;
+        size = fetch->size;
+        LeaveCriticalSection(&door); // From here on another thread may have the fetch, unless its step was told above.
+        if (!request) return;
+        if (!goes) return shut(fetch, 0);
+        if (!what) return;
+    }
 }
 
 static void CALLBACK told(HINTERNET handle, DWORD_PTR of, DWORD what, void *info, DWORD size) {
@@ -68,16 +91,12 @@ static void CALLBACK told(HINTERNET handle, DWORD_PTR of, DWORD what, void *info
     Fetch *fetch = (Fetch *)of;
     if (!fetch) return;
     if (what == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING) end(fetch);
-    else if (what == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR || GetTickCount64() - fetch->started > 1000 * FETCH_SECONDS) shut(fetch, 0);
-    else if (what == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE) {
-        const int status = status_of(fetch);
-        if (status == 200) step(fetch, what);
-        else shut(fetch, status);
-    } else if (what == WINHTTP_CALLBACK_STATUS_READ_COMPLETE) {
-        if (!size) shut(fetch, 200);
-        else if (tile_add(fetch->tile, fetch->bytes, size)) step(fetch, what);
-        else shut(fetch, 0);
-    } else if (what == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE) step(fetch, what);
+    else if (what != WINHTTP_CALLBACK_STATUS_REQUEST_ERROR && what != WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE &&
+             what != WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE && what != WINHTTP_CALLBACK_STATUS_READ_COMPLETE) return;
+    else if (fetch->within == GetCurrentThreadId()) {
+        fetch->what = what;
+        fetch->size = size;
+    } else go(fetch, what, size);
 }
 
 bool fetch_open(void) {
@@ -140,9 +159,9 @@ void fetch_start(Tile *tile, uint32_t ticket, const char *address) {
     EnterCriticalSection(&door);
     fetch->next = running;
     running = fetch;
-    if (!begin(fetch, address)) end(fetch);
-    else if (!WinHttpSendRequest(fetch->request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, (DWORD_PTR)fetch)) shut(fetch, 0);
     LeaveCriticalSection(&door);
+    if (begin(fetch, address)) go(fetch, 0, 0);
+    else end(fetch);
 }
 
 void fetch_stop(uint32_t ticket) {
