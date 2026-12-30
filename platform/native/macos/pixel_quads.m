@@ -11,6 +11,7 @@
 #include <ImageIO/ImageIO.h>
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +52,8 @@ static unsigned pages;
 static id<MTLTexture> painted[2];
 static id<MTLSamplerState> joined; // One level, and the edge holds.
 static dispatch_group_t aside; // Copies that the card still makes.
+static double copied; // The last of them.
+static atomic_bool spoiled;
 #endif
 static NSArray<NSData *> *backgrounds; // Compressed views into the session's artwork.
 static uint32_t page;
@@ -275,6 +278,9 @@ static bool open_queue(char *error) {
 // rotation before opening another queue. Completion order across queues is not guaranteed.
 bool quads_trim(bool hidden, double now) {
     if (!hidden && now - sent < 2) return false;
+#ifdef REND_PIECES
+    if (!hidden && now - copied < 2) return false;
+#endif
     checked = reduced = 0; // A hidden or idle layer gets a fresh assessment on its return.
     pending_draw = nil;
     // A request may still own the layer, even before a trimmed queue has reopened.
@@ -485,13 +491,19 @@ id<MTLCommandBuffer> quads_aside(char error[512]) {
     }
     if (!aside) aside = dispatch_group_create();
     dispatch_group_t done = aside;
+    copied = CACurrentMediaTime();
     dispatch_group_enter(done);
     [work addCompletedHandler:^(id<MTLCommandBuffer> finished) {
-        if (finished.error) NSLog(@"%s: %@", REND_NAME, finished.error);
+        if (finished.error) {
+            NSLog(@"%s: %@", REND_NAME, finished.error);
+            atomic_store(&spoiled, true);
+        }
         dispatch_group_leave(done);
     }];
     return work;
 }
+
+bool quads_spoiled(void) { return atomic_exchange(&spoiled, false); }
 #endif
 
 static id<MTLRenderCommandEncoder> onto(id<MTLCommandBuffer> work, id<MTLTexture> target, MTLClearColor color,

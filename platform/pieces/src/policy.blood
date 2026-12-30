@@ -55,6 +55,7 @@ pub struct State {
     tiled: u32, stale: u32, // whether a piece waits for tiles, and whether anything about the pieces changed
     fixed: u32, // the bits of a version that belong to the place
     packed: u32, // PACKED_COLOR and PACKED_BESIDE
+    side: u32, // of a cell, which no piece may exceed
     busy: [u32; 4], // the ticket that each painter works on
     owner: [u32; 256], // the entry of each cell and 1, or a mark for a job
     hints: [u16; 512], // where a piece was found last, by its hash. It may be wrong
@@ -77,7 +78,7 @@ fn Entry.height(e: Entry, shrink: u32) -> u32 { std.num.max(1u32, (e.size >> 16)
 
 /// Forgets everything. One cell is always kept for what replaces a piece in view, so there have to be two. The `place`
 /// highest bits of a version say where a piece is, like its place, and not which edition of it.
-pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0, packed: u32 = 0) -> bool {
+pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0, packed: u32 = 0, side: u32 = 2048) -> bool {
     if place > 32 || cells < 2 || cells.to_u64() > CELLS || painters == 0 || painters.to_u64() > PAINTERS { return false }
     s.cells = cells
     s.painters = painters
@@ -88,6 +89,7 @@ pub fn State.open(mut s: State, cells: u32, painters: u32, place: u32 = 0, packe
     s.tiled = 0
     s.stale = 1
     s.packed = packed
+    s.side = side
     s.fixed = if place == 32 { 0xffffffff } else { ~(0xffffffff >> place) }
     s.busy = [0; 4]
     s.owner = [0; 256]
@@ -184,7 +186,8 @@ fn State.older(mut s: State, entry: u64) -> u32 {
 }
 
 /// Begins a picture with a finished list. Each quad with a piece gets the place of that piece on the card. One that is not
-/// there yet loses its size, so whatever the game drew under it stays in view. Returns false for a damaged list.
+/// there yet loses its size, so whatever the game drew under it stays in view. Returns false for a damaged list and for one with
+/// a piece that no cell has room for.
 @overflow(wrap)
 pub fn State.settle(mut s: State, mut list: [u32], now: u32) -> bool {
     s.frame += 1
@@ -200,6 +203,7 @@ pub fn State.settle(mut s: State, mut list: [u32], now: u32) -> bool {
     let entry = [0u32; 128]
     for i in 0..rows {
         let at = table + 4 * i
+        if !s.fits(list[at + 3]) { return false }
         let e = s.find(list[at], list[at + 1], list[at + 2], list[at + 3])
         entry[i] = e.to_u32()
         if e == ENTRIES { continue }
@@ -238,8 +242,11 @@ pub fn State.settle(mut s: State, mut list: [u32], now: u32) -> bool {
     true
 }
 
+fn State.fits(s: State, size: u32) -> bool { size & 0xffff <= s.side && size >> 16 <= s.side }
+
 /// A piece that the game expects to show in so many milliseconds.
 pub fn State.expect(mut s: State, painter: u32, place: u32, version: u32, size: u32, due: u32) {
+    if !s.fits(size) { return }
     let e = s.find(painter, place, version, size)
     if e == ENTRIES { return }
     if s.entries[e].ahead != s.frame || due < s.entries[e].due { s.entries[e].due = due }

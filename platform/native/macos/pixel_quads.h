@@ -28,6 +28,8 @@ bool quads_show(char error[512]);
 bool quads_stacks(id<MTLTexture> colors, id<MTLTexture> soft, char error[512]);
 // Work of the card that comes before the next picture. Commit it, or the queue is never released.
 id<MTLCommandBuffer> quads_aside(char error[512]);
+// Whether the card failed to do such work since the last question.
+bool quads_spoiled(void);
 #endif
 // Release an idle Metal queue without disturbing the last picture or a list still in use.
 // A hidden window may trim immediately. A static visible view keeps the queue warm briefly.

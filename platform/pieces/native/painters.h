@@ -19,12 +19,12 @@ typedef struct {
 // What happened since the last question. A painter that ended takes the next job.
 typedef struct { uint32_t ticket, rows; bool soft, ended; const char *failed; } PainterNews;
 
-// `files` is what pieces_packed in tools/export/projects/src/pieces_build.blood wrote, and stays until the painters are closed. One of the painters calls
-// `wake` when there is news and none was waiting.
+// `files` is what pieces_packed in tools/export/projects/src/pieces_build.blood wrote, and stays until the painters are closed. A painter that ended calls
+// `wake`, unless another did since `painters_listen`.
 bool painters_open(unsigned count, const void *files, size_t size, void (*wake)(void));
 bool painters_paint(unsigned painter, const PainterJob *job);
 void painters_stop(uint32_t ticket);
-// Begins a round of questions. News after this calls `wake` again.
+// Begins a round of questions.
 void painters_listen(void);
 bool painters_heard(unsigned painter, PainterNews *news);
 // Waits for the rows that are being painted.

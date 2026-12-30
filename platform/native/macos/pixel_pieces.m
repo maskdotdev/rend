@@ -20,10 +20,15 @@ static NSData *files;
 // `soft` is where the second values begin.
 static struct { uint32_t ticket; id<MTLBuffer> sheet; NSUInteger soft; } jobs[JOBS];
 static id<MTLBuffer> painting[PAINTERS];
-static uint32_t pack[2];
+static uint32_t pack[2], cells, packed;
 static double last, spent; // Seconds.
 
 static uint32_t milliseconds(void) { return (uint32_t)(uint64_t)(CACurrentMediaTime() * 1000); }
+
+static bool refuse(char *error, const char *why) {
+    snprintf(error, 512, "%s", why);
+    return false;
+}
 
 static unsigned job_of(uint32_t ticket) {
     unsigned i = 0;
@@ -86,7 +91,11 @@ static bool work(double began, char *error) {
             if (!to) {
                 copies = quads_aside(error);
                 to = [copies blitCommandEncoder];
-                if (!to) return false;
+                if (!to) {
+                    [copies commit]; // It counts as work until then.
+                    if (!*error) refuse(error, "could not copy the painted pieces");
+                    return false;
+                }
             }
             copy(to, act);
             if (!act[6]) continue;
@@ -108,7 +117,8 @@ static void hear(void) {
     for (unsigned i = 0; i < REND_PIECES_PAINTERS; i++) {
         if (!painters_heard(i, &news)) continue;
         if (news.failed) {
-            NSLog(@"%s: %s", REND_NAME, news.failed);
+            static const char *said; // It tries again for as long as the piece is in view.
+            if (said != news.failed) NSLog(@"%s: %s", REND_NAME, said = news.failed);
             finish(news.ticket);
         } else if (news.rows) rend_desk_painted(desk, 1, news.ticket, news.rows, news.soft);
         if (!news.ended) continue;
@@ -120,9 +130,10 @@ static void hear(void) {
 static void wake(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!desk) return;
-        char error[512];
+        char error[512] = "";
         hear();
-        work(0, error);
+        // A hidden window has no refreshes. What nobody sees can wait for them.
+        if (CACurrentMediaTime() - last < 0.25) work(0, error);
     });
 }
 
@@ -133,11 +144,6 @@ static id<MTLTexture> stack(MTLPixelFormat format, NSUInteger cells) {
     form.storageMode = MTLStorageModePrivate;
     form.usage = MTLTextureUsageShaderRead;
     return [quads_card() newTextureWithDescriptor:form];
-}
-
-static bool refuse(char *error, const char *why) {
-    snprintf(error, 512, "%s", why);
-    return false;
 }
 
 bool pieces_open(const void *of, char error[512]) {
@@ -152,23 +158,24 @@ bool pieces_open(const void *of, char error[512]) {
 #endif
     // Half bytes of a pixel, because BC4 has one.
     const uint64_t pixel = (pack[0] ? 2 : 8) + (REND_PIECES_BESIDE ? (pack[1] ? 1 : 2) : 0);
-    uint64_t cells = MIN(256, ((uint64_t)REND_PIECES_MEMORY << 21) / ((uint64_t)SIDE * SIDE * pixel));
-    for (; cells > 1; cells /= 2) {
+    cells = (uint32_t)MIN(256, ((uint64_t)REND_PIECES_MEMORY << 21) / ((uint64_t)SIDE * SIDE * pixel));
+    for (; cells > 1; cells = cells == 3 ? 2 : cells / 2) {
         stacks[0] = stack(pack[0] ? MTLPixelFormatBC7_RGBAUnorm : MTLPixelFormatRGBA8Unorm, cells);
         if (REND_PIECES_BESIDE) stacks[1] = stack(pack[1] ? MTLPixelFormatBC4_RUnorm : MTLPixelFormatR8Unorm, cells);
         if (stacks[0] && (stacks[1] || !REND_PIECES_BESIDE)) break;
         stacks[0] = stacks[1] = nil;
     }
     if (cells < 2) return refuse(error, "The graphics card has no memory for two pieces");
+    packed = (pack[0] ? 1 : 0) | (pack[1] ? 2 : 0);
     desk = calloc(1, sizeof *desk);
-    if (!desk || !rend_desk_open(desk, 1, (uint32_t)cells, REND_PIECES_PAINTERS, (pack[0] ? 1 : 0) | (pack[1] ? 2 : 0)))
+    if (!desk || !rend_desk_open(desk, 1, cells, REND_PIECES_PAINTERS, packed))
         return refuse(error, "Give pieces.memoryMiB room for at least two pieces");
     if (!painters_open(REND_PIECES_PAINTERS, files.bytes, files.length, wake)) return refuse(error, "pieces.bin is missing or damaged");
     return quads_stacks(stacks[0], stacks[1], error);
 }
 
 bool pieces_settle(uint32_t *list, uint32_t words, char error[512]) {
-    if (!rend_desk_settle(world, 1, desk, 1, list, words, milliseconds())) return refuse(error, "The game drew no valid picture");
+    if (!rend_desk_settle(world, 1, desk, 1, list, words, milliseconds())) return refuse(error, "The game drew no valid picture, or a piece that is larger than pieces.side");
     work(0, error);
     return true;
 }
@@ -176,8 +183,17 @@ bool pieces_settle(uint32_t *list, uint32_t words, char error[512]) {
 bool pieces_fill(double now, char error[512]) {
     *error = 0;
     hear();
+    if (quads_spoiled()) { // Nobody knows which rows arrived.
+        for (unsigned i = 0; i < JOBS; i++) {
+            if (!jobs[i].ticket) continue;
+            painters_stop(jobs[i].ticket);
+            finish(jobs[i].ticket);
+        }
+        rend_desk_lost(desk, 1, cells, packed);
+    }
+    // The first refresh may have begun before the picture that came without one.
     const double gap = last ? (now - last) * 1e6 : 0;
-    rend_desk_budget(desk, 1, (uint32_t)(spent * 1e6), gap < 1e9 ? (uint32_t)gap : 0, 16);
+    rend_desk_budget(desk, 1, (uint32_t)(spent * 1e6), gap > 0 && gap < 1e9 ? (uint32_t)gap : 0, 16);
     last = now;
     spent = 0;
     return work(CACurrentMediaTime(), error);

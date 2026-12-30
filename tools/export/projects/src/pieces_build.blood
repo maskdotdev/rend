@@ -84,12 +84,13 @@ priv fn pieces_tiles(p: std.json.Value, config: str) -> Vec<std.json.Value> fail
 priv fn pieces_desk(project: std.json.Value) -> str {
     let tiles = field(field(project, "pieces"), "tiles")
     let place = field(field(project, "pieces"), "placeBits").as_u64() ?? 0
-    let desk = PIECES_DESK.replace("open(cells, painters, packed)", "open(cells, painters, packed, $place)")
+    let side = field(field(project, "pieces"), "side").as_u64() ?? 0
+    let desk = PIECES_DESK.replace("open(cells, painters, packed)", "open(cells, painters, packed, $side, $place)")
     if core_empty(tiles) { return desk }
     let most = std.text.join(["${field(explain_item(tiles, i), "mostKiB").as_u64() ?? 0}u32" for i in 0..tiles.len()], ", ")
     let limit = (field(field(project, "pieces"), "tilesMiB").as_u64() ?? 0) << 10
     let text = desk.replace("pieces.Desk", "pieces.TiledDesk").replace("d[0]", "d[0].desk")
-    let text = text.replace("d[0].desk.open(cells, painters, packed, $place)", "d[0].open(cells, painters, packed, $place, [$most], $limit)")
+    let text = text.replace("d[0].desk.open(cells, painters, packed, $side, $place)", "d[0].open(cells, painters, packed, $side, $place, [$most], $limit)")
         .replace("d[0].desk.state.budget(", "d[0].budget(").replace("pieces.next<World>(r, mut d[0].desk,", "pieces.next_tiled<World>(r, mut d[0],")
     "$text$PIECES_TILED"
 }
@@ -215,7 +216,8 @@ priv fn pieces_painter(root: str, project: std.json.Value) -> Found needs { std.
     Found { name: if parts.len() > 1 { parts[1].split("\"")[0].clone() } else { "" }, home: home.clone() }
 }
 
-/// What a player's workers paint with: a module for the "web" or a library that a "native" player links beside its game.
+/// What a player's workers paint with: a module for the "web" or a library that a "native" player or that of a device links beside
+/// its game.
 priv fn kernel_pieces(root: str, project: std.json.Value, target: str = "web") -> Kernel needs { std.sys.Fs } fails { Invalid } {
     let painter = pieces_painter(root, project)?
     let (name, home) = (painter.name.clone(), painter.home.clone())
@@ -244,7 +246,9 @@ priv fn kernel_pieces(root: str, project: std.json.Value, target: str = "web") -
     let (title, entry) = ("The painter of ${explain_text(project, "title")}", "painting.rend_painter_new")
     if target == "web" { return Kernel { home: "${explain_text(project, "name")}/painter", title, files: stage.files, entry, target: target.clone(), args: [], output: "painter.wasm" } }
     let args: Vec<str> = ["--opt", "3", "--emit", "staticlib"]
-    if player_mac() { args.push("--lto"); args.push("full") }
+    let device = player_device(target)
+    if device is .Some(known) { args.push("--target"); args.push(known.triple.clone()) }
+    if if device is .Some(known) { known.lto } else { player_mac() } { args.push("--lto"); args.push("full") }
     Kernel { home: "${explain_text(project, "name")}/painter-$target", title, files: stage.files, entry, target: target.clone(), args, output: "painter.a", prefix: "painter" }
 }
 
