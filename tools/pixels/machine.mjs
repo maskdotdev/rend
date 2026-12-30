@@ -89,9 +89,10 @@ export async function fromModule(project, bytes, options) {
   if (at === 0) throw Error("Wasm allocation failed.")
   const world = connect(sized, tapeCodec(sized), game, options)
   if (project.messages?.codec) {
-    // A codec may need more memory, and the views of a machine do not survive that. It keeps nothing, so it can run beside the world.
+    // `codec` is the one for recordings. This one may need more memory, and the views of a machine do not survive that.
+    // It keeps nothing, so it can run beside the world.
     let own
-    world.codec = createCodec(project.messages.codec, () => own ??= opened(module), undefined, () => { own = undefined })
+    world.wire = createCodec(project.messages.codec, () => own ??= opened(module), undefined, () => { own = undefined })
   }
   if (!at) return world
   const { keys, width, height } = project, pressed = new Uint32Array(game.memory.buffer, at, 3)

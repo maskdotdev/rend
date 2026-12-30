@@ -662,10 +662,12 @@ export function connect({ codec, open, facts }) {
 ```
 
 - **`codec(operation, bytes)`** takes a `Uint8Array` and returns a new one that is yours, or `null` if Blood refused. Words lie in it with their lowest byte first, so `new Uint32Array(bytes.buffer)` has them.
-- **It throws** for more bytes than `input`, for another kind of argument and when the function returns more than `output` has room for. The game goes on. The message names the setting to raise.
+- **It throws** for more bytes than `input`, for another kind of argument, for bytes that were transferred away and when the function returns more than `output` has room for. The game goes on. A limit that is too small is named. Once a game has stopped, every call throws and none reaches it.
 - **It cannot reach the world.** What it read enters like everything else, through a fact, a message or an answer. A recording has only those, so a replay needs neither the server nor the codec. A token can go through a codec without entering a recording, as long as the adapter does not put it into a fact or a message. The bytes of a call stay in the memory of the page until a later call overwrites them.
 
-Test it like any other function, without a world or a socket: `codec(READ, b"7 -120 35\n", mut output)`. `./rend test GAME` runs such tests. A client in Node gets the same function from `machine(project)` and `fromModule(project, bytes)` in `tools/pixels/machine.mjs` as `client.codec(operation, bytes)`. There it runs beside the world in an instance of its own.
+**Do not ask for more room than you need.** Each call clears all of `output`, so a room of 1 MiB makes even an answer of ten bytes take about 20 µs on a PC, where 64 KiB take 1 to 2. Up to 64 KiB is right for what comes many times in a picture. The two rooms stay in memory from the first call on. A large list that the function makes on its way also makes the memory larger for as long as the page is open, so write straight into `output`.
+
+Test it like any other function, without a world or a socket: `codec(READ, b"7 -120 35\n", mut output)`. `./rend test GAME` runs such tests. A client in Node gets the same function from `machine(project)` and `fromModule(project, bytes)` in `tools/pixels/machine.mjs` as `client.wire(operation, bytes)`, since `client.codec` reads and writes recordings. There it runs beside the world in an instance of its own.
 
 [Weir](../tests/games/weir) has a whole codec with its tests, and `./tools/checks/run codec --browser` plays it against an old server. The portable and the native players have no codec, since they run no adapter.
 

@@ -84,29 +84,36 @@ export function createMessages({ words, queue }, connect, fail) {
 }
 
 // The game's own codec, for an adapter. Bytes go in and out as copies, so nobody outside gets a view of the module's memory.
-// `module` gives the exports to use now, since a reload brings others. A codec that stops leaves its module broken, so `stopped`
-// hears of it. Each call may have grown the memory, which `after` can look at.
+// `module` gives the exports to use now, since a reload brings others, or nothing when no game runs. A call that stops leaves its
+// module broken, so nothing enters that one again and `stopped` hears of it. Each call may have grown the memory, which `after`
+// can look at.
 export function createCodec({ input, output }, module, after, stopped) {
-  let owner, at;
+  let owner, at, broken;
+  function enter(game, name, ...values) {
+    try { return game[name](...values) >>> 0; }
+    catch (error) {
+      broken = game;
+      stopped?.(error);
+      throw error;
+    } finally { after?.(); }
+  }
   return (operation, bytes) => {
     if (!Number.isInteger(operation) || operation < 0 || operation > 0xffffffff) throw Error("Use a codec operation from 0 to 4294967295.");
     if (!(bytes instanceof Uint8Array)) throw Error("Pass a Uint8Array to codec.");
+    if (bytes.buffer.detached) throw Error("The bytes for the codec were transferred to somebody else.");
     if (bytes.length > input) throw Error(`The codec got ${bytes.length} bytes and takes ${input}. Raise messages.codec.input or send less.`);
     const game = module();
-    let used;
-    try {
-      if (owner !== game) {
-        at = game.blood_alloc(input + output, 16) >>> 0;
-        if (!at) throw Error("Could not allocate the codec.");
-        owner = game;
-      }
-      new Uint8Array(game.memory.buffer, at, bytes.length).set(bytes);
-      used = game.rend_codec(operation, at, bytes.length, at + input, output) >>> 0;
-    } catch (error) {
-      stopped(error);
-      throw error;
+    if (!game) throw Error("The codec has no running game.");
+    if (game === broken) throw Error("The codec has stopped.");
+    if (game !== owner) {
+      const room = enter(game, "blood_alloc", input + output, 16);
+      if (!room) throw Error("Could not allocate the codec.");
+      at = room;
+      owner = game;
     }
-    after?.();
+    // A browser that does not know `detached` refuses such bytes here, before the game sees them.
+    new Uint8Array(game.memory.buffer, at, bytes.length).set(bytes);
+    const used = enter(game, "rend_codec", operation, at, bytes.length, at + input, output);
     if (used === 0xffffffff) return null;
     if (used > output) throw Error(`The codec returned more than the ${output} bytes of messages.codec.output.`);
     return new Uint8Array(game.memory.buffer, at + input, used).slice();

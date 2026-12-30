@@ -9,5 +9,6 @@
   "keys": 1,
   "bindings": { "Space": 1 },
   "controls": { "primary": 1 },
-  "tape": { "magic": ["WEI1"], "extension": "wei" }
+  "tape": { "magic": ["WEI1"], "extension": "wei" },
+  "messages": { "words": 3, "queue": 4, "requests": 1, "facts": { "gauges": { "rows": 4, "words": 3 } } }
 }
