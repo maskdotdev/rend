@@ -1,0 +1,51 @@
+namespace coast
+
+priv const NONE: Paint = Paint { which: 0, data: 0xffffffff, effect: 0, extra: 0 }
+
+priv fn sheet(detail: rend.Detail, calm: bool = false) -> rend.Canvas {
+    let c = rend.Canvas.open()
+    c.begin(640, 360, 0)
+    c.stage(256)
+    c.choose(detail, calm)
+    c
+}
+
+test "a place, a size and a moment fit into one word" {
+    let c = sheet(.High)
+    let p = Coast { time: 5 * 512, effect: 7, extra: 9 }.over(c, 2048 * 3 + 640, -128, 128) ?? NONE
+    assert p.which == MATERIAL && p.effect == 7 && p.extra == 9
+    // The step, 8 << 4 pixels wide, 80 and 240 times 8 pixels from where the patterns begin.
+    assert p.data == 5 | 4 << 11 | 80 << 15 | 240 << 23
+    let whole = Coast {}.over(c, 0, 0, 2048) ?? NONE
+    assert whole.data == 8 << 11
+}
+
+test "one step takes two ticks and 4096 are once around" {
+    let c = sheet(.High)
+    let first = Coast {}.over(c, 0, 0, 512)
+    for (time, same) in [(1i64, true), (511, true), (512, false), (4096 * 256 - 1, false), (4096 * 256, true), (4096 * 256 * 9 + 300, true)] {
+        assert (Coast { time }.over(c, 0, 0, 512) == first) == same
+    }
+}
+
+test "calm water keeps its look and stands still, and low draws the piece alone" {
+    for (detail, which) in [(rend.Detail.High, MATERIAL), (rend.Detail.Balanced, MATERIAL + 1)] {
+        let still = Coast {}.over(sheet(detail), 0, 0, 512)
+        assert still != .None && (still ?? NONE).which == which
+        assert Coast { time: 77 * 512 }.over(sheet(detail, true), 0, 0, 512) == still
+    }
+    assert Coast {}.over(sheet(.Low), 0, 0, 512).is_none()
+    for (detail, kind) in [(rend.Detail.High, 128 + MATERIAL), (rend.Detail.Balanced, 129 + MATERIAL), (rend.Detail.Low, 1)] {
+        let c = sheet(detail)
+        Coast {}.draw(mut c, rend.Rect { x: 0, y: 0, w: 256, h: 128 }, rend.area(0, 0, 128, 128), 0, 0, 128)
+        assert c.finish() && c.drawn() == 1 && c.shown()[0].kind & 255 == kind
+    }
+}
+
+test "a piece of another size is drawn as it is" {
+    for span in [0u32, 1, 4, 24, 4096, 0x80000000] { assert Coast {}.over(sheet(.High), 0, 0, span).is_none() }
+}
+
+test "a painter counts as far as the shader reaches" {
+    for (side, span, texels) in [(512u32, 512u32, 128u32), (512, 256, 256), (512, 64, 512), (256, 1024, 32), (1024, 256, 512)] { assert depth(side, span) == texels * 256 }
+}

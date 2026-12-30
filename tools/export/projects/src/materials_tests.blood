@@ -68,8 +68,8 @@ test "materials: a package that is wrong itself is refused" {
         (r#"{"shader":"@packages/fog/fog.frag","materials":1}"#, MATERIAL_RUG, "$rug needs the name of a .frag file in its folder for shader"),
         (r#"{"shader":"../own.frag","materials":1}"#, MATERIAL_RUG, "$rug needs the name of a .frag file in its folder for shader"),
         (r#"{"needs":["sun"]}"#, MATERIAL_RUG, "$rug asks for 'sun'. A package can need detail"),
-        (r#"{"settings":{"Big":1}}"#, MATERIAL_RUG, "$rug needs a lowercase name and true, false or a whole number up to 65535 for each setting, unlike 'Big'"),
-        (r#"{"settings":{"material":1}}"#, MATERIAL_RUG, "$rug needs a lowercase name and true, false or a whole number up to 65535 for each setting, unlike 'material'"),
+        (r#"{"settings":{"Big":1}}"#, MATERIAL_RUG, "$rug needs a lowercase name and true, false, a whole number up to 65535 or \"\" for each setting, unlike 'Big'"),
+        (r#"{"settings":{"material":1}}"#, MATERIAL_RUG, "$rug needs a lowercase name and true, false, a whole number up to 65535 or \"\" for each setting, unlike 'material'"),
         (r#"{"shader":"rug.frag","materials":1}"#, "float rugs;\n", "examples/loom/rug/rug.frag:1: 'rugs' needs a name that begins with rug and a capital, or with RUG_, since all shaders of a game share their names"),
         (r#"{"shader":"rug.frag","materials":1}"#, "\n#define HALF 1\n$MATERIAL_RUG", "examples/loom/rug/rug.frag:2: 'HALF' needs a name that begins with rug and a capital, or with RUG_, since all shaders of a game share their names"),
         (r#"{"shader":"rug.frag","materials":1}"#, "vec4 material(int which) { return vec4(0.0); }\n", "examples/loom/rug/rug.frag:1: 'material' needs a name that begins with rug and a capital, or with RUG_, since all shaders of a game share their names"),
@@ -133,6 +133,34 @@ test "materials: the glue names the game's material anew and gives packages a pr
         "\n#endif\n$head#ifndef REND_BELOW\n$calls#endif\n#ifdef REND_ABOVE\n    return vec4(0.0);\n#else\n$ours#endif\n}\n"]
     // A game that divides its own materials keeps its division.
     assert material_glue(rows, 4, true) == ["\n#define material rendOwnMaterial\n", "\n#undef material\n#ifndef REND_BELOW\n", set.clone(), "\n#endif\n$head#ifndef REND_BELOW\n$calls#endif\n$ours}\n"]
+}
+
+test "materials: a file of the game finishes the shader of a package" {
+    provide { std.sys.MemFs } {
+        material_fixture()?
+        path_put("/repo/examples/loom/rug/rend.json", r#"{"shader":"rug.frag","materials":3,"settings":{"threads":4,"fringe":false,"look":""}}"#)?
+        path_put("/repo/examples/loom/art/look.frag", "vec4 rugLook(vec2 at) { return vec4(at, 0.0, 1.0); }\n")?
+        // Without one the package shows what it has.
+        assert material_shown(r#"{"fragment":["own.frag"]}"#)?.contains(r#""fragment":["own.frag","@packages/fog/fog.frag","rug/rug.frag"]"#)
+        let shown = material_shown(r#"{"fragment":["own.frag"],"packages":{"rug":{"look":"art/look.frag"}}}"#)?
+        assert shown.contains(r#""fragment":["own.frag","@packages/fog/fog.frag","rug/rug.frag","art/look.frag"]"#)
+        let presentation = field(std.json.Value.parse(shown)?, "presentation").clone()
+        // Both stand in the program of the packages, and the name of the setting says that there is one.
+        let glue = material_glue(field(presentation, "packages"), 5, false)
+        assert glue[2] == "\n#define RUG_THREADS 4\n#define RUG_LOOK 1\n" && glue[3] == "" && glue[4].starts_with("\n#endif\nvec4 material(")
+        // Blood hears nothing of it.
+        let project = pond_with(std.json.Value.parse(r#"{"name":"loom","home":"examples/loom"}"#)?, "presentation", presentation)
+        let files = Map.new<str, str>()
+        let _ = stage_game("/repo", project, source_plan("/repo", Found { name: "loom", home: "examples/loom" }, "game")?, false, mut files)?
+        assert files.lookup("examples/loom/rug/src/rug.blood") == .Some(path_read("/repo/examples/loom/rug/src/rug.blood")?.replace("u32 = 0", "u32 = 124"))
+
+        for look in ["3", "true", "\"@engine/shaders/draw.frag\"", "\"../own.frag\"", "\"own.png\""] {
+            assert material_shown("{\"packages\":{\"rug\":{\"look\":$look}}}")? == "g.json needs the name of a .frag file of this game for look of the package 'rug'"
+        }
+        path_put("/repo/examples/loom/art/look.frag", "float half2 = 0.5;\nvec4 rugLook(vec2 at) { return vec4(at, 0.0, 1.0); }\n")?
+        assert material_shown(r#"{"packages":{"rug":{"look":"art/look.frag"}}}"#)? ==
+            "art/look.frag:1: 'half2' needs a name that begins with rug and a capital, or with RUG_, since all shaders of a game share their names"
+    }
 }
 
 test "materials: water has two numbers and the game's own begin at 0" {
