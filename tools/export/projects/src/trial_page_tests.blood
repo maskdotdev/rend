@@ -156,13 +156,16 @@ test "trial page: the words over a game are back after its screenshot" {
         for kind in ["chromium", "webkit"] {
             let made = lab_new()?
             defer lab_end(move made)
-            let path = lab_page(made.dir, PROBE_STATIC.replace("RIGHT", "0, 1, 0").replace("OVER", PROBE_WORDS))?
+            let source = PROBE_STATIC.replace("<body", "<html style='overflow-x: auto !important; overflow-y: visible'><body")
+            let path = lab_page(made.dir, source.replace("RIGHT", "0, 1, 0").replace("OVER", PROBE_WORDS))?
             let p = page_start(kind, page_browser(kind, false)?, false, TrialAsk { path, sequence: 1, revision: "", contract: release_contract(release_lamp()), save: .None })?
             defer page_close(move p)
             page_tab(mut p)?
             let _ = page_present(mut p)?
             let left = page_look(mut p, "function () { return document.querySelector('p').outerHTML.replaceAll('\"', \"'\") }", PAGE_ANSWER)?
             assert (left.as_str() ?? "") == PROBE_WORDS
+            let bars = page_look(mut p, "function () { const s = document.documentElement.style; return [s.overflowX, s.overflowY, s.getPropertyPriority('overflow-x'), s.getPropertyPriority('overflow-y')].join('/') }", PAGE_ANSWER)?
+            assert (bars.as_str() ?? "") == "auto/visible/important/"
         }
     }
 }

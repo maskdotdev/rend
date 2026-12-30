@@ -441,7 +441,10 @@ build_tool() {
     [ ! -f "$root/$folder/entry.blood.in" ] || cp "$root/$folder/entry.blood.in" "$stage/$name/"
     built=$(projects_key "$stage/$name")
     [ ! -f "$stage/$name/entry.blood.in" ] || mv "$stage/$name/entry.blood.in" "$stage/$name/src/entry.blood"
-    (cd "$stage" && "$blood" build --db .blood "$name.main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
+    # A guarded test can build the bundler on first use. Keep its allocation
+    # guards on the tool it runs, without instrumenting the compiler as well.
+    (cd "$stage" && unset BLOOD_RT_GUARD BLOOD_RT_SCRUB &&
+        "$blood" build --db .blood "$name.main" --release -o "$stage/resolver") </dev/null >"$stage/log" 2>&1 ||
         { cat "$stage/log" >&2; die "$name tool build failed"; }
     select_tool "$name" "$folder"
     [ "$key" = "$built" ] || die "$name tool sources changed during the build. Try again."

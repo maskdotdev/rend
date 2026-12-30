@@ -19,18 +19,29 @@ priv const PAGE_CANVAS: str = r#"async function () {
     for (let i = FRAMES; i--;) await new Promise(requestAnimationFrame)
     const canvas = document.querySelector('canvas')
     if (!canvas?.width || !canvas.height) return null
-    const { width, height } = canvas, copy = new OffscreenCanvas(width, height).getContext('2d')
+    const { width, height } = canvas, box = canvas.getBoundingClientRect()
+    const fills = canvas.matches('#app > canvas#game') && !box.x && !box.y && box.width === innerWidth && box.height === innerHeight
+    if (WPE && fills && width === innerWidth && height === innerHeight) return [width, height, null, true]
+    const copy = new OffscreenCanvas(width, height).getContext('2d')
     copy.drawImage(canvas, 0, 0)
     const { data } = copy.getImageData(0, 0, width, height)
     let bytes = ''
     for (let i = 0; i < data.length; i += 32768) bytes += String.fromCharCode(...data.subarray(i, i + 32768))
-    const box = canvas.getBoundingClientRect()
-    const fills = canvas.matches('#app > canvas#game') && !box.x && !box.y && box.width === innerWidth && box.height === innerHeight
     return [width, height, btoa(bytes), fills]
 }"#
 /// Leaves only the canvas on the page for a screenshot, or brings the rest back. The words of a game are no picture.
 priv const PAGE_ALONE: str = r#"function () {
     const canvas = document.querySelector('canvas')
+    if (WPE) {
+        const root = document.documentElement
+        if (ALONE) {
+            root.rendOverflow = ['overflow-x', 'overflow-y'].map(name => [name, root.style.getPropertyValue(name), root.style.getPropertyPriority(name)])
+            root.style.setProperty('overflow', 'hidden', 'important')
+        } else {
+            for (const [name, value, priority] of root.rendOverflow) root.style.setProperty(name, value, priority)
+            delete root.rendOverflow
+        }
+    }
     for (const one of document.body.querySelectorAll('*')) if (!one.contains(canvas)) {
         if (ALONE) one.rendStyle = ['visibility', 'transition', 'animation'].map(name => [name, one.style.getPropertyValue(name), one.style.getPropertyPriority(name)])
         for (const [name, value, priority] of one.rendStyle ?? []) {
@@ -247,20 +258,28 @@ priv fn page_checked(p: TrialPage) fails { Invalid } { if !p.problems.is_empty()
 
 /// The canvas after some frames in RGBA, or nothing while it has one color.
 priv fn page_shown(mut p: TrialPage, frames: u64) -> Option<(u64, u64, Vec<u8>)> needs { std.sys.Clock } fails { Invalid } {
-    let said = page_look(mut p, PAGE_CANVAS.replace("FRAMES", "$frames"), PAGE_PATIENCE)?
+    // Linux headless WebKit (WPE) clears the presented WebGL image when drawImage
+    // reads a discarded drawing buffer. Take the exact-size screenshot first.
+    let wpe = p.webkit && !p.windowed && std.os.target() is .Linux
+    let said = page_look(mut p, PAGE_CANVAS.replace("FRAMES", "$frames").replace("WPE", "$wpe"), PAGE_PATIENCE)?
     let items = if said is .List { items } { items } else { return .None }
     let width = release_number(items[0].encode()) ?? 0
     let height = release_number(items[1].encode()) ?? 0
-    let pixels = html_unbase64(items[2].as_str() ?? "") ?? []
-    if pixels.len() != 4 * width * height { return .None }
-    if !page_flat(pixels) { return .Some((width, height, pixels)) }
+    if !items[2].is_null() {
+        let pixels = html_unbase64(items[2].as_str() ?? "") ?? []
+        if pixels.len() != 4 * width * height { return .None }
+        if !page_flat(pixels) { return .Some((width, height, pixels)) }
+    }
     if items[3].as_bool() != .Some(true) { return .None }
-    page_look(mut p, PAGE_ALONE.replace("ALONE", "true"), PAGE_ANSWER)?
-    let png = page_screenshot(mut p)?
-    page_look(mut p, PAGE_ALONE.replace("ALONE", "false"), PAGE_ANSWER)?
+    // Hidden text can still make a scrollbar. Neither belongs in the receipt.
+    let alone = PAGE_ALONE.replace("WPE", "$wpe")
+    page_look(mut p, alone.replace("ALONE", "true"), PAGE_ANSWER)?
+    let shot = try { page_screenshot(mut p)? }
+    page_look(mut p, alone.replace("ALONE", "false"), PAGE_ANSWER)?
+    let png = shot?
     let picture = texture_png(png, "the screenshot")?
     if picture.width != width || picture.height != height { return .None }
-    let seen: Vec<u8> = Vec.with_capacity(pixels.len())
+    let seen: Vec<u8> = Vec.with_capacity(4 * width * height)
     for word in picture.pixels { seen.push_u32_le(word) }
     if page_flat(seen) { .None } else { .Some((width, height, seen)) }
 }

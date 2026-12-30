@@ -3,7 +3,7 @@ namespace commands
 // ./rend blood test tests/commands -k "tools:" --engine native
 //
 // Which compiler and linker the launcher picks, and what it says when one is missing or too old. The compilers here
-// are pretended and only know their version, so nothing is downloaded or built.
+// are pretended, so nothing is downloaded or compiled.
 
 fn ubuntu(version: str) -> str { "Ubuntu clang version $version (1ubuntu1)" }
 
@@ -124,6 +124,35 @@ test "tools: pace calls the native tool without Node and reports a missing compi
         assert said.code == 1 && said.err == "rend: $cause" && text(answer, "error") == cause
         assert text(answer, "feature") == "pace" && text(answer, "ok") == "false"
         assert text(answer, "next") == "./rend help pace"
+    }
+}
+
+@timeout(ms: 120000)
+test "tools: a cold build guards the bundler but leaves its compiler alone" {
+    provide { std.sys.Host } {
+        let dir = scratch(home()?, "tools")?
+        defer { remove([dir.clone()]) }
+        let own = pretended(dir, "guard", [("sha256sum", "cached"), ("clang", ubuntu("19.1.1"))])?
+        for tool in ["cp", "mv", "rm", "cat"] {
+            assert run("/bin/ln", ["-s", "/bin/$tool", "$own/bin/$tool"])?.code == 0
+        }
+        assert run("/bin/mkdir", ["-p", "$own/tools/bundle/src"])?.code == 0
+        write("$own/tools/bundle/package.blood", [])?
+        write("$own/tools/bundle/src/main.blood", [])?
+        let version = between(read("$own/rend")?, "blood_version=", "\n")?
+        let compiler = r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'blood VERSION'; exit; fi
+[ "$1" = build ] && [ -z "${BLOOD_RT_GUARD+x}${BLOOD_RT_SCRUB+x}" ] || exit 1
+while [ "$1" != -o ]; do shift; done
+echo '#!/bin/sh
+echo "$BLOOD_RT_GUARD $BLOOD_RT_SCRUB"' > "$2"
+/bin/chmod 755 "$2"
+"#
+        write("$own/bin/blood", std.bytes.of_str(compiler.replace("VERSION", version)))?
+        assert run("/bin/chmod", ["755", "$own/bin/blood"])?.code == 0
+        for mode in ["cold", "warm"] {
+            prints(own, ["bundle"], "on $mode", ["BLOOD_RT_GUARD=on", "BLOOD_RT_SCRUB=$mode"])?
+        }
     }
 }
 
