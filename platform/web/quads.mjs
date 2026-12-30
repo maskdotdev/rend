@@ -24,6 +24,7 @@ const COARSE = 4 // the light has a pixel for this many of the screen, along eac
 // A game's own materials get a program of their own. A card reserves room for the largest way through a program, so in one with
 // everything each letter and sprite would pay for them. A game can part them once more for the same reason, with REND_SPLIT.
 const OWN = "#define REND_MATERIAL 1\n", ONLY = OWN + "#define REND_ONLY_MATERIAL 1\n", KIND = 7, MATERIALS = 128
+const NUMBERS = { premultiplyAlpha: "none", colorSpaceConversion: "none" }
 const VARIANTS = "#define REND_VARIANTS 1\n", SIMPLE = "#define REND_SIMPLE 1\n"
 const SPLIT = /^#define REND_SPLIT (\d+)$/m, HALVES = ["#define REND_BELOW 1\n", "#define REND_ABOVE 1\n"]
 
@@ -32,8 +33,33 @@ const HEAD = "#version 300 es\nprecision highp float; precision highp int;\nprec
 const COVER = `${HEAD}out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }`
 const LAY = `${HEAD}uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }`
 
+// Two pixels of red 255, green 128 and blue 64, the first with alpha 0 and the second with 1, in a PNG that asks for another gamma.
+const PROBE = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAABGdBTUEAADqYUFilQgAAAA9JREFUeNpj+N/gwADEjAAS/gOAsbGfTwAAAABJRU5ErkJggg=="
+
 const STILL = FIRST + 4096 * WORDS // a longer list never stands still, and to compare it would cost more than it saves
 const NEAR = 64 // how many sprites and letters a material may pass at most
+
+/** Whether the card gets the numbers in a file from an ImageBitmap. A browser that multiplies them by alpha or changes them for
+ *  the screen does not say so, and one that hides what a page reads back counts as such. */
+async function plain(gl) {
+  const found = new Uint8Array(8)
+  let image
+  try {
+    image = await createImageBitmap(new Blob([Uint8Array.from(atob(PROBE), one => one.charCodeAt())], { type: "image/png" }), NUMBERS)
+  } catch { return false } // it has no ImageBitmap or refuses these options
+  const unit = gl.getParameter(gl.ACTIVE_TEXTURE), made = gl.createTexture(), target = gl.createFramebuffer()
+  gl.activeTexture(gl.TEXTURE13)
+  gl.bindTexture(gl.TEXTURE_2D, made)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, image)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target)
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, made, 0)
+  gl.readPixels(0, 0, 2, 1, gl.RGBA, gl.UNSIGNED_BYTE, found)
+  gl.deleteFramebuffer(target)
+  gl.deleteTexture(made)
+  gl.activeTexture(unit)
+  image.close()
+  return found.join() === "255,128,64,0,255,128,64,1"
+}
 
 // A hard opaque solid exactly covering the stage can become the attachment clear.
 // The center and half-size are identical in 1/256ths. Upper size bits share x and y.
@@ -375,7 +401,7 @@ function renderer(canvas, { preserve, pictures, gl = quadContext(canvas, preserv
     return made
   }
 
-  /** Takes the game's shaders and decoded pictures. All pictures need premultiplied colors. */
+  /** Takes the game's shaders and decoded pictures. All pictures need premultiplied colors, except `back.repeats`. */
   function load({ vertex, fragment, atlas, back, sharp }) {
     // Check every page before replacing a live program. Avoid a synchronous driver
     // query on the first frame of each room.
@@ -646,29 +672,38 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
   // Alpha is a number like the others here, so nothing may be multiplied by it. An ImageBitmap opens beside the player and is quick
   // to hand over. In WebKit on Linux it has been multiplied, whatever its options say, and a color under a small alpha is lost.
   // There an element is read from its file again for the card, which takes longer. Its `decode` would only add to that.
-  const numbers = file => !/^Apple/.test(navigator.vendor) ? createImageBitmap(file, { premultiplyAlpha: "none", colorSpaceConversion: "none" }) :
-    new Promise((done, failed) => {
-      const image = new Image(), url = URL.createObjectURL(file)
-      image.close = () => image.removeAttribute("src")
-      image.onload = () => { URL.revokeObjectURL(url); done(image) }
-      image.onerror = () => { URL.revokeObjectURL(url); failed(Error("A picture that repeats does not open. A Content-Security-Policy needs img-src blob:")) }
-      image.src = url
-    })
-  // A new card needs them once more. Until then only their files stay.
+  let exact // asked once, and only for a game with such pictures
+  async function numbers(file) {
+    // An element says nothing about damaged pixels, so a file that an exact browser refuses never gets a second chance.
+    if (await (exact ??= plain(quads.gl))) return createImageBitmap(file, NUMBERS)
+    const image = new Image(), url = URL.createObjectURL(file)
+    image.close = () => image.removeAttribute("src")
+    try {
+      await new Promise((done, failed) => {
+        image.onload = done
+        image.onerror = () => failed(Error("A picture that repeats does not open. A Content-Security-Policy needs img-src blob:"))
+        image.src = url
+      })
+    } finally { URL.revokeObjectURL(url) }
+    return image
+  }
+  const closing = images => images?.forEach(image => image.close())
+  // The card has its own copy afterwards, or there is none. A new card needs them once more, and until then only their files stay.
+  function fill(art, repeats) {
+    art.back.repeats = repeats
+    try { quads.load(art) } finally { closing(repeats) }
+  }
   async function reopen(art) {
     const opened = await Promise.allSettled(art.numbers.map(numbers)), failed = opened.find(result => result.status === "rejected")
-    if (failed || art !== shown || quads.gl.isContextLost()) {
-      for (const result of opened) result.value?.close()
-      if (failed) throw failed.reason
-      return false
-    }
-    art.back.repeats = opened.map(result => result.value)
-    return true
+    const images = opened.flatMap(result => result.value ?? [])
+    if (!failed && art === shown && !quads.gl.isContextLost()) return images
+    closing(images)
+    if (failed) throw failed.reason
   }
   function close(art) {
     art?.atlas.forEach(image => image.close())
     art?.back.forEach(image => image.close())
-    if (REPEATS) art?.back.repeats.forEach(image => image.close())
+    if (REPEATS) closing(art?.opened)
   }
   async function prepare(bytes, simple, first) {
     if (bytes.length < 44) throw Error("Invalid artwork for quads")
@@ -712,21 +747,22 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
     }
     const images = decoded.map(result => result.value)
     const atlas = images.slice(0, sheets.length), back = images.slice(sheets.length)
-    if (REPEATS) back.repeats = back.splice(back.length - repeats.pages.length)
     const next = { vertex, fragment, atlas, back, sharp }
-    if (REPEATS) next.numbers = files.slice(files.length - repeats.pages.length)
+    if (REPEATS) {
+      next.opened = back.splice(back.length - repeats.pages.length)
+      next.numbers = files.slice(files.length - repeats.pages.length)
+    }
     return { abort() { quads.discard(); close(next) }, commit() {
       const old = shown
       if (!ADAPTIVE || !start?.replay) length = 0
       // Without a card everything waits for `webglcontextrestored` below.
-      try { quads.load(next); ready = true } catch (error) {
+      try { if (REPEATS) fill(next, next.opened); else quads.load(next); ready = true } catch (error) {
         quads.discard()
         if (!quads.gl.isContextLost()) { close(next); throw error }
         ready = false
       }
       shown = next
       close(old)
-      if (REPEATS) back.repeats.forEach(image => image.close())
       if (ADAPTIVE) {
         startup = ready ? start : undefined
         return startup?.commit()
@@ -744,9 +780,11 @@ function present(canvas, { display, preserve, gl, lost, restored, fail, pictures
         if (art !== shown || quads.gl.isContextLost()) { page.close(); return }
         art.atlas[i] = page
       }
-      if (REPEATS && !await reopen(art)) return
-      quads.load(art)
-      if (REPEATS) art.back.repeats.forEach(image => image.close())
+      if (REPEATS) {
+        const repeats = await reopen(art)
+        if (!repeats) return
+        fill(art, repeats)
+      } else quads.load(art)
       ready = true
       restored?.()
     } catch (error) { fail?.(error) }

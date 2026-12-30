@@ -80,6 +80,15 @@ test "repeats: only squares of one size with four plain channels are taken" {
     assert quilt_told([quilt_png(64, 2)]) == "Pictures that repeat are PNG files with 8 bits for red, green, blue and alpha"
     // Every part before the last one is whole, so no checksum says that something is missing.
     let whole = quilt_png(64)
+    let end = whole[whole.len() - 12..].to_vec()
+    let note = std.bytes.Bytes.new()
+    packet_chunk("tEXt", [], mut note)
+    note.push_bytes(end)
+    for more in [end, [0u8], std.bytes.Bytes.into_vec(move note)] {
+        let long = whole.clone()
+        long.append_copy(more)
+        assert quilt_told([long]) == "A picture that repeats has data after its end. Save it again."
+    }
     for cut in [12u64, 11, 1] { assert quilt_told([quilt_png(64), whole[..whole.len() - cut].to_vec()]) == "A picture that repeats is cut short. Save it again." }
 }
 
@@ -313,6 +322,80 @@ test "repeats: a page draws a recorded run like the painter" { provide { std.sys
 
 @tag("browser") @timeout(ms: 180000)
 test "repeats: WebKit: a page draws a recorded run like the painter" { provide { std.sys.Host } { assert quilt_page("webkit")? == ("", "") } }
+
+// What stands in the page before its own program. `held` are the opened pictures that nobody closed.
+priv const QUILT_HELD: str = r#"{ const own = createImageBitmap, shut = ImageBitmap.prototype.close, add = one => { held.add(one); seen++; return one }; window.held = new Set; window.seen = 0; window.createImageBitmap = async (from, how) => { if (window.refuse?.(from, how)) throw Error("refused on purpose"); const one = await own(from, how); return how.premultiplyAlpha === "none" ? add(one) : one }; ImageBitmap.prototype.close = function () { held.delete(this); shut.call(this) }; window.Image = class extends Image { constructor() { super(); add(this) } removeAttribute(name) { held.delete(this); super.removeAttribute(name) } } }"#
+priv const QUILT_BREAK: str = r#"{ const p = WebGL2RenderingContext.prototype, own = p.texSubImage3D; p.texSubImage3D = function (...all) { if (window.broken) throw Error("broken on purpose"); return own.apply(this, all) } }"#
+priv const QUILT_ANON: str = r#"Object.defineProperty(Navigator.prototype, "vendor", { get: () => "" });"#
+priv const QUILT_STOPPED: str = r#"document.getElementById("failure").hidden ? "" : document.getElementById("failure").textContent"#
+
+priv fn quilt_opened(mut c: Chrome, url: str, starts: str) -> str needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let tab = c.open([480, 320], "$PAGE_CLOCK;$QUILT_HELD;$QUILT_BREAK;$starts")?
+    c.go(tab, url)?
+    tab
+}
+
+/// Waits until the page says why it had to stop. By then it holds no opened picture.
+priv fn quilt_stops(mut c: Chrome, tab: str, why: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    c.until(tab, "String(($QUILT_STOPPED).includes(${page_quoted(why)}))", "true")?
+    c.until(tab, "String(held.size)", "0")?
+}
+
+priv fn quilt_troubles(p: Pond, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let options = std.json.object()
+    options.push("tape", string_value(html_base64(p.played(0, [])?.0)))
+    let url = "file://${html_build(p.root, p.project, options.finish())?}?test"
+    let stacks = [quilt_stack(quilt_picture(0)), quilt_stack(quilt_picture(1))]
+    // Without a name and without the options the numbers stay the same, also on a new card.
+    for starts in [QUILT_ANON.clone(), r#"window.refuse = (from, how) => how.premultiplyAlpha === "none""#.clone()] {
+        let tab = quilt_opened(mut c, url, starts)?
+        c.until(tab, PAGE_READY, "ready")?
+        let _ = c.ask(tab, "advance(40)")?
+        let first = c.look(tab)?
+        let far = quilt_apart(first, stacks, 40, 200.0 / 256.0)
+        if far > 2.0 { fail Invalid { message: "$starts: $far levels apart" } }
+        c.until(tab, "[held.size, seen > 1].join()", "0,true")?
+        c.lose(tab)?
+        c.until(tab, "advance(1, 0); [held.size, seen > 3].join()", "0,true")?
+        let tries = 0u64
+        while c.look(tab)? != first {
+            tries += 1
+            if tries > 100 { fail Invalid { message: "$starts: a new card shows another picture" } }
+            let _ = c.ask(tab, "advance(1, 0)")?
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        // The card fails while the page fills it again.
+        let _ = c.ask(tab, "window.broken = true")?
+        c.lose(tab)?
+        quilt_stops(mut c, tab, "broken on purpose")?
+        c.close_tab(tab)?
+    }
+    // The first card fails.
+    let tab = quilt_opened(mut c, url, "window.broken = true")?
+    quilt_stops(mut c, tab, "broken on purpose")?
+    c.close_tab(tab)?
+    if c.kit { return }
+    // Only a file is refused and not the question before it. An element would show whatever is left of such a file.
+    let tab = quilt_opened(mut c, url, r#"window.refuse = (from, how) => how.premultiplyAlpha === "none" && from.size === @SIZE@"#.replace("@SIZE@", "${player_size("${p.root}/tests/games/quilt/weave.png")}"))?
+    quilt_stops(mut c, tab, "refused on purpose")?
+}
+
+priv fn quilt_trouble(kind: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let root = std.sys.Fs.resolve(".") catch { _ => fail Invalid { message: "There is no folder" } }
+    let p = quilt_build(root)?
+    let c = chrome_open(kind)?
+    let done = try { quilt_troubles(p, mut c)? }
+    let _ = chrome_close(move c)
+    let said = pond_said(done)
+    if said != "" { std.sys.Stdio.eprintln(said) }
+    said
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "repeats: a page keeps every number and no opened picture when a browser or its card fails" { provide { std.sys.Host } { assert quilt_trouble("chromium")? == "" } }
+
+@tag("browser") @timeout(ms: 180000)
+test "repeats: WebKit: a page keeps every number and no opened picture when a browser or its card fails" { provide { std.sys.Host } { assert quilt_trouble("webkit")? == "" } }
 
 @tag("metal") @timeout(ms: 180000)
 test "repeats: the renderer of the Mac player draws a recorded run like the painter" {

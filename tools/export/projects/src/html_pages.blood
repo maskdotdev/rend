@@ -180,7 +180,8 @@ priv fn pages_sides(file: str, bytes: [u8]) -> (u64, u64) fails { Invalid } {
 priv fn pages_header(bytes: [u8], png: bool) -> Option<(u64, u64)> {
     if bytes.len() < 25 { return .None }
     if png {
-        if bytes[0..16].to_vec() != PACKET_PNG.to_vec() || bytes[bytes.len() - 12..].to_vec() != PACKET_PNG_END.to_vec() { return .None }
+        let end: [u8; 12] = [0, 0, 0, 0, 73, 69, 78, 68, 0xae, 0x42, 0x60, 0x82]
+        if bytes[0..16].to_vec() != PACKET_PNG.to_vec() || bytes[bytes.len() - 12..].to_vec() != end.to_vec() { return .None }
         return .Some((packet_side(bytes, 16), packet_side(bytes, 20)))
     }
     if !packet_has(bytes, 0, "RIFF") || packet_u32(bytes, 4) + 8 != bytes.len() || !packet_has(bytes, 8, "WEBP") || packet_u32(bytes, 16) > bytes.len() - 20 { return .None }
