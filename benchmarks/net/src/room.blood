@@ -1,0 +1,263 @@
+namespace net_bench
+
+// The room decides everything. It knows connections only by their number, and no clock: whoever runs it says when. So a
+// recording of what it was told is enough to play it again without any network.
+
+@derive(Copy)
+struct Visit { id: u64, seat: Option<u64> = .None }
+
+struct Seat {
+    token: u64,
+    session: net.Session,
+    steering: net.Steering = net.Steering.new(),
+    line: u64 = 0, // the connection for what has to arrive
+    air: u64 = 0, // and for what may get lost
+    stamp: u64 = 0, // the player's own time in its newest message, to give back
+    stamped: u64 = 0,
+    shots: Vec<Shot> = [],
+    gold: u32 = GOLD,
+    items: u32 = 0,
+    bought: u32 = 0
+}
+
+pub struct Room {
+    priv seed: u64,
+    priv repeats: bool, // shots and answers also travel in the loose messages
+    pub tick: u32 = 0,
+    pub bodies: Vec<Body> = [],
+    priv past: Vec<Body> = [], // the last 16 ticks, a row for each
+    priv seats: Vec<Seat> = [],
+    priv visits: Vec<Visit> = [],
+    pub out: Vec<Parcel> = [],
+    pub ended: Vec<u64> = [], // connections that lost their seat
+    pub digest: u64 = 0
+}
+
+const KEPT: u32 = 16
+
+pub fn token(seed: u64, seat: u64) -> u64 { mix(seed, 9000, seat) }
+
+pub fn Room.new(seed: u64, repeats: bool) -> Room {
+    let r = Room { seed, repeats }
+    for place in 0..PLACES { r.bodies.push(arrival(seed, place, 1)) }
+    r.past = Vec.filled(PLACES * KEPT.to_u64(), Body {})
+    for seat in 0..SEATS { r.seats.push(Seat { token: token(seed, seat), session: net.Session.new(LANES) }) }
+    r
+}
+
+pub fn Room.gold(r: Room, seat: u64) -> u32 { r.seats[seat].gold }
+pub fn Room.items(r: Room, seat: u64) -> u32 { r.seats[seat].items }
+pub fn Room.bought(r: Room, seat: u64) -> u32 { r.seats[seat].bought }
+pub fn Room.late(r: Room, seat: u64) -> u32 { r.seats[seat].steering.late }
+/// How many connections this player has had.
+pub fn Room.epoch(r: Room, seat: u64) -> u32 { r.seats[seat].session.epoch }
+
+pub fn Room.opened(mut r: Room, id: u64) { r.visits.push(Visit { id }) }
+
+pub fn Room.closed(mut r: Room, id: u64) {
+    r.visits.retain { v => v.id != id }
+    for seat in 0..SEATS {
+        if r.seats[seat].line == id { r.seats[seat].line = 0 }
+        if r.seats[seat].air == id { r.seats[seat].air = 0 }
+    }
+}
+
+pub fn Room.heard(mut r: Room, id: u64, channel: u8, bytes: [u8], now: u64) {
+    let at = 0u64
+    while at < r.visits.len() && r.visits[at].id != id { at += 1 }
+    if at == r.visits.len() { return }
+    let .Some(seat) = r.visits[at].seat else {
+        if channel == net.CONTROL { r.greeted(at, bytes) }
+        return
+    }
+    if channel == net.LOOSE {
+        if r.seats[seat].air == id || r.seats[seat].line == id { r.steered(seat, bytes, now) }
+        return
+    }
+    if r.seats[seat].line != id { return }
+    if channel == net.CONTROL {
+        let _ = r.seats[seat].session.confirmed(bytes)
+        return
+    }
+    if r.seats[seat].session.take(channel, bytes) is .Some(from) {
+        r.told(seat, channel, std.bytes.load_u32_le(bytes, 0), bytes[from..])
+    }
+}
+
+/// The first message on a connection. A higher number than the last takes the seat over.
+fn Room.greeted(mut r: Room, at: u64, bytes: [u8]) {
+    let id = r.visits[at].id
+    let .Some(hello) = net.Greeting.read(bytes, LANES) else { r.ended.push(id); return }
+    let seat = 0u64
+    while seat < SEATS && r.seats[seat].token != hello.token { seat += 1 }
+    if seat == SEATS || hello.kind != net.HELLO { r.ended.push(id); return }
+    if hello.part == AIR {
+        // It belongs to a line that is here already.
+        if hello.epoch != r.seats[seat].session.epoch || r.seats[seat].line == 0 { r.ended.push(id); return }
+        r.seats[seat].air = id
+    } else {
+        if hello.epoch <= r.seats[seat].session.epoch || !r.seats[seat].session.resume(hello.epoch, hello.heard.view_of()) {
+            r.ended.push(id)
+            return
+        }
+        for old in [r.seats[seat].line, r.seats[seat].air] {
+            if old == 0 { continue }
+            for i in 0..r.visits.len() { if r.visits[i].id == old { r.visits[i].seat = .None } }
+            if !r.ended.contains(old) { r.ended.push(old) }
+        }
+        if hello.epoch == 1 || r.seats[seat].session.lanes[NEAR.to_u64() - 1].said() == 0 {
+            for place in 0..PLACES { r.comes(seat, place) }
+        }
+        r.seats[seat].line = id
+        r.seats[seat].air = if hello.part == WHOLE { id } else { 0 }
+    }
+    r.visits[at].seat = .Some(seat)
+    let heard = r.seats[seat].session.heard()
+    let welcome = net.Greeting { kind: net.WELCOME, part: hello.part, token: hello.token, epoch: hello.epoch, tick: r.tick, heard }
+    r.out.push(Parcel { to: id, channel: net.CONTROL, bytes: welcome.write() })
+}
+
+fn Room.comes(mut r: Room, seat: u64, place: u64) {
+    let b = r.bodies[place]
+    if b.generation == 0 { return }
+    let word = std.bytes.Bytes.new()
+    word.push_byte(1)
+    word.push_byte(place.to_u8())
+    word.push_u16_le(b.generation)
+    let _ = r.seats[seat].session.lanes[NEAR.to_u64() - 1].say(word.view_of())
+}
+
+fn Room.steered(mut r: Room, seat: u64, bytes: [u8], now: u64) {
+    let reader = std.bytes.Reader.new(bytes)
+    let stamp = reader.u64_le() ?? return
+    if !r.seats[seat].steering.hear(mut reader) { return }
+    if stamp > r.seats[seat].stamp { r.seats[seat].stamp = stamp; r.seats[seat].stamped = now }
+    let count = reader.u8() ?? return
+    for _ in 0..count {
+        let number = reader.u32_le() ?? return
+        let size = reader.u16_le() ?? return
+        let body = reader.take(size.to_u64()) ?? return
+        if r.seats[seat].session.lanes[SHOTS.to_u64() - 1].take(number) { r.told(seat, SHOTS, number, body) }
+    }
+}
+
+fn Room.told(mut r: Room, seat: u64, channel: u8, number: u32, body: [u8]) {
+    if channel == SHOTS {
+        if Shot.read(body, number) is .Some(shot) { r.seats[seat].shots.push(shot) }
+    } else if channel == GOODS {
+        if r.seats[seat].gold >= PRICE {
+            r.seats[seat].gold -= PRICE
+            r.seats[seat].items += 1
+        }
+        r.seats[seat].bought += 1
+        let receipt = std.bytes.Bytes.new()
+        receipt.push_u32_le(number)
+        receipt.push_u32_le(r.seats[seat].gold)
+        receipt.push_u32_le(r.seats[seat].items)
+        let _ = r.seats[seat].session.lanes[GOODS.to_u64() - 1].say(receipt.view_of())
+    } else if channel == CHAT {
+        let line = std.bytes.Bytes.new()
+        line.push_byte(seat.to_u8())
+        line.push_bytes(body)
+        for other in 0..SEATS { let _ = r.seats[other].session.lanes[CHAT.to_u64() - 1].say(line.view_of()) }
+    }
+}
+
+/// Settles the next tick and says what everybody has to know.
+pub fn Room.turn(mut r: Room, now: u64) {
+    r.tick += 1
+    let first = r.out.len()
+    for seat in 0..SEATS {
+        let keys = r.seats[seat].steering.settle(r.tick)
+        walk(mut r.bodies[seat], keys)
+    }
+    for place in SEATS..PLACES {
+        if r.bodies[place].generation != 0 { walk(mut r.bodies[place], wander(r.seed, place, r.tick)) }
+        if place >= RESTLESS { r.wanders(place) }
+    }
+    let row = (r.tick % KEPT).to_u64() * PLACES
+    for place in 0..PLACES { r.past[row + place] = r.bodies[place] }
+    for seat in 0..SEATS { r.shoot(seat) }
+    for b in r.bodies { r.digest = digest_word(r.digest, (b.x.to_i64() * 65536 + b.y.to_i64()).to_u64() * 65536 + b.generation.to_u64()) }
+    for seat in 0..SEATS {
+        r.digest = digest_word(r.digest, r.seats[seat].gold.to_u64() << 32 | r.seats[seat].items.to_u64())
+        r.tell(seat, now)
+    }
+    for i in first..r.out.len() { r.digest = digest(r.digest, r.out[i].bytes.view_of()) }
+}
+
+/// Each restless place is empty for half a second in every four, and then somebody else is there.
+fn Room.wanders(mut r: Room, place: u64) {
+    let phase = (r.tick + place.to_u32() * 120) % 240
+    if phase == 0 {
+        let word = std.bytes.Bytes.new()
+        word.push_byte(2)
+        word.push_byte(place.to_u8())
+        word.push_u16_le(r.bodies[place].generation)
+        r.bodies[place].generation = 0
+        for seat in 0..SEATS { let _ = r.seats[seat].session.lanes[NEAR.to_u64() - 1].say(word.view_of()) }
+    } else if phase == 30 {
+        r.bodies[place] = arrival(r.seed, place, (r.tick / 240 + 2).to_u16())
+        for seat in 0..SEATS { r.comes(seat, place) }
+    }
+}
+
+/// Carries out the shots whose tick has come. The movement of that tick is settled, so none of them overtakes it.
+fn Room.shoot(mut r: Room, seat: u64) {
+    let left: Vec<Shot> = []
+    let shots = std.mem.replace(mut r.seats[seat].shots, [])
+    for shot in shots {
+        if shot.tick > r.tick && shot.tick - r.tick < 120 { left.push(shot); continue }
+        // As the player saw it, but never further back than BACK.
+        let seen = std.num.clamp(shot.seen, r.tick - std.num.min(BACK, r.tick), r.tick)
+        let verdict = if shot.target.to_u64() >= PLACES { GONE } else {
+            let there = r.past[(seen % KEPT).to_u64() * PLACES + shot.target.to_u64()]
+            let aim = Body { x: shot.x.to_i32(), y: shot.y.to_i32() }
+            if there.generation != shot.generation { GONE } else if apart(there, aim) <= REACH { HIT } else { MISSED }
+        }
+        let answer = std.bytes.Bytes.new()
+        answer.push_u32_le(shot.number)
+        answer.push_byte(verdict)
+        answer.push_u32_le(r.tick)
+        let _ = r.seats[seat].session.lanes[SHOTS.to_u64() - 1].say(answer.view_of())
+    }
+    r.seats[seat].shots = left
+}
+
+fn Room.tell(mut r: Room, seat: u64, now: u64) {
+    let line = r.seats[seat].line
+    if line == 0 { return }
+    for i in 0..LANES {
+        while true {
+            let out = std.bytes.Bytes.new()
+            if !r.seats[seat].session.lanes[i].next(mut out) { break }
+            r.out.push(Parcel { to: line, channel: (i + 1).to_u8(), bytes: out })
+        }
+    }
+    if r.tick % 60 == 0 {
+        if r.seats[seat].session.report() is .Some(report) { r.out.push(Parcel { to: line, channel: net.CONTROL, bytes: report }) }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(r.tick)
+    out.push_u64_le(r.seats[seat].stamp)
+    out.push_u32_le(std.num.min(now.saturating_sub(r.seats[seat].stamped), 4_000_000_000).to_u32())
+    let there = 0u8
+    for b in r.bodies { if b.generation != 0 { there += 1 } }
+    out.push_byte(there)
+    for place in 0..PLACES {
+        let b = r.bodies[place]
+        if b.generation == 0 { continue }
+        out.push_byte(place.to_u8())
+        out.push_u16_le(b.generation)
+        out.push_u16_le(b.x.to_u16())
+        out.push_u16_le(b.y.to_u16())
+    }
+    let at = out.len()
+    out.push_byte(0)
+    if r.repeats {
+        let count = r.seats[seat].session.lanes[SHOTS.to_u64() - 1].again(COPIES, mut out)
+        out.set(at, count)
+    }
+    let air = r.seats[seat].air
+    r.out.push(Parcel { to: if air != 0 { air } else { line }, channel: net.LOOSE, bytes: out })
+}

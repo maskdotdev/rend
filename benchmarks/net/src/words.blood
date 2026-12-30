@@ -1,0 +1,54 @@
+namespace net_bench
+
+// What the room and the players say to each other. The lanes carry one subject each.
+
+pub const SHOTS: u8 = 1 // a shot, and what became of it
+pub const NEAR: u8 = 2 // who comes and goes
+pub const GOODS: u8 = 3 // something to buy, and the receipt
+pub const CHAT: u8 = 4
+pub const LANES: u64 = 4
+pub const COPIES: u64 = 3 // of a shot or its answer in the loose messages, if those carry any
+
+// What one connection carries if there are two.
+pub const WHOLE: u8 = 0
+pub const LINE: u8 = 1 // what has to arrive
+pub const AIR: u8 = 2 // what may get lost
+
+pub const HIT: u8 = 1
+pub const MISSED: u8 = 2
+pub const GONE: u8 = 3
+
+/// Something to send. `to` is the connection, for the room, or LINE or AIR for a player.
+pub struct Parcel { pub to: u64, pub channel: u8, pub bytes: std.bytes.Bytes }
+
+@derive(Copy)
+pub struct Shot { pub tick: u32, pub seen: u32, pub target: u8, pub generation: u16, pub x: u16, pub y: u16, pub number: u32 = 0 }
+
+pub fn Shot.write(s: Shot) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(s.tick)
+    out.push_u32_le(s.seen)
+    out.push_byte(s.target)
+    out.push_u16_le(s.generation)
+    out.push_u16_le(s.x)
+    out.push_u16_le(s.y)
+    out
+}
+
+pub fn Shot.read(bytes: [u8], number: u32) -> Option<Shot> {
+    let r = std.bytes.Reader.new(bytes)
+    if bytes.len() != 15 { return .None }
+    .Some(Shot {
+        tick: r.u32_le() ?? return .None, seen: r.u32_le() ?? return .None, target: r.u8() ?? return .None,
+        generation: r.u16_le() ?? return .None, x: r.u16_le() ?? return .None, y: r.u16_le() ?? return .None, number
+    })
+}
+
+/// Goes on with a digest over some bytes.
+pub fn digest(so_far: u64, bytes: [u8]) -> u64 {
+    let h = so_far
+    for b in bytes { h = (h ^ b.to_u64()).wrapping_mul(0x100_0000_01b3) }
+    h
+}
+
+pub fn digest_word(so_far: u64, n: u64) -> u64 { ((so_far ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15)) ^ (so_far >> 31) }

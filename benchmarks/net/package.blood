@@ -1,0 +1,6 @@
+Package {
+    name: "net_bench"
+    caps: [.Fs, .Stdio, .Env, .Process, .Clock]
+    entry: "net_bench.main"
+    deps: [Dep { name: "net" }]
+}

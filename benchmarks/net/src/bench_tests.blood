@@ -1,0 +1,205 @@
+namespace net_bench
+
+// Plays the whole game over a network made by hand, a millisecond at a time. It is much simpler than a real one. It shows
+// that the rules, the session and the tapes hold, and says nothing about which connection is better.
+
+struct Flight { due: u64, up: bool, seat: u64, id: u64, part: u8, channel: u8, bytes: std.bytes.Bytes }
+
+/// The way that parcels of one kind take. Behind a lost one, the rest of an ordered way waits.
+@derive(Copy)
+struct Queue { id: u64, up: bool, channel: u8, last: u64 }
+
+@derive(Copy)
+struct Trouble { from: u64 = 0, to: u64 = 0, up: bool = false, down: bool = false }
+
+struct Table {
+    rng: std.rand.Rng, delay: u64, loss: u64, // of 1000
+    room: RoomTape, players: Vec<PlayerTape>,
+    flights: Vec<Flight> = [], queues: Vec<Queue> = [],
+    lines: Vec<u64> = [], airs: Vec<u64> = [], ready: Vec<u64> = [],
+    next: u64 = 1, trouble: Trouble = Trouble {}, no_udp: bool = false
+}
+
+const MS: u64 = 1_000_000
+
+fn table(s: Setup, delay: u64, loss: u64, seed: u64) -> Table {
+    let t = Table { rng: std.rand.Rng { state: seed }, delay, loss, room: RoomTape.new(s), players: [] }
+    for seat in 0..SEATS { t.players.push(PlayerTape.new(s, seat.to_u8())); t.lines.push(0); t.airs.push(0); t.ready.push(0) }
+    t
+}
+
+fn Table.send(mut t: Table, up: bool, seat: u64, id: u64, part: u8, channel: u8, move bytes: std.bytes.Bytes, now: u64) {
+    let blocked = now >= t.trouble.from && now < t.trouble.to && (if up { t.trouble.up } else { t.trouble.down })
+    let lost = t.rng.below(1000) < t.loss
+    let over_udp = part == AIR || t.players[seat].player.way == QUIC
+    if channel == net.LOOSE && over_udp && (lost || blocked) { return }
+    // Lost and sent again, once the other side has asked for it. A blocked way holds everything until it opens.
+    let due = (if blocked { t.trouble.to } else { now }) + t.delay * MS + (if lost { 2 * t.delay * MS + 50 * MS } else { 0 })
+    let line = if over_udp { channel } else { 0 }
+    let at = 0u64
+    while at < t.queues.len() && !(t.queues[at].id == id && t.queues[at].up == up && t.queues[at].channel == line) { at += 1 }
+    if at == t.queues.len() { t.queues.push(Queue { id, up, channel: line, last: 0 }) }
+    if !(channel == net.LOOSE && over_udp) {
+        due = std.num.max(due, t.queues[at].last)
+        t.queues[at].last = due
+    }
+    t.flights.push(Flight { due, up, seat, id, part, channel, bytes })
+}
+
+fn Table.room_says(mut t: Table, now: u64) {
+    let parcels = std.mem.replace(mut t.room.room.out, [])
+    for parcel in move parcels {
+        for seat in 0..SEATS {
+            if t.lines[seat] == parcel.to || t.airs[seat] == parcel.to {
+                let part = if t.airs[seat] == parcel.to { AIR } else { WHOLE }
+                t.send(false, seat, parcel.to, part, parcel.channel, move parcel.bytes, now)
+                break
+            }
+        }
+    }
+    t.room.room.ended.clear()
+}
+
+fn Table.player_says(mut t: Table, seat: u64, now: u64) {
+    let parcels = std.mem.replace(mut t.players[seat].player.out, [])
+    for parcel in move parcels {
+        let id = if parcel.to == AIR.to_u64() { t.airs[seat] } else { t.lines[seat] }
+        if id != 0 { t.send(true, seat, id, parcel.to.to_u8(), parcel.channel, move parcel.bytes, now) }
+    }
+}
+
+fn Table.pass(mut t: Table, now: u64) {
+    let due = t.flights
+    t.flights = []
+    let ready: Vec<Flight> = []
+    for f in move due { if f.due <= now { ready.push(f) } else { t.flights.push(f) } }
+    ready.sort_by_key { f => f.due }
+    for f in ready {
+        if f.up { t.room.heard(f.id, f.channel, f.bytes.view_of(), now) }
+        else if t.lines[f.seat] == f.id || t.airs[f.seat] == f.id { t.players[f.seat].heard(f.part, f.channel, f.bytes.view_of(), now) }
+    }
+}
+
+fn Table.dial(mut t: Table, seat: u64, now: u64) {
+    for old in [t.lines[seat], t.airs[seat]] { if old != 0 { t.room.closed(old, now) } }
+    t.players[seat].dials(now)
+    t.lines[seat] = 0
+    t.airs[seat] = 0
+    t.ready[seat] = now + 4 * t.delay * MS
+}
+
+fn Table.join(mut t: Table, seat: u64, now: u64) {
+    t.ready[seat] = 0
+    let way = t.players[seat].player.way
+    if way == QUIC && t.no_udp { return }
+    t.lines[seat] = t.next
+    t.room.opened(t.next, now)
+    t.players[seat].opened(if way == BOTH { LINE } else { WHOLE }, now)
+    t.next += 1
+    if way == BOTH && !t.no_udp {
+        t.airs[seat] = t.next
+        t.room.opened(t.next, now)
+        t.players[seat].opened(AIR, now)
+        t.next += 1
+    }
+}
+
+fn Table.run(mut t: Table, millis: u64) {
+    let turns = 0u64
+    let frames = 0u64
+    let zero = t.room.setup.zero
+    for ms in 0..millis {
+        let now = zero + ms * MS
+        t.pass(now)
+        for seat in 0..SEATS {
+            if t.players[seat].player.anew { t.dial(seat, now) }
+            else if t.ready[seat] != 0 && now >= t.ready[seat] { t.join(seat, now) }
+        }
+        if now >= zero + (turns + 1) * TICK_NS { turns += 1; t.room.turn(now) }
+        t.room_says(now)
+        if now >= zero + frames * TICK_NS + 5 * MS { frames += 1; for seat in 0..SEATS { t.players[seat].frame(now) } }
+        for seat in 0..SEATS { t.player_says(seat, now) }
+    }
+}
+
+fn Table.score(t: Table) -> Score fails { Parted } {
+    let tapes: Vec<std.bytes.Bytes> = []
+    for p in t.players {
+        let copy = std.bytes.Bytes.new()
+        copy.push_bytes(p.bytes())
+        tapes.push(copy)
+    }
+    score(Line { round: 0 }, t.room.bytes(), tapes.view_of())?
+}
+
+fn setup(way: u8, repeats: bool, seed: u64) -> Setup { Setup { way, repeats, seed, start: 200, steps: 600, zero: 77 * MS } }
+
+fn sorted(xs: Vec<u32>) -> Vec<u32> { let all = xs.clone(); all.sort(); all }
+
+test "on a good line every shot hits, whatever carries it" {
+    for way in [WEBSOCKET, QUIC, BOTH] {
+        let t = table(setup(way, false, 5), 75, 0, 1)
+        t.run(15000)
+        let s = t.score()?
+        assert s.shots == 40 && s.hits.len() == 40
+        assert s.wrongs.is_empty() && s.misplaced == 0 && s.dials == 0
+        assert s.ages.len() == 1200
+        assert share(sorted(s.ages), 990) < 95_000
+        assert share(sorted(s.own), 990) == 0
+        assert t.players[0].player.lines == 6 && t.players[0].player.talk == t.players[1].player.talk
+        assert t.players[0].player.is_done()
+    }
+}
+
+test "on a bad line everything still ends as it should" (seed: u64) {
+    let way = [WEBSOCKET, QUIC, BOTH, QUIC][seed % 4]
+    let t = table(setup(way, seed % 4 == 3, seed), 40, 80, seed + 1)
+    t.run(16000)
+    let s = t.score()?
+    assert s.shots == 40 && s.unanswered == 0
+    assert s.wrongs == []
+    assert s.misplaced == 0
+    assert t.players[0].player.lines == 6 && t.players[0].player.talk == t.players[1].player.talk
+}
+
+test "a direction that is blocked for a while ends a connection and not the session" (seed: u64) {
+    let way = [WEBSOCKET, QUIC, BOTH, QUIC][seed % 4]
+    let t = table(setup(way, false, seed), 25, 0, seed + 1)
+    t.trouble = Trouble { from: 7000 * MS, to: 10500 * MS, up: seed >= 4, down: seed < 4 }
+    t.run(19000)
+    let s = t.score()?
+    assert s.dials >= (if seed < 4 { 2u32 } else { 0 })
+    assert s.unanswered == 0 && s.wrongs == [] && s.misplaced == 0
+}
+
+test "without UDP the same session goes on over a WebSocket" {
+    let t = table(setup(QUIC, false, 3), 25, 0, 1)
+    t.no_udp = true
+    t.run(20000)
+    let s = t.score()?
+    assert t.players[0].player.way == WEBSOCKET
+    assert t.players[0].player.dials == 3
+    assert s.unanswered == 0 && s.wrongs == []
+}
+
+test "a tape plays again on its own, and one changed byte is noticed" {
+    let t = table(setup(QUIC, true, 9), 25, 30, 4)
+    t.run(9000)
+    let room: Vec<u8> = []
+    for b in t.room.bytes() { room.push(b) }
+    let truth = replay_room(room.view_of())?
+    assert truth.ticks() == 540
+    let found = 0u32
+    let rng = std.rand.Rng { state: 3 }
+    for _ in 0..40 {
+        let changed = room.clone()
+        let at = 40 + rng.below(room.len() - 40)
+        changed[at] = changed[at] ^ 64
+        let same = try { let other = replay_room(changed.view_of())?; other.bodies == truth.bodies && other.gold == truth.gold && other.times == truth.times } catch { Parted { .. } => false }
+        if !same { found += 1 }
+    }
+    // Some bytes change nothing, such as a repeated command that had arrived before, or a time nobody asked for.
+    assert found >= 10
+    let cut = try { let _ = replay_room(room.view_of()[0..room.len() - 5])?; false } catch { Parted { why, .. } => why == CUT }
+    assert cut
+}

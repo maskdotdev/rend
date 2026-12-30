@@ -217,7 +217,7 @@ test "a command reaches the room before its tick, on a long and uneven way" (see
     let down = 1_000_000 * (5 + rng.below(140))
     let up = 1_000_000 * (5 + rng.below(140))
     let ahead = 5_000_000_000u64 // how much further the player's clock is
-    let c = Clock { tick_ns }
+    let c = Clock.new(tick_ns)
     assert c.steers(0, 0) == .None
     for tick in 1u32..60 { c.heard(tick, ahead + tick.to_u64() * tick_ns + down + rng.below(30_000_000)) }
     c.heard(60, ahead + 60 * tick_ns + down)
@@ -229,4 +229,19 @@ test "a command reaches the room before its tick, on a long and uneven way" (see
     assert arrives < tick.to_u64() * tick_ns
     assert arrives + tick_ns >= tick.to_u64() * tick_ns
     assert c.steers(now, 2) == .Some(tick + 2)
+}
+
+test "a copy is carried along as often as asked and never after it was confirmed" {
+    let l = Lane.new()
+    let _ = l.say(b"a")
+    let counts: Vec<u8> = []
+    for i in 0..6 {
+        if i == 2 { let _ = l.say(b"b") }
+        let out = std.bytes.Bytes.new()
+        counts.push(l.again(3, mut out))
+    }
+    assert counts == [1u8, 1, 2, 1, 1, 0]
+    let _ = l.say(b"c")
+    assert l.confirm(3)
+    assert l.again(3, mut std.bytes.Bytes.new()) == 0
 }

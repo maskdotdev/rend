@@ -11,6 +11,8 @@ const RING: u32 = 128 // ticks ahead or back that are kept
 /// The player's side. It keeps what the room has not settled yet, to foretell where the player will be.
 pub struct Steered { priv keys: [u8; 128] = [0u8; 128], priv first: u32 = 0, priv last: u32 = 0 }
 
+pub fn Steered.new() -> Steered { Steered {} }
+
 /// Holds `keys` for `tick`. The ticks have to follow each other. After a gap everything before it is forgotten.
 pub fn Steered.say(mut s: Steered, tick: u32, keys: u8) {
     if s.first == 0 || tick != s.last + 1 { s.first = tick }
@@ -43,6 +45,8 @@ pub struct Steering {
     priv since: u32 = 0, // the tick of the newest that came from the player
     pub late: u32 = 0 // how many ticks went by without their own
 }
+
+pub fn Steering.new() -> Steering { Steering {} }
 
 /// Reads what `Steered.write` wrote. What comes for a settled tick is too late and changes nothing. False if the bytes
 /// make no sense.

@@ -1,0 +1,95 @@
+namespace net_bench
+
+// What a player saw, worked out from the tapes. The room's tape says what was true at every moment.
+
+/// Under which conditions a run took place. `round` is the way there and back in milliseconds and `loss` in tenths of a
+/// percent for each direction.
+@derive(Copy, Eq)
+pub struct Line { pub round: u32 = 0, pub loss: u32 = 0, pub bursts: bool = false }
+
+/// The measurements of one run, both players together. Times are in microseconds and lengths in sixteenths of a unit.
+pub struct Score {
+    pub line: Line,
+    pub setup: Setup,
+    pub ages: Vec<u32> = [], // of the others' positions, in every picture
+    pub errors: Vec<u32> = [], // how far off each of the others was
+    pub own: Vec<u32> = [], // and how far off its own reckoning
+    pub hits: Vec<u32> = [], // from a shot to its confirmed hit
+    pub shots: u32 = 0,
+    pub denied: u32 = 0, // answered, but not as a hit
+    pub unanswered: u32 = 0,
+    pub up: u64 = 0, // bytes a second of one player, with every header and repetition
+    pub down: u64 = 0,
+    pub late: u32 = 0, // ticks that were settled without the player's own command
+    pub dials: u32 = 0, // connections beyond the first
+    pub misplaced: u32 = 0, // positions that belong to somebody else
+    pub tardy: u32 = 0, // by how much the worst 1% of all ticks and pictures were behind time
+    pub wrongs: Vec<str> = [] // what is not in the right state at the end
+}
+
+/// Link headers are no part of what a network carries for a player.
+const LINK: u64 = 14
+
+fn rate(first: u64, last: u64, packets: u64, steps: u32) -> u64 { (last - first - packets * LINK) * 60 / steps.to_u64() }
+
+pub fn score(line: Line, room: [u8], players: [std.bytes.Bytes]) -> Score fails { Parted } {
+    let truth = replay_room(room)?
+    let s = Score { line, setup: truth.setup }
+    let behind: Vec<u32> = []
+    for tick in 1..truth.times.len() { behind.push(((truth.times[tick] - truth.setup.zero - tick * TICK_NS) / 1000).to_u32()) }
+    for seat in 0..players.len() {
+        let latest = 0u32
+        let first: Option<u64> = .None
+        let (p, _, notes) = replay_player(players[seat].view_of(), { p, now =>
+            if p.step() is .Some(_) {
+                // Pictures come at the same distance as ticks, but at a moment of their own.
+                if first is .None { first = .Some(now) }
+                while latest + 1 < truth.ticks() && truth.times[latest.to_u64() + 1] <= now { latest += 1 }
+                s.ages.push(((now - truth.times[p.held.to_u64()]) / 1000).to_u32())
+                for place in 0..PLACES {
+                    if place == seat { continue }
+                    let seen = p.poses[place]
+                    let then = truth.at(p.held, place)
+                    if then.generation == seen.generation && then != seen { s.misplaced += 1 }
+                    let real = truth.at(latest, place)
+                    if real.generation == seen.generation && seen.generation != 0 { s.errors.push(apart(real, seen).to_u32()) }
+                }
+                if p.tick < truth.ticks() { s.own.push(apart(p.own, truth.at(p.tick, seat)).to_u32()) }
+            }
+        })?
+        for shot in p.fired {
+            s.shots += 1
+            if shot.verdict == HIT { s.hits.push(((shot.answered - shot.at) / 1000).to_u32()) }
+            else if shot.verdict == 0 { s.unanswered += 1 }
+            else { s.denied += 1 }
+        }
+        if notes.len() == 2 && truth.notes.len() == 2 * players.len() {
+            s.up += rate(notes[0].sent, notes[1].sent, notes[1].packets_out - notes[0].packets_out, truth.setup.steps) / 2
+            let (a, b) = (truth.notes[seat], truth.notes[players.len() + seat])
+            s.down += rate(a.sent, b.sent, b.packets_out - a.packets_out, truth.setup.steps) / 2
+        }
+        s.dials += p.dials - 1
+        s.late += truth.late[seat]
+        for wrong in amiss(truth, p, seat) { s.wrongs.push(wrong.clone()) }
+    }
+    behind.sort()
+    s.tardy = share(behind, 990)
+    s
+}
+
+/// What is not as it should be once everything has come to rest.
+fn amiss(truth: Truth, p: Player, seat: u64) -> Vec<str> {
+    let all: Vec<str> = []
+    let who = "player ${seat + 1}"
+    if truth.bought[seat] != p.wanted { all.push("${who} bought ${p.wanted} times and the room sold ${truth.bought[seat]}") }
+    if truth.gold[seat] != GOLD - p.wanted * PRICE { all.push("${who} has ${truth.gold[seat]} gold and should have ${GOLD - p.wanted * PRICE}") }
+    if p.receipts != p.wanted { all.push("${who} got ${p.receipts} receipts for ${p.wanted} purchases") }
+    if p.gold != truth.gold[seat] || p.items != truth.items[seat] { all.push("${who} believes in ${p.gold} gold and ${p.items} items") }
+    all
+}
+
+/// The value below which `thousandths` of them are. The list has to be in order.
+pub fn share(sorted: Vec<u32>, thousandths: u64) -> u32 {
+    if sorted.is_empty() { return 0 }
+    sorted[std.num.min(sorted.len() * thousandths / 1000, sorted.len() - 1)]
+}

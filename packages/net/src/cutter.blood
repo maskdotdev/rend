@@ -3,6 +3,8 @@ namespace net
 /// Finds the messages in a stream of bytes. Each has its length before it.
 pub struct Cutter { priv bytes: std.bytes.Bytes = std.bytes.Bytes.new(), priv at: u64 = 0, priv broken: bool = false }
 
+pub fn Cutter.new() -> Cutter { Cutter {} }
+
 pub fn Cutter.put(mut c: Cutter, bytes: [u8]) {
     c.bytes.consume(c.at)
     c.at = 0

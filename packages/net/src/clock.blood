@@ -4,10 +4,12 @@ namespace net
 /// Everything here is in nanoseconds of the player's own clock, which nobody has to set.
 @derive(Copy)
 pub struct Clock {
-    pub tick_ns: u64,
+    priv tick_ns: u64,
     priv arrival: Option<u64> = .None, // when tick 0 would have arrived, by the fastest message so far
     priv round: Option<u64> = .None // the shortest way there and back
 }
+
+pub fn Clock.new(tick_ns: u64) -> Clock { Clock { tick_ns } }
 
 /// Something that the room sent when it settled `tick` came in.
 pub fn Clock.heard(mut c: Clock, tick: u32, now: u64) {

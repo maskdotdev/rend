@@ -1,0 +1,248 @@
+namespace net_bench
+
+// A player without a window. It follows its play, says what a player would see and asks for a new connection when the old one
+// has gone quiet. Like the room it knows no network and no clock.
+
+pub const WEBSOCKET: u8 = 1
+pub const QUIC: u8 = 2
+pub const BOTH: u8 = 3 // a WebSocket for what has to arrive and QUIC for what may get lost
+
+const SPARE: u32 = 2 // ticks that a command arrives before its own, on an ordinary day
+const QUIET_NS: u64 = 2_000_000_000 // without a word for this long, the connection is gone
+const WARM_NS: u64 = 1_000_000_000 // of measuring the way before the first step
+
+/// A shot of the play and what became of it. Without an answer `verdict` stays 0.
+@derive(Copy, Eq)
+pub struct Fired { pub number: u32, pub at: u64, pub answered: u64 = 0, pub verdict: u8 = 0, pub target: u8, pub generation: u16 = 0, pub x: u16 = 0, pub y: u16 = 0 }
+
+pub struct Player {
+    priv seat: u64,
+    priv token: u64,
+    priv play: Vec<Step>,
+    priv start: u32, // the tick of the first step
+    priv repeats: bool,
+    pub way: u8,
+    pub session: net.Session = net.Session.new(LANES),
+    priv steered: net.Steered = net.Steered.new(),
+    priv roster: net.Roster = net.Roster.new(PLACES),
+    priv clock: net.Clock = net.Clock.new(TICK_NS),
+    pub poses: Vec<Body> = Vec.filled(PLACES, Body {}), // where the player sees everybody
+    pub held: u32 = 0, // the tick of that picture
+    pub own: Body = Body {}, // where the player is by its own reckoning
+    pub tick: u32 = 0, // the one that it steers now
+    priv frames: u64 = 0,
+    priv base: Option<u32> = .None, // the tick of frame 0
+    priv tries: u32 = 0,
+    priv failed: u32 = 0, // tries in a row that got no answer
+    priv greeted: bool = false,
+    priv welcomed: u64 = 0, // when, or 0
+    priv air_open: bool = false,
+    priv air: bool = false, // the second connection has its place too
+    priv since: u64 = 0, // when the room last said something, or when this try began
+    pub fired: Vec<Fired> = [],
+    pub gold: u32 = GOLD,
+    pub items: u32 = 0,
+    pub wanted: u32 = 0, // how often it bought something
+    pub receipts: u32 = 0,
+    pub talk: u64 = 0, // a digest of all it heard, in its order
+    pub lines: u32 = 0,
+    pub strangers: u64 = 0, // movement of somebody who is not there, or not yet
+    pub dials: u32 = 0,
+    pub out: Vec<Parcel> = [],
+    pub anew: bool = true, // whoever runs it should drop what it has and connect by `way`
+    pub digest: u64 = 0
+}
+
+pub fn Player.new(seed: u64, seat: u64, move steps: Vec<Step>, start: u32, way: u8, repeats: bool) -> Player {
+    Player { seat, token: token(seed, seat), play: move steps, start, way, repeats }
+}
+
+/// The driver begins to connect.
+pub fn Player.dials_now(mut p: Player, now: u64) {
+    p.anew = false
+    p.since = now
+    p.dials += 1
+    p.greeted = false
+    p.welcomed = 0
+    p.air_open = false
+    p.air = false
+    p.out.clear()
+}
+
+/// A connection is ready to carry something. `part` is WHOLE, LINE or AIR.
+pub fn Player.opened(mut p: Player, part: u8) {
+    if part == AIR {
+        p.air_open = true
+        if p.welcomed > 0 { p.greet(AIR) }
+    } else {
+        p.tries += 1
+        p.greeted = true
+        p.greet(part)
+    }
+}
+
+fn Player.greet(mut p: Player, part: u8) {
+    let hello = net.Greeting { kind: net.HELLO, part, token: p.token, epoch: p.tries, heard: p.session.heard() }
+    p.out.push(Parcel { to: part.to_u64(), channel: net.CONTROL, bytes: hello.write() })
+}
+
+/// The connection broke. The next frame asks for another.
+pub fn Player.lost(mut p: Player) { p.anew = true }
+
+pub fn Player.heard(mut p: Player, part: u8, channel: u8, bytes: [u8], now: u64) {
+    if channel == net.CONTROL {
+        if bytes.len() == 0 { return }
+        if bytes[0] == net.HEARD { let _ = p.session.confirmed(bytes); p.since = now; return }
+        let .Some(welcome) = net.Greeting.read(bytes, LANES) else { return }
+        if welcome.kind != net.WELCOME || welcome.epoch != p.tries { return }
+        p.since = now
+        if part == AIR { p.air = true; return }
+        if !p.session.resume(welcome.epoch, welcome.heard.view_of()) { p.anew = true; return }
+        p.welcomed = now
+        p.failed = 0
+        if p.air_open { p.greet(AIR) }
+        return
+    }
+    if p.welcomed == 0 { return }
+    p.since = now
+    if channel == net.LOOSE { p.moved(bytes, now); return }
+    if p.session.take(channel, bytes) is .Some(from) { p.told(channel, bytes[from..], now) }
+}
+
+fn Player.told(mut p: Player, channel: u8, body: [u8], now: u64) {
+    let r = std.bytes.Reader.new(body)
+    if channel == SHOTS {
+        let number = r.u32_le() ?? return
+        let verdict = r.u8() ?? return
+        for i in 0..p.fired.len() {
+            if p.fired[i].number == number && p.fired[i].verdict == 0 { p.fired[i].verdict = verdict; p.fired[i].answered = now }
+        }
+    } else if channel == NEAR {
+        let comes = (r.u8() ?? return) == 1
+        let place = r.u8() ?? return
+        let generation = r.u16_le() ?? return
+        if comes { p.roster.enter(place, generation) } else { p.roster.leave(place, generation) }
+    } else if channel == GOODS {
+        let _ = r.u32_le() ?? return
+        p.gold = r.u32_le() ?? return
+        p.items = r.u32_le() ?? return
+        p.receipts += 1
+    } else if channel == CHAT {
+        p.talk = digest(p.talk, body)
+        p.lines += 1
+    }
+}
+
+fn Player.moved(mut p: Player, bytes: [u8], now: u64) {
+    let r = std.bytes.Reader.new(bytes)
+    let tick = r.u32_le() ?? return
+    let stamp = r.u64_le() ?? return
+    let rested = (r.u32_le() ?? return).to_u64()
+    let count = r.u8() ?? return
+    p.clock.heard(tick, now)
+    if stamp > 0 && now >= stamp + rested { p.clock.answered(stamp, now - rested) }
+    let newer = tick > p.held
+    if newer { p.held = tick }
+    for _ in 0..count {
+        let place = r.u8() ?? return
+        let generation = r.u16_le() ?? return
+        let x = r.u16_le() ?? return
+        let y = r.u16_le() ?? return
+        if !newer { continue }
+        if !p.roster.is(place, generation) { p.strangers += 1; continue }
+        p.poses[place.to_u64()] = Body { x: x.to_i32(), y: y.to_i32(), generation }
+    }
+    let copies = r.u8() ?? return
+    for _ in 0..copies {
+        let number = r.u32_le() ?? return
+        let size = r.u16_le() ?? return
+        let body = r.take(size.to_u64()) ?? return
+        if p.session.lanes[SHOTS.to_u64() - 1].take(number) { p.told(SHOTS, body, now) }
+    }
+}
+
+/// One picture. The player looks, acts and says what it did.
+pub fn Player.frame(mut p: Player, now: u64) {
+    let first = p.out.len()
+    if !p.anew && now > p.since + QUIET_NS {
+        if p.welcomed == 0 {
+            p.failed += 1
+            // UDP does not get through here. The same session goes on over a WebSocket.
+            if p.failed >= 2 && p.way != WEBSOCKET { p.way = WEBSOCKET }
+        }
+        p.anew = true
+    }
+    if p.base is .None && p.welcomed > 0 && now > p.welcomed + WARM_NS {
+        if p.clock.steers(now, SPARE) is .Some(tick) { if tick.to_u64() > p.frames { p.base = .Some(tick - p.frames.to_u32()) } }
+    }
+    if p.base is .Some(base) { p.act(base + p.frames.to_u32(), now) }
+    p.frames += 1
+    if p.welcomed > 0 && !p.anew { p.say(now) }
+    p.digest = digest_word(p.digest, p.held.to_u64() << 32 | p.lines.to_u64())
+    for b in p.poses { p.digest = digest_word(p.digest, (b.x.to_i64() * 65536 + b.y.to_i64()).to_u64() * 65536 + b.generation.to_u64()) }
+    p.digest = digest_word(p.digest, (p.own.x.to_i64() * 65536 + p.own.y.to_i64()).to_u64())
+    p.digest = digest_word(p.digest, p.gold.to_u64() << 32 | p.items.to_u64())
+    for i in first..p.out.len() { p.digest = digest(p.digest, p.out[i].bytes.view_of()) }
+}
+
+fn Player.act(mut p: Player, tick: u32, now: u64) {
+    p.tick = tick
+    let step = p.step() ?? Step {}
+    p.steered.say(tick, step.keys)
+    // Where this player will be when the room has settled that tick, if everything arrives.
+    let own = p.poses[p.seat]
+    for t in p.held + 1..std.num.max(tick, p.held) + 1 { walk(mut own, p.steered.at(t) ?? 0) }
+    p.own = own
+    if step.shoots.to_u64() < PLACES {
+        let there = p.poses[step.shoots.to_u64()]
+        let shot = Shot { tick, seen: p.held, target: step.shoots, generation: there.generation, x: there.x.to_u16(), y: there.y.to_u16() }
+        let number = p.session.lanes[SHOTS.to_u64() - 1].say(shot.write().view_of()) ?? 0
+        p.fired.push(Fired { number, at: now, target: step.shoots, generation: there.generation, x: shot.x, y: shot.y })
+    }
+    if step.buys {
+        let _ = p.session.lanes[GOODS.to_u64() - 1].say([1u8])
+        p.wanted += 1
+    }
+    if step.says > 0 {
+        let line = std.bytes.Bytes.new()
+        for i in 0..step.says { line.push_byte(97 + (i % 26 + step.says % 26) % 26) }
+        let _ = p.session.lanes[CHAT.to_u64() - 1].say(line.view_of())
+    }
+}
+
+/// The step of the play that this tick has, if it has one.
+pub fn Player.step(p: Player) -> Option<Step> {
+    if p.tick < p.start || (p.tick - p.start).to_u64() >= p.play.len() { return .None }
+    .Some(p.play[(p.tick - p.start).to_u64()])
+}
+
+fn Player.say(mut p: Player, now: u64) {
+    let line = if p.way == BOTH { LINE } else { WHOLE }
+    for i in 0..LANES {
+        while true {
+            let out = std.bytes.Bytes.new()
+            if !p.session.lanes[i].next(mut out) { break }
+            p.out.push(Parcel { to: line.to_u64(), channel: (i + 1).to_u8(), bytes: out })
+        }
+    }
+    if p.frames % 60 == 0 {
+        if p.session.report() is .Some(report) { p.out.push(Parcel { to: line.to_u64(), channel: net.CONTROL, bytes: report }) }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(now)
+    p.steered.write(mut out)
+    let at = out.len()
+    out.push_byte(0)
+    if p.repeats {
+        let count = p.session.lanes[SHOTS.to_u64() - 1].again(COPIES, mut out)
+        out.set(at, count)
+    }
+    p.out.push(Parcel { to: if p.air { AIR.to_u64() } else { line.to_u64() }, channel: net.LOOSE, bytes: out })
+}
+
+/// Whether the play is over and everything it asked for was answered.
+pub fn Player.is_done(p: Player) -> bool {
+    if p.tick < p.start || (p.tick - p.start).to_u64() < p.play.len() || p.receipts < p.wanted { return false }
+    for shot in p.fired { if shot.verdict == 0 { return false } }
+    true
+}

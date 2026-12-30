@@ -13,8 +13,11 @@ pub struct Lane {
     priv kept: std.VecDeque<Kept> = std.VecDeque.new<Kept>(),
     priv said: u32 = 0,
     priv given: u32 = 0, // the last one that the present connection got
-    priv heard: u32 = 0
+    priv heard: u32 = 0,
+    priv marks: [u32; 8] = [0u32; 8] // the last message at each of the latest calls of `again`
 }
+
+pub fn Lane.new() -> Lane { Lane {} }
 
 /// Puts a message on its way and returns its number. `.None` if it is too long or too many wait.
 pub fn Lane.say(mut l: Lane, bytes: [u8]) -> Option<u32> {
@@ -37,19 +40,23 @@ pub fn Lane.next(mut l: Lane, mut out: std.bytes.Bytes) -> bool {
     true
 }
 
-/// Appends up to `most` of the newest messages that the other side has not confirmed, the oldest of them first, each with
-/// its number and length. Whoever sends something small and frequent can carry them along, so that a shot need not wait
-/// until its loss is noticed. Returns how many.
-pub fn Lane.again(l: Lane, most: u64, mut out: std.bytes.Bytes) -> u8 {
-    let count = std.num.min(std.num.min(l.kept.len(), most), 255)
-    for i in l.kept.len() - count..l.kept.len() {
-        if l.kept.get(i) is .Some(kept) {
-            out.push_u32_le(kept.number)
-            out.push_u16_le(kept.bytes.len().to_u16())
-            out.push_bytes(kept.bytes.view_of())
-        }
+/// Appends copies of what the other side has not confirmed, the oldest first, each with its number and length. A message is
+/// in the `times` calls that follow it, up to 8. Whoever sends something small and frequent can carry them along, so that a
+/// shot need not wait until its loss is noticed. Returns how many.
+pub fn Lane.again(mut l: Lane, times: u64, mut out: std.bytes.Bytes) -> u8 {
+    let floor = l.marks[8 - std.num.clamp(times, 1, 8)]
+    for i in 0u64..7 { l.marks[i] = l.marks[i + 1] }
+    l.marks[7] = l.said
+    let count = 0u8
+    for i in 0..l.kept.len() {
+        let .Some(kept) = l.kept.get(i) else { break }
+        if kept.number <= floor || count == 255 { continue }
+        count += 1
+        out.push_u32_le(kept.number)
+        out.push_u16_le(kept.bytes.len().to_u16())
+        out.push_bytes(kept.bytes.view_of())
     }
-    count.to_u8()
+    count
 }
 
 /// True exactly once for each number, and only in their order. A copy that comes late, or on a second way, is refused.

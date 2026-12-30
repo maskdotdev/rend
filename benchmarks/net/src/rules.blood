@@ -1,0 +1,90 @@
+namespace net_bench
+
+// The smallest game that asks for everything a network game needs: two players walk among fourteen creatures, shoot, buy and
+// talk. Positions are whole numbers, sixteen to a unit. A body is 32 units wide and walks 180 of them a second.
+
+pub const TICK_NS: u64 = 16_666_667
+pub const PLACES: u64 = 16
+pub const SEATS: u64 = 2
+pub const RESTLESS: u64 = 14 // from this place on, creatures leave and others take their place
+pub const BACK: u32 = 9 // ticks that a shot looks back at most, 150 ms
+pub const REACH: i64 = 256 // how far a shot may be off, half a body
+pub const PRICE: u32 = 3
+pub const GOLD: u32 = 1000
+
+const SIDE: i32 = 16384
+const STEP: i32 = 48
+const SLANT: i32 = 34
+
+@derive(Copy, Eq)
+pub struct Body { pub x: i32 = 0, pub y: i32 = 0, pub generation: u16 = 0 } // nobody is there in generation 0
+
+const LEFT: u8 = 1
+const RIGHT: u8 = 2
+const UP: u8 = 4
+const DOWN: u8 = 8
+
+/// Mixes numbers into one, for everything that has to look random and be the same every time.
+pub fn mix(a: u64, b: u64, c: u64) -> u64 {
+    let h = 0xcbf2_9ce4_8422_2325u64
+    for n in [a, b, c] {
+        h = (h ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        h ^= h >> 29
+        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        h ^= h >> 32
+    }
+    h
+}
+
+/// One of the eight directions, or standing still.
+pub fn direction(n: u64) -> u8 {
+    let all: [u8; 9] = [LEFT, RIGHT, UP, DOWN, LEFT | UP, LEFT | DOWN, RIGHT | UP, RIGHT | DOWN, 0]
+    all[n % 9]
+}
+
+pub fn walk(mut b: Body, keys: u8) {
+    let across = (if keys & RIGHT != 0 { 1i32 } else { 0 }) - (if keys & LEFT != 0 { 1i32 } else { 0 })
+    let along = (if keys & DOWN != 0 { 1i32 } else { 0 }) - (if keys & UP != 0 { 1i32 } else { 0 })
+    let step = if across != 0 && along != 0 { SLANT } else { STEP }
+    b.x = std.num.clamp(b.x + across * step, 0, SIDE - 1)
+    b.y = std.num.clamp(b.y + along * step, 0, SIDE - 1)
+}
+
+/// Where a body begins, somewhere in the middle half.
+pub fn arrival(seed: u64, place: u64, generation: u16) -> Body {
+    let n = mix(seed, place, generation.to_u64() + 1000)
+    let half = (SIDE / 2).to_u64()
+    Body { x: SIDE / 4 + (n % half).to_i32(), y: SIDE / 4 + ((n >> 32) % half).to_i32(), generation }
+}
+
+/// What a creature does in a tick. It turns every two thirds of a second.
+pub fn wander(seed: u64, place: u64, tick: u32) -> u8 { direction(mix(seed, place, ((tick + place.to_u32() * 7) / 40).to_u64())) }
+
+pub fn apart(a: Body, b: Body) -> i64 {
+    let x = (a.x - b.x).to_i64()
+    let y = (a.y - b.y).to_i64()
+    (x * x + y * y).to_u64().isqrt().to_i64()
+}
+
+/// What a player does in one tick of the play.
+@derive(Copy, Eq)
+pub struct Step { pub keys: u8 = 0, pub shoots: u8 = 255, pub buys: bool = false, pub says: u8 = 0 }
+
+/// The play that every connection gets: walking, two shots a second, something to buy every five seconds and a line of
+/// talk every four. Every shot is aimed at what the player sees, so on a good line every one of them hits.
+pub fn play(seed: u64, seat: u64, steps: u64) -> Vec<Step> {
+    let all: Vec<Step> = []
+    let turns = 20 + seat * 7
+    for i in 0..steps {
+        let step = Step { keys: direction(mix(seed, 500 + seat, i / turns)) }
+        if i % 30 == 7 + seat * 13 {
+            let n = mix(seed, 600 + seat, i)
+            // Every fourth is for the other player, the rest for creatures that stay.
+            step.shoots = if n % 4 == 0 { (1 - seat).to_u8() } else { (SEATS + (n >> 8) % (RESTLESS - SEATS)).to_u8() }
+        }
+        step.buys = i % 300 == 100 + seat * 90
+        if i % 240 == 50 + seat * 60 { step.says = (20 + mix(seed, 700 + seat, i) % 180).to_u8() }
+        all.push(step)
+    }
+    all
+}

@@ -1,0 +1,2 @@
+namespace net_bench
+pub fn main() -> u8 { 0 }
