@@ -69,6 +69,19 @@ client.wire?.(2, new Uint8Array(8))
 const other = tape && replay(client, client.codec.openTape(tape))
 console.log(JSON.stringify([line ? new TextDecoder().decode(line) : typeof client.wire, run.inputs, again.hash === run.hash, other?.hash ?? 0]))"#
 
+/// Stops the codec after its memory grew. The dead module has to go, before and after another one took its place.
+priv const WEIR_DEAD: str = r#"import { readFileSync } from "node:fs"
+import { fromModule } from "./tools/pixels/machine.mjs"
+import { playtest, replay } from "./tools/pixels/agent.mjs"
+const [settings, module] = process.argv.slice(1).map(file => readFileSync(file)), client = await fromModule(JSON.parse(settings), module)
+const seen = [], Instance = WebAssembly.Instance
+WebAssembly.Instance = function (...given) { const made = new Instance(...given); seen.push(new WeakRef(made.exports.memory)); return made }
+const line = new TextEncoder().encode("1 2 3\n"), run = playtest(client, { seed: 3, limit: 50 })
+const stops = () => { client.wire(6, line); try { client.wire(5, line) } catch (error) { return error.message } }
+const kept = async () => { for (let i = 0; i < 5; i++) { await new Promise(resolve => setTimeout(resolve)); gc() } return seen.map(one => one.deref() ? 1 : 0) }
+console.log(JSON.stringify([stops(), await kept(), client.wire(1, line).length, await kept(), stops(), client.wire(1, line).length, await kept(),
+  replay(client, client.codec.openTape(run.bytes)).hash === run.hash]))"#
+
 priv const TOO_LONG: str = "The codec got 65 bytes and takes 64. Raise messages.codec.input or send less."
 priv const TRANSFERRED: str = "The bytes for the codec were transferred to somebody else."
 
@@ -179,6 +192,7 @@ priv fn weir_asks(mut world: Machine, room: Room, operation: u64, input: [u8], o
 priv fn weir_client(b: Bench, wild: std.json.Value, game: std.json.Value, bare: std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     same(weir_node(b, WEIR_CLIENT, wild, "")?, "[[7,-120,35],\"open 7 60\\n\",12,null,\"$TOO_LONG\",\"Use a codec operation from 0 to 4294967295.\",\"Pass a Uint8Array to codec.\",1,7,\"$TRANSFERRED\",\"unreachable\",48]",
         "What the client heard")?
+    same(weir_node(b, WEIR_DEAD, wild, "")?, "[\"unreachable\",[0],12,[0,1],\"unreachable\",12,[0,0,1],true]", "Which modules stay after the codec stopped")?
     same(weir_node(b, WEIR_RUNS, game, "")?, "[\"open 0 0\\n\",50,true,0]", "Recording and replay beside a wire")?
     same(weir_node(b, WEIR_RUNS, bare, "")?, "[\"undefined\",50,true,0]", "Recording and replay without a wire")?
 }
@@ -187,7 +201,7 @@ priv fn weir_client(b: Bench, wild: std.json.Value, game: std.json.Value, bare: 
 priv fn weir_node(b: Bench, script: str, game: std.json.Value, tape: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
     let settings = b.kept("client-${random_mark()?}.json")
     write(settings, game.encode())?
-    let args: Vec<str> = ["--input-type=module", "-e", script.clone(), settings, "${b.module(game, true)?}/game.wasm"]
+    let args: Vec<str> = ["--expose-gc", "--input-type=module", "-e", script.clone(), settings, "${b.module(game, true)?}/game.wasm"]
     if tape != "" { args.push(tape.clone()) }
     let done = ran("node", args, b.root, [])?
     need(done.code == 0, "The client without a window failed: ${done.err}")?
@@ -274,9 +288,10 @@ priv fn weir_entries(mut c: Browser, b: Bench, name: str) needs { std.sys.Fs, st
         window.gone=new Uint8Array(4);structuredClone(gone.buffer,{transfer:[gone.buffer]})})(),0")?
     c.gives("(()=>{let now;const stops=[],codec=createCodec({input:8,output:8},()=>now,undefined,error=>stops.push(error.message)),one=new Uint8Array([40])
         const none=tried(()=>codec(0,one)),first=now=fake(64,1),said=[tried(()=>codec(0,one)),tried(()=>codec(0,one)),tried(()=>codec(0,gone)),stops.length,tried(()=>codec(9,one)),tried(()=>codec(0,one))]
-        const second=now=fake(1024,2);said.push(tried(()=>codec(0,one)),tried(()=>codec(0,one)))
+        const second=now=fake(1024,2);said.push(tried(()=>codec(0,one)),tried(()=>codec(0,one)),tried(()=>codec(9,one)))
+        for(now of [first,second])said.push(tried(()=>codec(0,one)))
         return [none,...said,stops,[first.rooms,first.calls,second.rooms,second.calls]]})()",
-        "[\"The codec has no running game.\",[41],[41],\"$TRANSFERRED\",0,\"trap\",\"The codec has stopped.\",[42],[42],[\"trap\"],[1,3,1,2]]", "$name: what enters which module")?
+        "[\"The codec has no running game.\",[41],[41],\"$TRANSFERRED\",0,\"trap\",\"The codec has stopped.\",[42],[42],\"trap\",\"The codec has stopped.\",\"The codec has stopped.\",[\"trap\",\"trap\"],[1,3,1,3]]", "$name: what enters which module")?
     c.gives("(()=>{const game=fake(64,1),codec=createCodec({input:8,output:8},()=>game),full=createCodec({input:8,output:8},()=>fake(0,1))
         return [tried(()=>codec(9,new Uint8Array(1))),tried(()=>full(0,new Uint8Array(1)))]})()", "[\"trap\",\"Could not allocate the codec.\"]", "$name: a codec that nobody listens to")?
 }
