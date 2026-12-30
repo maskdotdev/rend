@@ -19,10 +19,13 @@ export BLOOD_NO_VERDICT_CACHE=1
 # need the signed games and disposable checkout that only ./tools/check-updates
 # prepares. ./tools/check-pixels --live runs it and the Metal tests.
 hosts=browser,app,metal
+# Each of these plays whole checks of a game on several cores. ./tools/check-pixels runs
+# them with ./tools/check-faults, which starts few at once and gives them the time.
+elsewhere=$hosts,faults
 # Campaigns simulate thousands of ticks with 1,000 fighters. Run them once
 # with allocation guards, either here or in the full release suite below.
 check_phase 'Blood tests'
-./rend blood test --skip-tag "campaign,$hosts" --format=compact
+./rend blood test --skip-tag "campaign,$elsewhere" --format=compact
 if [ "${1:-}" != --full ]; then
     ./rend blood test --tag campaign --release --guard --format=compact
 fi
@@ -38,7 +41,7 @@ if [ "${1:-}" = --full ]; then
     check_phase 'Generated tapes'
     ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
     check_phase 'Guarded release tests'
-    ./rend blood test --skip-tag "tape,$hosts" --release --guard --format=compact
+    ./rend blood test --skip-tag "tape,$elsewhere" --release --guard --format=compact
     check_phase 'Bench and soak'
     python3 tests/play.py --rend "$cli" --bench --soak
     check_phase 'Clean Blood-only build'
@@ -50,4 +53,4 @@ else
     python3 tests/play.py --rend "$cli"
 fi
 check_phase
-echo "Not run here: tests tagged $hosts. Before integration also run ./tools/check-pixels --live, which includes ./tools/check-updates."
+echo "Not run here: tests tagged $elsewhere. Before integration also run ./tools/check-pixels --live, which includes ./tools/check-faults and ./tools/check-updates."

@@ -2,6 +2,7 @@
 // so run them with ./tools/check-faults, or one part of it with its word, such as ./tools/check-faults flash.
 namespace faults
 
+@tag("faults")
 test "sound: a typed game is clear in every way" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -16,6 +17,7 @@ test "sound: a typed game is clear in every way" {
     }
 }
 
+@tag("faults")
 test "sound: a game with its own pixels is clear in every way" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -27,6 +29,7 @@ test "sound: a game with its own pixels is clear in every way" {
     }
 }
 
+@tag("faults")
 test "sound: without policies a run can still be repeated, drawn and mashed" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -39,6 +42,7 @@ test "sound: without policies a run can still be repeated, drawn and mashed" {
     }
 }
 
+@tag("faults")
 test "ends: a world that changes after the run" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -51,6 +55,7 @@ test "ends: a world that changes after the run" {
     }
 }
 
+@tag("faults")
 test "ends: a run that waits for a key" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -66,6 +71,7 @@ test "ends: a run that waits for a key" {
     }
 }
 
+@tag("faults")
 test "ends: a run that nobody finishes" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -78,6 +84,7 @@ test "ends: a run that nobody finishes" {
     }
 }
 
+@tag("faults")
 test "wins: a game that nobody wins" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -89,6 +96,7 @@ test "wins: a game that nobody wins" {
     }
 }
 
+@tag("faults")
 test "wins: a game that doing nothing wins" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -101,6 +109,7 @@ test "wins: a game that doing nothing wins" {
     }
 }
 
+@tag("faults")
 test "same: something of an earlier run is left" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -112,6 +121,7 @@ test "same: something of an earlier run is left" {
     }
 }
 
+@tag("faults")
 test "same: machine code and WebAssembly differ" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -123,6 +133,7 @@ test "same: machine code and WebAssembly differ" {
     }
 }
 
+@tag("faults")
 test "same: a world that depends on what the memory held" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -148,6 +159,7 @@ fn profile(report: std.json.Value, value: u64) -> std.json.Value {
     .Null
 }
 
+@tag("faults")
 test "odds: a profile that changes them has to be described" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -166,6 +178,7 @@ test "odds: a profile that changes them has to be described" {
     }
 }
 
+@tag("faults")
 test "odds: the highest bit of a profile" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -178,6 +191,7 @@ test "odds: the highest bit of a profile" {
     }
 }
 
+@tag("faults")
 test "odds: a description that describes nothing is refused" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -195,6 +209,7 @@ test "odds: a description that describes nothing is refused" {
     }
 }
 
+@tag("faults")
 test "flash: a game with its own pixels" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -209,6 +224,7 @@ test "flash: a game with its own pixels" {
     }
 }
 
+@tag("faults")
 test "flash: a game with quads" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -251,6 +267,7 @@ fn undrawn(g: Game, why: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio
     }
 }
 
+@tag("faults")
 test "flash: a shader for packets" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -267,6 +284,7 @@ test "flash: a shader for packets" {
     }
 }
 
+@tag("faults")
 test "flash: a material for quads" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -284,6 +302,7 @@ test "flash: a material for quads" {
     }
 }
 
+@tag("faults")
 test "traps: a pointer that the rules cannot take" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -295,6 +314,7 @@ test "traps: a pointer that the rules cannot take" {
     }
 }
 
+@tag("faults")
 test "traps: a key that the project allows and the rules refuse" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -334,6 +354,7 @@ fn order(g: Game, files: [str]) -> std.json.Value needs { std.sys.Fs, std.sys.Pr
 
 fn counted(order: std.json.Value) -> Vec<u64> { [member(order, name).len() for name in ["findings", "tried", "unchecked"]] }
 
+@tag("faults")
 test "order: a game that expects a late message" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -349,6 +370,7 @@ test "order: a game that expects a late message" {
     }
 }
 
+@tag("faults")
 test "order: a game that takes the order for granted" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -372,6 +394,7 @@ test "order: a game that takes the order for granted" {
     }
 }
 
+@tag("faults")
 test "order: a picture that fails in a single tick" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -386,6 +409,7 @@ test "order: a picture that fails in a single tick" {
     }
 }
 
+@tag("faults")
 test "players: the module presses what machine code presses" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("rend-faults")?
@@ -414,6 +438,7 @@ test "players: the module presses what machine code presses" {
     }
 }
 
+@tag("faults")
 test "command: a game of this repository passes and mistakes are refused" {
     provide { std.sys.Host } {
         let root = std.sys.Fs.resolve(".")?
