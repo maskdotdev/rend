@@ -47,7 +47,10 @@ pub fn tile() -> Tile { Tile {} }
 pub fn Tile.features(t: Tile) -> u64 { t.features.len() }
 
 /// Reads the `layers`, names with a space between them, or all of them for an empty text.
-pub fn Tile.read(mut t: Tile, bytes: [u8], layers: str = "") fails { Damaged } {
+pub fn Tile.read(mut t: Tile, bytes: [u8], layers: str = "") fails { Damaged } { t.take(bytes, layers, [])? }
+
+/// With `rules` only the layers whose rims these follow.
+fn Tile.take(mut t: Tile, bytes: [u8], layers: str, rules: [Rule]) fails { Damaged } {
     t.layers.clear()
     t.keys.clear()
     t.values.clear()
@@ -64,12 +67,12 @@ pub fn Tile.read(mut t: Tile, bytes: [u8], layers: str = "") fails { Damaged } {
             continue
         }
         let end = span(bytes, mut at, bytes.len())?
-        t.layer(bytes, at, end, layers)?
+        t.layer(bytes, at, end, layers, rules)?
         at = end
     }
 }
 
-fn Tile.layer(mut t: Tile, bytes: [u8], from: u64, end: u64, wanted: str) fails { Damaged } {
+fn Tile.layer(mut t: Tile, bytes: [u8], from: u64, end: u64, wanted: str, rules: [Rule]) fails { Damaged } {
     let layer = Layer { name: Text { at: 0, len: 0 }, extent: 4096, first: t.features.len(), keys: t.keys.len(), values: t.values.len() }
     // The name can come after what it names, so look for it first.
     let at = from
@@ -83,6 +86,7 @@ fn Tile.layer(mut t: Tile, bytes: [u8], from: u64, end: u64, wanted: str) fails 
     }
     if layer.extent == 0 || layer.extent > 65536 { fail Damaged { at: from } }
     if !wanted.is_empty() && !listed(wanted, ' ', bytes, layer.name) { return }
+    if rules.len() != 0 && !rules.any({ r => r.follows_rim() && same(r.layer, 0, r.layer.len(), bytes, layer.name) }) { return }
     at = from
     while at < end {
         let field = next(bytes, mut at, end)?

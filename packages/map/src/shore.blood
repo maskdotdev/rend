@@ -14,8 +14,9 @@ const FINE: f32 = 16.0 // steps of a pixel in which a distance is looked up
 const REACH: u32 = 131072 // the farthest that a rim is felt, which is 512 pixels
 
 /// A straight part of a rim. It begins at `x` and `y`, in 256ths of a pixel, and the rest is in pixels.
+/// Only what lies between `from` and `to` counts, parts of the way along it.
 @derive(Copy)
-struct Stretch { x: i32, y: i32, dx: f32, dy: f32, by: f32, left: i32, right: i32, top: i32, bottom: i32 }
+struct Stretch { x: i32, y: i32, dx: f32, dy: f32, by: f32, from: f32, to: f32, left: i32, right: i32, top: i32, bottom: i32 }
 
 /// A stretch that a block holds, and the least that any of its pixels can be away from it.
 @derive(Copy)
@@ -35,21 +36,29 @@ struct Shore {
 
 fn Rule.follows_rim(r: Rule) -> bool { r.rim && r.width != 0 || r.depth != 0 }
 
+/// The rules from `i` on that follow the same rim, and how far it is felt.
+fn glow(rules: [Rule], i: u64) -> Glow {
+    let g = Glow { to: i + 1 }
+    if !rules[i].follows_rim() { return g }
+    while g.to < rules.len() && rules[g.to].follows_rim() && rules[g.to].asks_like(rules[i]) { g.to += 1 }
+    for r in rules[i..g.to] {
+        let wide = if r.rim { r.width / 2 + PIXEL } else { 0 }
+        g.reach = std.num.max(g.reach, std.num.min(std.num.max(wide, r.depth), REACH))
+        if r.rim { g.steps = g.reach.to_u64() / 16 + 1 }
+        g.depth = std.num.max(g.depth, std.num.min(r.depth, REACH))
+    }
+    g
+}
+
 /// Works out the colors of all rims once for a piece.
 fn Shore.mix(mut s: Shore, rules: [Rule]) {
     s.glows.clear()
     s.tints.clear()
     let i = 0u64
     while i < rules.len() {
-        let g = Glow { to: i + 1, first: s.tints.len() }
+        let g = glow(rules, i)
+        g.first = s.tints.len()
         if rules[i].follows_rim() {
-            while g.to < rules.len() && rules[g.to].follows_rim() && rules[g.to].asks_like(rules[i]) { g.to += 1 }
-            for r in rules[i..g.to] {
-                let glow = if r.rim { r.width / 2 + PIXEL } else { 0 }
-                g.reach = std.num.max(g.reach, std.num.min(std.num.max(glow, r.depth), REACH))
-                if r.rim { g.steps = g.reach.to_u64() / 16 + 1 }
-                g.depth = std.num.max(g.depth, std.num.min(r.depth, REACH))
-            }
             for n in 0..g.steps { s.tints.push(tint(rules[i..g.to], n.to_f64())) }
         }
         for _ in i..g.to { s.glows.push(g) }
@@ -84,7 +93,7 @@ fn Shore.along(mut s: Shore, points: [Point], to: Scale, side: i64, deep: i64, r
 fn stretched(a: Spot, b: Spot, reach: i64) -> Stretch {
     let dx = (b.x - a.x).to_f32() / 256.0
     let dy = (b.y - a.y).to_f32() / 256.0
-    Stretch { x: a.x.to_i32(), y: a.y.to_i32(), dx, dy, by: 1.0 / (dx * dx + dy * dy),
+    Stretch { x: a.x.to_i32(), y: a.y.to_i32(), dx, dy, by: 1.0 / (dx * dx + dy * dy), from: 0.0, to: 1.0,
         left: ((std.num.min(a.x, b.x) - reach) >> 8).to_i32(), right: ((std.num.max(a.x, b.x) + reach) >> 8).to_i32(),
         top: ((std.num.min(a.y, b.y) - reach) >> 8).to_i32(), bottom: ((std.num.max(a.y, b.y) + reach) >> 8).to_i32() }
 }
@@ -93,7 +102,7 @@ fn stretched(a: Spot, b: Spot, reach: i64) -> Stretch {
 fn Stretch.away(t: Stretch, x: u64, y: u64) -> f32 {
     let px = (x.to_i32() * 256 - t.x).to_f32() / 256.0
     let py = (y.to_i32() * 256 - t.y).to_f32() / 256.0
-    let part = std.num.clamp((px * t.dx + py * t.dy) * t.by, 0.0, 1.0)
+    let part = std.num.clamp((px * t.dx + py * t.dy) * t.by, t.from, t.to)
     let ex = px - part * t.dx
     let ey = py - part * t.dy
     (ex * ex + ey * ey).sqrt()
@@ -181,15 +190,15 @@ fn Stretch.measure(t: Stretch, x: u64, y: u64, mut near: [f32]) {
     let dx = std.simd.f32x4.splat(t.dx)
     let dy = std.simd.f32x4.splat(t.dy)
     let by = std.simd.f32x4.splat(t.by)
-    let none = std.simd.f32x4.splat(0.0)
-    let all = std.simd.f32x4.splat(1.0)
+    let from = std.simd.f32x4.splat(t.from)
+    let to = std.simd.f32x4.splat(t.to)
     for row in 0..BLOCK {
         let py = std.simd.f32x4.splat(top + row.to_f32())
         let down = py * dy
         let i = row * BLOCK
         while i < (row + 1) * BLOCK {
             let px = std.simd.f32x4.from_array([left + (i % BLOCK).to_f32(), left + (i % BLOCK + 1).to_f32(), left + (i % BLOCK + 2).to_f32(), left + (i % BLOCK + 3).to_f32()])
-            let part = std.simd.f32x4.min(std.simd.f32x4.max((px * dx + down) * by, none), all)
+            let part = std.simd.f32x4.min(std.simd.f32x4.max((px * dx + down) * by, from), to)
             let ex = px - part * dx
             let ey = py - part * dy
             std.simd.f32x4.min(std.simd.f32x4.load_slice(near, i), ex * ex + ey * ey).store_slice(mut near, i)

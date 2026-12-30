@@ -27,7 +27,8 @@ struct Seams {
     listed: Vec<u32> = [], strips: Vec<u32> = [] // the edges that cross each strip, and where those of a strip end
 }
 
-fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule]) {
+/// Finds all rims, or with a `sight` only those that can be seen in it, each with the same places.
+fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule], sight: Option<Sight> = .None) {
     if !rules.any({ r => r.follows_rim() }) { return }
     s.rims.clear()
     s.points.clear()
@@ -37,10 +38,11 @@ fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule]) {
     for layer in tile.layers {
         s.sides.clear()
         s.areas = 0
+        let seen: Option<Frame> = if sight is .Some(v) { .Some(v.frame(layer)) } else { .None }
         for i in 0..rules.len() {
             let rule = rules[i]
             // Several rims of the same areas count once.
-            if rule.follows_rim() && !(i > 0 && rules[i - 1].follows_rim() && rules[i - 1].asks_like(rule)) && same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { s.gather(tile, layer, bytes, rule.only) }
+            if rule.follows_rim() && !(i > 0 && rules[i - 1].follows_rim() && rules[i - 1].asks_like(rule)) && same(rule.layer, 0, rule.layer.len(), bytes, layer.name) { s.gather(tile, layer, bytes, rule.only, seen) }
         }
         if s.sides.len() == 0 { continue }
         // An area alone has nothing to touch.
@@ -49,7 +51,10 @@ fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule]) {
             let rim = s.rims[n]
             if !rim.asked { continue }
             let first = s.ends.len().to_u32()
-            for i in rim.first.to_u64()..rim.last.to_u64() { s.trace(s.sides[i], layer.extent, sorted) }
+            for i in rim.first.to_u64()..rim.last.to_u64() {
+                let side = s.sides[i]
+                if seen is .Some(f) && f.pen.misses(f.to.spot(side.a), f.to.spot(side.b)) { s.lift() } else { s.trace(side, layer.extent, sorted) }
+            }
             s.lift()
             s.rims[n] = Rim { first, last: s.ends.len().to_u32(), asked: true }
         }
@@ -59,12 +64,13 @@ fn Seams.find(mut s: Seams, tile: Tile, bytes: [u8], rules: [Rule]) {
 fn Seams.line(s: Seams, i: u64) -> [Point] { s.points.view_of()[(if i == 0 { 0u64 } else { s.ends[i - 1].to_u64() })..s.ends[i].to_u64()] }
 
 /// Takes the edges of all that a rule finds.
-fn Seams.gather(mut s: Seams, tile: Tile, layer: Layer, bytes: [u8], only: str) {
+fn Seams.gather(mut s: Seams, tile: Tile, layer: Layer, bytes: [u8], only: str, seen: Option<Frame>) {
     let asked = demands(only, bytes, tile.keys.view_of()[layer.keys..layer.keys_end])
     let values = tile.values.view_of()[layer.values..layer.values_end]
     for n in layer.first..layer.last {
         let f = tile.features[n]
         if f.shape != AREAS || s.rims[n].asked || !asked.met(only, tile.tags.view_of()[f.tag.to_u64()..(f.tag + f.tags).to_u64()], bytes, values) { continue }
+        if seen is .Some(v) && v.to.hides(f, v.pen.far, v.pen.deep, v.pen.reach) { continue }
         let first = s.sides.len().to_u32()
         let turn = if f.turned { 0i32 - 1 } else { 1 }
         let from = if f.ring == 0 { 0u64 } else { tile.ends[f.ring.to_u64() - 1].to_u64() }

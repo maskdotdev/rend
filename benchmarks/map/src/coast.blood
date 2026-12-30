@@ -1,0 +1,111 @@
+namespace map_bench
+
+// A coast that nobody has to download: open sea with 64 ragged islands to a tile, each of 48 points. The same place always
+// has the same islands, so tiles beside each other fit. One across the end of a tile is in both, all others only in their own.
+
+fn number(mut b: std.bytes.Bytes, n: u64) {
+    let left = n
+    while left > 127 {
+        b.push_byte((left & 127 | 128).to_u8())
+        left >>= 7
+    }
+    b.push_byte(left.to_u8())
+}
+fn part(mut b: std.bytes.Bytes, field: u64, inner: std.bytes.Bytes) {
+    number(mut b, field << 3 | 2)
+    number(mut b, inner.len())
+    b.push_bytes(inner.view_of())
+}
+
+struct Pencil { bytes: std.bytes.Bytes, x: i64, y: i64 }
+fn Pencil.go(mut p: Pencil, x: i64, y: i64) {
+    for d in [x - p.x, y - p.y] { number(mut p.bytes, ((d << 1) ^ (d >> 63)).to_u64()) }
+    p.x = x
+    p.y = y
+}
+
+fn coast(tile_x: i64, tile_y: i64) -> std.bytes.Bytes {
+    let pen = Pencil { bytes: std.bytes.Bytes.new(), x: 0, y: 0 }
+    number(mut pen.bytes, 9)
+    pen.go(0 - 64, 0 - 64)
+    number(mut pen.bytes, 3 << 3 | 2)
+    for (x, y) in [(4160i64, 0i64 - 64), (4160, 4160), (0 - 64, 4160)] { pen.go(x, y) }
+    number(mut pen.bytes, 15)
+    for row in 0 - 1..9i64 {
+        for column in 0 - 1..9i64 {
+            let dice = ((tile_x * 8 + column) * 73856093 ^ (tile_y * 8 + row) * 19349663).to_u64().wrapping_mul(6364136223846793005)
+            let x = column * 512 + 256 + (dice >> 40 & 255).to_i64() - 128
+            let y = row * 512 + 256 + (dice >> 50 & 255).to_i64() - 128
+            let ring: Vec<i64> = []
+            let inside = false
+            for i in 0..48i64 {
+                dice = dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let far = (dice >> 40 & 127).to_i64() + 60
+                // Around a diamond, against the sea.
+                let along = i % 12
+                let (u, v) = if i < 12 { (12 - along, 0 - along) } else if i < 24 { (0 - along, along - 12) } else if i < 36 { (along - 12, along) } else { (along, 12 - along) }
+                let px = x + u * far / 12
+                let py = y + v * far / 12
+                if px >= 0 && px <= 4096 && py >= 0 && py <= 4096 { inside = true }
+                ring.push(px)
+                ring.push(py)
+            }
+            if !inside { continue }
+            number(mut pen.bytes, 9)
+            pen.go(ring[0], ring[1])
+            number(mut pen.bytes, 47 << 3 | 2)
+            for i in 1..48u64 { pen.go(ring[2 * i], ring[2 * i + 1]) }
+            number(mut pen.bytes, 15)
+        }
+    }
+    let feature = std.bytes.Bytes.new()
+    number(mut feature, 24)
+    number(mut feature, 3)
+    part(mut feature, 4, pen.bytes)
+    let layer = std.bytes.Bytes.new()
+    let name = std.bytes.Bytes.new()
+    name.push_str("water")
+    part(mut layer, 1, name)
+    part(mut layer, 2, feature)
+    number(mut layer, 40)
+    number(mut layer, 4096)
+    let out = std.bytes.Bytes.new()
+    part(mut out, 3, layer)
+    out
+}
+
+/// A tile of level 15 and the tiles beside it that its piece asks for.
+struct Shores { bytes: std.bytes.Bytes, tile: map.Tile, piece: map.Piece, near: Vec<map.Neighbor>, beside: Vec<std.bytes.Bytes> }
+
+const REACH: u32 = 256 // pixels
+
+fn look() -> [map.Rule; 2] { [map.Rule { layer: "water", color: 0x24495eff }, map.Rule { layer: "water", depth: REACH * 256 }] }
+
+/// `place` holds the side, deeper, x, y and the x and y of the tile.
+fn shores(place: [u32], beside: bool) -> Shores fails { map.Damaged } {
+    let piece = map.Piece { deeper: place[1], x: place[2], y: place[3], tile_x: place[4], tile_y: place[5] }
+    let out = Shores { bytes: coast(piece.tile_x.to_i64(), piece.tile_y.to_i64()), tile: map.tile(), piece, near: [], beside: [] }
+    out.tile.read(out.bytes.view_of(), "water")?
+    if beside { out.tile.neighbors(out.bytes.view_of(), piece, 15, place[0], look(), mut out.near) }
+    for n in out.near { out.beside.push(coast(n.x.to_i64(), n.y.to_i64())) }
+    move out
+}
+
+fn Shores.list(s: Shores) -> Vec<map.Beside> {
+    let list = Vec.with_capacity(s.near.len())
+    for i in 0..s.near.len() { list.push(map.Beside { bytes: s.beside[i].view_of(), east: s.near[i].east, south: s.near[i].south }) }
+    list
+}
+
+fn Shores.paint(s: Shores, mut painter: map.Painter, list: [map.Beside], mut out: [u32]) -> u32 {
+    painter.paint_beside(s.tile, s.bytes.view_of(), s.piece, 0x273522ff, look(), [], [], list, mut out)
+}
+
+/// Paints a piece of it, with the tiles beside it if `beside` is 1. The same for a page or a worker as `map_bench coast`.
+@export("map_coast")
+pub fn paint_coast(place: [u32], beside: u32, mut out: [u32]) -> u32 {
+    if place.len() != 6 { return 0 }
+    let s = shores(place, beside == 1) catch { map.Damaged { .. } => return 0 }
+    let painter = map.painter(place[0])
+    if s.paint(mut painter, s.list(), mut out) == 0 { 1 } else { 0 }
+}
