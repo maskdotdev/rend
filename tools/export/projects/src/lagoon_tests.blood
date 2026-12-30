@@ -93,7 +93,8 @@ priv fn lagoon_atlas(root: str, project: std.json.Value) -> Texture needs { std.
     let tile = player_bytes("$root/$LAGOON_TILE")?
     let side = LAGOON_SIDE.to_u32()
     // As `World.piece` orders it. 48 pixels of the world are as many texels.
-    let order = [(0u64, 1u32), (3, side), (4, side), (6, 1), (7, 2), (15, 1), (16, 1), (288, 1), (289, 48 * 256)]
+    // The optional tile list ends and its presence mask precede the file count and the first file.
+    let order = [(0u64, 1u32), (3, side), (4, side), (6, 1), (7, 2), (17, 1), (18, 1), (290, 1), (291, 48 * 256)]
     let (machine, bench) = piece_bench(m, bytes, order, [tile.len().to_u32()])?
     let files: Vec<Vec<u8>> = [move tile]
     let _ = piece_gather(m, mut machine, mut bench, 1, files)?
