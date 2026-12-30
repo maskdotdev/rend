@@ -15,6 +15,7 @@ priv fn room_joined(root: str, home: str, asked: std.json.Value, config: str) ->
     if path == "" || path.starts_with("/") { fail Invalid { message: "$config needs room as the folder of its room, such as \"room\"" } }
     let own = path_relative(root, path_resolve(path_resolve(root, home), path))
     if !path_exists(path_resolve(root, path_join(own, "room.json"))) { fail Invalid { message: "$config names the room $own, but there is no room.json. See docs/rooms.md" } }
+    if (std.path.file_name(own) ?? "") != "room" { fail Invalid { message: "$config names the room $own. The folder of a room is called \"room\", as ./rend room wants it" } }
     let name = room_package(root, own)?
     if room_read(root, own, name)?.window == "" { fail Invalid { message: "${path_join(own, "room.json")} needs 'me', the record in 'shows' that is a player's own body, before a window can join" } }
     let out = std.json.object()

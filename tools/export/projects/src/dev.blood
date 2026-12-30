@@ -20,6 +20,10 @@ A build that fails, or cannot continue the session, leaves the running game alon
   --port N        port on 127.0.0.1 (default: any free port)
   --no-open       print the address without opening a browser
   --paused        start at tick zero for ./rend live GAME step, verify or branch
+  --players N     open the room of the game and a window for each of N players. Everything ends together
+  --delay MS      with --players, how long a way to the room and back takes (default 0)
+  --uneven MS     up to this much more for each message, different each time
+  --loss PERCENT  how much gets lost on the way, such as 2 or 0.5. A page has TCP here, so it comes later
   --json          print the address and every revision as a line of JSON. A build that fails
                   names its cause, the file and line and what to do next
   --server        start the development server with ./rend dev GAME --server, when supplied
@@ -38,7 +42,8 @@ priv const DEV_MOST: u64 = 64 << 20 // more than the picture and the recording o
 priv struct DevRevision { revision: str = "", project: std.json.Value = .Null, wasm: Vec<u8> = [], art: Vec<u8> = [] }
 priv struct DevPage { revision: str, html: Vec<u8> }
 /// What a build gave. `refused` says why the app cannot go on with it.
-priv struct DevBuilt { next: DevRevision, refused: str = "" }
+/// `room` is the program of the room that the game joins, if this preview has one.
+priv struct DevBuilt { next: DevRevision, refused: str = "", room: str = "" }
 
 priv struct Dev {
     root: str, exe: str, game: Found, web: bool, native: bool, seed: u64, paused: bool = false,
@@ -53,10 +58,11 @@ priv struct Dev {
     due: u64 = 0, looked: u64 = 0, pause: u64 = DEV_LOOK, asked: u64 = 0,
     stopping: bool = false,
     live: Live = Live {},
+    party: DevParty = DevParty {},
     said: Vec<str> = [] // lines for the terminal
 }
 
-@derive(std.Eq, Copy) priv enum DevKind { Build, Page, Pack, App, Browser }
+@derive(std.Eq, Copy) priv enum DevKind { Build, Page, Pack, App, Browser, Windows, Room, Line }
 
 /// A program that runs beside the loop, and the revision it began with.
 priv struct DevChild { kind: DevKind, child: std.sys.IoChild, about: DevRevision }
@@ -128,7 +134,7 @@ priv fn dev_page(html: [u8], about: DevRevision) -> DevPage {
 priv fn dev_body(s: Dev, kind: str, bytes: [u8]) -> ServeReply {
     let body = std.bytes.Bytes.with_capacity(bytes.len())
     body.push_bytes(bytes)
-    ServeReply { kind: kind.clone(), headers: serve_headers(serve_policy(s.current.project)), body: move body }
+    ServeReply { kind: kind.clone(), headers: serve_headers(serve_policy(s.current.project, s.party.line)), body: move body }
 }
 
 /// The largest answer to a live command: a picture and a recording as text, and some words about them.
@@ -141,6 +147,12 @@ priv fn dev_route(mut s: Dev, request: ServeRequest) -> Option<ServeReply> needs
     // Another Host means that somebody's name points here.
     if "http://${request.host}" != s.url || (request.origin ?? s.url.clone()) != s.url { return .Some(serve_plain(403, "Origin refused.")) }
     let json = request.kind == "application/json"
+    let (who, path) = dev_who(s.party, request.path)
+    if request.method == "POST" && who > 0 && path == "/$ROOM_DOOR" {
+        if request.origin.is_none() { return .Some(serve_plain(403, "Refused.")) }
+        s.party.knocks.push((request.link, who))
+        return .None
+    }
     if request.method == "POST" && request.path == "/answer" {
         if !json || request.origin.is_none() { return .Some(serve_plain(403, "Refused.")) }
         if request.body.len() > dev_answer_room(s.current.project) { return .Some(serve_plain(413, "Too large.")) }
@@ -157,18 +169,19 @@ priv fn dev_route(mut s: Dev, request: ServeRequest) -> Option<ServeReply> needs
         return .Some(serve_plain(200, ""))
     }
     if request.method != "GET" { return .Some(serve_plain(405, "Not allowed.")) }
-    let path = request.path.clone()
     if path == "/" {
         // A player with a seed is disposable. Never serve one that could open somebody's profile.
         let seed = dev_query(request.query, "seed")
         if (dev_whole(seed) ?? 0xffffffff + 1) > 0xffffffff {
             let reply = serve_plain(302, "")
-            reply.headers.push(("Location", "/${dev_start(s)}"))
+            reply.headers.push(("Location", "${if s.party.players == 0 { "" } else { "/${std.num.max(who, 1)}" }}/${dev_start(s)}"))
             return .Some(reply)
         }
         if s.page is .Some(page) {
             if page.revision == s.current.revision { return .Some(dev_body(s, "text/html; charset=utf-8", page.html)) }
         }
+        // The other players have their own addresses.
+        if s.party.players > 0 && who == 0 { return .Some(serve_plain(404, "Not found.")) }
         s.waiting.push(request.link)
         return .None
     }
@@ -192,7 +205,11 @@ priv fn dev_start(s: Dev) -> str { "?seed=${s.seed}${if s.paused { "&paused=1" }
 /// Takes in the page that was made and answers everyone who waits. While the source is broken they get the last page
 /// that worked.
 priv fn dev_packed(mut s: Dev, made: Option<DevPage>, wrong: str) -> Vec<(u64, ServeReply)> needs { std.sys.Fs } {
-    if made is .Some(page) { s.page = .Some(page.clone()) }
+    if made is .Some(page) {
+        s.page = .Some(page.clone())
+        // A page in a room loads itself again, for its room has new rules too.
+        if s.party.players > 0 { dev_report(mut s, "web", page.revision, "") }
+    }
     else if s.page is .Some(page) { dev_wrong(mut s, "web", page.revision.clone(), wrong) }
     let replies: Vec<(u64, ServeReply)> = []
     for link in s.waiting {
@@ -220,14 +237,17 @@ priv fn dev_built(text: str, last: str) -> DevBuilt needs { std.sys.Fs } fails {
         let art = explain_text(made, "art")
         if art != "" { next.art = packet_prefix(player_bytes(art)?)? }
     }
-    DevBuilt { next, refused: explain_text(made, "refused") }
+    DevBuilt { next, refused: explain_text(made, "refused"), room: explain_text(made, "room") }
 }
 
 /// Decides what becomes of a build that ended. An edit in the meantime starts another one, and hides a failure of this.
 priv fn dev_take(mut s: Dev, built: Option<DevBuilt>, wrong: str, now: u64) needs { std.sys.Fs } fails { Invalid } {
     let again = watch_changed(s.files)
     if built is .Some(one) {
-        if one.next.revision == s.current.revision { s.edited = again }
+        if one.next.revision == s.current.revision {
+            s.edited = again
+            dev_room_new(mut s.party, one.room)
+        }
         else if again || dev_pinned(s) {
             // Preserve the original recording while somebody explores a branch. This edit is built again after it.
             s.edited = true
@@ -235,6 +255,7 @@ priv fn dev_take(mut s: Dev, built: Option<DevBuilt>, wrong: str, now: u64) need
         } else {
             if s.app { dev_deliver(mut s, one)? }
             s.current = one.next.clone()
+            dev_room_new(mut s.party, one.room)
         }
     } else if again { s.edited = true } else { s.failed = .Some(wrong.clone()) }
     s.due = now + DEV_SETTLE
@@ -271,13 +292,24 @@ priv fn dev_runs(run: DevRun, kind: DevKind) -> bool {
     false
 }
 
+/// A step of a build, which ends by itself soon.
+priv fn dev_steps(run: DevRun) -> u64 {
+    let n = 0u64
+    for i in 0..run.children.len() { if dev_brief(run.children[i].kind) { n += 1 } }
+    n
+}
+priv fn dev_brief(kind: DevKind) -> bool { kind == .Build || kind == .Page || kind == .Pack }
+/// One that ends when its input does.
+priv fn dev_stays(kind: DevKind) -> bool { kind == .Windows || kind == .Room || kind == .Line }
+
 priv fn dev_spawn(mut run: DevRun, kind: DevKind, about: DevRevision, command: std.sys.Command, input: str)
     needs { std.sys.Process } fails { Invalid } {
     let program = command.program.clone()
     let tool = kind != .App && kind != .Browser
+    let stays = dev_stays(kind)
     // The app never prints anything. Its messages from the system go where ours go.
     let options = std.sys.SpawnOptions {
-        stdin: if input == "" { .Null } else { .Pipe }, stdout: if tool { .Capture } else { .Null },
+        stdin: if input == "" && !stays { .Null } else { .Pipe }, stdout: if dev_brief(kind) { .Capture } else { .Null },
         stderr: if tool { .Capture } else if kind == .App { .Inherit } else { .Null }, own_group: tool, reset_sigpipe: true
     }
     try {
@@ -285,7 +317,7 @@ priv fn dev_spawn(mut run: DevRun, kind: DevKind, about: DevRevision, command: s
         errdefer std.sys.IoChild.abort(move child)
         if input != "" {
             std.sys.IoChild.write_all(mut child, input)?
-            std.sys.IoChild.close_stdin(mut child)
+            if !stays { std.sys.IoChild.close_stdin(mut child) }
         }
         run.children.push_linear(DevChild { kind, child: move child, about: about.clone() })
     } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "spawn", program) }
@@ -301,7 +333,7 @@ priv fn dev_step(s: Dev, mut run: DevRun, kind: DevKind, args: Vec<str>, input: 
 }
 
 priv fn dev_build_start(s: Dev, mut run: DevRun) needs { std.sys.Process } fails { Invalid } {
-    dev_step(s, mut run, .Build, ["dev-build", s.game.name.clone(), s.game.home.clone(), if s.native { "native" } else { "web" },
+    dev_step(s, mut run, .Build, ["dev-build", s.game.name.clone(), s.game.home.clone(), if s.native { "native" } else if s.party.players > 0 { "room" } else { "web" },
         s.current.revision.clone(), if s.app { s.home.clone() } else { "" }], "")?
 }
 
@@ -336,7 +368,9 @@ priv fn dev_children(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Pr
         } else if kind == .Page {
             let made: Option<DevPage> = try { .Some(dev_page(player_bytes(dev_read(s.root, output)?)?, about)) } catch { Invalid { message } => { wrong = message; .None } }
             for (link, reply) in dev_packed(mut s, made, wrong) { serve_answer(mut run.server[0], link, reply) }
-        } else if kind == .App {
+        } else if kind == .Room { dev_room_over(mut s, output, std.sys.Clock.now()) }
+        else if kind == .Line { fail Invalid { message: "The bad line broke. ${output.stderr.trim()}".trim().clone() } }
+        else if kind == .App {
             s.app = false
             let how = dev_exit(output.status)
             if s.json {
@@ -371,7 +405,7 @@ priv fn dev_exit(exit: std.sys.Exit) -> str {
 /// begins one itself.
 priv fn dev_turn(mut s: Dev, mut run: DevRun)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { Invalid } {
-    let quiet = !s.live.busy && run.children.len() == (if s.app { 1 } else { 0 })
+    let quiet = !s.live.busy && dev_steps(run) == 0
     let most = if quiet { DEV_REST } else { DEV_BUSY }
     try {
         if std.sys.Signals.try_recv(run.signals)?.is_some() { s.stopping = true; return }
@@ -381,8 +415,11 @@ priv fn dev_turn(mut s: Dev, mut run: DevRun)
             }
         }
     } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "poll", s.url) }
+    for (link, who) in s.party.knocks { serve_answer(mut run.server[0], link, dev_invited(s.party, who)) }
+    s.party.knocks = []
     if !s.waiting.is_empty() && !dev_runs(run, .Page) { dev_player_start(s, mut run, .Page)? }
     dev_children(mut s, mut run)?
+    dev_room(mut s, mut run)?
     dev_receive(mut s)?
     dev_edits(mut s, mut run)?
     dev_flush(mut s)
@@ -412,7 +449,11 @@ priv fn dev_open(mut s: Dev, mut run: DevRun)
     -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { Invalid } {
     s.files = dev_watch(s.root, s.game)?
     dev_build_start(s, mut run)?
-    for (_, text) in dev_first(s, mut run)? ?? return false { s.current = dev_built(text, "")?.next }
+    for (_, text) in dev_first(s, mut run)? ?? return false {
+        let built = dev_built(text, "")?
+        s.current = built.next.clone()
+        dev_room_new(mut s.party, built.room)
+    }
     if s.web { dev_player_start(s, mut run, .Page)? }
     if s.native { dev_player_start(s, mut run, .Pack)? }
     let bundle = ""
@@ -421,19 +462,24 @@ priv fn dev_open(mut s: Dev, mut run: DevRun)
     }
     if s.native { dev_launch(mut s, mut run, bundle)? }
     s.live = live_open(s)?
-    true
+    dev_room_open(mut s, mut run)?
 }
 
 /// Ends everything that this preview began.
-priv fn dev_close(s: Dev, move run: DevRun) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals } {
+priv fn dev_close(mut s: Dev, move run: DevRun) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
     let DevRun { server, children, signals } = move run
+    // All at once, so that nobody has to wait for each of them.
+    for i in 0..children.len() { if dev_stays(children[i].kind) { std.sys.IoChild.close_stdin(mut children[i].child) } }
     children.drain_with { move one =>
         let DevChild { kind, child, .. } = move one
-        if kind == .App {
-            std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), std.os.SIGTERM) ?? ()
-            let _ = std.sys.IoChild.wait_within(mut child, 3000 * DEV_MS) ?? .None
-        }
+        if kind == .App { std.sys.Process.kill(std.sys.IoChild.pid(child).to_u64(), std.os.SIGTERM) ?? () }
+        if kind == .App || dev_stays(kind) { let _ = std.sys.IoChild.wait_within(mut child, DEV_ENDS) ?? .None }
         std.sys.IoChild.abort(move child)
+    }
+    if s.party.dir != "" {
+        if dev_room_kept(s.root, s.party) is .Some(file) { dev_room_said(mut s, "recorded. See it with ./rend replay ${s.party.asked} $file", true, file) }
+        std.sys.Fs.remove_tree(s.party.dir) ?? ()
+        dev_flush(mut s)
     }
     server.drain_with { move one => serve_shut(move one) }
     if s.home != "" { std.sys.Fs.remove_tree(s.home) ?? () }
@@ -501,21 +547,23 @@ priv fn dev_command(root: str, cwd: str, args: [str])
     let seed = dev_number(given, "--seed", 0xffffffff)?
     let port = dev_number(given, "--port", 65535)? ?? 0
     let silicon = app_silicon(root)?
-    let target = given.values.lookup("--target") ?? if silicon { "both" } else { "web" }
+    let party = dev_party(root, game, given.words[0], given)?
+    let target = given.values.lookup("--target") ?? if silicon && party.players == 0 { "both" } else { "web" }
     if !core_among(["web", "macos", "native", "both"], target) { fail Invalid { message: "For live previews choose --target web, macos or both. Use ./rend devices for other platforms." } }
+    if target != "web" && party.players > 0 { fail Invalid { message: "The Mac window cannot join a room yet. Use --target web." } }
     if target != "web" && !silicon { fail Invalid { message: "The native preview needs a Mac with Apple silicon. Use --target web." } }
     let web = target == "web" || target == "both"
     if given.values.contains("--restart") { let _ = preview_stop(root, game.name, pid)? }
     let exe = std.sys.Process.self_path() ?? fail Invalid { message: "Cannot find this program again" }
     let random = std.sys.Random.bytes(4) ?? fail Invalid { message: "This computer gave no random numbers" }
     let s = Dev { root: root.clone(), exe, game, web, native: target != "web", seed: seed ?? packet_u32(random, 0), paused: given.values.contains("--paused"),
-        json: given.values.contains("--json"), cwd: cwd.clone(), typed: given.words[0].clone() }
+        json: given.values.contains("--json"), cwd: cwd.clone(), typed: given.words[0].clone(), party }
     // Someone who hangs up must not end the preview.
     std.sys.Process.ignore_sigpipe()
     let signals = std.sys.Signals.open([.Int, .Term]) ?? fail Invalid { message: "This computer cannot watch for Ctrl-C" }
     let run = DevRun { server: Vec.new_linear<Serve>(), children: Vec.new_linear<DevChild>(), signals: move signals }
     let result = try { dev_serve(mut s, mut run, given.words[0], port.to_u16(), !given.values.contains("--no-open"))? }
-    dev_close(s, move run)
+    dev_close(mut s, move run)
     if result is .Err(Invalid { message }) { fail Invalid { message } }
 }
 
@@ -538,28 +586,23 @@ priv fn dev_serve(mut s: Dev, mut run: DevRun, name: str, port: u16, open: bool)
     }
     if !dev_open(mut s, mut run)? { return }
     let recorded = draw_truthy(field(s.current.project, "recordedReplies"))
-    let address = if s.web { "${s.url}/${dev_start(s)}" } else { "" }
+    let addresses: Vec<str> = if s.party.players > 0 { dev_addresses(s) } else if s.web { ["${s.url}/${dev_start(s)}"].to_vec() } else { Vec.new() }
     if s.json {
         let out = dev_row("dev", s.current.revision, true)
         out.push("game", string_value(name))
         out.push("seed", std.json.Value.from_u64(s.seed))
         out.push("pid", std.json.Value.from_u64(std.sys.Process.pid().to_u64()))
-        if s.web { out.push("url", string_value(address)) }
+        if s.web { out.push("url", string_value(addresses[0])) }
+        if s.party.players > 0 { out.push("urls", core_list(addresses)) }
         if recorded { out.push("replies", string_value("recorded")) }
         share_print((move out).finish().encode())
     } else {
         if recorded { share_print("Offline practice uses recorded replies. Start with --server for a live world.") }
         share_print("$name ${s.current.revision} seed ${s.seed} pid ${std.sys.Process.pid()}")
-        if s.web { share_print(address) }
+        if s.party.players > 0 { share_print(dev_room_told(s.party)) }
+        for address in addresses { share_print(address) }
     }
-    if s.web {
-        if open {
-            let command = std.sys.command(if player_mac() { "open" } else { "xdg-open" })
-            std.sys.arg(mut command, address)
-            // A computer without a browser still has the address.
-            dev_spawn(mut run, .Browser, DevRevision {}, command, "") catch { Invalid { .. } => std.sys.Stdio.eprintln("Open this address in a browser") }
-        }
-    }
+    if s.web && open { if s.party.players > 0 { dev_windows(s, mut run)? } else { dev_browser(mut run, addresses[0]) } }
     while !s.stopping {
         dev_turn(mut s, mut run)?
         if !s.stopping { live_serve(mut s, mut run)? }

@@ -14,7 +14,7 @@ priv fn preview_asked(command: str, args: [str]) -> str {
 }
 
 priv fn preview_dev(args: [str]) -> DevGiven fails { Invalid } {
-    let given = dev_given("dev", args, ["--target", "--targets", "--seed", "--port", "--game", "--pid"],
+    let given = dev_given("dev", args, ["--target", "--targets", "--seed", "--port", "--game", "--pid", "--players", "--delay", "--uneven", "--loss"],
         ["--no-open", "--paused", "--json", "--stop", "--restart"])?
     if given.values.contains("--help") { return given }
     if given.words.is_empty() { given.words.push((given.values.lookup("--game") ?? PREVIEW_DEFAULT).clone()) }
@@ -23,12 +23,17 @@ priv fn preview_dev(args: [str]) -> DevGiven fails { Invalid } {
         if (dev_whole(pid) ?? 0) == 0 { fail Invalid { message: "Choose a positive --pid from ./rend dev." } }
     }
     if given.values.contains("--stop") {
-        for option in ["--restart", "--target", "--targets", "--seed", "--port", "--paused", "--no-open"] {
+        for option in ["--restart", "--target", "--targets", "--seed", "--port", "--paused", "--no-open", "--players", "--delay", "--uneven", "--loss"] {
             if given.values.contains(option) { fail Invalid { message: "Use --stop without $option." } }
         }
     } else if given.values.contains("--pid") && !given.values.contains("--restart") {
         fail Invalid { message: "Use --pid with --stop or --restart." }
     }
+    if !given.values.contains("--players") {
+        for option in ["--delay", "--uneven", "--loss"] {
+            if given.values.contains(option) { fail Invalid { message: "$option is for the way to a room. Add --players." } }
+        }
+    } else if given.values.contains("--paused") { fail Invalid { message: "A room goes on while a window is paused. Use --players without --paused." } }
     if given.values.lookup("--targets") is .Some(list) {
         if given.values.contains("--target") { fail Invalid { message: "Choose --target or --targets." } }
         let target = match list {

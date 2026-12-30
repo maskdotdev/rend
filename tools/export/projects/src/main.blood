@@ -94,7 +94,7 @@ priv fn dispatch(args: [str]) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.
     if op == "cartridge-page" { return cart_request(root, cwd, args[3..])? }
     if op == "light-budget" && args.len() == 4 { return light_budget(path_resolve(root, args[3]), player_settings()?)?.encode() }
     if op == "share-page" && args.len() == 5 { return share_page(root, args[3], args[4])? }
-    if op == "dev-build" && args.len() == 8 { return dev_build(root, args[3], args[4], args[5] == "native", args[6], args[7])? }
+    if op == "dev-build" && args.len() == 8 { return dev_build(root, args[3], args[4], args[5], args[6], args[7])? }
     if op == "content" && args.len() == 3 { return content_digest(root, player_settings()?)? }
     if op == "computer" && args.len() == 3 { return computer_here().encode() }
     if op == "revision" && args.len() == 3 { return computer_revision(root).encode() }

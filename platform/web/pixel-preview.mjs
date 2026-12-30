@@ -133,6 +133,7 @@ export async function connect({ read, install, presenter, control }) {
         await answer(tab, next.command, control, installed);
       }
       if (next.revision === seen) continue;
+      if (next.project.room) return location.reload(); // its room has new rules as well, and starts a new match
       const files = [".wasm", ".art"].map((kind) => get("/" + next.revision + kind));
       [code, art] = await Promise.all(files.map(async (file) => (await file).arrayBuffer()));
     } catch { continue; } // the server is busy, gone, or already has a newer revision

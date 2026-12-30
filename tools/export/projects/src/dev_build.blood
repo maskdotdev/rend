@@ -63,13 +63,16 @@ priv fn dev_art(packed: str) -> Vec<u8> needs { std.sys.Fs } fails { Invalid } {
 }
 
 /// Builds the game and says what came out. `last` is the revision that everyone has. With `exchange` the Mac app gets
-/// its files there, unless it could not go on with them. Then `refused` says why.
-priv fn dev_build(root: str, name: str, home: str, native: bool, last: str, exchange: str) -> str
+/// its files there, unless it could not go on with them. Then `refused` says why. `kind` is "web", "native" for the app
+/// too or "room" for the room of the game too.
+priv fn dev_build(root: str, name: str, home: str, kind: str, last: str, exchange: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let native = kind == "native"
     let found = Found { name: name.clone(), home: home.clone() }
     let project = resolve_game(root, found, renderer_for(root, found), false, true)?.project.clone()
     let module = player_checked(root, project, "web", "")?
     let machine = if native { player_checked(root, project, "native", "")? } else { "" }
+    let room = if kind == "room" { dev_room_built(root, project)? } else { "" }
     // A typed world has a size and a layout that only its build knows.
     project = html_sized(project, if native { machine } else { module })?
     let packed = art_build(root, packet_numbered(project))?
@@ -92,6 +95,7 @@ priv fn dev_build(root: str, name: str, home: str, native: bool, last: str, exch
             packet_publish("$exchange/$revision.art", dev_art(art_build(root, project)?)?)?
         }
     }
+    if room != "" { out.push("room", string_value(room)) }
     out.push("project", project)
     out.push("revision", string_value(revision))
     out.push("wasm", string_value("$module/game.wasm"))

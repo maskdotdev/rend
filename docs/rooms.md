@@ -78,7 +78,7 @@ A game with a window plays in a room like this. Its `export.json` says where the
 "room": "room"
 ```
 
-The folder is relative to the game, so two games can share a room with `"room": "../pond/room"`. The game's `package.blood` names three packages: `rend`, `rooms` and the room itself with `Dep { name: "pond", source: .Path { path: "room" } }`. Two words in `room.json` say what a window has to know: which record is the player's own body, and which of its numbers move.
+The folder is called `room` and is relative to the game, so two games can share one with `"room": "../pond/room"`. The game's `package.blood` names three packages: `rend`, `rooms` and the room itself with `Dep { name: "pond", source: .Path { path: "room" } }`. Two words in `room.json` say what a window has to know: which record is the player's own body, and which of its numbers move.
 
 ```json
 "me": "Swimmer",
@@ -93,7 +93,7 @@ impl rooms.Moves for Swimmer {
 }
 ```
 
-From this Rend writes `pond.Window`. It is a part of the game's world, so everything in it is recorded and can be inspected:
+From this Rend writes `pond.Window`. Its own words, such as `state`, `seat`, `join`, `own` and `step`, cannot be names of records. It is a part of the game's world, so everything in it is recorded and can be inspected:
 
 ```blood
 @derive(Copy) @repr(C)
@@ -157,7 +157,23 @@ The slot is the number of the key, such as the seat. If a key has more than 64 v
 ./rend dev GAME --players 4 --delay 150 --loss 2
 ```
 
-This starts the room and opens four windows. `--delay`, `--uneven` and `--loss` make the line worse for all of them, with the same meaning as for `./rend room`. When the command ends, everything that it started ends too.
+This starts the room and opens four windows in a browser of its own, side by side. The page of player 3 is at `/3/`, and whoever loads it again has the same seat. `--no-open` only prints the addresses. When the command ends, everything that it started ends too.
+
+- **A bad line.** `--delay` is there and back in milliseconds, `--uneven` how much longer a message may take, and `--loss` how many packets in a hundred get lost, the same for all windows. Pages on this computer use a WebSocket, which sends a lost packet again and lets everything behind it wait. That is what `--loss` imitates here. `./rend room GAME --lab` really loses packets, also without a WebSocket.
+- **An edit** of the rules or of the window builds both again, opens a new room and loads the pages again. A program that does not build changes nothing.
+- **When a match ends**, the next room waits for its first player.
+- **Recordings** of the rooms stay in `.rend/pixels/rooms/ROOM/played/`, the last eight of them. The command says which one to replay.
+
+A page asks for its place with `POST room`, relative to its own address. That is the door of the room, and it answers with one word and its meaning in each line:
+
+```
+ticket 5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+socket wss://play.example/room
+session https://play.example:4433/room
+hash 07…07
+```
+
+`ticket` opens one seat, once, within half a minute. `socket` is the WebSocket and always there. `session` is WebTransport, which a page tries first. Each `hash` is the SHA-256 of a certificate that no authority has signed. Whoever runs a server of their own decides there who gets a ticket.
 
 ## Try it
 

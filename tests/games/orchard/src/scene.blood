@@ -63,7 +63,7 @@ fn World.person(w: World, before: World, blend: u32, k: u64, mut c: rend.Canvas)
     let mine = k == w.room.seat.to_u64()
     let low = now.crouches != 0
     let color = COLORS[k]
-    let see = if low && orchard.grass(x, y) { 150u32 } else { 256u32 }
+    let see = if low && orchard.grass(x, y) { 550u32 } else { 1000u32 }
     c.ellipse(rend.area(x - 340, y - 40, 680, 300), DARK)
     if mine { c.ring(rend.area(x - 460, y - 130, 920, 460), 0xffffffcc, 50) }
     let high = if low { 330i32 } else { 620i32 }
@@ -78,7 +78,7 @@ fn World.person(w: World, before: World, blend: u32, k: u64, mut c: rend.Canvas)
         for n in 0..6u32 {
             let turn = n * 10923
             let far = (LONG - hit).to_i32() * 34 + 120
-            c.disc(x + (rend.cos(turn).to_i64() * far.to_i64() / 65536).to_i32(), y - high / 2 + (rend.sin(turn).to_i64() * far.to_i64() / 65536).to_i32(), 90, rend.fade(0xff6a55ff, hit * 256 / LONG))
+            c.disc(x + (rend.cos(turn).to_i64() * far.to_i64() / 65536).to_i32(), y - high / 2 + (rend.sin(turn).to_i64() * far.to_i64() / 65536).to_i32(), 90, rend.fade(0xff6a55ff, hit * 1000 / LONG))
         }
     }
 }

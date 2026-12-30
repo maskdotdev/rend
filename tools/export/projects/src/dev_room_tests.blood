@@ -1,0 +1,301 @@
+namespace projects
+
+priv const DEV_ROOM_KEY: str = "0123456789abcdef0123456789abcdef"
+
+priv fn dev_party_example() -> Dev {
+    let s = dev_example()
+    s.party = DevParty {
+        players: 4, name: "pond", asked: "duck", title: "Pond", exe: "/one", runs: "/one", dir: "/r/.rend/pixels/rooms/pond/dev-1-2", key: DEV_ROOM_KEY,
+        life: 1, port: 9001, desk: 9002, line: "ws://127.0.0.1:9003/"
+    }
+    s
+}
+
+test "dev room: an address says which player asks" {
+    let p = DevParty { players: 12 }
+    for (path, who, rest) in [
+        ("/1/", 1u64, "/"), ("/12/room", 12, "/room"), ("/2/files/a.png", 2, "/files/a.png"), ("/", 0, "/"), ("/13/", 0, "/13/"), ("/0/", 0, "/0/"), ("/01/", 0, "/01/"),
+        ("/1", 0, "/1"), ("//", 0, "//"), ("", 0, ""), ("/-1/room", 0, "/-1/room"), ("/preview", 0, "/preview"), ("/99999999999999999999/", 0, "/99999999999999999999/")
+    ] {
+        let (n, left) = dev_who(p, path)
+        assert "$path $n $left" == "$path $who $rest"
+    }
+    // Without a room every address is what it was.
+    assert dev_who(DevParty {}, "/1/room") == (0, "/1/room")
+}
+
+test "dev room: only the page of a player gets to the door" {
+    provide { std.sys.MemFs } { provide { std.sys.Clock.Test } {
+        let s = dev_party_example()
+        let knock = dev_post("/3/room", "", "")
+        knock.kind = ""
+        knock.link = 8
+        assert dev_ask(mut s, knock) == "waits" && s.party.knocks == [(8, 3)]
+        s.party.knocks = []
+        let nowhere = dev_post("/3/room", "", "")
+        nowhere.origin = .None
+        assert dev_ask(mut s, nowhere) == "403 Refused."
+        let other = dev_post("/3/room", "", "")
+        other.origin = .Some("http://evil.example")
+        assert dev_ask(mut s, other) == "403 Origin refused."
+        for path in ["/room", "/5/room", "/3/rooms"] { assert dev_ask(mut s, dev_post(path, "", "")) == "405 Not allowed." }
+        assert dev_ask(mut s, ServeRequest { path: "/3/room" }) == "404 Not found."
+        assert s.party.knocks.is_empty() && s.waiting.is_empty()
+        // A preview without a room has no door.
+        let alone = dev_example()
+        assert dev_ask(mut alone, dev_post("/1/room", "", "")) == "405 Not allowed." && dev_ask(mut alone, ServeRequest { path: "/1/", query: "seed=1" }) == "404 Not found."
+    } }
+}
+
+test "dev room: every player has a page, and it may reach the room and nothing else" {
+    provide { std.sys.MemFs } { provide { std.sys.Clock.Test } {
+        let s = dev_party_example()
+        s.page = .Some(DevPage { revision: DEV_FIRST, html: [65] })
+        for (path, query, place) in [("/", "", "/1/?seed=7"), ("/3/", "", "/3/?seed=7"), ("/4/", "seed=no", "/4/?seed=7")] {
+            let reply = dev_route(mut s, ServeRequest { method: "GET", host: "127.0.0.1:8460", path: path.clone(), query: query.clone() }) ?? serve_plain(0, "")
+            assert "${reply.status} ${reply.headers[reply.headers.len() - 1].1}" == "302 $place"
+        }
+        let reply = dev_route(mut s, ServeRequest { method: "GET", host: "127.0.0.1:8460", path: "/2/", query: "seed=1" }) ?? serve_plain(0, "")
+        assert reply.status == 200 && reply.headers[1].1.contains("connect-src 'self' blob: ws://127.0.0.1:9003/; base-uri 'none'")
+        assert !serve_policy(.Null).contains("ws:")
+        assert dev_ask(mut s, ServeRequest { path: "/2/$DEV_FIRST.art" }).starts_with("200 ")
+        s.page = .None
+        assert dev_ask(mut s, ServeRequest { path: "/", query: "seed=1" }) == "404 Not found."
+        assert dev_ask(mut s, ServeRequest { path: "/2/", query: "seed=1", link: 5 }) == "waits" && s.waiting == [5]
+    } }
+}
+
+/// Answers one question the way a room does, and says what it was.
+priv fn dev_desk(door: std.os.Fd, answer: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.accept(door)?
+    defer std.sys.Net.close_quiet(move fd)
+    let heard = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(fd, mut heard, 256)?
+    let said = std.bytes.Bytes.new()
+    said.push_str(answer)
+    if answer != "" { let _ = std.sys.Net.send_from(fd, said, 0)? }
+    std.text.from_utf8_lossy(heard.view_of()).clone()
+}
+
+/// What the room behind this desk gives to player 3.
+priv fn dev_desk_says(answer: str) -> Option<str> needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move door)
+    let p = DevParty { players: 4, port: 1, desk: std.sys.Net.local_port(door)?.to_u64(), key: DEV_ROOM_KEY }
+    let asked = ""
+    let given: Option<str> = .None
+    scope {
+        let asks = fork { dev_ticket(p, 3) }
+        asked = dev_desk(door, answer) ?? "nothing"
+        given = std.tasks.Task.join_ok(move asks)
+    }
+    assert asked == "$DEV_ROOM_KEY 3\n"
+    given
+}
+
+test "dev room: a ticket is what the desk gave, or nothing" {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } {
+        assert dev_desk_says("1 $DEV_ROOM_KEY\n")? == .Some(DEV_ROOM_KEY)
+        for wrong in ["", "1 $DEV_ROOM_KEY", "$DEV_ROOM_KEY\n", "1 nothing\n"] { assert dev_desk_says(wrong)?.is_none() }
+        // Nobody is at the desk.
+        assert dev_ticket(DevParty { desk: 1 }, 1).is_none()
+        assert dev_invited(DevParty { players: 1 }, 1).status == 503
+    } }
+}
+
+priv fn dev_room_ended(code: u8, said: str) -> std.sys.Output { std.sys.Output { status: .Code { code }, stdout: "", stderr: said.clone() } }
+
+test "dev room: a match that ends and a room that breaks are told apart, and both leave their recording" {
+    provide { std.sys.MemFs } {
+        let s = dev_party_example()
+        build_make(s.party.dir)?
+        build_write("${s.party.dir}/server-1.rpc", "RPC1")?
+        dev_room_over(mut s, dev_room_ended(0, ""), 0)
+        assert s.said == ["room   recorded. See it with ./rend replay duck .rend/pixels/rooms/pond/played/1", "room   ended its match, and a new one waits for its first player"]
+        assert path_read("/r/.rend/pixels/rooms/pond/played/1")? == "RPC1" && s.party.port == 0 && s.party.tries == 0
+        // A room that nobody entered has an empty one.
+        s.said = []
+        s.party.life = 2
+        s.party.runs = ""
+        build_write("${s.party.dir}/server-2.rpc", "")?
+        dev_room_over(mut s, dev_room_ended(0, ""), 0)
+        assert s.said == ["room   has new rules and waits for its first player"]
+        // Three failures in a row are enough, until an edit makes another program.
+        s.said = []
+        s.party.runs = "/one"
+        for i in 1u64..4 {
+            dev_room_over(mut s, dev_room_ended(1, "no port\n"), DEV_LASTS - 1)
+            assert s.party.tries == i
+        }
+        assert s.said == ["room   stopped. no port", "room   stopped. no port", "room   stopped. no port. It starts again after the next edit"]
+        dev_room_new(mut s.party, "/one")
+        assert s.party.tries == 3
+        dev_room_new(mut s.party, "/two")
+        assert s.party.tries == 0 && s.party.exe == "/two"
+        // One that lived for a while did not fail at its start.
+        s.party.tries = 2
+        dev_room_over(mut s, dev_room_ended(1, ""), DEV_LASTS)
+        assert s.party.tries == 1 && s.party.wrong == "The room stopped without a word (1)"
+        s.json = true
+        s.said = []
+        dev_room_over(mut s, dev_room_ended(1, "x"), 0)
+        assert s.said == [r#"{"target":"room","revision":"0123456789ab","ok":false,"error":"stopped. x"}"#]
+    }
+}
+
+test "dev room: only the last recordings stay" {
+    provide { std.sys.MemFs } {
+        let p = dev_party_example().party
+        build_make(p.dir)?
+        for i in 1u64..12 {
+            build_write("${p.dir}/server-1.rpc", "$i")?
+            assert dev_room_kept("/r", p) == .Some(".rend/pixels/rooms/pond/played/$i")
+        }
+        let names: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list("/r/.rend/pixels/rooms/pond/played")?]
+        assert names.len() == 8 && names.contains("4") && names.contains("11") && !names.contains("3")
+        assert dev_room_kept("/r", p).is_none() // it was moved
+    }
+}
+
+test "dev room: a room is ready when this life of it says so" {
+    provide { std.sys.MemFs } {
+        let p = DevParty { dir: "/room", life: 2 }
+        build_make("/room")?
+        for (file, text) in [("room-1", "5"), ("port", "9001"), ("desk", "")] { build_write("/room/$file", text)? }
+        dev_room_ready(mut p)
+        assert p.port == 0 // the ports are those of the life before
+        build_write("/room/room-2", "6")?
+        dev_room_ready(mut p)
+        assert p.port == 0 // half written
+        build_write("/room/desk", "9002\n")?
+        dev_room_ready(mut p)
+        assert p.port == 9001 && p.desk == 9002
+        assert dev_line_heard("/room") == ""
+        for (said, want) in [("ws://127.0.0.1:71", ""), ("ws://127.0.0.1:7100/ leads to ws://127.0.0.1:9001", "ws://127.0.0.1:7100/"), ("rend: no room", "")] {
+            build_write("/room/line", said)?
+            assert dev_line_heard("/room") == want
+        }
+    }
+}
+
+test "dev room: the terminal hears what the line is like" {
+    let p = DevParty { players: 4, title: "Pond" }
+    assert dev_room_told(p) == "Pond waits for its first player. 4 can play, over WebSocket"
+    p.delay = 150
+    p.uneven = 20
+    p.loss = 205
+    assert dev_room_told(p) == "Pond waits for its first player. 4 can play, over WebSocket, 150 ms there and back, up to 20 ms more for each message, 2.05% of the packets lost and sent again"
+    for (n, text) in [(200u64, "2"), (50, "0.5"), (5, "0.05"), (9000, "90"), (1230, "12.3")] { assert dev_percent(n) == text }
+}
+
+test "dev room: the windows lie beside each other" {
+    for (n, wide, high) in [(1u64, 1440u64, 860u64), (2, 720, 860), (4, 720, 430), (5, 480, 430), (16, 360, 215)] {
+        let orders: Vec<str> = [part.clone() for part in dev_tiles(["http://127.0.0.1:1/$who/" for who in 1..n + 1]).split("\u{0}")]
+        assert orders.len() == n + 1 && orders[n] == ""
+        let places: Set<str> = Set.new()
+        for i in 0..n {
+            let order = html_json(orders[i])
+            let at = field(order, "params")
+            assert explain_text(order, "method") == "Target.createTarget" && explain_text(at, "url") == "http://127.0.0.1:1/${i + 1}/"
+            assert typed_whole(at, "width") == wide && typed_whole(at, "height") == high
+            assert typed_whole(at, "left") + wide <= 1440 && typed_whole(at, "top") + high <= 860
+            places.insert("${typed_whole(at, "left")} ${typed_whole(at, "top")}")
+        }
+        assert places.len() == n
+    }
+}
+
+priv fn dev_options_said(args: Vec<str>) -> str { try { let _ = preview_dev(args)?; "" } catch { Invalid { message } => message } }
+
+test "dev room: a bad line needs a room, and a room does not stand still" {
+    assert dev_options_said(["duck", "--players", "4", "--delay", "150", "--uneven=20", "--loss", "2"]) == ""
+    for option in ["--delay", "--uneven", "--loss"] { assert dev_options_said(["duck", option.clone(), "2"]) == "$option is for the way to a room. Add --players." }
+    assert dev_options_said(["duck", "--players", "2", "--paused"]) == "A room goes on while a window is paused. Use --players without --paused."
+    assert dev_options_said(["duck", "--stop", "--players", "2"]) == "Use --stop without --players."
+}
+
+// ---- With a browser ----
+
+priv const DEV_MEETS: [u64; 2] = [640, 360]
+/// The first word of a world is the state of its room, the second the seat. 2 is playing.
+priv const DEV_STATE: str = "window.rendTest ? [...rendTest.snapshot().slice(0, 2)].join() : ''"
+
+/// Leaves the title of the game, and waits for a place in the room.
+priv fn dev_enters(mut c: Chrome, tab: str, seat: str) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    c.until(tab, DEV_STATE, "0,0")?
+    c.hold(tab, "Space")?
+    c.until(tab, DEV_STATE, "2,$seat")?
+}
+
+/// Waits until the terminal says something with these words, and returns that line.
+priv fn dev_says(mut dev: PictureHost, words: str) -> str needs { std.sys.Process } fails { Invalid } {
+    loop { let line = page_line(mut dev)?; if line.contains(words) { return line } }
+}
+
+priv fn dev_meeting(mut c: Chrome, mut dev: PictureHost, home: str, pictures: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let first = html_json(dev_says(mut dev, "\"urls\"")?)
+    let urls = stage_strings(field(first, "urls"))
+    page_want("the number of windows", "${urls.len()}", "3")?
+    let tabs: Vec<str> = []
+    for i in 0..3u64 {
+        tabs.push(c.visit("${urls[i]}&test", DEV_MEETS, false)?)
+        dev_enters(mut c, tabs[i], "$i")?
+    }
+    // The first one walks, and every page shows it somewhere else afterwards.
+    let before = c.look(tabs[1])?
+    c.hold(tabs[0], "ArrowRight")?
+    std.sys.Clock.sleep(std.time.millis(1200))
+    for i in 0..3u64 { build_save("$pictures/${i + 1}.png", c.shot(tabs[i], DEV_MEETS)?)? }
+    if c.look(tabs[1])? == before { fail Invalid { message: "Nobody moved in the second window" } }
+    // Someone who loads the page again has the same seat.
+    c.go(tabs[2], "")?
+    c.until(tabs[2], PAGE_READY, "ready")?
+    dev_enters(mut c, tabs[2], "2")?
+    // An edit of the rules opens a room with them, and the pages come to it by themselves.
+    let rules = "$home/room/src/orchard.blood"
+    let good = path_read(rules)?
+    build_write(rules, good.replace("const COOL: u32 = 30", "const COOL: u32 = 31"))?
+    if path_read(rules)? == good { fail Invalid { message: "The edit changed nothing" } }
+    let recorded = dev_says(mut dev, "\"recording\"")?
+    let _ = dev_says(mut dev, "has new rules")?
+    let _ = dev_says(mut dev, "\"target\":\"web\"")?
+    for i in 0..3u64 { dev_enters(mut c, tabs[2 - i], "$i")? } // whoever comes first has the first seat
+    build_write("$pictures/recording", explain_text(html_json(recorded), "recording"))?
+}
+
+priv fn build_save(file: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Invalid } { std.sys.Fs.write(file, bytes) ?? fail Invalid { message: "Cannot write $file" } }
+
+@tag("browser") @timeout(ms: 180000)
+test "dev room: three windows meet, an edit starts a new match and nothing is left behind" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        // Its rules change, so it is a copy with a name of its own.
+        let name = "orchard${std.sys.Process.pid()}"
+        let home = ".rend/qa/$name"
+        let seen: Set<str> = Set.new()
+        let files: Vec<Watched> = []
+        dev_below("$root/tests/games/orchard", mut seen, mut files)
+        for file in files {
+            let to = file.path.replace("$root/tests/games/orchard", "$root/$home")
+            if path_is_dir(file.path) { build_make(to)?; continue }
+            build_write(to, path_read(file.path)?.replace("orchard_window", name))?
+        }
+        let pictures = "$root/.rend/qa/dev-room"
+        build_make(pictures)?
+        let dev = picture_host(root, "$root/rend", ["dev", "./$home", "--players", "3", "--delay", "40", "--seed", "5", "--no-open", "--json"], "The preview")?
+        let said = match try { chrome_open()? } {
+            .Err(Invalid { message }) => message,
+            .Ok(c) => {
+                let done = try { dev_meeting(mut c, mut dev, "$root/$home", pictures)? }
+                let thrown = chrome_close(move c)
+                "${pond_said(done)}$thrown"
+            },
+        }
+        std.sys.Process.kill(std.sys.IoChild.pid(dev.child).to_u64(), std.os.SIGINT) ?? ()
+        picture_leave(move dev)
+        for folder in [home.clone(), ".rend/recorders/$name", ".rend/workers/$name", ".rend/pixels/$name"] { build_clear("$root/$folder")? }
+        assert said == ""
+        let left: Vec<str> = [entry.name.clone() for entry in std.sys.Fs.list("$root/.rend/pixels/rooms/orchard")? if entry.name.starts_with("dev-")]
+        assert left.is_empty()
+    }
+}

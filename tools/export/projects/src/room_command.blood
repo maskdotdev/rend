@@ -61,10 +61,13 @@ priv fn room_home(root: str, cwd: str, asked: str) -> Option<str> needs { std.sy
 }
 
 priv fn room_game(root: str, cwd: str, asked: str) -> RoomGame needs { std.sys.Fs } fails { Invalid } {
-    let home = room_home(root, cwd, asked) ?? fail Invalid { message: "$asked has no room. A game with one has the file $ROOM_PAPER in its folder. See docs/rooms.md" }
+    room_game_in(root, room_home(root, cwd, asked) ?? fail Invalid { message: "$asked has no room. A game with one has the file $ROOM_PAPER in its folder. See docs/rooms.md" }, asked)?
+}
+
+priv fn room_game_in(root: str, home: str, called: str) -> RoomGame needs { std.sys.Fs } fails { Invalid } {
     let own = path_join(home, "room")
     let name = room_package(root, own)?
-    RoomGame { name, home, called: asked.clone(), settings: room_read(root, own, name)?, raw: parse_settings(path_read(path_resolve(root, path_join(home, ROOM_PAPER)))?)? }
+    RoomGame { name, home: home.clone(), called: called.clone(), settings: room_read(root, own, name)?, raw: parse_settings(path_read(path_resolve(root, path_join(home, ROOM_PAPER)))?)? }
 }
 
 /// The room, the packages that it names and what plays it, as one workspace. `tests` adds the tests of the room.
@@ -177,6 +180,18 @@ priv fn room_world(g: RoomGame) -> str { "${g.name}_${g.settings.room}" }
 
 priv struct RoomAsked { game: str = "", json: bool = false, tests: bool = false, sockets: bool = false, lab: bool = false, save: str = "", numbers: Map<str, u64> = Map.new<str, u64>() }
 
+/// Hundredths of a percent.
+priv fn room_share(value: str) -> u64 fails { Invalid } {
+    let share = std.num.parse_f64(value) ?? fail Invalid { message: "--loss takes a number from 0 to 90, in percent" }
+    if !(share >= 0.0 && share <= 90.0) { fail Invalid { message: "--loss takes a number from 0 to 90, in percent" } }
+    (share * 100.0).round().to_u64()
+}
+
+priv fn room_number_given(value: str, name: str) -> u64 fails { Invalid } {
+    let (least, most) = match name { "players" => (1u64, 16u64), "delay" => (0u64, 4000u64), "uneven" => (0u64, 1000u64), "cuts" => (1u64, 3600u64), "seconds" => (1u64, 3600u64), "piece" => (1u64, 600u64), "kill" => (4u64, 3600u64), "no-udp" => (0u64, 16u64), "disk" => (4u64, 1048576u64), _ => (0u64, 4294967295u64) }
+    play_whole(value, name, least, most)?
+}
+
 priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fails { Invalid } {
     let o = RoomAsked {}
     let i = 0u64
@@ -207,14 +222,7 @@ priv fn room_options(cwd: str, args: [str]) -> RoomAsked needs { std.sys.Fs } fa
             if value == "" || play_taken(o.save) { fail Invalid { message: "Choose a new file for --save" } }
             continue
         }
-        if name == "loss" {
-            let share = std.num.parse_f64(value) ?? fail Invalid { message: "--loss takes a number from 0 to 90, in percent" }
-            if !(share >= 0.0 && share <= 90.0) { fail Invalid { message: "--loss takes a number from 0 to 90, in percent" } }
-            o.numbers.insert(name, (share * 100.0).round().to_u64())
-            continue
-        }
-        let (least, most) = match name { "players" => (1u64, 16u64), "delay" => (0u64, 4000u64), "uneven" => (0u64, 1000u64), "cuts" => (1u64, 3600u64), "seconds" => (1u64, 3600u64), "piece" => (1u64, 600u64), "kill" => (4u64, 3600u64), "no-udp" => (0u64, 16u64), "disk" => (4u64, 1048576u64), _ => (0u64, 4294967295u64) }
-        let n = play_whole(value, name, least, most)?
+        let n = if name == "loss" { room_share(value)? } else { room_number_given(value, name)? }
         o.numbers.insert(name, n)
     }
     if o.game == "" { fail Invalid { message: "Which game? See ./rend room --help" } }

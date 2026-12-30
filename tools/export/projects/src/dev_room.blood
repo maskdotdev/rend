@@ -1,0 +1,303 @@
+// ./rend dev GAME --players N: a room on this computer and a window for each of its players.
+//
+// The page of player N has the address /N/, so whatever it asks for says by itself who asks, and a reload keeps the
+// seat. The room is a process of its own, and so is the bad line in front of it. Both end when their input closes,
+// which the system does even if this program is killed.
+namespace projects
+
+priv const DEV_TRIES: u64 = 3 // times that a room may fail in a row
+priv const DEV_LASTS: u64 = 5000 * DEV_MS // a room that lived so long did not fail at its start
+priv const DEV_DESK: u64 = 500 * DEV_MS // the longest wait for a ticket. The room gives one between two ticks
+priv const DEV_BEGINS: u64 = 180_000 * DEV_MS // the first bad line of a checkout has to be compiled
+priv const DEV_ENDS: u64 = 3000 * DEV_MS // for the last words of a room, and for a browser to go
+priv const DEV_KEEPS: u64 = 8 // recordings of a room
+
+/// Runs $2... and notes in the file $1 what it says. It ends when the input closes.
+priv const DEV_LINE: str = r#"exec 3<&0 >"$1"; shift; (cat <&3; kill $$) >/dev/null 2>&1 & exec "$@" </dev/null 3<&-"#
+/// Runs a browser with its files in the folder $1. It takes orders from the input and ends with it.
+priv const DEV_WINDOWS: str = r#"dir=$1; shift; "$@" 3<&0 4>/dev/null </dev/null >/dev/null 2>"$dir/log"; cat > /dev/null; rm -rf "$dir""#
+
+/// The room beside a preview. Without `players` there is none.
+priv struct DevParty {
+    players: u64 = 0,
+    delay: u64 = 0, uneven: u64 = 0, loss: u64 = 0, // milliseconds there and back, and hundredths of a percent
+    name: str = "", asked: str = "", title: str = "", // the package of the room, and what ./rend replay calls the game
+    exe: str = "", runs: str = "", // the program that the last build gave, and the one that runs
+    dir: str = "", key: str = "", // a folder that only this user can read, and the word that gets a ticket
+    life: u64 = 0, began: u64 = 0, tries: u64 = 0, wrong: str = "",
+    port: u64 = 0, desk: u64 = 0, // while the room is ready
+    line: str = "", // where a page reaches it
+    knocks: Vec<(u64, u64)> = [] // the connections that ask for a ticket, and for whom
+}
+
+/// Reads who plays and how bad their line is, and finds the room of the game.
+priv fn dev_party(root: str, game: Found, typed: str, given: DevGiven) -> DevParty needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    let text = given.values.lookup("--players") ?? return DevParty {}
+    let p = DevParty { players: play_whole(text, "players", 1, 16)? }
+    if given.values.lookup("--delay") is .Some(value) { p.delay = room_number_given(value, "delay")? }
+    if given.values.lookup("--uneven") is .Some(value) { p.uneven = room_number_given(value, "uneven")? }
+    if given.values.lookup("--loss") is .Some(value) { p.loss = room_share(value)? }
+    let project = resolve_game(root, game, renderer_for(root, game), false, true)?.project.clone()
+    let room = field(project, "room")
+    if core_empty(room) { fail Invalid { message: "$typed joins no room. Its export.json needs \"room\", the folder of one. See docs/rooms.md" } }
+    let own = explain_text(room, "home")
+    p.name = explain_text(room, "name")
+    let settings = room_read(root, own, p.name)?
+    if p.players > settings.seats { fail Invalid { message: "${settings.title} has ${settings.seats} seats" } }
+    let home = std.path.parent(own) ?? ""
+    p.asked = if home == game.home { typed.clone() } else { "./$home" }
+    p.title = settings.title.clone()
+    p
+}
+
+/// Compiles the room that a game joins and says where its program is.
+priv fn dev_room_built(root: str, project: std.json.Value) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let home = std.path.parent(explain_text(field(project, "room"), "home")) ?? ""
+    room_live_built(root, room_game_in(root, home, home)?)?
+}
+
+// ---- Who asks ----
+
+/// Splits an address into its player and the rest. Nobody is 0.
+priv fn dev_who(p: DevParty, path: str) -> (u64, str) {
+    if p.players == 0 { return (0, path.clone()) }
+    let end = path[std.num.min(1, path.len())..].find("/") ?? return (0, path.clone())
+    let who = dev_whole(path[1..end + 1]) ?? 0
+    if who == 0 || who > p.players || path[1..end + 1] != "$who" { return (0, path.clone()) }
+    (who, path[end + 1..].clone())
+}
+
+/// The invitation of one player, as packages/rooms/page reads it.
+priv fn dev_invited(p: DevParty, who: u64) -> ServeReply needs { std.sys.Net, std.sys.Clock } {
+    if p.port == 0 || p.line == "" { return serve_plain(503, "The room is not open.") }
+    let ticket = dev_ticket(p, who) ?? return serve_plain(503, "The room gave no ticket.")
+    serve_plain(200, "ticket $ticket\nsocket ${p.line}\n")
+}
+
+/// Asks the room for a ticket, or gives up after a moment.
+priv fn dev_ticket(p: DevParty, who: u64) -> Option<str> needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + DEV_DESK
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(p.desk.to_u16()), .None) ?? return .None
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true) ?? return .None
+    let out = std.bytes.Bytes.new()
+    out.push_str("${p.key} $who\n")
+    let _ = std.sys.Net.send_from(fd, out, 0) ?? return .None
+    let heard = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < end {
+        let n = try { std.sys.Net.recv_upto(fd, mut heard, 256)? } catch {
+            std.sys.IoError { kind, .. } => { if kind != .WouldBlock { return .None }; std.sys.Clock.sleep(std.time.millis(1)); continue }
+        }
+        let line = std.text.from_utf8_lossy(heard.view_of())
+        if line.ends_with("\n") {
+            let words = std.text.split_whitespace(line)
+            return if words.len() == 2 && runs_hex(words[1], 32) { .Some(words[1].clone()) } else { .None }
+        }
+        if n == 0 { return .None }
+    }
+    .None
+}
+
+// ---- The room ----
+
+priv fn dev_child(run: DevRun, kind: DevKind) -> Option<u64> {
+    for i in 0..run.children.len() { if run.children[i].kind == kind { return .Some(i) } }
+    .None
+}
+
+priv fn dev_room_start(mut s: Dev, mut run: DevRun) needs { std.sys.Process, std.sys.Clock } fails { Invalid } {
+    s.party.life += 1
+    s.party.began = std.sys.Clock.now()
+    s.party.runs = s.party.exe.clone()
+    let job = std.json.object()
+    job.push("dir", string_value(s.party.dir))
+    for (name, n) in [("open", 1u64), ("players", 0u64), ("seed", s.seed), ("piece", 60u64), ("life", s.party.life)] { job.push(name, std.json.Value.from_u64(n)) }
+    let command = std.sys.command(s.party.exe)
+    std.sys.arg(mut command, "server")
+    std.sys.arg(mut command, (move job).finish().encode())
+    dev_spawn(mut run, .Room, s.current, command, "")?
+}
+
+/// Takes the program that a build gave. One that failed at its start gets another chance with the next.
+priv fn dev_room_new(mut p: DevParty, exe: str) {
+    if exe == "" || exe == p.exe { return }
+    p.exe = exe.clone()
+    p.tries = 0
+}
+
+/// Looks whether the room listens. It writes its name last of all when it begins once more, for its ports stay.
+priv fn dev_room_ready(mut p: DevParty) needs { std.sys.Fs } {
+    if !path_exists("${p.dir}/room-${p.life}") { return }
+    let desk = dev_whole((path_read("${p.dir}/desk") ?? "").trim()) ?? 0
+    let port = dev_whole((path_read("${p.dir}/port") ?? "").trim()) ?? 0
+    if desk > 0 && port > 0 { p.desk = desk; p.port = port }
+}
+
+/// Keeps a room open: another one follows a match that is over, and a new program replaces the one that runs.
+priv fn dev_room(mut s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    if s.party.players == 0 { return }
+    if dev_child(run, .Room) is .Some(at) {
+        if s.party.runs != "" && s.party.runs != s.party.exe {
+            // It writes down the rest of its recording and ends.
+            s.party.runs = ""
+            s.party.port = 0
+            std.sys.IoChild.close_stdin(mut run.children[at].child)
+        } else if s.party.runs != "" && s.party.port == 0 { dev_room_ready(mut s.party) }
+    } else if s.party.tries < DEV_TRIES { dev_room_start(mut s, mut run)? }
+}
+
+/// Says why a room ended and keeps its recording.
+priv fn dev_room_over(mut s: Dev, output: std.sys.Output, now: u64) needs { std.sys.Fs } {
+    let good = output.status == (.Code { code: 0 })
+    let replaced = s.party.runs == ""
+    s.party.port = 0
+    if good { s.party.tries = 0 } else {
+        s.party.tries = if now < s.party.began + DEV_LASTS { s.party.tries + 1 } else { 1 }
+        let said = output.stderr.trim()
+        s.party.wrong = if said == "" { "The room stopped without a word${dev_exit(output.status)}" } else { said.clone() }
+        dev_room_said(mut s, "stopped. ${s.party.wrong}${if s.party.tries < DEV_TRIES { "" } else { ". It starts again after the next edit" }}", false)
+    }
+    if dev_room_kept(s.root, s.party) is .Some(file) { dev_room_said(mut s, "recorded. See it with ./rend replay ${s.party.asked} $file", true, file) }
+    if good && !s.stopping { dev_room_said(mut s, if replaced { "has new rules and waits for its first player" } else { "ended its match, and a new one waits for its first player" }, true) }
+}
+
+priv fn dev_room_said(mut s: Dev, text: str, ok: bool, file: str = "") {
+    if !s.json { s.said.push("room   $text"); return }
+    let out = dev_row("room", s.current.revision, ok)
+    out.push(if ok { "said" } else { "error" }, string_value(text))
+    if file != "" { out.push("recording", string_value(file)) }
+    s.said.push((move out).finish().encode())
+}
+
+/// Moves the recording of the life that ended to the last few that stay, unless nobody came.
+priv fn dev_room_kept(root: str, p: DevParty) -> Option<str> needs { std.sys.Fs } {
+    let from = "${p.dir}/server-${p.life}.rpc"
+    if (std.sys.Fs.stat(from) ?? return .None).len == 0 { return .None }
+    let folder = path_join(std.path.parent(p.dir) ?? "", "played")
+    build_make(folder) ?? return .None
+    let numbers: Vec<u64> = []
+    for entry in std.sys.Fs.list(folder) ?? [] { if dev_whole(entry.name) is .Some(n) { numbers.push(n) } }
+    numbers.sort()
+    while numbers.len() >= DEV_KEEPS { std.sys.Fs.remove("$folder/${numbers.remove(0) ?? 0}") ?? () }
+    let to = "$folder/${if numbers.is_empty() { 1 } else { numbers[numbers.len() - 1] + 1 }}"
+    std.sys.Fs.rename(from, to) ?? return .None
+    .Some(path_relative(root, to))
+}
+
+/// Makes the folder of this preview's room. Those of previews that were killed go, and their recordings stay.
+priv fn dev_room_folder(root: str, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Invalid } {
+    let parent = "$root/.rend/pixels/rooms/$name"
+    build_make(parent)?
+    for entry in std.sys.Fs.list(parent) ?? [] {
+        if !entry.name.starts_with("dev-") { continue }
+        let rest = entry.name[4..].clone()
+        let owner = dev_whole(rest[..rest.find("-") ?? 0]) ?? continue
+        if (try { std.sys.Process.kill(owner, 0)? }) is .Ok(_) { continue }
+        for life in 1..65 { let _ = dev_room_kept(root, DevParty { dir: "$parent/${entry.name}", life }) }
+        std.sys.Fs.remove_tree("$parent/${entry.name}") ?? ()
+    }
+    let folder = "$parent/dev-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try { std.sys.Fs.create_dir_mode(folder, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", folder) }
+    folder
+}
+
+// ---- The line ----
+
+priv fn dev_line_bad(p: DevParty) -> bool { p.delay + p.uneven + p.loss > 0 }
+priv fn dev_percent(hundredths: u64) -> str { "${hundredths / 100}${if hundredths % 100 == 0 { "" } else { ".${hundredths % 100 / 10}${if hundredths % 10 == 0 { "" } else { "${hundredths % 10}" }}" }}" }
+
+/// Puts a bad line before the room. ./rend line shares the uneven part between both ways, and each way of a room has it.
+priv fn dev_line_start(s: Dev, mut run: DevRun) needs { std.sys.Process } fails { Invalid } {
+    let command = std.sys.command("/bin/sh")
+    for word in ["-c", DEV_LINE.clone(), "sh", "${s.party.dir}/line", "${s.root}/rend", "line", "ws://127.0.0.1:${s.party.port}", "--delay", "${s.party.delay}",
+        "--uneven", "${s.party.uneven * 2}", "--loss", dev_percent(s.party.loss)] { std.sys.arg(mut command, word) }
+    std.sys.in_dir(mut command, s.root)
+    dev_spawn(mut run, .Line, s.current, command, "")?
+}
+
+/// The address that the line said, once it did.
+priv fn dev_line_heard(dir: str) -> str needs { std.sys.Fs } {
+    let said = path_read("$dir/line") ?? return ""
+    let end = said.find(" ") ?? return ""
+    if said.starts_with("ws://127.0.0.1:") { said[..end].clone() } else { "" }
+}
+
+/// Opens the room and its line for the first time. Returns false when somebody stopped it.
+priv fn dev_room_open(mut s: Dev, mut run: DevRun) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { Invalid } {
+    if s.party.players == 0 { return true }
+    s.party.dir = dev_room_folder(s.root, s.party.name)?
+    let random = std.sys.Random.bytes(16) ?? fail Invalid { message: "This computer gave no random numbers" }
+    s.party.key = std.enc.hex_str(random)
+    build_write("${s.party.dir}/key", s.party.key)?
+    dev_room_start(mut s, mut run)?
+    let end = std.sys.Clock.now() + DEV_BEGINS
+    while s.party.line == "" {
+        let stop = std.sys.Signals.try_recv(run.signals) ?? .None
+        if stop.is_some() { return false }
+        std.sys.Clock.sleep(std.time.millis(5))
+        dev_children(mut s, mut run)?
+        if s.party.tries > 0 { fail Invalid { message: s.party.wrong.clone() } }
+        if std.sys.Clock.now() > end { fail Invalid { message: "The room did not open" } }
+        if s.party.port == 0 { dev_room_ready(mut s.party); continue }
+        if !dev_line_bad(s.party) { s.party.line = "ws://127.0.0.1:${s.party.port}/" }
+        else if dev_child(run, .Line).is_none() { dev_line_start(s, mut run)? }
+        else { s.party.line = dev_line_heard(s.party.dir) }
+    }
+    true
+}
+
+/// What the room of this preview is like, for the terminal.
+priv fn dev_room_told(p: DevParty) -> str {
+    let way = if p.delay > 0 { ", ${p.delay} ms there and back" } else { "" }
+    let sway = if p.uneven > 0 { ", up to ${p.uneven} ms more for each message" } else { "" }
+    let lost = if p.loss > 0 { ", ${dev_percent(p.loss)}% of the packets lost and sent again" } else { "" }
+    "${p.title} waits for its first player. ${p.players} can play, over WebSocket$way$sway$lost"
+}
+
+// ---- The windows ----
+
+/// The addresses of all players.
+priv fn dev_addresses(s: Dev) -> Vec<str> { [ "${s.url}/$who/${dev_start(s)}" for who in 1..s.party.players + 1 ] }
+
+/// Puts the windows of all players beside each other, as one order each for the browser.
+priv fn dev_tiles(addresses: Vec<str>) -> str {
+    let n = addresses.len()
+    let across = if n < 2 { 1u64 } else if n < 5 { 2 } else if n < 10 { 3 } else { 4 }
+    let down = (n + across - 1) / across
+    let out = ""
+    for i in 0..n {
+        let place = "\"left\":${i % across * (1440 / across)},\"top\":${i / across * (860 / down)},\"width\":${1440 / across},\"height\":${860 / down}"
+        out = "$out{\"id\":${i + 1},\"method\":\"Target.createTarget\",\"params\":{\"url\":${string_value(addresses[i]).encode()},\"newWindow\":true,$place}}\u{0}"
+    }
+    out
+}
+
+/// Opens a window for each player, in a browser of their own if this computer has one that takes orders. It ends with
+/// the preview, stores nothing and reaches only this computer.
+priv fn dev_windows(s: Dev, mut run: DevRun) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let addresses = dev_addresses(s)
+    let file = page_browser("chromium", true) ?? "" // then the ordinary one has to do
+    if file == "" {
+        for address in addresses { dev_browser(mut run, address) }
+        return
+    }
+    let dir = std.path.join(std.sys.temp_dir(), "rend-players-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+    try { std.sys.Fs.create_dir_mode(dir, 0x1c0)? } catch { std.sys.IoError { kind, .. } => fail path_failure(kind, "mkdir", dir) }
+    let command = std.sys.command("/bin/sh")
+    for word in ["-c", DEV_WINDOWS.clone(), "sh", dir.clone(), file, "--remote-debugging-pipe", "--user-data-dir=$dir/data", "--no-first-run", "--no-default-browser-check",
+        "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-sync", "--use-mock-keychain",
+        "--password-store=basic", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+        "--no-startup-window", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"] { std.sys.arg(mut command, word) }
+    // Many systems let only a browser with a helper of root build its sandbox. This one opens nothing but these pages.
+    if std.sys.Env.var("REND_OS") != .Some("darwin") { std.sys.arg(mut command, "--no-sandbox") }
+    dev_spawn(mut run, .Windows, DevRevision {}, command, dev_tiles(addresses))?
+}
+
+/// Opens an address in the browser of whoever sits here. A computer without one still has the address.
+priv fn dev_browser(mut run: DevRun, address: str) needs { std.sys.Process, std.sys.Stdio } {
+    let command = std.sys.command(if player_mac() { "open" } else { "xdg-open" })
+    std.sys.arg(mut command, address)
+    dev_spawn(mut run, .Browser, DevRevision {}, command, "") catch { Invalid { .. } => std.sys.Stdio.eprintln("Open this address in a browser") }
+}

@@ -4,9 +4,11 @@ namespace projects
 
 priv const SERVE_POLICY: str = "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-/// `project` decides whether its page may start a worker, which unpacks streamed pictures.
-priv fn serve_policy(project: std.json.Value) -> str {
-    if draw_truthy(field(project, "pictures")) { "$SERVE_POLICY; worker-src blob:" } else { SERVE_POLICY.clone() }
+/// `project` decides whether its page may start a worker, which unpacks streamed pictures. `reach` is one more address
+/// that the page may talk to, such as that of its room.
+priv fn serve_policy(project: std.json.Value, reach: str = "") -> str {
+    let policy = if reach == "" { SERVE_POLICY.clone() } else { SERVE_POLICY.replace("connect-src 'self' blob:", "connect-src 'self' blob: $reach") }
+    if draw_truthy(field(project, "pictures")) { "$policy; worker-src blob:" } else { policy }
 }
 
 pub fn serve_headers(policy: str, cache: str = "no-store") -> Vec<(str, str)> {
