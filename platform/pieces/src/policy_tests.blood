@@ -3,7 +3,7 @@ namespace pieces
 priv const SIDE: u32 = 512 | 512 << 16
 
 priv fn states(cells: u32, painters: u32) -> Vec<State> {
-    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0,
+    let out: Vec<State> = [State { cells: 0, painters: 0, frame: 0, now: 0, tickets: 0, units: 0, clean: 0, cadence: 0, left: 0, spent: 0, most: 0,
         busy: [0; 4], owner: [0; 256], jobs: [Job {}; 8], entries: [Entry {}; 512] }]
     assert out[0].open(cells, painters)
     out
@@ -159,7 +159,7 @@ test "pieces: a lost card gets everything again" {
     let list = shows([(1, 0, 100)])
     assert all[0].settle(mut list, 0)
     assert work(mut all[0], 0) == [(1, 0)]
-    all[0].lost()
+    all[0].lost(CELLS.to_u32())
     let next = shows([(1, 0, 100)])
     assert all[0].settle(mut next, 16) && source(next, 0) is .None
     assert work(mut all[0], 1) == [(1, 1), (1, 0)]
