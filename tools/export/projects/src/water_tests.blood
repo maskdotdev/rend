@@ -48,12 +48,14 @@ priv fn pond_build(root: str, without: str = "", course: bool = false) -> Pond n
 }
 
 /// A run that begins on a stage of this size. Without one the stage is the game's own.
-priv fn pond_tape(size: [u64]) -> Recording {
+priv fn pond_tape(size: [u64], seed: u32 = 3) -> Recording {
     let data: Vec<u32> = if size.is_empty() { [] } else { [1, 6, size[0].to_u32(), size[1].to_u32(), 0, 0, 0, 0] }
-    Recording { seed: 3, profile: 0, version: 1, length: 1, final_hash: 0, magic: 0, down: 0, run: 0, until: data.len(), data, first: 0, ends: [], near: [], mail: [] }
+    Recording { seed, profile: 0, version: 1, length: 1, final_hash: 0, magic: 0, down: 0, run: 0, until: data.len(), data, first: 0, ends: [], near: [], mail: [] }
 }
 
-fn Pond.reel(p: Pond, size: [u64]) -> PictureReel fails { Invalid } { picture_reel(p.module, p.bytes, p.project, [], pond_tape(size), true)? }
+fn Pond.reel(p: Pond, size: [u64], seed: u32 = 3) -> PictureReel fails { Invalid } {
+    picture_reel(p.module, p.bytes, p.project, [], pond_tape(size, seed), true)?
+}
 
 fn Pond.tick(p: Pond, mut reel: PictureReel, keys: u32) fails { Invalid } {
     runs_step(p.module, mut reel.seat, Press { keys, x: 0, y: 0, start: 0, end: 0 }, [])?
