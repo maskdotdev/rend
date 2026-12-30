@@ -602,7 +602,7 @@ A page with it is 4,268 bytes larger and one without it stays the same. On a PC 
 ./rend line http://127.0.0.1:4000 --delay 200 --uneven 150 --cut 40
 ```
 
-It prints an address that leads to your server: 200 ms longer there and back, up to 150 more and never the same, and broken off after 40 seconds. With `--still 40` nothing passes after 40 seconds and nobody is told, as when a phone loses its network. Any page and any headless client can use it in place of the real address. A test of your own can start the command too. The first word it prints is the address.
+It prints an address that leads to your server: 200 ms longer there and back, up to 150 more and never the same, and broken off after 40 seconds. With `--still 40` nothing passes after 40 seconds and nobody is told, as when a phone loses its network. With `--loss 2` two packets in a hundred get lost. TCP sends those again, so nothing is missing, but all that comes behind one waits for it, 200 ms at least. Any page and any headless client can use it in place of the real address. A test of your own can start the command too. The first word it prints is the address.
 
 [The connection](#keep-the-connection) takes care of all this. One of your own has to do it itself, so try each and count the connections that every page opens:
 

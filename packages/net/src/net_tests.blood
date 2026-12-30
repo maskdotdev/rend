@@ -232,6 +232,15 @@ test "a command reaches the room before its tick, on a long and uneven way" (see
     assert c.steers(now, 2) == .Some(tick + 2)
 }
 
+test "a page that was opened long after the room began finds the tick as well" {
+    let c = Clock.new(10)
+    for i in 0u32..5 { c.heard(1000 + i, 100 + i.to_u64() * 10) } // tick 1000 came when the page was 100 old
+    assert c.passed(100) == .Some(10_000) && c.passed(150) == .Some(10_050)
+    assert c.steers(150, 0) == .None // nobody has answered yet
+    c.answered(100, 130)
+    assert c.steers(150, 0) == .Some(1009) && c.steers(150, 2) == .Some(1011)
+}
+
 test "a copy is carried along as often as asked and never after it was confirmed" {
     let l = Lane.new()
     let _ = l.say(b"a")

@@ -1,11 +1,12 @@
 namespace net
 
 /// Finds out which tick to steer. A command has to reach the room before its tick is settled, however long the way is.
-/// Everything here is in nanoseconds of the player's own clock, which nobody has to set.
+/// Everything here is in nanoseconds of the player's own clock, which nobody has to set. A page counts from when it was
+/// opened, and the room may be older than that.
 @derive(Copy)
 pub struct Clock {
     priv tick_ns: u64,
-    priv arrival: Option<u64> = .None, // when tick 0 would have arrived, by the fastest message so far
+    priv arrival: Option<i64> = .None, // when tick 0 would have arrived, by the fastest message so far
     priv round: Option<u64> = .None // the shortest way there and back
 }
 
@@ -13,9 +14,8 @@ pub fn Clock.new(tick_ns: u64) -> Clock { Clock { tick_ns } }
 
 /// Something that the room sent when it settled `tick` came in.
 pub fn Clock.heard(mut c: Clock, tick: u32, now: u64) {
-    let since = tick.to_u64() * c.tick_ns
-    if now < since { return }
-    c.arrival = .Some(std.num.min(c.arrival ?? now - since, now - since))
+    let arrival = now.to_i64() - (tick.to_u64() * c.tick_ns).to_i64()
+    c.arrival = .Some(std.num.min(c.arrival ?? arrival, arrival))
 }
 
 /// An answer came to what was sent at `sent`.
@@ -27,11 +27,12 @@ pub fn Clock.answered(mut c: Clock, sent: u64, now: u64) {
 pub fn Clock.steers(c: Clock, now: u64, spare: u32) -> Option<u32> {
     let arrival = c.arrival ?? return .None
     let round = c.round ?? return .None
-    if now + round < arrival { return .None }
-    .Some(((now + round - arrival) / c.tick_ns).to_u32() + 1 + spare)
+    let there = (now + round).to_i64() - arrival // how old the room is when this arrives
+    if there < 0 { return .None }
+    .Some((there.to_u64() / c.tick_ns).to_u32() + 1 + spare)
 }
 
 /// How long the room has existed, as the fastest message so far makes it look from here.
-pub fn Clock.passed(c: Clock, now: u64) -> Option<u64> { .Some(now.saturating_sub(c.arrival ?? return .None)) }
+pub fn Clock.passed(c: Clock, now: u64) -> Option<u64> { .Some(std.num.max(now.to_i64() - (c.arrival ?? return .None), 0).to_u64()) }
 
 pub fn Clock.round_trip(c: Clock) -> Option<u64> { c.round }

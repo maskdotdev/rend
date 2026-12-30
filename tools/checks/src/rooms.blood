@@ -8,7 +8,7 @@ namespace checks
 /// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
 priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
 
-priv const ROOM_GUARDS: [Guard; 106] = [
+priv const ROOM_GUARDS: [Guard; 107] = [
     // Who gets in, and who still has a say.
     Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
     Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
@@ -110,6 +110,7 @@ priv const ROOM_GUARDS: [Guard; 106] = [
     Guard { name: "a stream that ends takes its line along", file: "web_line/line", from: "kind == ENDED || ", to: "", finds: "a stream that breaks off" },
     Guard { name: "a page keeps no message without an end", file: "web_line/line", from: "    if l.ins[at].cutter.is_broken() { l.dead = true }\n", to: "", finds: "a stream that breaks off" },
     Guard { name: "an invitation without UDP asks for none", file: "room_page/page", from: "    p.guest.always_plain = p.session.len() == 0\n", to: "", finds: "a page without WebTransport" },
+    Guard { name: "a room may be older than the page", file: "net/clock", from: "    let arrival = now.to_i64()", to: "    if now < tick.to_u64() * c.tick_ns { return }\n    let arrival = now.to_i64()", finds: "a page that was opened long after its room" },
     Guard { name: "a door that fails invites nobody", file: "room_page/page", from: "kind == web_line.HEARD && code == 200", to: "kind == web_line.HEARD", finds: "a door that does not answer" },
     Guard { name: "a page that nobody looks at speaks", file: "room_page/page", from: "    p.player.idle(mut p.guest, now)\n", to: "", finds: "a page behind another one" },
 

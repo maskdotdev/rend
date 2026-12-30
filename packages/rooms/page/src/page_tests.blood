@@ -47,7 +47,7 @@ priv const YARD_SPANS: [u32; 2] = [3, 2000]
 priv struct Plot { inside: rooms.Inside, past: [u32; 156] = [0u32; 156], kept: [u32; 2] = [0u32; 2], once: [u32; 2] = [0u32; 2], now: [u32; 12] = [0u32; 12] }
 
 priv const MS: u64 = 1_000_000
-priv const DAY: u64 = 3600_000 * MS // the page's clock began long before the room's
+priv const DAY: u64 = 3600_000 * MS // the page's clock began long before the room's, unless `opens` says when
 priv const THEIRS: u32 = 1 << 30
 
 priv struct Event { at: u64, up: bool, kind: u8, line: u32, stream: u32 = 0, code: u32 = 0, bytes: Vec<u8> = [] }
@@ -59,10 +59,13 @@ priv struct Street {
     doors: u64 = 0, shut: bool = false, // the door does not answer
     udp: bool = true, says: bool = true, // whether UDP gets through, and if not, whether the browser says so at once
     session: bool = true, holds: u64 = 0, // bytes that the browser holds back for so many milliseconds
-    hidden: bool = false, whole: u64 = 0, loose: u64 = 0, orders: Vec<u8> = [], waiting: u64 = 0, most: u64 = 0, longest: u64 = 0, shown: u64 = 0
+    opens: u64 = 0, hidden: bool = false, whole: u64 = 0, loose: u64 = 0, orders: Vec<u8> = [], waiting: u64 = 0, most: u64 = 0, longest: u64 = 0, shown: u64 = 0
 }
 
 priv fn street() -> Street { Street { page: Page.new(yard_plan(), "room"), w: Plot { inside: rooms.Inside.new() }, host: rooms.Host.new<Yard>(yard_plan(), 7) } }
+
+/// What time it is for the page.
+priv fn Street.clock(s: Street) -> u64 { if s.opens == 0 { s.now + DAY } else { s.now - s.opens } }
 
 priv fn Street.tells(mut s: Street, move e: Event) { s.events.push(move e) }
 
@@ -116,7 +119,7 @@ priv fn Street.obeys(mut s: Street) {
 priv fn Street.lands(mut s: Street, move e: Event) {
     if !e.up {
         if e.kind == web_line.SENT { s.waiting -= 1 }
-        s.page.event(e.kind, e.line, e.stream, e.code, s.now + DAY, e.bytes)
+        s.page.event(e.kind, e.line, e.stream, e.code, s.clock(), e.bytes)
         s.obeys()
         return
     }
@@ -172,14 +175,14 @@ priv fn Street.run(mut s: Street, ms: u64) {
                 }
             }
             for id in std.mem.replace(mut s.host.ended, []) { if s.wires[id - 1].open { s.wires[id - 1].open = false; s.host.closed(id); s.tells(Event { at: s.now + s.delay * MS + 1, up: false, kind: web_line.CLOSED, line: id.to_u32() }) } }
-            if !s.hidden { s.steps() }
+            if !s.hidden && s.now >= s.opens { s.steps() }
         }
-        if s.now / MS % 250 == 0 { s.page.event(REST, 0, 0, 0, s.now + DAY, []); s.obeys() }
+        if s.now >= s.opens && s.now / MS % 250 == 0 { s.page.event(REST, 0, 0, 0, s.clock(), []); s.obeys() }
     }
 }
 
 priv fn Street.steps(mut s: Street) {
-    s.page.event(STEP, 0, 0, 0, s.now + DAY, [])
+    s.page.event(STEP, 0, 0, 0, s.clock(), [])
     s.obeys()
     s.w.inside.step<Stands>(YARD_SLOTS, YARD_SPANS, 0, 100, s.w.past, rooms.Hold { x: if s.now / MS % 4000 < 2000 { 100 } else { -100 } }, mut s.w.now)
     if s.now / (16 * MS) % 60 == 0 { let _ = s.w.inside.ask(Knock { hard: 1 }) }
@@ -188,7 +191,7 @@ priv fn Street.steps(mut s: Street) {
     if count == 0 { return }
     let bytes = std.bytes.Bytes.new()
     for i in 0..count { bytes.push_u32_le(words[i]) }
-    s.page.event(SAID, 0, 0, 0, s.now + DAY, bytes.view_of())
+    s.page.event(SAID, 0, 0, 0, s.clock(), bytes.view_of())
     s.obeys()
 }
 
@@ -218,6 +221,21 @@ test "a page without WebTransport uses the WebSocket at once" {
     s.w.inside.join()
     s.run(2500)
     assert s.w.inside.state == rooms.PLAYING && s.wires.len() == 1 && s.wires[0].whole && s.whole > 60 && s.loose == 0
+}
+
+test "a page that was opened long after its room gets in as well" {
+    for session in [true, false] {
+        let s = street()
+        s.session = session
+        s.opens = 60_000 * MS
+        s.run(60_000)
+        s.w.inside.join()
+        s.run(3000)
+        assert s.w.inside.state == rooms.PLAYING && s.page.guest.wrong == 0
+        let late = s.host.late(0)
+        s.run(3000)
+        assert s.host.late(0) == late
+    }
 }
 
 test "where UDP does not get through, the page is in the room over the WebSocket within five seconds" {
