@@ -19,7 +19,30 @@ test "line: options are read, and a wrong one is named" {
     assert refused(["http://x", "--cut", "nan"]).starts_with("--cut takes")
     assert refused(["http://x", "--port", "65536"]) == "--port takes at most 65535"
     assert refused(["http://x", "--port"]) == "--port needs a value"
-    assert refused(["http://x", "--loss", "1"]).starts_with("line has no --loss option")
+    assert refused(["http://x", "--jam", "1"]).starts_with("line has no --jam option")
+    assert line_options(["http://x", "--loss", "0.5"])?.loss == 50 && line_options(["http://x"])?.loss == 0
+    for wrong in ["91", "-1", "nan", "much"] { assert refused(["http://x", "--loss", wrong.clone()]) == "--loss takes a number from 0 to 90, in percent" }
+    assert line_said(line_options(["ws://x:1", "--loss", "2.5"])?, 7) == "ws://127.0.0.1:7/ leads to ws://x:1, 80 ms longer there and back, with 2.5% of the packets lost and sent again. Ctrl-C closes it.\n"
+}
+
+test "line: a lost packet costs what TCP needs to send it again, and a long part is more likely to have one" (seed: u64) {
+    let chance = std.rand.seeded(seed)
+    let quick = LineOptions { delay: 40, loss: 1000 }
+    let slow = LineOptions { delay: 500, loss: 1000 }
+    let (few, many, twice) = (0u64, 0u64, 0u64)
+    for _ in 0..4000 {
+        let one = line_stall(60, quick, mut chance)
+        // 200 ms, and 400 more, and 800 more.
+        assert one == 0 || one == 200 * LINE_MS || one == 600 * LINE_MS || one >= 1400 * LINE_MS
+        if one > 0 { few += 1 }
+        if one > 200 * LINE_MS { twice += 1 }
+        if line_stall(7000, quick, mut chance) > 0 { many += 1 }
+        let far = line_stall(60, slow, mut chance)
+        assert far == 0 || far >= 500 * LINE_MS
+        assert line_stall(7000, LineOptions {}, mut chance) == 0
+    }
+    // A tenth, a hundredth, and four tenths of the five packets together.
+    assert few > 280 && few < 520 && twice > 10 && twice < 80 && many > 1450 && many < 1830
 }
 
 /// Lets a line with sockets of this computer do what is due, without letting time pass.

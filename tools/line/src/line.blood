@@ -6,22 +6,28 @@ struct Invalid { message: str }
 // reads none of them, so it is the same for every protocol and every client. One loop waits for all the sockets.
 const LINE_MS: u64 = 1000000
 const LINE_READ: u64 = 65536
+const LINE_PACKET: u64 = 1400 // bytes of a connection in one packet
+const LINE_AGAIN: u64 = 200 * LINE_MS // before TCP sends something again, at the earliest
+const LINE_AGAIN_MOST: u64 = 60000 * LINE_MS // and at the latest
 const LINE_HELD: u64 = 8 << 20 // a way that holds this much listens again once some of it has left
 
 struct LineOptions {
     server: str = "", host: str = "127.0.0.1", port: u16 = 0, help: bool = false,
     delay: u64 = 80, uneven: u64 = 0, // milliseconds there and back
+    loss: u64 = 0, // of 10,000 packets
     cut: str = "", still: str = "", ends: u64 = 0 // as written, and the one that counts in nanoseconds
 }
 
 fn line_help() -> str {
-    "Usage: ./rend line SERVER [--delay MS] [--uneven MS] [--cut SECONDS] [--still SECONDS]
+    "Usage: ./rend line SERVER [--delay MS] [--uneven MS] [--loss PERCENT] [--cut SECONDS] [--still SECONDS]
                          [--host ADDRESS] [--port N]
 
 Open another address for SERVER, such as http://127.0.0.1:4000, with a bad connection in between. Point your adapter at it.
 
   --delay MS      how much longer there and back takes together (default 80)
   --uneven MS     up to this much more, different each time. What comes later waits for it, as on a real line (default 0)
+  --loss PERCENT  so many packets get lost on the way, such as 5 or 0.5. TCP sends them again, so nothing is missing at
+                  the end. What was lost comes a way there and back later, 200 ms at least, and all behind it waits
   --cut SECONDS   break every connection off after this long, without a word to either side
   --still SECONDS after this long nothing passes anymore, and nobody is told. So ends a line that a phone has lost
   --host ADDRESS  an address of this computer that a phone can reach (default 127.0.0.1)
@@ -42,6 +48,13 @@ fn line_seconds(text: str, name: str) -> u64 fails { Invalid } {
     (n * 1000000000.0).to_u64()
 }
 
+/// So many of 10,000.
+fn line_share(text: str, name: str) -> u64 fails { Invalid } {
+    let n = std.num.parse_f64(text) ?? fail Invalid { message: "--${name} takes a number from 0 to 90, in percent" }
+    if !(n >= 0.0 && n <= 90.0) { fail Invalid { message: "--${name} takes a number from 0 to 90, in percent" } }
+    (n * 100.0).round().to_u64()
+}
+
 fn line_options(args: [str]) -> LineOptions fails { Invalid } {
     let o = LineOptions {}
     let words = 0u64
@@ -54,7 +67,7 @@ fn line_options(args: [str]) -> LineOptions fails { Invalid } {
         let end = arg.find("=") ?? arg.len()
         let option = arg[..end].clone()
         let name = if option.starts_with("--") { option[2..].clone() } else { "" }
-        let known: Vec<str> = ["delay", "uneven", "cut", "still", "host", "port"]
+        let known: Vec<str> = ["delay", "uneven", "loss", "cut", "still", "host", "port"]
         if !known.contains(name) {
             fail Invalid { message: "line has no ${option} option. See ./rend line --help" }
         }
@@ -65,6 +78,7 @@ fn line_options(args: [str]) -> LineOptions fails { Invalid } {
         }
         if name == "delay" { o.delay = line_whole(value, name, 600000)? }
         else if name == "uneven" { o.uneven = line_whole(value, name, 600000)? }
+        else if name == "loss" { o.loss = line_share(value, name)? }
         else if name == "port" { o.port = line_whole(value, name, 65535)?.to_u16() }
         else if name == "host" { o.host = value }
         else if name == "cut" { o.cut = if line_seconds(value, name)? == 0 { "" } else { value } }
@@ -133,6 +147,21 @@ fn line_dial(server: [std.sys.SocketAddr], tried: u64) -> Option<LineDial> needs
 
 fn line_waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
 
+/// How much later something arrives because a packet of it was lost. Nothing here can lose a packet of TCP, so this only
+/// takes the time that TCP needs to notice and to send it again. What is sent again can be lost again, and then TCP waits
+/// twice as long.
+fn line_stall(bytes: u64, options: LineOptions, mut chance: std.rand.Rng) -> u64 {
+    if options.loss == 0 { return 0 }
+    let most = 0u64
+    for _ in 0..(bytes + LINE_PACKET - 1) / LINE_PACKET {
+        let one = 0u64
+        let again = std.num.max(options.delay * LINE_MS, LINE_AGAIN)
+        while chance.below(10000) < options.loss { one += again; again = std.num.min(again * 2, LINE_AGAIN_MOST) }
+        most = std.num.max(most, one)
+    }
+    most
+}
+
 /// Takes in what the server or the visitor said. A connection that broke is over.
 fn line_hear(mut span: LineSpan, server: bool, now: u64, options: LineOptions, mut chance: std.rand.Rng) needs { std.sys.Net } {
     if span.still || (if server { span.back.heard } else { span.out.heard }) { return }
@@ -144,7 +173,7 @@ fn line_hear(mut span: LineSpan, server: bool, now: u64, options: LineOptions, m
         std.sys.IoError { kind, path } => { span.over = !line_waits(std.sys.IoError { kind, path }); false }
     }
     if !heard { return }
-    let due = now + options.delay * LINE_MS / 2 + chance.below(options.uneven * LINE_MS / 2 + 1)
+    let due = now + options.delay * LINE_MS / 2 + chance.below(options.uneven * LINE_MS / 2 + 1) + line_stall(bytes.len(), options, mut chance)
     if server { line_put(mut span.back, move bytes, due) } else { line_put(mut span.out, move bytes, due) }
 }
 
@@ -354,10 +383,11 @@ fn line_said(options: LineOptions, port: u16) -> str {
     let scheme = if options.server.starts_with("ws") { "ws" } else { "http" }
     let host = if options.host.contains(":") && !options.host.starts_with("[") { "[${options.host}]" } else { options.host.clone() }
     let more = if options.uneven > 0 { " to ${options.delay + options.uneven}" } else { "" }
+    let lost = if options.loss > 0 { ", with ${options.loss.to_f64() / 100.0}% of the packets lost and sent again" } else { "" }
     let end = if options.cut != "" { ", and breaks off after ${options.cut} s" }
         else if options.still != "" { ", and stops without a word after ${options.still} s" }
         else { "" }
-    "${scheme}://${host}:${port}/ leads to ${options.server}, ${options.delay}${more} ms longer there and back${end}. Ctrl-C closes it.\n"
+    "${scheme}://${host}:${port}/ leads to ${options.server}, ${options.delay}${more} ms longer there and back${lost}${end}. Ctrl-C closes it.\n"
 }
 
 fn run(args: [str]) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Clock, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
