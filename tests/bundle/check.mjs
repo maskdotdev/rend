@@ -98,12 +98,11 @@ test("every module of the players becomes a file that can be read", async () => 
   assert.ok(names.length > 20)
   const said = await Promise.all(names.map(async name => {
     const to = join(dir, `player-${name}`), made = await bundle(own, join(root, "platform/web", name), to)
-    // Some import what only the build of a page writes.
-    if (made.failed) return /and there is no|does not have|is not installed/.test(made.stderr) ? "build" : `${name}: ${made.stderr}`
+    if (made.failed) return `${name}: ${made.stderr}`
     const read = await start(process.execPath, ["--check", to])
     return read.failed ? `${name}: ${read.stderr}` : "fine"
   }))
-  assert.deepEqual(said.filter(one => one !== "build" && one !== "fine"), [])
+  assert.deepEqual(said.filter(one => one !== "fine"), [])
   assert.ok(said.filter(one => one === "fine").length > 20)
 })
 

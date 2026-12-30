@@ -73,6 +73,7 @@ ln -s "$PWD/tests/fixtures/stage/assets" "$tree/.rend/fractara/assets"
 if [ -d .rend/llvm ]; then ln -s "$PWD/.rend/llvm" "$tree/.rend/llvm"; fi
 REND_PREVIEW_TREE="$tree" REND_GAME_WASM="$wasm" REND_FRACTARA_WASM="$wasm" \
     node --test --test-timeout=60000 tests/preview-*.mjs tests/ota-web-assets.mjs
+./tools/checks/run preview-play
 
 case ${1:-} in
     --interpreter)

@@ -1,7 +1,8 @@
 namespace rend
 
 test "a roll depends on the seed and the index" {
-    assert roll(7, 3) == roll(7, 3)
+    // A recorded seed must reproduce the same roll after an engine change.
+    assert roll(7, 3) == 0x5a5a3005
     assert roll(7, 3) != roll(7, 4)
     assert roll(7, 3) != roll(8, 3)
     assert roll(0, 0) != 0
