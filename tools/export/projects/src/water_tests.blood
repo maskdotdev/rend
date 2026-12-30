@@ -97,7 +97,8 @@ priv fn pond_rules(p: Pond) fails { Invalid } {
         let own: Vec<u64> = []
         for kind in pond_kinds(picture_drawn(p.module, mut reel.seat, reel.view, 256 | tier << 16)?) { if kind >= 128 && !own.contains(kind) { own.push(kind) } }
         own.sort()
-        assert own == if tier == 0 { [128u64, 129, 130] } else { [] }
+        // The planks of the game itself, then the two that the build gave to water.
+        assert own == if tier == 0 { [128u64, 254, 255] } else { [] }
         // Calm water has no time, so a picture between two ticks is the same one and costs nothing.
         let still = picture_drawn(p.module, mut reel.seat, reel.view, tier << 16 | POND_CALM)?
         for blend in [100u64, 256] { assert picture_drawn(p.module, mut reel.seat, reel.view, blend | tier << 16 | POND_CALM)?[4 * POND_WHOLE..] == still[4 * POND_WHOLE..] }
