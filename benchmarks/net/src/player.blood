@@ -103,9 +103,12 @@ pub fn Player.heard(mut p: Player, part: u8, channel: u8, bytes: [u8], now: u64)
         if p.air_open { p.greet(AIR) }
         return
     }
-    if p.welcomed == 0 { return }
     // Movement comes in every tick. With two connections it can stop on one while the other goes on, so only this counts.
-    if channel == net.LOOSE { p.since = now; p.moved(bytes, now); return }
+    if channel == net.LOOSE {
+        if p.welcomed > 0 { p.since = now; p.moved(bytes, now) }
+        return
+    }
+    // The streams of QUIC do not wait for each other, so this may overtake the welcome. It comes only once.
     if p.session.take(channel, bytes) is .Some(from) { p.told(channel, bytes[from..], now) }
 }
 
@@ -240,11 +243,4 @@ fn Player.say(mut p: Player, now: u64) {
         out.set(at, count)
     }
     p.out.push(Parcel { to: if p.air { AIR.to_u64() } else { line.to_u64() }, channel: net.LOOSE, bytes: out })
-}
-
-/// Whether the play is over and everything it asked for was answered.
-pub fn Player.is_done(p: Player) -> bool {
-    if p.tick < p.start || (p.tick - p.start).to_u64() < p.play.len() || p.receipts < p.wanted { return false }
-    for shot in p.fired { if shot.verdict == 0 { return false } }
-    true
 }

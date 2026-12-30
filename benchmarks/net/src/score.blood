@@ -5,7 +5,13 @@ namespace net_bench
 /// Under which conditions a run took place. `round` is the way there and back in milliseconds and `loss` in tenths of a
 /// percent for each direction.
 @derive(Copy, Eq)
-pub struct Line { pub round: u32 = 0, pub loss: u32 = 0, pub bursts: bool = false }
+pub struct Line { pub round: u32 = 0, pub loss: u32 = 0, pub bursts: u8 = EVEN }
+
+// How losses come. A burst takes four packets in a row on average. Linux counts it in packets, so it lasts for seconds on
+// a line that is nearly silent, such as that of a WebSocket after a loss. By the clock it lasts equally long for all.
+pub const EVEN: u8 = 0
+pub const BY_PACKET: u8 = 1
+pub const BY_CLOCK: u8 = 2
 
 /// The measurements of one run, both players together. Times are in microseconds and lengths in sixteenths of a unit.
 pub struct Score {
@@ -24,6 +30,7 @@ pub struct Score {
     pub dials: u32 = 0, // connections beyond the first
     pub fell: u32 = 0, // players that gave UDP up
     pub misplaced: u32 = 0, // positions that belong to somebody else
+    pub unseen: u32 = 0, // bodies that were there and missing in a picture, one for each picture
     pub tardy: u32 = 0, // by how much the worst 1% of all ticks and pictures were behind time
     pub wrongs: Vec<str> = [] // what is not in the right state at the end
 }
@@ -52,6 +59,7 @@ pub fn score(line: Line, room: [u8], players: [std.bytes.Bytes]) -> Score fails 
                     let seen = p.poses[place]
                     let then = truth.at(p.held, place)
                     if then.generation == seen.generation && then != seen { s.misplaced += 1 }
+                    if then.generation != 0 && then.generation != seen.generation { s.unseen += 1 }
                     let real = truth.at(latest, place)
                     if real.generation == seen.generation && seen.generation != 0 { s.errors.push(apart(real, seen).to_u32()) }
                 }
@@ -92,6 +100,12 @@ fn amiss(truth: Truth, p: Player, seat: u64) -> Vec<str> {
     if truth.gold[seat] != GOLD - p.wanted * PRICE { all.push("${who} has ${truth.gold[seat]} gold and should have ${GOLD - p.wanted * PRICE}") }
     if truth.judged[seat].to_u64() > p.fired.len() { all.push("${who} shot ${p.fired.len()} times and the room judged ${truth.judged[seat]} shots") }
     if p.receipts != p.wanted { all.push("${who} got ${p.receipts} receipts for ${p.wanted} purchases") }
+    // Whoever has been there for a second and a half has to be in the picture, and everybody where the room had them.
+    for place in 0..PLACES {
+        let real = truth.at(p.held, place)
+        let came = p.held >= 90 && truth.at(p.held - 90, place).generation == real.generation
+        if real.generation != 0 && came && p.poses[place] != real { all.push("${who} does not see number ${place}") }
+    }
     if p.gold != truth.gold[seat] || p.items != truth.items[seat] { all.push("${who} believes in ${p.gold} gold and ${p.items} items") }
     all
 }
@@ -109,5 +123,5 @@ pub fn Score.numbers(s: Score) -> str {
     ages.sort()
     errors.sort()
     hits.sort()
-    "${ms(share(ages, 500))} ${ms(share(ages, 990))} ${units(share(errors, 500))} ${units(share(errors, 990))} ${ms(share(hits, 500))} ${ms(share(hits, 990))} ${s.shots} ${s.denied} ${s.unanswered} ${kib(s.up)} ${kib(s.down)} ${s.late} ${s.dials} ${s.fell} ${s.misplaced} ${s.tardy}"
+    "${ms(share(ages, 500))} ${ms(share(ages, 990))} ${units(share(errors, 500))} ${units(share(errors, 990))} ${ms(share(hits, 500))} ${ms(share(hits, 990))} ${s.shots} ${s.denied} ${s.unanswered} ${kib(s.up)} ${kib(s.down)} ${s.late} ${s.dials} ${s.fell} ${s.misplaced} ${s.unseen} ${s.tardy}"
 }

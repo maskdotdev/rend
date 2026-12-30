@@ -49,6 +49,7 @@ fn play_run(job: Job, watched: bool) needs { std.sys.Process, std.sys.Fs, std.sy
         myself("host", j, "r${n}")?, myself("guest", Job { seat: 0, ..j }, "p${n}-1")?, myself("guest", Job { seat: 1, ..j }, "p${n}-2")?
     ]
     if job.trouble != net_bench.NONE { cmds.push(myself("trouble", j, "")?) }
+    if j.line.bursts == net_bench.BY_CLOCK { cmds.push(myself("gusts", j, "")?) }
     if watched {
         let seconds = j.last() / 60 + 3
         for card in ["r1", "p1"] {
@@ -94,11 +95,13 @@ fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std
     let width = word(words, "width", 16)?
     let lines: Vec<net_bench.Line> = []
     if quick { for round in [50u32, 150] { lines.push(net_bench.Line { round, loss: 20 }) } }
-    else { for round in [50u32, 150] { for (loss, bursts) in [(0u32, false), (20, false), (50, false), (20, true), (50, true)] { lines.push(net_bench.Line { round, loss, bursts }) } } }
+    else { for round in [50u32, 150] { for (loss, bursts) in [(0u32, net_bench.EVEN), (20, net_bench.EVEN), (50, net_bench.EVEN), (20, net_bench.BY_PACKET), (50, net_bench.BY_PACKET), (20, net_bench.BY_CLOCK), (50, net_bench.BY_CLOCK)] { lines.push(net_bench.Line { round, loss, bursts }) } } }
     let only = word(words, "round", 0)?.to_u32()
     let percent = word(words, "loss", 9999)?.to_u32()
     if only > 0 { lines.retain { l => l.round == only } }
     if percent < 9999 { lines.retain { l => l.loss == percent } }
+    let bursts = word(words, "bursts", 9)?
+    if bursts < 9 { lines.retain { l => l.bursts.to_u64() == bursts } }
     let ways: [(u8, bool); 4] = [(net_bench.WEBSOCKET, false), (net_bench.QUIC, false), (net_bench.BOTH, false), (net_bench.QUIC, true)]
     let jobs: Vec<Job> = []
     let turn = 0u64
@@ -116,7 +119,7 @@ fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std
     together(cmds, width)?
     say("played in ${(std.sys.Clock.now() - began) / 1_000_000_000} s. Load after: ${load()}")
     let scores: Vec<net_bench.Score> = []
-    let table = "seed way repeats round loss bursts age50 age99 error50 error99 hit50 hit99 shots denied unanswered up down late dials fell misplaced tardy_us most_packets dropped wrongs\n"
+    let table = "seed way repeats round loss bursts age50 age99 error50 error99 hit50 hit99 shots denied unanswered up down late dials fell misplaced unseen tardy_us most_packets dropped wrongs\n"
     let wrongs = 0u64
     let (kind, tardy) = ("", 0u32)
     for job in jobs {
@@ -131,7 +134,7 @@ fn measure(words: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std
         }
         // A queue holds 100,000. If fewer ever came, none was too many.
         if most >= 100_000 { fail Broken { why: "run ${job.number} sent so much that a queue could have been full" } }
-        table = "${table}${job.setup.seed} ${job.setup.way} ${if job.setup.repeats { "1" } else { "0" }} ${job.line.round} ${job.line.loss} ${if job.line.bursts { "1" } else { "0" }} ${s.numbers()} ${most} ${dropped} ${s.wrongs.len()}\n"
+        table = "${table}${job.setup.seed} ${job.setup.way} ${if job.setup.repeats { "1" } else { "0" }} ${job.line.round} ${job.line.loss} ${job.line.bursts} ${s.numbers()} ${most} ${dropped} ${s.wrongs.len()}\n"
         for wrong in s.wrongs { wrongs += 1; say("run ${job.number}, ${net_bench.way_name(job.setup.way, job.setup.repeats)}, ${job.line.name()}, seed ${job.setup.seed}: ${wrong}") }
         // The runs that decide stay, so that anybody can play them again.
         if job.line == (net_bench.Line { round: 150, loss: 20 }) {

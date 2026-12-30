@@ -22,8 +22,8 @@ fn split(line: str) -> Vec<str> { std.text.split_whitespace(line) }
 
 /// Loss for `tc`. Bursts have the same share of losses on average, four packets long in the middle.
 fn loss(l: net_bench.Line) -> str {
-    if l.loss == 0 { return "" }
-    if !l.bursts { return "loss random ${l.loss / 10}.${l.loss % 10}%" }
+    if l.loss == 0 || l.bursts == net_bench.BY_CLOCK { return "" }
+    if l.bursts == net_bench.EVEN { return "loss random ${l.loss / 10}.${l.loss % 10}%" }
     // In the bad state everything is lost, and it ends with one packet in four. So its share is p / (p + 25%).
     let p = l.loss * 25_000 / (1000 - l.loss) // thousandths of a percent
     let rest = p % 1000 + 1000
@@ -34,7 +34,7 @@ fn netem(job: Job, seat: u64, up: bool) -> str {
     // Every way gets the same luck, as far as that is possible for packets that are not the same.
     let seed = net_bench.mix(job.setup.seed, 9000 + seat, if up { 1 } else { 0 }) % 1_000_000_000
     let half = job.line.round * 500
-    "limit 100000 delay ${half}us ${loss(job.line)} ${if job.line.loss > 0 { "seed ${seed}" } else { "" }}"
+    "limit 100000 delay ${half}us ${loss(job.line)} ${if loss(job.line) != "" { "seed ${seed}" } else { "" }}"
 }
 
 fn site_open(job: Job) needs { std.sys.Process } fails { Broken } {
@@ -94,6 +94,16 @@ fn queues(job: Job) -> Vec<Queue> needs { std.sys.Process } fails { Broken } {
 fn wait(until: u64) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     if until > now { std.sys.Clock.sleep(std.time.Duration { ns: (until - now).to_i64() }) }
+}
+
+/// Plays the bursts that go by the clock.
+fn play_gusts(job: Job) needs { std.sys.Process, std.sys.Clock } fails { Broken } {
+    for g in net_bench.gusts(job.setup.seed, job.line.loss, job.last().to_u64()) {
+        wait(job.setup.zero + g.step * net_bench.TICK_NS)
+        let card = ["p1", "r1", "p2", "r2"][g.card]
+        tc("-n w${job.number} qdisc change dev ${card} root netem ${netem(job, g.card / 2 + 1, g.card % 2 == 1)} loss ${if g.bad { "100" } else { "0" }}%")?
+    }
+    for card in ["p1", "r1", "p2", "r2"] { tc("-n w${job.number} qdisc change dev ${card} root netem ${netem(job, 1, false)} loss 0%")? }
 }
 
 /// Breaks the first player's line at the moment that the check knows, and mends it.

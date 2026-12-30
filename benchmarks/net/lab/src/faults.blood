@@ -3,7 +3,8 @@ namespace net_lab
 // Takes one safeguard out of a copy of the sources at a time, builds that copy and lets it play the trouble which the
 // safeguard is for. The check has to notice every one of them, or it proves nothing.
 
-struct Fault { what: str, trouble: u8, repeats: bool = false, file: str, right: str, wrong: str, also: str = "", then: str = "" }
+// Without a trouble it is for a moment that the lab cannot hit on purpose. Then the network made by hand has to notice.
+struct Fault { what: str, trouble: u8 = net_bench.NONE, repeats: bool = false, file: str, right: str, wrong: str, also: str = "", then: str = "" }
 
 const SOURCES: str = "/lab"
 
@@ -24,11 +25,19 @@ fn all_faults() -> Vec<Fault> {
         Fault { what: "the player never gives UDP up", trouble: net_bench.NO_UDP, file: "bench/src/player.blood",
             right: "if p.failed >= 2 &&", wrong: "if p.failed >= 2000 &&" },
         Fault { what: "a copy counts again", trouble: net_bench.MUTE, repeats: true, file: "net/src/lane.blood",
-            right: "    if number != l.heard + 1 { return false }\n    l.heard = number\n", wrong: "    if number > l.heard + 1 { return false }\n    l.heard = std.num.max(l.heard, number)\n" }
+            right: "    if number != l.heard + 1 { return false }\n    l.heard = number\n", wrong: "    if number > l.heard + 1 { return false }\n    l.heard = std.num.max(l.heard, number)\n" },
+        Fault { what: "what overtakes the welcome gets lost", file: "bench/src/player.blood",
+            right: "    if p.session.take(channel, bytes) is", wrong: "    if p.welcomed == 0 { return }\n    if p.session.take(channel, bytes) is" }
     ]
 }
 
 fn fault_command(k: u64, f: Fault, way: u8) -> std.sys.Command {
+    if f.trouble == net_bench.NONE {
+        let t = std.sys.command("blood")
+        for w in ["test", "bench", "--frozen", "--format=compact"] { std.sys.arg(mut t, w) }
+        std.sys.in_dir(mut t, "/tmp/fault-${k}")
+        return t
+    }
     let c = std.sys.command("/tmp/fault-${k}/program")
     for w in ["recover", "trouble=${f.trouble}", "way=${way}", "repeats=${if f.repeats { "1" } else { "0" }}", "base=${k * 4 + way.to_u64() + 1}"] { std.sys.arg(mut c, w) }
     c
@@ -59,10 +68,12 @@ fn faults(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdi
     together(builds, 4)?
     let runs: Vec<std.sys.Command> = []
     let names: Vec<str> = []
+    let by_hand: Vec<bool> = []
     for k in 0..all.len() {
         for way in [net_bench.WEBSOCKET, net_bench.QUIC] {
-            if way == net_bench.WEBSOCKET && (all[k].trouble == net_bench.NO_UDP || all[k].repeats) { continue }
+            if way == net_bench.WEBSOCKET && (all[k].trouble == net_bench.NONE || all[k].trouble == net_bench.NO_UDP || all[k].repeats) { continue }
             runs.push(fault_command(k, all[k], way))
+            by_hand.push(all[k].trouble == net_bench.NONE)
             names.push("${all[k].what}, ${net_bench.way_name(way, all[k].repeats)}")
         }
     }
@@ -70,6 +81,13 @@ fn faults(words: [str]) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdi
     let width = runs.len()
     let outs = std.sys.run_batch(runs, width) catch { e => fail Broken { why: "${e}" } }
     for i in 0..outs.len() {
+        if by_hand[i] {
+            // A copy that does not even compile proves nothing.
+            let seen = !(outs[i].status is .Code { code: 0 }) && "${outs[i].stdout}${outs[i].stderr}".contains("failed=1 ")
+            if !seen { missed += 1 }
+            std.sys.Stdio.write_out("${if seen { "noticed" } else { "NOT NOTICED" }}: ${names[i]}\n    by the tests with a network made by hand\n") catch { _ => () }
+            continue
+        }
         if outs[i].stderr != "" { fail Broken { why: "${names[i]}: ${outs[i].stderr}" } }
         let seen = outs[i].status is .Code { code: 1 } && outs[i].stdout.contains("WRONG: ")
         if !seen { missed += 1 }

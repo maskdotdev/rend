@@ -17,7 +17,8 @@ struct Table {
     room: RoomTape, players: Vec<PlayerTape>,
     flights: Vec<Flight> = [], queues: Vec<Queue> = [],
     lines: Vec<u64> = [], airs: Vec<u64> = [], ready: Vec<u64> = [],
-    next: u64 = 1, trouble: Trouble = Trouble {}, no_udp: bool = false, moves: u64 = 0, dialed: u64 = 0
+    next: u64 = 1, trouble: Trouble = Trouble {}, no_udp: bool = false, moves: u64 = 0, dialed: u64 = 0,
+    welcome: u64 = 0 // milliseconds that the room's words on the first channel take longer
 }
 
 const MS: u64 = 1_000_000
@@ -37,6 +38,7 @@ fn Table.send(mut t: Table, up: bool, seat: u64, id: u64, part: u8, channel: u8,
     if channel == net.LOOSE && over_udp && (lost || blocked) { return }
     // Lost and sent again, once the other side has asked for it. A blocked way holds everything until it opens.
     let due = (if blocked { t.trouble.to } else { now }) + t.delay * MS + (if lost { 2 * t.delay * MS + 50 * MS } else { 0 })
+    if !up && channel == net.CONTROL { due += t.welcome * MS }
     let line = if over_udp { channel } else { 0 }
     let at = 0u64
     while at < t.queues.len() && !(t.queues[at].id == id && t.queues[at].up == up && t.queues[at].channel == line) { at += 1 }
@@ -137,6 +139,13 @@ fn Table.tapes(t: Table) -> Vec<std.bytes.Bytes> {
 fn Table.score(t: Table) -> Score fails { Parted } { score(Line { round: 0 }, t.room.bytes(), t.tapes().view_of())? }
 fn Table.exam(t: Table, trouble: u8) -> Exam fails { Parted } { examine(trouble, t.room.bytes(), t.tapes().view_of())? }
 
+/// Whether the play is over and everything it asked for was answered.
+fn Player.is_done(p: Player) -> bool {
+    if p.tick < p.start || (p.tick - p.start).to_u64() < p.play.len() || p.receipts < p.wanted { return false }
+    for shot in p.fired { if shot.verdict == 0 { return false } }
+    true
+}
+
 fn setup(way: u8, repeats: bool, seed: u64) -> Setup { Setup { way, repeats, seed, start: 200, steps: 600, zero: 77 * MS } }
 
 fn sorted(xs: Vec<u32>) -> Vec<u32> { let all = xs.clone(); all.sort(); all }
@@ -177,6 +186,18 @@ test "a direction that is blocked for a while ends a connection and not the sess
     assert s.unanswered == 0 && s.wrongs == [] && s.misplaced == 0
 }
 
+test "what overtakes the welcome counts" {
+    // The streams of QUIC do not wait for each other. A WebSocket keeps everything in its order.
+    for way in [WEBSOCKET, QUIC, BOTH] {
+        let t = table(setup(way, false, 5), 25, 0, 1)
+        t.welcome = 200
+        t.run(15000)
+        let s = t.score()?
+        assert s.wrongs == []
+        assert s.hits.len() == 40 && s.unseen == 0
+    }
+}
+
 test "without UDP the same session goes on over a WebSocket" {
     // Side by side, the WebSocket is there already. QUIC alone tries twice before it gives up.
     for (way, dials) in [(QUIC, 3u32), (BOTH, 1)] {
@@ -202,7 +223,7 @@ test "the table and the verdict hold a way against the WebSocket at 150 ms and 2
     let scores: Vec<Score> = []
     for (way, age, hit, denied) in [(WEBSOCKET, 300_000u32, 400_000u32, 9u32), (QUIC, 150_000, 400_000, 0), (BOTH, 151_000, 400_001, 1)] {
         scores.push(Score { line: Line { round: 150, loss: 20 }, setup: setup(way, false, 1), ages: [age], hits: [hit], shots: 10, denied })
-        scores.push(Score { line: Line { round: 50, loss: 50, bursts: true }, setup: setup(way, false, 1), ages: [age], hits: [hit], shots: 10, unanswered: 1 })
+        scores.push(Score { line: Line { round: 50, loss: 50, bursts: BY_PACKET }, setup: setup(way, false, 1), ages: [age], hits: [hit], shots: 10, unanswered: 1 })
     }
     assert held(scores, QUIC) == [true, true, true, true, true]
     assert held(scores, BOTH) == [false, false, false, true, false]
@@ -247,4 +268,19 @@ test "each trouble is found on the tapes, and so is its absence" (seed: u64) {
         let exam = t.exam(trouble)?
         if real { assert exam.wrongs == [] } else if trouble != NO_UDP || s.way == QUIC { assert !exam.wrongs.is_empty() }
     }
+}
+
+test "bursts by the clock take their share of the time, four steps long on average" {
+    for loss in [20u32, 50] {
+        let (lost, bursts) = (0u64, 0u64)
+        let steps = 200_000u64
+        let since: Vec<u64> = [0, 0, 0, 0]
+        for g in gusts(7, loss, steps) {
+            if g.bad { since[g.card] = g.step; bursts += 1 } else { lost += g.step - since[g.card] }
+        }
+        let share = lost * 1000 / (steps * 4)
+        assert share + 2 >= loss.to_u64() && share <= loss.to_u64() + 2
+        assert lost * 10 / bursts >= 37 && lost * 10 / bursts <= 43
+    }
+    assert gusts(7, 0, 10_000).is_empty()
 }

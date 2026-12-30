@@ -1,0 +1,26 @@
+namespace net_bench
+
+// Bursts of losses by the clock.
+
+/// A direction of a player's line that starts to lose everything, or stops. 0 and 1 lead to the first player and away
+/// from it, 2 and 3 are those of the second.
+pub struct Gust { pub step: u64, pub card: u64, pub bad: bool }
+
+/// Everything that happens in `steps` sixtieths of a second. `loss` is the share of the time, in tenths of a percent, and
+/// a burst takes four steps on average, like the ones that Linux makes by itself. They depend only on the seed, so every
+/// way meets the same ones.
+pub fn gusts(seed: u64, loss: u32, steps: u64) -> Vec<Gust> {
+    let all: Vec<Gust> = []
+    let bad: Vec<bool> = [false, false, false, false]
+    let starts = loss.to_u64() * 250_000 / (1000 - loss.to_u64()) // in a million
+    for step in 0..steps {
+        for card in 0u64..4 {
+            let luck = mix(seed, 9100 + card, step) % 1_000_000
+            if luck < (if bad[card] { 250_000 } else { starts }) {
+                bad[card] = !bad[card]
+                all.push(Gust { step, card, bad: bad[card] })
+            }
+        }
+    }
+    all
+}

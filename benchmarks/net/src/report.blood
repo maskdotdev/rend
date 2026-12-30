@@ -12,7 +12,7 @@ pub fn way_name(way: u8, repeats: bool) -> str {
 
 pub fn Line.name(l: Line) -> str {
     let loss = if l.loss % 10 == 0 { "${l.loss / 10}" } else { "${l.loss / 10}.${l.loss % 10}" }
-    "${l.round} ms, ${loss}%${if l.bursts { " in bursts" } else { "" }}"
+    "${l.round} ms, ${loss}%${if l.bursts == EVEN { "" } else if l.bursts == BY_PACKET { " in bursts" } else { " in bursts by the clock" }}"
 }
 
 fn gather(scores: [Score]) -> Vec<Row> {
@@ -23,7 +23,7 @@ fn gather(scores: [Score]) -> Vec<Row> {
         if at == rows.len() { rows.push(Row { way: s.setup.way, repeats: s.setup.repeats, line: s.line, runs: [] }) }
         rows[at].runs.push(s.clone())
     }
-    rows.sort_by_key { r => (r.line.round * 10_000 + r.line.loss * 10 + (if r.line.bursts { 1u32 } else { 0 })) * 10 + r.way.to_u32() * 2 + (if r.repeats { 1u32 } else { 0 }) }
+    rows.sort_by_key { r => (r.line.round * 10_000 + r.line.loss * 10 + r.line.bursts.to_u32()) * 10 + r.way.to_u32() * 2 + (if r.repeats { 1u32 } else { 0 }) }
     rows
 }
 
@@ -55,7 +55,7 @@ fn kib(bytes: u64) -> str { "${bytes / 1024}.${bytes % 1024 * 10 / 1024}" }
 
 /// Every condition and way, as a table in Markdown. In brackets is what the single runs had.
 pub fn board(scores: [Score]) -> str {
-    let out = "| Line | Way | Age, ms | Worst 1% | Off by, units | Worst 1% | Hit, ms | Worst 1% | Answered late or wrong | Never | KiB/s down | up | Runs |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
+    let out = "| Line | Way | Age, ms | Worst 1% | Off by, units | Worst 1% | Hit, ms | Worst 1% | Not a hit | Never | KiB/s down | up | Runs |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n"
     for r in gather(scores) {
         let (age_low, age_high) = r.spread({ s => s.ages.clone() }, 990)
         let (hit_low, hit_high) = r.spread({ s => s.hits.clone() }, 500)

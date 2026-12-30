@@ -23,7 +23,7 @@ fn Job.words(j: Job) -> Vec<str> {
     [
         "number=${j.number}", "way=${s.way}", "repeats=${if s.repeats { "1" } else { "0" }}", "seed=${s.seed}", "start=${s.start}",
         "steps=${s.steps}", "zero=${s.zero}", "round=${j.line.round}", "loss=${j.line.loss}",
-        "bursts=${if j.line.bursts { "1" } else { "0" }}", "trouble=${j.trouble}", "seat=${j.seat}"
+        "bursts=${j.line.bursts}", "trouble=${j.trouble}", "seat=${j.seat}"
     ]
 }
 
@@ -42,7 +42,7 @@ fn read_job(words: [str]) -> Job fails { Broken } {
             way: word(words, "way", 2)?.to_u8(), repeats: word(words, "repeats", 0)? == 1, seed: word(words, "seed", 1)?,
             start: word(words, "start", 480)?.to_u32(), steps, zero: word(words, "zero", 0)?
         },
-        line: net_bench.Line { round: word(words, "round", 50)?.to_u32(), loss: word(words, "loss", 0)?.to_u32(), bursts: word(words, "bursts", 0)? == 1 },
+        line: net_bench.Line { round: word(words, "round", 50)?.to_u32(), loss: word(words, "loss", 0)?.to_u32(), bursts: word(words, "bursts", 0)?.to_u8() },
         trouble: word(words, "trouble", 0)?.to_u8(),
         seat: word(words, "seat", 0)?.to_u8()
     }
