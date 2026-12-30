@@ -167,9 +167,13 @@ linear struct Link {
     packet: std.bytes.Bytes = std.bytes.Bytes.new(),
     opened: bool = false,
     dead: bool = false,
+    said: u64 = 0, // when it last had something to say
     sent_bytes: u64 = 0,
     heard_bytes: u64 = 0
 }
+
+/// How long a mere confirmation may wait for something that travels with it. The other end counts on up to 25 ms.
+const PATIENCE: u64 = 18_000_000
 
 fn link_dial(to: std.sys.SocketAddr, name: str, authority: [u8], now: u64) -> Link needs { quic.Native, std.sys.Net } fails { Trouble } {
     let fd = std.sys.bind_udp(std.sys.SocketAddr.unspecified(0)) catch { e => fail Trouble { why: "${e}" } }
@@ -235,6 +239,9 @@ fn Link.say(mut l: Link, channel: u8, move bytes: std.bytes.Bytes) -> bool { l.t
 fn Link.flush(mut l: Link, now: u64) needs { quic.Native, std.sys.Net } {
     if l.dead { return }
     if l.opened {
+        // Otherwise every second packet that comes would be answered with one that says nothing else, which is a third
+        // of what a player sends.
+        if l.threads.is_waiting() { l.said = now } else if now < l.said + PATIENCE && now < (l.conn.next_expiry_ns() ?? std.u64.MAX) { return }
         for i in 0..l.threads.outs.len() {
             if l.threads.outs[i].id is .None { l.threads.outs[i].id = .Some(l.conn.open_uni_stream() catch { _ => { l.dead = true; return } }) }
             let id = l.threads.outs[i].id ?? return

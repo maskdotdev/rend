@@ -62,7 +62,8 @@ priv fn room_lab_built(root: str, g: RoomGame) -> str
         let work = "$dir/stage"
         build_sync(work, files)?
         // The container reaches no network, so the packages have to be here before.
-        let fetched = player_blood(player_tools(root, "program")?, work, ["pkg", "fetch", "--frozen"])?
+        let by = player_tools(root, "program")?
+        let fetched = build_run(by.compiler, ["pkg", "fetch", "--frozen"], work, .Some(by.env.clone()))?
         if fetched.killed || fetched.status != 0 { fail Invalid { message: "$title needs packages that could not be fetched\n${fetched.err}".trim().clone() } }
         let built = room_docker(root, [
             "run", "--rm", "--init", "--name", "rend-net-rooms-build-${std.sys.Process.pid()}", "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$work:/stage:ro", "-v", "$dir:/out",
