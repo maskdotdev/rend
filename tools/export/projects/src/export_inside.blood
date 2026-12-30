@@ -49,6 +49,7 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
     let atlases: Vec<InsidePage> = []
     let module: Vec<u8> = []
     let art: Vec<u8> = []
+    let pieces: Vec<u8> = []
     let unpacked = 0u64
     let content = 0u64
     for entry in entries {
@@ -63,6 +64,9 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
         } else if name == "game.bin" {
             export_need(entry.size > 0 && entry.size <= INSIDE_ART && entry.size % 4 == 0, "invalid session artwork size")?
             art = zip_take(data, entry)?
+        } else if name == "pieces.bin" {
+            export_need(player_pieces(project), "unexpected '${entry.name}' in the game folder")?
+            pieces = zip_take(data, entry)?
         } else {
             let picture = inside_number(name, "p", ".rpi")
             let atlas = inside_number(name, "a", ".rgt")
@@ -77,9 +81,11 @@ priv fn inside_read(project: std.json.Value, target: ExportTarget, data: [u8], e
     pictures.sort_by_key({ page => page.number })
     atlases.sort_by_key({ page => page.number })
     inside_fits(project, target.name, module, art, pictures, atlases)?
+    if player_pieces(project) { inside_pieces(pieces, field(field(project, "pieces"), "files").len())? }
 
     let files: Vec<std.json.Value> = [inside_row("game.wasm", module, []) ]
     if !art.is_empty() { files.push(inside_row("game.bin", art, [])) }
+    if !pieces.is_empty() { files.push(inside_row("pieces.bin", pieces, [])) }
     for page in pictures { files.push(page.row.clone()) }
     for page in atlases { files.push(page.row.clone()) }
     ExportOpened { sizes: inside_sizes(hash, data.len(), android, unpacked, content, media_list(move files)), module, art, exe: "" }
@@ -273,6 +279,16 @@ priv fn inside_fits(project: std.json.Value, target: str, module: [u8], art: [u8
     for one in atlases {
         let same = one.number <= pages.len() && one.format == format && one.levels == levels && one.source == std.hash.crc32(pages[one.number - 1])
         export_need(same, "Mismatched permanent GPU page a${one.number}.rgt")?
+    }
+}
+
+/// Whether a painter finds each of its files.
+priv fn inside_pieces(data: [u8], files: u64) fails { Invalid } {
+    export_need(!data.is_empty(), "missing game files: pieces.bin")?
+    let from = 4 + 8 * files + 15 & ~15
+    export_need(data.len() >= from && packet_u32(data, 0) == files, "pieces.bin has other files than the game")?
+    for i in 0..files {
+        export_need(from + packet_u32(data, 4 + 8 * i) + packet_u32(data, 8 + 8 * i) <= data.len(), "truncated file ${i + 1} in pieces.bin")?
     }
 }
 

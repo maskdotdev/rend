@@ -32,3 +32,36 @@ target_compile_definitions(quads PRIVATE $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1>
 if(WIN32)
     target_link_options(quads PRIVATE -static)
 endif()
+if(REND_BUNDLE) # pieces.c plays the files of an export with the code of its player, but in no visible window.
+    include("${REND_BUNDLE}/session.cmake")
+    enable_language(CXX ASM) # The interpreter has some of each.
+    set(platform "${CMAKE_CURRENT_LIST_DIR}/../../platform")
+    add_subdirectory("${platform}/portable/wamr" wamr)
+    add_executable(pieces pieces.c "${desktop}/quads.c" "${platform}/export/pieces.c" "${platform}/pieces/native/painters.c"
+        "${platform}/portable/interpreter.c")
+    if(REND_COMPILED)
+        target_sources(pieces PRIVATE "${platform}/portable/native.c" "${platform}/portable/either.c")
+        foreach(half native=compiled interpreter=module)
+            string(REPLACE "=" ";" half ${half})
+            list(GET half 0 file)
+            list(GET half 1 name)
+            set_source_files_properties("${platform}/portable/${file}.c" PROPERTIES COMPILE_DEFINITIONS
+                "game_load=${name}_load;game_destroy=${name}_destroy;vm_slice=${name}_slice;vm_view=${name}_view;vm_call=${name}_call")
+        endforeach()
+        target_compile_definitions(pieces PRIVATE REND_COMPILED=1)
+        target_include_directories(pieces PRIVATE "${REND_COMPILED}")
+        target_link_libraries(pieces PRIVATE "${REND_COMPILED}/${REND_COMPILED_FILE}")
+    endif()
+    configure_file("${REND_BUNDLE}/cartridge.h" cartridge.h COPYONLY)
+    target_include_directories(pieces PRIVATE "${desktop}" "${CMAKE_CURRENT_BINARY_DIR}" "${REND_PAINTER}")
+    target_compile_features(pieces PRIVATE c_std_11)
+    target_compile_options(pieces PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(pieces PRIVATE REND_SESSION=1 REND_QUADS=1 REND_PACKED=1 REND_PIECES=1 $<$<BOOL:${APPLE}>:GL_SILENCE_DEPRECATION>
+        $<$<BOOL:${REND_PIECES_BLOCKS}>:REND_PIECES_BLOCKS=1> $<$<BOOL:${REND_REPEATS}>:REND_REPEATS=1>
+        $<$<BOOL:${REND_ATLAS_BLOCKS}>:REND_ATLAS_BLOCKS=1> $<$<BOOL:${REND_MOBILE}>:REND_MOBILE=1>)
+    target_link_libraries(pieces PRIVATE "${REND_PAINTER}/${REND_PAINTER_FILE}" rend_wamr SDL3::SDL3-static
+        $<IF:$<BOOL:${APPLE}>,${OPENGL_FRAMEWORK},$<IF:$<BOOL:${REND_MOBILE}>,GLESv2,GL>>)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(pieces PRIVATE pthread dl m)
+    endif()
+endif()

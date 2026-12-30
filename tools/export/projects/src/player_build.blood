@@ -52,8 +52,10 @@ priv fn player_files(job: PlayerJob) -> PlayerStage needs { std.sys.Fs } fails {
     if !player_module(job.target) && job.target != "native" && player_device(job.target) is .None {
         fail Invalid { message: "Cannot compile a session for '${job.target}'" }
     }
-    let mac = job.target == "native" && job.developer == ""
-    if has(job.project, "pieces") && job.target != "web" && !mac { fail Invalid { message: "Only a page can show painted pieces so far, not a player for ${job.target}" } }
+    if has(job.project, "pieces") && job.target != "web" {
+        if !core_empty(field(field(job.project, "pieces"), "tiles")) { fail Invalid { message: "Only a page can load tiles for painted pieces so far, not a player for ${job.target}" } }
+        if player_device(job.target) is .Some(device) && device.emit == "cdylib" { fail Invalid { message: "A player for ${job.target} cannot show painted pieces yet. Use --target web." } }
+    }
     if library_of(job.project) && job.target != "web" { fail Invalid { message: "Only a page can show the pictures of a library so far, not a player for ${job.target}" } }
     let plan = source_plan(job.root, Found { name: job.name.clone(), home: job.home.clone() }, "game")?
     let files = Map.new<str, str>()

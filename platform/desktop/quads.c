@@ -12,6 +12,13 @@
 #elif defined(__APPLE__)
 #include <OpenGL/gl3.h>
 #elif defined(_WIN32)
+#ifdef REND_PIECES
+#define PIECE_FUNCTIONS(X) \
+    X(PFNGLCOMPRESSEDTEXIMAGE3DPROC, glCompressedTexImage3D) \
+    X(PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC, glCompressedTexSubImage3D)
+#else
+#define PIECE_FUNCTIONS(X)
+#endif
 #if defined(REND_BLOCKS) || defined(REND_ATLAS_BLOCKS)
 #define BLOCK_FUNCTIONS(X) \
     X(PFNGLCOMPRESSEDTEXIMAGE2DPROC, glCompressedTexImage2D) \
@@ -19,7 +26,7 @@
 #else
 #define BLOCK_FUNCTIONS(X)
 #endif
-#ifdef REND_REPEATS
+#if defined(REND_REPEATS) || defined(REND_PIECES)
 #define REPEAT_FUNCTIONS(X) \
     X(PFNGLTEXIMAGE3DPROC, glTexImage3D) \
     X(PFNGLTEXSUBIMAGE3DPROC, glTexSubImage3D)
@@ -29,6 +36,7 @@
 #define GL_FUNCTIONS(X) \
     BLOCK_FUNCTIONS(X) \
     REPEAT_FUNCTIONS(X) \
+    PIECE_FUNCTIONS(X) \
     X(ActiveTextureProc, glActiveTexture) \
     X(PFNGLATTACHSHADERPROC, glAttachShader) \
     X(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation) \
@@ -107,6 +115,10 @@ struct Quads {
     unsigned pages;
 #ifdef REND_REPEATS
     GLuint repeats;
+#endif
+#ifdef REND_PIECES
+    GLuint pieces[2]; // Their colors and what lies beside them.
+    uint32_t pack[2];
 #endif
 #ifdef REND_STREAM
     GLuint blank;
@@ -309,6 +321,60 @@ static GLuint load_repeats(const QuadArt *packed, char *error) {
 }
 #endif
 
+#ifdef REND_PIECES
+enum { PIECES = 14 }; // Their unit. What lies beside them has the next one, the last that every card has.
+
+// BC7, ASTC, BC4 and EAC by the numbers of blocks.blood.
+static GLenum piece_format(uint32_t pack) { return pack == 4 ? 0x8E8C : pack == 3 ? 0x93B0 : pack == 5 ? 0x8DBB : 0x9270; }
+
+void quads_pack(uint32_t pack[2]) {
+#ifdef REND_MOBILE
+    pack[0] = SDL_GL_ExtensionSupported("GL_KHR_texture_compression_astc_ldr") ? 3 : 0;
+    pack[1] = 6;
+#else
+    pack[0] = SDL_GL_ExtensionSupported("GL_ARB_texture_compression_bptc") ? 4 : 0;
+    pack[1] = 5;
+#endif
+}
+
+bool quads_cells(Quads *q, unsigned side, unsigned cells, const uint32_t pack[2], bool beside) {
+    while (glGetError() != GL_NO_ERROR) {}
+    glGenTextures(beside ? 2 : 1, q->pieces);
+    for (unsigned i = 0; i < (beside ? 2 : 1); i++) {
+        q->pack[i] = pack[i];
+        glActiveTexture(GL_TEXTURE0 + PIECES + i);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, q->pieces[i]);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
+        if (pack[i]) {
+            const GLsizei bytes = (GLsizei)(side * side / (i ? 2 : 1) * cells);
+            glCompressedTexImage3D(GL_TEXTURE_2D_ARRAY, 0, piece_format(pack[i]), (GLsizei)side, (GLsizei)side, (GLsizei)cells, 0, bytes, NULL);
+        } else glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, i ? GL_R8 : GL_RGBA8, (GLsizei)side, (GLsizei)side, (GLsizei)cells, 0, i ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    if (glGetError() == GL_NO_ERROR) return true;
+    glDeleteTextures(2, q->pieces);
+    q->pieces[0] = q->pieces[1] = 0;
+    return false;
+}
+
+void quads_piece(Quads *q, bool beside, unsigned cell, unsigned y, unsigned width, unsigned rows, const void *data) {
+    const uint32_t pack = q->pack[beside];
+    glActiveTexture(GL_TEXTURE0 + PIECES + beside);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (pack) {
+        glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, (GLint)y, (GLint)cell, (GLsizei)width, (GLsizei)rows, 1, piece_format(pack),
+                                  (GLsizei)(width * rows / (beside ? 2 : 1)), data);
+        return;
+    }
+    if (beside) glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, (GLint)y, (GLint)cell, (GLsizei)width, (GLsizei)rows, 1, beside ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE, data);
+    if (beside) glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+}
+#endif
+
 static GLuint link_program(Part vertex, Part fragment, char *error) {
     return link_variant(vertex, fragment, false, error);
 }
@@ -323,6 +389,10 @@ static void use_program(Quads *q, GLuint program) {
     glUniform1i(glGetUniformLocation(program, "uBack"), 1);
 #ifdef REND_REPEATS
     glUniform1i(glGetUniformLocation(program, "uRepeats"), REPEATS);
+#endif
+#ifdef REND_PIECES
+    glUniform1i(glGetUniformLocation(program, "uPieces"), PIECES);
+    glUniform1i(glGetUniformLocation(program, "uBeside"), PIECES + 1);
 #endif
     for (unsigned i = 0; i < q->pages; i++) {
         char name[24] = "uAtlas";
@@ -855,6 +925,9 @@ void quads_close(Quads *q) {
     glDeleteTextures(2, (GLuint[]){q->back, q->light});
 #ifdef REND_REPEATS
     glDeleteTextures(1, &q->repeats);
+#endif
+#ifdef REND_PIECES
+    glDeleteTextures(2, q->pieces);
 #endif
     glDeleteFramebuffers(1, &q->target);
 #ifdef REND_OPENING

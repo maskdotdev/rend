@@ -11,6 +11,15 @@ Quads *quads_open(const uint32_t *art, uint32_t words, const char *folder, char 
 // The VM may have moved the artwork since the last call. A room change reads one compressed page.
 bool quads_draw(Quads *quads, const uint32_t *art, uint32_t art_words, const uint32_t *list, uint32_t words, int width, int height, char *error);
 void quads_close(Quads *quads);
+#ifdef REND_PIECES
+// Painted pieces, see docs/drawing.md, and from `beside` on what lies beside their colors. `pack` has the numbers of the encoder
+// for the blocks that the card knows, first those of the colors, or 0 for pixels.
+void quads_pack(uint32_t pack[2]);
+// Makes room for `cells` pieces of `side` by `side`. False without any change if the card has none.
+bool quads_cells(Quads *q, unsigned side, unsigned cells, const uint32_t pack[2], bool beside);
+// Writes whole rows of one piece from its left side. For blocks both counts are multiples of 4.
+void quads_piece(Quads *q, bool beside, unsigned cell, unsigned y, unsigned width, unsigned rows, const void *data);
+#endif
 void quads_forget(Quads *quads); // For a lost context only. Makes no GL calls.
 
 #ifdef REND_OPENING

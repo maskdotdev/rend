@@ -135,6 +135,29 @@ test "inside: a package of every device names its files and sizes" {
     assert opened.module == [0, 97, 115, 109]
 }
 
+priv const INSIDE_PAINTED: str = r#"{"title":"Moth","presentation":{"quads":1024},"pieces":{"painter":"painter","files":["a","b"]}}"#
+
+/// What is said about a player with this in its pieces.bin.
+priv fn inside_painted(bytes: Vec<u8>) -> str {
+    let files = inside_good("linux-x64")
+    files.push(inside_made("game/pieces.bin", bytes))
+    inside_told(files, "linux-x64", INSIDE_PAINTED)
+}
+
+test "inside: a player of painted pieces has their files" {
+    let good = std.bytes.Bytes.new()
+    for word in [2u32, 0, 5, 16, 3, 0, 0, 0] { good.push_u32_le(word) }
+    good.push_bytes([1; 19])
+    let good = (move good).into_vec()
+    assert inside_painted(good.clone()) == ""
+    assert inside_painted(good[0..good.len() - 1].to_vec()).contains("truncated file 2 in pieces.bin")
+    assert inside_painted(good[0..12].to_vec()).contains("other files than the game")
+    assert inside_told(inside_good("linux-x64"), "linux-x64", INSIDE_PAINTED).contains("missing game files: pieces.bin")
+    let files = inside_good("linux-x64")
+    files.push(inside_made("game/pieces.bin", good))
+    assert inside_told(files, "linux-x64", INSIDE_GAME).contains("unexpected 'game/pieces.bin'")
+}
+
 test "inside: a package for one device is none for another" {
     for target in INSIDE_TARGETS {
         // Its own check passes and every other one names a reason.

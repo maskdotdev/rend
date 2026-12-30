@@ -68,6 +68,10 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
 #ifdef REND_OPENING
         [VM_OPENING] = 6,
 #endif
+#ifdef REND_PIECES
+        [VM_DESK_OPEN] = 5, [VM_DESK_SETTLE] = 7, [VM_DESK_BUDGET] = 5, [VM_DESK_NEXT] = 6, [VM_DESK_PAINTED] = 5,
+        [VM_DESK_ENDED] = 6, [VM_DESK_LOST] = 4, [VM_DESK_EMPTY] = 2, [VM_DESK_UNFINISHED] = 2, [VM_DESK_USED] = 2,
+#endif
     };
     if ((unsigned)method >= VM_METHODS || count != cells[method]) return fail(error, "invalid session call");
 #define S(i) vm_view(game, (Slice){c[i], 0}), c[(i) + 1]
@@ -95,6 +99,21 @@ bool vm_call(Game *game, Method method, uint32_t *c, size_t count, char *error) 
     case VM_REST: rend_rest(S(0)); break;
 #ifdef REND_FACTS
     case VM_FACTS: result = rend_facts(S(0), S(2)); break;
+#endif
+#ifdef REND_PIECES
+#define D(i) (pieces_Desk *)vm_view(game, (Slice){c[i], 0}), c[(i) + 1]
+    case VM_DESK_SIZE: result = rend_desk_size(); break;
+    case VM_DESK_OPEN: result = rend_desk_open(D(0), c[2], c[3], c[4]); break;
+    case VM_DESK_SETTLE: result = rend_desk_settle(S(0), D(2), S(4), c[6]); break;
+    case VM_DESK_BUDGET: rend_desk_budget(D(0), c[2], c[3], c[4]); break;
+    case VM_DESK_NEXT: result = rend_desk_next(S(0), D(2), c[4], c[5]); break;
+    case VM_DESK_PAINTED: result = rend_desk_painted(D(0), c[2], c[3], c[4]); break;
+    case VM_DESK_ENDED: rend_desk_ended(D(0), c[2], c[3], c[4], c[5]); break;
+    case VM_DESK_LOST: rend_desk_lost(D(0), c[2], c[3]); break;
+    case VM_DESK_EMPTY: result = rend_desk_empty(D(0)); break;
+    case VM_DESK_UNFINISHED: result = rend_desk_unfinished(D(0)); break;
+    case VM_DESK_USED: result = rend_desk_used(D(0)); break;
+#undef D
 #endif
     default: break;
     }

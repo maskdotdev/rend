@@ -159,6 +159,14 @@ static const Signature methods[VM_METHODS] = {
 #ifdef REND_OPENING
     [VM_OPENING] = {"rend_opening", 6, 1, false},
 #endif
+#ifdef REND_PIECES
+    [VM_DESK_SIZE] = {"rend_desk_size", 0, 1, false}, [VM_DESK_OPEN] = {"rend_desk_open", 5, 1, false},
+    [VM_DESK_SETTLE] = {"rend_desk_settle", 7, 1, false}, [VM_DESK_BUDGET] = {"rend_desk_budget", 5, 0, false},
+    [VM_DESK_NEXT] = {"rend_desk_next", 6, 1, false}, [VM_DESK_PAINTED] = {"rend_desk_painted", 5, 1, false},
+    [VM_DESK_ENDED] = {"rend_desk_ended", 6, 0, false}, [VM_DESK_LOST] = {"rend_desk_lost", 4, 0, false},
+    [VM_DESK_EMPTY] = {"rend_desk_empty", 2, 1, false}, [VM_DESK_UNFINISHED] = {"rend_desk_unfinished", 2, 1, false},
+    [VM_DESK_USED] = {"rend_desk_used", 2, 1, false},
+#endif
 };
 #endif
 
