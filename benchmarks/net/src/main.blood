@@ -1,2 +1,108 @@
 namespace net_bench
-pub fn main() -> u8 { 0 }
+
+// Starts the lab in a container of its own, because only Linux can lose packets below TCP and QUIC on purpose:
+//
+//   ./rend blood run net_bench.main             every way on every line, about 16 minutes
+//   ./rend blood run net_bench.main -- quick       two lines and two seeds, about a minute
+//   ./rend blood run net_bench.main -- recover     what goes wrong, and how it ends
+//   ./rend blood run net_bench.main -- faults      the same with a safeguard taken out each time
+//   ./rend blood run net_bench.main -- proof       which packets Linux dropped
+//   ./rend blood run net_bench.main -- replay      play the tapes that decide again, without a network or a server
+//
+// Words such as seeds=3, round=150, loss=20 (in tenths of a percent), steps=1200 and width=8 change what is measured.
+// The container reaches no network and publishes nothing. Everything it leaves is in .rend/net/out.
+
+struct Stuck { why: str }
+
+const IMAGE: str = "rend-net-lab"
+const STAGE: str = ".rend/net/stage"
+const OUT: str = ".rend/net/out"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try { start(args)? } catch { Stuck { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}
+
+fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { Stuck } {
+    let what = if args.is_empty() || args[0].contains("=") { "measure" } else { args[0].clone() }
+    if what == "replay" { return replay(if args.len() > 1 { args[1].clone() } else { OUT.clone() })? }
+    let parts: Vec<str> = ["measure", "quick", "recover", "faults", "proof"]
+    if !parts.contains(what) { fail Stuck { why: "${what} is nothing that this can do. Try measure, quick, recover, faults, proof or replay" } }
+    let words: Vec<str> = if what == "quick" { ["measure", "quick=1"] } else { [what] }
+    for a in args { if a.contains("=") { words.push(a.clone()) } }
+    let home = std.os.env("HOME") catch { NotFound => fail Stuck { why: "HOME is not set" } }
+    let packages = "${home}/.cache/blood/v1/pkgs"
+    let here = ask("pwd", [])?
+    stage()?
+    // The container cannot fetch anything, so the packages have to be here.
+    let fetch = std.sys.command(ask("./rend", ["blood-path"])?)
+    fetch.args = ["pkg", "fetch", "--frozen"]
+    std.sys.in_dir(mut fetch, "${here}/${STAGE}")
+    let got = std.sys.Process.run_status(fetch) catch { e => fail Stuck { why: "${e}" } }
+    if !(got.status is .Code { code: 0 }) { fail Stuck { why: got.stderr.clone() } }
+    std.sys.Stdio.eprintln("Building the lab. The first time takes a few minutes")
+    let _ = ask("docker", ["build", "-q", "-t", IMAGE.clone(), "-f", "benchmarks/net/lab/Dockerfile", "tools"])?
+    let c = std.sys.command("docker")
+    for w in [
+        "run", "--rm", "--init", "--name", "rend-net-run", "--network", "none", "--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN",
+        "-v", "${packages}:/root/.cache/blood/v1/pkgs:ro", "-v", "${here}/${STAGE}:/stage:ro", "-v", "${here}/${OUT}:/out", IMAGE.clone(), "sh", "-c",
+        "cp -r /stage /lab && cd /lab/lab && blood build --release -o /tmp/lab --frozen >&2 && exec /tmp/lab \"$$@\"", "lab"
+    ] { std.sys.arg(mut c, w) }
+    for w in words { std.sys.arg(mut c, w) }
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    let out = std.sys.Process.run_status(c) catch { e => fail Stuck { why: "docker: ${e}" } }
+    if out.status is .Code { code } { code } else { 1 }
+}
+
+fn ask(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Stuck } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    let out = std.sys.Process.run_status(c) catch { e => fail Stuck { why: "${program}: ${e}" } }
+    if !(out.status is .Code { code: 0 }) { fail Stuck { why: "${program}: ${out.stderr}${out.stdout}" } }
+    out.stdout.trim()
+}
+
+/// Puts the sources together as a workspace of their own. The game's workspace knows nothing of `quic`.
+fn stage() needs { std.sys.Process, std.sys.Fs } fails { Stuck } {
+    // Only this program writes there, and a source that is gone must not stay.
+    std.sys.Fs.remove_tree(STAGE) catch { _ => () }
+    let _ = ask("mkdir", ["-p", "${STAGE}/bench", "${STAGE}/lab", OUT.clone()])?
+    for (from, to) in [
+        ("packages/net", "net"), ("benchmarks/net/package.blood", "bench/"), ("benchmarks/net/src", "bench/src"),
+        ("benchmarks/net/lab/package.blood", "lab/"), ("benchmarks/net/lab/src", "lab/src"),
+        ("benchmarks/net/lab/workspace.blood", ""), ("benchmarks/net/lab/package.lock", "")
+    ] { let _ = ask("cp", ["-R", from.clone(), "${STAGE}/${to}"])? }
+}
+
+/// Plays tapes from the runs at 150 ms and 2% loss again and judges them anew. Nothing but the files is needed.
+fn replay(folder: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stuck } {
+    let scores: Vec<Score> = []
+    let entries = std.sys.Fs.list(folder) catch { e => fail Stuck { why: "${folder}: ${e}" } }
+    entries.sort_by_key { e => e.name.clone() }
+    let wrong = 0u64
+    for e in entries {
+        if !e.name.starts_with("tapes-") { continue }
+        let room = tape("${folder}/${e.name}/room")?
+        let players: Vec<std.bytes.Bytes> = [tape("${folder}/${e.name}/player1")?, tape("${folder}/${e.name}/player2")?]
+        let s = score(Line { round: 150, loss: 20 }, room.view_of(), players.view_of()) catch {
+            Parted { at, why } => { std.sys.Stdio.eprintln("${e.name}: at ${at} ${why}"); wrong += 1; continue }
+        }
+        for w in s.wrongs { std.sys.Stdio.eprintln("${e.name}: ${w}") }
+        scores.push(s)
+    }
+    if scores.is_empty() && wrong == 0 { fail Stuck { why: "there are no tapes in ${folder}" } }
+    let text = board(scores)
+    for (way, repeats) in [(QUIC, false), (BOTH, false), (QUIC, true)] {
+        text = "${text}\n"
+        for one in judge(scores, way, repeats) { text = "${text}${if one.holds { "holds " } else { "MISSED" }}  ${one.said}\n" }
+    }
+    std.sys.Stdio.write_out("${text}\n${scores.len()} runs with ${scores.len() * 3} tapes ended as they were recorded, ${wrong} did not.\n") catch { _ => () }
+    if wrong == 0 { 0 } else { 1 }
+}
+
+fn tape(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Stuck } {
+    std.bytes.Bytes.from_vec(std.sys.Fs.read(path) catch { e => fail Stuck { why: "${path}: ${e}" } })
+}
