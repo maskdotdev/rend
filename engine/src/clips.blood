@@ -17,6 +17,7 @@ fn Canvas.room(c: Canvas) -> u64 {
 /// Opens a window on the stage. Its edges stay in place through later changes of camera.
 pub fn Canvas.clip(mut c: Canvas, box: Area) {
     if CLIPS == 0 || c.turn != 0 || c.width == 0 || box.w <= 0 || box.h <= 0 { c.refuse(BAD_CLIP); return }
+    if CLIPS == VALUE_ROWS.to_u64() { c.refuse(BAD_CLIP); return } // with values
     c.free = 1
     let depth = c.rest[DEPTH].to_u64()
     if depth == CLIPS { c.refuse(FULL_CLIPS); return }
@@ -31,6 +32,7 @@ pub fn Canvas.clip(mut c: Canvas, box: Area) {
     c.rest[DEPTH] += 1
     if left >= right || top >= bottom { c.quads[slot].kind = 0; return }
     for i in 0..c.rest[BOXES].to_u64() {
+        if i < VALUE_ROWS.to_u64() { continue } // with values
         let b = c.quads[c.room() + i]
         if b.x == left.to_u32() && b.y == top.to_u32() && b.size == right.to_u32() && b.from == bottom.to_u32() {
             c.quads[slot].kind = i.to_u32() + 1

@@ -37,15 +37,35 @@ priv fn shade_material_file(parts: [(str, str)], pages: u64, letters: u64) -> st
         fields = "$fields    uRepeats: ShadePictures,\n"
         filled = "$filled        uRepeats: shade_pictures(view.repeats, view.repeats.len().to_u32(), view.side.to_u32()),\n"
     }
+    let values = false
+    for part in parts { values = values || part.1.contains(SHADE_VALUES_LINE) }
+    if values {
+        for name in ["vValues", "vMore"] { hosts.push(ShadeHost { name: name.clone(), way: "in", kind: "uvec4", flat: true }) }
+        hosts.push(ShadeHost { name: "vSpot", way: "in", kind: "vec2", flat: false })
+        fields = "$fields    vValues: [u32; 4],\n    vMore: [u32; 4],\n    vSpot: [f32; 2],\n    vSpot_dx: [f32; 2],\n    vSpot_dy: [f32; 2],\n"
+        filled = "$filled$SHADE_VALUES"
+    }
     let r = shade_read_with(parts, ShadeGiven { hosts: move hosts, ready: [("gl_FragCoord", shade_type(.Float, 4))], levels: true })?
     if shade_find(r, "oColor") == SHADE_NONE { fail Invalid { message: "${r.files[0]}: there is no out vec4 oColor" } }
     let inputs = SHADE_QUADS.replace("    // PAGES\n", fields).replace("        // FILLED\n", filled)
     if repeats { inputs = "$inputs$SHADE_REPEATS" }
+    if values { inputs = stage_first(inputs, "const VALUES: u64 = 0", "const VALUES: u64 = $DRAW_VALUE_SLOTS") }
     stage_first(shade_emit(r, inputs), "namespace worker_entry", "namespace quads")
 }
 
 /// What quads.frag declares only for a game with pictures that repeat.
 priv const SHADE_REPEATS_LINE: str = "uniform highp sampler2DArray uRepeats;"
+
+/// And only for one with numbers for a picture.
+priv const SHADE_VALUES_LINE: str = "flat in uvec4 vValues;"
+
+priv const SHADE_VALUES: str = r#"        vValues: [view.values[0], view.values[1], view.values[2], view.values[3]],
+        vMore: [view.values[4], view.values[5], view.values[6], view.values[7]],
+        vSpot: [p.x.to_f32() / 65536.0 * (view.stage_width.to_f32() / view.width.to_f32()),
+            p.y.to_f32() / 65536.0 * (view.stage_height.to_f32() / view.height.to_f32())],
+        vSpot_dx: [view.stage_width.to_f32() / view.width.to_f32(), 0.0],
+        vSpot_dy: [0.0, view.stage_height.to_f32() / view.height.to_f32()],
+"#
 
 priv const SHADE_REPEATS: str = r#"
 // ---- Pictures that repeat ----
@@ -132,6 +152,7 @@ fn shade_layer(s: ShadePictures, x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 
 /// What a list of quads gives its shader. Colors are premultiplied, also those of the pictures.
 priv const SHADE_QUADS: str = r#"
 const MATERIALS: bool = true
+const VALUES: u64 = 0 // how many boxes hold the numbers of the picture
 
 /// A picture with 0xAABBGGRR for each texel, in rows from the top, and its smaller copies behind it. Outside it, the
 /// nearest texel at its edge is read. `first` is where the copy in use begins. With `letters` its alpha is what a shader finds in red.

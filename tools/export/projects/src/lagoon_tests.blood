@@ -116,12 +116,13 @@ priv fn lagoon_flat(list: [u8]) -> Vec<u8> {
     let out = list.to_vec()
     let count = module_word(list, 0, 32)
     let side = LAGOON_SIDE.to_u32()
+    let rows = POND_WHOLE + 8 * (count + (module_word(list, 0, 38) + 1) / 2)
     for i in 0..count {
         let at = POND_WHOLE + 8 * i
         let effect = module_word(list, 0, at + 6).to_u32()
         if effect >> 20 & 15 != 14 { continue }
         let row = module_word(list, 0, at + 3)
-        let place = module_word(list, 0, POND_WHOLE + 8 * (count + row / 2) + if row & 1 == 0 { 1 } else { 5 }).to_u32()
+        let place = module_word(list, 0, rows + 4 * row + 1).to_u32()
         let own = module_word(list, 0, at + 7) & 255 >= 128
         std.bytes.store_u32_le_slice(mut out, 4 * (at + 3), place % 8 * 2 * side | place / 8 * side << 16)
         std.bytes.store_u32_le_slice(mut out, 4 * (at + 4), if own { 2 * side } else { side } | side << 16)
@@ -133,8 +134,29 @@ priv fn lagoon_flat(list: [u8]) -> Vec<u8> {
 
 priv struct Lagoon { game: Pond, flat: Pond, url: str }
 
-priv fn lagoon_build(root: str, dir: str) -> Lagoon needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+/// As if its export.json asked for all of this and the boat had a lamp.
+priv fn lagoon_night(root: str, project: std.json.Value) -> std.json.Value needs { std.sys.Fs } fails { Invalid } {
+    let home = "tests/games/lagoon"
+    let asked = path_read("$root/$home/export.json")?
+    let wanted = std.json.Value.parse(asked.replace("\"reach\": 48", "\"reach\": 48, \"look\": \"night.frag\"").replace("\"atlas\":", "\"values\": true, \"atlas\":")) ?? .Null
+    let given = presentations(wanted, "g.json", Location { root: root.clone(), home: home.clone() }, "quads")?.selected.clone()
+    let out = project.clone()
+    for key in core_keys(given) { out = pond_with(out, key, field(given, key)) }
+    let pictures = std.json.Value.parse(r#"["@tests/games/quilt/grain.png","@tests/games/quilt/weave.png"]"#) ?? .Null
+    out = pond_with(out, "presentation", pond_with(field(out, "presentation"), "repeats", pictures))
+    let file = "$home/src/lagoon.blood"
+    let text = path_read("$root/$file")?
+    let mark = "        // The boat, from above.\n"
+    if text.split(mark).len() != 2 { fail Invalid { message: "$file has no '$mark' any more" } }
+    let edits = std.json.object()
+    edits.push(file, string_value(text.replace(mark, "        c.value(0, 240 | 185 << 16)\n        c.value(1, 110 - w.tick % 32 | 40 << 16)\n        c.value(5, 0xffb84860)\n$mark")))
+    pond_with(out, "edits", edits.finish())
+}
+
+/// With `night` the game has a look of its own, pictures that repeat and numbers for each picture.
+priv fn lagoon_build(root: str, dir: str, night: bool = false) -> Lagoon needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let project = resolve_game(root, Found { name: "lagoon", home: "tests/games/lagoon" }, .None, false, true)?.project.clone()
+    if night { project = lagoon_night(root, project)? }
     let url = "file://${html_build(root, project, std.json.object().finish())?}?seed=3&test"
     let made = player_checked(root, project, "web", "press")?
     let bytes = player_bytes("$made/game.wasm")?
@@ -142,6 +164,7 @@ priv fn lagoon_build(root: str, dir: str) -> Lagoon needs { std.sys.Fs, std.sys.
     packet_publish("$dir/atlas.png", png_file(lagoon_atlas(root, project)?)?)?
     // The cove has the same stage and the same reach.
     let flat = cove_build(root)?
+    if night { flat = Pond { project: without_keys(project, ["pieces"]), ..move flat } }
     let shown = pond_with(field(flat.project, "presentation"), "atlas", string_value("@${path_relative(root, "$dir/atlas.png")}"))
     Lagoon { game: move game, flat: Pond { project: pond_with(flat.project, "presentation", shown), ..move flat }, url }
 }
@@ -173,8 +196,8 @@ priv fn lagoon_rest(mut c: Chrome, tab: str) needs { std.sys.Process, std.sys.Cl
     let _ = c.ask(tab, "advance(2, 0)")?
 }
 
-priv fn lagoon_play(root: str, dir: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
-    let l = lagoon_build(root, dir)?
+priv fn lagoon_play(root: str, dir: str, mut c: Chrome, night: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let l = lagoon_build(root, dir, night)?
     let tab = c.visit(l.url, [480, 320], true)?
     for (round, code, ticks) in [(1u64, "ArrowRight", 40u64), (2, "", 90), (3, "ArrowRight", 151)] {
         if code != "" { c.hold(tab, code)? }
@@ -195,17 +218,23 @@ priv fn lagoon_play(root: str, dir: str, mut c: Chrome) needs { std.sys.Fs, std.
     std.sys.Stdio.eprintln("pieces: ${c.say(tab, "JSON.stringify(rendPieces())")?}")
 }
 
+priv fn lagoon_shown(night: bool) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let root = std.sys.Fs.resolve(".") catch { _ => fail Invalid { message: "There is no folder" } }
+    let dir = "$root/.rend/qa/lagoon-$night-${std.sys.Process.pid()}"
+    build_make(dir)?
+    let c = chrome_open()?
+    let done = try { lagoon_play(root, dir, mut c, night)? }
+    let thrown = chrome_close(move c)
+    build_clear(dir)?
+    (pond_said(done), thrown)
+}
+
 @tag("browser") @timeout(ms: 180000)
 test "lagoon: a page shows moving water on ground that a painter made from a tile" {
-    provide { std.sys.Host } {
-        let root = std.sys.Fs.resolve(".")?
-        let dir = "$root/.rend/qa/lagoon-${std.sys.Process.pid()}"
-        build_make(dir)?
-        let c = chrome_open()?
-        let done = try { lagoon_play(root, dir, mut c)? }
-        let thrown = chrome_close(move c)
-        build_clear(dir)?
-        assert pond_said(done) == ""
-        assert thrown == ""
-    }
+    provide { std.sys.Host } { assert lagoon_shown(false)? == ("", "") }
+}
+
+@tag("browser") @timeout(ms: 180000)
+test "lagoon: painted ground, pictures that repeat and numbers of a picture come together in the look of a game" {
+    provide { std.sys.Host } { assert lagoon_shown(true)? == ("", "") }
 }

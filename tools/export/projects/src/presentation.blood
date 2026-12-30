@@ -4,6 +4,7 @@ namespace projects
 
 const DRAW_PACKET_WORDS: u64 = 40 + 1024 * 12
 const DRAW_CLIP_SLOTS: u64 = 255
+const DRAW_VALUE_SLOTS: u64 = 2 // VALUE_ROWS of the engine. With clips they are the first two of those
 const DRAW_USUAL_QUADS: u64 = 1024
 const DRAW_MOST_QUADS: u64 = 1_048_576
 
@@ -111,7 +112,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painte
     if !wanted.is_object() { fail draw_bad(config, "needs presentation settings") }
     let shaders = if quads { material_rows(packages, wanted, config, folder)? } else { std.json.Value.Null }
     let given = if quads { material_needs(packages, wanted) } else { wanted.clone() }
-    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp", "blocks", "detail", "packages", "repeats"] }
+    let allowed: Vec<str> = if quads { ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp", "blocks", "detail", "packages", "repeats", "values"] }
         else if stage { ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] }
         else if renderer == "sprites" { ["atlas"] } else { [] }
     for name in core_keys(given) {
@@ -122,6 +123,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painte
     let squares = draw_switch(given, "squares", config, "presentation.squares")?
     if squares && !pictures { fail draw_bad(config, "needs pictures for presentation.squares") }
     let clips = draw_switch(given, "clips", config, "clips")?
+    let values = draw_switch(given, "values", config, "presentation.values")?
     let outlines = given.get_view("outlines").is_none() || draw_switch(given, "outlines", config, "outlines")?
     let sharp = draw_switch(given, "sharp", config, "sharp")?
     if sharp && draw_truthy(given.get("fragment") ?? .Null) {
@@ -189,6 +191,7 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painte
         fragment = .Some(draw_list(all))
     }
     if repeats is .Some(_) && fragment.is_none() { fail draw_bad(config, "has repeats, but no shader that could read them") }
+    if values && fragment.is_none() { fail draw_bad(config, "has values, but no shader that could read them") }
 
     let out = std.json.object()
     if atlas is .Some(asked) {
@@ -205,13 +208,14 @@ priv fn draw_shown(renderer: str, wanted: std.json.Value, pictures: bool, painte
         }
         if sharp { out.push("sharp", .Bool { value: true }) }
         if clips { out.push("clips", .Bool { value: true }) }
+        if values { out.push("values", .Bool { value: true }) }
         if !outlines { out.push("outlines", .Bool { value: false }) }
         if squares { out.push("squares", .Bool { value: true }) }
         if detail { out.push("detail", .Bool { value: true }) }
         if shaders.len() > 0 { out.push("packages", shaders) }
         draw_put(mut out, "repeats", repeats)
         // The list of rend.Canvas, a header and then the quads.
-        let slots = if clips { DRAW_CLIP_SLOTS } else { 0 } + if painted { STAGE_PIECES } else { 0 }
+        let slots = if clips { DRAW_CLIP_SLOTS } else if values { DRAW_VALUE_SLOTS } else { 0 } + if painted { STAGE_PIECES } else { 0 }
         return DrawShown { words: .Some(40 + 8 * (most + slots)), span: true, settings: .Some(out.finish()) }
     }
     if stage {

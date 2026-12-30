@@ -193,16 +193,18 @@ priv fn stage_sizes(mut files: Map<str, str>, project: std.json.Value) fails { I
         stage_set(mut files, path, "PLACES: u64 = ", "0", places)?
         stage_set(mut files, path, "FILES: u32 = ", "0", count)?
     }
-    // Without detail or pieces neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
+    // Without detail, pieces or values neither their files nor their lines are there, so such a game compiles byte for byte as if nobody
     // had written them.
     if core_empty(field(presentation, "detail")) { stage_without(mut files, "detail") }
     let painted = !core_empty(field(project, "pieces"))
     if !painted { stage_without(mut files, "pieces") }
+    let values = !core_empty(field(presentation, "values"))
+    if values { stage_set(mut files, "engine/src/values.blood", "VALUE_ROWS: u32 = ", "0", DRAW_VALUE_SLOTS)? } else { stage_without(mut files, "values") }
     let list = "engine/src/canvas.blood"
     if files.contains(list) {
         let atlas = field(presentation, "atlas")
         let pages: u64 = if !core_empty(pictures) { first + places } else if atlas.is_array() { atlas.len() } else { 1 }
-        let slots: u64 = if core_empty(field(presentation, "clips")) { 0 } else { STAGE_CLIPS }
+        let slots: u64 = if !core_empty(field(presentation, "clips")) { STAGE_CLIPS } else if values { DRAW_VALUE_SLOTS } else { 0 }
         stage_set(mut files, list, "ATLAS_PAGES: u32 = ", "14", pages)?
         stage_set(mut files, list, "CLIPS: u64 = ", "255", slots)?
         let parts = stage_text(files, list)?.split("1_344")

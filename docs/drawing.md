@@ -270,7 +270,7 @@ Give the box in stage pixels or in the units of the current camera. Use a positi
 
 The list checks each quad against the box in stage pixels, allowing half a pixel for a soft edge. It leaves out a quad outside the box and gives one inside no clip number. Ask only for rows near the window so the game spends no time laying out the rest.
 
-A picture can have 255 different boxes and as many open at once. Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
+A picture can have 255 different boxes and as many open at once, or 253 with [numbers of its own](#numbers-for-one-picture). Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
 
 `light` and `dusk` still light the whole scene. Their small picture is smoothed over the stage, so it cannot give a hard edge. For a light that stops at the window use `glow` with `add` after dusk.
 
@@ -533,6 +533,42 @@ vec4 grain = repeated(0, uv * 4.0, 0.0); // the first picture, four times across
 `level` chooses a smaller copy, as `textureLod` does: 0 is the picture itself, 1 is half as large, and so on down to one texel. Pass the logarithm of how many texels fall on one pixel of the screen, or 0 where the picture is never shrunk. With a level that is too low distant noise flickers and a phone reads more memory.
 
 Each file is a PNG with 8 bits for red, green, blue and alpha, square, with sides of 64, 128, 256, 512 or 1024 pixels, and all have the same size. They travel in the package and stay in memory with their smaller copies: two pictures of 512 take 2.7 MiB of the graphics card. A game with them has at most 11 pages of the atlas, counting `pictures.places`, because a phone's shader may read only 16 textures.
+
+## Numbers for one picture
+
+A lamp that follows the player, weather that comes and goes, a wash over the whole land: a material often needs a few numbers that change with every picture and belong to no single quad. Set `values` in `export.json`, beside the shader that reads them.
+
+```json
+"presentation": { "fragment": ["paper.frag"], "values": true }
+```
+
+The game gives up to eight whole numbers while it draws. Each has 32 bits, and what they mean is up to you.
+
+```blood
+c.value(0, x | y << 16)      // the middle of the circle, in stage pixels
+c.value(1, radius)
+```
+
+`Canvas.value` works anywhere between the start and the end of a picture. The last call for a number counts for the whole picture, also for quads drawn before it. A number that nobody gave is 0, and none stays for the next picture. A number above 7 refuses the picture. Without `values` the function is not there and the build stops.
+
+A shader of the game, a material of a package and [the look of a package](#finish-the-shader-of-a-package) all read the same eight.
+
+```glsl
+vec2 middle = halves(value(0));              // two numbers of 16 bits, the low one first
+float far = length(spot() - middle);
+float lit = 1.0 - smoothstep(0.8, 1.0, far / float(value(1)));
+
+vec2 halves(uint n) { return vec2(n & 65535u, n >> 16u); }
+vec2 signedHalves(uint n) { return vec2(ivec2(uvec2(n << 16u, n)) >> 16); }
+```
+
+`uint value(int which)` is the number. `vec2 spot()` is the middle of the pixel in stage pixels from the top left corner of the stage, with y down. It says the same in WebGL, Metal, OpenGL and the CPU picture, whatever the size of the window, the camera or the turn of the quad. Do not use `gl_FragCoord` for this, which counts other pixels and starts at another corner. A camera moves the world and not the stage, so give the place after the camera, or the camera as one of the numbers.
+
+A material changes only what it draws itself. To take the color out of land and water, let the materials of both read the same numbers. The result of a material has its alpha already multiplied into red, green and blue.
+
+The numbers belong to the picture. They are in no world, recording or message, so derive them from the world when you draw. A picture whose numbers all stay the same can [rest](#let-a-still-picture-rest), and a changed one draws it again. They travel in front of the [clip boxes](#the-list), so they add no buffer, texture or draw call. With `clips` a picture has 253 boxes left. A game without `values` does not change.
+
+[Loupe](../tests/games/loupe) is a small example: a magnifier over an old sheet, with a soft edge, a ring, a wash and drifting dust.
 
 ## A package with a shader
 
@@ -808,7 +844,7 @@ A list is a header of 40 words, then the quads and lights of 8 words each, then 
 | 34 | How many quads lie in the dark |
 | 35 | The color of the dark as `0xRRGGBBff`, or 0 without any |
 | 36, 37 | Width and height of the stage |
-| 38 | How many clip boxes follow the lights, 0 to 255 |
+| 38 | How many clip boxes follow the lights, 0 to 255. For a game with `values` the first two are its numbers |
 | 39 | For a game with `pieces`, how many rows follow the boxes, 0 to 128. Ignore it for any other game |
 
 For adaptive streamed pictures without clipping or custom materials, Blood can certify a list of solids and sprites without outlines while it packs the quads. A typed host may supply one word of presenter scratch in the otherwise unused wall buffer. A value of 1 permits the simple shader. A missing hint or any other value selects the full shader. The draw list, world and recording are identical either way.
@@ -842,11 +878,13 @@ For a straight, unclipped glow, the low and high halves of word 3 are signed fra
 
 A box holds its left, top, right and bottom edges in 256ths of a stage pixel, unsigned and held inside the stage. The first box is number 1.
 
+**Numbers of a picture.** A game with [`values`](#numbers-for-one-picture) always has at least two boxes, and the first two hold its eight numbers in order. No quad names them, so its windows start at number 3. A renderer hands them to the materials as they are.
+
 **Painted pieces.** The rows begin at the next whole quad behind the boxes, at word `40 + 8 * (word 32 + word 33 + (word 38 + 1) / 2)` with whole division. A row holds the painter, the place, the version, and the width with the height in its upper 16 bits. A sprite or material on page 14 has the number of its row, counted from 0, in word 3 and the size of that piece in word 4, so its source is always the whole piece. A list names what it wants and never where that lies on the card or whether it is there.
 
 WebGL 2, OpenGL ES 3 and OpenGL 3.3 read the boxes in the vertex shader from one uniform block. All 255 take 4,080 bytes of the 16 KiB that even the smallest block must hold. Ordinary vertex uniforms could run out on a phone. Another texture would compete with the atlas pages. Metal reads the same words directly from the list. A change of box costs no draw call.
 
-A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words and, with `clips`, 255 more slots of 8 words for the boxes and the stack. It must start at a multiple of 16 bytes.
+A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words and, with `clips`, 255 more slots of 8 words for the boxes and the stack. With `values` and without `clips` there are 2 more slots. It must start at a multiple of 16 bytes.
 
 ## What every pixel looks like
 
@@ -886,7 +924,7 @@ Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, 
 
 **Kind 6, glyph.** The place in the atlas is that of a sprite without mirror, held half a texel inside the source. `a` is the alpha of level 0 there, read with linear filtering. It holds the distance to the edge of the letter, 0.5 on it, more inside, with 8 texels from 0 to 1. Red, green and blue of the atlas mean nothing. With `n` the smaller of width / source width and height / source height, the edge is `s = min(max(1 / (8 n), extra / 1000), 1)` wide, which is one pixel without `extra`. It lies at `e = 1 - effect / 1000`, held between `s / 2` and `1 - s / 2`, so 500 is the letter as designed. The result is `color * clamp((a - e) / s + 0.5, 0, 1)`. A glyph is hard, so it has no extra half pixel around it, and the outermost texels of its source have alpha 0.
 
-**Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`. By itself the CPU reference refuses them, since it knows no game. For `./rend replay --frame` and `--sheet` the game's shader is [compiled into it](../tools/export/projects/src/shade_quads.blood).
+**Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`, taken as premultiplied. There `spot()` is the middle of the pixel in stage pixels from the top left, with y down, and `value(n)` word `n` of the first two boxes. By itself the CPU reference refuses them, since it knows no game. For `./rend replay --frame` and `--sheet` the game's shader is [compiled into it](../tools/export/projects/src/shade_quads.blood).
 
 **Blend.** With add, alpha becomes 0. Then the pixel becomes `result + pixel * (1 - alpha)` for red, green and blue, held at 1 and rounded to 8 bits after every quad. The picture starts black.
 
