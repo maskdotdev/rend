@@ -103,29 +103,30 @@ test "drive: the folder goes when the program that drives ends without closing" 
         defer { let _ = try (move temp).close() }
         // The end of the orders ends this one. Its reason then has nowhere to go.
         let file = drive_planted(temp.path(), "cat <&3 >/dev/null; echo late >&2; exit 5")?
-        let Chrome { host, dir, .. } = chrome_start("chromium", file)?
-        let PictureHost { child, .. } = move host
-        match (move child).detach() {
-            .Ok(_) => {},
-            .Err(e) => { let std.sys.IoDetachError { child: kept, .. } = move e; kept.abort() },
-        }
-        let end = std.sys.Clock.now() + 5 * SERVE_SECOND
-        while (std.sys.Fs.exists(dir) ?? true) && std.sys.Clock.now() < end { std.sys.Clock.sleep(std.time.millis(20)) }
+        let dir = std.path.join(temp.path(), "profile")
+        build_make("$dir/saved")?
+        // Wait for the reader to close both outputs before closing the orders. Nobody will hear the late error.
+        // The outer shell lets us wait for the driver to finish cleaning up without leaving a detached child.
+        let pipe = r#"sh -c "$1" sh "$2" "$3" 2>&1 | { exec 0<&-; printf x; }; wait"#
+        let host = picture_host("/", "/bin/sh", ["-c", pipe, "sh", PAGE_SHELL.clone(), dir.clone(), file], "The driver")?
+        let ready = (host.child.read_stdout_some(mut host.got) ?? 0) == 1
+        picture_leave(move host)
+        assert ready
         assert !(std.sys.Fs.exists(dir)?)
     }
 }
 
 @timeout(ms: 10000)
 test "drive: a visit with WebKit notices a browser that cannot start" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let temp = std.r#test.TempDir.with_prefix("rend-planted")?
         defer { let _ = try (move temp).close() }
         let file = drive_planted(temp.path(), "echo 'no usable display' >&2; exit 7")?
         let window = visit_start("webkit", file, "about:blank")?
         let dir = window.dir.clone()
-        let end = std.sys.Clock.now() + 5 * SERVE_SECOND
-        while !(std.sys.Fs.exists("$dir/over") ?? false) && std.sys.Clock.now() < end { std.sys.Clock.sleep(std.time.millis(20)) }
-        let over = std.sys.Fs.exists("$dir/over") ?? false
+        let visits: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+        defer { let _ = std.sync.Mutex.into_inner(move visits) }
+        let over = !visit_wait("webkit", visits, "$dir/over")
         let log = path_read("$dir/log") ?? ""
         visit_close(move window)
         assert over && log.contains("no usable display")

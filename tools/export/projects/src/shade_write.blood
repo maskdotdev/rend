@@ -712,7 +712,7 @@ priv fn shade_set(mut w: ShadeWriter, r: ShadeReader, to: u64, move from: Vec<Sh
             continue
         }
         // One copy of a long array serves all of them.
-        if copy == "" { copy = shade_keep(mut w, from[i].base, array.clone()).text }
+        if copy == "" { copy = shade_keep(mut w, from[i].base, array).text }
         from[i] = ShadeCell { text: "$copy[$own]", base: from[i].base }
     }
     let parts: Vec<Option<ShadeCell>> = [.Some(one.clone()) for one in from]
