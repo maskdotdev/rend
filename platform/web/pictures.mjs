@@ -1090,8 +1090,8 @@ function bringTiles() {
       } else if (response.status !== 200) throw Error("the server said " + response.status)
       else {
         bytes = await read(response.body, most)
-        // Some servers send packed files without saying so.
-        if (bytes?.[0] === 0x1f && bytes[1] === 0x8b) bytes = await read(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")), most)
+        // Some servers send packed files without saying so. WebKit cannot read a blob in the worker of a page from a file.
+        if (bytes?.[0] === 0x1f && bytes[1] === 0x8b) bytes = await read(new Response(bytes).body.pipeThrough(new DecompressionStream("gzip")), most)
         if (!bytes) { how = 2; failed = "A tile is larger than its mostKiB" }
       }
     } catch (error) { how = 1; failed = "A tile did not come: " + (error?.message ?? error) }

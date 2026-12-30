@@ -1,4 +1,4 @@
-// Plays the pages of games with painted pieces in Chromium, see page_tests.blood.
+// Plays the pages of games with painted pieces in Chromium and WebKit, see page_tests.blood.
 namespace projects
 
 priv const PIECES_WIDE: [u64; 2] = [640, 360]
@@ -61,10 +61,6 @@ priv fn pieces_bare(picture: [u8]) -> u64 {
     n
 }
 
-priv fn pieces_release(mut c: Chrome, tab: str, code: str) needs { std.sys.Process } fails { Invalid } {
-    let _ = c.order(tab, "Input.dispatchKeyEvent", "{\"type\":\"keyUp\",\"code\":\"$code\",\"key\":\"$code\"}")?
-}
-
 priv fn pieces_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
     let g = pieces_game(root)?
     let tab = c.visit(g.url, PIECES_WIDE, true)?
@@ -98,14 +94,14 @@ priv fn pieces_walk(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
     if late != 0 { fail Invalid { message: "$late of 100 pictures of a walk had an empty drawer" } }
 
     // Another version replaces the old one only when it is whole.
-    pieces_release(mut c, tab, "ArrowRight")?
+    c.release(tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(1)")?
     pieces_rest(mut c, tab, "the walk")?
     let dark = c.look(tab)?
     let edge = pieces_bare(dark)
     c.hold(tab, "Space")?
     let _ = c.ask(tab, "advance(1)")?
-    pieces_release(mut c, tab, "Space")?
+    c.release(tab, "Space")?
     end = std.sys.Clock.now() + 20 * SERVE_SECOND
     while c.say(tab, "advance(1, 0); $PIECES_STILL")? != "still" {
         let bare = pieces_bare(c.look(tab)?)
@@ -152,28 +148,16 @@ priv fn pieces_fail(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, s
 }
 
 @tag("browser") @timeout(ms: 180000)
-test "painted: a page shows drafts, finished pieces and new versions without a hole and paints all again for a new card" {
-    provide { std.sys.Host } {
-        let root = std.sys.Fs.resolve(".")?
-        let c = chrome_open()?
-        let done = try { pieces_walk(root, mut c)? }
-        let thrown = chrome_close(move c)
-        assert pond_said(done) == ""
-        assert thrown == ""
-    }
-}
+test "painted: a page shows drafts, finished pieces and new versions without a hole and paints all again for a new card" { provide { std.sys.Host } { pieces_in("chromium", "walk") } }
 
 @tag("browser") @timeout(ms: 180000)
-test "painted: a painter that fails or stops leaves only its own piece empty" {
-    provide { std.sys.Host } {
-        let root = std.sys.Fs.resolve(".")?
-        let c = chrome_open()?
-        let done = try { pieces_fail(root, mut c)? }
-        let thrown = chrome_close(move c)
-        assert pond_said(done) == ""
-        assert thrown == ""
-    }
-}
+test "painted: WebKit: a page shows drafts, finished pieces and new versions without a hole and paints all again for a new card" { provide { std.sys.Host } { pieces_in("webkit", "walk") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "painted: a painter that fails or stops leaves only its own piece empty" { provide { std.sys.Host } { pieces_in("chromium", "fail") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "painted: WebKit: a painter that fails or stops leaves only its own piece empty" { provide { std.sys.Host } { pieces_in("webkit", "fail") } }
 
 // ---- Blocks ----
 
@@ -206,7 +190,7 @@ priv fn pieces_full(mut c: Chrome, tab: str, cells: u64) needs { std.sys.Process
         if lamp {
             c.hold(tab, "Space")?
             let _ = c.ask(tab, "advance(1)")?
-            pieces_release(mut c, tab, "Space")?
+            c.release(tab, "Space")?
         }
         c.hold(tab, key)?
         for _ in 0..7u64 {
@@ -214,7 +198,7 @@ priv fn pieces_full(mut c: Chrome, tab: str, cells: u64) needs { std.sys.Process
             pieces_rest(mut c, tab, "a walk with $cells places")?
             most = std.num.max(most, c.ask(tab, "rendPieces().used")?.as_u64() ?? 0)
         }
-        pieces_release(mut c, tab, key)?
+        c.release(tab, key)?
     }
     if most > cells || most + 8 < cells { fail Invalid { message: "A walk used $most of $cells places" } }
 }
@@ -269,16 +253,10 @@ priv fn pieces_blocks(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env,
 }
 
 @tag("browser") @timeout(ms: 180000)
-test "painted: blocks take less of the card, look the same and give way to bytes on one that has none" {
-    provide { std.sys.Host } {
-        let root = std.sys.Fs.resolve(".")?
-        let c = chrome_open()?
-        let done = try { pieces_blocks(root, mut c)? }
-        let thrown = chrome_close(move c)
-        assert pond_said(done) == ""
-        assert thrown == ""
-    }
-}
+test "painted: blocks take less of the card, look the same and give way to bytes on one that has none" { provide { std.sys.Host } { pieces_in("chromium", "blocks") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "painted: WebKit: blocks take less of the card, look the same and give way to bytes on one that has none" { provide { std.sys.Host } { pieces_in("webkit", "blocks") } }
 
 // ---- Tiles of a server ----
 
@@ -468,8 +446,8 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
         if !run && empty != 0 { fail Invalid { message: "$empty of 150 pictures of a walk had an empty piece" } }
         if kept > 4 << 20 { fail Invalid { message: "$kept bytes of tiles are more than tilesMiB" } }
     }
-    pieces_release(mut c, tab, "ArrowRight")?
-    pieces_release(mut c, tab, "KeyR")?
+    c.release(tab, "ArrowRight")?
+    c.release(tab, "KeyR")?
     let _ = c.ask(tab, "advance(1)")?
     stone_rest(mut c, tab, mut w, mut s, "the end of the run")?
     stone_compare(mut c, tab, "day", "The end of the run")?
@@ -477,7 +455,7 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
     // Night comes from the other source, and the day stays until all of a piece is there.
     c.hold(tab, "Space")?
     let _ = c.ask(tab, "advance(1)")?
-    pieces_release(mut c, tab, "Space")?
+    c.release(tab, "Space")?
     if c.ask(tab, "rendPieces().empty")?.as_u64() != .Some(0) { fail Invalid { message: "A new version left a hole" } }
     stone_rest(mut c, tab, mut w, mut s, "the night")?
     stone_compare(mut c, tab, "night", "The night")?
@@ -511,7 +489,7 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
         let coming = c.ask(tab, "advance(1); rendPieces().coming")?.as_u64() ?? 99
         if coming > 16 { fail Invalid { message: "$coming tiles were on their way at once" } }
     }
-    pieces_release(mut c, tab, "ArrowRight")?
+    c.release(tab, "ArrowRight")?
     let _ = c.ask(tab, "advance(2)")?
     let now = c.ask(tab, "rendTest.snapshot()[1]")?.as_u64() ?? 0
     if now < x + 2048 { fail Invalid { message: "The run went from $x to $now, which is too short" } }
@@ -525,7 +503,7 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
     w.waiting = []
     c.hold(tab, "ArrowLeft")?
     for _ in 0..50u64 { w.turn(mut s)?; let _ = c.ask(tab, "advance(1)")? }
-    pieces_release(mut c, tab, "ArrowLeft")?
+    c.release(tab, "ArrowLeft")?
     let _ = c.ask(tab, "advance(2)")?
     stone_rest(mut c, tab, mut w, mut s, "the way back")?
     stone_compare(mut c, tab, "night", "The way back")?
@@ -533,31 +511,49 @@ priv fn pieces_stones(root: str, mut c: Chrome, mut s: Serve) needs { std.sys.Fs
     // Two pieces need the tile that is too large. They stay drafts, and nobody asks for it over and over.
     c.hold(tab, "ArrowRight")?
     while (c.ask(tab, "advance(1); rendTest.snapshot()[1]")?.as_u64() ?? 1 << 20) < 45 * 256 - 100 { w.turn(mut s)? }
-    pieces_release(mut c, tab, "ArrowRight")?
-    pieces_release(mut c, tab, "KeyR")?
+    c.release(tab, "ArrowRight")?
+    c.release(tab, "KeyR")?
     let _ = c.ask(tab, "advance(2)")?
     let end = std.sys.Clock.now() + 3 * SERVE_SECOND
     while std.sys.Clock.now() < end && c.ask(tab, "advance(1); (p => p.unfinished * 100 + p.coming)(rendPieces())")?.as_u64() != .Some(200) {
         w.turn(mut s)?
         std.sys.Clock.sleep(std.time.millis(4))
     }
-    // Two more tries would come within a second.
+    // On the way there it may have been given up and asked for anew. Two more tries would come within a second.
+    let before = w.asked.get("/stones/night/6/46/0") ?? 0
     for _ in 0..60u64 { w.turn(mut s)?; let _ = c.ask(tab, "advance(1)")?; std.sys.Clock.sleep(std.time.millis(17)) }
     let left = c.say(tab, "(p => p.empty + ' empty, ' + p.unfinished + ' unfinished')(rendPieces())")?
     let tries = w.asked.get("/stones/night/6/46/0") ?? 0
-    if left != "0 empty, 2 unfinished" || tries != 1 { fail Invalid { message: "A tile that is too large was fetched $tries times and left $left" } }
+    if left != "0 empty, 2 unfinished" || before == 0 || tries != before { fail Invalid { message: "A tile that is too large was fetched $before times, then $tries times, and left $left" } }
 }
 
 @tag("browser") @timeout(ms: 180000)
-test "painted: tiles of a slow server bring drafts first, are tried again and never stop the game" {
-    provide { std.sys.Host } {
-        let root = std.sys.Fs.resolve(".")?
-        let s = serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)?
-        defer serve_shut(move s)
-        let c = chrome_open()?
-        let done = try { pieces_stones(root, mut c, mut s)? }
+test "painted: tiles of a slow server bring drafts first, are tried again and never stop the game" { provide { std.sys.Host } { pieces_in("chromium", "stones") } }
+
+@tag("browser") @timeout(ms: 180000)
+test "painted: WebKit: tiles of a slow server bring drafts first, are tried again and never stop the game" { provide { std.sys.Host } { pieces_in("webkit", "stones") } }
+
+priv fn pieces_in(kind: str, part: str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let done = try {
+        let root = std.sys.Fs.resolve(".") ?? "."
+        let c = chrome_open(kind)?
+        let done = try { match part {
+            "walk" => pieces_walk(root, mut c)?,
+            "fail" => pieces_fail(root, mut c)?,
+            "blocks" => pieces_blocks(root, mut c)?,
+            _ => pieces_served(root, mut c)?,
+        } }
         let thrown = chrome_close(move c)
-        assert pond_said(done) == ""
-        assert thrown == ""
+        "${pond_said(done)}$thrown"
     }
+    let said = match done { .Ok(thrown) => thrown.clone(), .Err(Invalid { message }) => message.clone() }
+    if said != "" { std.sys.Stdio.eprintln("$kind: $said") }
+    assert said == ""
+}
+
+priv fn pieces_served(root: str, mut c: Chrome) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Invalid } {
+    let s = try { serve_open(std.sys.SocketAddr.localhost(0), 1 << 16)? } catch { std.sys.IoError { .. } => fail Invalid { message: "The test's server did not start" } }
+    let done = try { pieces_stones(root, mut c, mut s)? }
+    serve_shut(move s)
+    done?
 }
