@@ -1,0 +1,259 @@
+// ./tools/checks/run rooms [--live] [--lab]
+// Takes one safeguard after the other out of a private copy of packages/rooms, packages/net, platform/net and the test game
+// Orchard. The test that is named beside it has to notice, or it proves nothing about the rest. As they are, all tests have to
+// pass. --live does the same with what only shows when real processes play and the server is killed, and --lab with a full disk
+// and QUIC, which need Linux in Docker.
+namespace checks
+
+/// What a safeguard is for, its file and its text, what stands there without it, and the test that has to notice.
+priv struct Guard { name: str, file: str, from: str, to: str, finds: str }
+
+priv const ROOM_GUARDS: [Guard; 72] = [
+    // Who gets in, and who still has a say.
+    Guard { name: "a ticket is used once", file: "rooms/host", from: "    h.door.spend(hello.secret)\n", to: "", finds: "a ticket opens one seat" },
+    Guard { name: "a ticket lasts half a minute", file: "rooms/host", from: "until: now + TICKET_NS }", to: "until: now + TICKET_NS * 100 }", finds: "a ticket opens one seat" },
+    Guard { name: "there is an end to tickets", file: "rooms/host", from: "    if h.door.tickets.len() >= 1024 { return .None }\n", to: "", finds: "whoever says nothing has to go" },
+    Guard { name: "there is an end to lines", file: "rooms/host", from: "    if h.peers.len() >= h.plan.seats * 2 + 64 { h.count.refused += 1; return false }\n", to: "", finds: "whoever says nothing has to go" },
+    Guard { name: "whoever says nothing has to go", file: "rooms/host", from: "        else if h.peers[i].seat is .None && now > h.peers[i].since + HELLO_NS { h.shut(i, .Nonsense, now) }\n", to: "", finds: "whoever says nothing has to go" },
+    Guard { name: "an address has only so many lines", file: "rooms/door", from: "d.visitors[at].lines >= LINES || ", to: "", finds: "one address cannot take every line" },
+    Guard { name: "an address knocks only so often", file: "rooms/door", from: " || d.visitors[at].knocks >= KNOCKS", to: "", finds: "one address cannot take every line" },
+    Guard { name: "a crowd of addresses makes nobody forgotten", file: "rooms/door", from: "d.visitors.retain { v => v.lines > 0 || now < v.at + KNOCKS.to_u64() * KNOCK_NS }", to: "d.visitors.clear()", finds: "one address cannot take every line" },
+    Guard { name: "another version stays outside", file: "rooms/host", from: "if hello.stamp != h.stamp { .Some(.Version) } else if h.over", to: "if h.over", finds: "another version, a copied greeting" },
+    Guard { name: "a copied greeting opens nothing", file: "rooms/host", from: "    if hello.epoch <= h.places[n].session.epoch { return .Some(.Taken) }\n", to: "", finds: "another version, a copied greeting" },
+    Guard { name: "a token ends", file: "rooms/host", from: " || now > p.until", to: "", finds: "another version, a copied greeting" },
+    Guard { name: "a token is replaced while somebody plays", file: "rooms/host", from: "h.places[seat].token = secret; h.places[seat].next = .None;", to: "h.places[seat].next = .None;", finds: "a player gets a new token" },
+    Guard { name: "one player has one seat", file: "rooms/host", from: "if h.places[n].taken && h.places[n].who == who {", to: "if false {", finds: "the newest line has the seat" },
+    Guard { name: "the older line goes", file: "rooms/host", from: "if h.peer(old) is .Some(k) { h.shut(k, .Taken, now) }", to: "let _ = old", finds: "the newest line has the seat" },
+    Guard { name: "a line that was refused has no say", file: "rooms/host", from: "    if h.peers[i].over { h.count.ignored += 1; return }\n", to: "", finds: "the newest line has the seat" },
+    Guard { name: "whoever lost the seat does not fight for it", file: "rooms/guest", from: "if why == .Behind {", to: "if why == .Behind || why == .Taken {", finds: "the newest line has the seat" },
+    Guard { name: "a seat waits for its player", file: "rooms/host", from: "h.tick - h.places[seat].gone > h.plan.within(LEAVE_MS)", to: "true", finds: "a seat waits for twenty seconds" },
+    Guard { name: "a seat does not wait for ever", file: "rooms/host", from: "h.plan.within(LEAVE_MS)", to: "h.plan.within(LEAVE_MS * 100)", finds: "a seat waits for twenty seconds" },
+
+    // What players send.
+    Guard { name: "a player sends only what players may send", file: "rooms/host", from: "    let n = shaped(h.plan.shapes, kind, .Ask) ?? return false\n", to: "    if kind == 0 || kind.to_u64() > h.plan.shapes.len() { return false }\n    let n = kind.to_u64() - 1\n", finds: "a player cannot send what only the store" },
+    Guard { name: "a number stays inside its limits", file: "rooms/record", from: "        if n > s.fields[i].span() { return .None }\n", to: "", finds: "a player cannot send what only the store" },
+    Guard { name: "a wish counts once", file: "net/lane", from: "    if number != l.heard + 1 { return false }\n", to: "", finds: "a wish counts once" },
+    Guard { name: "a wish does not choose its own time", file: "rooms/host", from: "let due = std.num.clamp(tick, h.tick + 1, h.tick + 1 + h.plan.within(500))", to: "let due = tick", finds: "a wish counts once" },
+    Guard { name: "nobody looks back far", file: "rooms/host", from: "std.num.min(h.tick.saturating_sub(asked.seen), h.plan.within(h.plan.back_ms))", to: "h.tick.saturating_sub(asked.seen)", finds: "nobody looks back farther" },
+    Guard { name: "a flood of wishes ends the line", file: "rooms/host", from: "    if !h.places[seat].asks.take(h.plan.asks, h.plan.asks * 4, now) { h.shut(i, .Flood, now); return }\n", to: "", finds: "more wishes than anybody" },
+    Guard { name: "a flood of movement is not read", file: "rooms/host", from: "        if !h.peers[i].loose.take(h.plan.ticks * 2, h.plan.ticks * 2, now) { h.count.ignored += 1; return }\n", to: "", finds: "more movement than a hand" },
+    Guard { name: "a lie about what was heard ends the line", file: "rooms/host", from: "    if facts > h.places[seat].session.lanes[0].said() || talk > h.places[seat].session.lanes[1].said() { return false }\n", to: "", finds: "more movement than a hand" },
+    Guard { name: "a lane does not forget what nobody heard", file: "net/lane", from: "    if heard > l.said { return false }\n", to: "", finds: "a claim to have heard" },
+    Guard { name: "a stick goes only so far", file: "rooms/hold", from: "    if n < -127 || n > 127 { return .None }\n", to: "", finds: "what is held cannot go beyond" },
+    Guard { name: "keys without a meaning are left out", file: "rooms/hold", from: "keys: all[back.to_u64()].keys & keys, ", to: "", finds: "what is held cannot go beyond" },
+    Guard { name: "a settled tick stays settled", file: "rooms/hold", from: "if tick <= s.settled || tick - s.settled >= RING { continue }", to: "if tick > s.settled && tick - s.settled >= RING { continue }", finds: "what is held cannot go beyond" },
+    Guard { name: "a tick far ahead takes nobody's place", file: "rooms/hold", from: " || tick - s.settled >= RING", to: "", finds: "what is held cannot go beyond" },
+    Guard { name: "a key comes up when its player falls silent", file: "rooms/hold", from: "        if tick - s.since > keeps { s.held = Hold {} }\n", to: "", finds: "a key does not stay down when" },
+    Guard { name: "nobody fills the room with talk", file: "rooms/host", from: "    if !h.places[seat].talk.take(1, 5, now) { return }\n", to: "", finds: "nobody can fill the room with talk" },
+
+    // What players are told.
+    Guard { name: "a seat gets its own view", file: "rooms/host", from: "R.view(h.room, seat, mut v)", to: "R.view(h.room, (seat + 1) % h.places.len(), mut v)", finds: "four players over 150 ms" },
+    Guard { name: "what is not shown any more is taken away", file: "rooms/host", from: "            b.put(GONE, 2)\n            b.put(before.rows[i].kind.to_u32(), 6)\n            shape.pack(before.row(i, shape.fields.len()), shape.keys, mut b)\n            empty = false\n", to: "            let _ = shape.keys\n", finds: "four players over 150 ms" },
+    Guard { name: "a change waits for its picture", file: "rooms/guest", from: "        if number > told { left.push((number, move body)); continue }\n", to: "", finds: "whoever is cut off comes back" },
+    Guard { name: "a record outside its limits is not shown", file: "rooms/view", from: "!shape.allows(words) || ", to: "", finds: "a record outside its limits, or there twice" },
+    Guard { name: "a record that is there twice is not shown", file: "rooms/view", from: "        if twice { out.wrong += 1; continue }\n", to: "", finds: "a record outside its limits, or there twice" },
+    Guard { name: "chat stays close", file: "rooms/host", from: "(to == seat || R.hears(h.room, seat, to))", to: "true", finds: "chat reaches whoever is close" },
+    Guard { name: "chat stays out of a recording", file: "rooms/host", from: "    line.push_bytes(body)\n    for to in", to: "    line.push_bytes(body)\n    h.tape.main.push_bytes(body)\n    for to in", finds: "chat reaches whoever is close" },
+    Guard { name: "whoever is too far behind begins anew", file: "rooms/host", from: "            h.places[seat].fresh = true\n        }\n", to: "        }\n", finds: "whoever is too far behind" },
+    Guard { name: "a room that began anew has another clock", file: "rooms/guest", from: "    g.base = .None\n", to: "", finds: "a room that began anew" },
+    Guard { name: "nothing is asked twice in a room that began anew", file: "rooms/guest", from: "    g.lost += g.session.lanes[0].waiting()\n    g.session = net.Session.new(LANES)\n", to: "    g.lost += g.session.lanes[0].waiting()\n    g.session.lanes[0].restart()\n", finds: "a room that began anew" },
+    Guard { name: "without UDP there is another way", file: "rooms/guest", from: "            if g.failed % 2 == 0 { g.plain = !g.plain }\n", to: "", finds: "UDP that does not get through" },
+
+    // A room that is late, and a line that is slow.
+    Guard { name: "the decoration goes first", file: "rooms/view", from: "        if shape.decoration && !decoration { continue }\n", to: "", finds: "a room that is late" },
+    Guard { name: "a late room takes nobody else", file: "rooms/host", from: "        if h.level >= 3 { return .Some(.Busy) }\n", to: "", finds: "a room that is late" },
+    Guard { name: "a slow line gets less", file: "rooms/host", from: "if h.places[seat].jams >= 4 {", to: "if false {", finds: "a line that cannot take everything" },
+
+    // The store and the recording.
+    Guard { name: "only an answer that is missing counts", file: "rooms/host", from: "!h.open.contains(number) || ", to: "", finds: "an answer that nobody waits for" },
+    Guard { name: "an answer stays inside its limits", file: "rooms/host", from: " || !h.plan.shapes[n].allows(words)", to: "", finds: "an answer that nobody waits for" },
+    Guard { name: "a damaged piece is not played", file: "rooms/reel", from: "if std.hash.crc32(body) != std.bytes.load_u32_le(rest, 8) {", to: "if false {", finds: "a damaged recording" },
+    Guard { name: "a missing piece is noticed", file: "rooms/reel", from: "last.number + 1 != piece.number || last.first + last.ticks != piece.first || ", to: "", finds: "a piece that is missing" },
+    Guard { name: "pieces of two matches stay apart", file: "rooms/reel", from: "last.room != piece.room || ", to: "", finds: "pieces of two matches" },
+    Guard { name: "a piece begins where the last one ended", file: "rooms/reel", from: "if state[i] != reel.words[i] {", to: "if false {", finds: "pieces of two matches" },
+    Guard { name: "every order is compared, not only counted", file: "rooms/reel", from: " || orders[i] != r.orders[i] {", to: " {", finds: "a purchase for somebody else" },
+    Guard { name: "the state is compared every second", file: "rooms/reel", from: "if hash(words(r.room)) != r.reel.hashes[((done - 1) / p.second).to_u64()] {", to: "if false {", finds: "a recording is not played with other records" },
+    Guard { name: "a recording keeps to its records", file: "rooms/reel", from: "if all[0].stamp != plan.stamp() {", to: "if false {", finds: "a recording is not played with other records" },
+    Guard { name: "a tick packs one part and no more", file: "rooms/tape", from: "        return true\n    }\n    let job", to: "        return t.work()\n    }\n    let job", finds: "a full piece waits for nobody" },
+    Guard { name: "a fork does not use answers to other questions", file: "rooms/fork", from: "            f.replay.mail.retain { l => l.from != STORE || l.number < common }\n", to: "            let _ = common\n", finds: "a fork that changes nothing" },
+    Guard { name: "a fork keeps the answers that were on their way", file: "rooms/fork", from: " || l.number < common", to: " || l.number < common * 0", finds: "a fork that changes nothing" },
+
+    // The rules of the test game.
+    Guard { name: "nobody is faster on the diagonal", file: "orchard/orchard", from: "let long = std.num.max(std.num.max(x * x + y * y - 1, 0).to_u32().isqrt().to_i32() + 1, 127)", to: "let long = 127", finds: "nobody walks faster" },
+    Guard { name: "an arm is only so long", file: "orchard/orchard", from: " || apart(me.x, me.y, t.x, t.y) > REACH", to: "", finds: "an apple is picked only within reach" },
+    Guard { name: "nobody throws without a pause", file: "orchard/orchard", from: "z.tick < me.ready || ", to: "", finds: "nobody throws twice at once" },
+    Guard { name: "a throw does not go backwards", file: "orchard/orchard", from: "x * tx + y * ty > 0 && ", to: "", finds: "a throw meets whoever was there" },
+    Guard { name: "a throw meets who was in the picture", file: "orchard/orchard", from: "let then = z.tick.saturating_sub(l.back)", to: "let then = z.tick", finds: "a throw meets whoever was there" },
+    Guard { name: "apples go into the own basket", file: "orchard/orchard", from: "let at = home(i)\n        if d.basket.to_u64() != i || ", to: "let at = home(d.basket.to_u64())\n        if ", finds: "apples count only in the thrower's own basket" },
+    Guard { name: "a hat costs what it costs", file: "orchard/till", from: "p.coins >= price(b.hat) && ", to: "p.coins + 99 >= price(b.hat) && ", finds: "a hat is paid for" },
+    Guard { name: "the high grass hides", file: "orchard/orchard", from: "(i != seat && w.crouches != 0 && grass(w.x, w.y) && far > HIDES)", to: "false", finds: "whoever crouches in the high grass" },
+
+    // Sockets.
+    Guard { name: "a player who left ends no program", file: "sockets/lines+line", from: "    std.sys.Process.ignore_sigpipe()\n", to: "", finds: "whoever talks to somebody who has just gone" },
+    Guard { name: "only the newest movement waits", file: "sockets/wire", from: "if channel != net.LOOSE || w.clear {", to: "if channel != 77 {", finds: "behind a slow line only the newest" },
+    Guard { name: "a frame has the mask of its side", file: "sockets/wire", from: " || frame.masked == w.client", to: "", finds: "whoever sends nonsense is cut off" },
+    Guard { name: "a frame is binary", file: "sockets/wire", from: "frame.opcode != http.WS_OPCODE_BINARY || ", to: "", finds: "whoever sends nonsense is cut off" },
+    Guard { name: "a message is only so long", file: "sockets/wire", from: "net.LONGEST + 1)", to: "10_000_000)", finds: "whoever sends nonsense is cut off" },
+]
+
+/// What the packages below `http` may do.
+priv const ROOM_GRANTS: str = "grants: [Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }, Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }]"
+
+/// The folders of both workspaces, by the first word of a guard's file.
+priv const ROOM_PLACES: [(str, str); 4] = [("rooms", "packages/rooms"), ("net", "packages/net"), ("orchard", "room"), ("sockets", "sockets")]
+
+priv fn room_place(name: str) -> str { for (first, folder) in ROOM_PLACES { if first == name { return folder.clone() } }; name.clone() }
+
+priv fn room_guards(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let whole = bench_open(root, "rooms", false)?
+    defer bench_close(whole)
+    let blood = ran("$root/rend", ["blood-path"], root, [])?.out.trim().clone()
+    let sound = whole.kept("sound")
+    rooms_staged(root, sound)?
+    // Where each test stands. A guard whose test has another name now would prove nothing.
+    let tests: Vec<(str, str)> = []
+    for folder in ["packages/rooms", "packages/net", "room", "sockets"] {
+        let at = if folder == "sockets" { "$sound/lines/$folder/src" } else { "$sound/room/$folder/src" }
+        for (_, bytes) in everything(at)? {
+            for line in (std.text.from_utf8(bytes) ?? continue).split("\n") { if line.starts_with("test \"") { tests.push((folder.clone(), line.clone())) } }
+        }
+    }
+    let parts: Vec<(str, str)> = [("room", "packages/net"), ("room", "packages/rooms"), ("room", "room"), ("lines", "sockets")]
+    let passed = std.tasks.par_map_dynamic(parts, 1, { part => try { ran(blood, ["test", part.1.clone(), "--format=compact"], "$sound/${part.0}", ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=2"])? } })
+    for i in 0..passed.len() {
+        match passed[i] {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(ran) => need(ran.code == 0, "The tests of ${parts[i].1} fail before anything is taken out:\n${ran.out}${ran.err}")?
+        }
+    }
+    say("As they are, all tests pass: ${tests.len()} of them.")
+    let jobs: Vec<(u64, str)> = []
+    for i in 0..ROOM_GUARDS.len() {
+        let g = ROOM_GUARDS[i].clone()
+        let homes = [folder.clone() for (folder, line) in tests if line.starts_with("test \"${g.finds}")]
+        need(homes.len() == 1, "\"${g.name}\" names a test that is there ${homes.len()} times: ${g.finds}")?
+        jobs.push((i, homes[0].clone()))
+    }
+    let done = std.tasks.par_map_dynamic(jobs, 1, { job => try { room_without(whole, blood, sound, job.0, job.1)? } })
+    let missed: Vec<str> = []
+    for i in 0..done.len() {
+        let g = ROOM_GUARDS[i].clone()
+        match done[i] {
+            .Err(Wrong { message }) => fail Wrong { message: message.clone() },
+            .Ok(ran) => {
+                let told = "${ran.out}${ran.err}"
+                need(told.contains("picked=1 "), "Without \"${g.name}\" it does not build, or its test was not found:\n$told")?
+                if ran.code != 0 && told.contains("failed=1 ") { say("Without \"${g.name}\": noticed by \"${g.finds}\"") } else { missed.push(g.name.clone()) }
+            }
+        }
+    }
+    need(missed.is_empty(), "No test notices when these are missing: ${std.text.join(missed, "; ")}")?
+    say("The tests noticed all ${ROOM_GUARDS.len()} missing safeguards.")
+}
+
+/// Puts two workspaces together: the packages with Orchard, and the sockets with the part of QUIC that every computer has.
+priv fn rooms_staged(root: str, place: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let staged = ran("$root/rend", ["room", "tests/games/orchard", "--test"], root, [])?
+    need(staged.code == 0, "Orchard's own tests fail:\n${staged.out}${staged.err}")?
+    try { std.sys.Fs.make_dir_all("$place/lines/sockets/src")? } catch { e => fail file_trouble(e) }
+    copied("$root/.rend/pixels/rooms/orchard/tests", "$place/room")?
+    for name in ["rooms", "net"] {
+        for (file, bytes) in everything("$root/packages/$name/src")? {
+            if file.ends_with("_tests.blood") { write("$place/room/packages/$name/src/${std.path.file_name(file) ?? file}", std.text.from_utf8(bytes) ?? "")? }
+        }
+    }
+    copied("$place/room/packages/net", "$place/lines/net")?
+    for (file, bytes) in everything("$root/platform/net/src")? {
+        let name = std.path.file_name(file) ?? file
+        if name != "air.blood" { write("$place/lines/sockets/src/$name", std.text.from_utf8(bytes) ?? "")? }
+    }
+    copied("$root/platform/net/plain/air.blood", "$place/lines/sockets/src/air.blood")?
+    copied("$root/platform/net/plain/package.blood", "$place/lines/sockets/package.blood")?
+    copied("$root/platform/net/plain/quic", "$place/lines/quic")?
+    copied("$root/tools/room/live/plain.lock", "$place/lines/package.lock")?
+    write("$place/lines/workspace.blood", "Workspace { members: [\"net\", \"quic\", \"sockets\"], $ROOM_GRANTS }\n")?
+}
+
+/// Builds everything without one safeguard and runs the test that has to notice.
+priv fn room_without(b: Bench, blood: str, sound: str, job: u64, home: str) -> Ran needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let g = ROOM_GUARDS[job].clone()
+    let half = if home == "sockets" { "lines" } else { "room" }
+    let place = b.kept("without$job")
+    copied("$sound/$half", place)?
+    let slash = g.file.find("/") ?? fail Wrong { message: "No file: ${g.file}" }
+    let folder = room_place(g.file[..slash].clone())
+    for name in g.file[slash + 1..].clone().split("+") { edited("$place/$folder/src/$name.blood", g.from, g.to)? }
+    let done = ran(blood, ["test", home.clone(), "-k", g.finds.clone(), "--format=compact"], place, ["BLOOD_NO_VERDICT_CACHE=1", "BLOOD_JOBS=1"])?
+    try { std.sys.Fs.remove_tree(place)? } catch { e => fail file_trouble(e) }
+    done
+}
+
+/// What only a server that dies can show, with the first word of what has to be found.
+priv const LIVE_GUARDS: [(str, str, str, str, str); 2] = [
+    ("an order is written down before anybody is told", "server", "if !s.books.write(s.room, o) { continue }", "if o.number % 3 != 0 && !s.books.write(s.room, o) { continue }", "books"),
+    ("a server that starts again reads what was bought", "books", "    for e in entries(old) { let _ = shop.serve(e.order) }\n", "", "than the books say"),
+]
+
+priv fn room_checkout(mut whole: Bench, name: str) -> Bench needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    whole.home = whole.root.clone()
+    whole.checkout(name, ["rend", "package.lock", "packages/net", "packages/rooms", "platform/net", "tools/room", "tools/bootstrap", "benchmarks/net/lab", "tools/export/projects", "tests/games/orchard"], "\"packages/net\", \"packages/rooms\", \"tools/export/projects\"")?
+}
+
+/// Plays matches of real processes in which the server dies, first as it is and then without each of these.
+priv fn room_deaths(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let whole = bench_open(root, "deaths", false)?
+    defer bench_close(whole)
+    let b = room_checkout(mut whole, "checkout")?
+    let args = ["room", "tests/games/orchard", "--sockets", "--players", "6", "--seconds", "16", "--kill", "8", "--json"]
+    let sound = b.report(args)?
+    need(yes(sound, "holds")?, "A match in which the server dies does not hold:\n${sound.encode()}")?
+    say("A match in which the server dies holds.")
+    let live = "${b.root}/tools/room/live/src"
+    for (name, file, from, to, finds) in LIVE_GUARDS {
+        edited("$live/$file.blood", from, to)?
+        let done = ran("${b.root}/rend", args, b.home, b.env)?
+        need(done.code != 0 && done.out.contains(finds), "Nobody notices without this: $name\n${done.out}${done.err}")?
+        say("Without \"$name\": noticed by the judge of a match")
+        copied_over("$root/tools/room/live/src/$file.blood", "$live/$file.blood")?
+    }
+}
+
+/// What only Linux can show, in the container of ./rend room --lab: a full disk, and QUIC. The image has to be there or is made.
+priv fn room_lab(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let whole = bench_open(root, "lab", false)?
+    defer bench_close(whole)
+    let args = ["room", "tests/games/orchard", "--lab", "--players", "4", "--seconds", "16", "--delay", "50", "--disk", "4", "--piece", "3", "--json"]
+    let b = room_checkout(mut whole, "checkout")?
+    let full = b.report(args)?
+    need(yes(full, "holds")? && full.encode().contains("No space left"), "A match whose disk is full does not go on without its recording:\n${full.encode()}")?
+    say("A match whose disk is full goes on, and its recording has ended.")
+    edited("${b.root}/tools/room/live/src/server.blood", "    s.host.tape.stop()\n", "    die()\n")?
+    let ended = ran("${b.root}/rend", args, b.home, b.env)?
+    need(ended.code != 0, "Nobody notices when a full disk ends the match:\n${ended.out}${ended.err}")?
+    say("Without \"a full disk ends only the recording\": noticed by the judge of a match")
+
+    let place = b.kept("quic")
+    try { std.sys.Fs.make_dir_all("$place/sockets")? } catch { e => fail file_trouble(e) }
+    copied("$root/packages/net", "$place/net")?
+    copied("$root/platform/net/src", "$place/sockets/src")?
+    copied("$root/platform/net/package.blood", "$place/sockets/package.blood")?
+    copied("$root/tools/room/live/quic.lock", "$place/package.lock")?
+    write("$place/workspace.blood", "Workspace { members: [\"net\", \"sockets\"], $ROOM_GRANTS }\n")?
+    let sound = room_quic(place, "")?
+    need(sound.code == 0, "The tests of the sockets fail with QUIC:\n${sound.out}${sound.err}")?
+    say("With QUIC all tests of the sockets pass.")
+    edited("$place/sockets/src/air.blood", "if events >= a.most_events {", "if events >= a.most_events * 1000 {")?
+    let silent = room_quic(place, "a flood ends in an alarm")?
+    need(silent.code != 0 && "${silent.out}${silent.err}".contains("failed=1 "), "No test notices a flood without an alarm:\n${silent.out}${silent.err}")?
+    say("Without \"a flood ends in an alarm\": noticed by \"a flood ends in an alarm\"")
+}
+
+priv fn room_quic(place: str, word: str) -> Ran needs { std.sys.Process, std.sys.Env } fails { Wrong } {
+    let packages = "${std.os.env("HOME") ?? ""}/.cache/blood/v1/pkgs"
+    ran("docker", [
+        "run", "--rm", "--init", "--name", "rend-net-rooms-check-${std.sys.Process.pid()}", "--network", "none", "-v", "$packages:/root/.cache/blood/v1/pkgs:ro", "-v", "$place:/stage:ro",
+        "rend-net-rooms-lab", "sh", "-c", "cp -r /stage /lab && cd /lab && BLOOD_NO_VERDICT_CACHE=1 blood test sockets -k '$word' --format=compact"
+    ], place, [])?
+}
+
+priv fn copied_over(from: str, to: str) needs { std.sys.Fs } fails { Wrong } { write(to, read(from)?)? }
