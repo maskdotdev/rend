@@ -1,0 +1,6 @@
+namespace quic
+
+// Stands where Blood's own package `quic` stands when it is part of the build. There this service calls ngtcp2 and OpenSSL.
+// Here nothing ever calls it. A service of this kind needs at least one function, so it names one that every system has.
+
+pub shareable extern service Native { priv fn nothing(n: i32) -> i32 = "abs"; }

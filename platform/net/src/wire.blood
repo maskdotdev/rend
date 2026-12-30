@@ -1,0 +1,196 @@
+namespace sockets
+
+// One end of a WebSocket, which is the whole replacement for QUIC where UDP does not get through. The first byte of every
+// message is its channel. What may get lost waits here while the line is slow, and a newer one takes its place, so the line
+// never fills up with old movement.
+//
+// It speaks without encryption. On a public server something with OpenSSL has to stand in front of it and end the
+// encryption, because Blood's own is not audited. See docs/rooms.md.
+
+const TCP: i32 = 6
+const NODELAY: i32 = 1
+const LONGEST_HEAD: u64 = 4096 // bytes of the HTTP part at the beginning
+
+linear struct Wire {
+    id: u64,
+    fd: std.os.Fd,
+    client: bool,
+    opened: bool = false, // the WebSocket is there
+    dead: bool = false,
+    rx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    tx: std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent: u64 = 0,
+    loose: Option<std.bytes.Bytes> = .None,
+    clear: bool = false,
+    masks: std.rand.Rng,
+    sent_bytes: u64 = 0,
+    heard_bytes: u64 = 0
+}
+
+const KEY: str = "dGhlIHNhbXBsZSBub25jZQ=="
+
+fn waits(e: std.sys.IoError) -> bool { e.kind == .WouldBlock || e.is_interrupted() }
+
+/// Sends small packets at once, and proves that the system agreed.
+fn hurry(fd: std.os.Fd) needs { std.os.Libc } fails { Trouble } {
+    let _ = std.os.Libc.setsockopt(fd.borrow().raw_fd(), TCP, NODELAY, std.os.SockOpt { value: 1 }, 4) catch { _ => fail Trouble { why: "TCP_NODELAY is not possible" } }
+    let value = std.os.SockValue { bytes: [0u8; 128] }
+    let len = std.os.SockLen { len: 128 }
+    let _ = std.os.Libc.getsockopt(fd.borrow().raw_fd(), TCP, NODELAY, mut value, mut len) catch { _ => fail Trouble { why: "TCP_NODELAY cannot be read" } }
+    if value.load_u32_le(0) == 0 { fail Trouble { why: "TCP_NODELAY is off" } }
+}
+
+/// Begins a connection. Until it is there, nothing can be sent or read, and that is no error.
+fn wire_dial(to: std.sys.SocketAddr, now: u64) -> Wire needs { std.sys.Net, std.os.Libc } fails { Trouble } {
+    let fd = match std.sys.Net.connect_start(to) catch { e => fail Trouble { why: "${e}" } } {
+        .Connected { fd } => move fd,
+        .InProgress { fd } => move fd
+    }
+    errdefer std.sys.Net.close_quiet(move fd)
+    hurry(fd)?
+    let w = Wire { id: 0, fd: move fd, client: true, masks: std.rand.Rng { state: now } }
+    w.tx.push_str("GET /play HTTP/1.1\r\nHost: room\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${KEY}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    w
+}
+
+fn wire_listen(here: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { Trouble } {
+    let door = std.sys.Net.listen(here, std.sys.ListenOptions {}) catch { e => fail Trouble { why: "${e}" } }
+    errdefer std.sys.Net.close_quiet(move door)
+    std.sys.Net.set_nonblocking(door, true) catch { e => fail Trouble { why: "${e}" } }
+    door
+}
+
+/// The next one who calls. `.None` if nobody does.
+fn wire_accept(door: std.os.Fd, id: u64) -> Option<Wire> needs { std.sys.Net, std.os.Libc } {
+    let fd = std.sys.Net.accept_nonblocking(door) catch { _ => return .None }
+    // Whoever has hung up already is not worth more words.
+    try { hurry(fd)? } catch { Trouble { .. } => { std.sys.Net.close_quiet(move fd); return .None } }
+    .Some(Wire { id, fd: move fd, client: false, masks: std.rand.Rng { state: id } })
+}
+
+/// The network at the other end as a number: a whole IPv4 address, or the half of an IPv6 address that names the network,
+/// because everybody has all addresses in the other half.
+fn Wire.network(w: Wire) -> u64 needs { std.os.Libc } {
+    let there = std.os.SockAddrIn { len: 0, family: 0, port: 0, addr: 0, zero: [0u8; 120] }
+    let len = std.os.SockLen { len: 128 }
+    let _ = std.os.Libc.getpeername(w.fd.borrow().raw_fd(), mut there, mut len) catch { _ => return 0 }
+    // Linux writes the family where Darwin has the length.
+    let family = if there.family == 0 { there.len } else { there.family }
+    if family == 2 { return there.addr.to_u64() }
+    std.bytes.load_u64_le(there.zero, 0)
+}
+
+/// The same number for an address of UDP.
+pub fn network_of(a: std.sys.SocketAddr) -> u64 {
+    match a {
+        .V4 { ip, .. } => { let o = ip.octets(); std.bytes.load_u32_le(o, 0).to_u64() },
+        .V6 { ip, .. } => { let o = ip.octets(); std.bytes.load_u64_le(o, 0) }
+    }
+}
+
+fn Wire.close(move w: Wire) needs { std.sys.Net } {
+    let Wire { fd, .. } = move w
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Reads what has come. Once the WebSocket is there, `opened` is true.
+fn Wire.hear(mut w: Wire, mut all: Vec<Message>) needs { std.sys.Net } {
+    let before = w.rx.len()
+    while !w.dead {
+        let got: Option<u64> = try { .Some(std.sys.Net.recv_upto(w.fd, mut w.rx, 65536)?) } catch {
+            std.sys.IoError { kind, path } => { w.dead = !waits(std.sys.IoError { kind, path }); .None }
+        }
+        let .Some(n) = got else { break }
+        if n == 0 { w.dead = true }
+        // Nobody sends this much in one go who means well. The rest is read next time.
+        if w.rx.len() > 262_144 { break }
+    }
+    w.heard_bytes += w.rx.len() - before
+    if !w.opened && !w.upgrade() { return }
+    let at = 0u64
+    while true {
+        let decoded = http.ws_decode_frame(w.rx.view_of()[at..], net.LONGEST + 1)
+        if decoded is .Incomplete { break }
+        let .Frame { frame, consumed } = decoded else { w.dead = true; break }
+        at += consumed
+        if frame.opcode != http.WS_OPCODE_BINARY || frame.payload.len() == 0 || frame.masked == w.client { w.dead = true; break }
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(frame.payload.view_of()[1..])
+        all.push(Message { id: w.id, channel: frame.payload[0], bytes })
+    }
+    w.rx.consume(at)
+}
+
+/// Reads the HTTP part at the beginning. Returns whether the WebSocket is there.
+fn Wire.upgrade(mut w: Wire) -> bool {
+    let text = std.text.from_utf8_lossy(w.rx.view_of())
+    let end = text.find("\r\n\r\n") ?? { if w.rx.len() > LONGEST_HEAD { w.dead = true }; return false }
+    let head = text[..end].clone()
+    if w.client {
+        if !head.starts_with("HTTP/1.1 101 ") || !head.contains(http.websocket_accept_key(KEY)) { w.dead = true; return false }
+    } else {
+        let mark = "Sec-WebSocket-Key: "
+        let from = (head.find(mark) ?? { w.dead = true; return false }) + mark.len()
+        if !head.starts_with("GET ") || from + 24 > head.len() { w.dead = true; return false }
+        w.tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${http.websocket_accept_key(head[from..from + 24])}\r\n\r\n")
+    }
+    w.rx.consume(end + 4)
+    w.opened = true
+    true
+}
+
+fn Wire.frame(mut w: Wire, channel: u8, bytes: [u8]) {
+    let whole = std.bytes.Bytes.new()
+    whole.push_byte(channel)
+    whole.push_bytes(bytes)
+    let n = w.masks.next()
+    let mask: Option<[u8; 4]> = if w.client { .Some([(n & 255).to_u8(), ((n >> 8) & 255).to_u8(), ((n >> 16) & 255).to_u8(), ((n >> 24) & 255).to_u8()]) } else { .None }
+    http.ws_encode_frame_into(mut w.tx, true, http.WS_OPCODE_BINARY, whole.view_of(), mask)
+}
+
+/// Whether everything has left this computer at least once.
+fn Wire.is_clear(w: Wire) -> bool needs { std.os.Libc } {
+    if w.tx.len() > w.sent { return false }
+    let fd = w.fd.borrow().raw_fd()
+    // SIOCOUTQNSD on Linux: what the kernel holds and has never sent. Darwin has no such question. There SO_NWRITE also
+    // counts what is under way, which is a little too careful.
+    let value = std.os.SockValue { bytes: [0u8; 128] }
+    let asked: Option<()> = try { let _ = std.os.Libc.ioctl(fd, 0x894b, mut value)?; .Some(()) } catch { std.os.Errno { .. } => .None }
+    if asked is .Some(_) { return value.load_u32_le(0) == 0 }
+    let len = std.os.SockLen { len: 4 }
+    let _ = std.os.Libc.getsockopt(fd, 0xffff, 0x1024, mut value, mut len) catch { _ => return false }
+    value.load_u32_le(0) == 0
+}
+
+/// Before the messages of one tick, so that they travel together.
+fn Wire.begin(mut w: Wire) needs { std.os.Libc } { w.clear = w.is_clear() }
+
+/// False if an older movement had not even left when this one came.
+fn Wire.say(mut w: Wire, channel: u8, move bytes: std.bytes.Bytes) -> bool {
+    if channel != net.LOOSE || w.clear { w.frame(channel, bytes.view_of()); return true }
+    let late = w.loose is .Some(_)
+    w.loose = .Some(move bytes)
+    !late
+}
+
+/// Sends what the system takes.
+fn Wire.flush(mut w: Wire) needs { std.sys.Net, std.os.Libc } {
+    if w.dead { return }
+    if w.loose is .Some(_) && w.is_clear() {
+        if std.Option.take(mut w.loose) is .Some(bytes) { w.frame(net.LOOSE, bytes.view_of()) }
+    }
+    while w.sent < w.tx.len() {
+        let took: Option<u64> = try { .Some(std.sys.Net.send_from(w.fd, w.tx, w.sent)?) } catch {
+            // A call that has not got through yet takes nothing either.
+            std.sys.IoError { kind, path } => { w.dead = !waits(std.sys.IoError { kind, path }) && (w.opened || !w.client); .None }
+        }
+        let .Some(n) = took else { return }
+        w.sent += n
+        w.sent_bytes += n
+    }
+    w.tx.clear()
+    w.sent = 0
+}
+
+/// Whether something waits here for its turn, so that whoever runs this should look again soon.
+fn Wire.is_waiting(w: Wire) -> bool { !w.opened || w.loose is .Some(_) || w.tx.len() > w.sent }

@@ -1,0 +1,119 @@
+namespace sockets
+
+// The sockets of a server and of a player. Whoever uses them says bytes on channels and never learns how they travel. This
+// package knows no game and no room, and `rooms` knows no socket. The program between them puts the two together.
+
+pub struct Trouble { pub why: str }
+
+/// What a server shows, so that players know it is the right one. Both parts are PEM.
+pub struct Papers { pub certificate: std.bytes.Bytes = std.bytes.Bytes.new(), pub key: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub struct Message { pub id: u64, pub channel: u8, pub bytes: std.bytes.Bytes }
+
+/// Somebody has connected. `network` stands for the address they came from, and `whole` says that nothing gets lost on
+/// this line and nothing overtakes, as in a WebSocket.
+pub struct Caller { pub id: u64, pub network: u64, pub whole: bool }
+
+/// What has happened since the last time, in the order in which it counts.
+pub struct News { pub opened: Vec<Caller> = [], pub heard: Vec<Message> = [], pub over: Vec<u64> = [] }
+
+/// Whether this build can speak QUIC.
+pub fn has_quic() -> bool { HERE }
+
+/// All lines of a server: QUIC over UDP and WebSockets over TCP, on the same port. The numbers of QUIC lines are even.
+pub linear struct Lines {
+    priv poller: std.sys.Poller,
+    priv events: Vec<std.sys.PollEvent> = [],
+    priv door: std.os.Fd,
+    priv air: Air,
+    priv wires: Vec<Wire>,
+    priv next: u64 = 1,
+    priv most: u64
+}
+
+/// `most` lines may be open at once. More than that are not even listened to.
+pub fn Lines.open(here: std.sys.SocketAddr, papers: Papers, most: u64) -> Lines needs { quic.Native, std.sys.Net, std.sys.Poll } fails { Trouble } {
+    let door = wire_listen(here)?
+    errdefer std.sys.Net.close_quiet(move door)
+    let port = std.sys.Net.local_port(door) catch { e => fail Trouble { why: "${e}" } }
+    let poller = std.sys.Poll.open() catch { e => fail Trouble { why: "${e}" } }
+    errdefer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register_fd(mut poller, door.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable)) catch { e => fail Trouble { why: "${e}" } }
+    let air = air_open(here.with_port(port), papers, most)?
+    Lines { poller, door: move door, air: move air, wires: Vec.new_linear<Wire>(), most }
+}
+
+pub fn Lines.close(move l: Lines) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Lines { poller, door, air, wires, .. } = move l
+    air.close()
+    wires.drain_with { move w => w.close() }
+    std.sys.Net.close_quiet(move door)
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+/// The port at which it listens, for whoever asked for any.
+pub fn Lines.port(l: Lines) -> u16 needs { std.sys.Net } { std.sys.Net.local_port(l.door) ?? 0 }
+
+/// How often so much came in at once that somebody's word may have been dropped.
+pub fn Lines.alarms(l: Lines) -> u64 { l.air.alarms }
+
+/// The most that ever came in at once, of the 65,536 that would be an alarm.
+pub fn Lines.busiest(l: Lines) -> u64 { l.air.peak }
+
+/// Rests until something comes, at most this long. With QUIC both kinds are looked at every millisecond.
+pub fn Lines.rest(mut l: Lines, ns: u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    if HERE { l.air.drive(if ns > 1_200_000 { 1 } else { 0 })?; return }
+    let waits = ns
+    for w in l.wires { if w.loose is .Some(_) { waits = std.num.min(waits, 1_000_000) } }
+    if waits > 0 { let _ = std.sys.Poll.wait(mut l.poller, mut l.events, .Some(waits)) catch { e => fail Trouble { why: "${e}" } } }
+}
+
+/// Takes in what has come.
+pub fn Lines.hear(mut l: Lines) -> News needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } {
+    let news = News {}
+    while l.wires.len() < l.most {
+        let .Some(w) = wire_accept(l.door, l.next * 2 + 1) else { break }
+        l.next += 1
+        std.sys.Poll.register_fd(mut l.poller, w.fd.borrow(), std.sys.Token { raw: w.id }, std.sys.Interest.of(.Readable)) ?? ()
+        news.opened.push(Caller { id: w.id, network: w.network(), whole: true })
+        l.wires.push_linear(move w)
+    }
+    for i in 0..l.wires.len() {
+        l.wires[i].hear(mut news.heard)
+        if l.wires[i].dead { news.over.push(l.wires[i].id) }
+    }
+    let opened: Vec<(u64, u64)> = []
+    let heard: Vec<Message> = []
+    let over: Vec<u64> = []
+    l.air.hear(mut opened, mut heard, mut over)
+    for (id, network) in opened { news.opened.push(Caller { id: id * 2, network, whole: false }) }
+    for m in move heard { news.heard.push(Message { id: m.id * 2, channel: m.channel, bytes: move m.bytes }) }
+    for id in over { news.over.push(id * 2) }
+    news
+}
+
+/// Before the messages of one tick, so that they travel together.
+pub fn Lines.begin(mut l: Lines) needs { std.os.Libc } { for i in 0..l.wires.len() { l.wires[i].begin() } }
+
+/// Puts something on its way. False if this line is so slow that an older movement had not even left.
+pub fn Lines.say(mut l: Lines, id: u64, channel: u8, move bytes: std.bytes.Bytes) -> bool {
+    if id % 2 == 0 { return l.air.say(id / 2, channel, move bytes) }
+    for i in 0..l.wires.len() { if l.wires[i].id == id { return l.wires[i].say(channel, move bytes) } }
+    true
+}
+
+pub fn Lines.flush(mut l: Lines) needs { quic.Native, std.sys.Net, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    for i in 0..l.wires.len() { l.wires[i].flush() }
+    l.air.flush()?
+}
+
+/// Hangs up. Whoever hung up themselves is forgotten here.
+pub fn Lines.end(mut l: Lines, id: u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if id % 2 == 0 { l.air.end(id / 2); return }
+    let at = 0u64
+    while at < l.wires.len() && l.wires[at].id != id { at += 1 }
+    if at == l.wires.len() { return }
+    let w = l.wires.swap_remove(at) ?? return
+    std.sys.Poll.deregister_fd(mut l.poller, w.fd.borrow()) ?? ()
+    w.close()
+}

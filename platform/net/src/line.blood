@@ -1,0 +1,111 @@
+namespace sockets
+
+// The one line of a player that runs as a program of its own.
+
+/// It is either open or not, and it can be dialed as often as somebody wants.
+pub linear struct Line {
+    priv poller: std.sys.Poller,
+    priv events: Vec<std.sys.PollEvent> = [],
+    priv wires: Vec<Wire>, // one of the two has one in it, at most
+    priv links: Vec<Link>,
+    priv sent: u64 = 0,
+    priv heard: u64 = 0
+}
+
+pub fn Line.new() -> Line needs { std.sys.Poll } fails { Trouble } {
+    let poller = std.sys.Poll.open() catch { e => fail Trouble { why: "${e}" } }
+    Line { poller, wires: Vec.new_linear<Wire>(), links: Vec.new_linear<Link>() }
+}
+
+pub fn Line.close(move l: Line) needs { quic.Native, std.sys.Net, std.sys.Poll } {
+    l.hang_up()
+    let Line { poller, wires, links, .. } = move l
+    wires.drain_with { move w => w.close() }
+    links.drain_with { move k => k.close() }
+    std.sys.Poll.close(mut poller) ?? ()
+}
+
+pub fn Line.hang_up(mut l: Line) needs { quic.Native, std.sys.Net, std.sys.Poll } {
+    while l.wires.len() > 0 {
+        let w = l.wires.pop() ?? return
+        l.sent += w.sent_bytes
+        l.heard += w.heard_bytes
+        std.sys.Poll.deregister_fd(mut l.poller, w.fd.borrow()) ?? ()
+        w.close()
+    }
+    while l.links.len() > 0 {
+        let k = l.links.pop() ?? return
+        l.sent += k.sent_bytes
+        l.heard += k.heard_bytes
+        std.sys.Poll.deregister_fd(mut l.poller, k.fd.borrow()) ?? ()
+        k.close()
+    }
+}
+
+/// Hangs up and calls anew, over QUIC or over a WebSocket. `name` is what the server's certificate has to say, and
+/// `authority` who may have signed it. Nobody at the other end is no trouble yet. The line only never opens.
+pub fn Line.dial(mut l: Line, to: std.sys.SocketAddr, whole: bool, name: str, authority: [u8], now: u64) needs { quic.Native, std.sys.Net, std.sys.Poll, std.os.Libc } {
+    l.hang_up()
+    try {
+        if whole {
+            let w = wire_dial(to, now)?
+            std.sys.Poll.register_fd(mut l.poller, w.fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? ()
+            l.wires.push_linear(move w)
+        } else {
+            let k = link_dial(to, name, authority, now)?
+            std.sys.Poll.register_fd(mut l.poller, k.fd.borrow(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable)) ?? ()
+            l.links.push_linear(move k)
+        }
+    } catch { Trouble { .. } => () }
+}
+
+pub fn Line.is_open(l: Line) -> bool {
+    for w in l.wires { return w.opened }
+    for k in l.links { return k.opened }
+    false
+}
+
+/// Whether it is certain that nothing will come any more. A line can be gone for a long time before this is true.
+pub fn Line.is_dead(l: Line) -> bool {
+    for w in l.wires { return w.dead }
+    for k in l.links { return k.dead }
+    true
+}
+
+pub fn Line.hear(mut l: Line, now: u64) -> Vec<Message> needs { quic.Native, std.sys.Net } {
+    let all: Vec<Message> = []
+    for i in 0..l.wires.len() { l.wires[i].hear(mut all) }
+    for i in 0..l.links.len() { l.links[i].hear(now, mut all) }
+    all
+}
+
+pub fn Line.begin(mut l: Line) needs { std.os.Libc } { for i in 0..l.wires.len() { l.wires[i].begin() } }
+
+pub fn Line.say(mut l: Line, channel: u8, move bytes: std.bytes.Bytes) {
+    if l.wires.len() > 0 { let _ = l.wires[0].say(channel, move bytes); return }
+    if l.links.len() > 0 { let _ = l.links[0].say(channel, move bytes) }
+}
+
+pub fn Line.flush(mut l: Line, now: u64) needs { quic.Native, std.sys.Net, std.os.Libc } {
+    for i in 0..l.wires.len() { l.wires[i].flush() }
+    for i in 0..l.links.len() { l.links[i].flush(now) }
+}
+
+/// Rests until something comes or this moment is there.
+pub fn Line.rest(mut l: Line, until: u64, now: u64) needs { quic.Native, std.sys.Net, std.sys.Poll } fails { Trouble } {
+    let at = until
+    for w in l.wires { if w.is_waiting() { at = std.num.min(at, now + 1_000_000) } }
+    for k in l.links {
+        if k.is_waiting() { at = std.num.min(at, now + 1_000_000) }
+        at = std.num.min(at, k.expiry() ?? std.u64.MAX)
+    }
+    if at > now { let _ = std.sys.Poll.wait(mut l.poller, mut l.events, .Some(at - now)) catch { e => fail Trouble { why: "${e}" } } }
+}
+
+/// Bytes sent and received, without what IP, TCP and UDP add.
+pub fn Line.bytes(l: Line) -> (u64, u64) {
+    let (out, back) = (l.sent, l.heard)
+    for w in l.wires { out += w.sent_bytes; back += w.heard_bytes }
+    for k in l.links { out += k.sent_bytes; back += k.heard_bytes }
+    (out, back)
+}

@@ -1,0 +1,189 @@
+namespace sockets
+
+// Real sockets on this computer. `./rend room --lab` plays with QUIC and with a network that loses things.
+
+const MS: u64 = 1_000_000
+
+fn trust() -> Papers needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if !has_quic() { return Papers {} }
+    let at = "/tmp/rend-sockets-${std.sys.Clock.now()}"
+    let c = std.sys.command("openssl")
+    c.args = ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "${at}.key", "-out", "${at}.pem", "-days", "2", "-subj", "/CN=room.test", "-addext", "subjectAltName=DNS:room.test"]
+    let _ = std.sys.Process.run_status(c) catch { e => fail Trouble { why: "${e}" } }
+    let p = Papers {
+        certificate: std.bytes.Bytes.from_vec(std.sys.Fs.read("${at}.pem") catch { e => fail Trouble { why: "${e}" } }),
+        key: std.bytes.Bytes.from_vec(std.sys.Fs.read("${at}.key") catch { e => fail Trouble { why: "${e}" } })
+    }
+    std.sys.Fs.remove("${at}.pem") catch { _ => () }
+    std.sys.Fs.remove("${at}.key") catch { _ => () }
+    p
+}
+
+fn home(port: u16) -> std.sys.SocketAddr { std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port } }
+
+fn bytes_of(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+/// Everything that both ends hear within so many milliseconds. The server answers each message with the same one.
+fn play(mut l: Lines, mut p: Line, ms: u64, mut news: News, mut back: Vec<Message>, echoes: bool)
+    needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { Trouble } {
+    let end = std.sys.Clock.now() + ms * MS
+    while std.sys.Clock.now() < end {
+        l.rest(MS)?
+        let got = l.hear()
+        for c in move got.opened { news.opened.push(move c) }
+        for id in got.over { news.over.push(id); l.end(id) }
+        if echoes { l.begin(); for m in got.heard { let _ = l.say(m.id, m.channel, m.bytes.clone()) } }
+        for m in move got.heard { news.heard.push(move m) }
+        l.flush()?
+        let now = std.sys.Clock.now()
+        for m in move p.hear(now) { back.push(move m) }
+        p.flush(now)
+    }
+}
+
+/// Opens a line and says one thing on every channel.
+fn greet(whole: bool) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let papers = trust()?
+    let l = Lines.open(home(0), papers, 8)?
+    defer l.close()
+    let p = Line.new()?
+    defer p.close()
+    let (news, back): (News, Vec<Message>) = (News {}, [])
+    p.dial(home(l.port()), whole, "room.test", papers.certificate.view_of(), std.sys.Clock.now())
+    play(mut l, mut p, 300, mut news, mut back, true)?
+    if !p.is_open() || news.opened.len() != 1 { return "never opened" }
+    if news.opened[0].whole != whole || news.opened[0].network == 0 { return "came as somebody else" }
+    p.begin()
+    for channel in [0u8, 1, 2, net.LOOSE] {
+        let bytes = std.bytes.Bytes.new()
+        for i in 0u64..700 { bytes.push_byte(((i * 7 + channel.to_u64()) & 255).to_u8()) }
+        p.say(channel, bytes)
+    }
+    play(mut l, mut p, 300, mut news, mut back, true)?
+    if news.heard.len() != 4 || back.len() != 4 { return "${news.heard.len()} came and ${back.len()} came back" }
+    for m in back { if m.bytes.len() != 700 || m.bytes.view_of()[1] != ((7 + m.channel.to_u64()) & 255).to_u8() { return "something else came back on ${m.channel}" } }
+    p.hang_up()
+    play(mut l, mut p, 200, mut news, mut back, true)?
+    // QUIC says goodbye with its last packet only if somebody lets it, and otherwise is over when nothing has come for a while.
+    if whole && news.over.len() != 1 { return "nobody noticed the end" }
+    let (out, into) = p.bytes()
+    if out < 2800 || into < 2800 { return "${out} and ${into} bytes were counted" }
+    ""
+}
+
+test "a WebSocket carries every channel both ways" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { greet(true)? } catch { Trouble { why } => why }) == "" }
+}
+
+test "QUIC carries every channel both ways" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if has_quic() { greet(false)? } else { "" } } catch { Trouble { why } => why }) == "" }
+}
+
+/// What a stranger may send to the port of the WebSockets, and what must become of it.
+fn stranger(first: [u8]) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let papers = trust()?
+    let l = Lines.open(home(0), papers, 8)?
+    defer l.close()
+    let p = Line.new()?
+    defer p.close()
+    let (news, back): (News, Vec<Message>) = (News {}, [])
+    p.dial(home(l.port()), true, "room.test", papers.certificate.view_of(), std.sys.Clock.now())
+    play(mut l, mut p, 100, mut news, mut back, true)?
+    let fd = std.sys.Net.connect(home(l.port()), .None) catch { e => fail Trouble { why: "${e}" } }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, first) catch { e => fail Trouble { why: "${e}" } }
+    play(mut l, mut p, 100, mut news, mut back, true)?
+    if news.opened.len() != 2 { return "${news.opened.len()} lines opened" }
+    if news.over.len() != 1 || news.over[0] != news.opened[1].id { return "they may stay" }
+    if !news.heard.is_empty() { return "somebody listened to them" }
+    p.begin()
+    p.say(1, bytes_of("still here"))
+    play(mut l, mut p, 100, mut news, mut back, true)?
+    if back.len() == 1 { "" } else { "the player is gone too" }
+}
+
+test "whoever sends nonsense is cut off and nobody else notices" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let noise: Vec<u8> = []
+    for _ in 0..5000 { noise.push(rng.below(256).to_u8()) }
+    let upgrade = "GET /play HTTP/1.1\r\nSec-WebSocket-Key: ${KEY}\r\n\r\n"
+    // A frame that says it has far more in it than anybody may send, one without a mask, and one with nothing in it.
+    let long = bytes_of(upgrade)
+    long.push_bytes([0x82, 0xff, 0, 0, 0, 1, 0, 0, 0, 0, 1, 2, 3, 4])
+    let bare = bytes_of(upgrade)
+    bare.push_bytes([0x82, 0x02, 1, 1])
+    let empty = bytes_of(upgrade)
+    empty.push_bytes([0x82, 0x80, 1, 2, 3, 4])
+    let cases: Vec<Vec<u8>> = [noise, std.bytes.of_str("GET / HTTP/1.1\r\n\r\n"), long.view_of().to_vec(), bare.view_of().to_vec(), empty.view_of().to_vec()]
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { stranger(cases[rng.below(cases.len())])? } catch { Trouble { why } => why }) == "" }
+}
+
+/// A player who takes nothing any more gets the newest movement and never a queue of old ones.
+fn slow() -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let papers = trust()?
+    let l = Lines.open(home(0), papers, 8)?
+    defer l.close()
+    let p = Line.new()?
+    defer p.close()
+    let (news, back): (News, Vec<Message>) = (News {}, [])
+    p.dial(home(l.port()), true, "room.test", papers.certificate.view_of(), std.sys.Clock.now())
+    play(mut l, mut p, 100, mut news, mut back, true)?
+    if news.opened.is_empty() { return "never opened" }
+    let id = news.opened[0].id
+    let left = 0u32
+    for n in 0u32..20_000 {
+        l.begin()
+        let bytes = std.bytes.Bytes.from_vec(Vec.filled(1000, 0u8))
+        bytes.push_u32_le(n)
+        if !l.say(id, net.LOOSE, bytes) { left += 1 }
+        l.flush()?
+        if left == 5 { break }
+    }
+    if left < 5 { return "nobody said that the line is full" }
+    let last = 0u32
+    play(mut l, mut p, 200, mut news, mut back, false)?
+    l.begin()
+    l.flush()?
+    play(mut l, mut p, 200, mut news, mut back, false)?
+    for m in back { let n = std.bytes.load_u32_le(m.bytes.view_of(), 1000); if n < last { return "an old one came after a newer one" }; last = n }
+    if last + 1 < back.len().to_u32() + 5 { return "all ${back.len()} came, so they were kept" }
+    ""
+}
+
+test "behind a slow line only the newest movement waits" {
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { slow()? } catch { Trouble { why } => why }) == "" }
+}
+
+/// So much comes in at once that nobody could say whose word was dropped. Then every line of QUIC ends, and all call again.
+fn flood(noise: Vec<u8>) -> str needs { quic.Native, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.os.Libc } fails { Trouble } {
+    let papers = trust()?
+    let l = Lines.open(home(0), papers, 8)?
+    defer l.close()
+    let p = Line.new()?
+    defer p.close()
+    let (news, back): (News, Vec<Message>) = (News {}, [])
+    // Whatever strangers send to the port is dropped by the one who reads it, and opens nothing.
+    let fd = std.sys.bind_udp(home(0)) catch { e => fail Trouble { why: "${e}" } }
+    defer std.sys.Net.close_quiet(move fd)
+    for n in 0..200 { let _ = std.sys.Net.send_to(fd, home(l.port()), noise[n * 5..n * 5 + 300 + n]) catch { _ => 0 } }
+    p.dial(home(l.port()), false, "room.test", papers.certificate.view_of(), std.sys.Clock.now())
+    play(mut l, mut p, 300, mut news, mut back, true)?
+    if news.opened.len() != 1 || !p.is_open() { return "${news.opened.len()} lines opened in the noise" }
+    // `quic` says only once that a stream has something until somebody reads it, so an honest player causes few events.
+    l.air.most_events = 2
+    for n in 0u8..40 { p.say(1, bytes_of("n")); p.say(net.LOOSE, bytes_of("m")); p.flush(std.sys.Clock.now()) }
+    play(mut l, mut p, 300, mut news, mut back, true)?
+    if l.alarms() == 0 { return "nobody noticed the flood of ${l.busiest()}" }
+    if news.over.len() != 1 { return "the line went on, and nobody knows what is missing" }
+    l.air.most_events = EVENTS
+    p.dial(home(l.port()), false, "room.test", papers.certificate.view_of(), std.sys.Clock.now())
+    play(mut l, mut p, 300, mut news, mut back, true)?
+    if p.is_open() && news.opened.len() == 2 { "" } else { "nobody can come back" }
+}
+
+test "a flood ends in an alarm and not in silence" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let noise: Vec<u8> = []
+    for _ in 0..2000 { noise.push(rng.below(256).to_u8()) }
+    provide { quic.Native, std.sys.Host, std.os.Libc } { assert (try { if has_quic() { flood(noise)? } else { "" } } catch { Trouble { why } => why }) == "" }
+}

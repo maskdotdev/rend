@@ -1,0 +1,26 @@
+namespace sockets
+
+// Stands where src/air.blood stands when QUIC is part of the build. Nobody ever calls over it, so all of it is empty.
+
+const HERE: bool = false
+const EVENTS: u64 = 65_536
+
+linear struct Air { most_events: u64 = EVENTS, alarms: u64 = 0, peak: u64 = 0 }
+
+fn air_open(here: std.sys.SocketAddr, papers: Papers, most: u64) -> Air fails { Trouble } { Air {} }
+fn Air.close(move a: Air) { let Air { .. } = move a }
+fn Air.drive(mut a: Air, ms: u64) fails { Trouble } {}
+fn Air.end(mut a: Air, id: u64) {}
+fn Air.hear(mut a: Air, mut opened: Vec<(u64, u64)>, mut heard: Vec<Message>, mut over: Vec<u64>) {}
+fn Air.say(mut a: Air, id: u64, channel: u8, move bytes: std.bytes.Bytes) -> bool { true }
+fn Air.flush(mut a: Air) fails { Trouble } {}
+
+linear struct Link { fd: std.os.Fd, opened: bool = false, dead: bool = false, sent_bytes: u64 = 0, heard_bytes: u64 = 0 }
+
+fn link_dial(to: std.sys.SocketAddr, name: str, authority: [u8], now: u64) -> Link fails { Trouble } { fail Trouble { why: "This build has no QUIC" } }
+fn Link.close(move l: Link) needs { std.sys.Net } { let Link { fd, .. } = move l; std.sys.Net.close_quiet(move fd) }
+fn Link.hear(mut l: Link, now: u64, mut all: Vec<Message>) {}
+fn Link.say(mut l: Link, channel: u8, move bytes: std.bytes.Bytes) -> bool { true }
+fn Link.flush(mut l: Link, now: u64) {}
+fn Link.expiry(l: Link) -> Option<u64> { .None }
+fn Link.is_waiting(l: Link) -> bool { false }
