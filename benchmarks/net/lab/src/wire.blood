@@ -108,7 +108,8 @@ pub fn Wire.hear(mut w: Wire, mut all: Vec<Heard>) needs { std.sys.Net } {
     w.rx.consume(at)
 }
 
-/// Says goodbye. The other end answers, and then the line is dead.
+/// Says goodbye. The other end answers, and then the line is dead. Nothing may follow a goodbye: Chromium calls the whole line
+/// broken if something does.
 pub fn Wire.leave(mut w: Wire, code: u16, reason: str) {
     if w.leaving { return }
     let said = std.bytes.Bytes.new()
@@ -118,7 +119,7 @@ pub fn Wire.leave(mut w: Wire, code: u16, reason: str) {
     w.part(said.view_of())
 }
 
-fn Wire.part(mut w: Wire, said: [u8]) { w.leaving = true; w.frame_of(http.WS_OPCODE_CLOSE, said) }
+fn Wire.part(mut w: Wire, said: [u8]) { w.leaving = true; w.loose = .None; w.frame_of(http.WS_OPCODE_CLOSE, said) }
 
 /// How a dead line ended, in words.
 pub fn Wire.ended(w: Wire) -> str {
@@ -170,6 +171,7 @@ fn Wire.is_clear(w: Wire) -> bool needs { std.os.Libc } {
 pub fn Wire.begin(mut w: Wire) needs { std.os.Libc } { w.clear = w.is_clear() }
 
 pub fn Wire.say(mut w: Wire, channel: u8, move bytes: std.bytes.Bytes) {
+    if w.leaving { return }
     if channel == net.LOOSE && !w.clear { w.loose = .Some(move bytes) } else { w.frame(channel, bytes.view_of()) }
 }
 

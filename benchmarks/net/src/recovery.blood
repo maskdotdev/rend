@@ -33,6 +33,7 @@ pub fn window(trouble: u8, s: Setup) -> Option<Window> {
         }
         return .None
     }
+    // Not much before the purchase: TCP sends about ten packets without a confirmation, and then the purchase itself would wait.
     if trouble == RECEIPT { return .Some(Window { from: s.when(400) - SECOND / 20, to: s.when(400) + 3 * SECOND, step: 400 }) }
     if trouble == MOVED { return .Some(Window { from: s.when(300), to: s.when(300) }) }
     if trouble == RESTART { return .Some(Window { from: s.when(300), to: s.when(300) + SECOND, step: 300 }) }
@@ -43,7 +44,9 @@ pub fn window(trouble: u8, s: Setup) -> Option<Window> {
 /// What the tapes say about a run with trouble: what is wrong, and in words what happened.
 pub struct Exam { pub wrongs: Vec<str>, pub story: str }
 
-pub fn examine(trouble: u8, room: [u8], players: [std.bytes.Bytes]) -> Exam fails { Parted } {
+/// With `seen`, whoever played the run has proof of its own that the player got another address. A connection over QUIC may live
+/// on with it, and then the tapes show nothing.
+pub fn examine(trouble: u8, room: [u8], players: [std.bytes.Bytes], seen: bool) -> Exam fails { Parted } {
     let s = score(Line {}, room, players)?
     let truth = replay_room(room)?
     let w = window(trouble, truth.setup) ?? fail Parted { at: 0, why: "this play has no moment for that trouble" }
@@ -62,15 +65,20 @@ pub fn examine(trouble: u8, room: [u8], players: [std.bytes.Bytes]) -> Exam fail
     for seat in 0..SEATS {
         let oldest = 0u32
         let stale = 0u32
+        let early = 0u64
         let receipts: Vec<u64> = []
         let (p, _, _) = replay_player(players[seat].view_of(), { p, now =>
             while receipts.len() < p.receipts.to_u64() { receipts.push(now) }
             if p.step() is .Some(_) {
-                let age = ((now - truth.times[p.held.to_u64()]) / 1000).to_u32()
-                oldest = std.num.max(oldest, age)
-                if now + 2 * SECOND > end { stale = std.num.max(stale, age) }
+                // After a server that forgot something, a player may hold a picture that this room has not made yet.
+                if p.held.to_u64() >= truth.times.len() || truth.times[p.held.to_u64()] > now { early += 1 } else {
+                    let age = ((now - truth.times[p.held.to_u64()]) / 1000).to_u32()
+                    oldest = std.num.max(oldest, age)
+                    if now + 2 * SECOND > end { stale = std.num.max(stale, age) }
+                }
             }
         })?
+        if early > 0 { all.push("player ${seat + 1} saw ${early} pictures before the room made them") }
         if stale > FRESH_US { all.push("at the end player ${seat + 1} still sees pictures that are ${stale / 1000} ms old") }
         if seat == 1 {
             // Trouble on one line is no trouble on another.
@@ -78,9 +86,10 @@ pub fn examine(trouble: u8, room: [u8], players: [std.bytes.Bytes]) -> Exam fail
             continue
         }
         story = "oldest picture ${oldest / 1000} ms, ${truth.late[0]} ticks without a command, ${p.dials} connections"
-        if (trouble == DEAF || trouble == MOVED || trouble == RECEIPT) && oldest < 1_500_000 { all.push("the trouble never reached the player") }
+        let moved = trouble == MOVED && !seen
+        if (trouble == DEAF || moved || trouble == RECEIPT) && oldest < 1_500_000 { all.push("the trouble never reached the player") }
         if (trouble == MUTE || trouble == RELEASE) && truth.late[0] < 60 { all.push("the room never missed a command") }
-        if (trouble == MOVED || trouble == RECEIPT) && truth.epochs[0] < 2 { all.push("there was never a second connection") }
+        if (moved || trouble == RECEIPT) && truth.epochs[0] < 2 { all.push("there was never a second connection") }
         if trouble == RESTART { story = "${story}, ${away / 1_000_000} ms without a server" }
         if trouble == NO_UDP && p.way != WEBSOCKET { all.push("the player never gave UDP up") }
         if trouble == RELEASE {
