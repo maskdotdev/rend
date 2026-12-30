@@ -4,6 +4,8 @@ namespace projects
 // player opens. A typed recorder links the checked session. A word game exposes its private functions from its own package.
 
 priv const SINGLE_FOLDER: str = "tools/pixels/worker"
+/// The bug recorder, which knows nothing about games.
+priv const SINGLE_RECORDER: str = "engine/recorder"
 priv const SINGLE_NOTES: u64 = 32 // rend.play.NOTES
 // The kinds of a save and of facts, as in engine/src/play.blood and engine/src/server.blood.
 priv const SINGLE_SAVED: u64 = 7
@@ -32,10 +34,12 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
             text = single_change(text, "    if g.profile > PROFILE", "    if order.count != 0 { g.meter.lens.load()? }\n    if g.profile > PROFILE")?
         }
         if template == "single" && measured { text = single_change(text, SINGLE_PROBE, "${SINGLE_PAINT}${SINGLE_PROBE}")? }
+        if template == "single" && has(project, "recorder") { text = single_change(text, SINGLE_PROBE, "${SINGLE_REPORT}${SINGLE_PROBE}")? }
         if template == "single" && searched { text = single_change(text, SINGLE_PROBE, "${SINGLE_SEARCH}${SINGLE_PROBE}")? }
         files.insert("worker_entry/src/${file}.blood", text)
     }
     if measured { single_meter(mut files, root, project, values)? }
+    if has(project, "recorder") { single_reports(mut files, root, project, values)? }
     if searched { single_search(mut files, root, project, at, values)? }
     // Only a typed game hears messages. ./rend check moves those of its recordings.
     let hears = typed && check_hears(project)
@@ -52,7 +56,7 @@ priv fn single_files(mut files: Map<str, str>, root: str, project: std.json.Valu
             text.push(single_picture(single_template(root, "meter_typed")?, project))
         }
         files.insert("worker_entry/src/session.blood", text)
-        files.insert("worker_entry/package.blood", typed_manifest(name, false))
+        files.insert("worker_entry/package.blood", typed_manifest(name, false, has(project, "recorder")))
         return
     }
     files.insert(session, stage_fill(single_template(root, "single_words")?, values)?)
@@ -72,6 +76,24 @@ priv fn single_search(mut files: Map<str, str>, root: str, project: std.json.Val
     own.insert("NAMES", std.text.join(names, ", "))
     files.insert("${at}/src/rend_search.blood", stage_fill(path_read("${folder}/session.blood.in")?, own)?)
     files.insert("worker_entry/src/search.blood", stage_fill(path_read("${folder}/search.blood.in")?, own)?)
+}
+
+// The setting `recorder` adds the modes `report-run` and `report` with the ring of engine/recorder. Other recorders do not
+// contain them, so their builds stay the same.
+priv fn single_reports(mut files: Map<str, str>, root: str, project: std.json.Value, values: Map<str, str>)
+    needs { std.sys.Fs } fails { Invalid } {
+    for file in ["package.blood", "src/recorder.blood", "src/survey.blood"] {
+        let path = path_join(SINGLE_RECORDER, file)
+        files.insert(path.clone(), path_read(path_join(root, path))?)
+    }
+    let asked = field(project, "recorder")
+    let own = Map.new<str, str>()
+    for key in values.keys_view() { own.insert(key.clone(), values.lookup(key) ?? "") }
+    own.insert("MEMORY", "${1024 * single_number(asked, "memoryKiB")}")
+    own.insert("KEPT", "${3600 * single_number(asked, "minutes")}")
+    let places = single_number(field(project, "pictures"), "places")
+    own.insert("REST", "${places + single_number(field(field(project, "messages"), "server"), "part")}")
+    files.insert("worker_entry/src/report.blood", stage_fill(single_template(root, "report")?, own)?)
 }
 
 priv fn single_template(root: str, name: str) -> str needs { std.sys.Fs } fails { Invalid } {
@@ -117,6 +139,7 @@ fn Probe.look(mut g: Probe, mut run: @PREFIX@RendRun) fails { Refused, ProbeBrok
 "#
 priv const SINGLE_PROBE: str = "if args.len() == 6 && (args[0] == \"probe\""
 priv const SINGLE_PAINT: str = "if args.len() == 8 && (args[0] == \"probe-paint\" || args[0] == \"probe-run\" || args[0] == \"probe-trace\") { return probe(args) }\n    "
+priv const SINGLE_REPORT: str = "if args.len() >= 1 && (args[0] == \"report\" || args[0] == \"report-run\") { return report_launch(args) }\n    "
 priv const SINGLE_SEARCH: str = r#"if args.len() >= 2 && args[0] == "search" {
         try {
             let report = search(args[1..])?

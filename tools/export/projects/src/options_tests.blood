@@ -199,3 +199,22 @@ test "play: help wins unless a mistake comes first" {
     for name in PLAY_VALUES { assert help.contains("\n  --$name ") }
     for name in ["watch", "json", "patch"] { assert help.contains("\n  --$name ") }
 }
+
+test "play: a bug report is one file of a single run of a game with a recorder" {
+    provide { std.sys.MemFs, PlayEnv } {
+        play_fixture()?
+        path_put("/repo/examples/fox/export.json", play_manifest(r#","policies":["solo"],"recorder":{}"#))?
+        let made = play_ask("fox --report a.report --save b.fox")?
+        assert made.report == "/games/a.report" && made.save == "/games/b.fox" && made.game == "fox"
+        assert play_ask("fox --inputs s --report a.report")?.report == "/games/a.report" && play_ask("fox")?.report == ""
+        play_expect([
+            ("ant --report a", "--report needs the setting recorder in the export.json of ant, such as \"recorder\": {}"),
+            ("fox --trials 2 --report a", "Report a single run by its seed, without --trials"),
+            ("fox --report old.moth", "/games/old.moth already exists. Choose a new file."),
+            ("fox --report a --save a", "--save and --report need a file each"),
+            ("fox --report a --save /tmp/a", "--save and --report write into the same folder"),
+            ("fox --report", "--report needs a value"),
+            ("fox --report=", "--report needs a file name"),
+        ])
+    }
+}

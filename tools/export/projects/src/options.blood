@@ -3,7 +3,7 @@ namespace projects
 // What ./rend playtest was asked to do, checked before anything is built. Paths belong to the
 // caller's directory. Projects and builds belong to the checkout.
 
-priv const PLAY_VALUES: [str; 9] = ["screen", "inputs", "policy", "seed", "ticks", "trials", "jobs", "save", "against"]
+priv const PLAY_VALUES: [str; 10] = ["screen", "inputs", "policy", "seed", "ticks", "trials", "jobs", "save", "against", "report"]
 priv const PLAY_NUMBERS: [str; 4] = ["seed", "ticks", "trials", "jobs"]
 priv const PLAY_SEEDS: u64 = 0xffffffff
 priv const PLAY_TICKS: u64 = 14400
@@ -24,6 +24,9 @@ priv struct PlayOptions {
     against: str,
     watch: bool,
     json: bool,
+    /// Where the bug report goes, and the game as its commands name it.
+    report: str = "",
+    game: str = "",
 }
 
 // The arguments as typed. A switch has an empty value. The last of a repeated option counts.
@@ -31,8 +34,8 @@ priv struct PlayArgs { words: Vec<str>, given: Map<str, str>, help: bool }
 
 priv fn play_help() -> str {
     r#"Usage
-  ./rend playtest GAME --inputs SCRIPT.json [--seed N] [--save FILE]
-  ./rend playtest GAME --policy NAME [--seed N] [--ticks N] [--save FILE]
+  ./rend playtest GAME --inputs SCRIPT.json [--seed N] [--save FILE] [--report FILE]
+  ./rend playtest GAME --policy NAME [--seed N] [--ticks N] [--save FILE] [--report FILE]
   ./rend playtest GAME --policy NAME --trials N [--jobs N] [--seed N] [--ticks N]
   ./rend playtest GAME --policy NAME --trials N --against RULES
   ./rend playtest GAME --policy NAME --trials N --watch [--json]
@@ -46,6 +49,8 @@ and a world hash. GAME is a name from ./rend games or the path of a game's folde
   --seed N        start from this seed, 1 if you leave it out
   --ticks N       stop after N inputs, 14400 if you leave it out. At most 216000, or 36000 with --trials
   --save FILE     write the recording of a single run to a new file
+  --report FILE   play with the bug recorder and write its report to a new file, also when the rules stop the
+                  run. ./rend replay plays it. Needs the setting recorder
   --trials N      play N consecutive seeds in parallel and combine the results, up to 100000
   --jobs N        how many run at a time, up to 64. Usually one per processor and at most 8
   --against RULES play the same seeds under an earlier build and compare. Every batch reports the
@@ -114,6 +119,11 @@ priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayO
     let inputs = if given.lookup("inputs") is .Some(file) { path_resolve(cwd, file) } else { "" }
     let save = play_file(given, "save", cwd)?
     if save != "" && play_taken(save) { fail Invalid { message: "${save} already exists. Choose a new file." } }
+    let report = play_file(given, "report", cwd)?
+    if report != "" && play_taken(report) { fail Invalid { message: "${report} already exists. Choose a new file." } }
+    if report != "" && report == save { fail Invalid { message: "--save and --report need a file each" } }
+    // Both appear at once under their names, which only works within one volume.
+    if report != "" && save != "" && (std.path.parent(report) ?? "") != (std.path.parent(save) ?? "") { fail Invalid { message: "--save and --report write into the same folder" } }
     let patch = play_file(given, "patch", cwd)?
     let watch = given.contains("watch")
     let json = given.contains("json")
@@ -122,6 +132,8 @@ priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayO
     let found = find_game(root, cwd, game)?
     let own = resolve_game(root, found, renderer_for(root, found), false, true)?.project
     let project = play_project(own, given.lookup("screen"), patch)?
+    if report != "" && !has(project, "recorder") { fail Invalid { message: "--report needs the setting recorder in the export.json of ${found.name}, such as \"recorder\": {}" } }
+    let shown = called(root, found)?
     if json && !watch { fail Invalid { message: "--json goes with --watch. Every other playtest already prints JSON" } }
     let seed = play_number(given, "seed", 1, 0, PLAY_SEEDS)?
     if inputs != "" {
@@ -131,7 +143,7 @@ priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayO
             }
         }
         // A script plays once and prints its report. --watch and --against have always been ignored here.
-        return PlayOptions { project, seed, policy: 0, ticks: 0, count: 0, jobs: 1, inputs, save, against: "", watch: false, json: false }
+        return PlayOptions { project, seed, policy: 0, ticks: 0, count: 0, jobs: 1, inputs, save, against: "", watch: false, json: false, report, game: shown }
     }
 
     let policy = play_policy(project, given.lookup("policy"))?
@@ -141,9 +153,10 @@ priv fn play_options(root: str, cwd: str, args: [str], processors: u64) -> PlayO
         for name in ["jobs", "against", "watch"] {
             if given.contains(name) { fail Invalid { message: "--${name} needs --trials" } }
         }
-        return PlayOptions { project, seed, policy, ticks, count: 0, jobs: 1, inputs, save, against: "", watch, json }
+        return PlayOptions { project, seed, policy, ticks, count: 0, jobs: 1, inputs, save, against: "", watch, json, report, game: shown }
     }
     if save != "" { fail Invalid { message: "Save a single run by its seed, without --trials" } }
+    if report != "" { fail Invalid { message: "Report a single run by its seed, without --trials" } }
     let count = play_number(given, "trials", 1, 1, 100000)?
     let usual = std.num.max(1u64, std.num.min(count, std.num.min(8u64, processors)))
     let jobs = play_number(given, "jobs", usual, 1, std.num.min(64u64, count))?

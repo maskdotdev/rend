@@ -13,7 +13,7 @@ const DIAGNOSE_COMMANDS: [str; 16] = ["new", "games", "run", "playtest", "fork",
 const DIAGNOSE_REPORTS: [str; 4] = ["run", "playtest", "fork", "replay"]
 /// Options that may stand before the game, without a value and with one.
 const DIAGNOSE_FLAGS: [str; 3] = ["--json", "--demo", "--recorded"]
-const DIAGNOSE_VALUES: [str; 9] = ["--target", "--seed", "--patch", "--at", "--keys", "--point", "--policy", "--ticks", "--save"]
+const DIAGNOSE_VALUES: [str; 10] = ["--target", "--seed", "--patch", "--at", "--keys", "--point", "--policy", "--ticks", "--save", "--report"]
 
 /// These commands otherwise take no --json. Watching has its own reports.
 priv fn diagnose_args(args: [str]) -> Vec<str> {
@@ -244,6 +244,6 @@ priv fn diagnose_text(d: Diagnosis) -> str {
     let message = d.message.trim().clone()
     if diagnose_stale(message) { return "$message\n${d.cause}\nNext: ${d.next}" }
     if message.contains(DIAGNOSE_DRAWN) { return message }
-    if d.place is .Some(place) { if place.line > 0 { return "$message\nNext: ${d.next}" } }
+    if d.place is .Some(place) { if place.line > 0 && !message.ends_with(d.next) { return "$message\nNext: ${d.next}" } }
     message
 }

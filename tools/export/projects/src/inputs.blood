@@ -193,5 +193,21 @@ priv fn inputs(raw: std.json.Value, base: std.json.Value, config: str, root: str
         history += 2 + words + queue * (2 + words) + engine
     }
     out.push("history", std.json.Value.from_u64(history))
+    if raw.get_view("recorder") is .Some(asked) {
+        require_typed(typed, "recorder", config)?
+        out.push("recorder", recorder_setting(asked, config)?)
+    }
+    out.finish()
+}
+
+/// How far back a bug report goes and the memory for it. Somebody who does very much in every tick fills it sooner. Whether
+/// both fit depends on the size of the world, which only its build knows.
+priv fn recorder_setting(asked: std.json.Value, config: str) -> std.json.Value fails { Invalid } {
+    core_record(asked, "recorder setting", ["minutes", "memoryKiB"], config)?
+    let minutes: u64 = if has(asked, "minutes") { core_whole(field(asked, "minutes"), "recorder.minutes", 1, 60, config)? } else { 3 }
+    let memory: u64 = if has(asked, "memoryKiB") { core_whole(field(asked, "memoryKiB"), "recorder.memoryKiB", 16, 65536, config)? } else { 1024 }
+    let out = std.json.object()
+    out.push("minutes", std.json.Value.from_u64(minutes))
+    out.push("memoryKiB", std.json.Value.from_u64(memory))
     out.finish()
 }

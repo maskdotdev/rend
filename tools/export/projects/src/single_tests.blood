@@ -145,3 +145,28 @@ test "single run refuses what it cannot build" {
         assert single_try(files, SINGLE_TYPED) == "rend_session.blood is reserved for the generated session"
     }
 }
+
+test "single run contains the bug recorder only for a game that asks" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let plain = single_game("examples/moth")
+        single_files(mut plain, root, std.json.Value.parse(SINGLE_TYPED)?)?
+        let asked = single_game("examples/moth")
+        single_files(mut asked, root, std.json.Value.parse(SINGLE_TYPED.replace("\"observations\":1", "\"recorder\":{\"minutes\":2,\"memoryKiB\":64},\"observations\":1"))?)?
+        let body = asked.lookup("worker_entry/src/report.blood") ?? ""
+        assert body.starts_with("namespace worker_entry") && !single_left(body)
+        assert body.contains("REPORT_BYTES: u64 = 65536") && body.contains("REPORT_TICKS: u64 = 7200") && body.contains("REPORT_REST: u64 = 3 ")
+        assert (asked.lookup("engine/recorder/src/survey.blood") ?? "").contains("namespace recorder")
+        // The rest is what every other game gets, apart from the two lines that lead there.
+        let more = 0u64
+        for file in asked.keys_view() {
+            let text = asked.lookup(file) ?? ""
+            if plain.lookup(file) is .Some(usual) {
+                if file == "worker_entry/src/main.blood" { text = text.replace(SINGLE_REPORT, "") }
+                if file == "worker_entry/package.blood" { text = text.replace(", Dep { name: \"recorder\" }", "") }
+                assert text == usual
+            } else { more += 1; assert file.starts_with("engine/recorder/") || file == "worker_entry/src/report.blood" }
+        }
+        assert more == 4 && asked.len() == plain.len() + more
+    }
+}
