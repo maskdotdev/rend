@@ -28,15 +28,18 @@ struct Job {
     // What goes wrong with the server.
     kill: u64 = 0, // the second after which it dies at a bad moment. Which one, the seed says
     shelf: str = "", // a folder of its own for the recording, on a disk that is too small
+    // A room for people instead of a match: it waits for the first of them, and nobody judges it afterwards.
+    open: bool = false,
     save: str = ""
 }
 
-fn Job.end(j: Job) -> u64 { j.zero + j.seconds * SECOND }
+/// When the match is over, unless the rules end it before. A room for people goes on as long as whoever started it wants.
+fn Job.end(j: Job) -> u64 { if j.open { 0xffff_ffff_ffff_ffff } else { j.zero + j.seconds * SECOND } }
 
 fn Job.words(j: Job) -> str {
     let o = std.json.object()
     for (name, text) in [("dir", j.dir.clone()), ("shelf", j.shelf.clone()), ("save", j.save.clone())] { o.push(name, .Str { value: text.clone() }) }
-    for (name, n) in [("zero", j.zero), ("seed", j.seed), ("players", j.players), ("seconds", j.seconds), ("piece", j.piece), ("body", j.body), ("who", j.who), ("life", j.life), ("lab", if j.lab { 1 } else { 0 }), ("delay", j.delay), ("sway", j.sway), ("loss", j.loss), ("cuts", j.cuts), ("muted", j.muted), ("kill", j.kill)] { o.push(name, std.json.Value.from_u64(n)) }
+    for (name, n) in [("zero", j.zero), ("seed", j.seed), ("players", j.players), ("seconds", j.seconds), ("piece", j.piece), ("body", j.body), ("who", j.who), ("life", j.life), ("lab", if j.lab { 1 } else { 0 }), ("delay", j.delay), ("sway", j.sway), ("loss", j.loss), ("cuts", j.cuts), ("muted", j.muted), ("kill", j.kill), ("open", if j.open { 1 } else { 0 })] { o.push(name, std.json.Value.from_u64(n)) }
     o.finish().encode()
 }
 
@@ -47,7 +50,7 @@ fn job_of(text: str) -> Job fails { Stuck } {
     let v = std.json.Value.parse(text) ?? fail Stuck { why: "The options cannot be read." }
     Job {
         dir: told_text(v, "dir"), zero: told(v, "zero", 0), seed: told(v, "seed", 1), players: told(v, "players", 2), seconds: told(v, "seconds", 30), piece: told(v, "piece", 60), body: told(v, "body", 0), who: told(v, "who", 0), life: told(v, "life", 1),
-        lab: told(v, "lab", 0) == 1, delay: told(v, "delay", 0), sway: told(v, "sway", 0), loss: told(v, "loss", 0), cuts: told(v, "cuts", 0), muted: told(v, "muted", 0), kill: told(v, "kill", 0), shelf: told_text(v, "shelf"), save: told_text(v, "save")
+        lab: told(v, "lab", 0) == 1, delay: told(v, "delay", 0), sway: told(v, "sway", 0), loss: told(v, "loss", 0), cuts: told(v, "cuts", 0), muted: told(v, "muted", 0), kill: told(v, "kill", 0), shelf: told_text(v, "shelf"), save: told_text(v, "save"), open: told(v, "open", 0) == 1
     }
 }
 

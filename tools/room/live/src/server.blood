@@ -25,7 +25,28 @@ linear struct Server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>
     turns: std.bytes.Bytes = std.bytes.Bytes.new(),
     tapped: std.bytes.Bytes = std.bytes.Bytes.new(),
     flushed: u64 = 0,
+    judged: bool = true, // somebody reads the notes about ticks and bytes afterwards
     dying: bool = false
+}
+
+/// The other end of this program's input belongs to whoever started it, and closes with them, however they end. So nobody
+/// has to find and stop a room that was left behind.
+linear struct Leash { poller: std.sys.Poller, input: std.os.Fd, on: bool, events: Vec<std.sys.PollEvent> = [] }
+
+fn Leash.open(on: bool) -> Leash needs { std.sys.Poll } fails { Stuck } {
+    let poller = std.sys.Poll.open() catch { e => fail Stuck { why: "${e}" } }
+    let input = std.os.from_raw(0)
+    if on { std.sys.Poll.register_fd(mut poller, input.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable)) catch { e => { let _ = std.os.into_raw(move input); fail Stuck { why: "A room for people needs an input that stays open: ${e}" } } } }
+    Leash { poller, input: move input, on }
+}
+
+/// Whether the other end has gone. Nobody ever writes anything there.
+fn Leash.is_loose(mut l: Leash) -> bool needs { std.sys.Poll } { l.on && (std.sys.Poll.wait(mut l.poller, mut l.events, .Some(0)) catch { _ => 0 }) > 0 }
+
+fn Leash.close(move l: Leash) needs { std.sys.Poll } {
+    let Leash { poller, input, .. } = move l
+    std.sys.Poll.close(mut poller) ?? ()
+    let _ = std.os.into_raw(move input)
 }
 
 /// The end of the process without a last word, as if somebody had pulled the plug.
@@ -44,7 +65,7 @@ fn Server.sends<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut 
     let all = std.mem.replace(mut s.host.out, [])
     // What leaves the server is kept as it is, for the judge. That is not part of the work.
     let began = std.sys.Clock.now()
-    for p in all { if s.host.seat(p.to) is .Some(seat) { put_tap(s.host.tick, seat, p.channel, p.bytes, mut s.tapped) } }
+    if s.judged { for p in all { if s.host.seat(p.to) is .Some(seat) { put_tap(s.host.tick, seat, p.channel, p.bytes, mut s.tapped) } } }
     let apart = std.sys.Clock.now() - began
     s.lines.begin()
     let count = all.len()
@@ -105,6 +126,7 @@ fn Server.turn<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(mut s
         s.keeps(piece.view_of())
     }
     if moment == .Some(3) { die() }
+    if !s.judged { return }
     let done = std.sys.Clock.now()
     Turn { at: now, took: us(done - now - apart), late: us(now.saturating_sub(due)) }.write(mut s.turns)
     if done > s.flushed + SECOND { s.flushed = done; s.notes() }
@@ -161,7 +183,7 @@ fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move 
     let desk = Desk.open(here(job, door), key, job.life) catch { Stuck { why } => { lines.close(); fail Stuck { why } } }
     let books: Books<S> = Books.open("${dir}/books")
     let folder = if job.shelf == "" { dir.clone() } else { job.shelf.clone() }
-    let s = Server<R, S> { host, lines: move lines, desk: move desk, books: move books, room, shelf: Shelf.open("${folder}/server-${job.life}.rpc"), ticks: Shelf.open("${dir}/server-${job.life}.ticks"), taps: Shelf.open("${dir}/server-${job.life}.taps") }
+    let s = Server<R, S> { host, lines: move lines, desk: move desk, books: move books, room, shelf: Shelf.open("${folder}/server-${job.life}.rpc"), ticks: Shelf.open("${dir}/server-${job.life}.ticks"), taps: Shelf.open("${dir}/server-${job.life}.taps"), judged: !job.open }
     defer s.close()
     save("${dir}/room-${job.life}", std.bytes.of_str("${room}").view_of())?
     save("${dir}/port", std.bytes.of_str("${s.lines.port()}").view_of())?
@@ -170,9 +192,19 @@ fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move 
     for i in 1..job.players + 1 { ways.push(traffic("way${i}").1) }
     let due = std.num.max(job.zero, std.sys.Clock.now())
     let began = due
+    let leash = Leash.open(job.open)?
+    defer leash.close()
+    let empty = job.open
     while true {
         let now = std.sys.Clock.now()
         if now >= job.end() || s.host.over { break }
+        if leash.is_loose() { break }
+        // The first tick waits for the first person. Tickets need their random numbers before that.
+        if empty {
+            while s.host.thirsty() { s.host.drink(secret()?) }
+            empty = s.said.is_empty()
+            if empty { due = now + tick } else { began = now; due = now }
+        }
         s.lines.rest(due.saturating_sub(now)) catch { sockets.Trouble { why } => fail Stuck { why } }
         s.hears()
         now = std.sys.Clock.now()
@@ -182,7 +214,7 @@ fn play_server<R: rooms.Room + std.Storable, S: rooms.Shop + std.Storable>(move 
             let a = s.replies.pop_front() ?? break
             let _ = s.host.answered(a.order.number, a.order.kind, a.order.words)
         }
-        if now >= due {
+        if now >= due && !empty {
             // Whatever the server could not play for so long, it does not play any more.
             if now > due + LATE { s.host.slipped(); due = now }
             s.turn(job, due, words)?
